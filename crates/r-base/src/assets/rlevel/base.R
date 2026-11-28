@@ -998,3 +998,18 @@ loess.control <- function(surface = c("interpolate", "direct"),
          trace.hat = match.arg(trace.hat), cell = cell,
          iterations = iterations, iterTrace = iterTrace)
 }
+
+
+# GNU's xor exactly as the logical identity arranges.
+xor <- function(x, y) (x | y) & !(x & y)
+
+# GNU's strrep exactly as the element-wise repetition arranges: times
+# recycled across the input, zero answering the empty string, negative
+# values the invalid-times error.
+strrep <- function(x, times) {
+    if (any(times < 0)) stop("invalid 'times' value")
+    n <- max(length(x), length(times))
+    x <- rep_len(x, n)
+    times <- rep_len(times, n)
+    vapply(seq_len(n), function(i) paste(rep(x[i], times[i]), collapse = ""), character(1))
+}
