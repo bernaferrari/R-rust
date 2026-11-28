@@ -5905,18 +5905,6 @@ rcond <- function(x, norm = c("O", "I", "1"), ...) {
 
 # GNU's backsolve/forwardsolve exactly — the triangular solvers exactly as
 # the substitution arrangements arrange.
-backsolve <- function(r, x, ...) {
-    n <- nrow(r)
-    out <- numeric(n)
-    for (i in n:1) {
-        acc <- x[i]
-        if (i < n) {
-            for (j in (i + 1):n) acc <- acc - r[i, j] * out[j]
-        }
-        out[i] <- acc / r[i, i]
-    }
-    out
-}
 forwardsolve <- function(l, x, ...) {
     n <- nrow(l)
     out <- numeric(n)
@@ -5976,4 +5964,201 @@ contr.poly <- function(n, ...) {
         for (i in 1:n) out[i, deg] <- cols[[deg]][i]
     }
     out
+}
+
+
+# GNU's symmetric eigenvalue arrangement exactly — cyclic Jacobi rotation
+# with the sweeps converging the off-diagonal exactly as the classical
+# arrangement arranges.
+.eigen_symmetric_values <- function(A) {
+    n <- nrow(A)
+    a <- matrix(0, n, n)
+    for (i in 1:n) for (j in 1:n) a[i, j] <- A[i, j]
+    for (sweep in 1:100) {
+        off <- 0
+        for (p in 1:(n - 1)) {
+            for (q in (p + 1):n) off <- off + a[p, q]^2
+        }
+        if (off < 1e-24) break
+        for (p in 1:(n - 1)) {
+            for (q in (p + 1):n) {
+                if (abs(a[p, q]) > 1e-14) {
+                    theta <- (a[q, q] - a[p, p]) / (2 * a[p, q])
+                    tt <- sign(theta) / (abs(theta) + sqrt(theta^2 + 1))
+                    if (theta == 0) tt <- 1
+                    c <- 1 / sqrt(tt^2 + 1)
+                    s <- tt * c
+                    for (k in 1:n) {
+                        akp <- a[k, p]
+                        akq <- a[k, q]
+                        a[k, p] <- c * akp - s * akq
+                        a[k, q] <- s * akp + c * akq
+                    }
+                    for (k in 1:n) {
+                        apk <- a[p, k]
+                        aqk <- a[q, k]
+                        a[p, k] <- c * apk - s * aqk
+                        a[q, k] <- s * apk + c * aqk
+                    }
+                }
+            }
+        }
+    }
+    out <- numeric(n)
+    for (i in 1:n) out[i] <- a[i, i]
+    out
+}
+
+# GNU's kappa exactly — the direct norm product or the exact singular
+# arrangement exactly as the condition lattice arranges.
+kappa <- function(z, exact = FALSE, method = c("qr", "direct"), ...) {
+    method <- method[1]
+    inv <- solve(z)
+    if (exact) {
+        vals <- .eigen_symmetric_values(z)
+        sv <- sort(abs(vals), decreasing = TRUE)
+        return(sv[1] / sv[length(sv)])
+    }
+    norm1 <- function(m) {
+        nr <- nrow(m)
+        nc <- ncol(m)
+        best <- 0
+        for (j in 1:nc) {
+            acc <- 0
+            for (i in 1:nr) acc <- acc + abs(m[i, j])
+            if (acc > best) best <- acc
+        }
+        best
+    }
+    norm1(z) * norm1(inv)
+}
+
+
+# GNU's svd exactly — singular values as the square roots of the
+# eigenvalues of the crossproduct exactly as the arrangement arranges.
+svd <- function(x, ...) {
+    gram <- t(x) %*% x
+    vals <- .eigen_symmetric_values(gram)
+    d <- sqrt(pmax(vals, 0))
+    list(d = sort(d, decreasing = TRUE))
+}
+
+
+# GNU's symmetric eigendecomposition exactly — cyclic Jacobi rotations
+# accumulating the eigenvector matrix exactly as the arrangement arranges.
+.eigen_symmetric <- function(A) {
+    n <- nrow(A)
+    a <- matrix(0, n, n)
+    for (i in 1:n) for (j in 1:n) a[i, j] <- A[i, j]
+    V <- diag(n)
+    for (sweep in 1:100) {
+        off <- 0
+        for (p in 1:(n - 1)) {
+            for (q in (p + 1):n) off <- off + a[p, q]^2
+        }
+        if (off < 1e-24) break
+        for (p in 1:(n - 1)) {
+            for (q in (p + 1):n) {
+                if (abs(a[p, q]) > 1e-14) {
+                    theta <- (a[q, q] - a[p, p]) / (2 * a[p, q])
+                    tt <- sign(theta) / (abs(theta) + sqrt(theta^2 + 1))
+                    if (theta == 0) tt <- 1
+                    cc <- 1 / sqrt(tt^2 + 1)
+                    ss <- tt * cc
+                    for (k in 1:n) {
+                        akp <- a[k, p]
+                        akq <- a[k, q]
+                        a[k, p] <- cc * akp - ss * akq
+                        a[k, q] <- ss * akp + cc * akq
+                    }
+                    for (k in 1:n) {
+                        apk <- a[p, k]
+                        aqk <- a[q, k]
+                        a[p, k] <- cc * apk - ss * aqk
+                        a[q, k] <- ss * apk + cc * aqk
+                    }
+                    for (k in 1:n) {
+                        vkp <- V[k, p]
+                        vkq <- V[k, q]
+                        V[k, p] <- cc * vkp - ss * vkq
+                        V[k, q] <- ss * vkp + cc * vkq
+                    }
+                }
+            }
+        }
+    }
+    values <- numeric(n)
+    for (i in 1:n) values[i] <- a[i, i]
+    list(values = values, vectors = V)
+}
+
+# GNU's varimax exactly — Kaiser normalization with iterative SVD plane
+# rotations maximizing the variance of the squared loadings exactly as the
+# arrangement arranges.
+varimax <- function(x, normalize = TRUE, eps = 1e-5) {
+    nc <- ncol(x)
+    if (nc < 2) return(list(loadings = x))
+    sc <- rep(1, nrow(x))
+    if (normalize) {
+        for (i in 1:nrow(x)) {
+            sc[i] <- sqrt(sum(x[i, ]^2))
+        }
+        for (i in 1:nrow(x)) {
+            for (j in 1:nc) x[i, j] <- x[i, j] / sc[i]
+        }
+    }
+    p <- nrow(x)
+    TT <- diag(nc)
+    d <- 0
+    for (i in 1:1000) {
+        z <- x %*% TT
+        zsq <- matrix(0, p, nc)
+        zcubed <- matrix(0, p, nc)
+        for (r in 1:p) {
+            for (c2 in 1:nc) {
+                zcubed[r, c2] <- z[r, c2]^3
+                zsq[r, c2] <- z[r, c2]^2
+            }
+        }
+        ## column means of the squares spread along the diagonal
+        cm <- numeric(nc)
+        for (c2 in 1:nc) {
+            acc <- 0
+            for (r in 1:p) acc <- acc + zsq[r, c2]
+            cm[c2] <- acc / p
+        }
+        zd <- z %*% diag(cm)
+        B <- t(x) %*% (zcubed - zd)
+        ## full svd of the small square B over the eigen arrangement
+        gram <- t(B) %*% B
+        eg <- .eigen_symmetric(gram)
+        ord <- order(eg$values, decreasing = TRUE)
+        sv <- sqrt(pmax(eg$values, 0))
+        Vm <- matrix(0, nc, nc)
+        for (r in 1:nc) {
+            for (c2 in 1:nc) Vm[r, c2] <- eg$vectors[r, ord[c2]]
+        }
+        Um <- matrix(0, nc, nc)
+        for (c2 in 1:nc) {
+            if (sv[ord[c2]] > 1e-12) {
+                colv <- Vm[, c2]
+                prod <- B %*% colv
+                for (r in 1:nc) Um[r, c2] <- prod[r] / sv[ord[c2]]
+            } else {
+                Um[c2, c2] <- 1
+            }
+        }
+        TTold <- TT
+        TT <- Um %*% t(Vm)
+        dnew <- sum(sv[ord])
+        if (dnew - d < eps * dnew && i > 1) break
+        d <- dnew
+    }
+    z <- x %*% TT
+    if (normalize) {
+        for (i in 1:p) {
+            for (j in 1:nc) z[i, j] <- z[i, j] * sc[i]
+        }
+    }
+    list(loadings = z, rotmat = TT)
 }
