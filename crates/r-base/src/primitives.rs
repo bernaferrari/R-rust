@@ -23799,11 +23799,27 @@ pub fn table_primitive(
         match heap.object(input) {
             Some(RObject::Real(vals)) => vals
                 .iter()
-                .map(|v| if v.is_nan() { "\0NA".to_string() } else { r_core::print::format_real(*v) })
+                .map(|v| if v.is_nan() { "\0NA".to_string() } else { r_core::print::format_real_scalar_d(*v, 15) })
                 .collect(),
             Some(RObject::Integer(vals)) => vals
                 .iter()
                 .map(|v| if *v == r_core::object::NA_INTEGER { "\0NA".to_string() } else { v.to_string() })
+                .collect(),
+            _ => Vec::new(),
+        }
+    } else if matches!(heap.object(input), Some(RObject::Logical(_))) {
+        match heap.object(input) {
+            Some(RObject::Logical(vals)) => vals
+                .iter()
+                .map(|v| {
+                    if *v == r_core::object::NA_INTEGER {
+                        "\0NA".to_string()
+                    } else if *v != 0 {
+                        "TRUE".to_string()
+                    } else {
+                        "FALSE".to_string()
+                    }
+                })
                 .collect(),
             _ => Vec::new(),
         }
@@ -23820,7 +23836,7 @@ pub fn table_primitive(
             Some(RObject::Real(vals)) => {
                 for v in vals.iter() {
                     if !v.is_nan() {
-                        keyed.push((*v, r_core::print::format_real(*v)));
+                        keyed.push((*v, r_core::print::format_real_scalar_d(*v, 15)));
                     }
                 }
             }
@@ -27405,7 +27421,12 @@ pub fn summary_primitive(
         copy_with_attrib(heap, interner, target, "names", names_obj).map_err(Into::into)
     };
     let class_summary = |heap: &mut Heap, interner: &mut SymbolInterner, target: ValueId| -> Result<ValueId, RSignal> {
-        let class_obj = heap.alloc(RObject::String(vec![interner.intern_string("summaryDefault")]));
+        // GNU's exact class vector — summaryDefault first, table riding
+        // the second position exactly as summary.default arranges.
+        let class_obj = heap.alloc(RObject::String(vec![
+            interner.intern_string("summaryDefault"),
+            interner.intern_string("table"),
+        ]));
         copy_with_attrib(heap, interner, target, "class", class_obj).map_err(Into::into)
     };
 

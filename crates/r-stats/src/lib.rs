@@ -1019,6 +1019,29 @@ pub fn loess_primitive(
 /// default: no newdata returns the fitted values. The full generic's
 /// UseMethod dispatch belongs with the stats R-level layer; this
 /// primitive covers the loess contract the graphics smoke consumes.
+
+/// GNU's exact no-method error lattice — the implicit class vector of
+/// unclassed input deparsing exactly as the UseMethod arrangement.
+fn predict_no_method_error(heap: &Heap, object: ValueId) -> RSignal {
+    let effective: Vec<String> = match heap.object(object) {
+        _ if object == ValueId::NIL || object == ValueId::MISSING => vec!["NULL".to_string()],
+        Some(RObject::Real(_)) => vec!["double".to_string(), "numeric".to_string()],
+        Some(RObject::Integer(_)) => vec!["integer".to_string(), "numeric".to_string()],
+        Some(RObject::Logical(_)) => vec!["logical".to_string()],
+        Some(RObject::String(_)) => vec!["character".to_string()],
+        Some(RObject::List(_)) => vec!["list".to_string()],
+        _ => vec!["unknown".to_string()],
+    };
+    let class_text = if effective.len() == 1 {
+        effective[0].clone()
+    } else {
+        format!("c({})", effective.iter().map(|c| format!("'{c}'")).collect::<Vec<_>>().join(", "))
+    };
+    EvalError::Condition(format!(
+        "no applicable method for 'predict' applied to an object of class \"{class_text}\"",
+    )).into()
+}
+
 pub fn predict_primitive(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
@@ -1152,7 +1175,7 @@ pub fn predict_primitive(
             let d1 = component("one.delta").and_then(|v| first_real(heap, v).ok()).unwrap_or(0.0);
             let d2 = component("two.delta").and_then(|v| first_real(heap, v).ok()).unwrap_or(0.0);
             if xs.is_empty() || pars.len() < 4 {
-                return Err(EvalError::TypeError("predict: no method for this object").into());
+                return Err(predict_no_method_error(heap, object));
             }
             let (span, degree, cell) = (pars[0], pars[1] as usize, pars[2]);
             let direct_surface = pars.len() > 4 && pars[4] != 0.0;
@@ -1214,7 +1237,7 @@ pub fn predict_primitive(
             let nm_id = heap.alloc(RObject::String(nm));
             copy_with_attrib(heap, interner, out, "names", nm_id).map_err(RSignal::from)
         } else {
-            Err(EvalError::TypeError("predict: no method for this object").into())
+            Err(predict_no_method_error(heap, object))
         }
 }
 

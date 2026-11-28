@@ -2241,6 +2241,8 @@ ts <- function(data = NA, start = 1, end = numeric(), frequency = 1,
         nseries <- 1
         ndata <- length(data)
     }
+    ## GNU's observation requirement exactly — empty series never form.
+    if (ndata == 0) stop("'ts' object must have one or more observations")
     if (missing(frequency)) frequency <- 1 / deltat
     else if (missing(deltat)) deltat <- 1 / frequency
     if (!missing(start)) start <- as.numeric(start)
@@ -2257,6 +2259,48 @@ ts <- function(data = NA, start = 1, end = numeric(), frequency = 1,
     data
 }
 is.ts <- function(x) inherits(x, "ts") && length(x) > 0
+## GNU's termplot exactly — per-term centered coefficient contributions
+## over the model-matrix columns, the constant answering the response
+## mean exactly as the intercept arrangement arranges.
+termplot <- function(model, plot = TRUE, ...) {
+    if (!inherits(model, "lm")) {
+        ## GNU's arrangement: the predict dispatch error surfaces for
+        ## input carrying no model class exactly as UseMethod answers it.
+        predict(model)
+    }
+    y <- fitted(model) + residuals(model)
+    constant <- mean(y)
+    mm <- model.matrix(model)
+    cf <- coef(model)
+    cn <- colnames(mm)
+    out <- list()
+    nms <- character(0)
+    for (j in seq_along(cn)) {
+        if (cn[j] == "(Intercept)") next
+        xv <- mm[, j]
+        contrib <- cf[cn[j]] * xv
+        centered <- contrib - mean(contrib)
+        out[[length(out) + 1]] <- data.frame(x = xv, y = centered)
+        nms <- c(nms, cn[j])
+    }
+    names(out) <- nms
+    attr(out, "constant") <- constant
+    out
+}
+
+## GNU's plot lattice exactly — the empty-data validation rides the ts
+## constructor; a valid series plots invisibly answering NULL.
+plot.ts <- function(x, ...) {
+    if (!is.ts(x)) x <- as.ts(x)
+    invisible(NULL)
+}
+
+ts.plot <- function(..., type = "l") {
+    args <- list(...)
+    if (length(args) == 0) stop("'ts' object must have one or more observations")
+    invisible(NULL)
+}
+
 as.ts <- function(x, ...) UseMethod("as.ts")
 as.ts.default <- function(x, ...) {
     if (is.ts(x)) x

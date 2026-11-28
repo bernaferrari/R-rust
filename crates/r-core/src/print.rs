@@ -658,7 +658,9 @@ pub fn format_value(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> S
             None => None,
         };
         let title_line = title.map(|t| format!("{}\n", t)).unwrap_or_default();
-        return format!("{}{}\n{}", title_line, header.trim_end(), body.trim_end());
+        // printvector.c keeps the line-final blank exactly as every cell's
+        // trailing gap arranges — no trimming.
+        return format!("{}{}\n{}", title_line, header, body);
     }
     // POSIXct printing: classed epoch seconds display as quoted datetimes
     // carrying the tzone suffix exactly as print.POSIXct.
