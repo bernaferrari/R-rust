@@ -1469,6 +1469,99 @@ fn is_syntactic_name(text: &str) -> bool {
     text.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '_')
 }
 
+
+/// GNU's operator precedence exactly as gram.y arranges — higher binds
+/// tighter: assignments lowest, then ~, |, &, the comparisons, additive,
+/// multiplicative, the %x% specials, the colon, the unary level, and the
+/// power operator. Non-operator expressions never need parentheses.
+fn infix_precedence(op: &str) -> u8 {
+    // GNU's gram.y ordering exactly — higher binds tighter: assignments
+    // lowest, then the formula operator, the logical lattice, comparisons,
+    // additive, multiplicative, the %x% specials, the colon, the unary
+    // level, and the power operator highest.
+    match op {
+        "^" => 12,
+        ":" => 10,
+        "*" | "/" => 8,
+        "+" | "-" => 7,
+        "<" | ">" | "<=" | ">=" | "==" | "!=" => 6,
+        "&" | "&&" => 4,
+        "|" | "||" => 3,
+        "~" => 2,
+        "<-" | "=" | "<<-" | "->" | "->>" | ":=" => 1,
+        _ if op.starts_with('%') => 9,
+        _ => 7,
+    }
+}
+
+/// The outermost operator precedence of an expression — None for atoms
+/// and calls, which bind tightest and never parenthesize.
+fn expression_precedence(heap: &Heap, interner: &SymbolInterner, v: crate::id::ValueId) -> Option<(u8, bool)> {
+    if let Some(RObject::Language { car, cdr, .. }) = heap.object(v) {
+        if let Some(RObject::Symbol { name, .. }) = heap.object(*car) {
+            let op = interner.symbol_name(*name).to_string();
+            // count operands
+            let mut n = 0usize;
+            let mut cursor = *cdr;
+            while let Some(RObject::Pairlist { cdr: next, .. }) = heap.object(cursor) {
+                n += 1;
+                if *next == crate::id::ValueId::NIL {
+                    break;
+                }
+                cursor = *next;
+                if n > 4 {
+                    break;
+                }
+            }
+            return match op.as_str() {
+                "^" if n == 2 => Some((12, true)),
+                "-" | "+" if n == 1 => Some((11, false)),
+                ":" if n == 2 => Some((10, false)),
+                _ if n == 2 && op.starts_with('%') => Some((9, false)),
+                "*" | "/" if n == 2 => Some((8, false)),
+                "+" | "-" if n == 2 => Some((7, false)),
+                "<" | ">" | "<=" | ">=" | "==" | "!=" if n == 2 => Some((6, false)),
+                "&" | "&&" if n == 2 => Some((4, false)),
+                "|" | "||" if n == 2 => Some((3, false)),
+                "~" if n == 2 => Some((2, false)),
+                _ => None,
+            };
+        }
+    }
+    None
+}
+
+/// Deparse an operand with GNU's precedence parenthesization: the child
+/// wraps in parentheses when its outermost operator binds too weakly for
+/// the position — strictly weaker everywhere, equal-or-weaker on the
+/// right of left-associative operators and the left of ^, with the
+/// exponent's unary minus exempt exactly as x^-0.5 arranges.
+fn deparse_operand(heap: &Heap, interner: &SymbolInterner, v: crate::id::ValueId, parent_prec: u8, is_left_of_power: bool, equal_needs_parens: bool) -> String {
+    let inner = deparse(heap, interner, v);
+    match expression_precedence(heap, interner, v) {
+        Some((child_prec, _)) => {
+            // The exponent's unary minus never parenthesizes exactly as
+            // GNU's grammar arranges — x^-0.5 parses unambiguously.
+            if parent_prec == 12 && child_prec == 11 {
+                return inner;
+            }
+            let needs = if is_left_of_power {
+                child_prec <= parent_prec
+            } else if equal_needs_parens {
+                child_prec <= parent_prec
+            } else {
+                child_prec < parent_prec
+            };
+            if needs {
+                format!("({})", inner)
+            } else {
+                inner
+            }
+        }
+        None => inner,
+    }
+}
+
 /// Deparse a name exactly as GNU: syntactic names render bare,
 /// non-syntactic names backtick-quote.
 fn deparse_name(text: &str) -> String {
@@ -1791,15 +1884,33 @@ fn deparse_base(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> Strin
             }
             if INFIX.contains(&op_text.as_str())
                 && items.len() == 2 {
-                    let left = deparse(heap, interner, items[0]);
-                    let right = deparse(heap, interner, items[1]);
-                    return format!("{} {} {}", left, op_text, right);
+                    // GNU's spacing discipline exactly as deparse.c arranges:
+                    // the multiplicative-family operators split — * pads
+                    // while / and ^ hug — and the additive and comparison
+                    // operators pad.
+                    let spaced = !matches!(op_text.as_str(), "/" | "^");
+                    let prec = infix_precedence(&op_text);
+                    // Precedence parenthesization exactly as GNU arranges:
+                    // the left operand parenthesizes when its binding is
+                    // weaker than the operator's; the right operand
+                    // parenthesizes when its binding is weaker or equal for
+                    // the left-associative family, weaker alone for ^.
+                    let left = deparse_operand(heap, interner, items[0], prec, op_text == "^", false);
+                    let right = deparse_operand(heap, interner, items[1], prec, false, op_text != "^");
+                    if spaced {
+                        return format!("{} {} {}", left, op_text, right);
+                    } else {
+                        return format!("{}{}{}", left, op_text, right);
+                    }
                 }
             // Unary operators hug their operand exactly as GNU — -x,
-            /// !x, ~x — no space intervening.
+            /// !x, ~x — no space intervening — with the operand
+            // parenthesizing whenever its binding is weaker than the unary
+            // level exactly as -(a/b) arranges.
             const UNARY: &[&str] = &["-", "+", "!", "~"];
             if UNARY.contains(&op_text.as_str()) && items.len() == 1 {
-                return format!("{}{}", op_text, deparse(heap, interner, items[0]));
+                let operand = deparse_operand(heap, interner, items[0], 11, false, true);
+                return format!("{}{}", op_text, operand);
             }
             if op_text == "(" {
                 return format!("({})", items.first().map(|v| deparse(heap, interner, *v)).unwrap_or_default());
