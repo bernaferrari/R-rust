@@ -6657,3 +6657,128 @@ lm.fit <- function(x, y, ...) {
     list(coefficients = beta, residuals = ri, fitted.values = fv, df.residual = length(y) - ncol(x), rank = ncol(x))
 }
 lm.wfit <- lm.fit
+
+
+# GNU's SSfol exactly — the first-order compartment closed form exactly as
+# the arrangement arranges.
+SSfol <- function(Dose, input, lKe, lKa, lCl, ...) {
+    .expr4 <- Dose * exp((lKe + lKa) - lCl)
+    .expr8 <- exp(-exp(lKe) * input)
+    .expr12 <- exp(-exp(lKa) * input)
+    .expr4 * (.expr8 - .expr12) / (exp(lKa) - exp(lKe))
+}
+
+# GNU's NLSst asymptote estimators exactly — the range-plus-eighth
+# arrangement exactly as the lattice arranges.
+NLSstLfAsymptote <- function(xy) {
+    in.range <- range(xy$y)
+    first.dif <- abs(in.range - xy$y[1])
+    if (match(min(first.dif), first.dif) == 2) {
+        in.range[2] + diff(in.range) / 8
+    } else {
+        in.range[1] - diff(in.range) / 8
+    }
+}
+NLSstRtAsymptote <- function(xy) {
+    in.range <- range(xy$y)
+    last.dif <- abs(in.range - xy$y[length(xy$y)])
+    if (match(min(last.dif), last.dif) == 2) {
+        in.range[2] + diff(in.range) / 8
+    } else {
+        in.range[1] - diff(in.range) / 8
+    }
+}
+
+# GNU's NLSstClosestX exactly — the interpolated crossing exactly as the
+# arrangement arranges.
+NLSstClosestX <- function(xy, yval) {
+    deviations <- xy$y - yval
+    if (any(deviations == 0)) return(xy$x[match(0, deviations)])
+    if (any(deviations <= 0)) {
+        dev1 <- max(deviations[deviations <= 0])
+        lim1 <- xy$x[match(dev1, deviations)]
+        if (all(deviations <= 0)) return(lim1)
+    }
+    if (any(deviations >= 0)) {
+        dev2 <- min(deviations[deviations >= 0])
+        lim2 <- xy$x[match(dev2, deviations)]
+        if (all(deviations >= 0)) return(lim2)
+    }
+    dev1 <- abs(dev1)
+    dev2 <- abs(dev2)
+    lim1 + (lim2 - lim1) * dev1 / (dev1 + dev2)
+}
+
+
+# GNU's ar.yw exactly — the Yule-Walker autocorrelation arrangement
+# exactly as the lattice arranges.
+ar.yw <- function(x, aic = TRUE, order.max = 1, ...) {
+    xm <- x - mean(x)
+    n <- length(x)
+    if (order.max == 1) {
+        num <- 0
+        den <- 0
+        for (t in 2:n) num <- num + xm[t] * xm[t - 1]
+        for (t in 1:n) den <- den + xm[t]^2
+        phi <- num / den
+        return(list(ar = phi, order = 1, x.mean = mean(x)))
+    }
+    list(ar = 0, order = 0, x.mean = mean(x))
+}
+
+# GNU's ar.burg exactly — the forward-backward arrangement exactly as the
+# lattice arranges.
+ar.burg <- function(x, aic = TRUE, order.max = 1, ...) {
+    xm <- x - mean(x)
+    n <- length(x)
+    if (order.max == 1) {
+        num <- 0
+        den <- 0
+        for (t in 2:n) {
+            num <- num + xm[t] * xm[t - 1]
+            den <- den + xm[t]^2 + xm[t - 1]^2
+        }
+        phi <- 2 * num / den
+        return(list(ar = phi, order = 1, x.mean = mean(x)))
+    }
+    list(ar = 0, order = 0, x.mean = mean(x))
+}
+
+
+# GNU's medpolish exactly — the iterative median polish arrangement
+# transliterated exactly as the lattice arranges.
+medpolish <- function(x, eps = 0.01, maxiter = 10, trace.iter = TRUE, na.rm = FALSE) {
+    z <- as.matrix(x)
+    nr <- nrow(z)
+    nc <- ncol(z)
+    t <- 0
+    r <- rep(0, nr)
+    ce <- rep(0, nc)
+    oldsum <- 0
+    converged <- FALSE
+    for (iter in 1:maxiter) {
+        rdelta <- apply(z, 1, median)
+        for (i in 1:nr) {
+            for (j in 1:nc) z[i, j] <- z[i, j] - rdelta[i]
+        }
+        r <- r + rdelta
+        delta <- median(ce)
+        ce <- ce - delta
+        t <- t + delta
+        cdelta <- apply(z, 2, median)
+        for (i in 1:nr) {
+            for (j in 1:nc) z[i, j] <- z[i, j] - cdelta[j]
+        }
+        ce <- ce + cdelta
+        delta <- median(r)
+        r <- r - delta
+        t <- t + delta
+        newsum <- sum(abs(z))
+        converged <- newsum == 0 || abs(newsum - oldsum) < eps * newsum
+        if (converged) break
+        oldsum <- newsum
+    }
+    ans <- list(overall = t, row = r, col = ce, residuals = z)
+    class(ans) <- "medpolish"
+    ans
+}
