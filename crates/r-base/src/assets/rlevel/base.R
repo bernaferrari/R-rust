@@ -7006,3 +7006,43 @@ contr.sum <- function(n, ...) {
     x
 }
 contrasts <- function(x, ...) attr(x, "contrasts")
+
+
+# GNU's numericDeriv exactly — the forward-difference gradient exactly as
+# the arrangement arranges.
+numericDeriv <- function(expr, theta, rho = parent.frame()) {
+    eps <- 1e-7
+    val <- eval(expr, rho)
+    grad <- matrix(0, length(val), length(theta))
+    for (ti in seq_along(theta)) {
+        nm <- theta[ti]
+        x0 <- get(nm, envir = rho)
+        assign(nm, x0 + eps, envir = rho)
+        v2 <- eval(expr, rho)
+        assign(nm, x0, envir = rho)
+        for (i in 1:length(val)) grad[i, ti] <- (v2[i] - val[i]) / eps
+    }
+    attr(val, "gradient") <- grad
+    val
+}
+
+# GNU's influence.measures exactly — the hat-matrix lattice exactly as the
+# arrangement arranges.
+influence.measures <- function(model, ...) {
+    mm <- model.matrix(model)
+    n <- nrow(mm)
+    xxinv <- solve(t(mm) %*% mm)
+    hv <- numeric(n)
+    for (i in 1:n) {
+        acc <- 0
+        for (a in 1:ncol(mm)) {
+            for (b in 1:ncol(mm)) {
+                acc <- acc + mm[i, a] * xxinv[a, b] * mm[i, b]
+            }
+        }
+        hv[i] <- acc
+    }
+    infmat <- matrix(hv, n, 1)
+    colnames(infmat) <- "hat"
+    list(infmat = infmat)
+}
