@@ -12710,8 +12710,12 @@ pub fn dollar_primitive(
     }
     let object = eval(heap, interner, parts[0], caller_env)?;
     let object = force_if_promise(heap, interner, object)?;
+    // GNU's exact rule — the name argument is never evaluated: symbols
+    // answer their name directly and string constants their value,
+    // anything else an error.
     let wanted = match heap.object(parts[1]) {
         Some(RObject::Symbol { name, .. }) => interner.symbol_name(*name).to_string(),
+        Some(RObject::String(x)) if x.len() == 1 => interner.string_text(x[0]).to_string(),
         _ => return Err(EvalError::TypeError("$ name must be a symbol").into()),
     };
     // Language objects extract through their argument pairlist tags
