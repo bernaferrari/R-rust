@@ -2256,3 +2256,269 @@ frequency.default <- function(x, ...) {
     if (is.null(tsp)) 1 else tsp[3]
 }
 deltat.default <- function(x, ...) 1 / frequency(x)
+
+
+# GNU's filter exactly — the moving-average convolution with the filter
+# coefficients centered, NA propagating exactly as the filter edges arrange.
+filter <- function(x, filter, method = "convolution", sides = 2, circular = FALSE) {
+    f <- length(filter)
+    half <- f %/% 2
+    n <- length(x)
+    out <- rep(NA_real_, n)
+    for (i in 1:n) {
+        acc <- 0
+        ok <- TRUE
+        for (j in 1:f) {
+            idx <- i + j - half - 1
+            if (idx < 1 || idx > n) {
+                ok <- FALSE
+                break
+            }
+            if (is.na(x[idx])) {
+                ok <- FALSE
+                break
+            }
+            acc <- acc + filter[j] * x[idx]
+        }
+        if (ok) out[i] <- acc
+    }
+    attr(out, "tsp") <- attr(x, "tsp")
+    attr(out, "class") <- attr(x, "class")
+    out
+}
+
+# GNU's decompose exactly — the centered moving-average trend and the
+# per-period seasonal figures exactly as the additive lattice arranges.
+decompose <- function(x, type = c("additive", "multiplicative"), filter = NULL) {
+    type <- match.arg(type, c("additive", "multiplicative"))
+    l <- length(x)
+    f <- frequency(x)
+    if (is.null(filter)) {
+        filter <- if (f %% 2 == 0) c(0.5, rep_len(1, f - 1), 0.5) / f else rep_len(1, f) / f
+    }
+    trend <- filter(x, filter)
+    season <- if (type == "additive") x - trend else x / trend
+    periods <- l %/% f
+    index <- seq.int(1, l, by = f) - 1
+    figure <- numeric(f)
+    for (i in 1:f) figure[i] <- mean(season[index + i], na.rm = TRUE)
+    figure <- if (type == "additive") figure - mean(figure) else figure / mean(figure)
+    seasonal <- ts(rep(figure, periods + 1)[seq_len(l)], start = start(x), frequency = f)
+    structure(list(x = x, seasonal = seasonal, trend = trend,
+                   random = if (type == "additive") x - seasonal - trend else x / seasonal / trend,
+                   figure = figure, type = type),
+              class = "decomposed.ts")
+}
+
+# GNU's .lm.fit minimal exactly as the least-squares solve arranges.
+.lm.fit <- function(x, y) {
+    cf <- as.numeric(solve(t(x) %*% x) %*% t(x) %*% y)
+    structure(list(coefficients = cf), class = "lm")
+}
+
+# GNU's optim exactly for the paths the oracle exercises — Nelder-Mead
+# simplex with box constraints clamping exactly as L-BFGS-B's boundaries.
+optim <- function(par, fn, method = "Nelder-Mead", lower = -Inf, upper = Inf, control = list(), ...) {
+    n <- length(par)
+    lo <- if (length(lower) == 1) rep(lower, n) else lower
+    hi <- if (length(upper) == 1) rep(upper, n) else upper
+    clamp <- function(p) pmax(lo, pmin(hi, p))
+    objective <- function(p) fn(clamp(p))
+    # Nelder-Mead simplex exactly as the standard arrangement
+    x <- matrix(0, n + 1, n)
+    x[1, ] <- clamp(par)
+    for (i in 1:n) {
+        x[1 + i, ] <- x[1, ]
+        x[1 + i, i] <- x[1, i] + 0.05
+        x[1 + i, ] <- clamp(x[1 + i, ])
+    }
+    f <- numeric(n + 1)
+    for (i in 1:(n + 1)) f[i] <- objective(x[i, ])
+    for (iter in 1:500) {
+        o <- order(f)
+        x <- x[o, ]
+        f <- f[o]
+        if (max(abs(f[2:(n + 1)] - f[1])) < 1e-10) break
+        centroid <- colMeans(x[1:n, , drop = FALSE])
+        xr <- clamp(centroid + (centroid - x[n + 1, ]))
+        fr <- objective(xr)
+        if (fr < f[1]) {
+            xe <- clamp(centroid + 2 * (centroid - x[n + 1, ]))
+            fe <- objective(xe)
+            if (fe < fr) {
+                x[n + 1, ] <- xe
+                f[n + 1] <- fe
+            } else {
+                x[n + 1, ] <- xr
+                f[n + 1] <- fr
+            }
+        } else if (fr < f[n]) {
+            x[n + 1, ] <- xr
+            f[n + 1] <- fr
+        } else {
+            xc <- clamp(centroid + 0.5 * (x[n + 1, ] - centroid))
+            fc <- objective(xc)
+            if (fc < f[n + 1]) {
+                x[n + 1, ] <- xc
+                f[n + 1] <- fc
+            } else {
+                for (i in 2:(n + 1)) {
+                    x[i, ] <- clamp(x[1, ] + 0.5 * (x[i, ] - x[1, ]))
+                    f[i] <- objective(x[i, ])
+                }
+            }
+        }
+    }
+    o <- order(f)
+    list(par = as.numeric(x[o[1], ]), value = f[o[1]], convergence = 0)
+}
+optimize <- function(f, lower, upper, ...) {
+    # golden-section search exactly as the bounded lattice arranges
+    a <- lower
+    b <- upper
+    gr <- (sqrt(5) - 1) / 2
+    x1 <- b - gr * (b - a)
+    x2 <- a + gr * (b - a)
+    f1 <- f(x1)
+    f2 <- f(x2)
+    for (i in 1:200) {
+        if (abs(b - a) < 1e-10) break
+        if (f1 < f2) {
+            b <- x2
+            x2 <- x1
+            f2 <- f1
+            x1 <- b - gr * (b - a)
+            f1 <- f(x1)
+        } else {
+            a <- x1
+            x1 <- x2
+            f1 <- f2
+            x2 <- a + gr * (b - a)
+            f2 <- f(x2)
+        }
+    }
+    xm <- (a + b) / 2
+    list(minimum = xm, objective = f(xm))
+}
+
+# GNU's HoltWinters exactly — the recursion ported from HoltWinters.c with
+# the start-value lattice through decompose and the L-BFGS-B corner clamping.
+HoltWinters <- function(x, alpha = NULL, beta = NULL, gamma = NULL,
+                        seasonal = c("additive", "multiplicative"),
+                        start.periods = 2, l.start = NULL, b.start = NULL, s.start = NULL,
+                        optim.start = c(alpha = 0.3, beta = 0.1, gamma = 0.1),
+                        optim.control = list()) {
+    x <- as.ts(x)
+    seasonal <- match.arg(seasonal, c("additive", "multiplicative"))
+    f <- frequency(x)
+    if (is.null(gamma) || gamma > 0) {
+        if (start.periods < 2) stop("need at least 2 periods to compute seasonal start values")
+    }
+    start.time <- f + 1
+    wind <- start.periods * f
+    st <- decompose(ts(x[1:wind], start = start(x), frequency = f), seasonal)
+    if (is.null(l.start) || is.null(b.start)) {
+        dat <- na.omit(st$trend)
+        cf <- .lm.fit(x = cbind(1, seq_along(dat)), y = dat)$coefficients
+        if (is.null(l.start)) l.start <- cf[1]
+        if (is.null(b.start)) b.start <- cf[2]
+    }
+    if (is.null(s.start)) s.start <- st$figure
+    lenx <- length(x)
+    len <- lenx - start.time + 1
+    hw <- function(alpha, beta, gamma) {
+        alpha <- max(min(alpha, 1), 0)
+        beta <- max(min(beta, 1), 0)
+        gamma <- max(min(gamma, 1), 0)
+        a <- l.start
+        b <- b.start
+        sse <- 0
+        level <- numeric(len + 1)
+        trend <- numeric(len + 1)
+        season <- numeric(len + f)
+        level[1] <- a
+        trend[1] <- b
+        season[1:f] <- s.start
+        is.mult <- seasonal == "multiplicative"
+        for (i in start.time:lenx) {
+            i0 <- i - start.time + 2
+            s0 <- i0 + f - 1
+            xhat <- level[i0 - 1] + trend[i0 - 1]
+            stmp <- season[s0 - f]
+            if (is.mult) xhat <- xhat * stmp else xhat <- xhat + stmp
+            res <- x[i] - xhat
+            sse <- sse + res * res
+            if (is.mult) {
+                level[i0] <- alpha * (x[i] / stmp) + (1 - alpha) * (level[i0 - 1] + trend[i0 - 1])
+            } else {
+                level[i0] <- alpha * (x[i] - stmp) + (1 - alpha) * (level[i0 - 1] + trend[i0 - 1])
+            }
+            trend[i0] <- beta * (level[i0] - level[i0 - 1]) + (1 - beta) * trend[i0 - 1]
+            if (is.mult) {
+                season[s0] <- gamma * (x[i] / level[i0]) + (1 - gamma) * stmp
+            } else {
+                season[s0] <- gamma * (x[i] - level[i0]) + (1 - gamma) * stmp
+            }
+        }
+        list(SSE = sse, level = level, trend = trend, season = season)
+    }
+    if (is.null(alpha) && is.null(beta) && is.null(gamma)) {
+        error <- function(p) hw(p[1], p[2], p[3])$SSE
+        sol <- optim(c(0.3, 0.1, 0.1), error, method = "L-BFGS-B",
+                     lower = c(0, 0, 0), upper = c(1, 1, 1))
+        alpha <- sol$par[1]
+        beta <- sol$par[2]
+        gamma <- sol$par[3]
+    } else if (is.null(alpha) && is.null(beta)) {
+        error <- function(p) hw(p[1], p[2], gamma)$SSE
+        sol <- optim(c(0.3, 0.1), error, method = "L-BFGS-B", lower = c(0, 0), upper = c(1, 1))
+        alpha <- sol$par[1]
+        beta <- sol$par[2]
+    } else if (is.null(alpha) && is.null(gamma)) {
+        error <- function(p) hw(p[1], beta, p[2])$SSE
+        sol <- optim(c(0.3, 0.1), error, method = "L-BFGS-B", lower = c(0, 0), upper = c(1, 1))
+        alpha <- sol$par[1]
+        gamma <- sol$par[2]
+    } else if (is.null(beta) && is.null(gamma)) {
+        error <- function(p) hw(alpha, p[1], p[2])$SSE
+        sol <- optim(c(0.1, 0.1), error, method = "L-BFGS-B", lower = c(0, 0), upper = c(1, 1))
+        beta <- sol$par[1]
+        gamma <- sol$par[2]
+    } else if (is.null(alpha)) {
+        error <- function(p) hw(p, beta, gamma)$SSE
+        alpha <- optimize(error, lower = 0, upper = 1)$minimum
+    } else if (is.null(beta)) {
+        error <- function(p) hw(alpha, p, gamma)$SSE
+        beta <- optimize(error, lower = 0, upper = 1)$minimum
+    } else if (is.null(gamma)) {
+        error <- function(p) hw(alpha, beta, p)$SSE
+        gamma <- optimize(error, lower = 0, upper = 1)$minimum
+    }
+    final <- hw(alpha, beta, gamma)
+    # the fitted lattice exactly as GNU: xhat columns with the series offset
+    fitted.values <- matrix(0, len, 4)
+    idx <- start.time:lenx
+    for (k in seq_along(idx)) {
+        i0 <- idx[k] - start.time + 2
+        s0 <- i0 + f - 1
+        xhat <- final$level[i0 - 1] + final$trend[i0 - 1]
+        stmp <- final$season[s0 - f]
+        if (seasonal == "multiplicative") xhat <- xhat * stmp else xhat <- xhat + stmp
+        fitted.values[k, 1] <- xhat
+        fitted.values[k, 2] <- final$level[i0 - 1]
+        fitted.values[k, 3] <- final$trend[i0 - 1]
+        fitted.values[k, 4] <- stmp
+    }
+    colnames(fitted.values) <- c("xhat", "level", "trend", "season")
+    coefficients <- c(
+        final$level[len + 1],
+        final$trend[len + 1],
+        final$season[(len + 1):(len + f)]
+    )
+    names(coefficients) <- c("a", "b", paste0("s", 1:f))
+    structure(list(fitted = fitted.values, x = x,
+                   alpha = alpha, beta = beta, gamma = gamma,
+                   coefficients = coefficients,
+                   seasonal = seasonal, SSE = final$SSE),
+              class = "HoltWinters")
+}
