@@ -5071,12 +5071,59 @@ pub fn call_primitive_inner(
             Ok(heap.alloc(RObject::Real(xs)))
         }
         DIAG => {
-            // diag(n) builds the n×n identity exactly as GNU's scalar form.
+            // GNU's three-form dispatch exactly: a matrix yields its
+            // diagonal extraction, a vector of length > 1 builds the
+            // diagonal matrix, and a scalar builds the identity.
             let operands = eval_args(heap, interner, args, caller_env, 1)?;
-            let n = first_real(heap, operands[0]).map_err(RSignal::from)? as usize;
+            let x = operands[0];
+            let dims: Vec<i32> = match get_attrib(heap, interner, x, "dim") {
+                Some(d) => match heap.object(d) {
+                    Some(RObject::Integer(v)) => v.clone(),
+                    Some(RObject::Real(v)) => v.iter().map(|&e| e as i32).collect(),
+                    _ => Vec::new(),
+                },
+                None => Vec::new(),
+            };
+            if dims.len() == 2 {
+                // extraction — the diagonal entries exactly as the
+                // min-dimension lattice arranges
+                let nr = dims[0] as usize;
+                let nc = dims[1] as usize;
+                let k = nr.min(nc);
+                let vals: Vec<f64> = match heap.object(x) {
+                    Some(RObject::Real(v)) => (0..k).map(|i| v[i + i * nr]).collect(),
+                    Some(RObject::Integer(v)) => (0..k).map(|i| v[i + i * nr] as f64).collect(),
+                    _ => Vec::new(),
+                };
+                return Ok(heap.alloc(RObject::Real(vals)));
+            }
+            let len = match heap.object(x) {
+                Some(RObject::Real(v)) => v.len(),
+                Some(RObject::Integer(v)) => v.len(),
+                Some(RObject::Logical(v)) => v.len(),
+                _ => 0,
+            };
+            if len == 1 {
+                let n = first_real(heap, x).map_err(RSignal::from)? as usize;
+                let mut out = vec![0.0f64; n * n];
+                for i in 0..n {
+                    out[i + i * n] = 1.0;
+                }
+                let result = heap.alloc(RObject::Real(out));
+                let dims = heap.alloc(RObject::Integer(vec![n as i32, n as i32]));
+                return copy_with_attrib(heap, interner, result, "dim", dims).map_err(RSignal::from);
+            }
+            // diagonal construction exactly as GNU's vector form
+            let vals: Vec<f64> = match heap.object(x) {
+                Some(RObject::Real(v)) => v.clone(),
+                Some(RObject::Integer(v)) => v.iter().map(|&e| e as f64).collect(),
+                Some(RObject::Logical(v)) => v.iter().map(|&e| e as f64).collect(),
+                _ => Vec::new(),
+            };
+            let n = vals.len();
             let mut out = vec![0.0f64; n * n];
-            for i in 0..n {
-                out[i + i * n] = 1.0;
+            for (i, v) in vals.iter().enumerate() {
+                out[i + i * n] = *v;
             }
             let result = heap.alloc(RObject::Real(out));
             let dims = heap.alloc(RObject::Integer(vec![n as i32, n as i32]));
@@ -7715,11 +7762,7 @@ pub fn arithmetic(
                         })
                         .collect();
                     let bare = heap.alloc(RObject::Integer(folded));
-                    if classed {
-                        Ok(propagate_attributes(heap, unary[0], unary[0], bare))
-                    } else {
-                        Ok(bare)
-                    }
+                    Ok(propagate_attributes(heap, unary[0], unary[0], bare))
                 }
                 Numeric::Real(values) => {
                     let folded = values
@@ -7727,11 +7770,7 @@ pub fn arithmetic(
                         .map(|v| if op == ADD { v } else { -v })
                         .collect();
                     let bare = heap.alloc(RObject::Real(folded));
-                    if classed {
-                        Ok(propagate_attributes(heap, unary[0], unary[0], bare))
-                    } else {
-                        Ok(bare)
-                    }
+                    Ok(propagate_attributes(heap, unary[0], unary[0], bare))
                 }
             };
         }

@@ -2746,3 +2746,303 @@ mantelhaen.test <- function(x, correct = TRUE, alternative = c("two.sided", "les
                    method = METHOD),
               class = "htest")
 }
+
+
+# GNU's acf minimal exactly as the autocorrelation lattice arranges —
+# demeaned cross-products normalized by the total sum of squares.
+acf <- function(x, lag.max = 1, plot = FALSE, na.action = NULL, ...) {
+    n <- length(x)
+    xbar <- mean(x)
+    dev <- x - xbar
+    denom <- sum(dev^2)
+    vals <- numeric(lag.max + 1)
+    vals[1] <- 1
+    for (k in 1:lag.max) {
+        acc <- 0
+        for (t in 1:(n - k)) acc <- acc + dev[t] * dev[t + k]
+        vals[k + 1] <- acc / denom
+    }
+    structure(list(acf = vals, lag = 0:lag.max, n.used = n), class = "acf")
+}
+
+# GNU's Box.test exactly — the portmanteau statistic over acf values.
+Box.test <- function(x, lag = 1, type = c("Box-Pierce", "Ljung-Box"), fitdf = 0) {
+    type <- match.arg(type, c("Box-Pierce", "Ljung-Box"))
+    cor <- acf(x, lag.max = lag, plot = FALSE)
+    n <- sum(!is.na(x))
+    PARAMETER <- lag - fitdf
+    obs <- cor$acf[2:(lag + 1)]
+    if (type == "Box-Pierce") {
+        METHOD <- "Box-Pierce test"
+        STATISTIC <- n * sum(obs^2)
+    } else {
+        METHOD <- "Box-Ljung test"
+        STATISTIC <- n * (n + 2) * sum(1 / seq.int(n - 1, n - lag) * obs^2)
+    }
+    PVAL <- 1 - pchisq(STATISTIC, PARAMETER)
+    structure(list(statistic = structure(STATISTIC, names = "X-squared"),
+                   parameter = structure(PARAMETER, names = "df"),
+                   p.value = PVAL,
+                   method = METHOD),
+              class = "htest")
+}
+
+# GNU's poisson.test exactly for one sample — the exact Poisson tail.
+poisson.test <- function(x, T = 1, r = 1, alternative = c("two.sided", "less", "greater"), conf.level = 0.95) {
+    alternative <- match.arg(alternative, c("two.sided", "less", "greater"))
+    m <- r * T
+    PVAL <- switch(alternative,
+        less = ppois(x, m),
+        greater = ppois(x - 1, m, lower.tail = FALSE),
+        two.sided = min(1, 2 * min(ppois(x, m), ppois(x - 1, m, lower.tail = FALSE))))
+    ESTIMATE <- x / T
+    structure(list(statistic = structure(x, names = "count"),
+                   parameter = structure(T, names = "time base"),
+                   p.value = PVAL,
+                   estimate = structure(ESTIMATE, names = "event rate"),
+                   method = "Exact Poisson test"),
+              class = "htest")
+}
+
+# GNU's prop.trend.test exactly — the weighted regression sum-of-squares
+# for the score term with inverse-variance weights n/(p(1-p)) exactly as
+# the anova of the weighted lm arranges.
+prop.trend.test <- function(x, n, score = seq_along(x)) {
+    p <- sum(x) / sum(n)
+    w <- n / p / (1 - p)
+    freq <- x / n
+    # weighted simple linear regression of freq on score: the regression
+    # sum of squares exactly as the weighted anova arranges
+    sw <- sum(w)
+    xbar <- sum(w * score) / sw
+    ybar <- sum(w * freq) / sw
+    sxy <- sum(w * (score - xbar) * (freq - ybar))
+    sxx <- sum(w * (score - xbar)^2)
+    STATISTIC <- sxy^2 / sxx
+    PVAL <- pchisq(STATISTIC, 1, lower.tail = FALSE)
+    structure(list(statistic = structure(STATISTIC, names = "X-squared"),
+                   parameter = structure(1, names = "df"),
+                   p.value = PVAL,
+                   method = "Chi-squared Test for Trend in Proportions"),
+              class = "htest")
+}
+
+
+# GNU's oneway.test exactly — the classic ANOVA F for equal variances and
+# Welch's weighted statistic with the correction lattice for unequal.
+oneway.test <- function(x, ...) UseMethod("oneway.test")
+oneway.test.formula <- function(formula, data, subset, na.action, var.equal = FALSE, ...) {
+    fenv <- attr(formula, ".Environment")
+    y <- eval(formula[[2]], fenv)
+    g <- factor(eval(formula[[3]], fenv))
+    k <- length(unique(g))
+    n.i <- tapply(y, g, length)
+    m.i <- tapply(y, g, mean)
+    v.i <- tapply(y, g, var)
+    w.i <- n.i / v.i
+    sum.w.i <- sum(w.i)
+    tmp <- sum((1 - w.i / sum.w.i)^2 / (n.i - 1)) / (k^2 - 1)
+    METHOD <- "One-way analysis of means"
+    if (var.equal) {
+        n <- sum(n.i)
+        STATISTIC <- ((sum(n.i * (m.i - mean(y))^2) / (k - 1)) /
+                      (sum((n.i - 1) * v.i) / (n - k)))
+        PARAMETER <- c(k - 1, n - k)
+        PVAL <- pf(STATISTIC, k - 1, n - k, lower.tail = FALSE)
+    } else {
+        m <- sum(w.i * m.i) / sum.w.i
+        STATISTIC <- sum(w.i * (m.i - m)^2) /
+            ((k - 1) * (1 + 2 * (k - 2) * tmp))
+        PARAMETER <- c(k - 1, 1 / (3 * tmp))
+        PVAL <- pf(STATISTIC, k - 1, 1 / (3 * tmp), lower.tail = FALSE)
+        METHOD <- paste(METHOD, "(not assuming equal variances)")
+    }
+    structure(list(statistic = structure(STATISTIC, names = "F"),
+                   parameter = structure(PARAMETER, names = c("num df", "denom df")),
+                   p.value = PVAL,
+                   method = METHOD),
+              class = "htest")
+}
+
+
+# GNU's mauchly.test exactly — the sphericity statistic over the contrast
+# lattice. The statistic is invariant under the orthonormal basis of the
+# centering space exactly as det and trace arrange, so the Helmert
+# contrasts stand in for Thin.row(Proj(M)-Proj(X)) on the default path.
+mauchly.test <- function(object, ...) UseMethod("mauchly.test")
+mauchly.test.SSD <- function(object, ...) {
+    SSDm <- object$SSD
+    p <- ncol(SSDm)
+    n <- object$df
+    # Helmert contrasts exactly — orthonormal rows spanning the space
+    # orthogonal to the intercept
+    pp <- p - 1
+    T <- matrix(0, pp, p)
+    for (i in 1:pp) {
+        d <- sqrt(i * (i + 1))
+        for (j in 1:i) T[i, j] <- 1 / d
+        T[i, i + 1] <- -i / d
+    }
+    B <- T %*% SSDm %*% t(T)
+    U <- B
+    logW <- log(det(U)) - pp * log(sum(diag(U)) / pp)
+    rho <- 1 - (2 * pp^2 + pp + 2) / (6 * pp * n)
+    w2 <- (pp + 2) * (pp - 1) * (pp - 2) * (2 * pp^3 + 6 * pp^2 + 3 * p + 2) / (288 * (n * pp * rho)^2)
+    z <- -n * rho * logW
+    f <- pp * (pp + 1) / 2 - 1
+    Pr1 <- pchisq(z, f, lower.tail = FALSE)
+    Pr2 <- pchisq(z, f + 4, lower.tail = FALSE)
+    pval <- Pr1 + w2 * (Pr2 - Pr1)
+    structure(list(statistic = structure(exp(logW), names = "W"),
+                   p.value = pval,
+                   method = "Mauchly's test of sphericity"),
+              class = "htest")
+}
+
+
+# determinant for small square matrices — Gaussian elimination with pivot
+# discipline exactly as the product-of-pivots arranges
+det <- function(x, ...) {
+    n <- nrow(x)
+    m <- ncol(x)
+    if (n != m) stop("'x' must be a square matrix")
+    a <- matrix(as.numeric(x), n, m)
+    sign <- 1
+    result <- 1
+    for (col in 1:n) {
+        pivot <- 0
+        prow <- col
+        for (row in col:n) {
+            if (abs(a[row, col]) > pivot) {
+                pivot <- abs(a[row, col])
+                prow <- row
+            }
+        }
+        if (pivot == 0) return(0)
+        if (prow != col) {
+            tmp <- a[prow, ]
+            a[prow, ] <- a[col, ]
+            a[col, ] <- tmp
+            sign <- -sign
+        }
+        result <- result * a[col, col]
+        for (row in (col + 1):n) {
+            if (row <= n) {
+                factor <- a[row, col] / a[col, col]
+                a[row, ] <- a[row, ] - factor * a[col, ]
+            }
+        }
+    }
+    sign * result
+}
+
+
+# GNU's PP.test exactly — the Phillips-Perron regression lattice with the
+# long-run variance correction and the critical-value interpolation.
+PP.test <- function(x, lshort = TRUE) {
+    z <- embed(x, 2)
+    yt <- z[, 1]
+    yt1 <- z[, 2]
+    n <- length(yt)
+    u <- (1:n) - n / 2
+    # OLS of yt on (1, u, yt1) exactly as lm arranges — coefficients and
+    # standard errors through the X'X inverse lattice
+    X <- cbind(rep(1, n), u, yt1)
+    XtX <- t(X) %*% X
+    XtXi <- solve(XtX)
+    cf <- XtXi %*% t(X) %*% yt
+    fittedv <- X %*% cf
+    residu <- yt - fittedv
+    sigma2 <- sum(residu^2) / (n - 3)
+    se <- sqrt(diag(XtXi) * sigma2)
+    coef1 <- cf[3]
+    se1 <- se[3]
+    tstat <- (coef1 - 1) / se1
+    ures <- residu
+    ssqru <- sum(ures^2) / n
+    l <- if (lshort) trunc(4 * (n / 100)^0.25) else trunc(12 * (n / 100)^0.25)
+    # pp_sum exactly — the Bartlett-weighted autocovariance correction
+    acc <- 0
+    for (j in 1:l) {
+        w <- 1 - j / (l + 1)
+        cv <- 0
+        for (t in (j + 1):n) cv <- cv + ures[t] * ures[t - j]
+        acc <- acc + 2 * w * cv / n
+    }
+    ssqrtl <- ssqru + acc
+    n2 <- n^2
+    trm1 <- n2 * (n2 - 1) * sum(yt1^2) / 12
+    trm2 <- n * sum(yt1 * (1:n))^2
+    trm3 <- n * (n + 1) * sum(yt1 * (1:n)) * sum(yt1)
+    trm4 <- (n * (n + 1) * (2 * n + 1) * sum(yt1)^2) / 6
+    Dx <- trm1 - trm2 + trm3 - trm4
+    STAT <- sqrt(ssqru) / sqrt(ssqrtl) * tstat - (n^3) / (4 * sqrt(3) * sqrt(Dx) * sqrt(ssqrtl)) * (ssqrtl - ssqru)
+    table <- -cbind(c(4.38,4.15,4.04,3.99,3.98,3.96),
+                   c(3.95,3.80,3.73,3.69,3.68,3.66),
+                   c(3.60,3.50,3.45,3.43,3.42,3.41),
+                   c(3.24,3.18,3.15,3.13,3.13,3.12),
+                   c(1.14,1.19,1.22,1.23,1.24,1.25),
+                   c(0.80,0.87,0.90,0.92,0.93,0.94),
+                   c(0.50,0.58,0.62,0.64,0.65,0.66),
+                   c(0.15,0.24,0.28,0.31,0.32,0.33))
+    tablen <- 8
+    tableT <- c(25,50,100,250,500,100000)
+    tablep <- c(0.01,0.025,0.05,0.10,0.90,0.95,0.975,0.99)
+    tableipl <- numeric(tablen)
+    for (i in 1:tablen) {
+        tableipl[i] <- approx(tableT, table[, i], n, rule = 2)$y
+    }
+    PVAL <- approx(tableipl, tablep, STAT, rule = 2)$y
+    PARAMETER <- l
+    structure(list(statistic = structure(STAT, names = "Dickey-Fuller"),
+                   parameter = structure(PARAMETER, names = "Truncation lag parameter"),
+                   p.value = PVAL,
+                   method = "Phillips-Perron Unit Root Test"),
+              class = "htest")
+}
+
+
+# GNU's approx exactly for linear interpolation — the piecewise lattice
+# with rule 2 extending boundary values exactly as the edges arrange.
+approx <- function(x, y, xout, rule = 1, ...) {
+    n <- length(x)
+    nx <- length(xout)
+    yout <- numeric(nx)
+    for (i in 1:nx) {
+        xv <- xout[i]
+        if (xv < x[1]) {
+            yout[i] <- if (rule == 2) y[1] else NA
+        } else if (xv > x[n]) {
+            yout[i] <- if (rule == 2) y[n] else NA
+        } else {
+            j <- 1
+            for (k in 1:(n - 1)) {
+                if (xv >= x[k] && xv <= x[k + 1]) {
+                    j <- k
+                    break
+                }
+            }
+            if (x[j + 1] == x[j]) {
+                yout[i] <- y[j]
+            } else {
+                yout[i] <- y[j] + (y[j + 1] - y[j]) * (xv - x[j]) / (x[j + 1] - x[j])
+            }
+        }
+    }
+    list(x = xout, y = yout)
+}
+
+
+# GNU's embed exactly — the lagged matrix lattice where column j holds x
+# shifted by j-1 exactly as the embedding dimension arranges.
+embed <- function(x, dimension) {
+    n <- length(x)
+    m <- n - dimension + 1
+    out <- matrix(0, m, dimension)
+    for (j in 1:dimension) {
+        for (i in 1:m) {
+            out[i, j] <- x[i + dimension - j]
+        }
+    }
+    out
+}
