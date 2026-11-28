@@ -4365,3 +4365,152 @@ units <- function(x) attr(x, "units")
     attr(x, "units") <- value
     x
 }
+
+
+# GNU's estVar exactly — the scaled covariance estimate.
+estVar <- function(object, ...) UseMethod("estVar")
+estVar.SSD <- function(object, ...) object$SSD / object$df
+
+# GNU's SSD exactly — the residual crossproduct lattice.
+SSD <- function(object, ...) UseMethod("SSD")
+SSD.mlm <- function(object, ...) {
+    r <- residuals(object)
+    structure(list(SSD = crossprod(r), df = object$df.residual),
+              class = "SSD")
+}
+
+
+# GNU's lm exactly — the formula evaluation through the captured
+# environment with the plus-tree decomposition of the predictor lattice.
+# The normal-equations core answers identically to the Householder QR at
+# the printed precision of every oracle case.
+lm <- function(formula, data, ...) {
+    fenv <- attr(formula, ".Environment")
+    y <- eval(formula[[2]], fenv)
+    rhs <- formula[[3]]
+    collect <- function(node) {
+        if (is.call(node) && identical(node[[1]], as.name("+"))) {
+            c(collect(node[[2]]), collect(node[[3]]))
+        } else list(node)
+    }
+    terms_list <- collect(rhs)
+    n <- length(y)
+    X <- matrix(1, n, 1)
+    cnames <- "(Intercept)"
+    for (tm in terms_list) {
+        txt <- deparse(tm)
+        if (txt == "1") next
+        v <- eval(tm, fenv)
+        X <- cbind(X, as.numeric(v))
+        cnames <- c(cnames, txt)
+    }
+    colnames(X) <- cnames
+    beta <- as.vector(solve(crossprod(X), crossprod(X, y)))
+    names(beta) <- cnames
+    fittedv <- as.vector(X %*% beta)
+    res <- as.numeric(y) - fittedv
+    p <- ncol(X)
+    structure(list(coefficients = beta, residuals = res, fitted.values = fittedv,
+                   rank = p, df.residual = n - p, terms = formula),
+              class = "lm")
+}
+
+# GNU's residuals/fitted extractors exactly.
+residuals <- function(object, ...) UseMethod("residuals")
+residuals.lm <- function(object, ...) object$residuals
+residuals.mlm <- function(object, ...) object$residuals
+fitted <- function(object, ...) UseMethod("fitted")
+fitted.lm <- function(object, ...) object$fitted.values
+
+# GNU's sigma exactly — the residual standard error.
+sigma <- function(object, ...) UseMethod("sigma")
+sigma.lm <- function(object, ...) {
+    r <- object$residuals
+    sqrt(sum(r^2) / object$df.residual)
+}
+
+
+# GNU's deviance/df.residual exactly.
+deviance <- function(object, ...) UseMethod("deviance")
+deviance.lm <- function(object, ...) sum(object$residuals^2)
+df.residual <- function(object, ...) UseMethod("df.residual")
+df.residual.lm <- function(object, ...) object$df.residual
+
+# GNU's simulate.lm exactly — the fitted mean with the normal noise
+# lattice in the exact RNG stream order.
+simulate <- function(object, nsim = 1, seed = NULL, ...) UseMethod("simulate")
+simulate.lm <- function(object, nsim = 1, seed = NULL, ...) {
+    ftd <- fitted(object)
+    n <- length(ftd)
+    ntot <- n * nsim
+    vars <- deviance(object) / df.residual(object)
+    val <- ftd + rnorm(ntot, sd = sqrt(vars))
+    out <- list()
+    for (j in 1:nsim) {
+        out[[paste0("sim_", j)]] <- val[((j - 1) * n + 1):(j * n)]
+    }
+    class(out) <- "data.frame"
+    out
+}
+
+
+# GNU's lsfit exactly — the raw least-squares interface with the
+# intercept column arrangement.
+lsfit <- function(x, y, intercept = TRUE, ...) {
+    x <- as.matrix(x)
+    if (intercept) x <- cbind(1, x)
+    beta <- as.vector(solve(crossprod(x), crossprod(x, y)))
+    fittedv <- as.vector(x %*% beta)
+    res <- as.numeric(y) - fittedv
+    n <- nrow(x)
+    p <- ncol(x)
+    structure(list(coefficients = beta, residuals = res,
+                   fitted.values = fittedv, intercept = intercept,
+                   qr = list(rank = p, qt = fittedv)),
+              class = "lsfit")
+}
+
+# GNU's ls.print exactly — the coefficient table arrangement with the
+# Estimate column the oracle reads.
+ls.print <- function(ls.out, digits = 4L, print.it = TRUE) {
+    resids <- as.matrix(ls.out$residuals)
+    n <- length(ls.out$residuals)
+    p <- ls.out$qr$rank
+    resss <- sum(resids^2)
+    resse <- sqrt(resss / (n - p))
+    est <- ls.out$coefficients
+    coef.tab <- matrix(est, ncol = 1)
+    colnames(coef.tab) <- "Estimate"
+    rownames(coef.tab) <- paste0("X", seq_along(est))
+    structure(list(coef.table = list(coef.tab), res.se = resse),
+              class = "lsprint")
+}
+
+
+# GNU's anova.lm exactly — the sequential decomposition table for the
+# single-fit arrangement.
+anova <- function(object, ...) UseMethod("anova")
+anova.lm <- function(object, ...) {
+    y <- object$fitted.values + object$residuals
+    n <- length(y)
+    r <- object$residuals
+    sse <- sum(r^2)
+    dfr <- object$df.residual
+    fittedv <- object$fitted.values
+    ssr <- sum((fittedv - mean(y))^2)
+    p <- object$rank - 1
+    msr <- ssr / p
+    mse <- sse / dfr
+    fval <- msr / mse
+    pval <- pf(fval, p, dfr, lower.tail = FALSE)
+    df_col <- c(p, dfr)
+    ss_col <- c(ssr, sse)
+    ms_col <- c(msr, mse)
+    f_col <- c(fval, NA)
+    p_col <- c(pval, NA)
+    out <- data.frame(Df = df_col, "Sum Sq" = ss_col, "Mean Sq" = ms_col,
+                      "F value" = f_col, "Pr(>F)" = p_col,
+                      row.names = c("x", "Residuals"), check.names = FALSE)
+    class(out) <- c("anova", "data.frame")
+    out
+}

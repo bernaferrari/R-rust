@@ -523,10 +523,14 @@ fn apply_closure(
     // Exact-name matching across all non-dots formals first.
     let mut used_args = vec![false; arg_list.len()];
     let mut bindings: Vec<(SymId, ValueId)> = Vec::new();
-    let mut pre_unmatched: Vec<(SymId, ValueId)> = Vec::new();
-    let mut remaining: Vec<(SymId, ValueId)> = Vec::new();
+    let mut pre_unmatched: Vec<(usize, SymId, ValueId)> = Vec::new();
+    let mut remaining: Vec<(usize, SymId, ValueId)> = Vec::new();
 
-    for (sym, default) in &pre_formals {
+    // GNU's frame arrangement binds every formal in declaration order
+    // regardless of how it was matched — the order key follows the
+    // formal position so UseMethod's first-formal read answers correctly.
+    let mut ordered: Vec<(usize, SymId, ValueId, bool)> = Vec::new();
+    for (fpos, (sym, default)) in pre_formals.iter().enumerate() {
         let named = arg_list
             .iter()
             .enumerate()
@@ -534,12 +538,13 @@ fn apply_closure(
             .map(|(index, (_, expr))| (index, expr));
         if let Some((index, expr)) = named {
             used_args[index] = true;
-            bindings.push((*sym, *expr));
+            ordered.push((fpos, *sym, *expr, true));
         } else {
-            pre_unmatched.push((*sym, *default));
+            pre_unmatched.push((fpos, *sym, *default));
         }
     }
-    for (sym, default) in &post_formals {
+    for (ppos, (sym, default)) in post_formals.iter().enumerate() {
+        let fpos = pre_formals.len() + 1 + ppos;
         let named = arg_list
             .iter()
             .enumerate()
@@ -547,9 +552,9 @@ fn apply_closure(
             .map(|(index, (_, expr))| (index, expr));
         if let Some((index, expr)) = named {
             used_args[index] = true;
-            bindings.push((*sym, *expr));
+            ordered.push((fpos, *sym, *expr, true));
         } else {
-            remaining.push((*sym, *default));
+            remaining.push((fpos, *sym, *default));
         }
     }
 
@@ -561,37 +566,45 @@ fn apply_closure(
         .map(|(index, (_, expr))| (index, *expr))
         .collect();
     let mut positional = positional.into_iter();
-    for (sym, default) in pre_unmatched {
+    for (fpos, sym, default) in pre_unmatched {
         if let Some((index, expr)) = positional.next() {
             used_args[index] = true;
-            bindings.push((sym, expr));
+            ordered.push((fpos, sym, expr, true));
         } else {
-            remaining.push((sym, default));
+            remaining.push((fpos, sym, default));
         }
     }
+    // merge supplied and defaulted formals in declaration order exactly
+    // as GNU's frame arranges
+    for (fpos, sym, default) in &remaining {
+        ordered.push((*fpos, *sym, *default, false));
+    }
+    ordered.sort_by_key(|(fpos, _, _, _)| *fpos);
+    let _ = bindings;
 
     // Bind everything: supplied arguments become promises in the caller's
     // environment; defaults become promises in the application frame (GNU
     // evaluates defaults in the closure's own frame).
-    for (sym, expr) in bindings {
-        let promise = new_promise(heap, expr, caller_env);
-        env::define(heap, frame, sym, promise).map_err(|_| RSignal::Error(EvalError::UnsupportedForm("frame define")))?;
-    }
-    for (sym, default) in remaining {
-        // GNU's exact distinction: only the missing sentinel marks a
-        // defaultless formal — the NULL literal is a genuine default
-        // expression, bound as a promise evaluating to NIL exactly as
-        // function(x, scale = NULL) reads scale back as NULL.
-        // The missingness provenance records here exactly as GNU — an
-        // unsupplied formal answers TRUE to missing() regardless of its
-        // default promise.
-        heap.missing_formals.insert((frame, sym));
-        let binding = if default == ValueId::MISSING {
-            ValueId::MISSING
+    for (_, sym, expr, supplied) in ordered {
+        if supplied {
+            let promise = new_promise(heap, expr, caller_env);
+            env::define(heap, frame, sym, promise).map_err(|_| RSignal::Error(EvalError::UnsupportedForm("frame define")))?;
         } else {
-            new_promise(heap, default, frame)
-        };
-        env::define(heap, frame, sym, binding).map_err(|_| RSignal::Error(EvalError::UnsupportedForm("frame define")))?;
+            // GNU's exact distinction: only the missing sentinel marks a
+            // defaultless formal — the NULL literal is a genuine default
+            // expression, bound as a promise evaluating to NIL exactly as
+            // function(x, scale = NULL) reads scale back as NULL.
+            // The missingness provenance records here exactly as GNU — an
+            // unsupplied formal answers TRUE to missing() regardless of its
+            // default promise.
+            heap.missing_formals.insert((frame, sym));
+            let binding = if expr == ValueId::MISSING {
+                ValueId::MISSING
+            } else {
+                new_promise(heap, expr, frame)
+            };
+            env::define(heap, frame, sym, binding).map_err(|_| RSignal::Error(EvalError::UnsupportedForm("frame define")))?;
+        }
     }
 
     // Dots capture: every argument matching left unconsumed joins the
