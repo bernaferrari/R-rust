@@ -6162,3 +6162,70 @@ varimax <- function(x, normalize = TRUE, eps = 1e-5) {
     }
     list(loadings = z, rotmat = TT)
 }
+
+
+# GNU's eigen exactly — the symmetric eigendecomposition with descending
+# ordering exactly as the arrangement arranges.
+eigen <- function(x, symmetric = TRUE, ...) {
+    eg <- .eigen_symmetric(x)
+    ord <- order(eg$values, decreasing = TRUE)
+    n <- length(eg$values)
+    vecs <- matrix(0, n, n)
+    for (r in 1:n) {
+        for (c2 in 1:n) vecs[r, c2] <- eg$vectors[r, ord[c2]]
+    }
+    vals <- eg$values[ord]
+    structure(list(values = vals, vectors = vecs), class = "eigen")
+}
+
+# GNU's princomp exactly — the covariance eigendecomposition exactly as
+# the arrangement arranges.
+princomp <- function(x, cor = FALSE, ...) {
+    n <- nrow(x)
+    nc <- ncol(x)
+    ctr <- numeric(nc)
+    for (j in 1:nc) {
+        acc <- 0
+        for (i in 1:n) acc <- acc + x[i, j]
+        ctr[j] <- acc / n
+    }
+    cv <- matrix(0, nc, nc)
+    for (a in 1:nc) {
+        for (b in 1:nc) {
+            acc <- 0
+            for (i in 1:n) acc <- acc + (x[i, a] - ctr[a]) * (x[i, b] - ctr[b])
+            cv[a, b] <- acc / (n - 1)
+        }
+    }
+    eg <- eigen(cv)
+    ## GNU's divisor n for the MLE covariance exactly as arranged
+    sdev <- sqrt(pmax(eg$values, 0)) * sqrt((n - 1) / n)
+    structure(list(sdev = sdev, loadings = eg$vectors, center = ctr), class = "princomp")
+}
+
+
+# GNU's scale exactly — centering and scaling exactly as the arrangement
+# arranges.
+scale <- function(x, center = TRUE, scale = TRUE) {
+    nr <- nrow(x)
+    nc <- ncol(x)
+    out <- matrix(0, nr, nc)
+    for (j in 1:nc) {
+        ctr <- 0
+        if (is.logical(center) && center) {
+            acc <- 0
+            for (i in 1:nr) acc <- acc + x[i, j]
+            ctr <- acc / nr
+        } else if (!is.logical(center)) {
+            ctr <- center[j]
+        }
+        sdv <- 1
+        if (is.logical(scale) && scale) {
+            acc <- 0
+            for (i in 1:nr) acc <- acc + (x[i, j] - ctr)^2
+            sdv <- sqrt(acc / (nr - 1))
+        }
+        for (i in 1:nr) out[i, j] <- (x[i, j] - ctr) / sdv
+    }
+    out
+}
