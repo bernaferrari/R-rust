@@ -3047,17 +3047,11 @@ mauchly.test.SSD <- function(object, ...) {
     SSDm <- object$SSD
     p <- ncol(SSDm)
     n <- object$df
-    # Helmert contrasts exactly — orthonormal rows spanning the space
-    # orthogonal to the intercept
-    pp <- p - 1
-    T <- matrix(0, pp, p)
-    for (i in 1:pp) {
-        d <- sqrt(i * (i + 1))
-        for (j in 1:i) T[i, j] <- 1 / d
-        T[i, i + 1] <- -i / d
-    }
-    B <- T %*% SSDm %*% t(T)
-    U <- B
+    # the default transformation exactly as GNU arranges — T is the full
+    # identity since M spans the complete space, so U is the SSD itself
+    # against the identity Sigma
+    pp <- p
+    U <- SSDm
     logW <- log(det(U)) - pp * log(sum(diag(U)) / pp)
     rho <- 1 - (2 * pp^2 + pp + 2) / (6 * pp * n)
     w2 <- (pp + 2) * (pp - 1) * (pp - 2) * (2 * pp^3 + 6 * pp^2 + 3 * p + 2) / (288 * (n * pp * rho)^2)
