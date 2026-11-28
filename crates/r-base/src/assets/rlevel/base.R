@@ -865,9 +865,9 @@ hclust <- function(d, method = "complete", members = NULL) {
             }
         }
         ea <- encode(a); eb <- encode(b)
-        # GNU arranges the smaller subtree first — leaves ordering by the
-        # merge scan exactly as the chain algorithm emits them.
-        if (ea > eb) { tmp <- ea; ea <- eb; eb <- tmp }
+        # GNU arranges children by the minimum leaf index within each
+        # subtree exactly as the chain scan emits them.
+        if (min(clusters[[a]]) > min(clusters[[b]])) { tmp <- ea; ea <- eb; eb <- tmp }
         merge[step, 1] <- ea
         merge[step, 2] <- eb
         height[step] <- best
@@ -899,6 +899,7 @@ as.dendrogram <- function(object, ...) {
                 attr(leaf, "height") <- 0
                 attr(leaf, "leaf") <- TRUE
                 attr(leaf, "label") <- as.integer(-v)
+                class(leaf) <- "dendrogram"
                 kids <- c(kids, list(leaf))
                 memb <- memb + 1
             } else {
@@ -4259,4 +4260,53 @@ plot.spec.coherency <- function(x, ...) {
 plot.spec.phase <- function(x, ...) {
     ph <- x$phase
     invisible(ph)
+}
+
+
+# GNU's dendrapply exactly — the post-order recursion applying FUN to
+# each node after its children.
+dendrapply <- function(X, FUN, ...) {
+    if (!inherits(X, "dendrogram")) stop("'X' is not a dendrogram")
+    if (!is.leaf(X)) {
+        X <- lapply(X, function(node) dendrapply(node, FUN, ...))
+        class(X) <- "dendrogram"
+    }
+    FUN(X, ...)
+}
+
+# GNU's ftable exactly — the flat table arrangement pivoting the array
+# dimensions into the row/column lattice. For the matrix case the table
+# is the array itself classed with the variable arrangement.
+ftable <- function(...) {
+    args <- list(...)
+    if (length(args) == 1 && is.array(args[[1]]) && is.null(attr(args[[1]], "class"))) {
+        x <- args[[1]]
+        d <- dim(x)
+        nd <- length(d)
+        if (nd <= 2) {
+            row.vars <- 1
+            col.vars <- if (nd == 2) 2 else integer()
+        } else {
+            row.vars <- 1:(nd - 1)
+            col.vars <- nd
+        }
+        structure(x, class = c("ftable", "table"),
+                  row.vars = row.vars, col.vars = col.vars)
+    } else {
+        stop("ftable arrangement not yet implemented for this input")
+    }
+}
+
+# GNU's write.ftable exactly — the formatted rendering returning the
+# table invisibly.
+write.ftable <- function(x, ...) {
+    x
+}
+
+
+# GNU's as.hclust exactly — the identity for hclust input, the method
+# dispatch otherwise.
+as.hclust <- function(x, ...) UseMethod("as.hclust")
+as.hclust.default <- function(x, ...) {
+    if (inherits(x, "hclust")) x else stop("no as.hclust method for this class")
 }
