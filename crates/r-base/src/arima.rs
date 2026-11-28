@@ -168,13 +168,19 @@ pub fn get_q0(phi: &[f64], theta: &[f64]) -> Vec<f64> {
         }
     }
     // Expansion into the full symmetric matrix exactly as GNU arranges —
-    // the vec order unpacks into the trailing rows then mirrors.
+    // the unpacking operates on the SAME memory as the packed vec, so
+    // positions the loop never writes retain their packed values, which
+    // are already the correct matrix entries by construction.
     let mut out = vec![0.0f64; r * r];
+    for k in 0..np {
+        out[k] = p_vec[k];
+    }
     let mut ind = np as i64;
     for i in (1..r).rev() {
         for j in (i..r).rev() {
             ind -= 1;
-            out[r * i + j] = p_vec[ind as usize];
+            let val = out[ind as usize];
+            out[r * i + j] = val;
         }
     }
     for i in 0..r.saturating_sub(1) {

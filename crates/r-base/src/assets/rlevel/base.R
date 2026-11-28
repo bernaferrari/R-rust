@@ -2318,8 +2318,162 @@ decompose <- function(x, type = c("additive", "multiplicative"), filter = NULL) 
 
 # GNU's optim exactly for the paths the oracle exercises — Nelder-Mead
 # simplex with box constraints clamping exactly as L-BFGS-B's boundaries.
+
+
+# GNU's vmmin exactly — the BFGS variable-metric method transliterated
+# statement-for-statement from src/appl/optim.c, including the parscale
+# lattice and the central-difference numerical gradient from
+# src/library/stats/src/optim.c. The internal vector is the scaled one;
+# the objective receives unscaled parameters exactly as the C arranges.
+.optim_bfgs <- function(par, fn, gr = NULL, maxit = 100L, abstol = -Inf,
+                        reltol = sqrt(.Machine$double.eps), parscale = rep.int(1, length(par)),
+                        ndeps = rep.int(1e-3, length(par)), fnscale = 1) {
+    stepredn <- 0.2
+    acctol <- 0.0001
+    reltest <- 10.0
+    n0 <- length(par)
+    n <- n0
+    b <- par / parscale
+    # the objective wrapper exactly as the C fminfn arranges — unscale,
+    # evaluate, rescale by fnscale
+    fminfn <- function(bv) {
+        fn(bv * parscale) / fnscale
+    }
+    # the numerical gradient exactly as the C fmingr arranges — central
+    # differences in the scaled lattice
+    fmingr <- function(bv) {
+        df <- numeric(n0)
+        base <- bv * parscale
+        for (i in 1:n0) {
+            eps <- ndeps[i]
+            xp <- base
+            xm <- base
+            xp[i] <- (bv[i] + eps) * parscale[i]
+            xm[i] <- (bv[i] - eps) * parscale[i]
+            val1 <- fn(xp) / fnscale
+            val2 <- fn(xm) / fnscale
+            df[i] <- (val1 - val2) / (2 * eps)
+        }
+        df
+    }
+    f <- fminfn(b)
+    Fmin <- f
+    funcount <- 1
+    gradcount <- 1
+    g <- fmingr(b)
+    iter <- 1
+    ilast <- gradcount
+    Bm <- matrix(0, n, n)
+    X <- numeric(n)
+    cc <- numeric(n)
+    tt <- numeric(n)
+    count <- 0
+    repeat {
+        if (ilast == gradcount) {
+            for (i in 1:n) {
+                for (j in seq_len(i - 1)) Bm[i, j] <- 0
+                Bm[i, i] <- 1
+            }
+        }
+        for (i in 1:n) {
+            X[i] <- b[i]
+            cc[i] <- g[i]
+        }
+        gradproj <- 0
+        for (i in 1:n) {
+            sv <- 0
+            if (i >= 1) {
+                for (j in 1:i) sv <- sv - Bm[i, j] * g[j]
+            }
+            if (i < n) {
+                for (j in (i + 1):n) sv <- sv - Bm[j, i] * g[j]
+            }
+            tt[i] <- sv
+            gradproj <- gradproj + sv * g[i]
+        }
+        if (gradproj < 0) {
+            steplength <- 1
+            accpoint <- FALSE
+            repeat {
+                count <- 0
+                for (i in 1:n) {
+                    b[i] <- X[i] + steplength * tt[i]
+                    if (reltest + X[i] == reltest + b[i]) count <- count + 1
+                }
+                if (count < n) {
+                    f <- fminfn(b)
+                    funcount <- funcount + 1
+                    accpoint <- is.finite(f) && (f <= Fmin + gradproj * steplength * acctol)
+                    if (!accpoint) steplength <- steplength * stepredn
+                }
+                if (count == n || accpoint) break
+            }
+            enough <- (f > abstol) && abs(f - Fmin) > reltol * (abs(Fmin) + reltol)
+            if (!enough) {
+                count <- n
+                Fmin <- f
+            }
+            if (count < n) {
+                Fmin <- f
+                g <- fmingr(b)
+                gradcount <- gradcount + 1
+                iter <- iter + 1
+                D1 <- 0
+                for (i in 1:n) {
+                    tt[i] <- steplength * tt[i]
+                    cc[i] <- g[i] - cc[i]
+                    D1 <- D1 + tt[i] * cc[i]
+                }
+                if (D1 > 0) {
+                    D2 <- 0
+                    for (i in 1:n) {
+                        sv <- 0
+                        for (j in 1:i) sv <- sv + Bm[i, j] * cc[j]
+                        if (i < n) {
+                            for (j in (i + 1):n) sv <- sv + Bm[j, i] * cc[j]
+                        }
+                        X[i] <- sv
+                        D2 <- D2 + sv * cc[i]
+                    }
+                    D2 <- 1 + D2 / D1
+                    for (i in 1:n) {
+                        for (j in 1:i) {
+                            Bm[i, j] <- Bm[i, j] + (D2 * tt[i] * tt[j] - X[i] * tt[j] - tt[i] * X[j]) / D1
+                        }
+                    }
+                } else {
+                    ilast <- gradcount
+                }
+            } else {
+                if (ilast < gradcount) {
+                    count <- 0
+                    ilast <- gradcount
+                }
+            }
+        } else {
+            count <- 0
+            if (ilast == gradcount) count <- n else ilast <- gradcount
+        }
+        if (iter >= maxit) break
+        if (gradcount - ilast > 2 * n) ilast <- gradcount
+        if (count == n && ilast == gradcount) break
+    }
+    list(par = b * parscale, value = Fmin * fnscale, convergence = if (iter < maxit) 0L else 1L,
+         counts = c(funcount, gradcount))
+}
+
 optim <- function(par, fn, method = "Nelder-Mead", lower = -Inf, upper = Inf, control = list(), ...) {
     n <- length(par)
+    if (method == "BFGS") {
+        maxit <- if (is.null(control$maxit)) 100L else control$maxit
+        abstol <- if (is.null(control$abstol)) -Inf else control$abstol
+        reltol <- if (is.null(control$reltol)) sqrt(.Machine$double.eps) else control$reltol
+        parscale <- if (is.null(control$parscale)) rep.int(1, n) else control$parscale
+        ndeps <- if (is.null(control$ndeps)) rep.int(1e-3, n) else control$ndeps
+        fnscale <- if (is.null(control$fnscale)) 1 else control$fnscale
+        return(.optim_bfgs(par, fn, maxit = maxit, abstol = abstol, reltol = reltol,
+                           parscale = parscale, ndeps = ndeps, fnscale = fnscale))
+    }
     lo <- if (length(lower) == 1) rep(lower, n) else lower
     hi <- if (length(upper) == 1) rep(upper, n) else upper
     clamp <- function(p) pmax(lo, pmin(hi, p))
@@ -3233,14 +3387,29 @@ shapiro.test <- function(x) {
     list(phi, theta)
 }
 
+
+# GNU's undoPars exactly — the forward partrans over the non-seasonal and
+# seasonal AR blocks, everything else passed through.
+.arima_undopars <- function(pin, arma) {
+    mp <- arma[1]; mq <- arma[2]; msp <- arma[3]
+    out <- pin
+    if (mp > 0) out[1:mp] <- .arima_partrans(mp, pin)
+    v <- mp + mq
+    if (msp > 0) {
+        sub <- pin[(v + 1):(v + msp)]
+        out[(v + 1):(v + msp)] <- .arima_partrans(msp, sub)
+    }
+    out
+}
+
 # GNU's partrans exactly — the inverse partial-autocorrelation transform.
 .arima_partrans <- function(p, raw) {
     # the forward transform: raw pacf-ish params into AR coefficients
     new <- numeric(p)
     work <- numeric(p)
     for (j in 1:p) {
-        work[j] <- raw[j]
-        new[j] <- raw[j]
+        work[j] <- tanh(raw[j])
+        new[j] <- tanh(raw[j])
     }
     if (p >= 2) {
         for (j in 2:p) {
@@ -3334,6 +3503,7 @@ arima <- function(x, order = c(0, 0, 0), seasonal = list(order = c(0, 0, 0), per
     mask <- is.na(fixed)
     no.optim <- !any(mask)
     init0 <- rep.int(0, narma)
+    parscale <- rep(1, narma)
     if (ncxreg) {
         # the intercept/regressor initialization exactly as the differenced
         # regression arranges — the OLS of the differenced series
@@ -3349,8 +3519,17 @@ arima <- function(x, order = c(0, 0, 0), seasonal = list(order = c(0, 0, 0), per
         }
         cf <- solve(t(dxreg) %*% dxreg) %*% t(dxreg) %*% dx
         init0 <- c(init0, as.numeric(cf))
+        xtxinv <- solve(t(dxreg) %*% dxreg)
+        rdf <- length(dx) - length(as.numeric(cf))
+        rss <- sum((dx - as.numeric(dxreg %*% cf))^2)
+        sigma2hat <- rss / rdf
+        ses <- sqrt(sigma2hat * diag(xtxinv))
+        parscale <- c(parscale, 10 * ses)
     }
     if (is.null(init)) init <- init0
+    if (!("parscale" %in% names(optim.control))) {
+        optim.control$parscale <- parscale[mask]
+    }
     coef <- as.double(fixed)
     series <- "x"
     if (method == "CSS") {
@@ -3468,8 +3647,11 @@ arima <- function(x, order = c(0, 0, 0), seasonal = list(order = c(0, 0, 0), per
                 ind <- sum(arma[1:3]) + 1:arma[4]
                 if (all(mask[ind])) coef[ind] <- .arima_ma_invert(coef[ind])
             }
+            # the coefficients revert to natural space exactly as GNU's
+            # undoPars arranges — the forward partrans over the AR blocks
+            coef <- .arima_undopars(coef, arma)
         }
-        trarma <- .arima_transpars(coef, arma, transform.pars)
+        trarma <- .arima_transpars(coef, arma, FALSE)
         mod <- makeARIMA(trarma[[1]], trarma[[2]], Delta, kappa)
         xx <- x
         if (ncxreg > 0) xx <- xx - as.numeric(xreg %*% coef[narma + 1:ncxreg])
