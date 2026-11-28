@@ -1521,3 +1521,132 @@ ks.test <- function(x, y, ..., alternative = c("two.sided", "less", "greater"), 
                   class = c("ks.test", "htest"))
     }
 }
+
+
+# GNU's var.test exactly — the F-ratio lattice over existing pf/qf.
+var.test <- function(x, ...) UseMethod("var.test")
+var.test.default <- function(x, y, ratio = 1,
+         alternative = c("two.sided", "less", "greater"),
+         conf.level = 0.95, ...) {
+    alternative <- match.arg(alternative, c("two.sided", "less", "greater"))
+    x <- x[is.finite(x)]
+    DF.x <- length(x) - 1
+    y <- y[is.finite(y)]
+    DF.y <- length(y) - 1
+    V.x <- var(x)
+    V.y <- var(y)
+    ESTIMATE <- V.x / V.y
+    STATISTIC <- ESTIMATE / ratio
+    PVAL <- pf(STATISTIC, DF.x, DF.y)
+    if (alternative == "two.sided") {
+        PVAL <- 2 * min(PVAL, 1 - PVAL)
+        BETA <- (1 - conf.level) / 2
+        CINT <- c(ESTIMATE / qf(1 - BETA, DF.x, DF.y),
+                  ESTIMATE / qf(BETA, DF.x, DF.y))
+    } else if (alternative == "greater") {
+        PVAL <- 1 - PVAL
+        CINT <- c(ESTIMATE / qf(conf.level, DF.x, DF.y), Inf)
+    } else {
+        CINT <- c(0, ESTIMATE / qf(1 - conf.level, DF.x, DF.y))
+    }
+    structure(list(statistic = structure(STATISTIC, names = "F"),
+                   parameter = c(structure(DF.x, names = "num df"), structure(DF.y, names = "denom df")),
+                   p.value = PVAL,
+                   conf.int = structure(CINT, conf.level = conf.level),
+                   estimate = structure(ESTIMATE, names = "ratio of variances"),
+                   method = "F test to compare two variances"),
+              class = "htest")
+}
+
+# GNU's binom.test exactly — the minlike two-sided rule and the
+# Clopper-Pearson beta-quantile interval.
+binom.test <- function(x, n, p = 0.5, alternative = c("two.sided", "less", "greater"),
+                       conf.level = 0.95, two.sided.method = c("minlike", "central")) {
+    alternative <- match.arg(alternative, c("two.sided", "less", "greater"))
+    if (length(x) == 2) {
+        n <- sum(x)
+        x <- x[1]
+    }
+    PVAL <- switch(alternative,
+        less = pbinom(x, n, p),
+        greater = pbinom(x - 1, n, p, lower.tail = FALSE),
+        two.sided = {
+            # minlike exactly: sum of probabilities not exceeding P(X=x)
+            d <- dbinom(0:n, n, p)
+            dx <- dbinom(x, n, p)
+            sum(d[d <= dx * (1 + 1e-7)])
+        })
+    p.L <- function(x, alpha) if (x == 0) 0 else qbeta(alpha, x, n - x + 1)
+    p.U <- function(x, alpha) if (x == n) 1 else qbeta(1 - alpha, x + 1, n - x)
+    CINT <- switch(alternative,
+        less = c(0, p.U(x, 1 - conf.level)),
+        greater = c(p.L(x, 1 - conf.level), 1),
+        two.sided = {
+            alpha <- (1 - conf.level) / 2
+            c(p.L(x, alpha), p.U(x, alpha))
+        })
+    structure(list(statistic = structure(x, names = "number of successes"),
+                   parameter = structure(n, names = "number of trials"),
+                   p.value = PVAL,
+                   conf.int = structure(CINT, conf.level = conf.level),
+                   estimate = structure(x / n, names = "probability of success"),
+                   null.value = structure(p, names = "probability of success"),
+                   alternative = alternative,
+                   method = "Exact binomial test"),
+              class = "htest")
+}
+
+# GNU's prop.test one-sample exactly — the Wilson score interval with the
+# Yates continuity correction folding to zero when the deviation vanishes.
+prop.test <- function(x, n, p = NULL, alternative = c("two.sided", "less", "greater"),
+                      conf.level = 0.95, correct = TRUE) {
+    alternative <- match.arg(alternative, c("two.sided", "less", "greater"))
+    if (is.null(p) && length(x) == 1) p <- 0.5
+    k <- length(x)
+    ESTIMATE <- x / n
+    YATES <- if (correct && k <= 2) 0.5 else 0
+    z <- qnorm(if (alternative == "two.sided") (1 + conf.level) / 2 else conf.level)
+    YATES <- min(YATES, abs(x - n * p))
+    z22n <- z^2 / (2 * n)
+    p.c <- ESTIMATE + YATES / n
+    p.u <- if (p.c >= 1) 1 else (p.c + z22n + z * sqrt(p.c * (1 - p.c) / n + z22n / (2 * n))) / (1 + 2 * z22n)
+    p.c <- ESTIMATE - YATES / n
+    p.l <- if (p.c <= 0) 0 else (p.c + z22n - z * sqrt(p.c * (1 - p.c) / n + z22n / (2 * n))) / (1 + 2 * z22n)
+    CINT <- switch(alternative,
+        "two.sided" = c(max(p.l, 0), min(p.u, 1)),
+        "greater" = c(max(p.l, 0), 1),
+        "less" = c(0, min(p.u, 1)))
+    # the chi-squared statistic with the same folded correction
+    STATISTIC <- (abs(x - n * p) - YATES)^2 / (n * p * (1 - p))
+    if (STATISTIC < 0) STATISTIC <- 0
+    PVAL <- pchisq(STATISTIC, 1, lower.tail = FALSE)
+    method <- paste0("1-sample proportions test ",
+                     if (YATES > 0) "with" else "without",
+                     " continuity correction")
+    structure(list(statistic = structure(STATISTIC, names = "X-squared"),
+                   parameter = structure(1, names = "df"),
+                   p.value = PVAL,
+                   conf.int = structure(CINT, conf.level = conf.level),
+                   estimate = structure(ESTIMATE, names = "p"),
+                   method = method),
+              class = "htest")
+}
+
+# GNU's chisq.test exactly — Pearson's statistic over expected frequencies.
+chisq.test <- function(x, y = NULL, correct = TRUE, p = rep(1/length(x), length(x)),
+                       rescale.p = FALSE, simulate.p.value = FALSE, B = 2000) {
+    if (!is.null(y)) stop("two-way tables not yet supported in this port")
+    n <- sum(x)
+    if (rescale.p) p <- p / sum(p)
+    E <- n * p
+    STATISTIC <- sum((x - E)^2 / E)
+    df <- length(x) - 1
+    PVAL <- pchisq(STATISTIC, df, lower.tail = FALSE)
+    structure(list(statistic = structure(STATISTIC, names = "X-squared"),
+                   parameter = structure(df, names = "df"),
+                   p.value = PVAL,
+                   method = "Chi-squared test for given probabilities",
+                   observed = x,
+                   expected = E),
+              class = "htest")
+}
