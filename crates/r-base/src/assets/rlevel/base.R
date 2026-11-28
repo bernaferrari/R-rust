@@ -2323,7 +2323,10 @@ optim <- function(par, fn, method = "Nelder-Mead", lower = -Inf, upper = Inf, co
     lo <- if (length(lower) == 1) rep(lower, n) else lower
     hi <- if (length(upper) == 1) rep(upper, n) else upper
     clamp <- function(p) pmax(lo, pmin(hi, p))
-    objective <- function(p) fn(clamp(p))
+    objective <- function(p) {
+        v <- fn(clamp(p))
+        if (!is.finite(v)) 1e300 else v
+    }
     # Nelder-Mead simplex exactly as the standard arrangement
     x <- matrix(0, n + 1, n)
     x[1, ] <- clamp(par)
@@ -3239,11 +3242,13 @@ shapiro.test <- function(x) {
         work[j] <- raw[j]
         new[j] <- raw[j]
     }
-    for (j in 2:p) {
-        for (k in 1:(j - 1)) {
-            work[k] <- work[k] - new[j] * new[j - k]
+    if (p >= 2) {
+        for (j in 2:p) {
+            for (k in 1:(j - 1)) {
+                work[k] <- work[k] - new[j] * new[j - k]
+            }
+            for (k in 1:(j - 1)) new[k] <- work[k]
         }
-        for (k in 1:(j - 1)) new[k] <- work[k]
     }
     new
 }
@@ -3374,7 +3379,107 @@ arima <- function(x, order = c(0, 0, 0), seasonal = list(order = c(0, 0, 0), per
         value <- 2 * n.used * res$value + n.used + n.used * log(2 * pi)
         aic <- NA
     } else {
-        stop("ML path in progress")
+        # the ML path exactly as GNU arranges — the Kalman objective over
+        # the transformed parameter lattice
+        if (method == "CSS-ML") {
+            armaCSSinit <- function(pp) {
+                par <- as.double(fixed)
+                par[mask] <- pp
+                trarma <- .arima_transpars(par, arma, FALSE)
+                xx <- x
+                if (ncxreg > 0) xx <- xx - as.numeric(xreg %*% par[narma + 1:ncxreg])
+                res <- .arima_css(xx, arma, trarma[[1]], trarma[[2]], ncond)
+                0.5 * log(res[[1]])
+            }
+            res0 <- if (no.optim) {
+                list(convergence = 0, par = numeric(0), value = armaCSSinit(numeric(0)))
+            } else {
+                optim(init[mask], armaCSSinit, method = optim.method)
+            }
+            if (res0$convergence == 0) init[mask] <- res0$par
+            ncond <- 0
+        }
+        if (transform.pars) {
+            if (arma[1] > 0) init[1:arma[1]] <- .arima_invpartrans(init[1:arma[1]])
+            if (arma[2] > 0) {
+                ind <- arma[1] + 1:arma[2]
+                init[ind] <- .arima_ma_invert(init[ind])
+            }
+            if (arma[3] > 0) {
+                v0 <- arma[1] + arma[2]
+                init[(v0 + 1):(v0 + arma[3])] <- .arima_invpartrans(init[(v0 + 1):(v0 + arma[3])])
+            }
+            if (arma[4] > 0) {
+                ind <- sum(arma[1:3]) + 1:arma[4]
+                init[ind] <- .arima_ma_invert(init[ind])
+            }
+        }
+        trarma <- .arima_transpars(init, arma, transform.pars)
+        mod <- makeARIMA(trarma[[1]], trarma[[2]], Delta, kappa)
+        armafn <- function(pp) {
+            par <- coef
+            par[mask] <- pp
+            trarma <- .arima_transpars(par, arma, transform.pars)
+            # upARIMA exactly — the covariance lattice recomputed through
+            # getQ0 for the updated parameters
+            phi <- trarma[[1]]
+            theta <- trarma[[2]]
+            r <- max(length(phi), length(theta) + 1)
+            mod$phi <- phi
+            mod$theta <- theta
+            if (r > 1) {
+                q0 <- .getQ0(phi, theta)
+                Pn <- matrix(0, length(mod$a), length(mod$a))
+                for (i in 1:r) {
+                    for (j in 1:r) {
+                        Pn[i, j] <- q0[i + (j - 1) * r]
+                    }
+                }
+                d0 <- length(Delta)
+                if (d0 > 0) {
+                    for (i in 1:d0) Pn[r + i, r + i] <- kappa
+                }
+                mod$Pn <- Pn
+            } else {
+                mod$Pn[1, 1] <- if (length(phi) > 0) 1 / (1 - phi^2) else 1
+            }
+            xx <- x
+            if (ncxreg > 0) xx <- xx - as.numeric(xreg %*% par[narma + 1:ncxreg])
+            res <- .arima_like(xx, mod$phi, mod$theta, mod$Delta, mod$a,
+                               as.numeric(mod$P), as.numeric(mod$Pn), 0)
+            ssq <- res[[1]][1]
+            sumlog <- res[[2]][1]
+            nu <- res[[3]][1]
+            s2 <- ssq / nu
+            0.5 * (log(s2) + sumlog / nu)
+        }
+        res <- if (no.optim) {
+            list(convergence = 0, par = numeric(0), value = armafn(numeric(0)))
+        } else {
+            optim(init[mask], armafn, method = optim.method)
+        }
+        coef[mask] <- res$par
+        if (transform.pars) {
+            if (arma[2] > 0) {
+                ind <- arma[1] + 1:arma[2]
+                if (all(mask[ind])) coef[ind] <- .arima_ma_invert(coef[ind])
+            }
+            if (arma[4] > 0) {
+                ind <- sum(arma[1:3]) + 1:arma[4]
+                if (all(mask[ind])) coef[ind] <- .arima_ma_invert(coef[ind])
+            }
+        }
+        trarma <- .arima_transpars(coef, arma, transform.pars)
+        mod <- makeARIMA(trarma[[1]], trarma[[2]], Delta, kappa)
+        xx <- x
+        if (ncxreg > 0) xx <- xx - as.numeric(xreg %*% coef[narma + 1:ncxreg])
+        val <- .arima_like(xx, mod$phi, mod$theta, mod$Delta, mod$a,
+                           as.numeric(mod$P), as.numeric(mod$Pn), 0)
+        sigma2 <- val[[1]][1] / n.used
+        var <- matrix(0, 0, 0)
+        resid <- val[[4]]
+        value <- 2 * n.used * res$value + n.used + n.used * log(2 * pi)
+        aic <- if (method != "CSS") value + 2 * sum(mask) + 2 else NA
     }
     nm <- NULL
     if (arma[1] > 0) nm <- c(nm, paste0("ar", 1:arma[1]))
@@ -3392,4 +3497,89 @@ arima <- function(x, order = c(0, 0, 0), seasonal = list(order = c(0, 0, 0), per
                    residuals = resid, series = series,
                    code = res$convergence, n.cond = ncond, nobs = n.used),
               class = "Arima")
+}
+
+
+
+
+# GNU's partrans lattice in R exactly — the forward/inverse partial-
+# autocorrelation transforms and the MA inversion.
+.arima_invpartrans <- function(phi) {
+    p <- length(phi)
+    new <- phi
+    work <- phi
+    if (p > 1) {
+        for (j in p:2) {
+            a <- new[j]
+            for (k in 1:(j - 1)) {
+                work[k] <- (new[k] + a * new[j - k]) / (1 - a * a)
+            }
+            for (k in 1:(j - 1)) new[k] <- work[k]
+        }
+    }
+    atanh(new)
+}
+
+.arima_ma_invert <- function(ma) {
+    q <- length(ma)
+    q0 <- max(which(c(1, ma) != 0)) - 1
+    if (!q0) return(ma)
+    roots <- polyroot(c(1, ma[1:q0]))
+    ind <- Mod(roots) < 1
+    if (all(!ind)) return(ma)
+    if (q0 == 1) return(c(1 / ma[1], rep.int(0, q - q0)))
+    roots[ind] <- 1 / roots[ind]
+    # reconstruct the polynomial coefficients from the inverted roots
+    cf <- 1
+    for (rt in roots) cf <- .arima_tsconv(cf, c(1, -1 / rt))
+    # scale exactly as GNU arranges — the leading coefficient normalized
+    out <- Re(cf[-1])
+    len <- length(out)
+    if (len < q) out <- c(out, rep(0, q - len))
+    out[1:q]
+}
+
+# GNU's makeARIMA exactly — the state-space assembly with the Delta
+# integration lattice and the diffuse covariance arrangement.
+makeARIMA <- function(phi, theta, Delta, kappa = 1e6, SSinit = "Gardner1980", tol = .Machine$double.eps) {
+    p <- length(phi)
+    q <- length(theta)
+    r <- max(p, q + 1)
+    d <- length(Delta)
+    rd <- r + d
+    Z <- c(1, rep.int(0, r - 1), Delta)
+    T <- matrix(0, rd, rd)
+    if (p > 0) T[1:p, 1] <- phi
+    if (r > 1) {
+        ind <- 2:r
+        for (k in seq_along(ind)) T[ind[k] - 1, ind[k]] <- 1
+    }
+    if (d > 0) {
+        T[r + 1, ] <- Z
+        if (d > 1) {
+            ind <- r + 2:d
+            for (k in seq_along(ind)) T[ind[k], ind[k] - 1] <- 1
+        }
+    }
+    if (q < r - 1) theta <- c(theta, rep.int(0, r - 1 - q))
+    R <- c(1, theta, rep.int(0, d))
+    V <- outer(R, R)
+    h <- 0
+    a <- rep(0, rd)
+    Pn <- P <- matrix(0, rd, rd)
+    if (r > 1) {
+        q0 <- .getQ0(phi, theta)
+        for (i in 1:r) {
+            for (j in 1:r) {
+                Pn[i, j] <- q0[i + (j - 1) * r]
+            }
+        }
+    } else {
+        Pn[1, 1] <- if (p > 0) 1 / (1 - phi^2) else 1
+    }
+    if (d > 0) {
+        for (i in 1:d) Pn[r + i, r + i] <- kappa
+    }
+    list(phi = phi, theta = theta, Delta = Delta, Z = Z, a = a, P = P, T = T, V = V,
+         h = h, Pn = Pn)
 }

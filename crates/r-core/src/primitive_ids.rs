@@ -743,4 +743,6 @@ pub const D_DERIV: u32 = 712;
 pub const DERIV3: u32 = 713;
 pub const DERIV: u32 = 714;
 pub const PANSARI: u32 = 715;
+pub const ARIMA_LIKE: u32 = 716;
+pub const GETQ0: u32 = 717;
     pub const ALIST: u32 = 695;

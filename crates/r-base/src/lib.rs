@@ -11,6 +11,7 @@ pub mod session;
 pub mod deriv;
 pub mod strptime;
 pub mod ansari;
+pub mod arima;
 mod supsmu;
 pub mod primitives;
 
