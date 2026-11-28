@@ -4312,7 +4312,8 @@ as.hclust.default <- function(x, ...) {
 }
 
 
-# GNU's .difftime constructor exactly — the classed seconds lattice.difftime <- function(x, units) structure(x, class = "difftime", units = units)
+# GNU's .difftime constructor exactly — the classed seconds lattice
+.difftime <- function(x, units) structure(x, class = "difftime", units = units)
 
 # GNU's difftime exactly — the POSIXct difference with the auto-units
 # magnitude rule.
