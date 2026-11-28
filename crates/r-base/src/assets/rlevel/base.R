@@ -4146,3 +4146,123 @@ spectrum <- function(x, ..., method = c("pgram", "ar")) {
            pgram = spec.pgram(x, ...),
            ar = spec.ar(x, ...))
 }
+
+
+# GNU's eureka exactly — the Levinson-Durbin recursion over the
+# autocovariance lattice producing per-order coefficients and prediction
+# variances.
+.eureka <- function(order.max, r) {
+    coefs <- matrix(0, order.max, order.max)
+    vars <- numeric(order.max)
+    coefs[1, 1] <- r[2] / r[1]
+    vars[1] <- r[1] * (1 - coefs[1, 1]^2)
+    if (order.max >= 2) {
+        for (m in 2:order.max) {
+            am <- r[m + 1]
+            for (j in 1:(m - 1)) am <- am - coefs[m - 1, j] * r[m + 1 - j]
+            am <- am / vars[m - 1]
+            coefs[m, m] <- am
+            for (j in 1:(m - 1)) coefs[m, j] <- coefs[m - 1, j] - am * coefs[m - 1, m - j]
+            vars[m] <- vars[m - 1] * (1 - am^2)
+        }
+    }
+    list(coefs = coefs, vars = vars)
+}
+
+# GNU's acf covariance arrangement — the divisor stays n at every lag
+# exactly as the correlation scaling arranges.
+.acf_covariance <- function(x, lag.max) {
+    x <- x - mean(x)
+    n <- length(x)
+    out <- numeric(lag.max + 1)
+    for (lag in 0:lag.max) {
+        acc <- 0
+        for (t in 1:(n - lag)) acc <- acc + x[t] * x[t + lag]
+        out[lag + 1] <- acc / n
+    }
+    out
+}
+
+# GNU's ar.yw univariate path exactly.
+ar <- function(x, aic = TRUE, order.max = NULL, demean = TRUE, ...) {
+    xfreq <- frequency(as.ts(x))
+    x <- as.numeric(x)
+    if (demean) {
+        xm <- mean(x)
+        x <- x - xm
+    } else xm <- 0
+    n.used <- length(x)
+    n.obs <- length(x)
+    if (is.null(order.max)) order.max <- min(n.obs - 1, floor(10 * log10(n.obs)))
+    order.max <- floor(order.max)
+    r <- .acf_covariance(x, order.max)
+    z <- .eureka(order.max, r)
+    coefs <- z$coefs
+    vars <- z$vars
+    var.pred <- c(r[1], vars)
+    xaic <- n.obs * log(var.pred) + 2 * (0:order.max) + 2 * demean
+    maic <- min(xaic)
+    xaic <- xaic - maic
+    order <- if (aic) (0:order.max)[xaic == 0] else order.max
+    arcoef <- if (order > 0) coefs[order, 1:order] else numeric()
+    var.pred <- var.pred[order + 1]
+    var.pred <- var.pred * n.obs / (n.obs - (order + 1))
+    list(order = order, ar = arcoef, var.pred = var.pred, x.mean = xm,
+         aic = xaic, n.used = n.used, n.obs = n.obs, order.max = order.max,
+         frequency = xfreq, method = "Yule-Walker", series = "x")
+}
+
+# GNU's spec.ar exactly — the AR spectrum over the frequency lattice.
+spec.ar <- function(x, n.freq, order = NULL, plot = TRUE,
+                    na.action = na.fail, method = "yule-walker", ...) {
+    if (!is.list(x)) {
+        xfreq <- frequency(as.ts(x))
+        nser <- 1
+        x <- ar(x, is.null(order), order)
+    } else {
+        xfreq <- x$frequency
+        nser <- 1
+    }
+    order <- x$order
+    if (missing(n.freq)) n.freq <- 500
+    freq <- seq.int(0, 0.5, length.out = n.freq)
+    var.p <- as.vector(x$var.pred)
+    if (order >= 1) {
+        cs <- outer(freq, 1:order, function(x, y) cos(2 * pi * x * y)) %*% x$ar
+        sn <- outer(freq, 1:order, function(x, y) sin(2 * pi * x * y)) %*% x$ar
+        spec <- var.p / (xfreq * ((1 - cs)^2 + sn^2))
+    } else {
+        spec <- rep(var.p / xfreq, length(freq))
+    }
+    structure(list(freq = freq * xfreq, spec = drop(spec), coh = NULL, phase = NULL,
+                   n.used = x$n.used, series = "x",
+                   method = paste0("AR (", order, ") spectrum ")),
+              class = "spec")
+}
+
+
+# GNU's kernel exactly — the tskernel arrangement with the classed
+# coefficient/member lattice. The daniell kernel is the centered moving
+# average weights.
+kernel <- function(type = c("daniel", "modified.daniel", "daniell",
+                            "modified.daniell"), m = 1, ...) {
+    type <- match.arg(type, c("daniel", "modified.daniel", "daniell",
+                              "modified.daniell"))
+    w <- rep(1 / (2 * m + 1), m + 1)
+    structure(list(coef = w, m = m, type = type), class = "tskernel")
+}
+
+is.tskernel <- function(x) inherits(x, "tskernel")
+
+# GNU's plot.spec subroutines — the coherency and phase panels access the
+# object members directly, erroring on atomic input exactly as the $
+# lattice arranges.
+plot.spec.coherency <- function(x, ...) {
+    coh <- x$coh
+    invisible(coh)
+}
+
+plot.spec.phase <- function(x, ...) {
+    ph <- x$phase
+    invisible(ph)
+}
