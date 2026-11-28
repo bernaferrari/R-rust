@@ -20828,7 +20828,19 @@ pub fn s3_apply(
         }
         _ => Vec::new(),
     };
+    // The dots contents splice into the forwarded arguments exactly as
+    // GNU arranges: the method re-matches the generic's original arguments,
+    // so names absorbed into `...` by the generic reach the method's own
+    // formals through their tags.
+    let dots_cells = r_core::eval::dots_cells(heap, interner, caller_env).unwrap_or_default();
     let mut arg_node = ValueId::NIL;
+    for (cell, tag) in dots_cells.iter().rev() {
+        arg_node = heap.alloc(RObject::Pairlist {
+            car: *cell,
+            cdr: arg_node,
+            tag: *tag,
+        });
+    }
     for sym in frame_entries.iter().rev() {
         let name_text = interner.symbol_name(*sym).to_string();
         if name_text == "..." {

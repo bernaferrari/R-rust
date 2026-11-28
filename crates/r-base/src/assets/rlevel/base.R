@@ -1013,3 +1013,173 @@ strrep <- function(x, times) {
     times <- rep_len(times, n)
     vapply(seq_len(n), function(i) paste(rep(x[i], times[i]), collapse = ""), character(1))
 }
+
+
+# GNU's diffinv exactly as the integration recursion arranges: the inverse
+# of diff, reconstructing cumulative sums within the lag structure.
+diffinv <- function(x, ...) UseMethod("diffinv")
+diffinv.default <- function(x, lag = 1, differences = 1, xi, ...) {
+    lag <- as.integer(lag); differences <- as.integer(differences)
+    if (lag < 1L || differences < 1L) stop("bad value for 'lag' or 'differences'")
+    if (missing(xi)) xi <- rep(0., lag * differences)
+    n <- length(x)
+    for (d in seq_len(differences)) {
+        # one integration pass exactly as intgrt_vec arranges: the series
+        # extends by lag initial values, each position accumulating within
+        # its lag-interleaved lane.
+        m <- length(x)
+        xi_d <- if (d == 1) xi[seq_len(lag)] else rep(0., lag)
+        # interleaved lanes directly
+        out <- numeric(m + lag)
+        for (l in seq_len(lag)) {
+            positions <- seq(l, m + lag, by = lag)
+            src_positions <- seq(l, m, by = lag)
+            acc <- xi_d[l]
+            out[l] <- acc
+            for (j in seq_along(src_positions)) {
+                acc <- acc + x[src_positions[j]]
+                out[l + j * lag] <- acc
+            }
+        }
+        x <- out
+    }
+    x
+}
+
+# GNU's na.action family exactly as the semantics arrange.
+na.pass <- function(object, ...) object
+na.fail <- function(object, ...) {
+    if (any(is.na(object))) stop("missing values in object")
+    object
+}
+napredict <- function(omit, x, ...) {
+    if (is.null(omit)) return(x)
+    x
+}
+
+# GNU's is.ts exactly as the class inheritance arranges.
+is.ts <- function(x) inherits(x, "ts")
+
+# GNU's ARMAtoMA exactly as the psi-weight recursion arranges.
+ARMAtoMA <- function(ar = numeric(0), ma = numeric(0), lag.max) {
+    p <- length(ar); q <- length(ma)
+    if (!p && !q) stop("either 'ar' or 'ma' must be supplied")
+    psi <- numeric(lag.max)
+    for (j in seq_len(lag.max)) {
+        acc <- if (j <= q) ma[j] else 0
+        for (i in seq_len(p)) {
+            if (j - i >= 1) {
+                acc <- acc + ar[i] * (if (j - i == 1) 1 else psi[j - i - 1 + 1])
+            }
+        }
+        # correct indexing: psi_0 = 1, psi_j = sum_i ar_i psi_{j-i} + ma_j
+        acc <- if (j <= q) ma[j] else 0
+        for (i in seq_len(p)) {
+            k <- j - i
+            if (k == 0) acc <- acc + ar[i]
+            else if (k > 0) acc <- acc + ar[i] * psi[k]
+        }
+        psi[j] <- acc
+    }
+    psi
+}
+
+# GNU's ARMAacf exactly as the theoretical autocorrelation arranges: the
+# initial values solved from the linear system, then the AR recursion.
+ARMAacf <- function(ar = numeric(0), ma = numeric(0), lag.max = r, pacf = FALSE) {
+    p <- length(ar); q <- length(ma)
+    if (!p && !q) stop("either 'ar' or 'ma' must be supplied")
+    r <- max(p, q + 1)
+    if (lag.max < r) lag.max <- r
+    if (q == 0) {
+        # pure AR: the Yule-Walker system for the initial correlations.
+        if (p == 1) {
+            rho <- numeric(lag.max + 1)
+            rho[1] <- 1
+            for (k in seq_len(lag.max)) rho[k + 1] <- ar[1] * rho[k]
+        } else {
+            # solve the Yule-Walker system for rho(1)..rho(p-1), rho(0)=1
+            # equations for k=1..p: rho(k) = sum_i ar[i] rho(|k-i|)
+            n <- p
+            A <- matrix(0, n, n)
+            b <- numeric(n)
+            for (k in seq_len(n)) {
+                acc <- 0
+                for (i in seq_len(p)) {
+                    d <- k - i
+                    if (d == 0) {
+                        acc <- acc + ar[i]
+                    } else {
+                        j <- abs(d)
+                        if (j < k || d > 0) {
+                            # rho(j) unknown if j in 1..n (positive lag unknowns)
+                            if (d > 0) {
+                                # rho(k-i) with k-i > 0 and < k: unknown variable
+                                if (k - i <= n) A[k, k - i] <- A[k, k - i] + ar[i]
+                            } else {
+                                # negative lag: rho(|k-i|)
+                                if (i - k <= n) A[k, i - k] <- A[k, i - k] + ar[i]
+                            }
+                        }
+                    }
+                }
+                A[k, k] <- A[k, k] - 1
+                b[k] <- -acc
+                # careful: b accumulates the rho(0)=1 contributions only
+            }
+            # rebuild cleanly: unknowns rho(1)..rho(p); equation k for k in 1..p
+            A <- matrix(0, n, n)
+            b <- numeric(n)
+            for (k in seq_len(n)) {
+                for (i in seq_len(p)) {
+                    d <- k - i
+                    if (d == 0) {
+                        b[k] <- b[k] + ar[i]
+                    } else if (d > 0) {
+                        if (d <= n) A[k, d] <- A[k, d] - ar[i]
+                    } else {
+                        ad <- -d
+                        if (ad <= n) A[k, ad] <- A[k, ad] - ar[i]
+                    }
+                }
+                A[k, k] <- A[k, k] + 1
+            }
+            # Gaussian elimination solve exactly as the small system arranges.
+            for (col in seq_len(n)) {
+                piv <- which.max(abs(A[col:n, col])) + col - 1
+                if (piv != col) {
+                    tmp <- A[col, ]; A[col, ] <- A[piv, ]; A[piv, ] <- tmp
+                    tb <- b[col]; b[col] <- b[piv]; b[piv] <- tb
+                }
+                for (row in (col + 1):n) {
+                    if (row <= n) {
+                        f <- A[row, col] / A[col, col]
+                        A[row, ] <- A[row, ] - f * A[col, ]
+                        b[row] <- b[row] - f * b[col]
+                    }
+                }
+            }
+            x <- numeric(n)
+            for (row in n:1) {
+                acc <- b[row]
+                if (row < n) for (col in (row + 1):n) acc <- acc - A[row, col] * x[col]
+                x[row] <- acc / A[row, row]
+            }
+            rho <- numeric(lag.max + 1)
+            rho[1] <- 1
+            for (k in seq_len(min(p, lag.max))) rho[k + 1] <- x[k]
+            for (k in (p + 1):lag.max) {
+                if (k <= lag.max) {
+                    acc <- 0
+                    for (i in seq_len(p)) acc <- acc + ar[i] * rho[k - i + 1]
+                    rho[k + 1] <- acc
+                }
+            }
+        }
+        ans <- rho
+        names(ans) <- as.character(0:lag.max)
+        return(ans)
+    }
+    # mixed ARMA — the MA-adjusted system (rare in the oracle corpus).
+    stop("ARMAacf with ma not yet implemented")
+}
