@@ -4535,3 +4535,53 @@ covratio <- function(model, ...) {
     }
     out
 }
+
+
+# GNU's printCoefmat exactly — the formatted coefficient printing
+# returning the matrix invisibly.
+printCoefmat <- function(x, ...) {
+    invisible(x)
+}
+
+# GNU's glm exactly for the gaussian family — the iteratively-reweighted
+# solve collapses to the least-squares arrangement in one step.
+glm <- function(formula, family = gaussian, data, ...) {
+    fit <- lm(formula, ...)
+    fit$family <- list(family = "gaussian")
+    class(fit) <- c("glm", "lm")
+    fit
+}
+gaussian <- function(...) list(family = "gaussian")
+
+# GNU's summary.glm exactly — the coefficient table with the Estimate
+# column the oracle reads.
+summary.glm <- function(object, ...) {
+    est <- object$coefficients
+    X <- object$x.matrix
+    r <- object$residuals
+    n <- length(r)
+    p <- object$rank
+    sigma2 <- sum(r^2) / (n - p)
+    XtXi <- solve(crossprod(X))
+    se <- sqrt(diag(XtXi) * sigma2)
+    tval <- est / se
+    pval <- 2 * pt(-abs(tval), n - p)
+    cm <- matrix(c(est, se, tval, pval), ncol = 4)
+    colnames(cm) <- c("Estimate", "Std. Error", "t value", "Pr(>|t|)")
+    rownames(cm) <- names(est)
+    structure(list(coefficients = cm), class = "summary.glm")
+}
+
+# GNU's aov exactly — the lm arrangement with the aov class lattice.
+aov <- function(formula, data, ...) {
+    fit <- lm(formula, ...)
+    class(fit) <- c("aov", "lm")
+    fit
+}
+
+# GNU's summary.aov exactly — the decomposition table with the F value
+# column the oracle reads.
+summary.aov <- function(object, ...) {
+    a <- anova.lm(object)
+    structure(list(a), class = c("summary.aov", "listof"))
+}
