@@ -7074,10 +7074,13 @@ pub fn call_primitive_inner(
         IS_NUMERIC_FN | IS_INTEGER_FN | IS_DOUBLE_FN | IS_LOGICAL_FN | IS_CHARACTER_FN => {
             let operands = eval_args(heap, interner, args, caller_env, 1)?;
             let yes = match id.0 {
+                // GNU's exact arrangement — integer and double answer
+                // TRUE regardless of class except the factor lattice,
+                // whose level-coding semantics GNU excludes explicitly.
                 IS_NUMERIC_FN => matches!(
                     heap.object(operands[0]),
                     Some(RObject::Real(_)) | Some(RObject::Integer(_))
-                ) && get_attrib(heap, interner, operands[0], "class").is_none(),
+                ) && !is_factor(heap, interner, operands[0]),
                 IS_INTEGER_FN => matches!(heap.object(operands[0]), Some(RObject::Integer(_))),
                 IS_DOUBLE_FN => matches!(heap.object(operands[0]), Some(RObject::Real(_))),
                 IS_LOGICAL_FN => matches!(heap.object(operands[0]), Some(RObject::Logical(_))),
