@@ -138,8 +138,32 @@ pub fn dpq_primitive(
         return Err(EvalError::TypeError("dpq requires lambda").into());
     }
     let param2 = if p2n.is_empty() { 0.0 } else { real_arg(p2n, 2, p2d)? };
-    let log_flag = logical_flag(&["log", "log.p"], 3, false)?;
-    let lower_flag = logical_flag(&["lower.tail"], 3, true)?;
+    // GNU's ncp lattice exactly: the t family carries it third, the F and
+    // chi-squared families after their degrees of freedom — zero selects
+    // the central kernels exactly as the noncentral entries arrange.
+    let ncp_position = match which {
+        DT | PT | QT => 2,
+        DF | PF | QF | DCHISQ | PCHISQ | QCHISQ => 3,
+        _ => usize::MAX,
+    };
+    let ncp = if ncp_position == usize::MAX {
+        0.0
+    } else {
+        real_arg("ncp", ncp_position, 0.0)?
+    };
+    // GNU's positional formals exactly: each family carries lower.tail and
+    // log.p after its distributional parameters — two-parameter families
+    // with ncp place the flags at positions four and five, one-parameter
+    // families at two and three.
+    let param_count = (if p1n.is_empty() { 0 } else { 1 }) + (if p2n.is_empty() { 0 } else { 1 });
+    let has_ncp_slot = matches!(which, DT | PT | QT | DF | PF | QF | DCHISQ | PCHISQ | QCHISQ);
+    let lt_position = 1 + param_count + if has_ncp_slot { 1 } else { 0 };
+    // The density variants carry no lower.tail — their log flag occupies
+    // the position the quantile and cumulative variants give lower.tail.
+    let is_density = matches!(which, DNORM | DPOIS | DBINOM | DBETA | DT | DF | DCAUCHY | DCHISQ | DEXP | DGAMMA | DGEOM | DNBINOM | DWEIBULL | DUNIF);
+    let log_position = if is_density { lt_position } else { lt_position + 1 };
+    let log_flag = logical_flag(&["log", "log.p"], log_position, false)?;
+    let lower_flag = logical_flag(&["lower.tail"], lt_position, true)?;
     let out: Vec<f64> = xs
         .iter()
         .map(|&x| {
@@ -155,12 +179,48 @@ pub fn dpq_primitive(
                 DBETA => r_math::dist::beta::dbeta_inner(x, param1, param2, log_flag),
                 PBETA => r_math::dist::beta::pbeta_inner(x, param1, param2, lower_flag, log_flag),
                 QBETA => r_math::dist::beta::qbeta_inner(x, param1, param2, lower_flag, log_flag),
-                DT => r_math::dist::t_dist::dt_inner(x, param1, log_flag),
-                PT => r_math::dist::t_dist::pt_inner(x, param1, lower_flag, log_flag),
-                QT => r_math::dist::t_dist::qt_inner(x, param1, lower_flag, log_flag),
-                DF => r_math::dist::f_dist::df_inner(x, param1, param2, log_flag),
-                PF => r_math::dist::f_dist::pf_inner(x, param1, param2, lower_flag, log_flag),
-                QF => r_math::dist::f_dist::qf_inner(x, param1, param2, lower_flag, log_flag),
+                DT => {
+                    if ncp != 0.0 {
+                        r_math::dist::nt_dist::dnt_inner(x, param1, ncp, log_flag)
+                    } else {
+                        r_math::dist::t_dist::dt_inner(x, param1, log_flag)
+                    }
+                }
+                PT => {
+                    if ncp != 0.0 {
+                        r_math::dist::nt_dist::pnt_inner(x, param1, ncp, lower_flag, log_flag)
+                    } else {
+                        r_math::dist::t_dist::pt_inner(x, param1, lower_flag, log_flag)
+                    }
+                }
+                QT => {
+                    if ncp != 0.0 {
+                        r_math::dist::nt_dist::qnt_inner(x, param1, ncp, lower_flag, log_flag)
+                    } else {
+                        r_math::dist::t_dist::qt_inner(x, param1, lower_flag, log_flag)
+                    }
+                }
+                DF => {
+                    if ncp != 0.0 {
+                        r_math::dist::nf_dist::dnf_inner(x, param1, param2, ncp, log_flag)
+                    } else {
+                        r_math::dist::f_dist::df_inner(x, param1, param2, log_flag)
+                    }
+                }
+                PF => {
+                    if ncp != 0.0 {
+                        r_math::dist::nf_dist::pnf_inner(x, param1, param2, ncp, lower_flag, log_flag)
+                    } else {
+                        r_math::dist::f_dist::pf_inner(x, param1, param2, lower_flag, log_flag)
+                    }
+                }
+                QF => {
+                    if ncp != 0.0 {
+                        r_math::dist::nf_dist::qnf_inner(x, param1, param2, ncp, lower_flag, log_flag)
+                    } else {
+                        r_math::dist::f_dist::qf_inner(x, param1, param2, lower_flag, log_flag)
+                    }
+                }
                 DCAUCHY => r_math::dist::cauchy::dcauchy_inner(x, param1, param2, log_flag),
                 PCAUCHY => r_math::dist::cauchy::pcauchy_inner(x, param1, param2, lower_flag, log_flag),
                 QCAUCHY => r_math::dist::cauchy::qcauchy_inner(x, param1, param2, lower_flag, log_flag),
