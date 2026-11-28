@@ -5573,6 +5573,41 @@ pub fn call_primitive_inner(
                 }
                 return Ok(result);
             }
+            // GNU's as.list.function exactly — closures and primitives
+            // read as c(formals(x), list(body(x))) exactly as the method
+            // arranges; primitive formals absent means the single body
+            // element exactly as the NULL-body lattice arranges.
+            let closure_parts = match heap.object(v) {
+                Some(RObject::Closure { formals, body, .. }) => Some((*formals, *body)),
+                _ => None,
+            };
+            if let Some((formals, body)) = closure_parts {
+                let mut out: Vec<ValueId> = Vec::new();
+                let mut cursor = formals;
+                loop {
+                    match heap.object(cursor) {
+                        Some(RObject::Pairlist { car, cdr, .. }) => {
+                            let (car, cdr) = (*car, *cdr);
+                            let entry = if car == ValueId::MISSING {
+                                let empty = interner.intern_symbol("");
+                                heap.alloc(RObject::Symbol { name: empty, value: ValueId::UNBOUND, internal: ValueId::NIL })
+                            } else {
+                                car
+                            };
+                            out.push(entry);
+                            if cdr == ValueId::NIL { break; }
+                            cursor = cdr;
+                        }
+                        _ => break,
+                    }
+                }
+                out.push(body);
+                return Ok(heap.alloc(RObject::List(out)));
+            }
+            if matches!(heap.object(v), Some(RObject::Primitive(_))) {
+                let nil_body = heap.alloc(RObject::Nil);
+                return Ok(heap.alloc(RObject::List(vec![nil_body])));
+            }
             match heap.object(v) {
                 Some(RObject::List(_)) => Ok(v),
                 Some(RObject::Expression(items)) => {
@@ -7172,8 +7207,31 @@ pub fn call_primitive_inner(
             }
         }
         DEPARSE1 => {
-            let operands = eval_args(heap, interner, args, caller_env, 1)?;
+            let operands = eval_args(heap, interner, args, caller_env, 2)
+                .unwrap_or_else(|_| eval_args(heap, interner, args, caller_env, 1).unwrap_or_default());
+            if operands.is_empty() {
+                return Err(EvalError::TypeError("deparse requires an object").into());
+            }
             let text = r_core::print::deparse(heap, interner, operands[0]);
+            // GNU's control lattice exactly — the quoteExpressions bit wraps
+            // non-atomic language objects in quote() exactly as deparse.c's
+            // control arrangement arranges; "all" carries every bit.
+            let mut quote_expressions = false;
+            if operands.len() >= 2
+                && let Some(RObject::String(vals)) = heap.object(operands[1]) {
+                    for v in vals.iter() {
+                        let word = interner.string_text(*v).to_string();
+                        if word == "all" || word == "quoteExpressions" {
+                            quote_expressions = true;
+                        }
+                    }
+                }
+            let text = if quote_expressions
+                && matches!(heap.object(operands[0]), Some(RObject::Language { .. }) | Some(RObject::Pairlist { .. }) | Some(RObject::Symbol { .. })) {
+                format!("quote({text})")
+            } else {
+                text
+            };
             Ok(heap.alloc(RObject::String(vec![interner.intern_string(&text)])))
         }
         DPUT => {
@@ -12651,9 +12709,10 @@ pub fn names_primitive(
 ) -> EvalResult {
     let operands = eval_args(heap, interner, args, caller_env, 1)?;
     // Language objects carry names as the argument tags exactly as GNU —
-    // the leading function position never contributing a name.
+    // the leading function position contributes the empty name exactly as
+    // the length-of-call lattice arranges.
     if let Some(RObject::Language { cdr, .. }) = heap.object(operands[0]).cloned() {
-        let mut out: Vec<r_core::intern::InternedStr> = Vec::new();
+        let mut out: Vec<r_core::intern::InternedStr> = vec![interner.intern_string("")];
         let mut cursor = cdr;
         for _ in 0..100_000 {
             if cursor == ValueId::NIL { break; }
@@ -12750,12 +12809,14 @@ pub fn names_assign_core(
                         _ => break,
                     }
                 }
-                // Rebuild the chain with tags assigned positionally — the
-                // names vector's first element tags the first argument.
+                // Rebuild the chain with tags assigned positionally exactly
+                // as GNU — the names vector's first element names the head
+                // position which never carries a tag; argument positions
+                // read names shifted by one.
                 let mut chain = ValueId::NIL;
                 for (pos, (cell_car, cell_next)) in cells.iter().enumerate().rev() {
                     let _ = cell_next;
-                    let name = names_vec.get(pos).cloned().unwrap_or_default();
+                    let name = names_vec.get(pos + 1).cloned().unwrap_or_default();
                     let tag_value = if name.is_empty() {
                         ValueId::NIL
                     } else {
