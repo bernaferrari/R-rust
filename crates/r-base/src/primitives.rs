@@ -9985,7 +9985,29 @@ pub fn subset_primitive(
         return matrix_subset(heap, interner, raw, caller_env);
     }
     let operands = eval_args(heap, interner, args, caller_env, 2)?;
-    subset_impl(heap, interner, operands[0], operands[1])
+    let source = operands[0];
+    let result = subset_impl(heap, interner, operands[0], operands[1])?;
+    // GNU's attribute lattice exactly: subsetting a factor preserves its
+    // levels and class — the extraction only drops dim/dimnames shape and
+    // subsets the names, never the classed payload.
+    let mut result = result;
+    // GNU's discipline exactly: attributes survive subsetting only while the
+    // object carries a class — unclass strips it and the payload recedes.
+    if result != ValueId::NIL && get_attrib(heap, interner, source, "class").is_some() {
+        if let Some(levels) = get_attrib(heap, interner, source, "levels") {
+            if get_attrib(heap, interner, result, "levels").is_none() {
+                result = copy_with_attrib(heap, interner, result, "levels", levels)
+                    .map_err(RSignal::from)?;
+            }
+        }
+        if let Some(cls) = get_attrib(heap, interner, source, "class") {
+            if get_attrib(heap, interner, result, "class").is_none() {
+                result = copy_with_attrib(heap, interner, result, "class", cls)
+                    .map_err(RSignal::from)?;
+            }
+        }
+    }
+    Ok(result)
 }
 
 /// Matrix two-index subsetting: `x[i, j]` where either index may be the

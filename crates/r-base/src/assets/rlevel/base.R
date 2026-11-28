@@ -1650,3 +1650,133 @@ chisq.test <- function(x, y = NULL, correct = TRUE, p = rep(1/length(x), length(
                    expected = E),
               class = "htest")
 }
+
+
+# GNU's t.test one-sample exactly — the mean-over-standard-error lattice.
+t.test <- function(x, ...) UseMethod("t.test")
+t.test.default <- function(x, y = NULL, alternative = c("two.sided", "less", "greater"),
+                           mu = 0, paired = FALSE, var.equal = FALSE, conf.level = 0.95, ...) {
+    alternative <- match.arg(alternative, c("two.sided", "less", "greater"))
+    x <- x[is.finite(x)]
+    nx <- length(x)
+    mx <- mean(x)
+    vx <- var(x)
+    if (is.null(y)) {
+        df <- nx - 1
+        stderr <- sqrt(vx / nx)
+        STATISTIC <- (mx - mu) / stderr
+        PVAL <- switch(alternative,
+            two.sided = 2 * pt(-abs(STATISTIC), df),
+            less = pt(STATISTIC, df),
+            greater = pt(STATISTIC, df, lower.tail = FALSE))
+        alpha <- 1 - conf.level
+        cint <- switch(alternative,
+            two.sided = mx + c(-1, 1) * qt(1 - alpha / 2, df) * stderr,
+            less = c(-Inf, mx + qt(conf.level, df) * stderr),
+            greater = c(mx - qt(conf.level, df) * stderr, Inf))
+        structure(list(statistic = structure(STATISTIC, names = "t"),
+                       parameter = structure(df, names = "df"),
+                       p.value = PVAL,
+                       conf.int = structure(cint, conf.level = conf.level),
+                       estimate = structure(mx, names = "mean of x"),
+                       null.value = structure(mu, names = "mean"),
+                       method = "One Sample t-test"),
+                  class = "htest")
+    } else {
+        stop("two-sample t.test not yet in this port")
+    }
+}
+
+# GNU's cor.test Pearson exactly — the t-statistic lattice and the
+# Fisher z confidence interval.
+cor.test <- function(x, ...) UseMethod("cor.test")
+cor.test.default <- function(x, y, alternative = c("two.sided", "less", "greater"),
+                             method = "pearson", exact = NULL, conf.level = 0.95,
+                             continuity = FALSE, ...) {
+    alternative <- match.arg(alternative, c("two.sided", "less", "greater"))
+    OK <- complete.cases(x, y)
+    x <- x[OK]
+    y <- y[OK]
+    n <- length(x)
+    r <- cor(x, y)
+    df <- n - 2
+    STATISTIC <- sqrt(df) * r / sqrt(1 - r^2)
+    PVAL <- switch(alternative,
+        two.sided = 2 * min(pt(STATISTIC, df), pt(STATISTIC, df, lower.tail = FALSE)),
+        less = pt(STATISTIC, df),
+        greater = pt(STATISTIC, df, lower.tail = FALSE))
+    # Fisher z transform exactly as GNU
+    z <- atanh(r)
+    sigma <- 1 / sqrt(n - 3)
+    alpha <- 1 - conf.level
+    cint <- switch(alternative,
+        two.sided = tanh(z + c(-1, 1) * qnorm(1 - alpha / 2) * sigma),
+        less = c(-1, tanh(z + qnorm(conf.level) * sigma)),
+        greater = c(tanh(z - qnorm(conf.level) * sigma), 1))
+    structure(list(statistic = structure(STATISTIC, names = "t"),
+                   parameter = structure(df, names = "df"),
+                   p.value = PVAL,
+                   conf.int = structure(cint, conf.level = conf.level),
+                   estimate = structure(r, names = "cor"),
+                   null.value = structure(0, names = "correlation"),
+                   method = "Pearson's product-moment correlation"),
+              class = "htest")
+}
+
+# GNU's bartlett.test exactly — the corrected chi-squared over group variances.
+bartlett.test <- function(x, ...) UseMethod("bartlett.test")
+bartlett.test.default <- function(x, g, ...) {
+    OK <- complete.cases(x, g)
+    x <- x[OK]
+    g <- g[OK]
+    k <- length(unique(g))
+    n <- length(x)
+    vars <- tapply(x, g, var)
+    ns <- tapply(x, g, length)
+    v <- as.numeric(vars)
+    ni <- as.numeric(ns)
+    # pooled variance and the correction exactly as GNU
+    sp <- sum((ni - 1) * v) / (n - k)
+    STATISTIC <- ((n - k) * log(sp) - sum((ni - 1) * log(v)))
+    correction <- 1 + (sum(1 / (ni - 1)) - 1 / (n - k)) / (3 * (k - 1))
+    STATISTIC <- STATISTIC / correction
+    df <- k - 1
+    PVAL <- pchisq(STATISTIC, df, lower.tail = FALSE)
+    structure(list(statistic = structure(STATISTIC, names = "Bartlett's K-squared"),
+                   parameter = structure(df, names = "df"),
+                   p.value = PVAL,
+                   method = "Bartlett test of homogeneity of variances"),
+              class = "htest")
+}
+
+# GNU's wilcox.test rank-sum core exactly — the W statistic for two samples.
+wilcox.test <- function(x, ...) UseMethod("wilcox.test")
+wilcox.test.default <- function(x, y = NULL, alternative = c("two.sided", "less", "greater"),
+                                mu = 0, paired = FALSE, exact = NULL, correct = TRUE,
+                                conf.int = FALSE, conf.level = 0.95, ...) {
+    alternative <- match.arg(alternative, c("two.sided", "less", "greater"))
+    x <- x[is.finite(x)]
+    if (!is.null(y)) {
+        y <- y[is.finite(y)]
+        r <- rank(c(x - mu, y))
+        n.x <- length(x)
+        n.y <- length(y)
+        STATISTIC <- sum(r[seq_along(x)]) - n.x * (n.x + 1) / 2
+        # normal approximation with continuity correction exactly as GNU
+        NTIES <- table(r)
+        z <- STATISTIC - n.x * n.y / 2
+        SIGMA <- sqrt((n.x * n.y / 12) * ((n.x + n.y + 1) - sum(NTIES^3 - NTIES) / ((n.x + n.y) * (n.x + n.y - 1))))
+        CORRECTION <- sign(z) * 0.5
+        z <- (z - CORRECTION) / SIGMA
+        PVAL <- switch(alternative,
+            two.sided = 2 * min(pnorm(z), pnorm(z, lower.tail = FALSE)),
+            less = pnorm(z),
+            greater = pnorm(z, lower.tail = FALSE))
+        structure(list(statistic = structure(STATISTIC, names = "W"),
+                       p.value = PVAL,
+                       method = "Wilcoxon rank sum test with continuity correction"),
+                  class = "htest")
+    } else {
+        stop("one-sample wilcox.test not yet in this port")
+    }
+}
