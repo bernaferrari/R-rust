@@ -459,6 +459,41 @@ pub fn reconcile(raw: &Raw) -> Broken {
 
 /// The POSIXlt assembly exactly as GNU arranges — eleven named components
 /// in the documented order, the class pair and the tzone attribute.
+
+/// Decompose epoch seconds into the broken-down shape exactly as POSIXct
+/// conversion arranges: civil date from the day count, clock time from the
+/// remainder, weekday and day-of-year derived.
+pub fn broken_from_epoch(seconds: f64) -> Broken {
+    if !seconds.is_finite() {
+        return Broken {
+            sec: NA_F, min: NA_I, hour: NA_I, mday: NA_I, mon: NA_I, year: NA_I,
+            wday: NA_I, yday: NA_I, isdst: NA_I, gmtoff: NA_F, valid: false, has_date: false,
+        };
+    }
+    let days = (seconds / 86400.0).floor() as i64;
+    let rem = seconds - days as f64 * 86400.0;
+    let (y, m, d) = r_core::civil::civil_from_days(days);
+    let hour = (rem / 3600.0).floor() as i64;
+    let min = ((rem - hour as f64 * 3600.0) / 60.0).floor() as i64;
+    let sec = rem - hour as f64 * 3600.0 - min as f64 * 60.0;
+    let wday = r_core::civil::weekday_of(days) as i64;
+    let jan1 = r_core::civil::days_from_civil(y, 1, 1);
+    Broken {
+        sec,
+        min,
+        hour,
+        mday: d as i64,
+        mon: m as i64 - 1,
+        year: y - 1900,
+        wday,
+        yday: (days - jan1),
+        isdst: 0,
+        gmtoff: 0.0,
+        valid: true,
+        has_date: true,
+    }
+}
+
 pub fn assemble(
     heap: &mut Heap,
     interner: &mut SymbolInterner,

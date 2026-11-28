@@ -738,5 +738,6 @@ pub const AS_NAME: u32 = 707;
 pub const VALIDOBJECT: u32 = 708;
 pub const STRPTIME: u32 = 709;
 pub const SUPSMU: u32 = 710;
+pub const AS_POSIXLT: u32 = 711;
     pub const ALIST: u32 = 695;
 

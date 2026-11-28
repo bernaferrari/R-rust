@@ -1183,3 +1183,92 @@ ARMAacf <- function(ar = numeric(0), ma = numeric(0), lag.max = r, pacf = FALSE)
     # mixed ARMA — the MA-adjusted system (rare in the oracle corpus).
     stop("ARMAacf with ma not yet implemented")
 }
+
+
+# GNU's ISOdatetime/ISOdate exactly as the strptime arrangement composes.
+ISOdatetime <- function(year, month, day, hour, min, sec, tz = "") {
+    x <- paste(year, month, day, hour, min, sec, sep = "-")
+    as.POSIXct(strptime(x, "%Y-%m-%d-%H-%M-%S", tz = tz), tz = tz)
+}
+ISOdate <- function(year, month, day, hour = 12, min = 0, sec = 0, tz = "GMT") {
+    ISOdatetime(year, month, day, hour, min, sec, tz)
+}
+
+
+# GNU's trunc.POSIXt exactly as the component zeroing arranges: the smaller
+# fields drop below the truncation unit.
+trunc.POSIXt <- function(x, units = c("secs", "mins", "hours", "days"), ...) {
+    units <- match.arg(units)
+    x <- as.POSIXlt(x)
+    if (units == "days") {
+        x$hour <- x$hour * 0
+        x$min <- x$min * 0
+        x$sec <- x$sec * 0
+    } else if (units == "hours") {
+        x$min <- x$min * 0
+        x$sec <- x$sec * 0
+    } else if (units == "mins") {
+        x$sec <- x$sec * 0
+    }
+    x
+}
+
+# GNU's round.POSIXt exactly as the half-unit shifting arranges: exact
+# halves round upward.
+round.POSIXt <- function(x, units = c("secs", "mins", "hours", "days"), ...) {
+    units <- match.arg(units)
+    half <- switch(units, secs = 0.5, mins = 30, hours = 1800, days = 43200)
+    ct <- as.numeric(as.POSIXct(x)) + half
+    lt <- as.POSIXlt(ct, tz = "GMT")
+    trunc.POSIXt(lt, units)
+}
+
+# GNU's mean methods exactly as the unclass-mean-reclass arrangement.
+mean.Date <- function(x, ...) structure(mean(unclass(x), ...), class = "Date")
+mean.POSIXct <- function(x, ...) {
+    tz <- attr(x, "tzone")
+    ans <- structure(mean(unclass(x), ...), class = c("POSIXct", "POSIXt"))
+    if (!is.null(tz)) attr(ans, "tzone") <- tz
+    ans
+}
+mean.POSIXlt <- function(x, ...) {
+    ct <- mean(as.numeric(as.POSIXct(x)), ...)
+    as.POSIXlt(ct, tz = "GMT")
+}
+
+# GNU's julian exactly as the origin-difference difftime arranges.
+julian <- function(x, origin = as.Date("1970-01-01"), ...) UseMethod("julian")
+julian.default <- function(x, origin = as.Date("1970-01-01"), ...) {
+    structure(as.numeric(x) - as.numeric(origin), class = "difftime", units = "days", origin = origin)
+}
+julian.POSIXt <- function(x, origin = as.POSIXct("1970-01-01", tz = "GMT"), ...) {
+    structure((as.numeric(x) - as.numeric(origin)) / 86400, class = "difftime", units = "days", origin = origin)
+}
+
+
+# GNU's format.POSIXct exactly as the directive expansion composes over the
+# broken-down components.
+format.POSIXct <- function(x, format = "", tz = "", ...) {
+    lt <- as.POSIXlt(x, tz = tz)
+    out <- character(length(lt$sec))
+    for (i in seq_along(lt$sec)) {
+        r <- format
+        # longest directives first exactly as the substitution order arranges
+        r <- gsub("%Y", sprintf("%04d", lt$year[i] + 1900), r, fixed = TRUE)
+        r <- gsub("%m", sprintf("%02d", lt$mon[i] + 1), r, fixed = TRUE)
+        r <- gsub("%d", sprintf("%02d", lt$mday[i]), r, fixed = TRUE)
+        r <- gsub("%H", sprintf("%02d", lt$hour[i]), r, fixed = TRUE)
+        r <- gsub("%M", sprintf("%02d", lt$min[i]), r, fixed = TRUE)
+        r <- gsub("%S", sprintf("%02d", floor(lt$sec[i])), r, fixed = TRUE)
+        out[i] <- r
+    }
+    out
+}
+
+# GNU's as.character.Date exactly as the ISO formatting arranges.
+as.character.Date <- function(x, ...) {
+    days <- unclass(x)
+    lt <- as.POSIXlt(days * 86400, tz = "GMT")
+    paste(sprintf("%04d", lt$year + 1900), sprintf("%02d", lt$mon + 1), sprintf("%02d", lt$mday), sep = "-")
+}
+format.Date <- function(x, ...) as.character.Date(x)
