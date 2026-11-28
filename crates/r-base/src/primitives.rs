@@ -15133,6 +15133,7 @@ pub fn trycatch_primitive(
                 EvalError::Condition(text) => text.clone(),
                 EvalError::TypeError(text) => text.to_string(),
                 EvalError::UnboundVariable(name) => format!("object '{name}' not found"),
+                EvalError::MissingArgument(name) => format!("argument \"{name}\" is missing, with no default"),
                 other => format!("{other:?}"),
             };
             // The condition object in GNU's shape exactly: message plus

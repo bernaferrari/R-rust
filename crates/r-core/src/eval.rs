@@ -185,7 +185,15 @@ fn eval_node(
             let label = interner.symbol_name(sym).to_string();
             heap.visible = true;
             match env::lookup(heap, env_id, sym) {
-                Some((_, binding)) => {
+                Some((found_env, binding)) => {
+                    // GNU's missing formal exactly — a defaultless unsupplied
+                    // formal errors when forced exactly as do_usemethod's
+                    // argument lattice arranges; dots forwarding never reads
+                    // this path since the forwarded value is a fresh promise.
+                    if binding.value == ValueId::MISSING
+                        && heap.missing_formals.contains(&(found_env, sym)) {
+                        return Err(RSignal::from(EvalError::MissingArgument(label.clone())));
+                    }
                     if binding.active {
                         // GNU's active-binding read: the stored closure fires
                         // with zero arguments and its result is the value.
