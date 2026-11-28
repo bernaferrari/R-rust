@@ -12,6 +12,7 @@ pub mod deriv;
 pub mod strptime;
 pub mod ansari;
 pub mod arima;
+pub mod stl;
 mod supsmu;
 pub mod primitives;
 

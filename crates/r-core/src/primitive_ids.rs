@@ -748,4 +748,5 @@ pub const GETQ0: u32 = 717;
 pub const KALMAN_LIKE: u32 = 718;
 pub const KALMAN_FORE: u32 = 719;
 pub const KALMAN_SMOOTH: u32 = 720;
+pub const STL_FIT: u32 = 721;
     pub const ALIST: u32 = 695;
