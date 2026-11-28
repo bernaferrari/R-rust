@@ -21339,8 +21339,30 @@ pub fn usemethod_primitive(
             return result;
         }
     }
+    // GNU's exact error lattice — the class vector deparses as a single
+    // quoted string, or the c() arrangement with single-quoted elements
+    // for multiple inheritance exactly as the implicit class arranges.
+    let effective: Vec<String> = if classes.is_empty() {
+        let base = match heap.object(object) {
+            _ if object == ValueId::NIL || object == ValueId::MISSING => vec!["NULL".to_string()],
+            Some(RObject::Real(_)) => vec!["double".to_string(), "numeric".to_string()],
+            Some(RObject::Integer(_)) => vec!["integer".to_string(), "numeric".to_string()],
+            Some(RObject::Logical(_)) => vec!["logical".to_string()],
+            Some(RObject::String(_)) => vec!["character".to_string()],
+            Some(RObject::List(_)) => vec!["list".to_string()],
+            _ => vec!["unknown".to_string()],
+        };
+        base
+    } else {
+        classes.clone()
+    };
+    let class_text = if effective.len() == 1 {
+        effective[0].clone()
+    } else {
+        format!("c({})", effective.iter().map(|c| format!("'{c}'")).collect::<Vec<_>>().join(", "))
+    };
     Err(EvalError::Condition(format!(
-        "no applicable method for '{generic}' applied to an object of class",
+        "no applicable method for '{generic}' applied to an object of class \"{class_text}\"",
     ))
     .into())
 }

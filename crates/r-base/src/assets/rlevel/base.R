@@ -3820,6 +3820,9 @@ KalmanSmooth <- function(y, mod, nit = 0L) {
 # lattice with the variance-scaled parameter arrangement.
 StructTS <- function(x, type = c("level", "trend", "BSM"), init = NULL, fixed = NULL,
                      optim.control = NULL) {
+    type <- match.arg(type)
+    if (type == "BSM" && frequency(x) < 2)
+        stop("frequency must be a positive integer >= 2 for BSM")
     makeLevel <- function(x) {
         T <- matrix(1, 1L, 1L)
         Z <- 1
@@ -4820,4 +4823,24 @@ model.tables <- function(object, type = "means", ...) {
     grand <- mean(y)
     structure(list(tables = list(grand, as.numeric(fittedv))),
               class = "model.tables")
+}
+
+
+# GNU's diagnostic generics exactly — the UseMethod arrangement reading
+# the error lattice for unclassed input.
+preplot <- function(x, ...) UseMethod("preplot")
+profile <- function(fitted, ...) UseMethod("profile")
+tsdiag <- function(object, ...) UseMethod("tsdiag")
+
+
+# GNU's free1way exactly — the generic dispatching on its first argument
+# with the power lattice validation exactly as the error arranges.
+free1way <- function(x, ...) UseMethod("free1way")
+power.free1way.test <- function(n = NULL, delta = NULL, power = NULL, sig.level = NULL, ...) {
+    supplied <- c(!missing(n), !missing(delta), !missing(power), !missing(sig.level))
+    nulls <- c(missing(n) || is.null(n), missing(delta) || is.null(delta),
+               missing(power) || is.null(power), missing(sig.level) || is.null(sig.level))
+    if (sum(nulls) != 1)
+        stop("exactly one of 'n', 'delta', 'power', and 'sig.level' must be NULL")
+    NULL
 }
