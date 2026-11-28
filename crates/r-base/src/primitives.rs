@@ -25403,6 +25403,33 @@ pub fn as_matrix_primitive(
             && values.len() == 2 {
                 return Ok(x);
             }
+    // GNU's as.matrix.dist exactly — the Size attribute sizes the
+    // symmetric expansion with the lower-triangle vector filling both
+    // triangles column-major exactly as the distance lattice arranges.
+    if class_contains(heap, interner, x, "dist")
+        && let Some(size_id) = get_attrib(heap, interner, x, "Size") {
+            let n = match heap.object(size_id) {
+                Some(RObject::Real(vals)) => vals.first().copied().unwrap_or(0.0) as usize,
+                Some(RObject::Integer(vals)) | Some(RObject::Logical(vals)) => vals.first().copied().unwrap_or(0) as usize,
+                _ => 0,
+            };
+            if n > 0 {
+                let elems = reals_of_value(heap, x).unwrap_or_default();
+                let mut cells = vec![0.0f64; n * n];
+                let mut idx = 0usize;
+                for j in 0..n.saturating_sub(1) {
+                    for i in (j + 1)..n {
+                        let v = elems.get(idx).copied().unwrap_or(0.0);
+                        cells[j * n + i] = v;
+                        cells[i * n + j] = v;
+                        idx += 1;
+                    }
+                }
+                let mat = heap.alloc(RObject::Real(cells));
+                let dim = heap.alloc(RObject::Integer(vec![n as i32, n as i32]));
+                return copy_with_attrib(heap, interner, mat, "dim", dim).map_err(RSignal::from);
+            }
+        }
     // GNU's as.matrix.data.frame exactly — columns of equal length
     // coerce to the common type laid out column-major with the names
     // lattice exactly as the frame arranges.

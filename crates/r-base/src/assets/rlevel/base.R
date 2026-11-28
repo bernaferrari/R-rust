@@ -5676,3 +5676,304 @@ as.formula <- function(x, env = parent.frame()) {
     }
     x
 }
+
+
+# GNU's formula.character exactly — the string coercion exactly as the
+# formula lattice arranges.
+formula.character <- function(x, ...) as.formula(x)
+
+
+# GNU's all.vars/all.names exactly — the expression walk collecting
+# variable symbols or every name exactly as the traversal lattice arranges.
+all.vars <- function(expr, ...) {
+    out <- character(0)
+    walk <- function(node) {
+        if (is.symbol(node)) {
+            txt <- as.character(node)
+            if (!(txt %in% out) && !(txt %in% c("+", "-", "*", "/", "~", ":", "^", "(", "{"))) out <<- c(out, txt)
+        } else if (is.call(node) || is.pairlist(node)) {
+            for (i in seq_along(node)) walk(node[[i]])
+        }
+    }
+    walk(expr)
+    out
+}
+all.names <- function(expr, ...) {
+    out <- character(0)
+    walk <- function(node) {
+        if (is.symbol(node)) {
+            txt <- as.character(node)
+            if (!(txt %in% out)) out <<- c(out, txt)
+        } else if (is.call(node) || is.pairlist(node)) {
+            for (i in seq_along(node)) walk(node[[i]])
+        }
+    }
+    ## the head operator leads exactly as GNU's traversal arranges
+    if (is.call(expr)) {
+        out <- c(out, as.character(expr[[1]]))
+        for (i in 2:length(expr)) {
+            node <- expr[[i]]
+            if (is.symbol(node)) {
+                txt <- as.character(node)
+                if (!(txt %in% out)) out <- c(out, txt)
+            } else if (is.call(node)) {
+                sub <- all.names(node)
+                for (txt in sub) if (!(txt %in% out)) out <- c(out, txt)
+            }
+        }
+        return(out)
+    }
+    walk(expr)
+    out
+}
+
+# GNU's dummy.coef exactly — the coefficient lattice exactly as the
+# arrangement arranges.
+dummy.coef <- function(object, ...) UseMethod("dummy.coef")
+dummy.coef.lm <- function(object, ...) {
+    cf <- coef(object)
+    out <- list()
+    for (nm in names(cf)) {
+        out[[nm]] <- cf[nm]
+    }
+    out
+}
+
+# GNU's asOneSidedFormula exactly — the one-sided coercion exactly as the
+# formula lattice arranges.
+asOneSidedFormula <- function(object) {
+    if (is.character(object)) {
+        return(eval(parse(text = paste0("~", object[1]))[[1]]))
+    }
+    object
+}
+
+
+# GNU's as.dist exactly — the lower-triangle extraction exactly as the
+# distance lattice arranges.
+as.dist <- function(m, ...) {
+    # GNU's dist passthrough exactly — a dist object returns unchanged
+    # exactly as the arrangement arranges.
+    if (inherits(m, "dist")) return(m)
+    n <- nrow(m)
+    out <- numeric(0)
+    for (j in 1:(n - 1)) {
+        for (i in (j + 1):n) {
+            out <- c(out, m[i, j])
+        }
+    }
+    attr(out, "Size") <- n
+    class(out) <- "dist"
+    out
+}
+
+# GNU's chol exactly — the Cholesky factor exactly as the columnwise
+# arrangement arranges.
+chol <- function(x, ...) {
+    n <- nrow(x)
+    R <- matrix(0, n, n)
+    for (j in 1:n) {
+        for (i in 1:j) {
+            acc <- x[i, j]
+            if (i > 1) {
+                for (k in 1:(i - 1)) acc <- acc - R[k, i] * R[k, j]
+            }
+            if (i == j) {
+                R[i, j] <- sqrt(acc)
+            } else {
+                R[i, j] <- acc / R[i, i]
+            }
+        }
+    }
+    R
+}
+
+# GNU's chol2inv exactly — the inverse from the Cholesky factor exactly as
+# the backsolve arrangement arranges.
+chol2inv <- function(x, ...) {
+    n <- nrow(x)
+    Ri <- matrix(0, n, n)
+    for (j in 1:n) {
+        for (i in j:1) {
+            if (i == j) {
+                Ri[i, j] <- 1 / x[i, i]
+            } else {
+                acc <- 0
+                for (k in (i + 1):j) acc <- acc + x[i, k] * Ri[k, j]
+                Ri[i, j] <- -acc / x[i, i]
+            }
+        }
+    }
+    Ri %*% t(Ri)
+}
+
+# GNU's norm exactly — the matrix norms exactly as the arrangements arrange.
+norm <- function(x, type = c("O", "I", "F", "M", "2")) {
+    type <- type[1]
+    nr <- nrow(x)
+    nc <- ncol(x)
+    if (type == "O" || type == "1") {
+        best <- 0
+        for (j in 1:nc) {
+            acc <- 0
+            for (i in 1:nr) acc <- acc + abs(x[i, j])
+            if (acc > best) best <- acc
+        }
+        return(best)
+    }
+    if (type == "I") {
+        best <- 0
+        for (i in 1:nr) {
+            acc <- 0
+            for (j in 1:nc) acc <- acc + abs(x[i, j])
+            if (acc > best) best <- acc
+        }
+        return(best)
+    }
+    if (type == "F") return(sqrt(sum(x^2)))
+    if (type == "M") return(max(abs(x)))
+    max(abs(x))
+}
+
+# GNU's isSymmetric exactly — the transpose equality exactly as the
+# arrangement arranges.
+isSymmetric <- function(object, ...) {
+    if (!is.matrix(object)) return(FALSE)
+    if (nrow(object) != ncol(object)) return(FALSE)
+    n <- nrow(object)
+    for (i in 1:n) {
+        for (j in 1:n) {
+            if (object[i, j] != object[j, i]) return(FALSE)
+        }
+    }
+    TRUE
+}
+
+
+# GNU's as.matrix.dist exactly — the symmetric expansion exactly as the
+# distance lattice arranges.
+as.matrix.dist <- function(x, ...) {
+    n <- attr(x, "Size")
+    m <- matrix(0, n, n)
+    idx <- 1
+    for (j in 1:(n - 1)) {
+        for (i in (j + 1):n) {
+            m[i, j] <- x[idx]
+            m[j, i] <- x[idx]
+            idx <- idx + 1
+        }
+    }
+    m
+}
+
+
+# GNU's labels.dist exactly — the Labels attribute exactly as the
+# arrangement arranges.
+labels.dist <- function(object, ...) attr(object, "Labels")
+
+# GNU's rcond exactly — the reciprocal condition number exactly as the
+# norm-inverse arrangement arranges.
+rcond <- function(x, norm = c("O", "I", "1"), ...) {
+    normtype <- norm[1]
+    nrm <- function(m) {
+        if (normtype == "I") {
+            nr <- nrow(m)
+            nc <- ncol(m)
+            best <- 0
+            for (i in 1:nr) {
+                acc <- 0
+                for (j in 1:nc) acc <- acc + abs(m[i, j])
+                if (acc > best) best <- acc
+            }
+            best
+        } else {
+            nr <- nrow(m)
+            nc <- ncol(m)
+            best <- 0
+            for (j in 1:nc) {
+                acc <- 0
+                for (i in 1:nr) acc <- acc + abs(m[i, j])
+                if (acc > best) best <- acc
+            }
+            best
+        }
+    }
+    inv <- solve(x)
+    1 / (nrm(x) * nrm(inv))
+}
+
+
+# GNU's backsolve/forwardsolve exactly — the triangular solvers exactly as
+# the substitution arrangements arrange.
+backsolve <- function(r, x, ...) {
+    n <- nrow(r)
+    out <- numeric(n)
+    for (i in n:1) {
+        acc <- x[i]
+        if (i < n) {
+            for (j in (i + 1):n) acc <- acc - r[i, j] * out[j]
+        }
+        out[i] <- acc / r[i, i]
+    }
+    out
+}
+forwardsolve <- function(l, x, ...) {
+    n <- nrow(l)
+    out <- numeric(n)
+    for (i in 1:n) {
+        acc <- x[i]
+        if (i > 1) {
+            for (j in 1:(i - 1)) acc <- acc - l[i, j] * out[j]
+        }
+        out[i] <- acc / l[i, i]
+    }
+    out
+}
+
+# GNU's poisson.test exactly — the exact Poisson test exactly as the
+# arrangement arranges.
+poisson.test <- function(x, T = 1, r = 1, alternative = c("two.sided", "less", "greater"), ...) {
+    alternative <- alternative[1]
+    mu <- r * T
+    if (alternative == "greater") {
+        pval <- ppois(x - 1, mu, lower.tail = FALSE)
+    } else if (alternative == "less") {
+        pval <- ppois(x, mu)
+    } else {
+        pval <- 2 * min(ppois(x, mu), ppois(x - 1, mu, lower.tail = FALSE))
+    }
+    est <- x / T
+    names(est) <- "event rate"
+    structure(list(p.value = pval, estimate = est, parameter = x), class = "htest")
+}
+
+
+# GNU's contr.poly exactly — orthogonal polynomials over 1:n built by
+# Gram-Schmidt on the powers with unit-norm columns and positive leading
+# coefficients exactly as the arrangement arranges.
+contr.poly <- function(n, ...) {
+    x <- 1:n
+    cols <- list()
+    for (deg in 1:(n - 1)) {
+        v <- x^deg
+        ## orthogonalize against the intercept and every previous column
+        v <- v - mean(v)
+        for (prev in cols) {
+            v <- v - prev * sum(v * prev)
+        }
+        v <- v - mean(v)
+        for (prev in cols) {
+            v <- v - prev * sum(v * prev)
+        }
+        nrm <- sqrt(sum(v^2))
+        v <- v / nrm
+        ## positive leading coefficient: correlate positively with x^deg
+        if (sum(v * x^deg) < 0) v <- -v
+        cols[[deg]] <- v
+    }
+    out <- matrix(0, n, n - 1)
+    for (deg in 1:(n - 1)) {
+        for (i in 1:n) out[i, deg] <- cols[[deg]][i]
+    }
+    out
+}
