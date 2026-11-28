@@ -582,6 +582,10 @@ fn apply_closure(
         // defaultless formal — the NULL literal is a genuine default
         // expression, bound as a promise evaluating to NIL exactly as
         // function(x, scale = NULL) reads scale back as NULL.
+        // The missingness provenance records here exactly as GNU — an
+        // unsupplied formal answers TRUE to missing() regardless of its
+        // default promise.
+        heap.missing_formals.insert((frame, sym));
         let binding = if default == ValueId::MISSING {
             ValueId::MISSING
         } else {

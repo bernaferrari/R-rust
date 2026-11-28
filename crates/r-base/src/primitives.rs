@@ -1206,7 +1206,10 @@ pub fn call_primitive_inner(
                 && let Some(RObject::Symbol { name, .. }) = heap.object(*first) {
                     let sym = *name;
                     missing = match r_core::env::lookup_in_frame(heap, caller_env, sym) {
-                        Some(binding) => binding.value == ValueId::MISSING,
+                        Some(binding) => {
+                            binding.value == ValueId::MISSING
+                                || heap.missing_formals.contains(&(caller_env, sym))
+                        }
                         None => false,
                     };
                 }

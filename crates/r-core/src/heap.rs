@@ -132,6 +132,10 @@ pub struct Heap {
     pub debugged: std::collections::HashSet<crate::id::ValueId>,
     /// Interrupt suspension flag — GNU's interruptsSuspended state.
     pub interrupts_suspended: bool,
+    /// GNU's missingness lattice exactly: formals left unsupplied by the
+    /// caller record (frame, symbol) here — defaults evaluate lazily through
+    /// the promise while `missing()` answers from this set.
+    pub missing_formals: std::collections::HashSet<(crate::id::ValueId, crate::intern::SymId)>,
     /// bindtextdomain registry — domain to translation directory.
     pub text_domains: std::collections::HashMap<String, String>,
     /// Session environment overrides — the pure-safe answer to Sys.setenv
