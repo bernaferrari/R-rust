@@ -4014,3 +4014,135 @@ stl <- function(x, s.window, s.degree = 0, t.window = NULL, t.degree = 1,
     class(res) <- "stl"
     res
 }
+
+
+# R's fft exactly — numeric input gains zero imaginary parts, the inverse
+# flag flips the exponential sign with no scaling either direction.
+fft <- function(z, inverse = FALSE) {
+    if (is.complex(z)) {
+        re <- Re(z)
+        im <- Im(z)
+    } else {
+        re <- as.numeric(z)
+        im <- rep(0, length(z))
+    }
+    .fft_c(re, im, inverse)
+}
+
+
+# GNU's spec.taper exactly — the cosine split-bell taper.
+spec.taper <- function(x, p = 0.1) {
+    if (any(p < 0) || any(p > 0.5)) stop("'p' must be between 0 and 0.5")
+    x <- as.matrix(x)
+    nc <- ncol(x)
+    if (length(p) == 1L) p <- rep(p, nc)
+    nr <- nrow(x)
+    for (i in 1L:nc) {
+        m <- floor(nr * p[i])
+        if (m == 0) next
+        w <- 0.5 * (1 - cos(pi * seq.int(1, 2 * m - 1, by = 2) / (2 * m)))
+        x[, i] <- c(w, rep_len(1, nr - 2 * m), rev(w)) * x[, i]
+    }
+    x
+}
+
+# GNU's nextn exactly — the smallest highly-composite length >= n.
+nextn <- function(n, factors = c(2, 3, 5)) {
+    if (n <= 1) return(as.integer(1))
+    best <- -1L
+    i <- n
+    repeat {
+        m <- i
+        ok <- TRUE
+        for (f in factors) {
+            while (m %% f == 0) m <- m %/% f
+        }
+        if (m == 1) return(as.integer(i))
+        i <- i + 1
+    }
+}
+
+# the multivariate fft exactly as GNU arranges — columnwise complex
+# transform with the real input widened
+mvfft <- function(x, inverse = FALSE) {
+    nr <- nrow(x)
+    nc <- ncol(x)
+    out <- matrix(complex(real = 0, imaginary = 0), nr, nc)
+    for (j in 1L:nc) {
+        col <- x[, j]
+        if (is.complex(col)) {
+            re <- Re(col)
+            im <- Im(col)
+        } else {
+            re <- as.numeric(col)
+            im <- rep(0, nr)
+        }
+        out[, j] <- .fft_c(re, im, inverse)
+    }
+    out
+}
+
+# GNU's spec.pgram exactly — the tapered fft periodogram with the
+# normalization lattice.
+spec.pgram <- function(x, spans = NULL, kernel = NULL, taper = 0.1,
+                       pad = 0, fast = TRUE, demean = FALSE, detrend = TRUE,
+                       plot = TRUE, na.action = na.fail, ...) {
+    x <- na.action(as.ts(x))
+    xfreq <- frequency(x)
+    x <- as.matrix(x)
+    N <- N0 <- nrow(x)
+    nser <- ncol(x)
+    if (detrend) {
+        t <- 1L:N - (N + 1) / 2
+        sumt2 <- N * (N^2 - 1) / 12
+        for (i in 1L:ncol(x)) {
+            x[, i] <- x[, i] - mean(x[, i]) - sum(x[, i] * t) * t / sumt2
+        }
+    } else if (demean) {
+        x <- sweep(x, 2, colMeans(x))
+    }
+    x <- spec.taper(x, taper)
+    u2 <- (1 - (5 / 8) * taper * 2)
+    u4 <- (1 - (93 / 128) * taper * 2)
+    if (pad > 0) {
+        x <- rbind(x, matrix(0, nrow = N * pad, ncol = ncol(x)))
+        N <- nrow(x)
+    }
+    NewN <- if (fast) nextn(N) else N
+    if (NewN != N) {
+        x <- rbind(x, matrix(0, nrow = (NewN - N), ncol = ncol(x)))
+        N <- nrow(x)
+    }
+    Nspec <- floor(N / 2)
+    freq <- seq.int(from = xfreq / N, by = xfreq / N, length.out = Nspec)
+    xfft <- mvfft(x)
+    df <- 2
+    bandwidth <- sqrt(1 / 12)
+    df <- df / (u4 / u2^2)
+    df <- df * (N0 / N)
+    bandwidth <- bandwidth * xfreq / N
+    # the diagonal arrangement exactly as the full pgram array reduces —
+    # the row-1 fixup folding the endpoints before extraction
+    spec <- matrix(NA, nrow = Nspec, ncol = nser)
+    for (i in 1L:nser) {
+        pg <- xfft[, i] * Conj(xfft[, i]) / (N0 * xfreq)
+        pg[1] <- 0.5 * (pg[2] + pg[N])
+        spec[, i] <- Re(pg[2:(Nspec + 1)])
+    }
+    for (i in 1L:nser) spec[, i] <- spec[, i] / u2
+    spec <- drop(spec)
+    structure(list(freq = freq, spec = spec, coh = NULL, phase = NULL,
+                   kernel = kernel, df = df, bandwidth = bandwidth,
+                   n.used = N0, series = "x", method = "Raw Periodogram"),
+              class = "spec")
+}
+
+
+# GNU's spectrum exactly — the method dispatch over the periodogram and
+# AR paths.
+spectrum <- function(x, ..., method = c("pgram", "ar")) {
+    method <- match.arg(method, c("pgram", "ar"))
+    switch(method,
+           pgram = spec.pgram(x, ...),
+           ar = spec.ar(x, ...))
+}

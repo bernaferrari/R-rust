@@ -13,6 +13,7 @@ pub mod strptime;
 pub mod ansari;
 pub mod arima;
 pub mod stl;
+pub mod fftc;
 mod supsmu;
 pub mod primitives;
 

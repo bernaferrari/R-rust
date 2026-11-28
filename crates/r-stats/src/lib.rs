@@ -1645,7 +1645,7 @@ pub fn quantile_primitive(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    let slots = eval_matched_args(heap, interner, args, caller_env, &["x", "probs"])?;
+    let slots = eval_matched_args(heap, interner, args, caller_env, &["x", "probs", "na.rm", "names"])?;
     let mut xs: Vec<f64> = slots[0]
         .and_then(|v| reals_of_value(heap, v).ok())
         .unwrap_or_default()
@@ -1674,6 +1674,17 @@ pub fn quantile_primitive(
         })
         .collect();
     let result = heap.alloc(RObject::Real(out));
+    // the names flag exactly as GNU arranges — FALSE strips the percent
+    // labels entirely
+    let want_names = match slots[3].and_then(|v| heap.object(v).cloned()) {
+        Some(RObject::Logical(x)) => x.first().copied().unwrap_or(1) != 0,
+        Some(RObject::Real(x)) => x.first().copied().unwrap_or(1.0) != 0.0,
+        None => true,
+        _ => true,
+    };
+    if !want_names {
+        return Ok(result);
+    }
     // GNU names every quantile with its percent — integer percents print
     // bare exactly as format(100*p) trims trailing zeros.
     let names: Vec<_> = probs
