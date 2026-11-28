@@ -2522,3 +2522,89 @@ HoltWinters <- function(x, alpha = NULL, beta = NULL, gamma = NULL,
                    seasonal = seasonal, SSE = final$SSE),
               class = "HoltWinters")
 }
+
+
+# GNU's kruskal.test exactly — the rank-sum chi-squared with tie correction.
+kruskal.test <- function(x, ...) UseMethod("kruskal.test")
+kruskal.test.default <- function(x, g, ...) {
+    OK <- complete.cases(x, g)
+    x <- x[OK]
+    g <- factor(g[OK])
+    k <- length(unique(g))
+    n <- length(x)
+    r <- rank(x)
+    TIES <- table(x)
+    STATISTIC <- sum(tapply(r, g, sum)^2 / tapply(r, g, length))
+    STATISTIC <- ((12 * STATISTIC / (n * (n + 1)) - 3 * (n + 1)) /
+                  (1 - sum(TIES^3 - TIES) / (n^3 - n)))
+    PARAMETER <- k - 1
+    PVAL <- pchisq(STATISTIC, PARAMETER, lower.tail = FALSE)
+    structure(list(statistic = structure(STATISTIC, names = "Kruskal-Wallis chi-squared"),
+                   parameter = structure(PARAMETER, names = "df"),
+                   p.value = PVAL,
+                   method = "Kruskal-Wallis rank sum test"),
+              class = "htest")
+}
+
+# GNU's mcnemar.test exactly — the upper-triangular discordance lattice.
+mcnemar.test <- function(x, y = NULL, correct = TRUE) {
+    if (!is.null(y)) stop("two-vector form not yet in this port")
+    r <- nrow(x)
+    PARAMETER <- r * (r - 1) / 2
+    METHOD <- "McNemar's Chi-squared test"
+    tx <- t(x)
+    if (correct && (r == 2) && any(x - tx != 0)) {
+        yy <- abs(x - tx) - 1
+        METHOD <- paste(METHOD, "with continuity correction")
+    } else {
+        yy <- x - tx
+    }
+    xs <- x + tx
+    # upper triangle positions exactly as upper.tri arranges
+    vals <- c()
+    den <- c()
+    for (i in 1:r) {
+        for (j in 1:r) {
+            if (i < j) {
+                vals <- c(vals, yy[i + (j - 1) * r])
+                den <- c(den, xs[i + (j - 1) * r])
+            }
+        }
+    }
+    STATISTIC <- sum(vals^2 / den)
+    PVAL <- pchisq(STATISTIC, PARAMETER, lower.tail = FALSE)
+    structure(list(statistic = structure(STATISTIC, names = "McNemar's chi-squared"),
+                   parameter = structure(PARAMETER, names = "df"),
+                   p.value = PVAL,
+                   method = METHOD),
+              class = "htest")
+}
+
+# GNU's friedman.test exactly — within-block ranks and the tie-corrected
+# chi-squared over column sums.
+friedman.test <- function(x, ...) UseMethod("friedman.test")
+friedman.test.default <- function(x, ...) {
+    k <- ncol(x)
+    n <- nrow(x)
+    # rank within each row exactly as apply(y, 1, rank)
+    r <- matrix(0, n, k)
+    for (i in 1:n) {
+        r[i, ] <- rank(x[i, ])
+    }
+    # tie correction per row exactly as tapply(c(r), row(r), table)
+    tie.sum <- 0
+    for (i in 1:n) {
+        tt <- table(r[i, ])
+        for (u in tt) tie.sum <- tie.sum + u^3 - u
+    }
+    colsums <- colSums(r)
+    STATISTIC <- 12 * sum((colsums - n * (k + 1) / 2)^2) /
+        (n * k * (k + 1) - tie.sum / (k - 1))
+    PARAMETER <- k - 1
+    PVAL <- pchisq(STATISTIC, PARAMETER, lower.tail = FALSE)
+    structure(list(statistic = structure(STATISTIC, names = "Friedman chi-squared"),
+                   parameter = structure(PARAMETER, names = "df"),
+                   p.value = PVAL,
+                   method = "Friedman rank sum test"),
+              class = "htest")
+}
