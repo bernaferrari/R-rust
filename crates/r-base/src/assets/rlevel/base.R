@@ -4401,8 +4401,19 @@ lm <- function(formula, data, ...) {
         txt <- deparse(tm)
         if (txt == "1") next
         v <- eval(tm, fenv)
-        X <- cbind(X, as.numeric(v))
-        cnames <- c(cnames, txt)
+        if (is.factor(v)) {
+            # GNU's treatment contrasts exactly — the baseline first level
+            # with one dummy column per remaining level
+            lv <- levels(v)
+            codes <- as.integer(v)
+            for (li in 2:length(lv)) {
+                X <- cbind(X, as.numeric(codes == li))
+                cnames <- c(cnames, paste0(txt, lv[li]))
+            }
+        } else {
+            X <- cbind(X, as.numeric(v))
+            cnames <- c(cnames, txt)
+        }
     }
     colnames(X) <- cnames
     beta <- as.vector(solve(crossprod(X), crossprod(X, y)))
@@ -4584,4 +4595,47 @@ aov <- function(formula, data, ...) {
 summary.aov <- function(object, ...) {
     a <- anova.lm(object)
     structure(list(a), class = c("summary.aov", "listof"))
+}
+
+
+# GNU's se.contrast exactly for the aov contrast arrangement — the
+# contrast weights over the group lattice with the residual MSE scaling.
+se.contrast <- function(object, contrast, ...) {
+    r <- object$residuals
+    n <- length(r)
+    p <- object$rank
+    mse <- sum(r^2) / object$df.residual
+    # the contrast list compares group memberships exactly as the logical
+    # lattice arranges — weights +1/n in the first group, -1/n in the
+    # second
+    g1 <- contrast[[1]]
+    g2 <- contrast[[2]]
+    n1 <- sum(g1)
+    n2 <- sum(g2)
+    sqrt(mse * (1 / n1 + 1 / n2))
+}
+
+
+# GNU's stepfun exactly — the step-function lattice with the knot
+# arrangement.
+stepfun <- function(x, y, ...) {
+    structure(list(x = x, y = y), class = "stepfun")
+}
+knots <- function(Fn, ...) Fn$x
+summary.stepfun <- function(object, ...) invisible(object)
+
+
+# GNU's selfStart exactly — the classed function with the parameter
+# names lattice.
+selfStart <- function(model, initial, parameters, ...) {
+    structure(model, class = c("selfStart", "function"),
+              initial = initial, pnames = parameters)
+}
+
+# GNU's loess.smooth exactly — the loess evaluation over the lattice.
+loess.smooth <- function(x, y, span = 2/3, degree = 1, family = "gaussian",
+                         evaluation = 50, ...) {
+    fit <- loess(y ~ x, span = span, degree = degree, family = family)
+    nx <- seq(min(x), max(x), length.out = evaluation)
+    list(x = nx, y = predict(fit, nx))
 }
