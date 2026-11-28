@@ -4504,6 +4504,11 @@ lm <- function(formula, data, ...) {
 # GNU's model.matrix exactly — the design construction standing alone.
 model.matrix <- function(object, data, ...) {
     formula <- object
+    ## GNU's lm arrangement exactly — the stored formula rebuilds the
+    ## design exactly as the fit lattice arranges.
+    if (is.list(object) && !inherits(object, "formula") && !is.null(object$formula)) {
+        formula <- object$formula
+    }
     fenv <- .lm.data.env(attr(formula, ".Environment"), if (missing(data)) NULL else data)
     rhs <- if (length(formula) == 2) formula[[2]] else formula[[3]]
     collect <- function(node) {
@@ -6228,4 +6233,206 @@ scale <- function(x, center = TRUE, scale = TRUE) {
         for (i in 1:nr) out[i, j] <- (x[i, j] - ctr) / sdv
     }
     out
+}
+
+
+# GNU's ts.union/ts.intersect exactly — the span alignment with windowed
+# extraction exactly as the time lattice arranges.
+ts.union <- function(..., dframe = FALSE) {
+    series <- list(...)
+    starts <- numeric(0)
+    ends <- numeric(0)
+    freq <- 1
+    for (x in series) {
+        sp <- tsp(x)
+        starts <- c(starts, sp[1])
+        ends <- c(ends, sp[2])
+        freq <- sp[3]
+    }
+    ustart <- min(starts)
+    uend <- max(ends)
+    n <- as.integer((uend - ustart) * freq) + 1
+    cols <- list()
+    for (x in series) {
+        sp <- tsp(x)
+        vals <- as.vector(x)
+        colv <- rep(NA_real_, n)
+        off <- as.integer((sp[1] - ustart) * freq)
+        for (i in seq_along(vals)) colv[off + i] <- vals[i]
+        cols[[length(cols) + 1]] <- colv
+    }
+    out <- matrix(0, n, length(cols))
+    for (j in seq_along(cols)) {
+        for (i in 1:n) out[i, j] <- cols[[j]][i]
+    }
+    attr(out, "tsp") <- c(ustart, uend, freq)
+    class(out) <- c("mts", "ts", "matrix")
+    out
+}
+ts.intersect <- function(..., dframe = FALSE) {
+    series <- list(...)
+    starts <- numeric(0)
+    ends <- numeric(0)
+    freq <- 1
+    for (x in series) {
+        sp <- tsp(x)
+        starts <- c(starts, sp[1])
+        ends <- c(ends, sp[2])
+        freq <- sp[3]
+    }
+    istart <- max(starts)
+    iend <- min(ends)
+    n <- as.integer((iend - istart) * freq) + 1
+    cols <- list()
+    for (x in series) {
+        sp <- tsp(x)
+        vals <- as.vector(x)
+        colv <- rep(NA_real_, n)
+        off <- as.integer((istart - sp[1]) * freq)
+        for (i in 1:n) colv[i] <- vals[off + i]
+        cols[[length(cols) + 1]] <- colv
+    }
+    out <- matrix(0, n, length(cols))
+    for (j in seq_along(cols)) {
+        for (i in 1:n) out[i, j] <- cols[[j]][i]
+    }
+    attr(out, "tsp") <- c(istart, iend, freq)
+    class(out) <- c("mts", "ts", "matrix")
+    out
+}
+
+
+# GNU's dfbetas exactly — the leave-one-out coefficient change scaled by
+# the deletion sigma and the crossproduct diagonal exactly as the
+# influence arrangement arranges.
+dfbetas <- function(model, ...) UseMethod("dfbetas")
+dfbetas.lm <- function(model, ...) {
+    mm <- model.matrix(model)
+    y <- fitted(model) + residuals(model)
+    n <- length(y)
+    p <- ncol(mm)
+    xxinv <- solve(t(mm) %*% mm)
+    beta <- coef(model)
+    dg <- numeric(p)
+    for (j in 1:p) dg[j] <- xxinv[j, j]
+    out <- matrix(0, n, p)
+    for (i in 1:n) {
+        ## negative matrix indexing workaround — manual row deletion
+        keep <- rep(TRUE, n)
+        keep[i] <- FALSE
+        sel <- (1:n)[keep]
+        subx <- matrix(0, n - 1, p)
+        for (ri in 1:(n - 1)) {
+            for (j in 1:p) subx[ri, j] <- mm[sel[ri], j]
+        }
+        suby <- y[sel]
+        xxi <- solve(t(subx) %*% subx)
+        betai <- (xxi %*% t(subx) %*% suby)[, 1]
+        ri <- suby - (subx %*% betai)[, 1]
+        dfi <- n - 1 - p
+        sigi <- sqrt(sum(ri^2) / dfi)
+        for (j in 1:p) {
+            out[i, j] <- (beta[j] - betai[j]) / (sigi * sqrt(dg[j]))
+        }
+    }
+    colnames(out) <- names(beta)
+    out
+}
+
+
+# GNU's dfbeta exactly — the unstandardized leave-one-out coefficient
+# change exactly as the influence arrangement arranges.
+dfbeta <- function(model, ...) UseMethod("dfbeta")
+dfbeta.lm <- function(model, ...) {
+    mm <- model.matrix(model)
+    y <- fitted(model) + residuals(model)
+    n <- length(y)
+    p <- ncol(mm)
+    beta <- coef(model)
+    out <- matrix(0, n, p)
+    for (i in 1:n) {
+        keep <- rep(TRUE, n)
+        keep[i] <- FALSE
+        sel <- (1:n)[keep]
+        subx <- matrix(0, n - 1, p)
+        for (ri in 1:(n - 1)) {
+            for (j in 1:p) subx[ri, j] <- mm[sel[ri], j]
+        }
+        suby <- y[sel]
+        xxi <- solve(t(subx) %*% subx)
+        betai <- (xxi %*% t(subx) %*% suby)[, 1]
+        for (j in 1:p) {
+            out[i, j] <- beta[j] - betai[j]
+        }
+    }
+    colnames(out) <- names(beta)
+    out
+}
+
+
+# GNU's TukeyHSD exactly — the pairwise studentized range arrangement
+# exactly as the honest-significance lattice arranges.
+TukeyHSD <- function(x, which, ordered = FALSE, conf.level = 0.95, ...) {
+    ## extract the response and the single factor exactly as the aov
+    ## lattice arranges
+    y <- fitted(x) + residuals(x)
+    fmla <- x$formula
+    fenv <- attr(fmla, ".Environment")
+    if (is.null(fenv)) fenv <- .GlobalEnv
+    rhs <- if (length(fmla) == 2) fmla[[2]] else fmla[[3]]
+    g <- eval(rhs, fenv)
+    lv <- levels(g)
+    ng <- length(lv)
+    rdf <- x$df.residual
+    rss <- sum(residuals(x)^2)
+    mse <- rss / rdf
+    means <- numeric(ng)
+    counts <- numeric(ng)
+    for (li in 1:ng) {
+        vals <- y[as.integer(g) == li]
+        counts[li] <- length(vals)
+        means[li] <- sum(vals) / length(vals)
+    }
+    pairs <- NULL
+    est <- numeric(0)
+    sev <- numeric(0)
+    pn <- character(0)
+    for (a in 1:(ng - 1)) {
+        for (b in (a + 1):ng) {
+            est <- c(est, means[b] - means[a])
+            sev <- c(sev, sqrt(mse / 2 * (1 / counts[a] + 1 / counts[b])))
+            pn <- c(pn, paste0(lv[b], "-", lv[a]))
+        }
+    }
+    np <- length(est)
+    qq <- qtukey(conf.level, ng, rdf)
+    out <- matrix(0, np, 4)
+    for (i in 1:np) {
+        hw <- qq * sev[i]
+        out[i, 1] <- est[i]
+        out[i, 2] <- est[i] - hw
+        out[i, 3] <- est[i] + hw
+        out[i, 4] <- ptukey(abs(est[i]) / sev[i], ng, rdf, lower.tail = FALSE)
+    }
+    rownames(out) <- pn
+    colnames(out) <- c("diff", "lwr", "upr", "p adj")
+    structure(list(g = out), class = "TukeyHSD")
+}
+
+
+# GNU's qtukey exactly — bisection inversion of the ptukey arrangement
+# exactly as the quantile lattice arranges.
+qtukey <- function(p, nmeans, df, ...) {
+    lo <- 0
+    hi <- 1
+    while (ptukey(hi, nmeans, df) < p && hi < 1e6) hi <- hi * 2
+    for (iter in 1:200) {
+        mid <- (lo + hi) / 2
+        if (ptukey(mid, nmeans, df) < p) {
+            lo <- mid
+        } else {
+            hi <- mid
+        }
+    }
+    (lo + hi) / 2
 }
