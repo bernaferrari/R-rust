@@ -29098,7 +29098,7 @@ pub fn kalman_like_primitive(
     let v_mat = get_reals(heap, operands[5]);
     let h = get_reals(heap, operands[6]).first().copied().unwrap_or(0.0);
     let pn = get_reals(heap, operands[7]);
-    let up = get_reals(heap, operands[8]).first().copied().unwrap_or(0.0) as usize;
+    let up = get_reals(heap, operands[8]).first().copied().unwrap_or(0.0) as i64;
     let (s2, sl, resid, states) = crate::arima::kalman_like(&y, &z, &a, &pcov, &t_mat, &v_mat, h, &pn, up);
     let vals = heap.alloc(RObject::Real(vec![s2, sl]));
     let resid_o = heap.alloc(RObject::Real(resid));
@@ -29157,7 +29157,7 @@ pub fn kalman_smooth_primitive(
     let v_mat = get_reals(heap, operands[5]);
     let h = get_reals(heap, operands[6]).first().copied().unwrap_or(0.0);
     let pn = get_reals(heap, operands[7]);
-    let up = get_reals(heap, operands[8]).first().copied().unwrap_or(0.0) as usize;
+    let up = get_reals(heap, operands[8]).first().copied().unwrap_or(0.0) as i64;
     let (smooth, var) = crate::arima::kalman_smooth(&y, &z, &a, &pcov, &t_mat, &v_mat, h, &pn, up);
     let smooth_o = heap.alloc(RObject::Real(smooth));
     let var_o = heap.alloc(RObject::Real(var));

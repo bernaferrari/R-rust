@@ -431,7 +431,7 @@ pub fn kalman_like(
     v_mat: &[f64],
     h: f64,
     pn_init: &[f64],
-    up: usize,
+    up: i64,
 ) -> (f64, f64, Vec<f64>, Vec<f64>) {
     let n = y.len();
     let p = a0.len();
@@ -454,7 +454,7 @@ pub fn kalman_like(
             }
             anew[i] = tmp;
         }
-        if l > up {
+        if l as i64 > up {
             for i in 0..p {
                 for j in 0..p {
                     let mut tmp = 0.0;
@@ -592,7 +592,7 @@ pub fn kalman_smooth(
     v_mat: &[f64],
     h: f64,
     pn_init: &[f64],
-    up: usize,
+    up: i64,
 ) -> (Vec<f64>, Vec<f64>) {
     let n = y.len();
     let p = a0.len();
@@ -616,7 +616,7 @@ pub fn kalman_smooth(
             }
             anew[i] = tmp;
         }
-        if l > up {
+        if l as i64 > up {
             for i in 0..p {
                 for j in 0..p {
                     let mut tmp = 0.0;
