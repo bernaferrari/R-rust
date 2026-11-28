@@ -416,3 +416,357 @@ pub fn arima_like(
     }
     (ssq, sumlog, nu, resid_out)
 }
+
+/// GNU's generic KalmanLike/KalmanRun exactly — the matrix-recursion
+/// filter transliterated statement-for-statement. All matrices are
+/// column-major flattened exactly as R arranges. Returns
+/// (ssq/nu, sumlog/nu, resid, states) with states row-per-observation
+/// flattened exactly as the C's n×p column-major matrix arranges.
+pub fn kalman_like(
+    y: &[f64],
+    z: &[f64],
+    a0: &[f64],
+    p_init: &[f64],
+    t_mat: &[f64],
+    v_mat: &[f64],
+    h: f64,
+    pn_init: &[f64],
+    up: usize,
+) -> (f64, f64, Vec<f64>, Vec<f64>) {
+    let n = y.len();
+    let p = a0.len();
+    let mut a = a0.to_vec();
+    let mut pcov = p_init.to_vec();
+    let mut pnew = pn_init.to_vec();
+    let mut anew = vec![0.0f64; p];
+    let mut m_vec = vec![0.0f64; p];
+    let mut mm = vec![0.0f64; p * p];
+    let mut sumlog = 0.0;
+    let mut ssq = 0.0;
+    let mut nu = 0.0f64;
+    let mut resid_out = vec![f64::NAN; n];
+    let mut states = vec![0.0f64; n * p];
+    for l in 0..n {
+        for i in 0..p {
+            let mut tmp = 0.0;
+            for k in 0..p {
+                tmp += t_mat[i + p * k] * a[k];
+            }
+            anew[i] = tmp;
+        }
+        if l > up {
+            for i in 0..p {
+                for j in 0..p {
+                    let mut tmp = 0.0;
+                    for k in 0..p {
+                        tmp += t_mat[i + p * k] * pcov[k + p * j];
+                    }
+                    mm[i + p * j] = tmp;
+                }
+            }
+            for i in 0..p {
+                for j in 0..p {
+                    let mut tmp = v_mat[i + p * j];
+                    for k in 0..p {
+                        tmp += mm[i + p * k] * t_mat[j + p * k];
+                    }
+                    pnew[i + p * j] = tmp;
+                }
+            }
+        }
+        if !y[l].is_nan() {
+            nu += 1.0;
+            let mut resid0 = y[l];
+            for i in 0..p {
+                resid0 -= z[i] * anew[i];
+            }
+            let mut gain = h;
+            for i in 0..p {
+                let mut tmp = 0.0;
+                for j in 0..p {
+                    tmp += pnew[i + j * p] * z[j];
+                }
+                m_vec[i] = tmp;
+                gain += z[i] * tmp;
+            }
+            ssq += resid0 * resid0 / gain;
+            resid_out[l] = resid0 / gain.sqrt();
+            sumlog += gain.ln();
+            for i in 0..p {
+                a[i] = anew[i] + m_vec[i] * resid0 / gain;
+            }
+            for i in 0..p {
+                for j in 0..p {
+                    pcov[i + j * p] = pnew[i + j * p] - m_vec[i] * m_vec[j] / gain;
+                }
+            }
+        } else {
+            for i in 0..p {
+                a[i] = anew[i];
+            }
+            for i in 0..p * p {
+                pcov[i] = pnew[i];
+            }
+        }
+        for j in 0..p {
+            states[l + n * j] = a[j];
+        }
+    }
+    (ssq / nu, sumlog / nu, resid_out, states)
+}
+
+/// GNU's KalmanFore exactly — the forward prediction recursion.
+pub fn kalman_fore(
+    n_ahead: usize,
+    z: &[f64],
+    a0: &[f64],
+    p_init: &[f64],
+    t_mat: &[f64],
+    v_mat: &[f64],
+    h: f64,
+) -> (Vec<f64>, Vec<f64>) {
+    let p = a0.len();
+    let mut a = a0.to_vec();
+    let mut pcov = p_init.to_vec();
+    let mut anew = vec![0.0f64; p];
+    let mut pnew = vec![0.0f64; p * p];
+    let mut mm = vec![0.0f64; p * p];
+    let mut forecasts = vec![0.0f64; n_ahead];
+    let mut se = vec![0.0f64; n_ahead];
+    for l in 0..n_ahead {
+        let mut fc = 0.0;
+        for i in 0..p {
+            let mut tmp = 0.0;
+            for k in 0..p {
+                tmp += t_mat[i + p * k] * a[k];
+            }
+            anew[i] = tmp;
+            fc += tmp * z[i];
+        }
+        for i in 0..p {
+            a[i] = anew[i];
+        }
+        forecasts[l] = fc;
+        for i in 0..p {
+            for j in 0..p {
+                let mut tmp = 0.0;
+                for k in 0..p {
+                    tmp += t_mat[i + p * k] * pcov[k + p * j];
+                }
+                mm[i + p * j] = tmp;
+            }
+        }
+        for i in 0..p {
+            for j in 0..p {
+                let mut tmp = v_mat[i + p * j];
+                for k in 0..p {
+                    tmp += mm[i + p * k] * t_mat[j + p * k];
+                }
+                pnew[i + p * j] = tmp;
+            }
+        }
+        let mut tmp = h;
+        for i in 0..p {
+            for j in 0..p {
+                tmp += z[i] * z[j] * pnew[i + p * j];
+            }
+        }
+        se[l] = tmp;
+        for i in 0..p * p {
+            pcov[i] = pnew[i];
+        }
+    }
+    (forecasts, se)
+}
+
+/// GNU's KalmanSmooth exactly — the forward filter storing the gain/M/Pt
+/// lattice, then the backward rt/Nt recursion and the final variance
+/// arrangement, transliterated statement-for-statement. Returns
+/// (smooth_flat, var_flat) both in the column-major layout the C writes.
+pub fn kalman_smooth(
+    y: &[f64],
+    z: &[f64],
+    a0: &[f64],
+    p_init: &[f64],
+    t_mat: &[f64],
+    v_mat: &[f64],
+    h: f64,
+    pn_init: &[f64],
+    up: usize,
+) -> (Vec<f64>, Vec<f64>) {
+    let n = y.len();
+    let p = a0.len();
+    let mut a = a0.to_vec();
+    let mut pcov = p_init.to_vec();
+    let mut pnew = pn_init.to_vec();
+    let mut anew = vec![0.0f64; p];
+    let mut m_vec = vec![0.0f64; p];
+    let mut mm = vec![0.0f64; p * p];
+    let mut l_mat = vec![0.0f64; p * p];
+    let mut at = vec![0.0f64; n * p];
+    let mut pt = vec![0.0f64; n * p * p];
+    let mut gains = vec![f64::NAN; n];
+    let mut resids = vec![f64::NAN; n];
+    let mut mt = vec![0.0f64; n * p];
+    for l in 0..n {
+        for i in 0..p {
+            let mut tmp = 0.0;
+            for k in 0..p {
+                tmp += t_mat[i + p * k] * a[k];
+            }
+            anew[i] = tmp;
+        }
+        if l > up {
+            for i in 0..p {
+                for j in 0..p {
+                    let mut tmp = 0.0;
+                    for k in 0..p {
+                        tmp += t_mat[i + p * k] * pcov[k + p * j];
+                    }
+                    mm[i + p * j] = tmp;
+                }
+            }
+            for i in 0..p {
+                for j in 0..p {
+                    let mut tmp = v_mat[i + p * j];
+                    for k in 0..p {
+                        tmp += mm[i + p * k] * t_mat[j + p * k];
+                    }
+                    pnew[i + p * j] = tmp;
+                }
+            }
+        }
+        for i in 0..p {
+            at[l + n * i] = anew[i];
+        }
+        for i in 0..p * p {
+            pt[l + n * i] = pnew[i];
+        }
+        if !y[l].is_nan() {
+            let mut resid0 = y[l];
+            for i in 0..p {
+                resid0 -= z[i] * anew[i];
+            }
+            let mut gain = h;
+            for i in 0..p {
+                let mut tmp = 0.0;
+                for j in 0..p {
+                    tmp += pnew[i + j * p] * z[j];
+                }
+                mt[l + n * i] = tmp;
+                m_vec[i] = tmp;
+                gain += z[i] * tmp;
+            }
+            gains[l] = gain;
+            resids[l] = resid0;
+            for i in 0..p {
+                a[i] = anew[i] + m_vec[i] * resid0 / gain;
+            }
+            for i in 0..p {
+                for j in 0..p {
+                    pcov[i + j * p] = pnew[i + j * p] - m_vec[i] * m_vec[j] / gain;
+                }
+            }
+        } else {
+            for i in 0..p {
+                a[i] = anew[i];
+                mt[l + n * i] = 0.0;
+            }
+            for i in 0..p * p {
+                pcov[i] = pnew[i];
+            }
+        }
+    }
+    // the backward pass exactly as the rt/Nt recursion arranges
+    let mut rt = vec![0.0f64; n * p];
+    let mut nt = vec![0.0f64; n * p * p];
+    for l in (0..n).rev() {
+        let gn;
+        if !gains[l].is_nan() {
+            gn = 1.0 / gains[l];
+            for i in 0..p {
+                rt[l + n * i] = z[i] * resids[l] * gn;
+            }
+        } else {
+            for i in 0..p {
+                rt[l + n * i] = 0.0;
+            }
+            gn = 0.0;
+        }
+        for i in 0..p {
+            for j in 0..p {
+                nt[l + n * i + n * p * j] = z[i] * z[j] * gn;
+            }
+        }
+        if l < n - 1 {
+            for i in 0..p {
+                for j in 0..p {
+                    mm[i + p * j] = (if i == j { 1.0 } else { 0.0 }) - mt[l + n * i] * z[j] * gn;
+                }
+            }
+            for i in 0..p {
+                for j in 0..p {
+                    let mut tmp = 0.0;
+                    for k in 0..p {
+                        tmp += t_mat[i + p * k] * mm[k + p * j];
+                    }
+                    l_mat[i + p * j] = tmp;
+                }
+            }
+            for i in 0..p {
+                let mut tmp = 0.0;
+                for j in 0..p {
+                    tmp += l_mat[j + p * i] * rt[l + 1 + n * j];
+                }
+                rt[l + n * i] += tmp;
+            }
+            for i in 0..p {
+                for j in 0..p {
+                    let mut tmp = 0.0;
+                    for k in 0..p {
+                        tmp += l_mat[k + p * i] * nt[l + 1 + n * k + n * p * j];
+                    }
+                    mm[i + p * j] = tmp;
+                }
+            }
+            for i in 0..p {
+                for j in 0..p {
+                    let mut tmp = 0.0;
+                    for k in 0..p {
+                        tmp += mm[i + p * k] * l_mat[k + p * j];
+                    }
+                    nt[l + n * i + n * p * j] += tmp;
+                }
+            }
+        }
+        for i in 0..p {
+            let mut tmp = 0.0;
+            for j in 0..p {
+                tmp += pt[l + n * i + n * p * j] * rt[l + n * j];
+            }
+            at[l + n * i] += tmp;
+        }
+    }
+    // the final variance arrangement exactly as the C arranges
+    for l in 0..n {
+        for i in 0..p {
+            for j in 0..p {
+                let mut tmp = 0.0;
+                for k in 0..p {
+                    tmp += pt[l + n * i + n * p * k] * nt[l + n * k + n * p * j];
+                }
+                mm[i + p * j] = tmp;
+            }
+        }
+        for i in 0..p {
+            for j in 0..p {
+                let mut tmp = pt[l + n * i + n * p * j];
+                for k in 0..p {
+                    tmp -= mm[i + p * k] * pt[l + n * k + n * p * j];
+                }
+                nt[l + n * i + n * p * j] = tmp;
+            }
+        }
+    }
+    (at, nt)
+}

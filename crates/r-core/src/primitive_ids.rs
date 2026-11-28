@@ -745,4 +745,7 @@ pub const DERIV: u32 = 714;
 pub const PANSARI: u32 = 715;
 pub const ARIMA_LIKE: u32 = 716;
 pub const GETQ0: u32 = 717;
+pub const KALMAN_LIKE: u32 = 718;
+pub const KALMAN_FORE: u32 = 719;
+pub const KALMAN_SMOOTH: u32 = 720;
     pub const ALIST: u32 = 695;
