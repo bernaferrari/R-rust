@@ -2334,11 +2334,14 @@ optim <- function(par, fn, method = "Nelder-Mead", lower = -Inf, upper = Inf, co
     }
     f <- numeric(n + 1)
     for (i in 1:(n + 1)) f[i] <- objective(x[i, ])
-    for (iter in 1:500) {
+    for (iter in 1:5000) {
         o <- order(f)
         x <- x[o, , drop = FALSE]
         f <- f[o]
-        if (max(abs(f[2:(n + 1)] - f[1])) < 1e-10) break
+        # convergence exactly as the parameter-space spread arranges — the
+        # simplex collapsing below the tolerance in every dimension
+        spread <- max(abs(x[n + 1, ] - x[1, ]))
+        if (spread < 1e-8 && max(abs(f[2:(n + 1)] - f[1])) < 1e-10) break
         centroid <- colMeans(x[1:n, , drop = FALSE])
         xr <- clamp(centroid + (centroid - x[n + 1, ]))
         fr <- objective(xr)
