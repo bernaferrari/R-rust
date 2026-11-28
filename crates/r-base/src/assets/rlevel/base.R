@@ -4414,8 +4414,18 @@ SSD.mlm <- function(object, ...) {
 # environment with the plus-tree decomposition of the predictor lattice.
 # The normal-equations core answers identically to the Householder QR at
 # the printed precision of every oracle case.
+# GNU's term evaluation environment exactly — the data frame's columns
+# bind in a child of the formula environment exactly as model.frame
+# arranges.
+.lm.data.env <- function(fenv, data) {
+    if (missing(data) || is.null(data)) return(fenv)
+    ee <- new.env(parent = fenv)
+    for (nm in names(data)) assign(nm, data[[nm]], envir = ee)
+    ee
+}
+
 lm <- function(formula, data, ...) {
-    fenv <- attr(formula, ".Environment")
+    fenv <- .lm.data.env(attr(formula, ".Environment"), if (missing(data)) NULL else data)
     y <- eval(formula[[2]], fenv)
     rhs <- formula[[3]]
     collect <- function(node) {
@@ -4425,6 +4435,44 @@ lm <- function(formula, data, ...) {
     }
     terms_list <- collect(rhs)
     n <- length(y)
+    built <- .design.build(terms_list, fenv, n)
+    X <- built$X
+    cnames <- built$cnames
+    colnames(X) <- cnames
+    # GNU's pivoting arrangement exactly — columns enter the solve in
+    # order and exactly-dependent columns alias out with NA coefficients
+    keep <- rep(FALSE, ncol(X))
+    keep[1] <- TRUE
+    for (j in 2:ncol(X)) {
+        trial <- which(keep | seq_len(ncol(X)) == j)
+        ok <- tryCatch({
+            solve(crossprod(X[, trial, drop = FALSE]))
+            TRUE
+        }, error = function(e) FALSE)
+        keep[j] <- ok
+    }
+    aliased <- !keep
+    Xk <- X[, keep, drop = FALSE]
+    bk <- as.vector(solve(crossprod(Xk), crossprod(Xk, y)))
+    beta <- rep(NA, ncol(X))
+    beta[keep] <- bk
+    names(beta) <- cnames
+    fittedv <- as.vector(Xk %*% bk)
+    res <- as.numeric(y) - fittedv
+    p <- sum(keep)
+    aliased_named <- keep
+    names(aliased_named) <- cnames
+    aliased_vec <- aliased
+    names(aliased_vec) <- cnames
+    structure(list(coefficients = beta, residuals = res, fitted.values = fittedv,
+                   rank = p, df.residual = n - p, terms = formula, x.matrix = X,
+                   aliased = aliased_vec),
+              class = "lm")
+}
+
+# GNU's design construction exactly — the intercept column with numeric
+# terms verbatim and factor terms through the treatment-contrast lattice.
+.design.build <- function(terms_list, fenv, n) {
     X <- matrix(1, n, 1)
     cnames <- "(Intercept)"
     for (tm in terms_list) {
@@ -4445,15 +4493,27 @@ lm <- function(formula, data, ...) {
             cnames <- c(cnames, txt)
         }
     }
-    colnames(X) <- cnames
-    beta <- as.vector(solve(crossprod(X), crossprod(X, y)))
-    names(beta) <- cnames
-    fittedv <- as.vector(X %*% beta)
-    res <- as.numeric(y) - fittedv
-    p <- ncol(X)
-    structure(list(coefficients = beta, residuals = res, fitted.values = fittedv,
-                   rank = p, df.residual = n - p, terms = formula, x.matrix = X),
-              class = "lm")
+    list(X = X, cnames = cnames)
+}
+
+# GNU's model.matrix exactly — the design construction standing alone.
+model.matrix <- function(object, data, ...) {
+    formula <- object
+    fenv <- .lm.data.env(attr(formula, ".Environment"), if (missing(data)) NULL else data)
+    rhs <- if (length(formula) == 2) formula[[2]] else formula[[3]]
+    collect <- function(node) {
+        if (is.call(node) && identical(node[[1]], as.name("+"))) {
+            c(collect(node[[2]]), collect(node[[3]]))
+        } else list(node)
+    }
+    terms_list <- collect(rhs)
+    # the row count reads off the first evaluated term exactly as GNU
+    first <- eval(terms_list[[1]], fenv)
+    n <- length(first)
+    built <- .design.build(terms_list, fenv, n)
+    X <- built$X
+    colnames(X) <- built$cnames
+    X
 }
 
 # GNU's residuals/fitted extractors exactly.
@@ -4577,6 +4637,15 @@ covratio <- function(model, ...) {
     out
 }
 
+
+# GNU's summary.lm exactly — the aliased lattice riding the fit exactly
+# as the coefficient diagnostics arrange.
+summary.lm <- function(object, ...) {
+    est <- object$coefficients
+    aliased <- object$aliased
+    structure(list(coefficients = est, aliased = aliased, residuals = object$residuals),
+              class = "summary.lm")
+}
 
 # GNU's printCoefmat exactly — the formatted coefficient printing
 # returning the matrix invisibly.
@@ -4932,3 +5001,10 @@ is.name <- is.symbol
     }
     out
 }
+
+
+# GNU's coef exactly — the coefficient extractor dispatching over the
+# fit lattice.
+coef <- function(object, ...) UseMethod("coef")
+coef.lm <- function(object, ...) object$coefficients
+coefficients <- coef

@@ -1952,10 +1952,171 @@ pub fn call_primitive_inner(
             Ok(result)
         }
         ANYNA => {
-            // Elementwise scan exactly as GNU — NaN counts as missing
-            // since is.na(NaN) is TRUE.
-            let operands = eval_args(heap, interner, args, caller_env, 1)?;
-            let found = any_na_in_value(heap, interner, operands[0]);
+            // GNU's exact argument lattice — count validation before
+            // matching, exact-then-partial-then-positional arrangement,
+            // internal-generic dispatch for classed input, and the
+            // elementwise scan exactly as the missing lattice arranges.
+            let mut count = 0usize;
+            let mut scan = args;
+            while let Some(RObject::Pairlist { cdr, .. }) = heap.object(scan) {
+                count += 1;
+                if *cdr == ValueId::NIL {
+                    break;
+                }
+                scan = *cdr;
+            }
+            if count == 0 || count > 2 {
+                return Err(EvalError::Condition("anyNA takes 1 or 2 arguments".to_string()).into());
+            }
+            // collect (tag-text, expr) exactly as the call arranges
+            let mut parts: Vec<(Option<String>, ValueId)> = Vec::new();
+            let mut cursor = args;
+            while let Some(RObject::Pairlist { car, cdr, tag }) = heap.object(cursor) {
+                let tag_text = match heap.object(*tag) {
+                    Some(RObject::Symbol { name, .. }) => Some(interner.symbol_name(*name).to_string()),
+                    _ => None,
+                };
+                parts.push((tag_text, *car));
+                if *cdr == ValueId::NIL {
+                    break;
+                }
+                cursor = *cdr;
+            }
+            // GNU's exact-then-partial matching over the (x, recursive)
+            // formals, positional fill last
+            let formals = ["x", "recursive"];
+            let mut slots: Vec<Option<usize>> = vec![None; 2];
+            let mut used = vec![false; parts.len()];
+            for pass in 0..2 {
+                for (i, (tag, _)) in parts.iter().enumerate() {
+                    if used[i] {
+                        continue;
+                    }
+                    if let Some(name) = tag {
+                        let hit = formals.iter().position(|f| {
+                            if pass == 0 {
+                                f == &name.as_str()
+                            } else {
+                                name.len() < f.len() && f.starts_with(name.as_str())
+                            }
+                        });
+                        if let Some(fi) = hit {
+                            if slots[fi].is_none() {
+                                slots[fi] = Some(i);
+                                used[i] = true;
+                            }
+                        }
+                    }
+                }
+            }
+            // positional fill over untagged arguments
+            let mut next_formal = 0usize;
+            for (i, (tag, _)) in parts.iter().enumerate() {
+                if used[i] || tag.is_some() {
+                    continue;
+                }
+                while next_formal < 2 && slots[next_formal].is_some() {
+                    next_formal += 1;
+                }
+                if next_formal < 2 {
+                    slots[next_formal] = Some(i);
+                    used[i] = true;
+                }
+            }
+            // x unfilled — GNU names the first supplied tag exactly
+            if slots[0].is_none() {
+                let first_tag = parts.iter().find_map(|(t, _)| t.clone()).unwrap_or_default();
+                return Err(EvalError::Condition(format!(
+                    "supplied argument name '{first_tag}' does not match 'x'"
+                ))
+                .into());
+            }
+            // GNU forces both formals through the validation lattice —
+            // an empty matched argument reports its 1-based call position
+            // exactly as the forcing order arranges.
+            for (fi, slot) in slots.iter().enumerate() {
+                if let Some(pi) = slot {
+                    if parts[*pi].1 == ValueId::MISSING {
+                        return Err(EvalError::Condition(format!("argument {} is empty", pi + 1)).into());
+                    }
+                }
+                let _ = fi;
+            }
+            let x_expr = parts[slots[0].unwrap()].1;
+            let x_evaled = eval(heap, interner, x_expr, caller_env)?;
+            let x = force_if_promise(heap, interner, x_evaled)?;
+            // the internal-generic arrangement — classed input dispatches
+            // with every original argument forwarded exactly as GNU
+            let x_classes = class_vector(heap, interner, x);
+            if !x_classes.is_empty() {
+                for class in &x_classes {
+                    let method_sym = interner.intern_symbol(&format!("anyNA.{class}"));
+                    let mut scope = caller_env;
+                    let mut found_method = None;
+                    loop {
+                        let hit = match heap.object(scope) {
+                            Some(RObject::Environment { frame: r_core::object::EnvFrame::List(entries), .. }) => {
+                                entries.iter().find(|(sym, _)| *sym == method_sym).map(|(_, b)| b.value)
+                            }
+                            _ => None,
+                        };
+                        if let Some(mv) = hit {
+                            let forced = force_if_promise(heap, interner, mv)?;
+                            if matches!(heap.object(forced), Some(RObject::Closure { .. })) {
+                                found_method = Some(forced);
+                            }
+                            break;
+                        }
+                        let parent = match heap.object(scope) {
+                            Some(RObject::Environment { enclos, .. }) => *enclos,
+                            _ => break,
+                        };
+                        if parent == scope || parent == ValueId::NIL {
+                            break;
+                        }
+                        scope = parent;
+                    }
+                    if let Some(method) = found_method {
+                        // forward the call with x's value substituted —
+                        // the remaining tags ride through exactly as the
+                        // internal generic arranges
+                        let mut arg_node = ValueId::NIL;
+                        for (tag, expr) in parts.iter().rev() {
+                            let carried = if *expr == x_expr {
+                                heap.alloc(RObject::Promise { expr: x, env: caller_env, value: x })
+                            } else {
+                                *expr
+                            };
+                            let tag_obj = match tag {
+                                Some(t) => {
+                                    let sym = interner.intern_symbol(t);
+                                    heap.alloc(RObject::Symbol { name: sym, value: ValueId::NIL, internal: ValueId::NIL })
+                                }
+                                None => ValueId::NIL,
+                            };
+                            arg_node = heap.alloc(RObject::Pairlist { car: carried, cdr: arg_node, tag: tag_obj });
+                        }
+                        if let Some(RObject::Closure { formals, body, env }) = heap.object(method).cloned() {
+                            let applied = r_core::eval::apply_closure_public(
+                                heap, interner, formals, body, env, arg_node, caller_env,
+                            )?;
+                            return force_if_promise(heap, interner, applied);
+                        }
+                    }
+                }
+            }
+            // unused named arguments error with their deparsed lattice
+            for (i, (tag, expr)) in parts.iter().enumerate() {
+                if !used[i]
+                    && let Some(name) = tag {
+                        let deparsed = r_core::print::deparse(heap, interner, *expr);
+                        return Err(EvalError::Condition(format!(
+                            "unused argument ({name} = {deparsed})"
+                        ))
+                        .into());
+                    }
+            }
+            let found = any_na_in_value(heap, interner, x);
             Ok(heap.alloc(RObject::Logical(vec![found as i32])))
         }
         SYS_LOCALECONV => {
@@ -26589,11 +26750,53 @@ pub fn bind_primitive(
         operands = keep.iter().map(|&i| operands[i]).collect();
         tags = keep.iter().map(|&i| tags[i].clone()).collect();
     }
-    let (nrow, ncol) = if op == CBIND {
-        (longest, operands.len())
-    } else {
-        (operands.len(), longest)
+    // GNU's matrix-aware arrangement exactly — a matrix operand
+    // contributes its own column count to cbind and its own row count to
+    // rbind rather than flattening into a single margin exactly as the
+    // dimension lattice arranges.
+    // orientation-aware exactly as GNU — vectors bind as single columns
+    // in cbind and single rows in rbind regardless of their length
+    let operand_shape = |heap: &Heap, interner: &SymbolInterner, operand: ValueId| -> (usize, usize) {
+        if let Some(dim_id) = get_attrib(heap, interner, operand, "dim")
+            && let Some(RObject::Integer(dims)) = heap.object(dim_id)
+                && dims.len() == 2 {
+                    return (dims[0].max(0) as usize, dims[1].max(0) as usize);
+                }
+        let len = vector_length(heap, operand).unwrap_or(0);
+        if op == CBIND {
+            (len, 1)
+        } else {
+            (1, len)
+        }
     };
+    let shapes: Vec<(usize, usize)> = operands.iter().map(|o| operand_shape(heap, interner, *o)).collect();
+    let (nrow, ncol) = if op == CBIND {
+        let rows = shapes.iter().map(|(r, _)| *r).max().unwrap_or(0);
+        (rows, shapes.iter().map(|(_, c)| *c).sum())
+    } else {
+        let cols = shapes.iter().map(|(_, c)| *c).max().unwrap_or(0);
+        (shapes.iter().map(|(r, _)| *r).sum(), cols)
+    };
+    // The column map for cbind exactly — output column j reads operand k's
+    // local column m through the accumulated lattice.
+    let mut col_map: Vec<(usize, usize)> = Vec::new();
+    if op == CBIND {
+        for (k, (_, c)) in shapes.iter().enumerate() {
+            for m in 0..*c {
+                col_map.push((k, m));
+            }
+        }
+    }
+    // rbind's mirrored arrangement exactly — output row i reads operand
+    // k's local row m through the accumulated lattice.
+    let mut row_map: Vec<(usize, usize)> = Vec::new();
+    if op != CBIND {
+        for (k, (r, _)) in shapes.iter().enumerate() {
+            for m in 0..*r.max(&1) {
+                row_map.push((k, m));
+            }
+        }
+    }
     // Element extraction with recycling — column-major output arranged by
     // orientation exactly as GNU's recycling fill.
     let cell = |heap: &Heap, interner: &SymbolInterner, operand: ValueId, row: usize| -> (i32, f64, String) {
@@ -26639,9 +26842,16 @@ pub fn bind_primitive(
         let row = flat % nrow;
         let col = flat / nrow;
         let (operand, element_row) = if op == CBIND {
-            (operands[col], row)
+            let (k, local_col) = col_map.get(col).copied().unwrap_or((col.min(operands.len().saturating_sub(1)), 0));
+            let (rows_i, _) = shapes.get(k).copied().unwrap_or((1, 1));
+            (operands[k], row + local_col * rows_i.max(1))
         } else {
-            (operands[row], col)
+            let (k, local_row) = row_map.get(row).copied().unwrap_or((row.min(operands.len().saturating_sub(1)), 0));
+            let (rows_i, _) = shapes.get(k).copied().unwrap_or((1, 1));
+            // within the operand the column-major flat index reads local
+            // row plus the column stride exactly as the matrix lattice
+            // arranges; cell's modulo recycles vectors correctly
+            (operands[k], local_row + col * rows_i.max(1))
         };
         let (iv, rv, tv) = cell(heap, interner, operand, element_row);
         ints.push(iv);
