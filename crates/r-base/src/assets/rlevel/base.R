@@ -4411,7 +4411,7 @@ lm <- function(formula, data, ...) {
     res <- as.numeric(y) - fittedv
     p <- ncol(X)
     structure(list(coefficients = beta, residuals = res, fitted.values = fittedv,
-                   rank = p, df.residual = n - p, terms = formula),
+                   rank = p, df.residual = n - p, terms = formula, x.matrix = X),
               class = "lm")
 }
 
@@ -4512,5 +4512,26 @@ anova.lm <- function(object, ...) {
                       "F value" = f_col, "Pr(>F)" = p_col,
                       row.names = c("x", "Residuals"), check.names = FALSE)
     class(out) <- c("anova", "data.frame")
+    out
+}
+
+
+# GNU's covratio exactly — the leave-one-out covariance ratio over the
+# hat-matrix diagonal and the deleted residual variance.
+covratio <- function(model, ...) {
+    X <- model$x.matrix
+    n <- nrow(X)
+    p <- model$rank
+    XtXi <- solve(crossprod(X))
+    H <- X %*% XtXi %*% t(X)
+    h <- diag(H)
+    r <- model$residuals
+    sse <- sum(r^2)
+    s2 <- sse / (n - p)
+    out <- numeric(n)
+    for (i in 1:n) {
+        s2i <- ((n - p) * s2 - r[i]^2 / (1 - h[i])) / (n - p - 1)
+        out[i] <- (s2i / s2)^p / (1 - h[i])
+    }
     out
 }

@@ -25058,6 +25058,49 @@ pub fn as_matrix_primitive(
             && values.len() == 2 {
                 return Ok(x);
             }
+    // GNU's as.matrix.data.frame exactly — columns of equal length
+    // coerce to the common type laid out column-major with the names
+    // lattice exactly as the frame arranges.
+    if let Some(RObject::List(columns)) = heap.object(x).cloned() {
+        let ncols = columns.len();
+        if ncols > 0 {
+            let col_values: Vec<Vec<f64>> = columns
+                .iter()
+                .map(|c| match heap.object(*c) {
+                    Some(RObject::Real(v)) => Some(v.clone()),
+                    Some(RObject::Integer(v)) => Some(v.iter().map(|&e| e as f64).collect()),
+                    Some(RObject::Logical(v)) => Some(v.iter().map(|&e| if e == 0 { 0.0 } else if e == i32::MIN { f64::NAN } else { 1.0 }).collect()),
+                    _ => None,
+                })
+                .collect::<Option<Vec<_>>>()
+                .unwrap_or_default();
+            if col_values.len() == ncols {
+                let nrows = col_values[0].len();
+                if col_values.iter().all(|c| c.len() == nrows) {
+                    let mut flat = Vec::with_capacity(nrows * ncols);
+                    for c in &col_values {
+                        flat.extend_from_slice(c);
+                    }
+                    let mat = heap.alloc(RObject::Real(flat));
+                    let dim_id = heap.alloc(RObject::Integer(vec![nrows as i32, ncols as i32]));
+                    let out = copy_with_attrib(heap, interner, mat, "dim", dim_id).map_err(RSignal::from)?;
+                    // the dimnames exactly as the frame's row.names and
+                    // column names arrange
+                    let row_names = get_attrib(heap, interner, x, "row.names");
+                    let col_names = get_attrib(heap, interner, x, "names");
+                    if let Some(cn) = col_names {
+                        let dn = heap.alloc(RObject::List(vec![
+                            row_names.unwrap_or(ValueId::NIL),
+                            cn,
+                        ]));
+                        let out2 = copy_with_attrib(heap, interner, out, "dimnames", dn).map_err(RSignal::from)?;
+                        return Ok(out2);
+                    }
+                    return Ok(out);
+                }
+            }
+        }
+    }
     let len = vector_length(heap, x).unwrap_or(0) as i32;
     let dim_id = heap.alloc(RObject::Integer(vec![len, 1]));
     copy_with_attrib(heap, interner, x, "dim", dim_id).map_err(RSignal::from)
