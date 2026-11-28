@@ -240,7 +240,16 @@ pub fn call_primitive_inner(
         MEAN | VAR | SD | MEDIAN => stat_primitive(heap, interner, id.0, args, caller_env),
         IS_NA => {
             let operands = eval_args(heap, interner, args, caller_env, 1)?;
-            is_na_primitive(heap, interner, operands[0])
+            let result = is_na_primitive(heap, interner, operands[0])?;
+            // GNU's attribute propagation exactly — names and dimensions
+            // ride the logical result untouched, class never crossing.
+            let mut result = result;
+            for attr_name in ["dim", "dimnames", "names"] {
+                if let Some(av) = get_attrib(heap, interner, operands[0], attr_name) {
+                    result = copy_with_attrib(heap, interner, result, attr_name, av).map_err(RSignal::from)?;
+                }
+            }
+            Ok(result)
         }
         SORT | REV => ordering_primitive(heap, interner, id.0, args, caller_env),
         UNIQUE => unique_primitive(heap, interner, args, caller_env),
@@ -1245,21 +1254,89 @@ pub fn call_primitive_inner(
             let texts = string_vec(heap, interner, operands[0]);
             let starts = numerics_of(heap, operands[1]).map_err(RSignal::from)?;
             let stops = numerics_of(heap, operands[2]).map_err(RSignal::from)?;
+            // GNU's byte-coordinate arrangement exactly: elements carrying
+            // the bytes encoding extract by byte positions rather than
+            // character positions, the result preserving the bytes marking
+            // whenever non-ASCII bytes survive — pure-ASCII extraction
+            // demoting to unknown exactly as GNU normalizes.
+            let encodings: Vec<String> = match get_attrib(heap, interner, operands[0], "encoding") {
+                Some(id) => string_vec(heap, interner, id),
+                None => Vec::new(),
+            };
             let mut out: Vec<r_core::intern::InternedStr> = Vec::new();
+            let mut out_enc: Vec<String> = Vec::new();
+            let na_str = interner.intern_string("\0NA");
             for (index, text) in texts.iter().enumerate() {
-                let start = if starts.is_empty() { 1.0 } else { starts[index % starts.len()] } as isize;
-                let stop = if stops.is_empty() { text.len() as f64 } else { stops[index % stops.len()] } as isize;
-                let chars: Vec<char> = text.chars().collect();
-                let lo = (start.max(1) - 1).max(0) as usize;
-                let hi = (stop.max(0) as usize).min(chars.len());
-                let piece: String = if lo >= hi || lo >= chars.len() {
-                    String::new()
+                let start = if starts.is_empty() { 1.0 } else { starts[index % starts.len()] };
+                let stop = if stops.is_empty() { text.len() as f64 } else { stops[index % stops.len()] };
+                // GNU's missing-bound arrangement exactly: an NA start or
+                // stop answers the NA string regardless of positions.
+                if start.is_nan() || stop.is_nan() {
+                    out.push(na_str);
+                    out_enc.push("unknown".to_string());
+                    continue;
+                }
+                let start = start as isize;
+                let stop = stop as isize;
+                let byte_mode = encodings.get(index % encodings.len().max(1)).map(|e| e == "bytes").unwrap_or(false);
+                if byte_mode {
+                    let bytes = text.as_bytes();
+                    let lo = (start.max(1) - 1).max(0) as usize;
+                    let hi = (stop.max(0) as usize).min(bytes.len());
+                    let piece: Vec<u8> = if lo >= hi || lo >= bytes.len() {
+                        Vec::new()
+                    } else {
+                        bytes[lo..hi].to_vec()
+                    };
+                    let text_out = String::from_utf8_lossy(&piece).into_owned();
+                    let non_ascii = piece.iter().any(|b| *b >= 0x80);
+                    out_enc.push(if non_ascii { "bytes".to_string() } else { "unknown".to_string() });
+                    out.push(interner.intern_string(&text_out));
                 } else {
-                    chars[lo..hi].iter().collect()
-                };
-                out.push(interner.intern_string(&piece));
+                    let chars: Vec<char> = text.chars().collect();
+                    let lo = (start.max(1) - 1).max(0) as usize;
+                    let hi = (stop.max(0) as usize).min(chars.len());
+                    let piece: String = if lo >= hi || lo >= chars.len() {
+                        String::new()
+                    } else {
+                        chars[lo..hi].iter().collect()
+                    };
+                    out_enc.push("unknown".to_string());
+                    out.push(interner.intern_string(&piece));
+                }
             }
-            Ok(heap.alloc(RObject::String(out)))
+            let mut result = heap.alloc(RObject::String(out));
+            if out_enc.iter().any(|e| e == "bytes") {
+                let enc_id = heap.alloc(RObject::String(out_enc.iter().map(|e| interner.intern_string(e)).collect()));
+                result = copy_with_attrib(heap, interner, result, "encoding", enc_id).map_err(RSignal::from)?;
+            }
+            // GNU's attribute propagation exactly — the whole attribute
+            // chain rides the extraction untouched, the encoding marks
+            // arranged per-element above rather than inherited.
+            let source_chain = heap.get(operands[0]).map(|slot| slot.attrib).unwrap_or(ValueId::NIL);
+            let mut chain_entries: Vec<(String, ValueId)> = Vec::new();
+            let mut cursor = source_chain;
+            for _ in 0..10_000 {
+                if cursor == ValueId::NIL {
+                    break;
+                }
+                match heap.object(cursor) {
+                    Some(RObject::Pairlist { car, cdr, tag }) => {
+                        if let Some(RObject::Symbol { name, .. }) = heap.object(*tag) {
+                            chain_entries.push((interner.symbol_name(*name).to_string(), *car));
+                        }
+                        cursor = *cdr;
+                    }
+                    _ => break,
+                }
+            }
+            for (attr_name, av) in chain_entries {
+                if attr_name == "encoding" {
+                    continue;
+                }
+                result = copy_with_attrib(heap, interner, result, &attr_name, av).map_err(RSignal::from)?;
+            }
+            Ok(result)
         }
         FILE_FN => file_primitive(heap, interner, args, caller_env),
         ISOPEN => isopen_primitive(heap, interner, args, caller_env),
@@ -2992,10 +3069,13 @@ pub fn call_primitive_inner(
             Ok(heap.alloc(RObject::Language { car: head, cdr: chain, tag: ValueId::NIL }))
         }
         CHAR_TO_RAW => {
-            // UTF-8 bytes of the first string exactly as GNU.
+            // UTF-8 bytes of the first string exactly as GNU — the NA
+            // sentinel converting as the literal bytes of "NA" exactly as
+            // GNU's NA_STRING renders.
             let operands = eval_args(heap, interner, args, caller_env, 1)?;
             let text = string_operand(heap, interner, operands[0]).unwrap_or_default();
             let bytes: Vec<u8> = text.bytes().collect();
+            let bytes = if bytes == b"\0NA" { b"NA".to_vec() } else { bytes };
             Ok(heap.alloc(RObject::Raw(bytes)))
         }
         CHARMATCH => {
@@ -8574,6 +8654,9 @@ pub fn sequence_elements(heap: &mut Heap, seq: ValueId) -> Result<Vec<ValueId>, 
             }
             return Ok(out);
         }
+        // GNU's NULL arrangement exactly — a NULL sequence iterates zero
+        // times rather than erroring.
+        Some(RObject::Nil) | None => return Ok(Vec::new()),
         _ => {
             return Err(EvalError::TypeError("for sequence must be a vector").into());
         }
@@ -13183,7 +13266,11 @@ pub fn apply_family(
     }
     // Iteration names ride the output exactly as GNU's apply family —
     // pairlist inputs contribute their tags.
-    let iter_names = iteration_names(heap, interner, operands[0]);
+    let iter_names = if op == LAPPLY {
+        iteration_names_impl(heap, interner, operands[0], false)
+    } else {
+        iteration_names(heap, interner, operands[0])
+    };
     let stamp_names = |heap: &mut Heap, interner: &mut SymbolInterner, result: ValueId| -> EvalResult {
         if !iter_names.is_empty() {
             let interned: Vec<_> = iter_names.iter().map(|n| interner.intern_string(n)).collect();
@@ -16077,8 +16164,13 @@ pub fn attributes_primitive(
         match heap.object(cursor) {
             Some(RObject::Pairlist { car, cdr, tag }) => {
                 if let Some(RObject::Symbol { name, .. }) = heap.object(*tag) {
-                    names.push(interner.symbol_name(*name).to_string());
-                    values.push(*car);
+                    // GNU's encoding rides CHARSXP marks rather than the
+                    // attribute chain — attributes() never surfaces it.
+                    let text = interner.symbol_name(*name).to_string();
+                    if text != "encoding" {
+                        names.push(text);
+                        values.push(*car);
+                    }
                 }
                 cursor = *cdr;
             }
@@ -17365,6 +17457,7 @@ pub fn regexpr_primitive(
         .ok_or(EvalError::TypeError("regexpr pattern must be character"))?;
     let fixed = has_true_tag(heap, interner, args, caller_env, "fixed");
     let perl = has_true_tag(heap, interner, args, caller_env, "perl");
+    let use_bytes_flag = has_true_tag(heap, interner, args, caller_env, "useBytes");
     let texts = string_vec(heap, interner, operands[1]);
     // fancy-regex compiles the perl dialect exactly as PCRE arranges —
     // named groups extracting in order, escapes carrying through.
@@ -17416,8 +17509,22 @@ pub fn regexpr_primitive(
         };
         match found {
             Some((start, end, groups)) => {
-                positions.push(start as i32 + 1);
-                lengths.push((end - start) as i32);
+                // GNU's useBytes arrangement exactly — positions answer in
+                // the byte coordinate system, converting from the matcher's
+                // character coordinates element by element.
+                if use_bytes_flag {
+                    let mut char_offsets: Vec<usize> = vec![0usize];
+                    for ch in text.chars() {
+                        char_offsets.push(char_offsets.last().unwrap() + ch.len_utf8());
+                    }
+                    let bs = *char_offsets.get(start).unwrap_or(&0);
+                    let be = *char_offsets.get(end).unwrap_or(&bs);
+                    positions.push(bs as i32 + 1);
+                    lengths.push((be - bs) as i32);
+                } else {
+                    positions.push(start as i32 + 1);
+                    lengths.push((end - start) as i32);
+                }
                 for (g, range) in groups.iter().enumerate() {
                     match range {
                         Some((gs, ge)) => {
@@ -21415,7 +21522,14 @@ pub fn rawtochar_primitive(
         Some(RObject::Raw(b)) => b.clone(),
         _ => return Err(EvalError::TypeError("rawToChar requires a raw vector").into()),
     };
-    let text: String = bytes.iter().map(|b| *b as char).collect();
+    // GNU's UTF-8 arrangement exactly — bytes decode as the UTF-8
+    // sequence they encode, invalid input erroring exactly as GNU's
+    // embedded-nul and malformed-sequence checks arrange.
+    if bytes.contains(&0) {
+        return Err(EvalError::TypeError("embedded nul in string").into());
+    }
+    let text = String::from_utf8(bytes)
+        .map_err(|_| RSignal::from(EvalError::TypeError("invalid multibyte string")))?;
     let interned = interner.intern_string(&text);
     Ok(heap.alloc(RObject::String(vec![interned])))
 }
@@ -26593,6 +26707,7 @@ pub fn gregexpr_primitive(
         _ => return Err(EvalError::TypeError("pattern must be character").into()),
     };
     let fixed = has_true_tag(heap, interner, args, caller_env, "fixed");
+    let use_bytes_flag = has_true_tag(heap, interner, args, caller_env, "useBytes");
     let texts: Vec<String> = match heap.object(operands[1]) {
         Some(RObject::String(vals)) => vals
             .iter()
@@ -26602,29 +26717,48 @@ pub fn gregexpr_primitive(
     };
     let mut elements = Vec::new();
     for text in &texts {
+        // GNU's useBytes arrangement exactly — the iteration walks
+        // character space consistently, positions converting to the byte
+        // coordinate system when useBytes selects it.
+        let chars: Vec<char> = text.chars().collect();
+        let mut byte_prefix: Vec<usize> = vec![0usize];
+        for ch in &chars {
+            byte_prefix.push(byte_prefix.last().unwrap() + ch.len_utf8());
+        }
         let mut positions: Vec<i32> = Vec::new();
         let mut lengths: Vec<i32> = Vec::new();
-        let mut offset = 0usize;
-        // Iterate leftmost matches, advancing past each match end exactly
-        // as GNU's global matching; empty matches advance one byte.
+        let mut coffset = 0usize;
         for _ in 0..100_000 {
-            if offset > text.len() {
+            if coffset > chars.len() {
                 break;
             }
-            let hay = &text[offset..];
+            let hay: String = chars[coffset..].iter().collect();
             let found = if fixed {
-                hay.find(&pattern).map(|pos| (pos, pos + pattern.len()))
+                let pat_chars: Vec<char> = pattern.chars().collect();
+                let hay_chars: Vec<char> = hay.chars().collect();
+                hay_chars
+                    .windows(pat_chars.len().max(1))
+                    .position(|w| w == pat_chars.as_slice())
+                    .map(|pos| (pos, pos + pat_chars.len()))
             } else {
-                r_core::regex::regex_search(&pattern, hay)
+                r_core::regex::regex_search(&pattern, &hay)
             };
             match found {
                 Some((start, end)) => {
                     let len = end - start;
-                    positions.push((offset + start + 1) as i32);
-                    lengths.push(len as i32);
+                    let abspos = coffset + start;
+                    if use_bytes_flag {
+                        let bs = *byte_prefix.get(abspos).unwrap_or(&0);
+                        let be = *byte_prefix.get(abspos + len).unwrap_or(&bs);
+                        positions.push(bs as i32 + 1);
+                        lengths.push((be - bs) as i32);
+                    } else {
+                        positions.push((abspos + 1) as i32);
+                        lengths.push(len as i32);
+                    }
                     // Advance past the match; zero-width matches step one
                     // character exactly as GNU's global iteration.
-                    offset += start + len.max(1);
+                    coffset += start + len.max(1);
                 }
                 None => break,
             }
@@ -27966,6 +28100,12 @@ pub fn reverse_value(heap: &mut Heap, interner: &mut SymbolInterner, value: Valu
 /// Names for apply iteration exactly as GNU: pairlist inputs carry their
 /// node tags, vectors their names attribute.
 pub fn iteration_names(heap: &Heap, interner: &SymbolInterner, x: ValueId) -> Vec<String> {
+    iteration_names_impl(heap, interner, x, true)
+}
+
+/// GNU's exact lattice: lapply never names by character values — the
+/// USE.NAMES character arrangement belongs to sapply alone.
+pub fn iteration_names_impl(heap: &Heap, interner: &SymbolInterner, x: ValueId, use_char_values: bool) -> Vec<String> {
     if matches!(heap.object(x), Some(RObject::Pairlist { .. })) {
         let mut out = Vec::new();
         let mut cursor = x;
@@ -27989,7 +28129,7 @@ pub fn iteration_names(heap: &Heap, interner: &SymbolInterner, x: ValueId) -> Ve
         // GNU's USE.NAMES arrangement exactly — character inputs without
         // names contribute their own values as the iteration lattice.
         None => match heap.object(x) {
-            Some(RObject::String(vals)) => vals.iter().map(|v| interner.string_text(*v).to_string()).collect(),
+            Some(RObject::String(vals)) if use_char_values => vals.iter().map(|v| interner.string_text(*v).to_string()).collect(),
             _ => Vec::new(),
         },
     }

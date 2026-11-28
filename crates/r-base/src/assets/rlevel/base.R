@@ -577,7 +577,15 @@ isFALSE <- function(x) is.logical(x) && length(x) == 1L && !is.na(x) && !x
 ## tracks encodings as attributes rather than CHARSXP marks.
 Encoding <- function(x) {
     e <- attr(x, "encoding")
-    if (is.null(e)) rep("unknown", length(x)) else e
+    if (!is.null(e)) return(e)
+    ## GNU's inherent arrangement exactly — non-ASCII elements carry the
+    ## UTF-8 marking in a UTF-8 locale, pure-ASCII elements unknown.
+    out <- character(length(x))
+    for (i in seq_along(x)) {
+        v <- x[i]
+        out[i] <- if (is.na(v)) "unknown" else if (grepl("[^\x01-\x7F]", v)) "UTF-8" else "unknown"
+    }
+    out
 }
 `Encoding<-` <- function(x, value) {
     attr(x, "encoding") <- value
@@ -805,7 +813,151 @@ simpleMessage <- function(msg, call = NULL)
     structure(class = c("simpleMessage", "message", "condition"),
               list(message = msg, call = call))
 
-substring <- function(text, first, last = 1000000L) substr(text, first, last)
+## GNU's substr replacement exactly — byte-coordinate surgery for
+## bytes-encoded elements through the raw channel, character-coordinate
+## replacement otherwise, the encoding and attributes riding through.
+`substr<-` <- function(x, start, stop, value) {
+    n <- length(x)
+    venc0 <- attr(value, "encoding")
+    value <- rep_len(value, n)
+    enc <- attr(x, "encoding")
+    venc <- if (is.null(venc0)) NULL else rep_len(venc0, n)
+    out <- character(n)
+    outenc <- character(n)
+    ns <- length(start)
+    ne <- length(stop)
+    for (i in seq_len(n)) {
+        xi <- x[i]
+        vi <- value[i]
+        s <- start[((i - 1) %% ns) + 1]
+        e <- stop[((i - 1) %% ne) + 1]
+        vbytes <- !is.null(venc) && !is.na(venc[i]) && venc[i] == "bytes"
+        xbytes <- !is.null(enc) && !is.na(enc[i]) && enc[i] == "bytes"
+        ## GNU's bytes-translation barrier exactly — a bytes-encoded
+        ## replacement cannot mix into a non-bytes target.
+        if (vbytes && !xbytes) stop('translating strings with "bytes" encoding is not allowed')
+        byte_mode <- xbytes || vbytes
+        if (is.na(s) || is.na(e) || is.na(xi) || is.na(vi)) {
+            out[i] <- NA_character_
+            outenc[i] <- "unknown"
+            next
+        }
+        if (byte_mode) {
+            bytes <- as.numeric(charToRaw(xi))
+            vb <- as.numeric(charToRaw(vi))
+            len <- length(bytes)
+            inenc <- if (!is.null(enc)) enc[i] else "unknown"
+            if (s > len) {
+                ## GNU's beyond-end arrangement exactly — the element
+                ## rides through untouched.
+                out[i] <- xi
+                outenc[i] <- inenc
+                next
+            }
+            lo <- max(1, s)
+            nrepl <- min(length(vb), e - lo + 1)
+            if (nrepl < 0) nrepl <- 0
+            hi <- min(lo + nrepl - 1, len)
+            pre <- if (lo > 1) bytes[1:(lo - 1)] else numeric(0)
+            post <- if (hi < len) bytes[(hi + 1):len] else numeric(0)
+            joined <- as.raw(c(pre, vb, post))
+            out[i] <- rawToChar(joined)
+            outenc[i] <- if (inenc == "bytes") "bytes" else if (any(as.numeric(joined) >= 128)) "UTF-8" else "unknown"
+        } else {
+            chars <- strsplit(xi, "", fixed = TRUE)[[1]]
+            len <- length(chars)
+            if (s > len) {
+                out[i] <- xi
+                outenc[i] <- "unknown"
+                next
+            }
+            lo <- max(1, s)
+            vchars <- strsplit(vi, "", fixed = TRUE)[[1]]
+            nrepl <- min(length(vchars), e - lo + 1)
+            if (nrepl < 0) nrepl <- 0
+            hi <- min(lo + nrepl - 1, len)
+            pre <- if (lo > 1) paste0(chars[1:(lo - 1)], collapse = "") else ""
+            post <- if (hi < len) paste0(chars[(hi + 1):len], collapse = "") else ""
+            out[i] <- paste0(pre, vi, post)
+            outenc[i] <- "unknown"
+        }
+    }
+    result <- out
+    if (any(outenc == "bytes")) attr(result, "encoding") <- outenc
+    for (a in names(attributes(x))) {
+        if (a != "encoding") attr(result, a) <- attr(x, a)
+    }
+    result
+}
+`substring<-` <- function(text, first, last = 1000000L, value) `substr<-`(text, first, last, value)
+
+## GNU's regmatches arrangement exactly — match positions carrying
+## match.length attributes extract their spans, useBytes switching the
+## coordinate system to bytes.
+regmatches <- function(x, m, invert = FALSE) {
+    extract_one <- function(xi, pos, lens, use_bytes) {
+        keep <- pos > 0
+        pos <- pos[keep]
+        lens <- lens[keep]
+        out <- character(length(pos))
+        if (length(pos) == 0) return(out)
+        marks <- character(length(pos))
+        if (use_bytes) {
+            bytes <- as.numeric(charToRaw(xi))
+            for (j in seq_along(pos)) {
+                lo <- pos[j]
+                hi <- pos[j] + lens[j] - 1
+                hi <- min(hi, length(bytes))
+                seg <- if (lo > length(bytes) || hi < lo) numeric(0) else bytes[lo:hi]
+                out[j] <- rawToChar(as.raw(seg))
+                marks[j] <- if (any(seg >= 128)) "bytes" else "unknown"
+            }
+            if (any(marks == "bytes")) attr(out, "encoding") <- marks
+        } else {
+            chars <- strsplit(xi, "", fixed = TRUE)[[1]]
+            for (j in seq_along(pos)) {
+                lo <- pos[j]
+                hi <- min(pos[j] + lens[j] - 1, length(chars))
+                out[j] <- if (lo > length(chars) || hi < lo) "" else paste0(chars[lo:hi], collapse = "")
+            }
+        }
+        out
+    }
+    if (is.list(m)) {
+        ## gregexpr arrangement — one position vector per element.
+        result <- vector("list", length(x))
+        for (i in seq_along(x)) {
+            pos <- as.vector(m[[i]])
+            lens <- attr(m[[i]], "match.length")
+            result[[i]] <- extract_one(x[i], pos, lens, isTRUE(attr(m[[i]], "useBytes")))
+        }
+        return(result)
+    }
+    lens <- attr(m, "match.length")
+    result <- vector("list", length(x))
+    ub <- isTRUE(attr(m, "useBytes"))
+    for (i in seq_along(x)) {
+        if (i <= length(m) && m[i] > 0) {
+            result[[i]] <- extract_one(x[i], m[i], lens[i], ub)
+        } else {
+            result[[i]] <- character(0)
+        }
+    }
+    if (length(result) == 1) return(result[[1]])
+    result
+}
+
+## GNU's length arrangement exactly — substring answers the longest
+## argument's length with text recycled, where substr answers length(x).
+substring <- function(text, first, last = 1000000L) {
+    n <- max(length(text), length(first), length(last))
+    if (length(text) < n && length(text) > 0) {
+        enc <- attr(text, "encoding")
+        text <- rep_len(text, n)
+        if (!is.null(enc)) attr(text, "encoding") <- rep_len(enc, n)
+    }
+    substr(text, first, last)
+}
 
 
 # GNU's dist exactly as distance.c arranges for the Euclidean default —
