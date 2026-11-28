@@ -2259,6 +2259,19 @@ ts <- function(data = NA, start = 1, end = numeric(), frequency = 1,
     data
 }
 is.ts <- function(x) inherits(x, "ts") && length(x) > 0
+## GNU's estVar exactly — the SSD object's variance estimate dividing
+## the sum-of-squares decomposition by its degrees of freedom.
+estVar <- function(x) UseMethod("estVar")
+estVar.SSD <- function(x) x$SSD / x$df
+
+## GNU's summary.stepfun exactly — the knot summary prints and answers
+## invisibly exactly as the lattice arranges.
+summary.stepfun <- function(object, ...) {
+    ks <- knots(object)
+    cat("Step function with", length(ks), "knots\n")
+    invisible(object)
+}
+
 ## GNU's termplot exactly — per-term centered coefficient contributions
 ## over the model-matrix columns, the constant answering the response
 ## mean exactly as the intercept arrangement arranges.
@@ -4382,7 +4395,8 @@ write.ftable <- function(x, file = "", ...) {
     for (i in 1:nr) {
         lines <- c(lines, paste(c(paste0("V", i), as.numeric(x[i, ])), collapse = " "))
     }
-    writeLines(lines, con = file)
+    ## GNU's empty file exactly — the console connection answering stdout.
+    if (identical(file, "")) writeLines(lines) else writeLines(lines, con = file)
     invisible(x)
 }
 
