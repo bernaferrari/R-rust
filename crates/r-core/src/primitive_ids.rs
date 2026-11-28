@@ -742,5 +742,5 @@ pub const AS_POSIXLT: u32 = 711;
 pub const D_DERIV: u32 = 712;
 pub const DERIV3: u32 = 713;
 pub const DERIV: u32 = 714;
+pub const PANSARI: u32 = 715;
     pub const ALIST: u32 = 695;
-

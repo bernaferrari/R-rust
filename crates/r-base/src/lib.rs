@@ -10,7 +10,8 @@ pub mod datasets;
 pub mod session;
 pub mod deriv;
 pub mod strptime;
-pub mod supsmu;
+pub mod ansari;
+mod supsmu;
 pub mod primitives;
 
 pub use primitives::{call_primitive, primitive_id_for_name, primitive_ids, primitive_names};
