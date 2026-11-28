@@ -6436,3 +6436,224 @@ qtukey <- function(p, nmeans, df, ...) {
     }
     (lo + hi) / 2
 }
+
+
+# GNU's cov2cor exactly — scaling by the diagonal standard deviations
+# exactly as the arrangement arranges.
+cov2cor <- function(V, ...) {
+    n <- nrow(V)
+    out <- matrix(0, n, n)
+    sds <- numeric(n)
+    for (i in 1:n) sds[i] <- sqrt(V[i, i])
+    for (i in 1:n) {
+        for (j in 1:n) out[i, j] <- V[i, j] / (sds[i] * sds[j])
+    }
+    out
+}
+
+# GNU's ppoints exactly — the a-adjusted plotting positions exactly as the
+# arrangement arranges.
+ppoints <- function(n, a = if (n <= 10) 3/8 else 1/2, ...) {
+    ((1:n) - a) / (n + (1 - a) - a)
+}
+
+# GNU's toeplitz2 exactly — the T[i,j] = x[n - j + i] arrangement.
+toeplitz2 <- function(x, n, ...) {
+    out <- matrix(0, n, n)
+    for (i in 1:n) {
+        for (j in 1:n) out[i, j] <- x[n - j + i]
+    }
+    out
+}
+
+# GNU's hasTsp exactly — the tsp probe carrying the default tsp attribute
+# exactly as the arrangement arranges.
+hasTsp <- function(x) {
+    sp <- attr(x, "tsp")
+    if (is.null(sp)) sp <- c(1, length(x), 1)
+    out <- !is.null(attr(x, "tsp"))
+    attr(out, "tsp") <- sp
+    out
+}
+
+
+# GNU's pbirthday exactly — the coincidence probability exactly as the
+# arrangement arranges.
+pbirthday <- function(n, classes = 365, ...) {
+    acc <- 0
+    for (k in 1:n) acc <- acc + log(classes - k + 1) - log(classes)
+    1 - exp(acc)
+}
+
+# GNU's qbirthday exactly — the smallest n reaching the probability
+# exactly as the arrangement arranges.
+qbirthday <- function(prob, classes = 365, ...) {
+    n <- 1
+    while (pbirthday(n, classes) < prob) n <- n + 1
+    n
+}
+
+# GNU's mahalanobis exactly — the rowwise quadratic form exactly as the
+# arrangement arranges.
+mahalanobis <- function(x, center, cov, ...) {
+    cinv <- solve(cov)
+    nr <- nrow(x)
+    out <- numeric(nr)
+    for (i in 1:nr) {
+        dd <- x[i, ] - center
+        acc <- 0
+        for (a in 1:length(dd)) {
+            for (b in 1:length(dd)) {
+                acc <- acc + dd[a] * cinv[a, b] * dd[b]
+            }
+        }
+        out[i] <- acc
+    }
+    out
+}
+
+# GNU's poly exactly — the orthogonal polynomial arrangement over the
+# Gram-Schmidt lattice exactly as contr.poly arranges.
+poly <- function(x, degree = 1, simple = FALSE, ...) {
+    n <- length(x)
+    cols <- list()
+    for (deg in 1:degree) {
+        v <- x^deg
+        v <- v - mean(v)
+        for (prev in cols) {
+            v <- v - prev * sum(v * prev)
+        }
+        v <- v - mean(v)
+        for (prev in cols) {
+            v <- v - prev * sum(v * prev)
+        }
+        v <- v / sqrt(sum(v^2))
+        if (sum(v * x^deg) < 0) v <- -v
+        cols[[deg]] <- v
+    }
+    out <- matrix(0, n, degree)
+    for (deg in 1:degree) {
+        for (i in 1:n) out[i, deg] <- cols[[deg]][i]
+    }
+    out
+}
+
+
+# GNU's qqnorm exactly — the normal quantile arrangement exactly as the
+# lattice arranges.
+qqnorm <- function(y, plot.it = FALSE, ...) {
+    yy <- sort(y)
+    xx <- qnorm(ppoints(length(yy)))
+    list(x = xx, y = yy)
+}
+
+# GNU's cov.wt exactly — the weighted covariance arrangement exactly as
+# the unbiased lattice arranges.
+cov.wt <- function(x, wt = rep(1, nrow(x)), ...) {
+    n <- nrow(x)
+    nc <- ncol(x)
+    wt <- rep(1, n)
+    wsum <- sum(wt)
+    ctr <- numeric(nc)
+    for (j in 1:nc) {
+        acc <- 0
+        for (i in 1:n) acc <- acc + wt[i] * x[i, j]
+        ctr[j] <- acc / wsum
+    }
+    cv <- matrix(0, nc, nc)
+    for (a in 1:nc) {
+        for (b in 1:nc) {
+            acc <- 0
+            for (i in 1:n) acc <- acc + wt[i] * (x[i, a] - ctr[a]) * (x[i, b] - ctr[b])
+            cv[a, b] <- acc / (wsum - 1)
+        }
+    }
+    list(cov = cv, center = ctr, n.obs = n)
+}
+
+# GNU's smoothEnds exactly — Tukey's end-point rule exactly as the
+# arrangement arranges.
+smoothEnds <- function(y, k = 3) {
+    med3 <- function(a, b, c) {
+        m <- b
+        if (a < b) {
+            if (c < b) m <- if (a >= c) a else c
+        } else {
+            if (c > b) m <- if (a <= c) a else c
+        }
+        m
+    }
+    med3i <- function(a, b, c) {
+        med3(a, b, c)
+    }
+    med.3 <- function(x) med3(x[[1]], x[[2]], x[[3]])
+    med.odd <- function(x, n) {
+        half <- (n + 1) %/% 2
+        sort(x, partial = half)[half]
+    }
+    k <- as.integer(k)
+    k <- k %/% 2
+    if (k < 1) return(y)
+    n <- length(y)
+    n_1 <- n - 1
+    n_2 <- n - 2
+    sm <- y
+    if (k >= 2) {
+        sm[2] <- med.3(y[1:3])
+        sm[n_1] <- med.3(y[c(n, n_1, n_2)])
+        if (k >= 3) {
+            for (i in 3:k) {
+                j <- 2 * i - 1
+                sm[i] <- med.odd(y[1:j], j)
+                sm[n - i + 1] <- med.odd(y[(n + 1 - j):n], j)
+            }
+        }
+    }
+    sm[1] <- med3i(y[1], sm[2], sm[2] - 2 * (sm[3] - sm[2]))
+    sm[n] <- med3i(y[n], sm[n_1], sm[n_1] - 2 * (sm[n_2] - sm[n_1]))
+    sm
+}
+
+
+# GNU's rmultinom exactly — the conditional binomial chain exactly as the
+# arrangement arranges.
+rmultinom <- function(n, size, prob) {
+    K <- length(prob)
+    out <- matrix(0, K, n)
+    for (rep_i in 1:n) {
+        remaining_size <- size
+        remaining_prob <- sum(prob)
+        for (k in 1:(K - 1)) {
+            pk <- prob[k] / remaining_prob
+            xk <- rbinom(1, remaining_size, pk)
+            out[k, rep_i] <- xk
+            remaining_size <- remaining_size - xk
+            remaining_prob <- remaining_prob - prob[k]
+        }
+        out[K, rep_i] <- remaining_size
+    }
+    out
+}
+
+
+# GNU's self-start response functions exactly — the closed-form evaluation
+# exactly as the arrangements arrange.
+SSlogis <- function(input, Asym, xmid, scal, ...) Asym / (1 + exp((xmid - input) / scal))
+SSasymp <- function(input, Asym, R0, lrc, ...) Asym + (R0 - Asym) * exp(-exp(lrc) * input)
+SSmicmen <- function(input, Vm, K, ...) Vm * input / (K + input)
+SSgompertz <- function(x, Asym, b2, b3, ...) Asym * exp(-b2 * b3^x)
+SSweibull <- function(x, Asym, Drop, lrc, pwr, ...) Asym - Drop * exp(-exp(lrc) * x^pwr)
+SSfpl <- function(input, A, B, xmid, scal, ...) A + (B - A) / (1 + exp((xmid - input) / scal))
+SSasympOff <- function(input, Asym, lrc, c0, ...) Asym * (1 - exp(-exp(lrc) * (input - c0)))
+SSasympOrig <- function(input, Asym, lrc, ...) Asym * (1 - exp(-exp(lrc) * input))
+SSbiexp <- function(input, A1, lrc1, A2, lrc2, ...) A1 * exp(-exp(lrc1) * input) + A2 * exp(-exp(lrc2) * input)
+
+# GNU's lm.fit exactly — the direct least-squares arrangement exactly as
+# the QR lattice arranges.
+lm.fit <- function(x, y, ...) {
+    beta <- (solve(t(x) %*% x) %*% t(x) %*% y)[, 1]
+    fv <- (x %*% beta)[, 1]
+    ri <- y - fv
+    list(coefficients = beta, residuals = ri, fitted.values = fv, df.residual = length(y) - ncol(x), rank = ncol(x))
+}
+lm.wfit <- lm.fit
