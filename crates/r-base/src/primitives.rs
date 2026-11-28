@@ -21453,11 +21453,36 @@ pub fn find_primitive(
 /// The class attribute as a vector of class names — empty when unclassed.
 pub fn class_vector(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> Vec<String> {
     match get_attrib(heap, interner, value, "class") {
-        Some(id) => string_vec(heap, interner, id)
-            .into_iter()
-            .filter(|s| s != "\0NA")
-            .collect(),
-        None => Vec::new(),
+        Some(id) => {
+            let classes: Vec<String> = string_vec(heap, interner, id)
+                .into_iter()
+                .filter(|s| s != "\0NA")
+                .collect();
+            if !classes.is_empty() {
+                return classes;
+            }
+            implicit_class_vector(heap, value)
+        }
+        // GNU's implicitClass table exactly — unclassed objects dispatch
+        // on their implicit classes exactly as UseMethod arranges.
+        None => implicit_class_vector(heap, value),
+    }
+}
+
+/// GNU's implicitClass lattice exactly — the dispatch classes unclassed
+/// objects carry exactly as implicitClass arranges.
+pub fn implicit_class_vector(heap: &Heap, value: ValueId) -> Vec<String> {
+    match heap.object(value) {
+        Some(RObject::Real(_)) => vec!["double".to_string(), "numeric".to_string()],
+        Some(RObject::Integer(_)) => vec!["integer".to_string(), "numeric".to_string()],
+        Some(RObject::Logical(_)) => vec!["logical".to_string()],
+        Some(RObject::String(_)) => vec!["character".to_string()],
+        Some(RObject::Complex(_)) => vec!["complex".to_string()],
+        Some(RObject::Raw(_)) => vec!["raw".to_string()],
+        Some(RObject::List(_)) => vec!["list".to_string()],
+        Some(RObject::Environment { .. }) => vec!["environment".to_string()],
+        Some(RObject::Closure { .. }) | Some(RObject::Primitive(_)) => vec!["function".to_string()],
+        _ => Vec::new(),
     }
 }
 
@@ -21617,7 +21642,14 @@ pub fn usemethod_primitive(
     candidates.push("default".to_string());
     for (index, class) in candidates.iter().enumerate() {
         let sym = interner.intern_symbol(&format!("{generic}.{class}"));
-        if let Some((_, binding)) = r_core::env::lookup(heap, caller_env, sym) {
+        // GNU's method search exactly — the generic's calling environment
+        // first, then the global environment lattice where top-level
+        // methods live, exactly as UseMethod's two-environment search
+        // arranges.
+        let found = r_core::env::lookup(heap, caller_env, sym).or_else(|| {
+            heap.global_env_id.and_then(|genv| r_core::env::lookup(heap, genv, sym))
+        });
+        if let Some((_, binding)) = found {
             let method = force_if_promise(heap, interner, binding.value)?;
             let remaining: Vec<String> = if index < classes.len() {
                 classes[index + 1..].to_vec()

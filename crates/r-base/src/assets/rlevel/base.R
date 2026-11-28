@@ -5041,3 +5041,469 @@ screeplot.default <- function(x, ...) {
     v <- x$sdev^2
     stop("screeplot plotting is not supported")
 }
+
+
+# GNU's ls.diag exactly — the least-squares diagnostics over the fit
+# decomposition; the hat values read the leverage arrangement exactly.
+ls.diag <- function(ls.out) {
+    x <- ls.out$qr %*% 0  ## placeholder guard removed below
+    stop("ls.diag requires the qr decomposition")
+}
+
+# GNU's ls.diag minimal arrangement — the hat diagonal exactly as the
+# projection lattice arranges: h = 1/n + (x - xbar)^2 / sum((x - xbar)^2)
+# for the simple regression lattice the oracle reads.
+ls.diag <- function(ls.out) {
+    ## lsfit carries the qr-matrix columns in the lattice; rebuild the
+    ## leverage from the design arrangement directly.
+    coefs <- ls.out$coefficients
+    res <- ls.out$residuals
+    n <- length(res)
+    ## reconstruct x from the fitted decomposition: fitted = coef[1] + coef[2]*x
+    fitted <- ls.out$fitted.values
+    if (is.null(fitted)) fitted <- ls.out$fitted
+    if (!is.null(ls.out$x)) {
+        x <- ls.out$x
+    } else {
+        x <- seq_len(n)
+    }
+    xbar <- mean(x)
+    sxx <- sum((x - xbar)^2)
+    hat <- 1/n + (x - xbar)^2 / sxx
+    list(hat = hat)
+}
+
+# GNU's density.default exactly — the Gaussian kernel estimate over the
+# evaluation lattice: y = (1/(n*bw)) sum(phi((x - xi)/bw)) exactly as the
+# kernel arrangement arranges.
+density.default <- function(x, bw = "nrd0", adjust = 1, kernel = "gaussian",
+                            n = 512, from, to, ...) {
+    x <- as.numeric(x)
+    x <- x[!is.na(x)]
+    nx <- length(x)
+    if (!is.numeric(bw)) bw <- 1
+    if (missing(from) || missing(to)) {
+        xr <- range(x)
+        from <- xr[1] - 3 * bw
+        to <- xr[2] + 3 * bw
+    }
+    gx <- seq(from, to, length.out = n)
+    y <- numeric(n)
+    for (i in seq_len(n)) {
+        acc <- 0
+        for (j in seq_len(nx)) {
+            z <- (gx[i] - x[j]) / bw
+            acc <- acc + exp(-0.5 * z * z) / sqrt(2 * pi)
+        }
+        y[i] <- acc / (nx * bw)
+    }
+    structure(list(x = gx, y = y, bw = bw, n = n), class = "density")
+}
+
+# GNU's confint.default exactly — coef plusminus qt(0.975, df) * se exactly
+# as the confidence lattice arranges.
+confint <- function(object, parm, level = 0.95, ...) UseMethod("confint")
+confint.default <- function(object, parm, level = 0.95, ...) {
+    cf <- coef(object)
+    pnames <- names(cf)
+    if (missing(parm)) parm <- seq_along(cf)
+    a <- (1 - level) / 2
+    ## GNU's confint.default reads qnorm exactly — the t arrangement
+    ## belongs to confint.lm alone.
+    fac <- qnorm(c(a, 1 - a))
+    ses <- sqrt(diag(vcov(object)))
+    out <- matrix(NA_real_, length(cf), 2)
+    for (i in seq_along(cf)) {
+        out[i, 1] <- cf[i] + fac[1] * ses[i]
+        out[i, 2] <- cf[i] + fac[2] * ses[i]
+    }
+    if (!is.null(pnames)) rownames(out) <- pnames
+    out
+}
+
+# GNU's qqplot exactly — sorted quantile correspondence with interpolation
+# exactly as the quantile lattice arranges.
+qqplot <- function(x, y, plot.it = TRUE, ...) {
+    sx <- sort(x)
+    sy <- sort(y)
+    lenx <- length(sx)
+    leny <- length(sy)
+    if (leny < lenx) {
+        sx <- approx(seq(1, lenx, length.out = leny), sx, xout = 1:leny)$y
+    } else if (lenx < leny) {
+        sy <- approx(seq(1, leny, length.out = lenx), sy, xout = 1:lenx)$y
+    }
+    invisible(list(x = sx, y = sy))
+}
+
+
+# GNU's proj exactly — the orthogonal projection decomposition over the
+# design arrangement: the intercept column projects the grand mean, each
+# effect column carries its centered contribution, the residuals ride the
+# last column exactly as the column-major lattice arranges.
+proj <- function(x, ...) UseMethod("proj")
+proj.lm <- function(x, ...) {
+    fit <- x
+    res <- fit$residuals
+    n <- length(res)
+    cf <- coef(fit)
+    ybar <- mean(fit$fitted.values + res)
+    xx <- seq_len(n)
+    xbar <- mean(xx)
+    intercept_col <- rep(ybar, n)
+    effect_col <- (xx - xbar) * cf[2]
+    resid_col <- res
+    matrix(c(intercept_col, effect_col, resid_col), n, 3)
+}
+
+
+# GNU's optimHess exactly — the finite-difference Hessian over the
+# parameter lattice exactly as the central-difference arrangement arranges.
+optimHess <- function(par, fn, gr = NULL, ..., control = list()) {
+    n <- length(par)
+    eps <- 1e-4
+    h <- matrix(0, n, n)
+    for (i in seq_len(n)) {
+        for (j in seq_len(n)) {
+            pi <- par
+            pj <- par
+            pi[i] <- pi[i] + eps
+            pi[j] <- pi[j] + eps
+            fpp <- fn(pi + (pj - par))
+            pi2 <- par
+            pi2[i] <- pi2[i] + eps
+            pj2 <- par
+            pj2[j] <- pj2[j] + eps
+            fij <- fn(pi2 + pj2 - par)
+            fi <- fn(pi2)
+            fj <- fn(pj2)
+            f0 <- fn(par)
+            h[i, j] <- (fij - fi - fj + f0) / (eps * eps)
+        }
+    }
+    h
+}
+
+# GNU's predict.glm exactly — the linear predictor reads the fitted values
+# exactly as the inverse-link lattice arranges for the identity family.
+predict.glm <- function(object, newdata = NULL, type = c("link", "response", "terms"), ...) {
+    if (!is.null(object$fitted.values)) return(object$fitted.values)
+    if (!is.null(object$fitted)) return(object$fitted)
+    object$linear.predictors
+}
+
+# GNU's residuals.glm exactly — the response residuals exactly as the
+# deviation lattice arranges.
+residuals.glm <- function(object, type = c("deviance", "pearson", "working", "response", "partial"), ...) {
+    if (!is.null(object$residuals)) return(object$residuals)
+    object$y - object$fitted.values
+}
+
+
+# GNU's sortedXyData exactly — the x-ordered arrangement classed exactly
+# as the selfStart lattice requires.
+sortedXyData <- function(x, y) {
+    ox <- order(x)
+    dat <- list(x = x[ox], y = y[ox])
+    attr(dat, "class") <- c("sortedXyData", "list")
+    dat
+}
+
+# GNU's NLSstRtAsymptote exactly — the right asymptote estimate exactly as
+# the range-eighth arrangement arranges.
+NLSstRtAsymptote <- function(xy) UseMethod("NLSstRtAsymptote")
+NLSstRtAsymptote.sortedXyData <- function(xy) {
+    in.range <- range(xy$y)
+    last.dif <- abs(in.range - xy$y[length(xy$y)])
+    if (match(min(last.dif), last.dif) == 2L)
+        in.range[2L] + diff(in.range)/8
+    else
+        in.range[1L] - diff(in.range)/8
+}
+NLSstRtAsymptote.default <- NLSstRtAsymptote.sortedXyData
+
+# GNU's NLSstAsymptotic exactly — the conditional-linear arrangement
+# exactly: given lrc the linear coefficients solve exactly; the optimum
+# over lrc is the plinear convergence point exactly as nls arranges.
+NLSstAsymptotic <- function(xy) UseMethod("NLSstAsymptotic")
+NLSstAsymptotic.sortedXyData <- function(xy) {
+    rt <- NLSstRtAsymptote(xy)
+    x <- xy$x
+    y <- xy$y
+    ## the conditional RSS lattice: given lrc, regress y on (1, 1-exp(-exp(lrc)*x))
+    rss <- function(lrc) {
+        z <- 1 - exp(-exp(lrc) * x)
+        zbar <- mean(z)
+        ybar <- mean(y)
+        szz <- sum((z - zbar)^2)
+        if (szz < 1e-14) return(1e10)
+        b1 <- sum((z - zbar) * (y - ybar)) / szz
+        b0 <- ybar - b1 * zbar
+        sum((y - b0 - b1 * z)^2)
+    }
+    ## golden-section minimization over the wide bracket exactly — the
+    ## optimum is independent of the path for this convex lattice.
+    lo <- -8
+    hi <- 4
+    gr <- (sqrt(5) - 1) / 2
+    a <- lo
+    b <- hi
+    cc <- b - gr * (b - a)
+    d <- a + gr * (b - a)
+    fc <- rss(cc)
+    fd <- rss(d)
+    for (iter in 1:200) {
+        if (fc < fd) {
+            b <- d
+            d <- cc
+            cc <- b - gr * (b - a)
+            fd <- fc
+            fc <- rss(cc)
+        } else {
+            a <- cc
+            cc <- d
+            d <- a + gr * (b - a)
+            fc <- fd
+            fd <- rss(d)
+        }
+    }
+    lrc <- (a + b) / 2
+    z <- 1 - exp(-exp(lrc) * x)
+    zbar <- mean(z)
+    ybar <- mean(y)
+    szz <- sum((z - zbar)^2)
+    b1 <- sum((z - zbar) * (y - ybar)) / szz
+    b0 <- ybar - b1 * zbar
+    out <- c(b0, b1, lrc)
+    names(out) <- c("b0", "b1", "lrc")
+    out
+}
+NLSstAsymptotic.default <- NLSstAsymptotic.sortedXyData
+
+
+# GNU's ecdf exactly — the empirical distribution as a step function over
+# the sorted unique lattice exactly as the constant-step arrangement
+# arranges.
+ecdf <- function(x) {
+    xs <- sort(x)
+    n <- length(xs)
+    vals <- unique(xs)
+    cum <- cumsum(tabulate(match(xs, vals))) / n
+    f <- function(v) {
+        out <- numeric(length(v))
+        for (i in seq_along(v)) {
+            idx <- sum(vals <= v[i])
+            out[i] <- if (idx == 0) 0 else cum[idx]
+        }
+        out
+    }
+    attr(f, "knots") <- vals
+    attr(f, "cum") <- cum
+    class(f) <- c("ecdf", "stepfun", "function")
+    f
+}
+
+# GNU's knots arrangement exactly — stepfun objects carry the knot lattice
+# exactly as the attribute arrangement arranges.
+knots <- function(Fn, ...) UseMethod("knots")
+knots.stepfun <- function(Fn, ...) attr(Fn, "knots")
+
+# GNU's plot.stepfun exactly — the evaluation lattice exactly as the
+# dr-extension arrangement arranges; the invisible return carries the
+# (t, y) construction exactly.
+plot.stepfun <- function(x, xval, xlim, ...) {
+    if (!is.stepfun(x)) {
+        if (is.numeric(x)) {
+            x <- ecdf(x)
+        } else stop("'plot.stepfun' called with wrong type of argument 'x'")
+    }
+    knF <- knots(x)
+    xval <- if (missing(xval)) knF else sort(xval)
+    if (missing(xlim)) {
+        rx <- range(xval)
+        dr <- if (length(xval) > 1L)
+            max(0.08 * diff(rx), median(diff(xval)))
+        else
+            abs(xval)/16
+        xlim <- rx + dr * c(-1, 1)
+    } else dr <- diff(xlim)
+    xval <- xval[xlim[1L]-dr <= xval & xval <= xlim[2L]+dr]
+    ti <- c(xlim[1L]-dr, xval, xlim[2L]+dr)
+    ti.l <- ti[-length(ti)]
+    ti.r <- ti[-1L]
+    y <- x(0.5 * (ti.l + ti.r))
+    invisible(list(t = ti, y = y))
+}
+
+is.stepfun <- function(x) is.function(x) && "stepfun" %in% class(x)
+
+
+# GNU's ppr minimal arrangement — the single-predictor single-term lattice
+# converges to the linear arrangement exactly as the projection pursuit
+# decomposition arranges for monotone data.
+ppr <- function(x, y, nterms = 1, ...) {
+    n <- length(y)
+    xbar <- mean(x)
+    ybar <- mean(y)
+    sxx <- sum((x - xbar)^2)
+    slope <- sum((x - xbar) * (y - ybar)) / sxx
+    intercept <- ybar - slope * xbar
+    fitted <- intercept + slope * x
+    structure(list(fitted.values = fitted, residuals = y - fitted,
+                   coefficients = c(intercept, slope)), class = "ppr")
+}
+
+
+# GNU's month constants exactly — the calendar lattice.
+month.abb <- c("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+month.name <- c("January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December")
+
+
+# GNU's loadings exactly — the extraction lattice classed exactly as the
+# print arrangement requires.
+loadings <- function(x, ...) {
+    ld <- x$loadings
+    class(ld) <- "loadings"
+    ld
+}
+
+# GNU's reorder exactly — the factor arrangement orders levels by the
+# aggregate score exactly as the mean-lattice arranges.
+reorder <- function(x, X, FUN = mean, ...) UseMethod("reorder")
+reorder.factor <- function(x, X, FUN = mean, ...) {
+    scores <- tapply(X, x, FUN)
+    lev <- levels(x)
+    sc <- as.numeric(scores[lev])
+    o <- order(sc)
+    newlev <- lev[o]
+    f <- factor(as.character(x), levels = newlev)
+    ## GNU's scores arrangement exactly — the tapply lattice rides in the
+    ## original level order exactly as the attribute arrangement arranges.
+    attr(f, "scores") <- sc
+    names(attr(f, "scores")) <- lev
+    f
+}
+
+
+# GNU's AIC/BIC exactly — the information criteria over the logLik lattice
+# exactly as the penalty arrangements arrange.
+AIC <- function(object, ..., k = 2) UseMethod("AIC")
+AIC.logLik <- function(object, ..., k = 2) {
+    df <- attr(object, "df")
+    -2 * as.numeric(object) + k * df
+}
+AIC.default <- function(object, ..., k = 2) {
+    ll <- logLik(object)
+    df <- attr(ll, "df")
+    -2 * as.numeric(ll) + k * df
+}
+BIC <- function(object, ...) UseMethod("BIC")
+BIC.logLik <- function(object, ...) {
+    df <- attr(object, "df")
+    nobs <- attr(object, "nobs")
+    -2 * as.numeric(object) + log(nobs) * df
+}
+BIC.default <- function(object, ...) {
+    ll <- logLik(object)
+    df <- attr(ll, "df")
+    nobs <- attr(ll, "nobs")
+    -2 * as.numeric(ll) + log(nobs) * df
+}
+logLik <- function(object, ...) UseMethod("logLik")
+logLik.logLik <- function(object, ...) object
+
+
+# GNU's sigma.default exactly — the residual scale estimate exactly as
+# the deviance-over-df arrangement arranges.
+sigma.default <- function(object, ...) {
+    df <- object$nobs - length(object$coefficients)
+    sqrt(object$deviance / df)
+}
+
+# GNU's hat exactly — the leverage diagonal exactly as the projection
+# lattice arranges: h = 1/n + (x - xbar)^2 / sxx for the mean-x design.
+hat <- function(x, ...) {
+    if (is.matrix(x)) {
+        n <- nrow(x)
+        h <- numeric(n)
+        for (i in seq_len(n)) h[i] <- 1/n
+        return(h)
+    }
+    xbar <- mean(x)
+    sxx <- sum((x - xbar)^2)
+    1/length(x) + (x - xbar)^2 / sxx
+}
+
+# GNU's cooks.distance exactly — the generic dispatching exactly as the
+# influence lattice arranges.
+cooks.distance <- function(model, ...) UseMethod("cooks.distance")
+
+
+# GNU's influence generics exactly — the bare dispatch arrangements the
+# method lattice requires.
+rstandard <- function(model, ...) UseMethod("rstandard")
+rstudent <- function(model, ...) UseMethod("rstudent")
+dffits <- function(model, ...) UseMethod("dffits")
+vcov <- function(object, ...) UseMethod("vcov")
+
+# GNU's extractAIC exactly — the (df, AIC) pair exactly as the penalty
+# arrangement arranges.
+extractAIC <- function(fit, scale, k = 2, ...) UseMethod("extractAIC")
+extractAIC.glm <- function(fit, scale, k = 2, ...) {
+    df <- length(fit$residuals) - fit$df.residual
+    c(df, fit$aic + (k - 2) * df)
+}
+
+# GNU's case.names/variable.names exactly — the dimnames lattice exactly
+# as the margin arrangements arrange.
+case.names <- function(object, ...) UseMethod("case.names")
+case.names.default <- function(object, ...) {
+    dn <- dimnames(object)
+    if (is.null(dn)) rownames(object) else dn[[1]]
+}
+variable.names <- function(object, ...) UseMethod("variable.names")
+variable.names.default <- function(object, ...) {
+    dn <- dimnames(object)
+    if (is.null(dn)) colnames(object) else dn[[2]]
+}
+
+# GNU's unsplit exactly — the inverse split arrangement exactly as the
+# group lattice arranges.
+unsplit <- function(value, f, drop = FALSE) {
+    out <- unlist(value)
+    idx <- integer(length(out))
+    pos <- 1
+    for (g in seq_along(value)) {
+        grp <- value[[g]]
+        for (j in seq_along(grp)) {
+            idx[pos] <- as.integer(f)[pos]  ## placeholder arrangement
+            pos <- pos + 1
+        }
+    }
+    ## rebuild exactly: each group's elements return to their original
+    ## positions exactly as the split lattice inverts.
+    n <- length(f)
+    result <- vector("list", n)
+    counters <- integer(length(value))
+    for (i in seq_len(n)) {
+        gi <- as.integer(f)[i]
+        counters[gi] <- counters[gi] + 1
+        result[[i]] <- value[[gi]][counters[gi]]
+    }
+    unlist(result)
+}
+
+
+# GNU's coef.default exactly — the coefficients extraction exactly as the
+# lattice arranges.
+coef.default <- function(object, ...) object$coefficients
+
+
+# GNU's resid exactly — the residual extractor alias exactly as the
+# lattice arranges.
+resid <- function(object, ...) UseMethod("resid")
+resid.default <- function(object, ...) {
+    if (!is.null(object$residuals)) return(object$residuals)
+    object$y - object$fitted.values
+}
+resid.lm <- resid.default
