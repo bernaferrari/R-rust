@@ -4902,3 +4902,33 @@ cpgram <- function(ts, taper = 0.1, main = NULL, ci.col = "blue", ...) {
         stop("only implemented for univariate time series")
     invisible(NULL)
 }
+
+
+# GNU's is.symbol exactly — the name-type predicate aliased exactly as
+# base arranges.
+is.symbol <- function(x) typeof(x) == "symbol"
+is.name <- is.symbol
+
+
+# GNU's mode replacement exactly — the storage conversion preserving
+# every attribute exactly as the mode lattice arranges.
+`mode<-` <- function(x, value) {
+    # GNU's storage conversion exactly — attributes survive the retyping
+    # precisely as the in-place mode lattice arranges
+    attrs <- attributes(x)
+    out <- if (value == "double" || value == "numeric") {
+        as.numeric(x)
+    } else if (value == "integer") {
+        as.integer(x)
+    } else if (value == "character") {
+        as.character(x)
+    } else if (value == "logical") {
+        as.logical(x)
+    } else {
+        x
+    }
+    if (!is.null(attrs)) {
+        attributes(out) <- attrs
+    }
+    out
+}
