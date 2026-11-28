@@ -7846,6 +7846,9 @@ pub fn if_form(
     } else if parts.len() == 3 {
         eval(heap, interner, parts[2], caller_env)
     } else {
+        // GNU's else-less FALSE exactly: the NULL answer is invisible —
+        // withVisible reads the cleared flag precisely as the REPL does.
+        heap.visible = false;
         Ok(ValueId::NIL)
     }
 }
@@ -11430,6 +11433,31 @@ pub fn math_unary(
             }
         })
         .collect();
+    // GNU's domain warning exactly: a NaN produced from non-NaN input
+    // raises "NaNs produced" — the deferred attribution reconstructing
+    // the primitive call from its raw argument syntax exactly as
+    // findCall answers it.
+    let na_bits = r_core::object::NA_REAL_BITS;
+    let produced = out.iter().any(|v| v.is_nan() && v.to_bits() != na_bits)
+        && values.iter().enumerate().any(|(i, v)| {
+            !v.is_nan() && out.get(i).map(|o| o.is_nan() && o.to_bits() != na_bits).unwrap_or(false)
+        });
+    if produced {
+        let fname = match op {
+            SQRT => "sqrt", LOG => "log", EXP => "exp", ACOSH => "acosh",
+            ASINH => "asinh", ATANH => "atanh", COSPI => "cospi", SINPI => "sinpi",
+            TANPI => "tanpi", EXPM1 => "expm1", LOG1P => "log1p",
+            FLOOR => "floor", CEILING => "ceiling", TRUNC => "trunc", _ => "abs",
+        };
+        let arg_texts: Vec<String> = raw_args(heap, args)
+            .iter()
+            .map(|a| r_core::print::deparse(heap, interner, *a))
+            .collect();
+        heap.pending_warnings.push((
+            "NaNs produced".to_string(),
+            Some(format!("{}({})", fname, arg_texts.join(", "))),
+        ));
+    }
     // GNU type fidelity: abs of an integer vector stays integer; the
     // transcendental functions always produce real.
     if op == ABS
@@ -17010,11 +17038,11 @@ pub fn format_spec(
             if v.is_nan() {
                 finish("NaN".to_string(), false, spec)
             } else if v.is_infinite() {
-                finish("Inf".to_string(), v < 0.0, spec)
+                finish("Inf".to_string(), v.is_sign_negative(), spec)
             } else {
                 let decimals = spec.precision.unwrap_or(6);
                 let fixed = format!("{:.*}", decimals, v.abs());
-                finish(fixed, v < 0.0, spec)
+                finish(fixed, v.is_sign_negative(), spec)
             }
         }
         'e' | 'E' => {
@@ -17023,7 +17051,7 @@ pub fn format_spec(
                 return finish("NaN".to_string(), false, spec);
             }
             if v.is_infinite() {
-                return finish("Inf".to_string(), v < 0.0, spec);
+                return finish("Inf".to_string(), v.is_sign_negative(), spec);
             }
             let decimals = spec.precision.unwrap_or(6);
             let raw = format!("{:.*e}", decimals, v.abs());
@@ -17032,7 +17060,7 @@ pub fn format_spec(
             let exp_value: i32 = exp.parse().unwrap_or(0);
             let exp_text = format!("{}{:02}", if exp_value < 0 { "-" } else { "+" }, exp_value.abs());
             let marker = if spec.conversion == 'E' { "E" } else { "e" };
-            finish(format!("{mantissa}{marker}{exp_text}"), v < 0.0, spec)
+            finish(format!("{mantissa}{marker}{exp_text}"), v.is_sign_negative(), spec)
         }
         'g' | 'G' => {
             let v = real_value(heap);
@@ -17040,7 +17068,7 @@ pub fn format_spec(
                 return finish("NaN".to_string(), false, spec);
             }
             if v.is_infinite() {
-                return finish("Inf".to_string(), v < 0.0, spec);
+                return finish("Inf".to_string(), v.is_sign_negative(), spec);
             }
             let prec = spec.precision.unwrap_or(6).max(1);
             let abs = v.abs();
@@ -17061,7 +17089,7 @@ pub fn format_spec(
                 let fixed = format!("{:.*}", decimals, abs);
                 fixed.trim_end_matches('0').trim_end_matches('.').to_string()
             };
-            finish(text, v < 0.0, spec)
+            finish(text, v.is_sign_negative(), spec)
         }
         _ => {
             // %s — string coercion of the element, width-justified without
@@ -22909,9 +22937,16 @@ pub fn formatc_primitive(
                     }
                 }
                 "g" => {
-                    // Significant digits exactly as printf %g.
+                    // Significant digits exactly as printf %g — the zero
+                    // branch preserving the sign bit exactly as IEEE
+                    // signed zero requires.
                     if v == 0.0 {
-                        format!("{:.*}", digits.saturating_sub(1), 0.0f64)
+                        let body = format!("{:.*}", digits.saturating_sub(1), 0.0f64);
+                        if v.is_sign_negative() {
+                            format!("-{}", body)
+                        } else {
+                            body
+                        }
                     } else {
                         let exponent = v.abs().log10().floor() as i32;
                         if exponent < -4 || exponent >= digits as i32 {
@@ -25101,6 +25136,29 @@ pub fn trig_unary(
             }
         })
         .collect();
+    // GNU's domain warning exactly as math_unary arranges — a NaN
+    // produced from non-NaN input raising the deferred "NaNs produced"
+    // with the primitive call reconstructed from raw argument syntax.
+    let na_bits = r_core::object::NA_REAL_BITS;
+    let produced = values.iter().enumerate().any(|(i, v)| {
+        !v.is_nan() && out.get(i).map(|o| o.is_nan() && o.to_bits() != na_bits).unwrap_or(false)
+    });
+    if produced {
+        let fname = match op {
+            GAMMAFN => "gamma", LGAMMAFN => "lgamma", DIGAMMA => "digamma",
+            TRIGAMMA => "trigamma", FACTORIAL => "factorial", LFACTORIAL => "lfactorial",
+            SIN => "sin", COS => "cos", TAN => "tan", ASIN => "asin", ACOS => "acos",
+            ATAN => "atan", SINH => "sinh", COSH => "cosh", _ => "tanh",
+        };
+        let arg_texts: Vec<String> = raw_args(heap, args)
+            .iter()
+            .map(|a| r_core::print::deparse(heap, interner, *a))
+            .collect();
+        heap.pending_warnings.push((
+            "NaNs produced".to_string(),
+            Some(format!("{}({})", fname, arg_texts.join(", "))),
+        ));
+    }
     Ok(heap.alloc(RObject::Real(out)))
 }
 

@@ -81,6 +81,10 @@ pub struct Heap {
     /// Deferred warning texts — GNU's end-of-task warning queue. The harness
     /// drains this into `Warning message:` blocks after each top-level task.
     pub pending_warnings: Vec<(String, Option<String>)>,
+    /// Parse-time literal warnings keyed by top-level expression index —
+    /// GNU attaches each warning to the expression carrying the literal,
+    /// flushing it at that expression's end-of-task exactly as the REPL.
+    pub parse_warning_schedule: Vec<(usize, String)>,
     /// suppressWarnings dynamic state — warnings raised while true are dropped.
     pub warn_suppressed: bool,
     /// gcinfo reporting state — the primitive returns the PRIOR value exactly as GNU.

@@ -151,7 +151,7 @@ impl Session {
     }
 
     fn eval_script_loop(&mut self, expressions: &[ValueId]) -> Result<String, SessionError> {
-        for expr in expressions {
+        for (expr_index, expr) in expressions.iter().enumerate() {
             let value = match eval(&mut self.heap, &mut self.interner, *expr, self.global_env) {
                 Ok(value) => value,
                 Err(signal) => {
@@ -172,6 +172,20 @@ impl Session {
                 let text = r_core::print::format_value(&self.heap, &self.interner, value);
                 self.heap.emit(&text);
                 self.heap.emit("\n");
+            }
+            // Parse-time literal warnings keyed to this expression join
+            // the deferred channel exactly as GNU's per-expression
+            // attachment arranges.
+            if !self.heap.parse_warning_schedule.is_empty() {
+                let mut remaining = Vec::new();
+                for (idx, message) in std::mem::take(&mut self.heap.parse_warning_schedule) {
+                    if idx == expr_index {
+                        self.heap.pending_warnings.push((message, None));
+                    } else {
+                        remaining.push((idx, message));
+                    }
+                }
+                self.heap.parse_warning_schedule = remaining;
             }
             // Deferred warnings flush at end-of-task exactly as GNU's
             // REPL — after the visible result prints.
@@ -243,7 +257,21 @@ impl Session {
             .iter()
             .map(|expr| self.heap.retained_roots.register(*expr))
             .collect();
-        for expr in &expressions {
+        for (expr_index, expr) in expressions.iter().enumerate() {
+            // Parse-time literal warnings keyed to this expression join
+            // the deferred channel exactly as GNU's per-expression
+            // attachment arranges.
+            if !self.heap.parse_warning_schedule.is_empty() {
+                let mut remaining = Vec::new();
+                for (idx, message) in std::mem::take(&mut self.heap.parse_warning_schedule) {
+                    if idx == expr_index {
+                        self.heap.pending_warnings.push((message, None));
+                    } else {
+                        remaining.push((idx, message));
+                    }
+                }
+                self.heap.parse_warning_schedule = remaining;
+            }
             match eval(&mut self.heap, &mut self.interner, *expr, self.global_env) {
                 Ok(value) => {
                     if let Err(text) = self.boundary_maintenance(value, &expressions) {

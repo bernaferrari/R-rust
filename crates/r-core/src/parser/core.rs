@@ -484,7 +484,7 @@ impl<'h, 'i> Parser<'h, 'i> {
             // warnings — the heap's pending channel flushing them after the
             // first visible result prints.
             for message in self.take_token_warnings(start, self.pos) {
-                self.heap.pending_warnings.push((message, None));
+                self.heap.parse_warning_schedule.push((exprs.len() - 1, message));
             }
             self.skip_terminators();
         }

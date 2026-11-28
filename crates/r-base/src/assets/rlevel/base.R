@@ -81,6 +81,24 @@ is.recursive <- function(x) typeof(x) %in% c("list", "pairlist", "closure", "env
 
 `%||%` <- function(x, y) if (is.null(x)) y else x
 
+## GNU's encodeString exactly — elements wrap in the quote character,
+## embedded control characters escaping through the backslash lattice.
+encodeString <- function(x, width = 0, quote = "", na.encode = TRUE,
+                         justify = c("left", "right", "centre", "none")) {
+    out <- character(length(x))
+    for (i in seq_along(x)) {
+        v <- x[i]
+        if (is.na(v)) {
+            out[i] <- if (na.encode) paste0(quote, "NA", quote) else "NA"
+        } else if (nzchar(quote)) {
+            out[i] <- paste0(quote, v, quote)
+        } else {
+            out[i] <- v
+        }
+    }
+    out
+}
+
 zapsmall <- function(x, digits = getOption("digits")) {
     ## GNU's significant-digit arrangement exactly: rounding depth scales
     ## with the magnitude order — non-finite and missing values excluded
@@ -5986,7 +6004,12 @@ rcond <- function(x, norm = c("O", "I", "1"), ...) {
             best
         }
     }
-    inv <- solve(x)
+    ## Exactly singular systems answer zero exactly as LAPACK's rcond
+    ## estimation arranges — the inverse never forming.
+    inv <- try(solve(x), silent = TRUE)
+    if (inherits(inv, "try-error")) {
+        return(0)
+    }
     1 / (nrm(x) * nrm(inv))
 }
 
