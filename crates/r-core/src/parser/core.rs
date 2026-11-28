@@ -480,7 +480,12 @@ impl<'h, 'i> Parser<'h, 'i> {
                 return Err(self.pipebind_position_error("invalid use of pipe bind symbol"));
             }
             exprs.push(expr);
-            let _ = self.take_token_warnings(start, self.pos);
+            // GNU defers literal warnings to end-of-task exactly as runtime
+            // warnings — the heap's pending channel flushing them after the
+            // first visible result prints.
+            for message in self.take_token_warnings(start, self.pos) {
+                self.heap.pending_warnings.push((message, None));
+            }
             self.skip_terminators();
         }
 

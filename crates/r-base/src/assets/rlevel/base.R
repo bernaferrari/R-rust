@@ -82,9 +82,15 @@ is.recursive <- function(x) typeof(x) %in% c("list", "pairlist", "closure", "env
 `%||%` <- function(x, y) if (is.null(x)) y else x
 
 zapsmall <- function(x, digits = getOption("digits")) {
-    mx <- max(abs(x))
-    rounded <- round(x, digits)
-    ifelse(abs(rounded) <= mx * 10^(-digits), 0, rounded)
+    ## GNU's significant-digit arrangement exactly: rounding depth scales
+    ## with the magnitude order — non-finite and missing values excluded
+    ## from the maximum yet riding through the rounding untouched.
+    ina <- is.na(x) | !is.finite(x)
+    if (all(ina)) {
+        return(x)
+    }
+    mx <- max(abs(x[!ina]))
+    round(x, digits = if (mx > 0) max(0, digits - floor(log10(mx))) else 0)
 }
 
 # GNU's try exactly as base defines it — the error handler captures the

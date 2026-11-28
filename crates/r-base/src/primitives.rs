@@ -2309,6 +2309,35 @@ pub fn call_primitive_inner(
                 let applied = apply_fun_to(heap, interner, operands[2], slice, caller_env)?;
                 results.push(applied);
             }
+            // GNU's empty lattice exactly: a zero-length margin evaluates
+            // FUN once on the prototype empty slice — the NULL answer
+            // giving NULL, scalar typed answers giving the length-zero
+            // typed vector exactly as the X2FUN arrangement arranges;
+            // an all-NULL sweep answers NULL likewise.
+            if results.is_empty() {
+                let proto = match heap.object(operands[0]) {
+                    Some(RObject::String(_)) => heap.alloc(RObject::String(Vec::new())),
+                    Some(RObject::Complex(_)) => heap.alloc(RObject::Complex(Vec::new())),
+                    Some(RObject::Integer(_)) => heap.alloc(RObject::Integer(Vec::new())),
+                    Some(RObject::Logical(_)) => heap.alloc(RObject::Logical(Vec::new())),
+                    _ => heap.alloc(RObject::Real(Vec::new())),
+                };
+                let probe = apply_fun_to(heap, interner, operands[2], proto, caller_env)?;
+                if probe == ValueId::NIL {
+                    return Ok(ValueId::NIL);
+                }
+                return Ok(match heap.object(probe) {
+                    Some(RObject::String(_)) => heap.alloc(RObject::String(Vec::new())),
+                    Some(RObject::Complex(_)) => heap.alloc(RObject::Complex(Vec::new())),
+                    Some(RObject::Integer(_)) => heap.alloc(RObject::Integer(Vec::new())),
+                    Some(RObject::Logical(_)) => heap.alloc(RObject::Logical(Vec::new())),
+                    Some(RObject::Real(_)) => heap.alloc(RObject::Real(Vec::new())),
+                    _ => ValueId::NIL,
+                });
+            }
+            if results.iter().all(|r| *r == ValueId::NIL) {
+                return Ok(ValueId::NIL);
+            }
             simplify_sapply(heap, interner, results)
         }
         AS_ENVIRONMENT => {
