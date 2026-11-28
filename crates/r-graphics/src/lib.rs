@@ -327,6 +327,11 @@ pub fn lines_primitive(
     caller_env: ValueId,
 ) -> EvalResult {
     use r_graphics_engine::{Color, DrawOperation, Path, PathCommand};
+    if !heap.graphics.frame_started() {
+        return Err(RSignal::Error(EvalError::Condition(
+            "plot.new has not been called yet".to_string(),
+        )));
+    }
     let slots = eval_matched_args(heap, interner, args, caller_env, &["x", "y", "col"])?;
     let xs = slots[0].and_then(|v| reals_of_value(heap, v).ok()).unwrap_or_default();
     let ys = slots[1].and_then(|v| reals_of_value(heap, v).ok()).unwrap_or_default();
@@ -494,6 +499,11 @@ pub fn rect_primitive(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
+    if !heap.graphics.frame_started() {
+        return Err(RSignal::Error(EvalError::Condition(
+            "plot.new has not been called yet".to_string(),
+        )));
+    }
     use r_graphics_engine::{Color, DrawOperation, Path};
     // Positional order covers GNU's first four exactly; col/border are
     // effectively always named in practice — the density/angle/lty

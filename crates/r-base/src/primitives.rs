@@ -12641,6 +12641,15 @@ pub fn dollar_primitive(
             None => Ok(ValueId::NIL),
         };
     }
+    // GNU's atomic rejection exactly: the dollar operator is invalid for
+    // atomic vectors regardless of names — only recursive objects extract.
+    match heap.object(object) {
+        Some(RObject::Real(_)) | Some(RObject::Integer(_)) | Some(RObject::Logical(_))
+        | Some(RObject::String(_)) | Some(RObject::Complex(_)) | Some(RObject::Raw(_)) => {
+            return Err(EvalError::Condition("$ operator is invalid for atomic vectors".to_string()).into());
+        }
+        _ => {}
+    }
     let names = match get_attrib(heap, interner, object, "names") {
         Some(n) => n,
         // GNU: dollar on a nameless object is NULL, not an error.
