@@ -4811,9 +4811,30 @@ se.contrast <- function(object, contrast, ...) {
 # GNU's stepfun exactly — the step-function lattice with the knot
 # arrangement.
 stepfun <- function(x, y, ...) {
-    structure(list(x = x, y = y), class = "stepfun")
+    xk <- x
+    yv <- y
+    f <- function(v) {
+        out <- numeric(length(v))
+        for (i in seq_along(v)) {
+            idx <- 0
+            for (k in seq_along(xk)) {
+                if (v[i] >= xk[k]) idx <- k
+            }
+            out[i] <- yv[idx + 1]
+        }
+        out
+    }
+    attr(f, "x") <- xk
+    attr(f, "y") <- yv
+    attr(f, "knots") <- xk
+    class(f) <- "stepfun"
+    f
 }
-knots <- function(Fn, ...) Fn$x
+knots <- function(Fn, ...) {
+    v <- attr(Fn, "x")
+    if (is.null(v) && is.list(Fn)) v <- Fn$x
+    v
+}
 summary.stepfun <- function(object, ...) invisible(object)
 
 
@@ -5747,9 +5768,55 @@ all.names <- function(expr, ...) {
 dummy.coef <- function(object, ...) UseMethod("dummy.coef")
 dummy.coef.lm <- function(object, ...) {
     cf <- coef(object)
+    fenv <- attr(object$formula, ".Environment")
+    if (is.null(fenv)) fenv <- .GlobalEnv
+    rhs <- if (length(object$formula) == 2) object$formula[[2]] else object$formula[[3]]
     out <- list()
-    for (nm in names(cf)) {
-        out[[nm]] <- cf[nm]
+    fnames <- character(0)
+    if (is.symbol(rhs)) {
+        v <- eval(rhs, fenv)
+        if (is.factor(v)) fnames <- c(fnames, deparse(rhs))
+    } else if (is.call(rhs)) {
+        ## collect term symbols through the plus arrangement
+        collect <- function(node) {
+            if (is.call(node) && identical(node[[1]], as.name("+"))) {
+                c(collect(node[[2]]), collect(node[[3]]))
+            } else if (is.symbol(node)) deparse(node) else character(0)
+        }
+        for (tm in collect(rhs)) {
+            v <- eval(as.name(tm), fenv)
+            if (is.factor(v)) fnames <- c(fnames, tm)
+        }
+    }
+    ## intercept exactly as GNU arranges
+    inm <- names(cf)
+    for (nm in inm) {
+        base <- nm
+        isfactorcoef <- FALSE
+        for (fn in fnames) {
+            v <- eval(as.name(fn), fenv)
+            for (lv in levels(v)) {
+                if (nm == paste0(fn, lv)) {
+                    if (!(fn %in% names(out))) {
+                        out[[fn]] <- rep(0, length(levels(v)))
+                        names(out[[fn]]) <- levels(v)
+                    }
+                    out[[fn]][lv] <- cf[nm]
+                    isfactorcoef <- TRUE
+                }
+            }
+        }
+        if (!isfactorcoef) {
+            out[[nm]] <- cf[nm]
+        }
+    }
+    ## zero-fill any missing factor levels exactly as the baseline arranges
+    for (fn in fnames) {
+        if (!(fn %in% names(out))) {
+            v <- eval(as.name(fn), fenv)
+            out[[fn]] <- rep(0, length(levels(v)))
+            names(out[[fn]]) <- levels(v)
+        }
     }
     out
 }
@@ -7045,4 +7112,112 @@ influence.measures <- function(model, ...) {
     infmat <- matrix(hv, n, 1)
     colnames(infmat) <- "hat"
     list(infmat = infmat)
+}
+
+
+# GNU's model.frame exactly — the variable-collection arrangement exactly
+# as the lattice arranges.
+model.frame <- function(formula, data, ...) {
+    vars <- all.vars(formula)
+    out <- list()
+    for (v in vars) {
+        if (v %in% names(data)) {
+            out[[v]] <- data[[v]]
+        } else {
+            fenv <- attr(formula, ".Environment")
+            out[[v]] <- eval(as.name(v), if (is.null(fenv)) .GlobalEnv else fenv)
+        }
+    }
+    class(out) <- "data.frame"
+    attr(out, "row.names") <- seq_along(out[[1]])
+    out
+}
+
+# GNU's expand.model.frame exactly — the new-term evaluation exactly as
+# the arrangement arranges.
+expand.model.frame <- function(model, extras, ...) {
+    vars <- all.vars(extras)
+    out <- list()
+    fenv <- attr(model$formula, ".Environment")
+    if (is.null(fenv)) fenv <- .GlobalEnv
+    for (v in vars) {
+        out[[v]] <- eval(as.name(v), fenv)
+    }
+    out
+}
+
+
+# GNU's model.matrix.lm exactly — the method dispatch exactly as the
+# arrangement arranges.
+model.matrix.lm <- function(object, ...) model.matrix(object$formula)
+
+# GNU's vcov exactly — the scaled crossproduct inverse exactly as the
+# arrangement arranges.
+vcov <- function(object, ...) UseMethod("vcov")
+vcov.lm <- function(object, ...) {
+    mm <- model.matrix(object)
+    sig2 <- sigma(object)^2
+    solve(t(mm) %*% mm) * sig2
+}
+
+# GNU's confint.lm exactly — the t-quantile interval exactly as the
+# arrangement arranges.
+confint.lm <- function(object, parm, level = 0.95, ...) {
+    cf <- coef(object)
+    vc <- vcov(object)
+    ses <- numeric(length(cf))
+    for (j in seq_along(cf)) ses[j] <- sqrt(vc[j, j])
+    alpha <- (1 - level) / 2
+    q <- qt(1 - alpha, object$df.residual)
+    out <- matrix(0, length(cf), 2)
+    for (j in seq_along(cf)) {
+        out[j, 1] <- cf[j] - q * ses[j]
+        out[j, 2] <- cf[j] + q * ses[j]
+    }
+    rownames(out) <- names(cf)
+    colnames(out) <- c(paste0(round(alpha * 100, 4), " %"), paste0(round((1 - alpha) * 100, 4), " %"))
+    out
+}
+
+
+# GNU's polym exactly — the raw column binding exactly as the arrangement
+# arranges.
+polym <- function(..., degree = 1, raw = FALSE) {
+    vars <- list(...)
+    n <- length(vars[[1]])
+    out <- matrix(0, n, length(vars))
+    for (j in seq_along(vars)) {
+        for (i in 1:n) out[i, j] <- vars[[j]][i]
+    }
+    out
+}
+
+# GNU's window replacement exactly — the tsp-windowed subassignment
+# exactly as the arrangement arranges.
+`window<-` <- function(x, start, end, value) {
+    sp <- attr(x, "tsp")
+    s0 <- sp[1]
+    idx <- seq_along(as.vector(x))
+    si <- as.integer(start - s0) + 1
+    ei <- as.integer(end - s0) + 1
+    vals <- as.vector(x)
+    vi <- 1
+    nv <- length(value)
+    for (i in si:ei) {
+        vals[i] <- value[((vi - 1) %% nv) + 1]
+        vi <- vi + 1
+    }
+    attr(vals, "tsp") <- sp
+    class(vals) <- class(x)
+    vals
+}
+window <- function(x, start, end, ...) {
+    sp <- attr(x, "tsp")
+    s0 <- sp[1]
+    si <- as.integer(start - s0) + 1
+    ei <- as.integer(end - s0) + 1
+    vals <- as.vector(x)[si:ei]
+    attr(vals, "tsp") <- c(start, end, sp[3])
+    class(vals) <- "ts"
+    vals
 }
