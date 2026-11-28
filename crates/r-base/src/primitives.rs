@@ -16250,7 +16250,49 @@ pub fn factor_primitive(
     caller_env: ValueId,
 ) -> EvalResult {
     let operands = eval_args(heap, interner, args, caller_env, 1)?;
-    let texts = string_vec(heap, interner, operands[0]);
+    // GNU coerces the input to character before the level lattice exactly
+    // as as.character — integer and real payloads format through the same
+    // scalar discipline, logicals through TRUE/FALSE.
+    let texts = {
+        let direct = string_vec(heap, interner, operands[0]);
+        match heap.object(operands[0]) {
+            Some(RObject::Integer(v)) if !v.is_empty() && direct.len() < v.len() => v
+                .iter()
+                .map(|x| {
+                    if *x == r_core::object::NA_INTEGER {
+                        "\0NA".to_string()
+                    } else {
+                        x.to_string()
+                    }
+                })
+                .collect(),
+            Some(RObject::Real(v)) if !v.is_empty() && direct.len() < v.len() => v
+                .iter()
+                .map(|x| {
+                    if x.is_nan() {
+                        "\0NA".to_string()
+                    } else if x.fract() == 0.0 && x.abs() < 1e15 {
+                        format!("{}", *x as i64)
+                    } else {
+                        format!("{}", x)
+                    }
+                })
+                .collect(),
+            Some(RObject::Logical(v)) if !v.is_empty() && direct.len() < v.len() => v
+                .iter()
+                .map(|x| {
+                    if *x == r_core::object::NA_INTEGER {
+                        "\0NA".to_string()
+                    } else if *x != 0 {
+                        "TRUE".to_string()
+                    } else {
+                        "FALSE".to_string()
+                    }
+                })
+                .collect(),
+            _ => direct,
+        }
+    };
     // A tagged levels argument supplies the level set verbatim — order and
     // empties included — exactly as GNU; otherwise levels derive sorted
     // from the data.

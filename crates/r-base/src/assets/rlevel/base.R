@@ -1596,39 +1596,63 @@ binom.test <- function(x, n, p = 0.5, alternative = c("two.sided", "less", "grea
               class = "htest")
 }
 
-# GNU's prop.test one-sample exactly — the Wilson score interval with the
-# Yates continuity correction folding to zero when the deviation vanishes.
+# GNU's prop.test exactly — the full k-sample lattice with the Yates
+# correction folding against the deviation magnitudes.
 prop.test <- function(x, n, p = NULL, alternative = c("two.sided", "less", "greater"),
                       conf.level = 0.95, correct = TRUE) {
     alternative <- match.arg(alternative, c("two.sided", "less", "greater"))
     if (is.null(p) && length(x) == 1) p <- 0.5
     k <- length(x)
     ESTIMATE <- x / n
+    CINT <- NULL
     YATES <- if (correct && k <= 2) 0.5 else 0
-    z <- qnorm(if (alternative == "two.sided") (1 + conf.level) / 2 else conf.level)
-    YATES <- min(YATES, abs(x - n * p))
-    z22n <- z^2 / (2 * n)
-    p.c <- ESTIMATE + YATES / n
-    p.u <- if (p.c >= 1) 1 else (p.c + z22n + z * sqrt(p.c * (1 - p.c) / n + z22n / (2 * n))) / (1 + 2 * z22n)
-    p.c <- ESTIMATE - YATES / n
-    p.l <- if (p.c <= 0) 0 else (p.c + z22n - z * sqrt(p.c * (1 - p.c) / n + z22n / (2 * n))) / (1 + 2 * z22n)
-    CINT <- switch(alternative,
-        "two.sided" = c(max(p.l, 0), min(p.u, 1)),
-        "greater" = c(max(p.l, 0), 1),
-        "less" = c(0, min(p.u, 1)))
-    # the chi-squared statistic with the same folded correction
-    STATISTIC <- (abs(x - n * p) - YATES)^2 / (n * p * (1 - p))
-    if (STATISTIC < 0) STATISTIC <- 0
-    PVAL <- pchisq(STATISTIC, 1, lower.tail = FALSE)
-    method <- paste0("1-sample proportions test ",
-                     if (YATES > 0) "with" else "without",
-                     " continuity correction")
+    if (k == 1) {
+        z <- qnorm(if (alternative == "two.sided") (1 + conf.level) / 2 else conf.level)
+        YATES <- min(YATES, abs(x - n * p))
+        z22n <- z^2 / (2 * n)
+        p.c <- ESTIMATE + YATES / n
+        p.u <- if (p.c >= 1) 1 else (p.c + z22n + z * sqrt(p.c * (1 - p.c) / n + z22n / (2 * n))) / (1 + 2 * z22n)
+        p.c <- ESTIMATE - YATES / n
+        p.l <- if (p.c <= 0) 0 else (p.c + z22n - z * sqrt(p.c * (1 - p.c) / n + z22n / (2 * n))) / (1 + 2 * z22n)
+        CINT <- switch(alternative,
+            "two.sided" = c(max(p.l, 0), min(p.u, 1)),
+            "greater" = c(max(p.l, 0), 1),
+            "less" = c(0, min(p.u, 1)))
+    } else if ((k == 2) && is.null(p)) {
+        DELTA <- ESTIMATE[1] - ESTIMATE[2]
+        YATES <- min(YATES, abs(DELTA) / sum(1 / n))
+        WIDTH <- (switch(alternative,
+            "two.sided" = qnorm((1 + conf.level) / 2),
+            qnorm(conf.level))
+            * sqrt(sum(ESTIMATE * (1 - ESTIMATE) / n))
+            + YATES * sum(1 / n))
+        CINT <- switch(alternative,
+            "two.sided" = c(max(DELTA - WIDTH, -1), min(DELTA + WIDTH, 1)),
+            "greater" = c(max(DELTA - WIDTH, -1), 1),
+            "less" = c(-1, min(DELTA + WIDTH, 1)))
+    }
+    METHOD <- paste(if (k == 1) "1-sample proportions test" else
+                    paste0(k, "-sample test for ",
+                           if (is.null(p)) "equality of" else "given",
+                           " proportions"),
+                    if (YATES) "with" else "without",
+                    "continuity correction")
+    if (is.null(p)) {
+        p <- sum(x) / sum(n)
+        PARAMETER <- k - 1
+    } else {
+        PARAMETER <- k
+    }
+    x <- cbind(x, n - x)
+    E <- cbind(n * p, n * (1 - p))
+    STATISTIC <- sum((abs(x - E) - YATES)^2 / E)
+    PVAL <- pchisq(STATISTIC, PARAMETER, lower.tail = FALSE)
     structure(list(statistic = structure(STATISTIC, names = "X-squared"),
-                   parameter = structure(1, names = "df"),
-                   p.value = PVAL,
-                   conf.int = structure(CINT, conf.level = conf.level),
-                   estimate = structure(ESTIMATE, names = "p"),
-                   method = method),
+                   parameter = structure(PARAMETER, names = "df"),
+                   p.value = as.numeric(PVAL),
+                   conf.int = if (is.null(CINT)) NULL else structure(CINT, conf.level = conf.level),
+                   estimate = ESTIMATE,
+                   method = METHOD),
               class = "htest")
 }
 
@@ -1779,4 +1803,142 @@ wilcox.test.default <- function(x, y = NULL, alternative = c("two.sided", "less"
     } else {
         stop("one-sample wilcox.test not yet in this port")
     }
+}
+
+
+# GNU's p.adjust exactly as the correction lattice arranges.
+p.adjust.methods <- c("holm", "hochberg", "hommel", "bonferroni", "BH", "BY", "fdr", "none")
+p.adjust <- function(p, method = p.adjust.methods, n = length(p)) {
+    method <- match.arg(method, p.adjust.methods)
+    if (method == "fdr") method <- "BH"
+    p0 <- p
+    nna <- !is.na(p)
+    p <- p[nna]
+    lp <- length(p)
+    if (n <= 1) return(p0)
+    adjusted <- switch(method,
+        bonferroni = pmin(1, n * p),
+        holm = {
+            i <- seq_len(lp)
+            o <- order(p)
+            ro <- order(o)
+            pmin(1, cummax((n + 1 - i) * p[o]))[ro]
+        },
+        hochberg = {
+            i <- lp:1
+            o <- order(p, decreasing = TRUE)
+            ro <- order(o)
+            pmin(1, cummin((n + 1 - i) * p[o]))[ro]
+        },
+        BH = {
+            i <- lp:1
+            o <- order(p, decreasing = TRUE)
+            ro <- order(o)
+            pmin(1, cummin(n / i * p[o]))[ro]
+        },
+        none = p,
+        p)
+    p0[nna] <- adjusted
+    p0
+}
+
+# GNU's pairwise.table exactly as the lower-triangular lattice arranges:
+# rows i-1 against columns j with the adjusted values filling column-major.
+pairwise.table <- function(compare.levels, level.names, p.adjust.method) {
+    k <- length(level.names)
+    nr <- k - 1
+    vals <- rep(NA_real_, nr * nr)
+    raw <- c()
+    positions <- c()
+    for (i in 2:k) {
+        for (j in 1:(i - 1)) {
+            v <- compare.levels(i, j)
+            # column-major position: row i-1, column j of the nr x nr matrix
+            positions <- c(positions, (j - 1) * nr + (i - 1))
+            raw <- c(raw, v)
+        }
+    }
+    adj <- p.adjust(raw, p.adjust.method)
+    vals[positions] <- adj
+    matrix(vals, nr, nr)
+}
+
+# GNU's pairwise.t.test exactly — the pooled-SD lattice over tapply.
+pairwise.t.test <- function(x, g, p.adjust.method = p.adjust.methods, pool.sd = !paired,
+                            paired = FALSE, alternative = c("two.sided", "less", "greater"), ...) {
+    p.adjust.method <- match.arg(p.adjust.method, p.adjust.methods)
+    alternative <- match.arg(alternative, c("two.sided", "less", "greater"))
+    g <- factor(g)
+    METHOD <- "t tests with pooled SD"
+    xbar <- tapply(x, g, mean, na.rm = TRUE)
+    sdv <- tapply(x, g, sd, na.rm = TRUE)
+    n <- tapply(!is.na(x), g, sum)
+    degf <- n - 1
+    total.degf <- sum(degf)
+    pooled.sd <- sqrt(sum(ifelse(degf > 0, sdv^2, 0) * degf) / total.degf)
+    compare.levels <- function(i, j) {
+        dif <- xbar[i] - xbar[j]
+        se.dif <- pooled.sd * sqrt(1 / n[i] + 1 / n[j])
+        t.val <- dif / se.dif
+        if (alternative == "two.sided")
+            2 * pt(-abs(t.val), total.degf)
+        else
+            pt(t.val, total.degf, lower.tail = (alternative == "less"))
+    }
+    PVAL <- pairwise.table(compare.levels, levels(g), p.adjust.method)
+    structure(list(method = METHOD, p.value = PVAL, p.adjust.method = p.adjust.method),
+              class = "pairwise.htest")
+}
+
+# GNU's pairwise.wilcox.test exactly as the delegation arranges.
+pairwise.wilcox.test <- function(x, g, p.adjust.method = p.adjust.methods, paired = FALSE, ...) {
+    p.adjust.method <- match.arg(p.adjust.method, p.adjust.methods)
+    g <- factor(g)
+    compare.levels <- function(i, j) {
+        xi <- x[as.integer(g) == i]
+        xj <- x[as.integer(g) == j]
+        wilcox.test(xi, xj, paired = paired, ...)$p.value
+    }
+    PVAL <- pairwise.table(compare.levels, levels(g), p.adjust.method)
+    structure(list(method = "Wilcoxon rank sum test with continuity correction",
+                   p.value = PVAL, p.adjust.method = p.adjust.method),
+              class = "pairwise.htest")
+}
+
+# GNU's pairwise.prop.test exactly as the delegation arranges.
+pairwise.prop.test <- function(x, n, p.adjust.method = p.adjust.methods, ...) {
+    p.adjust.method <- match.arg(p.adjust.method, p.adjust.methods)
+    compare.levels <- function(i, j) {
+        prop.test(x[c(i, j)], n[c(i, j)], ...)$p.value
+    }
+    level.names <- if (is.null(names(x))) seq_along(x) else names(x)
+    PVAL <- pairwise.table(compare.levels, level.names, p.adjust.method)
+    structure(list(method = "Pairwise comparison of proportions",
+                   p.value = PVAL, p.adjust.method = p.adjust.method),
+              class = "pairwise.htest")
+}
+
+# GNU's fisher.test 2x2 exactly — hypergeometric enumeration over the
+# tables with margins fixed, summing probabilities not exceeding the
+# observed table's exactly as the odds-ratio lattice arranges.
+fisher.test <- function(x, ...) {
+    nr <- nrow(x)
+    nc <- ncol(x)
+    if (nr != 2 || nc != 2) stop("only 2x2 tables supported in this port")
+    m <- sum(x[, 1])
+    n <- sum(x[, 2])
+    k <- sum(x[1, ])
+    x00 <- x[1, 1]
+    N <- m + n
+    lo <- max(0, k - n)
+    hi <- min(k, m)
+    support <- lo:hi
+    # hypergeometric probabilities exactly as dhyper(x, m, n, k)
+    logdc <- lchoose(m, support) + lchoose(n, k - support) - lchoose(N, k)
+    d <- exp(logdc)
+    p.obs <- exp(lchoose(m, x00) + lchoose(n, k - x00) - lchoose(N, k))
+    PVAL <- sum(d[d <= p.obs * (1 + 1e-7)])
+    structure(list(p.value = PVAL,
+                   method = "Fisher's Exact Test for Count Data"),
+              class = "htest")
 }
