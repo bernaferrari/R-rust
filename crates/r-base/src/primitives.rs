@@ -12875,6 +12875,29 @@ pub fn apply_family(
         let list = heap.alloc(RObject::List(results));
         return stamp_names(heap, interner, list);
     }
+    // GNU's simplify arrangement exactly — simplify=FALSE keeps the list
+    // lattice with the names stamped exactly as lapply arranges.
+    let mut simplify_flag = true;
+    let mut scan = args;
+    while let Some(RObject::Pairlist { car, cdr, tag }) = heap.object(scan) {
+        if *tag != ValueId::NIL
+            && let Some(RObject::Symbol { name, .. }) = heap.object(*tag)
+                && interner.symbol_name(*name) == "simplify" {
+                    let raw = raw_args(heap, args);
+                    for expr in &raw {
+                        if let Some(RObject::Logical(vals)) = heap.object(*expr) {
+                            if vals.first().copied().unwrap_or(1) == 0 {
+                                simplify_flag = false;
+                            }
+                        }
+                    }
+                }
+        scan = *cdr;
+    }
+    if !simplify_flag {
+        let list = heap.alloc(RObject::List(results));
+        return stamp_names(heap, interner, list);
+    }
     // sapply simplification: homogeneous length-one atomic results unbox
     // into a single vector of the common type; anything else stays a list.
     let simplified = simplify_sapply(heap, interner, results)?;
@@ -27482,7 +27505,12 @@ pub fn iteration_names(heap: &Heap, interner: &SymbolInterner, x: ValueId) -> Ve
     }
     match get_attrib(heap, interner, x, "names") {
         Some(n) => string_vec(heap, interner, n),
-        None => Vec::new(),
+        // GNU's USE.NAMES arrangement exactly — character inputs without
+        // names contribute their own values as the iteration lattice.
+        None => match heap.object(x) {
+            Some(RObject::String(vals)) => vals.iter().map(|v| interner.string_text(*v).to_string()).collect(),
+            _ => Vec::new(),
+        },
     }
 }
 
