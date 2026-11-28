@@ -2608,3 +2608,141 @@ friedman.test.default <- function(x, ...) {
                    method = "Friedman rank sum test"),
               class = "htest")
 }
+
+
+# GNU's fligner.test exactly — the median-centered qnorm scores lattice.
+fligner.test <- function(x, ...) UseMethod("fligner.test")
+fligner.test.default <- function(x, g, ...) {
+    OK <- complete.cases(x, g)
+    x <- x[OK]
+    g <- factor(g[OK])
+    k <- length(unique(g))
+    n <- length(x)
+    x <- x - tapply(x, g, median)[g]
+    a <- qnorm((1 + rank(abs(x)) / (n + 1)) / 2)
+    a <- a - mean(a)
+    v <- sum(a^2) / (n - 1)
+    grp.means <- tapply(a, g, mean)
+    grp.lens <- tapply(a, g, length)
+    STATISTIC <- sum(grp.lens * grp.means^2) / v
+    PARAMETER <- k - 1
+    PVAL <- pchisq(STATISTIC, PARAMETER, lower.tail = FALSE)
+    structure(list(statistic = structure(STATISTIC, names = "Fligner-Killeen:med chi-squared"),
+                   parameter = structure(PARAMETER, names = "df"),
+                   p.value = PVAL,
+                   method = "Fligner-Killeen test of homogeneity of variances"),
+              class = "htest")
+}
+
+# GNU's mood.test exactly — the squared-rank scale statistic with the
+# normal approximation, no-ties path.
+mood.test <- function(x, ...) UseMethod("mood.test")
+mood.test.default <- function(x, y, alternative = c("two.sided", "less", "greater"), ...) {
+    alternative <- match.arg(alternative, c("two.sided", "less", "greater"))
+    x <- x[is.finite(x)]
+    y <- y[is.finite(y)]
+    m <- length(x)
+    n <- length(y)
+    N <- m + n
+    E <- m * (N^2 - 1) / 12
+    v <- (1 / 180) * m * n * (N + 1) * (N + 2) * (N - 2)
+    z <- c(x, y)
+    if (!anyDuplicated(z)) {
+        r <- rank(z)
+        T <- sum((r[seq_along(x)] - (N + 1) / 2)^2)
+    } else {
+        u <- sort(unique(z))
+        a <- tabulate(match(x, u), length(u))
+        t <- tabulate(match(z, u), length(u))
+        pp <- cumsum((seq_along(z) - (N + 1) / 2)^2)
+        ct <- cumsum(t)
+        v <- v - (m * n) / (180 * N * (N - 1)) *
+            sum(t * (t^2 - 1) * (t^2 - 4 + 15 * (N - 2 * ct + t)^2))
+        dp <- diff(c(0, pp[ct]))
+        T <- sum(a * dp / t)
+    }
+    zstat <- (T - E) / sqrt(v)
+    pp2 <- pnorm(zstat)
+    PVAL <- switch(alternative,
+        "less" = pp2,
+        "greater" = 1 - pp2,
+        "two.sided" = 2 * min(pp2, 1 - pp2))
+    structure(list(statistic = structure(zstat, names = "Z"),
+                   p.value = PVAL,
+                   method = "Mood two-sample test of scale"),
+              class = "htest")
+}
+
+# GNU's quade.test exactly — the range-weighted within-block ranks lattice.
+quade.test <- function(x, ...) UseMethod("quade.test")
+quade.test.default <- function(x, ...) {
+    k <- ncol(x)
+    b <- nrow(x)
+    r <- matrix(0, b, k)
+    for (i in 1:b) r[i, ] <- rank(x[i, ])
+    q <- numeric(b)
+    for (i in 1:b) q[i] <- max(x[i, ]) - min(x[i, ])
+    q <- rank(q)
+    s <- matrix(0, b, k)
+    for (i in 1:b) s[i, ] <- q[i] * (r[i, ] - (k + 1) / 2)
+    A <- sum(s^2)
+    B <- sum(colSums(s)^2) / b
+    if (A == B) {
+        STATISTIC <- NaN
+        PARAMETER <- c(NA_real_, NA_real_)
+        PVAL <- gamma(k + 1)^(1 - b)
+    } else {
+        STATISTIC <- (b - 1) * B / (A - B)
+        PARAMETER <- c(k - 1, (b - 1) * (k - 1))
+        PVAL <- pf(STATISTIC, PARAMETER[1], PARAMETER[2], lower.tail = FALSE)
+    }
+    structure(list(statistic = structure(STATISTIC, names = "Quade F"),
+                   parameter = structure(PARAMETER, names = c("num df", "denom df")),
+                   p.value = PVAL,
+                   method = "Quade test"),
+              class = "htest")
+}
+
+# GNU's mantelhaen.test exactly for 2x2xK arrays — the Cochran-Mantel-Haenszel
+# DELTA lattice with the four-margin hypergeometric variance, the Yates
+# correction folding at |DELTA| >= .5, and the common odds ratio estimate.
+mantelhaen.test <- function(x, correct = TRUE, alternative = c("two.sided", "less", "greater"), exact = FALSE) {
+    alternative <- match.arg(alternative, c("two.sided", "less", "greater"))
+    dm <- dim(x)
+    if (length(dm) != 3 || dm[1] != 2 || dm[2] != 2) stop("only 2x2xK arrays in this port")
+    K <- dm[3]
+    DELTA <- 0
+    vsum <- 0
+    s.diag <- 0
+    s.offd <- 0
+    for (k in 1:K) {
+        off <- (k - 1) * 4
+        a <- x[1 + off]
+        b <- x[2 + off]
+        cc <- x[3 + off]
+        d <- x[4 + off]
+        n <- a + b + cc + d
+        sx1 <- a + cc
+        sx2 <- b + d
+        sy1 <- a + b
+        sy2 <- cc + d
+        DELTA <- DELTA + (a - sx1 * sy1 / n)
+        vsum <- vsum + sx1 * sx2 * sy1 * sy2 / (n^2 * (n - 1))
+        s.diag <- s.diag + a * d / n
+        s.offd <- s.offd + cc * b / n
+    }
+    YATES <- if (correct && abs(DELTA) >= 0.5) 0.5 else 0
+    STATISTIC <- (abs(DELTA) - YATES)^2 / vsum
+    PARAMETER <- 1
+    PVAL <- pchisq(STATISTIC, PARAMETER, lower.tail = FALSE)
+    METHOD <- paste("Mantel-Haenszel chi-squared test",
+                    if (YATES) "with" else "without",
+                    "continuity correction")
+    ESTIMATE <- s.diag / s.offd
+    structure(list(statistic = structure(STATISTIC, names = "Mantel-Haenszel X-squared"),
+                   parameter = structure(PARAMETER, names = "df"),
+                   p.value = PVAL,
+                   estimate = structure(ESTIMATE, names = "common odds ratio"),
+                   method = METHOD),
+              class = "htest")
+}
