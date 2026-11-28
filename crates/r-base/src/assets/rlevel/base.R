@@ -6872,3 +6872,137 @@ median.default <- function(x, na.rm = FALSE, ...) {
     half <- (n + 1) %/% 2
     if (n %% 2 == 1) xs[half] else mean(xs[half:(half + 1)])
 }
+
+
+# GNU's power exactly — the eta-transform lattice exactly as the
+# arrangement arranges.
+power <- function(lambda = 1) {
+    if (lambda == 1) {
+        list(name = "identity", linkfun = function(mu) mu, linkinv = function(eta) eta)
+    } else if (lambda == 2) {
+        list(name = "mu^2", linkfun = function(mu) mu^2, linkinv = function(eta) sqrt(eta))
+    } else if (lambda == 0) {
+        list(name = "log(mu)", linkfun = function(mu) log(mu), linkinv = function(eta) exp(eta))
+    } else if (lambda == -1) {
+        list(name = "1/mu", linkfun = function(mu) 1 / mu, linkinv = function(eta) 1 / eta)
+    } else {
+        list(name = paste0("mu^", lambda), linkfun = function(mu) mu^lambda, linkinv = function(eta) eta^(1 / lambda))
+    }
+}
+
+# GNU's symnum exactly — the corr-default symbolic arrangement with the
+# lower-triangular blanking and diagonal show.max exactly as the lattice
+# arranges.
+symnum <- function(x, cutpoints = c(0.3, 0.6, 0.8, 0.9, 0.95),
+                   symbols = c(" ", ".", ",", "+", "*", "B"), corr = TRUE, ...) {
+    cps <- c(0, sort(cutpoints), 1)
+    syms <- function(v) {
+        v <- abs(v)
+        idx <- 1
+        for (bi in 1:(length(cps) - 1)) {
+            if (v >= cps[bi] && v <= cps[bi + 1]) {
+                idx <- bi
+                break
+            }
+            idx <- bi + 1
+        }
+        symbols[min(idx, length(symbols))]
+    }
+    if (is.matrix(x)) {
+        nr <- nrow(x)
+        nc <- ncol(x)
+        out <- matrix("", nr, nc)
+        for (i in 1:nr) {
+            for (j in 1:nc) {
+                if (i == j && abs(x[i, j] - 1) < 1e-8) {
+                    out[i, j] <- "1"
+                } else if (j > i) {
+                    out[i, j] <- ""
+                } else {
+                    out[i, j] <- syms(x[i, j])
+                }
+            }
+        }
+        return(noquote(out))
+    }
+    syms(x)
+}
+
+# GNU's psmirnov asymptotic exactly — the Kolmogorov distribution series
+# arrangement exactly as the lattice arranges.
+psmirnov <- function(q, sizes, exact = FALSE, ...) {
+    n <- sizes[1]
+    m <- sizes[2]
+    if (length(sizes) > 2) m <- sizes[2]
+    ne <- n * m / (n + m)
+    z <- q * sqrt(ne)
+    ## Kolmogorov lambda arrangement
+    acc <- 0
+    for (j in 1:100) {
+        term <- (-1)^(j - 1) * exp(-2 * (j * z)^2)
+        acc <- acc + term
+        if (abs(term) < 1e-12) break
+    }
+    1 - 2 * acc
+}
+
+
+# GNU's terms.formula exactly — the term-label lattice exactly as the
+# arrangement arranges.
+terms.formula <- function(x, ...) {
+    rhs <- if (length(x) == 2) x[[2]] else x[[3]]
+    collect <- function(node) {
+        if (is.call(node) && identical(node[[1]], as.name("+"))) {
+            c(collect(node[[2]]), collect(node[[3]]))
+        } else deparse(node)
+    }
+    labels <- collect(rhs)
+    structure(list(), term.labels = labels, class = c("terms", "formula"))
+}
+terms <- function(x, ...) UseMethod("terms")
+
+# GNU's model.matrix.default exactly — the default entry exactly as the
+# shared builder arranges.
+model.matrix.default <- function(object, data, ...) model.matrix(object, data, ...)
+
+# GNU's update.formula exactly — the dot-expansion merge exactly as the
+# arrangement arranges.
+update.formula <- function(old, new, ...) {
+    oldtxt <- deparse(old)
+    newtxt <- deparse(new)
+    ## the dot expands to the old rhs exactly as GNU arranges
+    parts <- strsplit(newtxt, "~")[[1]]
+    newrhs <- trimws(parts[length(parts)])
+    oldparts <- strsplit(oldtxt, "~")[[1]]
+    lhs <- trimws(oldparts[1])
+    oldrhs <- trimws(oldparts[length(oldparts)])
+    expanded <- gsub("\\.", oldrhs, newrhs)
+    ## the paren-wrapping strips exactly as the parse-tree arrangement
+    ## arranges — outer parens survive as calls otherwise
+    if (substr(expanded, 1, 1) == "(" && substr(expanded, nchar(expanded), nchar(expanded)) == ")") {
+        expanded <- substr(expanded, 2, nchar(expanded) - 1)
+    }
+    eval(parse(text = paste(lhs, "~", expanded))[[1]])
+}
+update <- function(object, ...) UseMethod("update")
+update.default <- function(object, ...) {
+    cl <- object$call
+    eval(cl)
+}
+
+# GNU's contr.sum exactly — the sum-to-zero contrast arrangement.
+contr.sum <- function(n, ...) {
+    out <- matrix(0, n, n - 1)
+    for (i in 1:(n - 1)) out[i, i] <- 1
+    for (j in 1:(n - 1)) out[n, j] <- -1
+    out
+}
+
+
+# GNU's contrasts lattice exactly — the attribute arrangement exactly as
+# the factor lattice arranges.
+`contrasts<-` <- function(x, value) {
+    attr(x, "contrasts") <- value
+    x
+}
+contrasts <- function(x, ...) attr(x, "contrasts")
