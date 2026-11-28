@@ -26845,6 +26845,52 @@ pub fn summary_primitive(
     let operands = eval_args(heap, interner, args, caller_env, 1)?;
     let value = operands[0];
 
+    // GNU's UseMethod arrangement exactly — classed objects dispatch to
+    // summary.<class> before any type-based computation, the method
+    // receiving the object exactly as the generic's first argument.
+    for class in class_vector(heap, interner, value) {
+        let method_sym = interner.intern_symbol(&format!("summary.{class}"));
+        let mut scope = caller_env;
+        loop {
+            let found = match heap.object(scope) {
+                Some(RObject::Environment { frame: r_core::object::EnvFrame::List(entries), .. }) => {
+                    entries.iter().find(|(sym, _)| *sym == method_sym).map(|(_, b)| b.value)
+                }
+                _ => None,
+            };
+            if let Some(method_value) = found {
+                let forced = force_if_promise(heap, interner, method_value)?;
+                if matches!(heap.object(forced), Some(RObject::Closure { .. })) {
+                    let promise = heap.alloc(RObject::Promise {
+                        expr: value,
+                        env: caller_env,
+                        value,
+                    });
+                    let arg_node = heap.alloc(RObject::Pairlist {
+                        car: promise,
+                        cdr: ValueId::NIL,
+                        tag: ValueId::NIL,
+                    });
+                    if let Some(RObject::Closure { formals, body, env }) = heap.object(forced).cloned() {
+                        let applied = r_core::eval::apply_closure_public(
+                            heap, interner, formals, body, env, arg_node, caller_env,
+                        )?;
+                        return force_if_promise(heap, interner, applied);
+                    }
+                }
+                break;
+            }
+            let parent = match heap.object(scope) {
+                Some(RObject::Environment { enclos, .. }) => *enclos,
+                _ => break,
+            };
+            if parent == scope || parent == ValueId::NIL {
+                break;
+            }
+            scope = parent;
+        }
+    }
+
     let names_attr = |heap: &mut Heap, interner: &mut SymbolInterner, target: ValueId, names: &[&str]| -> Result<ValueId, RSignal> {
         let interned: Vec<_> = names.iter().map(|n| interner.intern_string(n)).collect();
         let names_obj = heap.alloc(RObject::String(interned));

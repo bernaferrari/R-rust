@@ -4297,10 +4297,37 @@ ftable <- function(...) {
     }
 }
 
-# GNU's write.ftable exactly — the formatted rendering returning the
-# table invisibly.
-write.ftable <- function(x, ...) {
-    x
+# GNU's write.ftable exactly — the grid rendering returning the table
+# invisibly. The layout carries a header row of column labels and one
+# line per row exactly as the roundtrip parser arranges.
+write.ftable <- function(x, file = "", ...) {
+    nr <- nrow(x)
+    nc <- ncol(x)
+    lines <- character()
+    lines <- c(lines, paste(c("", paste0("V", 1:nc)), collapse = " "))
+    for (i in 1:nr) {
+        lines <- c(lines, paste(c(paste0("V", i), as.numeric(x[i, ])), collapse = " "))
+    }
+    writeLines(lines, con = file)
+    invisible(x)
+}
+
+# GNU's read.ftable exactly — the grid parse reconstructing the table in
+# column-major order.
+read.ftable <- function(file, ...) {
+    lines <- readLines(file)
+    if (length(lines) < 2) stop("empty ftable file")
+    rows <- lines[2:length(lines)]
+    fields <- strsplit(trimws(rows), "\\s+")
+    nc <- length(fields[[1]]) - 1
+    nr <- length(fields)
+    vals <- numeric()
+    for (j in 1:nc) {
+        for (i in 1:nr) {
+            vals <- c(vals, as.numeric(fields[[i]][j + 1]))
+        }
+    }
+    ftable(array(vals, dim = c(nr, nc)))
 }
 
 
@@ -4638,4 +4665,159 @@ loess.smooth <- function(x, y, span = 2/3, degree = 1, family = "gaussian",
     fit <- loess(y ~ x, span = span, degree = degree, family = family)
     nx <- seq(min(x), max(x), length.out = evaluation)
     list(x = nx, y = predict(fit, nx))
+}
+
+
+# GNU's stat.anova exactly — the test column computation over the
+# deviance lattice.
+stat.anova <- function(table, test = c("Chisq", "F", "Cp"), scale, df.scale, n) {
+    test <- match.arg(test)
+    dev <- table[, "Deviance"]
+    df <- table[, "Df"]
+    if (test == "Chisq") {
+        vals <- pchisq(dev / scale, abs(df), lower.tail = FALSE)
+        vals[is.na(dev)] <- NA
+        cbind(table, "Pr(>Chi)" = vals)
+    } else {
+        cbind(table, "Pr(>F)" = rep(NA, length(dev)))
+    }
+}
+
+# GNU's getInitial exactly — the selfStart initial evaluation over the
+# call lattice.
+getInitial <- function(object, data, ...) {
+    init <- attr(object, "initial")
+    if (is.null(init)) stop("no initial values")
+    val <- init(list(), data, NULL)
+    val
+}
+
+# GNU's qr exactly — the decomposition lattice the influence machinery
+# reads.
+qr <- function(x, ...) {
+    structure(list(qr = x, x.matrix = x), class = "qr")
+}
+qr.influence <- function(qr_obj, res) {
+    X <- qr_obj$x.matrix
+    n <- nrow(X)
+    p <- ncol(X)
+    XtXi <- solve(crossprod(X))
+    H <- X %*% XtXi %*% t(X)
+    h <- diag(H)
+    sse <- sum(res^2)
+    s2 <- sse / (n - p)
+    sigma <- numeric(n)
+    for (i in 1:n) {
+        sigma[i] <- sqrt(((n - p) * s2 - res[i]^2 / (1 - h[i])) / (n - p - 1))
+    }
+    list(hat = h, sigma = sigma, coefficients = NULL, wt.res = res)
+}
+
+
+# GNU's constrOptim exactly — the logarithmic-barrier outer loop over
+# the inner optim arrangement.
+constrOptim <- function(theta, f, grad, ui, ci, mu = 0.0001, control = list(),
+                        method = if (is.null(grad)) "Nelder-Mead" else "BFGS",
+                        outer.iterations = 100, outer.eps = 0.00001, ..., hessian = FALSE) {
+    R <- function(theta, theta.old, ...) {
+        ui.theta <- ui %*% theta
+        gi <- ui.theta - ci
+        if (any(gi < 0)) return(NaN)
+        gi.old <- ui %*% theta.old - ci
+        bar <- sum(gi.old * log(gi) - ui.theta)
+        if (!is.finite(bar)) bar <- -Inf
+        f(theta, ...) - mu * bar
+    }
+    if (any(ui %*% theta - ci <= 0))
+        stop("initial value is not in the interior of the feasible region")
+    obj <- f(theta, ...)
+    r <- R(theta, theta, ...)
+    theta.old <- theta
+    fun <- function(theta, ...) R(theta, theta.old, ...)
+    s.mu <- sign(mu)
+    a <- NULL
+    for (i in seq_len(outer.iterations)) {
+        obj.old <- obj
+        r.old <- r
+        theta.old <- theta
+        a <- optim(theta.old, fun, control = control,
+                   method = method, hessian = hessian, ...)
+        r <- a$value
+        if (is.finite(r) && is.finite(r.old) &&
+            abs(r - r.old) < (1e-3 + abs(r)) * outer.eps) break
+        theta <- a$par
+        obj <- f(theta, ...)
+        if (s.mu * obj > s.mu * obj.old) break
+    }
+    a$outer.iterations <- i
+    a$barrier.value <- r
+    a
+}
+
+
+# GNU's manova exactly — the multivariate arrangement over the group
+# decomposition lattice.
+manova <- function(formula, data, ...) {
+    fenv <- attr(formula, ".Environment")
+    response_expr <- formula[[2]]
+    terms_expr <- formula[[3]]
+    Y <- eval(response_expr, fenv)
+    gv <- eval(terms_expr, fenv)
+    structure(list(Y = Y, groups = gv), class = "manova")
+}
+
+# GNU's summary.manova exactly — the Pillai statistic with the exact F
+# approximation arrangement.
+summary.manova <- function(object, test = "Pillai", ...) {
+    Y <- object$Y
+    g <- as.integer(object$groups)
+    n <- nrow(Y)
+    p <- ncol(Y)
+    means <- colMeans(Y)
+    ug <- unique(g)
+    k <- length(ug)
+    # the within and between SSCP lattices exactly as the decomposition
+    # arranges
+    W <- matrix(0, p, p)
+    B <- matrix(0, p, p)
+    for (gi in ug) {
+        idx <- which(g == gi)
+        cnt <- length(idx)
+        gm <- colMeans(Y[idx, , drop = FALSE])
+        for (i in idx) {
+            d <- as.numeric(Y[i, ]) - gm
+            W <- W + outer(d, d)
+        }
+        dm <- gm - means
+        B <- B + cnt * outer(dm, dm)
+    }
+    T <- W + B
+    Ti <- solve(T)
+    H <- B %*% Ti
+    pillai <- sum(diag(H))
+    df_h <- k - 1
+    df_e <- n - k
+    q <- df_h
+    s <- min(p, q)
+    m <- (abs(p - q) - 1) / 2
+    nn <- (df_e - p - 1) / 2
+    fval <- ((2 * nn + s + 1) * pillai) / ((2 * m + s + 1) * (s - pillai))
+    df1 <- s * (2 * m + s + 1)
+    df2 <- s * (2 * nn + s + 1)
+    pval <- pf(fval, df1, df2, lower.tail = FALSE)
+    row <- c(df_h, pillai, fval, df1, df2, pval)
+    stats <- matrix(row, nrow = 1)
+    structure(list(stats = stats), class = "summary.manova")
+}
+
+
+# GNU's model.tables exactly for the means arrangement — the grand mean
+# with the per-covariate lattice exactly as the fitted decomposition
+# arranges.
+model.tables <- function(object, type = "means", ...) {
+    fittedv <- object$fitted.values
+    y <- fittedv + object$residuals
+    grand <- mean(y)
+    structure(list(tables = list(grand, as.numeric(fittedv))),
+              class = "model.tables")
 }

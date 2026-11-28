@@ -149,7 +149,31 @@ fn parse_atom(chars: &[char], pos: &mut usize) -> Node {
             if *pos < chars.len() {
                 let c = chars[*pos];
                 *pos += 1;
-                Node::Char(c)
+                // TRE's class escapes exactly as GNU compiles them — the
+                // whitespace, digit and word lattices R's patterns read.
+                match c {
+                    's' => Node::Class {
+                        negate: false,
+                        ranges: vec![],
+                        chars: vec![' ', '\t', '\n', '\r', '\x0b', '\x0c'],
+                    },
+                    'S' => Node::Class {
+                        negate: true,
+                        ranges: vec![],
+                        chars: vec![' ', '\t', '\n', '\r', '\x0b', '\x0c'],
+                    },
+                    'd' => Node::Class {
+                        negate: false,
+                        ranges: vec![('0', '9')],
+                        chars: vec![],
+                    },
+                    'w' => Node::Class {
+                        negate: false,
+                        ranges: vec![('a', 'z'), ('A', 'Z'), ('0', '9')],
+                        chars: vec!['_'],
+                    },
+                    _ => Node::Char(c),
+                }
             } else {
                 Node::Char('\\')
             }

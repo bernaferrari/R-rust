@@ -75,6 +75,23 @@ pub fn dpq_primitive(
             None => Ok(default),
         }
     };
+    // GNU's elementwise recycling exactly — vector parameters iterate in
+    // parallel with the quantile lattice exactly as the dpq families
+    // arrange.
+    let real_vec = |name: &str, position: usize, default: f64| -> Result<Vec<f64>, RSignal> {
+        match lookup(name, position) {
+            Some(v) => {
+                let vals = match heap.object(v) {
+                    Some(RObject::Real(vals)) => vals.clone(),
+                    Some(RObject::Integer(vals)) => vals.iter().map(|&e| if e == i32::MIN { f64::NAN } else { e as f64 }).collect(),
+                    Some(RObject::Logical(vals)) => vals.iter().map(|&e| if e == i32::MIN { f64::NAN } else { e as f64 }).collect(),
+                    _ => return Err(EvalError::TypeError("numeric argument expected").into()),
+                };
+                Ok(vals)
+            }
+            None => Ok(vec![default]),
+        }
+    };
     let logical_of = |heap: &Heap, v: ValueId| -> Result<bool, RSignal> {
         match heap.object(v) {
             Some(RObject::Logical(vals)) => Ok(vals.first().copied().unwrap_or(0) != 0),
@@ -133,11 +150,13 @@ pub fn dpq_primitive(
         DUNIF | PUNIF | QUNIF => ("min", 0.0, "max", 1.0),
         _ => unreachable!(),
     };
-    let param1 = real_arg(p1n, 1, p1d)?;
+    let param1s = real_vec(p1n, 1, p1d)?;
+    let param1 = param1s.first().copied().unwrap_or(f64::NAN);
     if param1.is_nan() && (matches!(which, DPOIS | PPOIS) || lookup("lambda", 1).is_none() && matches!(which, DPOIS | PPOIS)) {
         return Err(EvalError::TypeError("dpq requires lambda").into());
     }
-    let param2 = if p2n.is_empty() { 0.0 } else { real_arg(p2n, 2, p2d)? };
+    let param2s = if p2n.is_empty() { vec![0.0] } else { real_vec(p2n, 2, p2d)? };
+    let param2 = param2s.first().copied().unwrap_or(0.0);
     // GNU's ncp lattice exactly: the t family carries it third, the F and
     // chi-squared families after their degrees of freedom — zero selects
     // the central kernels exactly as the noncentral entries arrange.
@@ -164,9 +183,30 @@ pub fn dpq_primitive(
     let log_position = if is_density { lt_position } else { lt_position + 1 };
     let log_flag = logical_flag(&["log", "log.p"], log_position, false)?;
     let lower_flag = logical_flag(&["lower.tail"], lt_position, true)?;
-    let out: Vec<f64> = xs
-        .iter()
-        .map(|&x| {
+    // GNU's zero-length arrangement exactly — any empty input recycles
+    // the lattice to length zero rather than answering scalar values.
+    if xs.is_empty() || param1s.is_empty() || param2s.is_empty() {
+        let empty = heap.alloc(RObject::Real(Vec::new()));
+        return Ok(empty);
+    }
+    let ncp_vec_len = 1usize;
+    let out_len = xs.len().max(param1s.len()).max(param2s.len()).max(ncp_vec_len);
+    let out: Vec<f64> = (0..out_len)
+        .map(|i| {
+            let x0 = xs[i % xs.len()];
+            let param1 = param1s[i % param1s.len()];
+            let param2 = param2s[i % param2s.len()];
+            let x = if x0.is_nan() || param1.is_nan() || param2.is_nan() {
+                // GNU's NA propagation exactly — any missing input answers
+                // NA for its own element without poisoning the lattice
+                if x0.is_nan() && !(param1.is_nan() || param2.is_nan()) {
+                    x0
+                } else {
+                    f64::NAN
+                }
+            } else {
+                x0
+            };
             let x = if x.is_nan() { f64::NAN } else { x };
             match which {
                 DNORM => r_math::dist::normal::dnorm4_inner(x, param1, param2, log_flag),
