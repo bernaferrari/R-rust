@@ -6441,7 +6441,7 @@ pub fn call_primitive_inner(
             let x = operands[0];
             let fun = operands[1];
             let template = operands[2];
-            let elements = sequence_elements(heap, x)?;
+            let elements = apply_sequence_elements(heap, interner, x)?;
             let mut results: Vec<ValueId> = Vec::with_capacity(elements.len());
             for element in elements {
                 let applied = apply_fun_to(heap, interner, fun, element, caller_env)?;
@@ -12983,6 +12983,48 @@ pub fn dollar_primitive(
 /// and vector values self-evaluate when the argument promise forces.
 /// sapply simplifies homogeneous length-one results into a vector, GNU's
 /// canonical simplification shape.
+/// GNU's as.list coercion for the apply family exactly — functions
+/// iterate as c(formals(x), list(body(x))) exactly as as.list dispatches;
+/// primitives carry NULL bodies so they iterate the single body element.
+pub fn apply_sequence_elements(heap: &mut Heap, interner: &mut SymbolInterner, x: ValueId) -> Result<Vec<ValueId>, RSignal> {
+    // Shape extraction first — the match borrows the heap immutably while
+    // symbol allocation borrows it mutably exactly as the lattice arranges.
+    let closure_parts = match heap.object(x) {
+        Some(RObject::Closure { formals, body, .. }) => Some((*formals, *body)),
+        _ => None,
+    };
+    if let Some((formals, body)) = closure_parts {
+        {
+            let mut out: Vec<ValueId> = Vec::new();
+            let mut cursor = formals;
+            while let Some(RObject::Pairlist { car, cdr, .. }) = heap.object(cursor) {
+                let (car, cdr) = (*car, *cdr);
+                // GNU's c(formals(x)) materialization exactly — the
+                // missing-default sentinel reads as the empty-name symbol
+                // once it leaves the pairlist lattice exactly as
+                // as.list.function arranges.
+                let entry = if car == ValueId::MISSING {
+                    let empty_name = interner.intern_symbol("");
+                    heap.alloc(RObject::Symbol { name: empty_name, value: ValueId::NIL, internal: ValueId::NIL })
+                } else {
+                    car
+                };
+                out.push(entry);
+                if cdr == ValueId::NIL {
+                    break;
+                }
+                cursor = cdr;
+            }
+            out.push(body);
+            return Ok(out);
+        }
+    }
+    match heap.object(x) {
+        Some(RObject::Primitive(_)) => Ok(vec![heap.alloc(RObject::Nil)]),
+        _ => sequence_elements(heap, x),
+    }
+}
+
 pub fn apply_family(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
@@ -12991,7 +13033,7 @@ pub fn apply_family(
     caller_env: ValueId,
 ) -> EvalResult {
     let operands = eval_args(heap, interner, args, caller_env, 2)?;
-    let elements = sequence_elements(heap, operands[0])?;
+    let elements = apply_sequence_elements(heap, interner, operands[0])?;
     let fun = operands[1];
     // Primitives and closures both apply through the shared value passing
     // machinery exactly as GNU's lapplyFUN dispatches.
