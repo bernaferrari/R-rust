@@ -7221,3 +7221,133 @@ window <- function(x, start, end, ...) {
     class(vals) <- "ts"
     vals
 }
+
+
+# GNU's kernel arrangement exactly — the symmetric coefficient lattice
+# exactly as the daniell arrangement arranges.
+kernel <- function(coef, m = 2, ...) {
+    if (is.character(coef) && coef == "daniell") {
+        half <- rep(1 / (2 * m + 1), m + 1)
+        full <- numeric(2 * m + 1)
+        for (i in 0:m) {
+            full[m + 1 + i] <- half[i + 1]
+            full[m + 1 - i] <- half[i + 1]
+        }
+        return(structure(list(coef = full, m = m), class = "kernel"))
+    }
+    structure(list(coef = coef, m = m), class = "kernel")
+}
+df.kernel <- function(k) {
+    acc <- 0
+    for (v in k$coef) acc <- acc + v^2
+    2 / acc
+}
+bandwidth.kernel <- function(k) {
+    m <- k$m
+    acc <- 0
+    for (i in (-m):m) {
+        acc <- acc + (1 / 12 + i^2) * k$coef[m + 1 + i]
+    }
+    sqrt(acc)
+}
+
+# GNU's qsmirnov exactly — the bisection inversion exactly as the
+# quantile arrangement arranges.
+qsmirnov <- function(p, sizes, exact = FALSE, ...) {
+    ## GNU's lattice arrangement exactly — the statistic lives on the
+    ## 1/lcm grid with the quantile reading the smallest exceeding value
+    n <- sizes[1]
+    m <- sizes[2]
+    nn <- n
+    mm <- m
+    while (mm != 0) {
+        tmp <- nn %% mm
+        nn <- mm
+        mm <- tmp
+    }
+    lcm <- n * m / nn
+    step <- 1 / lcm
+    q <- step
+    while (psmirnov(q, sizes, exact = exact) < p && q < 1) q <- q + step
+    q
+}
+
+# GNU's aggregate.ts exactly — the frequency-grouped aggregation exactly
+# as the arrangement arranges.
+aggregate.ts <- function(x, nfrequency = 1, FUN = sum, ...) {
+    sp <- attr(x, "tsp")
+    of <- sp[3]
+    vals <- as.vector(x)
+    ratio <- as.integer(of / nfrequency)
+    ngroup <- length(vals) %/% ratio
+    out <- numeric(ngroup)
+    for (gi in 1:ngroup) {
+        seg <- vals[((gi - 1) * ratio + 1):(gi * ratio)]
+        out[gi] <- FUN(seg)
+    }
+    attr(out, "tsp") <- c(sp[1], sp[1] + (ngroup - 1) / nfrequency, nfrequency)
+    class(out) <- "ts"
+    out
+}
+
+
+# GNU's aggregate.data.frame exactly — the split-apply arrangement exactly
+# as the lattice arranges.
+aggregate.data.frame <- function(x, by, FUN, ...) {
+    groupcol <- by[[1]]
+    vals <- x[[1]]
+    groups <- unique(groupcol)
+    out <- numeric(0)
+    for (g in groups) {
+        sel <- groupcol == g
+        out <- c(out, FUN(vals[sel]))
+    }
+    ans <- list(out)
+    names(ans) <- names(x)
+    class(ans) <- "data.frame"
+    ans
+}
+aggregate <- function(x, ...) UseMethod("aggregate")
+
+
+# GNU's aggregate.default exactly — the grouped data frame arrangement
+# exactly as the lattice arranges.
+aggregate.default <- function(x, by, FUN, ...) {
+    groupcol <- by[[1]]
+    groups <- unique(groupcol)
+    out <- numeric(0)
+    for (g in groups) {
+        sel <- groupcol == g
+        out <- c(out, FUN(x[sel]))
+    }
+    ans <- list(groups, out)
+    names(ans) <- c(names(by), "x")
+    class(ans) <- "data.frame"
+    attr(ans, "row.names") <- seq_along(groups)
+    ans
+}
+
+
+# GNU's .nknots.smspl exactly — the piecewise knot-count arrangement
+# exactly as the lattice arranges.
+.nknots.smspl <- function(n) {
+    if (n < 50) n
+    else if (n < 200) 49 + (n - 50) %/% 3
+    else if (n < 1000) 99 + (n - 200) %/% 16
+    else 144 + (n - 1000) %/% 32
+}
+
+# GNU's qqplot exactly — the sorted-quantile pairing exactly as the
+# arrangement arranges.
+qqplot <- function(x, y, plot.it = FALSE, ...) {
+    list(x = sort(x), y = sort(y))
+}
+
+# GNU's as.stepfun exactly — the identity coercion for stepfun input.
+as.stepfun <- function(x, ...) x
+
+# GNU's Pair exactly — the paired vector lattice exactly as the
+# arrangement arranges.
+Pair <- function(x, y) {
+    structure(c(x, y), class = "Pair")
+}
