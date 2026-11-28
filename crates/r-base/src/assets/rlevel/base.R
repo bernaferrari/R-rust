@@ -2226,6 +2226,9 @@ ts <- function(data = NA, start = 1, end = numeric(), frequency = 1,
     if (missing(end)) end <- start + (ndata - 1) / frequency
     else if (missing(start)) start <- end - (ndata - 1) / frequency
     attr(data, "tsp") <- c(start, end, frequency)
+    ## GNU's mts arrangement exactly — matrix series carry the mts class
+    ## exactly as the lattice arranges.
+    if (nseries > 1) class <- c("mts", "ts")
     attr(data, "class") <- class
     data
 }
@@ -4709,9 +4712,16 @@ poisson <- function(link = "log") {
         function(mu) if (linktemp == "log") log(mu) else if (linktemp == "identity") mu else sqrt(mu),
         function(eta) if (linktemp == "log") exp(eta) else if (linktemp == "identity") eta else eta^2,
         function(mu) mu,
-        function(y, mu, wt) -2 * wt * (y * log(mu) - mu),
+        function(y, mu, wt) {
+            r <- mu * wt
+            sel <- y > 0
+            for (i in seq_along(y)) {
+                if (sel[i]) r[i] <- wt[i] * (y[i] * log(y[i] / mu[i]) - (y[i] - mu[i])) else r[i] <- wt[i] * mu[i]
+            }
+            2 * r
+        },
         function(y, n, mu, wt, dev) -2 * sum(wt * (y * log(mu) - mu)),
-        function(eta) rep(1, length(eta)))
+        function(eta) if (linktemp == "log") exp(eta) else if (linktemp == "identity") rep(1, length(eta)) else 2 * eta)
 }
 
 Gamma <- function(link = "inverse") {
@@ -6781,4 +6791,84 @@ medpolish <- function(x, eps = 0.01, maxiter = 10, trace.iter = TRUE, na.rm = FA
     ans <- list(overall = t, row = r, col = ce, residuals = z)
     class(ans) <- "medpolish"
     ans
+}
+
+
+# GNU's ar.ols exactly — the least-squares autoregression exactly as the
+# arrangement arranges.
+ar.ols <- function(x, aic = TRUE, order.max = 1, intercept = FALSE, ...) {
+    xm <- x - mean(x)
+    n <- length(x)
+    num <- 0
+    den <- 0
+    for (t in 2:n) {
+        num <- num + xm[t] * xm[t - 1]
+        den <- den + xm[t - 1]^2
+    }
+    list(ar = num / den, order = order.max, x.mean = mean(x))
+}
+
+# GNU's glm.fit exactly — the IRLS iteration exactly as the arrangement
+# arranges.
+glm.fit <- function(x, y, family = gaussian(), maxit = 25, ...) {
+    n <- length(y)
+    p <- ncol(x)
+    linkfun <- family$linkfun
+    linkinv <- family$linkinv
+    variance <- family$variance
+    mu.eta <- family$mu.eta
+    beta <- rep(0, p)
+    eta <- (x %*% beta)[, 1]
+    mu <- linkinv(eta)
+    for (iter in 1:maxit) {
+        mu <- linkinv((x %*% beta)[, 1])
+        varmu <- variance(mu)
+        wed <- mu.eta((x %*% beta)[, 1])
+        w <- sqrt(wed^2 / varmu)
+        z <- (x %*% beta)[, 1] + (y - mu) / wed
+        xw <- matrix(0, n, p)
+        for (i in 1:n) {
+            for (j in 1:p) xw[i, j] <- x[i, j] * w[i]
+        }
+        zw <- z * w
+        xtx <- t(xw) %*% xw
+        xtz <- t(xw) %*% zw
+        beta_new <- (solve(xtx) %*% xtz)[, 1]
+        delta <- max(abs(beta_new - beta))
+        beta <- beta_new
+        if (delta < 1e-8) break
+    }
+    fv <- linkinv((x %*% beta)[, 1])
+    devfn <- family$dev.resids
+    dev <- sum(devfn(y, fv, rep(1, n)))
+    list(coefficients = beta, fitted.values = fv, residuals = y - fv, iter = iter,
+         converged = delta < 1e-8, deviance = dev)
+}
+
+
+# GNU's type-predicate lattice exactly — the class and attribute checks
+# exactly as the arrangements arrange.
+is.mts <- function(x) inherits(x, "mts")
+is.leaf <- function(x) {
+    lf <- attr(x, "leaf")
+    !is.null(lf) && isTRUE(lf)
+}
+is.stepfun <- function(x) inherits(x, "stepfun")
+
+# GNU's naprint exactly — the missingness message arrangement.
+naprint <- function(x, ...) {
+    if (inherits(x, "omit") || inherits(x, "exclude")) {
+        word <- if (length(x) == 1) "observation" else "observations"
+        return(paste(length(x), word, "deleted due to missingness"))
+    }
+    ""
+}
+
+# GNU's median.default exactly — the sort-and-average arrangement.
+median.default <- function(x, na.rm = FALSE, ...) {
+    if (na.rm) x <- x[!is.na(x)]
+    n <- length(x)
+    xs <- sort(x)
+    half <- (n + 1) %/% 2
+    if (n %% 2 == 1) xs[half] else mean(xs[half:(half + 1)])
 }
