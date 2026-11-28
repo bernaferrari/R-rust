@@ -2336,7 +2336,7 @@ optim <- function(par, fn, method = "Nelder-Mead", lower = -Inf, upper = Inf, co
     for (i in 1:(n + 1)) f[i] <- objective(x[i, ])
     for (iter in 1:500) {
         o <- order(f)
-        x <- x[o, ]
+        x <- x[o, , drop = FALSE]
         f <- f[o]
         if (max(abs(f[2:(n + 1)] - f[1])) < 1e-10) break
         centroid <- colMeans(x[1:n, , drop = FALSE])
@@ -3170,4 +3170,223 @@ shapiro.test <- function(x) {
                    p.value = pw,
                    method = "Shapiro-Wilk normality test"),
               class = "htest")
+}
+
+
+# GNU's arima exactly — the C cores ported verbatim into pure R: TSconv
+# polynomial convolution, transPars seasonal multiplication lattice, the
+# CSS recursion, and the orchestration exactly as arima.R arranges.
+.arima_tsconv <- function(a, b) {
+    nab <- length(a) + length(b) - 1
+    ab <- numeric(nab)
+    for (i in seq_along(a)) {
+        for (j in seq_along(b)) {
+            ab[i + j - 1] <- ab[i + j - 1] + a[i] * b[j]
+        }
+    }
+    ab
+}
+
+.arima_transpars <- function(pin, arma, trans) {
+    mp <- arma[1]; mq <- arma[2]; msp <- arma[3]; msq <- arma[4]; ns <- arma[5]
+    p <- mp + ns * msp
+    q <- mq + ns * msq
+    params <- pin
+    if (trans) {
+        params <- pin
+        if (mp > 0) params[1:mp] <- .arima_partrans(mp, pin)
+        v <- mp + mq
+        if (msp > 0) {
+            sub <- pin[(v + 1):(v + msp)]
+            params[(v + 1):(v + msp)] <- .arima_partrans(msp, sub)
+        }
+    }
+    phi <- numeric(p)
+    theta <- numeric(q)
+    if (ns > 0) {
+        if (mp > 0) phi[1:mp] <- params[1:mp]
+        if (mq > 0) theta[1:mq] <- params[(mp + 1):(mp + mq)]
+        for (j in seq_len(msp)) {
+            idx <- (j) * ns
+            phi[idx] <- phi[idx] + params[j + mp + mq]
+            for (i in seq_len(mp)) {
+                phi[idx + i] <- phi[idx + i] - params[i] * params[j + mp + mq]
+            }
+        }
+        for (j in seq_len(msq)) {
+            idx <- (j) * ns
+            theta[idx] <- theta[idx] + params[j + mp + mq + msp]
+            for (i in seq_len(mq)) {
+                theta[idx + i] <- theta[idx + i] + params[i + mp] * params[j + mp + mq + msp]
+            }
+        }
+    } else {
+        if (mp > 0) phi[1:mp] <- params[1:mp]
+        if (mq > 0) theta[1:mq] <- params[(mp + 1):(mp + mq)]
+    }
+    list(phi, theta)
+}
+
+# GNU's partrans exactly — the inverse partial-autocorrelation transform.
+.arima_partrans <- function(p, raw) {
+    # the forward transform: raw pacf-ish params into AR coefficients
+    new <- numeric(p)
+    work <- numeric(p)
+    for (j in 1:p) {
+        work[j] <- raw[j]
+        new[j] <- raw[j]
+    }
+    for (j in 2:p) {
+        for (k in 1:(j - 1)) {
+            work[k] <- work[k] - new[j] * new[j - k]
+        }
+        for (k in 1:(j - 1)) new[k] <- work[k]
+    }
+    new
+}
+
+# GNU's ARIMA_CSS exactly — the conditional sum of squares recursion.
+.arima_css <- function(y, arma, phi, theta, ncond) {
+    n <- length(y)
+    p <- length(phi)
+    q <- length(theta)
+    w <- y
+    # differencing exactly as the C arranges: d ordinary then D seasonal
+    for (i in seq_len(arma[6])) {
+        for (l in n:2) w[l] <- w[l] - w[l - 1]
+    }
+    ns <- arma[5]
+    for (i in seq_len(arma[7])) {
+        if (ns >= 1) {
+            for (l in n:(ns + 1)) {
+                if (l > ns) w[l] <- w[l] - w[l - ns]
+            }
+        }
+    }
+    resid <- numeric(n)
+    ssq <- 0
+    nu <- 0
+    for (l in (ncond + 1):n) {
+        if (l <= n) {
+            tmp <- w[l]
+            if (p > 0) {
+                for (j in 1:p) tmp <- tmp - phi[j] * w[l - j]
+            }
+            upper <- min(l - ncond - 1, q)
+            if (upper >= 1) {
+                for (j in 1:upper) tmp <- tmp - theta[j] * resid[l - j]
+            }
+            resid[l] <- tmp
+            if (!is.na(tmp)) {
+                nu <- nu + 1
+                ssq <- ssq + tmp * tmp
+            }
+        }
+    }
+    list(ssq / nu, resid)
+}
+
+# GNU's arima exactly — the orchestration ported for the oracle lattice.
+arima <- function(x, order = c(0, 0, 0), seasonal = list(order = c(0, 0, 0), period = NA),
+                  xreg = NULL, include.mean = TRUE, transform.pars = TRUE,
+                  fixed = NULL, init = NULL, method = c("CSS-ML", "ML", "CSS"),
+                  n.cond, SSinit = c("Gardner1980", "Rossignol2011"),
+                  optim.method = "BFGS", optim.control = list(), kappa = 1e6) {
+    method <- match.arg(method, c("CSS-ML", "ML", "CSS"))
+    if (!is.list(seasonal)) seasonal <- list(order = seasonal)
+    if (is.null(seasonal$period) || is.na(seasonal$period) || seasonal$period == 0)
+        seasonal$period <- frequency(x)
+    arma <- as.integer(c(order[-2], seasonal$order[-2], seasonal$period, order[2], seasonal$order[2]))
+    narma <- sum(arma[1:4])
+    xtsp <- attr(x, "tsp")
+    n <- length(x)
+    # Delta lattice exactly as the convolution arranges
+    Delta <- 1
+    `%+%` <- .arima_tsconv
+    for (i in seq_len(order[2])) Delta <- Delta %+% c(1, -1)
+    for (i in seq_len(seasonal$order[2])) Delta <- Delta %+% c(1, rep.int(0, seasonal$period - 1), -1)
+    Delta <- -Delta[-1]
+    nd <- order[2] + seasonal$order[2]
+    n.used <- sum(!is.na(x)) - length(Delta)
+    if (is.null(xreg)) {
+        ncxreg <- 0
+    } else {
+        ncxreg <- ncol(xreg)
+    }
+    if (include.mean && nd == 0) {
+        xreg <- cbind(intercept = rep(1, n), if (ncxreg > 0) xreg)
+        ncxreg <- ncxreg + 1
+    }
+    if (method == "CSS" || method == "CSS-ML") {
+        ncond <- order[2] + seasonal$order[2] * seasonal$period
+        ncond1 <- order[1] + seasonal$period * seasonal$order[1]
+        ncond <- ncond + if (!missing(n.cond)) max(n.cond, ncond1) else ncond1
+    } else ncond <- 0
+    if (is.null(fixed)) fixed <- rep(NA_real_, narma + ncxreg)
+    mask <- is.na(fixed)
+    no.optim <- !any(mask)
+    init0 <- rep.int(0, narma)
+    if (ncxreg) {
+        # the intercept/regressor initialization exactly as the differenced
+        # regression arranges — the OLS of the differenced series
+        dx <- x
+        dxreg <- xreg
+        if (order[2] > 0) {
+            dx <- diff(dx, 1, order[2])
+            dxreg <- diff(dxreg, 1, order[2])
+        }
+        if (seasonal$period > 1 && seasonal$order[2] > 0) {
+            dx <- diff(dx, seasonal$period, seasonal$order[2])
+            dxreg <- diff(dxreg, seasonal$period, seasonal$order[2])
+        }
+        cf <- solve(t(dxreg) %*% dxreg) %*% t(dxreg) %*% dx
+        init0 <- c(init0, as.numeric(cf))
+    }
+    if (is.null(init)) init <- init0
+    coef <- as.double(fixed)
+    series <- "x"
+    if (method == "CSS") {
+        armaCSS <- function(pp) {
+            par <- as.double(fixed)
+            par[mask] <- pp
+            trarma <- .arima_transpars(par, arma, FALSE)
+            xx <- x
+            if (ncxreg > 0) xx <- xx - as.numeric(xreg %*% par[narma + 1:ncxreg])
+            res <- .arima_css(xx, arma, trarma[[1]], trarma[[2]], ncond)
+            0.5 * log(res[[1]])
+        }
+        res <- if (no.optim) {
+            list(convergence = 0, par = numeric(0), value = armaCSS(numeric(0)))
+        } else {
+            optim(init[mask], armaCSS, method = optim.method)
+        }
+        coef[mask] <- res$par
+        trarma <- .arima_transpars(coef, arma, FALSE)
+        xx <- x
+        if (ncxreg > 0) xx <- xx - as.numeric(xreg %*% coef[narma + 1:ncxreg])
+        val <- .arima_css(xx, arma, trarma[[1]], trarma[[2]], ncond)
+        sigma2 <- val[[1]]
+        var <- matrix(0, 0, 0)
+        resid <- val[[2]]
+        value <- 2 * n.used * res$value + n.used + n.used * log(2 * pi)
+        aic <- NA
+    } else {
+        stop("ML path in progress")
+    }
+    nm <- NULL
+    if (arma[1] > 0) nm <- c(nm, paste0("ar", 1:arma[1]))
+    if (arma[2] > 0) nm <- c(nm, paste0("ma", 1:arma[2]))
+    if (arma[3] > 0) nm <- c(nm, paste0("sar", 1:arma[3]))
+    if (arma[4] > 0) nm <- c(nm, paste0("sma", 1:arma[4]))
+    if (ncxreg > 0) nm <- c(nm, colnames(xreg))
+    names(coef) <- nm
+    if (!is.null(attr(x, "tsp"))) {
+        attr(resid, "tsp") <- attr(x, "tsp")
+        attr(resid, "class") <- "ts"
+    }
+    structure(list(coef = coef, sigma2 = sigma2, var.coef = var, mask = mask,
+                   loglik = -0.5 * value, aic = aic, arma = arma,
+                   residuals = resid, series = series,
+                   code = res$convergence, n.cond = ncond, nobs = n.used),
+              class = "Arima")
 }

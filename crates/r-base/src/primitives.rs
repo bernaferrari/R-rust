@@ -10390,11 +10390,37 @@ pub fn matrix_subset(
         }
     }
     let extracted = extract_elements(heap, object, &positions).map_err(RSignal::from)?;
+    // GNU's drop argument exactly: drop = FALSE preserves the matrix shape
+    // regardless of unit extents, the default dropping discarding them.
+    let drop_arg = if raw.len() >= 4 {
+        let dv = eval(heap, interner, raw[3], caller_env)?;
+        let dv = force_if_promise(heap, interner, dv)?;
+        !matches!(heap.object(dv), Some(RObject::Logical(v)) if v.first().copied().unwrap_or(1) == 0)
+    } else {
+        true
+    };
     // Shape discipline: both extents multi-length keeps a dim attribute of
-    // the selected shape; single-length margins drop to a vector.
-    if rows.len() > 1 && cols.len() > 1 {
+    // the selected shape; single-length margins drop to a vector unless
+    // drop = FALSE pins the matrix shape exactly as GNU arranges.
+    if !drop_arg || (rows.len() > 1 && cols.len() > 1) {
         let dims_vec = heap.alloc(RObject::Integer(vec![rows.len() as i32, cols.len() as i32]));
-        return copy_with_attrib(heap, interner, extracted, "dim", dims_vec).map_err(RSignal::from);
+        let shaped = copy_with_attrib(heap, interner, extracted, "dim", dims_vec).map_err(RSignal::from)?;
+        // dimnames follow the retained shape exactly as GNU's margin lattice
+        if !margin_names.iter().all(|m| m.is_empty()) {
+            let dn_parts: Vec<ValueId> = (0..2).map(|margin| {
+                let names = &margin_names[margin];
+                let extent = if margin == 0 { rows.len() } else { cols.len() };
+                if !names.is_empty() && names.len() == extent {
+                    let interned: Vec<r_core::intern::InternedStr> = names.iter().map(|n| interner.intern_string(n)).collect();
+                    heap.alloc(RObject::String(interned))
+                } else {
+                    ValueId::NIL
+                }
+            }).collect();
+            let dn_obj = heap.alloc(RObject::List(dn_parts));
+            return copy_with_attrib(heap, interner, shaped, "dimnames", dn_obj).map_err(RSignal::from);
+        }
+        return Ok(shaped);
     }
     // GNU's dropped-margin names exactly: extraction dropping one margin
     // to a vector carries the retained margin's dimnames as names —
