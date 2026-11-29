@@ -10482,3 +10482,42 @@ as.stepfun <- function(x, ...) x
 Pair <- function(x, y) {
     structure(c(x, y), class = "Pair")
 }
+
+## GNU's utility lattice exactly — casefold/glob2rx/make.unique riding
+## the arrangements probed byte-exact against the oracle.
+casefold <- function(x, upper = FALSE) {
+    if (upper) toupper(x) else tolower(x)
+}
+
+glob2rx <- function(pattern, trim.head = FALSE, trim.tail = TRUE) {
+    ## GNU's arrangement exactly — the gsub chain translating wildcards
+    ## byte-exact as utils arranges.
+    if (!length(pattern)) return(character())
+    p <- gsub(".", "\\.", paste0("^", pattern, "$"), fixed = TRUE)
+    p <- gsub("?", ".", gsub("*", ".*", p, fixed = TRUE), fixed = TRUE)
+    p <- gsub("([^\\])\\(", "\\1\\(", p)
+    p <- gsub("([^\\])\\[", "\\1\\[", p)
+    p <- gsub("([^\\])\\{", "\\1\\{", p)
+    if (trim.tail)
+        p <- sub(".*$", "", p, fixed = TRUE)
+    if (trim.head)
+        p <- sub("^.*", "", p, fixed = TRUE)
+    p
+}
+
+make.unique <- function(names, sep = ".") {
+    ## GNU's arrangement exactly — duplicates numbering from 1 in order
+    ## of occurrence exactly as make.unique arranges.
+    seen <- character(0)
+    out <- names
+    for (i in seq_along(names)) {
+        n <- names[i]
+        if (n %in% seen) {
+            k <- 1
+            while (paste0(n, sep, k) %in% c(seen, names)) k <- k + 1
+            out[i] <- paste0(n, sep, k)
+        }
+        seen <- c(seen, out[i])
+    }
+    out
+}

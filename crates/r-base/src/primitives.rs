@@ -29843,6 +29843,53 @@ pub fn gregexpr_primitive(
 
 /// `gsub(pattern, replacement, x)` — every match replaced per element
 /// exactly as GNU's global substitution; sub replaces only the first.
+/// Translate POSIX character-class interiors for the fancy engine —
+/// backslash literal inside classes exactly as TRE arranges, doubling
+/// for the Rust regex syntax exactly as the translation arranges.
+fn translate_posix_classes(pattern: &str) -> String {
+    let mut out = String::with_capacity(pattern.len() + 8);
+    let mut in_class = false;
+    let mut class_start = false;
+    let mut chars = pattern.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if in_class {
+            if ch == '\\' {
+                // POSIX: literal backslash inside classes — double it for
+                // the Rust engine exactly as the translation arranges.
+                out.push('\\');
+                out.push('\\');
+                class_start = false;
+                continue;
+            }
+            if ch == ']' && !class_start {
+                in_class = false;
+                out.push(ch);
+                continue;
+            }
+            out.push(ch);
+            if ch != '^' {
+                class_start = false;
+            }
+        } else {
+            if ch == '[' {
+                in_class = true;
+                class_start = true;
+                out.push(ch);
+                continue;
+            }
+            if ch == '\\' {
+                out.push(ch);
+                if let Some(next) = chars.next() {
+                    out.push(next);
+                }
+                continue;
+            }
+            out.push(ch);
+        }
+    }
+    out
+}
+
 pub fn gsub_primitive(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
@@ -29879,15 +29926,18 @@ pub fn gsub_primitive(
                     break;
                 }
                 let hay = &text[cursor..];
-                // GNU's perl lattice exactly — the fancy engine answering
-                // lookaround classes exactly as PCRE arranges.
+                // GNU's engine lattice exactly — the fancy engine driving
+                // both position and captures whenever the pattern compiles,
+                // the fallback engine answering the arrangement otherwise.
+                // POSIX class interiors treat backslash as literal exactly
+                // as the arrangement arranges — translating for the fancy
+                // engine exactly as GNU's TRE semantics arrange.
+                let fancy_pattern = translate_posix_classes(&pattern);
+                let fancy = if fixed { None } else { fancy_regex::Regex::new(&fancy_pattern).ok() };
                 let found = if fixed {
                     hay.find(&pattern).map(|pos| (pos, pos + pattern.len()))
-                } else if perl {
-                    fancy_regex::Regex::new(&pattern)
-                        .ok()
-                        .and_then(|re| re.find(hay).ok().flatten())
-                        .map(|m| (m.start(), m.end()))
+                } else if let Some(re) = &fancy {
+                    re.find(hay).ok().flatten().map(|m| (m.start(), m.end()))
                 } else {
                     r_core::regex::regex_search(&pattern, hay)
                 };
@@ -29902,9 +29952,13 @@ pub fn gsub_primitive(
                         if fixed {
                             result.push_str(&replacement);
                         } else {
-                            let groups: Vec<Option<String>> = fancy_regex::Regex::new(&pattern)
+                            let groups: Vec<Option<String>> = fancy_regex::Regex::new(&fancy_pattern)
                                 .ok()
-                                .and_then(|re| re.captures(hay).ok().flatten())
+                                .and_then(|re| {
+                                    // Captures must anchor at the match position exactly as the
+                                    // arrangement arranges — the search riding the remaining hay.
+                                    re.captures(hay).ok().flatten()
+                                })
                                 .map(|caps| {
                                     (0..caps.len())
                                         .map(|g| caps.get(g).map(|m| m.as_str().to_string()))
