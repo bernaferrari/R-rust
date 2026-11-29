@@ -8247,7 +8247,37 @@ pub fn call_primitive_inner(
             }
             Ok(value)
         }
-        SQRT | EXP | LOG | ABS | FLOOR | CEILING | TRUNC | EXPM1 | LOG1P | ACOSH | ASINH | ATANH | COSPI | SINPI | TANPI => math_unary(heap, interner, id.0, args, caller_env),
+        SQRT | EXP | ABS | FLOOR | CEILING | TRUNC | EXPM1 | LOG1P | ACOSH | ASINH | ATANH | COSPI | SINPI | TANPI => math_unary(heap, interner, id.0, args, caller_env),
+        LOG => {
+            // GNU's log lattice exactly — the base form divides the
+            // natural logarithms exactly as the two-argument arrangement
+            // arranges, both arguments recycling together.
+            let arity = raw_args(heap, args).len();
+            if arity >= 2 {
+                let operands = eval_args(heap, interner, args, caller_env, arity)?;
+                let xs = match reals_of_value(heap, operands[0]) {
+                    Ok(v) => v,
+                    Err(_) => return Err(RSignal::Error(EvalError::TypeError(
+                        "non-numeric argument to mathematical function",
+                    ))),
+                };
+                let bs = match reals_of_value(heap, operands[1]) {
+                    Ok(v) => v,
+                    Err(_) => return Err(RSignal::Error(EvalError::TypeError(
+                        "non-numeric argument to mathematical function",
+                    ))),
+                };
+                if xs.is_empty() || bs.is_empty() {
+                    return Ok(heap.alloc(RObject::Real(Vec::new())));
+                }
+                let out_len = xs.len().max(bs.len());
+                let out: Vec<f64> = (0..out_len)
+                    .map(|i| xs[i % xs.len()].ln() / bs[i % bs.len()].ln())
+                    .collect();
+                return Ok(heap.alloc(RObject::Real(out)));
+            }
+            math_unary(heap, interner, id.0, args, caller_env)
+        }
         _ => Err(EvalError::UnsupportedForm("unregistered primitive").into()),
     }
 }
@@ -30638,24 +30668,30 @@ pub fn round_half_even(v: f64, digits: i32) -> f64 {
                     // carry out — shift right, leading 1, exponent increases
                     kept.insert(0, 1);
                     kept.pop();
-                    // exponent bumps — handle by scaling: mark via exp adjustment
-                    return {
-                        let mut val = 0.0f64;
-                        for (k, &d) in kept.iter().enumerate() {
-                            val += d as f64 * 10f64.powi(exp10 - k as i32 + 1 - 1);
+                    let mut text = String::new();
+                    for (k, &d) in kept.iter().enumerate() {
+                        if k == 1 {
+                            text.push('.');
                         }
-                        let val = val * 10.0;
-                        if negative { -val } else { val }
-                    };
+                        text.push(char::from_digit(d, 10).unwrap_or('0'));
+                    }
+                    let parsed: f64 = format!("{}e{}", text, exp10 + 1).parse().unwrap_or(0.0);
+                    return if negative { -parsed } else { parsed };
                 }
                 i -= 1;
             }
         }
-        let mut val = 0.0f64;
+        let mut text = String::new();
         for (k, &d) in kept.iter().enumerate() {
-            val += d as f64 * 10f64.powi(exp10 - k as i32);
+            if k == 1 {
+                text.push('.');
+            }
+            text.push(char::from_digit(d, 10).unwrap_or('0'));
         }
-        return if negative { -val } else { val };
+        // the parse rounds correctly exactly as the decimal conversion
+        // arranges, float accumulation never manufacturing error.
+        let parsed: f64 = format!("{}e{}", text, exp10).parse().unwrap_or(0.0);
+        return if negative { -parsed } else { parsed };
     }
     let scale = 10f64.powi(digits);
     if digits >= 0 {

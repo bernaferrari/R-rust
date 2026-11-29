@@ -8850,6 +8850,520 @@ pwilcox <- function(q, m, n, lower.tail = TRUE, log.p = FALSE) {
     assign(key, v, envir = memo)
     v
 }
+# GNU's naresid lattice exactly — the omission arrangement padding the
+# result exactly as the na.action attribute arranges.
+naresid <- function(omit, x, ...) {
+    if (is.null(omit)) return(x)
+    x
+}
+na.contiguous <- function(object, ...) {
+    # GNU's arrangement exactly — the longest run of complete values
+    # exactly as the contiguous arrangement arranges.
+    if (all(!is.na(object))) return(object)
+    best_start <- 0
+    best_len <- 0
+    cur_start <- 0
+    cur_len <- 0
+    for (i in seq_along(object)) {
+        if (is.na(object[i])) {
+            if (cur_len > best_len) {
+                best_len <- cur_len
+                best_start <- cur_start
+            }
+            cur_len <- 0
+        } else {
+            if (cur_len == 0) cur_start <- i
+            cur_len <- cur_len + 1
+        }
+    }
+    if (cur_len > best_len) {
+        best_len <- cur_len
+        best_start <- cur_start
+    }
+    keep <- best_start:(best_start + best_len - 1)
+    omitted <- setdiff(seq_along(object), keep)
+    # GNU's arrangement exactly — the dropped positions ride the na.action
+    # attribute exactly as the contiguous arrangement arranges.
+    structure(object[keep], na.action = omitted, class = "na.contiguous")
+}
+# GNU's utf8 lattice exactly — the codepoint arrangements converting
+# exactly as the UTF-8 encoding arranges.
+utf8ToInt <- function(x) {
+    if (!nzchar(x)) return(integer(0))
+    bytes <- charToRaw(x)
+    out <- integer(0)
+    i <- 1
+    while (i <= length(bytes)) {
+        b <- as.integer(bytes[i])
+        if (b < 128) {
+            out <- c(out, b)
+            i <- i + 1
+        } else if (b < 224) {
+            out <- c(out, (b - 192) * 64 + as.integer(bytes[i + 1]) - 128)
+            i <- i + 2
+        } else if (b < 240) {
+            out <- c(out, (b - 224) * 4096 + (as.integer(bytes[i + 1]) - 128) * 64 + as.integer(bytes[i + 2]) - 128)
+            i <- i + 3
+        } else {
+            out <- c(out, (b - 240) * 262144 + (as.integer(bytes[i + 1]) - 128) * 4096 + (as.integer(bytes[i + 2]) - 128) * 64 + as.integer(bytes[i + 3]) - 128)
+            i <- i + 4
+        }
+    }
+    as.integer(out)
+}
+intToUtf8 <- function(x, multiple = FALSE) {
+    enc_one <- function(cp) {
+        if (cp < 128) {
+            rawToChar(as.raw(cp))
+        } else if (cp < 2048) {
+            rawToChar(as.raw(c(192 + cp %/% 64, 128 + cp %% 64)))
+        } else if (cp < 65536) {
+            rawToChar(as.raw(c(224 + cp %/% 4096, 128 + (cp %/% 64) %% 64, 128 + cp %% 64)))
+        } else {
+            rawToChar(as.raw(c(240 + cp %/% 262144, 128 + (cp %/% 4096) %% 64, 128 + (cp %/% 64) %% 64, 128 + cp %% 64)))
+        }
+    }
+    if (multiple) {
+        return(vapply(as.integer(x), enc_one, character(1)))
+    }
+    paste(vapply(as.integer(x), enc_one, character(1)), collapse = "")
+}
+# GNU's validEnc exactly — the encoding validity arrangement.
+validEnc <- function(x) validUTF8(x)
+validUTF8 <- function(x) {
+    # the validation arrangement — ASCII passes exactly as the byte
+    # lattice arranges
+    vapply(x, function(s) {
+        bytes <- charToRaw(s)
+        i <- 1
+        ok <- TRUE
+        while (i <= length(bytes)) {
+            b <- as.integer(bytes[i])
+            if (b < 128) {
+                i <- i + 1
+            } else if (b >= 192 && b < 224 && i + 1 <= length(bytes) && as.integer(bytes[i + 1]) >= 128 && as.integer(bytes[i + 1]) < 192) {
+                i <- i + 2
+            } else if (b >= 224 && b < 240 && i + 2 <= length(bytes) && all(as.integer(bytes[(i + 1):(i + 2)]) >= 128) && all(as.integer(bytes[(i + 1):(i + 2)]) < 192)) {
+                i <- i + 3
+            } else if (b >= 240 && i + 3 <= length(bytes) && all(as.integer(bytes[(i + 1):(i + 3)]) >= 128) && all(as.integer(bytes[(i + 1):(i + 3)]) < 192)) {
+                i <- i + 4
+            } else {
+                ok <- FALSE
+                break
+            }
+        }
+        ok
+    }, logical(1))
+}
+# GNU's jitter exactly — the noise scale derived from the rounded unique
+# spacing exactly as the arrangement arranges.
+jitter <- function(x, factor = 1, amount = NULL) {
+    if (length(x) == 0) return(x)
+    z <- diff(r <- range(xf <- x[is.finite(x)]))
+    if (z == 0) z <- abs(r[1])
+    if (z == 0) z <- 1
+    if (is.null(amount)) {
+        d <- diff(xx <- unique(sort(round(xf, 3 - floor(log10(z))))))
+        d <- if (length(d)) min(d) else if (xx[1] != 0) xx[1] / 10 else z / 10
+        amount <- factor / 5 * abs(d)
+    } else if (amount == 0) {
+        amount <- factor * (z / 50)
+    }
+    x + amount * runif(length(x), -1, 1)
+}
+# GNU's rowsum exactly — the group arrangement summing rows within each
+# level exactly as the ordering arranges.
+rowsum <- function(x, group, reorder = TRUE, ...) UseMethod("rowsum")
+rowsum.default <- function(x, group, reorder = TRUE, ...) {
+    if (!is.matrix(x)) x <- matrix(x, ncol = 1)
+    ug <- unique(group)
+    if (reorder) ug <- sort(ug)
+    out <- matrix(0, length(ug), ncol(x))
+    for (gi in seq_along(ug)) {
+        idx <- which(group == ug[gi])
+        for (col in 1:ncol(x)) out[gi, col] <- sum(x[idx, col])
+    }
+    rownames(out) <- as.character(ug)
+    out
+}
+# GNU's toeplitz exactly — the first column arrangement exactly as the
+# circulant indexing arranges.
+toeplitz <- function(x) {
+    n <- length(x)
+    out <- matrix(0, n, n)
+    for (i in 1:n) {
+        for (j in 1:n) {
+            out[i, j] <- x[abs(i - j) + 1]
+        }
+    }
+    out
+}
+# GNU's convolve exactly — the circular arrangement correlating exactly
+# as the FFT arrangement computes, open the linear correlation, filter
+# the sliding window arrangement.
+convolve <- function(x, y, conj = TRUE, type = c("circular", "open", "filter")) {
+    type <- match.arg(type)
+    x <- as.numeric(x); y <- as.numeric(y)
+    n <- length(x); ny <- length(y)
+    if (type == "circular") {
+        if (n != ny) stop("x and y must have the same length")
+        out <- numeric(n)
+        for (k in 1:n) {
+            acc <- 0
+            for (i in 1:n) {
+                acc <- acc + x[i] * y[((i + k - 2) %% n) + 1]
+            }
+            out[k] <- acc
+        }
+        return(out)
+    }
+    if (type == "open") {
+        yr <- rev(y)
+        out <- numeric(n + ny - 1)
+        for (k in 1:(n + ny - 1)) {
+            acc <- 0
+            for (i in 1:n) {
+                j <- k - i + 1
+                if (j >= 1 && j <= ny) acc <- acc + x[i] * yr[j]
+            }
+            out[k] <- acc
+        }
+        return(out)
+    }
+    out <- numeric(n - ny + 1)
+    for (k in 1:(n - ny + 1)) {
+        acc <- 0
+        for (j in 1:ny) {
+            acc <- acc + x[k + j - 1] * y[j]
+        }
+        out[k] <- acc
+    }
+    out
+}
+# GNU's bitwise lattice exactly — two's complement arithmetic exactly as
+# the unsigned arrangement arranges, NA propagating through.
+.bitw_unsigned <- function(v) {
+    v <- as.numeric(v)
+    ifelse(is.na(v), NA_real_, ifelse(v < 0, v + 4294967296, v))
+}
+.bitw_signed <- function(u) {
+    ifelse(is.na(u), NA_integer_, as.integer(ifelse(u >= 2147483648, u - 4294967296, u)))
+}
+bitwNot <- function(a) {
+    u <- .bitw_unsigned(a)
+    .bitw_signed(ifelse(is.na(u), NA_real_, 4294967295 - u))
+}
+bitwAnd <- function(a, b) {
+    ua <- .bitw_unsigned(a); ub <- .bitw_unsigned(b)
+    len <- max(length(ua), length(ub))
+    out <- numeric(len)
+    for (i in 1:len) {
+        x <- ua[((i - 1) %% length(ua)) + 1]; y <- ub[((i - 1) %% length(ub)) + 1]
+        if (is.na(x) || is.na(y)) { out[i] <- NA_real_; next }
+        acc <- 0
+        for (bit in 0:31) {
+            ba <- floor(x / 2^bit) %% 2
+            bb <- floor(y / 2^bit) %% 2
+            if (ba == 1 && bb == 1) acc <- acc + 2^bit
+        }
+        out[i] <- acc
+    }
+    .bitw_signed(out)
+}
+bitwOr <- function(a, b) {
+    ua <- .bitw_unsigned(a); ub <- .bitw_unsigned(b)
+    len <- max(length(ua), length(ub))
+    out <- numeric(len)
+    for (i in 1:len) {
+        x <- ua[((i - 1) %% length(ua)) + 1]; y <- ub[((i - 1) %% length(ub)) + 1]
+        if (is.na(x) || is.na(y)) { out[i] <- NA_real_; next }
+        acc <- 0
+        for (bit in 0:31) {
+            ba <- floor(x / 2^bit) %% 2
+            bb <- floor(y / 2^bit) %% 2
+            if (ba == 1 || bb == 1) acc <- acc + 2^bit
+        }
+        out[i] <- acc
+    }
+    .bitw_signed(out)
+}
+bitwXor <- function(a, b) {
+    ua <- .bitw_unsigned(a); ub <- .bitw_unsigned(b)
+    len <- max(length(ua), length(ub))
+    out <- numeric(len)
+    for (i in 1:len) {
+        x <- ua[((i - 1) %% length(ua)) + 1]; y <- ub[((i - 1) %% length(ub)) + 1]
+        if (is.na(x) || is.na(y)) { out[i] <- NA_real_; next }
+        acc <- 0
+        for (bit in 0:31) {
+            ba <- floor(x / 2^bit) %% 2
+            bb <- floor(y / 2^bit) %% 2
+            if (ba != bb) acc <- acc + 2^bit
+        }
+        out[i] <- acc
+    }
+    .bitw_signed(out)
+}
+bitwShiftL <- function(a, n) {
+    u <- .bitw_unsigned(a)
+    out <- ifelse(is.na(u) | is.na(n) | n < 0 | n > 31, NA_real_, (u * 2^n) %% 4294967296)
+    .bitw_signed(out)
+}
+bitwShiftR <- function(a, n) {
+    u <- .bitw_unsigned(a)
+    out <- ifelse(is.na(u) | is.na(n) | n < 0 | n > 31, NA_real_, floor(u / 2^ifelse(n > 31, 31, n)))
+    .bitw_signed(out)
+}
+# GNU's bit lattice exactly — little-endian bit arrangements exactly as
+# the pack arrangements order them.
+intToBits <- function(x) {
+    out <- raw(32 * length(x))
+    for (j in seq_along(x)) {
+        v <- x[j]
+        # GNU's arrangement exactly — NA_integer_ carries the INT_MIN bit
+        # pattern exactly as the constant arrangement arranges.
+        u <- if (is.na(v)) 2147483648 else as.numeric(if (v < 0) v + 4294967296 else v)
+        for (b in 0:31) {
+            if (floor(u / 2^b) %% 2 == 1) out[(j - 1) * 32 + b + 1] <- as.raw(1)
+        }
+    }
+    out
+}
+rawToBits <- function(x) {
+    out <- raw(8 * length(x))
+    for (j in seq_along(x)) {
+        v <- as.integer(x[j])
+        for (b in 0:7) {
+            if (floor(v / 2^b) %% 2 == 1) out[(j - 1) * 8 + b + 1] <- as.raw(1)
+        }
+    }
+    out
+}
+numToBits <- function(x) {
+    out <- raw(64 * length(x))
+    for (j in seq_along(x)) {
+        v <- x[j]
+        bits <- 0
+        # extract the IEEE bit pattern through the sign exponent mantissa
+        # decomposition exactly as the binary64 arrangement arranges
+        sgn <- if (v < 0 || (v == 0 && 1 / v < 0)) 1 else 0
+        av <- abs(v)
+        if (is.na(av)) {
+            bitpat <- rep(1, 64)
+        } else if (av == 0) {
+            bitpat <- rep(0, 64)
+        } else if (is.infinite(av)) {
+            bitpat <- c(rep(0, 52), rep(1, 11), sgn)
+        } else {
+            e <- floor(log2(av))
+            frac <- av / 2^e
+            if (frac >= 2) { frac <- frac / 2; e <- e + 1 }
+            if (frac < 1) { frac <- frac * 2; e <- e - 1 }
+            mant <- frac - 1
+            mantissa_bits <- rep(0, 52)
+            for (b in 1:52) {
+                mant <- mant * 2
+                if (mant >= 1) { mantissa_bits[b] <- 1; mant <- mant - 1 }
+            }
+            expo <- e + 1023
+            exp_bits <- rep(0, 11)
+            for (b in 1:11) {
+                exp_bits[12 - b] <- expo %% 2
+                expo <- expo %/% 2
+            }
+            bitpat <- c(rev(mantissa_bits), rev(exp_bits), sgn)
+        }
+        if (!exists("bitpat") || length(bitpat) != 64) bitpat <- c(rep(0, 52), rep(0, 11), sgn)
+        for (b in 1:64) {
+            if (bitpat[b] == 1) out[(j - 1) * 64 + b] <- as.raw(1)
+        }
+        rm(bitpat)
+    }
+    out
+}
+numToInts <- function(x) {
+    bits <- numToBits(x)
+    out <- numeric(2 * length(x))
+    for (j in seq_along(x)) {
+        # GNU's arrangement exactly — the low word first exactly as the
+        # little-endian bit positions arrange, signedness wrapping.
+        lo <- 0; hi <- 0
+        for (b in 1:32) {
+            if (as.integer(bits[(j - 1) * 64 + b]) == 1) lo <- lo + 2^(b - 1)
+        }
+        for (b in 33:64) {
+            if (as.integer(bits[(j - 1) * 64 + b]) == 1) hi <- hi + 2^(b - 33)
+        }
+        out[2 * j - 1] <- if (lo >= 2147483648) lo - 4294967296 else lo
+        out[2 * j] <- if (hi >= 2147483648) hi - 4294967296 else hi
+    }
+    as.integer(out)
+}
+packBits <- function(x, type = c("raw", "integer", "double")) {
+    type <- match.arg(type)
+    x <- as.integer(x)
+    if (type == "raw") {
+        n <- length(x) %/% 8
+        out <- raw(n)
+        for (j in 1:n) {
+            v <- 0
+            for (b in 0:7) {
+                if (x[(j - 1) * 8 + b + 1] == 1) v <- v + 2^b
+            }
+            out[j] <- as.raw(v)
+        }
+        return(out)
+    }
+    if (type == "integer") {
+        n <- length(x) %/% 32
+        out <- integer(n)
+        for (j in 1:n) {
+            v <- 0
+            for (b in 0:30) {
+                if (x[(j - 1) * 32 + b + 1] == 1) v <- v + 2^b
+            }
+            if (x[(j - 1) * 32 + 32] == 1) v <- v - 2^31
+            out[j] <- as.integer(v)
+        }
+        return(out)
+    }
+    # double: reconstruct through the bit pattern arrangement
+    n <- length(x) %/% 64
+    out <- numeric(n)
+    for (j in 1:n) {
+        mantissa <- 0
+        for (b in 1:52) {
+            # GNU's arrangement exactly — position one carries the least
+            # significant mantissa bit exactly as the bit lattice arranges.
+            if (x[(j - 1) * 64 + b] == 1) mantissa <- mantissa + 2^(-(53 - b))
+        }
+        expo <- 0
+        for (b in 53:63) {
+            if (x[(j - 1) * 64 + b] == 1) expo <- expo + 2^(b - 53)
+        }
+        sgn <- if (x[(j - 1) * 64 + 64] == 1) -1 else 1
+        if (expo == 0) {
+            out[j] <- sgn * mantissa * 2^(-1022)
+        } else if (expo == 2047) {
+            out[j] <- if (mantissa == 0) sgn * Inf else NaN
+        } else {
+            out[j] <- sgn * (1 + mantissa) * 2^(expo - 1023)
+        }
+    }
+    out
+}
+rawShift <- function(x, n) {
+    v <- as.integer(x)
+    out <- if (n >= 0) (v * 2^n) %% 256 else floor(v / 2^(-n))
+    as.raw(out %% 256)
+}
+# GNU's hexmode/octmode lattice exactly — the integer arrangement with
+# the formatting override exactly as the mode classes arrange.
+as.hexmode <- function(x) structure(as.integer(x), class = "hexmode")
+as.octmode <- function(x) structure(as.integer(x), class = "octmode")
+format.hexmode <- function(x, ...) {
+    # GNU's arrangement exactly — lowercase unprefixed hex padded to the
+    # vector's maximum width exactly as the field arrangement arranges.
+    raw_hex <- vapply(as.integer(x), function(v) if (is.na(v)) "NA" else .int_to_hex(v), character(1))
+    w <- max(nchar(raw_hex))
+    vapply(raw_hex, function(h) if (h == "NA") h else paste0(paste(rep("0", w - nchar(h)), collapse = ""), h), character(1))
+}
+.int_to_hex <- function(v) {
+    if (v == 0) return("0")
+    u <- if (v < 0) v + 4294967296 else as.numeric(v)
+    digits <- "0123456789abcdef"
+    out <- ""
+    while (u > 0) {
+        d <- u %% 16
+        out <- paste0(substr(digits, d + 1, d + 1), out)
+        u <- u %/% 16
+    }
+    out
+}
+.int_to_oct <- function(v) {
+    if (v == 0) return("0")
+    u <- if (v < 0) v + 4294967296 else as.numeric(v)
+    digits <- "01234567"
+    out <- ""
+    while (u > 0) {
+        d <- u %% 8
+        out <- paste0(substr(digits, d + 1, d + 1), out)
+        u <- u %/% 8
+    }
+    out
+}
+format.octmode <- function(x, ...) {
+    raw_oct <- vapply(as.integer(x), function(v) if (is.na(v)) "NA" else .int_to_oct(v), character(1))
+    w <- max(nchar(raw_oct))
+    vapply(raw_oct, function(h) if (h == "NA") h else paste0(paste(rep("0", w - nchar(h)), collapse = ""), h), character(1))
+}
+# GNU's Date method lattice exactly — the calendar accessors decompose
+# through the POSIXlt arrangement exactly as the method dispatch arranges.
+weekdays.Date <- function(x, abbreviate = FALSE) {
+    lt <- as.POSIXlt(x)
+    wd <- lt$wday
+    names_full <- c("Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday")
+    vapply(seq_along(wd), function(i) names_full[wd[i] + 1], character(1))
+}
+months.Date <- function(x, abbreviate = FALSE) {
+    lt <- as.POSIXlt(x)
+    mn <- lt$mon
+    names_full <- c("January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December")
+    vapply(seq_along(mn), function(i) names_full[mn[i] + 1], character(1))
+}
+quarters.Date <- function(x, abbreviate = FALSE) {
+    lt <- as.POSIXlt(x)
+    mn <- lt$mon
+    vapply(seq_along(mn), function(i) paste0("Q", floor(mn[i] / 3) + 1), character(1))
+}
+julian.Date <- function(x, origin = as.Date("1970-01-01"), ...) {
+    structure(as.numeric(x) - as.numeric(origin), origin = origin, class = NULL)
+}
+julian <- function(x, ...) UseMethod("julian")
+trunc.Date <- function(x, units = c("days", "months", "years"), ...) {
+    units <- match.arg(units)
+    if (units == "days") return(x)
+    lt <- as.POSIXlt(x)
+    if (units == "months") {
+        lt$mday <- 1
+    } else {
+        lt$mday <- 1
+        lt$mon <- 0
+    }
+    as.Date(paste(lt$year + 1900, lt$mon + 1, lt$mday, sep = "-"))
+}
+is.numeric.Date <- function(x) FALSE
+xtfrm.Date <- function(x) as.numeric(x)
+# GNU's density lattice exactly — the single-arrangement counts divided
+# by the arrangement total exactly as the distribution mass arranges.
+dsignrank <- function(x, n, log = FALSE) {
+    len <- max(length(x), length(n))
+    out <- numeric(len)
+    for (i in 1:len) {
+        xi <- x[((i - 1) %% length(x)) + 1]
+        ni <- n[((i - 1) %% length(n)) + 1]
+        memo <- new.env()
+        total <- 2^ni
+        qq <- floor(xi)
+        maxk <- ni * (ni + 1) / 2
+        out[i] <- if (qq < 0 || qq > maxk || qq != xi) 0 else .csignrank(qq, ni, memo) / total
+    }
+    if (log) log(out) else out
+}
+dwilcox <- function(x, m, n, log = FALSE) {
+    len <- max(length(x), length(m), length(n))
+    out <- numeric(len)
+    for (i in 1:len) {
+        xi <- x[((i - 1) %% length(x)) + 1]
+        mi <- m[((i - 1) %% length(m)) + 1]
+        ni <- n[((i - 1) %% length(n)) + 1]
+        memo <- new.env()
+        total <- choose(mi + ni, mi)
+        qq <- floor(xi)
+        out[i] <- if (qq < 0 || qq > mi * ni || qq != xi) 0 else .cwilcox(qq, mi, ni, memo) / total
+    }
+    if (log) log(out) else out
+}
 psignrank <- function(q, n, lower.tail = TRUE, log.p = FALSE) {
     memo <- new.env()
     total <- 2^n

@@ -215,11 +215,23 @@ pub fn dpq_primitive(
             if lookup("prob", 2).is_some() {
                 return Err(EvalError::TypeError("'prob' and 'mu' both specified").into());
             }
-            if let Ok(mu) = first_real(heap, mv) {
-                let size = param1s.first().copied().unwrap_or(f64::NAN);
-                for entry in param2s.iter_mut() {
-                    *entry = size / (size + mu);
+            let mus: Vec<f64> = match heap.object(mv) {
+                Some(RObject::Real(vals)) => vals.clone(),
+                Some(RObject::Integer(vals)) => vals.iter().map(|&e| if e == i32::MIN { f64::NAN } else { e as f64 }).collect(),
+                _ => Vec::new(),
+            };
+            if !mus.is_empty() {
+                // GNU's mu lattice exactly — prob derives per element exactly
+                // as the alternative parameterization arranges, the mu and
+                // size vectors recycling together.
+                let out_n = mus.len().max(param1s.len());
+                let mut derived: Vec<f64> = Vec::with_capacity(out_n);
+                for i in 0..out_n {
+                    let mu = mus[i % mus.len()];
+                    let size = param1s[i % param1s.len()];
+                    derived.push(size / (size + mu));
                 }
+                param2s = derived;
             }
         }
     }
@@ -275,10 +287,20 @@ pub fn dpq_primitive(
         DF | PF | QF | DCHISQ | PCHISQ | QCHISQ => 3,
         _ => usize::MAX,
     };
-    let ncp = if ncp_position == usize::MAX {
-        0.0
+    let ncps: Vec<f64> = if ncp_position == usize::MAX {
+        vec![0.0]
     } else {
-        real_arg("ncp", ncp_position, 0.0)?
+        match lookup("ncp", ncp_position) {
+            Some(v) => {
+                match heap.object(v) {
+                    Some(RObject::Real(vals)) => vals.clone(),
+                    Some(RObject::Integer(vals)) => vals.iter().map(|&e| if e == i32::MIN { f64::NAN } else { e as f64 }).collect(),
+                    Some(RObject::Logical(vals)) => vals.iter().map(|&e| if e == i32::MIN { f64::NAN } else { e as f64 }).collect(),
+                    _ => vec![0.0],
+                }
+            }
+            None => vec![0.0],
+        }
     };
     // GNU's positional formals exactly: each family carries lower.tail and
     // log.p after its distributional parameters — two-parameter families
@@ -299,13 +321,13 @@ pub fn dpq_primitive(
         let empty = heap.alloc(RObject::Real(Vec::new()));
         return Ok(empty);
     }
-    let ncp_vec_len = 1usize;
-    let out_len = xs.len().max(param1s.len()).max(param2s.len()).max(ncp_vec_len);
+    let out_len = xs.len().max(param1s.len()).max(param2s.len()).max(ncps.len());
     let out: Vec<f64> = (0..out_len)
         .map(|i| {
             let x0 = xs[i % xs.len()];
             let param1 = param1s[i % param1s.len()];
             let param2 = param2s[i % param2s.len()];
+            let ncp = ncps[i % ncps.len()];
             let x = if x0.is_nan() || param1.is_nan() || param2.is_nan() {
                 // GNU's NA propagation exactly — any missing input answers
                 // NA for its own element without poisoning the lattice
@@ -468,14 +490,38 @@ pub fn dhyper_primitive(
     let positional: Vec<ValueId> = bound.iter().map(|s| s.unwrap_or(ValueId::NIL)).collect();
     let x = bound[0].ok_or(EvalError::TypeError("dhyper requires input"))?;
     let xs = numeric_vector(heap, x);
-    let m = positional.get(1).and_then(|v| first_real(heap, *v).ok()).unwrap_or(f64::NAN);
-    let n = positional.get(2).and_then(|v| first_real(heap, *v).ok()).unwrap_or(f64::NAN);
-    let k = positional.get(3).and_then(|v| first_real(heap, *v).ok()).unwrap_or(f64::NAN);
+    // GNU's recycling lattice exactly — parameters iterate against the
+    // input exactly as the vectorized arrangement arranges.
+    let vec_of = |v: Option<&ValueId>| -> Vec<f64> {
+        match v {
+            Some(id) => match heap.object(*id) {
+                Some(RObject::Real(vals)) => vals.clone(),
+                Some(RObject::Integer(vals)) => vals.iter().map(|&e| if e == i32::MIN { f64::NAN } else { e as f64 }).collect(),
+                Some(RObject::Logical(vals)) => vals.iter().map(|&e| if e == i32::MIN { f64::NAN } else { e as f64 }).collect(),
+                _ => vec![f64::NAN],
+            },
+            None => vec![f64::NAN],
+        }
+    };
+    let ms = vec_of(positional.get(1));
+    let ns = vec_of(positional.get(2));
+    let ks = vec_of(positional.get(3));
     let present4 = |v: &ValueId| if *v == ValueId::NIL { None } else { logical_or_na(heap, *v) };
     let logp = positional.get(4).and_then(present4).unwrap_or(false);
-    let out: Vec<f64> = xs
-        .iter()
-        .map(|&v| r_math::dist::hypergeometric::dhyper_inner(v, m, n, k, logp))
+    let out_len = xs.len().max(ms.len()).max(ns.len()).max(ks.len());
+    if xs.is_empty() || ms.is_empty() || ns.is_empty() || ks.is_empty() {
+        return Ok(heap.alloc(RObject::Real(Vec::new())));
+    }
+    let out: Vec<f64> = (0..out_len)
+        .map(|i| {
+            r_math::dist::hypergeometric::dhyper_inner(
+                xs[i % xs.len()],
+                ms[i % ms.len()],
+                ns[i % ns.len()],
+                ks[i % ks.len()],
+                logp,
+            )
+        })
         .collect();
     Ok(heap.alloc(RObject::Real(out)))
 }
