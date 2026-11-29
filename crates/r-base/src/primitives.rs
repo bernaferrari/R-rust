@@ -25677,6 +25677,18 @@ pub fn s3_apply(
         if name_text == "..." {
             continue;
         }
+        // GNU's missingness lattice exactly — a formal missing in the
+        // generic never forwards into the method, so the method's own
+        // missing() arrangement answers exactly as if the caller had
+        // omitted it there.
+        let is_missing = heap.missing_formals.contains(&(caller_env, *sym))
+            || match r_core::env::lookup_in_frame(heap, caller_env, *sym) {
+                Some(binding) => binding.value == ValueId::MISSING,
+                None => false,
+            };
+        if is_missing {
+            continue;
+        }
         let sym_obj = heap.alloc(RObject::Symbol {
             name: *sym,
             value: ValueId::UNBOUND,

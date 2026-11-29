@@ -7623,23 +7623,90 @@ density.default <- function(x, bw = "nrd0", adjust = 1, kernel = "gaussian",
 # GNU's confint.default exactly — coef plusminus qt(0.975, df) * se exactly
 # as the confidence lattice arranges.
 confint <- function(object, parm, level = 0.95, ...) UseMethod("confint")
+# GNU's confint.default exactly as the normal-quantile interval arranges.
 confint.default <- function(object, parm, level = 0.95, ...) {
     cf <- coef(object)
     pnames <- names(cf)
-    if (missing(parm)) parm <- seq_along(cf)
+    if (missing(parm))
+        parm <- pnames
+    else if (is.numeric(parm))
+        parm <- pnames[parm]
+    V <- vcov(object)
+    if (is.null(dimnames(V)))
+        dimnames(V) <- list(pnames, pnames)
     a <- (1 - level) / 2
-    ## GNU's confint.default reads qnorm exactly — the t arrangement
-    ## belongs to confint.lm alone.
-    fac <- qnorm(c(a, 1 - a))
-    ses <- sqrt(diag(vcov(object)))
-    out <- matrix(NA_real_, length(cf), 2)
-    for (i in seq_along(cf)) {
-        out[i, 1] <- cf[i] + fac[1] * ses[i]
-        out[i, 2] <- cf[i] + fac[2] * ses[i]
-    }
-    if (!is.null(pnames)) rownames(out) <- pnames
-    out
+    a <- c(a, 1 - a)
+    pct <- .format_perc(a, 3)
+    fac <- qnorm(a)
+    ci <- array(NA, dim = c(length(parm), 2L), dimnames = list(parm, pct))
+    ses <- sqrt(diag(V))[parm]
+    ci[] <- cf[parm] + ses %o% fac
+    ci
 }
+
+# GNU's cutree exactly as the tree-cutting arrangement arranges — the first
+# n-k merges performed, union-find answering each leaf's component.
+cutree <- function(tree, k = NULL, h = NULL) {
+    if (is.null(n1 <- nrow(tree$merge)) || n1 < 1)
+        stop("invalid 'tree' ('merge' component)")
+    n <- n1 + 1L
+    if (is.null(k) && is.null(h))
+        stop("either 'k' or 'h' must be specified")
+    if (is.null(k)) {
+        if (is.unsorted(tree$height))
+            stop("the 'height' component of 'tree' is not sorted (increasingly)")
+        k <- n + 1L - apply(outer(c(tree$height, Inf), h, `>`), 2, which.max)
+    } else {
+        k <- as.integer(k)
+        if (min(k) < 1 || max(k) > n)
+            stop(gettextf("elements of 'k' must be between 1 and %d", n), domain = NA)
+    }
+    merge <- tree$merge
+    cut_one <- function(kk) {
+        nm <- n - kk
+        # node ids: leaves 1..n, merge row i rides node n+i exactly as the
+        # union-find arrangement arranges.
+        parent <- seq_len(n + n1)
+        find <- function(x) {
+            r <- x
+            while (parent[r] != r) r <- parent[r]
+            # path compression arranged iteratively
+            while (parent[x] != r) {
+                nxt <- parent[x]
+                parent[x] <<- r
+                x <- nxt
+            }
+            r
+        }
+        if (nm >= 1) {
+            for (i in seq_len(nm)) {
+                for (v in merge[i, ]) {
+                    child <- if (v < 0) -v else n + v
+                    parent[find(child)] <- find(n + i)
+                }
+            }
+        }
+        # each leaf's component root answered as the merge node's group, or
+        # the leaf itself when unmerged — relabelled densely in first-
+        # appearance order exactly as GNU's arrangement arranges.
+        roots <- vapply(seq_len(n), function(j) find(j), 0)
+        uniq <- unique(roots)
+        match(roots, uniq)
+    }
+    if (length(k) == 1L) {
+        ans <- setNames(as.vector(cut_one(k)), tree$labels)
+    } else {
+        cols <- lapply(k, cut_one)
+        ans <- do.call(cbind, cols)
+        colnames(ans) <- if (!is.null(h)) h else k
+        rownames(ans) <- tree$labels
+    }
+    ans
+}
+
+# GNU's .format_perc exactly as the percentage-labelling arrangement arranges.
+.format_perc <- function(probs, digits)
+    paste(format(100 * probs, trim = TRUE, scientific = FALSE, digits = digits), "%")
 
 # GNU's qqplot exactly — sorted quantile correspondence with interpolation
 # exactly as the quantile lattice arranges.
