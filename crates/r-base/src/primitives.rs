@@ -52,8 +52,12 @@ pub fn call_primitive(
     let drained = r_math::error::drain_warnings();
     if result.is_ok() {
         for text in drained {
+            // GNU's C-level warning lattice exactly — mathlib warnings
+            // carry their trailing newline inside the condition message
+            // exactly as MATHLIB_WARNING's signaling arranges, while the
+            // deferred print strips it for display.
             let clean = text.trim_end_matches('\n').to_string();
-            signal_warning(heap, interner, &clean, caller_env)?;
+            signal_warning_conditional_newline(heap, interner, &clean, caller_env, true)?;
         }
     }
     // .Internal propagates the inner evaluation's visibility exactly —
@@ -481,8 +485,17 @@ pub fn call_primitive_inner(
                 }
                 cursor = cdr;
             }
-            // GNU cat: separator BETWEEN pieces only, no trailing newline.
-            let joined = pieces.join(&sep);
+            // GNU cat exactly: sep appends after each element except the
+            // last — and an element already terminating in the separator
+            // itself takes no doubled break exactly as the newline-
+            // carrying warning messages concatenate in cat(seen, sep).
+            let mut joined = String::new();
+            for (index, piece) in pieces.iter().enumerate() {
+                joined.push_str(piece);
+                if index + 1 < pieces.len() && !piece.ends_with(&sep) {
+                    joined.push_str(&sep);
+                }
+            }
             match file_target {
                 Some(path) => {
                     // GNU: file connections open write or append per the
@@ -20949,6 +20962,19 @@ pub fn signal_warning(
     text: &str,
     caller_env: ValueId,
 ) -> Result<(), RSignal> {
+    signal_warning_conditional_newline(heap, interner, text, caller_env, false)
+}
+
+/// The newline-flagged variant exactly as GNU's two-level lattice arranges —
+/// mathlib warnings carry the trailing newline inside the condition while
+/// R-level warning() messages never do.
+pub fn signal_warning_conditional_newline(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    text: &str,
+    caller_env: ValueId,
+    condition_newline: bool,
+) -> Result<(), RSignal> {
     let id = heap.next_restart_id.max(1);
     heap.next_restart_id = id + 1;
     let object = build_restart_object(heap, interner, "muffleWarning", ValueId::NIL);
@@ -20958,7 +20984,7 @@ pub fn signal_warning(
         handler: ValueId::NIL,
         object,
     });
-    let fired = fire_calling_handlers(heap, interner, "warning", text, caller_env);
+    let fired = fire_calling_handlers_nl(heap, interner, "warning", text, caller_env, condition_newline);
     heap.restart_stack.truncate(depth);
     match fired {
         Err(RSignal::RestartInvoke { id: invoked, .. }) if invoked == id => return Ok(()),
@@ -21431,11 +21457,23 @@ pub fn fire_calling_handlers(
     text: &str,
     caller_env: ValueId,
 ) -> Result<(), RSignal> {
+    fire_calling_handlers_nl(heap, interner, class, text, caller_env, false)
+}
+
+/// The newline-flagged variant exactly as the two-level lattice arranges.
+pub fn fire_calling_handlers_nl(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    class: &str,
+    text: &str,
+    caller_env: ValueId,
+    condition_newline: bool,
+) -> Result<(), RSignal> {
     // Class inheritance exactly as GNU: a simpleWarning answers handlers
     // registered for simpleWarning, warning, or condition alike.
     let simple = format!("simple{}", if class == "warning" { "Warning" } else { "Message" });
     let inheritable = [simple.as_str(), class, "condition"];
-    fire_calling_handlers_classes(heap, interner, &inheritable, text, caller_env)
+    fire_calling_handlers_classes_nl(heap, interner, &inheritable, text, caller_env, condition_newline)
 }
 
 /// The class-explicit variant exactly as GNU's condition inheritance —
@@ -21447,6 +21485,18 @@ pub fn fire_calling_handlers_classes(
     classes: &[&str],
     text: &str,
     caller_env: ValueId,
+) -> Result<(), RSignal> {
+    fire_calling_handlers_classes_nl(heap, interner, classes, text, caller_env, false)
+}
+
+/// The newline-flagged classes arrangement exactly as the two-level lattice.
+pub fn fire_calling_handlers_classes_nl(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    classes: &[&str],
+    text: &str,
+    caller_env: ValueId,
+    condition_newline: bool,
 ) -> Result<(), RSignal> {
     let inheritable: Vec<&str> = classes.to_vec();
     let matching: Vec<ValueId> = heap
@@ -21460,8 +21510,13 @@ pub fn fire_calling_handlers_classes(
         return Ok(());
     }
     // Build the condition object once — every handler receives the same record.
-    let message_obj = heap.alloc(RObject::String(vec![interner.intern_string(text)]));
-    let condition = heap.alloc(RObject::List(vec![message_obj, ValueId::NIL]));
+    // Attribution exactly as GNU's findCall arranges: the innermost closure
+    // activation's call answers conditionCall — primitive code inside the
+    // activation reading the closure frame's call verbatim.
+    let call_attr = heap.contexts.last().map(|ctx| ctx.call).unwrap_or(ValueId::NIL);
+    let message_text = if condition_newline { format!("{text}\n") } else { text.to_string() };
+    let message_obj = heap.alloc(RObject::String(vec![interner.intern_string(&message_text)]));
+    let condition = heap.alloc(RObject::List(vec![message_obj, call_attr]));
     let names: Vec<_> = ["message", "call"].iter().map(|n| interner.intern_string(n)).collect();
     let names_obj = heap.alloc(RObject::String(names));
     let condition = copy_with_attrib(heap, interner, condition, "names", names_obj)?;

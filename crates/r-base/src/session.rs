@@ -549,6 +549,26 @@ rep.int <- function(x, times) .Internal(rep.int(x, times))
     for expr in &expressions {
         let _ = eval(heap, interner, *expr, base);
     }
+    // GNU's pbeta is a stats-namespace closure exactly as the package
+    // export arranges — the wrapper activation carrying the user's call
+    // so warnings signaled inside attribute to it verbatim. The stats
+    // attachment shadows base in the search chain exactly as GNU, so the
+    // wrapper installs where resolution lands.
+    const STATS_WRAPPERS: &str = "pbeta <- function(q, shape1, shape2, ncp = 0, lower.tail = TRUE, log.p = FALSE) .Internal(pbeta(q, shape1, shape2, ncp = ncp, lower.tail = lower.tail, log.p = log.p))
+";
+    if let Some(stats) = find_namespace_frame(heap, interner, "stats")
+        && let Ok(exprs) = parse_native_expressions(STATS_WRAPPERS, heap, interner)
+    {
+        for expr in &exprs {
+            let _ = eval(heap, interner, *expr, stats);
+        }
+    }
+}
+
+/// Resolve a registered package's namespace frame exactly as the
+/// namespace registry arranges — absent packages answer nothing.
+fn find_namespace_frame(heap: &mut Heap, _interner: &mut SymbolInterner, name: &str) -> Option<ValueId> {
+    heap.package_registry.get(name).copied()
 }
 
 /// GNU populates package namespaces with R-level closures defined in the
