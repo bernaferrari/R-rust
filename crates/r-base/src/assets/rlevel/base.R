@@ -836,7 +836,7 @@ data.class <- function(x) {
     double.eps = 2^-52,
     double.neg.eps = 2^-53,
     double.xmin = 2.2250738585072014e-308,
-    double.xmax = 1.7976931348623157e+308,
+    double.xmax = (2 - 2^-52) * 2^1023,
     double.base = 2L,
     double.digits = 53L,
     double.rounding = 5L,
@@ -3326,33 +3326,87 @@ optim <- function(par, fn, method = "Nelder-Mead", lower = -Inf, upper = Inf, co
     o <- order(f)
     list(par = as.numeric(x[o[1], ]), value = f[o[1]], convergence = 0)
 }
-optimize <- function(f, interval, lower = min(interval), upper = max(interval), maximum = FALSE, ...) {
-    # golden-section search exactly as the bounded lattice arranges
+optimize <- function(f, interval, ..., lower = min(interval), upper = max(interval),
+                     maximum = FALSE, tol = .Machine$double.eps^0.25) {
     a <- lower
     b <- upper
-    gr <- (sqrt(5) - 1) / 2
-    x1 <- b - gr * (b - a)
-    x2 <- a + gr * (b - a)
-    f1 <- f(x1)
-    f2 <- f(x2)
-    for (i in 1:200) {
-        if (abs(b - a) < 1e-10) break
-        if (f1 < f2) {
-            b <- x2
-            x2 <- x1
-            f2 <- f1
-            x1 <- b - gr * (b - a)
-            f1 <- f(x1)
+    if (!is.finite(a) || !is.finite(b) || a >= b) stop("invalid 'xmin' or 'xmax'")
+    if (!is.finite(tol) || tol <= 0) stop("invalid 'tol' value")
+    objective <- function(x) {
+        y <- f(x, ...)
+        if (!is.numeric(y) || length(y) != 1L) stop("invalid function value in 'optimize'")
+        if (maximum) y <- -y
+        if (is.finite(y)) return(y)
+        if (is.na(y)) {
+            warning("NA/NaN replaced by maximum positive value")
+            return(.Machine$double.xmax)
+        }
+        if (y < 0) {
+            warning("-Inf replaced by maximally negative value")
+            return(-.Machine$double.xmax)
+        }
+        warning("Inf replaced by maximum positive value")
+        .Machine$double.xmax
+    }
+    golden <- (3 - sqrt(5)) / 2
+    x <- a + golden * (b - a)
+    v <- x
+    w <- x
+    fx <- objective(x)
+    fv <- fx
+    fw <- fx
+    d <- 0
+    e <- 0
+    repeat {
+        middle <- (a + b) / 2
+        step <- sqrt(.Machine$double.eps) * abs(x) + tol / 3
+        if (abs(x - middle) <= 2 * step - (b - a) / 2) break
+        p <- 0
+        q <- 0
+        r <- 0
+        if (abs(e) > step) {
+            r <- (x - w) * (fx - fv)
+            q <- (x - v) * (fx - fw)
+            p <- (x - v) * q - (x - w) * r
+            q <- 2 * (q - r)
+            if (q > 0) p <- -p else q <- -q
+            r <- e
+            e <- d
+        }
+        if (abs(p) >= abs(q * r / 2) || p <= q * (a-x) || p >= q * (b-x)) {
+            e <- if (x < middle) b-x else a-x
+            d <- golden * e
         } else {
-            a <- x1
-            x1 <- x2
-            f1 <- f2
-            x2 <- a + gr * (b - a)
-            f2 <- f(x2)
+            d <- p / q
+            u <- x + d
+            if (u-a < 2*step || b-u < 2*step)
+                d <- if (x >= middle) -step else step
+        }
+        u <- x + (if (abs(d) >= step) d else if (d > 0) step else -step)
+        fu <- objective(u)
+        if (fu <= fx) {
+            if (u < x) b <- x else a <- x
+            v <- w
+            fv <- fw
+            w <- x
+            fw <- fx
+            x <- u
+            fx <- fu
+        } else {
+            if (u < x) a <- u else b <- u
+            if (fu <= fw || w == x) {
+                v <- w
+                fv <- fw
+                w <- u
+                fw <- fu
+            } else if (fu <= fv || v == x || v == w) {
+                v <- u
+                fv <- fu
+            }
         }
     }
-    xm <- (a + b) / 2
-    list(minimum = xm, objective = f(xm))
+    if (maximum) list(maximum = x, objective = f(x, ...))
+    else list(minimum = x, objective = f(x, ...))
 }
 
 # GNU's rle exactly — the run detection where NA comparisons force breaks,
@@ -5894,7 +5948,6 @@ uniroot <- function(f, interval, ..., tol = .Machine$double.eps^0.25, maxiter = 
     }
     list(root = b, f.root = fb, iter = maxiter, estim.prec = abs(xm))
 }
-.Machine <- list(double.eps = 2.220446049250313e-16)
 # GNU's strftime exactly — the format arrangement expanding each
 # directive exactly as the POSIXlt decomposition arranges.
 strftime <- function(x, format = "%Y-%m-%d %H:%M:%S", tz = "", usetz = FALSE, ...) {
@@ -7058,8 +7111,6 @@ read.delim <- function(file, header = TRUE, sep = "\t", ...) {
     read.table(file, header = header, sep = sep, ...)
 }
 
-# GNU's glm exactly for the gaussian family — the iteratively-reweighted
-# solve collapses to the least-squares arrangement in one step.
 glm.control <- function(epsilon = 1e-8, maxit = 25, trace = FALSE) {
     if (!is.numeric(epsilon) || epsilon <= 0)
         stop("value of 'epsilon' must be > 0")
@@ -7068,6 +7119,8 @@ glm.control <- function(epsilon = 1e-8, maxit = 25, trace = FALSE) {
     list(epsilon = epsilon, maxit = maxit, trace = trace)
 }
 
+# GNU's glm exactly for the gaussian family — the iteratively-reweighted
+# solve collapses to the least-squares arrangement in one step.
 glm <- function(formula, family = gaussian, data, weights, subset, na.action, ...) {
     fam <- if (is.function(family)) family() else family
     fname <- if (is.list(fam) && !is.null(fam$family)) fam$family else "gaussian"
@@ -8814,6 +8867,24 @@ varimax <- function(x, normalize = TRUE, eps = 1e-5) {
         }
     }
     list(loadings = z, rotmat = TT)
+}
+
+promax <- function(x, m = 4)
+{
+    if(ncol(x) < 2) return(x)
+    dn <- dimnames(x)
+    xx <- varimax(x)
+    x <- xx$loadings
+    Q <- x * abs(x)^(m-1)
+    U <- solve(crossprod(x), crossprod(x, Q))
+    d <- diag(solve(t(U) %*% U))
+    U <- U %*% diag(sqrt(d))
+    dimnames(U) <- NULL
+    z <- x %*% U
+    U <- xx$rotmat %*% U
+    dimnames(z) <- dn
+    class(z) <- "loadings"
+    list(loadings = z, rotmat = U)
 }
 
 
@@ -11683,6 +11754,144 @@ bw.nrd <- function(x) {
         else lo <- 1
     }
     1.06 * lo * length(x)^(-0.2)
+}
+
+## Bandwidth selectors after stats/R/bandwidths.R and stats/src/bandwidths.c
+## (copyright W. N. Venables, B. D. Ripley and R Core Team).
+.bw_pair_counts <- function(x, nb) {
+    if (any(!is.finite(x))) stop("non-finite x in bandwidth calculation")
+    d <- (max(x) - min(x)) * 1.01 / nb
+    if (d == 0) stop("data are constant in bandwidth calculation")
+    if (min(x) / d < -2147483648 || max(x) / d > 2147483647)
+        x <- x - min(x)
+    bins <- trunc(x / d)
+    counts <- as.double(tabulate(as.integer(bins - min(bins) + 1), nb))
+    used <- which(counts > 0)
+    pairs <- numeric(nb)
+    pairs[1L] <- sum(counts * (counts - 1)) / 2
+    for (i in seq_along(used)) {
+        j <- used[seq_len(i - 1L)]
+        if (length(j)) {
+            offset <- used[i] - j + 1L
+            pairs[offset] <- pairs[offset] + counts[used[i]] * counts[j]
+        }
+    }
+    list(d, pairs)
+}
+
+.bw_sum <- function(n, d, cnt, h, kind) {
+    i <- which(cnt > 0)
+    z <- (((i - 1L) * d) / h)^2
+    keep <- z < 1000
+    cnt <- cnt[i[keep]]
+    z <- z[keep]
+    if (kind == "ucv") {
+        s <- sum(cnt * (exp(-z/4) - sqrt(8) * exp(-z/2)))
+        return((0.5 + s/n) / (n * h * sqrt(pi)))
+    }
+    if (kind == "bcv") {
+        s <- sum(cnt * exp(-z/4) * (z^2 - 12*z + 12))
+        return((1 + s/(32*n)) / (2*n*h*sqrt(pi)))
+    }
+    if (kind == "phi4") {
+        s <- sum(cnt * exp(-z/2) * (z^2 - 6*z + 3))
+        return((2*s + 3*n) / (n*(n-1)*h^5*sqrt(2*pi)))
+    }
+    s <- sum(cnt * exp(-z/2) * (z^3 - 15*z^2 + 45*z - 15))
+    (2*s - 15*n) / (n*(n-1)*h^7*sqrt(2*pi))
+}
+bw.SJ <- function(x, nb = 1000L, lower = 0.1*hmax, upper = hmax,
+                  method = c("ste", "dpi"), tol = 0.1*lower)
+{
+    if((n <- length(x)) < 2L) stop("need at least 2 data points")
+    n <- as.integer(n)
+    if (is.na(n)) stop("invalid length(x)")
+    if(!is.numeric(x)) stop("invalid 'x'")
+    nb <- as.integer(nb)
+    if (is.na(nb) || nb <= 0L) stop("invalid 'nb'")
+    storage.mode(x) <- "double"
+
+    method <- match.arg(method)
+
+    SDh <- function(h) .bw_sum(n, d, cnt, h, "phi4")
+    TDh <- function(h) .bw_sum(n, d, cnt, h, "phi6")
+
+    Z <- .bw_pair_counts(x, nb)
+    d <- Z[[1L]]; cnt <- Z[[2L]]
+    scale <- min(sd(x), IQR(x)/1.349)
+    a <- 1.24 * scale * n^(-1/7)
+    b <- 1.23 * scale * n^(-1/9)
+    c1 <- 1/(2*sqrt(pi)*n)
+    TD  <- -TDh(b)
+    if(!is.finite(TD) || TD <= 0)
+        stop("sample is too sparse to find TD", domain = NA)
+    if(method == "dpi")
+        res <- (c1/SDh((2.394/(n * TD))^(1/7)))^(1/5)
+    else {
+        if(bnd.Miss <- missing(lower) || missing(upper)) {
+            ## only used for  lower & upper  defaults :
+            hmax <- 1.144 * scale * n^(-1/5)
+        }
+        alph2 <- 1.357*(SDh(a)/TD)^(1/7)
+        if(!is.finite(alph2))
+            stop("sample is too sparse to find alph2", domain  = NA)
+        itry <- 1L
+        fSD <- function(h) ( c1 / SDh(alph2 * h^(5/7)) )^(1/5) - h
+	while (fSD(lower) * fSD(upper) > 0) {
+	    if(itry > 99L || !bnd.Miss) # 1.2 ^ 99 = 69'014'979 .. enough
+		stop("no solution in the specified range of bandwidths")
+	    if(itry %% 2) upper <- upper * 1.2 else lower <- lower / 1.2
+	    if(getOption("verbose"))
+		message(gettextf("increasing bw.SJ() search interval (%d) to [%.4g,%.4g]",
+                                 itry, lower, upper), domain = NA)
+	    itry <- itry + 1L
+	}
+        res <- uniroot(fSD, c(lower, upper), tol = tol)$root
+    }
+    res
+}
+
+
+bw.ucv <- function(x, nb = 1000L, lower = 0.1*hmax, upper = hmax,
+                   tol = 0.1*lower)
+{
+    if((n <- length(x)) < 2L) stop("need at least 2 data points")
+    n <- as.integer(n)
+    if (is.na(n)) stop("invalid length(x)")
+    if(!is.numeric(x)) stop("invalid 'x'")
+    nb <- as.integer(nb)
+    if (is.na(nb) || nb <= 0L) stop("invalid 'nb'")
+    storage.mode(x) <- "double"
+
+    hmax <- 1.144 * sqrt(var(x)) * n^(-1/5)
+    Z <- .bw_pair_counts(x, nb)
+    d <- Z[[1L]]; cnt <- Z[[2L]]
+    fucv <- function(h) .bw_sum(n, d, cnt, h, "ucv")
+    h <- optimize(fucv, c(lower, upper), tol = tol)$minimum
+    if(h < lower+tol || h > upper-tol)
+        warning("minimum occurred at one end of the range")
+    h
+}
+
+bw.bcv <- function(x, nb = 1000L, lower = 0.1*hmax, upper = hmax,
+                   tol = 0.1*lower)
+{
+    if((n <- length(x)) < 2L) stop("need at least 2 data points")
+    n <- as.integer(n)
+    if (is.na(n)) stop("invalid length(x)")
+    if(!is.numeric(x)) stop("invalid 'x'")
+    nb <- as.integer(nb)
+    if (is.na(nb) || nb <= 0L) stop("invalid 'nb'")
+    storage.mode(x) <- "double"
+
+    hmax <- 1.144 * sqrt(var(x)) * n^(-1/5)
+    Z <- .bw_pair_counts(x, nb)
+    d <- Z[[1L]]; cnt <- Z[[2L]]
+    fbcv <- function(h) .bw_sum(n, d, cnt, h, "bcv")
+    h <- optimize(fbcv, c(lower, upper), tol = tol)$minimum
+    if(h < lower+tol || h > upper-tol)
+        warning("minimum occurred at one end of the range")
+    h
 }
 
 ## GNU's GLM family lattice exactly — make.link switching on the link
