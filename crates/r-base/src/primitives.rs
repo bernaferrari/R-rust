@@ -6661,6 +6661,7 @@ pub fn call_primitive_inner(
             // exactly as GNU. The tz argument arrives tagged.
             let operands = eval_args(heap, interner, args, caller_env, 1)?;
             let mut tz = "UTC".to_string();
+            let mut tz_explicit = false;
             let mut cursor = args;
             while let Some((car, cdr, tag)) = pairlist_parts(heap, cursor) {
                 let tag_name = match heap.object(tag) {
@@ -6671,6 +6672,7 @@ pub fn call_primitive_inner(
                     let v = eval(heap, interner, car, caller_env)?;
                     if let Some(s) = string_operand(heap, interner, v) {
                         tz = s;
+                        tz_explicit = true;
                     }
                 }
                 if cdr == ValueId::NIL {
@@ -6698,10 +6700,16 @@ pub fn call_primitive_inner(
                         None
                     }
                 };
+                let gmtoffs = comp("gmtoff");
                 match (comp("year"), comp("mon"), comp("mday"), comp("hour"), comp("min"), comp("sec")) {
                     (Some(yrs), Some(mons), Some(mdays), Some(hours), Some(mins), Some(secs)) => {
                         let n = yrs.len();
                         let mut out = Vec::with_capacity(n);
+                        let override_offset = if tz_explicit {
+                            Some(crate::strptime::tz_offset_seconds(&tz))
+                        } else {
+                            None
+                        };
                         for i in 0..n {
                             // GNU's mktime lattice exactly — non-finite
                             // seconds carry their bits verbatim, any
@@ -6719,8 +6727,20 @@ pub fn call_primitive_inner(
                                 out.push(f64::from_bits(r_core::object::NA_REAL_BITS));
                                 continue;
                             }
+                            // The instant reads the clock interpretation
+                            // minus the zone offset exactly as mktime
+                            // arranges — an explicit tz overriding the
+                            // component offsets exactly as the method's
+                            // zone lattice arranges.
+                            let gmtoff = match override_offset {
+                                Some(o) => o,
+                                None => gmtoffs.as_ref()
+                                    .and_then(|g| g.get(i).copied())
+                                    .filter(|v| v.is_finite())
+                                    .unwrap_or(0.0),
+                            };
                             let days = r_core::civil::days_from_civil(yrs[i] as i64 + 1900, mons[i] as u32 + 1, mdays[i] as u32);
-                            out.push(days as f64 * 86400.0 + hours[i] * 3600.0 + mins[i] * 60.0 + secs[i]);
+                            out.push(days as f64 * 86400.0 + hours[i] * 3600.0 + mins[i] * 60.0 + secs[i] - gmtoff);
                         }
                         Some(out)
                     }
@@ -6768,7 +6788,24 @@ pub fn call_primitive_inner(
             } else {
                 out
             };
-            let value = heap.alloc(RObject::Real(out));
+            let mut value = heap.alloc(RObject::Real(out));
+            // Names ride the conversion exactly as GNU's lattice arranges
+            // — POSIXlt input carrying its seconds component names onto
+            // the instant vector, plain input keeping its own.
+            if let Some(RObject::List(fields)) = heap.object(operands[0]).cloned() {
+                let names_attr = get_attrib(heap, interner, operands[0], "names").unwrap_or(ValueId::NIL);
+                let comp_names: Vec<String> = match heap.object(names_attr) {
+                    Some(RObject::String(vals)) => vals.iter().map(|v| interner.string_text(*v).to_string()).collect(),
+                    _ => Vec::new(),
+                };
+                if let Some(si) = comp_names.iter().position(|n| n == "sec") {
+                    if let Some(elem_names) = get_attrib(heap, interner, fields[si], "names") {
+                        value = copy_with_attrib(heap, interner, value, "names", elem_names).map_err(RSignal::from)?;
+                    }
+                }
+            } else if let Some(elem_names) = get_attrib(heap, interner, operands[0], "names") {
+                value = copy_with_attrib(heap, interner, value, "names", elem_names).map_err(RSignal::from)?;
+            }
             let class = heap.alloc(RObject::String(vec![
                 interner.intern_string("POSIXct"),
                 interner.intern_string("POSIXt"),
@@ -7717,6 +7754,47 @@ pub fn call_primitive_inner(
         CBIND | RBIND => bind_primitive(heap, interner, id.0, args, caller_env),
         XTABS => xtabs_primitive(heap, interner, args, caller_env),
         FORMAT => {
+            // GNU's internal genericity exactly — classed input resolving
+            // a format.class method in the caller lattice dispatches the
+            // formatting through the method exactly as UseMethod arranges,
+            // every argument evaluating in the caller frame.
+            let raw_fmt = raw_args(heap, args);
+            if !raw_fmt.is_empty() {
+                let first = eval(heap, interner, raw_fmt[0], caller_env)?;
+                let source = force_if_promise(heap, interner, first)?;
+                if let Some(class_attr) = get_attrib(heap, interner, source, "class") {
+                    let classes = string_vec(heap, interner, class_attr);
+                    for cls in classes {
+                        let name = format!("format.{cls}");
+                        let sym = interner.intern_symbol(&name);
+                        if let Some((_, binding)) = r_core::env::lookup(heap, caller_env, sym) {
+                            let method = binding.value;
+                            if matches!(heap.object(method), Some(RObject::Closure { .. })) {
+                                let mut operands: Vec<ValueId> = vec![source];
+                                for expr in &raw_fmt[1..] {
+                                    let v = eval(heap, interner, *expr, caller_env)?;
+                                    operands.push(force_if_promise(heap, interner, v)?);
+                                }
+                                let mut node = ValueId::NIL;
+                                for operand in operands.iter().rev() {
+                                    node = heap.alloc(RObject::Pairlist {
+                                        car: *operand,
+                                        cdr: node,
+                                        tag: ValueId::NIL,
+                                    });
+                                }
+                                let call = heap.alloc(RObject::Language {
+                                    car: method,
+                                    cdr: node,
+                                    tag: ValueId::NIL,
+                                });
+                                let result = eval(heap, interner, call, caller_env)?;
+                                return force_if_promise(heap, interner, result).map_err(|e| e.into());
+                            }
+                        }
+                    }
+                }
+            }
             // format() on Date-classed input renders ISO exactly as the
             // print path; other input coerces to character.
             let operands = eval_args(heap, interner, args, caller_env, 1)?;
@@ -8215,6 +8293,70 @@ pub fn return_form(
 /// environment and forced. Integer+integer stays integer (except division,
 /// which is always real); any real operand yields real. Length recycling
 /// requires the longer length be a multiple of the shorter.
+/// POSIXlt components reading their instants exactly as GNU's mktime
+/// arranges — the civil clock minus the zone offset, missing components
+/// yielding NA and non-finite seconds carrying their bits verbatim.
+/// Shared by the as.POSIXct conversion and the arithmetic operand lattice.
+pub fn posixlt_to_epochs(heap: &mut Heap, interner: &mut SymbolInterner, value: ValueId) -> Option<Vec<f64>> {
+    let fields = match heap.object(value) {
+        Some(RObject::List(f)) => f.clone(),
+        _ => return None,
+    };
+    let names_attr = get_attrib(heap, interner, value, "names").unwrap_or(ValueId::NIL);
+    let names: Vec<String> = match heap.object(names_attr) {
+        Some(RObject::String(vals)) => vals.iter().map(|v| interner.string_text(*v).to_string()).collect(),
+        _ => Vec::new(),
+    };
+    let comp = |key: &str| -> Option<Vec<f64>> {
+        let idx = names.iter().position(|n| n == key)?;
+        if let Some(RObject::Real(vals)) = heap.object(fields[idx]) {
+            Some(vals.clone())
+        } else if let Some(RObject::Integer(vals)) = heap.object(fields[idx]) {
+            Some(vals.iter().map(|&v| v as f64).collect())
+        } else {
+            None
+        }
+    };
+    let gmtoffs = comp("gmtoff");
+    match (comp("year"), comp("mon"), comp("mday"), comp("hour"), comp("min"), comp("sec")) {
+        (Some(yrs), Some(mons), Some(mdays), Some(hours), Some(mins), Some(secs)) => {
+            let n = yrs.len();
+            let mut out = Vec::with_capacity(n);
+            for i in 0..n {
+                let na_cast = r_core::object::NA_INTEGER as f64;
+                if !secs[i].is_finite() {
+                    out.push(secs[i]);
+                    continue;
+                }
+                if !yrs[i].is_finite() || !mons[i].is_finite() || !mdays[i].is_finite()
+                    || !hours[i].is_finite() || !mins[i].is_finite()
+                    || yrs[i] == na_cast || mons[i] == na_cast || mdays[i] == na_cast
+                    || hours[i] == na_cast || mins[i] == na_cast {
+                    out.push(f64::from_bits(r_core::object::NA_REAL_BITS));
+                    continue;
+                }
+                let gmtoff = gmtoffs.as_ref()
+                    .and_then(|g| g.get(i).copied())
+                    .filter(|v| v.is_finite())
+                    .unwrap_or(0.0);
+                let days = r_core::civil::days_from_civil(yrs[i] as i64 + 1900, mons[i] as u32 + 1, mdays[i] as u32);
+                out.push(days as f64 * 86400.0 + hours[i] * 3600.0 + mins[i] * 60.0 + secs[i] - gmtoff);
+            }
+            Some(out)
+        }
+        _ => None,
+    }
+}
+
+/// Whether the object carries POSIXlt in its class vector exactly as the
+/// class lattice arranges.
+pub fn is_posixlt_classed(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> bool {
+    match get_attrib(heap, interner, value, "class") {
+        Some(cls) => string_vec(heap, interner, cls).iter().any(|c| c == "POSIXlt"),
+        None => false,
+    }
+}
+
 pub fn arithmetic(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
@@ -8261,7 +8403,7 @@ pub fn arithmetic(
                         })
                         .collect();
                     let bare = heap.alloc(RObject::Integer(folded));
-                    Ok(propagate_attributes(heap, unary[0], unary[0], bare))
+                    Ok(propagate_attributes(heap, interner, unary[0], unary[0], bare))
                 }
                 Numeric::Real(values) => {
                     let folded = values
@@ -8269,11 +8411,43 @@ pub fn arithmetic(
                         .map(|v| if op == ADD { v } else { -v })
                         .collect();
                     let bare = heap.alloc(RObject::Real(folded));
-                    Ok(propagate_attributes(heap, unary[0], unary[0], bare))
+                    Ok(propagate_attributes(heap, interner, unary[0], unary[0], bare))
                 }
             };
         }
     let operands = eval_args(heap, interner, args, caller_env, 2)?;
+    // GNU's Ops.POSIXt conversion exactly — POSIXlt operands read their
+    // instants through the ct conversion exactly as the method arranges,
+    // the arithmetic proceeding over POSIXct-classed numerics.
+    let mut operands = operands;
+    for side in 0..2 {
+        if is_posixlt_classed(heap, interner, operands[side]) {
+            if let Some(epochs) = posixlt_to_epochs(heap, interner, operands[side]) {
+                // Names ride the conversion exactly as the attribute
+                // lattice arranges — the sec component's names carrying
+                // onto the instant vector.
+                let mut ct = heap.alloc(RObject::Real(epochs));
+                let class = heap.alloc(RObject::String(vec![
+                    interner.intern_string("POSIXct"),
+                    interner.intern_string("POSIXt"),
+                ]));
+                ct = copy_with_attrib(heap, interner, ct, "class", class).map_err(RSignal::from)?;
+                if let Some(RObject::List(fields)) = heap.object(operands[side]).cloned() {
+                    let names_attr = get_attrib(heap, interner, operands[side], "names").unwrap_or(ValueId::NIL);
+                    let comp_names: Vec<String> = match heap.object(names_attr) {
+                        Some(RObject::String(vals)) => vals.iter().map(|v| interner.string_text(*v).to_string()).collect(),
+                        _ => Vec::new(),
+                    };
+                    if let Some(si) = comp_names.iter().position(|n| n == "sec") {
+                        if let Some(elem_names) = get_attrib(heap, interner, fields[si], "names") {
+                            ct = copy_with_attrib(heap, interner, ct, "names", elem_names).map_err(RSignal::from)?;
+                        }
+                    }
+                }
+                operands[side] = ct;
+            }
+        }
+    }
     // The datetime operand lattice: difftime operands rescale into the
     // target unit of the operation — seconds against POSIXct, days
     // against Dates — and difftime-difftime pairs convert into their
@@ -8365,7 +8539,7 @@ pub fn arithmetic(
                 })
                 .map_err(RSignal::from)?;
                 let result = heap.alloc(RObject::Integer(folded));
-                return Ok(propagate_attributes(heap, operands[0], operands[1], result));
+                return Ok(propagate_attributes(heap, interner, operands[0], operands[1], result));
             }
             let folded = fold_numeric(a, b, op, |x, y| match op {
                 ADD => {
@@ -8402,7 +8576,7 @@ pub fn arithmetic(
             })
             .map_err(RSignal::from)?;
             let result = heap.alloc(RObject::Integer(folded));
-            Ok(propagate_attributes(heap, operands[0], operands[1], result))
+            Ok(propagate_attributes(heap, interner, operands[0], operands[1], result))
         }
         (a, b) => {
             let left_reals = as_reals(a);
@@ -8454,11 +8628,11 @@ pub fn arithmetic(
             let left_date = is_date_classed(heap, interner, operands[0]);
             let right_date = is_date_classed(heap, interner, operands[1]);
             let result = if (left_date && !right_date) || (left_posix && !right_posix) {
-                propagate_attributes(heap, operands[0], operands[0], result)
+                propagate_attributes(heap, interner, operands[0], operands[0], result)
             } else if (right_date && !left_date) || (right_posix && !left_posix) {
-                propagate_attributes(heap, operands[1], operands[1], result)
+                propagate_attributes(heap, interner, operands[1], operands[1], result)
             } else {
-                propagate_attributes(heap, operands[0], operands[1], result)
+                propagate_attributes(heap, interner, operands[0], operands[1], result)
             };
             let op_text = match op {
                 ADD => "+",
@@ -8535,15 +8709,21 @@ pub fn arithmetic(
             }
             if left_posix && right_posix && op == SUB {
                 // The difference is in seconds — GNU auto-selects the
-                // coarsest unit dividing every finite value exactly.
+                // unit tier off the smallest absolute finite difference
+                // exactly as the difftime method arranges. Names ride
+                // the stamped result exactly as the attribute lattice.
                 let secs = numeric_vector(heap, result);
                 let (unit_name, divisor) = auto_difftime_units(&secs);
                 let scaled: Vec<f64> = secs.iter().map(|&s| if s.is_nan() { s } else { s / divisor }).collect();
                 let bare = heap.alloc(RObject::Real(scaled));
                 let class = heap.alloc(RObject::String(vec![interner.intern_string("difftime")]));
                 let units = heap.alloc(RObject::String(vec![interner.intern_string(unit_name)]));
-                let with_class = copy_with_attrib(heap, interner, bare, "class", class).map_err(RSignal::from)?;
-                return copy_with_attrib(heap, interner, with_class, "units", units).map_err(RSignal::from);
+                let mut with_class = copy_with_attrib(heap, interner, bare, "class", class).map_err(RSignal::from)?;
+                with_class = copy_with_attrib(heap, interner, with_class, "units", units).map_err(RSignal::from)?;
+                if let Some(elem_names) = get_attrib(heap, interner, result, "names") {
+                    with_class = copy_with_attrib(heap, interner, with_class, "names", elem_names).map_err(RSignal::from)?;
+                }
+                return Ok(with_class);
             }
             // GNU's exact Date arithmetic error matrix: non-subtraction
             // between Dates, multiplication of a Date by anything, and
@@ -8599,6 +8779,7 @@ pub fn arithmetic(
 /// arithmetic exactly.
 pub fn propagate_attributes(
     heap: &mut Heap,
+    interner: &mut SymbolInterner,
     left: ValueId,
     right: ValueId,
     result: ValueId,
@@ -8610,6 +8791,19 @@ pub fn propagate_attributes(
     if chain != ValueId::NIL
         && let Some(slot) = heap.get_mut(result) {
             slot.attrib = chain;
+        }
+    // GNU's copyNames discipline exactly — element names truncate to the
+    // result length exactly as the attribute copying arranges, oversized
+    // chains never inflating the result.
+    let result_len = vector_length(heap, result).unwrap_or(0);
+    if let Some(names) = get_attrib(heap, interner, result, "names")
+        && let Some(RObject::String(vals)) = heap.object(names).cloned()
+        && vals.len() > result_len {
+            let truncated: Vec<_> = vals.iter().take(result_len).copied().collect();
+            let t = heap.alloc(RObject::String(truncated));
+            if let Ok(v) = copy_with_attrib(heap, interner, result, "names", t) {
+                return v;
+            }
         }
     result
 }
@@ -19652,13 +19846,23 @@ pub fn unit_seconds(units: &str) -> f64 {
 /// unit dividing every finite value exactly, defaulting to secs exactly as
 /// difftime's "auto" discipline.
 pub fn auto_difftime_units(secs: &[f64]) -> (&'static str, f64) {
+    // GNU's magnitude arrangement exactly — the smallest absolute finite
+    // difference selects the unit tier, zeros counting exactly as the
+    // difftime method arranges: all-zero differences read secs.
     let finite: Vec<f64> = secs.iter().filter(|v| v.is_finite()).copied().collect();
-    for (name, divisor) in [("weeks", 604800.0), ("days", 86400.0), ("hours", 3600.0), ("mins", 60.0)] {
-        if !finite.is_empty() && finite.iter().all(|v| v % divisor == 0.0) {
-            return (name, divisor);
-        }
+    if finite.is_empty() {
+        return ("secs", 1.0);
     }
-    ("secs", 1.0)
+    let zz = finite.iter().map(|v| v.abs()).fold(f64::INFINITY, f64::min);
+    if zz < 60.0 {
+        ("secs", 1.0)
+    } else if zz < 3600.0 {
+        ("mins", 60.0)
+    } else if zz < 86400.0 {
+        ("hours", 3600.0)
+    } else {
+        ("days", 86400.0)
+    }
 }
 
 /// Allocate a copy of the object's payload with no attribute chain — the
@@ -20213,7 +20417,7 @@ pub fn complex_arithmetic(
     .map_err(RSignal::from)?;
     let result = heap.alloc(RObject::Complex(folded));
     let _ = interner;
-    Ok(propagate_attributes(heap, a_id, b_id, result))
+    Ok(propagate_attributes(heap, interner, a_id, b_id, result))
 }
 
 
@@ -20688,6 +20892,43 @@ pub fn strptime_primitive(
 /// as.POSIXlt — character input parses through the strptime machinery with
 /// GNU's format detection, numeric input decomposes epoch seconds into the
 /// broken-down shape exactly as the POSIXct conversion arranges.
+/// GNU's names propagation exactly — the input's element names riding
+/// onto every vector component of the assembled POSIXlt exactly as the
+/// conversion arranges.
+pub fn posixlt_carry_names(heap: &mut Heap, interner: &mut SymbolInterner, lt: ValueId, input: ValueId) -> ValueId {
+    let names = match get_attrib(heap, interner, input, "names") {
+        Some(n) => n,
+        None => return lt,
+    };
+    if let Some(RObject::List(fields)) = heap.object(lt).cloned() {
+        let mut updated = Vec::with_capacity(fields.len());
+        for field in &fields {
+            if matches!(heap.object(*field), Some(RObject::Real(_)) | Some(RObject::Integer(_))) {
+                match copy_with_attrib(heap, interner, *field, "names", names) {
+                    Ok(v) => updated.push(v),
+                    Err(_) => updated.push(*field),
+                }
+            } else {
+                updated.push(*field);
+            }
+        }
+        let body = heap.alloc(RObject::List(updated));
+        // The attribute chain rides the fresh list exactly as copy
+        // semantics arrange.
+        let mut out = body;
+        for key in ["names", "class", "tzone"] {
+            if let Some(val) = get_attrib(heap, interner, lt, key) {
+                if let Ok(v) = copy_with_attrib(heap, interner, out, key, val) {
+                    out = v;
+                }
+            }
+        }
+        out
+    } else {
+        lt
+    }
+}
+
 pub fn as_posixlt_primitive(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
@@ -20742,18 +20983,84 @@ pub fn as_posixlt_primitive(
                     *row = crate::strptime::broken_from_epoch(v);
                 }
             }
-            Ok(crate::strptime::assemble(heap, interner, &rows, &zone))
+            let assembled = crate::strptime::assemble(heap, interner, &rows, &zone);
+            Ok(posixlt_carry_names(heap, interner, assembled, operands[0]))
         }
         Some(RObject::Real(values)) => {
-            let rows: Vec<crate::strptime::Broken> = values.iter().map(|&v| crate::strptime::broken_from_epoch(v)).collect();
-            Ok(crate::strptime::assemble(heap, interner, &rows, &zone))
+            let offset = crate::strptime::tz_offset_seconds(&zone);
+            // GNU's Date lattice exactly — a Date input reads its day
+            // count at midnight exactly as the conversion arranges.
+            let is_date = is_date_classed(heap, interner, operands[0]);
+            let scale = if is_date { 86400.0 } else { 1.0 };
+            let rows: Vec<crate::strptime::Broken> = values.iter().map(|&v| {
+                // The clock reading lands in the zone exactly as GNU's
+                // localtime arranges — the instant plus the zone offset
+                // reading the civil components, gmtoff carrying the offset.
+                let scaled = if v.is_finite() { v * scale } else { v };
+                let mut row = crate::strptime::broken_from_epoch(if scaled.is_finite() { scaled + offset } else { scaled });
+                row.gmtoff = offset;
+                row
+            }).collect();
+            let assembled = crate::strptime::assemble(heap, interner, &rows, &zone);
+            Ok(posixlt_carry_names(heap, interner, assembled, operands[0]))
         }
         Some(RObject::Integer(values)) => {
-            let rows: Vec<crate::strptime::Broken> = values.iter().map(|&v| crate::strptime::broken_from_epoch(v as f64)).collect();
-            Ok(crate::strptime::assemble(heap, interner, &rows, &zone))
+            let offset = crate::strptime::tz_offset_seconds(&zone);
+            let rows: Vec<crate::strptime::Broken> = values.iter().map(|&v| {
+                let mut row = crate::strptime::broken_from_epoch(v as f64 + offset);
+                row.gmtoff = offset;
+                row
+            }).collect();
+            let assembled = crate::strptime::assemble(heap, interner, &rows, &zone);
+            Ok(posixlt_carry_names(heap, interner, assembled, operands[0]))
         }
-        // POSIXlt input passes through exactly as the identity method arranges.
-        Some(RObject::List(_)) => Ok(operands[0]),
+        // POSIXlt input relabels exactly as GNU's method arranges — the
+        // clock reading unchanged, the zone attribute and components
+        // carrying the requested zone exactly as the relabel lattice.
+        Some(RObject::List(_)) => {
+            let had_tz = operands.get(1).is_some();
+            if !had_tz {
+                return Ok(operands[0]);
+            }
+            let offset = crate::strptime::tz_offset_seconds(&zone);
+            let n = vector_length(heap, operands[0]).unwrap_or(0);
+            let _ = n;
+            let zone_str = heap.alloc(RObject::String(vec![interner.intern_string(&zone)]));
+            let mut out = copy_with_attrib(heap, interner, operands[0], "tzone", zone_str).map_err(RSignal::from)?;
+            // The zone and gmtoff components relabel elementwise exactly
+            // as the method arranges.
+            if let Some(RObject::List(fields)) = heap.object(out).cloned() {
+                let names_attr = get_attrib(heap, interner, out, "names").unwrap_or(ValueId::NIL);
+                let names: Vec<String> = match heap.object(names_attr) {
+                    Some(RObject::String(vals)) => vals.iter().map(|v| interner.string_text(*v).to_string()).collect(),
+                    _ => Vec::new(),
+                };
+                let mut fields = fields;
+                if let Some(zi) = names.iter().position(|n| n == "zone") {
+                    if let Some(RObject::String(zvals)) = heap.object(fields[zi]).cloned() {
+                        let zid = interner.intern_string(&zone);
+                        let updated: Vec<_> = zvals.iter().map(|_| zid).collect();
+                        fields[zi] = heap.alloc(RObject::String(updated));
+                    }
+                }
+                if let Some(gi) = names.iter().position(|n| n == "gmtoff") {
+                    if let Some(RObject::Real(gvals)) = heap.object(fields[gi]).cloned() {
+                        let updated: Vec<f64> = gvals.iter().map(|&v| if v.is_nan() { v } else { offset }).collect();
+                        fields[gi] = heap.alloc(RObject::Real(updated));
+                    }
+                }
+                let mut relabeled = heap.alloc(RObject::List(fields));
+                // The attribute chain copies over exactly as the relabel
+                // arranges — names, class and tzone riding the fresh list.
+                for key in ["names", "class", "tzone"] {
+                    if let Some(val) = get_attrib(heap, interner, out, key) {
+                        relabeled = copy_with_attrib(heap, interner, relabeled, key, val).map_err(RSignal::from)?;
+                    }
+                }
+                out = relabeled;
+            }
+            Ok(out)
+        }
         _ => Err(EvalError::TypeError("as.POSIXlt unsupported input").into()),
     }
 }

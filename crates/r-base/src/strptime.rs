@@ -465,6 +465,34 @@ pub fn reconcile(raw: &Raw) -> Broken {
 /// Decompose epoch seconds into the broken-down shape exactly as POSIXct
 /// conversion arranges: civil date from the day count, clock time from the
 /// remainder, weekday and day-of-year derived.
+/// GNU's zone-offset lattice exactly — the Etc/GMT±n zones carry the
+/// POSIX sign inversion (GMT-5 reading five hours EAST of Greenwich),
+/// UTC and its spellings reading zero exactly as the tz database
+/// arranges. Unknown zones read zero — the UTC fallback GNU documents
+/// for unresolvable names.
+pub fn tz_offset_seconds(zone: &str) -> f64 {
+    match zone {
+        "" | "UTC" | "GMT" | "Etc/UTC" | "Etc/GMT" | "Etc/Universal" | "Etc/Zulu" | "Zulu" | "Universal" => 0.0,
+        _ => {
+            if let Some(rest) = zone.strip_prefix("Etc/GMT") {
+                if let Some(sign) = rest.strip_prefix('-') {
+                    if let Ok(h) = sign.parse::<f64>() {
+                        return h * 3600.0;
+                    }
+                }
+                if let Some(sign) = rest.strip_prefix('+') {
+                    if let Ok(h) = sign.parse::<f64>() {
+                        return -h * 3600.0;
+                    }
+                }
+                0.0
+            } else {
+                0.0
+            }
+        }
+    }
+}
+
 pub fn broken_from_epoch(seconds: f64) -> Broken {
     if !seconds.is_finite() {
         // GNU's non-finite lattice exactly — the seconds component carries

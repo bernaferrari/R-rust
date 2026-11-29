@@ -1627,6 +1627,27 @@ format.POSIXct <- function(x, format = "", tz = "", ...) {
     out
 }
 
+# GNU's format.POSIXlt exactly — the directive expansion reading the
+# broken-down components verbatim exactly as the method arranges.
+format.POSIXlt <- function(x, format = "", tz = "", ...) {
+    out <- character(length(x$sec))
+    for (i in seq_along(x$sec)) {
+        if (is.na(x$sec[i])) {
+            out[i] <- NA_character_
+            next
+        }
+        r <- format
+        r <- gsub("%Y", sprintf("%04d", x$year[i] + 1900), r, fixed = TRUE)
+        r <- gsub("%m", sprintf("%02d", x$mon[i] + 1), r, fixed = TRUE)
+        r <- gsub("%d", sprintf("%02d", x$mday[i]), r, fixed = TRUE)
+        r <- gsub("%H", sprintf("%02d", x$hour[i]), r, fixed = TRUE)
+        r <- gsub("%M", sprintf("%02d", x$min[i]), r, fixed = TRUE)
+        r <- gsub("%S", sprintf("%02d", floor(x$sec[i])), r, fixed = TRUE)
+        out[i] <- r
+    }
+    out
+}
+
 # GNU's as.character.Date exactly as the ISO formatting arranges.
 as.character.Date <- function(x, ...) {
     days <- unclass(x)
@@ -4778,7 +4799,7 @@ difftime <- function(time1, time2, tz,
         time1 <- as.POSIXct(time1, tz = tz)
         time2 <- as.POSIXct(time2, tz = tz)
     }
-    z <- as.numeric(time1) - as.numeric(time2)
+    z <- unclass(time1) - unclass(time2)
     units <- match.arg(units, c("auto", "secs", "mins", "hours", "days", "weeks"))
     if (units == "auto") {
         units <- if (all(is.na(z))) "secs"
