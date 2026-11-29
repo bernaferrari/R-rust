@@ -27354,16 +27354,40 @@ pub fn gc_primitive(
     // the boundary maintenance collects exactly as pressure rounds do.
     heap.gc_requested = true;
     let used = heap.live_object_count() as f64;
-    // GNU's matrix: rows Ncells/Vcells, columns used/(gc trigger)/max used.
+    // GNU's structural lattice exactly — a 2x7 matrix exactly as gc
+    // arranges, Ncells/Vcells rows riding used/trigger/limit/max columns
+    // with the megabyte conversions paired exactly as the arrangement.
+    let used_mb = used / (1024.0 * 1024.0);
+    let threshold = heap.next_gc_threshold as f64;
+    let threshold_mb = threshold / (1024.0 * 1024.0);
     let stats = vec![
-        used, used, // used column — the pure world counts objects, not cons cells
-        heap.next_gc_threshold as f64, heap.next_gc_threshold as f64,
         used, used,
+        used_mb, used_mb,
+        threshold, threshold,
+        threshold_mb, threshold_mb,
+        f64::NAN, f64::NAN,
+        used, used,
+        used_mb, used_mb,
     ];
     let mat = heap.alloc(RObject::Real(stats));
-    let dim = heap.alloc(RObject::Integer(vec![2, 3]));
+    let dim = heap.alloc(RObject::Integer(vec![2, 7]));
+    let mat = copy_with_attrib(heap, interner, mat, "dim", dim).map_err(RSignal::from)?;
+    let rownames = heap.alloc(RObject::String(vec![
+        interner.intern_string("Ncells"),
+        interner.intern_string("Vcells"),
+    ]));
+    let colnames = heap.alloc(RObject::String(vec![
+        interner.intern_string("used"),
+        interner.intern_string("(Mb)"),
+        interner.intern_string("gc trigger"),
+        interner.intern_string("(Mb)"),
+        interner.intern_string("limit (Mb)"),
+        interner.intern_string("max used"),
+        interner.intern_string("(Mb)"),
+    ]));
+    let dn = heap.alloc(RObject::List(vec![rownames, colnames]));
     heap.visible = false;
-    copy_with_attrib(heap, interner, mat, "dim", dim).map_err(RSignal::from)
+    copy_with_attrib(heap, interner, mat, "dimnames", dn).map_err(RSignal::from)
 }
 
 /// serialize(object, con) — encode the object graph in the pure-world RBG1
@@ -29356,9 +29380,45 @@ pub fn make_unique_primitive(
 
 
 
+/// Reconstruct the call text for warning attribution exactly as GNU's
+/// deparse arranges — the head name riding tagged arguments deparsed
+/// from the unevaluated pairlist.
+pub fn reconstruct_call_text(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    head: &str,
+    args: ValueId,
+) -> String {
+    let mut pieces: Vec<String> = Vec::new();
+    let mut cursor = args;
+    for _ in 0..1000 {
+        if cursor == ValueId::NIL {
+            break;
+        }
+        let (car, tag, next) = match heap.object(cursor) {
+            Some(RObject::Pairlist { car, tag, cdr, .. }) => (*car, *tag, *cdr),
+            _ => break,
+        };
+        let value_text = r_core::print::deparse(heap, interner, car);
+        let piece = match heap.object(tag) {
+            Some(RObject::Symbol { name, .. }) => {
+                let tag_text = interner.symbol_name(*name).to_string();
+                format!("{} = {}", tag_text, value_text)
+            }
+            _ => value_text,
+        };
+        pieces.push(piece);
+        if next == ValueId::NIL {
+            break;
+        }
+        cursor = next;
+    }
+    format!("{}({})", head, pieces.join(", "))
+}
+
 /// `complex(length.out, real, imaginary)` — zeros by default exactly as
 /// GNU's constructor, real/imaginary parts recycling through the length.
-pub fn complex_ctor(
+fn complex_ctor(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
     args: ValueId,
@@ -29375,6 +29435,7 @@ pub fn complex_ctor(
     let mut saw_modulus = false;
     let mut saw_argument = false;
     let mut collected: Vec<(Option<String>, Vec<f64>)> = Vec::new();
+    let mut coercion_failure = false;
     let mut cursor = args;
     for _ in 0..100_000 {
         if cursor == ValueId::NIL {
@@ -29402,9 +29463,18 @@ pub fn complex_ctor(
                 .map(|v| {
                     let text = interner.string_text(*v);
                     if text == "\0NA" {
-                        f64::NAN
+                        f64::from_bits(r_core::object::NA_REAL_BITS)
                     } else {
-                        parse_gnu_double(text).unwrap_or(f64::NAN)
+                        match parse_gnu_double(text) {
+                            Some(parsed) => parsed,
+                            // GNU's coercion lattice exactly — unparseable
+                            // text missing exactly as the arrangement, the
+                            // warning firing once per call downstream.
+                            None => {
+                                coercion_failure = true;
+                                f64::from_bits(r_core::object::NA_REAL_BITS)
+                            }
+                        }
                     }
                 })
                 .collect(),
@@ -29428,6 +29498,13 @@ pub fn complex_ctor(
         let _ = resolved;
         collected.push((tag_name.clone(), reals));
         cursor = next;
+    }
+    // GNU's coercion warning lattice exactly — the warning firing during
+    // coercion exactly as the arrangement arranges, surviving downstream
+    // error returns through the deferred buffer exactly as GNU arranges.
+    if coercion_failure {
+        let attribution = Some(reconstruct_call_text(heap, interner, "complex", args));
+        heap.pending_warnings.push(("NAs introduced by coercion".to_string(), attribution));
     }
     // GNU's argument matching exactly: exact-then-partial tagged
     // resolution consumes its formals first, untagged arguments then
