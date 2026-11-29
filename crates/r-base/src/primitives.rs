@@ -10702,8 +10702,22 @@ pub fn matrix_subset(
     if is_factor(heap, interner, object)
         && get_attrib(heap, interner, object, "dim").is_none()
     {
+        // GNU's drop arrangement exactly — a drop = TRUE trailing argument
+        // re-factors the extraction, unused levels vanishing exactly as
+        // [.factor arranges.
+        let mut drop_levels = false;
+        for extra in raw.iter().skip(2) {
+            if let Some(RObject::Logical(v)) = heap.object(*extra) {
+                if v.first().copied().unwrap_or(0) != 0 {
+                    drop_levels = true;
+                }
+            }
+        }
         let first = raw.get(1).copied().unwrap_or(ValueId::MISSING);
         if first == ValueId::MISSING {
+            if drop_levels {
+                return droplevels_impl(heap, interner, object);
+            }
             return Ok(object);
         }
         let index = eval(heap, interner, first, caller_env)?;
@@ -10719,6 +10733,9 @@ pub fn matrix_subset(
         }
         if let Some(class) = get_attrib(heap, interner, object, "class") {
             result = copy_with_attrib(heap, interner, result, "class", class).map_err(RSignal::from)?;
+        }
+        if drop_levels {
+            return droplevels_impl(heap, interner, result);
         }
         return Ok(result);
     }
@@ -11686,9 +11703,22 @@ pub fn droplevels_impl(heap: &mut Heap, interner: &mut SymbolInterner, x: ValueI
             kept.push(lv.clone());
         }
     }
+    // GNU's NA-level recoding exactly — when the kept levels carry an NA
+    // entry, missing values code to that level's index exactly as the
+    // re-factoring match arranges, rather than remaining bare NA codes.
+    let na_level_index: Option<i32> = kept
+        .iter()
+        .position(|lv| lv == "\0NA")
+        .map(|pos| (pos + 1) as i32);
     let new_codes: Vec<i32> = codes
         .iter()
-        .map(|&c| if c == r_core::object::NA_INTEGER { c } else { remap[(c - 1) as usize] })
+        .map(|&c| {
+            if c == r_core::object::NA_INTEGER {
+                na_level_index.unwrap_or(c)
+            } else {
+                remap[(c - 1) as usize]
+            }
+        })
         .collect();
     let result = heap.alloc(RObject::Integer(new_codes));
     let mut result = result;
