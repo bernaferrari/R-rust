@@ -104,3 +104,103 @@ assertWarning <- function(expr, classes = "warning", verbose = FALSE) {
     else
         res
 }
+
+
+# GNU's package_dependencies arrangement exactly — dependency specs scan
+# into package names through the native scan primitive, versions and R
+# entries dropping exactly as the scan lattice arranges. The strong set
+# carries Depends, Imports and LinkingTo; recursion walks the closure in
+# discovery order; reverse inverts the relation in row order exactly as
+# the golden streams arrange.
+.scan_dependency_names <- function(x) {
+    if (length(x) == 0L) return(character())
+    C_package_dependencies_scan(x)
+}
+C_package_dependencies_scan <- .Primitive("C_package_dependencies_scan")
+
+.expand_dependency_types <- function(which) {
+    strong <- c("Depends", "Imports", "LinkingTo")
+    if (length(which) == 1L && which == "strong") return(strong)
+    if (length(which) == 1L && which == "most") return(c(strong, "Suggests"))
+    if (length(which) == 1L && which == "all") return(c(strong, "Suggests", "Enhances"))
+    which
+}
+
+package_dependencies <- function(packages = NULL, db = NULL, which = "strong",
+                                 recursive = FALSE, reverse = FALSE,
+                                 verbose = getOption("verbose")) {
+    which <- .expand_dependency_types(which)
+    recursive_types <- which
+    if (is.character(recursive)) {
+        recursive_types <- .expand_dependency_types(recursive)
+        recursive <- TRUE
+    }
+    # GNU frames the matrix exactly as the data.frame lattice arranges —
+    # columns extracting by name through the frame arrangement.
+    db <- as.data.frame(db)
+    pkgs <- db[["Package"]]
+    fields <- unique(c(which, recursive_types))
+    parsed <- vector("list", length(fields))
+    names(parsed) <- fields
+    for (f in fields) {
+        col <- db[[f]]
+        parsed[[f]] <- lapply(col, .scan_dependency_names)
+    }
+    deps_by <- function(types) {
+        out <- vector("list", length(pkgs))
+        for (i in seq_along(pkgs)) {
+            acc <- character()
+            for (f in types) acc <- c(acc, parsed[[f]][[i]])
+            out[[i]] <- unique(acc)
+        }
+        names(out) <- pkgs
+        out
+    }
+    direct <- deps_by(which)
+    recdeps <- if (identical(which, recursive_types)) direct else deps_by(recursive_types)
+    invert <- function(graph) {
+        inv <- vector("list", length(pkgs))
+        names(inv) <- pkgs
+        for (i in seq_along(pkgs)) {
+            for (d in graph[[i]])
+                if (d %in% names(inv))
+                    inv[[d]] <- c(inv[[d]], pkgs[[i]])
+        }
+        inv
+    }
+    if (reverse) {
+        direct <- invert(direct)
+        recdeps <- invert(recdeps)
+    }
+    closure <- function(seeds) {
+        seen <- seeds
+        frontier <- seeds
+        repeat {
+            nxt <- character()
+            for (pkg in frontier) {
+                deps <- recdeps[[pkg]]
+                if (is.null(deps)) next
+                for (d in deps)
+                    if (!(d %in% seen)) {
+                        seen <- c(seen, d)
+                        nxt <- c(nxt, d)
+                    }
+            }
+            if (!length(nxt)) break
+            frontier <- unique(nxt)
+        }
+        seen
+    }
+    result <- vector("list", length(packages))
+    names(result) <- packages
+    for (i in seq_along(packages)) {
+        pkg <- packages[[i]]
+        if (!(pkg %in% names(direct))) {
+            result[i] <- list(NULL)
+            next
+        }
+        deps <- direct[[pkg]]
+        result[[i]] <- if (recursive) closure(deps) else deps
+    }
+    result
+}
