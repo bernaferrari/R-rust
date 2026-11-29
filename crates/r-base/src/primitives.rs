@@ -5718,9 +5718,28 @@ pub fn call_primitive_inner(
                 out.push(body);
                 return Ok(heap.alloc(RObject::List(out)));
             }
-            if matches!(heap.object(v), Some(RObject::Primitive(_))) {
-                let nil_body = heap.alloc(RObject::Nil);
-                return Ok(heap.alloc(RObject::List(vec![nil_body])));
+            if let Some(RObject::Primitive(builtin)) = heap.object(v).cloned() {
+                // GNU's generic materialization exactly — primitives that
+                // are genuine closure generics in GNU decompose into their
+                // formals plus the UseMethod body exactly as the closure
+                // lattice arranges; plain primitives read the NULL body.
+                if builtin.0 == AS_LIST {
+                    let empty = interner.intern_symbol("");
+                    let missing_sym = heap.alloc(RObject::Symbol { name: empty, value: ValueId::UNBOUND, internal: ValueId::NIL });
+                    let um = interner.intern_symbol("UseMethod");
+                    let um_sym = heap.alloc(RObject::Symbol { name: um, value: ValueId::UNBOUND, internal: ValueId::NIL });
+                    let arg_str = heap.alloc(RObject::String(vec![interner.intern_string("as.list")]));
+                    let um_args = heap.alloc(RObject::Pairlist { car: arg_str, cdr: ValueId::NIL, tag: ValueId::NIL });
+                    let body_call = heap.alloc(RObject::Language { car: um_sym, cdr: um_args, tag: ValueId::NIL });
+                    let result = heap.alloc(RObject::List(vec![missing_sym, missing_sym, body_call]));
+                    let names_obj = heap.alloc(RObject::String(vec![
+                        interner.intern_string("x"),
+                        interner.intern_string("..."),
+                        interner.intern_string(""),
+                    ]));
+                    return copy_with_attrib(heap, interner, result, "names", names_obj).map_err(Into::into);
+                }
+                return Ok(heap.alloc(RObject::List(vec![ValueId::NIL])));
             }
             match heap.object(v) {
                 Some(RObject::List(_)) => Ok(v),
@@ -7359,8 +7378,50 @@ pub fn call_primitive_inner(
                         }
                     }
                 }
-            let text = if quote_expressions
-                && matches!(heap.object(operands[0]), Some(RObject::Language { .. }) | Some(RObject::Pairlist { .. }) | Some(RObject::Symbol { .. })) {
+            let quote_wrap = quote_expressions
+                && matches!(heap.object(operands[0]), Some(RObject::Language { .. }) | Some(RObject::Pairlist { .. }) | Some(RObject::Symbol { .. }));
+            // GNU's brace lattice exactly — braced blocks deparse across
+            // lines: the opening brace alone, each statement indented four
+            // spaces, the closing brace alone; quoteExpressions wraps the
+            // first and last lines exactly as deparse.c arranges.
+            let is_brace = match heap.object(operands[0]) {
+                Some(RObject::Language { car, .. }) => match heap.object(*car) {
+                    Some(RObject::Symbol { name, .. }) => interner.symbol_name(*name) == "{",
+                    _ => false,
+                },
+                _ => false,
+            };
+            if is_brace {
+                let mut lines: Vec<String> = vec!["{".to_string()];
+                if let Some(RObject::Language { cdr, .. }) = heap.object(operands[0]) {
+                    let mut cursor = *cdr;
+                    for _ in 0..10_000 {
+                        if cursor == ValueId::NIL {
+                            break;
+                        }
+                        match heap.object(cursor) {
+                            Some(RObject::Pairlist { car, cdr, .. }) => {
+                                let stmt = r_core::print::deparse(heap, interner, *car);
+                                lines.push(format!("    {stmt}"));
+                                cursor = *cdr;
+                            }
+                            _ => break,
+                        }
+                    }
+                }
+                lines.push("}".to_string());
+                if quote_wrap {
+                    if let Some(first) = lines.first_mut() {
+                        *first = format!("quote({first}");
+                    }
+                    if let Some(last) = lines.last_mut() {
+                        *last = format!("{last})");
+                    }
+                }
+                let interned: Vec<_> = lines.iter().map(|l| interner.intern_string(l)).collect();
+                return Ok(heap.alloc(RObject::String(interned)));
+            }
+            let text = if quote_wrap {
                 format!("quote({text})")
             } else {
                 text
@@ -16498,6 +16559,7 @@ pub fn data_frame_primitive(
     let mut names: Vec<String> = Vec::new();
     let mut cursor = args;
     let mut positional = 0usize;
+    let mut row_hint = 0usize;
     while let Some((car, cdr, tag)) = pairlist_parts(heap, cursor) {
         positional += 1;
         let evaluated = eval(heap, interner, car, caller_env)?;
@@ -16542,8 +16604,42 @@ pub fn data_frame_primitive(
                     names.push(spliced);
                     columns.push(*item);
                 }
+                // A zero-column frame still rows the result exactly as
+                // GNU — the row count rides through the hint.
+                if items.is_empty()
+                    && let Some(rn) = get_attrib(heap, interner, value, "row.names") {
+                        row_hint = row_hint.max(vector_length(heap, rn).unwrap_or(0));
+                    }
             }
-        } else {
+        } else if let Some(dim_id) = get_attrib(heap, interner, value, "dim")
+            && let Some(RObject::Integer(dims)) = heap.object(dim_id)
+                && dims.len() == 2 {
+                    // GNU's matrix splice exactly — the columns split
+                    // columnwise, a zero-column matrix contributing only
+                    // its row count.
+                    let (nr, nc) = (dims[0] as usize, dims[1].max(0) as usize);
+                    row_hint = row_hint.max(nr);
+                    if nc > 0 {
+                        let col_names: Vec<String> = get_attrib(heap, interner, value, "dimnames")
+                            .and_then(|dn| match heap.object(dn) {
+                                Some(RObject::List(parts)) if parts.len() == 2 => Some(string_vec(heap, interner, parts[1])),
+                                _ => None,
+                            })
+                            .unwrap_or_default();
+                        let flat = reals_of_value(heap, value).unwrap_or_default();
+                        for c in 0..nc {
+                            let chunk: Vec<f64> = flat[c * nr..(c + 1) * nr].to_vec();
+                            let col = heap.alloc(RObject::Real(chunk));
+                            let cname = col_names.get(c).cloned().unwrap_or_else(|| format!("V{positional}"));
+                            names.push(match &tag_name {
+                                Some(tag) => format!("{tag}.{cname}"),
+                                None => cname,
+                            });
+                            columns.push(col);
+                        }
+                    }
+                }
+        else {
             names.push(tag_name.unwrap_or_else(|| format!("V{positional}")));
             columns.push(value);
         }
@@ -16553,12 +16649,15 @@ pub fn data_frame_primitive(
         cursor = cdr;
     }
     if columns.is_empty() {
-        // GNU's empty constructor yields the zero-column frame — names and
-        // row.names ride empty, the class attribute stands alone.
+        // GNU's empty constructor yields the zero-column frame — names ride
+        // empty, row.names spanning any matrix or frame hint exactly as GNU.
         let result = heap.alloc(RObject::List(Vec::new()));
         let names_obj = heap.alloc(RObject::String(Vec::new()));
         let with_names = copy_with_attrib(heap, interner, result, "names", names_obj).map_err(RSignal::from)?;
-        let rows_obj = heap.alloc(RObject::Integer(Vec::new()));
+        let rows_vec: Vec<r_core::intern::InternedStr> = (1..=row_hint)
+            .map(|i| interner.intern_string(&i.to_string()))
+            .collect();
+        let rows_obj = heap.alloc(RObject::String(rows_vec));
         let with_rows = copy_with_attrib(heap, interner, with_names, "row.names", rows_obj).map_err(RSignal::from)?;
         let class_obj = heap.alloc(RObject::String(vec![interner.intern_string("data.frame")]));
         return copy_with_attrib(heap, interner, with_rows, "class", class_obj).map_err(RSignal::from);
@@ -25975,6 +26074,24 @@ pub fn as_matrix_primitive(
     // lattice exactly as the frame arranges.
     if let Some(RObject::List(columns)) = heap.object(x).cloned() {
         let ncols = columns.len();
+        // GNU's zero-column arrangement exactly — an empty frame coerces
+        // to a logical matrix of zero columns and the frame's row count
+        // exactly as as.matrix.data.frame arranges.
+        if ncols == 0 && class_contains(heap, interner, x, "data.frame") {
+            let nrows = match get_attrib(heap, interner, x, "row.names") {
+                Some(rn) => vector_length(heap, rn).unwrap_or(0),
+                None => 0,
+            };
+            let mat = heap.alloc(RObject::Logical(Vec::new()));
+            let dim_id = heap.alloc(RObject::Integer(vec![nrows as i32, 0]));
+            let out = copy_with_attrib(heap, interner, mat, "dim", dim_id).map_err(RSignal::from)?;
+            let row_names = get_attrib(heap, interner, x, "row.names");
+            let dn = heap.alloc(RObject::List(vec![
+                row_names.unwrap_or(ValueId::NIL),
+                ValueId::NIL,
+            ]));
+            return copy_with_attrib(heap, interner, out, "dimnames", dn).map_err(RSignal::from);
+        }
         if ncols > 0 {
             let col_values: Vec<Vec<f64>> = columns
                 .iter()
@@ -27342,6 +27459,64 @@ pub fn bind_primitive(
     }
     if operands.is_empty() {
         return Ok(ValueId::NIL);
+    }
+    // GNU's cbind.data.frame exactly — any frame operand promotes the
+    // whole bind to the data-frame lattice: frames splice their columns
+    // columnwise, plain vectors contributing single tagged columns,
+    // lengths recycling to the longest exactly as GNU arranges.
+    if op == CBIND && operands.iter().any(|o| data_frame_shape(heap, interner, *o).is_some()) {
+        let mut out_columns: Vec<ValueId> = Vec::new();
+        let mut out_names: Vec<String> = Vec::new();
+        let mut nrows = 0usize;
+        for (pos, operand) in operands.iter().enumerate() {
+            if data_frame_shape(heap, interner, *operand).is_some() {
+                let col_names: Vec<String> = get_attrib(heap, interner, *operand, "names")
+                    .map(|id| string_vec(heap, interner, id))
+                    .unwrap_or_default();
+                if let Some(RObject::List(items)) = heap.object(*operand) {
+                    for (i, item) in items.iter().enumerate() {
+                        out_names.push(col_names.get(i).cloned().unwrap_or_default());
+                        out_columns.push(*item);
+                        nrows = nrows.max(vector_length(heap, *item).unwrap_or(0));
+                    }
+                }
+                if let Some(rn) = get_attrib(heap, interner, *operand, "row.names")
+                    && vector_length(heap, *operand).unwrap_or(0) == 0 {
+                        nrows = nrows.max(vector_length(heap, rn).unwrap_or(0));
+                    }
+            } else {
+                let len = vector_length(heap, *operand).unwrap_or(0);
+                if len == 0 {
+                    continue;
+                }
+                nrows = nrows.max(len);
+                out_names.push(tags.get(pos).cloned().flatten().unwrap_or_else(|| format!("V{pos}")));
+                out_columns.push(*operand);
+            }
+        }
+        // Recycle shorter columns to nrows exactly as GNU's lattice.
+        let mut recycled: Vec<ValueId> = Vec::new();
+        for col in &out_columns {
+            let len = vector_length(heap, *col).unwrap_or(0);
+            if len == nrows {
+                recycled.push(*col);
+                continue;
+            }
+            if len == 0 || nrows % len != 0 {
+                recycled.push(*col);
+                continue;
+            }
+            let reps = nrows / len;
+            let args_list = {
+                let mut node = ValueId::NIL;
+                let times = heap.alloc(RObject::Real(vec![reps as f64]));
+                node = heap.alloc(RObject::Pairlist { car: times, cdr: node, tag: ValueId::NIL });
+                heap.alloc(RObject::Pairlist { car: *col, cdr: node, tag: ValueId::NIL })
+            };
+            let repd = rep_dispatch(heap, interner, args_list, caller_env).unwrap_or(*col);
+            recycled.push(repd);
+        }
+        return build_data_frame(heap, interner, recycled, out_names);
     }
     // GNU's rbind.data.frame exactly: a leading frame binds rows
     // per-column — each vector operand contributing one row, elements

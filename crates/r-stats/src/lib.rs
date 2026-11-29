@@ -1903,7 +1903,53 @@ zoo_primitive!(rbinom_primitive, ["size", "prob"], [1.0, 0.5], |rng: &mut dyn Fn
 zoo_primitive!(rpois_primitive, ["lambda"], [1.0], |rng: &mut dyn FnMut() -> f64, ms: &mut r_math::state::MathState, ps: &[f64]| r_math::dist::poisson::rpois(rng, ms, ps[0]));
 zoo_primitive!(rbeta_primitive, ["shape1", "shape2"], [1.0, 1.0], |rng: &mut dyn FnMut() -> f64, ms: &mut r_math::state::MathState, ps: &[f64]| r_math::dist::beta::rbeta(rng, ms, ps[0], ps[1]));
 zoo_primitive!(rchisq_primitive, ["df"], [1.0], |rng: &mut dyn FnMut() -> f64, ms: &mut r_math::state::MathState, ps: &[f64]| r_math::dist::chisq::rchisq(rng, ms, ps[0]));
-zoo_primitive!(rt_primitive, ["df"], [1.0], |rng: &mut dyn FnMut() -> f64, ms: &mut r_math::state::MathState, ps: &[f64]| r_math::dist::t_dist::rt(rng, ms, ps[0]));
+/// rt(n, df, ncp) — GNU's noncentral arrangement exactly: the numerator
+/// normal shifted by ncp, central when ncp is absent or zero. The
+/// stream order normal-then-chisquare is unchanged either way.
+pub fn rt_primitive(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let slots = eval_matched_args(heap, interner, args, caller_env, &["n", "df", "ncp"])?;
+    let n = slots[0]
+        .and_then(|v| reals_of_value(heap, v).ok())
+        .and_then(|v| v.first().copied())
+        .unwrap_or(1.0)
+        .max(0.0) as usize;
+    let dfs = slots[1]
+        .and_then(|v| reals_of_value(heap, v).ok())
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| vec![1.0]);
+    let ncps = slots[2].and_then(|v| reals_of_value(heap, v).ok()).filter(|v| !v.is_empty());
+    let mut out = Vec::with_capacity(n.min(10_000_000));
+    {
+        let rng = &mut heap.rng;
+        let mut unif = move || rng.unif();
+        for i in 0..n.min(10_000_000) {
+            let df = dfs[i % dfs.len()];
+            let draw = match &ncps {
+                Some(nv) => {
+                    let ncp = nv[i % nv.len()];
+                    if isnan_rt(df) || df <= 0.0 {
+                        r_math::dist::t_dist::rt(&mut unif, &mut heap.math, df)
+                    } else {
+                        let num = r_math::dist::normal::norm_rand(&mut unif) + ncp;
+                        num / (r_math::dist::chisq::rchisq_inner(&mut unif, &mut heap.math, df) / df).sqrt()
+                    }
+                }
+                None => r_math::dist::t_dist::rt(&mut unif, &mut heap.math, df),
+            };
+            out.push(draw);
+        }
+    }
+    Ok(heap.alloc(RObject::Real(out)))
+}
+
+fn isnan_rt(x: f64) -> bool {
+    x.is_nan()
+}
 zoo_primitive!(rf_primitive, ["df1", "df2"], [1.0, 1.0], |rng: &mut dyn FnMut() -> f64, ms: &mut r_math::state::MathState, ps: &[f64]| r_math::dist::f_dist::rf(rng, ms, ps[0], ps[1]));
 zoo_primitive!(rlnorm_primitive, ["meanlog", "sdlog"], [0.0, 1.0], |rng: &mut dyn FnMut() -> f64, _ms: &mut r_math::state::MathState, ps: &[f64]| r_math::dist::lnorm::rlnorm(rng, ps[0], ps[1]));
 zoo_primitive!(rlogis_primitive, ["location", "scale"], [0.0, 1.0], |rng: &mut dyn FnMut() -> f64, _ms: &mut r_math::state::MathState, ps: &[f64]| r_math::dist::logistic::rlogis(rng, ps[0], ps[1]));
