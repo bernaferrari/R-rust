@@ -2037,6 +2037,19 @@ fn deparse_base(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> Strin
                 };
                 return format!("{}${}", target, member);
             }
+            // GNU's @ operator form exactly — the slot name rendering bare
+            // exactly as the syntactic arrangement arranges.
+            if op_text == "@" && items.len() == 2 {
+                let target = deparse(heap, interner, items[0]);
+                let member = match heap.object(items[1]) {
+                    Some(RObject::Symbol { name, .. }) => interner.symbol_name(*name).to_string(),
+                    Some(RObject::String(vals)) if !vals.is_empty() => {
+                        interner.string_text(vals[0]).to_string()
+                    }
+                    _ => deparse(heap, interner, items[1]),
+                };
+                return format!("{}@{}", target, member);
+            }
             const INFIX: &[&str] = &[
                 "+", "-", "*", "/", "^", "%%", "<", ">", "<=", ">=", "==", "!=", "|", "&", "~", "=", "<-", ":=", "%in%", "|>", "||", "&&",
             ];

@@ -1901,6 +1901,38 @@ pub fn call_primitive_inner(
                     string_operand(heap, interner, v).unwrap_or_default()
                 }
             };
+            // GNU's dispatch lattice exactly — the operator being an S4
+            // generic, unclassed input answering the method-dispatch error
+            // exactly as the generic arrangement arranges, classed input
+            // riding the slot extraction exactly as slot() arranges.
+            let object_class = match get_attrib(heap, interner, object, "class") {
+                Some(id) => match heap.object(id) {
+                    Some(RObject::String(vals)) if !vals.is_empty() => {
+                        interner.string_text(vals[0]).to_string()
+                    }
+                    _ => String::new(),
+                },
+                None => String::new(),
+            };
+            let is_s4_object = !object_class.is_empty() && heap.s4_classes.contains_key(&object_class);
+            if !is_s4_object {
+                let class_word = match heap.object(object) {
+                    Some(RObject::Real(_)) => "numeric",
+                    Some(RObject::Integer(_)) => "numeric",
+                    Some(RObject::Logical(_)) => "logical",
+                    Some(RObject::String(_)) => "character",
+                    Some(RObject::List(_)) => "list",
+                    Some(RObject::Nil) => "NULL",
+                    Some(RObject::Closure { .. }) => "closure",
+                    Some(RObject::Environment { .. }) => "environment",
+                    _ => "NULL",
+                };
+                let effective = if object_class.is_empty() { class_word } else { object_class.as_str() };
+                return Err(EvalError::TypeError(Box::leak(
+                    format!("no applicable method for `@` applied to an object of class \"{}\"", effective)
+                        .into_boxed_str(),
+                )).into());
+            }
             s4_slot_get(heap, interner, object, &name)
         }
         AT_ASSIGN => {
@@ -7762,8 +7794,10 @@ pub fn call_primitive_inner(
             }
         }
         DEPARSE1 => {
-            let operands = eval_args(heap, interner, args, caller_env, 2)
-                .unwrap_or_else(|_| eval_args(heap, interner, args, caller_env, 1).unwrap_or_default());
+            // GNU's error lattice exactly — argument evaluation errors
+            // propagating unchanged exactly as the primitive arrangement
+            // arranges, never swallowed into the arity cascade.
+            let operands = eval_args_up_to(heap, interner, args, caller_env, 2)?;
             if operands.is_empty() {
                 return Err(EvalError::TypeError("deparse requires an object").into());
             }
@@ -28008,6 +28042,28 @@ pub fn setclass_primitive(
             _ => {
                 if positional == 1 {
                     class_name = string_operand(heap, interner, v).unwrap_or_default();
+                } else if positional == 2 {
+                    // GNU's representation arrangement exactly — the second
+                    // positional carrying the representation object exactly
+                    // as methods arranges, named elements answering slots,
+                    // unnamed the superclass lattice.
+                    if let Some(RObject::List(items)) = heap.object(v).cloned() {
+                        let names: Vec<String> = match get_attrib(heap, interner, v, "names") {
+                            Some(n) => string_vec(heap, interner, n),
+                            None => Vec::new(),
+                        };
+                        for (index, item) in items.iter().enumerate() {
+                            let ty = string_operand(heap, interner, *item).unwrap_or_default();
+                            let slot_name = names.get(index).cloned().unwrap_or_default();
+                            if slot_name.is_empty() {
+                                if contains.is_none() {
+                                    contains = Some(ty.clone());
+                                }
+                            } else {
+                                slots.push((slot_name, ty));
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -28222,7 +28278,17 @@ pub fn slot_primitive(
     caller_env: ValueId,
 ) -> EvalResult {
     let operands = eval_args(heap, interner, args, caller_env, 2)?;
-    let slot_name = string_operand(heap, interner, operands[1]).unwrap_or_default();
+    // GNU's name lattice exactly — missing or empty names answering the
+    // invalid-type error exactly as the slot arrangement arranges.
+    let name_len = match heap.object(operands[1]) {
+        Some(RObject::String(vals)) => vals.len(),
+        _ => 0,
+    };
+    let raw_name = string_operand(heap, interner, operands[1]).unwrap_or_default();
+    if name_len != 1 || raw_name == "\0NA" || raw_name.is_empty() {
+        return Err(EvalError::TypeError("invalid type or length for slot name").into());
+    }
+    let slot_name = raw_name;
     s4_slot_get(heap, interner, operands[0], &slot_name)
 }
 
@@ -28254,16 +28320,65 @@ pub fn s4_slot_get(heap: &mut Heap, interner: &SymbolInterner, obj: ValueId, slo
             return Ok(payload);
         }
     }
-    let names: Vec<String> = match get_attrib(heap, interner, obj, "names") {
-        Some(n) => string_vec(heap, interner, n),
-        None => Vec::new(),
-    };
-    if let Some(RObject::List(items)) = heap.object(obj)
-        && let Some(pos) = names.iter().position(|n| n == slot_name)
-            && let Some(value) = items.get(pos) {
-                return Ok(*value);
+    // GNU's object lattice exactly — slot extraction serving only
+    // S4-classed objects exactly as the arrangement arranges, plain
+    // lists never answering their element names through the slot path.
+    let obj_class_for_gate = match get_attrib(heap, interner, obj, "class") {
+        Some(id) => match heap.object(id) {
+            Some(RObject::String(vals)) if !vals.is_empty() => {
+                interner.string_text(vals[0]).to_string()
             }
-    Err(EvalError::TypeError("slot does not exist").into())
+            _ => String::new(),
+        },
+        None => String::new(),
+    };
+    let is_s4_classed = !obj_class_for_gate.is_empty() && heap.s4_classes.contains_key(&obj_class_for_gate);
+    if is_s4_classed {
+        let names: Vec<String> = match get_attrib(heap, interner, obj, "names") {
+            Some(n) => string_vec(heap, interner, n),
+            None => Vec::new(),
+        };
+        if let Some(RObject::List(items)) = heap.object(obj)
+            && let Some(pos) = names.iter().position(|n| n == slot_name)
+                && let Some(value) = items.get(pos) {
+                    return Ok(*value);
+                }
+    }
+    if slot_name == ".Data" {
+        return Ok(ValueId::NIL);
+    }
+    // GNU's error lattice exactly — S4-classed objects answer the class
+    // attribution exactly as the slot arrangement arranges; unclassed
+    // input answers the typeof arrangement exactly as slot() arranges.
+    let class_name = match get_attrib(heap, interner, obj, "class") {
+        Some(id) => match heap.object(id) {
+            Some(RObject::String(vals)) if !vals.is_empty() => {
+                interner.string_text(vals[0]).to_string()
+            }
+            _ => String::new(),
+        },
+        None => String::new(),
+    };
+    if !class_name.is_empty() && heap.s4_classes.contains_key(&class_name) {
+        return Err(EvalError::TypeError(Box::leak(
+            format!("no slot of name \"{}\" for this object of class \"{}\"", slot_name, class_name)
+                .into_boxed_str(),
+        )).into());
+    }
+    let type_name = match heap.object(obj) {
+        Some(RObject::Real(_)) => "double",
+        Some(RObject::Integer(_)) => "integer",
+        Some(RObject::Logical(_)) => "logical",
+        Some(RObject::String(_)) => "character",
+        Some(RObject::List(_)) => "list",
+        Some(RObject::Closure { .. }) => "closure",
+        Some(RObject::Environment { .. }) => "environment",
+        _ => "NULL",
+    };
+    Err(EvalError::TypeError(Box::leak(
+        format!("cannot get a slot (\"{}\") from an object of type \"{}\"", slot_name, type_name)
+            .into_boxed_str(),
+    )).into())
 }
 
 

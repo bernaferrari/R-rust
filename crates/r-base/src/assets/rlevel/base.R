@@ -11440,3 +11440,18 @@ match.fun <- function(FUN, descend = TRUE) {
     }
     stop("argument not interpretable as function")
 }
+
+## GNU's representation exactly — the slot-definition lattice exactly as
+## methods arranges.
+representation <- function(...) {
+    value <- list(...)
+    anames <- names(value)
+    if (is.null(anames)) anames <- rep("", length(value))
+    for (i in seq_along(value)) {
+        ei <- value[[i]]
+        if (!is.character(ei) || length(ei) != 1)
+            stop(gettextf("element %d of the representation was not a single character string",
+                i), domain = NA)
+    }
+    structure(value, class = "representation")
+}
