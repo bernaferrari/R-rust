@@ -7644,6 +7644,10 @@ confint.default <- function(object, parm, level = 0.95, ...) {
     ci
 }
 
+# GNU's outer-product operators exactly as the binary operator arrangements arrange.
+`%o%` <- function(X, Y) outer(X, Y)
+`%x%` <- function(X, Y) kronecker(X, Y)
+
 # GNU's cutree exactly as the tree-cutting arrangement arranges — the first
 # n-k merges performed, union-find answering each leaf's component.
 cutree <- function(tree, k = NULL, h = NULL) {

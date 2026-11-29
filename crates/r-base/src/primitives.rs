@@ -5636,7 +5636,20 @@ pub fn call_primitive_inner(
                     Some(RObject::Integer(v)) => (0..k).map(|i| v[i + i * nr] as f64).collect(),
                     _ => Vec::new(),
                 };
-                return Ok(heap.alloc(RObject::Real(vals)));
+                let extracted = heap.alloc(RObject::Real(vals));
+                // GNU's names lattice exactly — the diagonal carries the
+                // row names whenever the matrix's dimnames arrange them.
+                if let Some(dn) = get_attrib(heap, interner, x, "dimnames") {
+                    if let Some(RObject::List(parts)) = heap.object(dn).cloned() {
+                        if let Some(rows) = parts.first() {
+                            if matches!(heap.object(*rows), Some(RObject::String(_))) {
+                                return copy_with_attrib(heap, interner, extracted, "names", *rows)
+                                    .map_err(RSignal::from);
+                            }
+                        }
+                    }
+                }
+                return Ok(extracted);
             }
             let len = match heap.object(x) {
                 Some(RObject::Real(v)) => v.len(),
@@ -13113,6 +13126,25 @@ pub fn reduction_fold(
 /// inputs. NA inputs yield NA outputs; domain behavior matches IEEE, which
 /// is what GNU inherits from libm.
 pub fn math_unary(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    op: u32,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    // GNU's Math-group attribute lattice exactly — the input's names ride
+    // the result untouched exactly as unary-operator propagation arranges.
+    let probed = eval_args(heap, interner, args, caller_env, 1)?;
+    let input_names = get_attrib(heap, interner, probed[0], "names");
+    let result = math_unary_inner(heap, interner, op, args, caller_env)?;
+    if let Some(nm) = input_names {
+        copy_with_attrib(heap, interner, result, "names", nm).map_err(RSignal::from)
+    } else {
+        Ok(result)
+    }
+}
+
+fn math_unary_inner(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
     op: u32,
