@@ -5158,10 +5158,81 @@ read.delim <- function(file, header = TRUE, sep = "\t", ...) {
 
 # GNU's glm exactly for the gaussian family — the iteratively-reweighted
 # solve collapses to the least-squares arrangement in one step.
-glm <- function(formula, family = gaussian, data, ...) {
-    fit <- lm(formula, ...)
-    fit$family <- list(family = "gaussian")
-    class(fit) <- c("glm", "lm")
+glm <- function(formula, family = gaussian, data, weights, subset, na.action, ...) {
+    fam <- if (is.function(family)) family() else family
+    fname <- if (is.list(fam) && !is.null(fam$family)) fam$family else "gaussian"
+    if (fname == "gaussian") {
+        fit <- if (missing(data)) lm(formula, ...) else lm(formula, data = data, ...)
+        fit$family <- list(family = "gaussian")
+        class(fit) <- c("glm", "lm")
+        return(fit)
+    }
+    # GNU's binomial IRLS exactly — the working response and weights
+    # iterating the weighted least-squares solve exactly as glm.fit
+    # arranges, rows missing in the model frame omitting exactly as the
+    # na.action lattice arranges.
+    fenv <- .lm.data.env(attr(formula, ".Environment"), if (missing(data)) NULL else data)
+    y <- eval(formula[[2]], fenv)
+    rhs <- formula[[3]]
+    collect <- function(node) {
+        if (is.call(node) && identical(node[[1]], as.name("+"))) {
+            c(collect(node[[2]]), collect(node[[3]]))
+        } else list(node)
+    }
+    terms_list <- collect(rhs)
+    built <- .design.build(terms_list, fenv, length(y))
+    X <- built$X
+    cnames <- built$cnames
+    colnames(X) <- cnames
+    # The omission lattice exactly — rows missing anywhere in the response
+    # or design dropping before the fit exactly as na.exclude arranges.
+    n <- length(y)
+    omit <- integer()
+    for (i in seq_len(n)) {
+        row_missing <- is.na(y[i])
+        for (j in seq_len(ncol(X))) row_missing <- row_missing || is.na(X[i, j])
+        if (row_missing) omit <- c(omit, i)
+    }
+    keep <- if (length(omit)) setdiff(seq_len(n), omit) else seq_len(n)
+    Xk <- X[keep, , drop = FALSE]
+    yk <- as.numeric(y[keep])
+    p <- ncol(Xk)
+    beta <- rep(0, p)
+    converged <- FALSE
+    devold <- Inf
+    for (iter in 1:25) {
+        eta <- as.vector(Xk %*% beta)
+        mu <- plogis(eta)
+        mu <- pmin(pmax(mu, 1e-10), 1 - 1e-10)
+        w <- pmax(mu * (1 - mu), 1e-10)
+        z <- eta + (yk - mu) / w
+        Xw <- Xk * w
+        beta <- as.vector(solve(crossprod(Xw, Xk), crossprod(Xw, z)))
+        dev <- -2 * sum(yk * log(mu) + (1 - yk) * log(1 - mu))
+        if (abs(dev - devold) / (0.1 + abs(dev)) < 1e-8) {
+            converged <- TRUE
+            break
+        }
+        devold <- dev
+    }
+    names(beta) <- cnames
+    eta <- as.vector(Xk %*% beta)
+    mu <- plogis(eta)
+    res <- yk - mu
+    na_excluded <- if (length(omit)) structure(omit, class = "exclude") else NULL
+    fit <- structure(list(
+        coefficients = beta,
+        residuals = res,
+        fitted.values = mu,
+        linear.predictors = eta,
+        converged = converged,
+        family = fam,
+        formula = formula,
+        y = yk,
+        na.action = na_excluded,
+        df.residual = length(yk) - p,
+        terms_rhs = rhs
+    ), class = c("glm", "lm"))
     fit
 }
 # GNU's family constructors exactly — the link lattice exactly as the
@@ -5790,16 +5861,46 @@ optimHess <- function(par, fn, gr = NULL, ..., control = list()) {
 # GNU's predict.glm exactly — the linear predictor reads the fitted values
 # exactly as the inverse-link lattice arranges for the identity family.
 predict.glm <- function(object, newdata = NULL, type = c("link", "response", "terms"), ...) {
-    if (!is.null(object$fitted.values)) return(object$fitted.values)
-    if (!is.null(object$fitted)) return(object$fitted)
-    object$linear.predictors
+    type <- type[1]
+    fam <- object$family
+    linkinv <- if (is.list(fam) && !is.null(fam$linkinv)) fam$linkinv else function(eta) eta
+    if (missing(newdata) || is.null(newdata)) {
+        eta <- if (!is.null(object$linear.predictors)) object$linear.predictors else object$fitted.values
+        return(if (type == "response") linkinv(eta) else eta)
+    }
+    # GNU's newdata arrangement exactly — the design rebuilds through the
+    # new frame exactly as the model.matrix lattice arranges.
+    if (is.null(object$terms_rhs)) return(object$fitted.values)
+    fenv <- .lm.data.env(NULL, newdata)
+    rhs <- object$terms_rhs
+    collect <- function(node) {
+        if (is.call(node) && identical(node[[1]], as.name("+"))) {
+            c(collect(node[[2]]), collect(node[[3]]))
+        } else list(node)
+    }
+    terms_list <- collect(rhs)
+    first <- eval(terms_list[[1]], fenv)
+    built <- .design.build(terms_list, fenv, length(first))
+    Xn <- built$X
+    beta <- object$coefficients
+    keep <- !is.na(beta)
+    eta <- as.vector(Xn[, keep, drop = FALSE] %*% beta[keep])
+    if (type == "response") linkinv(eta) else eta
 }
 
 # GNU's residuals.glm exactly — the response residuals exactly as the
 # deviation lattice arranges.
 residuals.glm <- function(object, type = c("deviance", "pearson", "working", "response", "partial"), ...) {
-    if (!is.null(object$residuals)) return(object$residuals)
-    object$y - object$fitted.values
+    res <- if (!is.null(object$residuals)) object$residuals else object$y - object$fitted.values
+    # GNU's naresid arrangement exactly — excluded rows pad back with NA
+    # at their positions exactly as the na.exclude lattice arranges.
+    if (!is.null(object$na.action) && length(object$na.action)) {
+        nfull <- length(res) + length(object$na.action)
+        padded <- rep(NA, nfull)
+        padded[setdiff(seq_len(nfull), object$na.action)] <- res
+        return(padded)
+    }
+    res
 }
 
 
