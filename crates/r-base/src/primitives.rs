@@ -10798,6 +10798,7 @@ pub fn extract_s3_dispatch(
     interner: &mut SymbolInterner,
     raw: &[ValueId],
     caller_env: ValueId,
+    prefix: &str,
 ) -> Result<Option<ValueId>, RSignal> {
     let first = eval(heap, interner, raw[0], caller_env)?;
     let source = force_if_promise(heap, interner, first)?;
@@ -10807,7 +10808,7 @@ pub fn extract_s3_dispatch(
     };
     let classes = string_vec(heap, interner, class_attr);
     for cls in classes {
-        let name = format!("[.{cls}");
+        let name = format!("{prefix}{cls}");
         let sym = interner.intern_symbol(&name);
         if let Some((_, binding)) = r_core::env::lookup(heap, caller_env, sym) {
             let method = binding.value;
@@ -10857,7 +10858,7 @@ pub fn subset_primitive(
     // arranges, the default extraction applying only while no method
     // resolves.
     if raw.len() >= 2 {
-        if let Some(dispatched) = extract_s3_dispatch(heap, interner, &raw, caller_env)? {
+        if let Some(dispatched) = extract_s3_dispatch(heap, interner, &raw, caller_env, "[.")? {
             return Ok(dispatched);
         }
     }
@@ -12214,6 +12215,14 @@ pub fn extract_primitive(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
+    // GNU's internal genericity exactly — classed objects dispatch their
+    // `[[.class` method exactly as the `[` lattice arranges.
+    let raw = raw_args(heap, args);
+    if raw.len() >= 2
+        && let Some(dispatched) = extract_s3_dispatch(heap, interner, &raw, caller_env, "[[.")?
+    {
+        return Ok(dispatched);
+    }
     // GNU's factor drop arrangement exactly — extraction with drop = TRUE
     // on a factor re-factors the result, unused levels vanishing exactly
     // as [.factor arranges.
@@ -12817,6 +12826,24 @@ pub fn assign_replacement(
         Some(RObject::Language { .. }) => None,
         _ => return Err(EvalError::TypeError("replacement object must be a symbol").into()),
     };
+    if head_name == "[" || head_name == "[[" {
+        // GNU's internal genericity exactly — the replacement desugar
+        // dispatches the class method before any specialized arrangement
+        // applies, the writeback answering the method's result exactly as
+        // applydefine arranges.
+        if let Some(sym) = sym {
+            let prefix = if head_name == "[[" { "[[<-." } else { "[<-." };
+            let mut dispatch_raw: Vec<ValueId> = call_args.clone();
+            dispatch_raw.push(rhs);
+            if let Some(dispatched) =
+                replace_s3_dispatch(heap, interner, &dispatch_raw, caller_env, prefix)?
+            {
+                r_core::env::define(heap, caller_env, sym, dispatched)
+                    .map_err(|_| RSignal::Error(EvalError::UnsupportedForm("assign define")))?;
+                return Ok(dispatched);
+            }
+        }
+    }
     if head_name == "[" {
         // GNU's matrix subassignment exactly: x[i, j] <- v resolves each
         // dimension's index independently — missing selects the whole
@@ -13096,12 +13123,83 @@ pub fn assign_replacement(
 }
 
 /// `[<-` as a primitive: positional arguments object, index, value.
+/// GNU's replacement-time internal genericity exactly — a classed object
+/// whose `[<-.class`/`[[<-.class` method resolves through the caller lattice
+/// answers the method's arrangement, the default replacement applying only
+/// while no method resolves exactly as do_subassign's dispatch arranges.
+pub fn replace_s3_dispatch(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    raw: &[ValueId],
+    caller_env: ValueId,
+    prefix: &str,
+) -> Result<Option<ValueId>, RSignal> {
+    let first = eval(heap, interner, raw[0], caller_env)?;
+    let source = force_if_promise(heap, interner, first)?;
+    let class_attr = match get_attrib(heap, interner, source, "class") {
+        Some(v) => v,
+        None => return Ok(None),
+    };
+    let classes = string_vec(heap, interner, class_attr);
+    for cls in classes {
+        let name = format!("{prefix}{cls}");
+        let sym = interner.intern_symbol(&name);
+        if let Some((_, binding)) = r_core::env::lookup(heap, caller_env, sym) {
+            let method = binding.value;
+            if matches!(heap.object(method), Some(RObject::Closure { .. })) {
+                let mut operands: Vec<ValueId> = vec![source];
+                for expr in &raw[1..] {
+                    let v = eval(heap, interner, *expr, caller_env)?;
+                    operands.push(force_if_promise(heap, interner, v)?);
+                }
+                let value_tag = heap.alloc(RObject::Symbol {
+                    name: interner.intern_symbol("value"),
+                    value: ValueId::UNBOUND,
+                    internal: ValueId::UNBOUND,
+                });
+                let mut node = ValueId::NIL;
+                for (position, operand) in operands.iter().enumerate().rev() {
+                    // GNU's replacement lattice exactly — the value argument
+                    // carries its tag through the dispatch exactly as
+                    // do_subassign arranges the method call.
+                    let tag = if position + 1 == operands.len() {
+                        value_tag
+                    } else {
+                        ValueId::NIL
+                    };
+                    node = heap.alloc(RObject::Pairlist {
+                        car: *operand,
+                        cdr: node,
+                        tag,
+                    });
+                }
+                let call = heap.alloc(RObject::Language {
+                    car: method,
+                    cdr: node,
+                    tag: ValueId::NIL,
+                });
+                let result = eval(heap, interner, call, caller_env)?;
+                return Ok(Some(force_if_promise(heap, interner, result)?));
+            }
+        }
+    }
+    Ok(None)
+}
+
 pub fn subset_assign_primitive(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
+    // GNU's internal genericity exactly — the replacement dispatches its
+    // `[<-.class` method before the default arrangement applies.
+    let raw = raw_args(heap, args);
+    if raw.len() >= 3
+        && let Some(dispatched) = replace_s3_dispatch(heap, interner, &raw, caller_env, "[<-.")?
+    {
+        return Ok(dispatched);
+    }
     let operands = eval_args(heap, interner, args, caller_env, 3)?;
     let result = subset_replace(heap, interner, operands[0], operands[1], operands[2]).map_err(RSignal::from)?;
     // GNU's class preservation exactly — the object's class and levels
@@ -13130,6 +13228,14 @@ pub fn subset2_assign_primitive(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
+    // GNU's internal genericity exactly — the single replacement dispatches
+    // its `[[<-.class` method before the default arrangement applies.
+    let raw = raw_args(heap, args);
+    if raw.len() >= 3
+        && let Some(dispatched) = replace_s3_dispatch(heap, interner, &raw, caller_env, "[[<-.")?
+    {
+        return Ok(dispatched);
+    }
     let operands = eval_args(heap, interner, args, caller_env, 3)?;
     let object = force_if_promise(heap, interner, operands[0])?;
     let index = force_if_promise(heap, interner, operands[1])?;
@@ -21086,6 +21192,19 @@ pub fn as_posixlt_primitive(
         Some(v) => string_operand(heap, interner, *v).unwrap_or_default(),
         None => String::new(),
     };
+    // GNU's object-zone lattice exactly as as.POSIXlt.POSIXct arranges —
+    // absent an explicit zone the input's own tzone answers before the
+    // session arrangement.
+    if zone.is_empty()
+        && let Some(tzone) = get_attrib(heap, interner, operands[0], "tzone")
+    {
+        let zones = string_vec(heap, interner, tzone);
+        if let Some(first) = zones.first()
+            && !first.is_empty()
+        {
+            zone = first.clone();
+        }
+    }
     if zone.is_empty() {
         zone = match crate::strptime::session_zone() {
             v if !v.is_empty() => v,

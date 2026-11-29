@@ -1591,10 +1591,113 @@ as.character.POSIXct <- function(x, digits, ...) {
 
 # GNU's [.POSIXlt exactly — subsetting reading through every component
 # exactly as the extraction method arranges.
+# GNU's balance lattice exactly — unbalanced components recycle to the
+# lattice length exactly as the conversion arrangement recycles them,
+# the extraction reading the balanced lattice exactly as lapply arranges.
+.balancePOSIXlt <- function(x) {
+    lens <- lengths(unclass(x))
+    n <- max(lens)
+    out <- lapply(unclass(x), function(comp) {
+        if (length(comp) == n) comp else comp[rep_len(seq_len(length(comp)), n)]
+    })
+    attributes(out) <- attributes(x)[c("names", "class", "tzone")]
+    out
+}
+
 `[.POSIXlt` <- function(x, i, ...) {
-    pieces <- lapply(unclass(x), function(comp) comp[i])
+    pieces <- lapply(unclass(.balancePOSIXlt(x)), function(comp) comp[i])
     attributes(pieces) <- attributes(x)[c("names", "class", "tzone")]
     pieces
+}
+
+# GNU's [[.POSIXlt exactly — the single-time extraction reading each
+# component's scalar exactly as the balanced lattice arranges.
+`[[.POSIXlt` <- function(x, i, drop = TRUE) {
+    pieces <- lapply(unclass(.balancePOSIXlt(x)), function(comp) comp[[i]])
+    attributes(pieces) <- attributes(x)[c("names", "class", "tzone")]
+    pieces
+}
+
+# GNU's [<-.POSIXlt exactly — the cross-zone precision lattice: same-zone
+# values splice componentwise verbatim; cross-zone values roundtrip through
+# the instant lattice, sub-second fractions re-adding only inside the
+# representable precision exactly as the 2^53 arrangement arranges.
+`[<-.POSIXlt` <- function(x, i, j, value) {
+    if (!missing(j)) stop("component subscript replacement is outside the lattice")
+    if (!length(value)) return(x)
+    cl <- class(x)
+    tz <- {
+        tzc <- attr(x, "tzone")
+        if (is.null(tzc)) "" else tzc[1]
+    }
+    tzsave <- attr(x, "tzone")
+    x <- unclass(x)
+    if (missing(i)) i <- seq_len(length(x$sec))
+    if (is.character(value) || is.factor(value)) value <- as.POSIXlt(value)
+    if (inherits(value, "POSIXlt")) {
+        vtz <- {
+            tzc <- attr(value, "tzone")
+            if (is.null(tzc)) "" else tzc[1]
+        }
+        if (identical(vtz, tz)) {
+            value <- unclass(value)
+        } else {
+            s <- value$sec
+            s <- s - (value$sec <- floor(s))
+            ct <- as.POSIXct(value)
+            n <- length(ct)
+            if (length(s) != n) s <- rep_len(s, n)
+            s[abs(unclass(ct)) >= 2^53] <- 0
+            value <- unclass(as.POSIXlt(ct, tz = tz))
+            fix <- which(is.finite(value$sec) & s != 0)
+            if (length(fix)) value$sec[fix] <- value$sec[fix] + s[fix]
+        }
+    } else {
+        value <- unclass(as.POSIXlt(as.POSIXct(value), tz = tz))
+    }
+    for (nm in names(x)) {
+        x[[nm]][i] <- value[[nm]]
+    }
+    class(x) <- cl
+    attr(x, "tzone") <- tzsave
+    x
+}
+
+# GNU's [[<-.POSIXlt exactly — the single-position arrangement of the
+# replacement lattice, the same cross-zone precision discipline applying.
+`[[<-.POSIXlt` <- function(x, i, value) {
+    cl <- class(x)
+    tz <- {
+        tzc <- attr(x, "tzone")
+        if (is.null(tzc)) "" else tzc[1]
+    }
+    tzsave <- attr(x, "tzone")
+    x <- unclass(x)
+    if (is.character(value) || is.factor(value)) value <- as.POSIXlt(value)
+    if (inherits(value, "POSIXlt")) {
+        vtz <- {
+            tzc <- attr(value, "tzone")
+            if (is.null(tzc)) "" else tzc[1]
+        }
+        if (identical(vtz, tz)) {
+            value <- unclass(value)
+        } else {
+            s <- value$sec
+            s <- s - (value$sec <- floor(s))
+            ct <- as.POSIXct(value)
+            if (abs(unclass(ct)) >= 2^53) s <- 0
+            value <- unclass(as.POSIXlt(ct, tz = tz))
+            if (is.finite(value$sec) && s != 0) value$sec <- value$sec + s
+        }
+    } else {
+        value <- unclass(as.POSIXlt(as.POSIXct(value), tz = tz))
+    }
+    for (nm in names(x)) {
+        x[[nm]][[i]] <- value[[nm]]
+    }
+    class(x) <- cl
+    attr(x, "tzone") <- tzsave
+    x
 }
 
 # GNU's as.double.POSIXlt exactly — the numeric conversion reading
@@ -4781,27 +4884,55 @@ dendrapply <- function(X, FUN, ...) {
 }
 
 # GNU's ftable exactly — the flat table arrangement pivoting the array
-# dimensions into the row/column lattice. For the matrix case the table
-# is the array itself classed with the variable arrangement.
-ftable <- function(...) {
+# dimensions into the row/column lattice exactly as ftable.default
+# arranges: vector inputs tabulate through the table lattice, the
+# dimensions collapsing into the row/column margin arrangement.
+ftable <- function(x, ...) UseMethod("ftable")
+
+ftable.default <- function(...) {
     args <- list(...)
-    if (length(args) == 1 && is.array(args[[1]]) && is.null(attr(args[[1]], "class"))) {
-        x <- args[[1]]
-        d <- dim(x)
-        nd <- length(d)
-        if (nd <= 2) {
-            row.vars <- 1
-            col.vars <- if (nd == 2) 2 else integer()
-        } else {
-            row.vars <- 1:(nd - 1)
-            col.vars <- nd
-        }
-        structure(x, class = c("ftable", "table"),
-                  row.vars = row.vars, col.vars = col.vars)
+    if (length(args) == 0) stop("nothing to tabulate")
+    x <- args[[1]]
+    arr2 <- is.array(x) && length(dim(x)) > 1
+    if (inherits(x, "ftable") || arr2) {
+        x <- as.table(x)
     } else {
-        stop("ftable arrangement not yet implemented for this input")
+        x <- table(args[[1]])
     }
+    dn <- dimnames(x)
+    # GNU's naming lattice exactly — the dimnames answer the argument
+    # expressions exactly as list.names deparses them; the call lattice
+    # carries the expressions exactly as the promise arrangement does.
+    mc <- match.call(expand.dots = TRUE)
+    argnames <- character()
+    for (i in 2:length(mc)) argnames <- c(argnames, deparse(mc[[i]]))
+    if (length(argnames) >= length(dn) && length(dn) > 0) {
+        names(dn) <- argnames[seq_len(length(dn))]
+        dimnames(x) <- dn
+    }
+    dx <- dim(x)
+    n <- length(dx)
+    i <- 1:n
+    row.vars <- seq_len(n - 1)
+    col.vars <- n
+    dim(x) <- c(prod(dx[row.vars]), prod(dx[col.vars]))
+    rv <- dn[row.vars]
+    cv <- dn[col.vars]
+    # GNU's attribute ordering exactly — dim leading, class and the
+    # variable lattices following exactly as the flat table arranges.
+    at <- attributes(x)
+    at$dimnames <- NULL
+    at$row.vars <- NULL
+    at$col.vars <- NULL
+    attributes(x) <- NULL
+    attr(x, "dim") <- c(prod(dx[row.vars]), prod(dx[col.vars]))
+    class(x) <- "ftable"
+    attr(x, "row.vars") <- rv
+    attr(x, "col.vars") <- cv
+    x
 }
+
+ftable.table <- function(x, ...) ftable.default(x, ...)
 
 # GNU's write.ftable exactly — the grid rendering returning the table
 # invisibly. The layout carries a header row of column labels and one
