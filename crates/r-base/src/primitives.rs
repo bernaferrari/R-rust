@@ -12800,7 +12800,11 @@ pub fn subset_replace(
 ) -> Result<ValueId, EvalError> {
     let result = subset_replace_core(heap, interner, object, index, value)?;
     let mut out = result;
-    for aname in ["levels", "class"] {
+    // GNU's structural preservation exactly — the object's shape and
+    // labels ride the replacement result unchanged: dim and dimnames
+    // for the array lattice, names for the vector lattice, levels and
+    // class for the factor lattice, exactly as do_subassign arranges.
+    for aname in ["dim", "dimnames", "levels", "class", "names"] {
         if get_attrib(heap, interner, out, aname).is_none()
             && let Some(avalue) = get_attrib(heap, interner, object, aname) {
                 out = copy_with_attrib(heap, interner, out, aname, avalue).unwrap_or(out);
@@ -19109,6 +19113,8 @@ pub fn xtabs_primitive(
 ) -> EvalResult {
     let mut formula = ValueId::NIL;
     let mut data = ValueId::NIL;
+    let mut drop_unused = false;
+    let mut na_rm = false;
     {
         let mut cursor = args;
         for _ in 0..100_000 {
@@ -19120,6 +19126,21 @@ pub fn xtabs_primitive(
                 _ => break,
             };
             let value = eval(heap, interner, car, caller_env)?;
+            {
+                let tag_probe = if tag == ValueId::NIL {
+                    None
+                } else {
+                    match heap.object(tag) {
+                        Some(RObject::Symbol { name, .. }) => Some(interner.symbol_name(*name).to_string()),
+                        _ => None,
+                    }
+                };
+                match tag_probe.as_deref() {
+                    Some("drop.unused.levels") => drop_unused = logical_scalar(heap, value),
+                    Some("na.rm") => na_rm = logical_scalar(heap, value),
+                    _ => {}
+                }
+            }
             let tag_name = if tag == ValueId::NIL {
                 None
             } else {
@@ -19130,6 +19151,16 @@ pub fn xtabs_primitive(
             };
             match tag_name.as_deref() {
                 Some("data") => data = value,
+                None => {
+                    // GNU's positional arrangement exactly — the first
+                    // positional operand is the formula, the second the
+                    // data frame exactly as xtabs' signature arranges.
+                    if formula == ValueId::NIL {
+                        formula = value;
+                    } else if data == ValueId::NIL {
+                        data = value;
+                    }
+                }
                 _ => {
                     if formula == ValueId::NIL {
                         formula = value;
@@ -19142,9 +19173,21 @@ pub fn xtabs_primitive(
     // The formula's right-hand side: the second element of the tilde call
     // for one-sided form; terms split across the plus chain exactly as
     // GNU's terms.object decomposition.
+    // GNU's two-sided arrangement exactly — the LHS carries the weight
+    // column, the right-hand side the binning terms exactly as xtabs'
+    // model frame arranges.
+    let mut lhs = ValueId::NIL;
     let rhs = match heap.object(formula) {
         Some(RObject::Language { cdr, .. }) => match heap.object(*cdr) {
-            Some(RObject::Pairlist { car, .. }) => *car,
+            Some(RObject::Pairlist { car, cdr: rest, .. }) => {
+                if *rest != ValueId::NIL
+                    && let Some(RObject::Pairlist { car: second, .. }) = heap.object(*rest) {
+                        lhs = *car;
+                        *second
+                    } else {
+                        *car
+                    }
+            }
             _ => return Err(EvalError::TypeError("xtabs requires a formula").into()),
         },
         _ => return Err(EvalError::TypeError("xtabs requires a formula").into()),
@@ -19189,6 +19232,7 @@ pub fn xtabs_primitive(
     // Evaluate each term in the caller environment; tabulate combinations.
     let mut columns: Vec<Vec<String>> = Vec::new();
     let mut term_names: Vec<String> = Vec::new();
+    let mut factor_levels: Vec<Option<Vec<String>>> = Vec::new();
     for term in &terms {
         let value = if data != ValueId::NIL {
             let column = match heap.object(*term) {
@@ -19223,7 +19267,26 @@ pub fn xtabs_primitive(
         } else {
             eval(heap, interner, *term, caller_env)?
         };
-        let texts = match heap.object(value) {
+        // GNU's factor arrangement exactly — integer codes resolve through
+        // the level labels, the full level ladder binning in level order
+        // exactly as the model frame carries it.
+        let column_levels: Option<Vec<String>> = if is_factor(heap, interner, value) {
+            get_attrib(heap, interner, value, "levels").map(|l| string_vec(heap, interner, l))
+        } else {
+            None
+        };
+        let texts: Vec<String> = match (heap.object(value), &column_levels) {
+            (Some(RObject::Integer(vals)), Some(ladder)) => vals
+                .iter()
+                .map(|&c| {
+                    if c == r_core::object::NA_INTEGER {
+                        " NA".to_string()
+                    } else {
+                        ladder.get((c - 1) as usize).cloned().unwrap_or_else(|| c.to_string())
+                    }
+                })
+                .collect(),
+            _ => match heap.object(value) {
             Some(RObject::String(vals)) => vals
                 .iter()
                 .map(|v| interner.string_text(*v).to_string())
@@ -19243,33 +19306,91 @@ pub fn xtabs_primitive(
                 })
                 .collect(),
             _ => return Err(EvalError::TypeError("xtabs terms must be vectors").into()),
+            }
         };
         columns.push(texts);
         term_names.push(r_core::print::deparse(heap, interner, *term));
+        factor_levels.push(column_levels);
     }
     if columns.is_empty() {
         return Err(EvalError::TypeError("xtabs requires terms").into());
     }
     let n = columns[0].len();
-    // Per-column sorted-unique levels.
+    // GNU's level arrangement exactly — factor columns bin through the
+    // level ladder in level order, non-factor columns through the sorted
+    // unique of observed values; drop.unused.levels prunes the unobserved.
     let levels: Vec<Vec<String>> = columns
         .iter()
-        .map(|col| {
-            let mut lv: Vec<String> = col.clone();
-            lv.sort();
-            lv.dedup();
+        .enumerate()
+        .map(|(j, col)| {
+            let mut lv: Vec<String> = match &factor_levels[j] {
+                Some(ladder) => ladder.clone(),
+                None => {
+                    let mut u: Vec<String> = col.clone();
+                    u.sort();
+                    u.dedup();
+                    u
+                }
+            };
+            lv.retain(|l| l != "\0NA");
+            if drop_unused {
+                lv.retain(|l| col.iter().any(|observed| observed == l));
+            }
             lv
         })
         .collect();
     let dims: Vec<usize> = levels.iter().map(|l| l.len()).collect();
     let total: usize = dims.iter().product();
+    // GNU's weight arrangement exactly — a two-sided formula sums the LHS
+    // column per bin exactly as xtabs' cross-classification arranges, the
+    // result receding to double precision.
+    let weights: Option<Vec<f64>> = if lhs != ValueId::NIL && data != ValueId::NIL {
+        let column = match heap.object(lhs) {
+            Some(RObject::Symbol { name, .. }) => {
+                let want = interner.symbol_name(*name).to_string();
+                let cols = match heap.object(data) {
+                    Some(RObject::List(items)) => Some(items.clone()),
+                    _ => None,
+                };
+                let mut found = ValueId::NIL;
+                if let Some(items) = cols
+                    && let Some(names_id) = get_attrib(heap, interner, data, "names")
+                        && let Some(RObject::String(names)) = heap.object(names_id) {
+                            for (i, nm) in names.iter().enumerate() {
+                                if interner.string_text(*nm) == want && i < items.len() {
+                                    found = items[i];
+                                    break;
+                                }
+                            }
+                        }
+                found
+            }
+            _ => ValueId::NIL,
+        };
+        let weight_col = if column != ValueId::NIL {
+            column
+        } else {
+            eval(heap, interner, lhs, caller_env)?
+        };
+        Some(numeric_vector(heap, weight_col))
+    } else if lhs != ValueId::NIL {
+        let weight_col = eval(heap, interner, lhs, caller_env)?;
+        Some(numeric_vector(heap, weight_col))
+    } else {
+        None
+    };
     let mut counts = vec![0i32; total];
+    let mut sums = vec![0.0f64; total];
     for row in 0..n {
         let mut flat = 0usize;
         let mut stride = 1usize;
         let mut valid = true;
         for (j, col) in columns.iter().enumerate() {
             let text = &col[row];
+            if text == "\0NA" {
+                valid = false;
+                break;
+            }
             match levels[j].iter().position(|l| l == text) {
                 Some(idx) => {
                     flat += idx * stride;
@@ -19282,10 +19403,21 @@ pub fn xtabs_primitive(
             }
         }
         if valid && flat < total {
-            counts[flat] += 1;
+            match &weights {
+                Some(w) => {
+                    let wi = w.get(row).copied().unwrap_or(f64::NAN);
+                    if !wi.is_nan() || !na_rm {
+                        sums[flat] += if wi.is_nan() { 0.0 } else { wi };
+                    }
+                }
+                None => counts[flat] += 1,
+            }
         }
     }
-    let values = heap.alloc(RObject::Integer(counts));
+    let values = match &weights {
+        Some(_) => heap.alloc(RObject::Real(sums)),
+        None => heap.alloc(RObject::Integer(counts)),
+    };
     let dim_vec = heap.alloc(RObject::Integer(dims.iter().map(|&d| d as i32).collect()));
     // dimnames: one character vector per term, the list named by the
     // deparsed term text exactly as GNU.
@@ -29613,6 +29745,20 @@ pub fn margin_summary_impl(
         }
     }
     let result = heap.alloc(RObject::Real(out));
+    // GNU's vector collapse exactly — a single kept dimension sheds the
+    // dim attribute entirely, the plain vector carrying that dimension's
+    // labels as names exactly as colSums of a matrix arranges.
+    if kept_dims.len() == 1 {
+        if let Some(dn) = get_attrib(heap, interner, x, "dimnames")
+            && let Some(RObject::List(entries)) = heap.object(dn).cloned() {
+                if let Some(&first_kept) = kept_indices.first()
+                    && let Some(&labels) = entries.get(first_kept)
+                        && labels != ValueId::NIL {
+                            return copy_with_attrib(heap, interner, result, "names", labels).map_err(RSignal::from);
+                        }
+            }
+        return Ok(result);
+    }
     let dim_obj = heap.alloc(RObject::Integer(kept_dims.iter().map(|d| *d as i32).collect()));
     let result = copy_with_attrib(heap, interner, result, "dim", dim_obj).map_err(RSignal::from)?;
     // Dimnames of the kept dimensions ride exactly as GNU — the list
