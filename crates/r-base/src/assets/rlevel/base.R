@@ -1106,10 +1106,14 @@ hclust <- function(d, method = "complete", members = NULL) {
                 id - n
             }
         }
+        # GNU's hcass2 orientation exactly: leaves precede clusters in
+        # mixed merges, smaller steps first among cluster pairs, smaller
+        # observation numbers first among leaf pairs.
+        is_leaf <- function(id) length(clusters[[id]]) == 1 && id <= n
+        if (!is_leaf(a) && is_leaf(b)) { tmp <- a; a <- b; b <- tmp
+        } else if (!is_leaf(a) && !is_leaf(b) && (a - n) > (b - n)) { tmp <- a; a <- b; b <- tmp
+        } else if (is_leaf(a) && is_leaf(b) && clusters[[a]][1] > clusters[[b]][1]) { tmp <- a; a <- b; b <- tmp }
         ea <- encode(a); eb <- encode(b)
-        # GNU arranges children by the minimum leaf index within each
-        # subtree exactly as the chain scan emits them.
-        if (min(clusters[[a]]) > min(clusters[[b]])) { tmp <- ea; ea <- eb; eb <- tmp }
         merge[step, 1] <- ea
         merge[step, 2] <- eb
         height[step] <- best
@@ -1118,7 +1122,20 @@ hclust <- function(d, method = "complete", members = NULL) {
         live <- live[-c(bi, bj)]
         live <- c(live, nid)
     }
-    structure(list(merge = merge, height = height, order = seq_len(n),
+    # GNU's hcass2 traversal exactly: the root pair expands recursively,
+    # each cluster reference replaced in place by its pair exactly as the
+    # dendrogram arrangement descends.
+    ord <- c(merge[n - 1, 1], merge[n - 1, 2])
+    for (i in rev(seq_len(n - 2))) {
+        pos <- which(ord == i)[1]
+        if (!is.na(pos)) {
+            before <- if (pos > 1) ord[1:(pos - 1)] else integer(0)
+            after <- if (pos < length(ord)) ord[(pos + 1):length(ord)] else integer(0)
+            ord <- c(before, merge[i, 1], merge[i, 2], after)
+        }
+    }
+    ord <- as.integer(-ord)
+    structure(list(merge = merge, height = height, order = ord,
                    labels = seq_len(n), method = method,
                    call = quote(hclust()), dist.method = "euclidean"),
               class = "hclust")
@@ -1177,7 +1194,6 @@ order.dendrogram <- function(x) {
 
 # GNU's reorder.dendrogram exactly — at every node the children arrange
 # ascending by the aggregated member weights, sum by default.
-reorder <- function(x, wts, ...) UseMethod("reorder")
 reorder.dendrogram <- function(x, wts, agglo.FUN = sum, ...) {
     rec <- function(node) {
         if (is.leaf(node)) {
@@ -6408,7 +6424,9 @@ loadings <- function(x, ...) {
 
 # GNU's reorder exactly — the factor arrangement orders levels by the
 # aggregate score exactly as the mean-lattice arranges.
-reorder <- function(x, X, FUN = mean, ...) UseMethod("reorder")
+# GNU's canonical reorder arrangement exactly — one generic, the dots
+# forwarding arguments to every method exactly as they arrived.
+reorder <- function(x, ...) UseMethod("reorder")
 reorder.factor <- function(x, X, FUN = mean, ...) {
     scores <- tapply(X, x, FUN)
     lev <- levels(x)
