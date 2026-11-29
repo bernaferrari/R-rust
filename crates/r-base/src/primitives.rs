@@ -23190,8 +23190,10 @@ pub fn pminmax_primitive(
     } else {
         Vec::new()
     };
+    // GNU's empty-input lattice exactly — any zero-length column yields the
+    // empty result rather than recycling the others.
     let len = columns.iter().map(|c| c.len()).max().unwrap_or(0);
-    if len == 0 {
+    if len == 0 || columns.iter().any(|c| c.is_empty()) {
         return Ok(heap.alloc(RObject::Real(Vec::new())));
     }
     if all_int {
