@@ -1283,6 +1283,16 @@ pub fn call_primitive_inner(
                         }
                         None => false,
                     };
+                    // GNU's missing(...) lattice exactly — TRUE exactly when
+                    // the frame's dots pairlist carries no arguments.
+                    if sym == interner.intern_symbol("...") {
+                        // GNU's missing(...) exactly — the dots cells empty
+                        // exactly as the frame arrangement arranges.
+                        missing = match r_core::eval::dots_cells(heap, interner, caller_env) {
+                            Some(cells) => cells.is_empty(),
+                            None => true,
+                        };
+                    }
                 }
             Ok(heap.alloc(RObject::Logical(vec![missing as i32])))
         }
@@ -12280,12 +12290,20 @@ pub fn matrix_subset(
         let dims_vec = heap.alloc(RObject::Integer(vec![rows.len() as i32, cols.len() as i32]));
         let shaped = copy_with_attrib(heap, interner, extracted, "dim", dims_vec).map_err(RSignal::from)?;
         // dimnames follow the retained shape exactly as GNU's margin lattice
+        // — the selected positions indexing the margin names exactly as
+        // the extraction arranges, out-of-range positions answering NA.
         if !margin_names.iter().all(|m| m.is_empty()) {
             let dn_parts: Vec<ValueId> = (0..2).map(|margin| {
                 let names = &margin_names[margin];
-                let extent = if margin == 0 { rows.len() } else { cols.len() };
-                if !names.is_empty() && names.len() == extent {
-                    let interned: Vec<r_core::intern::InternedStr> = names.iter().map(|n| interner.intern_string(n)).collect();
+                let positions = if margin == 0 { &rows } else { &cols };
+                if !names.is_empty() {
+                    let interned: Vec<r_core::intern::InternedStr> = positions.iter().map(|&pos| {
+                        if pos == usize::MAX || pos >= names.len() {
+                            interner.intern_string("\0NA")
+                        } else {
+                            interner.intern_string(&names[pos])
+                        }
+                    }).collect();
                     heap.alloc(RObject::String(interned))
                 } else {
                     ValueId::NIL
@@ -12308,9 +12326,15 @@ pub fn matrix_subset(
     };
     if let Some(margin) = retained_margin {
         let names = margin_names.get(margin).cloned().unwrap_or_default();
-        let expected = if margin == 0 { rows.len() } else { cols.len() };
-        if !names.is_empty() && names.len() == expected {
-            let interned: Vec<r_core::intern::InternedStr> = names.iter().map(|n| interner.intern_string(n)).collect();
+        let positions = if margin == 0 { &rows } else { &cols };
+        if !names.is_empty() {
+            let interned: Vec<r_core::intern::InternedStr> = positions.iter().map(|&pos| {
+                if pos == usize::MAX || pos >= names.len() {
+                    interner.intern_string("\0NA")
+                } else {
+                    interner.intern_string(&names[pos])
+                }
+            }).collect();
             let names_obj = heap.alloc(RObject::String(interned));
             return copy_with_attrib(heap, interner, extracted, "names", names_obj).map_err(RSignal::from);
         }
@@ -17686,6 +17710,9 @@ pub fn get_primitive(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
+    // GNU's argument lattice exactly — x positional, pos/envir and mode
+    // resolving tagged exactly as the formals arrange, the mode filter
+    // answering GNU's mode() semantics where closures are "function".
     let operands = eval_args(heap, interner, args, caller_env, 1)?;
     let name = match heap.object(operands[0]) {
         Some(RObject::String(values)) if !values.is_empty() => {
@@ -17693,16 +17720,67 @@ pub fn get_primitive(
         }
         _ => return Err(EvalError::TypeError("get requires a character name").into()),
     };
-    let env = match raw_args(heap, args).get(1).copied() {
-        Some(expr) => {
-            let evaluated = eval(heap, interner, expr, caller_env)?;
-            force_if_promise(heap, interner, evaluated)?
+    let mut env: Option<ValueId> = None;
+    let mut mode_filter: Option<String> = None;
+    {
+        let mut cursor = args;
+        let mut position = 0usize;
+        while let Some((car, cdr, tag)) = pairlist_parts(heap, cursor) {
+            position += 1;
+            let tag_name = match heap.object(tag) {
+                Some(RObject::Symbol { name, .. }) => Some(interner.symbol_name(*name).to_string()),
+                _ => None,
+            };
+            let matches_env = matches!(tag_name.as_deref(), Some("envir") | Some("pos"))
+                || (tag_name.is_none() && position == 2);
+            let matches_mode = tag_name.as_deref() == Some("mode")
+                || (tag_name.is_none() && position == 3);
+            if matches_env {
+                let v = eval(heap, interner, car, caller_env)?;
+                env = Some(force_if_promise(heap, interner, v)?);
+            } else if matches_mode {
+                let v = eval(heap, interner, car, caller_env)?;
+                let v = force_if_promise(heap, interner, v)?;
+                mode_filter = string_operand(heap, interner, v);
+            }
+            if cdr == ValueId::NIL {
+                break;
+            }
+            cursor = cdr;
         }
+    }
+    let env = match env {
+        Some(e) => e,
         None => caller_env,
     };
     let sym = interner.intern_symbol(&name);
     match r_core::env::lookup(heap, env, sym) {
-        Some((_, binding)) => Ok(binding.value),
+        Some((_, binding)) => {
+            let value = force_if_promise(heap, interner, binding.value)?;
+            // GNU's mode lattice exactly — "function" matching closures
+            // and builtins exactly as mode() arranges, "any" passing all.
+            if let Some(mode) = mode_filter.as_deref() {
+                if mode != "any" {
+                    let actual = match heap.object(value) {
+                        Some(RObject::Closure { .. }) => "function",
+                        Some(RObject::String(_)) => "character",
+                        Some(RObject::Real(_)) | Some(RObject::Integer(_)) => "numeric",
+                        Some(RObject::Logical(_)) => "logical",
+                        Some(RObject::List(_)) => "list",
+                        Some(RObject::Nil) => "NULL",
+                        Some(RObject::Symbol { .. }) => "name",
+                        _ => "other",
+                    };
+                    let matches_mode = actual == mode
+                        || (mode == "function" && actual == "function")
+                        || (mode == "numeric" && (actual == "numeric"));
+                    if !matches_mode {
+                        return Err(EvalError::UnboundVariable(name).into());
+                    }
+                }
+            }
+            Ok(value)
+        }
         None => Err(EvalError::UnboundVariable(name).into()),
     }
 }

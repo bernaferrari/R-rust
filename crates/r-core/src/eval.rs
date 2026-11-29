@@ -361,8 +361,14 @@ fn call(
         }
         _ => false,
     };
+    // missing(...) inspects the dots symbol itself exactly as GNU's special
+    // primitive arrangement — the splice never consumes it.
+    let missing_callee = match heap.object(callee) {
+        Some(RObject::Primitive(id)) => id.0 == crate::primitive_ids::MISSING_FN,
+        _ => false,
+    };
     let dots_sym = interner.intern_symbol("...");
-    let needs_splice = !literal_name_callee && {
+    let needs_splice = !literal_name_callee && !missing_callee && {
         let mut cursor = args;
         let mut found = false;
         for _ in 0..MAX_LIST_LENGTH {
