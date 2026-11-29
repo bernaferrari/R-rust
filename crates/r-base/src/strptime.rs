@@ -316,7 +316,7 @@ const NA_F: f64 = f64::from_bits(r_core::object::NA_REAL_BITS);
 /// Reconcile one row exactly as GNU's post-scan logic arranges: range
 /// validation, %j filling, week reconciliation, weekday/day-of-year
 /// derivation, and the zone-offset conversion.
-pub fn reconcile(raw: &Raw) -> Broken {
+fn reconcile(raw: &Raw, today: i64) -> Broken {
     let mut invalid = Broken {
         sec: NA_F, min: NA_I, hour: NA_I, mday: NA_I, mon: NA_I, year: NA_I,
         wday: NA_I, yday: NA_I, isdst: NA_I, gmtoff: NA_F, valid: false, has_date: false,
@@ -394,17 +394,7 @@ pub fn reconcile(raw: &Raw) -> Broken {
     let has_time = raw.hour.is_some() || raw.min.is_some() || raw.sec.is_some() || raw.hour12.is_some();
     if year.is_none() && mon.is_none() && mday.is_none() && raw.yday.is_none()
         && raw.week_u.is_none() && raw.week_w.is_none() && has_time {
-        // The fill reads the local zone exactly as glibc's localtime
-        // initialization arranges — the session zone lattice carrying
-        // the offset exactly as R's tzset arranges.
-        let zone = session_zone();
-        let offset = tz_offset_seconds(&zone) as i64;
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_secs() as i64)
-            .unwrap_or(0);
-        let days = (now + offset).div_euclid(86400);
-        let (cy, cm, cd) = r_core::civil::civil_from_days(days);
+        let (cy, cm, cd) = r_core::civil::civil_from_days(today);
         year = Some(cy);
         mon = Some(cm as i64);
         mday = Some(cd as i64);
@@ -495,26 +485,12 @@ pub fn reconcile(raw: &Raw) -> Broken {
 /// UTC and its spellings reading zero exactly as the tz database
 /// arranges. Unknown zones read zero — the UTC fallback GNU documents
 /// for unresolvable names.
-thread_local! {
-    /// The session zone exactly as R's tzset lattice arranges — the
-    /// primitives sync it from the environment registry exactly as
-    /// Sys.setenv arranges.
-    static SESSION_ZONE: std::cell::RefCell<String> = std::cell::RefCell::new(String::new());
-}
-
-pub fn set_session_zone(zone: &str) {
-    SESSION_ZONE.with(|z| *z.borrow_mut() = zone.to_string());
-}
-
-pub fn session_zone() -> String {
-    SESSION_ZONE.with(|z| {
-        let v = z.borrow().clone();
-        if v.is_empty() {
-            std::env::var("TZ").unwrap_or_default()
-        } else {
-            v
-        }
-    })
+pub fn session_zone(heap: &Heap) -> String {
+    match heap.env_vars.get("TZ") {
+        Some(Some(zone)) => zone.clone(),
+        Some(None) => String::new(),
+        None => std::env::var("TZ").unwrap_or_default(),
+    }
 }
 
 /// The nth weekday of a month exactly as the civil lattice arranges —
@@ -726,12 +702,36 @@ let list = r_core::prim::copy_with_attrib(heap, interner, list, "tzone", tzone_o
 
 /// Parse a vector of inputs exactly as the primitive arranges — format
 /// recycled across rows, unparseable rows NA.
-pub fn strptime_rows(inputs: &[String], formats: &[String]) -> Vec<Broken> {
+pub fn strptime_rows(inputs: &[String], formats: &[String], zone: &str) -> Vec<Broken> {
+    let now = web_time::SystemTime::now()
+        .duration_since(web_time::UNIX_EPOCH)
+        .map(|d| d.as_secs_f64())
+        .unwrap_or_default();
+    let today = ((now + tz_offset_at(zone, now)) / 86400.).floor() as i64;
     inputs.iter().enumerate().map(|(i, text)| {
         let fmt = &formats[i % formats.len()];
         match scan(text, fmt) {
-            Some(raw) => reconcile(&raw),
-            None => reconcile(&Raw::default()),
+            Some(raw) => reconcile(&raw, today),
+            None => reconcile(&Raw::default(), today),
         }
     }).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clock_only_uses_civil_day() {
+        let raw = scan("13:45:30", "%H:%M:%S").expect("clock scan");
+        for (y, m, d) in [(2024, 12, 31), (2025, 1, 1)] {
+            let today = r_core::civil::days_from_civil(y, m, d);
+            let broken = reconcile(&raw, today);
+            assert!(broken.valid);
+            assert_eq!(broken.year, y - 1900);
+            assert_eq!(broken.mon, m as i64 - 1);
+            assert_eq!(broken.mday, d as i64);
+            assert_eq!(broken.hour, 13);
+        }
+    }
 }

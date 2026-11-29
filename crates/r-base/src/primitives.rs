@@ -637,9 +637,6 @@ pub fn call_primitive_inner(
                 let mut ok = 0i32;
                 if let (Some(n), Some(val)) = (name, string_operand(heap, interner, v)) {
                     if !n.is_empty() && !n.contains('=') {
-                        if n == "TZ" {
-                            crate::strptime::set_session_zone(&val);
-                        }
                         heap.env_vars.insert(n, Some(val));
                         ok = 1;
                     }
@@ -2003,11 +2000,7 @@ pub fn call_primitive_inner(
                 .duration_since(web_time::UNIX_EPOCH)
                 .map(|d| d.as_secs() as f64)
                 .unwrap_or(0.0);
-            let zone = match heap.env_vars.get("TZ") {
-                Some(Some(v)) => v.clone(),
-                _ => std::env::var("TZ").unwrap_or_default(),
-            };
-            let offset = crate::strptime::tz_offset_seconds(&zone);
+            let offset = crate::strptime::tz_offset_at(&crate::strptime::session_zone(heap), secs);
             let days = ((secs + offset) / 86400.0).floor();
             let result = heap.alloc(RObject::Real(vec![days]));
             let class_obj = heap.alloc(RObject::String(vec![interner.intern_string("Date")]));
@@ -23015,14 +23008,14 @@ pub fn strptime_primitive(
     // The empty tz reads the TZ environment exactly as GNU arranges,
     // unset answering UTC in the pinned batch world.
     let zone = if zone.is_empty() {
-        match std::env::var("TZ") {
-            Ok(v) if !v.is_empty() => v,
+        match crate::strptime::session_zone(heap) {
+            v if !v.is_empty() => v,
             _ => "UTC".to_string(),
         }
     } else {
         zone
     };
-    let rows = crate::strptime::strptime_rows(&inputs, &formats);
+    let rows = crate::strptime::strptime_rows(&inputs, &formats, &zone);
     Ok(crate::strptime::assemble(heap, interner, &rows, &zone))
 }
 
@@ -23100,7 +23093,7 @@ pub fn as_posixlt_primitive(
         }
     }
     if zone.is_empty() {
-        zone = match crate::strptime::session_zone() {
+        zone = match crate::strptime::session_zone(heap) {
             v if !v.is_empty() => v,
             _ => "UTC".to_string(),
         };
@@ -23110,14 +23103,14 @@ pub fn as_posixlt_primitive(
             let inputs = string_vec(heap, interner, operands[0]);
             // GNU's format detection exactly as the character method arranges:
             // datetime first, date-only second.
-            let mut rows = crate::strptime::strptime_rows(&inputs, &vec!["%Y-%m-%d %H:%M:%S".to_string()]);
+            let mut rows = crate::strptime::strptime_rows(&inputs, &vec!["%Y-%m-%d %H:%M:%S".to_string()], &zone);
             let mut any = rows.iter().any(|r| r.valid);
             if !any {
-                rows = crate::strptime::strptime_rows(&inputs, &vec!["%Y-%m-%d".to_string()]);
+                rows = crate::strptime::strptime_rows(&inputs, &vec!["%Y-%m-%d".to_string()], &zone);
                 any = rows.iter().any(|r| r.valid);
             }
             if !any {
-                rows = crate::strptime::strptime_rows(&inputs, &vec!["%Y/%m/%d %H:%M:%S".to_string()]);
+                rows = crate::strptime::strptime_rows(&inputs, &vec!["%Y/%m/%d %H:%M:%S".to_string()], &zone);
             }
             // The non-finite literals parse verbatim exactly as the
             // round-trip lattice arranges — Inf, -Inf and NaN reading

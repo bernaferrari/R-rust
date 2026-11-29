@@ -11626,8 +11626,14 @@ cut.Date <- function(x, breaks, start.on.monday = TRUE, ...) {
 
 ## GNU's Date conversion methods exactly — epoch seconds flooring to
 ## days exactly as the arrangements arrange.
-as.Date.POSIXct <- function(x, tz = "", ...) {
-    structure(floor(as.numeric(x) / 86400), class = "Date")
+as.Date.POSIXct <- function(x, tz = "UTC", ...) {
+    if (tz %in% c("UTC", "GMT", "Etc/UTC", "Etc/GMT", "UTC0", "UTC+0", "UTC-0", "GMT0", "GMT+0", "GMT-0")) {
+        return(structure(floor(as.numeric(x) / 86400), class = "Date"))
+    }
+    if (!nzchar(tz)) tz <- Sys.getenv("TZ", unset = "UTC")
+    out <- as.Date(format(x, "%Y-%m-%d", tz = tz))
+    names(out) <- names(x)
+    out
 }
 as.Date.POSIXlt <- function(x, ...) {
     lt <- as.POSIXlt(x)
