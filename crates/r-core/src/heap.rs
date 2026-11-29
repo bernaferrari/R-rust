@@ -17,6 +17,9 @@ pub struct ContextFrame {
     /// calling environment — parent.frame() answers from this, not the
     /// parent closure's own execution frame.
     pub callenv: ValueId,
+    /// Actual argument promises in caller order with original tags for
+    /// S3 rematching.
+    pub supplied: ValueId,
 }
 
 

@@ -11852,17 +11852,9 @@ pub fn colon_primitive(
 /// out-of-range positive indices and NA indices yield NA elements.
 /// Negative indices exclude. Logical indices recycle across the vector.
 /// Zero indices drop out. Real indices truncate toward zero, exactly GNU.
-/// GNU's `[` internal genericity exactly — a classed source object
-/// resolving a `[.class` method in the caller lattice dispatches the
-/// extraction through the method exactly as the internal generic
-/// arranges. Arguments evaluate in the caller frame; the method receives
-/// them in order exactly as the call arranges. Returns None while no
-/// method resolves or the source carries no class.
-/// Evaluate the subscripted object exactly once — the rebuilt argument
-/// chain carries it as a pre-forced promise so the dispatch probe, the
-/// method invocation and the default extraction all share the one
-/// evaluation exactly as GNU's single-evaluation discipline arranges,
-/// tags, missing subscripts and laziness riding the chain untouched.
+/// The pre-forced promise caches the object's single evaluation so the
+/// dispatch probe, method invocation and fallback extraction never
+/// re-evaluate it.
 fn prepare_extraction(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
@@ -25771,6 +25763,19 @@ pub fn s3_apply(
             tag: ValueId::NIL,
         });
     }
+    s3_apply_args(heap, interner, method, arg_node, caller_env)
+}
+
+/// Invoke a resolved S3 method over an already-arranged argument lattice —
+/// closures applying through the shared invocation path, primitives
+/// dispatching directly, everything else rejecting as not callable.
+fn s3_apply_args(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    method: ValueId,
+    arg_node: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
     match heap.object(method).cloned() {
         Some(RObject::Closure { formals, body, env }) => {
             let applied = r_core::eval::apply_closure_public(heap, interner, formals, body, env, arg_node, caller_env)?;
@@ -25880,7 +25885,16 @@ pub fn usemethod_primitive(
                 Vec::new()
             };
             heap.s3_dispatch.push((generic.clone(), object, remaining));
-            let result = s3_apply(heap, interner, method, object, caller_env);
+            // GNU's rematching exactly — the method re-matches the
+            // caller's original arguments with their tags and order
+            // preserved, the generic's frame locals and re-matched
+            // positions never leaking into the method exactly as the
+            // supplied lattice arranges.
+            let supplied = heap.contexts.iter().rev().find(|ctx| ctx.frame == caller_env).map(|ctx| ctx.supplied);
+            let result = match supplied {
+                Some(arg_node) => s3_apply_args(heap, interner, method, arg_node, caller_env),
+                None => s3_apply(heap, interner, method, object, caller_env),
+            };
             heap.s3_dispatch.pop();
             return result;
         }

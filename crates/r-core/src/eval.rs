@@ -543,7 +543,7 @@ fn apply_closure(
     // GNU's frame arrangement binds every formal in declaration order
     // regardless of how it was matched — the order key follows the
     // formal position so UseMethod's first-formal read answers correctly.
-    let mut ordered: Vec<(usize, SymId, ValueId, bool)> = Vec::new();
+    let mut ordered: Vec<(usize, SymId, ValueId, Option<usize>)> = Vec::new();
     for (fpos, (sym, default)) in pre_formals.iter().enumerate() {
         let named = arg_list
             .iter()
@@ -552,7 +552,7 @@ fn apply_closure(
             .map(|(index, (_, expr))| (index, expr));
         if let Some((index, expr)) = named {
             used_args[index] = true;
-            ordered.push((fpos, *sym, *expr, true));
+            ordered.push((fpos, *sym, *expr, Some(index)));
         } else {
             pre_unmatched.push((fpos, *sym, *default));
         }
@@ -566,7 +566,7 @@ fn apply_closure(
             .map(|(index, (_, expr))| (index, expr));
         if let Some((index, expr)) = named {
             used_args[index] = true;
-            ordered.push((fpos, *sym, *expr, true));
+            ordered.push((fpos, *sym, *expr, Some(index)));
         } else {
             remaining.push((fpos, *sym, *default));
         }
@@ -583,7 +583,7 @@ fn apply_closure(
     for (fpos, sym, default) in pre_unmatched {
         if let Some((index, expr)) = positional.next() {
             used_args[index] = true;
-            ordered.push((fpos, sym, expr, true));
+            ordered.push((fpos, sym, expr, Some(index)));
         } else {
             remaining.push((fpos, sym, default));
         }
@@ -591,7 +591,7 @@ fn apply_closure(
     // merge supplied and defaulted formals in declaration order exactly
     // as GNU's frame arranges
     for (fpos, sym, default) in &remaining {
-        ordered.push((*fpos, *sym, *default, false));
+        ordered.push((*fpos, *sym, *default, None));
     }
     ordered.sort_by_key(|(fpos, _, _, _)| *fpos);
     let _ = bindings;
@@ -607,7 +607,13 @@ fn apply_closure(
             .enumerate()
             .filter(|(index, _)| !used_args[*index])
             .map(|(_, (name, expr))| {
-                let deparsed = crate::print::deparse(heap, interner, *expr);
+                // Forwarded promises deparse through their underlying
+                // syntax exactly as GNU's error rendering arranges.
+                let mut syntax = *expr;
+                while let Some(RObject::Promise { expr: inner, .. }) = heap.object(syntax) {
+                    syntax = *inner;
+                }
+                let deparsed = crate::print::deparse(heap, interner, syntax);
                 match name {
                     Some(sym) => format!("{} = {}", interner.symbol_name(*sym), deparsed),
                     None => deparsed,
@@ -617,17 +623,48 @@ fn apply_closure(
         if !leftover.is_empty() {
             let word = if leftover.len() == 1 { "unused argument" } else { "unused arguments" };
             let message = format!("{} ({})", word, leftover.join(", "));
-            return Err(RSignal::Error(EvalError::TypeError(Box::leak(message.into_boxed_str()))));
+            return Err(RSignal::Error(EvalError::Condition(message)));
         }
     }
 
+    // The invocation's promises exactly once per supplied argument —
+    // already-promised cells ride through untouched so forwarding chains
+    // never re-evaluate, the same promise serving the binding, the dots
+    // capture and the S3 supplied lattice exactly as GNU's single
+    // evaluation discipline arranges.
+    let promises: Vec<ValueId> = arg_list
+        .iter()
+        .map(|(_, expr)| {
+            if *expr == ValueId::MISSING {
+                ValueId::MISSING
+            } else if matches!(heap.object(*expr), Some(RObject::Promise { .. })) {
+                *expr
+            } else {
+                new_promise(heap, *expr, caller_env)
+            }
+        })
+        .collect();
     // Bind everything: supplied arguments become promises in the caller's
     // environment; defaults become promises in the application frame (GNU
     // evaluates defaults in the closure's own frame).
-    for (_, sym, expr, supplied) in ordered {
-        if supplied {
-            let promise = new_promise(heap, expr, caller_env);
-            env::define(heap, frame, sym, promise).map_err(|_| RSignal::Error(EvalError::UnsupportedForm("frame define")))?;
+    for (fpos, sym, expr, supplied) in ordered {
+        if let Some(index) = supplied {
+            let promise = promises[index];
+            if promise != ValueId::MISSING {
+                env::define(heap, frame, sym, promise).map_err(|_| RSignal::Error(EvalError::UnsupportedForm("frame define")))?;
+                continue;
+            }
+            // A supplied-but-missing argument leaves the formal missing
+            // exactly as GNU — the formal's own default binds through the
+            // missing path, missing() answering TRUE.
+            heap.missing_formals.insert((frame, sym));
+            let default = formal_list[fpos].1;
+            let binding = if default == ValueId::MISSING {
+                ValueId::MISSING
+            } else {
+                new_promise(heap, default, frame)
+            };
+            env::define(heap, frame, sym, binding).map_err(|_| RSignal::Error(EvalError::UnsupportedForm("frame define")))?;
         } else {
             // GNU's exact distinction: only the missing sentinel marks a
             // defaultless formal — the NULL literal is a genuine default
@@ -657,8 +694,8 @@ fn apply_closure(
             .filter(|(index, _)| !used_args[*index])
             .map(|(index, (name, expr))| (index, *name, *expr))
             .collect();
-        for (_, name, expr) in cells.iter().rev() {
-            let promise = new_promise(heap, *expr, caller_env);
+        for (index, name, _) in cells.iter().rev() {
+            let promise = promises[*index];
             let tag = match name {
                 Some(sym) => heap.alloc(RObject::Symbol { name: *sym, value: ValueId::NIL, internal: ValueId::NIL }),
                 None => ValueId::NIL,
@@ -668,6 +705,20 @@ fn apply_closure(
         env::define(heap, frame, dots_sym, dots).map_err(|_| RSignal::Error(EvalError::UnsupportedForm("dots define")))?;
     }
 
+    // The supplied lattice exactly as GNU's rematching arrangement —
+    // original tags and caller order over the invocation's own promises,
+    // UseMethod forwarding these rather than the generic's frame.
+    let mut supplied = ValueId::NIL;
+    let cells = collect_pairlist(heap, args);
+    if !cells.is_empty() {
+        for ((_, tag), promise) in cells.iter().zip(promises.iter()).rev() {
+            supplied = heap.alloc(RObject::Pairlist {
+                car: *promise,
+                cdr: supplied,
+                tag: *tag,
+            });
+        }
+    }
     // The context entry GNU's sys.* family reads — pushed for the body
     // evaluation exactly as GNU's context stack, popped on every exit.
     heap.contexts.push(ContextFrame {
@@ -676,6 +727,7 @@ fn apply_closure(
         closure: closure_id,
         nargs: arg_list.len(),
         callenv: caller_env,
+        supplied,
     });
     // The closure boundary absorbs a `return` signal — exactly one frame
     // of unwinding — while break/next/errors propagate outward.

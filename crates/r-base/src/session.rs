@@ -760,3 +760,27 @@ pub fn sync_dot_options(heap: &mut Heap, interner: &mut SymbolInterner) {
         let _ = env::define(heap, base, sym, named);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::Session;
+
+    /// GNU's UseMethod rematching exactly — the method re-matches the
+    /// caller's original arguments in supplied order with original tags,
+    /// the generic's locals never leaking and every argument evaluating
+    /// exactly once through the shared promise lattice.
+    #[test]
+    fn usemethod_forwards_supplied_arguments_exactly() {
+        let mut session = Session::new();
+        let script = r#"
+g <- function(x, b=5, k=2, ...) { unused_local <- 17; UseMethod('g') }
+g.foo <- function(object,b=10,k=11,...) c(b,k,length(list(...)))
+i<-0L
+f<-function(){i<<-i+1L; structure(1,class='foo')}
+stopifnot(identical(as.numeric(g(f(),k=4)),c(10,4,0)),i==1L,identical(as.numeric(g(f(),6,9,z=1)),c(6,9,1)),i==2L)
+`[.foo` <- function(x,i,...) 7
+stopifnot(f()[stop('unused')] == 7, i==3L)
+"#;
+        session.eval_script(script).expect("supplied forwarding regression");
+    }
+}
