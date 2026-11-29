@@ -6590,10 +6590,29 @@ pub fn call_primitive_inner(
             let x = operands[0];
             let fun = operands[1];
             let template = operands[2];
+            // GNU's variadic forwarding exactly — every argument past the
+            // template rides into each application with its tag preserved.
+            let mut extras: Vec<(ValueId, ValueId)> = Vec::new();
+            {
+                let mut cursor = args;
+                let mut position = 0usize;
+                while let Some((car, cdr, tag)) = pairlist_parts(heap, cursor) {
+                    position += 1;
+                    if position > 3 {
+                        let v = eval(heap, interner, car, caller_env)?;
+                        let v = force_if_promise(heap, interner, v)?;
+                        extras.push((v, tag));
+                    }
+                    if cdr == ValueId::NIL {
+                        break;
+                    }
+                    cursor = cdr;
+                }
+            }
             let elements = apply_sequence_elements(heap, interner, x)?;
             let mut results: Vec<ValueId> = Vec::with_capacity(elements.len());
             for element in elements {
-                let applied = apply_fun_to(heap, interner, fun, element, caller_env)?;
+                let applied = apply_fun_to_extra(heap, interner, fun, element, &extras, caller_env)?;
                 results.push(applied);
             }
             let first_of = |heap: &Heap, v: ValueId| -> (f64, Option<r_core::intern::InternedStr>) {
@@ -16895,6 +16914,71 @@ pub fn apply_fun_to(
     }
 }
 
+/// Variadic application exactly as GNU's apply family arranges — the
+/// element riding first with every forwarded argument appended in order,
+/// tags preserved so named formals match.
+pub fn apply_fun_to_extra(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    fun: ValueId,
+    arg: ValueId,
+    extras: &[(ValueId, ValueId)],
+    caller_env: ValueId,
+) -> EvalResult {
+    let forced = heap.alloc(RObject::Promise {
+        expr: arg,
+        env: caller_env,
+        value: arg,
+    });
+    let mut arg_node = heap.alloc(RObject::Pairlist {
+        car: forced,
+        cdr: ValueId::NIL,
+        tag: ValueId::NIL,
+    });
+    for (value, tag) in extras {
+        let forced_extra = heap.alloc(RObject::Promise {
+            expr: *value,
+            env: caller_env,
+            value: *value,
+        });
+        let node = heap.alloc(RObject::Pairlist {
+            car: forced_extra,
+            cdr: ValueId::NIL,
+            tag: *tag,
+        });
+        // append at the end of the chain
+        let mut cursor = arg_node;
+        loop {
+            let cdr = match heap.object(cursor) {
+                Some(RObject::Pairlist { cdr, .. }) => *cdr,
+                _ => break,
+            };
+            if cdr == ValueId::NIL {
+                break;
+            }
+            cursor = cdr;
+        }
+        heap.object_mut(cursor).map(|obj| {
+            if let RObject::Pairlist { cdr, .. } = obj {
+                *cdr = node;
+            }
+        });
+        let _ = arg_node;
+    }
+    match heap.object(fun).cloned() {
+        Some(RObject::Closure { formals, body, env }) => {
+            let applied = r_core::eval::apply_closure_public(
+                heap, interner, formals, body, env, arg_node, caller_env,
+            )?;
+            force_if_promise(heap, interner, applied)
+        }
+        Some(RObject::Primitive(builtin)) => {
+            call_primitive(heap, interner, builtin, arg_node, caller_env)
+        }
+        _ => Err(EvalError::NotCallable.into()),
+    }
+}
+
 /// `factor(x)`: character input recodes to integer positions into the
 /// sorted unique levels — GNU's integer-codes-plus-labels object shape with
 /// class and levels attributes exactly.
@@ -20762,21 +20846,51 @@ pub fn startsendswith_primitive(
     caller_env: ValueId,
 ) -> EvalResult {
     let operands = eval_args(heap, interner, args, caller_env, 2)?;
+    // GNU's type validation exactly — both operands must be character,
+    // anything else the non-character error.
+    let x_is_char = matches!(heap.object(operands[0]), Some(RObject::String(_)));
+    let a_is_char = matches!(heap.object(operands[1]), Some(RObject::String(_)));
+    if !x_is_char || !a_is_char {
+        return Err(EvalError::Condition("non-character object(s)".to_string()).into());
+    }
+    // GNU's bytes barrier exactly — bytes-encoded elements cannot
+    // translate into the comparison.
+    for operand in operands.iter().take(2) {
+        if let Some(ev) = get_attrib(heap, interner, *operand, "encoding") {
+            let encs = string_vec(heap, interner, ev);
+            if encs.iter().any(|e| e == "bytes") {
+                return Err(EvalError::Condition("translating strings with \"bytes\" encoding is not allowed".to_string()).into());
+            }
+        }
+    }
     let xs = strings_of_value(heap, interner, operands[0]).map_err(RSignal::from)?;
-    let probe = match heap.object(operands[1]) {
-        Some(RObject::String(vals)) if !vals.is_empty() => interner.string_text(vals[0]).to_string(),
-        _ => return Err(EvalError::TypeError("prefix must be character").into()),
+    let probes: Vec<String> = match heap.object(operands[1]) {
+        Some(RObject::String(vals)) => vals.iter().map(|v| interner.string_text(*v).to_string()).collect(),
+        _ => Vec::new(),
     };
+    // GNU's zero-length arrangement exactly — either side empty answers
+    // the empty logical rather than recycling nothing.
+    if xs.is_empty() || probes.is_empty() {
+        return Ok(heap.alloc(RObject::Logical(Vec::new())));
+    }
+    // GNU's recycling exactly — the affix recycles across the input.
+    let na_int = r_core::object::NA_INTEGER;
     let out: Vec<i32> = xs
         .iter()
-        .map(|v| {
+        .enumerate()
+        .map(|(i, v)| {
             let text = interner.string_text(*v);
-            let hit = if text == "\0NA" {
-                false
-            } else if op == STARTSWITH {
-                text.starts_with(probe.as_str())
+            let probe = match probes.get(i % probes.len().max(1)) {
+                Some(p) => p.as_str(),
+                None => "",
+            };
+            if text == "\0NA" || probe == "\0NA" {
+                return na_int;
+            }
+            let hit = if op == STARTSWITH {
+                text.starts_with(probe)
             } else {
-                text.ends_with(probe.as_str())
+                text.ends_with(probe)
             };
             if hit { 1 } else { 0 }
         })
@@ -23555,20 +23669,94 @@ pub fn regexec_primitive(
     let operands = eval_args(heap, interner, args, caller_env, 2)?;
     let pattern = string_operand(heap, interner, operands[0])
         .ok_or(EvalError::TypeError("regexec pattern must be character"))?;
+    let use_bytes_flag0 = has_true_tag(heap, interner, args, caller_env, "useBytes");
     let texts = string_vec(heap, interner, operands[1]);
+    // GNU's internal arrangement exactly — byte matching engages whenever
+    // the flag sets or every input is pure ASCII, the attribute reporting
+    // the effective arrangement rather than the flag.
+    let all_ascii = pattern.is_ascii() && texts.iter().all(|t| t.is_ascii());
+    let use_bytes_flag = use_bytes_flag0 || all_ascii;
+    let compiled = fancy_regex::Regex::new(&pattern).ok();
     let mut entries: Vec<ValueId> = Vec::new();
     for text in &texts {
-        let (pos, len) = match r_core::regex::regex_search(&pattern, text) {
-            Some((start, end)) => (start as i32 + 1, (end - start) as i32),
-            None => (-1, -1),
+        // GNU's arrangement exactly — capture groups riding the whole
+        // match through capture.start and capture.length, positions
+        // answering in the coordinate system useBytes selects.
+        // fancy-regex positions are byte offsets; the char conversion
+        // walks the prefix table element by element.
+        let chars: Vec<char> = text.chars().collect();
+        let mut byte_prefix: Vec<usize> = vec![0usize];
+        for ch in &chars {
+            byte_prefix.push(byte_prefix.last().unwrap() + ch.len_utf8());
+        }
+        // char index for a byte offset — the inverse direction.
+        let byte_to_char = |boff: usize| -> usize {
+            byte_prefix.iter().position(|b| *b >= boff).map(|p| if byte_prefix[p] == boff { p } else { p }).unwrap_or(chars.len())
         };
-        let use_bytes = heap.alloc(RObject::Logical(vec![1]));
+        let caps = compiled.as_ref().and_then(|re| re.captures(text).ok().flatten());
+        let group_count = caps.as_ref().map(|c| c.len().saturating_sub(1)).unwrap_or(0);
+        let convert = |byte_start: usize, byte_end: usize| -> (i32, i32) {
+            if use_bytes_flag {
+                (byte_start as i32 + 1, (byte_end - byte_start) as i32)
+            } else {
+                let cs = byte_to_char(byte_start);
+                let ce = byte_to_char(byte_end);
+                (cs as i32 + 1, (ce - cs) as i32)
+            }
+        };
+        let (pos, len, mut cap_starts, mut cap_lens) = match &caps {
+            Some(caps) => {
+                let whole = caps.get(0).map(|m| (m.start(), m.end())).unwrap_or((0, 0));
+                let (pos, len) = convert(whole.0, whole.1);
+                let mut cs: Vec<i32> = Vec::new();
+                let mut cl: Vec<i32> = Vec::new();
+                for g in 1..=group_count {
+                    match caps.get(g) {
+                        Some(m) => {
+                            let (gp, gl) = convert(m.start(), m.end());
+                            cs.push(gp);
+                            cl.push(gl);
+                        }
+                        None => {
+                            cs.push(r_core::object::NA_INTEGER);
+                            cl.push(r_core::object::NA_INTEGER);
+                        }
+                    }
+                }
+                (pos, len, cs, cl)
+            }
+            None => (-1, -1, Vec::new(), Vec::new()),
+        };
+        let _ = (&mut cap_starts, &mut cap_lens);
+        let use_bytes = heap.alloc(RObject::Logical(vec![if use_bytes_flag { 1 } else { 0 }]));
         let entry = heap.alloc(RObject::Integer(vec![pos]));
         let length_obj = heap.alloc(RObject::Integer(vec![len]));
         let entry = copy_with_attrib(heap, interner, entry, "match.length", length_obj).map_err(RSignal::from)?;
-        let index_type = heap.alloc(RObject::String(vec![interner.intern_string("chars")]));
+        // index.type answers the flag's coordinate system exactly as GNU,
+        // the effective byte arrangement never relabeling it.
+        let index_type = heap.alloc(RObject::String(vec![interner.intern_string(if use_bytes_flag0 { "bytes" } else { "chars" })]));
         let entry = copy_with_attrib(heap, interner, entry, "index.type", index_type).map_err(RSignal::from)?;
         let entry = copy_with_attrib(heap, interner, entry, "useBytes", use_bytes).map_err(RSignal::from)?;
+        let mut entry = entry;
+        if group_count > 0 {
+            let cs_obj = heap.alloc(RObject::Integer(cap_starts));
+            entry = copy_with_attrib(heap, interner, entry, "capture.start", cs_obj).map_err(RSignal::from)?;
+            let cl_obj = heap.alloc(RObject::Integer(cap_lens));
+            entry = copy_with_attrib(heap, interner, entry, "capture.length", cl_obj).map_err(RSignal::from)?;
+            // GNU's capture names exactly — the pattern's named groups
+            // riding for regmatches to name the extraction.
+            if let Some(re) = &compiled {
+                let names: Vec<String> = re
+                    .capture_names()
+                    .skip(1)
+                    .map(|n| n.unwrap_or("").to_string())
+                    .collect();
+                if names.iter().any(|n| !n.is_empty()) {
+                    let name_obj = heap.alloc(RObject::String(names.iter().map(|n| interner.intern_string(n)).collect()));
+                    entry = copy_with_attrib(heap, interner, entry, "capture.names", name_obj).map_err(RSignal::from)?;
+                }
+            }
+        }
         entries.push(entry);
     }
     Ok(heap.alloc(RObject::List(entries)))

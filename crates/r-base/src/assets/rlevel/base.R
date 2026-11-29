@@ -926,12 +926,76 @@ regmatches <- function(x, m, invert = FALSE) {
         out
     }
     if (is.list(m)) {
-        ## gregexpr arrangement — one position vector per element.
+        ## gregexpr/regexec arrangement — one position vector per element,
+        ## capture groups expanding the extraction when present.
         result <- vector("list", length(x))
         for (i in seq_along(x)) {
             pos <- as.vector(m[[i]])
             lens <- attr(m[[i]], "match.length")
-            result[[i]] <- extract_one(x[i], pos, lens, isTRUE(attr(m[[i]], "useBytes")))
+            ub <- isTRUE(attr(m[[i]], "useBytes"))
+            cap_start <- attr(m[[i]], "capture.start")
+            if (!is.null(cap_start) && pos[1] > 0) {
+                ## regexec arrangement exactly — the whole match first,
+                ## each capture group following in order.
+                cap_len <- attr(m[[i]], "capture.length")
+                all_pos <- c(pos[1], as.vector(cap_start))
+                all_len <- c(lens[1], as.vector(cap_len))
+                keep <- !is.na(all_pos) & all_pos > 0
+                piece <- extract_one(x[i], all_pos[keep], all_len[keep], ub)
+                cap_names <- attr(m[[i]], "capture.names")
+                if (!is.null(cap_names) && length(piece) == length(all_pos)) {
+                    names(piece) <- c("", as.vector(cap_names))
+                }
+                result[[i]] <- piece
+            } else if (isTRUE(invert) || (length(invert) == 1 && is.na(invert))) {
+                ## GNU's inversion arrangement exactly — the complement
+                ## spans answering, NA interleaving gaps and matches.
+                xi <- x[i]
+                total <- if (ub) length(charToRaw(xi)) else nchar(xi, type = "chars")
+                keep <- pos > 0
+                mpos <- pos[keep]
+                mlen <- lens[keep]
+                spans <- list()
+                cursor <- 1
+                gaps_pos <- numeric(0)
+                gaps_len <- numeric(0)
+                for (j in seq_along(mpos)) {
+                    if (mpos[j] > cursor) {
+                        gaps_pos <- c(gaps_pos, cursor)
+                        gaps_len <- c(gaps_len, mpos[j] - cursor)
+                    }
+                    cursor <- mpos[j] + mlen[j]
+                }
+                if (cursor <= total) {
+                    gaps_pos <- c(gaps_pos, cursor)
+                    gaps_len <- c(gaps_len, total - cursor + 1)
+                }
+                if (isTRUE(invert)) {
+                    result[[i]] <- extract_one(xi, gaps_pos, gaps_len, ub)
+                } else {
+                    ## interleave — gaps and matches alternating from the
+                    ## start exactly as GNU's NA arrangement.
+                    ipos <- numeric(0)
+                    ilen <- numeric(0)
+                    gi <- 1
+                    mi <- 1
+                    cursor <- 1
+                    while (gi <= length(gaps_pos) || mi <= length(mpos)) {
+                        if (gi <= length(gaps_pos) && (mi > length(mpos) || gaps_pos[gi] < mpos[mi])) {
+                            ipos <- c(ipos, gaps_pos[gi])
+                            ilen <- c(ilen, gaps_len[gi])
+                            gi <- gi + 1
+                        } else if (mi <= length(mpos)) {
+                            ipos <- c(ipos, mpos[mi])
+                            ilen <- c(ilen, mlen[mi])
+                            mi <- mi + 1
+                        }
+                    }
+                    result[[i]] <- extract_one(xi, ipos, ilen, ub)
+                }
+            } else {
+                result[[i]] <- extract_one(x[i], pos, lens, ub)
+            }
         }
         return(result)
     }
@@ -1187,6 +1251,9 @@ xor <- function(x, y) (x | y) & !(x & y)
 ## combining forms never counting against the budget. Bytes-encoded
 ## elements hit the translation barrier exactly as the error arranges.
 strtrim <- function(x, width) {
+    ## GNU's coercion exactly — non-character input converts through the
+    ## character channel before trimming, factors reading their labels.
+    if (!is.character(x)) x <- as.character(x)
     ## GNU's width validation exactly — missing, negative, or
     ## non-conforming lengths are the invalid-width error, recycling
     ## never applying.
