@@ -30568,6 +30568,95 @@ pub fn run_command_output(cmd: &str, args: &[&str]) -> Result<String, std::io::E
 /// GNU round semantics: half-to-even at the decimal digit position —
 /// negative digits round left of the decimal point exactly as GNU.
 pub fn round_half_even(v: f64, digits: i32) -> f64 {
+    // GNU's exact decimal lattice exactly — the binary value first rounds
+    // to its seventeen-significant-digit decimal form exactly as the
+    // intermediate conversion arranges, the decimal half-even rounding
+    // then applying at the target position.
+    if v == 0.0 || !v.is_finite() {
+        return v;
+    }
+    if digits >= 0 && digits <= 30 {
+        let negative = v < 0.0;
+        let av = v.abs();
+        // seventeen significant digits, correctly rounded, in scientific form
+        let sci = format!("{:.16e}", av);
+        // parse mantissa digits and exponent
+        let parts: Vec<&str> = sci.split('e').collect();
+        let exp10: i32 = parts[1].parse().unwrap_or(0);
+        let mantissa_digits: String = parts[0].chars().filter(|c| c.is_ascii_digit()).collect();
+        // value = 0.d1d2...d17 * 10^(exp10+1)
+        let digits_vec: Vec<u32> = mantissa_digits.chars().map(|c| c.to_digit(10).unwrap_or(0)).collect();
+        // round at decimal position `digits` after the decimal point:
+        // significance index = digits + position of first significant digit
+        // the first significant digit sits at place 10^exp10; place of
+        // rounding is 10^(-digits); significance index (0-based) is
+        // exp10 + digits + 1 hmm derived: index i digit has place 10^(exp10 - i)
+        // rounding place 10^(-digits) => exp10 - i = -digits => i = exp10 + digits
+        let idx = exp10 + digits;
+        if idx < 0 {
+            // rounding place above the leading digit — result is zero or
+            // one unit at the rounding place
+            let half = -idx == 0;
+            let _ = half;
+            let lead = digits_vec.first().copied().unwrap_or(0);
+            let rest_nonzero = digits_vec.iter().skip(1).any(|&d| d != 0);
+            // the implicit rounding digit is a leading zero, even exactly —
+            // ties never ascend exactly as the half-even arrangement arranges.
+            let up = idx == -1 && (lead > 5 || (lead == 5 && rest_nonzero));
+            let unit = 10f64.powi(-digits);
+            let res = if up { unit } else { 0.0 };
+            return if negative { -res } else { res };
+        }
+        let idx = idx as usize;
+        // collect digits up to idx inclusive (the digit at the rounding place)
+        let mut kept: Vec<u32> = Vec::new();
+        for i in 0..=idx {
+            kept.push(if i < digits_vec.len() { digits_vec[i] } else { 0 });
+        }
+        // decide rounding: examine digits beyond idx
+        let first_beyond = if idx + 1 < digits_vec.len() { digits_vec[idx + 1] } else { 0 };
+        let rest_nonzero = digits_vec.iter().skip(idx + 2).any(|&d| d != 0);
+        let round_up = if first_beyond > 5 {
+            true
+        } else if first_beyond < 5 {
+            false
+        } else if rest_nonzero {
+            true
+        } else {
+            // exact tie — half even
+            kept[idx] % 2 == 1
+        };
+        if round_up {
+            let mut i = idx;
+            loop {
+                if kept[i] < 9 {
+                    kept[i] += 1;
+                    break;
+                }
+                kept[i] = 0;
+                if i == 0 {
+                    // carry out — shift right, leading 1, exponent increases
+                    kept.insert(0, 1);
+                    kept.pop();
+                    // exponent bumps — handle by scaling: mark via exp adjustment
+                    return {
+                        let mut val = 0.0f64;
+                        for (k, &d) in kept.iter().enumerate() {
+                            val += d as f64 * 10f64.powi(exp10 - k as i32 + 1 - 1);
+                        }
+                        let val = val * 10.0;
+                        if negative { -val } else { val }
+                    };
+                }
+                i -= 1;
+            }
+        }
+        let mut val = 0.0f64;
+        for (k, &d) in kept.iter().enumerate() {
+            val += d as f64 * 10f64.powi(exp10 - k as i32);
+        }
+        return if negative { -val } else { val };
+    }
     let scale = 10f64.powi(digits);
     if digits >= 0 {
         let scaled = v * scale;
