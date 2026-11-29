@@ -1977,6 +1977,55 @@ fn deparse_base(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> Strin
             if op_text == "(" && items.len() == 1 {
                 return format!("({})", deparse(heap, interner, items[0]));
             }
+            // GNU's subset forms exactly as deparse.c arranges — the
+            // bracket renders suffix with comma-separated indices,
+            // missing arguments rendering empty exactly as m[, 1].
+            // GNU's missing-argument rendering exactly — the empty
+            // subscript position printing as nothing exactly as the
+            // arrangement arranges.
+            let missing_or_empty = |heap: &Heap, interner: &SymbolInterner, item: crate::id::ValueId| -> String {
+                if item == ValueId::NIL || matches!(heap.object(item), Some(RObject::Nil) | None) {
+                    return String::new();
+                }
+                if let Some(RObject::Symbol { name, .. }) = heap.object(item) {
+                    let text = interner.symbol_name(*name).to_string();
+                    if text.is_empty() {
+                        return String::new();
+                    }
+                }
+                deparse(heap, interner, item)
+            };
+            if op_text == "[" && !items.is_empty() {
+                let target = deparse(heap, interner, items[0]);
+                let indices: Vec<String> = items[1..]
+                    .iter()
+                    .map(|item| missing_or_empty(heap, interner, *item))
+                    .collect();
+                return format!("{}[{}]", target, indices.join(", "));
+            }
+            if op_text == "[[" && !items.is_empty() {
+                let target = deparse(heap, interner, items[0]);
+                let indices: Vec<String> = items[1..]
+                    .iter()
+                    .map(|item| missing_or_empty(heap, interner, *item))
+                    .collect();
+                return format!("{}[[{}]]", target, indices.join(", "));
+            }
+            if op_text == "$" && items.len() == 2 {
+                let target = deparse(heap, interner, items[0]);
+                let member = match heap.object(items[1]) {
+                    Some(RObject::String(vals)) if !vals.is_empty() => {
+                        let text = interner.string_text(vals[0]).to_string();
+                        if is_syntactic_name(&text) {
+                            text
+                        } else {
+                            format!("`{}`", text)
+                        }
+                    }
+                    _ => deparse(heap, interner, items[1]),
+                };
+                return format!("{}${}", target, member);
+            }
             const INFIX: &[&str] = &[
                 "+", "-", "*", "/", "^", "%%", "<", ">", "<=", ">=", "==", "!=", "|", "&", "~", "=", "<-", ":=", "%in%", "|>", "||", "&&",
             ];

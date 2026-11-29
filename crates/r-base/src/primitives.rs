@@ -627,7 +627,10 @@ pub fn call_primitive_inner(
         }
         SPRINTF => sprintf_primitive(heap, interner, args, caller_env),
         SYS_SETENV => {
-            // Tagged pairs name = value exactly as GNU.
+            // Tagged pairs name = value exactly as GNU — one result per
+            // variable exactly as the vector arrangement arranges, names
+            // containing '=' invalid exactly as the POSIX arrangement.
+            let mut results: Vec<i32> = Vec::new();
             let mut cursor = args;
             while let Some((car, cdr, tag)) = pairlist_parts(heap, cursor) {
                 let name = match heap.object(tag) {
@@ -636,18 +639,23 @@ pub fn call_primitive_inner(
                 };
                 let evaluated = eval(heap, interner, car, caller_env)?;
                 let v = force_if_promise(heap, interner, evaluated)?;
+                let mut ok = 0i32;
                 if let (Some(n), Some(val)) = (name, string_operand(heap, interner, v)) {
-                    if n == "TZ" {
-                        crate::strptime::set_session_zone(&val);
+                    if !n.is_empty() && !n.contains('=') {
+                        if n == "TZ" {
+                            crate::strptime::set_session_zone(&val);
+                        }
+                        heap.env_vars.insert(n, Some(val));
+                        ok = 1;
                     }
-                    heap.env_vars.insert(n, Some(val));
                 }
+                results.push(ok);
                 if cdr == ValueId::NIL {
                     break;
                 }
                 cursor = cdr;
             }
-            Ok(heap.alloc(RObject::Logical(vec![1])))
+            Ok(heap.alloc(RObject::Logical(results)))
         }
         SYS_GETENV => {
             // Tagged walk — the `unset` argument supplies the value GNU
@@ -694,14 +702,31 @@ pub fn call_primitive_inner(
                     interner.intern_string(&text)
                 })
                 .collect();
-            Ok(heap.alloc(RObject::String(out)))
+            let result = heap.alloc(RObject::String(out));
+            // GNU's names lattice exactly — the query vector length
+            // above one attaching exactly as the arrangement arranges.
+            if names.len() > 1 {
+                let name_ids: Vec<r_core::intern::InternedStr> = names
+                    .iter()
+                    .map(|n| interner.intern_string(n))
+                    .collect();
+                let names_vec = heap.alloc(RObject::String(name_ids));
+                if let Ok(named) = names_assign_core(heap, interner, result, names_vec) {
+                    return Ok(named);
+                }
+            }
+            Ok(result)
         }
         SYS_UNSETENV => {
             let operands = eval_args(heap, interner, args, caller_env, 1)?;
-            for name in string_vec(heap, interner, operands[0]) {
+            let names = string_vec(heap, interner, operands[0]);
+            let count = names.len();
+            for name in names {
                 heap.env_vars.insert(name, None);
             }
-            Ok(heap.alloc(RObject::Logical(vec![1])))
+            // GNU's vector lattice exactly — one result per variable
+            // exactly as the arrangement arranges.
+            Ok(heap.alloc(RObject::Logical(vec![1; count.max(1)])))
         }
         UNLINK => {
             let operands = eval_args(heap, interner, args, caller_env, 1)?;
@@ -9711,8 +9736,48 @@ pub fn comparison(
     let either_string = matches!(heap.object(operands[0]), Some(RObject::String(_)))
         || matches!(heap.object(operands[1]), Some(RObject::String(_)));
     if either_string {
-        let lefts = string_vec(heap, interner, operands[0]);
-        let rights = string_vec(heap, interner, operands[1]);
+        // GNU's coercion lattice exactly — logical, integer and real
+        // operands coercing to character exactly as the type arrangement
+        // arranges, NA propagating as NA exactly as coerce.c arranges.
+        let coerce_strings = |heap: &Heap, interner: &mut SymbolInterner, v: ValueId| -> Vec<String> {
+            match heap.object(v) {
+                Some(RObject::Logical(vals)) => vals
+                    .iter()
+                    .map(|x| {
+                        if *x == r_core::object::NA_INTEGER {
+                            "\0NA".to_string()
+                        } else if *x != 0 {
+                            "TRUE".to_string()
+                        } else {
+                            "FALSE".to_string()
+                        }
+                    })
+                    .collect(),
+                Some(RObject::Integer(vals)) => vals
+                    .iter()
+                    .map(|x| {
+                        if *x == r_core::object::NA_INTEGER {
+                            "\0NA".to_string()
+                        } else {
+                            x.to_string()
+                        }
+                    })
+                    .collect(),
+                Some(RObject::Real(vals)) => vals
+                    .iter()
+                    .map(|x| {
+                        if x.is_nan() {
+                            "\0NA".to_string()
+                        } else {
+                            r_core::print::format_real(*x)
+                        }
+                    })
+                    .collect(),
+                _ => string_vec(heap, interner, v),
+            }
+        };
+        let lefts = coerce_strings(heap, interner, operands[0]);
+        let rights = coerce_strings(heap, interner, operands[1]);
         let len = lefts.len().max(rights.len());
         if len == 0 || lefts.is_empty() || rights.is_empty() {
             // GNU's zero-length discipline exactly: an empty operand
@@ -10672,6 +10737,70 @@ pub fn concat_primitive_inner(
     let mut operand_lengths = Vec::new();
     let mut operand_meta: Vec<(Option<String>, Option<Vec<String>>)> = Vec::new();
     let mut rank = 0u8;
+    // GNU's non-atomic fallback exactly — language, symbol and expression
+    // operands cascading the whole concatenation to list or expression
+    // form exactly as the arrangement arranges, atomic vectors unboxing
+    // to scalar elements exactly as GNU arranges.
+    let has_expression = operands.iter().any(|v| matches!(heap.object(*v), Some(RObject::Expression(_))));
+    let has_nonatomic = operands.iter().any(|v| matches!(
+        heap.object(*v),
+        Some(RObject::Language { .. }) | Some(RObject::Symbol { .. }) | Some(RObject::Expression(_))
+            | Some(RObject::Pairlist { .. }) | Some(RObject::Closure { .. }) | Some(RObject::Primitive(_))
+    ));
+    if has_nonatomic && !operands.is_empty() {
+        let mut elements: Vec<ValueId> = Vec::new();
+        for operand in operands.iter() {
+            if *operand == ValueId::NIL {
+                continue;
+            }
+            match heap.object(*operand) {
+                Some(RObject::Nil) => {}
+                Some(RObject::Logical(vals)) => {
+                    for v in vals.clone() {
+                        elements.push(heap.alloc(RObject::Logical(vec![v])));
+                    }
+                }
+                Some(RObject::Integer(vals)) => {
+                    for v in vals.clone() {
+                        elements.push(heap.alloc(RObject::Integer(vec![v])));
+                    }
+                }
+                Some(RObject::Real(vals)) => {
+                    for v in vals.clone() {
+                        elements.push(heap.alloc(RObject::Real(vec![v])));
+                    }
+                }
+                Some(RObject::Complex(vals)) => {
+                    for v in vals.clone() {
+                        elements.push(heap.alloc(RObject::Complex(vec![v])));
+                    }
+                }
+                Some(RObject::String(vals)) => {
+                    for v in vals.clone() {
+                        elements.push(heap.alloc(RObject::String(vec![v])));
+                    }
+                }
+                Some(RObject::Raw(vals)) => {
+                    for v in vals.clone() {
+                        elements.push(heap.alloc(RObject::Raw(vec![v])));
+                    }
+                }
+                Some(RObject::List(items)) | Some(RObject::Expression(items)) => {
+                    for item in items.clone() {
+                        elements.push(item);
+                    }
+                }
+                Some(_) => {
+                    elements.push(*operand);
+                }
+                None => {}
+            }
+        }
+        if has_expression {
+            return Ok(heap.alloc(RObject::Expression(elements)));
+        }
+        return Ok(heap.alloc(RObject::List(elements)));
+    }
     for (operand, tag) in operands.iter().zip(tags.iter()) {
         // GNU's names sources ride per operand: the element names the
         // operand itself carries take precedence, with the call tag
@@ -13649,7 +13778,17 @@ pub fn subset2_assign_primitive(
                         names.push(String::new());
                     }
                 } else {
-                    return Err(EvalError::TypeError("subscript out of bounds").into());
+                    // GNU's growth lattice exactly — positions beyond
+                    // one-past-the-end padding with NULL exactly as the
+                    // arrangement arranges.
+                    if !is_null_value {
+                        while new_items.len() < pos {
+                            new_items.push(ValueId::NIL);
+                            names.push(String::new());
+                        }
+                        new_items.push(value);
+                        names.push(String::new());
+                    }
                 }
             }
             Slot::Name(name) => {
@@ -13805,6 +13944,22 @@ fn subset_replace_core(
     }
     // Resolve positions exactly as subsetting does, but out-of-range
     // positive indices extend rather than pad-NA-read.
+    // GNU's NULL lattice exactly — assignment into NULL creating a fresh
+    // vector of the replacement's type exactly as subscript.c arranges.
+    let object = if matches!(heap.object(object), Some(RObject::Nil) | None) || object == ValueId::NIL {
+        match heap.object(value) {
+            Some(RObject::String(_)) => heap.alloc(RObject::String(Vec::new())),
+            Some(RObject::Integer(_)) => heap.alloc(RObject::Integer(Vec::new())),
+            Some(RObject::Logical(_)) => heap.alloc(RObject::Logical(Vec::new())),
+            Some(RObject::Real(_)) => heap.alloc(RObject::Real(Vec::new())),
+            Some(RObject::Complex(_)) => heap.alloc(RObject::Complex(Vec::new())),
+            Some(RObject::Raw(_)) => heap.alloc(RObject::Raw(Vec::new())),
+            Some(RObject::List(_)) => heap.alloc(RObject::List(Vec::new())),
+            _ => object,
+        }
+    } else {
+        object
+    };
     let length = vector_length(heap, object)
         .ok_or(EvalError::TypeError("replacement requires a vector"))?;
     enum Positions {
@@ -18705,7 +18860,26 @@ pub fn sprintf_primitive(
     let mut operands: Vec<ValueId> = Vec::new();
     for expr in &raw {
         let v = eval(heap, interner, *expr, caller_env)?;
-        operands.push(force_if_promise(heap, interner, v)?);
+        let forced = force_if_promise(heap, interner, v)?;
+        // GNU's pairlist lattice exactly — elements unchaining to the
+        // list arrangement exactly as the coercion arranges.
+        let converted = if matches!(heap.object(forced), Some(RObject::Pairlist { .. })) {
+            let mut items: Vec<ValueId> = Vec::new();
+            let mut cursor = forced;
+            for _ in 0..100000 {
+                match heap.object(cursor) {
+                    Some(RObject::Pairlist { car, cdr, .. }) => {
+                        items.push(*car);
+                        cursor = *cdr;
+                    }
+                    _ => break,
+                }
+            }
+            heap.alloc(RObject::List(items))
+        } else {
+            forced
+        };
+        operands.push(converted);
     }
     if operands.is_empty() {
         return Err(EvalError::TypeError("sprintf requires a format").into());
@@ -18722,6 +18896,22 @@ pub fn sprintf_primitive(
     // zero-length discipline: a zero-length format or any zero-length
     // input collapses the whole result to character(0).
     let inputs: Vec<ValueId> = operands[1..].to_vec();
+    // GNU's argument validation exactly — direct language and symbol
+    // inputs erroring with their position exactly as the arrangement
+    // arranges.
+    for (k, input) in inputs.iter().enumerate() {
+        let type_name = match heap.object(*input) {
+            Some(RObject::Language { .. }) => Some("language"),
+            Some(RObject::Symbol { .. }) => Some("symbol"),
+            _ => None,
+        };
+        if let Some(t) = type_name {
+            let message: &'static str = Box::leak(
+                format!("invalid type of argument[{}]: '{}'", k + 1, t).into_boxed_str(),
+            );
+            return Err(EvalError::TypeError(message).into());
+        }
+    }
     let any_zero_input = inputs.iter().any(|v| vector_length(heap, *v).unwrap_or(0) == 0);
     if fmts.is_empty() || (!inputs.is_empty() && any_zero_input) {
         return Ok(heap.alloc(RObject::String(Vec::new())));
@@ -18735,6 +18925,17 @@ pub fn sprintf_primitive(
         .iter()
         .filter_map(|piece| piece.as_ref().err().map(|spec| spec.conversion))
         .collect();
+    // GNU's numeric conversion lattice exactly — list and expression
+    // inputs unsupported exactly as the arrangement arranges.
+    if !first_specs.is_empty() {
+        for (k, input) in inputs.iter().enumerate() {
+            let conversion = first_specs[k % first_specs.len()];
+            let numericish = matches!(conversion, 'd' | 'i' | 'x' | 'X' | 'o' | 'f' | 'e' | 'E' | 'g' | 'G' | 'a' | 'A');
+            if numericish && matches!(heap.object(*input), Some(RObject::List(_)) | Some(RObject::Expression(_))) {
+                return Err(EvalError::TypeError("unsupported type").into());
+            }
+        }
+    }
     let mut inputs: Vec<ValueId> = inputs;
     if !first_specs.is_empty() {
         for k in 0..inputs.len() {
@@ -19027,7 +19228,56 @@ pub fn format_spec(
         }
         _ => {
             // %s — string coercion of the element, width-justified without
-            // sign discipline.
+            // sign discipline. GNU's list lattice exactly — elements
+            // coercing through their own type exactly as the arrangement
+            // arranges, language objects deparsing exactly as print.c.
+            let element_text = |heap: &Heap, interner: &SymbolInterner, elem: ValueId| -> String {
+                match heap.object(elem) {
+                    Some(RObject::Nil) | None => "NULL".to_string(),
+                    Some(RObject::String(values)) => values
+                        .first()
+                        .map(|v| interner.string_text(*v).to_string())
+                        .unwrap_or_default(),
+                    Some(RObject::Real(values)) => r_core::print::format_real(
+                        values.first().copied().unwrap_or(0.0),
+                    ),
+                    Some(RObject::Integer(values)) => values
+                        .first()
+                        .map(|v| {
+                            if *v == r_core::object::NA_INTEGER {
+                                "NA".to_string()
+                            } else {
+                                v.to_string()
+                            }
+                        })
+                        .unwrap_or_default(),
+                    Some(RObject::Logical(values)) => values
+                        .first()
+                        .map(|v| {
+                            if *v == r_core::object::NA_INTEGER {
+                                "NA".to_string()
+                            } else if *v != 0 {
+                                "TRUE".to_string()
+                            } else {
+                                "FALSE".to_string()
+                            }
+                        })
+                        .unwrap_or_default(),
+                    Some(RObject::Raw(values)) => values
+                        .first()
+                        .map(|v| format!("{:02x}", v))
+                        .unwrap_or_default(),
+                    Some(RObject::Primitive(id)) => {
+                        let name = primitive_names()
+                            .iter()
+                            .find(|n| primitive_id_for_name(n) == Some(id.0))
+                            .copied()
+                            .unwrap_or("?");
+                        format!(".Primitive(\"{}\")", name)
+                    }
+                    Some(_) => r_core::print::deparse(heap, interner, elem),
+                }
+            };
             let text = match heap.object(input) {
                 Some(RObject::String(values)) => values
                     .get(i)
@@ -19036,10 +19286,49 @@ pub fn format_spec(
                 Some(RObject::Real(values)) => r_core::print::format_real(
                     values.get(i).copied().unwrap_or(0.0),
                 ),
-                Some(RObject::Integer(values)) | Some(RObject::Logical(values)) => values
+                Some(RObject::Integer(values)) => values
                     .get(i)
-                    .map(|v| v.to_string())
+                    .map(|v| {
+                        if *v == r_core::object::NA_INTEGER {
+                            "NA".to_string()
+                        } else {
+                            v.to_string()
+                        }
+                    })
                     .unwrap_or_default(),
+                Some(RObject::Logical(values)) => values
+                    .get(i)
+                    .map(|v| {
+                        if *v == r_core::object::NA_INTEGER {
+                            "NA".to_string()
+                        } else if *v != 0 {
+                            "TRUE".to_string()
+                        } else {
+                            "FALSE".to_string()
+                        }
+                    })
+                    .unwrap_or_default(),
+                Some(RObject::Raw(values)) => values
+                    .get(i)
+                    .map(|v| format!("{:02x}", v))
+                    .unwrap_or_default(),
+                Some(RObject::List(items)) | Some(RObject::Expression(items)) => items
+                    .get(i)
+                    .map(|elem| element_text(heap, interner, *elem))
+                    .unwrap_or_default(),
+                Some(RObject::Primitive(id)) => {
+                    // GNU's primitive form exactly — the dotted print
+                    // arrangement naming exactly as the arrangement arranges.
+                    let name = primitive_names()
+                        .iter()
+                        .find(|n| primitive_id_for_name(n) == Some(id.0))
+                        .copied()
+                        .unwrap_or("?");
+                    format!(".Primitive(\"{}\")", name)
+                }
+                Some(RObject::Language { .. }) | Some(RObject::Symbol { .. }) | Some(RObject::Closure { .. }) => {
+                    r_core::print::deparse(heap, interner, input)
+                }
                 _ => String::new(),
             };
             if spec.width > text.len() {
@@ -23312,15 +23601,48 @@ pub fn scan_primitive(
     };
     let what = bound[1].unwrap_or(ValueId::NIL);
     let want_character = matches!(heap.object(what), Some(RObject::String(_)));
+    let want_integer = matches!(heap.object(what), Some(RObject::Integer(_)));
+    let want_logical = matches!(heap.object(what), Some(RObject::Logical(_)));
+    // GNU's nlines lattice exactly — the line cap trimming the input
+    // exactly as the arrangement arranges.
+    let nlines_val = bound[7].unwrap_or(ValueId::NIL);
+    let nlines_cap = numerics_of(heap, nlines_val)
+        .ok()
+        .and_then(|v| v.first().copied())
+        .filter(|v| v.is_finite() && *v > 0.0)
+        .map(|v| v as usize);
+    let capped_content = if let Some(cap) = nlines_cap {
+        content.lines().take(cap).collect::<Vec<_>>().join("\n")
+    } else {
+        content.clone()
+    };
     // GNU's sep lattice exactly — the delimiter arrangement splitting
     // exactly as the field arrangement arranges.
     let sep_val = bound[3].unwrap_or(ValueId::NIL);
     let sep_text = string_operand(heap, interner, sep_val).unwrap_or_default();
-    let owned_tokens: Vec<String> = if sep_text.is_empty() {
-        content.split_whitespace().map(|t| t.to_string()).collect()
+    let mut owned_tokens: Vec<String> = if sep_text.is_empty() {
+        capped_content.split_whitespace().map(|t| t.to_string()).collect()
     } else {
-        content.split(&sep_text).map(|t| t.trim().to_string()).filter(|t| !t.is_empty() || sep_text == "").collect()
+        capped_content.split(&sep_text).map(|t| t.trim().to_string()).filter(|t| !t.is_empty() || sep_text == "").collect()
     };
+    // GNU's nmax lattice exactly — the item cap exactly as the
+    // arrangement arranges.
+    let nmax_val = bound[2].unwrap_or(ValueId::NIL);
+    if let Some(cap) = numerics_of(heap, nmax_val)
+        .ok()
+        .and_then(|v| v.first().copied())
+        .filter(|v| v.is_finite() && *v > 0.0)
+        .map(|v| v as usize)
+    {
+        owned_tokens.truncate(cap);
+    }
+    // GNU's quiet lattice exactly — the item count reporting exactly as
+    // the arrangement arranges.
+    let quiet_val = bound[12].unwrap_or(ValueId::NIL);
+    let quiet = truthy(heap, quiet_val).unwrap_or(false);
+    if !quiet {
+        heap.emit(&format!("Read {} items\n", owned_tokens.len()));
+    }
     let tokens: Vec<&str> = owned_tokens.iter().map(|t| t.as_str()).collect();
     if want_character {
         let out: Vec<_> = tokens
@@ -23335,6 +23657,17 @@ pub fn scan_primitive(
             .collect();
         return Ok(heap.alloc(RObject::String(out)));
     }
+    if want_logical {
+        let out: Vec<i32> = tokens
+            .iter()
+            .map(|tok| match *tok {
+                "NA" => i32::MIN,
+                "TRUE" | "T" | "true" | "1" => 1,
+                _ => 0,
+            })
+            .collect();
+        return Ok(heap.alloc(RObject::Logical(out)));
+    }
     let out: Vec<f64> = tokens
         .iter()
         .map(|tok| {
@@ -23345,6 +23678,21 @@ pub fn scan_primitive(
             }
         })
         .collect();
+    // GNU's what lattice exactly — the integer template yielding integer
+    // output exactly as the arrangement arranges.
+    if want_integer {
+        let ints: Vec<i32> = out
+            .iter()
+            .map(|v| {
+                if v.is_nan() {
+                    i32::MIN
+                } else {
+                    *v as i32
+                }
+            })
+            .collect();
+        return Ok(heap.alloc(RObject::Integer(ints)));
+    }
     Ok(heap.alloc(RObject::Real(out)))
 }
 
