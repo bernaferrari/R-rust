@@ -5463,6 +5463,9 @@ pub fn call_primitive_inner(
             Ok(heap.alloc(RObject::Logical(out)))
         }
         DIFF => {
+            if let Some(result) = try_method_dispatch(heap, interner, "diff", args, caller_env)? {
+                return Ok(result);
+            }
             // GNU's diff(x, lag, differences): successive lagged differences
             // with unique-prefix partial matching exactly as matchArgs.
             let mut positional: Vec<ValueId> = Vec::new();
@@ -5681,6 +5684,9 @@ pub fn call_primitive_inner(
             }
         }
         CUT => {
+            if let Some(result) = try_method_dispatch(heap, interner, "cut", args, caller_env)? {
+                return Ok(result);
+            }
             // Interval binning exactly as GNU: right=TRUE intervals open
             // left, include.lowest closing the first left endpoint;
             // right=FALSE mirrors with include.lowest closing the last
@@ -6412,6 +6418,9 @@ pub fn call_primitive_inner(
         }
         ARRAY => array_primitive(heap, interner, args, caller_env),
         AS_DATE => {
+            if let Some(result) = try_method_dispatch(heap, interner, "as.Date", args, caller_env)? {
+                return Ok(result);
+            }
             // The tz argument arrives tagged exactly as the method
             // arranges — the zone lattice reading the conversion zone.
             let mut tz_arg = String::new();
@@ -7875,7 +7884,11 @@ pub fn call_primitive_inner(
                 IS_NUMERIC_FN => matches!(
                     heap.object(operands[0]),
                     Some(RObject::Real(_)) | Some(RObject::Integer(_))
-                ) && !is_factor(heap, interner, operands[0]),
+                ) && !is_factor(heap, interner, operands[0])
+                    // GNU's class lattice exactly — Date and POSIXt
+                    // classing answering FALSE exactly as the arrangement,
+                    // arbitrary classes never suppressing numericity.
+                    && !inherits_any_class(heap, interner, operands[0], &["Date", "POSIXt", "POSIXct", "POSIXlt"]),
                 IS_INTEGER_FN => matches!(heap.object(operands[0]), Some(RObject::Integer(_))),
                 IS_DOUBLE_FN => matches!(heap.object(operands[0]), Some(RObject::Real(_))),
                 IS_LOGICAL_FN => matches!(heap.object(operands[0]), Some(RObject::Logical(_))),
@@ -10720,6 +10733,11 @@ pub fn concat_primitive(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
+    // GNU's internal genericity exactly — a classed first argument
+    // dispatching c.class exactly as the method lattice arranges.
+    if let Some(result) = try_method_dispatch(heap, interner, "c", args, caller_env)? {
+        return Ok(result);
+    }
     let result = concat_primitive_inner(heap, interner, args, caller_env)?;
     // The datetime stamp rides the concatenated result — first operand's
     // class method governs exactly as GNU's dispatch.
@@ -15802,7 +15820,39 @@ pub fn ordering_primitive(
     // into the ordering machinery below.
     if op == REV {
         let reversed = reverse_value(heap, interner, value)?;
-        return Ok(reversed);
+        // GNU's attribute lattice exactly — class and levels riding the
+        // reversed output exactly as rev arranges, names and dimensional
+        // attributes never copying.
+        let mut result = reversed;
+        let attrib = heap.get(value).map(|slot| slot.attrib).unwrap_or(ValueId::NIL);
+        let mut acursor = attrib;
+        for _ in 0..10_000 {
+            if acursor == ValueId::NIL {
+                break;
+            }
+            // Extract before mutation — the attrib walk borrows
+            // immutably while copy_with_attrib mutates.
+            let parts = match heap.object(acursor) {
+                Some(RObject::Pairlist { car, cdr, tag }) => Some((*car, *cdr, *tag)),
+                _ => None,
+            };
+            match parts {
+                Some((car, cdr, tag)) => {
+                    let aname = match heap.object(tag) {
+                        Some(RObject::Symbol { name, .. }) => Some(interner.symbol_name(*name).to_string()),
+                        _ => None,
+                    };
+                    if let Some(aname) = aname {
+                        if !matches!(aname.as_str(), "names" | "dim" | "dimnames") {
+                            result = copy_with_attrib(heap, interner, result, &aname, car).unwrap_or(result);
+                        }
+                    }
+                    acursor = cdr;
+                }
+                None => break,
+            }
+        }
+        return Ok(result);
     }
     // Tagged-argument walk: decreasing and na.last arrive tagged or
     // positional exactly as GNU's argument matching.
@@ -15909,7 +15959,40 @@ pub fn ordering_primitive(
                             });
                         }
                     }
-                    return Ok(heap.alloc(RObject::$variant(out)));
+                    // GNU's attribute lattice exactly — class and levels
+                    // riding the ordered output exactly as sort and rev
+                    // arrange, names and dimensional attributes never copying.
+                    let result = heap.alloc(RObject::$variant(out));
+                    let mut result = result;
+                    let attrib = heap.get(value).map(|slot| slot.attrib).unwrap_or(ValueId::NIL);
+                    let mut acursor = attrib;
+                    for _ in 0..10_000 {
+                        if acursor == ValueId::NIL {
+                            break;
+                        }
+                        // Extract before mutation — the attrib walk borrows
+                        // immutably while copy_with_attrib mutates.
+                        let parts = match heap.object(acursor) {
+                            Some(RObject::Pairlist { car, cdr, tag }) => Some((*car, *cdr, *tag)),
+                            _ => None,
+                        };
+                        match parts {
+                            Some((car, cdr, tag)) => {
+                                let aname = match heap.object(tag) {
+                                    Some(RObject::Symbol { name, .. }) => Some(interner.symbol_name(*name).to_string()),
+                                    _ => None,
+                                };
+                                if let Some(aname) = aname {
+                                    if !matches!(aname.as_str(), "names" | "dim" | "dimnames") {
+                                        result = copy_with_attrib(heap, interner, result, &aname, car).unwrap_or(result);
+                                    }
+                                }
+                                acursor = cdr;
+                            }
+                            None => break,
+                        }
+                    }
+                    return Ok(result);
                 }
                 _ => {}
             }
@@ -19875,6 +19958,74 @@ pub fn regexpr_primitive(
 /// still in original order), NaN compared bitwise so NaN and NA_real_
 /// dedupe separately, the string sentinel dedupes as one NA, and values
 /// matching incomparables never compare at all — every occurrence stays.
+/// GNU's internal genericity lattice — when the first argument carries a
+/// class and `<generic>.<class>` resolves to a closure in the caller
+/// lattice, dispatch through the method exactly as UseMethod arranges,
+/// the first argument passing evaluated exactly as dispatch arranges.
+/// Returns Some(result) when dispatch occurred, None for the default path.
+pub fn try_method_dispatch(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    generic: &str,
+    args: ValueId,
+    caller_env: ValueId,
+) -> Result<Option<ValueId>, RSignal> {
+    let raw = raw_args(heap, args);
+    if raw.is_empty() {
+        return Ok(None);
+    }
+    let first = eval(heap, interner, raw[0], caller_env)?;
+    let source = force_if_promise(heap, interner, first)?;
+    if let Some(class_attr) = get_attrib(heap, interner, source, "class") {
+        let classes = string_vec(heap, interner, class_attr);
+        for cls in classes {
+            let name = format!("{generic}.{cls}");
+            let sym = interner.intern_symbol(&name);
+            if let Some((_, binding)) = r_core::env::lookup(heap, caller_env, sym) {
+                let method = binding.value;
+                if matches!(heap.object(method), Some(RObject::Closure { .. })) {
+                    // The argument lattice carries the call's tags exactly
+                    // as the original pairlist arranges.
+                    let mut tagged: Vec<(ValueId, ValueId)> = Vec::new();
+                    let mut cursor = args;
+                    let mut first = true;
+                    while let Some((car, cdr, tag)) = pairlist_parts(heap, cursor) {
+                        if first {
+                            tagged.push((source, ValueId::NIL));
+                            first = false;
+                        } else {
+                            let v = eval(heap, interner, car, caller_env)?;
+                            tagged.push((force_if_promise(heap, interner, v)?, tag));
+                        }
+                        if cdr == ValueId::NIL {
+                            break;
+                        }
+                        cursor = cdr;
+                    }
+                    let mut node = ValueId::NIL;
+                    for (operand, tag) in tagged.iter().rev() {
+                        node = heap.alloc(RObject::Pairlist {
+                            car: *operand,
+                            cdr: node,
+                            tag: *tag,
+                        });
+                    }
+                    let call = heap.alloc(RObject::Language {
+                        car: method,
+                        cdr: node,
+                        tag: ValueId::NIL,
+                    });
+                    let result = eval(heap, interner, call, caller_env)?;
+                    return force_if_promise(heap, interner, result)
+                        .map(Some)
+                        .map_err(|e| e.into());
+                }
+            }
+        }
+    }
+    Ok(None)
+}
+
 pub fn unique_primitive(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
@@ -19957,7 +20108,40 @@ pub fn unique_primitive(
                 .filter(|&i| keep[i])
                 .map(|i| values[i].clone())
                 .collect();
-            return Ok(heap.alloc(RObject::$variant(out)));
+            // GNU's attribute lattice exactly — class and levels riding
+            // the deduplicated output exactly as unique arranges, names
+            // and dimensional attributes never copying.
+            let result = heap.alloc(RObject::$variant(out));
+            let mut result = result;
+            let attrib = heap.get(value).map(|slot| slot.attrib).unwrap_or(ValueId::NIL);
+            let mut acursor = attrib;
+            for _ in 0..10_000 {
+                if acursor == ValueId::NIL {
+                    break;
+                }
+                // Extract before mutation — the attrib walk borrows
+                // immutably while copy_with_attrib mutates.
+                let parts = match heap.object(acursor) {
+                    Some(RObject::Pairlist { car, cdr, tag }) => Some((*car, *cdr, *tag)),
+                    _ => None,
+                };
+                match parts {
+                    Some((car, cdr, tag)) => {
+                        let aname = match heap.object(tag) {
+                            Some(RObject::Symbol { name, .. }) => Some(interner.symbol_name(*name).to_string()),
+                            _ => None,
+                        };
+                        if let Some(aname) = aname {
+                            if !matches!(aname.as_str(), "names" | "dim" | "dimnames") {
+                                result = copy_with_attrib(heap, interner, result, &aname, car).unwrap_or(result);
+                            }
+                        }
+                        acursor = cdr;
+                    }
+                    None => break,
+                }
+            }
+            return Ok(result);
         }};
     }
 
@@ -23043,13 +23227,43 @@ pub fn subset_positions(
         Some(RObject::List(vals)) => heap.alloc(RObject::List(positions.iter().map(|&i| vals[i]).collect())),
         _ => return Err(EvalError::TypeError("split requires a vector")),
     };
-    if let Some(names_id) = names_attr
+    let mut result = if let Some(names_id) = names_attr
         && let Some(RObject::String(names)) = heap.object(names_id) {
             let sliced: Vec<_> = positions.iter().map(|&i| names[i]).collect();
             let sliced_obj = heap.alloc(RObject::String(sliced));
-            return copy_with_attrib(heap, interner, out, "names", sliced_obj);
+            copy_with_attrib(heap, interner, out, "names", sliced_obj)?
+        } else {
+            out
+        };
+    // GNU's class lattice exactly — split groups riding the class and
+    // levels of the source exactly as the subsetting arrangement arranges.
+    let attrib = heap.get(x).map(|slot| slot.attrib).unwrap_or(ValueId::NIL);
+    let mut acursor = attrib;
+    for _ in 0..10_000 {
+        if acursor == ValueId::NIL {
+            break;
         }
-    Ok(out)
+        let parts = match heap.object(acursor) {
+            Some(RObject::Pairlist { car, cdr, tag }) => Some((*car, *cdr, *tag)),
+            _ => None,
+        };
+        match parts {
+            Some((car, cdr, tag)) => {
+                let aname = match heap.object(tag) {
+                    Some(RObject::Symbol { name, .. }) => Some(interner.symbol_name(*name).to_string()),
+                    _ => None,
+                };
+                if let Some(aname) = aname {
+                    if !matches!(aname.as_str(), "names" | "dim" | "dimnames") {
+                        result = copy_with_attrib(heap, interner, result, &aname, car)?;
+                    }
+                }
+                acursor = cdr;
+            }
+            None => break,
+        }
+    }
+    Ok(result)
 }
 
 /// switch — GNU's selection form. Numeric input selects positionally;
@@ -25977,6 +26191,30 @@ pub fn formatc_primitive(
                                 rendered
                             }
                         }
+                    }
+                }
+                // GNU's integer lattice exactly — format "d" rendering
+                // the integral arrangement exactly as printf arranges,
+                // digits arranging the minimum width digits+1 exactly as
+                // the empirical lattice arranges, zero padding riding
+                // the zero flag exactly as printf arranges.
+                "d" => {
+                    let iv = v as i64;
+                    let body = format!("{}", iv);
+                    let min_width = if digits == 0 { 0 } else { digits + 1 };
+                    if body.len() < min_width {
+                        let pad = min_width - body.len();
+                        if flag.contains('0') {
+                            if body.starts_with('-') {
+                                format!("-{}{}", "0".repeat(pad), &body[1..])
+                            } else {
+                                format!("{}{}", "0".repeat(pad), body)
+                            }
+                        } else {
+                            format!("{}{}", " ".repeat(pad), body)
+                        }
+                    } else {
+                        body
                     }
                 }
                 _ => format!("{:.*}", digits, v),
@@ -29931,6 +30169,26 @@ pub fn bind_ops_generic(heap: &mut Heap, interner: &mut SymbolInterner, op: u32)
         let val = heap.alloc(RObject::String(vec![text]));
         let _ = r_core::env::define(heap, base, sym, val);
     }
+}
+
+/// Class-membership probe for the is.numeric lattice — true when the
+/// object's class chain carries any of the given classes exactly as
+/// inherits arranges.
+pub fn inherits_any_class(
+    heap: &Heap,
+    interner: &SymbolInterner,
+    value: ValueId,
+    classes: &[&str],
+) -> bool {
+    if let Some(class_attr) = get_attrib(heap, interner, value, "class") {
+        if let Some(RObject::String(vals)) = heap.object(class_attr) {
+            return vals.iter().any(|v| {
+                let text = interner.string_text(*v);
+                classes.iter().any(|c| *c == text)
+            });
+        }
+    }
+    false
 }
 
 pub fn is_factor(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> bool {

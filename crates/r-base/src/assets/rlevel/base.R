@@ -1731,10 +1731,14 @@ as.character.POSIXlt <- function(x, digits = 15, ...) {
 # GNU's format.POSIXct exactly as the directive expansion composes over the
 # broken-down components.
 format.POSIXct <- function(x, format = "", tz = "", ...) {
-    # GNU's empty-format lattice exactly — the default rendering reading
-    # the ISO datetime exactly as the method arranges.
-    if (missing(format) || !any(nzchar(format))) format <- "%Y-%m-%d %H:%M:%S"
     lt <- as.POSIXlt(x, tz = tz)
+    ## GNU's midnight lattice exactly — the default rendering dropping
+    ## the time portion when every element rides midnight exactly as the
+    ## method arranges.
+    if (missing(format) || !any(nzchar(format))) {
+        all_midnight <- all(is.na(lt$hour) | (lt$hour == 0 & lt$min == 0 & floor(lt$sec) == 0))
+        format <- if (all_midnight) "%Y-%m-%d" else "%Y-%m-%d %H:%M:%S"
+    }
     out <- character(length(lt$sec))
     for (i in seq_along(lt$sec)) {
         # GNU's missing lattice exactly — NA components rendering NA.
@@ -1764,7 +1768,10 @@ format.POSIXct <- function(x, format = "", tz = "", ...) {
 # GNU's format.POSIXlt exactly — the directive expansion reading the
 # broken-down components verbatim exactly as the method arranges.
 format.POSIXlt <- function(x, format = "", tz = "", ...) {
-    if (missing(format) || !any(nzchar(format))) format <- "%Y-%m-%d %H:%M:%S"
+    if (missing(format) || !any(nzchar(format))) {
+        all_midnight <- all(is.na(x$hour) | (x$hour == 0 & x$min == 0 & floor(x$sec) == 0))
+        format <- if (all_midnight) "%Y-%m-%d" else "%Y-%m-%d %H:%M:%S"
+    }
     out <- character(length(x$sec))
     for (i in seq_along(x$sec)) {
         if (is.na(x$sec[i])) {
@@ -1797,7 +1804,12 @@ as.character.Date <- function(x, ...) {
     lt <- as.POSIXlt(days * 86400, tz = "GMT")
     paste(sprintf("%04d", lt$year + 1900), sprintf("%02d", lt$mon + 1), sprintf("%02d", lt$mday), sep = "-")
 }
-format.Date <- function(x, ...) as.character.Date(x)
+## GNU's format.Date exactly — the format argument riding strftime
+## exactly as the arrangement arranges, missing format answering the
+## ISO rendering exactly as as.character.Date arranges.
+format.Date <- function(x, format, ...) {
+    if (missing(format)) as.character.Date(x) else strftime(x, format)
+}
 
 
 # GNU's localeToCharset exactly as the locale-name mapping arranges: the
@@ -10585,4 +10597,163 @@ seq.Date <- function(from, to, by, length.out = NULL, ...) {
     ## exactly as Date objects arrange, integer input never degrading
     ## the POSIXlt conversion to the seconds interpretation.
     structure(as.numeric(out), class = "Date")
+}
+
+## GNU's weekday/month/quarter methods exactly — the names riding the
+## POSIXlt decomposition exactly as the arrangements arrange.
+weekdays.POSIXt <- function(x, abbreviate = FALSE) {
+    lt <- as.POSIXlt(x)
+    names <- c("Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday")
+    out <- names[lt$wday + 1]
+    if (abbreviate) substr(out, 1, 3) else out
+}
+months.POSIXt <- function(x, abbreviate = FALSE) {
+    lt <- as.POSIXlt(x)
+    names <- c("January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December")
+    out <- names[lt$mon + 1]
+    if (abbreviate) substr(out, 1, 3) else out
+}
+quarters.POSIXt <- function(x, ...) {
+    lt <- as.POSIXlt(x)
+    paste0("Q", floor(lt$mon / 3) + 1)
+}
+
+## GNU's cut.Date exactly — week flooring to Monday, month and year to
+## their firsts, the output a factor exactly as the arrangement arranges.
+cut.Date <- function(x, breaks, start.on.monday = TRUE, ...) {
+    lt <- as.POSIXlt(x)
+    if (grepl("week", breaks)) {
+        ## days since epoch floored to the Monday arrangement exactly as
+        ## GNU arranges — epoch 1970-01-01 riding Thursday.
+        days <- as.numeric(x)
+        wday <- (days + 4) %% 7
+        shift <- if (start.on.monday) (wday - 1) %% 7 else wday
+        floored <- days - shift
+        ## GNU's factor lattice exactly — the levels riding the ISO
+        ## character rendering exactly as factor arranges.
+        iso <- format(structure(floored, class = "Date"), "%Y-%m-%d")
+        factor(iso, levels = unique(sort(iso)))
+    } else if (grepl("month", breaks)) {
+        iso <- sprintf("%04d-%02d-01", lt$year + 1900, lt$mon + 1)
+        factor(iso, levels = unique(sort(iso)))
+    } else if (grepl("quarter", breaks)) {
+        ## GNU's quarter lattice exactly — months flooring to the
+        ## quarter-start arrangement exactly as the method arranges.
+        qmon <- (lt$mon %/% 3) * 3
+        iso <- sprintf("%04d-%02d-01", lt$year + 1900, qmon + 1)
+        factor(iso, levels = unique(sort(iso)))
+    } else if (grepl("year", breaks)) {
+        iso <- sprintf("%04d-01-01", lt$year + 1900)
+        factor(iso, levels = unique(sort(iso)))
+    } else if (grepl("day", breaks)) {
+        iso <- format(x, "%Y-%m-%d")
+        factor(iso, levels = unique(sort(iso)))
+    } else {
+        stop("invalid break specification")
+    }
+}
+
+## GNU's Date conversion methods exactly — epoch seconds flooring to
+## days exactly as the arrangements arrange.
+as.Date.POSIXct <- function(x, tz = "", ...) {
+    structure(floor(as.numeric(x) / 86400), class = "Date")
+}
+as.Date.POSIXlt <- function(x, ...) {
+    lt <- as.POSIXlt(x)
+    out <- numeric(length(lt$year))
+    for (i in seq_along(lt$year)) {
+        out[i] <- as.numeric(as.Date(sprintf("%04d-%02d-%02d", lt$year[i] + 1900, lt$mon[i] + 1, lt$mday[i])))
+    }
+    structure(out, class = "Date")
+}
+
+## GNU's as.character.POSIXt exactly — the midnight lattice riding the
+## format arrangement exactly as the methods arrange.
+as.character.POSIXt <- function(x, ...) {
+    format(x, ...)
+}
+
+## GNU's diff.POSIXt exactly — successive differences riding the
+## difftime arrangement exactly as the method arranges.
+diff.POSIXt <- function(x, lag = 1, differences = 1, ...) {
+    ## GNU's arrangement exactly — POSIXlt converting through POSIXct
+    ## before the numeric differencing exactly as the method arranges.
+    if (inherits(x, "POSIXlt")) x <- as.POSIXct(x)
+    r <- diff(as.numeric(x), lag = lag, differences = differences)
+    ## GNU's units lattice exactly — day-scale differences converting
+    ## exactly as the auto-units arrangement arranges.
+    if (all(r %% 86400 == 0)) {
+        structure(r / 86400, units = "days", class = "difftime")
+    } else {
+        structure(r, units = "secs", class = "difftime")
+    }
+}
+
+## GNU's concatenation methods exactly — classed inputs concatenating
+## with the class preserved exactly as the arrangements arrange.
+## GNU's c.Date exactly — inputs converting through as.Date before the
+## day concatenation exactly as the method arranges.
+c.Date <- function(..., recursive = FALSE) {
+    vals <- unlist(lapply(list(...), function(e) unclass(as.Date(e))))
+    structure(vals, class = "Date")
+}
+## GNU's c.POSIXct exactly — inputs converting through as.POSIXct, the
+## tzone riding only when every input shares it exactly as the lattice.
+c.POSIXct <- function(..., recursive = FALSE) {
+    xs <- lapply(list(...), function(e) unclass(as.POSIXct(e)))
+    tzones <- lapply(list(...), function(e) attr(as.POSIXct(e), "tzone"))
+    utz <- unique(unlist(tzones))
+    tz <- if (length(utz) == 1) utz else ""
+    structure(c(unlist(xs)), class = c("POSIXct", "POSIXt"), tzone = if (is.null(tz)) "" else tz)
+}
+c.POSIXlt <- function(..., recursive = FALSE) {
+    ## GNU's arrangement exactly — inputs converting through POSIXct,
+    ## concatenating in the epoch lattice exactly as c.POSIXct arranges,
+    ## the result converting back through as.POSIXlt exactly as GNU.
+    x <- lapply(list(...), function(e) as.POSIXct(e))
+    as.POSIXlt(do.call(c, x))
+}
+
+## GNU's is.numeric.Date exactly — classed objects answering FALSE
+## exactly as the method lattice arranges.
+is.numeric.Date <- function(x) FALSE
+is.numeric.POSIXt <- function(x) FALSE
+
+## GNU's diff.Date exactly — day differences riding the difftime
+## arrangement exactly as the method arranges.
+diff.Date <- function(x, lag = 1, differences = 1, ...) {
+    r <- diff(as.numeric(x), lag = lag, differences = differences)
+    structure(r, units = "days", class = "difftime")
+}
+
+## GNU's cut.POSIXt exactly — datetimes binning into unit-aligned
+## intervals exactly as the method arranges, the levels riding the
+## interval-start character rendering exactly as the labels arrange.
+cut.POSIXt <- function(x, breaks, start.on.monday = TRUE, right = FALSE, ...) {
+    x <- as.POSIXct(x)
+    lt <- as.POSIXlt(x)
+    days <- floor(as.numeric(x) / 86400)
+    yrs <- lt$year + 1900
+    if (grepl("quarter", breaks)) {
+        unit <- yrs * 4 + lt$mon %/% 3
+        label <- function(u) sprintf("%04d-%02d-01", u %/% 4, (u %% 4) * 3 + 1)
+    } else if (grepl("month", breaks)) {
+        unit <- yrs * 12 + lt$mon
+        label <- function(u) sprintf("%04d-%02d-01", u %/% 12, u %% 12 + 1)
+    } else if (grepl("year", breaks)) {
+        unit <- yrs
+        label <- function(u) sprintf("%04d-01-01", u)
+    } else if (grepl("week", breaks)) {
+        wday <- (days + 4) %% 7
+        shift <- if (start.on.monday) (wday - 1) %% 7 else wday
+        unit <- (days - shift) %/% 7
+        label <- function(u) format(structure(as.double(u * 7), class = "Date"), "%Y-%m-%d")
+    } else {
+        unit <- days
+        label <- function(u) format(structure(as.double(u), class = "Date"), "%Y-%m-%d")
+    }
+    rng <- seq(min(unit), max(unit))
+    lev <- label(rng)
+    vals <- label(unit)
+    factor(vals, levels = lev)
 }
