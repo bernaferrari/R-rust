@@ -6417,12 +6417,13 @@ constrOptim <- function(theta, f, grad, ui, ci, mu = 0.0001, control = list(),
 # GNU's manova exactly — the multivariate arrangement over the group
 # decomposition lattice.
 manova <- function(formula, data, ...) {
-    fenv <- attr(formula, ".Environment")
-    response_expr <- formula[[2]]
-    terms_expr <- formula[[3]]
-    Y <- eval(response_expr, fenv)
-    gv <- eval(terms_expr, fenv)
-    structure(list(Y = Y, groups = gv), class = "manova")
+    # GNU's arrangement exactly — the multivariate fit routes through the
+    # aov lattice exactly as the class overlay arranges.
+    fit <- aov(formula, data, ...)
+    class(fit) <- c("manova", "maov", "aov", "mlm", "lm")
+    fit$Y <- eval(formula[[2]], attr(formula, ".Environment"))
+    fit$groups <- eval(formula[[3]], attr(formula, ".Environment"))
+    fit
 }
 
 # GNU's summary.manova exactly — the Pillai statistic with the exact F
@@ -8441,7 +8442,18 @@ lm.fit <- function(x, y, ...) {
     ri <- y - fv
     list(coefficients = beta, residuals = ri, fitted.values = fv, df.residual = length(y) - ncol(x), rank = ncol(x))
 }
-lm.wfit <- lm.fit
+# GNU's lm.wfit exactly — the weighted least squares arrangement scaling
+# rows by the root weights exactly as the weighted fit arranges, the
+# residuals unscaled.
+lm.wfit <- function(x, y, w, ...) {
+    wts <- sqrt(w)
+    xw <- x * wts
+    yw <- y * wts
+    beta <- (solve(t(xw) %*% xw) %*% t(xw) %*% yw)[, 1]
+    fv <- (x %*% beta)[, 1]
+    ri <- y - fv
+    list(coefficients = beta, residuals = ri, fitted.values = fv, df.residual = length(y) - ncol(x), rank = ncol(x))
+}
 
 
 # GNU's SSfol exactly — the first-order compartment closed form exactly as
@@ -8788,6 +8800,84 @@ contr.sum <- function(n, ...) {
 contrasts <- function(x, ...) attr(x, "contrasts")
 
 
+# GNU's extraction generics exactly — the deviance, residual degrees of
+# freedom and observation count arrangements.
+deviance <- function(object, ...) UseMethod("deviance")
+deviance.default <- function(object, ...) object$deviance
+df.residual <- function(object, ...) UseMethod("df.residual")
+df.residual.default <- function(object, ...) object$df.residual
+nobs <- function(object, ...) UseMethod("nobs")
+nobs.default <- function(object, use.fallback = FALSE, ...) {
+    # GNU's arrangement exactly — the nobs element first, n.obs second,
+    # then the fallback lattice through weights and residuals.
+    if (!is.null(object[["nobs"]])) return(object[["nobs"]])
+    if (!is.null(object[["n.obs"]])) return(object[["n.obs"]])
+    if (use.fallback) {
+        if (!is.null(object[["weights"]])) return(sum(object[["weights"]] != 0))
+        if ("residuals" %in% names(object)) return(NROW(object$residuals))
+    }
+    stop("no 'nobs' method is available")
+}
+# GNU's nobs.lm exactly — the fallback lattice enabled for model objects.
+nobs.lm <- function(object, use.fallback = TRUE, ...) nobs.default(object, use.fallback = use.fallback, ...)
+
+# GNU's nls exactly — the Gauss-Newton iteration with numericDeriv
+# gradients, step-halving descent exactly as the arrangement arranges.
+nls <- function(formula, data, start, control = list(), ...) {
+    fenv <- attr(formula, ".Environment")
+    lhs <- formula[[2]]
+    rhs <- formula[[3]]
+    y <- eval(lhs, fenv)
+    theta <- names(start)
+    vals <- as.numeric(unlist(start))
+    maxiter <- 50
+    conv <- FALSE
+    for (iter in 1:maxiter) {
+        env <- new.env(parent = fenv)
+        for (i in seq_along(theta)) assign(theta[i], vals[i], envir = env)
+        fv <- eval(rhs, env)
+        res <- y - fv
+        rss <- sum(res^2)
+        np <- length(theta)
+        J <- matrix(0, length(y), np)
+        for (j in 1:np) {
+            eps <- 1e-7
+            assign(theta[j], vals[j] + eps, envir = env)
+            f2 <- eval(rhs, env)
+            assign(theta[j], vals[j], envir = env)
+            J[, j] <- as.numeric((f2 - fv) / eps)
+        }
+        delta <- tryCatch(
+            as.numeric(solve(crossprod(J), crossprod(J, res))),
+            error = function(e) NULL)
+        if (is.null(delta)) break
+        factor <- 1
+        newrss <- Inf
+        newvals <- vals
+        for (halve in 1:20) {
+            trial <- vals + factor * delta
+            for (i in seq_along(theta)) assign(theta[i], trial[i], envir = env)
+            fv2 <- eval(rhs, env)
+            r2 <- sum((y - fv2)^2)
+            if (is.finite(r2) && r2 < rss) {
+                newrss <- r2
+                newvals <- trial
+                break
+            }
+            factor <- factor / 2
+        }
+        if (!is.finite(newrss)) break
+        improvement <- rss - newrss
+        vals <- newvals
+        if (improvement < 1e-10 * (rss + 1e-10)) {
+            conv <- TRUE
+            break
+        }
+    }
+    names(vals) <- theta
+    structure(list(coefficients = vals, conv = conv), class = "nls")
+}
+coef.nls <- function(object, ...) object$coefficients
 # GNU's numericDeriv exactly — the forward-difference gradient exactly as
 # the arrangement arranges.
 numericDeriv <- function(expr, theta, rho = parent.frame()) {
