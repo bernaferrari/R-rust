@@ -12405,6 +12405,13 @@ match.fun <- function(FUN, descend = TRUE) {
     stop("argument not interpretable as function")
 }
 
+Filter <- function(f, x) {
+    f <- match.fun(f)
+    z <- unlist(lapply(x, f))
+    if (is.null(z)) return(x[integer()])
+    x[which(as.logical(z))]
+}
+
 ## GNU's representation exactly — the slot-definition lattice exactly as
 ## methods arranges.
 representation <- function(...) {

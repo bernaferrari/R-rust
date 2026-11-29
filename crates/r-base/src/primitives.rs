@@ -2537,6 +2537,10 @@ pub fn call_primitive_inner(
             if matches!(heap.object(operands[0]), Some(RObject::Environment { .. })) {
                 return Ok(operands[0]);
             }
+            if matches!(heap.object(operands[0]), Some(RObject::List(_))) {
+                let target = r_core::env::new_environment(heap, ValueId::EMPTY_ENV);
+                return bind_list_to_env(heap, interner, operands[0], target);
+            }
             let chain = enclosure_chain(heap, caller_env);
             if let Some(idx) = match heap.object(operands[0]) {
                 Some(RObject::Real(v)) => v.first().copied(),
@@ -4618,23 +4622,7 @@ pub fn call_primitive_inner(
             } else {
                 envir_arg
             };
-            // GNU's contract: every element needs a non-empty name.
-            let names_attr = get_attrib(heap, interner, x, "names");
-            let element_names: Vec<String> = names_attr
-                .map(|id| string_vec(heap, interner, id))
-                .unwrap_or_default();
-            if let Some(RObject::List(items)) = heap.object(x) {
-                let items = items.clone();
-                for (pos, item) in items.iter().enumerate() {
-                    let name = element_names.get(pos).cloned().unwrap_or_default();
-                    if name.is_empty() {
-                        return Err(EvalError::TypeError("names(x) must be a character vector of the same length as x").into());
-                    }
-                    let sym = interner.intern_symbol(&name);
-                    r_core::env::define(heap, target, sym, *item).map_err(|_| EvalError::TypeError("cannot add bindings to a locked environment"))?;
-                }
-            }
-            Ok(target)
+            bind_list_to_env(heap, interner, x, target)
         }
         LIB_PATHS => {
             // GNU's library path state: the empty form reads, the argument
@@ -11868,15 +11856,35 @@ pub fn colon_primitive(
 /// arranges. Arguments evaluate in the caller frame; the method receives
 /// them in order exactly as the call arranges. Returns None while no
 /// method resolves or the source carries no class.
+/// Evaluate the subscripted object exactly once — the rebuilt argument
+/// chain carries it as a pre-forced promise so the dispatch probe, the
+/// method invocation and the default extraction all share the one
+/// evaluation exactly as GNU's single-evaluation discipline arranges,
+/// tags, missing subscripts and laziness riding the chain untouched.
+fn prepare_extraction(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> Result<(ValueId, ValueId), RSignal> {
+    let Some((expr, cdr, tag)) = pairlist_parts(heap, args) else {
+        return Err(EvalError::TypeError("missing object to subset").into());
+    };
+    let v = eval(heap, interner, expr, caller_env)?;
+    let source = force_if_promise(heap, interner, v)?;
+    let forced = heap.alloc(RObject::Promise { expr, env: caller_env, value: source });
+    let args = heap.alloc(RObject::Pairlist { car: forced, cdr, tag });
+    Ok((source, args))
+}
+
 pub fn extract_s3_dispatch(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
-    raw: &[ValueId],
+    source: ValueId,
+    args: ValueId,
     caller_env: ValueId,
     prefix: &str,
 ) -> Result<Option<ValueId>, RSignal> {
-    let first = eval(heap, interner, raw[0], caller_env)?;
-    let source = force_if_promise(heap, interner, first)?;
     let class_attr = match get_attrib(heap, interner, source, "class") {
         Some(v) => v,
         None => return Ok(None),
@@ -11888,27 +11896,10 @@ pub fn extract_s3_dispatch(
         if let Some((_, binding)) = r_core::env::lookup(heap, caller_env, sym) {
             let method = binding.value;
             if matches!(heap.object(method), Some(RObject::Closure { .. })) {
-                // The argument lattice exactly as the original call
-                // arranges — every argument evaluating in the caller
-                // frame, the method receiving them in order.
-                let mut operands: Vec<ValueId> = vec![source];
-                for expr in &raw[1..] {
-                    let v = eval(heap, interner, *expr, caller_env)?;
-                    operands.push(force_if_promise(heap, interner, v)?);
-                }
-                let mut node = ValueId::NIL;
-                for operand in operands.iter().rev() {
-                    node = heap.alloc(RObject::Pairlist {
-                        car: *operand,
-                        cdr: node,
-                        tag: ValueId::NIL,
-                    });
-                }
-                let call = heap.alloc(RObject::Language {
-                    car: method,
-                    cdr: node,
-                    tag: ValueId::NIL,
-                });
+                // The original argument chain rides the method call
+                // exactly as GNU arranges — the object pre-forced, the
+                // subscripts lazy with their tags untouched.
+                let call = heap.alloc(RObject::Language { car: method, cdr: args, tag: ValueId::NIL });
                 let result = eval(heap, interner, call, caller_env)?;
                 return Ok(Some(force_if_promise(heap, interner, result)?));
             }
@@ -11927,13 +11918,14 @@ pub fn subset_primitive(
     // subsetting; three or more with a dim attribute is matrix indexing —
     // `x[i, j]` with the missing-argument sentinel standing for whole
     // extents.
+    let (prepared_source, args) = prepare_extraction(heap, interner, args, caller_env)?;
     let raw = raw_args(heap, args);
     // GNU's internal genericity exactly — classed objects dispatch their
     // `[.class` method through the caller lattice exactly as UseMethod
     // arranges, the default extraction applying only while no method
     // resolves.
     if raw.len() >= 2 {
-        if let Some(dispatched) = extract_s3_dispatch(heap, interner, &raw, caller_env, "[.")? {
+        if let Some(dispatched) = extract_s3_dispatch(heap, interner, prepared_source, args, caller_env, "[.")? {
             return Ok(dispatched);
         }
     }
@@ -13355,9 +13347,10 @@ pub fn extract_primitive(
 ) -> EvalResult {
     // GNU's internal genericity exactly — classed objects dispatch their
     // `[[.class` method exactly as the `[` lattice arranges.
+    let (prepared_source, args) = prepare_extraction(heap, interner, args, caller_env)?;
     let raw = raw_args(heap, args);
     if raw.len() >= 2
-        && let Some(dispatched) = extract_s3_dispatch(heap, interner, &raw, caller_env, "[[.")?
+        && let Some(dispatched) = extract_s3_dispatch(heap, interner, prepared_source, args, caller_env, "[[.")?
     {
         return Ok(dispatched);
     }
@@ -13455,6 +13448,23 @@ pub fn extract_primitive(
         }
     }
     let operands = eval_args(heap, interner, args, caller_env, 2)?;
+    // GNU's environment extraction exactly — the exact binding answering
+    // from the frame alone, no inherited lookup, a string singleton the
+    // only valid subscript exactly as subscript.c arranges.
+    if matches!(heap.object(operands[0]), Some(RObject::Environment { .. })) || operands[0] == ValueId::EMPTY_ENV {
+        let key = match heap.object(operands[1]) {
+            Some(RObject::String(v)) if v.len() == 1 => interner.string_text(v[0]).to_string(),
+            _ => return Err(EvalError::TypeError("wrong arguments for subsetting an environment").into()),
+        };
+        if operands[0] == ValueId::EMPTY_ENV {
+            return Ok(ValueId::NIL);
+        }
+        let sym = interner.intern_symbol(&key);
+        return match r_core::env::lookup_in_frame(heap, operands[0], sym) {
+            Some(binding) => read_binding(heap, interner, binding, caller_env),
+            None => Ok(ValueId::NIL),
+        };
+    }
     // GNU's recursive subscripting exactly — a multi-element index
     // descending elementwise exactly as subscript.c arranges, each
     // position extracting one level deeper exactly as x[[c(1,1)]].
@@ -14245,9 +14255,13 @@ pub fn assign_replacement(
         }
         // Build the synthetic `$<-(object, name, value)` argument chain —
         // object and name pass unevaluated exactly as the parser emits them,
-        // the rhs attaches as the final argument.
+        // the rhs evaluating exactly once and riding as a pre-forced
+        // promise exactly as GNU's single-evaluation discipline arranges.
+        let value = eval(heap, interner, rhs, caller_env)?;
+        let value = force_if_promise(heap, interner, value)?;
+        let forced = heap.alloc(RObject::Promise { expr: rhs, env: caller_env, value });
         let value_node = heap.alloc(RObject::Pairlist {
-            car: rhs,
+            car: forced,
             cdr: ValueId::NIL,
             tag: ValueId::NIL,
         });
@@ -14264,8 +14278,7 @@ pub fn assign_replacement(
         let replaced = dollar_assign_primitive(heap, interner, object_node, caller_env)?;
         replacement_writeback(heap, interner, obj_expr, sym, replaced, caller_env)?;
         // Replacement assignments evaluate to the right-hand value in GNU.
-        let value = eval(heap, interner, rhs, caller_env)?;
-        return force_if_promise(heap, interner, value);
+        return Ok(value);
     }
     // GNU's generic replacement desugar exactly: any call-shaped target
     // `foo(x, ...) <- v` rewrites as `x <- `foo<-`(x, ..., v)` — the
@@ -19835,10 +19848,7 @@ pub fn sprintf_primitive(
             _ => None,
         };
         if let Some(t) = type_name {
-            let message: &'static str = Box::leak(
-                format!("invalid type of argument[{}]: '{}'", k + 1, t).into_boxed_str(),
-            );
-            return Err(EvalError::TypeError(message).into());
+            return Err(EvalError::Condition(format!("invalid type of argument[{}]: '{}'", k + 1, t)).into());
         }
     }
     let any_zero_input = inputs.iter().any(|v| vector_length(heap, *v).unwrap_or(0) == 0);
@@ -19854,17 +19864,6 @@ pub fn sprintf_primitive(
         .iter()
         .filter_map(|piece| piece.as_ref().err().map(|spec| spec.conversion))
         .collect();
-    // GNU's numeric conversion lattice exactly — list and expression
-    // inputs unsupported exactly as the arrangement arranges.
-    if !first_specs.is_empty() {
-        for (k, input) in inputs.iter().enumerate() {
-            let conversion = first_specs[k % first_specs.len()];
-            let numericish = matches!(conversion, 'd' | 'i' | 'x' | 'X' | 'o' | 'f' | 'e' | 'E' | 'g' | 'G' | 'a' | 'A');
-            if numericish && matches!(heap.object(*input), Some(RObject::List(_)) | Some(RObject::Expression(_))) {
-                return Err(EvalError::TypeError("unsupported type").into());
-            }
-        }
-    }
     let mut inputs: Vec<ValueId> = inputs;
     if !first_specs.is_empty() {
         for k in 0..inputs.len() {
@@ -19885,8 +19884,9 @@ pub fn sprintf_primitive(
                     value: ValueId::UNBOUND,
                     internal: ValueId::NIL,
                 });
+                let value = heap.alloc(RObject::Promise { expr: input, env: caller_env, value: input });
                 let arg_node = heap.alloc(RObject::Pairlist {
-                    car: input,
+                    car: value,
                     cdr: ValueId::NIL,
                     tag: ValueId::NIL,
                 });
@@ -19899,6 +19899,24 @@ pub fn sprintf_primitive(
                 inputs[k] = force_if_promise(heap, interner, coerced)?;
             }
         }
+    }
+    // GNU's numeric conversion lattice exactly — list and expression
+    // inputs unsupported exactly as the arrangement arranges, the measure
+    // reading the converted shape exactly as sprintf.c arranges.
+    if !first_specs.is_empty() {
+        for (k, input) in inputs.iter().enumerate() {
+            let conversion = first_specs[k % first_specs.len()];
+            let numericish = matches!(conversion, 'd' | 'i' | 'x' | 'X' | 'o' | 'f' | 'e' | 'E' | 'g' | 'G' | 'a' | 'A');
+            if numericish && matches!(heap.object(*input), Some(RObject::List(_)) | Some(RObject::Expression(_))) {
+                return Err(EvalError::TypeError("unsupported type").into());
+            }
+        }
+    }
+    // Coerced inputs re-measure exactly as GNU — a conversion answering
+    // zero length collapses the whole result exactly as the zero-length
+    // discipline arranges.
+    if inputs.iter().any(|v| vector_length(heap, *v).unwrap_or(0) == 0) && !inputs.is_empty() {
+        return Ok(heap.alloc(RObject::String(Vec::new())));
     }
     // GNU's recycling discipline exactly — every input width divides the
     // output width or the whole errors exactly as the vector lattice
@@ -33318,6 +33336,29 @@ pub fn approximate_substring_distance(pattern: &str, text: &str) -> usize {
         prev = cur;
     }
     best
+}
+
+/// GNU's list2env binding contract exactly.
+fn bind_list_to_env(heap: &mut Heap, interner: &mut SymbolInterner, x: ValueId, target: ValueId) -> EvalResult {
+    let items = match heap.object(x) {
+        Some(RObject::List(items)) => items.clone(),
+        _ => return Err(EvalError::TypeError("first argument must be a named list").into()),
+    };
+    let element_names: Vec<String> = get_attrib(heap, interner, x, "names")
+        .map(|id| string_vec(heap, interner, id))
+        .unwrap_or_default();
+    if !items.is_empty() && element_names.len() != items.len() {
+        return Err(EvalError::TypeError("names(x) must be a character vector of the same length as x").into());
+    }
+    for (pos, item) in items.iter().enumerate() {
+        let name = element_names.get(pos).cloned().unwrap_or_default();
+        if name.is_empty() {
+            return Err(EvalError::TypeError("attempt to use zero-length variable name").into());
+        }
+        let sym = interner.intern_symbol(&name);
+        r_core::env::define(heap, target, sym, *item).map_err(|_| EvalError::TypeError("cannot add bindings to a locked environment"))?;
+    }
+    Ok(target)
 }
 
 /// The enclosure chain from the user environment to base — GNU's search
