@@ -1239,6 +1239,9 @@ pub fn call_primitive_inner(
         }
         AS_NUMERIC => {
             let operands = eval_args(heap, interner, args, caller_env, 1)?;
+            if let Some(dispatched) = coerce_s3_method(heap, interner, "as.double", operands[0], caller_env) {
+                return Ok(dispatched);
+            }
             coerce_real(heap, interner, operands[0])
         }
         STOPIFNOT => stopifnot_primitive(heap, interner, args, caller_env),
@@ -6016,6 +6019,9 @@ pub fn call_primitive_inner(
         }
         AS_CHARACTER => {
             let operands = eval_args(heap, interner, args, caller_env, 1)?;
+            if let Some(dispatched) = coerce_s3_method(heap, interner, "as.character", operands[0], caller_env) {
+                return Ok(dispatched);
+            }
             coerce_character(heap, interner, operands[0])
         }
         TSP => attrib_getter(heap, interner, args, caller_env, "tsp"),
@@ -12094,6 +12100,16 @@ pub fn strings_of_value(
             .iter()
             .map(|v| interner.intern_string(&format!("{v:02x}")))
             .collect()),
+        // GNU's paste coercion exactly — list elements convert through
+        // the same lattice one by one exactly as as.character arranges.
+        Some(RObject::List(items)) => {
+            let mut gathered = Vec::new();
+            for item in items.clone() {
+                let entries = strings_of_value(heap, interner, item)?;
+                gathered.extend(entries.iter());
+            }
+            Ok(gathered)
+        }
         _ => Err(EvalError::TypeError("cannot coerce to character")),
     }
 }
@@ -16260,8 +16276,21 @@ pub fn data_frame_shape(
     // GNU's nrow is the row.names length exactly — column inference only
     // matters for frames whose row.names never attached, and zero-column
     // frames carry their extent through row.names alone.
+    // GNU's compact row.names exactly — the two-element c(NA, -n) form
+    // carries the row count in the negation exactly as the lazy database
+    // stores unmodified frames.
     let nrow = match get_attrib(heap, interner, value, "row.names") {
-        Some(rn) => vector_length(heap, rn).unwrap_or(0),
+        Some(rn) => {
+            let len = vector_length(heap, rn).unwrap_or(0);
+            let mut count = len;
+            if len == 2
+                && let Some(RObject::Integer(vals)) = heap.object(rn)
+                && vals[0] == r_core::object::NA_INTEGER
+                && vals[1] < 0 {
+                    count = (-vals[1]) as usize;
+                }
+            count
+        }
         None => 0,
     };
     let nrow = if nrow > 0 || items.is_empty() {
@@ -17779,6 +17808,45 @@ pub struct ConvSpec {
 /// `sprintf(fmt, ...)`: C-style conversion specs vectorized over recycled
 /// inputs — the subset GNU's statistical printing actually exercises:
 /// %d/%i integers, %f fixed, %s strings, %g significant, %% literal.
+/// GNU's internal S3 genericity exactly — classed objects offer their
+/// coercion to the method lattice before the primitive arrangement
+/// applies, the class vector walking in order with the default method
+/// closing exactly as UseMethod arranges.
+pub fn coerce_s3_method(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    generic: &str,
+    x: ValueId,
+    caller_env: ValueId,
+) -> Option<ValueId> {
+    let class_attr = get_attrib(heap, interner, x, "class")?;
+    let classes = string_vec(heap, interner, class_attr);
+    let mut candidates: Vec<String> = classes.iter().map(|c| format!("{generic}.{c}")).collect();
+    candidates.push(format!("{generic}.default"));
+    for name in candidates {
+        let sym = interner.intern_symbol(&name);
+        if let Some((_, binding)) = r_core::env::lookup(heap, caller_env, sym) {
+            let method = binding.value;
+            if matches!(heap.object(method), Some(RObject::Closure { .. })) {
+                let arg_node = heap.alloc(RObject::Pairlist {
+                    car: x,
+                    cdr: ValueId::NIL,
+                    tag: ValueId::NIL,
+                });
+                let call = heap.alloc(RObject::Language {
+                    car: method,
+                    cdr: arg_node,
+                    tag: ValueId::NIL,
+                });
+                if let Ok(result) = eval(heap, interner, call, caller_env) {
+                    return force_if_promise(heap, interner, result).ok();
+                }
+            }
+        }
+    }
+    None
+}
+
 pub fn sprintf_primitive(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
@@ -17812,14 +17880,68 @@ pub fn sprintf_primitive(
     if fmts.is_empty() || (!inputs.is_empty() && any_zero_input) {
         return Ok(heap.alloc(RObject::String(Vec::new())));
     }
-    // The output width recycles across both the format vector and the
-    // conversion inputs exactly as GNU's vectorized sprintf.
+    // GNU's coercion lattice exactly — classed inputs convert through
+    // their S3 methods before anything measures lengths, the conversion
+    // spec at the input's cyclic position deciding character against
+    // double exactly as sprintf.c arranges. Recycling then measures the
+    // coerced widths exactly as GNU recalculates.
+    let first_specs: Vec<char> = parse_format_pieces(&fmts[0])
+        .iter()
+        .filter_map(|piece| piece.as_ref().err().map(|spec| spec.conversion))
+        .collect();
+    let mut inputs: Vec<ValueId> = inputs;
+    if !first_specs.is_empty() {
+        for k in 0..inputs.len() {
+            let input = inputs[k];
+            let classed = get_attrib(heap, interner, input, "class").is_some();
+            if !classed {
+                continue;
+            }
+            let conversion = first_specs[k % first_specs.len()];
+            let method = match conversion {
+                's' => Some("as.character"),
+                'd' | 'i' | 'f' | 'g' | 'e' | 'E' | 'G' | 'x' | 'X' | 'o' => Some("as.double"),
+                _ => None,
+            };
+            if let Some(method_name) = method {
+                let fun_sym = heap.alloc(RObject::Symbol {
+                    name: interner.intern_symbol(method_name),
+                    value: ValueId::UNBOUND,
+                    internal: ValueId::NIL,
+                });
+                let arg_node = heap.alloc(RObject::Pairlist {
+                    car: input,
+                    cdr: ValueId::NIL,
+                    tag: ValueId::NIL,
+                });
+                let call = heap.alloc(RObject::Language {
+                    car: fun_sym,
+                    cdr: arg_node,
+                    tag: ValueId::NIL,
+                });
+                let coerced = eval(heap, interner, call, caller_env)?;
+                inputs[k] = force_if_promise(heap, interner, coerced)?;
+            }
+        }
+    }
+    // GNU's recycling discipline exactly — every input width divides the
+    // output width or the whole errors exactly as the vector lattice
+    // arranges.
     let input_width = inputs
         .iter()
         .map(|v| vector_length(heap, *v).unwrap_or(1))
         .max()
         .unwrap_or(1);
     let out_len = fmts.len().max(input_width).max(1);
+    for v in inputs.iter() {
+        let len = vector_length(heap, *v).unwrap_or(1).max(1);
+        if out_len % len != 0 {
+            return Err(EvalError::TypeError("arguments cannot be recycled to the same length").into());
+        }
+    }
+    if fmts.len() > 1 && out_len % fmts.len() != 0 {
+        return Err(EvalError::TypeError("arguments cannot be recycled to the same length").into());
+    }
     let mut results: Vec<String> = Vec::with_capacity(out_len);
     for i in 0..out_len {
         let element_fmt = &fmts[i % fmts.len()];
@@ -19100,6 +19222,19 @@ pub fn coerce_character(
             .iter()
             .map(|&v| interner.intern_string(&format!("{v:02x}")))
             .collect(),
+        // GNU's list coercion exactly — elements coerce one by one
+        // through the same lattice exactly as as.character arranges,
+        // length-one atomics contributing their single rendering.
+        Some(RObject::List(items)) => {
+            let mut gathered: Vec<r_core::intern::InternedStr> = Vec::new();
+            for item in items.clone() {
+                let coerced = coerce_character(heap, interner, item)?;
+                if let Some(RObject::String(entries)) = heap.object(coerced) {
+                    gathered.extend(entries.iter());
+                }
+            }
+            return Ok(heap.alloc(RObject::String(gathered)));
+        }
         _ => Vec::new(),
     };
     Ok(heap.alloc(RObject::String(out)))
@@ -23160,6 +23295,18 @@ pub fn coerce_real(
             .iter()
             .map(|z| if z.r.is_nan() { f64::NAN } else { z.r })
             .collect(),
+        // GNU's list coercion exactly — elements convert one by one
+        // through the same lattice exactly as as.double arranges.
+        Some(RObject::List(items)) => {
+            let mut gathered = Vec::new();
+            for item in items.clone() {
+                let entries = coerce_real(heap, interner, item)?;
+                if let Some(RObject::Real(vals)) = heap.object(entries) {
+                    gathered.extend(vals.iter());
+                }
+            }
+            return Ok(heap.alloc(RObject::Real(gathered)));
+        }
         _ => Vec::new(),
     };
     Ok(heap.alloc(RObject::Real(out)))
