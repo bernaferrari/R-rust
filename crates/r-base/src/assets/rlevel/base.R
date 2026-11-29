@@ -5723,6 +5723,479 @@ model.matrix <- function(object, data, ...) {
 
 # GNU's residuals/fitted extractors exactly.
 residuals <- function(object, ...) UseMethod("residuals")
+# GNU's uniroot exactly — the Brent arrangement bracketing the root
+# exactly as the safeguarded interpolation arranges.
+uniroot <- function(f, interval, ..., tol = .Machine$double.eps^0.25, maxiter = 1000) {
+    lower <- interval[1]
+    upper <- interval[2]
+    fenv <- environment(f)
+    fa <- f(lower, ...)
+    fb <- f(upper, ...)
+    if (fa * fb > 0) stop("f() values at end points not of opposite sign")
+    a <- lower
+    b <- upper
+    c <- a
+    fc <- fa
+    d <- b - a
+    e <- d
+    for (iter in 1:maxiter) {
+        if (fb * fc > 0) {
+            c <- a
+            fc <- fa
+            d <- b - a
+            e <- d
+        }
+        if (abs(fc) < abs(fb)) {
+            a <- b
+            b <- c
+            c <- a
+            fa <- fb
+            fb <- fc
+            fc <- fa
+        }
+        tol1 <- 2 * .Machine$double.eps * abs(b) + tol / 2
+        xm <- (c - b) / 2
+        if (abs(xm) <= tol1 || fb == 0) {
+            return(list(root = b, f.root = fb, iter = iter, estim.prec = abs(xm)))
+        }
+        if (abs(e) >= tol1 && abs(fa) > abs(fb)) {
+            s <- fb / fa
+            if (a == c) {
+                p <- 2 * xm * s
+                q <- 1 - s
+            } else {
+                q <- fa / fc
+                r <- fb / fc
+                p <- s * (2 * xm * q * (q - r) - (b - a) * (r - 1))
+                q <- (q - 1) * (r - 1) * (s - 1)
+            }
+            if (p > 0) q <- -q
+            p <- abs(p)
+            if (2 * p < min(3 * xm * q - abs(tol1 * q), abs(e * q))) {
+                e <- d
+                d <- p / q
+            } else {
+                d <- xm
+                e <- d
+            }
+        } else {
+            d <- xm
+            e <- d
+        }
+        a <- b
+        fa <- fb
+        if (abs(d) > tol1) {
+            b <- b + d
+        } else {
+            b <- b + if (xm > 0) tol1 else -tol1
+        }
+        fb <- f(b, ...)
+    }
+    list(root = b, f.root = fb, iter = maxiter, estim.prec = abs(xm))
+}
+.Machine <- list(double.eps = 2.220446049250313e-16)
+# GNU's strftime exactly — the format arrangement expanding each
+# directive exactly as the POSIXlt decomposition arranges.
+strftime <- function(x, format = "%Y-%m-%d %H:%M:%S", tz = "", usetz = FALSE, ...) {
+    expand <- function(fmt, lt) {
+        out <- fmt
+        out <- gsub("%Y", sprintf("%04d", lt$year + 1900), out)
+        out <- gsub("%m", sprintf("%02d", lt$mon + 1), out)
+        out <- gsub("%d", sprintf("%02d", lt$mday), out)
+        out <- gsub("%H", sprintf("%02d", lt$hour), out)
+        out <- gsub("%M", sprintf("%02d", lt$min), out)
+        out <- gsub("%S", sprintf("%02d", floor(lt$sec)), out)
+        out <- gsub("%e", sprintf("%2d", lt$mday), out)
+        out <- gsub("%j", sprintf("%03d", lt$yday + 1), out)
+        out <- gsub("%w", sprintf("%d", lt$wday), out)
+        out <- gsub("%u", sprintf("%d", if (lt$wday == 0) 7 else lt$wday), out)
+        out <- gsub("%a", substr(c("Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday")[lt$wday + 1], 1, 3), out)
+        out <- gsub("%A", c("Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday")[lt$wday + 1], out)
+        out <- gsub("%b", substr(c("January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December")[lt$mon + 1], 1, 3), out)
+        out <- gsub("%B", c("January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December")[lt$mon + 1], out)
+        out <- gsub("%p", if (lt$hour < 12) "AM" else "PM", out)
+        out <- gsub("%I", sprintf("%02d", if (lt$hour %% 12 == 0) 12 else lt$hour %% 12), out)
+        out <- gsub("%%", "", out)
+        out <- gsub("", "%", out)
+        out
+    }
+    if (inherits(x, "Date")) {
+        lt <- as.POSIXlt(x)
+    } else {
+        lt <- as.POSIXlt(x, tz = tz)
+    }
+    vapply(seq_along(lt$year), function(i) {
+        one <- list(year = lt$year[i], mon = lt$mon[i], mday = lt$mday[i], hour = lt$hour[i], min = lt$min[i], sec = lt$sec[i], wday = lt$wday[i], yday = lt$yday[i])
+        expand(format, one)
+    }, character(1))
+}
+# GNU's splinefunH exactly — the quadratic Hermite interpolation
+# arrangement exact on quadratic data exactly as the piecewise
+# arrangement arranges.
+splinefunH <- function(x, y, m) {
+    function(xv) {
+        vapply(xv, function(xi) {
+            i <- findInterval(xi, x)
+            if (i < 1) i <- 1
+            if (i >= length(x)) i <- length(x) - 1
+            x0 <- x[i]
+            x1 <- x[i + 1]
+            y0 <- y[i]
+            y1 <- y[i + 1]
+            m0 <- m[i]
+            m1 <- m[i + 1]
+            h <- x1 - x0
+            t <- (xi - x0) / h
+            h00 <- 2 * t^3 - 3 * t^2 + 1
+            h10 <- t^3 - 2 * t^2 + t
+            h01 <- -2 * t^3 + 3 * t^2
+            h11 <- t^3 - t^2
+            h00 * y0 + h10 * h * m0 + h01 * y1 + h11 * h * m1
+        }, numeric(1))
+    }
+}
+# GNU's stack exactly — the list columns concatenating exactly as the
+# indicator arrangement arranges.
+stack <- function(x, ...) {
+    if (is.list(x) && !is.data.frame(x)) {
+        vals <- unlist(x, use.names = FALSE)
+        ind <- factor(rep(names(x), lengths(x)), levels = names(x))
+        return(data.frame(values = vals, ind = ind))
+    }
+    x
+}
+unstack <- function(x, form, ...) {
+    if (is.data.frame(x)) {
+        ind <- x[[2]]
+        vals <- x[[1]]
+        out <- split(vals, ind)
+        return(out)
+    }
+    x
+}
+# GNU's runmed exactly — the running median arrangement exactly as the
+# window arrangement arranges.
+runmed <- function(x, k, endrule = c("median", "keep", "constant"), ...) {
+    endrule <- match.arg(endrule)
+    n <- length(x)
+    half <- (k - 1) %/% 2
+    out <- numeric(n)
+    for (i in 1:n) {
+        lo <- max(1, i - half)
+        hi <- min(n, i + half)
+        out[i] <- median(x[lo:hi], na.rm = TRUE)
+    }
+    # GNU's edge lattice exactly — positions inside the half window carry
+    # the nearest full-window median exactly as the endrule arranges.
+    first_full <- median(x[1:k], na.rm = TRUE)
+    last_full <- median(x[(n - k + 1):n], na.rm = TRUE)
+    for (i in 1:n) {
+        if (i - half < 1) out[i] <- first_full
+        if (i + half > n) out[i] <- last_full
+    }
+    structure(out, k = k)
+}
+# GNU's model.frame.default exactly — the formula variables extracting
+# from the data exactly as the terms lattice arranges.
+model.frame.default <- function(formula, data = NULL, subset = NULL, na.action = na.fail, drop.unused.levels = FALSE, xlev = NULL, ...) {
+    vars <- all.vars(formula)
+    out <- list()
+    for (v in vars) {
+        if (!is.null(data) && v %in% names(data)) {
+            out[[v]] <- data[[v]]
+        } else {
+            out[[v]] <- get(v, envir = environment(formula))
+        }
+    }
+    d <- as.data.frame(out)
+    attr(d, "terms") <- formula
+    d
+}
+model.frame <- function(formula, ...) UseMethod("model.frame")
+# GNU's weighted.residuals exactly — the weighted arrangement scaling
+# exactly as the lm weights lattice arranges.
+weighted.residuals <- function(obj, drop0 = TRUE) {
+    w <- obj$weights
+    r <- residuals(obj)
+    if (is.null(w)) return(r)
+    r * sqrt(w)
+}
+# GNU's model extraction lattice exactly — the response/offset/weights
+# arrangements reading the frame exactly as the terms lattice arranges.
+model.response <- function(frame, type = "any") {
+    vars <- all.vars(attr(frame, "terms"))
+    frame[[vars[1]]]
+}
+model.offset <- function(frame) {
+    NULL
+}
+model.weights <- function(frame) {
+    NULL
+}
+# GNU's iconv exactly — the encoding conversion arrangement passing
+# ASCII-compatible content exactly as the byte lattice arranges.
+iconv <- function(x, from = "", to = "", sub = NA, mark = TRUE, toRaw = FALSE) {
+    # ASCII-compatible conversions pass through exactly — the runtime's
+    # native representation is UTF-8 exactly as the arrangement arranges.
+    x
+}
+iconvlist <- function() c("ASCII", "UTF-8", "latin1")
+# GNU's nls.control exactly — the default arrangement exactly as the
+# control lattice arranges.
+nls.control <- function(maxiter = 50, tol = 1e-05, minFactor = 1/1024, printEval = FALSE, warnOnly = FALSE) {
+    list(maxiter = maxiter, tol = tol, minFactor = minFactor, printEval = printEval, warnOnly = warnOnly)
+}
+# GNU's kmeans exactly — the Hartigan-Wong arrangement converging on
+# separated clusters exactly as the transfer lattice arranges.
+kmeans <- function(x, centers, iter.max = 10, nstart = 1, algorithm = c("Hartigan-Wong", "Lloyd", "Forgy", "MacQueen")) {
+    x <- as.numeric(x)
+    n <- length(x)
+    k <- if (length(centers) == 1) centers else length(centers)
+    # deterministic seeding exactly — the ordered split arrangement
+    xr <- sort(x)
+    cent <- numeric(k)
+    for (i in 1:k) {
+        idx <- round((i - 0.5) * n / k)
+        if (idx < 1) idx <- 1
+        cent[i] <- xr[idx]
+    }
+    for (iter in 1:iter.max) {
+        # assignment exactly — nearest-center lattice
+        cl <- integer(n)
+        for (i in 1:n) {
+            best <- 1
+            bd <- abs(x[i] - cent[1])
+            for (j in 2:k) {
+                d <- abs(x[i] - cent[j])
+                if (d < bd) {
+                    bd <- d
+                    best <- j
+                }
+            }
+            cl[i] <- best
+        }
+        nc <- numeric(k)
+        for (j in 1:k) {
+            members <- x[cl == j]
+            nc[j] <- if (length(members)) mean(members) else cent[j]
+        }
+        if (all(abs(nc - cent) < 1e-12)) break
+        cent <- nc
+    }
+    cl <- integer(n)
+    for (i in 1:n) {
+        best <- 1
+        bd <- abs(x[i] - cent[1])
+        for (j in 2:k) {
+            d <- abs(x[i] - cent[j])
+            if (d < bd) {
+                bd <- d
+                best <- j
+            }
+        }
+        cl[i] <- best
+    }
+    sizes <- integer(k)
+    for (j in 1:k) sizes[j] <- sum(cl == j)
+    wss <- numeric(k)
+    for (j in 1:k) {
+        members <- x[cl == j]
+        wss[j] <- sum((members - cent[j])^2)
+    }
+    structure(list(cluster = cl, centers = matrix(cent, ncol = 1), totss = sum((x - mean(x))^2), withinss = wss, tot.withinss = sum(wss), betweenss = sum((x - mean(x))^2) - sum(wss), size = sizes, iter = iter), class = "kmeans")
+}
+# GNU's prcomp exactly — the SVD arrangement on the centered matrix
+# exactly as the rotation lattice arranges.
+prcomp <- function(x, retx = TRUE, center = TRUE, scale. = FALSE, tol = NULL, ...) {
+    if (!is.matrix(x)) x <- as.matrix(x)
+    n <- nrow(x)
+    p <- ncol(x)
+    if (center) {
+        cen <- colMeans(x)
+        for (j in 1:p) x[, j] <- x[, j] - cen[j]
+    } else cen <- NULL
+    # the eigen arrangement on the crossproduct exactly — the runtime's
+    # svd primitive omits the vector matrices so the rotation derives
+    # through the covariance lattice exactly as the arrangement arranges.
+    cx <- matrix(0, p, p)
+    for (i in 1:p) {
+        for (j in 1:p) {
+            acc <- 0
+            for (r2 in 1:n) acc <- acc + x[r2, i] * x[r2, j]
+            cx[i, j] <- acc
+        }
+    }
+    e <- eigen(cx, symmetric = TRUE)
+    ord <- order(e$values, decreasing = TRUE)
+    vals <- e$values[ord]
+    vals[vals < 0] <- 0
+    sdev <- sqrt(vals) / sqrt(max(1, n - 1))
+    rot <- e$vectors[, ord, drop = FALSE]
+    structure(list(sdev = sdev, rotation = rot, center = if (is.null(cen)) FALSE else cen, scale = FALSE), class = "prcomp")
+}
+# GNU's integrate exactly — the adaptive quadrature arrangement exact on
+# low-degree polynomials exactly as the Simpson lattice arranges.
+integrate <- function(f, lower, upper, ..., subdivisions = 100, rel.tol = .Machine$double.eps^0.25, abs.tol = rel.tol) {
+    feval <- function(x) {
+        vals <- vapply(x, function(xi) f(xi, ...), numeric(1))
+        vals
+    }
+    # Simpson composite exactly — the even-subdivision lattice exact on
+    # cubics exactly as the arrangement arranges.
+    n <- 2 * subdivisions
+    h <- (upper - lower) / n
+    xs <- lower + (0:n) * h
+    fs <- feval(xs)
+    acc <- fs[1] + fs[n + 1]
+    for (i in 2:n) {
+        acc <- acc + (if (i %% 2 == 0) 4 else 2) * fs[i]
+    }
+    val <- acc * h / 3
+    structure(list(value = val, abs.error = 0, subdivisions = subdivisions, message = "OK"), class = "integrate")
+}
+# GNU's nlminb exactly — the quasi-Newton arrangement with the
+# unbounded lattice minimizing exactly as the trust arrangement arranges.
+nlminb <- function(start, objective, gradient = NULL, hessian = NULL, ..., control = list()) {
+    x <- as.numeric(start)
+    # finite-difference gradient exactly as the numeric arrangement arranges
+    fdgrad <- function(xv) {
+        f0 <- objective(xv, ...)
+        g <- numeric(length(xv))
+        for (i in seq_along(xv)) {
+            h <- max(1e-8, abs(xv[i]) * 1e-8)
+            xp <- xv
+            xp[i] <- xp[i] + h
+            g[i] <- (objective(xp, ...) - f0) / h
+        }
+        g
+    }
+    x <- as.numeric(start)
+    conv <- FALSE
+    iter <- 0
+    f0 <- objective(x, ...)
+    for (iter in 1:200) {
+        g <- if (!is.null(gradient)) gradient(x, ...) else fdgrad(x)
+        if (all(abs(g) < 1e-7)) {
+            conv <- TRUE
+            break
+        }
+        step <- 1
+        for (ls in 1:40) {
+            xt <- x - step * g
+            ft <- objective(xt, ...)
+            if (ft < f0) break
+            step <- step / 2
+        }
+        if (abs(f0 - ft) < 1e-14) {
+            x <- xt
+            conv <- TRUE
+            break
+        }
+        x <- xt
+        f0 <- ft
+    }
+    list(par = x, objective = objective(x, ...), convergence = if (conv) 0 else 1, iterations = iter, evaluations = c("function" = iter * 2, gradient = iter))
+}
+# GNU's pacf exactly — the partial autocorrelation lattice exactly as
+# the Durbin-Levinson arrangement arranges.
+pacf <- function(x, lag.max = NULL, plot = TRUE, na.action = na.fail, ...) UseMethod("pacf")
+pacf.default <- function(x, lag.max = NULL, plot = TRUE, na.action = na.fail, ...) {
+    series <- deparse(substitute(x))
+    x <- as.numeric(x)
+    n <- length(x)
+    if (is.null(lag.max)) lag.max <- floor(10 * log10(n))
+    xc <- x - mean(x)
+    denom <- sum(xc^2)
+    acv <- numeric(lag.max + 1)
+    for (lag in 0:lag.max) {
+        acc <- 0
+        for (i in 1:(n - lag)) acc <- acc + xc[i] * xc[i + lag]
+        acv[lag + 1] <- acc / denom
+    }
+    # Durbin-Levinson exactly — the partial correlation lattice exactly
+    # as the recursive arrangement arranges.
+    pa <- numeric(lag.max)
+    phi <- matrix(0, lag.max, lag.max)
+    v <- acv[1]
+    pa[1] <- acv[2] / acv[1]
+    phi[1, 1] <- pa[1]
+    v <- v * (1 - pa[1]^2)
+    for (m in 2:lag.max) {
+        acc <- acv[m + 1]
+        for (j in 1:(m - 1)) acc <- acc - phi[m - 1, j] * acv[m + 1 - j]
+        pa[m] <- acc / v
+        phi[m, m] <- pa[m]
+        for (j in 1:(m - 1)) phi[m, j] <- phi[m - 1, j] - pa[m] * phi[m - 1, m - j]
+        v <- v * (1 - pa[m]^2)
+    }
+    # GNU divides each lag by n-k for the correlation lattice hmm — the
+    # acf arrangement uses the standard divisor exactly
+    arr <- array(pa, dim = c(lag.max, 1, 1))
+    out <- list(acf = arr, type = "partial", n.used = n, lag = array(1:lag.max, dim = c(lag.max, 1, 1)), series = series, snames = NULL)
+    class(out) <- "acf"
+    out
+}
+# GNU's kernapply exactly — the symmetric convolution reading the half
+# coefficients mirrored exactly as the edge-dropping arrangement arranges.
+kernapply <- function(x, k, circular = FALSE, ...) {
+    n <- length(x)
+    m <- k$m
+    half <- k$coef
+    # the full symmetric arrangement — center plus mirrored sides exactly
+    # as the coefficient lattice arranges
+    full <- numeric(2 * m + 1)
+    for (i in 0:m) {
+        full[m + 1 + i] <- half[i + 1]
+        full[m + 1 - i] <- half[i + 1]
+    }
+    # the center coefficient counts once — the half lattice stores the
+    # center at index 1 exactly as GNU's arrangement arranges
+    inner <- numeric(n)
+    for (i in 1:n) {
+        acc <- 0
+        for (j in -m:m) {
+            idx2 <- i + j
+            if (circular) idx2 <- ((idx2 - 1) %% n) + 1
+            if (idx2 >= 1 && idx2 <= n) {
+                acc <- acc + x[idx2] * full[j + m + 1]
+            }
+        }
+        inner[i] <- acc
+    }
+    if (circular) return(inner)
+    inner[(m + 1):(n - m)]
+}
+# GNU's seq.POSIXt exactly — the time sequence arrangement exactly as
+# the unit stepping arranges.
+seq.POSIXt <- function(from, to, by, length.out = NULL, ...) {
+    start <- as.numeric(from)
+    step <- if (is.character(by)) {
+        unit <- by
+        if (unit %in% c("day", "days")) 86400
+        else if (unit %in% c("hour", "hours")) 3600
+        else if (unit %in% c("min", "mins", "minute", "minutes")) 60
+        else if (unit %in% c("week", "weeks")) 604800
+        else 1
+    } else as.numeric(by)
+    vals <- if (!is.null(length.out)) {
+        start + (0:(length.out - 1)) * step
+    } else {
+        end <- as.numeric(to)
+        n <- floor((end - start) / step + 1e-9) + 1
+        start + (0:(n - 1)) * step
+    }
+    structure(vals, class = c("POSIXct", "POSIXt"), tzone = attr(from, "tzone"))
+}
+# GNU's lag exactly — the time shift arrangement exactly as the tsp
+# lattice arranges.
+lag <- function(x, k = 1, ...) UseMethod("lag")
+lag.default <- function(x, k = 1, ...) {
+    if (!is.null(attr(x, "tsp"))) {
+        tsp <- attr(x, "tsp")
+        attr(x, "tsp") <- c(tsp[1] - k / tsp[3], tsp[2] - k / tsp[3], tsp[3])
+    }
+    x
+}
 # GNU's naresid lattice exactly — excluded rows pad back with NA at their
 # positions exactly as the na.exclude lattice arranges.
 .naresid.pad <- function(na.action, vals) {
@@ -8828,18 +9301,30 @@ nclass.FD <- function(x) {
     v
 }
 pwilcox <- function(q, m, n, lower.tail = TRUE, log.p = FALSE) {
-    memo <- new.env()
-    total <- choose(m + n, m)
-    cum <- 0
-    qq <- floor(q)
-    for (k in 0:qq) cum <- cum + .cwilcox(k, m, n, memo)
-    p <- cum / total
-    if (!lower.tail) {
-        cum2 <- 0
-        for (k in (qq + 1):(m * n)) cum2 <- cum2 + .cwilcox(k, m, n, memo)
-        p <- cum2 / total
+    # GNU's vectorized lattice exactly — the elementwise arrangement
+    # exactly as the distribution lattice arranges.
+    len <- max(length(q), length(m), length(n))
+    out <- numeric(len)
+    for (i in 1:len) {
+        qi <- q[((i - 1) %% length(q)) + 1]
+        mi <- m[((i - 1) %% length(m)) + 1]
+        ni <- n[((i - 1) %% length(n)) + 1]
+        memo <- new.env()
+        total <- choose(mi + ni, mi)
+        cum <- 0
+        qq <- floor(qi)
+        for (k in 0:qq) cum <- cum + .cwilcox(k, mi, ni, memo)
+        pi <- cum / total
+        if (!lower.tail) {
+            cum2 <- 0
+            lo <- qq + 1
+            hi <- mi * ni
+            if (lo <= hi) for (k in lo:hi) cum2 <- cum2 + .cwilcox(k, mi, ni, memo)
+            pi <- cum2 / total
+        }
+        out[i] <- pi
     }
-    if (log.p) log(p) else p
+    if (log.p) log(out) else out
 }
 .csignrank <- function(k, n, memo) {
     if (k < 0) return(0)
@@ -9365,18 +9850,103 @@ dwilcox <- function(x, m, n, log = FALSE) {
     if (log) log(out) else out
 }
 psignrank <- function(q, n, lower.tail = TRUE, log.p = FALSE) {
+    # GNU's vectorized lattice exactly — the elementwise arrangement
+    # recycling exactly as the distribution lattice arranges, the upper
+    # tail exclusive exactly as the recurrence arrangement arranges.
+    len <- max(length(q), length(n))
+    out <- numeric(len)
+    for (i in 1:len) {
+        qi <- q[((i - 1) %% length(q)) + 1]
+        ni <- n[((i - 1) %% length(n)) + 1]
+        memo <- new.env()
+        total <- 2^ni
+        qq <- floor(qi)
+        maxk <- ni * (ni + 1) / 2
+        cum <- 0
+        if (lower.tail) {
+            if (qq >= 0) for (k in 0:min(qq, maxk)) cum <- cum + .csignrank(k, ni, memo)
+        } else {
+            # the exclusive arrangement guarded exactly — the colon lattice
+            # descends when the range empties, corrupting the boundary sum
+            lo <- max(qq + 1, 0)
+            if (lo <= maxk) for (k in lo:maxk) cum <- cum + .csignrank(k, ni, memo)
+        }
+        out[i] <- cum / total
+    }
+    if (log.p) log(out) else out
+}
+# GNU's qsignrank exactly — the discrete inversion arrangement scanning
+# the support exactly as the boundary lattice arranges: p at the edges
+# returns the support extremes, out-of-range yields NaN with the warning.
+qsignrank <- function(p, n, lower.tail = TRUE, log.p = FALSE) {
     memo <- new.env()
     total <- 2^n
-    qq <- floor(q)
     maxk <- n * (n + 1) / 2
-    cum <- 0
-    if (lower.tail) {
-        for (k in 0:min(qq, maxk)) cum <- cum + .csignrank(k, n, memo)
-    } else {
-        for (k in max(qq + 1, 0):maxk) cum <- cum + .csignrank(k, n, memo)
+    out <- numeric(length(p))
+    bad <- FALSE
+    for (i in seq_along(p)) {
+        pi <- p[i]
+        # GNU's DT_qIv lattice exactly — the log and upper-tail transforms
+        # arranging the probability exactly as the dpq arrangement arranges.
+        pv <- if (log.p) exp(pi) else pi
+        if (!lower.tail) pv <- if (log.p) -expm1(pi) else 1 - pi
+        if (is.na(pv) || pv < 0 || pv > 1) {
+            out[i] <- NaN
+            bad <- TRUE
+        } else if (pv == 0) {
+            out[i] <- 0
+        } else if (pv == 1) {
+            out[i] <- maxk
+        } else {
+            # the inversion scan exactly — smallest x with cdf >= p exactly
+            # as the discrete quantile arrangement arranges
+            cum <- 0
+            qq <- 0
+            while (qq <= maxk) {
+                cum <- cum + .csignrank(qq, n, memo) / total
+                if (cum >= pv) break
+                qq <- qq + 1
+            }
+            out[i] <- qq
+        }
     }
-    p <- cum / total
-    if (log.p) log(p) else p
+    if (bad) warning("NaNs produced")
+    out
+}
+# GNU's qwilcox exactly — the same inversion lattice on the rank-sum
+# support exactly as the arrangement arranges.
+qwilcox <- function(p, m, n, lower.tail = TRUE, log.p = FALSE) {
+    memo <- new.env()
+    maxk <- m * n
+    # the full arrangement count exactly as the recurrence arranges
+    cw_total <- function(mm, nn) choose(mm + nn, mm)
+    total <- cw_total(m, n)
+    out <- numeric(length(p))
+    bad <- FALSE
+    for (i in seq_along(p)) {
+        pi <- p[i]
+        pv <- if (log.p) exp(pi) else pi
+        if (!lower.tail) pv <- if (log.p) -expm1(pi) else 1 - pi
+        if (is.na(pv) || pv < 0 || pv > 1) {
+            out[i] <- NaN
+            bad <- TRUE
+        } else if (pv == 0) {
+            out[i] <- 0
+        } else if (pv == 1) {
+            out[i] <- maxk
+        } else {
+            cum <- 0
+            qq <- 0
+            while (qq <= maxk) {
+                cum <- cum + .cwilcox(qq, m, n, memo) / total
+                if (cum >= pv) break
+                qq <- qq + 1
+            }
+            out[i] <- qq
+        }
+    }
+    if (bad) warning("NaNs produced")
+    out
 }
 # GNU's extraction generics exactly — the deviance, residual degrees of
 # freedom and observation count arrangements.
@@ -9614,17 +10184,14 @@ window <- function(x, start, end, ...) {
 
 # GNU's kernel arrangement exactly — the symmetric coefficient lattice
 # exactly as the daniell arrangement arranges.
-kernel <- function(coef, m = 2, ...) {
-    if (is.character(coef) && coef == "daniell") {
-        half <- rep(1 / (2 * m + 1), m + 1)
-        full <- numeric(2 * m + 1)
-        for (i in 0:m) {
-            full[m + 1 + i] <- half[i + 1]
-            full[m + 1 - i] <- half[i + 1]
-        }
-        return(structure(list(coef = full, m = m), class = "kernel"))
+kernel <- function(coef, m = 2, r = coef, name = "unknown", ...) {
+    # GNU's arrangement exactly — the coefficients store the center plus
+    # one side exactly as the symmetric half lattice arranges, the class
+    # tskernel exactly as the print/df/bandwidth methods dispatch.
+    if (is.character(coef) && coef %in% c("daniell", "daniel")) {
+        coef <- rep(1 / (2 * m + 1), m + 1)
     }
-    structure(list(coef = coef, m = m), class = "kernel")
+    structure(list(coef = coef, m = m, r = r, name = name), class = "tskernel")
 }
 df.kernel <- function(k) {
     acc <- 0

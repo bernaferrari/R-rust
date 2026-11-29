@@ -1066,18 +1066,32 @@ pub fn format_value(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> S
                 })
                 .map(|v| v as usize)
                 .unwrap_or(80);
-            let nperline = (width_opt / (cell + 1)).max(1);
+            // GNU's index-width arrangement exactly as print.c: the line-start
+            // labels right-justify in digits(length) + 2 columns, and the
+            // per-line capacity deducts that width from the terminal exactly
+            // as the wrap lattice arranges.
+            let digits = if length == 0 {
+                1
+            } else {
+                let mut d = 0usize;
+                let mut nn = length;
+                while nn > 0 {
+                    d += 1;
+                    nn /= 10;
+                }
+                d
+            };
+            let index_width = digits + 2;
+            let nperline = ((width_opt.saturating_sub(index_width)) / (cell + 1)).max(1);
             if elements.is_empty() {
                 out.push_str("[1]");
             }
             let mut idx = 0;
             while idx < elements.len() {
                 let end = (idx + nperline).min(elements.len());
-                if idx == 0 {
-                    out.push_str("[1]");
-                } else {
-                    out.push_str(&format!("[{}]", idx + 1));
-                }
+                let label = format!("[{}]", idx + 1);
+                out.push_str(&" ".repeat(index_width.saturating_sub(label.len())));
+                out.push_str(&label);
                 for (offset, element) in elements[idx..end].iter().enumerate() {
                     out.push(' ');
                     if is_string {
