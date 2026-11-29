@@ -204,3 +204,23 @@ package_dependencies <- function(packages = NULL, db = NULL, which = "strong",
     }
     result
 }
+
+## GNU's file_ext verbatim exactly as tools/R/utils.R arranges.
+file_ext <- function(x) {
+    x <- as.character(x)
+    if (!length(x))
+        return(character())
+    ifelse(grepl("^(.*[^.]+.*)[.]([[:alnum:]]+)$", basename(x)),
+        sub(".*[.]([[:alnum:]]+)$", "\\1", x), "")
+}
+
+## GNU's file_path_sans_ext verbatim exactly as tools/R/utils.R arranges.
+file_path_sans_ext <- function(x, compression = FALSE) {
+    x <- as.character(x)
+    if (!length(x))
+        return(character())
+    if (compression)
+        x <- sub("[.](gz|bz2|xz)$", "", x)
+    ifelse(grepl("^(.*[^.]+.*)[.]([[:alnum:]]+)$", basename(x)),
+        sub("[.]([[:alnum:]]+)$", "", x), x)
+}

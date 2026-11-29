@@ -13680,7 +13680,25 @@ pub fn nchar_primitive(
             cursor = cdr;
         }
     }
-    let strings = strings_of_value(heap, interner, operands[0]).map_err(RSignal::from)?;
+    let mut strings = strings_of_value(heap, interner, operands[0]).map_err(RSignal::from)?;
+    // GNU's missing lattice exactly — NA elements of any input type
+    // coercing to the missing sentinel exactly as as.character arranges,
+    // never the two letters exactly as the nchar arrangement requires.
+    let na_positions: Vec<bool> = match heap.object(operands[0]) {
+        Some(RObject::Logical(vals)) | Some(RObject::Integer(vals)) => {
+            vals.iter().map(|&v| v == r_core::object::NA_INTEGER).collect()
+        }
+        Some(RObject::Real(vals)) => vals.iter().map(|v| v.is_nan()).collect(),
+        _ => Vec::new(),
+    };
+    if !na_positions.is_empty() {
+        let sentinel = interner.intern_string("\0NA");
+        for (i, is_na) in na_positions.iter().enumerate() {
+            if *is_na && i < strings.len() {
+                strings[i] = sentinel;
+            }
+        }
+    }
     let nchar_encodings: Vec<String> = match get_attrib(heap, interner, operands[0], "encoding") {
         Some(ev) => string_vec(heap, interner, ev),
         None => Vec::new(),
@@ -20160,7 +20178,21 @@ pub fn grep_primitive(
                         .and_then(|re| re.find(&haystack).ok().flatten())
                         .is_some()
                 } else {
-                    r_core::regex::regex_search(&pattern, &haystack).is_some()
+                    // GNU's match lattice exactly — the TRE arrangement
+                    // answering first, the fancy engine confirming chained-
+                    // quantifier arrangements exactly as POSIX backtracking
+                    // requires; the boolean lattice never distinguishes
+                    // leftmost-first from leftmost-longest.
+                    let primary = r_core::regex::regex_search(&pattern, &haystack).is_some();
+                    if primary {
+                        true
+                    } else {
+                        let expanded = r_core::regex::expand_posix_classes(&pattern);
+                        fancy_regex::Regex::new(&expanded)
+                            .ok()
+                            .and_then(|re| re.find(&haystack).ok().flatten())
+                            .is_some()
+                    }
                 };
                 found != invert
             }

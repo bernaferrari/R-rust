@@ -9828,6 +9828,22 @@ rawShift <- function(x, n) {
 # the formatting override exactly as the mode classes arrange.
 as.hexmode <- function(x) structure(as.integer(x), class = "hexmode")
 as.octmode <- function(x) structure(as.integer(x), class = "octmode")
+## GNU's character coercion methods exactly — hexmode and octmode
+## coercing through their format arrangements exactly as the methods.
+as.character.hexmode <- function(x, ...) {
+    ## GNU's arrangement exactly — unpadded lowercase hex exactly as
+    ## the sprintf lattice arranges, missingness propagating exactly.
+    ans <- rep_len(NA_character_, length(x))
+    notNA <- !is.na(x)
+    ans[notNA] <- sprintf("%x", as.integer(x[notNA]))
+    ans
+}
+as.character.octmode <- function(x, ...) {
+    ans <- rep_len(NA_character_, length(x))
+    notNA <- !is.na(x)
+    ans[notNA] <- sprintf("%o", as.integer(x[notNA]))
+    ans
+}
 format.hexmode <- function(x, ...) {
     # GNU's arrangement exactly — lowercase unprefixed hex padded to the
     # vector's maximum width exactly as the field arrangement arranges.
@@ -10814,4 +10830,31 @@ cut.POSIXt <- function(x, breaks, start.on.monday = TRUE, right = FALSE, ...) {
     lev <- label(rng)
     vals <- label(unit)
     factor(vals, levels = lev)
+}
+
+## GNU's bandwidth selectors exactly — the nrd arrangements riding the
+## minimum scale estimate exactly as the methods arrange.
+bw.nrd0 <- function(x) {
+    if (length(x) < 2)
+        stop("need at least 2 data points")
+    hi <- sd(x)
+    lo <- min(hi, IQR(x) / 1.34)
+    if (lo == 0) {
+        if (hi != 0) lo <- hi
+        else if (abs(x[1]) != 0) lo <- abs(x[1])
+        else lo <- 1
+    }
+    0.9 * lo * length(x)^(-0.2)
+}
+bw.nrd <- function(x) {
+    if (length(x) < 2)
+        stop("need at least 2 data points")
+    hi <- sd(x)
+    lo <- min(hi, IQR(x) / 1.34)
+    if (lo == 0) {
+        if (hi != 0) lo <- hi
+        else if (abs(x[1]) != 0) lo <- abs(x[1])
+        else lo <- 1
+    }
+    1.06 * lo * length(x)^(-0.2)
 }

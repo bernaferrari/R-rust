@@ -187,8 +187,38 @@ fn parse_atom(chars: &[char], pos: &mut usize) -> Node {
 
 /// Leftmost search: the longest match at the leftmost starting position —
 /// POSIX semantics. Returns (start, end) byte-free char positions when found.
+/// POSIX class expansion exactly as TRE arranges — the `[:name:]` tokens
+/// inside bracket expressions expanding to their character arrangements
+/// exactly as POSIX arranges, composing correctly whether standing alone
+/// or nested inside larger classes.
+pub fn expand_posix_classes(pattern: &str) -> String {
+    let expansions: &[(&str, &str)] = &[
+        ("alnum", "A-Za-z0-9"),
+        ("alpha", "A-Za-z"),
+        ("blank", " \t"),
+        ("cntrl", "\x00-\x1f\x7f"),
+        ("digit", "0-9"),
+        ("graph", "!-~"),
+        ("lower", "a-z"),
+        ("print", " -~"),
+        ("punct", "!-/:-@[-`{-~"),
+        ("space", " \t\n\x0b\x0c\r"),
+        ("upper", "A-Z"),
+        ("xdigit", "A-Fa-f0-9"),
+    ];
+    let mut out = pattern.to_string();
+    for (name, expansion) in expansions {
+        let token = format!("[:{}:]", name);
+        while out.contains(&token) {
+            out = out.replacen(&token, expansion, 1);
+        }
+    }
+    out
+}
+
 pub fn regex_search(pattern: &str, text: &str) -> Option<(usize, usize)> {
-    let node = parse_pattern(pattern);
+    let expanded = expand_posix_classes(pattern);
+    let node = parse_pattern(&expanded);
     let chars: Vec<char> = text.chars().collect();
     // Unanchored search tries every start position; anchored patterns pin
     // at zero through the AnchorStart node itself.
