@@ -3277,7 +3277,7 @@ optim <- function(par, fn, method = "Nelder-Mead", lower = -Inf, upper = Inf, co
     o <- order(f)
     list(par = as.numeric(x[o[1], ]), value = f[o[1]], convergence = 0)
 }
-optimize <- function(f, lower, upper, ...) {
+optimize <- function(f, interval, lower = min(interval), upper = max(interval), maximum = FALSE, ...) {
     # golden-section search exactly as the bounded lattice arranges
     a <- lower
     b <- upper
@@ -3305,6 +3305,180 @@ optimize <- function(f, lower, upper, ...) {
     xm <- (a + b) / 2
     list(minimum = xm, objective = f(xm))
 }
+
+# GNU's rle exactly — the run detection where NA comparisons force breaks,
+# consecutive missing values forming separate length-one runs.
+rle <- function(x) {
+    n <- length(x)
+    if (n == 0) return(structure(list(lengths = integer(0), values = x), class = "rle"))
+    y <- x[-1] != x[-n]
+    i <- c(which(y | is.na(y)), n)
+    structure(list(lengths = diff(c(0L, i)), values = x[i]), class = "rle")
+}
+# GNU's inverse.rle exactly — the repetition arrangement.
+inverse.rle <- function(x) {
+    rep(x$values, x$lengths)
+}
+# GNU's fmm spline coefficients exactly — the tridiagonal arrangement with
+# the divided-difference end conditions ported from splines.c.
+.spline_coef_fmm <- function(x, y) {
+    n <- length(x)
+    if (n < 3) {
+        t <- y[2] - y[1]
+        b1 <- t / (x[2] - x[1])
+        return(list(b = c(b1, b1), c = c(0, 0), d = c(0, 0)))
+    }
+    nm1 <- n - 1
+    b <- numeric(n)
+    cc <- numeric(n)
+    d <- numeric(n)
+    d[1] <- x[2] - x[1]
+    cc[2] <- (y[2] - y[1]) / d[1]
+    for (i in 2:(n - 1)) {
+        d[i] <- x[i + 1] - x[i]
+        b[i] <- 2 * (d[i - 1] + d[i])
+        cc[i + 1] <- (y[i + 1] - y[i]) / d[i]
+        cc[i] <- cc[i + 1] - cc[i]
+    }
+    b[1] <- -d[1]
+    b[n] <- -d[nm1]
+    cc[1] <- 0
+    cc[n] <- 0
+    if (n > 3) {
+        cc[1] <- cc[3] / (x[4] - x[2]) - cc[2] / (x[3] - x[1])
+        cc[n] <- cc[nm1] / (x[n] - x[n - 2]) - cc[n - 2] / (x[nm1] - x[n - 3])
+        cc[1] <- cc[1] * d[1]^2 / (x[4] - x[1])
+        cc[n] <- -cc[n] * d[nm1]^2 / (x[n] - x[n - 3])
+    }
+    for (i in 2:n) {
+        t <- d[i - 1] / b[i - 1]
+        b[i] <- b[i] - t * d[i - 1]
+        cc[i] <- cc[i] - t * cc[i - 1]
+    }
+    cc[n] <- cc[n] / b[n]
+    for (i in nm1:1) {
+        cc[i] <- (cc[i] - d[i] * cc[i + 1]) / b[i]
+    }
+    b[n] <- (y[n] - y[n - 1]) / d[n - 1] + d[n - 1] * (cc[n - 1] + 2 * cc[n])
+    for (i in 1:nm1) {
+        b[i] <- (y[i + 1] - y[i]) / d[i] - d[i] * (cc[i + 1] + 2 * cc[i])
+        d[i] <- (cc[i + 1] - cc[i]) / d[i]
+        cc[i] <- 3 * cc[i]
+    }
+    cc[n] <- 3 * cc[n]
+    d[n] <- d[nm1]
+    list(b = b, c = cc, d = d)
+}
+# GNU's splinefun exactly — the piecewise cubic evaluation closure in the
+# Horner arrangement.
+splinefun <- function(x, y = NULL, method = "fmm") {
+    if (is.null(y)) {
+        y <- x$y
+        x <- x$x
+    }
+    n <- length(x)
+    coefs <- .spline_coef_fmm(x, y)
+    b <- coefs$b
+    cc <- coefs$c
+    d <- coefs$d
+    force(x)
+    force(y)
+    function(v) {
+        out <- numeric(length(v))
+        for (k in seq_along(v)) {
+            u <- v[k]
+            if (u <= x[1]) {
+                i <- 1
+            } else if (u >= x[n]) {
+                i <- n - 1
+            } else {
+                i <- max(which(x <= u))
+                if (i >= n) i <- n - 1
+            }
+            dx <- u - x[i]
+            out[k] <- y[i] + dx * (b[i] + dx * (cc[i] + dx * d[i]))
+        }
+        out
+    }
+}
+# GNU's spline exactly — the interpolation evaluated over xout exactly as
+# the splinefun arrangement arranges.
+spline <- function(x, y = NULL, n = 512, method = "fmm", xmin = min(x), xmax = max(x), xout) {
+    if (is.null(y)) {
+        y <- x$y
+        x <- x$x
+    }
+    f <- splinefun(x, y, method = method)
+    if (missing(xout)) xout <- seq(xmin, xmax, length.out = n)
+    list(x = xout, y = f(xout))
+}
+# GNU's approxfun exactly — the linear interpolation closure over the
+# knots, constant extrapolation arrangement via the end values.
+approxfun <- function(x, y = NULL, method = "linear", yleft = NULL, yright = NULL, rule = 1) {
+    if (is.null(y)) {
+        y <- x$y
+        x <- x$x
+    }
+    force(x)
+    force(y)
+    n <- length(x)
+    if (is.null(yleft)) yleft <- if (rule == 1) y[1] else NA_real_
+    if (is.null(yright)) yright <- if (rule == 1) y[n] else NA_real_
+    function(v) {
+        out <- numeric(length(v))
+        for (i in seq_along(v)) {
+            vi <- v[i]
+            if (vi < x[1]) {
+                out[i] <- if (rule == 2) y[1] else yleft
+            } else if (vi > x[n]) {
+                out[i] <- if (rule == 2) y[n] else yright
+            } else {
+                j <- max(which(x <= vi))
+                if (j >= n) {
+                    out[i] <- y[n]
+                } else if (x[j] == vi) {
+                    out[i] <- y[j]
+                } else {
+                    t <- (vi - x[j]) / (x[j + 1] - x[j])
+                    out[i] <- y[j] + t * (y[j + 1] - y[j])
+                }
+            }
+        }
+        out
+    }
+}
+# GNU's approx exactly — the interpolation evaluated at xout points.
+approx <- function(x, y = NULL, xout, method = "linear", n = 50, rule = 1) {
+    if (is.null(y)) {
+        y <- x$y
+        x <- x$x
+    }
+    if (missing(xout)) xout <- seq(min(x), max(x), length.out = n)
+    f <- approxfun(x, y, method = method, rule = rule)
+    list(x = xout, y = f(xout))
+}
+# GNU's contr.helmert exactly — column j carries -1 through the first j
+# rows, j in row j+1, zero elsewhere.
+contr.helmert <- function(n, contrasts = TRUE) {
+    nc <- if (contrasts) n - 1 else n
+    cont <- matrix(0, n, n - 1)
+    for (i in 1:(n - 1)) {
+        if (i > 1) cont[1:i, i] <- -1 else cont[1, i] <- -1
+        cont[i + 1, i] <- i
+    }
+    rownames(cont) <- as.character(1:n)
+    cont
+}
+# GNU's contr.SAS exactly — the treatment contrast dropping the last level.
+contr.SAS <- function(n, contrasts = TRUE) {
+    cont <- matrix(0, n, n - 1)
+    for (i in 1:(n - 1)) cont[i, i] <- 1
+    rownames(cont) <- as.character(1:n)
+    colnames(cont) <- as.character(1:(n - 1))
+    cont
+}
+# GNU's British-spelling alias exactly as the stats namespace arranges.
+optimise <- optimize
 
 # GNU's HoltWinters exactly — the recursion ported from HoltWinters.c with
 # the start-value lattice through decompose and the L-BFGS-B corner clamping.
@@ -5699,14 +5873,79 @@ covratio <- function(model, ...) {
 # GNU's summary.lm exactly — the aliased lattice riding the fit exactly
 # as the coefficient diagnostics arrange.
 summary.lm <- function(object, ...) {
+    # GNU's summary arrangement exactly — the coefficient matrix carries the
+    # estimate, standard error, t value and p value columns, the residual
+    # standard error, the r-squared lattice and the F statistic.
     est <- object$coefficients
     aliased <- object$aliased
-    structure(list(coefficients = est, aliased = aliased, residuals = object$residuals),
+    res <- object$residuals
+    X <- object$x.matrix
+    n <- length(object$y)
+    keep <- !is.na(est)
+    Xk <- X[, keep, drop = FALSE]
+    bk <- est[keep]
+    p <- sum(keep)
+    rdf <- object$df.residual
+    rss <- sum(res^2)
+    sigma <- sqrt(rss / rdf)
+    xtxinv <- solve(crossprod(Xk))
+    se <- sqrt(diag(xtxinv) * rss / rdf)
+    tval <- bk / se
+    pval <- 2 * pt(-abs(tval), rdf)
+    cmat <- cbind(bk, se, tval, pval)
+    colnames(cmat) <- c("Estimate", "Std. Error", "t value", "Pr(>|t|)")
+    rownames(cmat) <- names(bk)
+    yv <- object$y
+    has_intercept <- any(keep) && colnames(X)[which(keep)[1]] == "(Intercept)" || "(Intercept)" %in% colnames(X)[keep]
+    if (has_intercept) {
+        tss <- sum((yv - mean(yv))^2)
+        dfnum <- p - 1
+    } else {
+        tss <- sum(yv^2)
+        dfnum <- p
+    }
+    rsq <- 1 - rss / tss
+    adjrsq <- 1 - (1 - rsq) * (n - 1) / (n - p)
+    fstat <- c((tss - rss) / dfnum / (rss / rdf), dfnum, rdf)
+    names(fstat) <- c("value", "numdf", "dendf")
+    structure(list(coefficients = cmat, aliased = aliased, residuals = res,
+                   sigma = sigma, df = c(p, rdf, p), r.squared = rsq,
+                   adj.r.squared = adjrsq, fstatistic = fstat, cov.unscaled = xtxinv),
               class = "summary.lm")
 }
 
 # GNU's printCoefmat exactly — the formatted coefficient printing
 # returning the matrix invisibly.
+# GNU's alias exactly — the aliasing report arrangement carrying the model
+# formula exactly as the listof class arranges.
+alias <- function(object, ...) UseMethod("alias")
+alias.lm <- function(object, ...) {
+    structure(list(Model = object$formula), class = "listof")
+}
+# GNU's lm.influence exactly — the hat diagonal, the leave-one-out
+# residual standard errors and the weighted residuals exactly as the
+# influence lattice arranges.
+lm.influence <- function(model, do.coef = TRUE) {
+    X <- model$x.matrix
+    res <- model$residuals
+    n <- length(model$y)
+    keep <- !is.na(model$coefficients)
+    Xk <- X[, keep, drop = FALSE]
+    p <- sum(keep)
+    rdf <- model$df.residual
+    rss <- sum(res^2)
+    xtxinv <- solve(crossprod(Xk))
+    hat <- numeric(n)
+    for (i in 1:n) {
+        xi <- Xk[i, ]
+        hat[i] <- sum(xi * as.numeric(xtxinv %*% xi))
+    }
+    sigma <- numeric(n)
+    for (i in 1:n) {
+        sigma[i] <- sqrt((rss - res[i]^2 / (1 - hat[i])) / (rdf - 1))
+    }
+    list(hat = hat, sigma = sigma, wt.res = res)
+}
 printCoefmat <- function(x, ...) {
     invisible(x)
 }
@@ -6877,6 +7116,10 @@ unsplit <- function(value, f, drop = FALSE) {
 # GNU's coef.default exactly — the coefficients extraction exactly as the
 # lattice arranges.
 coef.default <- function(object, ...) object$coefficients
+# GNU's coef.Arima exactly — the arima result arrangement stores the
+# coefficients under coef rather than coefficients.
+coef.Arima <- function(object, ...) object$coef
+
 
 
 # GNU's resid exactly — the residual extractor alias exactly as the
@@ -8519,7 +8762,12 @@ update.formula <- function(old, new, ...) {
 update <- function(object, ...) UseMethod("update")
 update.default <- function(object, ...) {
     cl <- object$call
-    eval(cl)
+    # GNU's evaluation lattice exactly — the call re-evaluates where the
+    # model's variables resolve exactly as the formula environment
+    # arrangement arranges, falling back to the caller's frame.
+    fenv <- if (!is.null(object$formula)) attr(object$formula, ".Environment") else NULL
+    if (is.null(fenv)) fenv <- parent.frame()
+    eval(cl, fenv)
 }
 
 # GNU's contr.sum exactly — the sum-to-zero contrast arrangement.

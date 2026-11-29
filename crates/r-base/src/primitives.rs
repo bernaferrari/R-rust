@@ -3242,6 +3242,42 @@ pub fn call_primitive_inner(
                 Some(RObject::Real(v)) => v.iter().map(|x| (*x, x.is_nan())).collect(),
                 _ => return Err(EvalError::TypeError("cumulative requires numeric").into()),
             };
+            // GNU's integer accumulation exactly — cumsum accumulates in the
+            // integer lattice with the checked arithmetic yielding NA on
+            // overflow exactly as the integer arithmetic arrangement, the
+            // missing values poisoning forward.
+            if int_input && id.0 == CUMSUM {
+                let ints_in: Vec<i32> = match heap.object(operands[0]) {
+                    Some(RObject::Integer(iv)) => iv.clone(),
+                    Some(RObject::Logical(lv)) => lv.clone(),
+                    _ => Vec::new(),
+                };
+                let mut outi: Vec<i32> = Vec::with_capacity(ints_in.len());
+                let mut acci: i32 = 0;
+                let mut poisoned = false;
+                for v in &ints_in {
+                    if *v == r_core::object::NA_INTEGER {
+                        poisoned = true;
+                    }
+                    if poisoned {
+                        outi.push(r_core::object::NA_INTEGER);
+                        continue;
+                    }
+                    acci = if outi.is_empty() {
+                        *v
+                    } else {
+                        match acci.checked_add(*v) {
+                            Some(total) => total,
+                            None => {
+                                poisoned = true;
+                                r_core::object::NA_INTEGER
+                            }
+                        }
+                    };
+                    outi.push(acci);
+                }
+                return Ok(heap.alloc(RObject::Integer(outi)));
+            }
             let mut out: Vec<f64> = Vec::with_capacity(raw.len());
             let mut acc: Option<f64> = None;
             let mut poisoned = false;
@@ -5332,6 +5368,46 @@ pub fn call_primitive_inner(
             };
             let x_value = arg_of("x", 0)
                 .ok_or(EvalError::TypeError("diff requires an input vector"))?;
+            // GNU's integer lattice exactly — integer and logical inputs
+            // difference in the integer lattice, logicals coercing through
+            // their integer coding exactly as the arithmetic arrangement.
+            let integer_input: Option<Vec<i32>> = match heap.object(x_value) {
+                Some(RObject::Integer(vals)) => Some(vals.clone()),
+                Some(RObject::Logical(vals)) => Some(vals.clone()),
+                _ => None,
+            };
+            if let Some(mut xs_int) = integer_input {
+                let lag = match arg_of("lag", 1) {
+                    Some(v) => first_real(heap, v).map_err(RSignal::from)? as usize,
+                    None => 1,
+                }
+                .max(1);
+                let differences = match arg_of("differences", 2) {
+                    Some(v) => first_real(heap, v).map_err(RSignal::from)? as usize,
+                    None => 1,
+                };
+                for _ in 0..differences {
+                    if xs_int.len() <= lag {
+                        xs_int.clear();
+                        break;
+                    }
+                    xs_int = xs_int[lag..]
+                        .iter()
+                        .zip(xs_int[..xs_int.len() - lag].iter())
+                        .map(|(a, b)| {
+                            // GNU's overflow lattice exactly — the checked
+                            // subtraction yielding NA exactly as the integer
+                            // arithmetic overflow arrangement.
+                            if *a == r_core::object::NA_INTEGER || *b == r_core::object::NA_INTEGER {
+                                r_core::object::NA_INTEGER
+                            } else {
+                                a.checked_sub(*b).unwrap_or(r_core::object::NA_INTEGER)
+                            }
+                        })
+                        .collect();
+                }
+                return Ok(heap.alloc(RObject::Integer(xs_int)));
+            }
             let mut xs = reals_of_value(heap, x_value).map_err(RSignal::from)?;
             let lag = match arg_of("lag", 1) {
                 Some(v) => first_real(heap, v).map_err(RSignal::from)? as usize,
@@ -19723,13 +19799,25 @@ pub fn coerce_character(
     }
     let out: Vec<r_core::intern::InternedStr> = match heap.object(value) {
         Some(RObject::String(values)) => values.clone(),
-        Some(RObject::Integer(values)) | Some(RObject::Logical(values)) => values
+        Some(RObject::Integer(values)) => values
             .iter()
             .map(|&v| {
                 if v == r_core::object::NA_INTEGER {
                     interner.intern_string("\0NA")
                 } else {
                     interner.intern_string(&v.to_string())
+                }
+            })
+            .collect(),
+        // GNU's logical lattice exactly — the TRUE/FALSE character
+        // arrangement rather than the integer coding.
+        Some(RObject::Logical(values)) => values
+            .iter()
+            .map(|&v| {
+                if v == r_core::object::NA_INTEGER {
+                    interner.intern_string("\0NA")
+                } else {
+                    interner.intern_string(if v != 0 { "TRUE" } else { "FALSE" })
                 }
             })
             .collect(),
