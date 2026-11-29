@@ -6703,6 +6703,22 @@ pub fn call_primitive_inner(
                         let n = yrs.len();
                         let mut out = Vec::with_capacity(n);
                         for i in 0..n {
+                            // GNU's mktime lattice exactly — non-finite
+                            // seconds carry their bits verbatim, any
+                            // missing component yielding NA exactly as
+                            // the conversion arranges.
+                            let na_cast = r_core::object::NA_INTEGER as f64;
+                            if !secs[i].is_finite() {
+                                out.push(secs[i]);
+                                continue;
+                            }
+                            if !yrs[i].is_finite() || !mons[i].is_finite() || !mdays[i].is_finite()
+                                || !hours[i].is_finite() || !mins[i].is_finite()
+                                || yrs[i] == na_cast || mons[i] == na_cast || mdays[i] == na_cast
+                                || hours[i] == na_cast || mins[i] == na_cast {
+                                out.push(f64::from_bits(r_core::object::NA_REAL_BITS));
+                                continue;
+                            }
                             let days = r_core::civil::days_from_civil(yrs[i] as i64 + 1900, mons[i] as u32 + 1, mdays[i] as u32);
                             out.push(days as f64 * 86400.0 + hours[i] * 3600.0 + mins[i] * 60.0 + secs[i]);
                         }
@@ -10510,6 +10526,60 @@ pub fn colon_primitive(
 /// out-of-range positive indices and NA indices yield NA elements.
 /// Negative indices exclude. Logical indices recycle across the vector.
 /// Zero indices drop out. Real indices truncate toward zero, exactly GNU.
+/// GNU's `[` internal genericity exactly — a classed source object
+/// resolving a `[.class` method in the caller lattice dispatches the
+/// extraction through the method exactly as the internal generic
+/// arranges. Arguments evaluate in the caller frame; the method receives
+/// them in order exactly as the call arranges. Returns None while no
+/// method resolves or the source carries no class.
+pub fn extract_s3_dispatch(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    raw: &[ValueId],
+    caller_env: ValueId,
+) -> Result<Option<ValueId>, RSignal> {
+    let first = eval(heap, interner, raw[0], caller_env)?;
+    let source = force_if_promise(heap, interner, first)?;
+    let class_attr = match get_attrib(heap, interner, source, "class") {
+        Some(v) => v,
+        None => return Ok(None),
+    };
+    let classes = string_vec(heap, interner, class_attr);
+    for cls in classes {
+        let name = format!("[.{cls}");
+        let sym = interner.intern_symbol(&name);
+        if let Some((_, binding)) = r_core::env::lookup(heap, caller_env, sym) {
+            let method = binding.value;
+            if matches!(heap.object(method), Some(RObject::Closure { .. })) {
+                // The argument lattice exactly as the original call
+                // arranges — every argument evaluating in the caller
+                // frame, the method receiving them in order.
+                let mut operands: Vec<ValueId> = vec![source];
+                for expr in &raw[1..] {
+                    let v = eval(heap, interner, *expr, caller_env)?;
+                    operands.push(force_if_promise(heap, interner, v)?);
+                }
+                let mut node = ValueId::NIL;
+                for operand in operands.iter().rev() {
+                    node = heap.alloc(RObject::Pairlist {
+                        car: *operand,
+                        cdr: node,
+                        tag: ValueId::NIL,
+                    });
+                }
+                let call = heap.alloc(RObject::Language {
+                    car: method,
+                    cdr: node,
+                    tag: ValueId::NIL,
+                });
+                let result = eval(heap, interner, call, caller_env)?;
+                return Ok(Some(force_if_promise(heap, interner, result)?));
+            }
+        }
+    }
+    Ok(None)
+}
+
 pub fn subset_primitive(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
@@ -10521,6 +10591,15 @@ pub fn subset_primitive(
     // `x[i, j]` with the missing-argument sentinel standing for whole
     // extents.
     let raw = raw_args(heap, args);
+    // GNU's internal genericity exactly — classed objects dispatch their
+    // `[.class` method through the caller lattice exactly as UseMethod
+    // arranges, the default extraction applying only while no method
+    // resolves.
+    if raw.len() >= 2 {
+        if let Some(dispatched) = extract_s3_dispatch(heap, interner, &raw, caller_env)? {
+            return Ok(dispatched);
+        }
+    }
     if raw.len() >= 3 {
         return matrix_subset(heap, interner, raw, caller_env);
     }
@@ -20647,6 +20726,21 @@ pub fn as_posixlt_primitive(
             }
             if !any {
                 rows = crate::strptime::strptime_rows(&inputs, &vec!["%Y/%m/%d %H:%M:%S".to_string()]);
+            }
+            // The non-finite literals parse verbatim exactly as the
+            // round-trip lattice arranges — Inf, -Inf and NaN reading
+            // their bit patterns through the seconds component.
+            let mut rows = rows;
+            for (row, input) in rows.iter_mut().zip(inputs.iter()) {
+                let bits = match input.as_str() {
+                    "Inf" => Some(f64::INFINITY),
+                    "-Inf" => Some(f64::NEG_INFINITY),
+                    "NaN" => Some(f64::NAN),
+                    _ => None,
+                };
+                if let Some(v) = bits {
+                    *row = crate::strptime::broken_from_epoch(v);
+                }
             }
             Ok(crate::strptime::assemble(heap, interner, &rows, &zone))
         }

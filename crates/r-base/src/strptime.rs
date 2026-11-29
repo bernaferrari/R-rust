@@ -309,7 +309,9 @@ pub struct Broken {
 }
 
 const NA_I: i64 = i64::MIN;
-const NA_F: f64 = f64::NAN;
+// GNU's NA arrangement exactly — missing times carry the canonical NA
+// payload exactly as the bit lattice arranges, NaN remaining distinct.
+const NA_F: f64 = f64::from_bits(r_core::object::NA_REAL_BITS);
 
 /// Reconcile one row exactly as GNU's post-scan logic arranges: range
 /// validation, %j filling, week reconciliation, weekday/day-of-year
@@ -465,8 +467,11 @@ pub fn reconcile(raw: &Raw) -> Broken {
 /// remainder, weekday and day-of-year derived.
 pub fn broken_from_epoch(seconds: f64) -> Broken {
     if !seconds.is_finite() {
+        // GNU's non-finite lattice exactly — the seconds component carries
+        // the input bits verbatim so NA, NaN and the infinities survive
+        // the round trip exactly as the bit lattice arranges.
         return Broken {
-            sec: NA_F, min: NA_I, hour: NA_I, mday: NA_I, mon: NA_I, year: NA_I,
+            sec: seconds, min: NA_I, hour: NA_I, mday: NA_I, mon: NA_I, year: NA_I,
             wday: NA_I, yday: NA_I, isdst: NA_I, gmtoff: NA_F, valid: false, has_date: false,
         };
     }
@@ -517,7 +522,10 @@ pub fn assemble(
     let zone_na = interner.intern_string("\0NA");
     for row in rows {
         if !row.valid {
-            sec.push(f64::NAN);
+            // The seconds component carries the input bits exactly as the
+            // non-finite lattice arranges — NA, NaN and the infinities
+            // surviving the round trip verbatim.
+            sec.push(row.sec);
             min.push(na32);
             hour.push(na32);
             mday.push(na32);

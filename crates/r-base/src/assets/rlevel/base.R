@@ -1559,6 +1559,55 @@ julian.POSIXt <- function(x, origin = as.POSIXct("1970-01-01", tz = "GMT"), ...)
 }
 
 
+# GNU's .POSIXct exactly — the numeric vector classed with its timezone
+# exactly as the constructor lattice arranges.
+.POSIXct <- function(xx, tz = NULL) {
+    structure(xx, class = c("POSIXct", "POSIXt"), tzone = if (is.null(tz)) "" else tz)
+}
+
+# GNU's as.character.POSIXct exactly — finite values format through the
+# lt lattice with midnight values reading date-only exactly as the
+# default format arrangement arranges, the non-finite lattice rendering
+# NA, NaN and the infinities literally exactly as print arranges.
+as.character.POSIXct <- function(x, digits, ...) {
+    nums <- as.numeric(unclass(x))
+    n <- length(nums)
+    finite <- is.finite(nums)
+    midnight <- finite & !is.na(nums) & (nums %% 86400 == 0)
+    date_only <- length(nums[midnight]) == sum(finite, na.rm = TRUE)
+    out <- rep(NA_character_, n)
+    special_nan <- is.nan(nums)
+    special_inf <- !finite & !special_nan & !is.na(nums)
+    if (any(special_nan)) out[special_nan] <- "NaN"
+    if (any(special_inf)) out[special_inf] <- ifelse(nums[special_inf] > 0, "Inf", "-Inf")
+    todo <- which(finite)
+    for (i in todo) {
+        piece <- format(x[i], tz = "UTC")
+        if (date_only) piece <- sub(" 00:00:00$", "", piece)
+        out[i] <- piece
+    }
+    out
+}
+
+# GNU's [.POSIXlt exactly — subsetting reading through every component
+# exactly as the extraction method arranges.
+`[.POSIXlt` <- function(x, i, ...) {
+    pieces <- lapply(unclass(x), function(comp) comp[i])
+    attributes(pieces) <- attributes(x)[c("names", "class", "tzone")]
+    pieces
+}
+
+# GNU's as.double.POSIXlt exactly — the numeric conversion reading
+# through the ct lattice exactly as the method arranges.
+as.double.POSIXlt <- function(x, ...) as.double(as.POSIXct(x))
+
+# GNU's as.character.POSIXlt exactly — the list conversion reading
+# through the ct arrangement exactly as print arranges.
+as.character.POSIXlt <- function(x, digits = 15, ...) {
+    ct <- as.POSIXct(x)
+    as.character.POSIXct(ct)
+}
+
 # GNU's format.POSIXct exactly as the directive expansion composes over the
 # broken-down components.
 format.POSIXct <- function(x, format = "", tz = "", ...) {
