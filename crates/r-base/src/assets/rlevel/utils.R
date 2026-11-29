@@ -72,8 +72,16 @@ str <- function(object, ...) {
             cat(prefix, "<environment>\n", sep = "")
         } else if (typeof(x) == "language" || typeof(x) == "symbol") {
             # GNU's symbolic str exactly: the type label leading the
-            # inline deparse under one space.
-            cat(prefix, " ", typeof(x), " ", paste(deparse(x), collapse = " "), "\n", sep = "")
+            # inline deparse under one space — brace blocks joining their
+            # interior statements with semicolons exactly as str.default's
+            # trimEnds arrangement arranges.
+            d <- deparse(x)
+            le <- length(d)
+            trimEnds <- function(ch) sub(" +$", "", sub("^ +", " ", ch))
+            if (le > 1 && typeof(x) == "language" && d[1] == "{" && d[le] == "}" && le >= 3) {
+                d <- c(d[1], paste(trimEnds(d[2:(le - 1)]), collapse = ";"), d[le])
+            }
+            cat(prefix, " ", typeof(x), " ", paste(d, collapse = " "), "\n", sep = "")
         } else if (typeof(x) == "expression") {
             # Expressions answer the whole construction deparsed under
             # two spaces exactly as GNU's golden pins.

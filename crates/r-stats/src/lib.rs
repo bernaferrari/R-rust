@@ -1489,7 +1489,9 @@ pub fn rngkind_primitive(
             }
         }
     }
-    let interned = [prior_kind, prior_normal, prior_sample]
+    // GNU's fourth component exactly — the binomial algorithm reporting
+    // BTPE exactly as the arrangement arranges.
+    let interned = [prior_kind, prior_normal, prior_sample, "BTPE"]
         .iter()
         .map(|t| interner.intern_string(t))
         .collect();
@@ -1711,6 +1713,29 @@ pub fn sample_primitive(
 /// set.seed(x) — GNU's seeding entry exactly: integer truncation of
 /// the supplied value seeds the Mersenne stream; the return is NULL
 /// invisibly exactly as RNGkind's documented shape.
+/// GNU's `.Random.seed` materialization exactly — the workspace binding
+/// carrying the kind encoding, twist index and state words exactly as
+/// RNG.c arranges, updating after every stream consumption.
+pub fn sync_random_seed(heap: &mut Heap, interner: &mut SymbolInterner, caller_env: ValueId) {
+    let (mti, words) = heap.rng.export_state();
+    let mut values: Vec<i32> = Vec::with_capacity(626);
+    values.push(10403);
+    values.push(mti as i32);
+    for w in words.iter() {
+        values.push(*w as i32);
+    }
+    let vec = heap.alloc(RObject::Integer(values));
+    let sym = interner.intern_symbol(".Random.seed");
+    let global = {
+        let marker = interner.intern_symbol(".GlobalEnv");
+        match r_core::env::lookup(heap, caller_env, marker) {
+            Some((_, binding)) => binding.value,
+            None => caller_env,
+        }
+    };
+    let _ = r_core::env::define(heap, global, sym, vec);
+}
+
 pub fn set_seed_primitive(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
@@ -1723,6 +1748,7 @@ pub fn set_seed_primitive(
         .and_then(|v| v.first().copied())
         .unwrap_or(0.0);
     heap.rng.set_seed(seed as i64);
+    sync_random_seed(heap, interner, caller_env);
     heap.visible = false;
     Ok(ValueId::NIL)
 }
@@ -1755,6 +1781,7 @@ pub fn runif_primitive(
         let u = heap.rng.unif();
         out.push(lo + span * u);
     }
+    sync_random_seed(heap, interner, caller_env);
     Ok(heap.alloc(RObject::Real(out)))
 }
 
@@ -1784,6 +1811,7 @@ pub fn rnorm_primitive(
         let z = heap.rng.norm();
         out.push(mean + sd * z);
     }
+    sync_random_seed(heap, interner, caller_env);
     Ok(heap.alloc(RObject::Real(out)))
 }
 

@@ -60,6 +60,17 @@ impl PureRng {
     /// set.seed exactly as RNG_Init for the Mersenne-Twister kind:
     /// fifty scramble iterations, the fill continuing the scramble,
     /// and FixupSeeds' mti reset — the all-zero guard included.
+    /// GNU's `.Random.seed` lattice exactly — the twist index and word
+    /// array exporting exactly as RNG.c arranges.
+    pub fn export_state(&self) -> (usize, [u32; MT_N]) {
+        (self.mti, self.mt)
+    }
+
+    pub fn import_state(&mut self, mti: usize, words: [u32; MT_N]) {
+        self.mt = words;
+        self.mti = mti;
+    }
+
     pub fn set_seed(&mut self, seed: i64) {
         let mut s = seed as i32;
         for _ in 0..50 {

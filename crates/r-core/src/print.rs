@@ -2057,6 +2057,38 @@ fn deparse_base(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> Strin
                         return format!("{}{}{}", left, op_text, right);
                     }
                 }
+            // GNU's function form exactly as deparse.c arranges — the
+            // formals pairlist rendering its tagged defaults exactly as
+            // the argument arrangement arranges.
+            if op_text == "function" && items.len() >= 2 {
+                let mut formal_parts: Vec<String> = Vec::new();
+                let mut cursor = items[0];
+                for _ in 0..1000 {
+                    if cursor == crate::id::ValueId::NIL {
+                        break;
+                    }
+                    match heap.object(cursor) {
+                        Some(RObject::Pairlist { car, cdr, tag }) => {
+                            let name = match heap.object(*tag) {
+                                Some(RObject::Symbol { name, .. }) => interner.symbol_name(*name).to_string(),
+                                _ => String::new(),
+                            };
+                            let is_missing = *car == crate::id::ValueId::MISSING
+                                || matches!(heap.object(*car), Some(RObject::Symbol { name, .. }) if interner.symbol_name(*name).is_empty())
+                                || matches!(heap.object(*car), Some(RObject::Nil));
+                            if is_missing {
+                                formal_parts.push(deparse_name(&name));
+                            } else {
+                                formal_parts.push(format!("{} = {}", deparse_name(&name), deparse(heap, interner, *car)));
+                            }
+                            cursor = *cdr;
+                        }
+                        _ => break,
+                    }
+                }
+                let body = deparse(heap, interner, items[1]);
+                return format!("function({}) {}", formal_parts.join(", "), body);
+            }
             // Unary operators hug their operand exactly as GNU — -x,
             /// !x, ~x — no space intervening — with the operand
             // parenthesizing whenever its binding is weaker than the unary
@@ -2090,7 +2122,7 @@ fn deparse_base(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> Strin
                     }
                 })
                 .collect();
-            format!("{}({})", op_text, rendered.join(", "))
+            format!("{}({})", deparse_name(&op_text), rendered.join(", "))
         }
         Some(RObject::Real(vals)) if vals.len() == 1 => format_real(vals[0]),
         Some(RObject::Integer(vals)) if vals.len() == 1 => {
