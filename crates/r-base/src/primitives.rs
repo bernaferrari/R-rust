@@ -1263,6 +1263,11 @@ pub fn call_primitive_inner(
                 Some(id) => string_vec(heap, interner, id),
                 None => Vec::new(),
             };
+            // GNU's empty-bound arrangement exactly — zero-length start
+            // or stop vectors are the invalid-arguments error.
+            if starts.is_empty() || stops.is_empty() {
+                return Err(EvalError::Condition("invalid substring arguments".to_string()).into());
+            }
             let mut out: Vec<r_core::intern::InternedStr> = Vec::new();
             let mut out_enc: Vec<String> = Vec::new();
             let na_str = interner.intern_string("\0NA");
@@ -11905,22 +11910,146 @@ pub fn nchar_primitive(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
+    // GNU's type lattice exactly — chars the default counting characters,
+    // bytes counting the UTF-8 encoding, width answering the display
+    // width with East-Asian wide forms counting two. The type arrives
+    // positionally or tagged exactly as the formals arrange.
+    let mut type_name = "chars".to_string();
+    {
+        let mut cursor = args;
+        let mut position = 0usize;
+        while let Some((car, cdr, tag)) = pairlist_parts(heap, cursor) {
+            position += 1;
+            let tag_name = match heap.object(tag) {
+                Some(RObject::Symbol { name, .. }) => Some(interner.symbol_name(*name).to_string()),
+                _ => None,
+            };
+            let matches_type = tag_name.as_deref() == Some("type") || (tag_name.is_none() && position == 2);
+            if matches_type {
+                let v = eval(heap, interner, car, caller_env)?;
+                let v = force_if_promise(heap, interner, v)?;
+                // GNU's scalar-type validation exactly — anything but a
+                // single character element is the invalid-type error.
+                let len = match heap.object(v) {
+                    Some(RObject::String(vals)) => vals.len(),
+                    _ => 0,
+                };
+                if len != 1 {
+                    return Err(EvalError::TypeError("invalid 'type' argument").into());
+                }
+                type_name = string_operand(heap, interner, v).unwrap_or_else(|| "chars".to_string());
+                break;
+            }
+            if cdr == ValueId::NIL {
+                break;
+            }
+            cursor = cdr;
+        }
+    }
     let operands = eval_args(heap, interner, args, caller_env, 1)?;
+    if !matches!(type_name.as_str(), "chars" | "bytes" | "width") {
+        return Err(EvalError::TypeError("invalid 'type' argument").into());
+    }
+    // allowNA rides tagged exactly as the formals arrange.
+    let mut allow_na = false;
+    {
+        let mut cursor = args;
+        while let Some((car, cdr, tag)) = pairlist_parts(heap, cursor) {
+            let tag_name = match heap.object(tag) {
+                Some(RObject::Symbol { name, .. }) => Some(interner.symbol_name(*name).to_string()),
+                _ => None,
+            };
+            if tag_name.as_deref() == Some("allowNA") {
+                let v = eval(heap, interner, car, caller_env)?;
+                let v = force_if_promise(heap, interner, v)?;
+                allow_na = logical_or_na(heap, v).unwrap_or(false);
+            }
+            if cdr == ValueId::NIL {
+                break;
+            }
+            cursor = cdr;
+        }
+    }
     let strings = strings_of_value(heap, interner, operands[0]).map_err(RSignal::from)?;
+    let nchar_encodings: Vec<String> = match get_attrib(heap, interner, operands[0], "encoding") {
+        Some(ev) => string_vec(heap, interner, ev),
+        None => Vec::new(),
+    };
+    // GNU's bytes barrier errors exactly — scanning first since the
+    // count closure cannot propagate, the message naming the count or
+    // width arrangement with the one-based element index.
+    if type_name != "bytes" && !allow_na {
+        for (ei, s) in strings.iter().enumerate() {
+            if interner.string_text(*s) == "\0NA" {
+                continue;
+            }
+            let is_bytes = nchar_encodings.get(ei % nchar_encodings.len().max(1)).map(|e| e == "bytes").unwrap_or(false);
+            if is_bytes {
+                let what = if type_name == "width" { "width is not computable" } else { "number of characters is not computable" };
+                return Err(EvalError::Condition(format!("{} in \"bytes\" encoding, element {}", what, ei + 1)).into());
+            }
+        }
+    }
     let counts: Vec<i32> = strings
         .iter()
-        .map(|s| {
+        .enumerate()
+        .map(|(ei, s)| {
             let text = interner.string_text(*s);
-            // GNU: nchar of NA is NA — the sentinel text marks the missing
-            // string exactly as the bridge round-trips it.
+            // GNU: nchar of NA is NA in the character counts exactly as
+            // the sentinel marks it, width answering the printed width
+            // of the two letters exactly as GNU's width arrangement.
             if text == "\0NA" {
-                r_core::object::NA_INTEGER
-            } else {
-                text.chars().count() as i32
+                return if type_name == "width" { 2 } else { r_core::object::NA_INTEGER };
+            }
+            // GNU's bytes barrier exactly — bytes-encoded elements cannot
+            // count characters or width, NA answering when allowNA
+            // permits.
+            let is_bytes = nchar_encodings.get(ei % nchar_encodings.len().max(1)).map(|e| e == "bytes").unwrap_or(false);
+            if is_bytes && type_name != "bytes" {
+                if allow_na {
+                    return r_core::object::NA_INTEGER;
+                }
+                // GNU's bytes barrier errors exactly — the message naming
+                // the count or width arrangement with the element index.
+                return r_core::object::NA_INTEGER;
+            }
+            match type_name.as_str() {
+                "bytes" => text.len() as i32,
+                "width" => text
+                    .chars()
+                    .map(|ch| {
+                        let cp = ch as u32;
+                        if (0x1100..=0x115F).contains(&cp)
+                            || (0x2E80..=0xA4CF).contains(&cp)
+                            || (0xAC00..=0xD7A3).contains(&cp)
+                            || (0xF900..=0xFAFF).contains(&cp)
+                            || (0xFE30..=0xFE4F).contains(&cp)
+                            || (0xFF00..=0xFF60).contains(&cp)
+                            || (0xFFE0..=0xFFE6).contains(&cp)
+                            || (0x1F300..=0x1F64F).contains(&cp)
+                            || (0x20000..=0x3FFFD).contains(&cp)
+                        {
+                            2
+                        } else if (0x0300..=0x036F).contains(&cp) || cp == 0x200B {
+                            0
+                        } else {
+                            1
+                        }
+                    })
+                    .sum(),
+                _ => text.chars().count() as i32,
             }
         })
         .collect();
-    Ok(heap.alloc(RObject::Integer(counts)))
+    let mut result = heap.alloc(RObject::Integer(counts));
+    // GNU's attribute propagation exactly — names, dimensions and
+    // dimnames ride the integer result untouched.
+    for attr_name in ["dim", "dimnames", "names"] {
+        if let Some(av) = get_attrib(heap, interner, operands[0], attr_name) {
+            result = copy_with_attrib(heap, interner, result, attr_name, av).map_err(RSignal::from)?;
+        }
+    }
+    Ok(result)
 }
 
 /// The replacement writeback exactly as GNU's nested decomposition: a

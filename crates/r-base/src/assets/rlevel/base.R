@@ -818,6 +818,8 @@ simpleMessage <- function(msg, call = NULL)
 ## replacement otherwise, the encoding and attributes riding through.
 `substr<-` <- function(x, start, stop, value) {
     n <- length(x)
+    if (length(value) == 0L) stop("invalid value")
+    if (length(start) == 0L || length(stop) == 0L) stop("invalid substring arguments")
     venc0 <- attr(value, "encoding")
     value <- rep_len(value, n)
     enc <- attr(x, "encoding")
@@ -1180,15 +1182,82 @@ loess.control <- function(surface = c("interpolate", "direct"),
 # GNU's xor exactly as the logical identity arranges.
 xor <- function(x, y) (x | y) & !(x & y)
 
+## GNU's strtrim exactly as the width-accumulation arrangement trims:
+## characters append while the cumulative display width fits, zero-width
+## combining forms never counting against the budget. Bytes-encoded
+## elements hit the translation barrier exactly as the error arranges.
+strtrim <- function(x, width) {
+    ## GNU's width validation exactly — missing, negative, or
+    ## non-conforming lengths are the invalid-width error, recycling
+    ## never applying.
+    if (any(is.na(width)) || any(width < 0)) stop("invalid 'width' argument")
+    if (length(width) != 1L && length(width) != length(x)) stop("invalid 'width' argument")
+    enc <- attr(x, "encoding")
+    source_attrs <- attributes(x)
+    n <- max(length(x), length(width))
+    width <- rep_len(width, n)
+    if (!is.null(enc)) enc <- rep_len(enc, n)
+    x <- rep_len(x, n)
+    out <- character(n)
+    for (i in seq_len(n)) {
+        xi <- x[i]
+        w <- width[i]
+        if (!is.null(enc) && !is.na(enc[i]) && enc[i] == "bytes" && !is.na(xi)) {
+            stop('translating strings with "bytes" encoding is not allowed')
+        }
+        if (is.na(xi) || is.na(w)) {
+            out[i] <- NA_character_
+            next
+        }
+        chars <- strsplit(xi, "", fixed = TRUE)[[1]]
+        acc <- 0
+        keep <- character(0)
+        for (ch in chars) {
+            cw <- nchar(ch, type = "width")
+            ## GNU's control arrangement exactly — control characters
+            ## occupy no display width in the trim accumulation.
+            if (as.numeric(charToRaw(ch))[1] < 32) cw <- 0
+            if (cw == 0) {
+                keep <- c(keep, ch)
+            } else if (acc + cw <= w) {
+                acc <- acc + cw
+                keep <- c(keep, ch)
+            } else {
+                break
+            }
+        }
+        out[i] <- paste0(keep, collapse = "")
+    }
+    for (a in names(source_attrs)) {
+        if (a != "encoding") attr(out, a) <- source_attrs[[a]]
+    }
+    out
+}
+
 # GNU's strrep exactly as the element-wise repetition arranges: times
 # recycled across the input, zero answering the empty string, negative
 # values the invalid-times error.
 strrep <- function(x, times) {
     if (any(times < 0)) stop("invalid 'times' value")
+    enc <- attr(x, "encoding")
     n <- max(length(x), length(times))
-    x <- rep_len(x, n)
     times <- rep_len(times, n)
-    vapply(seq_len(n), function(i) paste(rep(x[i], times[i]), collapse = ""), character(1))
+    enc <- if (is.null(enc)) NULL else rep_len(enc, n)
+    x0 <- x
+    x <- rep_len(x, n)
+    out <- vapply(seq_len(n), function(i) paste(rep(x[i], times[i]), collapse = ""), character(1))
+    ## GNU's encoding propagation exactly — bytes-encoded input answers
+    ## bytes-encoded output when the repetition keeps non-ASCII bytes.
+    if (!is.null(enc) && any(enc == "bytes")) {
+        marks <- character(n)
+        for (i in seq_len(n)) {
+            inenc <- enc[((i - 1) %% length(enc)) + 1]
+            has_high <- any(as.numeric(charToRaw(out[i])) >= 128)
+            marks[i] <- if (inenc == "bytes" && has_high) "bytes" else "unknown"
+        }
+        if (any(marks == "bytes")) attr(out, "encoding") <- marks
+    }
+    out
 }
 
 
