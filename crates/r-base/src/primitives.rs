@@ -13623,6 +13623,30 @@ pub fn apply_family(
     let operands = eval_args(heap, interner, args, caller_env, 2)?;
     let elements = apply_sequence_elements(heap, interner, operands[0])?;
     let fun = operands[1];
+    // GNU's variadic forwarding exactly — the trailing operands ride
+    // every application behind the element exactly as lapply's ...
+    // arranges, their tags carrying the named matching lattice.
+    let mut extra_nodes: Vec<(ValueId, ValueId)> = Vec::new();
+    {
+        let mut cursor = args;
+        let mut position = 0usize;
+        for _ in 0..100_000 {
+            if cursor == ValueId::NIL {
+                break;
+            }
+            let (car, tag, next) = match heap.object(cursor) {
+                Some(RObject::Pairlist { car, tag, cdr, .. }) => (*car, *tag, *cdr),
+                _ => break,
+            };
+            position += 1;
+            if position > 2 {
+                let evaluated = eval(heap, interner, car, caller_env)?;
+                let evaluated = force_if_promise(heap, interner, evaluated)?;
+                extra_nodes.push((evaluated, tag));
+            }
+            cursor = next;
+        }
+    }
     // Primitives and closures both apply through the shared value passing
     // machinery exactly as GNU's lapplyFUN dispatches.
     let closure_parts = match heap.object(fun) {
@@ -13637,9 +13661,17 @@ pub fn apply_family(
                 env: caller_env,
                 value: element,
             });
+            let mut tail = ValueId::NIL;
+            for (extra, etag) in extra_nodes.iter().rev() {
+                tail = heap.alloc(RObject::Pairlist {
+                    car: *extra,
+                    cdr: tail,
+                    tag: *etag,
+                });
+            }
             let arg_node = heap.alloc(RObject::Pairlist {
                 car: forced,
-                cdr: ValueId::NIL,
+                cdr: tail,
                 tag: ValueId::NIL,
             });
             let applied = r_core::eval::apply_closure_public(
@@ -15820,18 +15852,33 @@ pub fn trycatch_primitive(
                 .map_err(RSignal::from)?;
             let handler = eval(heap, interner, handler_expr, caller_env)?;
             let handler = force_if_promise(heap, interner, handler)?;
-            let (formals, body, closure_env) = match heap.object(handler) {
-                Some(RObject::Closure { formals, body, env }) => (*formals, *body, *env),
-                _ => return Err(EvalError::TypeError("tryCatch handler must be a closure").into()),
-            };
-            let arg_node = heap.alloc(RObject::Pairlist {
-                car: condition,
-                cdr: ValueId::NIL,
-                tag: ValueId::NIL,
-            });
-            r_core::eval::apply_closure_public(
-                heap, interner, formals, body, closure_env, arg_node, caller_env,
-            )
+            // GNU's handler lattice exactly — any function answers the
+            // condition, primitives dispatching through the eval lattice
+            // exactly as doTryCatch arranges; only non-function values
+            // error.
+            match heap.object(handler) {
+                Some(RObject::Closure { formals, body, env }) => {
+                    let (formals, body, closure_env) = (*formals, *body, *env);
+                    let arg_node = heap.alloc(RObject::Pairlist {
+                        car: condition,
+                        cdr: ValueId::NIL,
+                        tag: ValueId::NIL,
+                    });
+                    r_core::eval::apply_closure_public(
+                        heap, interner, formals, body, closure_env, arg_node, caller_env,
+                    )
+                }
+                Some(RObject::Primitive(_)) => {
+                    let arg_node = heap.alloc(RObject::Pairlist {
+                        car: condition,
+                        cdr: ValueId::NIL,
+                        tag: ValueId::NIL,
+                    });
+                    let call = heap.alloc(RObject::Language { car: handler, cdr: arg_node, tag: ValueId::NIL });
+                    eval(heap, interner, call, caller_env)
+                }
+                _ => return Err(EvalError::TypeError("tryCatch handler must be a function").into()),
+            }
         }
         // Control flow is not a condition — break/next/return propagate.
         Err(signal) => Err(signal),
@@ -16144,7 +16191,46 @@ pub fn tempfile_primitive(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    let _ = (args, caller_env);
+    // GNU's vectorized arrangement exactly — one path per pattern element,
+    // the fileext trailing each exactly as tempfile arranges.
+    let mut patterns: Vec<String> = Vec::new();
+    let mut fileext = String::new();
+    {
+        let mut cursor = args;
+        let mut position = 0usize;
+        for _ in 0..100_000 {
+            if cursor == ValueId::NIL {
+                break;
+            }
+            let (car, tag, next) = match heap.object(cursor) {
+                Some(RObject::Pairlist { car, tag, cdr, .. }) => (*car, *tag, *cdr),
+                _ => break,
+            };
+            let tag_name = match heap.object(tag) {
+                Some(RObject::Symbol { name, .. }) => Some(interner.symbol_name(*name).to_string()),
+                _ => None,
+            };
+            let evaluated = eval(heap, interner, car, caller_env)?;
+            let evaluated = force_if_promise(heap, interner, evaluated)?;
+            match tag_name.as_deref() {
+                Some("fileext") => {
+                    fileext = string_operand(heap, interner, evaluated).unwrap_or_default();
+                }
+                Some("tmpdir") => {}
+                _ => {
+                    if position == 0 {
+                        patterns = string_vec(heap, interner, evaluated);
+                    }
+                }
+            }
+            position += 1;
+            cursor = next;
+        }
+    }
+    if patterns.is_empty() {
+        patterns.push("file".to_string());
+    }
+    let count = patterns.len();
     static COUNTER: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
     // Browser-file sessions answer virtual paths exactly as the facade's
     // browser profile does — the virtual store is the filesystem there,
@@ -16152,40 +16238,43 @@ pub fn tempfile_primitive(
     // Uniqueness rides the same counter; existence checks consult the
     // virtual store rather than the host.
     if heap.browser_files_enabled {
-        loop {
+        let mut out: Vec<r_core::intern::InternedStr> = Vec::new();
+        while out.len() < count {
             let n = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             let nanos = web_time::SystemTime::now()
                 .duration_since(web_time::UNIX_EPOCH)
                 .map(|d| d.subsec_nanos())
                 .unwrap_or(0);
-            let key = format!("Rtmpfile{}x{:x}{}", std::process::id(), nanos, n);
+            let key = format!("Rtmpfile{}x{:x}{}{}", std::process::id(), nanos, n, fileext);
             if !heap.browser_files.contains_key(&key) {
-                let text = interner.intern_string(&key);
-                return Ok(heap.alloc(RObject::String(vec![text])));
+                out.push(interner.intern_string(&key));
             }
         }
+        return Ok(heap.alloc(RObject::String(out)));
     }
     #[cfg(target_arch = "wasm32")]
     let dir = std::path::PathBuf::from("/tmp");
     #[cfg(not(target_arch = "wasm32"))]
     let dir = std::env::temp_dir();
-    loop {
+    let mut out: Vec<r_core::intern::InternedStr> = Vec::new();
+    while out.len() < count {
         let n = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let nanos = web_time::SystemTime::now()
             .duration_since(web_time::UNIX_EPOCH)
             .map(|d| d.subsec_nanos())
             .unwrap_or(0);
         let path = dir.join(format!(
-            "Rtmpfile{}x{:x}{}",
+            "Rtmpfile{}x{:x}{}{}",
             std::process::id(),
             nanos,
-            n
+            n,
+            fileext
         ));
         if !path.exists() {
-            let text = interner.intern_string(&path.to_string_lossy());
-            return Ok(heap.alloc(RObject::String(vec![text])));
+            out.push(interner.intern_string(&path.to_string_lossy()));
         }
     }
+    Ok(heap.alloc(RObject::String(out)))
 }
 
 /// `writeLines(text, con)`: every element of text plus a trailing newline,
@@ -16421,6 +16510,95 @@ pub fn file_copy_primitive(
         .ok_or(EvalError::TypeError("file.copy source"))?;
     let to = string_operand(heap, interner, operands[1])
         .ok_or(EvalError::TypeError("file.copy target"))?;
+    // GNU's recursive and overwrite lattice exactly — directories copy
+    // themselves into the target recursively when recursive rides, the
+    // overwrite flag guarding existing files exactly as file.copy arranges.
+    let mut recursive = false;
+    let mut overwrite = true;
+    {
+        let mut cursor = args;
+        for _ in 0..1000 {
+            if cursor == ValueId::NIL {
+                break;
+            }
+            let (car, tag, next) = match heap.object(cursor) {
+                Some(RObject::Pairlist { car, tag, cdr, .. }) => (*car, *tag, *cdr),
+                _ => break,
+            };
+            let tag_name = match heap.object(tag) {
+                Some(RObject::Symbol { name, .. }) => Some(interner.symbol_name(*name).to_string()),
+                _ => None,
+            };
+            match tag_name.as_deref() {
+                Some("recursive") => {
+                    let v = eval(heap, interner, car, caller_env)?;
+                    let v = force_if_promise(heap, interner, v)?;
+                    recursive = logical_scalar(heap, v);
+                }
+                Some("overwrite") => {
+                    let v = eval(heap, interner, car, caller_env)?;
+                    let v = force_if_promise(heap, interner, v)?;
+                    overwrite = logical_scalar(heap, v);
+                }
+                _ => {}
+            }
+            cursor = next;
+        }
+    }
+    let host_from = r_core::path_policy::resolve_host_path(heap.path_policy.as_ref(), &from);
+    let host_to = r_core::path_policy::resolve_host_path(heap.path_policy.as_ref(), &to);
+    if let (Some(host_from), Some(host_to)) = (
+        host_from.clone().map(std::path::PathBuf::from),
+        host_to.clone().map(std::path::PathBuf::from),
+    ) {
+        if host_from.is_dir() && recursive {
+            // GNU's arrangement exactly — the directory itself copies into
+            // the target, the tree replicating beneath exactly as
+            // file.copy recursive arranges. Files conflicting under
+            // overwrite = FALSE skip with the whole answering FALSE, the
+            // remainder copying regardless exactly as GNU.
+            let base = host_from
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_default();
+            let dest_root = host_to.join(&base);
+            let mut all_ok = true;
+            let mut stack: Vec<(std::path::PathBuf, std::path::PathBuf)> = vec![(host_from.clone(), dest_root.clone())];
+            while let Some((src_dir, dst_dir)) = stack.pop() {
+                if !dst_dir.exists() && std::fs::create_dir_all(&dst_dir).is_err() {
+                    all_ok = false;
+                    continue;
+                }
+                let entries = match std::fs::read_dir(&src_dir) {
+                    Ok(e) => e,
+                    Err(_) => {
+                        all_ok = false;
+                        continue;
+                    }
+                };
+                for entry in entries.flatten() {
+                    let sp = entry.path();
+                    let dp = dst_dir.join(entry.file_name());
+                    if sp.is_dir() {
+                        stack.push((sp, dp));
+                    } else if dp.exists() && !overwrite {
+                        all_ok = false;
+                    } else if std::fs::copy(&sp, &dp).is_err() {
+                        all_ok = false;
+                    }
+                }
+            }
+            return Ok(heap.alloc(RObject::Logical(vec![if all_ok { 1 } else { 0 }])));
+        }
+        if host_from.is_dir() && !recursive {
+            return Ok(heap.alloc(RObject::Logical(vec![0])));
+        }
+        if host_to.exists() && !overwrite {
+            return Ok(heap.alloc(RObject::Logical(vec![0])));
+        }
+        let ok = std::fs::copy(&host_from, &host_to).is_ok();
+        return Ok(heap.alloc(RObject::Logical(vec![if ok { 1 } else { 0 }])));
+    }
     // Copy is the read-write composite exactly as the virtual contract
     // arranges — bytes travel the same layer either side regardless of
     // whether the store or the host backs each path.
@@ -16431,13 +16609,7 @@ pub fn file_copy_primitive(
             Err(_) => false,
         }
     } else {
-        match (
-            r_core::path_policy::resolve_host_path(heap.path_policy.as_ref(), &from),
-            r_core::path_policy::resolve_host_path(heap.path_policy.as_ref(), &to),
-        ) {
-            (Some(host_from), Some(host_to)) => std::fs::copy(&host_from, &host_to).is_ok(),
-            _ => false,
-        }
+        false
     };
     Ok(heap.alloc(RObject::Logical(vec![if ok { 1 } else { 0 }])))
 }
@@ -16928,9 +17100,96 @@ pub fn aggregate_primitive(
     caller_env: ValueId,
 ) -> EvalResult {
     let operands = eval_args(heap, interner, args, caller_env, 3)?;
-    let x = operands[0];
-    let by = operands[1];
+    let mut x = operands[0];
+    let mut by = operands[1];
     let fun = operands[2];
+    // GNU's formula arrangement exactly — the two-sided formula resolves
+    // both sides through the data frame's columns exactly as
+    // aggregate.formula arranges, the LHS naming the aggregated column.
+    let mut formula_lhs_name: Option<String> = None;
+    let is_formula = match heap.object(x) {
+        Some(RObject::Language { car, .. }) => matches!(heap.object(*car), Some(RObject::Symbol { name, .. }) if interner.symbol_name(*name) == "~"),
+        _ => false,
+    };
+    if is_formula && data_frame_shape(heap, interner, by).is_some() {
+        let frame = by;
+        let resolve_column = |heap: &Heap, sym_value: ValueId| -> Option<(String, ValueId)> {
+            let want = match heap.object(sym_value) {
+                Some(RObject::Symbol { name, .. }) => interner.symbol_name(*name).to_string(),
+                _ => return None,
+            };
+            let items = match heap.object(frame) {
+                Some(RObject::List(items)) => items.clone(),
+                _ => return None,
+            };
+            if let Some(names_id) = get_attrib(heap, interner, frame, "names")
+                && let Some(RObject::String(names)) = heap.object(names_id) {
+                    for (i, nm) in names.iter().enumerate() {
+                        if interner.string_text(*nm) == want && i < items.len() {
+                            return Some((want.clone(), items[i]));
+                        }
+                    }
+                }
+            None
+        };
+        if let Some(RObject::Language { cdr, .. }) = heap.object(x).cloned()
+            && let Some(RObject::Pairlist { car: lhs_expr, cdr: rest, .. }) = heap.object(cdr).cloned()
+                && rest != ValueId::NIL
+                    && let Some(RObject::Pairlist { car: rhs_expr, .. }) = heap.object(rest).cloned() {
+                        let mut resolved_lhs: Option<ValueId> = None;
+                        let mut resolved_rhs: Option<ValueId> = None;
+                        if let Some((lhs_name, lhs_col)) = resolve_column(heap, lhs_expr) {
+                            formula_lhs_name = Some(lhs_name);
+                            resolved_lhs = Some(lhs_col);
+                        }
+                        if let Some((_rhs_name, rhs_col)) = resolve_column(heap, rhs_expr) {
+                            resolved_rhs = Some(rhs_col);
+                        }
+                        if let (Some(lhs_col), Some(rhs_col)) = (resolved_lhs, resolved_rhs) {
+                            // GNU's na.action arrangement exactly — rows
+                            // missing in either side drop before grouping
+                            // exactly as aggregate.formula's model frame
+                            // arranges.
+                            let len = vector_length(heap, lhs_col).unwrap_or(0);
+                            let is_na_at = |heap: &Heap, col: ValueId, i: usize| -> bool {
+                                match heap.object(col) {
+                                    Some(RObject::Real(v)) => v.get(i).map(|x| x.is_nan()).unwrap_or(false),
+                                    Some(RObject::Integer(v)) | Some(RObject::Logical(v)) => {
+                                        v.get(i).map(|x| *x == r_core::object::NA_INTEGER).unwrap_or(false)
+                                    }
+                                    Some(RObject::String(v)) => v
+                                        .get(i)
+                                        .map(|x| interner.string_text(*x) == "\0NA")
+                                        .unwrap_or(false),
+                                    _ => false,
+                                }
+                            };
+                            let keep: Vec<usize> = (0..len)
+                                .filter(|&i| !is_na_at(heap, lhs_col, i) && !is_na_at(heap, rhs_col, i))
+                                .collect();
+                            let lhs_positions: Vec<ValueId> = Vec::new();
+                            let _ = lhs_positions;
+                            let filtered_lhs = extract_positions(heap, interner, lhs_col, &keep).map_err(RSignal::from)?;
+                            let filtered_rhs = extract_positions(heap, interner, rhs_col, &keep).map_err(RSignal::from)?;
+                            // The factor lattice rides the filtered grouper
+                            // exactly as the column extraction arranges.
+                            let mut filtered_rhs = filtered_rhs;
+                            for aname in ["levels", "class"] {
+                                if let Some(av) = get_attrib(heap, interner, rhs_col, aname) {
+                                    filtered_rhs = copy_with_attrib(heap, interner, filtered_rhs, aname, av).map_err(RSignal::from)?;
+                                }
+                            }
+                            x = filtered_lhs;
+                            let rhs_name = match heap.object(rhs_expr) {
+                                Some(RObject::Symbol { name, .. }) => interner.symbol_name(*name).to_string(),
+                                _ => "Group.1".to_string(),
+                            };
+                            let rhs_list = heap.alloc(RObject::List(vec![filtered_rhs]));
+                            let rn = heap.alloc(RObject::String(vec![interner.intern_string(&rhs_name)]));
+                            by = copy_with_attrib(heap, interner, rhs_list, "names", rn).map_err(RSignal::from)?;
+                        }
+                    }
+    }
     // The grouping columns: a list of equal-length vectors.
     let group_cols: Vec<ValueId> = match heap.object(by) {
         Some(RObject::List(items)) => items.clone(),
@@ -16961,7 +17220,8 @@ pub fn aggregate_primitive(
                 _ => vec![("x".to_string(), x)],
             }
         } else {
-            vec![("x".to_string(), x)]
+            let fallback = formula_lhs_name.clone().unwrap_or_else(|| "x".to_string());
+            vec![(fallback, x)]
         }
     };
     let x_len = x_columns.first().and_then(|(_, col)| vector_length(heap, *col)).unwrap_or(0);

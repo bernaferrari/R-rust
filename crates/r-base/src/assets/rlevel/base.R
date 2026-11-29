@@ -5037,6 +5037,125 @@ printCoefmat <- function(x, ...) {
     invisible(x)
 }
 
+# GNU's write.csv exactly — the comma-separated arrangement over the
+# shared write.table lattice exactly as utils arranges, the row-names
+# arrangement trailing into the header lattice exactly as GNU.
+write.csv <- function(x, file, row.names = TRUE, ...) {
+    write.table(x, file, sep = ",", row.names = row.names, col.names = TRUE, quote = FALSE, ...)
+}
+
+# GNU's read.table lattice exactly — the delimited arrangement with the
+# type-inference lattice exactly as utils arranges: columns infer integer
+# then double then character, na.strings receding to missing exactly as
+# the scan lattice arranges.
+.read.table.splitline <- function(line, sep) {
+    if (sep != "") {
+        # GNU's field lattice exactly — quoted fields carry the separator
+        # verbatim exactly as the scan lattice arranges, the quotes
+        # themselves stripping from the value.
+        chars <- strsplit(line, "", fixed = TRUE)[[1]]
+        fields <- character()
+        current <- ""
+        in_quotes <- FALSE
+        was_quoted <- FALSE
+        for (ch in chars) {
+            if (ch == '"') {
+                in_quotes <- !in_quotes
+                was_quoted <- TRUE
+            } else if (ch == sep && !in_quotes) {
+                fields <- c(fields, current)
+                current <- ""
+                was_quoted <- FALSE
+            } else {
+                current <- paste0(current, ch)
+            }
+        }
+        fields <- c(fields, current)
+        return(fields)
+    }
+    parts <- trimws(strsplit(line, "\\s+")[[1]])
+    # GNU's quote lattice exactly — delimited quotes strip from the field
+    # exactly as the scan lattice arranges.
+    nq <- nchar(parts)
+    ends <- ifelse(nq >= 1, nq, 1L)
+    quoted <- nq >= 2 & substr(parts, 1, 1) == '"' & substr(parts, ends, ends) == '"'
+    inner_end <- ifelse(nq - 1 >= 2, nq - 1, 2L)
+    if (any(quoted)) parts[quoted] <- substr(parts[quoted], 2, inner_end[quoted])
+    parts
+}
+
+read.table <- function(file, header = FALSE, sep = "", dec = ".", na.strings = "NA",
+                       colClasses = NA, stringsAsFactors = FALSE, row.names, text, ...) {
+    # GNU's text arrangement exactly — the string input splits into lines
+    # exactly as readLines on a textConnection arranges.
+    lines <- if (!missing(text)) strsplit(text, "\n", fixed = TRUE)[[1]] else readLines(file)
+    lines <- lines[nzchar(lines)]
+    if (length(lines) == 0) stop("no lines available in input")
+    first <- .read.table.splitline(lines[1], sep)
+    ncols <- length(first)
+    col_names <- NULL
+    data_lines <- lines
+    if (header) {
+        col_names <- first
+        data_lines <- lines[-1]
+    }
+    rows <- lapply(data_lines, .read.table.splitline, sep = sep)
+    nrows <- length(rows)
+    columns <- vector("list", ncols)
+    for (j in seq_len(ncols)) {
+        raw <- vapply(rows, function(r) if (length(r) >= j) r[j] else "", character(1))
+        missing_mask <- raw %in% na.strings | !nzchar(raw)
+        # GNU's colClasses lattice exactly — the declared class coerces
+        # directly, inference receding exactly as utils arranges.
+        declared <- if (length(colClasses) >= j && !is.na(colClasses[j])) colClasses[j] else NA
+        if (!is.na(declared)) {
+            col <- switch(declared,
+                integer = { v <- rep(NA_integer_, nrows); v[!missing_mask] <- as.integer(raw[!missing_mask]); v },
+                numeric = { v <- rep(NA_real_, nrows); v[!missing_mask] <- as.numeric(raw[!missing_mask]); v },
+                double = { v <- rep(NA_real_, nrows); v[!missing_mask] <- as.numeric(raw[!missing_mask]); v },
+                logical = { v <- rep(NA, nrows); v[!missing_mask] <- as.logical(raw[!missing_mask]); v },
+                character = { v <- raw; v[missing_mask] <- NA_character_; v },
+                factor = { v <- raw; v[missing_mask] <- NA_character_; factor(v) },
+                raw)
+            columns[[j]] <- col
+            next
+        }
+        # GNU's inference exactly — integer first, then double, then
+        # character exactly as the type.convert lattice arranges.
+        ints <- suppressWarnings(as.integer(raw[!missing_mask]))
+        numd <- suppressWarnings(as.numeric(raw[!missing_mask]))
+        is_int <- all(!is.na(ints)) && all(grepl("^[-+]?[0-9]+$", raw[!missing_mask]))
+        is_num <- all(!is.na(numd))
+        if (is_int && any(!missing_mask)) {
+            col <- rep(NA_integer_, nrows)
+            col[!missing_mask] <- as.integer(raw[!missing_mask])
+        } else if (is_num && any(!missing_mask)) {
+            col <- rep(NA_real_, nrows)
+            col[!missing_mask] <- as.numeric(raw[!missing_mask])
+        } else {
+            col <- raw
+            col[missing_mask] <- NA_character_
+        }
+        columns[[j]] <- col
+    }
+    if (is.null(col_names)) col_names <- paste0("V", seq_len(ncols))
+    df <- as.data.frame(columns, col.names = col_names, stringsAsFactors = stringsAsFactors)
+    names(df) <- col_names
+    df
+}
+
+read.csv <- function(file, header = TRUE, sep = ",", ...) {
+    read.table(file, header = header, sep = sep, ...)
+}
+
+read.csv2 <- function(file, header = TRUE, sep = ";", dec = ",", ...) {
+    read.table(file, header = header, sep = sep, dec = dec, ...)
+}
+
+read.delim <- function(file, header = TRUE, sep = "\t", ...) {
+    read.table(file, header = header, sep = sep, ...)
+}
+
 # GNU's glm exactly for the gaussian family — the iteratively-reweighted
 # solve collapses to the least-squares arrangement in one step.
 glm <- function(formula, family = gaussian, data, ...) {
