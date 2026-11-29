@@ -3310,6 +3310,10 @@ optimize <- function(f, interval, lower = min(interval), upper = max(interval), 
 # GNU's rle exactly — the run detection where NA comparisons force breaks,
 # consecutive missing values forming separate length-one runs.
 rle <- function(x) {
+    ## GNU's validation exactly — dimensioned or non-atomic input erroring
+    ## exactly as rle arranges.
+    if (!is.null(dim(x)) || is.list(x))
+        stop("'x' must be a vector of an atomic type")
     n <- length(x)
     if (n == 0) return(structure(list(lengths = integer(0), values = x), class = "rle"))
     y <- x[-1] != x[-n]
@@ -5870,6 +5874,13 @@ unstack <- function(x, form, ...) {
         ind <- x[[2]]
         vals <- x[[1]]
         out <- split(vals, ind)
+        ## GNU's frame lattice exactly — equal-length columns answering a
+        ## data.frame exactly as unstack arranges, ragged groups staying
+        ## a list exactly as the arrangement.
+        lens <- lengths(out)
+        if (length(lens) > 0 && length(unique(lens)) == 1) {
+            return(as.data.frame(out))
+        }
         return(out)
     }
     x
@@ -10520,4 +10531,58 @@ make.unique <- function(names, sep = ".") {
         seen <- c(seen, out[i])
     }
     out
+}
+
+## GNU's ave exactly — the split-apply-projection arrangement riding
+## group interactions exactly as the arrangement arranges.
+ave <- function(x, ..., FUN = mean) {
+    groupers <- list(...)
+    if (length(groupers) == 0) {
+        x[] <- FUN(x)
+        return(x)
+    }
+    keys <- do.call(paste, c(groupers, list(sep = "\x01")))
+    out <- x
+    for (k in unique(keys)) {
+        idx <- which(keys == k)
+        out[idx] <- FUN(x[idx])
+    }
+    out
+}
+
+## GNU's margin.table exactly — the apply-sum arrangement riding dim
+## reattachment exactly as the arrangement arranges.
+margin.table <- function(x, margin = NULL) {
+    if (!is.array(x))
+        stop("'x' is not an array")
+    if (length(margin)) {
+        z <- apply(x, margin, sum)
+        dim(z) <- dim(x)[margin]
+        z
+    } else {
+        sum(x)
+    }
+}
+
+## GNU's seq.Date exactly — numeric by stepping epoch days directly,
+## character periods riding the seq dispatch lattice exactly as the
+## arrangement arranges.
+seq.Date <- function(from, to, by, length.out = NULL, ...) {
+    if (missing(by)) by <- 1
+    if (is.character(by)) {
+        return(seq(from, to, by = by, length.out = length.out))
+    }
+    fdays <- as.numeric(from)
+    if (!missing(to) && !is.null(to)) {
+        tdays <- as.numeric(to)
+        out <- seq(fdays, tdays, by = by)
+    } else if (!is.null(length.out)) {
+        out <- fdays + (0:(length.out - 1)) * by
+    } else {
+        out <- fdays
+    }
+    ## GNU's double lattice exactly — epoch days riding double precision
+    ## exactly as Date objects arrange, integer input never degrading
+    ## the POSIXlt conversion to the seconds interpretation.
+    structure(as.numeric(out), class = "Date")
 }

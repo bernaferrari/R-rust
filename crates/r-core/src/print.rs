@@ -1275,38 +1275,10 @@ pub fn format_cat_element(_heap: &Heap, interner: &SymbolInterner, value: &RObje
 /// scientific outside [-4, digits), trailing zeros trimming exactly as
 /// the coercion arranges.
 pub fn format_cat_real_d(v: f64, digits: i32) -> String {
-    if v.is_nan() {
-        return if v.to_bits() == NA_REAL_BITS {
-            "NA".to_string()
-        } else {
-            "NaN".to_string()
-        };
-    }
-    if v.is_infinite() {
-        return if v > 0.0 { "Inf".to_string() } else { "-Inf".to_string() };
-    }
-    if v == 0.0 {
-        return "0".to_string();
-    }
-    let digits = digits.max(1);
-    // Round to digits significant figures first — the carry decides the
-    // exponent exactly as the %g arrangement arranges.
-    let rounded_text = format!("{:.*e}", (digits - 1) as usize, v);
-    let (mantissa_text, exponent_text) = rounded_text.split_once('e').unwrap();
-    let exponent: i32 = exponent_text.parse().unwrap_or(0);
-    if exponent < -4 || exponent >= digits {
-        // Scientific exactly: trailing zeros trim the mantissa, the
-        // exponent signs and pads to two digits.
-        let mantissa: f64 = mantissa_text.parse().unwrap_or(0.0);
-        let trimmed = trim_fixed(mantissa, (digits - 1) as usize);
-        let sign = if exponent < 0 { "-" } else { "+" };
-        format!("{}e{}{:02}", trimmed, sign, exponent.abs())
-    } else {
-        // Fixed exactly: decimals answer the significant lattice's
-        // remainder past the exponent.
-        let decimals = (digits - 1 - exponent).max(0) as usize;
-        trim_fixed(v, decimals)
-    }
+    // GNU's cat coercion exactly — formatReal's width comparison deciding
+    // notation exactly as format.c arranges, fixed width winning ties
+    // exactly as the strict-inequality arrangement arranges.
+    format_real_scalar_d(v, digits.max(1))
 }
 
 /// Extract dimnames as unquoted row/column name vectors when present.
@@ -1700,24 +1672,31 @@ fn deparse_wrap_cutoff(flat: &str) -> String {
     // inside a vector's c() construction — writeline() in vec2buff —
     // carries no indentation of its own. The paren stack tracks the
     // innermost enclosing construction to tell the two commas apart.
-    let mut paren_stack: Vec<bool> = Vec::new(); // true when the opener is c(
+    // GNU's construction lattice exactly — the opener's identifier
+    // riding the paren stack: c( vectors break without indentation,
+    // structure( attribute commas never breaking exactly as deparse.c's
+    // attribute loop arranges.
+    let mut paren_stack: Vec<String> = Vec::new();
     while i < chars.len() {
         let c = chars[i];
         if c == '"' {
             in_string = !in_string;
         }
         if !in_string && c == '(' {
-            // The construction is c( exactly when the identifier
-            // immediately before the paren is the bare letter c.
             let before: String = out.chars().rev().take_while(|ch| ch.is_alphanumeric() || *ch == '.' || *ch == '_').collect();
             let before: String = before.chars().rev().collect();
-            paren_stack.push(before == "c");
+            paren_stack.push(before);
         } else if !in_string && c == ')' {
             paren_stack.pop();
         }
         out.push(c);
         width += 1;
         if !in_string && c == ',' && width >= 60 {
+            let innermost = paren_stack.last().cloned().unwrap_or_default();
+            if innermost == "structure" {
+                i += 1;
+                continue;
+            }
             // The comma's trailing space writes before the break exactly
             // as GNU — the golden lines end in that space.
             if i + 1 < chars.len() && chars[i + 1] == ' ' {
@@ -1725,8 +1704,7 @@ fn deparse_wrap_cutoff(flat: &str) -> String {
                 i += 1;
             }
             out.push('\n');
-            let in_vector = paren_stack.last().copied().unwrap_or(false);
-            if in_vector {
+            if innermost == "c" {
                 width = 0;
             } else {
                 out.push_str("    ");
@@ -1818,12 +1796,45 @@ fn deparse_attributed(heap: &Heap, interner: &SymbolInterner, value: ValueId) ->
         }
         return deparse_base(heap, interner, value);
     }
-    // The structure() wrap: base rendering first, attributes following
-    // in chain order — names among them exactly as GNU when mixed with
-    // dimensional or class attributes.
-    let base = deparse_base(heap, interner, value);
+    // GNU's absorption lattice exactly — the names attribute never
+    // printing among the trailing structure arguments, the base
+    // rendering carrying the names inline exactly as c()/list() arrange.
+    let base = if let Some((_, names_id)) = entries.iter().find(|(n, _)| n == "names") {
+        let names: Vec<String> = match heap.object(*names_id) {
+            Some(RObject::String(vals)) => vals.iter().map(|v| interner.string_text(*v).to_string()).collect(),
+            _ => Vec::new(),
+        };
+        let elems = deparse_elements(heap, interner, value);
+        if !elems.is_empty() && elems.len() == names.len() {
+            let is_list = matches!(heap.object(value), Some(RObject::List(_)));
+            let parts: Vec<String> = elems
+                .iter()
+                .zip(names.iter())
+                .map(|(v, n)| {
+                    if n == "NA" || n.is_empty() {
+                        v.clone()
+                    } else if n.chars().all(|c| c.is_alphanumeric() || c == '.' || c == '_')
+                        && !n.chars().next().map(|c| c.is_ascii_digit()).unwrap_or(false)
+                    {
+                        format!("{n} = {v}")
+                    } else {
+                        format!("`{n}` = {v}")
+                    }
+                })
+                .collect();
+            let ctor = if is_list { "list" } else { "c" };
+            format!("{}({})", ctor, parts.join(", "))
+        } else {
+            deparse_base(heap, interner, value)
+        }
+    } else {
+        deparse_base(heap, interner, value)
+    };
     let mut parts: Vec<String> = vec![base];
     for (name, attr_value) in &entries {
+        if name == "names" {
+            continue;
+        }
         let rendered = deparse(heap, interner, *attr_value);
         parts.push(format!("{name} = {rendered}"));
     }

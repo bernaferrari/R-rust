@@ -2936,22 +2936,119 @@ pub fn call_primitive_inner(
             let x_len = vector_length(heap, x).unwrap_or(0);
             let values = reals_of_value(heap, x).map_err(RSignal::from)?;
             let mut groupers: Vec<ValueId> = Vec::new();
+            let mut fun_value = ValueId::NIL;
             let mut cursor = args;
             let mut position = 0usize;
             for _ in 0..1000 {
                 if cursor == ValueId::NIL {
                     break;
                 }
-                let (car, next) = match heap.object(cursor) {
-                    Some(RObject::Pairlist { car, cdr, .. }) => (*car, *cdr),
+                let (car, tag, next) = match heap.object(cursor) {
+                    Some(RObject::Pairlist { car, tag, cdr, .. }) => (*car, *tag, *cdr),
                     _ => break,
                 };
+                let tag_name = match heap.object(tag) {
+                    Some(RObject::Symbol { name, .. }) => Some(interner.symbol_name(*name).to_string()),
+                    _ => None,
+                };
                 position += 1;
-                if position > 1 {
+                if tag_name.as_deref() == Some("FUN") {
+                    let v = eval(heap, interner, car, caller_env)?;
+                    fun_value = force_if_promise(heap, interner, v)?;
+                } else if position > 1 && tag_name.is_none() {
                     let v = eval(heap, interner, car, caller_env)?;
                     groupers.push(force_if_promise(heap, interner, v)?);
                 }
                 cursor = next;
+            }
+            // GNU's FUN lattice exactly — a non-default function applying
+            // per group through the call arrangement exactly as ave
+            // arranges, integer results preserving exactly as the
+            // replacement lattice arranges.
+            if fun_value != ValueId::NIL {
+                let keys_for_fun: Vec<String> = (0..x_len)
+                    .map(|i| {
+                        groupers
+                            .iter()
+                            .map(|g| {
+                                let glen = vector_length(heap, *g).unwrap_or(1).max(1);
+                                element_text(heap, interner, *g, i % glen)
+                            })
+                            .collect::<Vec<_>>()
+                            .join("\x01")
+                    })
+                    .collect();
+                let mut unique_keys: Vec<String> = Vec::new();
+                for k in &keys_for_fun {
+                    if !unique_keys.contains(k) {
+                        unique_keys.push(k.clone());
+                    }
+                }
+                let x_is_int = matches!(heap.object(x), Some(RObject::Integer(_)));
+                let mut out_int: Vec<i32> = vec![0; x_len];
+                let mut out_real: Vec<f64> = vec![0.0; x_len];
+                let mut all_int = x_is_int;
+                for key in &unique_keys {
+                    let idxs: Vec<usize> = keys_for_fun
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, k)| *k == key)
+                        .map(|(i, _)| i)
+                        .collect();
+                    // The group vector reconstructs in x's own type exactly
+                    // as the split arrangement arranges.
+                    let group_vals: Vec<f64> = idxs.iter().map(|i| values.get(*i).copied().unwrap_or(f64::NAN)).collect();
+                    let group_obj = if x_is_int {
+                        heap.alloc(RObject::Integer(group_vals.iter().map(|v| *v as i32).collect()))
+                    } else {
+                        heap.alloc(RObject::Real(group_vals))
+                    };
+                    // The nested call arrangement exactly — FUN applying
+                    // through eval's own dispatch exactly as a direct call.
+                    let arg_node = heap.alloc(RObject::Pairlist {
+                        car: group_obj,
+                        cdr: ValueId::NIL,
+                        tag: ValueId::NIL,
+                    });
+                    let call = heap.alloc(RObject::Language {
+                        car: fun_value,
+                        cdr: arg_node,
+                        tag: ValueId::NIL,
+                    });
+                    let applied = eval(heap, interner, call, caller_env)?;
+                    let applied = force_if_promise(heap, interner, applied)?;
+                    match heap.object(applied) {
+                        // GNU's recycling lattice exactly — the FUN result
+                        // projecting across the group through modular
+                        // indexing exactly as the replacement arrangement.
+                        Some(RObject::Integer(iv)) => {
+                            let n = iv.len().max(1);
+                            for (pos, i) in idxs.iter().enumerate() {
+                                out_int[*i] = iv.get(pos % n).copied().unwrap_or(r_core::object::NA_INTEGER);
+                                out_real[*i] = out_int[*i] as f64;
+                            }
+                        }
+                        Some(RObject::Real(rv)) => {
+                            all_int = false;
+                            let n = rv.len().max(1);
+                            for (pos, i) in idxs.iter().enumerate() {
+                                out_real[*i] = rv.get(pos % n).copied().unwrap_or(f64::NAN);
+                            }
+                        }
+                        _ => {
+                            all_int = false;
+                            let rv = reals_of_value(heap, applied).unwrap_or_default();
+                            let n = rv.len().max(1);
+                            for (pos, i) in idxs.iter().enumerate() {
+                                out_real[*i] = rv.get(pos % n).copied().unwrap_or(f64::NAN);
+                            }
+                        }
+                    }
+                }
+                if all_int {
+                    return Ok(heap.alloc(RObject::Integer(out_int)));
+                }
+                return Ok(heap.alloc(RObject::Real(out_real)));
             }
             let keys: Vec<String> = (0..x_len)
                 .map(|i| {
@@ -29085,6 +29182,31 @@ pub fn expand_grid_primitive(
         };
         let evaluated = eval(heap, interner, car, caller_env)?;
         let value = force_if_promise(heap, interner, evaluated)?;
+        // GNU's factor lattice exactly — bare character input converting
+        // to factor with sorted levels exactly as expand.grid arranges.
+        let value = if matches!(heap.object(value), Some(RObject::String(_)))
+            && get_attrib(heap, interner, value, "class").is_none()
+        {
+            if let Some(RObject::String(vals)) = heap.object(value) {
+                let texts: Vec<String> = vals.iter().map(|v| interner.string_text(*v).to_string()).collect();
+                let mut levels: Vec<String> = texts.clone();
+                levels.sort();
+                levels.dedup();
+                let codes: Vec<i32> = texts
+                    .iter()
+                    .map(|t| levels.iter().position(|l| l == t).map(|p| p as i32 + 1).unwrap_or(r_core::object::NA_INTEGER))
+                    .collect();
+                let fobj = heap.alloc(RObject::Integer(codes));
+                let lv = heap.alloc(RObject::String(levels.iter().map(|l| interner.intern_string(l)).collect()));
+                let fobj = copy_with_attrib(heap, interner, fobj, "levels", lv).unwrap_or(fobj);
+                let cl = heap.alloc(RObject::String(vec![interner.intern_string("factor")]));
+                copy_with_attrib(heap, interner, fobj, "class", cl).unwrap_or(fobj)
+            } else {
+                value
+            }
+        } else {
+            value
+        };
         inputs.push(value);
         values.push(sequence_elements(heap, value)?);
         tags.push(tag_text);
@@ -29156,7 +29278,29 @@ pub fn expand_grid_primitive(
         .enumerate()
         .map(|(i, t)| if t.is_empty() { format!("Var{}", i + 1) } else { t.clone() })
         .collect();
-    build_data_frame(heap, interner, columns, names)
+    let frame = build_data_frame(heap, interner, columns, names)?;
+    // GNU's out.attrs lattice exactly — the input dimensions and dimnames
+    // riding the frame exactly as expand.grid arranges, factor inputs
+    // reporting their levels exactly as the arrangement.
+    let dim_vals: Vec<i32> = values.iter().map(|v| v.len().max(1) as i32).collect();
+    let dim_obj = heap.alloc(RObject::Integer(dim_vals));
+    let mut dimname_entries: Vec<ValueId> = Vec::new();
+    for input in &inputs {
+        let entry = if let Some(levels_attr) = get_attrib(heap, interner, *input, "levels") {
+            levels_attr
+        } else {
+            *input
+        };
+        dimname_entries.push(entry);
+    }
+    let dimnames_obj = heap.alloc(RObject::List(dimname_entries));
+    let out_attrs = heap.alloc(RObject::List(vec![dim_obj, dimnames_obj]));
+    let oa_names = heap.alloc(RObject::String(vec![
+        interner.intern_string("dim"),
+        interner.intern_string("dimnames"),
+    ]));
+    let out_attrs = copy_with_attrib(heap, interner, out_attrs, "names", oa_names).unwrap_or(out_attrs);
+    Ok(copy_with_attrib(heap, interner, frame, "out.attrs", out_attrs).unwrap_or(frame))
 }
 
 /// Allocate cells back into an atomic vector when homogeneous — the
@@ -29293,20 +29437,67 @@ pub fn make_names_primitive(
         Some(RObject::String(values)) => values.clone(),
         _ => Vec::new(),
     };
-    let out: Vec<r_core::intern::InternedStr> = inputs
+    let unique = has_true_tag(heap, interner, args, caller_env, "unique");
+    // GNU's allow_ lattice exactly — underscore invalid when the flag
+    // clears exactly as do_makenames arranges.
+    let allow_underscore = !args_has_false_tag(heap, interner, args, caller_env, "allow_");
+    let originals: Vec<String> = inputs.iter().map(|v| interner.string_text(*v).to_string()).collect();
+    let mut transformed: Vec<String> = originals.iter().map(|t| make_one_name_allow(t, allow_underscore)).collect();
+    if unique {
+        // GNU's synthesis lattice exactly — an X-prefixed transformation
+        // colliding with any original input renaming in place exactly as
+        // do_makenames arranges, the dedup pass following exactly as
+        // make.unique arranges.
+        for i in 0..transformed.len() {
+            if originals[i] != transformed[i] {
+                let candidate = transformed[i].clone();
+                if originals.iter().enumerate().any(|(j, o)| j != i && *o == candidate) {
+                    let mut k = 1usize;
+                    loop {
+                        let attempt = format!("{}.{}", candidate, k);
+                        let clash = originals.iter().enumerate().any(|(j, o)| j != i && *o == attempt)
+                            || transformed.iter().enumerate().any(|(j, t)| j != i && *t == attempt);
+                        if !clash {
+                            transformed[i] = attempt;
+                            break;
+                        }
+                        k += 1;
+                    }
+                }
+            }
+        }
+        let mut seen: Vec<String> = Vec::new();
+        for i in 0..transformed.len() {
+            let base = transformed[i].clone();
+            if seen.contains(&base) {
+                let mut k = 1usize;
+                loop {
+                    let attempt = format!("{}.{}", base, k);
+                    if !seen.contains(&attempt) && !transformed[..i].contains(&attempt) {
+                        transformed[i] = attempt;
+                        break;
+                    }
+                    k += 1;
+                }
+            }
+            seen.push(transformed[i].clone());
+        }
+    }
+    let out: Vec<r_core::intern::InternedStr> = transformed
         .iter()
-        .map(|v| {
-            let text = interner.string_text(*v).to_string();
-            interner.intern_string(&make_one_name(&text))
-        })
+        .map(|t| interner.intern_string(t))
         .collect();
     Ok(heap.alloc(RObject::String(out)))
 }
 
 pub fn make_one_name(input: &str) -> String {
+    make_one_name_allow(input, true)
+}
+
+pub fn make_one_name_allow(input: &str, allow_underscore: bool) -> String {
     let mut chars: Vec<char> = Vec::new();
     for (index, c) in input.chars().enumerate() {
-        let valid = c.is_alphanumeric() || c == '.' || c == '_';
+        let valid = c.is_alphanumeric() || c == '.' || (c == '_' && allow_underscore);
         let mapped = if valid { c } else { '.' };
         // Leading digit or dot-then-digit needs the X prefix; a bare
         // leading dot followed by a non-digit is already syntactic.
@@ -30008,6 +30199,45 @@ pub fn gsub_primitive(
 
 /// Read one tagged logical argument without disturbing positionals — the
 /// regex family shared flag extraction.
+/// Read one tagged logical argument answering true only when the tag
+/// binds FALSE exactly — the negative-flag extraction for allow_ forms.
+pub fn args_has_false_tag(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+    want: &str,
+) -> bool {
+    let mut cursor = args;
+    for _ in 0..1000 {
+        if cursor == ValueId::NIL {
+            break;
+        }
+        let (car, tag, next) = match heap.object(cursor) {
+            Some(RObject::Pairlist { car, tag, cdr, .. }) => (*car, *tag, *cdr),
+            _ => break,
+        };
+        let tag_name = match heap.object(tag) {
+            Some(RObject::Symbol { name, .. }) => Some(interner.symbol_name(*name).to_string()),
+            _ => None,
+        };
+        if tag_name.as_deref() == Some(want) {
+            if let Ok(v) = eval(heap, interner, car, caller_env) {
+                if let Some(RObject::Logical(vals)) = heap.object(v) {
+                    if !vals.is_empty() && vals[0] == 0 {
+                        return true;
+                    }
+                }
+            }
+        }
+        if next == ValueId::NIL {
+            break;
+        }
+        cursor = next;
+    }
+    false
+}
+
 pub fn has_true_tag(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
