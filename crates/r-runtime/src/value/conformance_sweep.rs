@@ -10,14 +10,9 @@
 
 use std::collections::BTreeMap;
 
-fn normalize(s: &str) -> String {
-    s.lines()
-        .map(|l| l.trim_end())
-        .collect::<Vec<_>>()
-        .join("\n")
-        .trim_end()
-        .to_string()
-}
+#[path = "../../../../tests/conformance/oracle.rs"]
+mod oracle;
+use oracle::{normalize, read_golden};
 
 fn classify_error(error: &crate::value::session::SessionError) -> String {
     let error = format!("{error:?}");
@@ -43,11 +38,10 @@ fn classify_error(error: &crate::value::session::SessionError) -> String {
 #[ignore = "conformance sweep — run explicitly with --ignored --nocapture"]
 fn conformance_sweep_cross_world() {
     let cases_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/conformance/cases");
-    let golden_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/conformance/golden");
+    let corpus = cases_dir.parent().expect("conformance corpus");
     let mut files: Vec<_> = std::fs::read_dir(&cases_dir)
         .expect("conformance cases directory")
-        .filter_map(|entry| entry.ok())
-        .map(|entry| entry.path())
+        .map(|entry| entry.expect("read case directory entry").path())
         .filter(|path| path.extension().map(|e| e == "R").unwrap_or(false))
         .collect();
     files.sort();
@@ -71,6 +65,8 @@ fn conformance_sweep_cross_world() {
     let mut pass = 0usize;
     let mut output_mismatch = 0usize;
     let mut no_golden = 0usize;
+    let mut parse_errors = 0usize;
+    let mut eval_errors = 0usize;
     let mut mismatch_cases: Vec<String> = Vec::new();
     let mut pass_cases: Vec<String> = Vec::new();
     let mut failure_reasons: BTreeMap<String, Vec<String>> = BTreeMap::new();
@@ -82,18 +78,16 @@ fn conformance_sweep_cross_world() {
             .unwrap_or_default();
         case_counter += 1;
         let stem = name.trim_end_matches(".R").to_string();
-        let golden_path = golden_dir.join(format!("{stem}.out"));
-        let golden = match std::fs::read_to_string(&golden_path) {
+        let golden = match read_golden(corpus, &stem) {
             Ok(g) => g,
-            Err(_) => {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 no_golden += 1;
+                eprintln!("missing golden: {name}");
                 continue;
             }
+            Err(error) => panic!("cannot read golden for {name}: {error}"),
         };
-        let source = match std::fs::read_to_string(path) {
-            Ok(s) => s,
-            Err(_) => continue,
-        };
+        let source = std::fs::read_to_string(path).unwrap_or_else(|error| panic!("cannot read {name}: {error}"));
         let mut session = crate::value::session::Session::new();
         match session.eval_script(&source) {
             Ok(output) => {
@@ -106,6 +100,10 @@ fn conformance_sweep_cross_world() {
                 }
             }
             Err(error) => {
+                match &error {
+                    crate::value::session::SessionError::Parse(_) => parse_errors += 1,
+                    crate::value::session::SessionError::Eval(_) => eval_errors += 1,
+                }
                 failure_reasons
                     .entry(classify_error(&error))
                     .or_default()
@@ -122,7 +120,7 @@ fn conformance_sweep_cross_world() {
         }
     }
     println!("=== conformance sweep (golden comparison) ===");
-    println!("pass: {pass}  output-mismatch: {output_mismatch}  no-golden: {no_golden}  parse-skip: 0");
+    println!("pass: {pass}  output-mismatch: {output_mismatch}  no-golden: {no_golden}  parse-skip: {parse_errors}  eval-error: {eval_errors}");
     println!("failure reasons by frequency:");
     let mut reasons: Vec<_> = failure_reasons.iter().collect();
     reasons.sort_by_key(|(_, cases)| std::cmp::Reverse(cases.len()));
@@ -132,6 +130,8 @@ fn conformance_sweep_cross_world() {
     }
     println!("pass cases: {}", pass_cases.iter().take(40).cloned().collect::<Vec<_>>().join(", "));
     println!("mismatch cases: {}", mismatch_cases.iter().take(40).cloned().collect::<Vec<_>>().join(", "));
+    assert!(!files.is_empty(), "no conformance cases selected");
+    assert_eq!(pass, files.len(), "every selected case must match its GNU golden");
 }
 
 /// Diagnostic probe: RPORT_SWEEP_CASE=027_list_print.R prints the golden
@@ -139,12 +139,11 @@ fn conformance_sweep_cross_world() {
 #[test]
 #[ignore = "diagnostic probe — run explicitly with RPORT_SWEEP_CASE"]
 fn sweep_case_diff_probe() {
-    let name = std::env::var("RPORT_SWEEP_CASE").expect("RPORT_SWEEP_CASE");
-    let stem = name.trim_end_matches(".R").to_string();
+    let Ok(name) = std::env::var("RPORT_SWEEP_CASE") else { return };
+    let stem = name.trim_end_matches(".R");
     let cases_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/conformance/cases");
-    let golden_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/conformance/golden");
     let source = std::fs::read_to_string(cases_dir.join(&name)).expect("case source");
-    let golden = std::fs::read_to_string(golden_dir.join(format!("{stem}.out"))).expect("golden");
+    let golden = read_golden(cases_dir.parent().unwrap(), stem).expect("golden");
     let mut session = crate::value::session::Session::new();
     match session.eval_script(&source) {
         Ok(output) => {
