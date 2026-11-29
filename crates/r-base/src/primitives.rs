@@ -8565,6 +8565,39 @@ pub fn arithmetic(
     let arity = raw_args(heap, args).len();
     if matches!(op, ADD | SUB) && arity == 1
         && let Ok(unary) = eval_args(heap, interner, args, caller_env, 1) {
+            // GNU's unary Ops.factor routing exactly — the single-operand
+            // lattice dispatching exactly as the binary arrangement arranges.
+            if is_factor(heap, interner, unary[0]) || is_ordered_classed(heap, interner, unary[0]) {
+                let ordered_involved = is_ordered_classed(heap, interner, unary[0]);
+                let method = if ordered_involved { "Ops.ordered" } else { "Ops.factor" };
+                let raw = raw_args(heap, args);
+                let op_sym = interner.intern_symbol(method);
+                let sym_obj = heap.alloc(RObject::Symbol { name: op_sym, value: ValueId::NIL, internal: ValueId::NIL });
+                let mut arg_head = ValueId::NIL;
+                let mut tail = ValueId::NIL;
+                for expr in raw.iter().take(1) {
+                    let node = heap.alloc(RObject::Pairlist { car: *expr, cdr: ValueId::NIL, tag: ValueId::NIL });
+                    if arg_head == ValueId::NIL {
+                        arg_head = node;
+                    } else if let Some(RObject::Pairlist { cdr, .. }) = heap.object_mut(tail) {
+                        *cdr = node;
+                    }
+                    tail = node;
+                }
+                let call = heap.alloc(RObject::Language { car: sym_obj, cdr: arg_head, tag: ValueId::NIL });
+                let method_sym = interner.intern_symbol(method);
+                if let Some((_, binding)) = r_core::env::lookup(heap, caller_env, method_sym) {
+                    if let Some(RObject::Closure { env: clos_env, .. }) = heap.object(binding.value).cloned() {
+                        let generic_sym = interner.intern_symbol(".Generic");
+                        let text = interner.intern_string(ops_generic_name(op));
+                        let val = heap.alloc(RObject::String(vec![text]));
+                        let _ = r_core::env::define(heap, clos_env, generic_sym, val);
+                    }
+                }
+                if let Ok(routed) = eval(heap, interner, call, caller_env) {
+                    return Ok(routed);
+                }
+            }
             // Unary negation of a classed timespan keeps the chain —
             // -difftime negates the value and preserves units exactly as
             // GNU's unary method.
@@ -8660,6 +8693,47 @@ pub fn arithmetic(
     // against Dates — and difftime-difftime pairs convert into their
     // finer unit, shedding class so the fold sees bare numerics exactly
     // as GNU's arithmetic methods arrange.
+    // GNU's Ops.factor routing exactly — arithmetic on a factor dispatches
+    // to the group method exactly as the class lattice arranges, the call
+    // carrying the raw expressions exactly as the attribution arranges.
+    {
+        let left_factor = is_factor(heap, interner, operands[0]) || is_ordered_classed(heap, interner, operands[0]);
+        let right_factor = operands.len() > 1 && (is_factor(heap, interner, operands[1]) || is_ordered_classed(heap, interner, operands[1]));
+        if left_factor || right_factor {
+            let ordered_involved = is_ordered_classed(heap, interner, operands[0])
+                || (operands.len() > 1 && is_ordered_classed(heap, interner, operands[1]));
+            let method = if ordered_involved { "Ops.ordered" } else { "Ops.factor" };
+            let raw = raw_args(heap, args);
+            let op_sym = interner.intern_symbol(method);
+            let sym_obj = heap.alloc(RObject::Symbol { name: op_sym, value: ValueId::NIL, internal: ValueId::NIL });
+            let mut arg_head = ValueId::NIL;
+            let mut tail = ValueId::NIL;
+            for expr in raw.iter().take(operands.len().max(1)) {
+                let node = heap.alloc(RObject::Pairlist { car: *expr, cdr: ValueId::NIL, tag: ValueId::NIL });
+                if arg_head == ValueId::NIL {
+                    arg_head = node;
+                } else if let Some(RObject::Pairlist { cdr, .. }) = heap.object_mut(tail) {
+                    *cdr = node;
+                }
+                tail = node;
+            }
+            let call = heap.alloc(RObject::Language { car: sym_obj, cdr: arg_head, tag: ValueId::NIL });
+            // the .Generic lattice exactly — the binding rides the method
+            // closure's own environment exactly as the frame chain arranges
+            let method_sym = interner.intern_symbol(method);
+            if let Some((_, binding)) = r_core::env::lookup(heap, caller_env, method_sym) {
+                if let Some(RObject::Closure { env: clos_env, .. }) = heap.object(binding.value).cloned() {
+                    let generic_sym = interner.intern_symbol(".Generic");
+                    let text = interner.intern_string(ops_generic_name(op));
+                    let val = heap.alloc(RObject::String(vec![text]));
+                    let _ = r_core::env::define(heap, clos_env, generic_sym, val);
+                }
+            }
+            if let Ok(routed) = eval(heap, interner, call, caller_env) {
+                return Ok(routed);
+            }
+        }
+    }
     let left_date = is_date_classed(heap, interner, operands[0]);
     let right_date = is_date_classed(heap, interner, operands[1]);
     let left_posix = is_posixct_classed(heap, interner, operands[0]);
@@ -9022,6 +9096,57 @@ pub enum Numeric {
     Real(Vec<f64>),
 }
 
+/// GNU's strtod hex lattice exactly — the 0x prefix scanning hex digits
+/// with the optional fraction and binary exponent exactly as C99 strtod
+/// arranges, falling back to the decimal parse exactly as the lattice arranges.
+pub fn parse_gnu_double(text: &str) -> Option<f64> {
+    let t = text.trim();
+    let (neg, body) = if let Some(rest) = t.strip_prefix('-') {
+        (true, rest)
+    } else if let Some(rest) = t.strip_prefix('+') {
+        (false, rest)
+    } else {
+        (false, t)
+    };
+    let hexbody = body.strip_prefix("0x").or_else(|| body.strip_prefix("0X"));
+    if let Some(h) = hexbody {
+        let (mantissa_text, exponent) = match h.find(['p', 'P']) {
+            Some(pos) => {
+                let (m, e) = h.split_at(pos);
+                (m, e[1..].parse::<i32>().unwrap_or(0))
+            }
+            None => (h, 0),
+        };
+        if mantissa_text.is_empty() {
+            return None;
+        }
+        let (int_text, frac_text) = match mantissa_text.find('.') {
+            Some(pos) => {
+                let (i, f) = mantissa_text.split_at(pos);
+                (i, &f[1..])
+            }
+            None => (mantissa_text, ""),
+        };
+        if int_text.is_empty() && frac_text.is_empty() {
+            return None;
+        }
+        let mut mantissa = 0.0f64;
+        let mut any = false;
+        for ch in int_text.chars().chain(frac_text.chars()) {
+            let digit = ch.to_digit(16)?;
+            mantissa = mantissa * 16.0 + digit as f64;
+            any = true;
+        }
+        if !any {
+            return None;
+        }
+        let frac_scale = 16f64.powi(frac_text.len() as i32);
+        let value = mantissa / frac_scale * 2f64.powi(exponent);
+        return Some(if neg { -value } else { value });
+    }
+    t.parse::<f64>().ok()
+}
+
 pub fn numeric_operands(heap: &Heap, value: ValueId) -> Result<Numeric, EvalError> {
     match heap.object(value) {
         // GNU's NULL arithmetic exactly: the empty object contributes an
@@ -9242,6 +9367,46 @@ pub fn comparison(
     caller_env: ValueId,
 ) -> EvalResult {
     let operands = eval_args(heap, interner, args, caller_env, 2)?;
+    // GNU's Ops.factor routing exactly — comparisons on a factor dispatch
+    // to the group method exactly as the class lattice arranges.
+    {
+        let left_factor = is_factor(heap, interner, operands[0]) || is_ordered_classed(heap, interner, operands[0]);
+        let right_factor = is_factor(heap, interner, operands[1]) || is_ordered_classed(heap, interner, operands[1]);
+        if left_factor || right_factor {
+            let ordered_involved = is_ordered_classed(heap, interner, operands[0])
+                || is_ordered_classed(heap, interner, operands[1]);
+            let method = if ordered_involved { "Ops.ordered" } else { "Ops.factor" };
+            let raw = raw_args(heap, args);
+            let op_sym = interner.intern_symbol(method);
+            let sym_obj = heap.alloc(RObject::Symbol { name: op_sym, value: ValueId::NIL, internal: ValueId::NIL });
+            let mut arg_head = ValueId::NIL;
+            let mut tail = ValueId::NIL;
+            for expr in raw.iter().take(2) {
+                let node = heap.alloc(RObject::Pairlist { car: *expr, cdr: ValueId::NIL, tag: ValueId::NIL });
+                if arg_head == ValueId::NIL {
+                    arg_head = node;
+                } else if let Some(RObject::Pairlist { cdr, .. }) = heap.object_mut(tail) {
+                    *cdr = node;
+                }
+                tail = node;
+            }
+            let call = heap.alloc(RObject::Language { car: sym_obj, cdr: arg_head, tag: ValueId::NIL });
+            // the .Generic lattice exactly — the binding rides the method
+            // closure's own environment exactly as the frame chain arranges
+            let method_sym = interner.intern_symbol(method);
+            if let Some((_, binding)) = r_core::env::lookup(heap, caller_env, method_sym) {
+                if let Some(RObject::Closure { env: clos_env, .. }) = heap.object(binding.value).cloned() {
+                    let generic_sym = interner.intern_symbol(".Generic");
+                    let text = interner.intern_string(ops_generic_name(op));
+                    let val = heap.alloc(RObject::String(vec![text]));
+                    let _ = r_core::env::define(heap, clos_env, generic_sym, val);
+                }
+            }
+            if let Ok(routed) = eval(heap, interner, call, caller_env) {
+                return Ok(routed);
+            }
+        }
+    }
     // difftime operands compare through their seconds conversion —
     // magnitudes in mixed units order exactly as GNU's time lattice.
     let operands = {
@@ -23134,13 +23299,29 @@ pub fn scan_primitive(
         caller_env,
         &["file", "what", "nmax", "sep", "dec", "quote", "skip", "nlines", "na.strings", "flush", "fill", "strip.white", "quiet", "blank.lines.skip", "multi.line", "comment.char", "allowEscapes", "fileEncoding", "encoding", "text", "skipNul"],
     )?;
-    let file_val = bound[0].ok_or(EvalError::TypeError("scan requires a file")).map_err(RSignal::from)?;
-    let path = string_operand(heap, interner, file_val).unwrap_or_default();
-    let content = std::fs::read_to_string(&path)
-        .map_err(|e| RSignal::from(EvalError::Condition(format!("cannot open file: {e}"))))?;
+    // GNU's text lattice exactly — the string input substituting for the
+    // file exactly as the arrangement arranges.
+    let text_val = bound[19].unwrap_or(ValueId::NIL);
+    let content = if !matches!(heap.object(text_val), Some(RObject::Nil) | None) && text_val != ValueId::NIL {
+        string_vec(heap, interner, text_val).join("\n")
+    } else {
+        let file_val = bound[0].ok_or(EvalError::TypeError("scan requires a file")).map_err(RSignal::from)?;
+        let path = string_operand(heap, interner, file_val).unwrap_or_default();
+        std::fs::read_to_string(&path)
+            .map_err(|e| RSignal::from(EvalError::Condition(format!("cannot open file: {e}"))))?
+    };
     let what = bound[1].unwrap_or(ValueId::NIL);
     let want_character = matches!(heap.object(what), Some(RObject::String(_)));
-    let tokens: Vec<&str> = content.split_whitespace().collect();
+    // GNU's sep lattice exactly — the delimiter arrangement splitting
+    // exactly as the field arrangement arranges.
+    let sep_val = bound[3].unwrap_or(ValueId::NIL);
+    let sep_text = string_operand(heap, interner, sep_val).unwrap_or_default();
+    let owned_tokens: Vec<String> = if sep_text.is_empty() {
+        content.split_whitespace().map(|t| t.to_string()).collect()
+    } else {
+        content.split(&sep_text).map(|t| t.trim().to_string()).filter(|t| !t.is_empty() || sep_text == "").collect()
+    };
+    let tokens: Vec<&str> = owned_tokens.iter().map(|t| t.as_str()).collect();
     if want_character {
         let out: Vec<_> = tokens
             .iter()
@@ -24165,7 +24346,7 @@ pub fn coerce_real(
                 if text == "\0NA" {
                     f64::NAN
                 } else {
-                    text.trim().parse::<f64>().unwrap_or(f64::NAN)
+                    parse_gnu_double(text).unwrap_or(f64::NAN)
                 }
             })
             .collect(),
@@ -28809,7 +28990,7 @@ pub fn complex_ctor(
                     if text == "\0NA" {
                         f64::NAN
                     } else {
-                        text.trim().parse::<f64>().unwrap_or(f64::NAN)
+                        parse_gnu_double(text).unwrap_or(f64::NAN)
                     }
                 })
                 .collect(),
@@ -29036,6 +29217,40 @@ pub fn parse_source(heap: &mut Heap, interner: &mut SymbolInterner, source: &str
 
 /// Is this object a classed factor — the class chain carrying "factor"
 /// exactly as GNU's inherits check.
+/// GNU's group-dispatch arrangement exactly — the operator name mapping
+/// binding .Generic in the method's environment exactly as the dispatch
+/// lattice arranges.
+pub fn ops_generic_name(op: u32) -> &'static str {
+    match op {
+        ADD => "+",
+        SUB => "-",
+        MUL => "*",
+        DIV => "/",
+        POW => "^",
+        MOD => "%%",
+        IDIV => "%/%",
+        EQ => "==",
+        NE => "!=",
+        LT => "<",
+        LE => "<=",
+        GT => ">",
+        GE => ">=",
+        _ => "+",
+    }
+}
+
+/// Bind .Generic in the base environment exactly as the group dispatch
+/// arranges — the method reads the operator through the lattice exactly
+/// as GNU's frame arrangement arranges.
+pub fn bind_ops_generic(heap: &mut Heap, interner: &mut SymbolInterner, op: u32) {
+    if let Some(base) = heap.base_env_id {
+        let sym = interner.intern_symbol(".Generic");
+        let text = interner.intern_string(ops_generic_name(op));
+        let val = heap.alloc(RObject::String(vec![text]));
+        let _ = r_core::env::define(heap, base, sym, val);
+    }
+}
+
 pub fn is_factor(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> bool {
     match get_attrib(heap, interner, value, "class") {
         Some(id) => match heap.object(id) {

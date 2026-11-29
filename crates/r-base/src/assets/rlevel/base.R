@@ -9875,6 +9875,180 @@ psignrank <- function(q, n, lower.tail = TRUE, log.p = FALSE) {
     }
     if (log.p) log(out) else out
 }
+# GNU's Ops.factor exactly — arithmetic warns and yields NA exactly as
+# the not-meaningful lattice arranges, equality compares the labels
+# exactly as the character arrangement arranges.
+Ops.factor <- function(e1, e2) {
+    unary <- nargs() == 1
+    op <- .Generic
+    arithmetic_ops <- c("+", "-", "*", "/", "^", "%%", "%/%")
+    if (op %in% arithmetic_ops) {
+        len <- if (unary) length(e1) else max(length(e1), length(e2))
+        warning(sprintf("'%s' not meaningful for factors", op))
+        return(rep(NA, len))
+    }
+    if (op %in% c("==", "!=")) {
+        # GNU's level-set lattice exactly — factor pairs with different
+        # level sets error exactly when the left operand recycles, the
+        # length-one arrangement comparing labels exactly as GNU arranges
+        if (!unary && is.factor(e1) && is.factor(e2) && length(e1) > 1 && !identical(levels(e1), levels(e2))) {
+            stop("level sets of factors are different")
+        }
+        to_labels <- function(v) {
+            if (is.factor(v)) as.character(v) else as.character(v)
+        }
+        a <- to_labels(e1)
+        if (unary) return(if (op == "==") TRUE else FALSE)
+        b <- to_labels(e2)
+        len <- max(length(a), length(b))
+        av <- rep_len(a, len)
+        bv <- rep_len(b, len)
+        if (op == "==") return(av == bv)
+        return(av != bv)
+    }
+    # ordered comparisons on unordered factors warn and yield NA exactly
+    # as the arrangement arranges
+    len <- if (unary) length(e1) else max(length(e1), length(e2))
+    warning(sprintf("'%s' not meaningful for factors", op))
+    rep(NA, len)
+}
+# GNU's Ops.ordered exactly — arithmetic warns with the ordered phrasing
+# exactly as the arrangement arranges.
+Ops.ordered <- function(e1, e2) {
+    unary <- nargs() == 1
+    op <- .Generic
+    arithmetic_ops <- c("+", "-", "*", "/", "^", "%%", "%/%")
+    if (op %in% arithmetic_ops) {
+        len <- if (unary) length(e1) else max(length(e1), length(e2))
+        warning(sprintf("'%s' is not meaningful for ordered factors", op))
+        return(rep(NA, len))
+    }
+    if (op %in% c("==", "!=")) {
+        to_labels <- function(v) {
+            if (is.factor(v)) as.character(v) else as.character(v)
+        }
+        a <- to_labels(e1)
+        b <- to_labels(e2)
+        len <- max(length(a), length(b))
+        av <- rep_len(a, len)
+        bv <- rep_len(b, len)
+        if (op == "==") return(av == bv)
+        return(av != bv)
+    }
+    # ordered comparisons exactly — the code lattice converting strings
+    # through the factor's levels exactly as GNU's arrangement arranges,
+    # the level-set lattice erroring exactly as the arrangement arranges
+    if (unary) stop("invalid argument to unary operator")
+    if (is.factor(e1) && is.factor(e2) && !identical(levels(e1), levels(e2))) {
+        stop("level sets of factors are different")
+    }
+    to_codes <- function(v, ref) {
+        if (is.factor(v)) {
+            as.integer(v)
+        } else {
+            # the string lattice exactly — labels map through the reference
+            # factor's levels exactly as the arrangement arranges
+            lv <- levels(ref)
+            vals <- as.character(v)
+            out <- integer(length(vals))
+            for (i in seq_along(vals)) {
+                if (is.na(vals[i])) {
+                    out[i] <- NA_integer_
+                } else {
+                    m <- match(vals[i], lv)
+                    out[i] <- if (is.na(m)) NA_integer_ else m
+                }
+            }
+            out
+        }
+    }
+    acodes <- to_codes(e1, e1)
+    bcodes <- to_codes(e2, e1)
+    len <- max(length(acodes), length(bcodes))
+    av <- rep_len(acodes, len)
+    bv <- rep_len(bcodes, len)
+    out <- logical(len)
+    for (i in 1:len) {
+        if (is.na(av[i]) || is.na(bv[i])) {
+            out[i] <- NA
+        } else if (op == "<") {
+            out[i] <- av[i] < bv[i]
+        } else if (op == ">") {
+            out[i] <- av[i] > bv[i]
+        } else if (op == "<=") {
+            out[i] <- av[i] <= bv[i]
+        } else {
+            out[i] <- av[i] >= bv[i]
+        }
+    }
+    out
+}
+# GNU's type.convert exactly — the string lattice converting through
+# logical/integer/numeric exactly as the type inference arranges, hex
+# scanning exactly as the strtod arrangement arranges.
+type.convert <- function(x, ...) UseMethod("type.convert")
+type.convert.default <- function(x, as.is = FALSE, dec = ".", numerals = c("allow.loss", "warn.loss", "no.loss"), na.strings = "NA", ...) {
+    if (!is.character(x)) return(x)
+    convert_one <- function(v) {
+        t <- trimws(v)
+        if (t %in% c("T", "TRUE", "True", "true")) return(list(val = TRUE, kind = "logical"))
+        if (t %in% c("F", "FALSE", "False", "false")) return(list(val = FALSE, kind = "logical"))
+        if (t == "NA") return(list(val = NA, kind = "logical"))
+        # integer lattice exactly — digits only, the whitespace arrangement
+        # scanning through strtod exactly as GNU's double conversion arranges
+        if (grepl("^-?[0-9]+$", t)) {
+            if (t != v) return(list(val = as.numeric(t), kind = "double"))
+            return(list(val = as.integer(t), kind = "integer"))
+        }
+        # hex lattice exactly — the strtod arrangement scanning hex
+        # digits with the optional binary exponent exactly as GNU arranges
+        if (grepl("^-?0[xX][0-9a-fA-F]+(\\.[0-9a-fA-F]*)?([pP][-+]?[0-9]+)?$", t)) {
+            neg <- startsWith(t, "-")
+            body <- gsub("^-", "", t)
+            body <- gsub("^0[xX]", "", body)
+            # binary exponent arrangement
+            hexpart <- body
+            exponent <- 0
+            if (grepl("[pP]", body)) {
+                pieces <- strsplit(body, "[pP]")[[1]]
+                hexpart <- pieces[1]
+                exponent <- as.integer(pieces[2])
+            }
+            intpart <- strsplit(hexpart, ".", fixed = TRUE)[[1]][1]
+            fracpart <- ""
+            if (grepl(".", hexpart, fixed = TRUE)) {
+                fracpart <- strsplit(hexpart, ".", fixed = TRUE)[[1]][2]
+            }
+            digits <- strsplit(paste0(intpart, fracpart), "")[[1]]
+            val <- 0
+            for (d in digits) {
+                val <- val * 16 + match(toupper(d), c(0:9, "A", "B", "C", "D", "E", "F")) - 1
+            }
+            if (nzchar(fracpart)) val <- val / 16^nchar(fracpart)
+            val <- val * 2^exponent
+            if (neg) val <- -val
+            return(list(val = val, kind = "double"))
+        }
+        # numeric lattice exactly — the decimal arrangement
+        if (grepl("^-?[0-9]*\\.[0-9]+([eE][-+]?[0-9]+)?$", t) || grepl("^-?[0-9]+[eE][-+]?[0-9]+$", t) || grepl("^-?[0-9]+\\.[0-9]*$", t)) {
+            return(list(val = as.numeric(t), kind = "double"))
+        }
+        list(val = v, kind = "character")
+    }
+    results <- lapply(x, convert_one)
+    kinds <- vapply(results, function(r) r$kind, character(1))
+    # the uniform lattice exactly — the strongest type arranging the
+    # conversion exactly as GNU arranges
+    priority <- c("character", "double", "integer", "logical")
+    final <- "logical"
+    for (k in kinds) {
+        if (match(k, priority) < match(final, priority)) final <- k
+    }
+    if (final == "character") return(x)
+    if (final == "logical") return(vapply(results, function(r) if (r$kind == "logical") as.logical(r$val) else NA, logical(1)))
+    if (final == "integer") return(vapply(results, function(r) if (r$kind %in% c("logical", "integer")) as.integer(r$val) else NA_integer_, integer(1)))
+    vapply(results, function(r) if (r$kind %in% c("logical", "integer", "double")) as.numeric(r$val) else NA_real_, numeric(1))
+}
 # GNU's qsignrank exactly — the discrete inversion arrangement scanning
 # the support exactly as the boundary lattice arranges: p at the edges
 # returns the support extremes, out-of-range yields NaN with the warning.
