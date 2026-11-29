@@ -8597,17 +8597,11 @@ pub fn call_primitive_inner(
                             format!("{:.*}", decimals, v)
                         }
                     }).collect();
-                    // Width arranging exactly as the shared lattice —
-                    // explicit width dominating exactly as format arranges.
-                    let natural = texts.iter().map(|t| t.chars().count()).max().unwrap_or(0);
-                    // GNU's trim lattice exactly — trim=TRUE dropping the
-                    // common-width padding exactly as format.default arranges.
-                    if !trim_flag {
-                        width = width.max(natural);
-                    }
-                    if let Some(wa) = width_arg {
-                        width = width.max(wa);
-                    }
+                    // trim suppresses common field width, but not an explicit minimum.
+                    width = if trim_flag { 0 } else {
+                        width.max(texts.iter().map(|t| t.chars().count()).max().unwrap_or(0))
+                    };
+                    width = width.max(width_arg.unwrap_or(0));
                     let padded: Vec<String> = texts
                         .iter()
                         .map(|t| {
@@ -13142,9 +13136,9 @@ pub fn math_unary(
 ) -> EvalResult {
     // GNU's Math-group attribute lattice exactly — the input's names ride
     // the result untouched exactly as unary-operator propagation arranges.
-    let probed = eval_args(heap, interner, args, caller_env, 1)?;
-    let input_names = get_attrib(heap, interner, probed[0], "names");
-    let result = math_unary_inner(heap, interner, op, args, caller_env)?;
+    let input = eval_args(heap, interner, args, caller_env, 1)?[0];
+    let input_names = get_attrib(heap, interner, input, "names");
+    let result = math_unary_inner(heap, interner, op, args, input)?;
     if let Some(nm) = input_names {
         copy_with_attrib(heap, interner, result, "names", nm).map_err(RSignal::from)
     } else {
@@ -13157,14 +13151,13 @@ fn math_unary_inner(
     interner: &mut SymbolInterner,
     op: u32,
     args: ValueId,
-    caller_env: ValueId,
+    input: ValueId,
 ) -> EvalResult {
-    let operands = eval_args(heap, interner, args, caller_env, 1)?;
     // GNU's complex mathematics exactly: abs answers the modulus as a
     // real vector; sqrt/exp/log evaluate their principal branches in the
     // complex plane — exp(z) = e^re·(cos im + i·sin im), log the
     // principal logarithm, sqrt the half-angle form.
-    if let Some(RObject::Complex(vals)) = heap.object(operands[0]) {
+    if let Some(RObject::Complex(vals)) = heap.object(input) {
         let vals = vals.clone();
         if op == ABS {
             let out: Vec<f64> = vals.iter().map(|z| (z.r * z.r + z.i * z.i).sqrt()).collect();
@@ -13200,7 +13193,7 @@ fn math_unary_inner(
     // the mathematical-function message exactly as the math dispatch
     // arranges.
     let math_valid = matches!(
-        heap.object(operands[0]),
+        heap.object(input),
         Some(RObject::Integer(_)) | Some(RObject::Real(_)) | Some(RObject::Logical(_))
     );
     if !math_valid {
@@ -13208,7 +13201,7 @@ fn math_unary_inner(
             "non-numeric argument to mathematical function",
         )));
     }
-    let values = reals_of_value(heap, operands[0]).map_err(RSignal::from)?;
+    let values = reals_of_value(heap, input).map_err(RSignal::from)?;
     let out: Vec<f64> = values
         .iter()
         .map(|v| {
@@ -13264,7 +13257,7 @@ fn math_unary_inner(
     // transcendental functions always produce real.
     if op == ABS
         && matches!(
-            heap.object(operands[0]),
+            heap.object(input),
             Some(RObject::Integer(_)) | Some(RObject::Logical(_))
         )
     {
@@ -13283,10 +13276,10 @@ fn math_unary_inner(
     let result = heap.alloc(RObject::Real(out));
     // GNU's Math.ts arrangement exactly — the group method preserves the
     // series lattice: class and tsp ride through the transformation.
-    if let Some(tsp) = get_attrib(heap, interner, operands[0], "tsp") {
+    if let Some(tsp) = get_attrib(heap, interner, input, "tsp") {
         let mut stamped = copy_with_attrib(heap, interner, result, "tsp", tsp)
             .map_err(RSignal::from)?;
-        if let Some(cls) = get_attrib(heap, interner, operands[0], "class") {
+        if let Some(cls) = get_attrib(heap, interner, input, "class") {
             stamped = copy_with_attrib(heap, interner, stamped, "class", cls)
                 .map_err(RSignal::from)?;
         }
@@ -15488,6 +15481,8 @@ pub fn apply_family(
     // GNU's variadic forwarding exactly — the trailing operands ride
     // every application behind the element exactly as lapply's ...
     // arranges, their tags carrying the named matching lattice.
+    let mut simplify = None;
+    let mut use_names = None;
     let mut extra_nodes: Vec<(ValueId, ValueId)> = Vec::new();
     {
         let mut cursor = args;
@@ -15502,6 +15497,13 @@ pub fn apply_family(
             };
             position += 1;
             if position > 2 {
+                if op == SAPPLY && let Some(RObject::Symbol { name, .. }) = heap.object(tag) {
+                    match interner.symbol_name(*name) {
+                        "simplify" => { simplify = Some(car); cursor = next; continue; }
+                        "USE.NAMES" => { use_names = Some(car); cursor = next; continue; }
+                        _ => {}
+                    }
+                }
                 let evaluated = eval(heap, interner, car, caller_env)?;
                 let evaluated = force_if_promise(heap, interner, evaluated)?;
                 extra_nodes.push((evaluated, tag));
@@ -15547,11 +15549,14 @@ pub fn apply_family(
     }
     // Iteration names ride the output exactly as GNU's apply family —
     // pairlist inputs contribute their tags.
-    let iter_names = if op == LAPPLY {
-        iteration_names_impl(heap, interner, operands[0], false)
+    let use_char_names = if let Some(expr) = use_names {
+        let v = eval(heap, interner, expr, caller_env)?;
+        let v = force_if_promise(heap, interner, v)?;
+        logical_scalar(heap, v)
     } else {
-        iteration_names(heap, interner, operands[0])
+        op == SAPPLY
     };
+    let iter_names = iteration_names_impl(heap, interner, operands[0], use_char_names);
     let stamp_names = |heap: &mut Heap, interner: &mut SymbolInterner, result: ValueId| -> EvalResult {
         if !iter_names.is_empty() {
             let interned: Vec<_> = iter_names.iter().map(|n| interner.intern_string(n)).collect();
@@ -15566,23 +15571,13 @@ pub fn apply_family(
     }
     // GNU's simplify arrangement exactly — simplify=FALSE keeps the list
     // lattice with the names stamped exactly as lapply arranges.
-    let mut simplify_flag = true;
-    let mut scan = args;
-    while let Some(RObject::Pairlist { car, cdr, tag }) = heap.object(scan) {
-        if *tag != ValueId::NIL
-            && let Some(RObject::Symbol { name, .. }) = heap.object(*tag)
-                && interner.symbol_name(*name) == "simplify" {
-                    let raw = raw_args(heap, args);
-                    for expr in &raw {
-                        if let Some(RObject::Logical(vals)) = heap.object(*expr) {
-                            if vals.first().copied().unwrap_or(1) == 0 {
-                                simplify_flag = false;
-                            }
-                        }
-                    }
-                }
-        scan = *cdr;
-    }
+    let simplify_flag = if let Some(expr) = simplify {
+        let v = eval(heap, interner, expr, caller_env)?;
+        let v = force_if_promise(heap, interner, v)?;
+        !matches!(heap.object(v), Some(RObject::Logical(vals)) if vals.as_slice() == [0])
+    } else {
+        true
+    };
     if !simplify_flag {
         let list = heap.alloc(RObject::List(results));
         return stamp_names(heap, interner, list);
