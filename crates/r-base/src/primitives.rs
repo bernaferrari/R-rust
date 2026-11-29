@@ -12896,11 +12896,18 @@ pub fn logic_not(
     let operands = eval_args(heap, interner, args, caller_env, 1)?;
     let values = logicals_of_value(heap, operands[0]).map_err(RSignal::from)?;
     let na = r_core::object::NA_INTEGER;
-    let out = values
+    let out: Vec<i32> = values
         .into_iter()
         .map(|v| if v == na { na } else { (v == 0) as i32 })
         .collect();
-    Ok(heap.alloc(RObject::Logical(out)))
+    let result = heap.alloc(RObject::Logical(out));
+    // GNU preserves the input's names exactly as unary-operator attribute
+    // propagation arranges.
+    if let Some(nm) = get_attrib(heap, interner, operands[0], "names") {
+        copy_with_attrib(heap, interner, result, "names", nm).map_err(RSignal::from)
+    } else {
+        Ok(result)
+    }
 }
 
 /// `&&` and `||` — short-circuit operators over first elements only. The
@@ -15495,7 +15502,7 @@ pub fn apply_family(
             let applied = force_if_promise(heap, interner, applied)?;
             results.push(applied);
         } else {
-            results.push(apply_fun_to(heap, interner, fun, element, caller_env)?);
+            results.push(apply_fun_to_extra(heap, interner, fun, element, &extra_nodes, caller_env)?);
         }
     }
     // Iteration names ride the output exactly as GNU's apply family —
@@ -16370,7 +16377,7 @@ pub fn stat_primitive(
 }
 
 /// `is.na(x)` — elementwise NA detection across the atomic types.
-pub fn is_na_primitive(heap: &mut Heap, interner: &SymbolInterner, value: ValueId) -> EvalResult {
+pub fn is_na_primitive(heap: &mut Heap, interner: &mut SymbolInterner, value: ValueId) -> EvalResult {
     let na_int = r_core::object::NA_INTEGER;
     let out: Vec<i32> = match heap.object(value) {
         Some(RObject::Logical(v)) => v.iter().map(|x| (*x == na_int) as i32).collect(),
@@ -16383,6 +16390,38 @@ pub fn is_na_primitive(heap: &mut Heap, interner: &SymbolInterner, value: ValueI
             .iter()
             .map(|x| (interner.string_text(*x) == "\0NA") as i32)
             .collect(),
+        // GNU's data-frame lattice exactly — list inputs mapping every
+        // column through missingness and binding into a logical matrix
+        // exactly as is.na.data.frame arranges.
+        Some(RObject::List(cols)) => {
+            let cols = cols.clone();
+            if cols.is_empty() {
+                return Err(EvalError::TypeError("is.na requires a vector").into());
+            }
+            let mut col_flags: Vec<Vec<i32>> = Vec::new();
+            let mut nrow = 0usize;
+            for col in &cols {
+                let inner = is_na_primitive(heap, interner, *col)?;
+                match heap.object(inner) {
+                    Some(RObject::Logical(v)) => {
+                        col_flags.push(v.clone());
+                        nrow = v.len().max(nrow);
+                    }
+                    _ => return Err(EvalError::TypeError("is.na requires a vector").into()),
+                }
+            }
+            let ncol = cols.len();
+            // column-major fill exactly as R's matrix arrangement arranges
+            let mut outm: Vec<i32> = vec![0; nrow * ncol];
+            for (j, flags) in col_flags.iter().enumerate() {
+                for (i, f) in flags.iter().enumerate() {
+                    outm[j * nrow + i] = *f;
+                }
+            }
+            let mat = heap.alloc(RObject::Logical(outm));
+            let dims = heap.alloc(RObject::Integer(vec![nrow as i32, ncol as i32]));
+            return copy_with_attrib(heap, interner, mat, "dim", dims).map_err(RSignal::from);
+        }
         _ => return Err(EvalError::TypeError("is.na requires a vector").into()),
     };
     Ok(heap.alloc(RObject::Logical(out)))
@@ -21357,6 +21396,27 @@ pub fn coerce_character(
     interner: &mut SymbolInterner,
     value: ValueId,
 ) -> EvalResult {
+    // GNU's language lattice exactly — calls coercing elementwise exactly
+    // as as.character arranges, every element deparsing exactly as the
+    // string arrangement arranges.
+    if let Some(RObject::Language { car, cdr, .. }) = heap.object(value).cloned() {
+        let mut out: Vec<r_core::intern::InternedStr> = Vec::new();
+        out.push(interner.intern_string(&r_core::print::deparse(heap, interner, car)));
+        let mut cursor = cdr;
+        for _ in 0..100_000 {
+            if cursor == ValueId::NIL {
+                break;
+            }
+            match heap.object(cursor) {
+                Some(RObject::Pairlist { car, cdr: next, .. }) => {
+                    out.push(interner.intern_string(&r_core::print::deparse(heap, interner, *car)));
+                    cursor = *next;
+                }
+                _ => break,
+            }
+        }
+        return Ok(heap.alloc(RObject::String(out)));
+    }
     // octmode-classed integers render their octal digits exactly as
     // as.character.octmode — no leading zeros.
     if get_attrib(heap, interner, value, "class")

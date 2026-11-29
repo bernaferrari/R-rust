@@ -6015,6 +6015,129 @@ model.response <- function(data, type = "any") {
     else return(NULL)
 }
 
+# GNU's na.fail/na.omit lattice exactly as the missingness arrangements arrange.
+na.fail <- function(object, ...) UseMethod("na.fail")
+na.fail.default <- function(object, ...) {
+    if (any(is.na(object)))
+        stop("missing values in object")
+    object
+}
+na.fail.data.frame <- function(object, ...) {
+    if (any(is.na(object)))
+        stop("missing values in object")
+    object
+}
+na.omit <- function(object, ...) UseMethod("na.omit")
+na.omit.default <- function(object, ...) {
+    omit <- seq_len(if (is.null(dim(object))) length(object) else dim(object)[1L])[is.na(object)]
+    if (length(omit)) object[-omit] else object
+}
+na.omit.data.frame <- function(object, ...) {
+    n <- length(object[[1L]])
+    omit <- rep_len(FALSE, n)
+    x <- is.na(object)
+    for (j in seq_len(ncol(x))) omit <- omit | as.vector(x[, j])
+    xx <- object[!omit, , drop = FALSE]
+    attr(xx, "na.action") <- structure(seq_len(n)[omit], class = "omit")
+    xx
+}
+
+# GNU's .set_row_names exactly as the compact row-name arrangement arranges.
+.set_row_names <- function(n) {
+    if (n <= 0) integer(0) else seq_len(n)
+}
+
+# GNU's acf2AR exactly as the eureka Levinson-Durbin recursion arranges —
+# each order's coefficients answering the partial-correlation update.
+acf2AR <- function(acf) {
+    r <- as.double(drop(acf))
+    order.max <- length(r) - 1
+    if (order.max <= 0)
+        stop("'acf' must be of length two or more")
+    # Levinson-Durbin: coefs rows indexed by order, columns by lag exactly
+    # as the eureka arrangement packs them.
+    coefs <- matrix(0, order.max, order.max)
+    vars <- numeric(order.max)
+    if (order.max >= 1) {
+        coefs[1, 1] <- r[2] / r[1]
+        vars[1] <- r[1] * (1 - coefs[1, 1]^2)
+    }
+    if (order.max >= 2) {
+        for (k in 2:order.max) {
+            # the new partial coefficient exactly as the recursion arranges
+            acc <- r[k + 1]
+            for (j in 1:(k - 1)) acc <- acc - coefs[k - 1, j] * r[k - j + 1]
+            phi <- acc / vars[k - 1]
+            coefs[k, k] <- phi
+            for (j in 1:(k - 1)) coefs[k, j] <- coefs[k - 1, j] - phi * coefs[k - 1, k - j]
+            vars[k] <- vars[k - 1] * (1 - phi^2)
+        }
+    }
+    nm <- paste0("ar(", 1L:order.max, ")")
+    dimnames(coefs) <- list(nm, 1L:order.max)
+    coefs
+}
+
+# GNU's replications exactly as the balance-checking arrangement arranges.
+replications <- function(formula, data = NULL, na.action) {
+    if (missing(data) && inherits(formula, "data.frame")) {
+        data <- formula
+        formula <- ~.
+    }
+    if (!inherits(formula, "terms")) {
+        formula <- as.formula(formula)
+        if (length(formula) < 3L) {
+            f <- y ~ x
+            f[[3L]] <- formula[[2L]]
+            formula <- f
+        }
+        formula <- terms(formula, data = data)
+    }
+    f <- attr(formula, "factors")
+    o <- attr(formula, "order")
+    labels <- attr(formula, "term.labels")
+    vars <- as.character(attr(formula, "variables"))[-1L]
+    if (is.null(data)) {
+        v <- c(quote(data.frame), attr(formula, "variables"))
+        data <- eval(as.call(v), parent.frame())
+    }
+    if (missing(na.action)) {
+        naa <- getOption("na.action")
+        na.action <- if (!is.null(naa)) match.fun(naa) else na.fail
+    }
+    data <- na.action(data)
+    class(data) <- NULL
+    n <- length(o)
+    z <- setNames(vector("list", n), labels)
+    dummy <- numeric(length(data[[1]]))
+    data <- lapply(data, function(x) if (is.character(x)) as.factor(x) else x)
+    notfactor <- !vapply(data, inherits, NA, "factor")
+    balance <- TRUE
+    for (i in seq_len(n)) {
+        l <- labels[i]
+        if (o[i] < 1 || startsWith(l, "Error")) {
+            z[[l]] <- NULL
+            next
+        }
+        select <- vars[f[, i] > 0]
+        if (any(nn <- notfactor[select])) {
+            next
+        }
+        if (length(select))
+            tble <- tapply(dummy, unclass(data[select]), length)
+        nrep <- unique(as.vector(tble))
+        if (length(nrep) > 1L) {
+            balance <- FALSE
+            tble[is.na(tble)] <- 0
+            z[[l]] <- tble
+        }
+        else z[[l]] <- as.vector(nrep)
+    }
+    if (balance)
+        unlist(z)
+    else z
+}
+
 # GNU's model.extract exactly as the frame-component extraction arranges.
 model.extract <- function(frame, component) {
     component <- as.character(substitute(component))
