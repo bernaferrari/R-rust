@@ -596,6 +596,31 @@ fn apply_closure(
     ordered.sort_by_key(|(fpos, _, _, _)| *fpos);
     let _ = bindings;
 
+    // GNU's unused-argument lattice exactly as match.c — with no dots
+    // formal consuming leftovers, every unconsumed argument errors at
+    // match time before the body runs: singular with one, plural with
+    // several, named entries rendering tag = deparsed-expression exactly
+    // as the deparse arrangement arranges.
+    if dots_position.is_none() {
+        let leftover: Vec<String> = arg_list
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| !used_args[*index])
+            .map(|(_, (name, expr))| {
+                let deparsed = crate::print::deparse(heap, interner, *expr);
+                match name {
+                    Some(sym) => format!("{} = {}", interner.symbol_name(*sym), deparsed),
+                    None => deparsed,
+                }
+            })
+            .collect();
+        if !leftover.is_empty() {
+            let word = if leftover.len() == 1 { "unused argument" } else { "unused arguments" };
+            let message = format!("{} ({})", word, leftover.join(", "));
+            return Err(RSignal::Error(EvalError::TypeError(Box::leak(message.into_boxed_str()))));
+        }
+    }
+
     // Bind everything: supplied arguments become promises in the caller's
     // environment; defaults become promises in the application frame (GNU
     // evaluates defaults in the closure's own frame).

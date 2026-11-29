@@ -8325,11 +8325,37 @@ pub fn call_primitive_inner(
                         .collect();
                     return Ok(heap.alloc(RObject::String(out)));
                 }
+                // GNU's logical lattice exactly as format.c — elements
+                // rendering TRUE, FALSE and NA exactly as the string
+                // arrangement arranges, right-justifying to the vector's
+                // maximum width exactly as the numeric family arranges.
+                if let Some(RObject::Logical(vals)) = heap.object(operands[0]).cloned() {
+                    let texts: Vec<String> = vals
+                        .iter()
+                        .map(|&v| {
+                            if v == r_core::object::NA_INTEGER {
+                                "NA".to_string()
+                            } else if v != 0 {
+                                "TRUE".to_string()
+                            } else {
+                                "FALSE".to_string()
+                            }
+                        })
+                        .collect();
+                    let maxw = texts.iter().map(|t| t.chars().count()).max().unwrap_or(0);
+                    let out: Vec<r_core::intern::InternedStr> = texts
+                        .iter()
+                        .map(|t| {
+                            let pad = maxw.saturating_sub(t.chars().count());
+                            interner.intern_string(&format!("{}{}", " ".repeat(pad), t))
+                        })
+                        .collect();
+                    return Ok(heap.alloc(RObject::String(out)));
+                }
                 let numeric_family = matches!(
                     heap.object(operands[0]),
                     Some(RObject::Real(_))
                         | Some(RObject::Integer(_))
-                        | Some(RObject::Logical(_))
                 );
                 if numeric_family {
                     // GNU's formatReal lattice exactly as format.c — the
