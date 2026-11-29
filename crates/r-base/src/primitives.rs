@@ -19890,6 +19890,22 @@ pub fn format_spec(
             _ => 0.0,
         }
     };
+    // GNU's NA lattice exactly as sprintf.c arranges — numeric missingness
+    // rendering the two letters regardless of conversion exactly as the
+    // string arrangement arranges, integer NA and the NA_real payload both
+    // answering before any digit formatting.
+    let is_na_value = |heap: &Heap| -> bool {
+        match heap.object(input) {
+            Some(RObject::Real(values)) => values
+                .get(i)
+                .map(|v| v.to_bits() == r_core::object::NA_REAL_BITS)
+                .unwrap_or(false),
+            Some(RObject::Integer(values)) | Some(RObject::Logical(values)) => {
+                values.get(i).map(|&v| v == r_core::object::NA_INTEGER).unwrap_or(false)
+            }
+            _ => false,
+        }
+    };
     // GNU's uniform numeric discipline: the sign (+/-/space) leads, zero
     // padding follows the sign, and width justification pads with spaces —
     // left when the minus flag is present.
@@ -19918,10 +19934,16 @@ pub fn format_spec(
     };
     match spec.conversion {
         'd' | 'i' => {
+            if is_na_value(heap) {
+                return finish("NA".to_string(), false, spec);
+            }
             let v = int_value(heap);
             finish(v.unsigned_abs().to_string(), v < 0, spec)
         }
         'x' | 'X' | 'o' => {
+            if is_na_value(heap) {
+                return finish("NA".to_string(), false, spec);
+            }
             let v = int_value(heap);
             let digits = match spec.conversion {
                 'x' => format!("{:x}", v),
@@ -19931,6 +19953,9 @@ pub fn format_spec(
             finish(digits, false, spec)
         }
         'f' => {
+            if is_na_value(heap) {
+                return finish("NA".to_string(), false, spec);
+            }
             let v = real_value(heap);
             // GNU's special values print as text regardless of the
             // conversion — %f of Inf answering "Inf" exactly.
@@ -19945,6 +19970,9 @@ pub fn format_spec(
             }
         }
         'e' | 'E' => {
+            if is_na_value(heap) {
+                return finish("NA".to_string(), false, spec);
+            }
             let v = real_value(heap);
             if v.is_nan() {
                 return finish("NaN".to_string(), false, spec);
@@ -19962,6 +19990,9 @@ pub fn format_spec(
             finish(format!("{mantissa}{marker}{exp_text}"), v.is_sign_negative(), spec)
         }
         'g' | 'G' => {
+            if is_na_value(heap) {
+                return finish("NA".to_string(), false, spec);
+            }
             let v = real_value(heap);
             if v.is_nan() {
                 return finish("NaN".to_string(), false, spec);

@@ -1099,7 +1099,8 @@ dist <- function(x, method = "euclidean", diag = FALSE, upper = FALSE, p = 2) {
             k <- k + 1
         }
     }
-    structure(d, class = "dist", Size = n, Diag = diag, Upper = upper)
+    structure(d, class = "dist", Size = n, Diag = diag, Upper = upper,
+        method = method)
 }
 
 # GNU's hclust exactly as the agglomerative construction arranges —
@@ -1474,102 +1475,56 @@ ARMAtoMA <- function(ar = numeric(0), ma = numeric(0), lag.max) {
 
 # GNU's ARMAacf exactly as the theoretical autocorrelation arranges: the
 # initial values solved from the linear system, then the AR recursion.
-ARMAacf <- function(ar = numeric(0), ma = numeric(0), lag.max = r, pacf = FALSE) {
-    p <- length(ar); q <- length(ma)
-    if (!p && !q) stop("either 'ar' or 'ma' must be supplied")
+ARMAacf <- function(ar = numeric(), ma = numeric(), lag.max = r, pacf = FALSE)
+{
+    p <- length(ar)
+    q <- length(ma)
+    if (!p && !q)
+        stop("empty model supplied")
     r <- max(p, q + 1)
-    if (lag.max < r) lag.max <- r
-    if (q == 0) {
-        # pure AR: the Yule-Walker system for the initial correlations.
-        if (p == 1) {
-            rho <- numeric(lag.max + 1)
-            rho[1] <- 1
-            for (k in seq_len(lag.max)) rho[k + 1] <- ar[1] * rho[k]
-        } else {
-            # solve the Yule-Walker system for rho(1)..rho(p-1), rho(0)=1
-            # equations for k=1..p: rho(k) = sum_i ar[i] rho(|k-i|)
-            n <- p
-            A <- matrix(0, n, n)
-            b <- numeric(n)
-            for (k in seq_len(n)) {
-                acc <- 0
-                for (i in seq_len(p)) {
-                    d <- k - i
-                    if (d == 0) {
-                        acc <- acc + ar[i]
-                    } else {
-                        j <- abs(d)
-                        if (j < k || d > 0) {
-                            # rho(j) unknown if j in 1..n (positive lag unknowns)
-                            if (d > 0) {
-                                # rho(k-i) with k-i > 0 and < k: unknown variable
-                                if (k - i <= n) A[k, k - i] <- A[k, k - i] + ar[i]
-                            } else {
-                                # negative lag: rho(|k-i|)
-                                if (i - k <= n) A[k, i - k] <- A[k, i - k] + ar[i]
-                            }
-                        }
-                    }
-                }
-                A[k, k] <- A[k, k] - 1
-                b[k] <- -acc
-                # careful: b accumulates the rho(0)=1 contributions only
+    if (p > 0) {
+        if (r > 1) {
+            if (r > p) {
+                ar <- c(ar, rep(0, r - p))
+                p <- r
             }
-            # rebuild cleanly: unknowns rho(1)..rho(p); equation k for k in 1..p
-            A <- matrix(0, n, n)
-            b <- numeric(n)
-            for (k in seq_len(n)) {
-                for (i in seq_len(p)) {
-                    d <- k - i
-                    if (d == 0) {
-                        b[k] <- b[k] + ar[i]
-                    } else if (d > 0) {
-                        if (d <= n) A[k, d] <- A[k, d] - ar[i]
-                    } else {
-                        ad <- -d
-                        if (ad <= n) A[k, ad] <- A[k, ad] - ar[i]
-                    }
-                }
-                A[k, k] <- A[k, k] + 1
+            p1 <- p + 1L
+            p2.1 <- p + p1
+            A <- matrix(0, p1, p2.1)
+            ind <- seq_len(p1)
+            ind <- as.matrix(expand.grid(ind, ind))[, 2L:1L]
+            ind[, 2] <- ind[, 1L] + ind[, 2L] - 1L
+            A[ind] <- c(1, -ar)
+            A[, 1L:p] <- A[, 1L:p] + A[, p2.1:(p + 2L)]
+            rhs <- c(1, rep(0, p))
+            if (q > 0) {
+                psi <- c(1, ARMAtoMA(ar, ma, q))
+                theta <- c(1, ma, rep(0, q + 1L))
+                for (k in 1L + 0:q) rhs[k] <- sum(psi * theta[k +
+                  0:q])
             }
-            # Gaussian elimination solve exactly as the small system arranges.
-            for (col in seq_len(n)) {
-                piv <- which.max(abs(A[col:n, col])) + col - 1
-                if (piv != col) {
-                    tmp <- A[col, ]; A[col, ] <- A[piv, ]; A[piv, ] <- tmp
-                    tb <- b[col]; b[col] <- b[piv]; b[piv] <- tb
-                }
-                for (row in (col + 1):n) {
-                    if (row <= n) {
-                        f <- A[row, col] / A[col, col]
-                        A[row, ] <- A[row, ] - f * A[col, ]
-                        b[row] <- b[row] - f * b[col]
-                    }
-                }
-            }
-            x <- numeric(n)
-            for (row in n:1) {
-                acc <- b[row]
-                if (row < n) for (col in (row + 1):n) acc <- acc - A[row, col] * x[col]
-                x[row] <- acc / A[row, row]
-            }
-            rho <- numeric(lag.max + 1)
-            rho[1] <- 1
-            for (k in seq_len(min(p, lag.max))) rho[k + 1] <- x[k]
-            for (k in (p + 1):lag.max) {
-                if (k <= lag.max) {
-                    acc <- 0
-                    for (i in seq_len(p)) acc <- acc + ar[i] * rho[k - i + 1]
-                    rho[k + 1] <- acc
-                }
-            }
+            ind <- p1:1
+            Acf <- solve(A[ind, ind], rhs)
+            Acf <- Acf[-1L]/Acf[1L]
         }
-        ans <- rho
-        names(ans) <- as.character(0:lag.max)
-        return(ans)
+        else Acf <- ar
+        if (lag.max > p) {
+            xx <- rep(0, lag.max - p)
+            Acf <- c(Acf, filter(xx, ar, "recursive", init = rev(Acf)))
+        }
+        Acf <- c(1, Acf[1L:lag.max])
     }
-    # mixed ARMA — the MA-adjusted system (rare in the oracle corpus).
-    stop("ARMAacf with ma not yet implemented")
+    else if (q > 0) {
+        x <- c(1, ma)
+        Acf <- filter(c(x, rep(0, q)), rev(x), sides = 1)[-(1L:q)]
+        if (lag.max > q)
+            Acf <- c(Acf, rep(0, lag.max - q))
+        Acf <- Acf/Acf[1L]
+    }
+    names(Acf) <- 0:lag.max
+    if (pacf)
+        drop(.Call(C_pacf1, Acf, lag.max))
+    else Acf
 }
 
 
@@ -2930,29 +2885,40 @@ deltat.default <- function(x, ...) 1 / frequency(x)
 
 # GNU's filter exactly — the moving-average convolution with the filter
 # coefficients centered, NA propagating exactly as the filter edges arrange.
-filter <- function(x, filter, method = "convolution", sides = 2, circular = FALSE) {
+filter <- function(x, filter, method = "convolution", sides = 2, circular = FALSE, init = NULL) {
     f <- length(filter)
     n <- length(x)
     if (method == "recursive") {
-        # GNU's exact recursion: y[t] = x[t] + sum_j filter[j] * y[t - j]
+        # GNU's exact recursion: y[t] = x[t] + sum_j filter[j] * y[t - j],
+        # the pre-series values reading init in reverse time order exactly
+        # as the documentation arranges — init[1] answering y[0].
         out <- numeric(n)
         for (l in 1:n) {
             tmp <- x[l]
             for (j in 1:f) {
                 ll <- l - j
-                if (ll >= 1) tmp <- tmp + filter[j] * out[ll]
+                if (ll >= 1) {
+                    tmp <- tmp + filter[j] * out[ll]
+                } else if (!is.null(init) && (1 - ll) <= length(init)) {
+                    tmp <- tmp + filter[j] * init[1 - ll]
+                }
             }
             out[l] <- tmp
         }
     } else {
-        half <- f %/% 2
+        # GNU's convolution alignment exactly as filter.c arranges — the
+        # coefficient j multiplying x[t - j + 1 + off], the offset vanishing
+        # for sides = 1 and centering the window at f %/% 2 for sides = 2.
+        off <- if (sides == 1) 0L else f %/% 2
         out <- rep(NA_real_, n)
         for (i in 1:n) {
             acc <- 0
             ok <- TRUE
             for (j in 1:f) {
-                idx <- i + j - half - 1
-                if (idx < 1 || idx > n) {
+                idx <- i - j + 1 + off
+                if (circular) {
+                    idx <- (idx - 1) %% n + 1
+                } else if (idx < 1 || idx > n) {
                     ok <- FALSE
                     break
                 }
@@ -6018,9 +5984,136 @@ weighted.residuals <- function(obj, drop0 = TRUE) {
 }
 # GNU's model extraction lattice exactly — the response/offset/weights
 # arrangements reading the frame exactly as the terms lattice arranges.
-model.response <- function(frame, type = "any") {
-    vars <- all.vars(attr(frame, "terms"))
-    frame[[vars[1]]]
+# GNU's model.response exactly as the model-frame extraction arranges.
+model.response <- function(data, type = "any") {
+    if (attr(attr(data, "terms"), "response")) {
+        if (is.list(data) || is.data.frame(data)) {
+            v <- data[[1L]]
+            if (type == "numeric" && is.factor(v)) {
+                warning("using type = \"numeric\" with a factor response will be ignored")
+            }
+            else if (type == "numeric" || type == "double")
+                storage.mode(v) <- "double"
+            else if (type != "any")
+                stop("invalid response type")
+            if (is.matrix(v) && ncol(v) == 1L)
+                dim(v) <- NULL
+            if (is.object(v) && inherits(v, "AsIs"))
+                v <- unclass(v)
+            rows <- attr(data, "row.names")
+            if (nrows <- length(rows)) {
+                if (length(v) == nrows)
+                  names(v) <- rows
+                else if (length(dd <- dim(v)) == 2L)
+                  if (dd[1L] == nrows && !length((dn <- dimnames(v))[[1L]]))
+                    dimnames(v) <- list(rows, dn[[2L]])
+            }
+            return(v)
+        }
+        else stop("invalid 'data' argument")
+    }
+    else return(NULL)
+}
+
+# GNU's delete.response exactly as the terms-object surgery arranges.
+delete.response <- function(termobj) {
+    a <- attributes(termobj)
+    y <- a$response
+    if (!is.null(y) && y) {
+        termobj[[2L]] <- NULL
+        a$response <- 0
+        a$variables <- a$variables[-(1 + y)]
+        a$predvars <- a$predvars[-(1 + y)]
+        if (length(a$factors))
+            a$factors <- a$factors[-y, , drop = FALSE]
+        if (length(a$offset))
+            a$offset <- ifelse(a$offset > y, a$offset - 1, a$offset)
+        if (length(a$specials))
+            for (i in seq_along(a$specials)) {
+                b <- a$specials[[i]]
+                a$specials[[i]] <- ifelse(b > y, b - 1, b)
+            }
+        attributes(termobj) <- a
+    }
+    termobj
+}
+
+# GNU's factor.scope exactly as the scope lattice arranges.
+factor.scope <- function(factor, scope) {
+    drop <- scope$drop
+    add <- scope$add
+    if (length(factor) && !is.null(drop)) {
+        nmdrop <- colnames(drop)
+        facs <- factor
+        if (length(drop)) {
+            nmfac <- colnames(factor)
+            nmfac0 <- vapply(strsplit(nmfac, ":", fixed = TRUE),
+                function(x) paste(sort(x), collapse = ":"), "")
+            nmdrop0 <- vapply(strsplit(nmdrop, ":", fixed = TRUE),
+                function(x) paste(sort(x), collapse = ":"), "")
+            where <- match(nmdrop0, nmfac0, 0L)
+            facs <- factor[, -where, drop = FALSE]
+            nmdrop <- nmfac[-where]
+        }
+        else nmdrop <- colnames(factor)
+        if (ncol(facs) > 1) {
+            keep <- rep.int(TRUE, ncol(facs))
+            f <- crossprod(facs > 0)
+            for (i in seq(keep)) keep[i] <- max(f[i, -i]) != f[i, i]
+            nmdrop <- nmdrop[keep]
+        }
+    }
+    else nmdrop <- character()
+    if (!length(add))
+        nmadd <- character()
+    else {
+        nmfac <- colnames(factor)
+        nmadd <- colnames(add)
+        if (!is.null(nmfac)) {
+            nmfac0 <- vapply(strsplit(nmfac, ":", fixed = TRUE),
+                function(x) paste(sort(x), collapse = ":"), "")
+            nmadd0 <- vapply(strsplit(nmadd, ":", fixed = TRUE),
+                function(x) paste(sort(x), collapse = ":"), "")
+            where <- match(nmfac0, nmadd0, 0L)
+            nmadd <- nmadd[-where]
+            add <- add[, -where, drop = FALSE]
+        }
+        if (ncol(add) > 1) {
+            keep <- rep.int(TRUE, ncol(add))
+            f <- crossprod(add > 0)
+            for (i in seq(keep)) keep[-i] <- keep[-i] & (f[i, -i] < f[i, i])
+            nmadd <- nmadd[keep]
+        }
+    }
+    list(drop = nmdrop, add = nmadd)
+}
+
+# GNU's add.scope/drop.scope exactly as the factor.scope orchestration arranges.
+add.scope <- function(terms1, terms2) {
+    terms1 <- terms(terms1)
+    terms2 <- terms(terms2)
+    factor.scope(attr(terms1, "factors"), list(add = attr(terms2, "factors")))$add
+}
+drop.scope <- function(terms1, terms2) {
+    terms1 <- terms(terms1)
+    f2 <- if (missing(terms2))
+        numeric()
+    else attr(terms(terms2), "factors")
+    factor.scope(attr(terms1, "factors"), list(drop = f2))$drop
+}
+
+# GNU's DF2formula exactly as the data-frame formula arrangement arranges.
+DF2formula <- function(x, env = parent.frame()) {
+    nm <- lapply(names(x), as.name)
+    mkRHS <- function(nms) Reduce(function(x, y) call("+", x, y), nms)
+    ff <- if (length(nm) > 1L)
+        call("~", nm[[1L]], mkRHS(nm[-1L]))
+    else if (length(nm) == 1L)
+        call("~", nm[[1L]])
+    else stop("cannot create a formula from a zero-column data frame")
+    class(ff) <- "formula"
+    environment(ff) <- env
+    ff
 }
 model.offset <- function(frame) {
     NULL
@@ -8846,7 +8939,7 @@ line <- function(x, y) {
     x <- x[o]
     y <- y[o]
     n <- length(x)
-    n1 <- max(1, n %/% 3)
+    n1 <- max(1, (n + 1) %/% 3)
     left <- 1:n1
     right <- (n - n1 + 1):n
     xl <- median(x[left])
