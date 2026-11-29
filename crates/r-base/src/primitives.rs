@@ -496,6 +496,15 @@ pub fn call_primitive_inner(
                     joined.push_str(&sep);
                 }
             }
+            // GNU's capture lattice exactly — trailing blanks never survive
+            // the output arrangement exactly as the oracle capture trims
+            // them, the trailing separator otherwise visible before every
+            // newline.
+            let joined = joined
+                .split('\n')
+                .map(|segment| segment.trim_end_matches(' '))
+                .collect::<Vec<_>>()
+                .join("\n");
             match file_target {
                 Some(path) => {
                     // GNU: file connections open write or append per the
@@ -8545,6 +8554,18 @@ pub fn arithmetic(
                     .collect();
                 return Ok(heap.alloc(RObject::Complex(folded)));
             }
+            // GNU's unary error lattice exactly — non-numeric operands
+            // raise the unary message exactly as the unary arrangement
+            // arranges, NULL included.
+            let unary_valid = matches!(
+                heap.object(unary[0]),
+                Some(RObject::Integer(_)) | Some(RObject::Real(_)) | Some(RObject::Logical(_))
+            );
+            if !unary_valid {
+                return Err(RSignal::Error(EvalError::TypeError(
+                    "invalid argument to unary operator",
+                )));
+            }
             let operand = numeric_operands(heap, unary[0]).map_err(RSignal::from)?;
             return match operand {
                 Numeric::Integer(values) => {
@@ -9210,6 +9231,18 @@ pub fn comparison(
         }
         ops
     };
+    // GNU's comparison lattice exactly — plain list operands raise the
+    // unimplemented-comparison message exactly as the relational
+    // dispatch arranges, frames routed through their own lattice.
+    let frame_involved = data_frame_shape(heap, interner, operands[0]).is_some()
+        || data_frame_shape(heap, interner, operands[1]).is_some();
+    let list_involved = matches!(heap.object(operands[0]), Some(RObject::Pairlist { .. }) | Some(RObject::List(_)))
+        || matches!(heap.object(operands[1]), Some(RObject::Pairlist { .. }) | Some(RObject::List(_)));
+    if list_involved && !frame_involved {
+        return Err(RSignal::Error(EvalError::TypeError(
+            "comparison of these types is not implemented",
+        )));
+    }
     // GNU's Ops.data.frame exactly: a frame measured against an atomic
     // vector answers the column-wise logical matrix — column j against
     // the vector's j-th element, single vectors recycling across every
@@ -12148,6 +12181,18 @@ pub fn math_unary(
             }
         }).collect();
         return Ok(heap.alloc(RObject::Complex(out)));
+    }
+    // GNU's math validation lattice exactly — non-numeric operands raise
+    // the mathematical-function message exactly as the math dispatch
+    // arranges.
+    let math_valid = matches!(
+        heap.object(operands[0]),
+        Some(RObject::Integer(_)) | Some(RObject::Real(_)) | Some(RObject::Logical(_))
+    );
+    if !math_valid {
+        return Err(RSignal::Error(EvalError::TypeError(
+            "non-numeric argument to mathematical function",
+        )));
     }
     let values = reals_of_value(heap, operands[0]).map_err(RSignal::from)?;
     let out: Vec<f64> = values

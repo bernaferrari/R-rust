@@ -8800,6 +8800,70 @@ contr.sum <- function(n, ...) {
 contrasts <- function(x, ...) attr(x, "contrasts")
 
 
+# GNU's T/F aliases exactly — the single-letter logical constants exactly
+# as the base namespace arranges.
+T <- TRUE
+F <- FALSE
+# GNU's nclass lattice exactly — the bin-count arrangements exactly as
+# the histogram default arrangements compute them.
+nclass.Sturges <- function(x) ceiling(log2(length(x))) + 1
+nclass.scott <- function(x) {
+    h <- 3.5 * sqrt(stats::var(x)) * length(x)^(-1 / 3)
+    if (h > 0) ceiling(diff(range(x)) / h) else 1L
+}
+nclass.FD <- function(x) {
+    h <- 2 * stats::IQR(x) * length(x)^(-1 / 3)
+    if (h > 0) ceiling(diff(range(x)) / h) else 1L
+}
+# GNU's Wilcoxon distribution lattice exactly — the subset-counting
+# recurrences exactly as the dynamic programming arrangements compute
+# them, the count divided by the arrangement total.
+.cwilcox <- function(k, m, n, memo) {
+    if (k < 0 || m < 0 || n < 0) return(0)
+    if (m == 0 || n == 0) return(if (k == 0) 1 else 0)
+    key <- paste(k, m, n, sep = ",")
+    if (exists(key, envir = memo, inherits = FALSE)) return(get(key, envir = memo, inherits = FALSE))
+    v <- .cwilcox(k - n, m - 1, n, memo) + .cwilcox(k, m, n - 1, memo)
+    assign(key, v, envir = memo)
+    v
+}
+pwilcox <- function(q, m, n, lower.tail = TRUE, log.p = FALSE) {
+    memo <- new.env()
+    total <- choose(m + n, m)
+    cum <- 0
+    qq <- floor(q)
+    for (k in 0:qq) cum <- cum + .cwilcox(k, m, n, memo)
+    p <- cum / total
+    if (!lower.tail) {
+        cum2 <- 0
+        for (k in (qq + 1):(m * n)) cum2 <- cum2 + .cwilcox(k, m, n, memo)
+        p <- cum2 / total
+    }
+    if (log.p) log(p) else p
+}
+.csignrank <- function(k, n, memo) {
+    if (k < 0) return(0)
+    if (n == 0) return(if (k == 0) 1 else 0)
+    key <- paste(k, n, sep = ",")
+    if (exists(key, envir = memo, inherits = FALSE)) return(get(key, envir = memo, inherits = FALSE))
+    v <- .csignrank(k, n - 1, memo) + .csignrank(k - n, n - 1, memo)
+    assign(key, v, envir = memo)
+    v
+}
+psignrank <- function(q, n, lower.tail = TRUE, log.p = FALSE) {
+    memo <- new.env()
+    total <- 2^n
+    qq <- floor(q)
+    maxk <- n * (n + 1) / 2
+    cum <- 0
+    if (lower.tail) {
+        for (k in 0:min(qq, maxk)) cum <- cum + .csignrank(k, n, memo)
+    } else {
+        for (k in max(qq + 1, 0):maxk) cum <- cum + .csignrank(k, n, memo)
+    }
+    p <- cum / total
+    if (log.p) log(p) else p
+}
 # GNU's extraction generics exactly — the deviance, residual degrees of
 # freedom and observation count arrangements.
 deviance <- function(object, ...) UseMethod("deviance")

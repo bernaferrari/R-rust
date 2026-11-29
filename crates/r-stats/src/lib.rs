@@ -24,6 +24,10 @@ use r_core::object::RObject;
 pub mod linpack;
 pub mod loessf;
 
+fn is_density_name(which: u32) -> bool {
+    matches!(which, DNORM | DPOIS | DBINOM | DBETA | DT | DF | DCAUCHY | DCHISQ | DEXP | DGAMMA | DGEOM | DNBINOM | DWEIBULL | DUNIF)
+}
+
 pub fn dpq_primitive(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
@@ -71,7 +75,20 @@ pub fn dpq_primitive(
     };
     let real_arg = |name: &str, position: usize, default: f64| -> Result<f64, RSignal> {
         match lookup(name, position) {
-            Some(v) => first_real(heap, v).map_err(RSignal::from),
+            Some(v) => {
+                // GNU's validation lattice exactly — NULL parameters
+                // raise the mathematical-function message exactly as the
+                // density validation arranges, character parameters the
+                // binary-operator message exactly as the internal
+                // arithmetic on the parameter arranges.
+                match heap.object(v) {
+                    None => return Err(EvalError::TypeError("Non-numeric argument to mathematical function").into()),
+                    Some(RObject::Nil) => return Err(EvalError::TypeError("Non-numeric argument to mathematical function").into()),
+                    Some(RObject::String(_)) => return Err(EvalError::TypeError("non-numeric argument to binary operator").into()),
+                    _ => {}
+                }
+                first_real(heap, v).map_err(RSignal::from)
+            }
             None => Ok(default),
         }
     };
@@ -85,6 +102,8 @@ pub fn dpq_primitive(
                     Some(RObject::Real(vals)) => vals.clone(),
                     Some(RObject::Integer(vals)) => vals.iter().map(|&e| if e == i32::MIN { f64::NAN } else { e as f64 }).collect(),
                     Some(RObject::Logical(vals)) => vals.iter().map(|&e| if e == i32::MIN { f64::NAN } else { e as f64 }).collect(),
+                    None | Some(RObject::Nil) => return Err(EvalError::TypeError("Non-numeric argument to mathematical function").into()),
+                    Some(RObject::String(_)) => return Err(EvalError::TypeError("non-numeric argument to binary operator").into()),
                     _ => return Err(EvalError::TypeError("numeric argument expected").into()),
                 };
                 Ok(vals)
@@ -121,15 +140,27 @@ pub fn dpq_primitive(
             }
         Ok(default)
     };
+    let x_name = if is_density_name(which) {
+        "x"
+    } else if matches!(which, PNORM | PPOIS | PBINOM | PBETA | PT | PF | PCAUCHY | PCHISQ | PEXP | PGAMMA | PGEOM | PNBINOM | PWEIBULL | PUNIF) {
+        "q"
+    } else {
+        "p"
+    };
     let x_value = lookup("x", 0)
         .or_else(|| lookup("q", 0))
         .or_else(|| lookup("p", 0))
-        .ok_or(EvalError::TypeError("dpq requires a first argument"))?;
+        .ok_or(RSignal::Error(EvalError::TypeError(Box::leak(
+            format!("argument \"{}\" is missing, with no default", x_name).into_boxed_str(),
+        ))))?;
+    // GNU's validation lattice exactly — non-numeric first arguments
+    // raise the mathematical-function message exactly as the density
+    // validation arranges.
     let xs: Vec<f64> = match heap.object(x_value) {
         Some(RObject::Real(vals)) => vals.clone(),
         Some(RObject::Integer(vals)) => vals.iter().map(|&v| if v == i32::MIN { f64::NAN } else { v as f64 }).collect(),
         Some(RObject::Logical(vals)) => vals.iter().map(|&v| if v == i32::MIN { f64::NAN } else { v as f64 }).collect(),
-        _ => return Err(EvalError::TypeError("numeric argument expected").into()),
+        _ => return Err(EvalError::TypeError("Non-numeric argument to mathematical function").into()),
     };
     let (p1n, p1d, p2n, p2d): (&str, f64, &str, f64) = match which {
         DNORM | PNORM | QNORM => ("mean", 0.0, "sd", 1.0),
@@ -155,8 +186,87 @@ pub fn dpq_primitive(
     if param1.is_nan() && (matches!(which, DPOIS | PPOIS) || lookup("lambda", 1).is_none() && matches!(which, DPOIS | PPOIS)) {
         return Err(EvalError::TypeError("dpq requires lambda").into());
     }
-    let param2s = if p2n.is_empty() { vec![0.0] } else { real_vec(p2n, 2, p2d)? };
+    let mut param2s = if p2n.is_empty() { vec![0.0] } else { real_vec(p2n, 2, p2d)? };
+    // GNU's gamma scale lattice exactly — the scale argument specifies
+    // the inverse rate exactly as the alternative parameterization
+    // arranges, the positional rate unused when scale arrives.
+    if matches!(which, DGAMMA | PGAMMA | QGAMMA) {
+        let scale_exact = named.iter().find(|(n, _)| n == "scale").map(|(_, v)| *v);
+        let scale_partials: Vec<ValueId> = named
+            .iter()
+            .filter(|(n, _)| !n.is_empty() && "scale".starts_with(n.as_str()))
+            .map(|(_, v)| *v)
+            .collect();
+        let scale_value = scale_exact.or_else(|| if scale_partials.len() == 1 { Some(scale_partials[0]) } else { None });
+        if let Some(sv) = scale_value {
+            if let Ok(sc) = first_real(heap, sv) {
+                for entry in param2s.iter_mut() {
+                    *entry = 1.0 / sc;
+                }
+            }
+        }
+    }
+    // GNU's nbinom mu lattice exactly — the mu argument specifies the
+    // mean exactly as the alternative parameterization arranges, prob
+    // derived as size over size plus mu.
+    if matches!(which, DNBINOM | PNBINOM | QNBINOM) {
+        let mu_exact = named.iter().find(|(n, _)| n == "mu").map(|(_, v)| *v);
+        if let Some(mv) = mu_exact {
+            if lookup("prob", 2).is_some() {
+                return Err(EvalError::TypeError("'prob' and 'mu' both specified").into());
+            }
+            if let Ok(mu) = first_real(heap, mv) {
+                let size = param1s.first().copied().unwrap_or(f64::NAN);
+                for entry in param2s.iter_mut() {
+                    *entry = size / (size + mu);
+                }
+            }
+        }
+    }
+    // GNU's gamma conflict lattice exactly — rate and scale together
+    // raise the specification error.
+    if matches!(which, DGAMMA | PGAMMA | QGAMMA) {
+        let scale_present = named.iter().any(|(n, _)| n == "scale")
+            || named.iter().any(|(n, _)| !n.is_empty() && "scale".starts_with(n.as_str()));
+        let rate_present = named.iter().any(|(n, _)| n == "rate")
+            || named.iter().any(|(n, _)| !n.is_empty() && "rate".starts_with(n.as_str()))
+            || positional.len() > 2;
+        if scale_present && rate_present {
+            return Err(EvalError::TypeError("specify 'rate' or 'scale' but not both").into());
+        }
+    }
+    // GNU's required-argument lattice exactly — arguments without
+    // defaults raise the missing message naming the parameter.
+    let x_missing = positional.is_empty()
+        && !named.iter().any(|(n, _)| matches!(n.as_str(), "x" | "q" | "p"))
+        && !named.iter().any(|(n, _)| !n.is_empty() && ("x".starts_with(n.as_str()) || "q".starts_with(n.as_str()) || "p".starts_with(n.as_str())));
+    if x_missing {
+        let xname = if is_density_name(which) { "x" } else if matches!(which, PNORM | PPOIS | PBINOM | PBETA | PT | PF | PCAUCHY | PCHISQ | PEXP | PGAMMA | PGEOM | PNBINOM | PWEIBULL | PUNIF) { "q" } else { "p" };
+        return Err(RSignal::Error(EvalError::TypeError(Box::leak(
+            format!("argument \"{}\" is missing, with no default", xname).into_boxed_str(),
+        ))));
+    }
+    if matches!(which, DBINOM | PBINOM | QBINOM) {
+        if lookup("size", 1).is_none() {
+            return Err(RSignal::Error(EvalError::TypeError(
+                "argument \"size\" is missing, with no default",
+            )));
+        }
+        if lookup("prob", 2).is_none() {
+            return Err(RSignal::Error(EvalError::TypeError(
+                "argument \"prob\" is missing, with no default",
+            )));
+        }
+    }
+    if matches!(which, DNBINOM | PNBINOM | QNBINOM)
+        && lookup("prob", 2).is_none()
+        && !named.iter().any(|(n, _)| n == "mu") {
+            return Err(RSignal::Error(EvalError::TypeError(
+                "argument \"prob\" is missing, with no default",
+            )));
+        }
     let param2 = param2s.first().copied().unwrap_or(0.0);
+    let _ = param2;
     // GNU's ncp lattice exactly: the t family carries it third, the F and
     // chi-squared families after their degrees of freedom — zero selects
     // the central kernels exactly as the noncentral entries arrange.
