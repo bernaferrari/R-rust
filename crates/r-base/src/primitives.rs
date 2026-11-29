@@ -8426,6 +8426,7 @@ pub fn call_primitive_inner(
                     let mut digits = 7usize;
                     let mut nsmall = 0usize;
                     let mut width_arg: Option<usize> = None;
+                    let mut trim_flag = false;
                     let mut big_mark = String::new();
                     let mut small_mark = String::new();
                     let mut big_interval = 3usize;
@@ -8476,6 +8477,9 @@ pub fn call_primitive_inner(
                                             nsmall = (d as usize).min(20);
                                         }
                                     }
+                                }
+                                Some("trim") => {
+                                    trim_flag = logical_scalar(heap, v);
                                 }
                                 Some("width") => {
                                     if let Some(RObject::Real(vals)) = heap.object(v) {
@@ -8596,7 +8600,11 @@ pub fn call_primitive_inner(
                     // Width arranging exactly as the shared lattice —
                     // explicit width dominating exactly as format arranges.
                     let natural = texts.iter().map(|t| t.chars().count()).max().unwrap_or(0);
-                    width = width.max(natural);
+                    // GNU's trim lattice exactly — trim=TRUE dropping the
+                    // common-width padding exactly as format.default arranges.
+                    if !trim_flag {
+                        width = width.max(natural);
+                    }
                     if let Some(wa) = width_arg {
                         width = width.max(wa);
                     }
