@@ -750,4 +750,5 @@ pub const KALMAN_FORE: u32 = 719;
 pub const KALMAN_SMOOTH: u32 = 720;
 pub const STL_FIT: u32 = 721;
 pub const FFT_C: u32 = 722;
+pub const RSMIRNOV: u32 = 723;
     pub const ALIST: u32 = 695;

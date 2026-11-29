@@ -1950,6 +1950,185 @@ pub fn rt_primitive(
 fn isnan_rt(x: f64) -> bool {
     x.is_nan()
 }
+
+/// Algorithm AS 159 exactly — the random two-way contingency table with
+/// fixed margins, consuming exactly one uniform per cell plus the
+/// rejection-resampling uniforms exactly as GNU's rcont2 arrangement.
+/// The matrix fills column-major as matrix[l + m * nrow].
+#[allow(clippy::too_many_arguments)]
+pub fn rcont2(
+    rng: &mut dyn FnMut() -> f64,
+    nrow: usize,
+    ncol: usize,
+    nrowt: &[i32],
+    ncolt: &[i32],
+    ntotal: i32,
+    fact: &[f64],
+    jwork: &mut [i32],
+    matrix: &mut [i32],
+) {
+    let nr_1 = nrow - 1;
+    let nc_1 = ncol - 1;
+    let mut ib = 0i32;
+    for j in 0..nc_1 {
+        jwork[j] = ncolt[j];
+    }
+    let mut jc = ntotal;
+    for l in 0..nr_1 {
+        let mut ia = nrowt[l];
+        let mut ic = jc;
+        jc -= ia;
+        for m in 0..nc_1 {
+            let id = jwork[m];
+            let ie = ic;
+            ib = ie - ia;
+            let ii = ib - id;
+            ic -= id;
+            if ie == 0 {
+                for j in m..nc_1 {
+                    matrix[l + j * nrow] = 0;
+                }
+                ia = 0;
+                break;
+            }
+            let mut u = rng();
+            let nlm_done = 'outer: loop {
+                // The conditional expected value of the cell exactly as
+                // AS 159's arrangement.
+                let mut nlm = (ia as f64 * (id as f64 / ie as f64) + 0.5) as i32;
+                let x0 = (fact[ia as usize] + fact[ib as usize] + fact[ic as usize] + fact[id as usize]
+                    - fact[ie as usize] - fact[nlm as usize]
+                    - fact[(id - nlm) as usize] - fact[(ia - nlm) as usize] - fact[(ii + nlm) as usize])
+                    .exp();
+                if x0 >= u {
+                    break 'outer nlm;
+                }
+                let mut x = x0;
+                let mut sumprb = x0;
+                let mut y = x0;
+                let mut nll = nlm;
+                // The zigzag exactly — increment and decrement loops
+                // interleaving as the do-while lattice arranges.
+                let zigzag: Option<i32> = 'zig: {
+                    loop {
+                        let jj = ((id - nlm) as f64) * ((ia - nlm) as f64);
+                        let lsp = nlm == ia || nlm == id;
+                        if !lsp {
+                            nlm += 1;
+                            x *= jj / ((nlm as f64) * ((ii + nlm) as f64));
+                            sumprb += x;
+                            if sumprb >= u {
+                                break 'zig Some(nlm);
+                            }
+                        }
+                        loop {
+                            let j2 = (nll as f64) * ((ii + nll) as f64);
+                            let lsm = nll == 0;
+                            if lsm {
+                                break;
+                            }
+                            nll -= 1;
+                            y *= j2 / (((id - nll) as f64) * ((ia - nll) as f64));
+                            sumprb += y;
+                            if sumprb >= u {
+                                break 'zig Some(nll);
+                            }
+                            if !lsp {
+                                break;
+                            }
+                        }
+                        if lsp {
+                            break 'zig None;
+                        }
+                    }
+                };
+                if let Some(final_nlm) = zigzag {
+                    break 'outer final_nlm;
+                }
+                u = sumprb * rng();
+            };
+            matrix[l + m * nrow] = nlm_done;
+            ia -= nlm_done;
+            jwork[m] -= nlm_done;
+        }
+        matrix[l + nc_1 * nrow] = ia;
+    }
+    for m in 0..nc_1 {
+        matrix[nr_1 + m * nrow] = jwork[m];
+    }
+    matrix[nr_1 + nc_1 * nrow] = ib - matrix[nr_1 + (nc_1 - 1) * nrow];
+}
+
+/// rsmirnov(n, sizes, alternative) — GNU's Smirnov_sim arrangement
+/// exactly: per draw a randomization table over the pooled sample, the
+/// statistic the maximal cumulative ecdf difference exactly as the
+/// two-sample lattice arranges.
+pub fn rsmirnov_primitive(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let slots = eval_matched_args(heap, interner, args, caller_env, &["n", "sizes", "z", "alternative"])?;
+    let n = slots[0]
+        .and_then(|v| reals_of_value(heap, v).ok())
+        .and_then(|v| v.first().copied())
+        .unwrap_or(0.0)
+        .max(0.0)
+        .floor() as usize;
+    let sizes: Vec<f64> = slots[1]
+        .and_then(|v| reals_of_value(heap, v).ok())
+        .unwrap_or_default();
+    if sizes.len() != 2 {
+        return Err(EvalError::TypeError("argument 'sizes' must be a vector of length 2").into());
+    }
+    let alternative = slots[3]
+        .and_then(|v| match heap.object(v) {
+            Some(RObject::String(vals)) if !vals.is_empty() => Some(interner.string_text(vals[0]).to_string()),
+            _ => None,
+        })
+        .unwrap_or_else(|| "two.sided".to_string());
+    let two_sided = alternative != "less" && alternative != "greater";
+    let nx = sizes[0].floor() as i32;
+    let ny = sizes[1].floor() as i32;
+    // GNU's less arrangement exactly — the sample sizes swap.
+    let (c0, c1) = if alternative == "less" { (ny, nx) } else { (nx, ny) };
+    let total = (nx + ny) as usize;
+    let nrowt: Vec<i32> = vec![1; total];
+    let ncolt: Vec<i32> = vec![c0, c1];
+    let mut out = Vec::with_capacity(n.min(10_000_000));
+    {
+        let rng = &mut heap.rng;
+        let mut unif = move || rng.unif();
+        // fact[i] = lgamma(i+1) exactly as the log-factorial lattice.
+        let mut fact = vec![0.0f64; total + 1];
+        for i in 2..=total {
+            fact[i] = fact[i - 1] + (i as f64).ln();
+        }
+        let mut jwork = vec![0i32; 2];
+        let mut observed = vec![0i32; total * 2];
+        for draw in 0..n.min(10_000_000) {
+            let _ = draw;
+            rcont2(&mut unif, total, 2, &nrowt, &ncolt, total as i32, &fact, &mut jwork, &mut observed);
+            let mut stat = 0.0f64;
+            let mut cs0 = 0i64;
+            let mut cs1 = 0i64;
+            for j in 0..total {
+                cs0 += observed[j] as i64;
+                cs1 += observed[total + j] as i64;
+                let mut diff = (cs0 as f64) / (c0 as f64) - (cs1 as f64) / (c1 as f64);
+                if two_sided {
+                    diff = diff.abs();
+                }
+                if diff > stat {
+                    stat = diff;
+                }
+            }
+            out.push(stat);
+        }
+    }
+    Ok(heap.alloc(RObject::Real(out)))
+}
 zoo_primitive!(rf_primitive, ["df1", "df2"], [1.0, 1.0], |rng: &mut dyn FnMut() -> f64, ms: &mut r_math::state::MathState, ps: &[f64]| r_math::dist::f_dist::rf(rng, ms, ps[0], ps[1]));
 zoo_primitive!(rlnorm_primitive, ["meanlog", "sdlog"], [0.0, 1.0], |rng: &mut dyn FnMut() -> f64, _ms: &mut r_math::state::MathState, ps: &[f64]| r_math::dist::lnorm::rlnorm(rng, ps[0], ps[1]));
 zoo_primitive!(rlogis_primitive, ["location", "scale"], [0.0, 1.0], |rng: &mut dyn FnMut() -> f64, _ms: &mut r_math::state::MathState, ps: &[f64]| r_math::dist::logistic::rlogis(rng, ps[0], ps[1]));
