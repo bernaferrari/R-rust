@@ -496,15 +496,10 @@ pub fn call_primitive_inner(
                     joined.push_str(&sep);
                 }
             }
-            // GNU's capture lattice exactly — trailing blanks never survive
-            // the output arrangement exactly as the oracle capture trims
-            // them, the trailing separator otherwise visible before every
-            // newline.
-            let joined = joined
-                .split('\n')
-                .map(|segment| segment.trim_end_matches(' '))
-                .collect::<Vec<_>>()
-                .join("\n");
+            // GNU's output lattice exactly — cat emits elements verbatim,
+            // trailing blanks riding the stream exactly as the oracle
+            // arranges.
+            let joined = joined;
             match file_target {
                 Some(path) => {
                     // GNU: file connections open write or append per the
@@ -8198,16 +8193,52 @@ pub fn call_primitive_inner(
                         .collect();
                     return Ok(heap.alloc(RObject::String(out)));
                 }
-                let numeric_family = matches!(
-                    heap.object(operands[0]),
-                    Some(RObject::Real(_))
-                        | Some(RObject::Integer(_))
-                        | Some(RObject::Logical(_))
-                );
-                if numeric_family && let Some(RObject::String(vals)) = heap.object(coerced) {
-                    // NA renders as the literal letters exactly as GNU —
-                    // format never answers missing strings for numeric
-                    // input, the sentinel reading as its two characters.
+                // GNU's character lattice exactly as format.c — string
+                // input padding through the justify arrangement exactly as
+                // the width lattice arranges.
+                if let Some(RObject::String(vals)) = heap.object(operands[0]) {
+                    let vals = vals.clone();
+                    let mut justify = "left".to_string();
+                    let mut width_arg: Option<usize> = None;
+                    let mut cursor = args;
+                    let mut pos_seen = 0usize;
+                    while let Some((car, cdr, tag)) = pairlist_parts(heap, cursor) {
+                        pos_seen += 1;
+                        if pos_seen > 1 {
+                            let tag_name = match heap.object(tag) {
+                                Some(RObject::Symbol { name, .. }) => Some(interner.symbol_name(*name).to_string()),
+                                _ => None,
+                            };
+                            let evaluated = eval(heap, interner, car, caller_env)?;
+                            let v = force_if_promise(heap, interner, evaluated)?;
+                            match tag_name.as_deref() {
+                                Some("justify") => {
+                                    if let Some(RObject::String(jv)) = heap.object(v) {
+                                        if let Some(&j) = jv.first() {
+                                            justify = interner.string_text(j).to_string();
+                                        }
+                                    }
+                                }
+                                Some("width") => {
+                                    if let Some(RObject::Real(wv)) = heap.object(v) {
+                                        if let Some(&w) = wv.first() {
+                                            width_arg = Some((w as usize).min(500));
+                                        }
+                                    }
+                                    if let Some(RObject::Integer(wv)) = heap.object(v) {
+                                        if let Some(&w) = wv.first() {
+                                            width_arg = Some((w as usize).min(500));
+                                        }
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
+                        if cdr == ValueId::NIL {
+                            break;
+                        }
+                        cursor = cdr;
+                    }
                     let texts: Vec<String> = vals
                         .iter()
                         .map(|v| {
@@ -8215,13 +8246,351 @@ pub fn call_primitive_inner(
                             if t.starts_with('\0') { "NA".to_string() } else { t }
                         })
                         .collect();
-                    let width = texts.iter().map(|t| t.chars().count()).max().unwrap_or(0);
+                    if justify != "none" {
+                        let natural = texts.iter().map(|t| t.chars().count()).max().unwrap_or(0);
+                        let width = width_arg.unwrap_or(0).max(natural);
+                        let out: Vec<r_core::intern::InternedStr> = texts
+                            .iter()
+                            .map(|t| {
+                                let len = t.chars().count();
+                                let pad = width.saturating_sub(len);
+                                let rendered = match justify.as_str() {
+                                    "right" => format!("{}{}", " ".repeat(pad), t),
+                                    "centre" => {
+                                        let left_pad = pad / 2;
+                                        let right_pad = pad - left_pad;
+                                        format!("{}{}{}", " ".repeat(left_pad), t, " ".repeat(right_pad))
+                                    }
+                                    _ => format!("{}{}", t, " ".repeat(pad)),
+                                };
+                                interner.intern_string(&rendered)
+                            })
+                            .collect();
+                        return Ok(heap.alloc(RObject::String(out)));
+                    }
                     let out: Vec<r_core::intern::InternedStr> = texts
+                        .iter()
+                        .map(|t| interner.intern_string(t))
+                        .collect();
+                    return Ok(heap.alloc(RObject::String(out)));
+                }
+                let numeric_family = matches!(
+                    heap.object(operands[0]),
+                    Some(RObject::Real(_))
+                        | Some(RObject::Integer(_))
+                        | Some(RObject::Logical(_))
+                );
+                if numeric_family {
+                    // GNU's formatReal lattice exactly as format.c — the
+                    // vector deciding fixed versus scientific by width
+                    // comparison exactly as the arrangement arranges, the
+                    // decimal lattice unifying across the vector exactly as
+                    // the shared-width rendering arranges.
+                    let reals: Vec<f64> = match heap.object(operands[0]) {
+                        Some(RObject::Real(vals)) => vals.clone(),
+                        Some(RObject::Integer(vals)) => vals.iter().map(|&v| {
+                            if v == r_core::object::NA_INTEGER { f64::from_bits(r_core::object::NA_REAL_BITS) } else { v as f64 }
+                        }).collect(),
+                        Some(RObject::Logical(vals)) => vals.iter().map(|&v| {
+                            if v == r_core::object::NA_INTEGER { f64::from_bits(r_core::object::NA_REAL_BITS) } else { v as f64 }
+                        }).collect(),
+                        _ => Vec::new(),
+                    };
+                    // The argument lattice reading scientific, digits and
+                    // nsmall exactly as format.default arranges.
+                    let mut scientific_arg: Option<bool> = None;
+                    let mut digits = 7usize;
+                    let mut nsmall = 0usize;
+                    let mut width_arg: Option<usize> = None;
+                    let mut big_mark = String::new();
+                    let mut small_mark = String::new();
+                    let mut big_interval = 3usize;
+                    let mut small_interval = 5usize;
+                    let mut decimal_mark = ".".to_string();
+                    let mut zero_print: Option<String> = None;
+                    let mut drop0trailing = false;
+                    let mut cursor = args;
+                    let mut pos_seen = 0usize;
+                    while let Some((car, cdr, tag)) = pairlist_parts(heap, cursor) {
+                        pos_seen += 1;
+                        if pos_seen > 1 {
+                            let tag_name = match heap.object(tag) {
+                                Some(RObject::Symbol { name, .. }) => Some(interner.symbol_name(*name).to_string()),
+                                _ => None,
+                            };
+                            let evaluated = eval(heap, interner, car, caller_env)?;
+                            let v = force_if_promise(heap, interner, evaluated)?;
+                            match tag_name.as_deref() {
+                                Some("scientific") => {
+                                    scientific_arg = match heap.object(v) {
+                                        Some(RObject::Logical(vals)) => vals.first().map(|&x| {
+                                            if x == r_core::object::NA_INTEGER { None } else { Some(x != 0) }
+                                        }).flatten(),
+                                        _ => None,
+                                    };
+                                }
+                                Some("digits") => {
+                                    if let Some(RObject::Real(vals)) = heap.object(v) {
+                                        if let Some(&d) = vals.first() {
+                                            digits = (d as usize).clamp(1, 22);
+                                        }
+                                    }
+                                    if let Some(RObject::Integer(vals)) = heap.object(v) {
+                                        if let Some(&d) = vals.first() {
+                                            digits = (d as usize).clamp(1, 22);
+                                        }
+                                    }
+                                }
+                                Some("nsmall") => {
+                                    if let Some(RObject::Real(vals)) = heap.object(v) {
+                                        if let Some(&d) = vals.first() {
+                                            nsmall = (d as usize).min(20);
+                                        }
+                                    }
+                                    if let Some(RObject::Integer(vals)) = heap.object(v) {
+                                        if let Some(&d) = vals.first() {
+                                            nsmall = (d as usize).min(20);
+                                        }
+                                    }
+                                }
+                                Some("width") => {
+                                    if let Some(RObject::Real(vals)) = heap.object(v) {
+                                        if let Some(&d) = vals.first() {
+                                            width_arg = Some((d as usize).min(500));
+                                        }
+                                    }
+                                    if let Some(RObject::Integer(vals)) = heap.object(v) {
+                                        if let Some(&d) = vals.first() {
+                                            width_arg = Some((d as usize).min(500));
+                                        }
+                                    }
+                                }
+                                Some("big.mark") => {
+                                    if let Some(RObject::String(mv)) = heap.object(v) {
+                                        if let Some(&m) = mv.first() {
+                                            big_mark = interner.string_text(m).to_string();
+                                        }
+                                    }
+                                }
+                                Some("small.mark") => {
+                                    if let Some(RObject::String(mv)) = heap.object(v) {
+                                        if let Some(&m) = mv.first() {
+                                            small_mark = interner.string_text(m).to_string();
+                                        }
+                                    }
+                                }
+                                Some("big.interval") => {
+                                    if let Some(RObject::Real(mv)) = heap.object(v) {
+                                        if let Some(&m) = mv.first() {
+                                            big_interval = (m as usize).max(1);
+                                        }
+                                    }
+                                    if let Some(RObject::Integer(mv)) = heap.object(v) {
+                                        if let Some(&m) = mv.first() {
+                                            big_interval = (m as usize).max(1);
+                                        }
+                                    }
+                                }
+                                Some("small.interval") => {
+                                    if let Some(RObject::Real(mv)) = heap.object(v) {
+                                        if let Some(&m) = mv.first() {
+                                            small_interval = (m as usize).max(1);
+                                        }
+                                    }
+                                    if let Some(RObject::Integer(mv)) = heap.object(v) {
+                                        if let Some(&m) = mv.first() {
+                                            small_interval = (m as usize).max(1);
+                                        }
+                                    }
+                                }
+                                Some("decimal.mark") => {
+                                    if let Some(RObject::String(mv)) = heap.object(v) {
+                                        if let Some(&m) = mv.first() {
+                                            decimal_mark = interner.string_text(m).to_string();
+                                        }
+                                    }
+                                }
+                                Some("zero.print") => {
+                                    if let Some(RObject::String(mv)) = heap.object(v) {
+                                        if let Some(&m) = mv.first() {
+                                            zero_print = Some(interner.string_text(m).to_string());
+                                        }
+                                    }
+                                }
+                                Some("drop0trailing") => {
+                                    if let Some(RObject::Logical(mv)) = heap.object(v) {
+                                        drop0trailing = mv.first().copied().unwrap_or(0) != 0;
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
+                        if cdr == ValueId::NIL {
+                            break;
+                        }
+                        cursor = cdr;
+                    }
+                    let (mut width, mut decimals, exp_mode, fixed_width, fixed_decimals) =
+                        format_real_vector_params(&reals, digits, nsmall);
+                    // GNU's forced arrangements exactly — scientific=FALSE
+                    // riding the fixed lattice, scientific=TRUE the E
+                    // arrangement exactly as format.c arranges.
+                    let sci = match scientific_arg {
+                        Some(true) => true,
+                        Some(false) => false,
+                        None => exp_mode != 0,
+                    };
+                    if scientific_arg == Some(false) {
+                        width = fixed_width;
+                        decimals = fixed_decimals;
+                    }
+                    let na_bits = r_core::object::NA_REAL_BITS;
+                    let texts: Vec<String> = reals.iter().map(|&v| {
+                        if v.to_bits() == na_bits {
+                            "NA".to_string()
+                        } else if v.is_nan() {
+                            "NaN".to_string()
+                        } else if v.is_infinite() {
+                            if v > 0.0 { "Inf".to_string() } else { "-Inf".to_string() }
+                        } else if sci {
+                            // GNU's scientific rendering exactly — mantissa
+                            // decimals unified across the vector exactly as
+                            // the shared arrangement arranges, exponents
+                            // signed two-digit exactly as printf arranges.
+                            let (neg, kpower, nsig, _) = format_scientific_params(v, digits);
+                            let _ = neg;
+                            let _ = nsig;
+                            let mantissa = v / 10f64.powi(kpower);
+                            let mbody = format!("{:.*}", decimals, mantissa);
+                            let sign = if v < 0.0 { "-" } else { "" };
+                            let mtrim = mbody.trim_start_matches('-');
+                            format!("{}{}e{}{:02}", sign, mtrim, if kpower < 0 { "-" } else { "+" }, kpower.abs())
+                        } else {
+                            format!("{:.*}", decimals, v)
+                        }
+                    }).collect();
+                    // Width arranging exactly as the shared lattice —
+                    // explicit width dominating exactly as format arranges.
+                    let natural = texts.iter().map(|t| t.chars().count()).max().unwrap_or(0);
+                    width = width.max(natural);
+                    if let Some(wa) = width_arg {
+                        width = width.max(wa);
+                    }
+                    let padded: Vec<String> = texts
                         .iter()
                         .map(|t| {
                             let pad = width.saturating_sub(t.chars().count());
-                            interner.intern_string(&format!("{}{}", " ".repeat(pad), t))
+                            format!("{}{}", " ".repeat(pad), t)
                         })
+                        .collect();
+                    // GNU's prettyNum lattice exactly — the mark arrangements
+                    // post-processing the padded rendering exactly as
+                    // prettyNum arranges, preserve.width common re-padding
+                    // only when marking lengthened the strings exactly as
+                    // the arrangement arranges.
+                    let marked: Vec<String> = padded
+                        .iter()
+                        .map(|t| {
+                            let is_number = t.trim_start().chars().next().map(|c| c.is_ascii_digit() || c == '-' || c == '+').unwrap_or(false);
+                            if !is_number {
+                                return t.clone();
+                            }
+                            // Sign and leading padding ride the integer part.
+                            let lead_ws = t.len() - t.trim_start().len();
+                            let (pad_part, body) = t.split_at(lead_ws);
+                            let (sign, digits_body) = if body.starts_with('-') || body.starts_with('+') {
+                                (&body[..1], &body[1..])
+                            } else {
+                                ("", body)
+                            };
+                            // Exponent parts never mark — splitting the
+                            // mantissa arrangement exactly as GNU arranges.
+                            let (mantissa, exponent) = match digits_body.find(|c| c == 'e' || c == 'E') {
+                                Some(pos) => (&digits_body[..pos], &digits_body[pos..]),
+                                None => (digits_body, ""),
+                            };
+                            let (bpart, apart) = match mantissa.find('.') {
+                                Some(pos) => (&mantissa[..pos], &mantissa[pos + 1..]),
+                                None => (mantissa, ""),
+                            };
+                            // big.mark inserting into the integer part
+                            // exactly as the reversed group arrangement.
+                            let bmarked = if !big_mark.is_empty() && bpart.chars().filter(|c| c.is_ascii_digit()).count() > big_interval {
+                                let digits_only: Vec<char> = bpart.chars().collect();
+                                let mut groups: Vec<String> = Vec::new();
+                                let mut cur = String::new();
+                                for (i, c) in digits_only.iter().rev().enumerate() {
+                                    if i > 0 && i % big_interval == 0 {
+                                        groups.push(cur.chars().rev().collect());
+                                        cur = String::new();
+                                    }
+                                    cur.push(*c);
+                                }
+                                groups.push(cur.chars().rev().collect());
+                                groups.into_iter().rev().collect::<Vec<_>>().join(&big_mark)
+                            } else {
+                                bpart.to_string()
+                            };
+                            // small.mark inserting into the decimal part
+                            // left-to-right exactly as the arrangement.
+                            let amarked = if !small_mark.is_empty() && apart.len() > small_interval {
+                                let mut out_a = String::new();
+                                let chars: Vec<char> = apart.chars().collect();
+                                for (i, c) in chars.iter().enumerate() {
+                                    if i > 0 && i % small_interval == 0 {
+                                        out_a.push_str(&small_mark);
+                                    }
+                                    out_a.push(*c);
+                                }
+                                out_a
+                            } else {
+                                apart.to_string()
+                            };
+                            // drop0trailing stripping exactly as GNU arranges.
+                            let afinal = if drop0trailing {
+                                amarked.trim_end_matches('0').to_string()
+                            } else {
+                                amarked
+                            };
+                            let mut rendered = if afinal.is_empty() {
+                                format!("{}{}{}{}", pad_part, sign, bmarked, exponent)
+                            } else {
+                                format!("{}{}{}{}{}{}", pad_part, sign, bmarked, decimal_mark, afinal, exponent)
+                            };
+                            // zero.print substituting exactly as GNU arranges.
+                            if let Some(zp) = &zero_print {
+                                let trimmed = rendered.trim_start();
+                                let is_zero = {
+                                    let stripped = trimmed.trim_start_matches('-').trim_start_matches('+');
+                                    !stripped.is_empty() && stripped.chars().all(|c| c == '0' || c == '.' || c == ' ') && stripped.contains('0')
+                                };
+                                if is_zero {
+                                    let sign_prefix = if trimmed.starts_with('-') { "-" } else { "" };
+                                    let lead = rendered.len() - trimmed.len();
+                                    rendered = format!("{}{}{}", " ".repeat(lead), sign_prefix, zp);
+                                }
+                            }
+                            rendered
+                        })
+                        .collect();
+                    // preserve.width common exactly — re-padding when any
+                    // string lengthened beyond its printf arrangement.
+                    let lengthened = marked.iter().zip(padded.iter()).any(|(m, p)| m.chars().count() > p.chars().count());
+                    let final_texts: Vec<String> = if lengthened {
+                        let maxw = marked.iter().map(|t| t.chars().count()).max().unwrap_or(0);
+                        marked
+                            .iter()
+                            .map(|t| {
+                                let pad = maxw.saturating_sub(t.chars().count());
+                                format!("{}{}", " ".repeat(pad), t)
+                            })
+                            .collect()
+                    } else {
+                        marked
+                    };
+                    let out: Vec<r_core::intern::InternedStr> = final_texts
+                        .iter()
+                        .map(|t| interner.intern_string(t))
                         .collect();
                     return Ok(heap.alloc(RObject::String(out)));
                 }
@@ -12570,6 +12939,14 @@ pub fn reduction_fold(
             }
             values.retain(|v| *v != r_core::object::NA_INTEGER);
         }
+        // GNU's empty-extreme lattice exactly — na.rm stripping every
+        // element answering the real infinity exactly as the arrangement
+        // arranges, the warning riding the no-non-missing condition.
+        if values.is_empty() && (op == MIN || op == MAX) {
+            heap.pending_warnings.push(("no non-missing arguments to max; returning -Inf".to_string(), None));
+            let extreme = if op == MIN { f64::INFINITY } else { f64::NEG_INFINITY };
+            return Ok(heap.alloc(RObject::Real(vec![extreme])));
+        }
         let result: i32 = match op {
             SUM => values.iter().copied().fold(0i32, |a, b| a.wrapping_add(b)),
             PROD => values.iter().copied().fold(1i32, |a, b| a.wrapping_mul(b)),
@@ -12586,6 +12963,10 @@ pub fn reduction_fold(
             )])));
         }
         values.retain(|v| !v.is_nan());
+    }
+    // GNU's empty-extreme warning exactly as the arrangement arranges.
+    if values.is_empty() && (op == MIN || op == MAX) {
+        heap.pending_warnings.push(("no non-missing arguments to max; returning -Inf".to_string(), None));
     }
     let result = match op {
         SUM => values.iter().sum(),
@@ -20024,6 +20405,141 @@ pub fn try_method_dispatch(
         }
     }
     Ok(None)
+}
+
+/// GNU's formatReal scientific-determination lattice exactly as format.c —
+/// per element computing the decimal exponent and significant-digit count
+/// under the print-digits cap exactly as the alpha arrangement arranges.
+/// Returns (negative, kpower, nsig, roundingwidens).
+fn format_scientific_params(x: f64, digits: usize) -> (bool, i32, usize, bool) {
+    if x == 0.0 {
+        return (false, 0, 1, false);
+    }
+    let neg = x < 0.0;
+    let r = x.abs();
+    let dig = digits as i32;
+    let mut kp = r.log10().floor() as i32 - dig + 1;
+    // Exact scaling for small exponents exactly as the table arrangement.
+    let mut r_prec = r / 10f64.powi(kp);
+    if r_prec < 10f64.powi(dig - 1) {
+        r_prec *= 10.0;
+        kp -= 1;
+    }
+    // Round alpha to the integer significant lattice exactly as nearbyint —
+    // half rounding to even exactly as the IEEE arrangement arranges.
+    let alpha_floor = r_prec.floor();
+    let frac = r_prec - alpha_floor;
+    let mut alpha = if frac > 0.5 {
+        alpha_floor + 1.0
+    } else if frac < 0.5 {
+        alpha_floor
+    } else if (alpha_floor as i64) % 2 == 0 {
+        alpha_floor
+    } else {
+        alpha_floor + 1.0
+    };
+    let mut nsig = digits;
+    for _ in 1..=digits {
+        alpha /= 10.0;
+        if alpha == alpha.floor() {
+            nsig -= 1;
+        } else {
+            break;
+        }
+    }
+    let mut kp2 = kp;
+    if nsig == 0 && digits > 0 {
+        nsig = 1;
+        kp2 += 1;
+    }
+    let kpower = kp2 + dig - 1;
+    // roundingwidens exactly as the fuzz arrangement.
+    let mut rgt = dig - kpower;
+    rgt = rgt.clamp(0, 22);
+    let fuzz = 0.5 / 10f64.powi(rgt);
+    let roundingwidens = kpower > 0 && kpower <= 22 && r < 10f64.powi(kpower) - fuzz;
+    (neg, kpower, nsig, roundingwidens)
+}
+
+/// GNU's formatReal vector arrangement exactly as format.c — deciding the
+/// fixed-versus-scientific lattice by width comparison, fixed winning ties
+/// exactly as the scipen arrangement arranges. Returns (width, decimals,
+/// scientific_exp_digits) with scientific_exp_digits zero for fixed.
+/// Return arrangement: (width, decimals, exp_digits, fixed_width,
+/// fixed_decimals) — the scientific triple riding exp_digits nonzero and
+/// the fixed pair feeding forced arrangements exactly as format.c arranges.
+fn format_real_vector_params(xs: &[f64], digits: usize, nsmall: usize) -> (usize, usize, i32, usize, usize) {
+    let na_bits = r_core::object::NA_REAL_BITS;
+    let mut neg = false;
+    let mut mnl = i32::MAX;
+    let mut mxl = i32::MIN;
+    let mut rgt = i32::MIN;
+    let mut mxsl = i32::MIN;
+    let mut mxns = i32::MIN;
+    for &x in xs {
+        if x.is_nan() || x.to_bits() == na_bits || x.is_infinite() {
+            continue;
+        }
+        let (neg_i, kpower, nsig, rw) = format_scientific_params(x, digits);
+        let mut left = kpower + 1;
+        if rw {
+            left -= 1;
+        }
+        let sleft = (neg_i as i32) + if left <= 0 { 1 } else { left };
+        let right = nsig as i32 - left;
+        if neg_i {
+            neg = true;
+        }
+        if right > rgt {
+            rgt = right;
+        }
+        if left > mxl {
+            mxl = left;
+        }
+        if left < mnl {
+            mnl = left;
+        }
+        if sleft > mxsl {
+            mxsl = sleft;
+        }
+        if nsig as i32 > mxns {
+            mxns = nsig as i32;
+        }
+    }
+    if digits == 0 {
+        rgt = 0;
+    }
+    if mxl < 0 {
+        mxsl = 1 + neg as i32;
+    }
+    if rgt < 0 {
+        rgt = 0;
+    }
+    let w_f = mxsl + rgt + if rgt != 0 { 1 } else { 0 };
+    let e = if mxl > 100 || mnl <= -99 { 2 } else { 1 };
+    if mxns == i32::MIN {
+        return (0, 0, 0, 0, 0);
+    }
+    let mut d = mxns - 1;
+    let neg_i = neg as i32;
+    let w_e = neg_i + if d > 0 { 1 } else { 0 } + d + 4 + e;
+    // Both arrangements answering exactly as the format.c lattice — the
+    // fixed pair riding the nsmall adjustment exactly as GNU arranges.
+    let mut fixed_rgt = rgt;
+    let mut fixed_wf = w_f;
+    if nsmall as i32 > fixed_rgt {
+        fixed_rgt = nsmall as i32;
+        fixed_wf = mxsl + fixed_rgt + if fixed_rgt != 0 { 1 } else { 0 };
+    }
+    if w_f <= w_e {
+        (fixed_wf as usize, fixed_rgt as usize, 0, fixed_wf as usize, fixed_rgt as usize)
+    } else {
+        let w = neg_i + if d > 0 { 1 } else { 0 } + d + 4 + e;
+        if d < 0 {
+            d = 0;
+        }
+        (w as usize, d as usize, e, fixed_wf as usize, fixed_rgt as usize)
+    }
 }
 
 pub fn unique_primitive(
