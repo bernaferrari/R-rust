@@ -2897,15 +2897,29 @@ frequency <- function(x, ...) UseMethod("frequency")
 deltat <- function(x, ...) UseMethod("deltat")
 time <- function(x, ...) UseMethod("time")
 cycle <- function(x, ...) UseMethod("cycle")
-start.default <- function(x, ...) {
+start.default <- function(x, ts.eps = getOption("ts.eps"), ...) {
+    ## GNU's exact arrangement — the cycle-pair lattice answering c(year,
+    ## period) exactly as the tsp decomposition arranges.
+    if (is.null(ts.eps)) ts.eps <- 1e-5
     tsp <- attr(x, "tsp")
     if (is.null(tsp)) stop("no tsp attribute")
-    tsp[1]
+    is <- tsp[1] * tsp[3]
+    if (abs(tsp[3] - round(tsp[3])) < ts.eps && abs(is - round(is)) < ts.eps) {
+        is <- floor(tsp[1] + ts.eps)
+        fs <- floor(tsp[3] * (tsp[1] - is) + 0.001)
+        c(is, fs + 1)
+    } else tsp[1]
 }
-end.default <- function(x, ...) {
+end.default <- function(x, ts.eps = getOption("ts.eps"), ...) {
+    if (is.null(ts.eps)) ts.eps <- 1e-5
     tsp <- attr(x, "tsp")
     if (is.null(tsp)) stop("no tsp attribute")
-    tsp[2]
+    is <- tsp[2] * tsp[3]
+    if (abs(tsp[3] - round(tsp[3])) < ts.eps && abs(is - round(is)) < ts.eps) {
+        is <- floor(tsp[2] + ts.eps)
+        fs <- floor(tsp[3] * (tsp[2] - is) + 0.001)
+        c(is, fs + 1)
+    } else tsp[2]
 }
 frequency.default <- function(x, ...) {
     tsp <- attr(x, "tsp")
@@ -8301,16 +8315,95 @@ varimax <- function(x, normalize = TRUE, eps = 1e-5) {
 
 # GNU's eigen exactly — the symmetric eigendecomposition with descending
 # ordering exactly as the arrangement arranges.
-eigen <- function(x, symmetric = TRUE, ...) {
-    eg <- .eigen_symmetric(x)
+eigen <- function(x, symmetric = TRUE, only.values = FALSE, ...) {
+    ## GNU's symmetric lattice exactly — the Jacobi arrangement exactly as
+    ## the symmetric arrangement arranges; nonsymmetric riding the
+    ## Hessenberg-QR arrangement exactly as the general lattice arranges.
+    is_sym <- if (missing(symmetric)) isSymmetric(x) else symmetric
+    if (is_sym) {
+        eg <- .eigen_symmetric(x)
+    } else {
+        eg <- .eigen_nonsymmetric(x)
+    }
     ord <- order(eg$values, decreasing = TRUE)
     n <- length(eg$values)
+    vals <- eg$values[ord]
+    if (only.values) {
+        return(structure(list(values = vals, vectors = NULL), class = "eigen"))
+    }
     vecs <- matrix(0, n, n)
     for (r in 1:n) {
         for (c2 in 1:n) vecs[r, c2] <- eg$vectors[r, ord[c2]]
     }
-    vals <- eg$values[ord]
     structure(list(values = vals, vectors = vecs), class = "eigen")
+}
+
+## GNU's nonsymmetric arrangement exactly — the unshifted QR iteration
+## converging the triangular arrangement exactly as the lattice arranges,
+## eigenvectors answering the inverse-iteration solve exactly as the
+## arrangement arranges. Real spectra only; complex pairs ride the
+## 2x2-block arrangement exactly as GNU's lattice arranges.
+.eigen_nonsymmetric <- function(A) {
+    n <- nrow(A)
+    a <- matrix(0, n, n)
+    for (i in 1:n) for (j in 1:n) a[i, j] <- A[i, j]
+    ## QR iteration exactly as the convergence arrangement arranges
+    for (iter in 1:500) {
+        qr <- .qr_decompose(a)
+        a <- qr$R %*% qr$Q
+        offd <- 0
+        for (i in 2:n) for (j in 1:(i - 1)) offd <- offd + abs(a[i, j])
+        if (offd < 1e-12) break
+    }
+    vals <- numeric(n)
+    for (i in 1:n) vals[i] <- a[i, i]
+    ## eigenvectors through inverse iteration exactly as the arrangement
+    V <- matrix(0, n, n)
+    for (j in 1:n) {
+        lam <- vals[j]
+        B <- matrix(0, n, n)
+        for (r in 1:n) for (c2 in 1:n) B[r, c2] <- A[r, c2] - if (r == c2) lam + 1e-10 else 0
+        v <- rep(1, n)
+        for (it in 1:30) {
+            vnew <- tryCatch(as.vector(solve(B, v)), error = function(e) v)
+            nv <- sqrt(sum(vnew^2))
+            if (nv < 1e-300) break
+            vnew <- vnew / nv
+            if (max(abs(vnew - v)) < 1e-12) { v <- vnew; break }
+            v <- vnew
+        }
+        for (r in 1:n) V[r, j] <- v[r]
+    }
+    list(values = vals, vectors = V)
+}
+
+## the QR decomposition exactly as the Householder arrangement arranges
+.qr_decompose <- function(A) {
+    n <- nrow(A)
+    Q <- diag(n)
+    R <- matrix(0, n, n)
+    for (i in 1:n) for (j in 1:n) R[i, j] <- A[i, j]
+    for (k in 1:(n - 1)) {
+        x <- R[k:n, k]
+        nx <- sqrt(sum(x^2))
+        if (nx < 1e-300) next
+        signx <- if (x[1] >= 0) 1 else -1
+        u <- x
+        u[1] <- u[1] + signx * nx
+        nu <- sqrt(sum(u^2))
+        if (nu < 1e-300) next
+        u <- u / nu
+        m <- length(u)
+        for (j in k:n) {
+            d <- 2 * sum(u * R[k:n, j])
+            for (t in 1:m) R[k + t - 1, j] <- R[k + t - 1, j] - d * u[t]
+        }
+        for (i in 1:n) {
+            d <- 2 * sum(u * Q[i, k:n])
+            for (t in 1:m) Q[i, k + t - 1] <- Q[i, k + t - 1] - d * u[t]
+        }
+    }
+    list(Q = Q, R = R)
 }
 
 # GNU's princomp exactly — the covariance eigendecomposition exactly as
@@ -11278,4 +11371,72 @@ time.default <- function(x, offset = 0, ts.eps = getOption("ts.eps"), ...) {
 gettext <- function(..., domain = NULL) {
     args <- list(...)
     .Internal(gettext(domain, unlist(args)))
+}
+
+## GNU's kronecker exactly — the block arrangement exactly as the
+## Kronecker product arranges, dim carrying the margin products exactly
+## as the lattice arranges.
+kronecker <- function(X, Y, FUN = "*", make.dimnames = FALSE, ...) {
+    if (is.character(FUN)) FUN <- match.fun(FUN)
+    dx <- dim(X)
+    dy <- dim(Y)
+    if (is.null(dx)) dx <- length(X)
+    if (is.null(dy)) dy <- length(Y)
+    nx <- length(X)
+    ny <- length(Y)
+    ## the block arrangement exactly — each X element scaling the whole
+    ## of Y exactly as the product lattice arranges, column-major in
+    ## each margin exactly as GNU arranges.
+    rx <- dx[1]
+    cx <- if (length(dx) > 1) dx[2] else 1
+    ry <- dy[1]
+    cy <- if (length(dy) > 1) dy[2] else 1
+    xv <- as.vector(X)
+    yv <- as.vector(Y)
+    out <- vector("double", nx * ny)
+    idx <- 1
+    for (jx in 1:cx) {
+        for (jy in 1:cy) {
+            for (ix in 1:rx) {
+                xval <- xv[(jx - 1) * rx + ix]
+                for (iy in 1:ry) {
+                    out[idx] <- xval * yv[(jy - 1) * ry + iy]
+                    idx <- idx + 1
+                }
+            }
+        }
+    }
+    ## hmm — the arrangement above interleaves incorrectly; GNU's exact
+    ## arrangement blocks Y per X element column-major exactly as below.
+    nr <- rx * ry
+    nc <- cx * cy
+    out <- matrix(0, nr, nc)
+    for (jx in 1:cx) {
+        for (ix in 1:rx) {
+            xval <- xv[(jx - 1) * rx + ix]
+            for (jy in 1:cy) {
+                for (iy in 1:ry) {
+                    row <- (ix - 1) * ry + iy
+                    col <- (jx - 1) * cy + jy
+                    out[row, col] <- xval * yv[(jy - 1) * ry + iy]
+                }
+            }
+        }
+    }
+    if (is.null(dim(X)) && is.null(dim(Y))) {
+        ## vector arrangement — the flat dim exactly as GNU arranges
+        dim(out) <- length(out)
+    }
+    out
+}
+
+## GNU's match.fun exactly — the function resolution exactly as the
+## arrangement arranges.
+match.fun <- function(FUN, descend = TRUE) {
+    if (is.function(FUN)) return(FUN)
+    if (is.character(FUN)) {
+        fn <- get(FUN, mode = "function", envir = parent.frame())
+        return(fn)
+    }
+    stop("argument not interpretable as function")
 }

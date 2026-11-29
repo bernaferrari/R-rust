@@ -17769,7 +17769,7 @@ pub fn get_primitive(
             if let Some(mode) = mode_filter.as_deref() {
                 if mode != "any" {
                     let actual = match heap.object(value) {
-                        Some(RObject::Closure { .. }) => "function",
+                        Some(RObject::Closure { .. }) | Some(RObject::Primitive(_)) => "function",
                         Some(RObject::String(_)) => "character",
                         Some(RObject::Real(_)) | Some(RObject::Integer(_)) => "numeric",
                         Some(RObject::Logical(_)) => "logical",
@@ -24531,15 +24531,21 @@ pub fn seq_int_primitive(
     if by == 0.0 {
         return Err(EvalError::TypeError("'by' must be non-zero").into());
     }
-    // the length.out arrangement exactly as GNU's seq.int — the count
-    // drives the sequence as from + (0:(n-1))*by, ignoring any `to`
+    // GNU's length.out arrangement exactly — `to` present without `by`
+    // interpolates the inclusive endpoints exactly as seq arranges; `by`
+    // given or `to` absent steps from `from` exactly as the count arranges.
     let length_out = bound[3].and_then(|v| first_real(heap, v).ok());
     if let Some(nlen) = length_out {
         let n = nlen.max(0.0) as usize;
-        let out: Vec<f64> = (0..n).map(|i| start + i as f64 * by).collect();
+        let effective_by = if bound[2].is_none() && bound[1].is_some() && n > 1 {
+            (end - start) / (n - 1) as f64
+        } else {
+            by
+        };
+        let out: Vec<f64> = (0..n).map(|i| start + i as f64 * effective_by).collect();
         let all_whole = out.iter().all(|v| v.fract() == 0.0 && v.abs() < 2_147_483_000.0)
             && start.fract() == 0.0
-            && by.fract() == 0.0;
+            && effective_by.fract() == 0.0;
         if all_whole && !out.is_empty() {
             let ints: Vec<i32> = out.iter().map(|v| *v as i32).collect();
             return Ok(heap.alloc(RObject::Integer(ints)));
@@ -26714,41 +26720,137 @@ pub fn abbreviate_primitive(
         .map(|v| reals_of_value(heap, v).map(|r| r.first().copied().unwrap_or(4.0) as usize).unwrap_or(4))
         .unwrap_or(4);
     let names = string_vec(heap, interner, input);
-    let out: Vec<r_core::intern::InternedStr> = names.iter().map(|name| {
+    // GNU's stripchars exactly as character.c arranges — spaces recorded
+    // for removal first, then lowercase vowels at word ends, then vowels
+    // not word-initial, then lowercase letters in the same arrangement,
+    // then brute force — every pass scanning right-to-left with the
+    // length check counting pending spaces exactly as the C arranges.
+    let stripchars = |name: &str, minlen: usize| -> String {
         let mut chars: Vec<char> = name.chars().collect();
-        if chars.len() <= minlength {
-            return interner.intern_string(name);
-        }
-        // Pass order exactly as GNU: punctuation/spaces, vowels,
-        // consonants — each scanning right-to-left one removal at a
-        // time until the length target.
-        let classes: &[fn(char) -> bool] = &[
-            |c: char| !c.is_alphanumeric(),
-            |c: char| matches!(c, 'a' | 'e' | 'i' | 'o' | 'u'),
-            |c: char| c.is_ascii_lowercase() && !matches!(c, 'a' | 'e' | 'i' | 'o' | 'u'),
-            |c: char| c.is_ascii_uppercase(),
-            |c: char| c.is_ascii_digit(),
-        ];
-        for class in classes {
-            while chars.len() > minlength {
-                let position = (1..chars.len()).rev().find(|&i| class(chars[i]));
-                match position {
-                    Some(i) => { chars.remove(i); }
-                    None => break,
+        let is_space = |c: char| c.is_whitespace();
+        let lc_vowel = |c: char| matches!(c, 'a' | 'e' | 'i' | 'o' | 'u');
+        if chars.len() < minlen {
+            // short already — the donesc space arrangement still applies below
+        } else {
+            // Record spaces: trailing spaces truncate, internal count as
+            // pending removal exactly as the nspace arrangement arranges.
+            let mut nspace = 0usize;
+            let mut j = 1usize;
+            if chars.len() > 1 {
+                let mut i = chars.len() - 1;
+                loop {
+                    if is_space(chars[i]) {
+                        if j != 0 {
+                            chars.remove(i);
+                        } else {
+                            nspace += 1;
+                        }
+                    } else {
+                        j = 0;
+                    }
+                    if chars.len().saturating_sub(nspace) <= minlen {
+                        break;
+                    }
+                    if i <= 1 {
+                        break;
+                    }
+                    i -= 1;
                 }
             }
-            if chars.len() <= minlength { break; }
+            let first_char = |chars: &Vec<char>, i: usize| i > 0 && is_space(chars[i - 1]);
+            let last_char = |chars: &Vec<char>, i: usize| {
+                !(i > 0 && is_space(chars[i - 1]))
+                    && (i + 1 >= chars.len() || is_space(chars[i + 1]))
+            };
+            if chars.len().saturating_sub(nspace) > minlen {
+                let passes: Vec<Box<dyn Fn(&Vec<char>, usize) -> bool>> = vec![
+                    Box::new(|c: &Vec<char>, i: usize| lc_vowel(c[i]) && last_char(c, i)),
+                    Box::new(|c: &Vec<char>, i: usize| lc_vowel(c[i]) && !first_char(c, i)),
+                    Box::new(|c: &Vec<char>, i: usize| c[i].is_ascii_lowercase() && last_char(c, i)),
+                    Box::new(|c: &Vec<char>, i: usize| c[i].is_ascii_lowercase() && !first_char(c, i)),
+                    Box::new(|c: &Vec<char>, i: usize| !first_char(c, i) && !is_space(c[i])),
+                ];
+                for pred in &passes {
+                    if chars.len().saturating_sub(nspace) <= minlen {
+                        break;
+                    }
+                    if chars.len() > 1 {
+                        let mut i = chars.len() - 1;
+                        while i >= 1 {
+                            if i < chars.len() && pred(&chars, i) {
+                                chars.remove(i);
+                            }
+                            if chars.len().saturating_sub(nspace) <= minlen {
+                                break;
+                            }
+                            i -= 1;
+                        }
+                    }
+                }
+            }
         }
-        let shortened: String = chars.iter().collect();
-        interner.intern_string(&shortened)
+        // donesc — internal spaces drop when still over length exactly as
+        // the C arrangement arranges.
+        if chars.len() > minlen && chars.len() > 1 {
+            let mut i = chars.len() - 1;
+            while i >= 1 {
+                if i < chars.len() && is_space(chars[i]) {
+                    chars.remove(i);
+                }
+                if i == 0 {
+                    break;
+                }
+                i -= 1;
+            }
+        }
+        chars.iter().collect()
+    };
+    // GNU's wrapper lattice exactly — duplicates removed before stripping,
+    // uniqueness expanding minlength exactly as the repeat arrangement
+    // arranges.
+    let mut seen: Vec<&str> = Vec::new();
+    let mut unique_idx: Vec<usize> = Vec::new();
+    let mut dup_map: Vec<usize> = Vec::new();
+    for name in names.iter() {
+        if let Some(pos) = seen.iter().position(|s| *s == name.as_str()) {
+            dup_map.push(pos);
+        } else {
+            seen.push(name.as_str());
+            unique_idx.push(seen.len() - 1);
+            dup_map.push(seen.len() - 1);
+        }
+    }
+    let mut work_minlen = minlength;
+    let mut stripped: Vec<String> = seen.iter().map(|n| stripchars(n, work_minlen)).collect();
+    // uniqueness expansion exactly as GNU's repeat arrangement arranges
+    for _ in 0..64 {
+        let mut counts: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+        for st in stripped.iter() {
+            *counts.entry(st.as_str()).or_insert(0) += 1;
+        }
+        if counts.values().all(|&c| c <= 1) {
+            break;
+        }
+        work_minlen += 1;
+        stripped = seen.iter().enumerate().map(|(i, n)| {
+            if counts.get(stripped[i].as_str()).copied().unwrap_or(1) > 1 {
+                stripchars(n, work_minlen)
+            } else {
+                stripped[i].clone()
+            }
+        }).collect();
+    }
+    let out: Vec<r_core::intern::InternedStr> = dup_map.iter().map(|&di| {
+        interner.intern_string(&stripped[di])
     }).collect();
     let result = heap.alloc(RObject::String(out));
-    // GNU names the result after the input exactly as the named=TRUE
-    // default.
-    if let Some(nm) = get_attrib(heap, interner, input, "names") {
-        return copy_with_attrib(heap, interner, result, "names", nm).map_err(RSignal::from);
+    // GNU's named arrangement exactly — the result named after the input
+    // values themselves exactly as the named=TRUE default arranges.
+    {
+        let names_interned: Vec<r_core::intern::InternedStr> = names.iter().map(|n| interner.intern_string(n)).collect();
+        let names_obj = heap.alloc(RObject::String(names_interned));
+        return copy_with_attrib(heap, interner, result, "names", names_obj).map_err(RSignal::from);
     }
-    Ok(result)
 }
 
 /// formatC(x, digits, width, format, flag) — GNU's numeric formatting
