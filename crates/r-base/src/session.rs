@@ -655,6 +655,16 @@ fn register_baked_packages(heap: &mut Heap, interner: &mut SymbolInterner, base:
     heap.package_registry.insert("base".to_string(), base);
     let datasets = env::new_environment(heap, base);
     name_environment(heap, interner, datasets, "package:datasets");
+    // GNU's lazydata arrangement exactly — every pinned dataset binds in
+    // the namespace exactly as the lazy-load database arranges, the
+    // materialization eager here where the decode is cheap and the
+    // namespace lookup lattice uniform.
+    for (object, _, _) in crate::datasets::OBJECTS {
+        if let Some(value) = crate::datasets::load_dataset(heap, interner, object, datasets) {
+            let sym = interner.intern_symbol(object);
+            let _ = env::define(heap, datasets, sym, value);
+        }
+    }
     heap.package_registry.insert("datasets".to_string(), datasets);
 }
 

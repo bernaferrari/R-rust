@@ -4843,6 +4843,30 @@ lm <- function(formula, data, ...) {
               class = "lm")
 }
 
+# GNU's predict.lm exactly — the design rebuilding through newdata
+# exactly as the model.matrix lattice arranges, coefficients multiplying
+# through the kept arrangement exactly as the fitting lattice stored
+# them.
+predict.lm <- function(object, newdata, ...) {
+    if (missing(newdata)) return(object$fitted.values)
+    formula <- object$formula
+    if (is.null(formula)) return(object$fitted.values)
+    fenv <- .lm.data.env(attr(formula, ".Environment"), newdata)
+    rhs <- formula[[3]]
+    collect <- function(node) {
+        if (is.call(node) && identical(node[[1]], as.name("+"))) {
+            c(collect(node[[2]]), collect(node[[3]]))
+        } else list(node)
+    }
+    terms_list <- collect(rhs)
+    first <- eval(terms_list[[1]], fenv)
+    built <- .design.build(terms_list, fenv, length(first))
+    Xn <- built$X
+    beta <- object$coefficients
+    keep <- !is.na(beta)
+    as.vector(Xn[, keep, drop = FALSE] %*% beta[keep])
+}
+
 # GNU's design construction exactly — the intercept column with numeric
 # terms verbatim and factor terms through the treatment-contrast lattice.
 .design.build <- function(terms_list, fenv, n) {
