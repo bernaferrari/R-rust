@@ -121,19 +121,17 @@ encodeString <- function(x, width = 0, quote = "", na.encode = TRUE,
             out[i] <- if (nzchar(quote)) paste0(quote, body, quote) else body
         }
     }
-    ## GNU's width lattice exactly — elements padding through the justify
-    ## arrangement exactly as format arranges.
-    ## GNU's width arrangement exactly — the maximum riding the encoded
-    ## elements exactly as the lattice arranges, missing elements never
-    ## contributing exactly as the arrangement arranges.
+    ## width is a minimum field width: NA selects the maximum encoded
+    ## width, width = 0 never justifies.
     w <- width
-    for (nc in nchar(out)) {
-        if (!is.na(nc) && nc > w) w <- nc
+    if (is.na(w)) {
+        w <- 0L
+        for (nc in nchar(out, type = "width")) if (!is.na(nc) && nc > w) w <- nc
     }
     if (justify != "none" && w > 0) {
         for (i in seq_along(out)) {
             if (is.na(out[i])) next
-            pad <- w - nchar(out[i])
+            pad <- w - nchar(out[i], type = "width")
             if (pad > 0) {
                 out[i] <- switch(justify,
                     right = paste0(strrep(" ", pad), out[i]),
@@ -3899,6 +3897,33 @@ acf <- function(x, lag.max = 1, plot = FALSE, na.action = NULL, ...) {
     structure(list(acf = vals, lag = 0:lag.max, n.used = n), class = "acf")
 }
 
+ccf <- function(x, y, lag.max = NULL, type = c("correlation", "covariance"),
+                plot = TRUE, na.action = na.fail, ...) {
+    type <- match.arg(type)
+    if (is.matrix(x) || is.matrix(y)) stop("univariate time series only")
+    data <- na.action(ts.intersect(as.ts(x), as.ts(y)))
+    n <- nrow(data)
+    if (is.null(lag.max)) lag.max <- floor(10 * log10(n / 2))
+    lag.max <- min(as.integer(lag.max), n - 1L)
+    if (lag.max < 0) stop("'lag.max' must be at least 0")
+    x0 <- data[, 1L] - mean(data[, 1L])
+    y0 <- data[, 2L] - mean(data[, 2L])
+    denom <- if (type == "correlation") sqrt(sum(x0^2) * sum(y0^2)) else n
+    lags <- (-lag.max):lag.max
+    values <- numeric(length(lags))
+    for (i in seq_along(lags)) {
+        k <- lags[i]
+        ix <- seq_len(n - abs(k))
+        values[i] <- sum(x0[ix + max(0, k)] * y0[ix + max(0, -k)]) / denom
+    }
+    shape <- c(length(lags), 1L, 1L)
+    series <- paste(deparse(substitute(x)), "&", deparse(substitute(y)))
+    result <- structure(list(acf = array(values, shape), type = type, n.used = n,
+                             lag = array(lags / frequency(data), shape),
+                             series = "X", snames = series), class = "acf")
+    if (plot) { plot(result, ...); invisible(result) } else result
+}
+
 # GNU's Box.test exactly — the portmanteau statistic over acf values.
 Box.test <- function(x, lag = 1, type = c("Box-Pierce", "Ljung-Box"), fitdf = 0) {
     type <- match.arg(type, c("Box-Pierce", "Ljung-Box"))
@@ -5379,9 +5404,9 @@ ar <- function(x, aic = TRUE, order.max = NULL, demean = TRUE, ...) {
     arcoef <- if (order > 0) coefs[order, 1:order] else numeric()
     var.pred <- var.pred[order + 1]
     var.pred <- var.pred * n.obs / (n.obs - (order + 1))
-    list(order = order, ar = arcoef, var.pred = var.pred, x.mean = xm,
+    structure(list(order = order, ar = arcoef, var.pred = var.pred, x.mean = xm,
          aic = xaic, n.used = n.used, n.obs = n.obs, order.max = order.max,
-         frequency = xfreq, method = "Yule-Walker", series = "x")
+         frequency = xfreq, method = "Yule-Walker", series = "x"), class = "ar")
 }
 
 # GNU's spec.ar exactly — the AR spectrum over the frequency lattice.
@@ -5542,6 +5567,27 @@ read.ftable <- function(file, ...) {
 as.hclust <- function(x, ...) UseMethod("as.hclust")
 as.hclust.default <- function(x, ...) {
     if (inherits(x, "hclust")) x else stop("no as.hclust method for this class")
+}
+
+cophenetic <- function(x) UseMethod("cophenetic")
+cophenetic.default <- function(x) {
+    x <- as.hclust(x)
+    n <- length(x$order)
+    members <- vector("list", n - 1L)
+    out <- matrix(0, n, n)
+    for (i in seq_len(n - 1L)) {
+        a <- x$merge[i, 1L]
+        b <- x$merge[i, 2L]
+        left <- if (a < 0L) -a else members[[a]]
+        right <- if (b < 0L) -b else members[[b]]
+        members[[i]] <- c(left, right)
+        for (j in left) for (k in right) {
+            out[j, k] <- x$height[i]
+            out[k, j] <- x$height[i]
+        }
+    }
+    rownames(out) <- x$labels
+    as.dist(out)
 }
 
 
@@ -7014,6 +7060,14 @@ read.delim <- function(file, header = TRUE, sep = "\t", ...) {
 
 # GNU's glm exactly for the gaussian family — the iteratively-reweighted
 # solve collapses to the least-squares arrangement in one step.
+glm.control <- function(epsilon = 1e-8, maxit = 25, trace = FALSE) {
+    if (!is.numeric(epsilon) || epsilon <= 0)
+        stop("value of 'epsilon' must be > 0")
+    if (!is.numeric(maxit) || maxit <= 0)
+        stop("maximum number of iterations must be > 0")
+    list(epsilon = epsilon, maxit = maxit, trace = trace)
+}
+
 glm <- function(formula, family = gaussian, data, weights, subset, na.action, ...) {
     fam <- if (is.function(family)) family() else family
     fname <- if (is.list(fam) && !is.null(fam$family)) fam$family else "gaussian"
@@ -8346,11 +8400,16 @@ as.dist <- function(m, ...) {
     if (inherits(m, "dist")) return(m)
     n <- nrow(m)
     out <- numeric(0)
-    for (j in 1:(n - 1)) {
-        for (i in (j + 1):n) {
-            out <- c(out, m[i, j])
+    if (n >= 2L) {
+        for (j in 1:(n - 1)) {
+            for (i in (j + 1):n) {
+                out <- c(out, m[i, j])
+            }
         }
     }
+    nm <- rownames(m)
+    if (is.null(nm)) nm <- colnames(m)
+    if (!is.null(nm)) attr(out, "Labels") <- nm
     attr(out, "Size") <- n
     class(out) <- "dist"
     out
@@ -8901,6 +8960,18 @@ scale <- function(x, center = TRUE, scale = TRUE) {
         for (i in 1:nr) out[i, j] <- (x[i, j] - ctr) / sdv
     }
     out
+}
+
+
+makepredictcall <- function(var, call) UseMethod("makepredictcall")
+makepredictcall.default <- function(var, call) {
+    if (is.call(call) && identical(call[[1L]], as.name("scale"))) {
+        args <- as.list(call)
+        if (!is.null(z <- attr(var, "scaled:center"))) args$center <- z
+        if (!is.null(z <- attr(var, "scaled:scale"))) args$scale <- z
+        call <- as.call(args)
+    }
+    call
 }
 
 
@@ -11122,6 +11193,17 @@ expand.model.frame <- function(model, extras, ...) {
 # arrangement arranges.
 model.matrix.lm <- function(object, ...) model.matrix(object$formula)
 
+.vcov.aliased <- function(aliased, vc, complete = TRUE) {
+    p <- length(aliased)
+    if (!complete || NROW(vc) >= p || !any(aliased)) return(vc)
+    cn <- names(aliased)
+    out <- matrix(NA_real_, p, p, dimnames = list(cn, cn))
+    j <- which(!aliased)
+    for (a in seq_along(j))
+        for (b in seq_along(j)) out[j[a], j[b]] <- vc[a, b]
+    out
+}
+
 # GNU's vcov exactly — the scaled crossproduct inverse exactly as the
 # arrangement arranges.
 vcov <- function(object, ...) UseMethod("vcov")
@@ -11214,17 +11296,13 @@ kernel <- function(coef, m = 2, r = coef, name = "unknown", ...) {
     structure(list(coef = coef, m = m, r = r, name = name), class = "tskernel")
 }
 df.kernel <- function(k) {
-    acc <- 0
-    for (v in k$coef) acc <- acc + v^2
-    2 / acc
+    i <- (-k$m):k$m
+    2 / sum(k$coef[abs(i) + 1L]^2)
 }
+
 bandwidth.kernel <- function(k) {
-    m <- k$m
-    acc <- 0
-    for (i in (-m):m) {
-        acc <- acc + (1 / 12 + i^2) * k$coef[m + 1 + i]
-    }
-    sqrt(acc)
+    i <- (-k$m):k$m
+    sqrt(sum((1/12 + i^2) * k$coef[abs(i) + 1L]))
 }
 
 # GNU's qsmirnov exactly — the bisection inversion exactly as the

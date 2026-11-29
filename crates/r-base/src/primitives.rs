@@ -9922,6 +9922,10 @@ pub fn for_form(
     let seq = eval(heap, interner, parts[1], caller_env)?;
     let seq = force_if_promise(heap, interner, seq)?;
     let elements = sequence_elements(heap, seq)?;
+    if elements.is_empty() {
+        r_core::env::define(heap, caller_env, sym, ValueId::NIL)
+            .map_err(|_| RSignal::Error(EvalError::UnsupportedForm("for define")))?;
+    }
     for element in elements {
         r_core::env::define(heap, caller_env, sym, element)
             .map_err(|_| RSignal::Error(EvalError::UnsupportedForm("for define")))?;
