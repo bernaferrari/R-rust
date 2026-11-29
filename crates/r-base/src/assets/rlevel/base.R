@@ -9484,6 +9484,7 @@ validUTF8 <- function(x) {
     # the validation arrangement — ASCII passes exactly as the byte
     # lattice arranges
     vapply(x, function(s) {
+        if (is.na(s)) return(TRUE)
         bytes <- charToRaw(s)
         i <- 1
         ok <- TRUE
@@ -11246,3 +11247,35 @@ C <- function(object, contr, how.many, ...) {
 ## GNU's default contrasts option exactly — the named unordered/ordered
 ## arrangement exactly as the options lattice arranges.
 options(contrasts = c(unordered = "contr.treatment", ordered = "contr.poly"))
+
+## GNU's cycle/time lattice exactly — the tsp arrangement exactly as stats arranges.
+cycle.default <- function(x, ...) {
+    xtsp <- attr(x, "tsp")
+    n <- length(x)
+    freq <- xtsp[3]
+    start <- xtsp[1]
+    fract <- round((start - floor(start)) * freq)
+    cyc <- ((seq_len(n) - 1 + fract) %% freq) + 1
+    tsp(cyc) <- xtsp
+    class(cyc) <- "ts"
+    cyc
+}
+time.default <- function(x, offset = 0, ts.eps = getOption("ts.eps"), ...) {
+    xtsp <- attr(x, "tsp")
+    y <- seq.int(xtsp[1], xtsp[2], length.out = NROW(x)) + offset / xtsp[3]
+    if (!is.null(ts.eps) && ts.eps > 0) {
+        iy <- round(y)
+        nearI <- abs(iy - y) < ts.eps
+        y[nearI] <- iy[nearI]
+    }
+    tsp(y) <- xtsp
+    class(y) <- "ts"
+    y
+}
+
+## GNU's gettext wrapper exactly — the user-facing variadic arrangement
+## riding the .Internal primitive exactly as base arranges.
+gettext <- function(..., domain = NULL) {
+    args <- list(...)
+    .Internal(gettext(domain, unlist(args)))
+}

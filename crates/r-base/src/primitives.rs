@@ -6095,10 +6095,17 @@ pub fn call_primitive_inner(
         }
         NA_OMIT | NA_EXCLUDE => na_action_primitive(heap, interner, id.0, args, caller_env),
         GETTEXT => {
-            // Identity translation — the C locale never translates.
+            // Identity translation exactly — the .Internal arrangement
+            // answering (domain, msg) exactly as GNU's primitive arranges,
+            // the user-facing wrapper living in base.R.
             let operands = eval_args(heap, interner, args, caller_env, 2)?;
-            let text = string_operand(heap, interner, operands[1]).unwrap_or_default();
-            Ok(heap.alloc(RObject::String(vec![interner.intern_string(&text)])))
+            match heap.object(operands[1]).cloned() {
+                Some(RObject::String(vals)) => Ok(heap.alloc(RObject::String(vals))),
+                _ => {
+                    let text = string_operand(heap, interner, operands[1]).unwrap_or_default();
+                    Ok(heap.alloc(RObject::String(vec![interner.intern_string(&text)])))
+                }
+            }
         }
         NGETTEXT => {
             let operands = eval_args(heap, interner, args, caller_env, 3)?;
