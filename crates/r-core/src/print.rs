@@ -1043,14 +1043,16 @@ pub fn format_value(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> S
             out.push_str("[1]");
             if matches!(object, RObject::String(_)) {
                 // GNU character vectors column-align LEFT-justified to the
-                // uniform width — the padding trails each element, the
-                // line itself keeping the final blank exactly as
-                // printvector.c emits it.
+                // uniform width — the padding trailing every element but
+                // the line's last exactly as printvector.c emits it, the
+                // final element never inflating the line end.
                 let uniform = elements.iter().map(|e| e.len()).max().unwrap_or(0);
-                for element in &elements {
+                for (index, element) in elements.iter().enumerate() {
                     out.push(' ');
                     out.push_str(element);
-                    out.push_str(&" ".repeat(uniform.saturating_sub(element.len())));
+                    if index + 1 < elements.len() {
+                        out.push_str(&" ".repeat(uniform.saturating_sub(element.len())));
+                    }
                 }
             } else {
                 for element in &elements {

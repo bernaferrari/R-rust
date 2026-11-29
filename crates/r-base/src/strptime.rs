@@ -385,6 +385,31 @@ pub fn reconcile(raw: &Raw) -> Broken {
         }
     }
 
+    // GNU's current-date fill exactly as glibc's untouched-fields
+    // arrangement composes — a parse carrying only clock components
+    // reading today's date exactly as R's strptime arranges.
+    let mut year = year;
+    let mut mon = mon;
+    let mut mday = mday;
+    let has_time = raw.hour.is_some() || raw.min.is_some() || raw.sec.is_some() || raw.hour12.is_some();
+    if year.is_none() && mon.is_none() && mday.is_none() && raw.yday.is_none()
+        && raw.week_u.is_none() && raw.week_w.is_none() && has_time {
+        // The fill reads the local zone exactly as glibc's localtime
+        // initialization arranges — the session zone lattice carrying
+        // the offset exactly as R's tzset arranges.
+        let zone = session_zone();
+        let offset = tz_offset_seconds(&zone) as i64;
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0);
+        let days = (now + offset).div_euclid(86400);
+        let (cy, cm, cd) = r_core::civil::civil_from_days(days);
+        year = Some(cy);
+        mon = Some(cm as i64);
+        mday = Some(cd as i64);
+    }
+
     let has_date = year.is_some() && mon.is_some() && mday.is_some();
 
     // Hour reconciliation: %I with %p exactly as glibc arranges — 12 AM
@@ -470,6 +495,94 @@ pub fn reconcile(raw: &Raw) -> Broken {
 /// UTC and its spellings reading zero exactly as the tz database
 /// arranges. Unknown zones read zero — the UTC fallback GNU documents
 /// for unresolvable names.
+thread_local! {
+    /// The session zone exactly as R's tzset lattice arranges — the
+    /// primitives sync it from the environment registry exactly as
+    /// Sys.setenv arranges.
+    static SESSION_ZONE: std::cell::RefCell<String> = std::cell::RefCell::new(String::new());
+}
+
+pub fn set_session_zone(zone: &str) {
+    SESSION_ZONE.with(|z| *z.borrow_mut() = zone.to_string());
+}
+
+pub fn session_zone() -> String {
+    SESSION_ZONE.with(|z| {
+        let v = z.borrow().clone();
+        if v.is_empty() {
+            std::env::var("TZ").unwrap_or_default()
+        } else {
+            v
+        }
+    })
+}
+
+/// The nth weekday of a month exactly as the civil lattice arranges —
+/// nth 1-based, weekday 0 Sunday. Used by the DST rule lattice.
+fn nth_weekday_of_month(year: i64, month: u32, weekday: i64, nth: i64) -> i64 {
+    let first = r_core::civil::days_from_civil(year, month, 1);
+    let first_wd = r_core::civil::weekday_of(first) as i64;
+    let ahead = (weekday - first_wd).rem_euclid(7);
+    first + ahead + (nth - 1) * 7
+}
+
+/// The last weekday of a month exactly as the civil lattice arranges.
+fn last_weekday_of_month(year: i64, month: u32, weekday: i64) -> i64 {
+    let next = if month == 12 {
+        r_core::civil::days_from_civil(year + 1, 1, 1)
+    } else {
+        r_core::civil::days_from_civil(year, month + 1, 1)
+    };
+    let last = next - 1;
+    let last_wd = r_core::civil::weekday_of(last) as i64;
+    last - (last_wd - weekday).rem_euclid(7)
+}
+
+/// GNU's zone offset at the instant exactly as the tz database arranges —
+/// the fixed Etc zones carrying their POSIX inversion, the named zones
+/// reading their DST rules: US zones spring forward the second Sunday of
+/// March at 07:00 UTC and fall back the first Sunday of November at
+/// 06:00 UTC exactly as the post-2007 rules arrange; Europe/Berlin reads
+/// the EU lattice — the last Sundays of March and October at 01:00 UTC.
+pub fn tz_offset_at(zone: &str, epoch: f64) -> f64 {
+    match zone {
+        "America/New_York" | "US/Eastern" | "America/Montreal" | "America/Toronto" => {
+            if !epoch.is_finite() {
+                return -18000.0;
+            }
+            let days = (epoch / 86400.0).floor() as i64;
+            let (y, _, _) = r_core::civil::civil_from_days(days);
+            let mar = nth_weekday_of_month(y, 3, 0, 2);
+            let nov = nth_weekday_of_month(y, 11, 0, 1);
+            let start = mar as f64 * 86400.0 + 7.0 * 3600.0;
+            let end = nov as f64 * 86400.0 + 6.0 * 3600.0;
+            if epoch >= start && epoch < end {
+                -14400.0
+            } else {
+                -18000.0
+            }
+        }
+        "Europe/Berlin" | "Europe/Paris" | "Europe/Rome" | "Europe/Madrid" | "Europe/Amsterdam" => {
+            if !epoch.is_finite() {
+                return 3600.0;
+            }
+            let days = (epoch / 86400.0).floor() as i64;
+            let (y, _, _) = r_core::civil::civil_from_days(days);
+            let mar = last_weekday_of_month(y, 3, 0);
+            let oct = last_weekday_of_month(y, 10, 0);
+            let start = mar as f64 * 86400.0 + 3600.0;
+            let end = oct as f64 * 86400.0 + 3600.0;
+            if epoch >= start && epoch < end {
+                7200.0
+            } else {
+                3600.0
+            }
+        }
+        "Pacific/Kiritimati" => 14.0 * 3600.0,
+        _ => tz_offset_seconds(zone),
+    }
+}
+
 pub fn tz_offset_seconds(zone: &str) -> f64 {
     match zone {
         "" | "UTC" | "GMT" | "Etc/UTC" | "Etc/GMT" | "Etc/Universal" | "Etc/Zulu" | "Zulu" | "Universal" => 0.0,

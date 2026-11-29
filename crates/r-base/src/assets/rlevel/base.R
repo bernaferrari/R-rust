@@ -1611,9 +1611,17 @@ as.character.POSIXlt <- function(x, digits = 15, ...) {
 # GNU's format.POSIXct exactly as the directive expansion composes over the
 # broken-down components.
 format.POSIXct <- function(x, format = "", tz = "", ...) {
+    # GNU's empty-format lattice exactly — the default rendering reading
+    # the ISO datetime exactly as the method arranges.
+    if (missing(format) || !any(nzchar(format))) format <- "%Y-%m-%d %H:%M:%S"
     lt <- as.POSIXlt(x, tz = tz)
     out <- character(length(lt$sec))
     for (i in seq_along(lt$sec)) {
+        # GNU's missing lattice exactly — NA components rendering NA.
+        if (is.na(lt$sec[i]) || is.na(lt$year[i])) {
+            out[i] <- NA_character_
+            next
+        }
         r <- format
         # longest directives first exactly as the substitution order arranges
         r <- gsub("%Y", sprintf("%04d", lt$year[i] + 1900), r, fixed = TRUE)
@@ -1622,6 +1630,12 @@ format.POSIXct <- function(x, format = "", tz = "", ...) {
         r <- gsub("%H", sprintf("%02d", lt$hour[i]), r, fixed = TRUE)
         r <- gsub("%M", sprintf("%02d", lt$min[i]), r, fixed = TRUE)
         r <- gsub("%S", sprintf("%02d", floor(lt$sec[i])), r, fixed = TRUE)
+        off <- lt$gmtoff[i]
+        if (is.na(off)) off <- 0
+        zsign <- if (off < 0) "-" else "+"
+        zhh <- floor(abs(off) / 3600)
+        zmm <- floor((abs(off) - zhh * 3600) / 60)
+        r <- gsub("%z", sprintf("%s%02d%02d", zsign, zhh, zmm), r, fixed = TRUE)
         out[i] <- r
     }
     out
@@ -1630,6 +1644,7 @@ format.POSIXct <- function(x, format = "", tz = "", ...) {
 # GNU's format.POSIXlt exactly — the directive expansion reading the
 # broken-down components verbatim exactly as the method arranges.
 format.POSIXlt <- function(x, format = "", tz = "", ...) {
+    if (missing(format) || !any(nzchar(format))) format <- "%Y-%m-%d %H:%M:%S"
     out <- character(length(x$sec))
     for (i in seq_along(x$sec)) {
         if (is.na(x$sec[i])) {
@@ -1643,6 +1658,14 @@ format.POSIXlt <- function(x, format = "", tz = "", ...) {
         r <- gsub("%H", sprintf("%02d", x$hour[i]), r, fixed = TRUE)
         r <- gsub("%M", sprintf("%02d", x$min[i]), r, fixed = TRUE)
         r <- gsub("%S", sprintf("%02d", floor(x$sec[i])), r, fixed = TRUE)
+        # GNU's %z exactly — the numeric offset reading sign, hours and
+        # minutes exactly as strftime arranges.
+        off <- x$gmtoff[i]
+        if (is.na(off)) off <- 0
+        zsign <- if (off < 0) "-" else "+"
+        zhh <- floor(abs(off) / 3600)
+        zmm <- floor((abs(off) - zhh * 3600) / 60)
+        r <- gsub("%z", sprintf("%s%02d%02d", zsign, zhh, zmm), r, fixed = TRUE)
         out[i] <- r
     }
     out
@@ -8094,13 +8117,21 @@ polym <- function(..., degree = 1, raw = FALSE) {
     class(vals) <- class(x)
     vals
 }
+# GNU's window exactly — the frequency-scaled extent arrangement, missing
+# bounds reading the series' own endpoints exactly as the ts lattice arranges.
 window <- function(x, start, end, ...) {
     sp <- attr(x, "tsp")
-    s0 <- sp[1]
-    si <- as.integer(start - s0) + 1
-    ei <- as.integer(end - s0) + 1
+    freq <- sp[3]
+    if (missing(start)) start <- sp[1]
+    if (missing(end)) end <- sp[2]
+    # GNU's length-two time lattice exactly — c(year, period) reading as
+    # the fractional time exactly as the ts arrangement composes it.
+    if (length(start) > 1) start <- start[1] + (start[2] - 1) / freq
+    if (length(end) > 1) end <- end[1] + (end[2] - 1) / freq
+    si <- round((start - sp[1]) * freq) + 1
+    ei <- round((end - sp[1]) * freq) + 1
     vals <- as.vector(x)[si:ei]
-    attr(vals, "tsp") <- c(start, end, sp[3])
+    attr(vals, "tsp") <- c(start, end, freq)
     class(vals) <- "ts"
     vals
 }

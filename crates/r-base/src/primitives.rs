@@ -598,6 +598,9 @@ pub fn call_primitive_inner(
                 let evaluated = eval(heap, interner, car, caller_env)?;
                 let v = force_if_promise(heap, interner, evaluated)?;
                 if let (Some(n), Some(val)) = (name, string_operand(heap, interner, v)) {
+                    if n == "TZ" {
+                        crate::strptime::set_session_zone(&val);
+                    }
                     heap.env_vars.insert(n, Some(val));
                 }
                 if cdr == ValueId::NIL {
@@ -1893,12 +1896,18 @@ pub fn call_primitive_inner(
             copy_with_attrib(heap, interner, result, "class", class_obj).map_err(RSignal::from)
         }
         SYS_DATE => {
-            // Current civil date as epoch days classed Date exactly as GNU.
+            // Current civil date as epoch days classed Date exactly as GNU
+            // — the local zone reading exactly as the TZ lattice arranges.
             let secs = web_time::SystemTime::now()
                 .duration_since(web_time::UNIX_EPOCH)
                 .map(|d| d.as_secs() as f64)
                 .unwrap_or(0.0);
-            let days = (secs / 86400.0).floor();
+            let zone = match heap.env_vars.get("TZ") {
+                Some(Some(v)) => v.clone(),
+                _ => std::env::var("TZ").unwrap_or_default(),
+            };
+            let offset = crate::strptime::tz_offset_seconds(&zone);
+            let days = ((secs + offset) / 86400.0).floor();
             let result = heap.alloc(RObject::Real(vec![days]));
             let class_obj = heap.alloc(RObject::String(vec![interner.intern_string("Date")]));
             copy_with_attrib(heap, interner, result, "class", class_obj).map_err(RSignal::from)
@@ -6166,6 +6175,28 @@ pub fn call_primitive_inner(
         }
         ARRAY => array_primitive(heap, interner, args, caller_env),
         AS_DATE => {
+            // The tz argument arrives tagged exactly as the method
+            // arranges — the zone lattice reading the conversion zone.
+            let mut tz_arg = String::new();
+            {
+                let mut cursor = args;
+                while let Some((car, cdr, tag)) = pairlist_parts(heap, cursor) {
+                    let tag_name = match heap.object(tag) {
+                        Some(RObject::Symbol { name, .. }) => Some(interner.symbol_name(*name).to_string()),
+                        _ => None,
+                    };
+                    if tag_name.as_deref() == Some("tz") {
+                        let v = eval(heap, interner, car, caller_env)?;
+                        if let Some(s) = string_operand(heap, interner, v) {
+                            tz_arg = s;
+                        }
+                    }
+                    if cdr == ValueId::NIL {
+                        break;
+                    }
+                    cursor = cdr;
+                }
+            }
             let operands = eval_args(heap, interner, args, caller_env, 1)?;
             let out: Vec<f64> = match heap.object(operands[0]) {
                 Some(RObject::String(values)) => values
@@ -6204,7 +6235,11 @@ pub fn call_primitive_inner(
                         if s.is_nan() {
                             s
                         } else {
-                            (s as i64).div_euclid(86400) as f64
+                            // GNU's zone lattice exactly — the civil date
+                            // reading in the conversion zone exactly as
+                            // as.Date.POSIXct arranges.
+                            let offset = crate::strptime::tz_offset_at(&tz_arg, s);
+                            ((s + offset) as i64).div_euclid(86400) as f64
                         }
                     })
                     .collect()
@@ -7770,17 +7805,32 @@ pub fn call_primitive_inner(
                         if let Some((_, binding)) = r_core::env::lookup(heap, caller_env, sym) {
                             let method = binding.value;
                             if matches!(heap.object(method), Some(RObject::Closure { .. })) {
-                                let mut operands: Vec<ValueId> = vec![source];
-                                for expr in &raw_fmt[1..] {
-                                    let v = eval(heap, interner, *expr, caller_env)?;
-                                    operands.push(force_if_promise(heap, interner, v)?);
+                                // The argument lattice carries the call's
+                                // tags exactly as the original pairlist
+                                // arranges — named arguments binding by
+                                // name exactly as GNU's dispatch arranges.
+                                let mut tagged: Vec<(ValueId, ValueId)> = Vec::new();
+                                let mut cursor = args;
+                                let mut first = true;
+                                while let Some((car, cdr, tag)) = pairlist_parts(heap, cursor) {
+                                    if first {
+                                        tagged.push((source, ValueId::NIL));
+                                        first = false;
+                                    } else {
+                                        let v = eval(heap, interner, car, caller_env)?;
+                                        tagged.push((force_if_promise(heap, interner, v)?, tag));
+                                    }
+                                    if cdr == ValueId::NIL {
+                                        break;
+                                    }
+                                    cursor = cdr;
                                 }
                                 let mut node = ValueId::NIL;
-                                for operand in operands.iter().rev() {
+                                for (operand, tag) in tagged.iter().rev() {
                                     node = heap.alloc(RObject::Pairlist {
                                         car: *operand,
                                         cdr: node,
-                                        tag: ValueId::NIL,
+                                        tag: *tag,
                                     });
                                 }
                                 let call = heap.alloc(RObject::Language {
@@ -17715,10 +17765,12 @@ pub fn aggregate_primitive(
                 .collect()
         })
         .collect();
-    let mut aggregated_columns: Vec<(String, Vec<f64>)> = Vec::new();
-    let mut result_is_int = true;
+    let mut aggregated_columns: Vec<(String, Vec<f64>, bool)> = Vec::new();
     for (col_name, x_col) in &x_columns {
         let mut result_values: Vec<f64> = Vec::new();
+        // GNU's type lattice exactly — integer-valued results keeping the
+        // integer type exactly as the column arrangement preserves it.
+        let mut column_is_int = true;
         for positions in &positions_by_key {
             let sub = extract_positions(heap, interner, *x_col, positions)?;
             // Apply FUN through the closure machinery — primitives and user
@@ -17727,7 +17779,7 @@ pub fn aggregate_primitive(
             match heap.object(applied) {
                 Some(RObject::Real(v)) if !v.is_empty() => {
                     result_values.push(v[0]);
-                    result_is_int = false;
+                    column_is_int = false;
                 }
                 Some(RObject::Integer(v)) if !v.is_empty() => {
                     result_values.push(v[0] as f64);
@@ -17735,7 +17787,7 @@ pub fn aggregate_primitive(
                 _ => return Err(EvalError::TypeError("aggregate FUN must return scalar numeric").into()),
             }
         }
-        aggregated_columns.push((col_name.clone(), result_values));
+        aggregated_columns.push((col_name.clone(), result_values, column_is_int));
     }
     // Assemble: group columns carry one row per unique key; the aggregated
     // column names "x" exactly as GNU's default.
@@ -17771,12 +17823,31 @@ pub fn aggregate_primitive(
             let class_vec = heap.alloc(RObject::String(vec![interner.intern_string("factor")]));
             col = copy_with_attrib(heap, interner, col, "class", class_vec).map_err(RSignal::from)?;
             columns.push(col);
-        } else {
+        } else if matches!(heap.object(group_cols[j]), Some(RObject::String(_)))
+            && get_attrib(heap, interner, group_cols[j], "class").is_none() {
             let interned: Vec<r_core::intern::InternedStr> = parts
                 .iter()
                 .map(|s| interner.intern_string(s))
                 .collect();
             columns.push(heap.alloc(RObject::String(interned)));
+        } else {
+            // GNU's typed lattice exactly — numeric and classed groupers
+            // carry their original values into the group frame exactly
+            // as aggregate's data frame method arranges, the first row
+            // of each group supplying the representative exactly as the
+            // sorted positions arrange.
+            let first_positions: Vec<usize> = positions_by_key
+                .iter()
+                .map(|pos| pos.first().copied().unwrap_or(0))
+                .collect();
+            let extracted = extract_positions(heap, interner, group_cols[j], &first_positions)?;
+            let mut col = extracted;
+            for aname in ["class", "tzone"] {
+                if let Some(avalue) = get_attrib(heap, interner, group_cols[j], aname) {
+                    col = copy_with_attrib(heap, interner, col, aname, avalue).map_err(RSignal::from)?;
+                }
+            }
+            columns.push(col);
         }
         col_names.push(
             by_names
@@ -17785,9 +17856,22 @@ pub fn aggregate_primitive(
                 .unwrap_or_else(|| format!("Group.{j}", j = j + 1)),
         );
     }
-    for (col_name, result_values) in &aggregated_columns {
-        let _ = result_is_int;
-        let result_col = heap.alloc(RObject::Real(result_values.clone()));
+    for (col_name, result_values, column_is_int) in &aggregated_columns {
+        let result_col = if *column_is_int {
+            let ints: Vec<i32> = result_values
+                .iter()
+                .map(|&v| {
+                    if v.is_nan() {
+                        r_core::object::NA_INTEGER
+                    } else {
+                        v as i32
+                    }
+                })
+                .collect();
+            heap.alloc(RObject::Integer(ints))
+        } else {
+            heap.alloc(RObject::Real(result_values.clone()))
+        };
         columns.push(result_col);
         col_names.push(col_name.clone());
     }
@@ -20949,8 +21033,8 @@ pub fn as_posixlt_primitive(
         None => String::new(),
     };
     if zone.is_empty() {
-        zone = match std::env::var("TZ") {
-            Ok(v) if !v.is_empty() => v,
+        zone = match crate::strptime::session_zone() {
+            v if !v.is_empty() => v,
             _ => "UTC".to_string(),
         };
     }
@@ -20987,16 +21071,17 @@ pub fn as_posixlt_primitive(
             Ok(posixlt_carry_names(heap, interner, assembled, operands[0]))
         }
         Some(RObject::Real(values)) => {
-            let offset = crate::strptime::tz_offset_seconds(&zone);
             // GNU's Date lattice exactly — a Date input reads its day
             // count at midnight exactly as the conversion arranges.
             let is_date = is_date_classed(heap, interner, operands[0]);
             let scale = if is_date { 86400.0 } else { 1.0 };
             let rows: Vec<crate::strptime::Broken> = values.iter().map(|&v| {
                 // The clock reading lands in the zone exactly as GNU's
-                // localtime arranges — the instant plus the zone offset
-                // reading the civil components, gmtoff carrying the offset.
+                // localtime arranges — the instant plus its DST-aware zone
+                // offset reading the civil components, gmtoff carrying the
+                // instant's own offset exactly as the tz lattice arranges.
                 let scaled = if v.is_finite() { v * scale } else { v };
+                let offset = crate::strptime::tz_offset_at(&zone, scaled);
                 let mut row = crate::strptime::broken_from_epoch(if scaled.is_finite() { scaled + offset } else { scaled });
                 row.gmtoff = offset;
                 row
@@ -21005,8 +21090,8 @@ pub fn as_posixlt_primitive(
             Ok(posixlt_carry_names(heap, interner, assembled, operands[0]))
         }
         Some(RObject::Integer(values)) => {
-            let offset = crate::strptime::tz_offset_seconds(&zone);
             let rows: Vec<crate::strptime::Broken> = values.iter().map(|&v| {
+                let offset = crate::strptime::tz_offset_at(&zone, v as f64);
                 let mut row = crate::strptime::broken_from_epoch(v as f64 + offset);
                 row.gmtoff = offset;
                 row
