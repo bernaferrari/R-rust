@@ -8474,7 +8474,29 @@ pub fn assign_form(
             Ok(r_core::env::AssignOutcome::Assigned)
             | Ok(r_core::env::AssignOutcome::ReplacedActiveBinding) => {}
             Ok(r_core::env::AssignOutcome::NoExistingBinding) => {
-                r_core::env::define(heap, ValueId::GLOBAL_ENV, sym, value)
+                // GNU's fallback exactly — the binding defining in the
+                // global environment exactly as the arrangement arranges,
+                // the .GlobalEnv indirection resolving exactly as the
+                // session bootstrap arranges.
+                let global = {
+                    let marker = interner.intern_symbol(".GlobalEnv");
+                    match r_core::env::lookup(heap, caller_env, marker) {
+                        Some((_, binding)) => binding.value,
+                        None => {
+                            // The chain terminal exactly — the deepest
+                            // environment before the empty sentinel.
+                            let mut cursor = caller_env;
+                            for _ in 0..1000 {
+                                match r_core::env::enclosure_of(heap, cursor) {
+                                    Some(next) if next != cursor && !next.is_sentinel() => cursor = next,
+                                    _ => break,
+                                }
+                            }
+                            cursor
+                        }
+                    }
+                };
+                r_core::env::define(heap, global, sym, value)
                     .map_err(|_| RSignal::Error(EvalError::UnsupportedForm("superassign define")))?;
             }
             Err(_) => {
@@ -12775,6 +12797,24 @@ pub fn extract_primitive(
         }
     }
     let operands = eval_args(heap, interner, args, caller_env, 2)?;
+    // GNU's recursive subscripting exactly — a multi-element index
+    // descending elementwise exactly as subscript.c arranges, each
+    // position extracting one level deeper exactly as x[[c(1,1)]].
+    let recursion: Vec<i64> = match heap.object(operands[1]) {
+        Some(RObject::Real(v)) if v.len() > 1 => v.iter().map(|x| *x as i64).collect(),
+        Some(RObject::Integer(v)) if v.len() > 1 => v.iter().map(|x| *x as i64).collect(),
+        _ => Vec::new(),
+    };
+    if recursion.len() > 1 {
+        let mut current = operands[0];
+        for position in recursion {
+            let one = heap.alloc(RObject::Integer(vec![position as i32]));
+            let inner = heap.alloc(RObject::Pairlist { car: one, cdr: ValueId::NIL, tag: ValueId::NIL });
+            let pair = heap.alloc(RObject::Pairlist { car: current, cdr: inner, tag: ValueId::NIL });
+            current = extract_primitive(heap, interner, pair, caller_env)?;
+        }
+        return Ok(current);
+    }
     // Character indices resolve through the names attribute exactly as
     // GNU's exact-name matching.
     let index_value = match heap.object(operands[1]) {
