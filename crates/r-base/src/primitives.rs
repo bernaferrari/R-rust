@@ -450,7 +450,24 @@ pub fn call_primitive_inner(
                     let length = vector_length(heap, value).unwrap_or(0);
                     if let Some(object) = heap.object(value) {
                         match object {
-                            RObject::Real(_) | RObject::Integer(_) | RObject::Logical(_) | RObject::String(_) | RObject::Complex(_) | RObject::Raw(_) => {
+                            RObject::Real(vals) => {
+                                // GNU's digits lattice exactly — cat's numeric
+                                // coercion reads the session digits option.
+                                let digits = heap.options
+                                    .iter()
+                                    .find(|(key, _)| key == "digits")
+                                    .and_then(|(_, value)| match heap.object(*value) {
+                                        Some(RObject::Real(v)) => v.first().copied().map(|x| x as i32),
+                                        Some(RObject::Integer(v)) => v.first().copied(),
+                                        _ => None,
+                                    })
+                                    .unwrap_or(7);
+                                let vals = vals.clone();
+                                for i in 0..length {
+                                    pieces.push(r_core::print::format_cat_real_d(vals[i], digits));
+                                }
+                            }
+                            RObject::Integer(_) | RObject::Logical(_) | RObject::String(_) | RObject::Complex(_) | RObject::Raw(_) => {
                                 for i in 0..length {
                                     pieces.push(r_core::print::format_cat_element(heap, interner, object, i));
                                 }
@@ -11169,28 +11186,53 @@ pub fn matrix_subset(
         None => return Err(EvalError::TypeError("matrix subscript requires dim").into()),
     };
     let (nrow, ncol) = dims;
-    let resolve_index = |heap: &Heap, evaluated: ValueId, extent: usize| -> Result<Vec<usize>, RSignal> {
+    // GNU's exclusion lattice exactly: negative subscripts select the
+    // complement — every position except the absolute values exactly as
+    // the vector arrangement arranges.
+    let resolve_signed = |values: Vec<i64>, extent: usize| -> Vec<usize> {
+        let any_neg = values.iter().any(|&v| v < 0 && v != r_core::object::NA_INTEGER as i64);
+        if any_neg {
+            let mut excluded = vec![false; extent];
+            for &v in &values {
+                if v < 0 && v != r_core::object::NA_INTEGER as i64 {
+                    let pos = (-v - 1) as usize;
+                    if pos < extent {
+                        excluded[pos] = true;
+                    }
+                }
+            }
+            return (0..extent).filter(|&i| !excluded[i]).collect();
+        }
+        values
+            .iter()
+            .map(|&v| {
+                if v == r_core::object::NA_INTEGER as i64 {
+                    usize::MAX
+                } else {
+                    (v - 1) as usize
+                }
+            })
+            .collect()
+    };
+    let resolve_index = move |heap: &Heap, evaluated: ValueId, extent: usize| -> Result<Vec<usize>, RSignal> {
         match heap.object(evaluated) {
-            Some(RObject::Integer(values)) => Ok(values
-                .iter()
-                .map(|v| {
-                    if *v == r_core::object::NA_INTEGER {
-                        usize::MAX
-                    } else {
-                        (*v - 1) as usize
-                    }
-                })
-                .collect()),
-            Some(RObject::Real(values)) => Ok(values
-                .iter()
-                .map(|v| {
-                    if v.is_nan() {
-                        usize::MAX
-                    } else {
-                        (*v as i32 - 1) as usize
-                    }
-                })
-                .collect()),
+            Some(RObject::Integer(values)) => Ok(resolve_signed(
+                values.iter().map(|&v| v as i64).collect(),
+                extent,
+            )),
+            Some(RObject::Real(values)) => Ok(resolve_signed(
+                values
+                    .iter()
+                    .map(|v| {
+                        if v.is_nan() {
+                            r_core::object::NA_INTEGER as i64
+                        } else {
+                            *v as i64
+                        }
+                    })
+                    .collect(),
+                extent,
+            )),
             Some(RObject::Logical(values)) => {
                 let mut positions = Vec::new();
                 for i in 0..extent {
@@ -12089,7 +12131,19 @@ pub fn math_unary(
             .collect();
         return Ok(heap.alloc(RObject::Integer(ints)));
     }
-    Ok(heap.alloc(RObject::Real(out)))
+    let result = heap.alloc(RObject::Real(out));
+    // GNU's Math.ts arrangement exactly — the group method preserves the
+    // series lattice: class and tsp ride through the transformation.
+    if let Some(tsp) = get_attrib(heap, interner, operands[0], "tsp") {
+        let mut stamped = copy_with_attrib(heap, interner, result, "tsp", tsp)
+            .map_err(RSignal::from)?;
+        if let Some(cls) = get_attrib(heap, interner, operands[0], "class") {
+            stamped = copy_with_attrib(heap, interner, stamped, "class", cls)
+                .map_err(RSignal::from)?;
+        }
+        return Ok(stamped);
+    }
+    Ok(result)
 }
 
 /// `x[[i]]` — exact extraction of a single element. Unlike `[`, extraction
@@ -31902,12 +31956,15 @@ pub fn arima_like_primitive(
     let pcov = get_reals(heap, operands[5]);
     let pn = get_reals(heap, operands[6]);
     let up = get_reals(heap, operands[7]).first().copied().unwrap_or(0.0) as usize;
-    let (ssq, sumlog, nu, resid) = crate::arima::arima_like(&y, &phi, &theta, &delta, &a, &pcov, &pn, up);
+    let (ssq, sumlog, nu, resid, a_fin, p_fin, pn_fin) = crate::arima::arima_like(&y, &phi, &theta, &delta, &a, &pcov, &pn, up);
     let ssq_o = heap.alloc(RObject::Real(vec![ssq]));
     let sumlog_o = heap.alloc(RObject::Real(vec![sumlog]));
     let nu_o = heap.alloc(RObject::Real(vec![nu]));
     let resid_o = heap.alloc(RObject::Real(resid));
-    Ok(heap.alloc(RObject::List(vec![ssq_o, sumlog_o, nu_o, resid_o])))
+    let a_o = heap.alloc(RObject::Real(a_fin));
+    let p_o = heap.alloc(RObject::Real(p_fin));
+    let pn_o = heap.alloc(RObject::Real(pn_fin));
+    Ok(heap.alloc(RObject::List(vec![ssq_o, sumlog_o, nu_o, resid_o, a_o, p_o, pn_o])))
 }
 
 /// `.getQ0(phi, theta)` — GNU's initial ARMA state covariance exactly as

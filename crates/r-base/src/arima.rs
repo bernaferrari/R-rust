@@ -246,7 +246,7 @@ pub fn arima_like(
     p_init: &[f64],
     pn_init: &[f64],
     up: usize,
-) -> (f64, f64, f64, Vec<f64>) {
+) -> (f64, f64, f64, Vec<f64>, Vec<f64>, Vec<f64>, Vec<f64>) {
     let n = y.len();
     let rd = a0.len();
     let p = phi.len();
@@ -414,7 +414,10 @@ pub fn arima_like(
             }
         }
     }
-    (ssq, sumlog, nu, resid_out)
+    // GNU's in-place mutation lattice exactly — the C arranges the final
+    // filtered state, covariance and diffuse covariance back into the
+    // model object; the pure lattice returns them for the caller to stamp.
+    (ssq, sumlog, nu, resid_out, a, pcov, pnew)
 }
 
 /// GNU's generic KalmanLike/KalmanRun exactly — the matrix-recursion

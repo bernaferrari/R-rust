@@ -4022,6 +4022,9 @@ arima <- function(x, order = c(0, 0, 0), seasonal = list(order = c(0, 0, 0), per
         }
         coef[mask] <- res$par
         trarma <- .arima_transpars(coef, arma, FALSE)
+        # GNU's prediction lattice exactly — the state-space model assembles
+        # over the final coefficients exactly as the ML branch arranges.
+        mod <- makeARIMA(trarma[[1]], trarma[[2]], Delta, kappa)
         xx <- x
         if (ncxreg > 0) xx <- xx - as.numeric(xreg %*% coef[narma + 1:ncxreg])
         val <- .arima_css(xx, arma, trarma[[1]], trarma[[2]], ncond)
@@ -4136,6 +4139,15 @@ arima <- function(x, order = c(0, 0, 0), seasonal = list(order = c(0, 0, 0), per
         value <- 2 * n.used * res$value + n.used + n.used * log(2 * pi)
         aic <- if (method != "CSS") value + 2 * sum(mask) + 2 else NA
     }
+    # GNU's arimaSS arrangement exactly — the final filtering pass advances
+    # the state lattice to the series end exactly as the C mutation stamps
+    # the model for the prediction lattice.
+    ss <- .arima_like(xx, mod$phi, mod$theta, mod$Delta, mod$a,
+                      as.numeric(mod$P), as.numeric(mod$Pn), 0)
+    rd <- length(ss[[5]])
+    mod$a <- ss[[5]]
+    mod$P <- matrix(ss[[6]], rd, rd)
+    mod$Pn <- matrix(ss[[7]], rd, rd)
     nm <- NULL
     if (arma[1] > 0) nm <- c(nm, paste0("ar", 1:arma[1]))
     if (arma[2] > 0) nm <- c(nm, paste0("ma", 1:arma[2]))
@@ -4150,7 +4162,8 @@ arima <- function(x, order = c(0, 0, 0), seasonal = list(order = c(0, 0, 0), per
     structure(list(coef = coef, sigma2 = sigma2, var.coef = var, mask = mask,
                    loglik = -0.5 * value, aic = aic, arma = arma,
                    residuals = resid, series = series,
-                   code = res$convergence, n.cond = ncond, nobs = n.used),
+                   code = res$convergence, n.cond = ncond, nobs = n.used,
+                   model = mod),
               class = "Arima")
 }
 
@@ -4196,6 +4209,31 @@ arima <- function(x, order = c(0, 0, 0), seasonal = list(order = c(0, 0, 0), per
 
 # GNU's makeARIMA exactly — the state-space assembly with the Delta
 # integration lattice and the diffuse covariance arrangement.
+# GNU's predict.Arima arrangement exactly — the Kalman forecast lattice over
+# the fitted state-space model, the prediction series reading the residual
+# lattice's own time axis exactly as the ts lattice composes it.
+predict.Arima <- function(object, n.ahead = 1L, newxreg = NULL, se.fit = TRUE, ...) {
+    myNCOL <- function(x) if (is.null(x)) 0 else NCOL(x)
+    rsd <- object$residuals
+    xtsp <- tsp(rsd)
+    n <- length(rsd)
+    arma <- object$arma
+    coefs <- object$coef
+    narma <- sum(arma[1:4])
+    xm <- 0
+    z <- KalmanForecast(n.ahead, object$model)
+    dt <- 1 / xtsp[3]
+    pred <- z[[1]] + xm
+    attr(pred, "tsp") <- c(xtsp[2] + dt, xtsp[2] + n.ahead * dt, xtsp[3])
+    class(pred) <- "ts"
+    if (se.fit) {
+        se <- sqrt(z[[2]] * object$sigma2)
+        attr(se, "tsp") <- c(xtsp[2] + dt, xtsp[2] + n.ahead * dt, xtsp[3])
+        class(se) <- "ts"
+        list(pred = pred, se = se)
+    } else pred
+}
+
 makeARIMA <- function(phi, theta, Delta, kappa = 1e6, SSinit = "Gardner1980", tol = .Machine$double.eps) {
     p <- length(phi)
     q <- length(theta)
@@ -4909,7 +4947,10 @@ lm <- function(formula, data, ...) {
     # order and exactly-dependent columns alias out with NA coefficients
     keep <- rep(FALSE, ncol(X))
     keep[1] <- TRUE
-    for (j in 2:ncol(X)) {
+    # GNU's pivot lattice exactly — the column scan reads the strict
+    # successor sequence; the single-column design never enters the loop
+    # exactly as seq_len's empty arrangement arranges.
+    if (ncol(X) > 1) for (j in 2:ncol(X)) {
         trial <- which(keep | seq_len(ncol(X)) == j)
         ok <- tryCatch({
             solve(crossprod(X[, trial, drop = FALSE]))
@@ -4918,21 +4959,40 @@ lm <- function(formula, data, ...) {
         keep[j] <- ok
     }
     aliased <- !keep
-    Xk <- X[, keep, drop = FALSE]
-    bk <- as.vector(solve(crossprod(Xk), crossprod(Xk, y)))
+    # GNU's omission lattice exactly — rows missing anywhere in the response
+    # or design drop before the fit exactly as na.exclude arranges; the
+    # na.action lattice carries the omitted positions for the naresid
+    # padding exactly as the exclude class arranges.
+    omit <- integer()
+    for (i in seq_len(n)) {
+        row_missing <- is.na(y[i])
+        for (j in seq_len(ncol(X))) row_missing <- row_missing || is.na(X[i, j])
+        if (row_missing) omit <- c(omit, i)
+    }
+    keep_rows <- if (length(omit)) setdiff(seq_len(n), omit) else seq_len(n)
+    Xf <- X[keep_rows, , drop = FALSE]
+    yf <- y[keep_rows]
+    Xk <- Xf[, keep, drop = FALSE]
+    bk <- as.vector(solve(crossprod(Xk), crossprod(Xk, yf)))
     beta <- rep(NA, ncol(X))
     beta[keep] <- bk
     names(beta) <- cnames
     fittedv <- as.vector(Xk %*% bk)
-    res <- as.numeric(y) - fittedv
+    res <- as.numeric(yf) - fittedv
+    # GNU's rowname lattice exactly — the fit measures carry the model
+    # frame's row positions exactly as the default rownames arrange.
+    names(fittedv) <- as.character(keep_rows)
+    names(res) <- as.character(keep_rows)
     p <- sum(keep)
     aliased_named <- keep
     names(aliased_named) <- cnames
     aliased_vec <- aliased
     names(aliased_vec) <- cnames
+    na_excluded <- if (length(omit)) structure(omit, class = "exclude") else NULL
     structure(list(coefficients = beta, residuals = res, fitted.values = fittedv,
-                   rank = p, df.residual = n - p, terms = formula, x.matrix = X,
-                   aliased = aliased_vec, call = sys.call(), formula = formula),
+                   rank = p, df.residual = length(yf) - p, terms = formula, x.matrix = X,
+                   aliased = aliased_vec, call = sys.call(), formula = formula,
+                   na.action = na_excluded, y = yf),
               class = "lm")
 }
 
@@ -5019,10 +5079,30 @@ model.matrix <- function(object, data, ...) {
 
 # GNU's residuals/fitted extractors exactly.
 residuals <- function(object, ...) UseMethod("residuals")
-residuals.lm <- function(object, ...) object$residuals
+# GNU's naresid lattice exactly — excluded rows pad back with NA at their
+# positions exactly as the na.exclude lattice arranges.
+.naresid.pad <- function(na.action, vals) {
+    if (!is.null(na.action) && length(na.action)) {
+        nfull <- length(vals) + length(na.action)
+        padded <- rep(NA, nfull)
+        keep_positions <- setdiff(seq_len(nfull), na.action)
+        padded[keep_positions] <- vals
+        # GNU's names lattice exactly — the positions answer the row
+        # arrangement, omitted rows keeping their own positions exactly
+        # as the model-frame rownames arrange.
+        if (!is.null(names(vals))) {
+            padded_names <- as.character(seq_len(nfull))
+            padded_names[keep_positions] <- names(vals)
+            names(padded) <- padded_names
+        }
+        return(padded)
+    }
+    vals
+}
+residuals.lm <- function(object, ...) .naresid.pad(object$na.action, object$residuals)
 residuals.mlm <- function(object, ...) object$residuals
 fitted <- function(object, ...) UseMethod("fitted")
-fitted.lm <- function(object, ...) object$fitted.values
+fitted.lm <- function(object, ...) .naresid.pad(object$na.action, object$fitted.values)
 
 # GNU's sigma exactly — the residual standard error.
 sigma <- function(object, ...) UseMethod("sigma")
@@ -5122,6 +5202,12 @@ anova.lm <- function(object, ...) {
 # hat-matrix diagonal and the deleted residual variance.
 covratio <- function(model, ...) {
     X <- model$x.matrix
+    # GNU's complete-case lattice exactly — the influence measures read the
+    # fitted design without the omitted rows exactly as the na.exclude
+    # lattice arranges, the result padding back through naresid exactly.
+    if (!is.null(model$na.action) && length(model$na.action)) {
+        X <- X[-model$na.action, , drop = FALSE]
+    }
     n <- nrow(X)
     p <- model$rank
     XtXi <- solve(crossprod(X))
@@ -5135,7 +5221,8 @@ covratio <- function(model, ...) {
         s2i <- ((n - p) * s2 - r[i]^2 / (1 - h[i])) / (n - p - 1)
         out[i] <- (s2i / s2)^p / (1 - h[i])
     }
-    out
+    names(out) <- names(model$residuals)
+    .naresid.pad(model$na.action, out)
 }
 
 

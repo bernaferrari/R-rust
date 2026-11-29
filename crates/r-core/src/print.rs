@@ -1032,33 +1032,70 @@ pub fn format_value(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> S
                 out.push_str(name);
                 out.push(' ');
             }
+            while out.ends_with(' ') {
+                out.pop();
+            }
             out.push('\n');
             for element in elements.iter() {
                 out.push_str(&" ".repeat(uniform - element.len()));
                 out.push_str(element);
                 out.push(' ');
             }
+            while out.ends_with(' ') {
+                out.pop();
+            }
         }
         None => {
-            out.push_str("[1]");
-            if matches!(object, RObject::String(_)) {
-                // GNU character vectors column-align LEFT-justified to the
-                // uniform width — the padding trailing every element but
-                // the line's last exactly as printvector.c emits it, the
-                // final element never inflating the line end.
-                let uniform = elements.iter().map(|e| e.len()).max().unwrap_or(0);
-                for (index, element) in elements.iter().enumerate() {
+            let is_string = matches!(object, RObject::String(_));
+            let cell = if is_string {
+                elements.iter().map(|e| e.len()).max().unwrap_or(0)
+            } else {
+                width
+            };
+            // GNU's printvector width lattice exactly: the session width
+            // divides the cell width into a fixed per-line count, every
+            // continuation line answering its first element's position.
+            let width_opt = heap
+                .options
+                .iter()
+                .find(|(name, _)| name == "width")
+                .and_then(|(_, id)| match heap.object(*id) {
+                    Some(RObject::Real(vals)) => vals.first().copied(),
+                    Some(RObject::Integer(vals)) => vals.first().map(|v| *v as f64),
+                    _ => None,
+                })
+                .map(|v| v as usize)
+                .unwrap_or(80);
+            let nperline = (width_opt / (cell + 1)).max(1);
+            if elements.is_empty() {
+                out.push_str("[1]");
+            }
+            let mut idx = 0;
+            while idx < elements.len() {
+                let end = (idx + nperline).min(elements.len());
+                if idx == 0 {
+                    out.push_str("[1]");
+                } else {
+                    out.push_str(&format!("[{}]", idx + 1));
+                }
+                for (offset, element) in elements[idx..end].iter().enumerate() {
                     out.push(' ');
-                    out.push_str(element);
-                    if index + 1 < elements.len() {
-                        out.push_str(&" ".repeat(uniform.saturating_sub(element.len())));
+                    if is_string {
+                        // GNU character vectors column-align LEFT-justified —
+                        // the padding interior exactly, never inflating the
+                        // line end.
+                        out.push_str(element);
+                        if idx + offset + 1 < end {
+                            out.push_str(&" ".repeat(cell.saturating_sub(element.len())));
+                        }
+                    } else {
+                        out.push_str(&" ".repeat(cell.saturating_sub(element.len())));
+                        out.push_str(element);
                     }
                 }
-            } else {
-                for element in &elements {
-                    out.push(' ');
-                    out.push_str(&" ".repeat(width.saturating_sub(element.len())));
-                    out.push_str(element);
+                idx = end;
+                if idx < elements.len() {
+                    out.push('\n');
                 }
             }
         }
@@ -1216,6 +1253,45 @@ pub fn format_cat_element(_heap: &Heap, interner: &SymbolInterner, value: &RObje
         }
         RObject::Raw(values) => format!("{:02x}", values[index]),
         _ => "?".to_string(),
+    }
+}
+
+/// GNU's cat numeric coercion exactly — the as.character lattice at the
+/// session digits: significant-digit rounding through the %g window,
+/// scientific outside [-4, digits), trailing zeros trimming exactly as
+/// the coercion arranges.
+pub fn format_cat_real_d(v: f64, digits: i32) -> String {
+    if v.is_nan() {
+        return if v.to_bits() == NA_REAL_BITS {
+            "NA".to_string()
+        } else {
+            "NaN".to_string()
+        };
+    }
+    if v.is_infinite() {
+        return if v > 0.0 { "Inf".to_string() } else { "-Inf".to_string() };
+    }
+    if v == 0.0 {
+        return "0".to_string();
+    }
+    let digits = digits.max(1);
+    // Round to digits significant figures first — the carry decides the
+    // exponent exactly as the %g arrangement arranges.
+    let rounded_text = format!("{:.*e}", (digits - 1) as usize, v);
+    let (mantissa_text, exponent_text) = rounded_text.split_once('e').unwrap();
+    let exponent: i32 = exponent_text.parse().unwrap_or(0);
+    if exponent < -4 || exponent >= digits {
+        // Scientific exactly: trailing zeros trim the mantissa, the
+        // exponent signs and pads to two digits.
+        let mantissa: f64 = mantissa_text.parse().unwrap_or(0.0);
+        let trimmed = trim_fixed(mantissa, (digits - 1) as usize);
+        let sign = if exponent < 0 { "-" } else { "+" };
+        format!("{}e{}{:02}", trimmed, sign, exponent.abs())
+    } else {
+        // Fixed exactly: decimals answer the significant lattice's
+        // remainder past the exponent.
+        let decimals = (digits - 1 - exponent).max(0) as usize;
+        trim_fixed(v, decimals)
     }
 }
 
