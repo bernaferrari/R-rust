@@ -755,4 +755,5 @@ pub const GETWD: u32 = 724;
 pub const SETWD: u32 = 725;
 pub const C_PKG_DEP_SCAN: u32 = 726;
 pub const DOT_CALL: u32 = 727;
+pub const R2DTABLE: u32 = 728;
     pub const ALIST: u32 = 695;

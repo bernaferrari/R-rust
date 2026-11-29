@@ -2313,6 +2313,104 @@ pub fn rsmirnov_primitive(
     }
     Ok(heap.alloc(RObject::Real(out)))
 }
+
+/// .r2dtable(n, r, c) — GNU's r2dtable arrangement exactly: Patefield's
+/// AS 159 conditional cell lattice through rcont2, every draw consuming
+/// the shared session RNG exactly as the C arrangement streams.
+pub fn r2dtable_primitive(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let v = eval_args(heap, interner, args, caller_env, 3)?;
+    let integer_vec = |heap: &Heap, val: ValueId| -> Option<Vec<i32>> {
+        match heap.object(val) {
+            Some(RObject::Integer(vals)) => Some(vals.clone()),
+            _ => None,
+        }
+    };
+    let n_vals = integer_vec(heap, v[0])
+        .ok_or(EvalError::TypeError("invalid argument 'n'"))?;
+    if n_vals.len() != 1 || n_vals[0] < 0 {
+        return Err(EvalError::TypeError("invalid argument 'n'").into());
+    }
+    let n = n_vals[0] as usize;
+    let r = integer_vec(heap, v[1])
+        .ok_or(EvalError::TypeError("invalid argument 'r'"))?;
+    let c = integer_vec(heap, v[2])
+        .ok_or(EvalError::TypeError("invalid argument 'c'"))?;
+    if r.len() < 2 || r.iter().any(|&x| x < 0) {
+        return Err(EvalError::TypeError("invalid argument 'r'").into());
+    }
+    if c.len() < 2 || c.iter().any(|&x| x < 0) {
+        return Err(EvalError::TypeError("invalid argument 'c'").into());
+    }
+    let r_total = r.iter().map(|&x| x as i64).sum::<i64>();
+    let c_total = c.iter().map(|&x| x as i64).sum::<i64>();
+    if r_total != c_total {
+        return Err(EvalError::TypeError("arguments 'r' and 'c' must have the same sums").into());
+    }
+    if r_total > i32::MAX as i64 {
+        return Err(EvalError::Condition("allocation is too large".to_string()).into());
+    }
+    let total = r_total as i32;
+    if n == 0 {
+        return Ok(heap.alloc(RObject::List(vec![])));
+    }
+    let nrow_i32 = i32::try_from(r.len())
+        .map_err(|_| EvalError::Condition("allocation is too large".to_string()))?;
+    let ncol_i32 = i32::try_from(c.len())
+        .map_err(|_| EvalError::Condition("allocation is too large".to_string()))?;
+    let cells = r.len().checked_mul(c.len())
+        .ok_or(EvalError::Condition("allocation is too large".to_string()))?;
+    // Pre-allocation admission exactly as the vector lattice arranges —
+    // factorials, the per-draw matrices, the handles and the dim lattice
+    // projected against the host's memory cap before committing.
+    let bytes = (total as usize).checked_add(1)
+        .and_then(|b| b.checked_mul(8))
+        .and_then(|b| n.checked_mul(cells).and_then(|m| m.checked_mul(4)).and_then(|m| b.checked_add(m)))
+        .and_then(|b| n.checked_mul(std::mem::size_of::<ValueId>()).and_then(|m| b.checked_add(m)))
+        .and_then(|b| c.len().checked_mul(4).and_then(|m| b.checked_add(m)))
+        .and_then(|b| b.checked_add(8))
+        .ok_or(EvalError::Condition("allocation is too large".to_string()))?;
+    if let Some(cap) = heap.memory_cap_bytes {
+        let projected = heap.payload_bytes().saturating_add(bytes);
+        if projected > cap {
+            return Err(EvalError::Condition("memory limit exceeded".to_string()).into());
+        }
+    }
+    let mut fact: Vec<f64> = Vec::new();
+    fact.try_reserve_exact(total as usize + 1)
+        .map_err(|_| EvalError::Condition("allocation is too large".to_string()))?;
+    fact.extend((0..=total).map(|i| r_math::special::gamma::lgammafn(i as f64 + 1.0)));
+    let dims = heap.alloc(RObject::Integer(vec![nrow_i32, ncol_i32]));
+    let tag = heap.alloc(RObject::Symbol {
+        name: interner.intern_symbol("dim"),
+        value: ValueId::UNBOUND,
+        internal: ValueId::NIL,
+    });
+    let attr = heap.alloc(RObject::Pairlist { car: dims, cdr: ValueId::NIL, tag });
+    let mut jwork: Vec<i32> = Vec::new();
+    jwork.try_reserve_exact(c.len())
+        .map_err(|_| EvalError::Condition("allocation is too large".to_string()))?;
+    jwork.resize(c.len(), 0);
+    let mut out: Vec<ValueId> = Vec::new();
+    out.try_reserve_exact(n)
+        .map_err(|_| EvalError::Condition("allocation is too large".to_string()))?;
+    for _ in 0..n {
+        let mut matrix: Vec<i32> = Vec::new();
+        matrix.try_reserve_exact(cells)
+            .map_err(|_| EvalError::Condition("allocation is too large".to_string()))?;
+        matrix.resize(cells, 0);
+        rcont2(&mut || heap.rng.unif(), r.len(), c.len(), &r, &c, total, &fact, &mut jwork, &mut matrix);
+        let id = heap.alloc(RObject::Integer(matrix));
+        heap.get_mut(id).expect("fresh matrix").attrib = attr;
+        out.push(id);
+    }
+    Ok(heap.alloc(RObject::List(out)))
+}
+
 zoo_primitive!(rf_primitive, ["df1", "df2"], [1.0, 1.0], |rng: &mut dyn FnMut() -> f64, ms: &mut r_math::state::MathState, ps: &[f64]| r_math::dist::f_dist::rf(rng, ms, ps[0], ps[1]));
 zoo_primitive!(rlnorm_primitive, ["meanlog", "sdlog"], [0.0, 1.0], |rng: &mut dyn FnMut() -> f64, _ms: &mut r_math::state::MathState, ps: &[f64]| r_math::dist::lnorm::rlnorm(rng, ps[0], ps[1]));
 zoo_primitive!(rlogis_primitive, ["location", "scale"], [0.0, 1.0], |rng: &mut dyn FnMut() -> f64, _ms: &mut r_math::state::MathState, ps: &[f64]| r_math::dist::logistic::rlogis(rng, ps[0], ps[1]));

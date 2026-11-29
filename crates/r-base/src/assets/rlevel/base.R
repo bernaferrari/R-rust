@@ -3259,8 +3259,8 @@ optim <- function(par, fn, method = "Nelder-Mead", lower = -Inf, upper = Inf, co
                            parscale = parscale, ndeps = ndeps, fnscale = fnscale))
     }
     if (method == "L-BFGS-B") {
-        lo0 <- if (length(lower) == 1) rep(lower, n) else lower
-        hi0 <- if (length(upper) == 1) rep(upper, n) else upper
+        lo0 <- as.double(rep_len(lower, n))
+        hi0 <- as.double(rep_len(upper, n))
         maxit <- if (is.null(control$maxit)) 100L else control$maxit
         parscale <- if (is.null(control$parscale)) rep.int(1, n) else control$parscale
         ndeps <- if (is.null(control$ndeps)) rep.int(1e-3, n) else control$ndeps
@@ -3268,8 +3268,8 @@ optim <- function(par, fn, method = "Nelder-Mead", lower = -Inf, upper = Inf, co
         return(.optim_lbfgsb(par, fn, lower = lo0, upper = hi0, maxit = maxit,
                              parscale = parscale, ndeps = ndeps, fnscale = fnscale))
     }
-    lo <- if (length(lower) == 1) rep(lower, n) else lower
-    hi <- if (length(upper) == 1) rep(upper, n) else upper
+    lo <- as.double(rep_len(lower, n))
+    hi <- as.double(rep_len(upper, n))
     clamp <- function(p) pmax(lo, pmin(hi, p))
     objective <- function(p) {
         v <- fn(clamp(p))
@@ -5158,6 +5158,8 @@ StructTS <- function(x, type = c("level", "trend", "BSM"), init = NULL, fixed = 
                  BSM = c("level", "slope", "sea"))
     states <- z$states
     if (type == "BSM") states <- states[, 1L:3L]
+    dimnames(states) <- list(NULL, cn)
+    states <- ts(states, start = xtsp[1L], frequency = nf)
     coef <- pmax(coef * vx, 0)
     names(coef) <- switch(type,
                           level = c("level", "epsilon"),
@@ -5167,8 +5169,20 @@ StructTS <- function(x, type = c("level", "trend", "BSM"), init = NULL, fixed = 
     loglik0 <- -length(y) * res$value + length(y) * log(2 * pi)
     structure(list(coef = coef, loglik = loglik, loglik0 = loglik0, data = y,
                    residuals = resid, fitted = states, model = Z,
+                   model0 = Z, xtsp = xtsp,
                    convergence = res$convergence),
               class = "StructTS")
+}
+
+
+tsSmooth <- function(object, ...) UseMethod("tsSmooth")
+
+tsSmooth.StructTS <- function(object, ...) {
+    res <- KalmanSmooth(object$data, object$model0, -1L)$smooth
+    fit <- object$fitted
+    res <- res[, seq_len(ncol(fit)), drop = FALSE]
+    dimnames(res) <- dimnames(fit)
+    ts(res, start = object$xtsp[1L], frequency = object$xtsp[3L])
 }
 
 
@@ -5530,6 +5544,27 @@ dendrapply <- function(X, FUN, ...) {
     FUN(X, ...)
 }
 
+as.table <- function(x, ...) UseMethod("as.table")
+
+as.table.default <- function(x, ...) {
+    if (inherits(x, "table")) return(x)
+    if (!(is.array(x) || is.numeric(x))) stop("cannot coerce to a table")
+    if (!is.array(x)) {
+        n <- names(x)
+        dim(x) <- length(x)
+        if (length(n)) dimnames(x) <- list(n)
+    }
+    d <- dim(x)
+    dn <- dimnames(x)
+    if (is.null(dn)) dn <- vector("list", length(d))
+    for (i in seq_along(d)) {
+        if (is.null(dn[[i]])) dn[[i]] <- make.unique(rep_len(LETTERS, d[i]), sep = "")
+    }
+    dimnames(x) <- dn
+    class(x) <- c("table", oldClass(x))
+    x
+}
+
 # GNU's ftable exactly — the flat table arrangement pivoting the array
 # dimensions into the row/column lattice exactly as ftable.default
 # arranges: vector inputs tabulate through the table lattice, the
@@ -5550,12 +5585,14 @@ ftable.default <- function(...) {
     # GNU's naming lattice exactly — the dimnames answer the argument
     # expressions exactly as list.names deparses them; the call lattice
     # carries the expressions exactly as the promise arrangement does.
-    mc <- match.call(expand.dots = TRUE)
-    argnames <- character()
-    for (i in 2:length(mc)) argnames <- c(argnames, deparse(mc[[i]]))
-    if (length(argnames) >= length(dn) && length(dn) > 0) {
-        names(dn) <- argnames[seq_len(length(dn))]
-        dimnames(x) <- dn
+    if (!arr2) {
+        mc <- match.call(expand.dots = TRUE)
+        argnames <- character()
+        for (i in 2:length(mc)) argnames <- c(argnames, deparse(mc[[i]]))
+        if (length(argnames) >= length(dn) && length(dn) > 0) {
+            names(dn) <- argnames[seq_len(length(dn))]
+            dimnames(x) <- dn
+        }
     }
     dx <- dim(x)
     n <- length(dx)
@@ -11898,6 +11935,39 @@ bw.bcv <- function(x, nb = 1000L, lower = 0.1*hmax, upper = hmax,
     if(h < lower+tol || h > upper-tol)
         warning("minimum occurred at one end of the range")
     h
+}
+
+r2dtable <- function(n, r, c) {
+    n <- as.integer(n); r <- as.integer(r); c <- as.integer(c)
+    if (length(n) != 1L || is.na(n) || n < 0L) stop("invalid argument 'n'")
+    if (length(r) < 2L || anyNA(r) || any(r < 0L)) stop("invalid argument 'r'")
+    if (length(c) < 2L || anyNA(c) || any(c < 0L)) stop("invalid argument 'c'")
+    if (sum(as.double(r)) != sum(as.double(c))) stop("arguments 'r' and 'c' must have the same sums")
+    .r2dtable(n, r, c)
+}
+
+## GNU's rWishart upper-triangular Bartlett draw order.
+rWishart <- function(n, df, Sigma) {
+    if (!is.matrix(Sigma) || !is.double(Sigma) || nrow(Sigma) != ncol(Sigma)) stop("'scal' must be a square, real matrix")
+    p <- nrow(Sigma)
+    if (!p) stop("inconsistent degrees of freedom and dimension")
+    scale <- suppressWarnings(chol(Sigma))
+    if (any(!is.finite(diag(scale))) || any(diag(scale) <= 0)) stop("'scal' matrix is not positive-definite")
+    df <- as.double(df)[1L]
+    if (!is.finite(df) || df < p) stop("inconsistent degrees of freedom and dimension")
+    n <- as.integer(n)[1L]; if (is.na(n) || n <= 0L) n <- 1L
+    size <- as.double(p) * p
+    vals <- numeric(n * size)
+    for (i in seq_len(n)) {
+        z <- matrix(0, p, p)
+        for (j in seq_len(p)) {
+            z[j, j] <- sqrt(rchisq(1L, df - j + 1))
+            for (k in seq_len(j - 1L)) z[k, j] <- rnorm(1L)
+        }
+        a <- z %*% scale
+        vals[(i - 1L) * size + seq_len(size)] <- as.vector(crossprod(a))
+    }
+    array(vals, c(p, p, n))
 }
 
 ## GNU's GLM family lattice exactly — make.link switching on the link
