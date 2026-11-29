@@ -1566,6 +1566,17 @@ fn deparse_operand(heap: &Heap, interner: &SymbolInterner, v: crate::id::ValueId
 
 /// Deparse a name exactly as GNU: syntactic names render bare,
 /// non-syntactic names backtick-quote.
+/// GNU's deparse string escaping exactly — embedded quotes, backslashes
+/// and control characters render as their escape sequences exactly as
+/// deparse.c arranges.
+fn deparse_escape_string(text: &str) -> String {
+    text.replace('\u{5c}', "\u{5c}\u{5c}")
+        .replace('\u{22}', "\u{5c}\u{22}")
+        .replace('\u{a}', "\u{5c}n")
+        .replace('\u{9}', "\u{5c}t")
+        .replace('\u{d}', "\u{5c}r")
+}
+
 fn deparse_name(text: &str) -> String {
     if is_syntactic_name(text) {
         text.to_string()
@@ -1740,7 +1751,7 @@ fn deparse_elements(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> V
             .iter()
             .map(|&v| if v == crate::object::NA_INTEGER { "NA".to_string() } else if v != 0 { "TRUE".to_string() } else { "FALSE".to_string() })
             .collect(),
-        Some(RObject::String(vals)) => vals.iter().map(|v| format!("\"{}\"", interner.string_text(*v))).collect(),
+        Some(RObject::String(vals)) => vals.iter().map(|v| format!("\"{}\"", deparse_escape_string(interner.string_text(*v)))).collect(),
         _ => Vec::new(),
     }
 }
@@ -1959,7 +1970,7 @@ fn deparse_base(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> Strin
         }
         Some(RObject::String(vals)) if vals.len() == 1 => {
             let text = interner.string_text(vals[0]);
-            format!("\"{}\"", text)
+            format!("\"{}\"", deparse_escape_string(text))
         }
         // Zero-length atomic vectors deparse through their typed
         // constructor exactly as GNU — integer(0), numeric(0) — the

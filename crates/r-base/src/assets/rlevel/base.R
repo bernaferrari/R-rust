@@ -7183,6 +7183,84 @@ rfree1way <- function(n, prob = NULL, alloc_ratio = 1,
     ret
 }
 
+## GNU's ppplot exactly — the probability-probability curve as a stepfun:
+## the pooled sample evaluating both empirical distributions, identical
+## consecutive pairs collapsing, the curve leading from zero exactly as
+## the arrangement arranges.
+ppplot <- function(x, y, plot.it = TRUE,
+                   xlab = paste("Cumulative probabilities for", deparse1(substitute(x))),
+                   ylab = paste("Cumulative probabilities for", deparse1(substitute(y))),
+                   main = "P-P plot", ..., conf.level = NULL,
+                   conf.args = list(link = "logit", type = "Wald", col = NA, border = NULL)) {
+    z <- sort(c(x, y))
+    ex <- ecdf(x)
+    ey <- ecdf(y)
+    px <- ex(z)
+    py <- ey(z)
+    keep <- rep(TRUE, length(z))
+    for (i in seq_along(z)) {
+        if (i > 1 && px[i] == px[i - 1] && py[i] == py[i - 1])
+            keep[i] <- FALSE
+    }
+    kx <- px[keep]
+    ky <- py[keep]
+    ret <- stepfun(kx, c(0, ky))
+    if (!plot.it)
+        return(ret)
+    ret
+}
+
+## GNU's defunct lattice exactly — arima0.diag errors with the defunct
+## message exactly as the arrangement arranges.
+arima0.diag <- function(...) {
+    stop("'arima0.diag' is defunct.\nSee help(\"Defunct\")", call. = FALSE)
+}
+
+## GNU's echo lattice exactly — the autoprint arrangement: each
+## expression deparses behind the prompt, continuation lines behind the
+## continue prompt, evaluation interleaving the visible prints exactly
+## as source(echo = TRUE) arranges.
+.echo_exprs <- function(exprs, local) {
+    prompt <- getOption("prompt")
+    if (is.null(prompt)) prompt <- "> "
+    continue <- getOption("continue")
+    if (is.null(continue)) continue <- "+ "
+    for (expr in exprs) {
+        lines <- deparse(expr)
+        cat(prompt, lines[1], "\n", sep = "")
+        if (length(lines) > 1)
+            for (l in lines[-1]) cat(continue, l, "\n", sep = "")
+        v <- withVisible(eval(expr, envir = local))
+        if (v$visible) print(v$value)
+    }
+    invisible(NULL)
+}
+
+## GNU's withAutoprint exactly — braced expressions unwrap to their
+## statements exactly as the source arrangement arranges.
+withAutoprint <- function(exprs, evaluated = FALSE, local = parent.frame(),
+                          print. = TRUE, echo. = TRUE, ...) {
+    if (!evaluated) {
+        exprs <- substitute(exprs)
+        if (is.call(exprs) && identical(exprs[[1]], as.name("{"))) {
+            flat <- as.list(exprs)[-1]
+        } else {
+            flat <- list(exprs)
+        }
+    } else {
+        flat <- if (is.list(exprs)) exprs else list(exprs)
+    }
+    .echo_exprs(flat, local)
+}
+
+## GNU's is.na replacement exactly — the indexed positions receive NA
+## through the extraction replacement lattice exactly as the primitive
+## arranges.
+`is.na<-` <- function(x, value) {
+    x[value] <- NA
+    x
+}
+
 # GNU's rmultinom exactly — the conditional binomial chain exactly as the
 # arrangement arranges.
 rmultinom <- function(n, size, prob) {

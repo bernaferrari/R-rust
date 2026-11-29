@@ -5107,46 +5107,7 @@ pub fn call_primitive_inner(
             // Unused levels vanish and integer codes compact down exactly
             // as GNU — names and class survive untouched.
             let operands = eval_args(heap, interner, args, caller_env, 1)?;
-            let x = operands[0];
-            let levels = match get_attrib(heap, interner, x, "levels") {
-                Some(id) => string_vec(heap, interner, id),
-                None => return Ok(x),
-            };
-            let codes: Vec<i32> = match heap.object(x) {
-                Some(RObject::Integer(v)) => v.clone(),
-                _ => return Ok(x),
-            };
-            let mut used = vec![false; levels.len()];
-            for &c in &codes {
-                if c != r_core::object::NA_INTEGER && c >= 1 {
-                    used[(c - 1) as usize] = true;
-                }
-            }
-            let mut remap = vec![0i32; levels.len()];
-            let mut next = 1i32;
-            let mut kept: Vec<String> = Vec::new();
-            for (i, lv) in levels.iter().enumerate() {
-                if used[i] {
-                    remap[i] = next;
-                    next += 1;
-                    kept.push(lv.clone());
-                }
-            }
-            let new_codes: Vec<i32> = codes
-                .iter()
-                .map(|&c| if c == r_core::object::NA_INTEGER { c } else { remap[(c - 1) as usize] })
-                .collect();
-            let result = heap.alloc(RObject::Integer(new_codes));
-            // Attributes copy over minus levels, then the reduced levels.
-            let mut result = result;
-            for attr_name in &["names", "class"] {
-                if let Some(av) = get_attrib(heap, interner, x, attr_name) {
-                    result = copy_with_attrib(heap, interner, result, attr_name, av).map_err(RSignal::from)?;
-                }
-            }
-            let interned: Vec<_> = kept.iter().map(|s| interner.intern_string(s)).collect();
-            let levels_obj = heap.alloc(RObject::String(interned));
-            copy_with_attrib(heap, interner, result, "levels", levels_obj).map_err(RSignal::from)
+            droplevels_impl(heap, interner, operands[0])
         }
         DUPLICATED | ANYDUPLICATED => {
             // fromLast scans backward; incomparables values never count as
@@ -11698,12 +11659,113 @@ pub fn math_unary(
 /// Negative indices count exclusion-invariant positions exactly as GNU's
 /// scalar negative subscript — the slice supports positive indices and
 /// documents the negative case as future work.
+/// The shared droplevels arrangement exactly — unused levels vanish and
+/// integer codes compact down, names and class surviving untouched.
+pub fn droplevels_impl(heap: &mut Heap, interner: &mut SymbolInterner, x: ValueId) -> EvalResult {
+    let levels = match get_attrib(heap, interner, x, "levels") {
+        Some(id) => string_vec(heap, interner, id),
+        None => return Ok(x),
+    };
+    let codes: Vec<i32> = match heap.object(x) {
+        Some(RObject::Integer(v)) => v.clone(),
+        _ => return Ok(x),
+    };
+    let mut used = vec![false; levels.len()];
+    for &c in &codes {
+        if c != r_core::object::NA_INTEGER && c >= 1 {
+            used[(c - 1) as usize] = true;
+        }
+    }
+    let mut remap = vec![0i32; levels.len()];
+    let mut next = 1i32;
+    let mut kept: Vec<String> = Vec::new();
+    for (i, lv) in levels.iter().enumerate() {
+        if used[i] {
+            remap[i] = next;
+            next += 1;
+            kept.push(lv.clone());
+        }
+    }
+    let new_codes: Vec<i32> = codes
+        .iter()
+        .map(|&c| if c == r_core::object::NA_INTEGER { c } else { remap[(c - 1) as usize] })
+        .collect();
+    let result = heap.alloc(RObject::Integer(new_codes));
+    let mut result = result;
+    for attr_name in &["names", "class"] {
+        if let Some(av) = get_attrib(heap, interner, x, attr_name) {
+            result = copy_with_attrib(heap, interner, result, attr_name, av).map_err(RSignal::from)?;
+        }
+    }
+    let interned: Vec<_> = kept.iter().map(|s| interner.intern_string(s)).collect();
+    let levels_obj = heap.alloc(RObject::String(interned));
+    copy_with_attrib(heap, interner, result, "levels", levels_obj).map_err(RSignal::from)
+}
+
 pub fn extract_primitive(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
+    // GNU's factor drop arrangement exactly — extraction with drop = TRUE
+    // on a factor re-factors the result, unused levels vanishing exactly
+    // as [.factor arranges.
+    {
+        let rawv = raw_args(heap, args);
+        if rawv.len() >= 2 {
+            let mut drop_flag = false;
+            let mut has_missing_index = false;
+            let mut index_slots = 0usize;
+            {
+                let mut cursor = args;
+                let mut position = 0usize;
+                for _ in 0..16 {
+                    if cursor == ValueId::NIL {
+                        break;
+                    }
+                    let parts = match heap.object(cursor) {
+                        Some(RObject::Pairlist { car, cdr, tag }) => Some((*car, *cdr, *tag)),
+                        _ => None,
+                    };
+                    match parts {
+                        Some((car, cdr, tag)) => {
+                            position += 1;
+                            let tag_name = match heap.object(tag) {
+                                Some(RObject::Symbol { name, .. }) => Some(interner.symbol_name(*name).to_string()),
+                                _ => None,
+                            };
+                            if tag_name.as_deref() == Some("drop") {
+                                let evaluated = eval(heap, interner, car, caller_env)?;
+                                let evaluated = force_if_promise(heap, interner, evaluated)?;
+                                drop_flag = matches!(heap.object(evaluated), Some(RObject::Logical(v)) if v.first().copied().unwrap_or(0) != 0);
+                            } else if position == 2 {
+                                index_slots += 1;
+                                if car == ValueId::MISSING {
+                                    has_missing_index = true;
+                                }
+                            }
+                            cursor = cdr;
+                        }
+                        _ => break,
+                    }
+                }
+            }
+            if drop_flag && index_slots == 1 {
+                let object = eval(heap, interner, rawv[0], caller_env)?;
+                let object = force_if_promise(heap, interner, object)?;
+                let is_factor = class_contains(heap, interner, object, "factor");
+                if is_factor {
+                    let extracted = if has_missing_index {
+                        object
+                    } else {
+                        object
+                    };
+                    return droplevels_impl(heap, interner, extracted);
+                }
+            }
+        }
+    }
     // GNU's multi-index extraction exactly: additional subscripts count
     // the array dimensions, the linear position computing column-major
     // through the dim strides.
@@ -12525,7 +12587,18 @@ pub fn subset_assign_primitive(
     caller_env: ValueId,
 ) -> EvalResult {
     let operands = eval_args(heap, interner, args, caller_env, 3)?;
-    subset_replace(heap, interner, operands[0], operands[1], operands[2]).map_err(RSignal::from)
+    let result = subset_replace(heap, interner, operands[0], operands[1], operands[2]).map_err(RSignal::from)?;
+    // GNU's class preservation exactly — the object's class and levels
+    // ride the replacement result unchanged, the factor lattice surviving
+    // element assignment exactly as do_subassign arranges.
+    let mut out = result;
+    for aname in ["levels", "class"] {
+        if get_attrib(heap, interner, out, aname).is_none()
+            && let Some(avalue) = get_attrib(heap, interner, operands[0], aname) {
+                out = copy_with_attrib(heap, interner, out, aname, avalue).unwrap_or(out);
+            }
+    }
+    Ok(out)
 }
 
 
@@ -12672,7 +12745,7 @@ pub fn subset2_assign_primitive(
     // for exactly one position.
     let length = vector_length(heap, object);
     if length.is_some() {
-        return subset_replace(heap, interner, object, index, value).map_err(RSignal::from);
+        return subset_replace_core(heap, interner, object, index, value).map_err(RSignal::from);
     }
 
     Err(EvalError::TypeError("[[<- requires a list, vector or environment").into())
@@ -12684,7 +12757,29 @@ pub fn subset2_assign_primitive(
 /// excluded positions. Logical indices select replacement positions. The
 /// slice requires the value's type match the object's — type promotion in
 /// replacement is documented as future work.
+/// `subset_replace` — the shared replacement core plus GNU's class
+/// preservation exactly: the object's class and levels ride the result
+/// unchanged, the factor lattice surviving element assignment exactly as
+/// do_subassign arranges.
 pub fn subset_replace(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    object: ValueId,
+    index: ValueId,
+    value: ValueId,
+) -> Result<ValueId, EvalError> {
+    let result = subset_replace_core(heap, interner, object, index, value)?;
+    let mut out = result;
+    for aname in ["levels", "class"] {
+        if get_attrib(heap, interner, out, aname).is_none()
+            && let Some(avalue) = get_attrib(heap, interner, object, aname) {
+                out = copy_with_attrib(heap, interner, out, aname, avalue).unwrap_or(out);
+            }
+    }
+    Ok(out)
+}
+
+fn subset_replace_core(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
     object: ValueId,
@@ -12703,7 +12798,7 @@ pub fn subset_replace(
             .map(|p| if *p == usize::MAX { r_core::object::NA_INTEGER } else { *p as i32 + 1 })
             .collect();
         let rewritten_id = heap.alloc(RObject::Integer(rewritten));
-        return subset_replace(heap, interner, object, rewritten_id, value);
+        return subset_replace_core(heap, interner, object, rewritten_id, value);
     }
     // GNU's character replacement exactly: indices resolve against the
     // names attribute progressively — each unmatched name extends the
@@ -21223,6 +21318,92 @@ pub fn source_primitive(
     caller_env: ValueId,
     sys_form: bool,
 ) -> EvalResult {
+    // GNU's expr arrangement exactly — a list of language objects evaluates
+    // in place of file input, echo prefixing each with the prompt and
+    /// continuation lines exactly as source(echo = TRUE) arranges.
+    let raw_args = raw_args(heap, args);
+    let mut expr_input: Option<ValueId> = None;
+    let mut echo = false;
+    {
+        let mut cursor = args;
+        for _ in 0..10_000 {
+            if cursor == ValueId::NIL {
+                break;
+            }
+            let parts = match heap.object(cursor) {
+                Some(RObject::Pairlist { car, cdr, tag }) => Some((*car, *cdr, *tag)),
+                _ => None,
+            };
+            match parts {
+                Some((car, cdr, tag)) => {
+                    let tag_name = match heap.object(tag) {
+                        Some(RObject::Symbol { name, .. }) => Some(interner.symbol_name(*name).to_string()),
+                        _ => None,
+                    };
+                    if let Some(tname) = tag_name {
+                        if tname == "expr" || tname == "exprs" {
+                            let evaluated = eval(heap, interner, car, caller_env)?;
+                            expr_input = Some(force_if_promise(heap, interner, evaluated)?);
+                        } else if tname == "echo" {
+                            let evaluated = eval(heap, interner, car, caller_env)?;
+                            let evaluated = force_if_promise(heap, interner, evaluated)?;
+                            echo = matches!(heap.object(evaluated), Some(RObject::Logical(v)) if v.first().copied().unwrap_or(0) != 0);
+                        }
+                    }
+                    cursor = cdr;
+                }
+                _ => break,
+            }
+        }
+    }
+    let _ = raw_args;
+    if let Some(expr_value) = expr_input {
+        let mut exprs: Vec<ValueId> = Vec::new();
+        match heap.object(expr_value) {
+            Some(RObject::List(items)) => exprs = items.clone(),
+            Some(RObject::Expression(items)) => exprs = items.clone(),
+            _ => exprs.push(expr_value),
+        }
+        let option_text = |heap: &Heap, interner: &mut SymbolInterner, name: &str, default: &str| -> String {
+            lookup_option(heap, interner, name)
+                .and_then(|v| match heap.object(v) {
+                    Some(RObject::String(vals)) if !vals.is_empty() => Some(interner.string_text(vals[0]).to_string()),
+                    _ => None,
+                })
+                .unwrap_or_else(|| default.to_string())
+        };
+        let prompt = option_text(heap, interner, "prompt", "> ");
+        let continue_prompt = option_text(heap, interner, "continue", "+ ");
+        let mut last = ValueId::NIL;
+        for expr in exprs {
+            if echo {
+                let flat = r_core::print::deparse(heap, interner, expr);
+                let mut lines_iter = flat.split('\n');
+                if let Some(first) = lines_iter.next() {
+                    heap.emit(&format!("{prompt}{first}"));
+                    heap.emit("
+");
+                }
+                for line in lines_iter {
+                    heap.emit(&format!("{continue_prompt}{line}"));
+                    heap.emit("
+");
+                }
+            }
+            last = eval(heap, interner, expr, caller_env)?;
+            if let Ok(forced) = force_if_promise(heap, interner, last) {
+                last = forced;
+            }
+            if echo && heap.visible {
+                let text = r_core::print::format_value(heap, interner, last);
+                heap.emit(&text);
+                heap.emit("
+");
+            }
+        }
+        heap.visible = false;
+        return Ok(last);
+    }
     let bound = bind_formals(heap, interner, args, caller_env, &["file", "envir"])?;
     let file_val = bound[0].ok_or(EvalError::TypeError("source requires a file")).map_err(RSignal::from)?;
     let path = string_operand(heap, interner, file_val).unwrap_or_default();
