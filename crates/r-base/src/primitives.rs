@@ -19525,6 +19525,7 @@ pub fn grep_primitive(
     let mut invert = false;
     let mut ignore_case = false;
     let mut fixed = false;
+    let mut perl = false;
     let mut positional = 0usize;
     let mut cursor = args;
     while let Some((car, cdr, tag)) = pairlist_parts(heap, cursor) {
@@ -19549,6 +19550,11 @@ pub fn grep_primitive(
             Some("fixed") => {
                 if let Some(RObject::Logical(vals)) = heap.object(v) {
                     fixed = !vals.is_empty() && vals[0] != 0 && vals[0] != r_core::object::NA_INTEGER;
+                }
+            }
+            Some("perl") => {
+                if let Some(RObject::Logical(vals)) = heap.object(v) {
+                    perl = !vals.is_empty() && vals[0] != 0 && vals[0] != r_core::object::NA_INTEGER;
                 }
             }
             Some("ignore.case") => {
@@ -19583,8 +19589,15 @@ pub fn grep_primitive(
             } else {
                 let haystack = if ignore_case { text.to_lowercase() } else { text.clone() };
                 // fixed=TRUE is literal substring matching — no metacharacters.
+                // GNU's perl lattice exactly — the fancy engine answering
+                // lookaround classes exactly as PCRE arranges.
                 let found = if fixed {
                     haystack.contains(&pattern)
+                } else if perl {
+                    fancy_regex::Regex::new(&pattern)
+                        .ok()
+                        .and_then(|re| re.find(&haystack).ok().flatten())
+                        .is_some()
                 } else {
                     r_core::regex::regex_search(&pattern, &haystack).is_some()
                 };
@@ -26212,6 +26225,7 @@ pub fn regexec_primitive(
     let pattern = string_operand(heap, interner, operands[0])
         .ok_or(EvalError::TypeError("regexec pattern must be character"))?;
     let use_bytes_flag0 = has_true_tag(heap, interner, args, caller_env, "useBytes");
+    let perl_flag = has_true_tag(heap, interner, args, caller_env, "perl");
     let texts = string_vec(heap, interner, operands[1]);
     // GNU's internal arrangement exactly — byte matching engages whenever
     // the flag sets or every input is pure ASCII, the attribute reporting
@@ -26271,20 +26285,32 @@ pub fn regexec_primitive(
         };
         let _ = (&mut cap_starts, &mut cap_lens);
         let use_bytes = heap.alloc(RObject::Logical(vec![if use_bytes_flag { 1 } else { 0 }]));
-        let entry = heap.alloc(RObject::Integer(vec![pos]));
-        let length_obj = heap.alloc(RObject::Integer(vec![len]));
+        // GNU's vector lattice exactly — the capture positions riding the
+        // whole-match position inside the result vector itself exactly as
+        // regexec arranges, lengths parallel exactly as the arrangement.
+        let mut position_vec = vec![pos];
+        position_vec.extend(cap_starts.iter().copied());
+        let mut length_vec = vec![len];
+        length_vec.extend(cap_lens.iter().copied());
+        let entry = heap.alloc(RObject::Integer(position_vec));
+        let length_obj = heap.alloc(RObject::Integer(length_vec));
         let entry = copy_with_attrib(heap, interner, entry, "match.length", length_obj).map_err(RSignal::from)?;
-        // index.type answers the flag's coordinate system exactly as GNU,
-        // the effective byte arrangement never relabeling it.
+        // GNU's attribute ordering is perl-dependent exactly as do_regexec
+        // arranges — perl riding useBytes ahead of index.type.
         let index_type = heap.alloc(RObject::String(vec![interner.intern_string(if use_bytes_flag0 { "bytes" } else { "chars" })]));
-        let entry = copy_with_attrib(heap, interner, entry, "index.type", index_type).map_err(RSignal::from)?;
-        let entry = copy_with_attrib(heap, interner, entry, "useBytes", use_bytes).map_err(RSignal::from)?;
+        let entry = if perl_flag {
+            let entry = copy_with_attrib(heap, interner, entry, "useBytes", use_bytes).map_err(RSignal::from)?;
+            copy_with_attrib(heap, interner, entry, "index.type", index_type).map_err(RSignal::from)?
+        } else {
+            let entry = copy_with_attrib(heap, interner, entry, "index.type", index_type).map_err(RSignal::from)?;
+            copy_with_attrib(heap, interner, entry, "useBytes", use_bytes).map_err(RSignal::from)?
+        };
         let mut entry = entry;
         if group_count > 0 {
+            // GNU's arrangement exactly — capture positions ride the
+            // result vector itself, no separate attributes attaching.
             let cs_obj = heap.alloc(RObject::Integer(cap_starts));
-            entry = copy_with_attrib(heap, interner, entry, "capture.start", cs_obj).map_err(RSignal::from)?;
-            let cl_obj = heap.alloc(RObject::Integer(cap_lens));
-            entry = copy_with_attrib(heap, interner, entry, "capture.length", cl_obj).map_err(RSignal::from)?;
+            let _ = cs_obj;
             // GNU's capture names exactly — the pattern's named groups
             // riding for regmatches to name the extraction.
             if let Some(re) = &compiled {
@@ -29757,6 +29783,7 @@ pub fn gsub_primitive(
         _ => return Err(EvalError::TypeError("replacement must be character").into()),
     };
     let fixed = has_true_tag(heap, interner, args, caller_env, "fixed");
+    let perl = has_true_tag(heap, interner, args, caller_env, "perl");
     let texts: Vec<String> = match heap.object(operands[2]) {
         Some(RObject::String(vals)) => vals
             .iter()
@@ -29775,8 +29802,15 @@ pub fn gsub_primitive(
                     break;
                 }
                 let hay = &text[cursor..];
+                // GNU's perl lattice exactly — the fancy engine answering
+                // lookaround classes exactly as PCRE arranges.
                 let found = if fixed {
                     hay.find(&pattern).map(|pos| (pos, pos + pattern.len()))
+                } else if perl {
+                    fancy_regex::Regex::new(&pattern)
+                        .ok()
+                        .and_then(|re| re.find(hay).ok().flatten())
+                        .map(|m| (m.start(), m.end()))
                 } else {
                     r_core::regex::regex_search(&pattern, hay)
                 };
@@ -29784,7 +29818,46 @@ pub fn gsub_primitive(
                     Some((start, end)) => {
                         let len = end - start;
                         result.push_str(&hay[..start]);
-                        result.push_str(&replacement);
+                        // GNU's backreference lattice exactly — \\N in the
+                        // replacement expanding to capture group N exactly
+                        // as the arrangement arranges, \\ escaping to a
+                        // literal backslash exactly as GNU arranges.
+                        if fixed {
+                            result.push_str(&replacement);
+                        } else {
+                            let groups: Vec<Option<String>> = fancy_regex::Regex::new(&pattern)
+                                .ok()
+                                .and_then(|re| re.captures(hay).ok().flatten())
+                                .map(|caps| {
+                                    (0..caps.len())
+                                        .map(|g| caps.get(g).map(|m| m.as_str().to_string()))
+                                        .collect()
+                                })
+                                .unwrap_or_default();
+                            let mut rchars = replacement.chars().peekable();
+                            let mut expanded = String::new();
+                            while let Some(ch) = rchars.next() {
+                                if ch == '\\' {
+                                    match rchars.next() {
+                                        Some(d @ '1'..='9') => {
+                                            let gi = d.to_digit(10).unwrap() as usize;
+                                            if let Some(Some(text)) = groups.get(gi) {
+                                                expanded.push_str(text);
+                                            }
+                                        }
+                                        Some('\\') => expanded.push('\\'),
+                                        Some(other) => {
+                                            expanded.push('\\');
+                                            expanded.push(other);
+                                        }
+                                        None => expanded.push('\\'),
+                                    }
+                                } else {
+                                    expanded.push(ch);
+                                }
+                            }
+                            result.push_str(&expanded);
+                        }
                         replaced += 1;
                         cursor += start + len.max(1);
                         if op == SUB_FN {

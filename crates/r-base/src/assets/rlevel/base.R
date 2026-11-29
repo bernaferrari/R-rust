@@ -936,10 +936,11 @@ regmatches <- function(x, m, invert = FALSE) {
             cap_start <- attr(m[[i]], "capture.start")
             if (!is.null(cap_start) && pos[1] > 0) {
                 ## regexec arrangement exactly — the whole match first,
-                ## each capture group following in order.
+                ## each capture group following in order, positions riding
+                ## the result vector itself exactly as GNU arranges.
                 cap_len <- attr(m[[i]], "capture.length")
-                all_pos <- c(pos[1], as.vector(cap_start))
-                all_len <- c(lens[1], as.vector(cap_len))
+                all_pos <- as.vector(pos)
+                all_len <- as.vector(lens)
                 keep <- !is.na(all_pos) & all_pos > 0
                 piece <- extract_one(x[i], all_pos[keep], all_len[keep], ub)
                 cap_names <- attr(m[[i]], "capture.names")
