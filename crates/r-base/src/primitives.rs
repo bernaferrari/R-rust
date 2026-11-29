@@ -3259,8 +3259,9 @@ pub fn call_primitive_inner(
             let head_text = string_operand(heap, interner, head_value).unwrap_or_default();
             let head_sym = interner.intern_symbol(&head_text);
             let head = heap.alloc(RObject::Symbol { name: head_sym, value: ValueId::NIL, internal: ValueId::NIL });
-            // The tail rebuilds with argument expressions UNEVALUATED —
-            // exactly as GNU's call() captures them.
+            // GNU's evaluation lattice exactly — every trailing argument
+            // evaluating before insertion, the constructed call carrying
+            // the values exactly as call() arranges.
             let mut chain = ValueId::NIL;
             let mut tail_nodes: Vec<(ValueId, ValueId)> = Vec::new();
             let mut cursor = match heap.object(args) {
@@ -3275,7 +3276,9 @@ pub fn call_primitive_inner(
                     Some(RObject::Pairlist { car, tag, cdr, .. }) => (*car, *tag, *cdr),
                     _ => break,
                 };
-                tail_nodes.push((car, tag));
+                let evaluated = eval(heap, interner, car, caller_env)?;
+                let forced = force_if_promise(heap, interner, evaluated)?;
+                tail_nodes.push((forced, tag));
                 cursor = next;
             }
             for (car, tag) in tail_nodes.iter().rev() {
@@ -5229,11 +5232,17 @@ pub fn call_primitive_inner(
         }
         ENVIRONMENT_ASSIGN => {
             // Closure environment replacement copies the closure exactly
-            // as GNU — formals and body shared, env swapped.
+            // as GNU — formals and body shared, env swapped; every other
+            // object carrying the arrangement as the .Environment attribute
+            // exactly as formulas arrange.
             let operands = eval_args(heap, interner, args, caller_env, 2)?;
             match heap.object(operands[0]).cloned() {
                 Some(RObject::Closure { formals, body, .. }) => {
                     Ok(heap.alloc(RObject::Closure { formals, body, env: operands[1] }))
+                }
+                Some(_) => {
+                    copy_with_attrib(heap, interner, operands[0], ".Environment", operands[1])
+                        .map_err(RSignal::from)
                 }
                 _ => Err(EvalError::TypeError("environment<- requires a function").into()),
             }
@@ -7772,15 +7781,40 @@ pub fn call_primitive_inner(
             // capture idioms; without it the explicit environment was
             // silently ignored and evaluation happened in the caller's
             // frame instead.
-            let operands = eval_args(heap, interner, args, caller_env, 2)
-                .unwrap_or_else(|_| eval_args(heap, interner, args, caller_env, 1).unwrap_or_default());
+            let operands = eval_args(heap, interner, args, caller_env, 3)
+                .unwrap_or_else(|_| eval_args(heap, interner, args, caller_env, 2)
+                    .unwrap_or_else(|_| eval_args(heap, interner, args, caller_env, 1).unwrap_or_default()));
             if operands.is_empty() {
                 return Err(EvalError::TypeError("eval requires an expression").into());
             }
-            let eval_env = operands.get(1).and_then(|v| match heap.object(*v) {
+            // GNU's data lattice exactly as eval.c arranges — a list or
+            // data.frame envir evaluating inside a frame binding the named
+            // elements exactly as the data-mask arrangement arranges, the
+            // enclosure answering enclos or the caller's frame.
+            let enclos = operands.get(2).and_then(|v| match heap.object(*v) {
                 Some(RObject::Environment { .. }) => Some(*v),
                 _ => None,
             }).unwrap_or(caller_env);
+            let eval_env = match operands.get(1).map(|v| heap.object(*v).cloned()) {
+                Some(Some(RObject::Environment { .. })) => operands[1],
+                Some(Some(RObject::List(items))) => {
+                    let frame = r_core::env::new_environment(heap, enclos);
+                    let names_attr = get_attrib(heap, interner, operands[1], "names");
+                    let names: Vec<String> = match names_attr {
+                        Some(n) => string_vec(heap, interner, n),
+                        None => Vec::new(),
+                    };
+                    for (pos, item) in items.iter().enumerate() {
+                        if let Some(name) = names.get(pos)
+                            && !name.is_empty() {
+                                let sym = interner.intern_symbol(name);
+                                let _ = r_core::env::define(heap, frame, sym, *item);
+                            }
+                    }
+                    frame
+                }
+                _ => caller_env,
+            };
             match heap.object(operands[0]) {
                 Some(RObject::Expression(items)) => {
                     let items = items.clone();
@@ -14085,10 +14119,20 @@ pub fn assign_replacement(
     {
         let value = eval(heap, interner, rhs, caller_env)?;
         let value = force_if_promise(heap, interner, value)?;
+        // GNU's constant lattice exactly as applydefine arranges — the
+        // pre-evaluated value riding a pre-forced promise so the synthetic
+        // call's argument forcing answers the cached value rather than
+        // re-evaluating it as an expression: symbols and language objects
+        // surviving the round trip exactly as GNU's injection arranges.
+        let protected = heap.alloc(RObject::Promise {
+            expr: value,
+            env: caller_env,
+            value,
+        });
         // Build the argument chain: object expression, any extra target
         // arguments, the pre-evaluated value last.
         let mut chain = heap.alloc(RObject::Pairlist {
-            car: value,
+            car: protected,
             cdr: ValueId::NIL,
             tag: ValueId::NIL,
         });
@@ -14474,6 +14518,56 @@ pub fn subset2_assign_primitive(
             let names_vec = heap.alloc(RObject::String(interned));
             return copy_with_attrib(heap, interner, result, "names", names_vec).map_err(RSignal::from);
         }
+
+    // GNU's language lattice exactly — calls decomposing into head and
+    // argument elements exactly as the pairlist arrangement arranges, NULL
+    // deletion rebuilding the call without the element exactly as the
+    // list arrangement arranges, the object's attributes carrying across.
+    if let Some(RObject::Language { car, cdr, .. }) = heap.object(object).cloned() {
+        let mut elements: Vec<ValueId> = vec![car];
+        let mut cursor = cdr;
+        for _ in 0..100_000 {
+            if cursor == ValueId::NIL {
+                break;
+            }
+            match heap.object(cursor) {
+                Some(RObject::Pairlist { car, cdr: next, .. }) => {
+                    elements.push(*car);
+                    cursor = *next;
+                }
+                _ => break,
+            }
+        }
+        let is_null_value = value == ValueId::NIL;
+        if let Slot::Num(n) = slot {
+            let pos = if n < 0 { return Err(EvalError::TypeError("negative [[<- index").into()) } else { (n - 1) as usize };
+            if pos < elements.len() {
+                if is_null_value {
+                    elements.remove(pos);
+                } else {
+                    elements[pos] = value;
+                }
+            } else if !is_null_value {
+                while elements.len() < pos {
+                    elements.push(ValueId::NIL);
+                }
+                elements.push(value);
+            }
+            let head = elements[0];
+            let mut chain = ValueId::NIL;
+            for item in elements[1..].iter().rev() {
+                chain = heap.alloc(RObject::Pairlist { car: *item, cdr: chain, tag: ValueId::NIL });
+            }
+            let result = heap.alloc(RObject::Language { car: head, cdr: chain, tag: ValueId::NIL });
+            // The attribute chain copies across exactly as GNU's
+            // replacement arranges — the terms lattice riding it.
+            let original_chain = heap.get(object).map(|s| s.attrib).unwrap_or(ValueId::NIL);
+            if let Some(slot_ref) = heap.get_mut(result) {
+                slot_ref.attrib = original_chain;
+            }
+            return Ok(result);
+        }
+    }
 
     // Atomic vectors: single-element replacement with coercion — reuse the
     // [<- core, which already implements GNU's rank promotion and recycling

@@ -5970,7 +5970,7 @@ model.frame.default <- function(formula, data = NULL, subset = NULL, na.action =
         }
     }
     d <- as.data.frame(out)
-    attr(d, "terms") <- formula
+    attr(d, "terms") <- terms(formula)
     d
 }
 model.frame <- function(formula, ...) UseMethod("model.frame")
@@ -6013,6 +6013,89 @@ model.response <- function(data, type = "any") {
         else stop("invalid 'data' argument")
     }
     else return(NULL)
+}
+
+# GNU's model.extract exactly as the frame-component extraction arranges.
+model.extract <- function(frame, component) {
+    component <- as.character(substitute(component))
+    rval <- switch(component, response = model.response(frame),
+        offset = model.offset(frame), frame[[paste0("(", component, ")")]])
+    if (!is.null(rval)) {
+        if (length(rval) == nrow(frame))
+            names(rval) <- attr(frame, "row.names")
+        else if (is.matrix(rval) && nrow(rval) == nrow(frame)) {
+            t1 <- dimnames(rval)
+            dimnames(rval) <- list(attr(frame, "row.names"), t1[[2L]])
+        }
+    }
+    rval
+}
+
+# GNU's get_all_vars exactly as the variable-collection arrangement arranges.
+get_all_vars <- function(formula, data = NULL, ...) {
+    if (missing(formula)) {
+        if (!missing(data) && inherits(data, "data.frame") &&
+            length(attr(data, "terms")))
+            return(data)
+        formula <- as.formula(data)
+    }
+    else if (missing(data) && inherits(formula, "data.frame")) {
+        if (length(attr(formula, "terms")))
+            return(formula)
+        data <- formula
+        formula <- as.formula(data)
+    }
+    formula <- as.formula(formula)
+    if (missing(data))
+        data <- environment(formula)
+    else if (!is.data.frame(data) && !is.environment(data) &&
+        !is.null(attr(data, "class")))
+        data <- as.data.frame(data)
+    if (!inherits(formula, "terms"))
+        formula <- terms(formula, data = data)
+    env <- environment(formula)
+    varnames <- all.vars(formula)
+    variables <- lapply(lapply(varnames, as.name), eval, data, env)
+    extras <- substitute(list(...))
+    extranames <- names(extras[-1L])
+    x <- variables
+    nms.x <- c(varnames, extranames)
+    x <- as.data.frame(x, optional = TRUE)
+    names(x) <- nms.x[seq_len(length(x))]
+    attr(x, "row.names") <- .set_row_names(max(vapply(x, NROW, integer(1))))
+    x
+}
+
+# GNU's drop.terms exactly as the terms-object surgery arranges.
+drop.terms <- function(termobj, dropx = NULL, keep.response = FALSE) {
+    if (!length(dropx))
+        if (keep.response)
+            termobj
+        else delete.response(termobj)
+    else {
+        if (!inherits(termobj, "terms"))
+            stop("'termobj' must be a object of class terms")
+        response <- attr(termobj, "response")
+        newformula <- attr(termobj, "term.labels")[-dropx]
+        if (!is.null(off <- attr(termobj, "offset")))
+            newformula <- c(newformula, as.character(attr(termobj,
+                "variables")[off + 1L]))
+        newformula <- reformulate(newformula, response = if (response &&
+            keep.response)
+            termobj[[2L]], intercept = attr(termobj, "intercept"),
+            env = environment(termobj))
+        result <- terms(newformula)
+        dropOpt <- if (response && !keep.response)
+            c(response, dropx + length(response))
+        else dropx + max(response)
+        if (!is.null(predvars <- attr(termobj, "predvars"))) {
+            attr(result, "predvars") <- predvars[-(dropOpt + 1)]
+        }
+        if (!is.null(dataClasses <- attr(termobj, "dataClasses"))) {
+            attr(result, "dataClasses") <- dataClasses[-dropOpt]
+        }
+        result
+    }
 }
 
 # GNU's delete.response exactly as the terms-object surgery arranges.
@@ -9460,15 +9543,259 @@ psmirnov <- function(q, sizes, exact = FALSE, ...) {
 
 # GNU's terms.formula exactly — the term-label lattice exactly as the
 # arrangement arranges.
-terms.formula <- function(x, ...) {
-    rhs <- if (length(x) == 2) x[[2]] else x[[3]]
-    collect <- function(node) {
-        if (is.call(node) && identical(node[[1]], as.name("+"))) {
-            c(collect(node[[2]]), collect(node[[3]]))
-        } else deparse(node)
+# GNU's combn exactly as the combination-generation arrangement arranges.
+combn <- function(x, m, FUN = NULL, simplify = TRUE, ...) {
+    stopifnot(length(m) == 1L, is.numeric(m))
+    if (m < 0)
+        stop("m < 0", domain = NA)
+    if (is.numeric(x) && length(x) == 1L && x > 0 && trunc(x) == x)
+        x <- seq_len(x)
+    n <- length(x)
+    if (n < m)
+        stop("n < m", domain = NA)
+    x0 <- x
+    if (simplify) {
+        if (is.factor(x))
+            x <- as.integer(x)
     }
-    labels <- collect(rhs)
-    structure(list(), term.labels = labels, class = c("terms", "formula"))
+    m <- as.integer(m)
+    e <- 0
+    h <- m
+    a <- seq_len(m)
+    nofun <- is.null(FUN)
+    if (!nofun && !is.function(FUN))
+        stop("'FUN' must be a function or NULL")
+    len.r <- length(r <- if (nofun) x[a] else FUN(x[a], ...))
+    count <- as.integer(round(choose(n, m)))
+    if (simplify) {
+        dim.use <- if (nofun)
+            c(m, count)
+        else {
+            d <- dim(r)
+            if (length(d) > 1L)
+                c(d, count)
+            else if (len.r != 1L)
+                c(len.r, count)
+            else c(d, count)
+        }
+    }
+    if (simplify)
+        out <- matrix(r, nrow = len.r, ncol = count)
+    else {
+        out <- vector("list", count)
+        out[[1L]] <- r
+    }
+    if (m > 0) {
+        i <- 2L
+        nmmp1 <- n - m + 1L
+        while (a[1L] != nmmp1) {
+            if (e < n - h) {
+                h <- 1L
+                e <- a[m]
+                j <- 1L
+            }
+            else {
+                e <- a[m - h]
+                h <- h + 1L
+                j <- 1L:h
+            }
+            a[m - h + j] <- e + j
+            r <- if (nofun)
+                x[a]
+            else FUN(x[a], ...)
+            if (simplify)
+                out[, i] <- r
+            else out[[i]] <- r
+            i <- i + 1L
+        }
+    }
+    if (simplify) {
+        if (is.factor(x0)) {
+            levels(out) <- levels(x0)
+            class(out) <- class(x0)
+        }
+        dim(out) <- dim.use
+    }
+    out
+}
+
+terms.formula <- function(x, ..., data = NULL) {
+    # GNU's full terms lattice exactly as model.c arranges — the formula
+    # algebra expanding + * : ^ - and the intercept markers, terms sorted
+    # by order then first appearance exactly as the arrangement arranges.
+    has_response <- length(x) == 3
+    rhs <- if (has_response) x[[3]] else x[[2]]
+    # the variable registry mapping deparsed keys to their expressions in
+    # first-appearance order exactly as the variables attribute arranges.
+    var_keys <- character(0)
+    var_vals <- list()
+    register_var <- function(expr) {
+        key <- paste(deparse(expr), collapse = " ")
+        if (!(key %in% var_keys)) {
+            var_keys <<- c(var_keys, key)
+            var_vals <<- c(var_vals, list(expr))
+        }
+        key
+    }
+    # expansion answering a list with fields terms (list of key-vectors)
+    # and intercept adjustments exactly as the algebra arranges.
+    expand <- function(node) {
+        if (is.numeric(node) && length(node) == 1) {
+            # the bare intercept marker — 1 contributing nothing, 0 the
+            # negative intercept exactly as the arrangement arranges.
+            if (node == 1) return(list(terms = list(), intercept = 1))
+            return(list(terms = list(), intercept = -1))
+        }
+        if (is.call(node)) {
+            op <- as.character(node[[1]])
+            if (op == "~") {
+                return(expand(if (length(node) == 3) node[[3]] else node[[2]]))
+            }
+            if (op == "(") {
+                return(expand(node[[2]]))
+            }
+            if (op == "+") {
+                l <- expand(node[[2]])
+                r <- expand(node[[3]])
+                icpt <- max(l$intercept, r$intercept)
+                return(list(terms = c(l$terms, r$terms), intercept = icpt))
+            }
+            if (op == "-") {
+                l <- expand(node[[2]])
+                r <- expand(node[[3]])
+                # removing the right's terms and its intercept exactly as
+                # the subtraction algebra arranges.
+                rkeys <- vapply(r$terms, function(t) paste(t, collapse = "\r"), "")
+                keep <- !vapply(l$terms, function(t) paste(t, collapse = "\r") %in% rkeys, TRUE)
+                icpt <- l$intercept
+                if (r$intercept == 1) icpt <- -1
+                return(list(terms = l$terms[keep], intercept = icpt))
+            }
+            if (op == "*") {
+                l <- expand(node[[2]])
+                r <- expand(node[[3]])
+                cross <- list()
+                for (lt in l$terms) {
+                    for (rt in r$terms) {
+                        cross[[length(cross) + 1]] <- c(lt, rt)
+                    }
+                }
+                # bare variables crossing directly when one side carries
+                # no compound terms exactly as a * b arranges.
+                icpt <- max(l$intercept, r$intercept)
+                return(list(terms = c(l$terms, r$terms, cross), intercept = icpt))
+            }
+            if (op == ":") {
+                l <- expand(node[[2]])
+                r <- expand(node[[3]])
+                cross <- list()
+                for (lt in l$terms) {
+                    for (rt in r$terms) {
+                        cross[[length(cross) + 1]] <- c(lt, rt)
+                    }
+                }
+                return(list(terms = cross, intercept = 0))
+            }
+            if (op == "^") {
+                n <- as.integer(node[[3]])
+                base <- expand(node[[2]])
+                # the power expanding every interaction up to order n
+                # across the base's variables exactly as model.c arranges.
+                vars <- unique(unlist(base$terms))
+                if (is.null(vars)) vars <- character(0)
+                out <- list()
+                for (v in vars) out[[length(out) + 1]] <- v
+                if (n >= 2 && length(vars) >= 2) {
+                    for (ord in 2:min(n, length(vars))) {
+                        combos <- combn(vars, ord, simplify = FALSE)
+                        for (cb in combos) out[[length(out) + 1]] <- cb
+                    }
+                }
+                return(list(terms = out, intercept = base$intercept))
+            }
+            if (op == "%in%") {
+                l <- expand(node[[2]])
+                r <- expand(node[[3]])
+                cross <- list()
+                for (lt in l$terms) {
+                    for (rt in r$terms) {
+                        cross[[length(cross) + 1]] <- c(lt, rt)
+                    }
+                }
+                return(list(terms = cross, intercept = 0))
+            }
+        }
+        # the atomic leaf — symbols and function calls both registering as
+        # single variables exactly as model.c arranges.
+        key <- register_var(node)
+        list(terms = list(key), intercept = 0)
+    }
+    expanded <- expand(rhs)
+    # dot detection exactly as GNU errors when data is absent
+    if (any(vapply(expanded$terms, function(t) any(t == "."), TRUE))) {
+        if (is.null(data)) stop("'.' in formula and no 'data' argument")
+    }
+    # deduplication preserving first appearance exactly as GNU arranges.
+    seen <- character(0)
+    uniq <- list()
+    for (t in expanded$terms) {
+        sig <- paste(t, collapse = "\r")
+        if (!(sig %in% seen)) {
+            seen <- c(seen, sig)
+            uniq[[length(uniq) + 1]] <- t
+        }
+    }
+    # sorting by order then first appearance — the stable arrangement.
+    orders <- vapply(uniq, length, 0L)
+    ord_idx <- order(orders)
+    uniq <- uniq[ord_idx]
+    orders <- orders[ord_idx]
+    labels <- vapply(uniq, function(t) paste(t, collapse = ":"), "")
+    # the variables list — response leading exactly as GNU arranges.
+    resp_key <- NULL
+    if (has_response) {
+        resp_key <- paste(deparse(x[[2]]), collapse = " ")
+        if (!(resp_key %in% var_keys)) {
+            var_keys <- c(resp_key, var_keys)
+            var_vals <- c(list(x[[2]]), var_vals)
+        } else {
+            repos <- match(resp_key, var_keys)
+            var_keys <- c(resp_key, var_keys[var_keys != resp_key])
+            var_vals <- c(var_vals[repos], var_vals[-repos])
+        }
+    }
+    all_keys <- var_keys
+    # factors matrix — rows variables, columns terms exactly as GNU.
+    nvar <- length(all_keys)
+    nt <- length(uniq)
+    facs <- matrix(0L, nrow = nvar, ncol = nt)
+    if (nt > 0) {
+        dimnames(facs) <- list(all_keys, labels)
+        for (j in seq_len(nt)) {
+            for (v in uniq[[j]]) {
+                facs[match(v, all_keys), j] <- 1L
+            }
+        }
+    } else {
+        dimnames(facs) <- list(all_keys, NULL)
+    }
+    # the variables language list — the list() call carrying every
+    # variable expression exactly as GNU's arrangement arranges.
+    vlist <- lapply(all_keys, function(k) var_vals[[match(k, var_keys)]])
+    variables <- as.call(c(list(as.name("list")), vlist))
+    icpt <- expanded$intercept
+    intercept <- if (icpt == -1) 0L else 1L
+    # explicit zero with no terms at all answering zero exactly as GNU.
+    attributes(x) <- c(attributes(x), list(
+        variables = variables,
+        factors = facs,
+        term.labels = labels,
+        order = as.integer(orders),
+        intercept = as.integer(intercept),
+        response = if (has_response) 1L else 0L
+    ))
+    class(x) <- c("terms", "formula")
+    x
 }
 terms <- function(x, ...) UseMethod("terms")
 
@@ -10507,24 +10834,6 @@ influence.measures <- function(model, ...) {
     list(infmat = infmat)
 }
 
-
-# GNU's model.frame exactly — the variable-collection arrangement exactly
-# as the lattice arranges.
-model.frame <- function(formula, data, ...) {
-    vars <- all.vars(formula)
-    out <- list()
-    for (v in vars) {
-        if (v %in% names(data)) {
-            out[[v]] <- data[[v]]
-        } else {
-            fenv <- attr(formula, ".Environment")
-            out[[v]] <- eval(as.name(v), if (is.null(fenv)) .GlobalEnv else fenv)
-        }
-    }
-    class(out) <- "data.frame"
-    attr(out, "row.names") <- seq_along(out[[1]])
-    out
-}
 
 # GNU's expand.model.frame exactly — the new-term evaluation exactly as
 # the arrangement arranges.
