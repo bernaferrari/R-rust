@@ -342,6 +342,45 @@ pub fn eval_matched_args(
         slots[next_slot] = Some(force_if_promise(heap, interner, value)?);
         used[i] = true;
     }
+    // GNU's unmatched-argument errors exactly as matchArgs arranges: a
+    // leftover tag naming a formal exactly is the multiple-match error;
+    // anything else left over is the unused-argument error with the
+    // expressions deparsed into the message.
+    let unused: Vec<usize> = (0..items.len()).filter(|i| !used[*i]).collect();
+    if !unused.is_empty() {
+        for &i in &unused {
+            if let Some(tag) = items[i].0.as_deref() {
+                if names.iter().any(|formal| *formal == tag) {
+                    return Err(RSignal::Error(EvalError::Condition(format!(
+                        "formal argument \"{}\" matched by multiple actual arguments",
+                        tag
+                    ))));
+                }
+            }
+        }
+        let parts: Vec<String> = unused
+            .iter()
+            .map(|&i| {
+                let expr = crate::print::deparse(heap, interner, items[i].1);
+                match items[i].0.as_deref() {
+                    Some(tag) => format!("{} = {}", tag, expr),
+                    None => expr,
+                }
+            })
+            .collect();
+        let label = if parts.len() == 1 { "unused argument" } else { "unused arguments" };
+        let joined = if parts.len() == 1 {
+            parts[0].clone()
+        } else {
+            format!("({})", parts.join(", "))
+        };
+        let message = if parts.len() == 1 {
+            format!("{} ({})", label, joined)
+        } else {
+            format!("{} {}", label, joined)
+        };
+        return Err(RSignal::Error(EvalError::Condition(message)));
+    }
     Ok(slots)
 }
 

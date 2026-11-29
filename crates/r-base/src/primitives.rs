@@ -11966,9 +11966,15 @@ pub fn nchar_primitive(
         }
     }
     let operands = eval_args(heap, interner, args, caller_env, 1)?;
-    if !matches!(type_name.as_str(), "chars" | "bytes" | "width") {
-        return Err(EvalError::TypeError("invalid 'type' argument").into());
-    }
+    // GNU's partial matching exactly — unique prefixes of the three
+    // arrangements resolve, anything else the invalid-type error.
+    let type_name = match type_name.as_str() {
+        t if "chars".starts_with(t) && !t.is_empty() => "chars".to_string(),
+        t if "bytes".starts_with(t) && !t.is_empty() => "bytes".to_string(),
+        t if "width".starts_with(t) && !t.is_empty() => "width".to_string(),
+        t if t == "chars" || t == "bytes" || t == "width" => t.to_string(),
+        _ => return Err(EvalError::TypeError("invalid 'type' argument").into()),
+    };
     // allowNA rides tagged exactly as the formals arrange.
     let mut allow_na = false;
     {

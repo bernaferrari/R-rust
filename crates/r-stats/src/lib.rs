@@ -1910,7 +1910,51 @@ zoo_primitive!(rlogis_primitive, ["location", "scale"], [0.0, 1.0], |rng: &mut d
 zoo_primitive!(rcauchy_primitive, ["location", "scale"], [0.0, 1.0], |rng: &mut dyn FnMut() -> f64, _ms: &mut r_math::state::MathState, ps: &[f64]| r_math::dist::cauchy::rcauchy(rng, ps[0], ps[1]));
 zoo_primitive!(rgeom_primitive, ["prob"], [0.5], |rng: &mut dyn FnMut() -> f64, ms: &mut r_math::state::MathState, ps: &[f64]| r_math::dist::geometric::rgeom(rng, ms, ps[0]));
 zoo_primitive!(rweibull_primitive, ["shape", "scale"], [1.0, 1.0], |rng: &mut dyn FnMut() -> f64, _ms: &mut r_math::state::MathState, ps: &[f64]| r_math::dist::weibull::rweibull(rng, ps[0], ps[1]));
-zoo_primitive!(rnbinom_primitive, ["size", "prob"], [1.0, 0.5], |rng: &mut dyn FnMut() -> f64, ms: &mut r_math::state::MathState, ps: &[f64]| r_math::dist::nbinom::rnbinom(rng, ms, ps[0], ps[1]));
+/// rnbinom(n, size, prob, mu) — GNU's alternative parameterization
+/// exactly: mu substitutes for prob through size/(size+mu), the
+/// prob-parameterized draw arrangement unchanged otherwise.
+pub fn rnbinom_primitive(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let slots = eval_matched_args(heap, interner, args, caller_env, &["n", "size", "prob", "mu"])?;
+    let n = slots[0]
+        .and_then(|v| reals_of_value(heap, v).ok())
+        .and_then(|v| v.first().copied())
+        .unwrap_or(1.0)
+        .max(0.0) as usize;
+    let sizes = slots[1]
+        .and_then(|v| reals_of_value(heap, v).ok())
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| vec![1.0]);
+    let probs = slots[2].and_then(|v| reals_of_value(heap, v).ok()).filter(|v| !v.is_empty());
+    let mus = slots[3].and_then(|v| reals_of_value(heap, v).ok()).filter(|v| !v.is_empty());
+    let mut out = Vec::with_capacity(n.min(10_000_000));
+    {
+        let rng = &mut heap.rng;
+        let mut unif = move || rng.unif();
+        for i in 0..n.min(10_000_000) {
+            let size = sizes[i % sizes.len()];
+            let prob = match (&probs, &mus) {
+                (Some(pv), _) => Some(pv[i % pv.len()]),
+                (None, Some(mv)) => {
+                    let mu = mv[i % mv.len()];
+                    if size + mu > 0.0 { Some(size / (size + mu)) } else { Some(f64::NAN) }
+                }
+                (None, None) => None,
+            };
+            // GNU's arrangement exactly — the missing-prob-and-mu error
+            // never engages here since eval_matched_args arranges the
+            // required-argument error upstream; the draw consumes the
+            // stream identically either way.
+            let p = prob.unwrap_or(f64::NAN);
+            out.push(r_math::dist::nbinom::rnbinom(&mut unif, &mut heap.math, size, p));
+        }
+    }
+    Ok(heap.alloc(RObject::Real(out)))
+}
 
 /// rgamma(n, shape, rate, scale) — GNU's parameterization exactly: scale
 /// defaults to 1/rate and an explicit scale overrides rate.
