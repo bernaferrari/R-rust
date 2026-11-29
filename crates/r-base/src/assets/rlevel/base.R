@@ -6015,6 +6015,81 @@ model.response <- function(data, type = "any") {
     else return(NULL)
 }
 
+# GNU's extraction generics exactly as the component lattice arranges.
+if (!exists("weights")) weights <- function(object, ...) UseMethod("weights")
+weights.default <- function(object, ...) object$weights
+formula.default <- function(x, ...) {
+    f <- x$formula
+    if (is.null(f) && is.null(class(x))) x else f
+}
+terms.default <- function(x, ...) x$terms
+offset <- function(object) object
+
+# GNU's default extraction methods exactly as the component lattice arranges.
+coef.default <- function(object, ...) object$coefficients
+fitted.default <- function(object, ...) {
+    xx <- object$fitted.values
+    if (is.null(xx)) xx <- object$fitted
+    xx
+}
+residuals.default <- function(object, ...) object$residuals
+resid.default <- function(object, ...) object$residuals
+
+# GNU's .MFclass exactly as the model-frame class arrangement arranges.
+.MFclass <- function(x) {
+    if (is.logical(x))
+        return("logical")
+    if (is.ordered(x))
+        return("ordered")
+    if (is.factor(x))
+        return("factor")
+    if (is.character(x))
+        return("character")
+    if (is.matrix(x) && is.numeric(x))
+        return(paste0("nmatrix.", ncol(x)))
+    if (is.numeric(x))
+        return("numeric")
+    return("other")
+}
+
+# GNU's .checkMFClasses exactly as the fitted-type validation arranges.
+.checkMFClasses <- function(cl, m, ordNotOK = FALSE) {
+    new <- vapply(m, .MFclass, "")
+    new <- new[names(new) %in% names(cl)]
+    if (length(new) == 0L)
+        return(invisible())
+    old <- cl[names(new)]
+    if (!ordNotOK) {
+        old[old == "ordered"] <- "factor"
+        new[new == "ordered"] <- "factor"
+    }
+    new[new == "ordered" & old == "factor"] <- "factor"
+    new[new == "factor" & old == "character"] <- "character"
+    if (!identical(old, new)) {
+        wrong <- old != new
+        if (sum(wrong) == 1)
+            stop(gettextf("variable '%s' was fitted with type \"%s\" but type \"%s\" was supplied",
+                names(old)[wrong], old[wrong], new[wrong]), call. = FALSE,
+                domain = NA)
+        else stop(gettextf("variables %s were specified with different types from the fit",
+            paste(sQuote(names(old)[wrong]), collapse = ", ")),
+            call. = FALSE, domain = NA)
+    }
+}
+
+# GNU's .getXlevels exactly as the factor-levels extraction arranges.
+.getXlevels <- function(Terms, m) {
+    xvars <- as.character(attr(Terms, "variables"))[-1L]
+    if ((yvar <- attr(Terms, "response")) > 0)
+        xvars <- xvars[-yvar]
+    xlev <- lapply(m[xvars], function(x)
+        if (is.factor(x)) levels(x)
+        else if (is.character(x)) levels(as.factor(x)))
+    xlev[!vapply(xlev, is.null, NA)]
+}
+
+deparse2 <- function(x) paste(deparse(x, width.cutoff = 500L), collapse = "")
+
 # GNU's na.fail/na.omit lattice exactly as the missingness arrangements arrange.
 na.fail <- function(object, ...) UseMethod("na.fail")
 na.fail.default <- function(object, ...) {
