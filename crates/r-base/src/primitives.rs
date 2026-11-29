@@ -31,7 +31,7 @@ use r_core::object::RObject;
 pub use r_core::primitive_ids;
 
 use r_core::object::BuiltinId;
-use primitive_ids::{ABS, ADD, AND, ASSIGN, BRACE, BREAK, COLON, CONCAT, DIV, EQ, EXP, EXTRACT, FOR, FUNCTION, GE, GT, IF, LE, LENGTH, LIST, LOG, LT, MAX, MIN, MUL, MOD, NCHAR, NE, NEXT, NOT, OR, PAREN, PASTE, PASTE0, POW, PRINT, PROD, REPEAT, RETURN, SHORT_AND, SHORT_OR, SQRT, SUB, SUBSET, SUBSET_ASSIGN, SUM, SUPERASSIGN, NUMERIC, INTEGER_CTOR, LOGICAL_CTOR, NAMES, NAMES_ASSIGN, DOLLAR, LAPPLY, SAPPLY, UNLIST, SEQ, SEQ_LEN, REP, MEAN, VAR, SD, MEDIAN, IS_NA, SORT, REV, UNIQUE, WHICH, ANY, ALL, IFELSE, STOP, IN, MATCH, NEW_ENV, EXISTS, LS, DOLLAR_ASSIGN, CAT, INVISIBLE, MATRIX, DIM, NROW, NCOL, TRYCATCH, CONDITION_MESSAGE, TYPEOF, STRUCTURE, ASSIGN_FN, GET, CHARACTER_CTOR, TEMPFILE, WRITELINES, READLINES, FILE_EXISTS, FILE_REMOVE, FILE_COPY, FILE_RENAME, SUPPRESS_WARNINGS, AS_LOGICAL, ATTR, ATTR_ASSIGN, ATTRIBUTES, ATTRIBUTES_ASSIGN, IS_NULL, LENGTH_ASSIGN, FILE_PATH, DATA_FRAME, AGGREGATE, FACTOR, LEVELS, LEVELS_ASSIGN, UNCLASS, TEMPDIR, SPRINTF, SYS_SETENV, SYS_GETENV, SYS_UNSETENV, UNLINK, INTERNAL, PRIMITIVE_FN, WARNING, GETTEXT, NGETTEXT, BINDTEXTDOMAIN, GETERRMESSAGE, SETERRMESSAGE, INTERRUPTS_SUSPENDED, IS_PRIMITIVE, IS_TRUE, SAVE, LOAD, RM, AS_VECTOR, AS_CHARACTER, TSP, TSP_ASSIGN, SETNAMES, IDENTICAL, GLOBALENV, BASEENV, ENVIRONMENT_NAME, ENVIRONMENT, R_VERSION_FN, GET_RVERSION, IS_LIST, ARRAY, IS_ARRAY, AS_DATE, WEEKDAYS, MONTHS, QUARTERS, FORMAT, IS_UNSORTED, TOSTRING, CAPTURE_OUTPUT, ROW_NAMES, ROW_NAMES_SET, TAPPLY, VAPPLY, AS_POSIXCT, PROC_TIME, QUOTE, TILDE, IS_CALL, IS_ENVIRONMENT, XTABS, SIN, COS, SINH, COSH, TANH_F, COMPLEX_CTOR, AS_COMPLEX, RE_C, IM_C, MOD_C, ARG_C, CONJ_C, IS_COMPLEX, AS_RAW, IS_RAW, MODE_FN, STORAGE_MODE, EXPRESSION_FN, RAW_CTOR, VECTOR_FN, IDENTITY_FN, PARSE_FN, EVAL_FN, DEPARSE1, DPUT, DGET, INHERITS, DIRNAME, GREGEXPR, GSUB, SUB_FN, FORMALS, OPTIONS_FN, GET_OPTION, CBIND, RBIND, IS_NUMERIC_FN, IS_INTEGER_FN, IS_DOUBLE_FN, IS_LOGICAL_FN, IS_CHARACTER_FN, SUBSTITUTE_FN, PRINT_DEFERRED_WARNINGS, DIR_CREATE, LIST_DIRS, BASENAME, GREPL, GREP, REGEXPR, DIMNAMES, DIMNAMES_ASSIGN, CLASS, CLASS_ASSIGN, ROWNAMES, ROWNAMES_ASSIGN, COLNAMES, COLNAMES_ASSIGN, WHILE, DNORM, PNORM, QNORM, DPOIS, PPOIS, DBINOM, PBINOM, MESSAGE_FN, MISSING_FN, PARENT_ENV, ORDER_FN, RANK_FN, ORDERED_FN, IS_ORDERED, IS_FACTOR, NA_OMIT, NA_EXCLUDE, PBETA, DBETA, QBETA, FIND_FN, USEMETHOD, NEXTMETHOD, GETS3METHOD, EMPTYENV, AS_INTEGER, AS_NUMERIC, STOPIFNOT, SEQUENCE, REP_INT, REP_LEN, DT, PT, QT, SAMPLE, SAMPLE_INT, BUILTINS, REGEXEC, DF, PF, QF, SUBSTR, FILE_FN, ISOPEN, CLOSE_FN, FLUSH_FN, WRITECHAR, READCHAR, UNION, INTERSECT, SETDIFF, SETEQUAL, TABLE, SETCLASS, NEW_S4, IS_S4, SLOT, SLOTNAMES, UNNAME, WHICH_MIN, WHICH_MAX, WITHVISIBLE, SYSTEM, WRITEBIN, READBIN, URL_FN, DIM_ASSIGN, STORAGE_MODE_ASSIGN, AS_LIST, BODY_FN, SUMMARY_FN, MATRIX_MULT, CROSSPROD, TCROSSPROD, MAXCOL, IDIV, NROW_FN, NCOL_FN, SYS_GETPID, OLSONNAMES, IQR_FN, SYS_CHMOD, FILE_INFO, SYS_GETLOCALE, SYS_SETLOCALE, NZCHAR, AT_OP, AT_ASSIGN, SYS_INFO, SYS_TIME, SYS_DATE, SYS_WHICH, FLOOR, CEILING, TRUNC, ROUND, SIGNIF, EXPM1, LOG1P, ACOSH, ASINH, ATANH, COSPI, SINPI, TANPI, ANYNA, SYS_LOCALECONV, AGREP, AGREPL, APPLY, AS_ENVIRONMENT, AS_CALL, ENC2NATIVE, ENC2UTF8, SEARCH_FN, AS_FACTOR, AS_ORDERED, ADDNA, APERM, ADDMARGINS, DOT_SUBSET, DOT_SUBSET2, ASPLIT, ATTACH, DETACH, POS_TO_ENV, DOT_CLASS2, GC_TIME, AVE, BACKSOLVE, BQUOTE, CALL_FN, CHAR_TO_RAW, CHARMATCH, CUMSUM, CUMPROD, CUMMIN, CUMMAX, COMMENT_FN, COMMENT_ASSIGN, COMPLETE_CASES, COLSUMS, ROWSUMS, COLMEANS, ROWMEANS, DCAUCHY, DCHISQ, DEXP, CUT, DATE_FN, CAPABILITIES, BY_FN, BROWSER_FN, DGAMMA, DGEOM, DNBINOM, DIFF, DIAG, DO_CALL, DWEIBULL, DROP_FN, DROPLEVELS, DUPLICATED, ANYDUPLICATED, DIR_EXISTS, FILE_CREATE, FILE_ACCESS, ENVIRONMENT_ASSIGN, FORCEANDCALL, DECLARE, PRIMTRACE, PRIMUNTRACE, STANDARDGENERIC, DMULTINOM, DOTS_LENGTH, DOTS_NAMES, DOTS_ELT, IS_DATA_FRAME, FILE_APPEND, FILE_LINK, FILE_SYMLINK, SYS_READLINK, FILE_SIZE, FILE_MTIME, GL, HEAD_FN, TAIL_FN, INTERACTION, GCINFO, GCTORTURE, GCTORTURE2, IS_FINITE, IS_INFINITE, IS_NAN, IS_VECTOR, IS_LOADED, L10N_INFO, CSTACK_INFO, EXTSOFTVERSION, LIST_FILES, MEMORY_PROFILE, ENV_IS_LOCKED, LOCK_BINDING, BINDING_IS_LOCKED, UNLOCK_BINDING, LOCK_ENVIRONMENT, MAKE_ACTIVE_BINDING, BINDING_IS_ACTIVE, SYS_UMASK, NORMALIZE_PATH, OLDCLASS, OLDCLASS_ASSIGN, IS_OBJECT, PAIRLIST_CTOR, AS_PAIRLIST, OUTER, ON_EXIT, IS_S4_TEST, NARGS, SYS_NFRAME, SYS_CALL, SYS_FRAME, SYS_FUNCTION, PARENT_FRAME, IS_FUNCTION, METHODS, PAR, LAYOUT, FORMAT_DF, LIB_PATHS, FIND_PACKAGE, SYSTEM_FILE, FORMAT_INFO, PCAUCHY, QCAUCHY, PCHISQ, QCHISQ, PEXP, QEXP, PGAMMA, QGAMMA, PGEOM, QGEOM, PNBINOM, QNBINOM, PWEIBULL, QWEIBULL, RANGE_FN, PMIN, PMAX, PMATCH, PROP_TABLE, ROW_FN, COL_FN, RELEVEL, SEARCHPATHS, PATH_EXPAND, PCRE_CONFIG, RAWTOCHAR, QHYPER, PTUKEY, QPOIS, QBINOM, DUNIF, PUNIF, QUNIF, SIGN, SEQ_ALONG, SEQ_INT, SCAN, SINGLE, SINK, SINK_NUMBER, SORT_LIST, SOURCE, SYS_SOURCE, SPLIT, SWITCH, SUPPRESS_MESSAGES, STRWRAP, XTFRM, CACHE_CLASS, STARTSWITH, ENDSWITH, TOUPPER, TOLOWER, CHARTR, TRIMWS, TABULATE, SYSTEM2, WITH, LENGTHS, WRITE_TABLE, WRITE_CSV2, READ_FWF, SAVE_RDS, READ_RDS, WITH_RESTARTS, INVOKE_RESTART, TRY_INVOKE_RESTART, FIND_RESTART, COMPUTE_RESTARTS, IS_RESTART, RESTART_DESCRIPTION, WITH_CALLING_HANDLERS, NS_GET, NS_GET3, LIBRARY, REQUIRE, DATA_FN, PLOT_NEW, PLOT_WINDOW, LINES_FN, RECT_FN, POINTS_FN, TEXT_FN, PRETTY_FN, GRCONVERTX, GRCONVERTY, AXIS_FN, BOX_FN, PLOT_FN, TITLE_FN, SEGMENTS_FN, ABLINE_FN, POLYGON_FN, LOG10, LOG2, TAN, ASIN, ACOS, ATAN, ATAN2, GAMMAFN, LGAMMAFN, DIGAMMA, TRIGAMMA, FACTORIAL, LFACTORIAL, BETA, LBETA, CHOOSE, LCHOOSE, STRSPLIT, TRANSPOSE, IS_MATRIX, AS_MATRIX, SET_SEED, RUNIF, RNORM, FILTER_FN, REDUCE_FN, MAPPLY, VAR_COV, COR_FN, QUANTILE, MAD, WEIGHTED_MEAN, MAP_FN, NEGATE, EXPAND_GRID, FINDINTERVAL, MAKE_NAMES, MAKE_UNIQUE, RBINOM, RPOIS, RGAMMA, REXP, RBETA, RCHISQ, RT, RF_DIST, RLNORM, RLOGIS, RCAUCHY, RGEOM, RWEIBULL, RNBINOM, RHYPER, SUBSET_DF, TRANSFORM, WITHIN, AS_DATA_FRAME, MERGE_DF, ABBREVIATE, FORMATC, RGB_FN, MTEXT, HSV_FN, RAINBOW, HEAT_COLORS, TERRAIN_COLORS, TOPO_COLORS, CM_COLORS, GRAY_FN, GREY_FN, COLORS_FN, COLOURS_FN, COL2RGB, PALETTE_FN, HCL_FN, ADJUSTCOLOR, ARROWS_FN, RGB2HSV, HIST, STEM, BARPLOT, FIVENUM, BOXPLOT_STATS, BOXPLOT, CURVE_FN, MATPLOT, SVG_FN, DEV_OFF, DEV_CUR, PIE_FN, STRIPCHART, DOTCHART, PRETTYNUM, SYSTEM_TIME, DENSITY_FN, GRID_FN, RUG_FN, PNG_FN, LOCAL_FN, CONDITION_CALL, EXTERNAL_GRAPHICS, IS_GENERIC, PUSH_BACK_LENGTH, SUBSET2_ASSIGN, RNGKIND, SOLVE_FN, RCOND_FN, LOESS_FN, PREDICT_FN, PSIGAMMA, GC_FN, SERIALIZE, UNSERIALIZE, RAWCONNECTION, ASNAMESPACE, ALIST, FFT, POLYROOT, MATCHARG, CHAREXPAND, DATAMATRIX, LOWESS, PHYPER, DHYPER, LIST2ENV, PDF_FN, MATCHCALL, AS_NAME, VALIDOBJECT, STRPTIME, SUPSMU, AS_POSIXLT, D_DERIV, DERIV3, DERIV, PANSARI, ARIMA_LIKE, GETQ0, KALMAN_LIKE, KALMAN_FORE, KALMAN_SMOOTH, STL_FIT, FFT_C, RSMIRNOV, GETWD, SETWD, C_PKG_DEP_SCAN, DOT_CALL, R2DTABLE};
+use primitive_ids::{ABS, ADD, AND, ASSIGN, BRACE, BREAK, COLON, CONCAT, DIV, EQ, EXP, EXTRACT, FOR, FUNCTION, GE, GT, IF, LE, LENGTH, LIST, LOG, LT, MAX, MIN, MUL, MOD, NCHAR, NE, NEXT, NOT, OR, PAREN, PASTE, PASTE0, POW, PRINT, PROD, REPEAT, RETURN, SHORT_AND, SHORT_OR, SQRT, SUB, SUBSET, SUBSET_ASSIGN, SUM, SUPERASSIGN, NUMERIC, INTEGER_CTOR, LOGICAL_CTOR, NAMES, NAMES_ASSIGN, DOLLAR, LAPPLY, SAPPLY, UNLIST, SEQ, SEQ_LEN, REP, MEAN, VAR, SD, MEDIAN, IS_NA, SORT, REV, UNIQUE, WHICH, ANY, ALL, IFELSE, STOP, IN, MATCH, NEW_ENV, EXISTS, LS, DOLLAR_ASSIGN, CAT, INVISIBLE, MATRIX, DIM, NROW, NCOL, TRYCATCH, CONDITION_MESSAGE, TYPEOF, STRUCTURE, ASSIGN_FN, GET, CHARACTER_CTOR, TEMPFILE, WRITELINES, READLINES, FILE_EXISTS, FILE_REMOVE, FILE_COPY, FILE_RENAME, SUPPRESS_WARNINGS, AS_LOGICAL, ATTR, ATTR_ASSIGN, ATTRIBUTES, ATTRIBUTES_ASSIGN, IS_NULL, LENGTH_ASSIGN, FILE_PATH, DATA_FRAME, AGGREGATE, FACTOR, LEVELS, LEVELS_ASSIGN, UNCLASS, TEMPDIR, SPRINTF, SYS_SETENV, SYS_GETENV, SYS_UNSETENV, UNLINK, INTERNAL, PRIMITIVE_FN, WARNING, GETTEXT, NGETTEXT, BINDTEXTDOMAIN, GETERRMESSAGE, SETERRMESSAGE, INTERRUPTS_SUSPENDED, IS_PRIMITIVE, IS_TRUE, SAVE, LOAD, RM, AS_VECTOR, AS_CHARACTER, TSP, TSP_ASSIGN, SETNAMES, IDENTICAL, GLOBALENV, BASEENV, ENVIRONMENT_NAME, ENVIRONMENT, R_VERSION_FN, GET_RVERSION, IS_LIST, ARRAY, IS_ARRAY, AS_DATE, WEEKDAYS, MONTHS, QUARTERS, FORMAT, IS_UNSORTED, TOSTRING, CAPTURE_OUTPUT, ROW_NAMES, ROW_NAMES_SET, TAPPLY, VAPPLY, AS_POSIXCT, PROC_TIME, QUOTE, TILDE, IS_CALL, IS_ENVIRONMENT, XTABS, SIN, COS, SINH, COSH, TANH_F, COMPLEX_CTOR, AS_COMPLEX, RE_C, IM_C, MOD_C, ARG_C, CONJ_C, IS_COMPLEX, AS_RAW, IS_RAW, MODE_FN, STORAGE_MODE, EXPRESSION_FN, RAW_CTOR, VECTOR_FN, IDENTITY_FN, PARSE_FN, EVAL_FN, DEPARSE1, DPUT, DGET, INHERITS, DIRNAME, GREGEXPR, GSUB, SUB_FN, FORMALS, OPTIONS_FN, GET_OPTION, CBIND, RBIND, IS_NUMERIC_FN, IS_INTEGER_FN, IS_DOUBLE_FN, IS_LOGICAL_FN, IS_CHARACTER_FN, SUBSTITUTE_FN, PRINT_DEFERRED_WARNINGS, DIR_CREATE, LIST_DIRS, BASENAME, GREPL, GREP, REGEXPR, DIMNAMES, DIMNAMES_ASSIGN, CLASS, CLASS_ASSIGN, ROWNAMES, ROWNAMES_ASSIGN, COLNAMES, COLNAMES_ASSIGN, WHILE, DNORM, PNORM, QNORM, DPOIS, PPOIS, DBINOM, PBINOM, MESSAGE_FN, MISSING_FN, PARENT_ENV, ORDER_FN, RANK_FN, ORDERED_FN, IS_ORDERED, IS_FACTOR, NA_OMIT, NA_EXCLUDE, PBETA, DBETA, QBETA, FIND_FN, USEMETHOD, NEXTMETHOD, GETS3METHOD, EMPTYENV, AS_INTEGER, AS_NUMERIC, STOPIFNOT, SEQUENCE, REP_INT, REP_LEN, DT, PT, QT, SAMPLE, SAMPLE_INT, BUILTINS, REGEXEC, DF, PF, QF, SUBSTR, FILE_FN, ISOPEN, CLOSE_FN, FLUSH_FN, WRITECHAR, READCHAR, UNION, INTERSECT, SETDIFF, SETEQUAL, TABLE, SETCLASS, NEW_S4, IS_S4, SLOT, SLOTNAMES, UNNAME, WHICH_MIN, WHICH_MAX, WITHVISIBLE, SYSTEM, WRITEBIN, READBIN, URL_FN, DIM_ASSIGN, STORAGE_MODE_ASSIGN, AS_LIST, BODY_FN, SUMMARY_FN, MATRIX_MULT, CROSSPROD, TCROSSPROD, MAXCOL, IDIV, NROW_FN, NCOL_FN, SYS_GETPID, OLSONNAMES, IQR_FN, SYS_CHMOD, FILE_INFO, SYS_GETLOCALE, SYS_SETLOCALE, NZCHAR, AT_OP, AT_ASSIGN, SYS_INFO, SYS_TIME, SYS_DATE, SYS_WHICH, FLOOR, CEILING, TRUNC, ROUND, SIGNIF, EXPM1, LOG1P, ACOSH, ASINH, ATANH, COSPI, SINPI, TANPI, ANYNA, SYS_LOCALECONV, AGREP, AGREPL, APPLY, AS_ENVIRONMENT, AS_CALL, ENC2NATIVE, ENC2UTF8, SEARCH_FN, AS_FACTOR, AS_ORDERED, ADDNA, APERM, ADDMARGINS, DOT_SUBSET, DOT_SUBSET2, ASPLIT, ATTACH, DETACH, POS_TO_ENV, DOT_CLASS2, GC_TIME, AVE, BACKSOLVE, BQUOTE, CALL_FN, CHAR_TO_RAW, CHARMATCH, CUMSUM, CUMPROD, CUMMIN, CUMMAX, COMMENT_FN, COMMENT_ASSIGN, COMPLETE_CASES, COLSUMS, ROWSUMS, COLMEANS, ROWMEANS, DCAUCHY, DCHISQ, DEXP, CUT, DATE_FN, CAPABILITIES, BY_FN, BROWSER_FN, DGAMMA, DGEOM, DNBINOM, DIFF, DIAG, DO_CALL, DWEIBULL, DROP_FN, DROPLEVELS, DUPLICATED, ANYDUPLICATED, DIR_EXISTS, FILE_CREATE, FILE_ACCESS, ENVIRONMENT_ASSIGN, FORCEANDCALL, DECLARE, PRIMTRACE, PRIMUNTRACE, STANDARDGENERIC, DMULTINOM, DOTS_LENGTH, DOTS_NAMES, DOTS_ELT, IS_DATA_FRAME, FILE_APPEND, FILE_LINK, FILE_SYMLINK, SYS_READLINK, FILE_SIZE, FILE_MTIME, GL, HEAD_FN, TAIL_FN, INTERACTION, GCINFO, GCTORTURE, GCTORTURE2, IS_FINITE, IS_INFINITE, IS_NAN, IS_VECTOR, IS_LOADED, L10N_INFO, CSTACK_INFO, EXTSOFTVERSION, LIST_FILES, MEMORY_PROFILE, ENV_IS_LOCKED, LOCK_BINDING, BINDING_IS_LOCKED, UNLOCK_BINDING, LOCK_ENVIRONMENT, MAKE_ACTIVE_BINDING, BINDING_IS_ACTIVE, SYS_UMASK, NORMALIZE_PATH, OLDCLASS, OLDCLASS_ASSIGN, IS_OBJECT, PAIRLIST_CTOR, AS_PAIRLIST, OUTER, ON_EXIT, IS_S4_TEST, NARGS, SYS_NFRAME, SYS_CALL, SYS_FRAME, SYS_FUNCTION, PARENT_FRAME, IS_FUNCTION, METHODS, PAR, LAYOUT, FORMAT_DF, LIB_PATHS, FIND_PACKAGE, SYSTEM_FILE, FORMAT_INFO, PCAUCHY, QCAUCHY, PCHISQ, QCHISQ, PEXP, QEXP, PGAMMA, QGAMMA, PGEOM, QGEOM, PNBINOM, QNBINOM, PWEIBULL, QWEIBULL, RANGE_FN, PMIN, PMAX, PMATCH, PROP_TABLE, ROW_FN, COL_FN, RELEVEL, SEARCHPATHS, PATH_EXPAND, PCRE_CONFIG, RAWTOCHAR, QHYPER, PTUKEY, QPOIS, QBINOM, DUNIF, PUNIF, QUNIF, SIGN, SEQ_ALONG, SEQ_INT, SCAN, SINGLE, SINK, SINK_NUMBER, SORT_LIST, SOURCE, SYS_SOURCE, SPLIT, SWITCH, SUPPRESS_MESSAGES, STRWRAP, XTFRM, CACHE_CLASS, STARTSWITH, ENDSWITH, TOUPPER, TOLOWER, CHARTR, TRIMWS, TABULATE, SYSTEM2, WITH, LENGTHS, WRITE_TABLE, WRITE_CSV2, READ_FWF, SAVE_RDS, READ_RDS, WITH_RESTARTS, INVOKE_RESTART, TRY_INVOKE_RESTART, FIND_RESTART, COMPUTE_RESTARTS, IS_RESTART, RESTART_DESCRIPTION, WITH_CALLING_HANDLERS, NS_GET, NS_GET3, LIBRARY, REQUIRE, DATA_FN, PLOT_NEW, PLOT_WINDOW, LINES_FN, RECT_FN, POINTS_FN, TEXT_FN, PRETTY_FN, GRCONVERTX, GRCONVERTY, AXIS_FN, BOX_FN, PLOT_FN, TITLE_FN, SEGMENTS_FN, ABLINE_FN, POLYGON_FN, LOG10, LOG2, TAN, ASIN, ACOS, ATAN, ATAN2, GAMMAFN, LGAMMAFN, DIGAMMA, TRIGAMMA, FACTORIAL, LFACTORIAL, BETA, LBETA, CHOOSE, LCHOOSE, STRSPLIT, TRANSPOSE, IS_MATRIX, AS_MATRIX, SET_SEED, RUNIF, RNORM, FILTER_FN, REDUCE_FN, MAPPLY, VAR_COV, COR_FN, QUANTILE, MAD, WEIGHTED_MEAN, MAP_FN, NEGATE, EXPAND_GRID, FINDINTERVAL, MAKE_NAMES, MAKE_UNIQUE, RBINOM, RPOIS, RGAMMA, REXP, RBETA, RCHISQ, RT, RF_DIST, RLNORM, RLOGIS, RCAUCHY, RGEOM, RWEIBULL, RNBINOM, RHYPER, SUBSET_DF, TRANSFORM, WITHIN, AS_DATA_FRAME, MERGE_DF, ABBREVIATE, FORMATC, RGB_FN, MTEXT, HSV_FN, RAINBOW, HEAT_COLORS, TERRAIN_COLORS, TOPO_COLORS, CM_COLORS, GRAY_FN, GREY_FN, COLORS_FN, COLOURS_FN, COL2RGB, PALETTE_FN, HCL_FN, ADJUSTCOLOR, ARROWS_FN, RGB2HSV, HIST, STEM, BARPLOT, FIVENUM, BOXPLOT_STATS, BOXPLOT, CURVE_FN, MATPLOT, SVG_FN, DEV_OFF, DEV_CUR, PIE_FN, STRIPCHART, DOTCHART, PRETTYNUM, SYSTEM_TIME, DENSITY_FN, GRID_FN, RUG_FN, PNG_FN, LOCAL_FN, CONDITION_CALL, EXTERNAL_GRAPHICS, IS_GENERIC, PUSH_BACK_LENGTH, SUBSET2_ASSIGN, RNGKIND, SOLVE_FN, RCOND_FN, LOESS_FN, PREDICT_FN, PSIGAMMA, GC_FN, SERIALIZE, UNSERIALIZE, RAWCONNECTION, ASNAMESPACE, ALIST, FFT, POLYROOT, MATCHARG, CHAREXPAND, DATAMATRIX, LOWESS, PHYPER, DHYPER, LIST2ENV, PDF_FN, MATCHCALL, AS_NAME, VALIDOBJECT, STRPTIME, SUPSMU, AS_POSIXLT, D_DERIV, DERIV3, DERIV, PANSARI, ARIMA_LIKE, GETQ0, KALMAN_LIKE, KALMAN_FORE, KALMAN_SMOOTH, STL_FIT, FFT_C, RSMIRNOV, GETWD, SETWD, C_PKG_DEP_SCAN, DOT_CALL, R2DTABLE, EIGEN_GENERAL, PARENT_ENV_SET};
 
 /// Invoke a primitive with an unevaluated argument pairlist in the caller's
 /// environment — the same contract GNU primitives receive. The visibility
@@ -52,12 +52,10 @@ pub fn call_primitive(
     let drained = r_math::error::drain_warnings();
     if result.is_ok() {
         for text in drained {
-            // GNU's C-level warning lattice exactly — mathlib warnings
-            // carry their trailing newline inside the condition message
-            // exactly as MATHLIB_WARNING's signaling arranges, while the
-            // deferred print strips it for display.
+            // Mathlib's newline is print-side only — the condition message
+            // carries no trailing newline exactly as GNU arranges.
             let clean = text.trim_end_matches('\n').to_string();
-            signal_warning_conditional_newline(heap, interner, &clean, caller_env, true)?;
+            signal_warning(heap, interner, &clean, caller_env)?;
         }
     }
     // .Internal propagates the inner evaluation's visibility exactly —
@@ -427,7 +425,7 @@ pub fn call_primitive_inner(
             // tagged file (append honored) exactly as GNU's connection
             // redirection.
             let mut pieces: Vec<String> = Vec::new();
-            let mut sep = " ".to_string();
+            let mut seps: Vec<String> = vec![" ".to_string()];
             let mut file_target: Option<String> = None;
             let mut append = false;
             let mut cursor = args;
@@ -439,10 +437,9 @@ pub fn call_primitive_inner(
                 let evaluated = eval(heap, interner, car, caller_env)?;
                 let value = force_if_promise(heap, interner, evaluated)?;
                 if tag_name.as_deref() == Some("sep") {
-                    if let Some(RObject::String(values)) = heap.object(value)
-                        && !values.is_empty() {
-                            sep = interner.string_text(values[0]).to_string();
-                        }
+                    if let Some(RObject::String(values)) = heap.object(value) {
+                        seps = values.iter().map(|v| interner.string_text(*v).to_string()).collect();
+                    }
                 } else if tag_name.as_deref() == Some("file") {
                     file_target = string_operand(heap, interner, value);
                 } else if tag_name.as_deref() == Some("append") {
@@ -485,21 +482,20 @@ pub fn call_primitive_inner(
                 }
                 cursor = cdr;
             }
-            // GNU cat exactly: sep appends after each element except the
-            // last — and an element already terminating in the separator
-            // itself takes no doubled break exactly as the newline-
-            // carrying warning messages concatenate in cat(seen, sep).
+            // GNU cat exactly — the separator vector cycles between
+            // elements, and a newline-bearing separator terminates the
+            // whole output with a newline exactly as builtin.c arranges,
+            // even when the final piece already carries one.
             let mut joined = String::new();
             for (index, piece) in pieces.iter().enumerate() {
-                joined.push_str(piece);
-                if index + 1 < pieces.len() && !piece.ends_with(&sep) {
-                    joined.push_str(&sep);
+                if index != 0 && !seps.is_empty() {
+                    joined.push_str(&seps[(index - 1) % seps.len()]);
                 }
+                joined.push_str(piece);
             }
-            // GNU's output lattice exactly — cat emits elements verbatim,
-            // trailing blanks riding the stream exactly as the oracle
-            // arranges.
-            let joined = joined;
+            if seps.iter().any(|s| s.contains('\n')) {
+                joined.push('\n');
+            }
             match file_target {
                 Some(path) => {
                     // GNU: file connections open write or append per the
@@ -1295,12 +1291,18 @@ pub fn call_primitive_inner(
         }
         PARENT_ENV => {
             let operands = eval_args(heap, interner, args, caller_env, 1)?;
-            let parent = match heap.object(operands[0]) {
-                Some(RObject::Environment { enclos, .. }) => *enclos,
-                _ => ValueId::EMPTY_ENV,
-            };
-            Ok(parent)
+            // GNU's exact lattice — the empty environment has no parent
+            // to answer, and non-environments reject rather than silently
+            // answering empty.
+            if operands[0] == ValueId::EMPTY_ENV {
+                return Err(EvalError::Condition("the empty environment has no parent".to_string()).into());
+            }
+            match heap.object(operands[0]) {
+                Some(RObject::Environment { enclos, .. }) => Ok(*enclos),
+                _ => Err(EvalError::Condition("argument is not an environment".to_string()).into()),
+            }
         }
+        PARENT_ENV_SET => parent_env_set(heap, interner, args, caller_env),
         EMPTYENV => Ok(ValueId::EMPTY_ENV),
         AS_INTEGER => {
             let operands = eval_args(heap, interner, args, caller_env, 1)?;
@@ -7255,6 +7257,7 @@ pub fn call_primitive_inner(
         RLOGIS => rlogis_primitive(heap, interner, args, caller_env),
         RSMIRNOV => r_stats::rsmirnov_primitive(heap, interner, args, caller_env),
         R2DTABLE => r_stats::r2dtable_primitive(heap, interner, args, caller_env),
+        EIGEN_GENERAL => r_stats::eigen_general_primitive(heap, interner, args, caller_env),
         C_PKG_DEP_SCAN => {
             let operands = eval_args(heap, interner, args, caller_env, 1)?;
             let x = force_if_promise(heap, interner, operands[0])?;
@@ -7776,9 +7779,7 @@ pub fn call_primitive_inner(
             // capture idioms; without it the explicit environment was
             // silently ignored and evaluation happened in the caller's
             // frame instead.
-            let operands = eval_args(heap, interner, args, caller_env, 3)
-                .unwrap_or_else(|_| eval_args(heap, interner, args, caller_env, 2)
-                    .unwrap_or_else(|_| eval_args(heap, interner, args, caller_env, 1).unwrap_or_default()));
+            let operands = eval_args_up_to(heap, interner, args, caller_env, 3)?;
             if operands.is_empty() {
                 return Err(EvalError::TypeError("eval requires an expression").into());
             }
@@ -7865,11 +7866,14 @@ pub fn call_primitive_inner(
                         if cursor == ValueId::NIL {
                             break;
                         }
-                        match heap.object(cursor) {
-                            Some(RObject::Pairlist { car, cdr, .. }) => {
-                                let stmt = r_core::print::deparse(heap, interner, *car);
-                                lines.push(format!("    {stmt}"));
-                                cursor = *cdr;
+                        let step = match heap.object(cursor) {
+                            Some(RObject::Pairlist { car, cdr, .. }) => Some((*car, *cdr)),
+                            _ => None,
+                        };
+                        match step {
+                            Some((car, cdr)) => {
+                                format_block_stmt(heap, interner, car, 1, "", &mut lines);
+                                cursor = cdr;
                             }
                             _ => break,
                         }
@@ -10455,10 +10459,10 @@ pub fn primitive_names() -> &'static [&'static str] {
         "<<-", "return", "while", "repeat", "for", "break", "next", "function", "c", "[",
         "length", ":", "(", "&", "|", "!", "&&", "||", "sum", "prod", "min", "max", "sqrt",
         "exp", "log", "abs", "^", "[[", "list", "paste", "paste0", "nchar", "print", "RNGkind", "solve", "rcond", "loess", "lowess", "predict", "psigamma", "[<-", "[[<-",
-        "numeric", "integer", "logical", "names", "names<-", "$", "lapply", "sapply", "unlist", "seq", "seq_len", "rep", "mean", "var", "sd", "median", "is.na", "sort", "rev", "unique", "which", "any", "all", "ifelse", "%%", "stop", "%in%", "match", "new.env", "exists", "ls", "$<-", "cat", "invisible", "typeof", "structure", "assign", "get", "character", "tempfile", "writeLines", "readLines", "file.exists", "file.remove", "file.copy", "file.rename", "suppressWarnings", "as.logical", "attr", "attr<-", "attributes", "attributes<-", "is.null", "length<-", "file.path", "data.frame", "aggregate", "factor", "levels", "levels<-", "unclass", "tempdir", "sprintf", "Sys.setenv", "Sys.getenv", "Sys.unsetenv", "unlink", "dir.create", "list.dirs", "basename", ".Internal", ".Primitive", "warning", "gettext", "ngettext", "bindtextdomain", "geterrmessage", "seterrmessage", "interruptsSuspended", "is.primitive", "isTRUE", "save", "load", "rm", "as.vector", "as.character", "setNames", "identical", "globalenv", "baseenv", "environmentName", "environment", "R.Version", "getRversion", "is.list", "array", "is.array", "as.Date", "weekdays", "months", "quarters", "format", "is.unsorted", "toString", "capture.output", "row.names", "row.names<-", "tapply", "vapply", "as.POSIXct", "proc.time", "quote", "~", "is.call", "is.environment", "xtabs", "sin", "cos", "sinh", "cosh", "tanh", "complex", "as.complex", "Re", "Im", "Mod", "Arg", "Conj", "is.complex", "as.raw", "is.raw", "mode", "storage.mode", "expression", "raw", "vector", "identity", "parse", "eval", "deparse1", "deparse", "dput", "dget", "inherits", "dirname", "gregexpr", "gsub", "sub", "formals", "options", "getOption", "cbind", "rbind", "is.numeric", "is.integer", "is.double", "is.logical", "is.character", "substitute", "tsp", "tsp<-", "printDeferredWarnings", "grepl", "grep", "regexpr", "dimnames", "dimnames<-", "class", "class<-", "rownames", "rownames<-", "colnames", "colnames<-", "tryCatch", "conditionMessage", "matrix", "dim", "nrow", "ncol", "dnorm", "pnorm", "qnorm", "dpois", "ppois", "dbinom", "pbinom", "message", "missing", "parent.env", "order", "rank", "ordered", "is.ordered", "is.factor", "na.omit", "na.exclude", "pbeta", "dbeta", "qbeta", "find", "UseMethod", "NextMethod", "getS3method", "emptyenv", "as.integer", "as.numeric", "as.double", "stopifnot", "sequence", "rep.int", "rep_len", "dt", "pt", "qt", "sample", "sample.int", "builtins", "regexec", "df", "pf", "qf", "substr", "file", "isOpen", "close", "flush", "writeChar", "readChar", "union", "intersect", "setdiff", "setequal", "table", "setClass", "new", "is", "slot", "slotNames", "validObject", "unname", "which.min", "which.max", "withVisible", "system", "writeBin", "readBin", "url", "dim<-", "storage.mode<-", "as.list", "body", "summary", "%*%", "crossprod", "tcrossprod", "max.col", "%/%", "NROW", "NCOL", "Sys.getpid", "OlsonNames", "IQR", "Sys.chmod", "file.info", "Sys.getlocale", "Sys.setlocale", "nzchar", "@", "@<-", "Sys.info", "Sys.time", "Sys.Date", "Sys.which", "floor", "ceiling", "trunc", "round", "signif", "expm1", "log1p", "acosh", "asinh", "atanh", "cospi", "sinpi", "tanpi", "anyNA", "Sys.localeconv", "agrep", "agrepl", "apply", "as.environment", "as.call", "enc2native", "enc2utf8", "search", "as.factor", "as.ordered", "addNA", "aperm", "addmargins", ".subset", ".subset2", "asplit", "attach", "detach", "pos.to.env", ".class2", "gc.time", "ave", "backsolve", "bquote", "call", "charToRaw", "charmatch", "cumsum", "cumprod", "cummin", "cummax", "comment", "comment<-", "complete.cases", "colSums", "rowSums", "colMeans", "rowMeans", "dcauchy", "dchisq", "dexp", "cut", "date", "capabilities", "by", "browser", "bzfile", "gzfile", "xzfile", "dgamma", "dgeom", "dnbinom", "diff", "diag", "do.call", "dweibull", "drop", "droplevels", "duplicated", "anyDuplicated", "dir.exists", "file.create", "file.access", "environment<-", "forceAndCall", "declare", ".primTrace", ".primUntrace", "standardGeneric", "dmultinom", "...length", "...names", "...elt", "is.data.frame", "file.append", "file.link", "file.symlink", "Sys.readlink", "file.size", "file.mtime", "gl", "head", "tail", "interaction", "gcinfo", "gctorture", "gctorture2", "is.finite", "is.infinite", "is.nan", "is.vector", "is.loaded", "l10n_info", "Cstack_info", "extSoftVersion", "list.files", "memory.profile", "environmentIsLocked", "lockBinding", "bindingIsLocked", "unlockBinding", "lockEnvironment", "makeActiveBinding", "bindingIsActive", "Sys.umask", "normalizePath", "oldClass", "oldClass<-", "is.object", "pairlist", "as.pairlist", "outer", "on.exit", "isS4", "nargs", "sys.nframe", "sys.call", "sys.frame", "sys.function", "parent.frame", "is.function", "methods", "par", "layout", "format.data.frame", ".libPaths", "find.package", "system.file", "format.info", "list2env", "match.call", "as.name", "strptime", "pansari", ".arima_like", ".getQ0", ".kalman_like", ".kalman_fore", ".kalman_smooth", ".stl_fit", ".fft_c", "as.POSIXlt", "D", "deriv", "deriv3", "supsmu", "pcauchy", "qcauchy", "pchisq", "qchisq", "pexp", "qexp", "pgamma", "qgamma", "pgeom", "qgeom", "pnbinom", "qnbinom", "pweibull", "qweibull", "range", "pmin", "pmax", "pmatch", "prop.table", "row", "col", "relevel", "searchpaths", "path.expand", "pcre_config", "rawToChar", "qhyper", "phyper", "dhyper", "ptukey", "qpois", "qbinom", "dunif", "punif", "qunif", "sign", "seq_along", "seq.int", "scan", "single", "sink", "sink.number", "sort.list", "source", "sys.source", "split", "switch", "suppressMessages", "strwrap", "xtfrm", ".cache_class", "startsWith", "endsWith", "toupper", "tolower", "chartr", "trimws", "tabulate", "system2", "with", "lengths", "write.table", "write.csv2", "read.fwf", "saveRDS", "readRDS", "gc", "serialize", "unserialize", "rawConnection", "withRestarts", "invokeRestart", "tryInvokeRestart", "findRestart", "computeRestarts", "isRestart", "restartDescription", "withCallingHandlers", "asNamespace", "alist", "::", ":::", "library", "require", "data", "local", "conditionCall", ".External.graphics", "isGeneric", "pushBackLength", "plot.new", "plot.window", "lines", "rect", "points", "text", "pretty", "grconvertX", "grconvertY", "axis", "box", "plot", "title", "segments", "abline", "polygon", "log10", "log2", "tan", "asin", "acos", "atan", "atan2", "gamma", "lgamma", "digamma", "trigamma", "factorial", "lfactorial", "beta", "lbeta", "choose", "lchoose", "strsplit", "t", "is.matrix", "as.matrix", "set.seed", "runif", "rnorm", "Filter", "Reduce", "mapply", "cov", "cor", "quantile", "mad", "weighted.mean", "fft", "polyroot", "match.arg", "char.expand", "data.matrix",
+        "numeric", "integer", "logical", "names", "names<-", "$", "lapply", "sapply", "unlist", "seq", "seq_len", "rep", "mean", "var", "sd", "median", "is.na", "sort", "rev", "unique", "which", "any", "all", "ifelse", "%%", "stop", "%in%", "match", "new.env", "exists", "ls", "$<-", "cat", "invisible", "typeof", "structure", "assign", "get", "character", "tempfile", "writeLines", "readLines", "file.exists", "file.remove", "file.copy", "file.rename", "suppressWarnings", "as.logical", "attr", "attr<-", "attributes", "attributes<-", "is.null", "length<-", "file.path", "data.frame", "aggregate", "factor", "levels", "levels<-", "unclass", "tempdir", "sprintf", "Sys.setenv", "Sys.getenv", "Sys.unsetenv", "unlink", "dir.create", "list.dirs", "basename", ".Internal", ".Primitive", "warning", "gettext", "ngettext", "bindtextdomain", "geterrmessage", "seterrmessage", "interruptsSuspended", "is.primitive", "isTRUE", "save", "load", "rm", "as.vector", "as.character", "setNames", "identical", "globalenv", "baseenv", "environmentName", "environment", "R.Version", "getRversion", "is.list", "array", "is.array", "as.Date", "weekdays", "months", "quarters", "format", "is.unsorted", "toString", "capture.output", "row.names", "row.names<-", "tapply", "vapply", "as.POSIXct", "proc.time", "quote", "~", "is.call", "is.environment", "xtabs", "sin", "cos", "sinh", "cosh", "tanh", "complex", "as.complex", "Re", "Im", "Mod", "Arg", "Conj", "is.complex", "as.raw", "is.raw", "mode", "storage.mode", "expression", "raw", "vector", "identity", "parse", "eval", "deparse1", "deparse", "dput", "dget", "inherits", "dirname", "gregexpr", "gsub", "sub", "formals", "options", "getOption", "cbind", "rbind", "is.numeric", "is.integer", "is.double", "is.logical", "is.character", "substitute", "tsp", "tsp<-", "printDeferredWarnings", "grepl", "grep", "regexpr", "dimnames", "dimnames<-", "class", "class<-", "rownames", "rownames<-", "colnames", "colnames<-", "tryCatch", "conditionMessage", "matrix", "dim", "nrow", "ncol", "dnorm", "pnorm", "qnorm", "dpois", "ppois", "dbinom", "pbinom", "message", "missing", "parent.env<-", "parent.env", "order", "rank", "ordered", "is.ordered", "is.factor", "na.omit", "na.exclude", "pbeta", "dbeta", "qbeta", "find", "UseMethod", "NextMethod", "getS3method", "emptyenv", "as.integer", "as.numeric", "as.double", "stopifnot", "sequence", "rep.int", "rep_len", "dt", "pt", "qt", "sample", "sample.int", "builtins", "regexec", "df", "pf", "qf", "substr", "file", "isOpen", "close", "flush", "writeChar", "readChar", "union", "intersect", "setdiff", "setequal", "table", "setClass", "new", "is", "slot", "slotNames", "validObject", "unname", "which.min", "which.max", "withVisible", "system", "writeBin", "readBin", "url", "dim<-", "storage.mode<-", "as.list", "body", "summary", "%*%", "crossprod", "tcrossprod", "max.col", "%/%", "NROW", "NCOL", "Sys.getpid", "OlsonNames", "IQR", "Sys.chmod", "file.info", "Sys.getlocale", "Sys.setlocale", "nzchar", "@", "@<-", "Sys.info", "Sys.time", "Sys.Date", "Sys.which", "floor", "ceiling", "trunc", "round", "signif", "expm1", "log1p", "acosh", "asinh", "atanh", "cospi", "sinpi", "tanpi", "anyNA", "Sys.localeconv", "agrep", "agrepl", "apply", "as.environment", "as.call", "enc2native", "enc2utf8", "search", "as.factor", "as.ordered", "addNA", "aperm", "addmargins", ".subset", ".subset2", "asplit", "attach", "detach", "pos.to.env", ".class2", "gc.time", "ave", "backsolve", "bquote", "call", "charToRaw", "charmatch", "cumsum", "cumprod", "cummin", "cummax", "comment", "comment<-", "complete.cases", "colSums", "rowSums", "colMeans", "rowMeans", "dcauchy", "dchisq", "dexp", "cut", "date", "capabilities", "by", "browser", "bzfile", "gzfile", "xzfile", "dgamma", "dgeom", "dnbinom", "diff", "diag", "do.call", "dweibull", "drop", "droplevels", "duplicated", "anyDuplicated", "dir.exists", "file.create", "file.access", "environment<-", "forceAndCall", "declare", ".primTrace", ".primUntrace", "standardGeneric", "dmultinom", "...length", "...names", "...elt", "is.data.frame", "file.append", "file.link", "file.symlink", "Sys.readlink", "file.size", "file.mtime", "gl", "head", "tail", "interaction", "gcinfo", "gctorture", "gctorture2", "is.finite", "is.infinite", "is.nan", "is.vector", "is.loaded", "l10n_info", "Cstack_info", "extSoftVersion", "list.files", "memory.profile", "environmentIsLocked", "lockBinding", "bindingIsLocked", "unlockBinding", "lockEnvironment", "makeActiveBinding", "bindingIsActive", "Sys.umask", "normalizePath", "oldClass", "oldClass<-", "is.object", "pairlist", "as.pairlist", "outer", "on.exit", "isS4", "nargs", "sys.nframe", "sys.call", "sys.frame", "sys.function", "parent.frame", "is.function", "methods", "par", "layout", "format.data.frame", ".libPaths", "find.package", "system.file", "format.info", "list2env", "match.call", "as.name", "strptime", "pansari", ".arima_like", ".getQ0", ".kalman_like", ".kalman_fore", ".kalman_smooth", ".stl_fit", ".fft_c", "as.POSIXlt", "D", "deriv", "deriv3", "supsmu", "pcauchy", "qcauchy", "pchisq", "qchisq", "pexp", "qexp", "pgamma", "qgamma", "pgeom", "qgeom", "pnbinom", "qnbinom", "pweibull", "qweibull", "range", "pmin", "pmax", "pmatch", "prop.table", "row", "col", "relevel", "searchpaths", "path.expand", "pcre_config", "rawToChar", "qhyper", "phyper", "dhyper", "ptukey", "qpois", "qbinom", "dunif", "punif", "qunif", "sign", "seq_along", "seq.int", "scan", "single", "sink", "sink.number", "sort.list", "source", "sys.source", "split", "switch", "suppressMessages", "strwrap", "xtfrm", ".cache_class", "startsWith", "endsWith", "toupper", "tolower", "chartr", "trimws", "tabulate", "system2", "with", "lengths", "write.table", "write.csv2", "read.fwf", "saveRDS", "readRDS", "gc", "serialize", "unserialize", "rawConnection", "withRestarts", "invokeRestart", "tryInvokeRestart", "findRestart", "computeRestarts", "isRestart", "restartDescription", "withCallingHandlers", "asNamespace", "alist", "::", ":::", "library", "require", "data", "local", "conditionCall", ".External.graphics", "isGeneric", "pushBackLength", "plot.new", "plot.window", "lines", "rect", "points", "text", "pretty", "grconvertX", "grconvertY", "axis", "box", "plot", "title", "segments", "abline", "polygon", "log10", "log2", "tan", "asin", "acos", "atan", "atan2", "gamma", "lgamma", "digamma", "trigamma", "factorial", "lfactorial", "beta", "lbeta", "choose", "lchoose", "strsplit", "t", "is.matrix", "as.matrix", "set.seed", "runif", "rnorm", "Filter", "Reduce", "mapply", "cov", "cor", "quantile", "mad", "weighted.mean", "fft", "polyroot", "match.arg", "char.expand", "data.matrix",
         "Map", "expand.grid", "findInterval", "make.names", "make.unique",
         "rbinom", "rpois", "rgamma", "rexp", "rbeta", "rchisq", "rt", "rf",
-        "rlnorm", "rlogis", "rcauchy", "rgeom", "rweibull", "rnbinom", "rhyper", "rsmirnov", ".r2dtable", "getwd", "setwd", "C_package_dependencies_scan", ".Call",
+        "rlnorm", "rlogis", "rcauchy", "rgeom", "rweibull", "rnbinom", "rhyper", "rsmirnov", ".r2dtable", ".eigen_general", "getwd", "setwd", "C_package_dependencies_scan", ".Call",
         "subset", "transform", "within", "as.data.frame", "merge",
         "abbreviate", "formatC", "rgb", "mtext", "hsv", "rainbow",
         "heat.colors", "terrain.colors", "topo.colors", "cm.colors", "gray", "grey",
@@ -10813,6 +10817,8 @@ pub fn primitive_id_for_name(name: &str) -> Option<u32> {
         "rlogis" => Some(RLOGIS),
         "rsmirnov" => Some(RSMIRNOV),
         ".r2dtable" => Some(R2DTABLE),
+            ".eigen_general" => Some(EIGEN_GENERAL),
+        "parent.env<-" => Some(PARENT_ENV_SET),
         "getwd" => Some(GETWD),
         "C_package_dependencies_scan" => Some(C_PKG_DEP_SCAN),
         ".Call" => Some(DOT_CALL),
@@ -17082,6 +17088,79 @@ pub fn ls_primitive(
 /// returns; lists are copy-on-write value semantics exactly like vector
 /// replacement — the element replaces or appends with the names attribute
 /// extended.
+/// GNU's `$<-.data.frame` row-count discipline exactly — exact lengths
+/// ride unchanged, divisor lengths recycle through the shared extraction,
+/// everything else rejecting with GNU's row-count error.
+fn prepare_df_column(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    value: ValueId,
+    nr: usize,
+) -> Result<ValueId, RSignal> {
+    if value == ValueId::NIL || matches!(heap.object(value), Some(RObject::Nil)) {
+        return Ok(ValueId::NIL);
+    }
+    let dim_attr = get_attrib(heap, interner, value, "dim");
+    let is_frame = data_frame_shape(heap, interner, value).is_some();
+    let ndim = if is_frame {
+        2
+    } else {
+        dim_attr.and_then(|d| vector_length(heap, d)).unwrap_or(0)
+    };
+    let n = if ndim >= 1 {
+        if is_frame {
+            data_frame_shape(heap, interner, value).map(|(vnr, _)| vnr).unwrap_or(0)
+        } else {
+            dim_attr
+                .and_then(|d| match heap.object(d) {
+                    Some(RObject::Integer(v)) if !v.is_empty() => Some(v[0].max(0) as usize),
+                    Some(RObject::Real(v)) if !v.is_empty() => Some(v[0].max(0.0) as usize),
+                    _ => None,
+                })
+                .unwrap_or_else(|| vector_length(heap, value).unwrap_or(0))
+        }
+    } else {
+        vector_length(heap, value).unwrap_or(0)
+    };
+    if n > nr || (n < nr && (n == 0 || nr % n != 0 || ndim > 1)) {
+        let rows = if n == 1 { "row" } else { "rows" };
+        return Err(EvalError::Condition(format!("replacement has {n} {rows}, data has {nr}")).into());
+    }
+    let mut result = value;
+    if n < nr {
+        // GNU's divisor recycling exactly — the positions cycling modulo
+        // the replacement length through the shared extraction lattice.
+        let positions: Vec<f64> = (0..nr).map(|i| (i % n + 1) as f64).collect();
+        let index = heap.alloc(RObject::Real(positions));
+        result = subset_impl(heap, interner, value, index)?;
+        // Classed payloads keep their class lattice exactly as the public
+        // extraction arranges — factor levels and class surviving recycling.
+        if get_attrib(heap, interner, value, "class").is_some() {
+            for key in ["levels", "class"] {
+                if let Some(av) = get_attrib(heap, interner, value, key) {
+                    if get_attrib(heap, interner, result, key).is_none() {
+                        result = copy_with_attrib(heap, interner, result, key, av).map_err(RSignal::from)?;
+                    }
+                }
+            }
+        }
+    }
+    // GNU drops the names of atomic columns exactly as the column
+    // arrangement arranges — at every length, exact or recycled, while
+    // list columns keep theirs.
+    if !matches!(heap.object(result), Some(RObject::List(_)))
+        && get_attrib(heap, interner, result, "names").is_some()
+    {
+        result = copy_with_attrib(heap, interner, result, "names", ValueId::NIL).map_err(RSignal::from)?;
+    }
+    Ok(result)
+}
+
+/// `$<-(x, name, value)` — GNU's split discipline: environments are
+/// reference semantics, the binding defines in place and the same object
+/// returns; lists are copy-on-write value semantics exactly like vector
+/// replacement — the element replaces or appends with the names attribute
+/// extended.
 pub fn dollar_assign_primitive(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
@@ -17112,6 +17191,14 @@ pub fn dollar_assign_primitive(
     };
     let value = eval(heap, interner, raw[2], caller_env)?;
     let value = force_if_promise(heap, interner, value)?;
+    // GNU's data.frame column discipline exactly — the replacement
+    // recycles to the frame's row count or rejects with GNU's row error;
+    // plain lists pass through untouched.
+    let value = if let Some((nr, _)) = data_frame_shape(heap, interner, object) {
+        prepare_df_column(heap, interner, value, nr)?
+    } else {
+        value
+    };
     match heap.object(object) {
         Some(RObject::Environment { .. }) => {
             let sym = interner.intern_symbol(&name);
@@ -25959,6 +26046,66 @@ pub fn nextmethod_primitive(
 }
 
 
+/// parent.env<- — GNU's exact lattice: the target mutates in place so
+/// every alias observes the new enclosure, locked modeled namespaces and
+/// their imports refusing exactly as builtin.c's protection arranges.
+pub fn parent_env_set(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let operands = eval_args(heap, interner, args, caller_env, 2)?;
+    let target = operands[0];
+    let parent = operands[1];
+    if target == ValueId::NIL || matches!(heap.object(target), Some(RObject::Nil)) {
+        return Err(EvalError::Condition("use of NULL environment is defunct".to_string()).into());
+    }
+    if target == ValueId::EMPTY_ENV {
+        return Err(EvalError::Condition("can not set parent of the empty environment".to_string()).into());
+    }
+    if !matches!(heap.object(target), Some(RObject::Environment { .. })) {
+        return Err(EvalError::Condition("argument is not an environment".to_string()).into());
+    }
+    // GNU's protection exactly — only locked modeled namespaces and
+    // imports refuse; user environments never do, however they are named
+    // or populated.
+    if r_core::env::is_locked(heap, target) {
+        if heap.package_registry.values().any(|env| *env == target) {
+            return Err(EvalError::Condition(
+                "can not set the parent environment of a namespace".to_string(),
+            ).into());
+        }
+        let enclosing_base = heap.base_env_id.is_some()
+            && r_core::env::enclosure_of(heap, target) == heap.base_env_id;
+        if enclosing_base && environment_name_of(heap, interner, target).starts_with("imports:") {
+            return Err(EvalError::Condition(
+                "can not set the parent environment of package imports".to_string(),
+            ).into());
+        }
+    }
+    if parent == ValueId::NIL || matches!(heap.object(parent), Some(RObject::Nil)) {
+        return Err(EvalError::Condition("use of NULL environment is defunct".to_string()).into());
+    }
+    let parent_ok = parent == ValueId::EMPTY_ENV
+        || matches!(heap.object(parent), Some(RObject::Environment { .. }));
+    if !parent_ok {
+        return Err(EvalError::Condition("'parent' is not an environment".to_string()).into());
+    }
+    if let Some(RObject::Environment { enclos: slot, .. }) = heap.object_mut(target) {
+        *slot = parent;
+    }
+    Ok(target)
+}
+
+/// The environment's print name exactly as environmentName arranges —
+/// the attribute when present, empty otherwise.
+fn environment_name_of(heap: &Heap, interner: &SymbolInterner, env: ValueId) -> String {
+    get_attrib(heap, interner, env, "name")
+        .and_then(|n| string_operand(heap, interner, n))
+        .unwrap_or_default()
+}
+
 /// as.integer coercion — truncation toward zero exactly as GNU, with the
 /// typed NA lattice: real NaN and out-of-range collapse to NA_integer_.
 pub fn coerce_integer(
@@ -31267,6 +31414,97 @@ pub fn parse_primitive(
     parse_source(heap, interner, &source)
 }
 
+/// GNU's brace-block deparsing exactly — nested braces and if/else
+/// lattices rendering across lines with four-space indentation, the
+/// keyword prefixes riding the emission exactly as deparse.c arranges.
+fn format_block_stmt(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    obj: ValueId,
+    depth: usize,
+    prefix: &str,
+    lines: &mut Vec<String>,
+) {
+    let indent = "    ".repeat(depth);
+    let head_name = match heap.object(obj) {
+        Some(RObject::Language { car, .. }) => match heap.object(*car) {
+            Some(RObject::Symbol { name, .. }) => Some(interner.symbol_name(*name).to_string()),
+            _ => None,
+        },
+        _ => None,
+    };
+    if head_name.as_deref() == Some("{") {
+        lines.push(format!("{indent}{prefix}{{"));
+        if let Some(RObject::Language { cdr, .. }) = heap.object(obj) {
+            let mut cursor = *cdr;
+            for _ in 0..10_000 {
+                if cursor == ValueId::NIL {
+                    break;
+                }
+                let step = match heap.object(cursor) {
+                    Some(RObject::Pairlist { car, cdr, .. }) => Some((*car, *cdr)),
+                    _ => None,
+                };
+                match step {
+                    Some((car, cdr)) => {
+                        format_block_stmt(heap, interner, car, depth + 1, "", lines);
+                        cursor = cdr;
+                    }
+                    _ => break,
+                }
+            }
+        }
+        lines.push(format!("{indent}}}"));
+        return;
+    }
+    if head_name.as_deref() == Some("if") {
+        let cells: Vec<ValueId> = match heap.object(obj) {
+            Some(RObject::Language { cdr, .. }) => {
+                let mut out = Vec::new();
+                let mut cursor = *cdr;
+                for _ in 0..10_000 {
+                    if cursor == ValueId::NIL {
+                        break;
+                    }
+                    match heap.object(cursor) {
+                        Some(RObject::Pairlist { car, cdr, .. }) => {
+                            out.push(*car);
+                            cursor = *cdr;
+                        }
+                        _ => break,
+                    }
+                }
+                out
+            }
+            _ => Vec::new(),
+        };
+        if cells.len() >= 2 {
+            let cond = r_core::print::deparse(heap, interner, cells[0]);
+            let header = format!("{prefix}if ({cond}) ");
+            let body = cells[1];
+            let body_braced = match heap.object(body) {
+                Some(RObject::Language { car, .. }) => match heap.object(*car) {
+                    Some(RObject::Symbol { name, .. }) => interner.symbol_name(*name) == "{",
+                    _ => false,
+                },
+                _ => false,
+            };
+            if body_braced {
+                format_block_stmt(heap, interner, body, depth, &header, lines);
+            } else {
+                lines.push(format!("{indent}{header}"));
+                format_block_stmt(heap, interner, body, depth + 1, "", lines);
+            }
+            if let Some(alt) = cells.get(2) {
+                format_block_stmt(heap, interner, *alt, depth, "else ", lines);
+            }
+            return;
+        }
+    }
+    let stmt = r_core::print::deparse(heap, interner, obj);
+    lines.push(format!("{indent}{prefix}{stmt}"));
+}
+
 /// Parse source text into the expression vector through the new world's
 /// own parser — no legacy session, no bridge import: the migration's
 /// canonical path. Syntax errors surface as conditions exactly as GNU's
@@ -31277,7 +31515,7 @@ pub fn parse_source(heap: &mut Heap, interner: &mut SymbolInterner, source: &str
         return Ok(heap.alloc(RObject::Expression(Vec::new())));
     }
     let expressions = r_core::parser::parse_native_expressions(source, heap, interner)
-        .map_err(|error| RSignal::from(EvalError::Condition(Box::leak(error.0.into_boxed_str()).to_string())))?;
+        .map_err(|error| RSignal::from(EvalError::Condition(error.0)))?;
     Ok(heap.alloc(RObject::Expression(expressions)))
 }
 

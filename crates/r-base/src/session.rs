@@ -783,4 +783,37 @@ stopifnot(f()[stop('unused')] == 7, i==3L)
 "#;
         session.eval_script(script).expect("supplied forwarding regression");
     }
+
+    /// GNU's warning-condition newline discipline exactly — mathlib
+    /// warnings carry no trailing newline inside conditionMessage; the
+    /// data-frame column arrangement unnames atomic columns at every
+    /// length; non-Euclidean cmdscale answers GNU's additive constant
+    /// exactly through the faer eigen lattice.
+    #[test]
+    fn warning_newline_unname_and_cmdscale_add_constant() {
+        let mut session = Session::new();
+        let script = r#"
+q <- c(0, 2.5e-312, 1.6e-310, 8e-311, 0.5, 1, NA_real_)
+w <- tryCatch(pbeta(q, 1e-15, 1), warning=function(w) w)
+msg <- conditionMessage(w)
+stopifnot(substr(msg, nchar(msg), nchar(msg)) != "\n")
+df <- data.frame(x = 1:6)
+df$y <- c(a=10, b=20, c=30, d=40, e=50, f=60)
+stopifnot(is.null(names(df$y)), identical(as.numeric(df$y), c(10,20,30,40,50,60)))
+df$z <- c(p=1, q=2)
+stopifnot(is.null(names(df$z)), identical(as.numeric(df$z), c(1,2,1,2,1,2)))
+inner <- data.frame(a=1:2, b=3:4)
+err <- tryCatch({ df$w <- inner; "no error" }, error=function(e) conditionMessage(e))
+stopifnot(err == "replacement has 2 rows, data has 6")
+m <- matrix(c(0,1,2,5, 1,0,1,2, 2,1,0,1, 5,2,1,0), 4)
+c2 <- cmdscale(as.dist(m), k = 2, eig = TRUE, add = TRUE)
+stopifnot(abs(c2$ac - 2*sqrt(2)) < 1e-6)
+e <- eigen(matrix(c(0,-1,1,0),2), symmetric=FALSE)
+stopifnot(is.complex(e$values), abs(Mod(e$values[1]) - 1) < 1e-12)
+A <- matrix(c(2,1,1,3,0,1,4,2,1),3)
+e3 <- eigen(A, symmetric=FALSE)
+stopifnot(max(abs(A %*% e3$vectors - e3$vectors %*% diag(e3$values))) < 1e-9)
+"#;
+        session.eval_script(script).expect("warning/unname/cmdscale regression");
+    }
 }

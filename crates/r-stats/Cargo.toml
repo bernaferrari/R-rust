@@ -8,3 +8,4 @@ description = "The statistics domain builtins exactly as GNU's stats package org
 [dependencies]
 r-core = { path = "../r-core" }
 r-math = { path = "../r-math" }
+faer = { version = "0.24", default-features = false, features = ["std", "linalg"] }

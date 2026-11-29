@@ -756,4 +756,6 @@ pub const SETWD: u32 = 725;
 pub const C_PKG_DEP_SCAN: u32 = 726;
 pub const DOT_CALL: u32 = 727;
 pub const R2DTABLE: u32 = 728;
+pub const PARENT_ENV_SET: u32 = 729;
+pub const EIGEN_GENERAL: u32 = 730;
     pub const ALIST: u32 = 695;

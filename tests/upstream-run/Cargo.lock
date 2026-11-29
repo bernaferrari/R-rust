@@ -952,6 +952,7 @@ dependencies = [
 name = "r-stats"
 version = "0.1.0"
 dependencies = [
+ "faer",
  "r-core",
  "r-math",
 ]

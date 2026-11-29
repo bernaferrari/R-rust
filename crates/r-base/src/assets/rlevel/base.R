@@ -548,6 +548,21 @@ all.equal.environment <- function (target, current, all.names=TRUE, evaluate=TRU
     }
 }
 
+`[<-.factor` <- function(x, ..., value)
+{
+    lx <- levels(x)
+    cx <- oldClass(x)
+    if (is.factor(value)) value <- levels(value)[value]
+    m <- match(value, lx)
+    if (any(is.na(m) & !is.na(value)))
+	warning("invalid factor level, NA generated")
+    class(x) <- NULL
+    x <- `[<-`(x, ..., value = m)
+    attr(x,"levels") <- lx
+    class(x) <- cx
+    x
+}
+
 all.equal.factor <- function(target, current, ..., check.attributes = TRUE)
 {
     if(!inherits(current, "factor"))
@@ -3584,6 +3599,9 @@ contr.SAS <- function(n, contrasts = TRUE) {
     colnames(cont) <- as.character(1:(n - 1))
     cont
 }
+# GNU treats double() as numeric()'s same constructor exactly.
+double <- numeric
+
 # GNU's British-spelling alias exactly as the stats namespace arranges.
 optimise <- optimize
 
@@ -8925,6 +8943,87 @@ promax <- function(x, m = 4)
 }
 
 
+## GNU's cmdscale exactly as stats/R/cmdscale.R — the classical
+## multidimensional scaling arrangement, the double-centering riding the
+## R-level helper exactly as the C arrangement computes.
+.cmdscale_centre <- function(x) {
+    n <- nrow(x)
+    for (i in seq_len(n)) x[i, ] <- x[i, ] - sum(x[i, ]) / n
+    for (j in seq_len(n)) x[, j] <- x[, j] - sum(x[, j]) / n
+    x
+}
+
+cmdscale <- function (d, k = 2, eig = FALSE, add = FALSE, x.ret = FALSE,
+		      list. = eig || add || x.ret)
+{
+    if (anyNA(d))
+	stop("NA values not allowed in 'd'")
+    if(!list.) {
+	if (eig)  warning(  "eig=TRUE is disregarded when list.=FALSE")
+	if(x.ret) warning("x.ret=TRUE is disregarded when list.=FALSE")
+    }
+    if (is.null(n <- attr(d, "Size"))) {
+        if(add) d <- as.matrix(d)
+	x <- as.matrix(d^2)
+        storage.mode(x) <- "double"
+	if ((n <- nrow(x)) != ncol(x))
+	    stop("distances must be result of 'dist' or a square matrix")
+        rn <- rownames(x)
+    } else { # d is  dist()-like  object
+        rn <- attr(d, "Labels")
+	x <- matrix(0, n, n) # must be double
+        if (add) d0 <- x
+	x[row(x) > col(x)] <- d^2
+	x <- x + t(x)
+        if (add) {
+            d0[row(x) > col(x)] <- d
+            d <- d0 + t(d0)
+        }
+    }
+    n <- as.integer(n)
+    ## we need to handle nxn internally in dblcen
+    if(is.na(n) || n > 46340)
+	stop(gettextf("invalid value of %s", "'n'"), domain = NA)
+    if((k <- as.integer(k)) > n - 1 || k < 1)
+        stop("'k' must be in {1, 2, ..  n - 1}")
+    ## NB: this alters argument x, which is OK as it is re-assigned.
+    x <- .cmdscale_centre(x)
+
+    if(add) { ## solve the additive constant problem
+        ## it is c* = largest eigenvalue of 2 x 2 (n x n) block matrix Z:
+        i2 <- n + (i <- 1L:n)
+        Z <- matrix(0, 2L*n, 2L*n)
+        Z[cbind(i2,i)] <- -1
+        Z[ i, i2] <- -x
+        Z[i2, i2] <- .cmdscale_centre(2*d)
+        e <- eigen(Z, symmetric = FALSE, only.values = TRUE)$values
+        add.c <- max(Re(e))
+        ## and construct a new x[,] matrix:
+	x <- matrix(double(n*n), n, n)
+        non.diag <- row(d) != col(d)
+        x[non.diag] <- (d[non.diag] + add.c)^2
+        x <- .cmdscale_centre(x)
+    }
+    e <- eigen(-x/2, symmetric = TRUE)
+    ev <- e$values[seq_len(k)]
+    evec <- e$vectors[, seq_len(k), drop = FALSE]
+    k1 <- sum(ev > 0)
+    if(k1 < k) {
+        warning(gettextf("only %d of the first %d eigenvalues are > 0", k1, k),
+                domain = NA)
+        evec <- evec[, ev > 0,  drop = FALSE]
+        ev <- ev[ev > 0]
+    }
+    points <- evec * rep(sqrt(ev), each=n)
+    dimnames(points) <- list(rn, NULL)
+    if (list.) {
+        evalus <- e$values # Cox & Cox have sum up to n-1, though
+        list(points = points, eig = if(eig) evalus, x = if(x.ret) x,
+             ac = if(add) add.c else 0,
+             GOF = sum(ev)/c(sum(abs(evalus)), sum(pmax(evalus, 0))) )
+    } else points
+}
+
 # GNU's eigen exactly — the symmetric eigendecomposition with descending
 # ordering exactly as the arrangement arranges.
 eigen <- function(x, symmetric = TRUE, only.values = FALSE, ...) {
@@ -8932,6 +9031,15 @@ eigen <- function(x, symmetric = TRUE, only.values = FALSE, ...) {
     ## the symmetric arrangement arranges; nonsymmetric riding the
     ## Hessenberg-QR arrangement exactly as the general lattice arranges.
     is_sym <- if (missing(symmetric)) isSymmetric(x) else symmetric
+    x <- unname(as.matrix(x))
+    if (nrow(x) != ncol(x)) stop("non-square matrix in 'eigen'")
+    if (nrow(x) == 0L) stop("0 x 0 matrix")
+    if (!all(is.finite(x))) stop("infinite or missing values in 'x'")
+    if (!is_sym && !is.complex(x)) {
+        res <- .eigen_general(x, only.values)
+        if (!only.values) class(res) <- "eigen"
+        return(res)
+    }
     if (is_sym) {
         eg <- .eigen_symmetric(x)
     } else {
@@ -12405,6 +12513,10 @@ time.default <- function(x, offset = 0, ts.eps = getOption("ts.eps"), ...) {
 gettext <- function(..., domain = NULL) {
     args <- list(...)
     .Internal(gettext(domain, unlist(args)))
+}
+
+gettextf <- function(fmt, ..., domain = NULL, trim = TRUE) {
+    sprintf(gettext(fmt, domain = domain), ...)
 }
 
 ## GNU's kronecker exactly — the block arrangement exactly as the
