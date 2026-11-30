@@ -125,3 +125,7 @@ unlist <- function(x, recursive=TRUE, use.names=TRUE)
         structure(res, levels=lv, names=nm, class="factor")
     } else .Internal(unlist(x, recursive, use.names))
 }
+
+## GNU verbatim from src/library/base/R/New-Internal.R.
+nchar <- function(x, type = "chars", allowNA = FALSE, keepNA = NA)
+    .Internal(nchar(x, type, allowNA, keepNA))

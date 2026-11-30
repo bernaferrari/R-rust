@@ -14854,72 +14854,36 @@ pub fn nchar_primitive(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    // GNU's type lattice exactly — chars the default counting characters,
-    // bytes counting the UTF-8 encoding, width answering the display
-    // width with East-Asian wide forms counting two. The type arrives
-    // positionally or tagged exactly as the formals arrange.
-    let mut type_name = "chars".to_string();
-    {
-        let mut cursor = args;
-        let mut position = 0usize;
-        while let Some((car, cdr, tag)) = pairlist_parts(heap, cursor) {
-            position += 1;
-            let tag_name = match heap.object(tag) {
-                Some(RObject::Symbol { name, .. }) => Some(interner.symbol_name(*name).to_string()),
-                _ => None,
-            };
-            let matches_type = tag_name.as_deref() == Some("type") || (tag_name.is_none() && position == 2);
-            if matches_type {
-                let v = eval(heap, interner, car, caller_env)?;
-                let v = force_if_promise(heap, interner, v)?;
-                // GNU's scalar-type validation exactly — anything but a
-                // single character element is the invalid-type error.
-                let len = match heap.object(v) {
-                    Some(RObject::String(vals)) => vals.len(),
-                    _ => 0,
-                };
-                if len != 1 {
-                    return Err(EvalError::TypeError("invalid 'type' argument").into());
-                }
-                type_name = string_operand(heap, interner, v).unwrap_or_else(|| "chars".to_string());
-                break;
-            }
-            if cdr == ValueId::NIL {
-                break;
-            }
-            cursor = cdr;
-        }
+    // GNU's internal contract exactly — nchar(x, type, allowNA, keepNA)
+    // positional. The closure supplies the defaults; the internal arm owns
+    // type resolution, scalar validation, and the keepNA lattice. nchar is
+    // an internal generic exactly as GNU's .internalGenerics table arranges.
+    if let Some(result) = try_method_dispatch(heap, interner, "nchar", args, caller_env)? {
+        return Ok(result);
     }
-    let operands = eval_args(heap, interner, args, caller_env, 1)?;
-    // GNU's partial matching exactly — unique prefixes of the three
-    // arrangements resolve, anything else the invalid-type error.
-    let type_name = match type_name.as_str() {
-        t if "chars".starts_with(t) && !t.is_empty() => "chars".to_string(),
-        t if "bytes".starts_with(t) && !t.is_empty() => "bytes".to_string(),
-        t if "width".starts_with(t) && !t.is_empty() => "width".to_string(),
-        t if t == "chars" || t == "bytes" || t == "width" => t.to_string(),
-        _ => return Err(EvalError::TypeError("invalid 'type' argument").into()),
+    let operands = eval_args(heap, interner, args, caller_env, 4)?;
+    let type_len = match heap.object(operands[1]) {
+        Some(RObject::String(vals)) => vals.len(),
+        _ => 0,
     };
-    // allowNA rides tagged exactly as the formals arrange.
-    let mut allow_na = false;
-    {
-        let mut cursor = args;
-        while let Some((car, cdr, tag)) = pairlist_parts(heap, cursor) {
-            let tag_name = match heap.object(tag) {
-                Some(RObject::Symbol { name, .. }) => Some(interner.symbol_name(*name).to_string()),
-                _ => None,
-            };
-            if tag_name.as_deref() == Some("allowNA") {
-                let v = eval(heap, interner, car, caller_env)?;
-                let v = force_if_promise(heap, interner, v)?;
-                allow_na = logical_or_na(heap, v).unwrap_or(false);
-            }
-            if cdr == ValueId::NIL {
-                break;
-            }
-            cursor = cdr;
-        }
+    if type_len != 1 {
+        return Err(EvalError::TypeError("invalid 'type' argument").into());
     }
+    let raw_type = string_operand(heap, interner, operands[1]).unwrap_or_else(|| "chars".to_string());
+    // GNU's partial matching exactly — unique non-empty prefixes of the
+    // three arrangements resolve, anything else the invalid-type error.
+    let type_name = match raw_type.as_str() {
+        t if !t.is_empty() && "chars".starts_with(t) => "chars",
+        t if !t.is_empty() && "bytes".starts_with(t) => "bytes",
+        t if !t.is_empty() && "width".starts_with(t) => "width",
+        _ => return Err(EvalError::TypeError("invalid 'type' argument").into()),
+    }.to_string();
+    let allow_na = logical_or_na(heap, operands[2]).unwrap_or(false);
+    let keep_raw = logical_or_na(heap, operands[3]);
+    // GNU's default NA means TRUE for chars/bytes and FALSE for width;
+    // explicit TRUE always preserves the missing count as NA, explicit
+    // FALSE counts the two printed letters. NULL follows the type default.
+    let keep_na = keep_raw.unwrap_or(type_name != "width");
     let mut strings = strings_of_value(heap, interner, operands[0]).map_err(RSignal::from)?;
     // GNU's missing lattice exactly — NA elements of any input type
     // coercing to the missing sentinel exactly as as.character arranges,
@@ -14972,7 +14936,7 @@ pub fn nchar_primitive(
             // the sentinel marks it, width answering the printed width
             // of the two letters exactly as GNU's width arrangement.
             if text == "\0NA" {
-                return if type_name == "width" { 2 } else { r_core::object::NA_INTEGER };
+                return if keep_na { r_core::object::NA_INTEGER } else { 2 };
             }
             // GNU's bytes barrier exactly — bytes-encoded elements cannot
             // count characters or width, NA answering when allowNA
@@ -25617,9 +25581,9 @@ pub fn case_transform_primitive(
                 interner.intern_string("\0NA")
             } else {
                 let transformed: String = if op == TOUPPER {
-                    text.chars().map(|c| c.to_ascii_uppercase()).collect()
+                    text.chars().flat_map(|c| c.to_uppercase()).collect()
                 } else {
-                    text.chars().map(|c| c.to_ascii_lowercase()).collect()
+                    text.chars().flat_map(|c| c.to_lowercase()).collect()
                 };
                 interner.intern_string(&transformed)
             }
@@ -27357,15 +27321,13 @@ pub fn rawtochar_primitive(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    let slots = eval_matched_args(heap, interner, args, caller_env, &["x", "multiple"])?;
-    let x = slots[0].ok_or(EvalError::TypeError("rawToChar requires input"))?;
+    let operands = eval_args(heap, interner, args, caller_env, 2)?;
+    let x = operands[0];
     let bytes = match heap.object(x) {
         Some(RObject::Raw(b)) => b.clone(),
         _ => return Err(EvalError::TypeError("rawToChar requires a raw vector").into()),
     };
-    let multiple = slots[1]
-        .map(|v| matches!(heap.object(v), Some(RObject::Logical(vals)) if vals.first().copied().unwrap_or(0) != 0))
-        .unwrap_or(false);
+    let multiple = matches!(heap.object(operands[1]), Some(RObject::Logical(vals)) if vals.first().copied().unwrap_or(0) != 0);
     if multiple {
         // GNU's multiple lattice exactly — each nonzero byte one string,
         // zero bytes mapping to the empty string.
@@ -27396,6 +27358,8 @@ pub fn rawtochar_primitive(
         for &b in &bytes[..end] {
             if (0x20..0x7f).contains(&b) && b != b'\'' {
                 rendered.push(b as char);
+            } else if b == 0 {
+                rendered.push_str("\\0");
             } else {
                 rendered.push_str(&format!("\\{:03o}", b));
             }

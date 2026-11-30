@@ -19,3 +19,25 @@ substring <- function(text, first, last=NULL)
 
 `substring<-` <- function(text, first, last=NULL, value)
     .Internal(`substr<-`(text, as.integer(first), if(!is.null(last)) as.integer(last), value))
+
+## GNU verbatim from src/library/base/R/character.R.
+startsWith <- function(x, prefix) .Internal(startsWith(x, prefix))
+endsWith <- function(x, suffix) .Internal(endsWith(x, suffix))
+
+toupper <- function(x)
+{
+    if(!is.character(x)) x <- as.character(x)
+    .Internal(toupper(x))
+}
+
+tolower <- function(x)
+{
+    if(!is.character(x)) x <- as.character(x)
+    .Internal(tolower(x))
+}
+
+chartr <- function(old, new, x)
+{
+    if(!is.character(x)) x <- as.character(x)
+    .Internal(chartr(old, new, x))
+}

@@ -141,3 +141,7 @@ rawShift <- function(x, n) {
     out <- if (n >= 0) (v * 2^n) %% 256 else floor(v / 2^(-n))
     as.raw(out %% 256)
 }
+
+## GNU verbatim from src/library/base/R/raw.R.
+charToRaw <- function(x) .Internal(charToRaw(x))
+rawToChar <- function(x, multiple=FALSE) .Internal(rawToChar(x, multiple))
