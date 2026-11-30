@@ -13016,6 +13016,77 @@ fn prepare_extraction(
     Ok((source, args))
 }
 
+/// The `[` argument lattice after GNU's control-argument extraction:
+/// the object cell, the dimensional subscripts with the first tagged
+/// `drop` argument removed, and the drop flag NA-ing back to TRUE exactly
+/// as ExtractDropArg arranges.
+struct PreparedSubsetCall {
+    subscripts: Vec<ValueId>,
+    drop: bool,
+    drop_supplied: bool,
+}
+
+fn subset_drop_truth(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> bool {
+    match heap.object(value) {
+        Some(RObject::Logical(values)) => values.first().copied().unwrap_or(1) != 0,
+        Some(RObject::Integer(values)) => values.first().copied().unwrap_or(1) != 0,
+        Some(RObject::Real(values)) => values.first().copied().unwrap_or(1.0) != 0.0,
+        Some(RObject::String(values)) => {
+            let text = values.first().map(|v| interner.string_text(*v)).unwrap_or("");
+            if text.eq_ignore_ascii_case("true") || text.eq_ignore_ascii_case("t") {
+                true
+            } else if text.eq_ignore_ascii_case("false") || text.eq_ignore_ascii_case("f") {
+                false
+            } else {
+                // asLogical answers NA for other strings; ExtractDropArg
+                // immediately coerces that NA back to TRUE.
+                true
+            }
+        }
+        _ => true,
+    }
+}
+
+fn prepare_subset_call(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> Result<PreparedSubsetCall, RSignal> {
+    let mut object = ValueId::MISSING;
+    let mut subscripts = Vec::new();
+    let mut drop = true;
+    let mut drop_seen = false;
+    let mut cursor = args;
+    for position in 0..100_000 {
+        let Some((car, cdr, tag)) = pairlist_parts(heap, cursor) else {
+            break;
+        };
+        let tag_is_drop = matches!(heap.object(tag), Some(RObject::Symbol { name, .. }) if interner.symbol_name(*name) == "drop");
+        if position == 0 {
+            object = car;
+        } else if tag_is_drop && !drop_seen {
+            drop_seen = true;
+            if car != ValueId::MISSING {
+                let value = eval(heap, interner, car, caller_env)?;
+                let value = force_if_promise(heap, interner, value)?;
+                drop = subset_drop_truth(heap, interner, value);
+            }
+        } else {
+            subscripts.push(car);
+        }
+        if cdr == ValueId::NIL {
+            break;
+        }
+        cursor = cdr;
+    }
+    if object == ValueId::MISSING {
+        return Err(EvalError::TypeError("missing object to subset").into());
+    }
+    let _ = object;
+    Ok(PreparedSubsetCall { subscripts, drop, drop_supplied: drop_seen })
+}
+
 pub fn extract_s3_dispatch(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
@@ -13029,18 +13100,28 @@ pub fn extract_s3_dispatch(
         None => return Ok(None),
     };
     let classes = string_vec(heap, interner, class_attr);
-    for cls in classes {
+    for (index, cls) in classes.iter().enumerate() {
         let name = format!("{prefix}{cls}");
         let sym = interner.intern_symbol(&name);
         if let Some((_, binding)) = r_core::env::lookup(heap, caller_env, sym) {
             let method = binding.value;
             if matches!(heap.object(method), Some(RObject::Closure { .. })) {
+                // GNU's primitive-method dispatch exactly: `[` and `[[`
+                // are internal generics, so the selected method runs with
+                // the same dispatch state UseMethod would have pushed —
+                // the generic's own name, not the `[.` method-lookup
+                // prefix, and the class suffixes still available to a
+                // nested NextMethod walk.
+                let generic = prefix.strip_suffix('.').unwrap_or(prefix).to_string();
+                let remaining = classes[index + 1..].to_vec();
+                heap.s3_dispatch.push((generic, source, remaining));
                 // The original argument chain rides the method call
                 // exactly as GNU arranges — the object pre-forced, the
                 // subscripts lazy with their tags untouched.
                 let call = heap.alloc(RObject::Language { car: method, cdr: args, tag: ValueId::NIL });
-                let result = eval(heap, interner, call, caller_env)?;
-                return Ok(Some(force_if_promise(heap, interner, result)?));
+                let result = eval(heap, interner, call, caller_env);
+                heap.s3_dispatch.pop();
+                return Ok(Some(force_if_promise(heap, interner, result?)?));
             }
         }
     }
@@ -13053,115 +13134,507 @@ pub fn subset_primitive(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    // GNU's dispatch on argument count: two operands is vector-style
-    // subsetting; three or more with a dim attribute is matrix indexing —
-    // `x[i, j]` with the missing-argument sentinel standing for whole
-    // extents.
-    let (prepared_source, args) = prepare_extraction(heap, interner, args, caller_env)?;
-    let raw = raw_args(heap, args);
     // GNU's internal genericity exactly — classed objects dispatch their
-    // `[.class` method through the caller lattice exactly as UseMethod
-    // arranges, the default extraction applying only while no method
-    // resolves.
-    if raw.len() >= 2
+    // `[.class` method before any subscript evaluation, the object itself
+    // pre-forced once so dispatch, method invocation and fallback share the
+    // same cached evaluation.
+    let (prepared_source, args) = prepare_extraction(heap, interner, args, caller_env)?;
+    let raw_count = raw_args(heap, args).len();
+    if raw_count >= 2
         && let Some(dispatched) = extract_s3_dispatch(heap, interner, prepared_source, args, caller_env, "[.")? {
             return Ok(dispatched);
         }
-    // GNU's control-argument discipline exactly: a `drop`-tagged argument
-    // is never a subscript — `x[i, drop = NA]` on a dimensionless vector
-    // subsets through the vector path with the control silently tolerated.
-    let mut non_drop: Vec<ValueId> = Vec::new();
-    {
-        let mut cursor = args;
-        while let Some((car, cdr, tag)) = pairlist_parts(heap, cursor) {
-            let is_drop = matches!(heap.object(tag), Some(RObject::Symbol { name, .. }) if interner.symbol_name(*name) == "drop");
-            if !is_drop {
-                non_drop.push(car);
-            }
-            if cdr == ValueId::NIL {
-                break;
-            }
-            cursor = cdr;
-        }
+
+    let prepared = prepare_subset_call(heap, interner, args, caller_env)?;
+    if prepared.subscripts.len() >= 2 {
+        return multi_subscript_subset(
+            heap,
+            interner,
+            prepared_source,
+            &prepared.subscripts,
+            prepared.drop,
+            caller_env,
+        );
     }
-    if raw.len() >= 3 && non_drop.len() >= 3 {
-        return matrix_subset(heap, interner, raw, caller_env);
-    }
-    if raw.len() >= 3 && non_drop.len() == 2 {
-        let object = eval(heap, interner, non_drop[0], caller_env)?;
-        let object = force_if_promise(heap, interner, object)?;
-        // GNU's [.factor arrangement exactly — the dimensionless factor
-        // reads the extra margin through the factor lattice first, a
-        // drop = TRUE control re-factoring the extraction exactly as the
-        // matrix path arranges.
-        if is_factor(heap, interner, object)
-            && get_attrib(heap, interner, object, "dim").is_none()
-        {
-            let mut drop_levels = false;
-            for extra in raw.iter().skip(2) {
-                if let Some(RObject::Logical(v)) = heap.object(*extra)
-                    && v.first().copied().unwrap_or(0) != 0 {
-                        drop_levels = true;
-                    }
-            }
-            let first = non_drop[1];
-            if first == ValueId::MISSING {
-                if drop_levels {
-                    return droplevels_impl(heap, interner, object);
-                }
-                return Ok(object);
-            }
-            let index = eval(heap, interner, first, caller_env)?;
+
+    // Zero or one subscript is GNU's vector path. A missing subscript
+    // duplicates the object; otherwise the linear extraction lattice
+    // handles positional, negative, logical, character and matrix-index
+    // forms exactly as VectorSubset arranges.
+    let mut result = match prepared.subscripts.first().copied() {
+        None | Some(ValueId::MISSING) => prepared_source,
+        Some(raw_index) => {
+            let index = eval(heap, interner, raw_index, caller_env)?;
             let index = force_if_promise(heap, interner, index)?;
-            let bare = match heap.object(object) {
-                Some(RObject::Integer(vals)) => heap.alloc(RObject::Integer(vals.clone())),
-                _ => object,
-            };
-            let subsetted = subset_impl(heap, interner, bare, index)?;
-            let mut result = subsetted;
-            if let Some(levels) = get_attrib(heap, interner, object, "levels") {
-                result = copy_with_attrib(heap, interner, result, "levels", levels).map_err(RSignal::from)?;
-            }
-            if let Some(class) = get_attrib(heap, interner, object, "class") {
-                result = copy_with_attrib(heap, interner, result, "class", class).map_err(RSignal::from)?;
-            }
-            if drop_levels {
-                return droplevels_impl(heap, interner, result);
-            }
-            return Ok(result);
+            subset_impl(heap, interner, prepared_source, index)?
         }
-        // GNU's control discipline exactly — ordinary vectors ignore the
-        // drop control entirely, the missing subscript spanning the whole
-        // extent exactly as x[] arranges.
-        if non_drop[1] == ValueId::MISSING {
-            return Ok(object);
+    };
+
+    // One-dimensional arrays are the lone vector-path shape exception:
+    // multi-element results (and every drop=FALSE result) reinstate their
+    // dim and dimnames, with the extracted vector names moving back into
+    // the sole dimnames margin exactly as GNU's do_subset_dflt arranges.
+    if let Some(source_dim) = get_attrib(heap, interner, prepared_source, "dim")
+        && dim_vector_usize(heap, source_dim).len() == 1
+    {
+        let result_len = vector_length(heap, result).unwrap_or(0);
+        if !prepared.drop || result_len > 1 {
+            // GNU's getAttrib(x, R_NamesSymbol) treats a one-dimensional
+            // array's first dimnames entry as its names vector even though
+            // no literal names attribute exists in the chain.
+            let extracted_names = get_attrib(heap, interner, result, "names")
+                .or_else(|| {
+                    let dimnames = get_attrib(heap, interner, result, "dimnames")?;
+                    dimnames_vector_parts(heap, dimnames).first().copied().filter(|part| *part != ValueId::NIL)
+                })
+                .unwrap_or(ValueId::NIL);
+            let mut new_dim = heap.alloc(RObject::Integer(vec![result_len as i32]));
+            new_dim = copy_dim_vector_names(heap, interner, source_dim, new_dim, None)?;
+            result = copy_with_attrib(heap, interner, result, "dim", new_dim).map_err(RSignal::from)?;
+            if let Some(source_dimnames) = get_attrib(heap, interner, prepared_source, "dimnames") {
+                let source_parts = dimnames_vector_parts(heap, source_dimnames);
+                if !source_parts.is_empty() {
+                    let mut parts = source_parts.clone();
+                    parts[0] = extracted_names;
+                    let mut new_dimnames = heap.alloc(RObject::List(parts));
+                    if let Some(names) = get_attrib(heap, interner, source_dimnames, "names") {
+                        new_dimnames = copy_with_attrib(heap, interner, new_dimnames, "names", names)
+                            .map_err(RSignal::from)?;
+                    }
+                    result = copy_with_attrib(heap, interner, result, "dimnames", new_dimnames)
+                        .map_err(RSignal::from)?;
+                    result = copy_with_attrib(heap, interner, result, "names", ValueId::NIL)
+                        .map_err(RSignal::from)?;
+                }
+            }
         }
-        let index = eval(heap, interner, non_drop[1], caller_env)?;
-        let index = force_if_promise(heap, interner, index)?;
-        return subset_impl(heap, interner, object, index);
     }
-    let operands = eval_args(heap, interner, args, caller_env, 2)?;
-    let source = operands[0];
-    let result = subset_impl(heap, interner, operands[0], operands[1])?;
-    // GNU's attribute lattice exactly: subsetting a factor preserves its
-    // levels and class — the extraction only drops dim/dimnames shape and
-    // subsets the names, never the classed payload.
-    let mut result = result;
-    // GNU's discipline exactly: attributes survive subsetting only while the
-    // object carries a class — unclass strips it and the payload recedes.
-    if result != ValueId::NIL && get_attrib(heap, interner, source, "class").is_some() {
-        if let Some(levels) = get_attrib(heap, interner, source, "levels")
+
+    // The migration slice still owns factor extraction natively (GNU keeps
+    // it in the `[.factor` closure): levels and class ride the subset, and
+    // an explicit drop=TRUE re-factors away unused levels.
+    if result != ValueId::NIL && get_attrib(heap, interner, prepared_source, "class").is_some() {
+        if let Some(levels) = get_attrib(heap, interner, prepared_source, "levels")
             && get_attrib(heap, interner, result, "levels").is_none() {
                 result = copy_with_attrib(heap, interner, result, "levels", levels)
                     .map_err(RSignal::from)?;
             }
-        if let Some(cls) = get_attrib(heap, interner, source, "class")
+        if let Some(cls) = get_attrib(heap, interner, prepared_source, "class")
             && get_attrib(heap, interner, result, "class").is_none() {
                 result = copy_with_attrib(heap, interner, result, "class", cls)
                     .map_err(RSignal::from)?;
             }
+        if prepared.drop_supplied
+            && prepared.drop
+            && is_factor(heap, interner, prepared_source)
+            && get_attrib(heap, interner, prepared_source, "dim").is_none()
+        {
+            return droplevels_impl(heap, interner, result);
+        }
     }
     Ok(result)
+}
+
+/// GNU's integer array-margin subscript lattice: zeroes drop, all-negative
+/// selections complement, positive out-of-range is an error (unlike the
+/// stretching one-dimensional vector path), and NA may never mix with
+/// negatives.
+fn array_integer_positions(values: &[i32], extent: usize) -> Result<Vec<usize>, RSignal> {
+    let mut has_na = false;
+    let mut has_negative = false;
+    let mut max_positive = 0i32;
+    for &value in values {
+        if value == r_core::object::NA_INTEGER {
+            has_na = true;
+        } else if value < 0 {
+            has_negative = true;
+        } else if value > max_positive {
+            max_positive = value;
+        }
+    }
+    if max_positive as usize > extent {
+        return Err(EvalError::TypeError("subscript out of bounds").into());
+    }
+    if has_negative {
+        if max_positive != 0 || has_na {
+            return Err(EvalError::Condition("only 0's may be mixed with negative subscripts".to_string()).into());
+        }
+        let mut excluded = vec![false; extent];
+        for &value in values {
+            if value < 0 && value != r_core::object::NA_INTEGER {
+                let position = (-value - 1) as usize;
+                if position < extent {
+                    excluded[position] = true;
+                }
+            }
+        }
+        return Ok((0..extent).filter(|position| !excluded[*position]).collect());
+    }
+    Ok(values
+        .iter()
+        .filter_map(|&value| {
+            if value == 0 {
+                None
+            } else if value == r_core::object::NA_INTEGER {
+                Some(usize::MAX)
+            } else {
+                Some((value - 1) as usize)
+            }
+        })
+        .collect())
+}
+
+/// Logical array margins recycle to the extent but never stretch it —
+/// GNU's `(subscript) logical subscript too long` boundary exactly.
+fn array_logical_positions(values: &[i32], extent: usize) -> Result<Vec<usize>, RSignal> {
+    if values.len() > extent {
+        return Err(EvalError::Condition("(subscript) logical subscript too long".to_string()).into());
+    }
+    if values.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut positions = Vec::new();
+    for index in 0..extent {
+        let flag = values[index % values.len()];
+        if flag == r_core::object::NA_INTEGER {
+            positions.push(usize::MAX);
+        } else if flag != 0 {
+            positions.push(index);
+        }
+    }
+    Ok(positions)
+}
+
+/// Evaluate one array-margin subscript into zero-based positions, with
+/// `usize::MAX` carrying the NA-element sentinel exactly as the vector
+/// extraction lattice already arranges.
+fn array_margin_positions(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    raw: ValueId,
+    extent: usize,
+    dimnames_present: bool,
+    margin_names: Option<&[String]>,
+    caller_env: ValueId,
+) -> Result<Vec<usize>, RSignal> {
+    if raw == ValueId::MISSING {
+        return Ok((0..extent).collect());
+    }
+    let evaluated = eval(heap, interner, raw, caller_env)?;
+    let evaluated = force_if_promise(heap, interner, evaluated)?;
+    if evaluated == ValueId::NIL || matches!(heap.object(evaluated), Some(RObject::Nil)) {
+        return Ok(Vec::new());
+    }
+    match heap.object(evaluated) {
+        Some(RObject::Integer(values)) => array_integer_positions(values, extent),
+        Some(RObject::Real(values)) => {
+            // GNU coerces the real margin to integer before the integer
+            // lattice — truncation toward zero, non-finite values NA.
+            let ints: Vec<i32> = values
+                .iter()
+                .map(|value| {
+                    if !value.is_finite() || *value > i32::MAX as f64 || *value < i32::MIN as f64 {
+                        r_core::object::NA_INTEGER
+                    } else {
+                        value.trunc() as i32
+                    }
+                })
+                .collect();
+            array_integer_positions(&ints, extent)
+        }
+        Some(RObject::Logical(values)) => array_logical_positions(values, extent),
+        Some(RObject::String(values)) => {
+            if !dimnames_present {
+                return Err(EvalError::Condition("no 'dimnames' attribute for array".to_string()).into());
+            }
+            let names = margin_names.unwrap_or(&[]);
+            let mut positions = Vec::with_capacity(values.len());
+            for value in values {
+                let text = interner.string_text(*value).to_string();
+                if text == "\0NA" || text.is_empty() {
+                    return Err(EvalError::TypeError("subscript out of bounds").into());
+                }
+                match names.iter().position(|name| !name.is_empty() && name == &text) {
+                    Some(position) => positions.push(position),
+                    None => return Err(EvalError::TypeError("subscript out of bounds").into()),
+                }
+            }
+            Ok(positions)
+        }
+        _ => Err(EvalError::Condition("invalid subscript type".to_string()).into()),
+    }
+}
+
+fn dim_vector_usize(heap: &Heap, dim: ValueId) -> Vec<usize> {
+    match heap.object(dim) {
+        Some(RObject::Integer(values)) => values.iter().map(|value| (*value).max(0) as usize).collect(),
+        Some(RObject::Real(values)) => values.iter().map(|value| (*value as i64).max(0) as usize).collect(),
+        _ => Vec::new(),
+    }
+}
+
+fn dimnames_vector_parts(heap: &Heap, dimnames: ValueId) -> Vec<ValueId> {
+    if dimnames == ValueId::NIL {
+        return Vec::new();
+    }
+    match heap.object(dimnames) {
+        Some(RObject::List(parts)) => parts.clone(),
+        _ => Vec::new(),
+    }
+}
+
+fn strings_of_part(heap: &Heap, interner: &SymbolInterner, part: ValueId) -> Option<Vec<String>> {
+    if part == ValueId::NIL {
+        return None;
+    }
+    match heap.object(part) {
+        Some(RObject::String(_)) => Some(string_vec(heap, interner, part)),
+        _ => None,
+    }
+}
+
+/// Carry the names attribute of a dim vector across reconstruction. The
+/// retained lattice indexes original margin positions; `None` means the
+/// undropped vector copies the attribute object unchanged.
+fn copy_dim_vector_names(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    source_dim: ValueId,
+    target_dim: ValueId,
+    retained: Option<&[usize]>,
+) -> Result<ValueId, RSignal> {
+    let Some(names) = get_attrib(heap, interner, source_dim, "names") else {
+        return Ok(target_dim);
+    };
+    let names = match retained {
+        None => names,
+        Some(indices) => {
+            let source = string_vec(heap, interner, names);
+            let selected: Vec<r_core::intern::InternedStr> = indices
+                .iter()
+                .map(|index| interner.intern_string(source.get(*index).map(String::as_str).unwrap_or("\0NA")))
+                .collect();
+            heap.alloc(RObject::String(selected))
+        }
+    };
+    copy_with_attrib(heap, interner, target_dim, "names", names).map_err(RSignal::from)
+}
+
+/// Subset every margin of an array dimnames list, preserving the list's
+/// own names exactly as GNU's ArraySubset attribute transfer arranges.
+fn subset_array_dimnames(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    source_dimnames: ValueId,
+    selections: &[Vec<usize>],
+) -> Result<Option<ValueId>, RSignal> {
+    if source_dimnames == ValueId::NIL {
+        return Ok(None);
+    }
+    let source_parts = dimnames_vector_parts(heap, source_dimnames);
+    if source_parts.is_empty() {
+        return Ok(None);
+    }
+    let mut parts = Vec::with_capacity(selections.len());
+    for (margin, positions) in selections.iter().enumerate() {
+        let source_part = source_parts.get(margin).copied().unwrap_or(ValueId::NIL);
+        let part = if positions.is_empty() || source_part == ValueId::NIL {
+            ValueId::NIL
+        } else {
+            extract_elements(heap, source_part, positions).map_err(RSignal::from)?
+        };
+        parts.push(part);
+    }
+    let list = heap.alloc(RObject::List(parts));
+    if let Some(names) = get_attrib(heap, interner, source_dimnames, "names") {
+        let named = copy_with_attrib(heap, interner, list, "names", names).map_err(RSignal::from)?;
+        return Ok(Some(named));
+    }
+    Ok(Some(list))
+}
+
+fn dimnames_part(heap: &Heap, dimnames: ValueId, margin: usize) -> ValueId {
+    dimnames_vector_parts(heap, dimnames).get(margin).copied().unwrap_or(ValueId::NIL)
+}
+
+/// GNU's DropDims lattice over the freshly constructed array subset. The
+/// `dimnames` argument is the already-subsetted dimnames list; retained
+/// lower-dimensional arrays keep only non-unit margins, while vector
+/// results receive the unambiguous retained margin names as `names`.
+fn drop_array_dims(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    result: ValueId,
+    source_dim: ValueId,
+    dims: &[usize],
+    dimnames: ValueId,
+) -> EvalResult {
+    let retained: Vec<usize> = dims
+        .iter()
+        .enumerate()
+        .filter_map(|(index, extent)| (*extent != 1).then_some(index))
+        .collect();
+    if retained.len() == dims.len() {
+        return Ok(result);
+    }
+    if retained.len() <= 1 {
+        let mut newnames = ValueId::NIL;
+        if dimnames != ValueId::NIL {
+            let result_len = vector_length(heap, result).unwrap_or(0);
+            if result_len != 1 {
+                if let Some(margin) = retained.first().copied().or_else(|| dims.iter().position(|extent| *extent != 1)) {
+                    newnames = dimnames_part(heap, dimnames, margin);
+                }
+            } else {
+                let parts = dimnames_vector_parts(heap, dimnames);
+                let non_null: Vec<usize> = (0..dims.len())
+                    .filter(|margin| parts.get(*margin).copied().unwrap_or(ValueId::NIL) != ValueId::NIL)
+                    .collect();
+                if non_null.len() == 1 {
+                    newnames = parts[non_null[0]];
+                }
+            }
+        }
+        let mut out = copy_with_attrib(heap, interner, result, "dim", ValueId::NIL).map_err(RSignal::from)?;
+        out = copy_with_attrib(heap, interner, out, "dimnames", ValueId::NIL).map_err(RSignal::from)?;
+        out = copy_with_attrib(heap, interner, out, "names", newnames).map_err(RSignal::from)?;
+        return Ok(out);
+    }
+
+    let new_dim_values: Vec<i32> = retained.iter().map(|index| dims[*index] as i32).collect();
+    let mut new_dim = heap.alloc(RObject::Integer(new_dim_values));
+    new_dim = copy_dim_vector_names(heap, interner, source_dim, new_dim, Some(&retained))?;
+    let mut out = copy_with_attrib(heap, interner, result, "dimnames", ValueId::NIL).map_err(RSignal::from)?;
+    out = copy_with_attrib(heap, interner, out, "dim", new_dim).map_err(RSignal::from)?;
+
+    if dimnames != ValueId::NIL {
+        let parts = dimnames_vector_parts(heap, dimnames);
+        let have_names = retained
+            .iter()
+            .any(|margin| parts.get(*margin).copied().unwrap_or(ValueId::NIL) != ValueId::NIL);
+        if have_names {
+            let new_parts: Vec<ValueId> = retained
+                .iter()
+                .map(|margin| parts.get(*margin).copied().unwrap_or(ValueId::NIL))
+                .collect();
+            let mut new_dimnames = heap.alloc(RObject::List(new_parts));
+            if let Some(names) = get_attrib(heap, interner, dimnames, "names") {
+                let source_names = string_vec(heap, interner, names);
+                let selected: Vec<r_core::intern::InternedStr> = retained
+                    .iter()
+                    .map(|index| interner.intern_string(source_names.get(*index).map(String::as_str).unwrap_or("\0NA")))
+                    .collect();
+                let selected_names = heap.alloc(RObject::String(selected));
+                new_dimnames = copy_with_attrib(heap, interner, new_dimnames, "names", selected_names)
+                    .map_err(RSignal::from)?;
+            }
+            out = copy_with_attrib(heap, interner, out, "dimnames", new_dimnames).map_err(RSignal::from)?;
+        }
+    }
+    Ok(out)
+}
+
+/// N-dimensional array subsetting exactly as GNU's ArraySubset shape:
+/// per-margin integer/logical/character subscripts resolve independently,
+/// extraction walks column-major, the full selected dim lattice is built
+/// first, and DropDims runs only afterwards when `drop` is true.
+fn array_subset_nd(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    object: ValueId,
+    subscripts: &[ValueId],
+    drop: bool,
+    caller_env: ValueId,
+) -> EvalResult {
+    let Some(source_dim) = get_attrib(heap, interner, object, "dim") else {
+        return Err(EvalError::Condition("incorrect number of dimensions".to_string()).into());
+    };
+    let dims = dim_vector_usize(heap, source_dim);
+    if dims.len() != subscripts.len() {
+        return Err(EvalError::Condition("incorrect number of dimensions".to_string()).into());
+    }
+    let source_dimnames = get_attrib(heap, interner, object, "dimnames").unwrap_or(ValueId::NIL);
+    let dimnames_parts = dimnames_vector_parts(heap, source_dimnames);
+    let mut selections: Vec<Vec<usize>> = Vec::with_capacity(dims.len());
+    for (margin, (raw, extent)) in subscripts.iter().zip(dims.iter()).enumerate() {
+        let part = dimnames_parts.get(margin).copied().unwrap_or(ValueId::NIL);
+        let names = strings_of_part(heap, interner, part);
+        selections.push(array_margin_positions(
+            heap,
+            interner,
+            *raw,
+            *extent,
+            source_dimnames != ValueId::NIL,
+            names.as_deref(),
+            caller_env,
+        )?);
+    }
+
+    let result_len = selections.iter().try_fold(1usize, |acc, selection| acc.checked_mul(selection.len()))
+        .ok_or(EvalError::Condition("allocation is too large".to_string()))
+        .map_err(RSignal::from)?;
+    let mut positions = Vec::with_capacity(result_len);
+    for flat in 0..result_len {
+        let mut remainder = flat;
+        let mut linear = 0usize;
+        let mut stride = 1usize;
+        let mut missing = false;
+        for (margin, selection) in selections.iter().enumerate() {
+            let len = selection.len();
+            let width = len.max(1);
+            let digit = remainder % width;
+            remainder /= width;
+            let position = selection.get(digit).copied().unwrap_or(usize::MAX);
+            if position == usize::MAX || position >= dims[margin] {
+                missing = true;
+            } else {
+                linear += position * stride;
+            }
+            stride = stride.saturating_mul(dims[margin]);
+        }
+        positions.push(if missing { usize::MAX } else { linear });
+    }
+    let extracted = extract_elements(heap, object, &positions).map_err(RSignal::from)?;
+
+    let dim_values: Vec<i32> = selections.iter().map(|selection| selection.len() as i32).collect();
+    let mut new_dim = heap.alloc(RObject::Integer(dim_values));
+    new_dim = copy_dim_vector_names(heap, interner, source_dim, new_dim, None)?;
+    let mut result = copy_with_attrib(heap, interner, extracted, "dim", new_dim).map_err(RSignal::from)?;
+    let mut subset_dimnames = ValueId::NIL;
+    if let Some(dimnames) = subset_array_dimnames(heap, interner, source_dimnames, &selections)? {
+        subset_dimnames = dimnames;
+        result = copy_with_attrib(heap, interner, result, "dimnames", dimnames).map_err(RSignal::from)?;
+    }
+    let result_dims: Vec<usize> = selections.iter().map(Vec::len).collect();
+    if drop {
+        return drop_array_dims(heap, interner, result, source_dim, &result_dims, subset_dimnames);
+    }
+    Ok(result)
+}
+
+/// Multi-subscript entry lattice: data.frames retain their column-list
+/// extraction semantics while true arrays route through GNU's dimensional
+/// machinery. Dimensionless objects reject exactly as GNU's default path.
+fn multi_subscript_subset(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    object: ValueId,
+    subscripts: &[ValueId],
+    drop: bool,
+    caller_env: ValueId,
+) -> EvalResult {
+    if data_frame_shape(heap, interner, object).is_some() {
+        if subscripts.len() != 2 {
+            return Err(EvalError::Condition("incorrect number of dimensions".to_string()).into());
+        }
+        let mut raw = vec![object, subscripts[0], subscripts[1]];
+        if !drop {
+            let false_value = heap.alloc(RObject::Logical(vec![0]));
+            raw.push(false_value);
+        }
+        return data_frame_matrix_subset(heap, interner, object, raw, caller_env);
+    }
+    array_subset_nd(heap, interner, object, subscripts, drop, caller_env)
 }
 
 /// Matrix two-index subsetting: `x[i, j]` where either index may be the
@@ -13964,9 +14437,19 @@ pub fn subset_impl(
 
     let extracted = extract_elements(heap, source, &positions).map_err(RSignal::from)?;
     // GNU fidelity: `[` carries the names of selected elements across —
-    // positional and named subsetting alike. Out-of-range and NA positions
-    // take the NA-string sentinel the bridge round-trips.
-    if let Some(names_id) = get_attrib(heap, interner, source, "names") {
+    // positional and named subsetting alike. One-dimensional arrays read
+    // their sole dimnames margin as the vector names exactly as VectorSubset
+    // arranges. Out-of-range and NA positions take the NA-string sentinel
+    // the bridge round-trips.
+    let names_id = get_attrib(heap, interner, source, "names").or_else(|| {
+        let dim = get_attrib(heap, interner, source, "dim")?;
+        if dim_vector_usize(heap, dim).len() != 1 {
+            return None;
+        }
+        let dimnames = get_attrib(heap, interner, source, "dimnames")?;
+        dimnames_vector_parts(heap, dimnames).first().copied().filter(|part| *part != ValueId::NIL)
+    });
+    if let Some(names_id) = names_id {
         let source_names: Vec<r_core::intern::InternedStr> = match heap.object(names_id) {
             Some(RObject::String(entries)) => entries.clone(),
             _ => Vec::new(),
@@ -29763,6 +30246,73 @@ pub fn usemethod_primitive(
     .into())
 }
 
+/// Primitive extraction fallback for an exhausted `[`/`[[` NextMethod
+/// walk. GNU's internal generic has no `[.default` closure: once the class
+/// methods are exhausted, control returns to the primitive's own extraction
+/// code with the method invocation's original argument lattice. Rebuild
+/// that lattice from the active method frame, replacing only the object
+/// with a class-stripped pre-forced promise so the recursive primitive call
+/// cannot redispatch into the same S3 lattice.
+fn nextmethod_primitive_extraction(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    generic: &str,
+    caller_env: ValueId,
+) -> Result<Option<ValueId>, RSignal> {
+    if generic != "[" && generic != "[[" {
+        return Ok(None);
+    }
+    let supplied = heap
+        .contexts
+        .iter()
+        .rev()
+        .find(|ctx| ctx.frame == caller_env)
+        .map(|ctx| ctx.supplied);
+    let Some(supplied) = supplied else {
+        return Ok(None);
+    };
+    let mut cells: Vec<(ValueId, ValueId)> = Vec::new();
+    let mut cursor = supplied;
+    for _ in 0..100_000 {
+        let Some((car, cdr, tag)) = pairlist_parts(heap, cursor) else {
+            break;
+        };
+        cells.push((car, tag));
+        if cdr == ValueId::NIL {
+            break;
+        }
+        cursor = cdr;
+    }
+    let Some((first_cell, _)) = cells.first().copied() else {
+        return Ok(None);
+    };
+    let first = force_if_promise(heap, interner, first_cell)?;
+    let stripped = copy_with_attrib(heap, interner, first, "class", ValueId::NIL).map_err(RSignal::from)?;
+    // Never install the bare object as the call argument: a classed
+    // language object would evaluate as a call on the recursive path. The
+    // pre-forced promise is a transparent value cell exactly as GNU's
+    // dispatch promise lattice arranges.
+    let stripped_cell = heap.alloc(RObject::Promise {
+        expr: stripped,
+        env: caller_env,
+        value: stripped,
+    });
+    let mut rebuilt = ValueId::NIL;
+    for (index, (car, tag)) in cells.iter().copied().enumerate().rev() {
+        rebuilt = heap.alloc(RObject::Pairlist {
+            car: if index == 0 { stripped_cell } else { car },
+            cdr: rebuilt,
+            tag,
+        });
+    }
+    let result = if generic == "[" {
+        subset_primitive(heap, interner, rebuilt, caller_env)?
+    } else {
+        extract_primitive(heap, interner, rebuilt, caller_env)?
+    };
+    Ok(Some(result))
+}
+
 /// NextMethod() — dispatch the next class in the active generic's walk,
 /// falling back to `.default` when the class walk exhausts exactly as GNU.
 pub fn nextmethod_primitive(
@@ -29790,6 +30340,9 @@ pub fn nextmethod_primitive(
             heap.s3_dispatch.pop();
             return result;
         }
+    }
+    if let Some(result) = nextmethod_primitive_extraction(heap, interner, &generic, caller_env)? {
+        return Ok(result);
     }
     Err(EvalError::Condition("no method to invoke with NextMethod".to_string()).into())
 }
