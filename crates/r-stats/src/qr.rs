@@ -269,7 +269,7 @@ fn geqp3(a: &mut [c64], m: usize, p: usize) -> (Vec<c64>, Vec<i32>) {
 
 // --- attribute helpers ---
 
-fn dims_of(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> Option<Vec<usize>> {
+pub(crate) fn dims_of(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> Option<Vec<usize>> {
     get_attrib(heap, interner, value, "dim").and_then(|d| match heap.object(d) {
         Some(RObject::Integer(v)) => Some(v.iter().map(|e| (*e).max(0) as usize).collect()),
         Some(RObject::Real(v)) => Some(v.iter().map(|e| (*e).max(0.0) as usize).collect()),
@@ -277,7 +277,7 @@ fn dims_of(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> Option<Vec
     })
 }
 
-fn stamp_dim(heap: &mut Heap, interner: &mut SymbolInterner, id: ValueId, r: usize, c2: usize) -> Result<ValueId, RSignal> {
+pub(crate) fn stamp_dim(heap: &mut Heap, interner: &mut SymbolInterner, id: ValueId, r: usize, c2: usize) -> Result<ValueId, RSignal> {
     let dim_id = heap.alloc(RObject::Integer(vec![r as i32, c2 as i32]));
     copy_with_attrib(heap, interner, id, "dim", dim_id).map_err(RSignal::from)
 }
@@ -289,7 +289,7 @@ fn finite_err(arg: u32) -> RSignal {
 /// Pre-allocation admission exactly as the workspace's memory discipline
 /// arranges — checked element counts, the heap's payload projection
 /// refused when it would exceed the configured cap.
-fn admit_alloc(heap: &Heap, elems: usize, elem_bytes: usize) -> Result<(), RSignal> {
+pub(crate) fn admit_alloc(heap: &Heap, elems: usize, elem_bytes: usize) -> Result<(), RSignal> {
     if elems > (isize::MAX as usize) / elem_bytes.max(1) {
         return Err(EvalError::Condition("allocation is too large".to_string()).into());
     }
@@ -422,7 +422,7 @@ pub fn qr_factor_primitive(
 
 /// LINPACK reflector application exactly as dqrsl arranges — trans=false
 /// applies Q in reverse reflector order, trans=true applies Q' ascending.
-fn linpack_apply(packed: &[f64], n: usize, aux: &[f64], k: usize, b: &mut [f64], trans: bool) {
+pub(crate) fn linpack_apply(packed: &[f64], n: usize, aux: &[f64], k: usize, b: &mut [f64], trans: bool) {
     if n == 0 {
         return;
     }
@@ -491,7 +491,7 @@ fn lapack_apply(packed: &[c64], m: usize, aux: &[c64], b: &mut [c64], trans: boo
 
 /// Upper-triangular backsolve over the packed R exactly as dqrcf's solve
 /// arranges — real LINPACK lattice, b holding qty on entry.
-fn linpack_backsolve(packed: &[f64], n: usize, k: usize, b: &mut [f64]) -> Result<(), ()> {
+pub(crate) fn linpack_backsolve(packed: &[f64], n: usize, k: usize, b: &mut [f64]) -> Result<(), ()> {
     let ldx = n;
     for jj in 0..k {
         let j = k - 1 - jj;

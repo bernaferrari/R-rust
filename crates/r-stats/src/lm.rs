@@ -1,0 +1,818 @@
+//! Linear-model least squares exactly as GNU's stats `lm.c` driver arranges
+//! it: LINPACK `dqrdc2` factorization followed by `dqrsl`'s truncated solve
+//! for every right-hand side.  The low-level kernel keeps `dqrls`'s pivoted
+//! coefficient order; the fit assembly then applies GNU `lm.fit`'s NA padding
+//! and inverse pivot permutation.  All arithmetic goes through the same scalar
+//! LINPACK helpers as the QR primitive, statement-for-statement and without
+//! reassociation.
+
+use r_core::attrib::get_attrib;
+use r_core::eval::{EvalError, EvalResult, RSignal, force_if_promise};
+use r_core::heap::Heap;
+use r_core::id::ValueId;
+use r_core::intern::SymbolInterner;
+use r_core::object::{NA_REAL_BITS, RObject};
+use r_core::prim::{copy_with_attrib, eval_args, logical_or_na, named_list, vector_length};
+
+use crate::qr::{admit_alloc, dims_of, dqrdc2_impl, linpack_apply, linpack_backsolve, stamp_dim};
+
+/// Error admissions for the raw dqrls lattice.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DqrlsError {
+    /// The extents do not agree with the column-major input lengths.
+    InvalidDimensions,
+}
+
+/// GNU `Cdqrls`'s raw result shape. `coefficients` is column-major `p × ny`
+/// and remains in the factorization's pivot order exactly as the Fortran
+/// `dqrls` answers it; callers performing GNU `lm.fit` assembly unpivot it
+/// themselves. `residuals` and `effects` are column-major `n × ny`.
+#[derive(Debug, Clone)]
+pub struct DqrlsResult {
+    pub qr: Vec<f64>,
+    pub coefficients: Vec<f64>,
+    pub residuals: Vec<f64>,
+    pub effects: Vec<f64>,
+    pub rank: usize,
+    pub pivot: Vec<i32>,
+    pub qraux: Vec<f64>,
+    pub pivoted: bool,
+}
+
+/// GNU `dqrls` exactly: reduce `x` through `dqrdc2`, then solve the truncated
+/// least-squares problem independently for each right-hand side through
+/// `dqrsl(job = 1110)`. Inputs are column-major. No arithmetic is reordered:
+/// Q' application, triangular back substitution, and residual projection all
+/// reuse the same scalar loops backing the already-oracle-matched QR surface.
+pub fn dqrls(
+    x: &[f64],
+    n: usize,
+    p: usize,
+    y: &[f64],
+    ny: usize,
+    tol: f64,
+) -> Result<DqrlsResult, DqrlsError> {
+    if x.len() != n.checked_mul(p).ok_or(DqrlsError::InvalidDimensions)?
+        || y.len() != n.checked_mul(ny).ok_or(DqrlsError::InvalidDimensions)?
+    {
+        return Err(DqrlsError::InvalidDimensions);
+    }
+
+    let mut qr = x.to_vec();
+    let mut qraux = vec![0.0f64; p];
+    let mut pivot: Vec<i32> = (1..=p as i32).collect();
+    let mut work = vec![0.0f64; 2 * p];
+    let mut rank_i32 = 0i32;
+    if p > 0 {
+        dqrdc2_impl(
+            &mut qr,
+            n,
+            n,
+            p,
+            tol,
+            &mut rank_i32,
+            &mut qraux,
+            &mut pivot,
+            &mut work,
+        );
+    }
+    let rank = rank_i32.max(0) as usize;
+
+    let mut coefficients = vec![0.0f64; p * ny];
+    let mut residuals = vec![0.0f64; n * ny];
+    // Cdqrls initializes effects as a shallow copy of y before entering the
+    // Fortran kernel. In the rank-zero branch dqrls never writes qty, so the
+    // input copy is exactly the required answer there.
+    let mut effects = y.to_vec();
+
+    if rank > 0 {
+        for rhs in 0..ny {
+            let row0 = rhs * n;
+            let cbase = rhs * p;
+            let ycol = &y[row0..row0 + n];
+
+            // qty = Q' y. LINPACK's dqrsl copies y into qty before the
+            // ascending reflector pass.
+            let mut qty = ycol.to_vec();
+            linpack_apply(&qr, n, &qraux, rank, &mut qty, true);
+
+            // b starts as qty[1:k]. The triangular solve mutates it in the
+            // reverse order of dqrsl's back substitution. Singularity is not
+            // an error in dqrls: dqrsl's partially advanced b is retained in
+            // exactly the same way when a zero diagonal is encountered.
+            let mut coefb = qty[..rank].to_vec();
+            let _ = linpack_backsolve(&qr, n, rank, &mut coefb);
+            coefficients[cbase..cbase + rank].copy_from_slice(&coefb);
+
+            // rsd starts as zero in the fitted leading coordinates and as the
+            // orthogonal tail of qty after rank; the reverse reflector pass
+            // then projects it back onto the observation coordinates.
+            let mut rsd = vec![0.0f64; n];
+            if rank < n {
+                rsd[rank..n].copy_from_slice(&qty[rank..n]);
+            }
+            linpack_apply(&qr, n, &qraux, rank, &mut rsd, false);
+
+            coefficients[cbase + rank..cbase + p].fill(0.0);
+            residuals[row0..row0 + n].copy_from_slice(&rsd);
+            effects[row0..row0 + n].copy_from_slice(&qty);
+        }
+    } else {
+        for rhs in 0..ny {
+            let row0 = rhs * n;
+            residuals[row0..row0 + n].copy_from_slice(&y[row0..row0 + n]);
+        }
+    }
+
+    let pivoted = pivot.iter().enumerate().any(|(i, &j)| j != i as i32 + 1);
+    Ok(DqrlsResult {
+        qr,
+        coefficients,
+        residuals,
+        effects,
+        rank,
+        pivot,
+        qraux,
+        pivoted,
+    })
+}
+
+/// Error admissions for GNU `lm.fit` assembly over the dqrls lattice.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LmFitError {
+    InvalidDimensions,
+    NonFiniteX,
+    NonFiniteY,
+    SingularFit,
+}
+
+/// The numerical core of GNU `lm.fit`: coefficients are NA-padded in pivot
+/// order and then inverse-permuted to the original column order; fitted values
+/// are computed as `y - residuals`, not by a separate `x %*% beta` pass.
+#[derive(Debug, Clone)]
+pub struct LmFitCore {
+    pub coefficients: Vec<f64>,
+    pub residuals: Vec<f64>,
+    pub effects: Vec<f64>,
+    pub fitted_values: Vec<f64>,
+    pub rank: usize,
+    pub df_residual: usize,
+    pub qr: Vec<f64>,
+    pub qraux: Vec<f64>,
+    pub pivot: Vec<i32>,
+    pub pivoted: bool,
+}
+
+/// Assemble GNU `lm.fit(x, y, tol=tol, singular.ok=...)`'s numerical outputs
+/// over column-major inputs. Names, dimnames, offsets, `assign`, weights, and
+/// object attributes belong to the R-level wrapper lattice; this function is
+/// deliberately the exact numerical core those wrappers can wire to.
+pub fn lm_fit_core(
+    x: &[f64],
+    n: usize,
+    p: usize,
+    y: &[f64],
+    ny: usize,
+    tol: f64,
+    singular_ok: bool,
+) -> Result<LmFitCore, LmFitError> {
+    if x.len() != n.checked_mul(p).ok_or(LmFitError::InvalidDimensions)?
+        || y.len() != n.checked_mul(ny).ok_or(LmFitError::InvalidDimensions)?
+    {
+        return Err(LmFitError::InvalidDimensions);
+    }
+    if x.iter().any(|v| !v.is_finite()) {
+        return Err(LmFitError::NonFiniteX);
+    }
+    if y.iter().any(|v| !v.is_finite()) {
+        return Err(LmFitError::NonFiniteY);
+    }
+    let z = dqrls(x, n, p, y, ny, tol).map_err(|_| LmFitError::InvalidDimensions)?;
+    if !singular_ok && z.rank < p {
+        return Err(LmFitError::SingularFit);
+    }
+
+    let na = f64::from_bits(NA_REAL_BITS);
+    let mut raw = z.coefficients.clone();
+    let mut coefficients = vec![na; p * ny];
+    for rhs in 0..ny {
+        let base = rhs * p;
+        // GNU first writes NA into the unused pivot-order rows r2, then the
+        // permutation assignment scatters every row back to original-column
+        // coordinates. Keeping those as two distinct steps preserves the
+        // rank-deficient coefficient arrangement exactly.
+        for j in z.rank..p {
+            raw[base + j] = na;
+        }
+        for j in 0..p {
+            let original_column = z.pivot[j] as usize - 1;
+            coefficients[base + original_column] = raw[base + j];
+        }
+    }
+
+    // GNU computes fitted.values as y - residuals after dqrls. This is not
+    // bitwise interchangeable with forming xb independently, so keep the
+    // subtraction lattice exactly.
+    let mut fitted_values = vec![0.0f64; n * ny];
+    for i in 0..n * ny {
+        fitted_values[i] = y[i] - z.residuals[i];
+    }
+
+    Ok(LmFitCore {
+        coefficients,
+        residuals: z.residuals,
+        effects: z.effects,
+        fitted_values,
+        rank: z.rank,
+        df_residual: n.saturating_sub(z.rank),
+        qr: z.qr,
+        qraux: z.qraux,
+        pivot: z.pivot,
+        pivoted: z.pivoted,
+    })
+}
+
+fn numeric_entries(heap: &Heap, value: ValueId) -> Option<Vec<f64>> {
+    match heap.object(value) {
+        Some(RObject::Real(v)) => Some(v.clone()),
+        Some(RObject::Integer(v)) => Some(
+            v.iter()
+                .map(|e| {
+                    if *e == i32::MIN {
+                        f64::from_bits(NA_REAL_BITS)
+                    } else {
+                        *e as f64
+                    }
+                })
+                .collect(),
+        ),
+        Some(RObject::Logical(v)) => Some(
+            v.iter()
+                .map(|e| {
+                    if *e == i32::MIN {
+                        f64::from_bits(NA_REAL_BITS)
+                    } else {
+                        *e as f64
+                    }
+                })
+                .collect(),
+        ),
+        _ => None,
+    }
+}
+
+fn copy_rhs_attributes(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    out: ValueId,
+    y: ValueId,
+) -> Result<ValueId, RSignal> {
+    let mut out = out;
+    for attr in ["dim", "dimnames", "names"] {
+        if let Some(av) = get_attrib(heap, interner, y, attr) {
+            out = copy_with_attrib(heap, interner, out, attr, av).map_err(RSignal::from)?;
+        }
+    }
+    Ok(out)
+}
+
+/// Primitive-ready GNU `Cdqrls(x, y, tol, chk)` implementation. The returned
+/// list has GNU's exact component order and raw pivot-order coefficients:
+/// `qr`, `coefficients`, `residuals`, `effects`, `rank`, `pivot`, `qraux`,
+/// `tol`, `pivoted`. Registration and the `.Call(C_Cdqrls, ...)` symbol wiring
+/// live outside r-stats; this function is the complete numerical/result kernel
+/// for that wiring.
+pub fn cdqrls_primitive(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let operands = eval_args(heap, interner, args, caller_env, 4)?;
+    let x = force_if_promise(heap, interner, operands[0])?;
+    let y = force_if_promise(heap, interner, operands[1])?;
+    let tol_v = force_if_promise(heap, interner, operands[2])?;
+    let chk = logical_or_na(heap, operands[3]).unwrap_or(false);
+
+    let dims = dims_of(heap, interner, x).unwrap_or_default();
+    if dims.len() != 2 {
+        let message = if chk {
+            "'x' is not a matrix"
+        } else {
+            "matrix argument expected"
+        };
+        return Err(EvalError::Condition(message.to_string()).into());
+    }
+    let (n, p) = (dims[0], dims[1]);
+    let y_len = vector_length(heap, y).unwrap_or(0);
+    let ny = y_len.checked_div(n).unwrap_or(0);
+    if n.checked_mul(ny) != Some(y_len) {
+        return Err(EvalError::Condition(format!(
+            "dimensions of 'x' ({n},{p}) and 'y' ({y_len}) do not match"
+        ))
+        .into());
+    }
+
+    let xvals = numeric_entries(heap, x)
+        .ok_or_else(|| RSignal::from(EvalError::Condition("'x' must be numeric".to_string())))?;
+    let yvals = numeric_entries(heap, y)
+        .ok_or_else(|| RSignal::from(EvalError::Condition("'y' must be numeric".to_string())))?;
+    if xvals.len() != n.saturating_mul(p) {
+        return Err(EvalError::Condition("matrix argument expected".to_string()).into());
+    }
+    if xvals.iter().any(|v| !v.is_finite()) {
+        return Err(EvalError::Condition("NA/NaN/Inf in 'x'".to_string()).into());
+    }
+    if yvals.iter().any(|v| !v.is_finite()) {
+        return Err(EvalError::Condition("NA/NaN/Inf in 'y'".to_string()).into());
+    }
+    let tol = match heap.object(tol_v) {
+        Some(RObject::Real(v)) if !v.is_empty() => v[0],
+        Some(RObject::Integer(v)) if !v.is_empty() => {
+            if v[0] == i32::MIN {
+                f64::from_bits(NA_REAL_BITS)
+            } else {
+                v[0] as f64
+            }
+        }
+        Some(RObject::Logical(v)) if !v.is_empty() => {
+            if v[0] == i32::MIN {
+                f64::from_bits(NA_REAL_BITS)
+            } else {
+                v[0] as f64
+            }
+        }
+        _ => f64::NAN,
+    };
+
+    admit_alloc(
+        heap,
+        n.saturating_mul(p)
+            .saturating_add(p.saturating_mul(ny))
+            .saturating_add(2usize.saturating_mul(n.saturating_mul(ny))),
+        8,
+    )?;
+    let z = dqrls(&xvals, n, p, &yvals, ny, tol).map_err(|_| {
+        RSignal::from(EvalError::Condition(
+            "dimensions of 'x' and 'y' do not match".to_string(),
+        ))
+    })?;
+
+    let qr_id = heap.alloc(RObject::Real(z.qr));
+    let qr_id = stamp_dim(heap, interner, qr_id, n, p)?;
+    let coefficients_id = heap.alloc(RObject::Real(z.coefficients));
+    let coefficients_id = if ny > 1 {
+        stamp_dim(heap, interner, coefficients_id, p, ny)?
+    } else {
+        coefficients_id
+    };
+    let residuals_id = heap.alloc(RObject::Real(z.residuals));
+    let residuals_id = copy_rhs_attributes(heap, interner, residuals_id, y)?;
+    let effects_id = heap.alloc(RObject::Real(z.effects));
+    let effects_id = copy_rhs_attributes(heap, interner, effects_id, y)?;
+    let rank_id = heap.alloc(RObject::Integer(vec![z.rank as i32]));
+    let pivot_id = heap.alloc(RObject::Integer(z.pivot));
+    let qraux_id = heap.alloc(RObject::Real(z.qraux));
+    let pivoted_id = heap.alloc(RObject::Logical(vec![i32::from(z.pivoted)]));
+
+    named_list(
+        heap,
+        interner,
+        vec![
+            ("qr", qr_id),
+            ("coefficients", coefficients_id),
+            ("residuals", residuals_id),
+            ("effects", effects_id),
+            ("rank", rank_id),
+            ("pivot", pivot_id),
+            ("qraux", qraux_id),
+            ("tol", tol_v),
+            ("pivoted", pivoted_id),
+        ],
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    // The fixtures are GNU oracle decimal round-trips. Their final digits are
+    // load-bearing: bit equality is the regression signal, not excess precision.
+    #![allow(clippy::excessive_precision)]
+    use super::*;
+
+    fn assert_bits_slice(actual: &[f64], expected: &[f64]) {
+        assert_eq!(actual.len(), expected.len());
+        for (i, (&a, &e)) in actual.iter().zip(expected.iter()).enumerate() {
+            assert_eq!(a.to_bits(), e.to_bits(), "index {i}: {a:.17e} vs {e:.17e}");
+        }
+    }
+
+    #[test]
+    fn dqrls_rank_deficient_matches_gnu_raw_and_lm_fit_assembly() {
+        let x = vec![
+            1.0, 1.0, 1.0, 1.0, 1.0, // intercept
+            1.0, 2.0, 3.0, 4.0, 5.0, // x
+            2.0, 4.0, 6.0, 8.0, 10.0, // z = 2x
+        ];
+        let y = vec![1.0, 2.0, 3.0, 4.0, 5.0];
+        let raw = dqrls(&x, 5, 3, &y, 1, 1e-7).unwrap();
+        assert_eq!(raw.rank, 2);
+        assert_eq!(raw.pivot, vec![1, 2, 3]);
+        assert!(!raw.pivoted);
+        // GNU C_Cdqrls coefficient rows remain in pivot order and unused rows
+        // are zero, including the signed zero produced by the backsolve.
+        assert_bits_slice(&raw.coefficients, &[-0.0, 1.0, 0.0]);
+        assert_bits_slice(
+            &raw.residuals,
+            &[
+                8.8900597770872319e-17,
+                -1.8762857029161872e-16,
+                6.5680540820119201e-17,
+                7.5922238151128429e-17,
+                -4.28748064505012e-17,
+            ],
+        );
+        assert_bits_slice(
+            &raw.effects,
+            &[
+                -6.7082039324993676,
+                3.16227766016838,
+                7.0022461302857282e-19,
+                -4.9748139393314303e-17,
+                -2.2923524533229604e-16,
+            ],
+        );
+
+        let fit = lm_fit_core(&x, 5, 3, &y, 1, 1e-7, true).unwrap();
+        assert_eq!(fit.rank, 2);
+        assert_eq!(fit.df_residual, 3);
+        assert_eq!(fit.coefficients[0].to_bits(), (-0.0f64).to_bits());
+        assert_eq!(fit.coefficients[1].to_bits(), 1.0f64.to_bits());
+        assert!(fit.coefficients[2].is_nan());
+        assert_bits_slice(
+            &fit.fitted_values,
+            &[0.99999999999999989, 2.0, 3.0, 4.0, 5.0],
+        );
+    }
+
+    fn cbind(columns: &[&[f64]]) -> Vec<f64> {
+        let n = columns.first().map_or(0, |col| col.len());
+        assert!(columns.iter().all(|col| col.len() == n));
+        let mut out = Vec::with_capacity(n * columns.len());
+        for col in columns {
+            out.extend_from_slice(col);
+        }
+        out
+    }
+
+    #[test]
+    fn lm_fit_core_matches_gnu_longley_bit_exactly() {
+        let intercept = vec![1.0; 16];
+        let gnp_deflator = vec![
+            83.0, 88.5, 88.2, 89.5, 96.2, 98.1, 99.0, 100.0, 101.2, 104.6, 108.4, 110.8, 112.6,
+            114.2, 115.7, 116.9,
+        ];
+        let gnp = vec![
+            234.289, 259.426, 258.054, 284.599, 328.975, 346.999, 365.385, 363.112, 397.469,
+            419.18, 442.769, 444.546, 482.704, 502.601, 518.173, 554.894,
+        ];
+        let unemployed = vec![
+            235.6, 232.5, 368.2, 335.1, 209.9, 193.2, 187.0, 357.8, 290.4, 282.2, 293.6, 468.1,
+            381.3, 393.1, 480.6, 400.7,
+        ];
+        let armed_forces = vec![
+            159.0, 145.6, 161.6, 165.0, 309.9, 359.4, 354.7, 335.0, 304.8, 285.7, 279.8, 263.7,
+            255.2, 251.4, 257.2, 282.7,
+        ];
+        let population = vec![
+            107.608, 108.632, 109.773, 110.929, 112.075, 113.27, 115.094, 116.219, 117.388,
+            118.734, 120.445, 121.95, 123.366, 125.368, 127.852, 130.081,
+        ];
+        let year: Vec<f64> = (1947..=1962).map(|v| v as f64).collect();
+        let employed = vec![
+            60.323, 61.122, 60.171, 61.187, 63.221, 63.639, 64.989, 63.761, 66.019, 67.857, 68.169,
+            66.513, 68.655, 69.564, 69.331, 70.551,
+        ];
+        let x = cbind(&[
+            &intercept,
+            &gnp_deflator,
+            &gnp,
+            &unemployed,
+            &armed_forces,
+            &population,
+            &year,
+        ]);
+        let fit = lm_fit_core(&x, 16, 7, &employed, 1, 1e-7, true).unwrap();
+        assert_eq!(fit.rank, 7);
+        assert_eq!(fit.df_residual, 9);
+        assert_bits_slice(
+            &fit.coefficients,
+            &[
+                -3482.2586345958152,
+                0.015061872271372689,
+                -0.035819179292590993,
+                -0.020202298038168233,
+                -0.010332268671735886,
+                -0.051104105653579451,
+                1.8291514646135505,
+            ],
+        );
+        assert_bits_slice(
+            &fit.fitted_values,
+            &[
+                60.055659970240271,
+                61.216013942398838,
+                60.12471283224248,
+                61.597114621930913,
+                62.911285409239774,
+                63.888311215329729,
+                65.153048956395608,
+                63.774180356866374,
+                66.004695227399949,
+                67.40160590544815,
+                68.186268927114824,
+                66.552055042522696,
+                68.810549973595315,
+                69.64967130804213,
+                68.98906848603923,
+                70.757757825193735,
+            ],
+        );
+        assert_bits_slice(
+            &fit.residuals,
+            &[
+                0.26734002975973092,
+                -0.094013942398841852,
+                0.04628716775752157,
+                -0.41011462193091419,
+                0.30971459076022523,
+                -0.24931121532972261,
+                -0.16404895639560269,
+                -0.013180356866371257,
+                0.014304772600053389,
+                0.45539409455185598,
+                -0.017268927114832675,
+                -0.039055042522688849,
+                -0.1555499735953158,
+                -0.085671308042132951,
+                0.34193151396077476,
+                -0.20675782519373936,
+            ],
+        );
+    }
+
+    #[test]
+    fn lm_fit_core_matches_gnu_mixed_scale_bit_exactly() {
+        let intercept = vec![1.0; 12];
+        let xbig = vec![
+            0.0,
+            9090909.0909090918,
+            18181818.181818184,
+            27272727.27272727,
+            36363636.363636367,
+            45454545.454545461,
+            54545454.545454539,
+            63636363.636363633,
+            72727272.727272734,
+            81818181.818181828,
+            90909090.909090921,
+            100000000.0,
+        ];
+        let xsmall = vec![
+            1.4285714285714286e-09,
+            2.9397874852420303e-09,
+            4.4510035419126327e-09,
+            5.9622195985832352e-09,
+            3.3057851239669424e-10,
+            1.8417945690672964e-09,
+            3.3530106257378984e-09,
+            4.8642266824085005e-09,
+            6.3754427390791022e-09,
+            7.4380165289256206e-10,
+            2.2550177095631641e-09,
+            3.7662337662337666e-09,
+        ];
+        let y = vec![
+            1.4285714285714286,
+            2.0637544273907911,
+            2.6989374262101533,
+            3.334120425029516,
+            1.8264462809917354,
+            2.4616292798110981,
+            3.0968122786304604,
+            3.7319952774498226,
+            4.3671782762691853,
+            2.8595041322314052,
+            3.4946871310507674,
+            4.1298701298701301,
+        ];
+        let x = cbind(&[&intercept, &xbig, &xsmall]);
+        let fit = lm_fit_core(&x, 12, 3, &y, 1, 1e-7, true).unwrap();
+        assert_eq!(fit.rank, 3);
+        assert_bits_slice(
+            &fit.coefficients,
+            &[
+                0.99999999999999978,
+                1.9999999999999997e-08,
+                300000000.00000006,
+            ],
+        );
+        assert_bits_slice(
+            &fit.fitted_values,
+            &[
+                1.4285714285714286,
+                2.0637544273907911,
+                2.6989374262101529,
+                3.334120425029516,
+                1.8264462809917357,
+                2.4616292798110981,
+                3.0968122786304604,
+                3.7319952774498231,
+                4.3671782762691853,
+                2.8595041322314052,
+                3.4946871310507674,
+                4.1298701298701301,
+            ],
+        );
+        assert_bits_slice(
+            &fit.residuals,
+            &[
+                -6.5749004928084127e-17,
+                1.5660800290858233e-16,
+                2.492600572074621e-16,
+                -5.0841377049126441e-17,
+                -2.3508778464007175e-16,
+                5.6325089907554307e-17,
+                7.2768239782392898e-17,
+                -4.0909595568233813e-16,
+                -6.3464945645205054e-17,
+                9.0527617118399839e-17,
+                -8.9904293799665593e-17,
+                2.886543548200997e-16,
+            ],
+        );
+    }
+
+    #[test]
+    fn dqrls_pivot_rotation_and_lm_na_padding_match_gnu() {
+        let intercept = vec![1.0; 6];
+        let xcol = vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0];
+        let zcol = vec![2.0, 4.0, 6.0, 8.0, 10.0, 12.0];
+        let wcol = vec![0.0, 1.0, 0.0, 1.0, 0.0, 1.0];
+        let y = vec![3.0, 4.5, 7.0, 8.5, 11.0, 12.5];
+        let x = cbind(&[&intercept, &xcol, &zcol, &wcol]);
+        let raw = dqrls(&x, 6, 4, &y, 1, 1e-7).unwrap();
+        assert_eq!(raw.rank, 3);
+        assert_eq!(raw.pivot, vec![1, 2, 4, 3]);
+        assert!(raw.pivoted);
+
+        let fit = lm_fit_core(&x, 6, 4, &y, 1, 1e-7, true).unwrap();
+        assert_eq!(fit.pivot, vec![1, 2, 4, 3]);
+        assert_eq!(
+            fit.coefficients[0].to_bits(),
+            1.000000000000002f64.to_bits()
+        );
+        assert_eq!(
+            fit.coefficients[1].to_bits(),
+            1.9999999999999991f64.to_bits()
+        );
+        assert!(fit.coefficients[2].is_nan());
+        assert_eq!(
+            fit.coefficients[3].to_bits(),
+            (-0.49999999999999917f64).to_bits()
+        );
+        assert_bits_slice(
+            &fit.fitted_values,
+            &[3.0000000000000004, 4.5, 6.9999999999999991, 8.5, 11.0, 12.5],
+        );
+        assert_bits_slice(
+            &fit.residuals,
+            &[
+                -6.1472787906167157e-16,
+                3.077946231599687e-16,
+                4.5555887575791967e-16,
+                1.5830763604548531e-16,
+                1.5916900330375163e-16,
+                -4.6610225920545408e-16,
+            ],
+        );
+        assert_bits_slice(
+            &fit.effects,
+            &[
+                -18.983545506569634,
+                8.1873159739405921,
+                -0.58554004376911895,
+                7.6673219318624167e-16,
+                4.5724031498131894e-16,
+                3.8840985851380722e-16,
+            ],
+        );
+    }
+
+    #[test]
+    fn lm_fit_core_matches_gnu_hilbert_rank_reduction_bit_exactly() {
+        let n = 8usize;
+        let mut h = vec![0.0f64; n * n];
+        for j in 0..n {
+            for i in 0..n {
+                h[i + j * n] = 1.0 / (i + j + 1) as f64;
+            }
+        }
+        let y = vec![
+            2.7178571428571425,
+            1.8289682539682539,
+            1.428968253968254,
+            1.1865440115440116,
+            1.0198773448773448,
+            0.89680042180042197,
+            0.80156232656232662,
+            0.72537185037185048,
+        ];
+        let fit = lm_fit_core(&h, n, n, &y, 1, 1e-7, true).unwrap();
+        assert_eq!(fit.rank, 7);
+        assert_eq!(fit.df_residual, 1);
+        let expected_coef = [
+            1.0003405854024519,
+            0.98168793471046389,
+            1.2397195620331316,
+            -0.30000512010841313,
+            4.5060812271110864,
+            -3.9683938559649126,
+            4.5403172268124097,
+        ];
+        assert_bits_slice(&fit.coefficients[..7], &expected_coef);
+        assert!(fit.coefficients[7].is_nan());
+        assert_bits_slice(
+            &fit.fitted_values,
+            &[
+                2.7178571428571758,
+                1.8289682539663923,
+                1.4289682539933868,
+                1.1865440114043846,
+                1.019877345261319,
+                0.89680042124749904,
+                0.80156232696165985,
+                0.7253718502577553,
+            ],
+        );
+        assert_bits_slice(
+            &fit.residuals,
+            &[
+                -3.3244527486619008e-14,
+                1.8616935325354925e-12,
+                -2.5132862627897612e-11,
+                1.3962701435295829e-10,
+                -3.8397428895702208e-10,
+                5.5292297551803231e-10,
+                -3.9933325975889541e-10,
+                1.1409521699463406e-10,
+            ],
+        );
+    }
+
+    #[test]
+    fn dqrls_multiple_right_hand_sides_match_gnu_column_major_layout() {
+        let intercept = vec![1.0; 5];
+        let xcol = vec![1.0, 2.0, 3.0, 4.0, 5.0];
+        let x = cbind(&[&intercept, &xcol]);
+        let y = vec![
+            1.0, 2.0, 3.0, 4.0, 5.0, // first response
+            2.0, 2.0, 4.0, 4.0, 6.0, // second response
+        ];
+        let fit = lm_fit_core(&x, 5, 2, &y, 2, 1e-7, true).unwrap();
+        assert_eq!(fit.rank, 2);
+        assert_bits_slice(
+            &fit.coefficients,
+            &[-0.0, 1.0, 0.60000000000000175, 0.99999999999999956],
+        );
+        assert_bits_slice(
+            &fit.residuals,
+            &[
+                8.8900597770872319e-17,
+                -1.8762857029161872e-16,
+                6.5680540820119201e-17,
+                7.5922238151128429e-17,
+                -4.28748064505012e-17,
+                0.40000000000000024,
+                -0.60000000000000042,
+                0.39999999999999991,
+                -0.59999999999999987,
+                0.40000000000000019,
+            ],
+        );
+        assert_bits_slice(
+            &fit.effects,
+            &[
+                -6.7082039324993676,
+                3.16227766016838,
+                7.0022461302857282e-19,
+                -4.9748139393314303e-17,
+                -2.2923524533229604e-16,
+                -8.0498447189992426,
+                3.1622776601683786,
+                0.15021294012346856,
+                -1.0539510127066638,
+                -0.25811496553679641,
+            ],
+        );
+    }
+}

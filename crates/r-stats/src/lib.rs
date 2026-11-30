@@ -17,6 +17,7 @@ pub mod arima0eval;
 pub mod optimlbfgsb;
 pub mod starma;
 pub mod linpack;
+pub mod lm;
 pub mod qr;
 pub mod loglin;
 pub mod nlm;
