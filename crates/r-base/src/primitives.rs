@@ -2700,7 +2700,22 @@ fn call_primitive_cold(
             // semantics: margin 1 iterates rows, margin 2 columns, each
             // slice passed through FUN column-major.
             let operands = eval_args(heap, interner, args, caller_env, 3)?;
-            let dims: Vec<usize> = match get_attrib(heap, interner, operands[0], "dim") {
+            // GNU's object coercion exactly at the apply boundary: a
+            // data.frame is dimensioned through its implicit row/column
+            // shape, then crosses as.matrix before the slicing lattice
+            // reads dimensions. The input list self-evaluates inside the
+            // coercion primitive, so the one-cell call carries the already
+            // evaluated frame without re-reading a caller symbol.
+            let mut x = operands[0];
+            if data_frame_shape(heap, interner, x).is_some() {
+                let coercion_args = heap.alloc(RObject::Pairlist {
+                    car: x,
+                    cdr: ValueId::NIL,
+                    tag: ValueId::NIL,
+                });
+                x = as_matrix_primitive(heap, interner, coercion_args, caller_env)?;
+            }
+            let dims: Vec<usize> = match get_attrib(heap, interner, x, "dim") {
                 Some(d) => match heap.object(d) {
                     Some(RObject::Integer(v)) => v.iter().map(|x| *x as usize).collect(),
                     Some(RObject::Real(v)) => v.iter().map(|x| *x as usize).collect(),
@@ -2731,7 +2746,7 @@ fn call_primitive_cold(
             };
             let element_at = |heap: &mut Heap, coords: &[usize]| -> ValueId {
                 let linear: usize = coords.iter().enumerate().map(|(k, c)| c * strides[k]).sum();
-                extract_elements(heap, operands[0], &[linear])
+                extract_elements(heap, x, &[linear])
                     .unwrap_or(ValueId::NIL)
             };
             let slice_dims: Vec<usize> = dims.iter().enumerate().filter(|(k, _)| *k != margin - 1).map(|(_, d)| *d).collect();
@@ -2757,7 +2772,7 @@ fn call_primitive_cold(
                 // as vector slicing answers them — the empty slice keeping
                 // the source array's storage type exactly as GNU arranges.
                 let slice = if slice_vals.is_empty() {
-                    match heap.object(operands[0]) {
+                    match heap.object(x) {
                         Some(RObject::String(_)) => heap.alloc(RObject::String(Vec::new())),
                         Some(RObject::Complex(_)) => heap.alloc(RObject::Complex(Vec::new())),
                         Some(RObject::Real(_)) => heap.alloc(RObject::Real(Vec::new())),
@@ -2783,7 +2798,7 @@ fn call_primitive_cold(
             // typed vector exactly as the X2FUN arrangement arranges;
             // an all-NULL sweep answers NULL likewise.
             if results.is_empty() {
-                let proto = match heap.object(operands[0]) {
+                let proto = match heap.object(x) {
                     Some(RObject::String(_)) => heap.alloc(RObject::String(Vec::new())),
                     Some(RObject::Complex(_)) => heap.alloc(RObject::Complex(Vec::new())),
                     Some(RObject::Integer(_)) => heap.alloc(RObject::Integer(Vec::new())),
