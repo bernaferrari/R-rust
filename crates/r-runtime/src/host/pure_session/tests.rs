@@ -394,16 +394,19 @@
 
     #[test]
     fn opaque_primitive_extent_vetoes_loop_collection() {
-        // The coverage contract's other half: loops under a primitive's
-        // dynamic extent — here lapply's — are NOT transparent safepoints,
-        // because the primitive's own Rust locals are uninspectable. The
-        // veto holds the whole extent; a later transparent loop of the
-        // same shape collects exactly as usual.
+        // The coverage contract's other half: loops under a genuinely
+        // opaque primitive's dynamic extent — here tryCatch's, whose
+        // handler-construction temporaries are uninspectable to the tracer
+        // — are NOT transparent safepoints. The veto holds the whole
+        // extent; a later transparent loop of the same shape collects
+        // exactly as usual. lapply once filled this role, but its port is
+        // evaluator-transparent now, so the veto characterization moves to
+        // an extent that genuinely remains opaque.
         let mut session = PureSession::new();
         session.eval("0");
         let before_opaque = session.session.heap.mid_eval_collection_count();
         let opaque_result = session.eval(
-            "v <- lapply(1:2, function(k) { i <- 0; while (i < 1000) { i <- i + 1; junk <- numeric(2000) }; k })\nv[[2]]"
+            "tryCatch({ i <- 0; while (i < 1000) { i <- i + 1; junk <- numeric(2000) }; 2 }, error = function(e) 3)"
         );
         assert!(
             !matches!(opaque_result.typed, RValue::Error(_)),
@@ -413,7 +416,7 @@
         let after_opaque = session.session.heap.mid_eval_collection_count();
         assert_eq!(
             before_opaque, after_opaque,
-            "loops under lapply's opaque extent must never collect mid-evaluation"
+            "loops under tryCatch's opaque extent must never collect mid-evaluation"
         );
         // The veto latches rather than drops the pressure: the transparent
         // loop still collects, proving pressure accounting survived.
@@ -427,6 +430,287 @@
             session.session.heap.mid_eval_collection_count() > after_opaque,
             "transparent loops collect mid-evaluation exactly as before"
         );
+    }
+
+    // ---------- primitive-extent transparency proofs ----------
+    //
+    // The widened coverage contract: iteration driven inside lapply's
+    // dynamic extent collects at the same safepoints transparent loops use,
+    // because the evaluator-transparent port roots the primitive's entire
+    // iteration state — the preallocated result list, the input object,
+    // the closure, the evaluated extras — in one scoped frame. Every test
+    // below would produce unbounded memory growth under the pre-milestone
+    // veto and is structurally vacuous unless mid-evaluation collections
+    // actually fire, so each asserts the collection count alongside the
+    // occupancy or correctness claim.
+
+    /// The lapply shape shared by the transparency proofs: two elements,
+    /// each running a while-loop allocating throwaway vectors so byte
+    /// pressure fires mid-extent. The while-loop scaling dimension is what
+    /// the plateau series measures — the lapply input stays small so
+    /// nothing inherent accumulates.
+    fn lapply_gc_churn(iterations: u32) -> String {
+        format!(
+            "lapply(1:2, function(k) {{ i <- 0; while (i < {iterations}) {{ i <- i + 1; junk <- numeric(100) }}; k }})"
+        )
+    }
+
+    #[test]
+    fn lapply_extent_loop_allocation_peak_plateaus() {
+        // The memory-bound proof for primitive-driven iteration: loops
+        // nested inside lapply's dynamic extent must plateau in occupancy
+        // exactly as transparent loops do, because the transparent port
+        // collects at the inner safepoints instead of vetoing for the
+        // whole extent. The protocol mirrors the transparent-loop proof —
+        // a 25k/50k/100k scaling series, peaks identical, mid-evaluation
+        // collections scaling with the work — and it is structurally
+        // vacuous unless collections fire inside the extent, so the count
+        // assertions come first.
+        let mut peaks_live = Vec::new();
+        let mut peaks_payload = Vec::new();
+        let mut mid_collections = Vec::new();
+        for size in [25_000u32, 50_000, 100_000] {
+            let mut session = PureSession::new();
+            session.eval("0");
+            session.session.heap.reset_peak_live_count();
+            session.session.heap.reset_peak_payload_bytes();
+            let mid_before = session.session.heap.mid_eval_collection_count();
+            let result = session.eval(&lapply_gc_churn(size));
+            assert!(
+                !matches!(result.typed, RValue::Error(_)),
+                "size {size} typed: {:?}",
+                result.typed
+            );
+            peaks_live.push(session.session.heap.peak_live_count());
+            peaks_payload.push(session.session.heap.peak_payload_bytes());
+            mid_collections.push(session.session.heap.mid_eval_collection_count() - mid_before);
+        }
+        eprintln!(
+            "lapply-extent occupancy series: peaks_live={peaks_live:?} peaks_payload={peaks_payload:?} mid_collections={mid_collections:?}"
+        );
+        assert!(
+            mid_collections.iter().all(|count| *count > 0),
+            "every size must collect inside lapply's extent: {mid_collections:?}"
+        );
+        assert!(
+            mid_collections[1] > mid_collections[0] && mid_collections[2] > mid_collections[1],
+            "mid-extent collections scale with iterations: {mid_collections:?}"
+        );
+        // The strict plateau: nothing inherent scales with the while-loop
+        // iteration count here — the lapply input is two elements either
+        // way — so the peaks must be identical, not merely bounded.
+        assert_eq!(
+            peaks_live[0], peaks_live[1],
+            "live-node peak must plateau exactly: 25k={} 50k={}",
+            peaks_live[0], peaks_live[1]
+        );
+        assert_eq!(
+            peaks_live[1], peaks_live[2],
+            "live-node peak must plateau exactly: 50k={} 100k={}",
+            peaks_live[1], peaks_live[2]
+        );
+        assert_eq!(
+            peaks_payload[0], peaks_payload[1],
+            "payload-byte peak must plateau exactly: 25k={} 50k={}",
+            peaks_payload[0], peaks_payload[1]
+        );
+        assert_eq!(
+            peaks_payload[1], peaks_payload[2],
+            "payload-byte peak must plateau exactly: 50k={} 100k={}",
+            peaks_payload[1], peaks_payload[2]
+        );
+    }
+
+    #[test]
+    fn lapply_element_iteration_collects_mid_extent() {
+        // The element-scaling half of the proof: iteration through lapply
+        // over large n — 25k/50k/100k element iterations each allocating
+        // per-element garbage — must collect mid-extent rather than
+        // accumulating every dead vector to the extent's end. The result
+        // list itself is inherent retention, so occupancy cannot plateau
+        // exactly here; what must hold is that mid-extent collections fire
+        // at all, scale with the element count, and keep the result exact.
+        let mut mid_collections = Vec::new();
+        for size in [25_000u32, 50_000, 100_000] {
+            let mut session = PureSession::new();
+            session.eval("0");
+            let mid_before = session.session.heap.mid_eval_collection_count();
+            let script = format!(
+                "v <- lapply(1:{size}, function(k) {{ junk <- numeric(100); k }})\npaste(length(v), v[[1]], v[[IDX]])"
+            );
+            let script = script.replace("IDX", &size.to_string());
+            let result = session.eval(&script);
+            assert!(
+                !matches!(result.typed, RValue::Error(_)),
+                "size {size} typed: {:?}",
+                result.typed
+            );
+            // The endpoints and the length read back exactly after the
+            // extent's collections — swept or recycled slots would surface
+            // here immediately. The paste reduction sidesteps both integer
+            // overflow and vector-print padding in the assertion.
+            assert_eq!(result.stdout, format!("[1] \"{size} 1 {size}\"\n"), "size {size} stdout: {:?}", result.stdout);
+            mid_collections.push(session.session.heap.mid_eval_collection_count() - mid_before);
+        }
+        eprintln!("lapply element-scaling collections: {mid_collections:?}");
+        assert!(
+            mid_collections.iter().all(|count| *count > 0),
+            "element-driven iteration must collect mid-extent: {mid_collections:?}"
+        );
+        assert!(
+            mid_collections[1] > mid_collections[0] && mid_collections[2] > mid_collections[1],
+            "mid-extent collections scale with element count: {mid_collections:?}"
+        );
+    }
+
+    #[test]
+    fn lapply_results_survive_mid_extent_collections() {
+        // The survival proof for accumulated iteration state: results
+        // already stored in the preallocated list must survive every
+        // collection later iterations trigger — the exact hole the veto
+        // documentation described, since swept results would read back as
+        // stale handles or recycled slots. Distinctive per-element payloads
+        // read back at the end make any sweep visible.
+        let mut session = PureSession::new();
+        let result = session.eval(
+            "v <- lapply(1:300, function(k) { junk <- numeric(2000); rep(k, 5) })\nsum(unlist(lapply(v, sum)))"
+        );
+        assert!(
+            !matches!(result.typed, RValue::Error(_)),
+            "typed: {:?}",
+            result.typed
+        );
+        // sum over k of 5k for k in 1..300 = 5 * 300*301/2.
+        assert_eq!(result.value, 5.0 * 300.0 * 301.0 / 2.0, "typed: {:?}", result.typed);
+        assert!(
+            session.session.heap.mid_eval_collection_count() > 0,
+            "the iteration must have collected mid-extent for the survival proof to mean anything"
+        );
+    }
+
+    #[test]
+    fn lapply_input_and_closure_survive_mid_extent_collections() {
+        // The input vector and closure object are temporaries of the
+        // lapply extent itself: a computed input no environment references
+        // and a closure literal exist only in the primitive's state until
+        // the port's root frame. Iterating a large computed input with
+        // per-element garbage exercises exactly that rooting — a swept
+        // input or closure ends the iteration in error.
+        let mut session = PureSession::new();
+        let result = session.eval(
+            "v <- lapply(seq_len(200) * 1.5, function(k) { junk <- numeric(2000); k * 2 })\nsum(unlist(v))"
+        );
+        assert!(
+            !matches!(result.typed, RValue::Error(_)),
+            "typed: {:?}",
+            result.typed
+        );
+        // sum of 3k for k in 1..200 = 3 * 200*201/2.
+        assert_eq!(result.value, 3.0 * 200.0 * 201.0 / 2.0, "typed: {:?}", result.typed);
+        assert!(
+            session.session.heap.mid_eval_collection_count() > 0,
+            "the iteration must have collected mid-extent for the survival proof to mean anything"
+        );
+    }
+
+    #[test]
+    fn assignment_rhs_loop_collects_mid_evaluation() {
+        // The assignment half of the idiomatic chain: `x <- while(...)`
+        // evaluates the loop inside the assignment form, which is now
+        // transparent for simple-symbol targets — the loop's safepoints
+        // collect exactly as they do in statement position. Before the
+        // port, the assignment's opaque extent vetoed every one of these
+        // collections.
+        let mut session = PureSession::new();
+        session.eval("0");
+        let mid_before = session.session.heap.mid_eval_collection_count();
+        let result = session.eval(&format!("x <- {{ {} }}\n0", gc_churn(1000)));
+        assert!(
+            !matches!(result.typed, RValue::Error(_)),
+            "typed: {:?}",
+            result.typed
+        );
+        assert!(
+            session.session.heap.mid_eval_collection_count() > mid_before,
+            "loops on an assignment RHS must collect mid-evaluation now"
+        );
+    }
+
+    #[test]
+    fn assignment_wrapped_lapply_collects_end_to_end() {
+        // The idiomatic chain end to end: `v <- lapply(...)` must stay
+        // transparent through both forms — the assignment port covering
+        // the outer extent, the lapply port the inner. Either veto alone
+        // would hold every collection off for the whole iteration.
+        let mut session = PureSession::new();
+        session.eval("0");
+        let mid_before = session.session.heap.mid_eval_collection_count();
+        let result = session.eval(&format!(
+            "v <- {}\nv[[2]]",
+            lapply_gc_churn(1000)
+        ));
+        assert!(
+            !matches!(result.typed, RValue::Error(_)),
+            "typed: {:?}",
+            result.typed
+        );
+        assert_eq!(result.value, 2.0, "typed: {:?}", result.typed);
+        assert!(
+            session.session.heap.mid_eval_collection_count() > mid_before,
+            "the assignment-wrapped lapply chain must collect mid-evaluation"
+        );
+    }
+
+    #[test]
+    fn superassignment_rhs_loop_collects_mid_evaluation() {
+        // `<<-` shares the simple-symbol port: the enclosing frame write
+        // must not reintroduce the veto either.
+        let mut session = PureSession::new();
+        session.eval("0");
+        let mid_before = session.session.heap.mid_eval_collection_count();
+        let result = session.eval(&format!("x <<- {{ {} }}\n0", gc_churn(1000)));
+        assert!(
+            !matches!(result.typed, RValue::Error(_)),
+            "typed: {:?}",
+            result.typed
+        );
+        assert!(
+            session.session.heap.mid_eval_collection_count() > mid_before,
+            "loops on a superassignment RHS must collect mid-evaluation now"
+        );
+    }
+
+    #[test]
+    fn lapply_extent_root_stack_empties_at_statement_boundary() {
+        // The boundary invariant extends to the transparent primitive
+        // forms: the lapply extent frame and the assignment frame close as
+        // evaluation unwinds, error paths included.
+        let mut session = PureSession::new();
+        session.eval("v <- lapply(1:100, function(k) { junk <- numeric(100); k })");
+        assert_eq!(
+            session.session.heap.eval_roots.frame_depth(),
+            0,
+            "lapply and assignment frames must close by the statement boundary"
+        );
+        session.eval("lapply(1:3, function(k) if (k == 2) stop(\"boom\") else k)");
+        assert_eq!(
+            session.session.heap.eval_roots.frame_depth(),
+            0,
+            "error unwinding inside lapply must close every frame"
+        );
+    }
+
+    #[test]
+    fn lapply_error_mid_iteration_propagates_exactly() {
+        // Control-flow exactness across the transparent iteration: an
+        // error in element k unwinds the whole extent with the partial
+        // result list unreachable — semantically invisible, but the error
+        // itself must surface byte-identically.
+        let mut session = PureSession::new();
+        let result = session.eval(
+            "tryCatch(lapply(1:5, function(k) if (k == 3) stop(\"midway\") else k), error = function(e) conditionMessage(e))"
+        );
+        assert_eq!(result.stdout, "[1] \"midway\"\n", "stdout: {:?}", result.stdout);
     }
 
     #[test]
