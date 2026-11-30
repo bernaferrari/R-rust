@@ -1107,8 +1107,95 @@ cx <- complex(3, 1, 2)
 stopifnot(identical(unserialize(serialize(cx, NULL)), cx))
 rx <- as.raw(c(0, 127, 255))
 stopifnot(identical(unserialize(serialize(rx, NULL)), rx))
+## saveRDS compression wrappers exactly as GNU — compress=TRUE the gzip
+## default, FALSE the raw frame, the character codecs naming theirs, and
+## every wrapper reading back transparently through the magic sniff.
+tf <- tempfile()
+x <- list(a = 1:3, b = c('x', NA), d = list(e = pi))
+for (codec in list(TRUE, FALSE, 'gzip', 'bzip2', 'xz')) {
+    saveRDS(x, tf, compress = codec)
+    stopifnot(identical(readRDS(tf), x))
+    unlink(tf)
+}
+## the uncompressed frame reads exactly as the raw stream shape — the
+## compressed wrappers transparently inflate to the same frame bytes.
+saveRDS(x, tf, compress = FALSE)
+con <- file(tf, 'rb')
+plain <- readBin(con, 'raw', 100000)
+close(con)
+stopifnot(identical(rawToChar(plain[1:4]), 'RBG1'))
+stopifnot(identical(unserialize(plain), x))
+saveRDS(x, tf, compress = TRUE)
+con <- file(tf, 'rb')
+inflated <- readBin(con, 'raw', 100000)
+close(con)
+stopifnot(identical(inflated, plain))
+stopifnot(identical(unserialize(inflated), x))
+saveRDS(x, tf, compress = 'xz')
+con <- file(tf, 'rb')
+inflated_xz <- readBin(con, 'raw', 100000)
+close(con)
+stopifnot(identical(inflated_xz, plain))
+unlink(tf)
+## GNU's numeric switch quirk exactly — positions one through three name
+## bzip2, xz and gzip exactly as the switch alternatives arrange.
+tf <- tempfile()
+for (position in 1:3) {
+    saveRDS(x, tf, compress = position)
+    stopifnot(identical(readRDS(tf), x))
+    unlink(tf)
+}
+## invalid compress arguments error explicitly rather than writing
+## uncompressed output silently — the messages exactly as GNU arranges.
+err <- tryCatch(saveRDS(x, tf, compress = 'bogus'), error = function(e) conditionMessage(e))
+stopifnot(err == "invalid 'compress' argument: bogus")
+err <- tryCatch(saveRDS(x, tf, compress = NA), error = function(e) conditionMessage(e))
+stopifnot(err == 'missing value where TRUE/FALSE needed')
+err <- tryCatch(saveRDS(x, tf, compress = 5), error = function(e) conditionMessage(e))
+stopifnot(err == "invalid 'compress' argument: 5")
+err <- tryCatch(saveRDS(x, tf, compress = 'zstd'), error = function(e) conditionMessage(e))
+stopifnot(err == 'zstd compression is not supported in this build')
+## connection targets write the raw frame with compress ignored — the
+## warning firing exactly when the argument is supplied.
+w <- rawConnection(raw(), 'wb')
+warned <- FALSE
+withCallingHandlers(saveRDS(x, w, compress = TRUE),
+    warning = function(w) { warned <<- TRUE; invokeRestart('muffleWarning') })
+stopifnot(warned)
+saveRDS(x, w)
+close(w)
+## empty paths refuse exactly as GNU; ascii and refhook stay diagnosed.
+err <- tryCatch(saveRDS(x, ''), error = function(e) conditionMessage(e))
+stopifnot(err == "'file' must be a non-empty character string")
+err <- tryCatch(saveRDS(x, tf, ascii = TRUE), error = function(e) conditionMessage(e))
+stopifnot(err == 'RBG1 does not support ASCII serialization')
+err <- tryCatch(saveRDS(x, tf, version = 1), error = function(e) conditionMessage(e))
+stopifnot(err == 'version 1 not supported')
+err <- tryCatch(saveRDS(x, tf, refhook = function(x) x), error = function(e) conditionMessage(e))
+stopifnot(err == 'RBG1 does not support reference hooks')
+err <- tryCatch(readRDS(tf, refhook = 1), error = function(e) conditionMessage(e))
+stopifnot(err == 'RBG1 does not support reference hooks')
 "#;
         session.eval_script(script).expect("rbg1 stream contract regression");
+        // The byte-level container contract exactly as GNU emits it —
+        // gzip frames head with the 1f 8b magic, bzip2 with the
+        // BZh-block magic, xz with the stream magic, the raw frame
+        // passing through uncompressed, and every wrapper sniffing back
+        // to the identical frame bytes.
+        let frame = b"RBG1 frame payload bytes";
+        let gzip = crate::primitives::compress_rds_bytes(frame, crate::primitives::RdsCompression::Gzip)
+            .expect("gzip wrap");
+        assert_eq!(&gzip[..2], &[0x1f, 0x8b]);
+        assert_eq!(crate::primitives::sniff_decompress(&gzip).as_deref(), Some(&frame[..]));
+        let bzip = crate::primitives::compress_rds_bytes(frame, crate::primitives::RdsCompression::Bzip2)
+            .expect("bzip2 wrap");
+        assert_eq!(&bzip[..4], b"BZh9");
+        assert_eq!(crate::primitives::sniff_decompress(&bzip).as_deref(), Some(&frame[..]));
+        let xz = crate::primitives::compress_rds_bytes(frame, crate::primitives::RdsCompression::Xz)
+            .expect("xz wrap");
+        assert_eq!(&xz[..6], &[0xfd, b'7', b'z', b'X', b'Z', 0x00]);
+        assert_eq!(crate::primitives::sniff_decompress(&xz).as_deref(), Some(&frame[..]));
+        assert!(crate::primitives::sniff_decompress(frame).is_none());
     }
 
     /// GNU match.c's three-pass argument matching exactly — exact tags

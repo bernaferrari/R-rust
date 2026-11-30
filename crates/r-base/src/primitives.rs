@@ -8181,57 +8181,8 @@ fn call_primitive_cold(
         CHAREXPAND => charexpand_primitive(heap, interner, args, caller_env),
         DATAMATRIX => datamatrix_primitive(heap, interner, args, caller_env),
         ALIST => alist_primitive(heap, interner, args, caller_env),
-        SAVE_RDS => {
-            let bound = bind_formals(heap, interner, args, caller_env, &["object", "file", "ascii", "version", "compress", "refhook"])?;
-            let object = bound[0].ok_or(EvalError::TypeError("saveRDS requires an object")).map_err(RSignal::from)?;
-            let path = bound[1].and_then(|v| string_operand(heap, interner, v)).unwrap_or_default();
-            let bytes = r_core::rbg1::encode_rds(heap, interner, object);
-            // The browser store's write contract exactly as the wasm
-            // host's import discipline arranges: paths never escape the
-            // virtual root, payloads never exceed the byte budget, and a
-            // refused write leaves the existing bytes untouched.
-            if heap.browser_files_enabled || heap.browser_files.contains_key(&path) {
-                let normalized = {
-                    let mut parts: Vec<&str> = Vec::new();
-                    let mut escaped = false;
-                    for segment in path.split('/') {
-                        match segment {
-                            "" | "." => {}
-                            ".." => {
-                                if parts.pop().is_none() {
-                                    escaped = true;
-                                }
-                            }
-                            piece => parts.push(piece),
-                        }
-                    }
-                    escaped
-                };
-                if normalized {
-                    return Err(RSignal::Error(EvalError::Condition(format!(
-                        "path '{path}' escapes the session's virtual root"
-                    ))));
-                }
-                let limit = r_core::support::MAX_BROWSER_FILE_BYTES;
-                if bytes.len() > limit {
-                    return Err(RSignal::Error(EvalError::Condition(format!(
-                        "browser file exceeds {limit} byte limit"
-                    ))));
-                }
-            }
-            r_core::vfile::write_file(heap, &path, &bytes)
-                .map_err(|e| RSignal::from(EvalError::Condition(format!("cannot write file: {e}"))))?;
-            heap.visible = false;
-            Ok(ValueId::NIL)
-        }
-        READ_RDS => {
-            let bound = bind_formals(heap, interner, args, caller_env, &["file", "refhook"])?;
-            let path = bound[0].and_then(|v| string_operand(heap, interner, v)).unwrap_or_default();
-            let bytes = r_core::vfile::read_file(heap, &path)
-                .map_err(|e| RSignal::from(EvalError::Condition(format!("cannot read file: {e}"))))?;
-            r_core::rbg1::decode_rds(heap, interner, &bytes, caller_env)
-                .ok_or(EvalError::TypeError("malformed RDS stream").into())
-        }
+        SAVE_RDS => save_rds_primitive(heap, interner, args, caller_env),
+        READ_RDS => read_rds_primitive(heap, interner, args, caller_env),
         WRITE_TABLE | WRITE_CSV2 => write_table_primitive(heap, interner, id.0, args, caller_env),
         READ_FWF => read_fwf_primitive(heap, interner, args, caller_env),
         TOUPPER | TOLOWER => case_transform_primitive(heap, interner, id.0, args, caller_env),
@@ -19708,7 +19659,7 @@ pub fn readlines_primitive(
             .ok_or(EvalError::TypeError("readLines connection must be a filename"))?;
         r_core::vfile::read_file(heap, &path)
             .map_err(|_| EvalError::TypeError("readLines: cannot open file"))
-            .and_then(|bytes| String::from_utf8(decompress_if_gzip(bytes)).map_err(|_| EvalError::TypeError("readLines: invalid utf8")))
+            .and_then(|bytes| String::from_utf8(decompress_transparent(bytes)).map_err(|_| EvalError::TypeError("readLines: invalid utf8")))
             .map_err(|_| RSignal::Error(EvalError::TypeError("readLines: cannot open file")))?
     };
     let mut lines: Vec<String> = content
@@ -29829,22 +29780,418 @@ pub fn file_primitive(
     open_file_connection(heap, interner, path, mode, "file")
 }
 
-/// The shared file-connection constructor behind `file()` and file://
-/// `url()` — identical open semantics either way. GNU classes every
-/// connection with its flavor riding in front of "connection".
-/// GNU's transparent compression arrangement exactly — content opening
-/// with the gzip magic decompresses through the text lattice regardless
-/// of whether the connection flavor requested it, plain bytes passing
-/// through untouched exactly as the connection layer arranges.
-pub fn decompress_if_gzip(bytes: Vec<u8>) -> Vec<u8> {
+/// Sniff the compression container magic exactly as GNU's gzfile read
+/// arrangement detects it — gzip's 1f 8b, bzip2's BZh-block magic and
+/// xz's FD 37 7A 58 5A stream header — answering the transparently
+/// decompressed payload, or None when the bytes carry no recognized
+/// wrapper. Concatenated members inflate through exactly as the
+/// multi-stream decoders arrange.
+pub fn sniff_decompress(bytes: &[u8]) -> Option<Vec<u8>> {
+    use std::io::Read;
     if bytes.len() >= 2 && bytes[0] == 0x1f && bytes[1] == 0x8b {
-        use std::io::Read;
         let mut plain = Vec::new();
-        if flate2::read::GzDecoder::new(&bytes[..]).read_to_end(&mut plain).is_ok() {
-            return plain;
+        if flate2::read::GzDecoder::new(bytes).read_to_end(&mut plain).is_ok() {
+            return Some(plain);
+        }
+        return None;
+    }
+    // GNU's comp_type_from_memory exactly — the block-size digit and the
+    // pi/sqrt-pi block magic reduce false positives on uncompressed
+    // content that happens to open with BZh.
+    if bytes.len() >= 10
+        && bytes[0] == b'B'
+        && bytes[1] == b'Z'
+        && bytes[2] == b'h'
+        && (b'1'..=b'9').contains(&bytes[3])
+        && (bytes[4..10] == [0x31, 0x41, 0x59, 0x26, 0x53, 0x59]
+            || bytes[4..10] == [0x17, 0x72, 0x45, 0x38, 0x50, 0x90])
+    {
+        let mut plain = Vec::new();
+        if bzip2::read::MultiBzDecoder::new(bytes).read_to_end(&mut plain).is_ok() {
+            return Some(plain);
+        }
+        return None;
+    }
+    if bytes.len() >= 6 && bytes[0] == 0xfd && &bytes[1..5] == b"7zXZ" {
+        let mut plain = Vec::new();
+        if lzma_rust2::XzReader::new(bytes, true).read_to_end(&mut plain).is_ok() {
+            return Some(plain);
+        }
+        return None;
+    }
+    None
+}
+
+/// GNU's transparent compression arrangement exactly — content opening
+/// with a recognized compression magic decompresses through the text
+/// lattice regardless of whether the connection flavor requested it,
+/// plain bytes passing through untouched exactly as the connection layer
+/// arranges.
+pub fn decompress_transparent(bytes: Vec<u8>) -> Vec<u8> {
+    sniff_decompress(&bytes).unwrap_or(bytes)
+}
+
+/// The compression wrapper saveRDS's compress argument selects — the
+/// container codec around the RBG1 frame exactly as GNU's
+/// gzfile/bzfile/xzfile connections wrap the serialization stream.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RdsCompression {
+    None,
+    Gzip,
+    Bzip2,
+    Xz,
+}
+
+/// Parse saveRDS's compress argument exactly as GNU's serialize.R
+/// arranges: logical TRUE gzip-wraps and FALSE writes raw with NA a
+/// missing-value error; character values switch exactly — gzip, bzip2
+/// and xz naming their codec, zstd naming a codec this build does not
+/// carry, anything else invalid; numerics switch positionally exactly as
+/// GNU's switch dispatch arranges, so compress = 3 gzip-wraps exactly as
+/// the third alternative does.
+fn parse_compress_argument(
+    heap: &Heap,
+    interner: &SymbolInterner,
+    value: ValueId,
+) -> Result<RdsCompression, RSignal> {
+    let positional = |position: i64, display: String| -> Result<RdsCompression, RSignal> {
+        match position {
+            1 => Ok(RdsCompression::Bzip2),
+            2 => Ok(RdsCompression::Xz),
+            3 => Ok(RdsCompression::Gzip),
+            4 => Err(EvalError::Condition(
+                "zstd compression is not supported in this build".to_string(),
+            )
+            .into()),
+            _ => Err(EvalError::Condition(format!("invalid 'compress' argument: {display}")).into()),
+        }
+    };
+    match heap.object(value) {
+        Some(RObject::Logical(vals)) => {
+            if vals.is_empty() {
+                return Err(EvalError::Condition("argument is of length zero".to_string()).into());
+            }
+            let first = vals[0];
+            if first == r_core::object::NA_INTEGER {
+                return Err(
+                    EvalError::Condition("missing value where TRUE/FALSE needed".to_string()).into(),
+                );
+            }
+            Ok(if first != 0 { RdsCompression::Gzip } else { RdsCompression::None })
+        }
+        Some(RObject::String(vals)) => {
+            if vals.len() != 1 {
+                return Err(EvalError::Condition("EXPR must be a length 1 vector".to_string()).into());
+            }
+            let text = interner.string_text(vals[0]);
+            match text {
+                "gzip" => Ok(RdsCompression::Gzip),
+                "bzip2" => Ok(RdsCompression::Bzip2),
+                "xz" => Ok(RdsCompression::Xz),
+                "zstd" => Err(EvalError::Condition(
+                    "zstd compression is not supported in this build".to_string(),
+                )
+                .into()),
+                "\0NA" => Err(EvalError::Condition("invalid 'compress' argument: NA".to_string()).into()),
+                other => Err(
+                    EvalError::Condition(format!("invalid 'compress' argument: {other}")).into(),
+                ),
+            }
+        }
+        Some(RObject::Integer(vals)) => {
+            if vals.len() != 1 {
+                return Err(EvalError::Condition("EXPR must be a length 1 vector".to_string()).into());
+            }
+            let first = vals[0];
+            if first == r_core::object::NA_INTEGER {
+                return Err(EvalError::Condition("invalid 'compress' argument: NA".to_string()).into());
+            }
+            positional(first as i64, format!("{first}"))
+        }
+        Some(RObject::Real(vals)) => {
+            if vals.len() != 1 {
+                return Err(EvalError::Condition("EXPR must be a length 1 vector".to_string()).into());
+            }
+            let first = vals[0];
+            if first.is_nan() {
+                return Err(EvalError::Condition("invalid 'compress' argument: NA".to_string()).into());
+            }
+            let display = if first.fract() == 0.0 && first.is_finite() {
+                format!("{}", first as i64)
+            } else {
+                format!("{first}")
+            };
+            positional(first as i64, display)
+        }
+        _ => Err(EvalError::Condition("EXPR must be a length 1 vector".to_string()).into()),
+    }
+}
+
+/// Wrap the serialized frame bytes in the selected container codec —
+/// the gzip magic heading the file exactly as GNU's gzfile write
+/// arrangement emits it, bzip2 at level 9 and xz at preset 6 exactly as
+/// GNU's connection defaults arrange.
+pub(crate) fn compress_rds_bytes(bytes: &[u8], method: RdsCompression) -> Result<Vec<u8>, EvalError> {
+    use std::io::Write;
+    match method {
+        RdsCompression::None => Ok(bytes.to_vec()),
+        RdsCompression::Gzip => {
+            let mut encoder =
+                flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+            encoder
+                .write_all(bytes)
+                .and_then(|()| encoder.finish())
+                .map_err(|e| EvalError::Condition(format!("gzip compression failed: {e}")))
+        }
+        RdsCompression::Bzip2 => {
+            let mut encoder =
+                bzip2::write::BzEncoder::new(Vec::new(), bzip2::Compression::new(9));
+            encoder
+                .write_all(bytes)
+                .and_then(|()| encoder.finish())
+                .map_err(|e| EvalError::Condition(format!("bzip2 compression failed: {e}")))
+        }
+        RdsCompression::Xz => {
+            let options = lzma_rust2::XzOptions::with_preset(6);
+            let mut encoder = lzma_rust2::XzWriter::new(Vec::new(), options)
+                .map_err(|e| EvalError::Condition(format!("xz compression failed: {e}")))?;
+            encoder
+                .write_all(bytes)
+                .map_err(|e| EvalError::Condition(format!("xz compression failed: {e}")))?;
+            encoder
+                .finish()
+                .map_err(|e| EvalError::Condition(format!("xz compression failed: {e}")))
         }
     }
-    bytes
+}
+
+/// Validate saveRDS's version argument exactly as the serialize
+/// entrypoint arranges — NULL is the documented default, 2 and 3 are
+/// accepted binary compatibility hints, anything else names a version
+/// the stream refuses.
+fn validate_rds_version(heap: &Heap, version: ValueId) -> Result<(), RSignal> {
+    if version == ValueId::NIL {
+        return Ok(());
+    }
+    let parsed: Option<i64> = match heap.object(version) {
+        Some(RObject::Integer(v)) if v.len() == 1 && v[0] != i32::MIN => Some(v[0] as i64),
+        Some(RObject::Real(v)) if v.len() == 1 && v[0].fract() == 0.0 && v[0].is_finite() => {
+            Some(v[0] as i64)
+        }
+        _ => None,
+    };
+    match parsed {
+        Some(2) | Some(3) => Ok(()),
+        Some(n) => Err(EvalError::Condition(format!("version {n} not supported")).into()),
+        None => Err(EvalError::Condition("bad version value".to_string()).into()),
+    }
+}
+
+/// Validate saveRDS's ascii flag exactly as the serialize entrypoint
+/// arranges — FALSE is the binary default, TRUE and NA name a format the
+/// RBG1 stream deliberately does not implement.
+fn validate_rds_ascii(heap: &Heap, ascii: ValueId) -> Result<(), RSignal> {
+    match coerce_logical_scalar(heap, ascii)? {
+        Some(false) => Ok(()),
+        _ => Err(EvalError::Condition(
+            "RBG1 does not support ASCII serialization".to_string(),
+        )
+        .into()),
+    }
+}
+
+/// saveRDS(object, file, ascii, version, compress, refhook) — GNU's
+/// serialize.R arrangement exactly: a character path opens through the
+/// compression wrapper compress selects, gzip by default, so the written
+/// file carries the codec's magic exactly as GNU's gzfile/bzfile/xzfile
+/// connections emit it; a connection target writes the raw frame and
+/// compress is ignored with a warning exactly as GNU arranges. ASCII
+/// serialization and reference hooks are diagnosed as unsupported rather
+/// than silently ignored; versions 2 and 3 are accepted binary
+/// compatibility hints only.
+pub fn save_rds_primitive(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let bound = bind_formals(heap, interner, args, caller_env, &["object", "file", "ascii", "version", "compress", "refhook"])?;
+    let object = bound[0].ok_or(EvalError::TypeError("saveRDS requires an object")).map_err(RSignal::from)?;
+    let file = bound[1].ok_or(EvalError::TypeError("saveRDS requires a file")).map_err(RSignal::from)?;
+    // GNU's closure arrangement exactly — the connection branch warns
+    // about the ignored compress before the serialization validations
+    // run, and the character-path branch parses compress in the closure
+    // before .Internal(serializeToConn) validates anything, so error
+    // precedence follows GNU's ordering in both shapes.
+    let mut method = RdsCompression::Gzip;
+    let mut path: Option<String> = None;
+    if is_connection(heap, file) {
+        if bound[4].is_some() {
+            signal_warning(heap, interner, "'compress' is ignored unless 'file' is a file name", caller_env)?;
+        }
+    } else if let Some(text) = string_operand(heap, interner, file) {
+        if text.is_empty() {
+            return Err(EvalError::Condition("'file' must be a non-empty character string".to_string()).into());
+        }
+        method = match bound[4] {
+            Some(value) => parse_compress_argument(heap, interner, value)?,
+            None => RdsCompression::Gzip,
+        };
+        path = Some(text);
+    } else {
+        return Err(EvalError::TypeError("bad 'file' argument").into());
+    }
+    if let Some(ascii) = bound[2] {
+        validate_rds_ascii(heap, ascii)?;
+    }
+    if let Some(version) = bound[3] {
+        validate_rds_version(heap, version)?;
+    }
+    if let Some(hook) = bound[5]
+        && hook != ValueId::NIL {
+            return Err(EvalError::Condition(
+                "RBG1 does not support reference hooks".to_string(),
+            )
+            .into());
+        }
+    let frame = r_core::rbg1::encode_rds(heap, interner, object);
+    // GNU's connection lattice exactly — a connection target writes the
+    // raw frame, compression already arranged (or not) by the connection
+    // itself, so the compress argument never applies.
+    let Some(path) = path else {
+        connection_write(heap, interner, file, &frame).map_err(RSignal::from)?;
+        heap.visible = false;
+        return Ok(ValueId::NIL);
+    };
+    let bytes = compress_rds_bytes(&frame, method).map_err(RSignal::from)?;
+    // The browser store's write contract exactly as the wasm
+    // host's import discipline arranges: paths never escape the
+    // virtual root, payloads never exceed the byte budget, and a
+    // refused write leaves the existing bytes untouched.
+    if heap.browser_files_enabled || heap.browser_files.contains_key(&path) {
+        let normalized = {
+            let mut parts: Vec<&str> = Vec::new();
+            let mut escaped = false;
+            for segment in path.split('/') {
+                match segment {
+                    "" | "." => {}
+                    ".." => {
+                        if parts.pop().is_none() {
+                            escaped = true;
+                        }
+                    }
+                    piece => parts.push(piece),
+                }
+            }
+            escaped
+        };
+        if normalized {
+            return Err(RSignal::Error(EvalError::Condition(format!(
+                "path '{path}' escapes the session's virtual root"
+            ))));
+        }
+        let limit = r_core::support::MAX_BROWSER_FILE_BYTES;
+        if bytes.len() > limit {
+            return Err(RSignal::Error(EvalError::Condition(format!(
+                "browser file exceeds {limit} byte limit"
+            ))));
+        }
+    }
+    r_core::vfile::write_file(heap, &path, &bytes)
+        .map_err(|e| RSignal::from(EvalError::Condition(format!("cannot write file: {e}"))))?;
+    heap.visible = false;
+    Ok(ValueId::NIL)
+}
+
+/// Consume exactly one RBG1 frame from a readable connection — the
+/// shared discipline unserialize and readRDS observe: validate direction,
+/// measure the first frame and copy exactly its bytes out, the cursor
+/// advancing only after the decode succeeds so malformed input never
+/// partially drains the stream.
+fn read_frame_from_connection(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    connection: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    enum Read {
+        Frame(Vec<u8>, usize),
+        Eof,
+        Malformed,
+        Closed,
+        WriteOnly,
+    }
+    let read = with_conn(heap, connection, |state| {
+        if !state.open {
+            return Read::Closed;
+        }
+        if !state.readable {
+            return Read::WriteOnly;
+        }
+        let start = state.cursor.min(state.read_buf.len());
+        let rest = &state.read_buf[start..];
+        if rest.is_empty() {
+            return Read::Eof;
+        }
+        match r_core::rbg1::frame_len(rest) {
+            Some(len) => Read::Frame(rest[..len].to_vec(), len),
+            None => Read::Malformed,
+        }
+    });
+    match read {
+        Some(Read::Closed) | None => Err(EvalError::TypeError("invalid connection").into()),
+        Some(Read::WriteOnly) => {
+            Err(EvalError::TypeError("cannot read from a write-mode connection").into())
+        }
+        Some(Read::Eof) => {
+            Err(EvalError::Condition("error reading from connection".to_string()).into())
+        }
+        Some(Read::Malformed) => Err(EvalError::TypeError("malformed RBG1 stream").into()),
+        Some(Read::Frame(bytes, len)) => {
+            let decoded = r_core::rbg1::decode_rds(heap, interner, &bytes, caller_env)
+                .ok_or(EvalError::TypeError("malformed RBG1 stream"))?;
+            with_conn(heap, connection, |state| {
+                state.cursor += len;
+            });
+            Ok(decoded)
+        }
+    }
+}
+
+/// readRDS(file, refhook) — GNU's serialize.R arrangement exactly: a
+/// character path reads through the transparent compression detection
+/// gzfile arranges, the gzip/bzip2/xz magic sniffed and inflated before
+/// the RBG1 frame decode; a connection consumes exactly one frame from
+/// its cursor. Reference hooks are diagnosed as unsupported rather than
+/// silently ignored.
+pub fn read_rds_primitive(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let bound = bind_formals(heap, interner, args, caller_env, &["file", "refhook"])?;
+    if let Some(hook) = bound[1]
+        && hook != ValueId::NIL {
+            return Err(EvalError::Condition(
+                "RBG1 does not support reference hooks".to_string(),
+            )
+            .into());
+        }
+    let file = bound[0].ok_or(EvalError::TypeError("bad 'file' argument")).map_err(RSignal::from)?;
+    if is_connection(heap, file) {
+        return read_frame_from_connection(heap, interner, file, caller_env);
+    }
+    match string_operand(heap, interner, file) {
+        Some(path) => {
+            let bytes = r_core::vfile::read_file(heap, &path)
+                .map_err(|e| RSignal::from(EvalError::Condition(format!("cannot read file: {e}"))))?;
+            let plain = decompress_transparent(bytes);
+            r_core::rbg1::decode_rds(heap, interner, &plain, caller_env)
+                .ok_or(EvalError::TypeError("malformed RDS stream").into())
+        }
+        None => Err(EvalError::TypeError("bad 'file' argument").into()),
+    }
 }
 
 pub fn open_file_connection(heap: &mut Heap, interner: &mut SymbolInterner, path: String, mode: String, flavor: &str) -> EvalResult {
@@ -29882,7 +30229,7 @@ pub fn open_file_connection(heap: &mut Heap, interner: &mut SymbolInterner, path
     let path = r_core::path_policy::resolve_host_path(heap.path_policy.as_ref(), &path)
         .ok_or_else(|| RSignal::from(EvalError::Condition(format!("cannot open the connection to '{path}'"))))?;
     let read_buf = if readable {
-        decompress_if_gzip(r_core::vfile::read_file(heap, &path).unwrap_or_default())
+        decompress_transparent(r_core::vfile::read_file(heap, &path).unwrap_or_default())
     } else {
         // Append modes preserve existing content exactly as GNU — only
         // pure write modes truncate at open.
@@ -31127,56 +31474,16 @@ pub fn unserialize_primitive(
         .into());
     }
     // Raw vector form — the first frame decodes, trailing bytes ignored.
+    // Compression wrappers inflate transparently through the magic sniff
+    // exactly as the readRDS path arranges, so a compressed stream read
+    // into a raw vector decodes identically to the file form.
     if let Some(RObject::Raw(vals)) = heap.object(connection).cloned() {
+        let vals = decompress_transparent(vals);
         return r_core::rbg1::decode_rds(heap, interner, &vals, caller_env)
             .ok_or(EvalError::TypeError("malformed RBG1 stream").into());
     }
     if is_connection(heap, connection) {
-        // The cell borrow stays narrow: validate direction, measure the
-        // first frame and copy exactly its bytes out — the cursor only
-        // advances after the decode succeeds.
-        enum Read {
-            Frame(Vec<u8>, usize),
-            Eof,
-            Malformed,
-            Closed,
-            WriteOnly,
-        }
-        let read = with_conn(heap, connection, |state| {
-            if !state.open {
-                return Read::Closed;
-            }
-            if !state.readable {
-                return Read::WriteOnly;
-            }
-            let start = state.cursor.min(state.read_buf.len());
-            let rest = &state.read_buf[start..];
-            if rest.is_empty() {
-                return Read::Eof;
-            }
-            match r_core::rbg1::frame_len(rest) {
-                Some(len) => Read::Frame(rest[..len].to_vec(), len),
-                None => Read::Malformed,
-            }
-        });
-        return match read {
-            Some(Read::Closed) | None => Err(EvalError::TypeError("invalid connection").into()),
-            Some(Read::WriteOnly) => {
-                Err(EvalError::TypeError("cannot read from a write-mode connection").into())
-            }
-            Some(Read::Eof) => {
-                Err(EvalError::Condition("error reading from connection".to_string()).into())
-            }
-            Some(Read::Malformed) => Err(EvalError::TypeError("malformed RBG1 stream").into()),
-            Some(Read::Frame(bytes, len)) => {
-                let decoded = r_core::rbg1::decode_rds(heap, interner, &bytes, caller_env)
-                    .ok_or(EvalError::TypeError("malformed RBG1 stream"))?;
-                with_conn(heap, connection, |state| {
-                    state.cursor += len;
-                });
-                Ok(decoded)
-            }
-        };
+        return read_frame_from_connection(heap, interner, connection, caller_env);
     }
     Err(EvalError::TypeError("'connection' must be a connection").into())
 }
