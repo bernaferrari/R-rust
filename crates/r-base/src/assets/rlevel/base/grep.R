@@ -1,3 +1,177 @@
+## GNU verbatim closure layer from src/library/base/R/grep.R. The
+## factor fast paths, coercion, and internal positional ordering live here.
+
+grep <-
+function(pattern, x, ignore.case = FALSE, perl = FALSE,
+         value = FALSE, fixed = FALSE, useBytes = FALSE, invert = FALSE)
+{
+    pattern <- as.character(pattern)
+    if(is.factor(x) && length(levx <- levels(x)) < length(x) &&
+       !is.na(pattern[1L]))
+    {
+        value <- is.character(
+            idxna <- suppressWarnings( # not repeat warning
+                grep(pattern, NA_character_, ignore.case, perl,
+                     value, fixed, useBytes, invert)))
+        idx <- logical(length(levx))
+        idx[grep(pattern, levx, ignore.case, perl, # value =
+                 FALSE, fixed, useBytes, invert)] <- TRUE
+        idx <- idx[x]
+        if(length(idxna)) idx[is.na(x)] <- TRUE
+        idx <- which(idx)
+        if(value) {
+            idx <- x[idx]
+            structure(as.character(idx), names=names(idx))
+        } else
+            idx
+    }
+    else {
+        ## when value = TRUE we return names
+        if(!is.character(x)) x <- structure(as.character(x), names=names(x))
+        .Internal(grep(pattern, x, ignore.case, value,
+                       perl, fixed, useBytes, invert))
+    }
+}
+
+grepl <-
+function(pattern, x, ignore.case = FALSE, perl = FALSE,
+         fixed = FALSE, useBytes = FALSE)
+{
+    if(is.factor(x) && length(levels(x)) < length(x)) {
+        out <- grepl(pattern, c(levels(x), NA_character_),
+                     ignore.case, perl, fixed, useBytes)
+        outna <- out[length(out)]
+        out <- out[x]
+        out[is.na(x)] <- outna
+        out
+    } else {
+        if(!is.character(x)) x <- as.character(x)
+        .Internal(grepl(as.character(pattern), x, ignore.case, FALSE,
+                        perl, fixed, useBytes, FALSE))
+    }
+}
+
+sub <-
+function(pattern, replacement, x, ignore.case = FALSE,
+         perl = FALSE, fixed = FALSE, useBytes = FALSE)
+{
+    if(is.factor(x) && length(levels(x)) < length(x)) {
+        sub(pattern, replacement, levels(x), ignore.case, perl, fixed, useBytes)[x]
+    } else {
+        if (!is.character(x)) x <- as.character(x)
+        .Internal(sub(as.character(pattern), as.character(replacement), x,
+                      ignore.case, perl, fixed, useBytes))
+    }
+}
+
+gsub <-
+function(pattern, replacement, x, ignore.case = FALSE,
+         perl = FALSE, fixed = FALSE, useBytes = FALSE)
+{
+    if(is.factor(x) && length(levels(x)) < length(x)) {
+        gsub(pattern, replacement, levels(x), ignore.case, perl, fixed, useBytes)[x]
+    } else {
+        if (!is.character(x)) x <- as.character(x)
+        .Internal(gsub(as.character(pattern), as.character(replacement), x,
+                       ignore.case, perl, fixed, useBytes))
+    }
+}
+
+regexpr <-
+function(pattern, text, ignore.case = FALSE, perl = FALSE,
+         fixed = FALSE, useBytes = FALSE)
+{
+    if (is.factor(text) && length(levels(text)) < length(text)) {
+        out <- regexpr(pattern, levels(text), ignore.case, perl, fixed, useBytes)
+        structure(out[text],
+            match.length   = attr(out, "match.length")[text],
+            index.type     = attr(out, "index.type"),
+            useBytes       = attr(out, "useBytes"),
+            capture.start  = attr(out, "capture.start")[ text, , drop = FALSE],
+            capture.length = attr(out, "capture.length")[text, , drop = FALSE],
+            capture.names  = attr(out, "capture.names"))
+    } else {
+        if (!is.character(text)) text <- as.character(text)
+        .Internal(regexpr(as.character(pattern), text,
+                          ignore.case, perl, fixed, useBytes))
+    }
+}
+
+gregexpr <-
+function(pattern, text, ignore.case = FALSE, perl = FALSE,
+         fixed = FALSE, useBytes = FALSE) {
+    if (is.factor(text) && length(levels(text)) < length(text)) {
+        out <- gregexpr(pattern, c(levels(text), NA_character_),
+                        ignore.case, perl, fixed, useBytes)
+        outna <- out[length(out)]
+        out <- out[text]
+        out[is.na(text)] <- outna
+        out
+    } else {
+        if (!is.character(text)) text <- as.character(text)
+        .Internal(gregexpr(as.character(pattern), text,
+                           ignore.case, perl, fixed, useBytes))
+    }
+}
+
+regexec <-
+function(pattern, text, ignore.case = FALSE, perl = FALSE,
+         fixed = FALSE, useBytes = FALSE)
+{
+    if (is.factor(text) && length(levels(text)) < length(text)) {
+        out <- regexec(pattern, c(levels(text), NA_character_),
+                       ignore.case, perl, fixed, useBytes)
+        outna <- out[length(out)]
+        out <- out[text]
+        out[is.na(text)] <- outna
+        return(out)
+    }
+
+    if (!is.character(text)) text <- as.character(text)
+    if(!perl || fixed) {
+        if(perl) warning(
+              gettextf("argument '%s' will be ignored", "perl = TRUE"),
+              domain = NA)
+        return(.Internal(regexec(as.character(pattern), text, ignore.case, fixed,
+                                 useBytes)))
+    }
+
+    ## For perl = TRUE, re-use regexpr(perl = TRUE) which always
+    ## captures subexpressions.
+
+    m <- regexpr(pattern, text,
+                 ignore.case = ignore.case, useBytes = useBytes,
+                 perl = TRUE)
+    nm <- attr(m, 'capture.names')
+    nm <- if(any(nzchar(nm))) c("", nm)
+    match_data_from_pos_and_len <- function(pos, len, nm=NULL) {
+        attr(pos, "match.length") <- len
+        names(pos) <- nm
+        pos
+    }
+    y <- vector("list", length(text))
+    y[is.na(m)] <- list(match_data_from_pos_and_len(NA_integer_, NA_integer_))
+    ind <- !is.na(m) & (m == -1L)
+    if(any(ind)) {
+        y[ind] <- list(match_data_from_pos_and_len(-1L, -1L))
+    }
+    ind <- !is.na(m) & !ind
+    if(any(ind)) {
+        pos <- cbind(m[ind],
+                     attr(m, "capture.start")[ind, , drop = FALSE])
+        len <- cbind(attr(m, "match.length")[ind],
+                     attr(m, "capture.length")[ind, , drop = FALSE])
+        y[ind] <- Map(match_data_from_pos_and_len,
+                      split(pos, row(pos)),
+                      split(len, row(len)),
+                      list(nm))
+    }
+    if(identical(attr(m, "useBytes"), TRUE))
+        y <- lapply(y, `attr<-`, "useBytes", TRUE)
+    lapply(y, `attr<-`, "index.type", attr(m, "index.type"))
+}
+
+
 ## GNU's regmatches arrangement exactly — match positions carrying
 ## match.length attributes extract their spans, useBytes switching the
 ## coordinate system to bytes.

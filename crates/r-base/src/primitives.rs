@@ -22434,6 +22434,37 @@ pub fn regex_workspace_guard(pattern: &str) -> Result<(), RSignal> {
     Ok(())
 }
 
+/// Read the scalar pattern/replacement control exactly as grep.c does:
+/// a character vector of length zero is invalid, length greater than one
+/// warns and uses the first element, and the NA sentinel remains visible
+/// so the regex family can apply GNU's per-operation missing lattice.
+fn regex_scalar_operand(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    value: ValueId,
+    label: &str,
+    caller_env: ValueId,
+) -> Result<String, RSignal> {
+    let vals = match heap.object(value) {
+        Some(RObject::String(vals)) => vals.clone(),
+        _ => Vec::new(),
+    };
+    if vals.is_empty() {
+        return Err(EvalError::Condition(format!("invalid '{label}' argument")).into());
+    }
+    if vals.len() > 1 {
+        signal_warning(
+            heap,
+            interner,
+            &format!("argument '{label}' has length > 1 and only the first element will be used"),
+            caller_env,
+        )?;
+    }
+    Ok(interner.string_text(vals[0]).to_string())
+}
+
+/// grep/grepl internal — positional exactly as GNU:
+/// (pattern, x, ignore.case, value, perl, fixed, useBytes, invert).
 pub fn grep_primitive(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
@@ -22441,82 +22472,44 @@ pub fn grep_primitive(
     caller_env: ValueId,
     logical: bool,
 ) -> EvalResult {
-    // Tagged walk: pattern and x positional, value and invert by name.
-    let mut pattern_arg = ValueId::NIL;
-    let mut x_arg = ValueId::NIL;
-    let mut value_mode = false;
-    let mut invert = false;
-    let mut ignore_case = false;
-    let mut fixed = false;
-    let mut perl = false;
-    let mut positional = 0usize;
-    let mut cursor = args;
-    while let Some((car, cdr, tag)) = pairlist_parts(heap, cursor) {
-        positional += 1;
-        let tag_name = match heap.object(tag) {
-            Some(RObject::Symbol { name, .. }) => Some(interner.symbol_name(*name).to_string()),
-            _ => None,
-        };
-        let evaluated = eval(heap, interner, car, caller_env)?;
-        let v = force_if_promise(heap, interner, evaluated)?;
-        match tag_name.as_deref() {
-            Some("value") => {
-                if let Some(RObject::Logical(vals)) = heap.object(v) {
-                    value_mode = !vals.is_empty() && vals[0] != 0 && vals[0] != r_core::object::NA_INTEGER;
-                }
-            }
-            Some("invert") => {
-                if let Some(RObject::Logical(vals)) = heap.object(v) {
-                    invert = !vals.is_empty() && vals[0] != 0 && vals[0] != r_core::object::NA_INTEGER;
-                }
-            }
-            Some("fixed") => {
-                if let Some(RObject::Logical(vals)) = heap.object(v) {
-                    fixed = !vals.is_empty() && vals[0] != 0 && vals[0] != r_core::object::NA_INTEGER;
-                }
-            }
-            Some("perl") => {
-                if let Some(RObject::Logical(vals)) = heap.object(v) {
-                    perl = !vals.is_empty() && vals[0] != 0 && vals[0] != r_core::object::NA_INTEGER;
-                }
-            }
-            Some("ignore.case") => {
-                if let Some(RObject::Logical(vals)) = heap.object(v) {
-                    ignore_case = !vals.is_empty() && vals[0] != 0 && vals[0] != r_core::object::NA_INTEGER;
-                }
-            }
-            _ => {
-                if positional == 1 {
-                    pattern_arg = v;
-                } else if positional == 2 {
-                    x_arg = v;
-                }
-            }
+    let operands = eval_args(heap, interner, args, caller_env, 8)?;
+    let pattern_raw = regex_scalar_operand(heap, interner, operands[0], "pattern", caller_env)?;
+    let x_arg = operands[1];
+    let ignore_case = gnu_boolean_scalar(heap, interner, operands[2]).map_err(RSignal::from)?;
+    let value_mode = gnu_boolean_scalar(heap, interner, operands[3]).map_err(RSignal::from)?;
+    let perl = gnu_boolean_scalar(heap, interner, operands[4]).map_err(RSignal::from)?;
+    let fixed = gnu_boolean_scalar(heap, interner, operands[5]).map_err(RSignal::from)?;
+    let _use_bytes = gnu_boolean_scalar(heap, interner, operands[6]).map_err(RSignal::from)?;
+    let invert = gnu_boolean_scalar(heap, interner, operands[7]).map_err(RSignal::from)?;
+    let texts = string_vec(heap, interner, x_arg);
+
+    // GNU's NA-pattern lattice: grep/grepl answer one missing value per
+    // input element regardless of mode; value=TRUE is a character missing
+    // vector rather than a selection.
+    if pattern_raw == "\0NA" {
+        if logical {
+            return Ok(heap.alloc(RObject::Logical(vec![r_core::object::NA_INTEGER; texts.len()])));
         }
-        if cdr == ValueId::NIL {
-            break;
+        if value_mode {
+            let sentinel = interner.intern_string("\0NA");
+            return Ok(heap.alloc(RObject::String(vec![sentinel; texts.len()])));
         }
-        cursor = cdr;
+        return Ok(heap.alloc(RObject::Integer(vec![r_core::object::NA_INTEGER; texts.len()])));
     }
-    let pattern_raw = string_operand(heap, interner, pattern_arg)
-        .ok_or(EvalError::TypeError("grep pattern must be character"))?;
+
     let pattern = if ignore_case { pattern_raw.to_lowercase() } else { pattern_raw };
     if !fixed && !perl {
         regex_workspace_guard(&pattern)?;
     }
-    let texts = string_vec(heap, interner, x_arg);
     let matches: Vec<bool> = texts
         .iter()
         .map(|text| {
-            // GNU: NA strings are simply non-matching — invert then selects
-            // them exactly as any non-match.
+            // NA strings are simply non-matching — invert then selects
+            // them exactly as any other non-match.
             if text == "\0NA" {
                 invert
             } else {
                 let haystack = if ignore_case { text.to_lowercase() } else { text.clone() };
-                // fixed=TRUE is literal substring matching — no metacharacters.
-                // GNU's perl lattice exactly — the fancy engine answering
-                // lookaround classes exactly as PCRE arranges.
                 let found = if fixed {
                     haystack.contains(&pattern)
                 } else if perl {
@@ -22525,11 +22518,6 @@ pub fn grep_primitive(
                         .and_then(|re| re.find(&haystack).ok().flatten())
                         .is_some()
                 } else {
-                    // GNU's match lattice exactly — the TRE arrangement
-                    // answering first, the fancy engine confirming chained-
-                    // quantifier arrangements exactly as POSIX backtracking
-                    // requires; the boolean lattice never distinguishes
-                    // leftmost-first from leftmost-longest.
                     let primary = r_core::regex::regex_search(&pattern, &haystack).is_some();
                     if primary {
                         true
@@ -22549,21 +22537,32 @@ pub fn grep_primitive(
         let out: Vec<i32> = matches.iter().map(|m| if *m { 1 } else { 0 }).collect();
         return Ok(heap.alloc(RObject::Logical(out)));
     }
-    if value_mode {
-        let out: Vec<r_core::intern::InternedStr> = texts
-            .iter()
-            .enumerate()
-            .filter(|(i, _)| matches[*i])
-            .map(|(_, s)| interner.intern_string(s))
-            .collect();
-        return Ok(heap.alloc(RObject::String(out)));
-    }
-    let out: Vec<i32> = matches
+    let selected: Vec<usize> = matches
         .iter()
         .enumerate()
-        .filter(|(_, m)| **m)
-        .map(|(i, _)| i as i32 + 1)
+        .filter_map(|(i, matched)| if *matched { Some(i) } else { None })
         .collect();
+    if value_mode {
+        let out: Vec<r_core::intern::InternedStr> = selected
+            .iter()
+            .map(|i| interner.intern_string(&texts[*i]))
+            .collect();
+        let mut result = heap.alloc(RObject::String(out));
+        // value=TRUE preserves the selected input names exactly as GNU.
+        if let Some(names_id) = get_attrib(heap, interner, x_arg, "names") {
+            let input_names = string_vec(heap, interner, names_id);
+            if !input_names.is_empty() {
+                let selected_names: Vec<r_core::intern::InternedStr> = selected
+                    .iter()
+                    .map(|i| interner.intern_string(input_names.get(*i).map(String::as_str).unwrap_or("")))
+                    .collect();
+                let names_obj = heap.alloc(RObject::String(selected_names));
+                result = copy_with_attrib(heap, interner, result, "names", names_obj).map_err(RSignal::from)?;
+            }
+        }
+        return Ok(result);
+    }
+    let out: Vec<i32> = selected.iter().map(|i| *i as i32 + 1).collect();
     Ok(heap.alloc(RObject::Integer(out)))
 }
 
@@ -22579,13 +22578,20 @@ pub fn regexpr_primitive(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    let operands = eval_args(heap, interner, args, caller_env, 2)?;
-    let pattern = string_operand(heap, interner, operands[0])
-        .ok_or(EvalError::TypeError("regexpr pattern must be character"))?;
-    let fixed = has_true_tag(heap, interner, args, caller_env, "fixed");
-    let perl = has_true_tag(heap, interner, args, caller_env, "perl");
-    let use_bytes_flag = has_true_tag(heap, interner, args, caller_env, "useBytes");
-    let texts = string_vec(heap, interner, operands[1]);
+    let operands = eval_args(heap, interner, args, caller_env, 6)?;
+    let pattern_raw = regex_scalar_operand(heap, interner, operands[0], "pattern", caller_env)?;
+    if pattern_raw == "\0NA" {
+        return Err(EvalError::Condition("invalid 'pattern' argument".to_string()).into());
+    }
+    let ignore_case = gnu_boolean_scalar(heap, interner, operands[2]).map_err(RSignal::from)?;
+    let perl = gnu_boolean_scalar(heap, interner, operands[3]).map_err(RSignal::from)?;
+    let fixed = gnu_boolean_scalar(heap, interner, operands[4]).map_err(RSignal::from)?;
+    let use_bytes_flag = gnu_boolean_scalar(heap, interner, operands[5]).map_err(RSignal::from)?;
+    let pattern = if ignore_case { pattern_raw.to_lowercase() } else { pattern_raw };
+    let texts: Vec<String> = string_vec(heap, interner, operands[1])
+        .iter()
+        .map(|text| if ignore_case && *text != "\0NA" { text.to_lowercase() } else { text.clone() })
+        .collect();
     // fancy-regex compiles the perl dialect exactly as PCRE arranges —
     // named groups extracting in order, escapes carrying through.
     let compiled = if perl && !fixed {
@@ -30435,20 +30441,42 @@ pub fn regexec_primitive(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    let operands = eval_args(heap, interner, args, caller_env, 2)?;
-    let pattern = string_operand(heap, interner, operands[0])
-        .ok_or(EvalError::TypeError("regexec pattern must be character"))?;
-    let use_bytes_flag0 = has_true_tag(heap, interner, args, caller_env, "useBytes");
-    let perl_flag = has_true_tag(heap, interner, args, caller_env, "perl");
-    let texts = string_vec(heap, interner, operands[1]);
+    let operands = eval_args(heap, interner, args, caller_env, 5)?;
+    let pattern_raw = regex_scalar_operand(heap, interner, operands[0], "pattern", caller_env)?;
+    if pattern_raw == "\0NA" {
+        return Err(EvalError::Condition("invalid 'pattern' argument".to_string()).into());
+    }
+    let ignore_case = gnu_boolean_scalar(heap, interner, operands[2]).map_err(RSignal::from)?;
+    let fixed = gnu_boolean_scalar(heap, interner, operands[3]).map_err(RSignal::from)?;
+    let use_bytes_flag0 = gnu_boolean_scalar(heap, interner, operands[4]).map_err(RSignal::from)?;
+    let perl_flag = false;
+    let pattern = if ignore_case { pattern_raw.to_lowercase() } else { pattern_raw };
+    let texts: Vec<String> = string_vec(heap, interner, operands[1])
+        .iter()
+        .map(|text| if ignore_case && *text != "\0NA" { text.to_lowercase() } else { text.clone() })
+        .collect();
     // GNU's internal arrangement exactly — byte matching engages whenever
     // the flag sets or every input is pure ASCII, the attribute reporting
     // the effective arrangement rather than the flag.
     let all_ascii = pattern.is_ascii() && texts.iter().all(|t| t.is_ascii());
     let use_bytes_flag = use_bytes_flag0 || all_ascii;
-    let compiled = fancy_regex::Regex::new(&pattern).ok();
+    let escaped_pattern = if fixed {
+        pattern.chars().flat_map(|ch| {
+            if "\\.+*?()|[]{}^$#&-~".contains(ch) { vec!['\\', ch] } else { vec![ch] }
+        }).collect::<String>()
+    } else {
+        pattern.clone()
+    };
+    let compiled = fancy_regex::Regex::new(&escaped_pattern).ok();
     let mut entries: Vec<ValueId> = Vec::new();
     for text in &texts {
+        if text == "\0NA" {
+            let entry = heap.alloc(RObject::Integer(vec![r_core::object::NA_INTEGER]));
+            let length_obj = heap.alloc(RObject::Integer(vec![r_core::object::NA_INTEGER]));
+            let entry = copy_with_attrib(heap, interner, entry, "match.length", length_obj).map_err(RSignal::from)?;
+            entries.push(entry);
+            continue;
+        }
         // GNU's arrangement exactly — capture groups riding the whole
         // match through capture.start and capture.length, positions
         // answering in the coordinate system useBytes selects.
@@ -35618,22 +35646,35 @@ pub fn gregexpr_primitive(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    let operands = eval_args(heap, interner, args, caller_env, 2)?;
-    let pattern = match heap.object(operands[0]) {
-        Some(RObject::String(vals)) if !vals.is_empty() => interner.string_text(vals[0]).to_string(),
-        _ => return Err(EvalError::TypeError("pattern must be character").into()),
-    };
-    let fixed = has_true_tag(heap, interner, args, caller_env, "fixed");
-    let use_bytes_flag = has_true_tag(heap, interner, args, caller_env, "useBytes");
+    let operands = eval_args(heap, interner, args, caller_env, 6)?;
+    let pattern_raw = regex_scalar_operand(heap, interner, operands[0], "pattern", caller_env)?;
+    if pattern_raw == "\0NA" {
+        return Err(EvalError::Condition("invalid 'pattern' argument".to_string()).into());
+    }
+    let ignore_case = gnu_boolean_scalar(heap, interner, operands[2]).map_err(RSignal::from)?;
+    let perl = gnu_boolean_scalar(heap, interner, operands[3]).map_err(RSignal::from)?;
+    let fixed = gnu_boolean_scalar(heap, interner, operands[4]).map_err(RSignal::from)?;
+    let use_bytes_flag = gnu_boolean_scalar(heap, interner, operands[5]).map_err(RSignal::from)?;
+    let pattern = if ignore_case { pattern_raw.to_lowercase() } else { pattern_raw };
     let texts: Vec<String> = match heap.object(operands[1]) {
         Some(RObject::String(vals)) => vals
             .iter()
-            .map(|v| interner.string_text(*v).to_string())
+            .map(|v| {
+                let text = interner.string_text(*v);
+                if ignore_case && text != "\0NA" { text.to_lowercase() } else { text.to_string() }
+            })
             .collect(),
         _ => Vec::new(),
     };
     let mut elements = Vec::new();
     for text in &texts {
+        if text == "\0NA" {
+            let result = heap.alloc(RObject::Integer(vec![r_core::object::NA_INTEGER]));
+            let ml = heap.alloc(RObject::Integer(vec![r_core::object::NA_INTEGER]));
+            let result = copy_with_attrib(heap, interner, result, "match.length", ml).map_err(RSignal::from)?;
+            elements.push(result);
+            continue;
+        }
         // GNU's useBytes arrangement exactly — the iteration walks
         // character space consistently, positions converting to the byte
         // coordinate system when useBytes selects it.
@@ -35652,11 +35693,24 @@ pub fn gregexpr_primitive(
             let hay: String = chars[coffset..].iter().collect();
             let found = if fixed {
                 let pat_chars: Vec<char> = pattern.chars().collect();
-                let hay_chars: Vec<char> = hay.chars().collect();
-                hay_chars
-                    .windows(pat_chars.len().max(1))
-                    .position(|w| w == pat_chars.as_slice())
-                    .map(|pos| (pos, pos + pat_chars.len()))
+                if pat_chars.is_empty() && coffset >= chars.len() {
+                    None
+                } else if pat_chars.is_empty() {
+                    Some((0, 0))
+                } else {
+                    let hay_chars: Vec<char> = hay.chars().collect();
+                    hay_chars
+                        .windows(pat_chars.len())
+                        .position(|w| w == pat_chars.as_slice())
+                        .map(|pos| (pos, pos + pat_chars.len()))
+                }
+            } else if perl {
+                fancy_regex::Regex::new(&pattern).ok().and_then(|re| {
+                    re.find(&hay).ok().flatten().map(|m| {
+                        let byte_to_char = |offset: usize| hay[..offset].chars().count();
+                        (byte_to_char(m.start()), byte_to_char(m.end()))
+                    })
+                })
             } else {
                 r_core::regex::regex_search(&pattern, &hay)
             };
@@ -35759,17 +35813,14 @@ pub fn gsub_primitive(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    let operands = eval_args(heap, interner, args, caller_env, 3)?;
-    let pattern = match heap.object(operands[0]) {
-        Some(RObject::String(vals)) if !vals.is_empty() => interner.string_text(vals[0]).to_string(),
-        _ => return Err(EvalError::TypeError("pattern must be character").into()),
-    };
-    let replacement = match heap.object(operands[1]) {
-        Some(RObject::String(vals)) if !vals.is_empty() => interner.string_text(vals[0]).to_string(),
-        _ => return Err(EvalError::TypeError("replacement must be character").into()),
-    };
-    let fixed = has_true_tag(heap, interner, args, caller_env, "fixed");
-    let _perl = has_true_tag(heap, interner, args, caller_env, "perl");
+    let operands = eval_args(heap, interner, args, caller_env, 7)?;
+    let pattern_raw = regex_scalar_operand(heap, interner, operands[0], "pattern", caller_env)?;
+    let replacement = regex_scalar_operand(heap, interner, operands[1], "replacement", caller_env)?;
+    let ignore_case = gnu_boolean_scalar(heap, interner, operands[3]).map_err(RSignal::from)?;
+    let _perl = gnu_boolean_scalar(heap, interner, operands[4]).map_err(RSignal::from)?;
+    let fixed = gnu_boolean_scalar(heap, interner, operands[5]).map_err(RSignal::from)?;
+    let _use_bytes = gnu_boolean_scalar(heap, interner, operands[6]).map_err(RSignal::from)?;
+    let pattern = if ignore_case { pattern_raw.to_lowercase() } else { pattern_raw.clone() };
     if !fixed {
         regex_workspace_guard(&pattern)?;
     }
@@ -35780,17 +35831,33 @@ pub fn gsub_primitive(
             .collect(),
         _ => Vec::new(),
     };
+    if pattern_raw == "\0NA" {
+        let sentinel = interner.intern_string("\0NA");
+        return Ok(heap.alloc(RObject::String(vec![sentinel; texts.len()])));
+    }
+    let replacement_is_na = replacement == "\0NA";
     let out: Vec<r_core::intern::InternedStr> = texts
         .iter()
         .map(|text| {
+            if text == "\0NA" {
+                return interner.intern_string("\0NA");
+            }
             let mut result = String::new();
             let mut cursor = 0usize;
             let mut replaced = 0usize;
+            let mut matched_any = false;
             for _ in 0..100_000 {
                 if cursor > text.len() {
                     break;
                 }
-                let hay = &text[cursor..];
+                let original_hay = &text[cursor..];
+                let lowered;
+                let hay = if ignore_case {
+                    lowered = original_hay.to_lowercase();
+                    lowered.as_str()
+                } else {
+                    original_hay
+                };
                 // GNU's engine lattice exactly — the fancy engine driving
                 // both position and captures whenever the pattern compiles,
                 // the fallback engine answering the arrangement otherwise.
@@ -35855,6 +35922,7 @@ pub fn gsub_primitive(
                             result.push_str(&expanded);
                         }
                         replaced += 1;
+                        matched_any = true;
                         cursor += start + len.max(1);
                         if op == SUB_FN {
                             break;
@@ -35865,7 +35933,11 @@ pub fn gsub_primitive(
             }
             result.push_str(&text[cursor.min(text.len())..]);
             let _ = replaced;
-            interner.intern_string(&result)
+            if replacement_is_na && matched_any {
+                interner.intern_string("\0NA")
+            } else {
+                interner.intern_string(&result)
+            }
         })
         .collect();
     Ok(heap.alloc(RObject::String(out)))
