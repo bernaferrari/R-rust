@@ -32,6 +32,7 @@ impl<'h, 'i> Parser<'h, 'i> {
             stmt_spans.push((stmt_start, stmt_end));
             self.skip_terminators();
         }
+        let rbrace_span = self.spans.get(self.pos).copied().unwrap_or((0, 0));
         self.expect(&Token::RBrace)?;
 
         let call = if exprs.is_empty() {
@@ -54,6 +55,31 @@ impl<'h, 'i> Parser<'h, 'i> {
                 }
                 self.lang_cons(brace_sym, list)?
             }
+        };
+
+        // Position metadata rides brace calls exactly as gram.c arranges —
+        // the opening brace's own reference heading the per-statement
+        // list, the whole reference ending at the closing brace.
+        let call = if self.srcrefs_active() {
+            let mut out = call;
+            let mut refs = Vec::with_capacity(stmt_spans.len() + 1);
+            refs.push(self.srcref_for_span(lbrace_span.0, lbrace_span.1)?);
+            for &(s, e) in &stmt_spans {
+                refs.push(self.srcref_for_span(s, e)?);
+            }
+            let rl = self.pos_line.get(rbrace_span.0).copied().unwrap_or(1);
+            let rb = self.pos_byte.get(rbrace_span.0).copied().unwrap_or(1);
+            let rc = self.pos_col.get(rbrace_span.0).copied().unwrap_or(1);
+            let whole = self.srcref_from_ints(1, 0, rl, rb, 0, rc)?;
+            let refs_id = self.heap.alloc(RObject::List(refs));
+            out = crate::prim::copy_with_attrib(self.heap, self.interner, out, "srcref", refs_id)
+                .map_err(|_| ParseError("srcref attribute".to_string()))?;
+            out = crate::prim::copy_with_attrib(self.heap, self.interner, out, "srcfile", self.srcfile)
+                .map_err(|_| ParseError("srcfile attribute".to_string()))?;
+            crate::prim::copy_with_attrib(self.heap, self.interner, out, "wholeSrcref", whole)
+                .map_err(|_| ParseError("wholeSrcref attribute".to_string()))?
+        } else {
+            call
         };
 
         Ok(call)

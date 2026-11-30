@@ -64,10 +64,11 @@ impl<'h, 'i> Parser<'h, 'i> {
                 _ => {}
             }
         }
+        let source_chars: Vec<char> = input.chars().collect();
         Parser {
             tokens,
             spans,
-            source: input.chars().collect(),
+            source: source_chars,
             pos: 0,
             heap,
             interner,
@@ -77,7 +78,140 @@ impl<'h, 'i> Parser<'h, 'i> {
             inside_nest,
             group_opener,
             token_literal_warnings,
+            srcfile: ValueId::NIL,
+            is_file_input: false,
+            pos_line: Vec::new(),
+            pos_byte: Vec::new(),
+            pos_col: Vec::new(),
         }
+    }
+
+    pub fn set_srcfile(&mut self, env: ValueId) {
+        self.srcfile = env;
+        // One O(n) pass mapping char indices to positions — lines and
+        // columns 1-based, bytes counting UTF-8 units within the line.
+        if !self.pos_line.is_empty() {
+            return;
+        }
+        let mut line = 1usize;
+        let mut bytecol = 1usize;
+        let mut col0 = 0usize;
+        for &ch in &self.source {
+            self.pos_line.push(line);
+            self.pos_byte.push(bytecol);
+            self.pos_col.push(col0 + 1);
+            match ch {
+                '\n' | '\r' => {
+                    line += 1;
+                    bytecol = 1;
+                    col0 = 0;
+                }
+                '\t' => {
+                    bytecol += 1;
+                    col0 = col0 - col0 % 8 + 8;
+                }
+                _ => {
+                    bytecol += ch.len_utf8();
+                    col0 += 1;
+                }
+            }
+        }
+        self.pos_line.push(line);
+        self.pos_byte.push(bytecol);
+        self.pos_col.push(col0 + 1);
+    }
+
+    /// File input counts lines as readLines arranges for the whole-input
+    /// reference — no extra line from a final terminator.
+    pub fn set_file_input(&mut self, is_file: bool) {
+        self.is_file_input = is_file;
+    }
+
+    /// Whether position metadata is active for this parse.
+    pub fn srcrefs_active(&self) -> bool {
+        self.srcfile != ValueId::NIL
+    }
+
+    /// The eight-integer srcref for a half-open char span exactly as
+    /// gram.c's layout arranges — lines 1-based, bytes inclusive UTF-8
+    /// units within the line, columns display positions with tab stops,
+    /// the line pair repeating at the tail.
+    pub fn srcref_for_span(&mut self, start: usize, end: usize) -> Result<ValueId, ParseError> {
+        let last = end.max(start + 1) - 1;
+        let idx = |i: usize, table: &[usize]| table.get(i).copied().unwrap_or(1);
+        let sl = idx(start, &self.pos_line);
+        let sb = idx(start, &self.pos_byte);
+        let el = idx(last, &self.pos_line);
+        let width = self.source.get(last).map(|ch| ch.len_utf8()).unwrap_or(1);
+        let eb = idx(last, &self.pos_byte) + width - 1;
+        let sc = idx(start, &self.pos_col);
+        let ec = idx(last, &self.pos_col);
+        self.srcref_from_ints(sl, sb, el, eb, sc, ec)
+    }
+
+    /// Assemble a classed srcref integer vector from resolved positions.
+    pub fn srcref_from_ints(
+        &mut self,
+        sl: usize,
+        sb: usize,
+        el: usize,
+        eb: usize,
+        sc: usize,
+        ec: usize,
+    ) -> Result<ValueId, ParseError> {
+        let ints = vec![
+            sl as i32, sb as i32, el as i32, eb as i32, sc as i32, ec as i32, sl as i32, el as i32,
+        ];
+        let id = self.heap.alloc(RObject::Integer(ints));
+        let id = crate::prim::copy_with_attrib(self.heap, self.interner, id, "srcfile", self.srcfile)
+            .map_err(|_| ParseError("srcref attribute".to_string()))?;
+        let class = self.heap.alloc(RObject::String(vec![self.interner.intern_string("srcref")]));
+        let id = crate::prim::copy_with_attrib(self.heap, self.interner, id, "class", class)
+            .map_err(|_| ParseError("srcref class".to_string()))?;
+        Ok(id)
+    }
+
+    /// Parse top-level expressions with position metadata, producing the
+    /// expression vector carrying srcref/srcfile/wholeSrcref attributes
+    /// exactly as R_parse arranges — capped at the first `max_exprs`
+    /// when provided so invalid trailing code never parses.
+    pub fn parse_with_srcrefs(&mut self, max_exprs: Option<usize>) -> Result<ValueId, ParseError> {
+        let (exprs, spans, truncated_end) = self.parse_top_level_impl(max_exprs, true)?;
+
+        let mut refs = Vec::with_capacity(exprs.len());
+        if self.srcrefs_active() {
+            for &(s, e) in &spans {
+                refs.push(self.srcref_for_span(s, e)?);
+            }
+        }
+        // wholeSrcref ends at the consumed terminator when truncated, at
+        // the phantom line past the input otherwise — readLines counting
+        // for files, newline count plus two for text.
+        let end_pos = if let Some(end) = truncated_end {
+            end
+        } else {
+            let newlines = self.source.iter().filter(|&&ch| ch == '\n').count();
+            let end_line = if self.is_file_input {
+                let lines = if self.source.last() == Some(&'\n') { newlines.max(1) } else { newlines + 1 };
+                lines + 1
+            } else {
+                newlines + 2
+            };
+            (end_line, 0, 0)
+        };
+        let expr_id = self.heap.alloc(RObject::Expression(exprs));
+        if !self.srcrefs_active() {
+            return Ok(expr_id);
+        }
+        let whole = self.srcref_from_ints(1, 0, end_pos.0, end_pos.1, 0, end_pos.2)?;
+        let refs_id = self.heap.alloc(RObject::List(refs));
+        let mut id = crate::prim::copy_with_attrib(self.heap, self.interner, expr_id, "srcref", refs_id)
+            .map_err(|_| ParseError("srcref attribute".to_string()))?;
+        id = crate::prim::copy_with_attrib(self.heap, self.interner, id, "srcfile", self.srcfile)
+            .map_err(|_| ParseError("srcfile attribute".to_string()))?;
+        id = crate::prim::copy_with_attrib(self.heap, self.interner, id, "wholeSrcref", whole)
+            .map_err(|_| ParseError("wholeSrcref attribute".to_string()))?;
+        Ok(id)
     }
 
     /// The shared placeholder node for `_`, allocated on first use.
@@ -464,14 +598,26 @@ impl<'h, 'i> Parser<'h, 'i> {
         false
     }
 
-    pub fn parse_top_level_expressions(&mut self) -> Result<Vec<ValueId>, ParseError> {
+    /// One shared top-level loop — the limit breaking after the first
+    /// statement terminator past the cap exactly as R_ParseContext
+    /// arranges, spans collected only when position metadata needs them.
+    /// Returns the expressions, their char spans, and the terminator end
+    /// position (line, byte, col) when the parse truncated.
+    fn parse_top_level_impl(
+        &mut self,
+        max_exprs: Option<usize>,
+        want_spans: bool,
+    ) -> Result<(Vec<ValueId>, Vec<(usize, usize)>, Option<(usize, usize, usize)>), ParseError> {
         let mut exprs = Vec::new();
+        let mut spans = Vec::new();
+        let mut truncated_end = None;
         loop {
             self.skip_terminators();
             if self.peek() == &Token::Eof {
                 break;
             }
             let start = self.pos;
+            let start_char = self.spans.get(self.pos).map(|&(a, _)| a).unwrap_or(0);
             let expr = self.parse_expr()?;
             if self.expr_contains_placeholder(expr) {
                 return Err(ParseError("invalid use of pipe placeholder".to_string()));
@@ -479,16 +625,59 @@ impl<'h, 'i> Parser<'h, 'i> {
             if self.have_pipebind && self.expr_contains_pipebind(expr) {
                 return Err(self.pipebind_position_error("invalid use of pipe bind symbol"));
             }
+            let end_char = if self.pos > 0 {
+                self.spans.get(self.pos - 1).map(|&(_, b)| b).unwrap_or(start_char)
+            } else {
+                start_char
+            };
             exprs.push(expr);
+            if want_spans {
+                spans.push((start_char, end_char));
+            }
             // GNU defers literal warnings to end-of-task exactly as runtime
             // warnings — the heap's pending channel flushing them after the
             // first visible result prints.
             for message in self.take_token_warnings(start, self.pos) {
                 self.heap.parse_warning_schedule.push((exprs.len() - 1, message));
             }
+            if let Some(cap) = max_exprs
+                && exprs.len() >= cap
+            {
+                // The limit break consumes exactly one terminator — a
+                // semicolon ending at its own position, a newline at the
+                // phantom start of the following line.
+                match self.peek() {
+                    Token::Semicolon | Token::Newline => {
+                        let tok_idx = self.pos;
+                        self.pos += 1;
+                        if self.srcrefs_active() {
+                            if let Some(&(ts, _te)) = self.spans.get(tok_idx) {
+                                let is_newline = self.source.get(ts) == Some(&'\n');
+                                if is_newline {
+                                    let line = self.pos_line.get(ts).copied().unwrap_or(1) + 1;
+                                    truncated_end = Some((line, 0, 0));
+                                } else {
+                                    truncated_end = Some((
+                                        self.pos_line.get(ts).copied().unwrap_or(1),
+                                        self.pos_byte.get(ts).copied().unwrap_or(1),
+                                        self.pos_col.get(ts).copied().unwrap_or(1),
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+                break;
+            }
             self.skip_terminators();
         }
 
+        Ok((exprs, spans, truncated_end))
+    }
+
+    pub fn parse_top_level_expressions(&mut self) -> Result<Vec<ValueId>, ParseError> {
+        let (exprs, _, _) = self.parse_top_level_impl(None, false)?;
         Ok(exprs)
     }
 

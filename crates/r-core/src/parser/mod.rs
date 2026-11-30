@@ -69,6 +69,19 @@ pub struct Parser<'h, 'i> {
     group_opener: Vec<Option<usize>>,
     /// Newline-crossing `else` attaches only inside a group.
     token_literal_warnings: Vec<(usize, String)>,
+    /// The srcfile environment srcrefs point at when metadata is active —
+    /// NIL parsing without positions exactly as keep.source=FALSE.
+    pub(crate) srcfile: ValueId,
+    /// File inputs count lines as readLines arranges — no extra line
+    /// from a final terminator, unlike parse(text=)'s raw string.
+    pub(crate) is_file_input: bool,
+    /// 1-based physical line at each char index, len+1 entries.
+    pub(crate) pos_line: Vec<usize>,
+    /// 1-based byte-in-line (UTF-8 units) at each char index.
+    pub(crate) pos_byte: Vec<usize>,
+    /// 1-based display column at each char index — tabs advancing the
+    /// cursor to the next multiple of 8 exactly as gram.c's xxgetc.
+    pub(crate) pos_col: Vec<usize>,
 }
 
 /// Parse R source into top-level expressions as new-world heap objects —

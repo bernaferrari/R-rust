@@ -3522,19 +3522,99 @@ pub fn call_primitive_inner(
             copy_with_attrib(heap, interner, operands[0], "comment", operands[1]).map_err(RSignal::from)
         }
         COMPLETE_CASES => {
-            // Row-wise non-missingness across every argument exactly as
-            // GNU — the shortest length recycles.
+            // GNU's arrangement: data frames and lists flatten to their
+            // columns, two-dimensional operands measure rows, anything
+            // else measures elements; row counts must all conform.
             let arity = raw_args(heap, args).len();
             let operands = eval_args(heap, interner, args, caller_env, arity)?;
             if operands.is_empty() {
                 return Err(EvalError::TypeError("complete.cases requires arguments").into());
             }
-            let len = vector_length(heap, operands[0]).unwrap_or(0);
-            let mut out = vec![1i32; len];
+            struct Measure {
+                row_count: usize,
+                columns: Vec<(ValueId, usize)>,
+            }
+            let mut measures = Vec::new();
             for operand in &operands {
-                for (i, cell) in out.iter_mut().enumerate() {
-                    if *cell == 1 && element_is_na(heap, interner, *operand, i) {
-                        *cell = 0;
+                let dims: Option<Vec<usize>> = match get_attrib(heap, interner, *operand, "dim") {
+                    Some(d) => match heap.object(d) {
+                        Some(RObject::Integer(dv)) if dv.len() == 2 => {
+                            Some(dv.iter().map(|x| (*x).max(0) as usize).collect())
+                        }
+                        _ => None,
+                    },
+                    None => None,
+                };
+                if let Some(dv) = dims {
+                    measures.push(Measure {
+                        row_count: dv[0],
+                        columns: vec![(*operand, dv[1])],
+                    });
+                    continue;
+                }
+                match heap.object(*operand) {
+                    Some(RObject::List(cols)) => {
+                        let row_count = if cols.is_empty() {
+                            match get_attrib(heap, interner, *operand, "row.names") {
+                                Some(rn) => vector_length(heap, rn).unwrap_or(0),
+                                None => 0,
+                            }
+                        } else {
+                            vector_length(heap, cols[0]).unwrap_or(0)
+                        };
+                        let mut flat = Vec::new();
+                        for col in cols {
+                            let n = vector_length(heap, *col).unwrap_or(0);
+                            if n != row_count && row_count != 0 {
+                                return Err(EvalError::Condition(
+                                    "not all arguments have the same length".to_string(),
+                                ).into());
+                            }
+                            if matches!(heap.object(*col), Some(RObject::List(_))) {
+                                return Err(EvalError::Condition(
+                                    "invalid type (list) for variable".to_string(),
+                                ).into());
+                            }
+                            flat.push((*col, 1));
+                        }
+                        measures.push(Measure { row_count, columns: flat });
+                    }
+                    Some(RObject::Nil) => {
+                        measures.push(Measure { row_count: 0, columns: Vec::new() });
+                    }
+                    Some(RObject::Real(_)) | Some(RObject::Integer(_)) | Some(RObject::Logical(_))
+                    | Some(RObject::String(_)) | Some(RObject::Complex(_)) | Some(RObject::Raw(_)) => {
+                        let n = vector_length(heap, *operand).unwrap_or(0);
+                        measures.push(Measure { row_count: n, columns: vec![(*operand, 1)] });
+                    }
+                    _ => {
+                        return Err(EvalError::Condition(
+                            "invalid type for complete.cases".to_string(),
+                        ).into());
+                    }
+                }
+            }
+            let len = measures[0].row_count;
+            for m in &measures[1..] {
+                if m.row_count != len {
+                    return Err(EvalError::Condition(
+                        "not all arguments have the same length".to_string(),
+                    ).into());
+                }
+            }
+            let mut out = vec![1i32; len];
+            for m in &measures {
+                for &(col_id, ncols) in &m.columns {
+                    for (i, cell) in out.iter_mut().enumerate() {
+                        if *cell != 1 {
+                            continue;
+                        }
+                        for col in 0..ncols {
+                            if element_is_na(heap, interner, col_id, col * len + i) {
+                                *cell = 0;
+                                break;
+                            }
+                        }
                     }
                 }
             }
@@ -31639,51 +31719,171 @@ pub fn parse_primitive(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    let mut text_source: Option<String> = None;
-    let mut file_path: Option<String> = None;
-    let mut cursor = args;
-    for _ in 0..100_000 {
-        if cursor == ValueId::NIL {
-            break;
-        }
-        let (car, tag, next) = match heap.object(cursor) {
-            Some(RObject::Pairlist { car, tag, cdr, .. }) => (*car, *tag, *cdr),
-            _ => break,
-        };
-        let value = eval(heap, interner, car, caller_env)?;
-        let tag_name = if tag == ValueId::NIL {
-            None
-        } else {
-            match heap.object(tag) {
-                Some(RObject::Symbol { name, .. }) => Some(interner.symbol_name(*name).to_string()),
-                _ => None,
-            }
-        };
-        let texts = match heap.object(value) {
-            Some(RObject::String(vals)) => vals
-                .iter()
-                .map(|v| interner.string_text(*v).to_string())
-                .collect::<Vec<_>>(),
+    let slots = eval_matched_args(
+        heap, interner, args, caller_env,
+        &["file", "n", "text", "prompt", "keep.source", "srcfile", "encoding"],
+    )?;
+    let string_values = |heap: &Heap, interner: &SymbolInterner, v: ValueId| -> Vec<String> {
+        match heap.object(v) {
+            Some(RObject::String(vals)) => vals.iter().map(|s| interner.string_text(*s).to_string()).collect(),
             _ => Vec::new(),
-        };
-        match tag_name.as_deref() {
-            Some("file") => file_path = texts.first().cloned(),
-            Some("text") => text_source = Some(texts.join("\n")),
-            _ => {
-                if text_source.is_none() && file_path.is_none() {
-                    text_source = Some(texts.join("\n"));
-                }
-            }
         }
-        cursor = next;
-    }
-    let source = if let Some(path) = file_path {
-        std::fs::read_to_string(&path)
-            .map_err(|e| RSignal::from(EvalError::TypeError(Box::leak(format!("cannot open file '{path}': {e}").into_boxed_str()))))?
-    } else {
-        text_source.unwrap_or_default()
     };
+    // text beats file; explicit NULL text falls through to file exactly
+    // as GNU's argument resolution arranges.
+    let text_strings = match slots[2] {
+        Some(v) if v != ValueId::NIL => Some(string_values(heap, interner, v)),
+        _ => None,
+    };
+    let file_strings = slots[0].map(|v| string_values(heap, interner, v));
+    if let Some(t) = &text_strings
+        && t.is_empty()
+    {
+        return Ok(heap.alloc(RObject::Expression(Vec::new())));
+    }
+    let (source, filename, is_file) = if let Some(t) = text_strings {
+        (t.join("\n"), "<text>".to_string(), false)
+    } else if let Some(f) = file_strings {
+        let path = f.first().cloned().unwrap_or_default();
+        if path.is_empty() {
+            return Err(EvalError::Condition("cannot open file ''".to_string()).into());
+        }
+        let host = r_core::path_policy::resolve_host_path(heap.path_policy.as_ref(), &path)
+            .ok_or_else(|| RSignal::from(EvalError::Condition(format!("cannot open file '{path}'"))))?;
+        let content = std::fs::read_to_string(&host)
+            .map_err(|_| RSignal::from(EvalError::Condition(format!("cannot open file '{path}'"))))?;
+        (content, path, true)
+    } else {
+        (String::new(), "<text>".to_string(), false)
+    };
+    // CRLF normalizes to one newline before lexing and positions exactly
+    // as the native scanner consumes it.
+    let source = source.replace("\r\n", "\n");
+
+    // keep.source resolution exactly as GNU — the explicit argument
+    // winning, the option defaulting FALSE in the noninteractive runtime.
+    let keep = match slots[4] {
+        Some(v) => logical_scalar(heap, v),
+        None => match lookup_option(heap, interner, "keep.source") {
+            Some(v) => logical_scalar(heap, v),
+            None => false,
+        },
+    };
+    let n_limit = match slots[1] {
+        Some(v) => match heap.object(v) {
+            Some(RObject::Real(vv)) if !vv.is_empty() => {
+                if vv[0].is_nan() || vv[0] < 0.0 { None } else { Some(Some(vv[0] as usize)) }
+            }
+            Some(RObject::Integer(vv)) if !vv.is_empty() => {
+                if vv[0] == i32::MIN || vv[0] < 0 { None } else { Some(Some(vv[0] as usize)) }
+            }
+            _ => None,
+        },
+        None => None,
+    };
+    if let Some(Some(0)) = n_limit {
+        return Ok(heap.alloc(RObject::Expression(Vec::new())));
+    }
+    let n_limit = n_limit.flatten();
+
+    // srcfile resolution exactly as GNU — an explicit environment flags
+    // metadata even with keep.source FALSE, a character never creating
+    // one, the default synthesizing a srcfilecopy when keeping source.
+    let given_env = match slots[5] {
+        Some(v) if matches!(heap.object(v), Some(RObject::Environment { .. })) => Some(v),
+        _ => None,
+    };
+    // explicit NULL or character srcfile suppresses metadata even with
+    // keep.source TRUE exactly as GNU's srcfile argument arranges.
+    let suppress_env = matches!(slots[5], Some(v) if v == ValueId::NIL || matches!(heap.object(v), Some(RObject::String(_))));
+    let srcfile = if let Some(env) = given_env {
+        Some(env)
+    } else if keep && !suppress_env {
+        // text lines preserving trailing empties exactly as splitlines
+        // arranges; files dropping the single final terminator piece as
+        // readLines arranges.
+        let mut lines: Vec<String> = source.split('\n').map(|s| s.to_string()).collect();
+        if is_file && source.ends_with('\n') {
+            lines.pop();
+        }
+        Some(make_srcfilecopy(heap, interner, &filename, &lines, is_file, &source))
+    } else {
+        None
+    };
+
+    if srcfile.is_some() || n_limit.is_some() {
+        let mut parser = r_core::parser::Parser::new(&source, heap, interner);
+        if let Some(env) = srcfile {
+            parser.set_srcfile(env);
+        }
+        parser.set_file_input(is_file);
+        return parser
+            .parse_with_srcrefs(n_limit)
+            .map_err(|error| RSignal::from(EvalError::Condition(error.0)));
+    }
     parse_source(heap, interner, &source)
+}
+
+/// The synthesized srcfile environment exactly as parse.R's srcfilecopy
+/// arranges — empty parent, the source lines and provenance fields,
+/// classed c('srcfilecopy','srcfile'), no parseData fabrication.
+fn make_srcfilecopy(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    filename: &str,
+    lines: &[String],
+    is_file: bool,
+    source: &str,
+) -> ValueId {
+    let _ = source;
+    let env = r_core::env::new_environment(heap, ValueId::EMPTY_ENV);
+    let bind = |heap: &mut Heap, interner: &mut SymbolInterner, env: ValueId, name: &str, value: RObject| {
+        let id = heap.alloc(value);
+        let sym = interner.intern_symbol(name);
+        let _ = r_core::env::define(heap, env, sym, id);
+    };
+    let filename_id = interner.intern_string(filename);
+    bind(heap, interner, env, "filename", RObject::String(vec![filename_id]));
+    let line_ids: Vec<_> = lines.iter().map(|l| interner.intern_string(l)).collect();
+    bind(heap, interner, env, "lines", RObject::String(line_ids));
+    bind(heap, interner, env, "isFile", RObject::Logical(vec![is_file as i32]));
+    bind(heap, interner, env, "fixedNewlines", RObject::Logical(vec![1]));
+    let enc_id = interner.intern_string("unknown");
+    bind(heap, interner, env, "Enc", RObject::String(vec![enc_id]));
+    // the virtual cwd exactly as GETWD arranges under a path policy —
+    // the host cwd never leaking through the sandbox.
+    let wd = match heap.path_policy.as_ref() {
+        Some(policy) => policy.virtual_root.clone(),
+        None => std::env::current_dir().map(|p| p.to_string_lossy().to_string()).unwrap_or_default(),
+    };
+    let wd_id = interner.intern_string(&wd);
+    bind(heap, interner, env, "wd", RObject::String(vec![wd_id]));
+    let stamp = if is_file {
+        r_core::path_policy::resolve_host_path(heap.path_policy.as_ref(), filename)
+            .and_then(|host| std::fs::metadata(&host).ok())
+            .and_then(|md| md.modified().ok())
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_secs_f64())
+            .unwrap_or(0.0)
+    } else {
+        web_time::SystemTime::now()
+            .duration_since(web_time::UNIX_EPOCH)
+            .map(|d| d.as_secs_f64())
+            .unwrap_or(0.0)
+    };
+    let stamp_id = heap.alloc(RObject::Real(vec![stamp]));
+    let ts_class = heap.alloc(RObject::String(vec![
+        interner.intern_string("POSIXct"),
+        interner.intern_string("POSIXt"),
+    ]));
+    let stamp_id = copy_with_attrib(heap, interner, stamp_id, "class", ts_class).unwrap_or(stamp_id);
+    let ts_sym = interner.intern_symbol("timestamp");
+    let _ = r_core::env::define(heap, env, ts_sym, stamp_id);
+    let class = heap.alloc(RObject::String(vec![
+        interner.intern_string("srcfilecopy"),
+        interner.intern_string("srcfile"),
+    ]));
+    copy_with_attrib(heap, interner, env, "class", class).unwrap_or(env)
 }
 
 /// GNU's brace-block deparsing exactly — nested braces and if/else

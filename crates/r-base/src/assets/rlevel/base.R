@@ -6,9 +6,71 @@
 # wrapper, and eval.parent/evalq ride the eval envir machinery.
 force <- function(x) x
 
-sQuote <- function(x) paste0("'", x, "'")
+# GNU's quotation exactly as base/R/character.R arranges — fancy quotes
+# following useFancyQuotes and the locale's UTF-8 lattice.
+sQuote <- function(x, q = getOption("useFancyQuotes"))
+{
+    if (!length(x)) return(character())
+    before <- after <- "'"
+    if(!is.null(q)) {
+        if(isTRUE(q)) {
+            li <- l10n_info()
+            if(li$"UTF-8") q <- "UTF-8"
+            if(!is.null(li$codepage) && li$codepage > 0L) {
+                if(li$codepage >= 1250L && li$codepage <= 1258L
+                   || li$codepage == 874L) {
+                    before <- rawToChar(as.raw(0x91))
+                    after <- rawToChar(as.raw(0x92))
+                } else {
+                    z <- iconv(c("\u2018", "\u2019"), "UTF-8", "")
+                    before <- z[1L]; after <- z[2L]
+                }
+            }
+        }
+        if(identical(q, "TeX")) {
+            before <- "`"; after <- "'"
+        }
+        if(identical(q, "UTF-8")) {
+            before <- "\u2018"; after <- "\u2019"
+        }
+        if(is.character(q) && length(q) >= 4L) {
+            before <- q[1L]; after <- q[2L]
+        }
+    }
+    paste0(before, x, after)
+}
 
-dQuote <- function(x) paste0('"', x, '"')
+dQuote <- function(x, q = getOption("useFancyQuotes"))
+{
+    if (!length(x)) return(character())
+    before <- after <- "\""
+    if(!is.null(q)) {
+        if(isTRUE(q)) {
+            li <- l10n_info()
+            if(li$"UTF-8") q <- "UTF-8"
+            if(!is.null(li$codepage) && li$codepage > 0L) {
+                if(li$codepage >= 1250L && li$codepage <= 1258L
+                    || li$codepage == 874L) {
+                    before <- rawToChar(as.raw(0x93))
+                    after <- rawToChar(as.raw(0x94))
+                } else {
+                    z <- iconv(c("\u201c", "\u201d"), "UTF-8", "")
+                    before <- z[1L]; after <- z[2L]
+                }
+            }
+        }
+        if(identical(q, "TeX")) {
+            before <- "``"; after <- "''"
+        }
+        if(identical(q, "UTF-8")) {
+            before <- "\u201c"; after <- "\u201d"
+        }
+        if(is.character(q) && length(q) >= 4L) {
+            before <- q[3L]; after <- q[4L]
+        }
+    }
+    paste0(before, x, after)
+}
 
 shQuote <- function(string) paste0("'", gsub("'", "'\\\\''", string), "'")
 
@@ -5792,11 +5854,45 @@ lm <- function(formula, data, ...) {
         } else list(node)
     }
     terms_list <- collect(rhs)
-    n <- length(y)
+    n <- NROW(y)
     built <- .design.build(terms_list, fenv, n)
     X <- built$X
     cnames <- built$cnames
     colnames(X) <- cnames
+    if (is.matrix(y) && ncol(y) > 1) {
+        keep_rows <- which(complete.cases(X, y))
+        Xf <- X[keep_rows, , drop = FALSE]
+        yf <- y[keep_rows, , drop = FALSE]
+        qfit <- qr(Xf)
+        beta <- qr.coef(qfit, yf)
+        fittedv <- qr.fitted(qfit, yf)
+        res <- yf - fittedv
+        eff <- qr.qty(qfit, yf)
+        p <- qfit$rank
+        ynames <- colnames(y)
+        rownames(beta) <- cnames
+        if (!is.null(ynames)) colnames(beta) <- ynames
+        rowpos <- as.character(keep_rows)
+        rownames(fittedv) <- rowpos
+        if (!is.null(ynames)) colnames(fittedv) <- ynames
+        rownames(res) <- rowpos
+        if (!is.null(ynames)) colnames(res) <- ynames
+        effnames <- c(colnames(Xf)[qfit$pivot[seq_len(qfit$rank)]],
+                      rep.int("", nrow(Xf) - qfit$rank))
+        rownames(eff) <- effnames
+        if (!is.null(ynames)) colnames(eff) <- ynames
+        aliased_vec <- is.na(beta[, 1])
+        names(aliased_vec) <- cnames
+        omit <- setdiff(seq_len(n), keep_rows)
+        na_excluded <- if (length(omit)) structure(omit, class = "exclude") else NULL
+        return(structure(list(coefficients = beta, residuals = res, fitted.values = fittedv,
+                       rank = p, df.residual = nrow(yf) - p, terms = formula, x.matrix = X,
+                       aliased = aliased_vec, call = sys.call(), formula = formula,
+                       na.action = na_excluded, y = yf,
+                       qr = qfit, effects = eff, assign = built$assign),
+                  class = c("mlm", "lm")))
+    }
+    if (is.matrix(y)) y <- as.vector(y)
     # GNU's pivoting arrangement exactly — columns enter the solve in
     # order and exactly-dependent columns alias out with NA coefficients
     keep <- rep(FALSE, ncol(X))
@@ -7349,8 +7445,8 @@ summary.glm <- function(object, ...) {
 
 # GNU's aov exactly — the lm arrangement with the aov class lattice.
 aov <- function(formula, data, ...) {
-    fit <- lm(formula, ...)
-    class(fit) <- c("aov", "lm")
+    fit <- if (missing(data)) lm(formula, ...) else lm(formula, data, ...)
+    class(fit) <- if (inherits(fit, "mlm")) c("maov", "aov", "mlm", "lm") else c("aov", "lm")
     fit
 }
 
@@ -7733,11 +7829,16 @@ constrOptim <- function(theta, f, grad, ui, ci, mu = 0.0001, control = list(),
 # decomposition lattice.
 manova <- function(formula, data, ...) {
     # GNU's arrangement exactly — the multivariate fit routes through the
-    # aov lattice exactly as the class overlay arranges.
-    fit <- aov(formula, data, ...)
-    class(fit) <- c("manova", "maov", "aov", "mlm", "lm")
-    fit$Y <- eval(formula[[2]], attr(formula, ".Environment"))
-    fit$groups <- eval(formula[[3]], attr(formula, ".Environment"))
+    # aov lattice exactly as the class overlay arranges, the response
+    # riding the fit rather than re-evaluating.
+    fit <- if (missing(data)) aov(formula, ...) else aov(formula, data, ...)
+    if (!inherits(fit, "maov")) stop("need multiple responses")
+    class(fit) <- c("manova", class(fit))
+    fit$Y <- fit$y
+    fenv <- .lm.data.env(attr(formula, ".Environment"), if (missing(data)) NULL else data)
+    groups <- eval(formula[[3]], fenv)
+    if (!is.null(fit$na.action)) groups <- groups[-fit$na.action]
+    fit$groups <- groups
     fit
 }
 
@@ -11419,7 +11520,7 @@ Ops.factor <- function(e1, e2) {
     arithmetic_ops <- c("+", "-", "*", "/", "^", "%%", "%/%")
     if (op %in% arithmetic_ops) {
         len <- if (unary) length(e1) else max(length(e1), length(e2))
-        warning(sprintf("'%s' not meaningful for factors", op))
+        warning(sprintf("%s not meaningful for factors", sQuote(op)))
         return(rep(NA, len))
     }
     if (op %in% c("==", "!=")) {
@@ -11444,7 +11545,7 @@ Ops.factor <- function(e1, e2) {
     # ordered comparisons on unordered factors warn and yield NA exactly
     # as the arrangement arranges
     len <- if (unary) length(e1) else max(length(e1), length(e2))
-    warning(sprintf("'%s' not meaningful for factors", op))
+    warning(sprintf("%s not meaningful for factors", sQuote(op)))
     rep(NA, len)
 }
 # GNU's Ops.ordered exactly — arithmetic warns with the ordered phrasing

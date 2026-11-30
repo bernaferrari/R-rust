@@ -461,7 +461,7 @@ pub fn bootstrap_env(heap: &mut Heap, interner: &mut SymbolInterner) -> ValueId 
             ("expressions", RObject::Integer(vec![5000])),
             ("max.print", RObject::Integer(vec![99999])),
             ("warning.length", RObject::Integer(vec![1000])),
-            ("keep.source", RObject::Logical(vec![1])),
+            ("keep.source", RObject::Logical(vec![0])),
             ("stringsAsFactors", RObject::Logical(vec![0])),
             ("useFancyQuotes", RObject::Logical(vec![1])),
             ("show.error.messages", RObject::Logical(vec![1])),
@@ -815,5 +815,62 @@ e3 <- eigen(A, symmetric=FALSE)
 stopifnot(max(abs(A %*% e3$vectors - e3$vectors %*% diag(e3$values))) < 1e-9)
 "#;
         session.eval_script(script).expect("warning/unname/cmdscale regression");
+    }
+
+    #[test]
+    fn srcref_spans_keep_flag_and_mlm_data_env() {
+        let mut session = Session::new();
+        let script = r#"
+e <- parse(text='\tβ <- 3;  v', keep.source=TRUE)
+refs <- attr(e, "srcref")
+stopifnot(identical(as.integer(refs[[1]]), c(1L,2L,1L,8L,9L,14L,1L,1L)))
+stopifnot(identical(as.integer(refs[[2]]), c(1L,12L,1L,12L,18L,18L,1L,1L)))
+stopifnot(identical(as.integer(attr(e, "wholeSrcref")), c(1L,0L,2L,0L,0L,0L,1L,2L)))
+sf <- attr(e, "srcfile")
+stopifnot(identical(class(sf), c("srcfilecopy", "srcfile")))
+stopifnot(identical(parent.env(sf), emptyenv()))
+stopifnot(is.null(attr(parse(text='a', keep.source=FALSE), "srcref")))
+stopifnot(is.null(attr(parse(text='a'), "srcref")))
+b <- parse(text='{\n  aa\n}', keep.source=TRUE)[[1]]
+srb <- attr(b, "srcref")
+stopifnot(length(srb) == 2, identical(as.integer(srb[[1]]), c(1L,1L,1L,1L,1L,1L,1L,1L)))
+stopifnot(identical(as.integer(srb[[2]]), c(2L,3L,2L,4L,3L,4L,2L,2L)))
+e1 <- parse(text='x\ny\nz', n=1, keep.source=TRUE)
+stopifnot(length(e1) == 1)
+stopifnot(identical(as.integer(attr(parse(text='x<-ββ', keep.source=TRUE), 'srcref')[[1]]), c(1L,1L,1L,7L,1L,5L,1L,1L)))
+y1 <- c(1, 2, 3, 4, 5, 6)
+y2 <- c(2, 3, 2, 5, 6, 7)
+g <- factor(c("a", "a", "a", "b", "b", "b"))
+m <- manova(cbind(y1, y2) ~ g)
+stopifnot(identical(class(m), c("manova", "maov", "aov", "mlm", "lm")))
+stopifnot(all(round(as.vector(coef(m)), 4) == c(2, 3, 2.3333, 3.6667)))
+stopifnot(identical(dim(coef(m)), c(2L, 2L)), m$rank == 2L, m$df.residual == 4L)
+d <- data.frame(yy1 = 1:6, yy2 = 7:12, gg = factor(rep(c("a","b"), each=3)))
+md <- manova(cbind(yy1, yy2) ~ gg, data = d)
+stopifnot(inherits(md, "manova"), length(md$groups) == 6)
+err <- tryCatch(manova(y1 ~ g), error=function(e) conditionMessage(e))
+stopifnot(err == "need multiple responses")
+x1 <- c(1,2,3,4); x2 <- x1 * 2
+mm <- lm(cbind(c(1,2,3,4), c(5,4,3,2)) ~ x1 + x2)
+stopifnot(inherits(mm, "mlm"), sum(is.na(coef(mm))) == 2)
+stopifnot(identical(as.integer(attr(parse(text='a; b; c', n=1, keep.source=TRUE), 'wholeSrcref')), c(1L,0L,1L,2L,0L,2L,1L,1L)))
+stopifnot(identical(as.integer(attr(parse(text='a; b; c', n=2, keep.source=TRUE), 'wholeSrcref')), c(1L,0L,1L,5L,0L,5L,1L,1L)))
+stopifnot(identical(as.integer(attr(parse(text='a\n\n\nb', n=1, keep.source=TRUE), 'wholeSrcref')), c(1L,0L,2L,0L,0L,0L,1L,2L)))
+stopifnot(length(parse(text='a;b;c', n=-1, keep.source=TRUE)) == 3)
+stopifnot(length(parse(text='a;b', n=NA, keep.source=TRUE)) == 2)
+e0 <- parse(text='a', n=0, keep.source=TRUE)
+stopifnot(length(e0) == 0, is.null(attr(e0, 'wholeSrcref')))
+cr <- parse(text='a\r\nb', keep.source=TRUE)
+stopifnot(identical(as.integer(attr(cr, 'srcref')[[2]]), c(2L,1L,2L,1L,1L,1L,2L,2L)))
+ew <- parse(text='  \n ', keep.source=TRUE)
+stopifnot(length(ew) == 0, length(attr(ew, 'srcref')) == 0, !is.null(attr(ew, 'wholeSrcref')))
+stopifnot(is.null(attr(parse(text='a', keep.source=TRUE, srcfile=NULL), 'srcref')))
+cc_err <- tryCatch(complete.cases(1:3, 1:2), error=function(e) conditionMessage(e))
+stopifnot(cc_err == "not all arguments have the same length")
+stopifnot(identical(complete.cases(c(1,NA,3)), c(TRUE,FALSE,TRUE)))
+um <- lm(matrix(c(1:6, 2:7), 6, 2) ~ factor(rep(c("a","b"), each=3)))
+stopifnot(is.null(colnames(coef(um))))
+"#;
+        session.eval_script(script).expect("srcref/mlm regression");
     }
 }
