@@ -1,7 +1,7 @@
 # GNU's lm exactly — the formula evaluation through the captured
 # environment with the plus-tree decomposition of the predictor lattice.
-# The normal-equations core answers identically to the Householder QR at
-# the printed precision of every oracle case.
+# The scalar and multiple-response numerical cores consume lm.fit's pivoted
+# Householder QR arrangement rather than forming normal equations.
 # GNU's term evaluation environment exactly — the data frame's columns
 # bind in a child of the formula environment exactly as model.frame
 # arranges.
@@ -38,12 +38,13 @@ lm <- function(formula, data, ...) {
         keep_rows <- which(complete.cases(X, y))
         Xf <- X[keep_rows, , drop = FALSE]
         yf <- y[keep_rows, , drop = FALSE]
-        qfit <- qr(Xf)
-        beta <- qr.coef(qfit, yf)
-        fittedv <- qr.fitted(qfit, yf)
-        res <- yf - fittedv
-        eff <- qr.qty(qfit, yf)
-        p <- qfit$rank
+        fit0 <- lm.fit(Xf, yf)
+        qfit <- fit0$qr
+        beta <- fit0$coefficients
+        fittedv <- fit0$fitted.values
+        res <- fit0$residuals
+        eff <- fit0$effects
+        p <- fit0$rank
         ynames <- colnames(y)
         rownames(beta) <- cnames
         if (!is.null(ynames)) colnames(beta) <- ynames
@@ -68,22 +69,6 @@ lm <- function(formula, data, ...) {
                   class = c("mlm", "lm")))
     }
     if (is.matrix(y)) y <- as.vector(y)
-    # GNU's pivoting arrangement exactly — columns enter the solve in
-    # order and exactly-dependent columns alias out with NA coefficients
-    keep <- rep(FALSE, ncol(X))
-    keep[1] <- TRUE
-    # GNU's pivot lattice exactly — the column scan reads the strict
-    # successor sequence; the single-column design never enters the loop
-    # exactly as seq_len's empty arrangement arranges.
-    if (ncol(X) > 1) for (j in 2:ncol(X)) {
-        trial <- which(keep | seq_len(ncol(X)) == j)
-        ok <- tryCatch({
-            solve(crossprod(X[, trial, drop = FALSE]))
-            TRUE
-        }, error = function(e) FALSE)
-        keep[j] <- ok
-    }
-    aliased <- !keep
     # GNU's omission lattice exactly — rows missing anywhere in the response
     # or design drop before the fit exactly as na.exclude arranges; the
     # na.action lattice carries the omitted positions for the naresid
@@ -97,27 +82,24 @@ lm <- function(formula, data, ...) {
     keep_rows <- if (length(omit)) setdiff(seq_len(n), omit) else seq_len(n)
     Xf <- X[keep_rows, , drop = FALSE]
     yf <- y[keep_rows]
-    Xk <- Xf[, keep, drop = FALSE]
-    bk <- as.vector(solve(crossprod(Xk), crossprod(Xk, yf)))
-    beta <- rep(NA, ncol(X))
-    beta[keep] <- bk
-    names(beta) <- cnames
-    fittedv <- as.vector(Xk %*% bk)
-    res <- as.numeric(yf) - fittedv
+    # dqrdc2's limited-deficiency pivoting, not a normal-equations keep-scan,
+    # determines rank and aliasing after row omission exactly as lm.fit
+    # arranges. qr.coef already inverse-pivots and NA-pads the coefficients.
+    fit0 <- lm.fit(Xf, yf)
+    beta <- fit0$coefficients
+    fittedv <- fit0$fitted.values
+    res <- fit0$residuals
     # GNU's rowname lattice exactly — the fit measures carry the model
     # frame's row positions exactly as the default rownames arrange.
     names(fittedv) <- as.character(keep_rows)
     names(res) <- as.character(keep_rows)
-    p <- sum(keep)
-    aliased_named <- keep
-    names(aliased_named) <- cnames
+    p <- fit0$rank
+    aliased <- is.na(beta)
     aliased_vec <- aliased
     names(aliased_vec) <- cnames
     na_excluded <- if (length(omit)) structure(omit, class = "exclude") else NULL
-    qfit <- qr(Xf)
-    eff <- qr.qty(qfit, yf)
-    names(eff) <- c(colnames(Xf)[qfit$pivot[seq_len(qfit$rank)]],
-                    rep.int("", nrow(Xf) - qfit$rank))
+    qfit <- fit0$qr
+    eff <- fit0$effects
     structure(list(coefficients = beta, residuals = res, fitted.values = fittedv,
                    rank = p, df.residual = length(yf) - p, terms = terms(formula), x.matrix = X,
                    aliased = aliased_vec, call = match.call(), formula = formula,
