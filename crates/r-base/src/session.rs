@@ -873,4 +873,68 @@ stopifnot(is.null(colnames(coef(um))))
 "#;
         session.eval_script(script).expect("srcref/mlm regression");
     }
+
+    /// GNU's nlm admission and derivative contract exactly — nonfinite
+    /// parameters reject before the objective runs, analytic derivatives
+    /// must hold shape on every evaluation once armed, oversized problems
+    /// reject at admission, and the spline backends validate their lattice
+    /// rather than panic. match.arg reads the true caller closure through
+    /// UseMethod and nested wrappers exactly as the oracle arranges.
+    #[test]
+    fn nlm_admission_derivative_contract_and_spline_validation() {
+        let mut session = Session::new();
+        let script = r#"
+quad <- nlm(function(x) (x-3)^2 + 1, 0, hessian=TRUE)
+stopifnot(abs(quad$estimate - 3) < 1e-6, abs(quad$minimum - 1) < 1e-9, quad$code == 1L)
+stopifnot(identical(dim(quad$hessian), c(1L,1L)))
+unb <- nlm(function(x) -x, 0, stepmax=3)
+stopifnot(unb$estimate == 16, unb$minimum == -16, unb$code == 5L, unb$iterations == 6L)
+e1 <- tryCatch(nlm(function(x) (x-3)^2, c(0, NA)), error=function(e) conditionMessage(e))
+stopifnot(e1 == "missing value in parameter")
+e2 <- tryCatch(nlm(function(x) (x-3)^2, c(0, Inf)), error=function(e) conditionMessage(e))
+stopifnot(e2 == "missing value in parameter")
+e3 <- tryCatch(nlm(function(x) sum(x^2), rep(0, 20000)), error=function(e) conditionMessage(e))
+stopifnot(e3 == "dimensions too large in nlm")
+shrink <- function(x) {
+    if (x[1] == 0) structure((x-3)^2 + 1, gradient = 2*(x-3))
+    else (x-3)^2 + 1
+}
+e4 <- tryCatch(nlm(shrink, 0), error=function(e) conditionMessage(e))
+stopifnot(e4 == "invalid gradient length in 'nlm' optimizer")
+shrink2 <- function(x) {
+    if (x[1] == 0) structure((x-3)^2 + 1, gradient = 2*(x-3))
+    else structure((x-3)^2 + 1, gradient = c(2*(x-3), 0))
+}
+e5 <- tryCatch(nlm(shrink2, 0), error=function(e) conditionMessage(e))
+stopifnot(e5 == "invalid gradient length in 'nlm' optimizer")
+stopifnot(identical(nlm(function(x) (x-3)^2 + 1, 0L)$code, quad$code))
+serr1 <- tryCatch(.spline_eval(c(0,0,1,1), c(1), 0.5, 0L), error=function(e) conditionMessage(e))
+stopifnot(grepl("knot", serr1))
+serr2 <- tryCatch(.spline_eval(c(0,0,0,0,0.5,1,1,1,1), rep(1,5), 0.5, -1L), error=function(e) conditionMessage(e))
+stopifnot(grepl("non-negative", serr2))
+nanv <- .spline_eval(c(0,0,0,0,0.5,1,1,1,1), rep(1,5), NA_real_, 0L)
+stopifnot(is.nan(nanv))
+x <- c(0,1,1,2,4,6,8,10); y <- c(2,1,4,0,5,2,3,1); w <- c(1,2,1,2,3,1,1,2)
+f <- smooth.spline(x, y, w, spar=.6)
+stopifnot(abs(f$y[1] - 1.8004739) < 1e-6, abs(f$df - 2.439225) < 1e-4)
+p <- predict(f, c(0.5, 3))
+stopifnot(abs(p$y[1] - 1.9362833) < 1e-6, abs(p$y[2] - 2.6121667) < 1e-6)
+pe <- predict(f, c(-2, 12))
+stopifnot(abs(pe$y[1] - 1.257512) < 1e-5)
+pd <- predict(f, c(0.5, 3), deriv=1)
+stopifnot(abs(pd$y[1] - 0.27189009) < 1e-6)
+t1 <- tryCatch(smooth.spline(1:3, 1:3), error=function(e) conditionMessage(e))
+stopifnot(t1 == "need at least four unique 'x' values")
+inner <- function(type = c("xx","yy")) match.arg(type)
+outer <- function(type = c("zz","ww")) inner()
+stopifnot(identical(outer(), "xx"))
+g2 <- function(obj) UseMethod("g2")
+g2.foo <- function(object, type = c("aa","bb")) match.arg(type)
+stopifnot(identical(g2(structure(1, class="foo")), "aa"))
+xy <- xy.coords(list(x=1:2, y=3:4))
+stopifnot(identical(xy$x, c(1,2)), identical(xy$y, c(3,4)))
+stopifnot(identical(strsplit("abc", NULL)[[1]], c("a","b","c")))
+"#;
+        session.eval_script(script).expect("nlm/spline/matcharg regression");
+    }
 }

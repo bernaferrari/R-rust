@@ -762,4 +762,7 @@ pub const QR_FACTOR: u32 = 731;
 pub const QR_APPLY: u32 = 732;
 pub const SVD_FACTOR: u32 = 733;
 pub const LOGLIN_FIT: u32 = 734;
+pub const NLM_FIT: u32 = 735;
+pub const SPLINE_FIT: u32 = 736;
+pub const SPLINE_EVAL: u32 = 737;
     pub const ALIST: u32 = 695;

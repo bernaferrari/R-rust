@@ -6778,6 +6778,22 @@ integrate <- function(f, lower, upper, ..., subdivisions = 100, rel.tol = .Machi
     val <- acc * h / 3
     structure(list(value = val, abs.error = 0, subdivisions = subdivisions, message = "OK"), class = "integrate")
 }
+nlm <- function(f, p, ..., hessian=FALSE, typsize=rep(1,length(p)),
+		fscale=1, print.level=0, ndigit=12, gradtol=1e-6,
+		stepmax=max(1000 * sqrt(sum((p/typsize)^2)), 1000),
+		steptol=1e-6, iterlim=100, check.analyticals=TRUE)
+{
+
+    print.level <- as.integer(print.level)
+    if(print.level < 0 || print.level > 2)
+	stop("'print.level' must be in {0,1,2}")
+    ## msg is collection of bits, i.e., sum of 2^k (k = 0,..,4):
+    msg <- (1 + c(8,0,16))[1+print.level]
+    if(!check.analyticals) msg <- msg + (2 + 4)
+    .nlm_fit(function(x) f(x, ...), p, hessian, typsize, fscale,
+               msg, ndigit, gradtol, stepmax, steptol, iterlim)
+}
+
 # GNU's nlminb exactly — the quasi-Newton arrangement with the
 # unbounded lattice minimizing exactly as the trust arrangement arranges.
 nlminb <- function(start, objective, gradient = NULL, hessian = NULL, ..., control = list()) {
@@ -12083,14 +12099,455 @@ aggregate.default <- function(x, by, FUN, ...) {
 }
 
 
-# GNU's .nknots.smspl exactly — the piecewise knot-count arrangement
-# exactly as the lattice arranges.
+## GNU's .nknots.smspl exactly as smspline.R arranges — the log2-interpolated
+## knot-count lattice.
 .nknots.smspl <- function(n) {
-    if (n < 50) n
-    else if (n < 200) 49 + (n - 50) %/% 3
-    else if (n < 1000) 99 + (n - 200) %/% 16
-    else 144 + (n - 1000) %/% 32
+    if(n < 50L) n
+    else trunc({
+        a1 <- log2( 50)
+        a2 <- log2(100)
+        a3 <- log2(140)
+        a4 <- log2(200)
+        if	(n < 200L) 2^(a1+(a2-a1)*(n-50)/150)
+        else if (n < 800L) 2^(a2+(a3-a2)*(n-200)/600)
+        else if (n < 3200L)2^(a3+(a4-a3)*(n-800)/2400)
+        else  200 + (n-3200)^0.2
+    })
 }
+
+## GNU's warningCondition exactly as base conditions.R arranges.
+warningCondition <- function(message, ..., class = NULL, call = NULL)
+    structure(list(message = as.character(message), call = call, ...),
+              class = c(class, "warning", "condition"))
+
+## GNU's warnLogCoords exactly as grDevices xyz.coords.R arranges.
+warnLogCoords <- function(coord, n) {
+    warning(warningCondition(sprintf(
+        ngettext(n,
+                 "%d %s value <= 0 omitted from logarithmic plot",
+                 "%d %s values <= 0 omitted from logarithmic plot"),
+        n, coord),
+        call = sys.call(-1L), coord = coord,
+        class = c("log_le_0", "plot_coords")))
+}
+
+## GNU's xy.coords exactly as grDevices xyz.coords.R arranges — the
+## setLab=FALSE path smooth.spline rides verbatim.
+xy.coords <-
+    function(x, y = NULL, xlab = NULL, ylab = NULL, log = NULL, recycle = FALSE,
+             setLab = TRUE)
+{
+    if(is.null(y)) {
+	if(is.null(ylab)) ylab <- xlab
+	if(is.language(x)) {
+	    if (inherits(x, "formula") && length(x) == 3) {
+                if(setLab) {
+                    ylab <- deparse(x[[2L]])
+                    xlab <- deparse(x[[3L]])
+                }
+		y <- eval(x[[2L]], environment(x))
+		x <- eval(x[[3L]], environment(x))
+	    }
+	    else stop("invalid first argument")
+	}
+	else if(inherits(x, "ts")) {
+	    y <- if(is.matrix(x)) x[,1] else x
+	    x <- stats::time(x)
+            if(setLab) xlab <- "Time"
+	}
+	else if(is.complex(x)) {
+	    y <- Im(x)
+	    x <- Re(x)
+            if(setLab) {
+                xlab <- paste0("Re(", ylab, ")")
+                ylab <- paste0("Im(", ylab, ")")
+            }
+	}
+	else if(is.matrix(x) || is.data.frame(x)) {
+	    x <- data.matrix(x)
+	    if(ncol(x) == 1) {
+		if(setLab) xlab <- "Index"
+		y <- x[,1]
+		x <- seq_along(y)
+	    }
+	    else {
+		colnames <- dimnames(x)[[2L]]
+                if(setLab) {
+                    if(is.null(colnames)) {
+                        xlab <- paste0(ylab, "[,1]")
+                        ylab <- paste0(ylab, "[,2]")
+                    }
+                    else {
+                        xlab <- colnames[1L]
+                        ylab <- colnames[2L]
+                    }
+                }
+		y <- x[,2]
+		x <- x[,1]
+	    }
+	}
+	else if(is.list(x)) {
+            if (all(c("x", "y") %in% names(x))) {
+                if(setLab) {
+                    xlab <- paste0(ylab, "$x")
+                    ylab <- paste0(ylab, "$y")
+                }
+                y <- x[["y"]]
+                x <- x[["x"]]
+            } else
+                stop("'x' is a list, but does not have components 'x' and 'y'")
+	}
+	else {
+	    if(is.factor(x)) x <- as.numeric(x)
+	    if(setLab) xlab <- "Index"
+	    y <- x
+	    x <- seq_along(x)
+	}
+    }
+    if(inherits(x, "POSIXt")) x <- as.POSIXct(x)
+
+    if(length(x) != length(y)) {
+	if(recycle) {
+	    if((nx <- length(x)) < (ny <- length(y)))
+		x <- rep_len(x, ny)
+	    else
+		y <- rep_len(y, nx)
+	}
+	else
+	    stop("'x' and 'y' lengths differ")
+    }
+
+    if(length(log) && log != "") {
+	log <- strsplit(log, NULL)[[1L]]
+	if("x" %in% log && any(ii <- x <= 0 & !is.na(x))) {
+	    warnLogCoords("x", n = as.integer(sum(ii)))
+	    x[ii] <- NA
+	}
+	if("y" %in% log && any(ii <- y <= 0 & !is.na(y))) {
+	    warnLogCoords("y", n = as.integer(sum(ii)))
+	    y[ii] <- NA
+	}
+    }
+    list(x=as.double(x), y=as.double(y), xlab=xlab, ylab=ylab)
+}
+
+## GNU's smooth.spline exactly as smspline.R arranges — the dedup/scaling
+## lattice verbatim with .Fortran(C_rbart) substituted by .spline_fit
+## carrying the logical inputs only.
+smooth.spline <-
+    function(x, y = NULL, w = NULL, df, spar = NULL, lambda = NULL, cv = FALSE,
+             all.knots = FALSE, nknots = .nknots.smspl, keep.data = TRUE,
+             df.offset = 0, penalty = 1, control.spar = list(),
+	     tol = 1e-6 * IQR(x),
+	     keep.stuff = FALSE)
+{
+    contr.sp <- list(low = -1.5,
+                     high = 1.5,
+                     tol = 1e-4,
+                     eps = 2e-8,
+                     maxit = 500, trace = getOption("verbose"))
+    contr.sp[names(control.spar)] <- control.spar
+    ctrl.Num <- contr.sp[1:4]
+    if(!all(vapply(ctrl.Num, is.numeric, NA)) ||
+       contr.sp$tol < 0 || contr.sp$eps <= 0 || contr.sp$maxit <= 0)
+        stop("invalid 'control.spar'")
+
+    xy <- xy.coords(x, y, setLab=FALSE)
+    y <- xy$y
+    x <- xy$x
+    if(!all(is.finite(c(x, y))))
+        stop("missing or infinite values in inputs are not allowed")
+    n <- length(x)
+    if(is.na(n)) stop("invalid number of points")
+    no.wgts <- is.null(w)
+    w <-
+	if(no.wgts) 1
+	else {
+	    if(n != length(w)) stop("lengths of 'x' and 'w' must match")
+	    if(any(w < 0)) stop("all weights should be non-negative")
+	    if(all(w == 0)) stop("some weights should be positive")
+	    (w * sum(w > 0))/sum(w)
+	}
+
+    if(!is.finite(tol) || tol <= 0)
+        stop("'tol' must be strictly positive and finite")
+    if(!match(keep.stuff, c(FALSE,TRUE))) stop("invalid 'keep.stuff'")
+    xx <- round((x - mean(x))/tol)
+    uns.x <- is.unsorted(x)
+    iOx <- if(uns.x) sort.list(x) else TRUE
+    xxs <- xx[iOx]
+    nd <- c(TRUE, xxs[-n] < xxs[-1L])
+    nx <- length(ux <- x[iOx][nd])
+    if(nx <= 3L) stop("need at least four unique 'x' values")
+    if(nx == n) {
+	ox <- if(uns.x) (function(p) { p[p] <- seq_along(p) ; p })(iOx) else TRUE
+	tmp <- cbind(w, w*y, w*y^2)[iOx,]
+    } else {
+	ox <- match(xx, xxs[nd])
+	tapply1 <- function (X, INDEX, FUN = NULL, ..., simplify = TRUE) {
+	    sapply(X = unname(split(X, INDEX)), FUN = FUN, ...,
+		   simplify = simplify, USE.NAMES = FALSE)
+	}
+	tmp <- matrix(unlist(tapply1(seq_len(n), ox,
+				     if(length(w) == 1L) function(i)
+					 c(length(i), sum(y[i]), sum(y[i]^2))
+				     else function(i)
+					 c(sum(w[i]), sum(w[i]*y[i]),sum(w[i]*y[i]^2))),
+                             use.names = FALSE),
+		      ncol = 3, byrow = TRUE)
+    }
+    wbar <- tmp[, 1L]
+    ybar <- tmp[, 2L]/ifelse(wbar > 0, wbar, 1)
+    yssw <- sum(tmp[, 3L] - wbar*ybar^2)
+    rm(iOx, xx, xxs, nd, tmp)
+    if(is.na(cv <- as.logical(cv)) && !missing(df))
+	stop("'cv' must not be NA when 'df' is specified")
+    CV <- !is.na(cv) && cv
+    if(CV && nx < n)
+        warning("cross-validation with non-unique 'x' values seems doubtful")
+    r.ux <- ux[nx] - ux[1L]
+    xbar <- (ux - ux[1L])/r.ux
+    if(is.numeric(all.knots)) {
+	if(is.unsorted(all.knots, strictly = TRUE))
+	    stop("Numeric 'all.knots' must be strictly increasing")
+	if(!missing(nknots) && !is.null(nknots))
+	    warning("'all.knots' is vector of knots; 'nknots' specification is disregarded")
+	nknots <- length(all.knots)
+	if(0 < all.knots[1] || all.knots[nknots] < 1)
+	    stop("numeric 'all.knots' must cover [0,1] (= the transformed data-range)")
+        knot <- c(rep(all.knots[1 ], 3),
+                  all.knots,
+                  rep(all.knots[nknots], 3))
+    } else {
+        if(all.knots) {
+            if(!missing(nknots) && !is.null(nknots))
+                warning("'all.knots' is TRUE; 'nknots' specification is disregarded")
+            nknots <- nx
+        } else if(is.null(nknots))
+            nknots <- .nknots.smspl(nx)
+        else {
+            if(is.function(nknots))
+                nknots <- nknots(nx)
+            else if(!is.numeric(nknots))
+                stop("'nknots' must be numeric (in {1,..,n})")
+            if(nknots < 1)
+                stop("'nknots' must be at least 1")
+            else if(nknots > nx)
+                stop("cannot use more inner knots than unique 'x' values")
+        }
+        knot <- c(rep(xbar[1 ], 3),
+                  if(all.knots) xbar else xbar[seq.int(1, nx, length.out = nknots)],
+                  rep(xbar[nx], 3))
+    }
+    nk <- nknots + 2L
+
+    spar.is.lambda <- !missing(lambda)
+    if (spar.is.lambda <- !missing(lambda)) {
+        if(!missing(spar)) stop("must not specify both 'spar' and 'lambda'")
+        ispar <- 1L
+    } else
+        ispar <-
+            if(is.null(spar) || missing(spar)) {
+                if(contr.sp$trace) -1L else 0L
+            } else 1L
+    spar <- if(spar.is.lambda) as.double(lambda)
+            else if(ispar == 1L) as.double(spar) else double(1)
+    if(length(spar) != 1) stop("'spar' must be of length 1")
+
+    icrit <- if(is.na(cv)) 0L else if(cv) 2L else 1L
+    if(!is.numeric(df.offset) || df.offset < 0)
+        stop("df.offset must be numeric and >= 0")
+    if(!is.numeric(penalty) || penalty <= 0)
+        stop("penalty must be numeric and > 0")
+    dofoff <- df.offset
+    if(!missing(df)) {
+	if(df > 1 && df <= nx) {
+	    icrit <- 3L
+	    dofoff <- df
+	} else warning("not using invalid df; must have 1 < df <= n := #{unique x} = ", nx)
+    }
+    iparms <- c(icrit=icrit, ispar=ispar, iter = as.integer(contr.sp$maxit),
+                spar.is.lambda)
+    fit <- .spline_fit(
+		    as.double(penalty),
+		    as.double(dofoff),
+		    as.double(xbar),
+		    as.double(ybar),
+		    as.double(wbar),
+		    as.double(yssw),
+		    as.double(knot),
+		    as.double(iparms),
+		    spar,
+		    c(unlist(ctrl.Num), ratio = -1.))
+
+    if(is.na(cv)) lev <- df <- NA
+    else {
+	lev <- fit$lev
+	df <- sum(lev)
+	if(is.na(df))
+	    stop("NA lev[]; probably smoothing parameter 'spar' way too large!")
+    }
+    if(fit$ier > 0L ) {
+	offKind <- if(spar.is.lambda) "extreme"
+		   else if(sml <- fit$spar < 0.5) "small" else "large"
+	wtxt <- paste("smoothing parameter value too", offKind)
+        if(spar.is.lambda || sml) {
+            stop(wtxt)
+        } else {
+            fit$ty <- rep(mean(y), nx)
+            df <- 1
+            warning(wtxt,"\nsetting df = 1  __use with care!__")
+        }
+    }
+    cv.crit <-
+	if(is.na(cv)) NA
+	else {
+	    r <- y - fit$ty[ox]
+	    if(cv) {
+		ww <- wbar
+		ww[ww == 0] <- 1
+		r <- r / (1 - (lev[ox] * w)/ww[ox])
+		if(no.wgts) mean(r^2) else weighted.mean(r^2, w)
+	    } else
+		(if(no.wgts) mean(r^2) else weighted.mean(r^2, w)) /
+		    (1 - (df.offset + penalty * df)/n)^2
+        }
+
+    structure(
+	list(x = ux, y = fit$ty, w = wbar, yin = ybar, tol = tol,
+	     data = if(keep.data) list(x = x, y = y, w = w), no.weights = no.wgts,
+	     n = n,
+	     lev = lev,
+	     cv = cv,
+	     cv.crit = cv.crit, pen.crit = sum(wbar * (ybar - fit$ty)^2),
+	     crit = fit$crit,
+	     df = df,
+	     spar = if(spar.is.lambda) NA else fit$spar,
+	     ratio= if(spar.is.lambda) NA else fit$parms[["ratio"]],
+	     lambda = fit$parms[["low"]],
+	     iparms = c(fit$iparms, errorI = if(fit$ier) fit$ier else NA),
+	     auxM = if(keep.stuff)
+			list(XWy  = fit$scratch[      seq_len(nk)],
+			     XWX  = fit$scratch[nk  + seq_len(4*nk)],
+			     Sigma= fit$scratch[5*nk+ seq_len(4*nk)],
+			     R    = fit$scratch[9*nk+ seq_len(4*nk)] ),
+	     fit = structure(list(knot = knot, nk = nk, min = ux[1L], range = r.ux,
+				  coef = fit$coef),
+			     class = "smooth.spline.fit"),
+	     call = match.call()),
+	class = "smooth.spline")
+}
+
+fitted.smooth.spline <- function(object, ...) {
+    if(!is.list(dat <- object$data))
+        stop("need result of smooth.spline(keep.data = TRUE)")
+    object$y[match(dat$x, object$x)]
+}
+
+residuals.smooth.spline <-
+    function (object, type = c("working", "response", "deviance",
+                      "pearson", "partial"), ...)
+{
+    type <- match.arg(type)
+    if(!is.list(dat <- object$data))
+        stop("need result of smooth.spline(keep.data = TRUE)")
+    r <- dat$y - object$y[match(dat$x, object$x)]
+    res <- switch(type,
+                  working = ,
+                  response = r,
+                  deviance = ,
+                  pearson = if (is.null(dat$w)) r else r * sqrt(dat$w),
+                  partial = r)
+    res <- naresid(object$na.action, res)
+    if (type == "partial")
+        stop('type = "partial" is not yet implemented')
+    res
+}
+
+hatvalues.smooth.spline <- function (model, ...) {
+    if(!is.list(dat <- model$data))
+        stop("need result of smooth.spline(keep.data = TRUE)")
+    hat <- model$lev
+    hat[hat > 1 - 10 * .Machine$double.eps] <- 1
+    hat[match(dat$x, model$x)]
+}
+
+print.smooth.spline <- function(x, digits = getOption("digits"), ...)
+{
+    if(!is.null(cl <- x$call)) {
+	cat("Call:\n")
+	dput(cl, control=NULL)
+    }
+    ip <- x$iparms
+    cat("\nSmoothing Parameter  spar=", format(x$spar, digits=digits),
+        " lambda=", format(x$lambda, digits=digits),
+        if(ip["ispar"] != 1L) paste0("(", ip["iter"], " iterations)"))
+    cat("\n")
+    cat("Equivalent Degrees of Freedom (Df):", format(x$df,digits=digits))
+    cat("\n")
+    cat(sprintf("Penalized Criterion (%sRSS): %s\n",
+		if(x$no.weights) "" else "weighted ",
+		format(x$pen.crit, digits=digits)))
+    if(!is.na(cv <- x$cv))
+	cat(if(cv) "PRESS(l.o.o. CV): " else "GCV: ",
+            format(x$cv.crit, digits = digits), "\n", sep = "")
+    invisible(x)
+}
+
+## GNU's predict.smooth.spline exactly — the fit-object delegation
+## verbatim.
+predict.smooth.spline <- function(object, x, deriv = 0, ...)
+{
+    if(missing(x)) {
+        if(deriv == 0)
+            return(object[c("x", "y")])
+        else x <- object$x
+    }
+    fit <- object$fit
+    if(is.null(fit)) stop("not a valid \"smooth.spline\" object")
+    else predict(fit, x, deriv, ...)
+}
+
+## GNU's predict.smooth.spline.fit exactly as smspline.R arranges — the
+## bvalus interior with .Fortran substituted by .spline_eval, linear
+## extrapolation riding end slopes verbatim.
+predict.smooth.spline.fit <- function(object, x, deriv = 0, ...)
+{
+    if(missing(x))
+	x <- seq.int(from = object$min, to = object$min + object$range,
+                     length.out = length(object$coef) - 4L)
+    xs <- (x - object$min)/object$range
+    extrap.left <- xs < 0
+    extrap.right <- xs > 1
+    interp <- !(extrap <- extrap.left | extrap.right)
+    n <- sum(interp)
+    y <- xs
+    if(any(interp))
+	y[interp] <- .spline_eval(as.double(object$knot), as.double(object$coef),
+                                  as.double(xs[interp]), as.integer(deriv))
+    if(any(extrap)) {
+	xrange <- c(object$min, object$min + object$range)
+	if(deriv == 0) {
+	    end.object <- predict.smooth.spline.fit(object, xrange)$y
+	    end.slopes <- predict.smooth.spline.fit(object, xrange, 1)$y * object$range
+	    if(any(extrap.left))
+		y[extrap.left] <- end.object[1L] +
+		    end.slopes[1L] * (xs[extrap.left] - 0)
+	    if(any(extrap.right))
+		y[extrap.right] <- end.object[2L] +
+		    end.slopes[2L] * (xs[extrap.right] - 1)
+	} else if(deriv == 1) {
+	    end.slopes <- predict.smooth.spline.fit(object, xrange, 1)$y * object$range
+	    y[extrap.left] <- end.slopes[1L]
+	    y[extrap.right] <- end.slopes[2L]
+	}
+	else y[extrap] <- 0
+    }
+    if(deriv > 0)
+	y <- y/(object$range^deriv)
+    list(x = x, y = y)
+}
+
 
 # GNU's qqplot exactly — the sorted-quantile pairing exactly as the
 # arrangement arranges.

@@ -24,6 +24,8 @@ use r_core::object::RObject;
 pub mod linpack;
 pub mod qr;
 pub mod loglin;
+pub mod nlm;
+pub mod spline;
 pub mod loessf;
 
 fn is_density_name(which: u32) -> bool {

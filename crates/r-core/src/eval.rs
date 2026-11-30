@@ -502,6 +502,23 @@ pub fn apply_closure_public(
     apply_closure(heap, interner, formals, body, closure_env, args, caller_env, ValueId::NIL, ValueId::NIL)
 }
 
+/// The same application carrying the closure's own identity into the
+/// context frame exactly as GNU's closure application arranges — method
+/// dispatch reading sys.function/match.arg off the context requires it.
+#[allow(clippy::too_many_arguments)]
+pub fn apply_closure_with_id(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    formals: ValueId,
+    body: ValueId,
+    closure_env: ValueId,
+    args: ValueId,
+    caller_env: ValueId,
+    closure_id: ValueId,
+) -> EvalResult {
+    apply_closure(heap, interner, formals, body, closure_env, args, caller_env, ValueId::NIL, closure_id)
+}
+
 #[allow(clippy::too_many_arguments)] // algorithm-shaped signature exactly as the GNU/Fortran port arranges
 fn apply_closure(
     heap: &mut Heap,
