@@ -394,6 +394,122 @@ pub fn eval_matched_args(
     Ok(slots)
 }
 
+/// GNU primitive argument matching for implementations whose R-level
+/// signature ends in `...`: the exact, partial, and positional passes are
+/// identical to eval_matched_args, but arguments no formal consumes are
+/// evaluated once in supplied order and returned as the dots payload.
+/// Evaluation order remains matching order — exact matches first in formal
+/// order, then partial and positional matches, with dots forced last.
+pub fn eval_matched_args_dots(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+    names: &[&str],
+) -> Result<(Vec<Option<ValueId>>, Vec<(Option<String>, ValueId)>), RSignal> {
+    let mut slots: Vec<Option<ValueId>> = vec![None; names.len()];
+    // Collect (tag, value) pairs without evaluating — matching is
+    // structural exactly as GNU's argument resolution precedes forcing.
+    let mut items: Vec<(Option<String>, ValueId)> = Vec::new();
+    let mut cursor = args;
+    while let Some((car, cdr, tag)) = pairlist_parts(heap, cursor) {
+        let name = if tag == ValueId::NIL {
+            None
+        } else if let Some(RObject::Symbol { name, .. }) = heap.object(tag) {
+            Some(interner.symbol_name(*name).to_string())
+        } else {
+            None
+        };
+        items.push((name, car));
+        if cdr == ValueId::NIL {
+            break;
+        }
+        cursor = cdr;
+    }
+    // Exact-name pass first.
+    let mut used = vec![false; items.len()];
+    for (slot, param) in names.iter().enumerate() {
+        for (i, (tag, car)) in items.iter().enumerate() {
+            if used[i] {
+                continue;
+            }
+            if tag.as_deref() == Some(param) {
+                let value = eval(heap, interner, *car, caller_env)?;
+                slots[slot] = Some(force_if_promise(heap, interner, value)?);
+                used[i] = true;
+                break;
+            }
+        }
+    }
+    // Partial matching exactly as the strict matcher: a remaining tagged
+    // argument binds the unique open formal it prefixes; ambiguous or
+    // absent prefixes remain for the dots payload.
+    for (i, (tag, car)) in items.iter().enumerate() {
+        if used[i] {
+            continue;
+        }
+        let Some(prefix) = tag.as_deref() else { continue };
+        if prefix.is_empty() {
+            continue;
+        }
+        let candidates: Vec<usize> = names
+            .iter()
+            .enumerate()
+            .filter(|(slot, formal)| slots[*slot].is_none() && formal.starts_with(prefix))
+            .map(|(slot, _)| slot)
+            .collect();
+        if candidates.len() == 1 {
+            let slot = candidates[0];
+            let value = eval(heap, interner, *car, caller_env)?;
+            slots[slot] = Some(force_if_promise(heap, interner, value)?);
+            used[i] = true;
+        }
+    }
+    // Positional filling for the untagged remainder.
+    let mut next_slot = 0;
+    for (i, (tag, car)) in items.iter().enumerate() {
+        if used[i] || tag.is_some() {
+            continue;
+        }
+        while next_slot < names.len() && slots[next_slot].is_some() {
+            next_slot += 1;
+        }
+        if next_slot >= names.len() {
+            break;
+        }
+        let value = eval(heap, interner, *car, caller_env)?;
+        slots[next_slot] = Some(force_if_promise(heap, interner, value)?);
+        used[i] = true;
+    }
+    // A second exact actual for a fixed formal is GNU's multiple-match
+    // error even when `...` would otherwise absorb ordinary leftovers.
+    for (i, (tag, _)) in items.iter().enumerate() {
+        if used[i] {
+            continue;
+        }
+        if let Some(tag) = tag.as_deref()
+            && names.iter().any(|formal| *formal == tag)
+        {
+            return Err(RSignal::Error(EvalError::Condition(format!(
+                "formal argument \"{}\" matched by multiple actual arguments",
+                tag
+            ))));
+        }
+    }
+    // Everything unconsumed is dots: evaluate each expression exactly
+    // once, in supplied order, after every fixed-formal match has forced.
+    let mut leftovers = Vec::new();
+    for (i, (tag, car)) in items.iter().enumerate() {
+        if used[i] {
+            continue;
+        }
+        let value = eval(heap, interner, *car, caller_env)?;
+        let value = force_if_promise(heap, interner, value)?;
+        leftovers.push((tag.clone(), value));
+    }
+    Ok((slots, leftovers))
+}
+
 /// Numeric payload of a vector as reals — integer input widens exactly.
 pub fn numeric_vector(heap: &Heap, value: ValueId) -> Vec<f64> {
     match heap.object(value) {

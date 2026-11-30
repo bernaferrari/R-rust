@@ -77,6 +77,113 @@ pub fn real_obj(heap: &mut Heap, values: Vec<f64>) -> ValueId {
     heap.alloc(RObject::Real(values))
 }
 
+/// Allocate one pairlist cell tagged by name — the internal-composition
+/// form of writing `name = value` in user R code. The value is already
+/// evaluated; primitive argument matching self-evaluates it exactly as
+/// user-supplied constants do.
+fn tagged_cell(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    name: &str,
+    value: ValueId,
+    rest: ValueId,
+) -> ValueId {
+    let sym = interner.intern_symbol(name);
+    let tag = heap.alloc(RObject::Symbol {
+        name: sym,
+        value: ValueId::NIL,
+        internal: ValueId::NIL,
+    });
+    heap.alloc(RObject::Pairlist { car: value, cdr: rest, tag })
+}
+
+/// Build the argument chain for one internal graphics composition:
+/// positional leading values followed by the named graphical parameters.
+fn graphics_call_args(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    positional: &[ValueId],
+    named: &[(&str, ValueId)],
+) -> ValueId {
+    let mut chain = ValueId::NIL;
+    for (name, value) in named.iter().rev() {
+        chain = tagged_cell(heap, interner, name, *value, chain);
+    }
+    for value in positional.iter().rev() {
+        chain = heap.alloc(RObject::Pairlist {
+            car: *value,
+            cdr: chain,
+            tag: ValueId::NIL,
+        });
+    }
+    chain
+}
+
+/// First exactly named value in a dots payload — graphical parameters in
+/// dots do not partial-match, exactly as GNU's `...` pairlist carries them.
+fn dots_value(dots: &[(Option<String>, ValueId)], name: &str) -> Option<ValueId> {
+    for (tag, value) in dots {
+        if tag.as_deref() == Some(name) {
+            return Some(*value);
+        }
+    }
+    None
+}
+
+/// Collect the raw tagged call items without evaluation — the small slice
+/// of the argument matcher plot needs for deparse(substitute()) labels.
+fn raw_tagged_args(
+    heap: &Heap,
+    interner: &SymbolInterner,
+    args: ValueId,
+) -> Vec<(Option<String>, ValueId)> {
+    let mut items = Vec::new();
+    let mut cursor = args;
+    while let Some((car, cdr, tag)) = pairlist_parts(heap, cursor) {
+        let name = if tag == ValueId::NIL {
+            None
+        } else if let Some(RObject::Symbol { name, .. }) = heap.object(tag) {
+            Some(interner.symbol_name(*name).to_string())
+        } else {
+            None
+        };
+        items.push((name, car));
+        if cdr == ValueId::NIL {
+            break;
+        }
+        cursor = cdr;
+    }
+    items
+}
+
+/// Recover the raw expressions bound to plot's x and y arguments for the
+/// common exact/positional shapes. x and y are one-letter formals, so
+/// partial matching contributes nothing beyond the exact tags.
+fn raw_plot_xy_exprs(items: &[(Option<String>, ValueId)]) -> (Option<ValueId>, Option<ValueId>) {
+    let exact = |name: &str| -> Option<ValueId> {
+        items
+            .iter()
+            .find(|(tag, _)| tag.as_deref() == Some(name))
+            .map(|(_, expr)| *expr)
+    };
+    let untagged: Vec<ValueId> = items
+        .iter()
+        .filter(|(tag, _)| tag.is_none())
+        .map(|(_, expr)| *expr)
+        .collect();
+    let exact_x = exact("x");
+    let exact_y = exact("y");
+    let x = exact_x.or_else(|| untagged.first().copied());
+    let y = exact_y.or_else(|| {
+        if exact_x.is_some() {
+            untagged.first().copied()
+        } else {
+            untagged.get(1).copied()
+        }
+    });
+    (x, y)
+}
+
 /// par — GNU's graphics parameter machine: single string reads one value,
 /// character vector reads a named list, named arguments set and return the
 /// prior values invisibly, empty form lists everything, no.readonly drops
@@ -332,7 +439,13 @@ pub fn lines_primitive(
             "plot.new has not been called yet".to_string(),
         )));
     }
-    let slots = eval_matched_args(heap, interner, args, caller_env, &["x", "y", "col"])?;
+    let (slots, _dots) = eval_matched_args_dots(
+        heap,
+        interner,
+        args,
+        caller_env,
+        &["x", "y", "col", "lty", "lwd"],
+    )?;
     let xs = slots[0].and_then(|v| reals_of_value(heap, v).ok()).unwrap_or_default();
     let ys = slots[1].and_then(|v| reals_of_value(heap, v).ok()).unwrap_or_default();
     let count = xs.len().max(ys.len());
@@ -361,9 +474,11 @@ pub fn lines_primitive(
         }
     }
     if !commands.is_empty() {
+        let lwd = slots[4].and_then(|v| first_numeric(heap, v));
+        let lty = slots[3].and_then(|v| lty_of_value(heap, interner, v));
         let path = Path {
             commands,
-            stroke: par_stroke(heap, color),
+            stroke: stroke_with_line_style(heap, color, lwd, lty),
             anti_alias: true,
             ..Default::default()
         };
@@ -375,35 +490,72 @@ pub fn lines_primitive(
 /// Resolve one R color exactly as GNU's portable reach: palette
 /// indices (1-based), the common names, hex literals, transparent.
 /// NA and unknown colors yield None exactly as col2rgb's NA.
-/// Build the stroke GNU's lwd/lty cascade specifies exactly: lwd
-/// scales the base width, lty maps both its numeric and string forms
-/// onto GNU's dash intervals in units of the width — dashed 4,4,
-/// dotted 1,3, dotdash 1,3,4,4, longdash 7,3, twodash 2,2,6,2,
-/// blank suppressing stroke through transparency.
-pub fn par_stroke(heap: &Heap, color: r_graphics_engine::Color) -> r_graphics_engine::Stroke {
+fn first_numeric(heap: &Heap, value: ValueId) -> Option<f64> {
+    reals_of_value(heap, value).ok()?.first().copied()
+}
+
+fn canonical_lty(index: i32) -> &'static str {
+    match index {
+        0 => "blank",
+        2 => "dashed",
+        3 => "dotted",
+        4 => "dotdash",
+        5 => "longdash",
+        6 => "twodash",
+        _ => "solid",
+    }
+}
+
+/// Read a call-specific lty exactly as GNU's numeric/string surface:
+/// numbers select the six standard types, strings carry the type names
+/// (with numeric strings accepted for the same small lattice).
+fn lty_of_value(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> Option<String> {
+    if let Some(RObject::String(values)) = heap.object(value)
+        && let Some(first) = values.first()
+    {
+        let text = interner.string_text(*first).to_string();
+        return Some(match text.as_str() {
+            "0" => "blank".to_string(),
+            "1" => "solid".to_string(),
+            "2" => "dashed".to_string(),
+            "3" => "dotted".to_string(),
+            "4" => "dotdash".to_string(),
+            "5" => "longdash".to_string(),
+            "6" => "twodash".to_string(),
+            _ => text,
+        });
+    }
+    first_numeric(heap, value).map(|v| canonical_lty(v as i32).to_string())
+}
+
+/// Build a stroke with optional call-specific lwd/lty overriding the par
+/// cascade. The engine's Stroke is the render-state path for both width
+/// and dash pattern, so these are genuine rendering parameters rather
+/// than tolerated placeholders.
+fn stroke_with_line_style(
+    heap: &Heap,
+    color: r_graphics_engine::Color,
+    lwd_override: Option<f64>,
+    lty_override: Option<String>,
+) -> r_graphics_engine::Stroke {
     use r_graphics_engine::{Color, DashPattern, Stroke};
     const TRANSPARENT: Color = Color { r: 0, g: 0, b: 0, a: 0 };
-    let lwd = match heap.graphics.query("lwd") {
-        Some(r_core::graphics::layout::ParValue::Real(v)) if v.len() == 1 => v[0] as f32,
-        Some(r_core::graphics::layout::ParValue::Integer(v)) if v.len() == 1 => v[0] as f32,
+    let lwd = lwd_override.unwrap_or_else(|| match heap.graphics.query("lwd") {
+        Some(r_core::graphics::layout::ParValue::Real(v)) if v.len() == 1 => v[0],
+        Some(r_core::graphics::layout::ParValue::Integer(v)) if v.len() == 1 => v[0] as f64,
         _ => 1.0,
-    };
-    let width = lwd.max(0.0);
-    let lty_name = match heap.graphics.query("lty") {
+    });
+    let width = (lwd.max(0.0)) as f32;
+    let lty_name = lty_override.unwrap_or_else(|| match heap.graphics.query("lty") {
         Some(r_core::graphics::layout::ParValue::String(text)) => text,
         Some(r_core::graphics::layout::ParValue::Integer(v)) if !v.is_empty() => {
-            match v[0] {
-                0 => "blank".to_string(),
-                2 => "dashed".to_string(),
-                3 => "dotted".to_string(),
-                4 => "dotdash".to_string(),
-                5 => "longdash".to_string(),
-                6 => "twodash".to_string(),
-                _ => "solid".to_string(),
-            }
+            canonical_lty(v[0]).to_string()
+        }
+        Some(r_core::graphics::layout::ParValue::Real(v)) if !v.is_empty() => {
+            canonical_lty(v[0] as i32).to_string()
         }
         _ => "solid".to_string(),
-    };
+    });
     let intervals: Option<Vec<f32>> = match lty_name.as_str() {
         "dashed" => Some(vec![4.0 * width, 4.0 * width]),
         "dotted" => Some(vec![width, 3.0 * width]),
@@ -416,10 +568,20 @@ pub fn par_stroke(heap: &Heap, color: r_graphics_engine::Color) -> r_graphics_en
     let color = if lty_name == "blank" { TRANSPARENT } else { color };
     let mut stroke = Stroke::new(width.max(0.5), color);
     if lty_name != "solid" && lty_name != "blank"
-        && let Some(iv) = intervals {
-            stroke.dash_pattern = Some(DashPattern { intervals: iv, offset: 0.0 });
-        }
+        && let Some(iv) = intervals
+    {
+        stroke.dash_pattern = Some(DashPattern { intervals: iv, offset: 0.0 });
+    }
     stroke
+}
+
+/// Build the stroke GNU's lwd/lty cascade specifies exactly: lwd
+/// scales the base width, lty maps both its numeric and string forms
+/// onto GNU's dash intervals in units of the width — dashed 4,4,
+/// dotted 1,3, dotdash 1,3,4,4, longdash 7,3, twodash 2,2,6,2,
+/// blank suppressing stroke through transparency.
+pub fn par_stroke(heap: &Heap, color: r_graphics_engine::Color) -> r_graphics_engine::Stroke {
+    stroke_with_line_style(heap, color, None, None)
 }
 
 pub fn resolve_rcolor(
@@ -508,12 +670,12 @@ pub fn rect_primitive(
     // Positional order covers GNU's first four exactly; col/border are
     // effectively always named in practice — the density/angle/lty
     // slots of GNU's full signature remain unwired.
-    let slots = eval_matched_args(
+    let (slots, _dots) = eval_matched_args_dots(
         heap,
         interner,
         args,
         caller_env,
-        &["xleft", "ybottom", "xright", "ytop", "col", "border"],
+        &["xleft", "ybottom", "xright", "ytop", "col", "border", "lty", "lwd"],
     )?;
     let coord = |slot: usize| -> Vec<f64> {
         slots[slot]
@@ -528,6 +690,8 @@ pub fn rect_primitive(
         return Ok(ValueId::NIL);
     }
     let count = xl.len().max(yb.len()).max(xr.len()).max(yt.len());
+    let lwd = slots[7].and_then(|v| first_numeric(heap, v));
+    let lty = slots[6].and_then(|v| lty_of_value(heap, interner, v));
     for i in 0..count {
         let x0 = xl[i % xl.len()];
         let y0 = yb[i % yb.len()];
@@ -555,7 +719,7 @@ pub fn rect_primitive(
         };
         let path = Path {
             fill,
-            stroke: par_stroke(heap, border),
+            stroke: stroke_with_line_style(heap, border, lwd, lty.clone()),
             anti_alias: true,
             ..Path::rect(x, y, w, h)
         };
@@ -575,7 +739,7 @@ pub fn points_primitive(
     caller_env: ValueId,
 ) -> EvalResult {
     use r_graphics_engine::{Color, DrawOperation, Path, PathCommand, Stroke};
-    let slots = eval_matched_args(heap, interner, args, caller_env, &["x", "y", "pch", "col", "cex"])?;
+    let (slots, _dots) = eval_matched_args_dots(heap, interner, args, caller_env, &["x", "y", "pch", "col", "cex"])?;
     let xs = slots[0].and_then(|v| reals_of_value(heap, v).ok()).unwrap_or_default();
     let ys = slots[1].and_then(|v| reals_of_value(heap, v).ok()).unwrap_or_default();
     let count = xs.len().max(ys.len());
@@ -661,7 +825,7 @@ pub fn text_primitive(
     caller_env: ValueId,
 ) -> EvalResult {
     use r_graphics_engine::{Color, DrawOperation, PlotParameters, Point, TextAnchor};
-    let slots = eval_matched_args(
+    let (slots, _dots) = eval_matched_args_dots(
         heap,
         interner,
         args,
@@ -911,7 +1075,7 @@ pub fn axis_primitive(
     caller_env: ValueId,
 ) -> EvalResult {
     use r_graphics_engine::{Color, DrawOperation, Path, PathCommand, PlotParameters, Point, TextAnchor};
-    let slots = eval_matched_args(heap, interner, args, caller_env, &["side", "at", "labels"])?;
+    let (slots, _dots) = eval_matched_args_dots(heap, interner, args, caller_env, &["side", "at", "labels"])?;
     let side = slots[0]
         .and_then(|v| reals_of_value(heap, v).ok())
         .and_then(|v| v.first().copied())
@@ -1063,7 +1227,7 @@ pub fn box_primitive(
     caller_env: ValueId,
 ) -> EvalResult {
     use r_graphics_engine::{Color, DrawOperation, Path};
-    let _ = eval_matched_args(heap, interner, args, caller_env, &["which"])?;
+    let (_slots, _dots) = eval_matched_args_dots(heap, interner, args, caller_env, &["which"])?;
     let plot = heap.graphics.layout.regions().plot;
     let x = plot[0] as f32;
     let y = plot[1] as f32;
@@ -1088,7 +1252,7 @@ pub fn title_primitive(
     caller_env: ValueId,
 ) -> EvalResult {
     use r_graphics_engine::{Color, DrawOperation, PlotParameters, Point, TextAnchor};
-    let slots = eval_matched_args(heap, interner, args, caller_env, &["main", "sub", "xlab", "ylab"])?;
+    let (slots, _dots) = eval_matched_args_dots(heap, interner, args, caller_env, &["main", "sub", "xlab", "ylab"])?;
     // Extract every label upfront exactly as the other primitives
     // precompute — the emission loop holds no borrow across scene
     // mutation.
@@ -1158,7 +1322,7 @@ pub fn mtext_primitive(
     caller_env: ValueId,
 ) -> EvalResult {
     use r_graphics_engine::{Color, DrawOperation, PlotParameters, Point, TextAnchor};
-    let slots = eval_matched_args(heap, interner, args, caller_env,
+    let (slots, _dots) = eval_matched_args_dots(heap, interner, args, caller_env,
         &["text", "side", "line", "at", "adj", "padj", "cex", "col", "font"])?;
     let text = slots[0].and_then(|v| match heap.object(v) {
         Some(RObject::String(values)) => values.first().map(|s| interner.string_text(*s).to_string()),
@@ -1757,7 +1921,7 @@ pub fn arrows_primitive(
     caller_env: ValueId,
 ) -> EvalResult {
     use r_graphics_engine::{DrawOperation, PathCommand};
-    let slots = eval_matched_args(heap, interner, args, caller_env,
+    let (slots, _dots) = eval_matched_args_dots(heap, interner, args, caller_env,
         &["x0", "y0", "x1", "y1", "length", "angle", "code", "col", "lty", "lwd"])?;
     let reals_at = |index: usize| -> Vec<f64> {
         slots[index].and_then(|v| reals_of_value(heap, v).ok()).unwrap_or_default()
@@ -1801,9 +1965,11 @@ pub fn arrows_primitive(
         }
     }
     use r_graphics_engine::{Color, Path};
+    let lwd = slots[9].and_then(|v| first_numeric(heap, v));
+    let lty = slots[8].and_then(|v| lty_of_value(heap, interner, v));
     for (x0, y0, x1, y1) in segments {
         let col = slots[7].and_then(|v| resolve_rcolor(heap, interner, v, 0)).unwrap_or(Color::BLACK);
-        let stroke = par_stroke(heap, col);
+        let stroke = stroke_with_line_style(heap, col, lwd, lty.clone());
         let (dx0, dy0) = heap.graphics.user_to_device(x0, y0);
         let (dx1, dy1) = heap.graphics.user_to_device(x1, y1);
         heap.graphics.scene_mut().push(DrawOperation::Path(Path {
@@ -1835,7 +2001,7 @@ pub fn hist_primitive(
         Some(RObject::Pairlist { car, .. }) => *car,
         _ => ValueId::NIL,
     };
-    let slots = eval_matched_args(heap, interner, args, caller_env,
+    let (slots, _dots) = eval_matched_args_dots(heap, interner, args, caller_env,
         &["x", "breaks", "freq", "probability", "include.lowest", "right", "fuzz", "density",
           "angle", "col", "border", "main", "xlim", "ylim", "xlab", "ylab", "axes", "plot", "labels", "nclass"])?;
     let xname = if raw_first != ValueId::NIL {
@@ -2322,50 +2488,24 @@ pub fn curve_primitive(
         _ => ValueId::NIL,
     };
     // The expression itself must never evaluate in the caller
-    // environment — extract the remaining arguments manually with
-    // positional-then-named matching exactly as GNU's formals after
-    // expr.
-    let mut from_v: Option<ValueId> = None;
-    let mut to_v: Option<ValueId> = None;
-    let mut n_v: Option<ValueId> = None;
-    let mut xname_v: Option<ValueId> = None;
-    let mut add_v: Option<ValueId> = None;
-    let mut positional_index = 0usize;
-    {
-        let mut cursor = match heap.object(args) {
-            Some(RObject::Pairlist { cdr, .. }) => *cdr,
-            _ => ValueId::NIL,
-        };
-        while let Some((car, cdr, tag)) = pairlist_parts(heap, cursor) {
-            let tag_name = match heap.object(tag) {
-                Some(RObject::Symbol { name, .. }) => Some(interner.symbol_name(*name).to_string()),
-                _ => None,
-            };
-            let evaluated = eval(heap, interner, car, caller_env)?;
-            let evaluated = force_if_promise(heap, interner, evaluated)?;
-            match tag_name.as_deref() {
-                Some("from") => from_v = Some(evaluated),
-                Some("to") => to_v = Some(evaluated),
-                Some("n") => n_v = Some(evaluated),
-                Some("xname") => xname_v = Some(evaluated),
-                Some("add") => add_v = Some(evaluated),
-                _ => {
-                    match positional_index {
-                        0 => from_v = Some(evaluated),
-                        1 => to_v = Some(evaluated),
-                        2 => n_v = Some(evaluated),
-                        3 => add_v = Some(evaluated),
-                        _ => {}
-                    }
-                    positional_index += 1;
-                }
-            }
-            if cdr == ValueId::NIL {
-                break;
-            }
-            cursor = cdr;
-        }
-    }
+    // environment — match the remaining arguments against GNU's curve
+    // formals after expr, with graphical parameters tolerated in dots.
+    let tail_args = match heap.object(args) {
+        Some(RObject::Pairlist { cdr, .. }) => *cdr,
+        _ => ValueId::NIL,
+    };
+    let (curve_slots, curve_dots) = eval_matched_args_dots(
+        heap,
+        interner,
+        tail_args,
+        caller_env,
+        &["from", "to", "n", "add", "type", "xname", "xlab", "ylab", "log", "xlim"],
+    )?;
+    let from_v = curve_slots[0];
+    let to_v = curve_slots[1];
+    let n_v = curve_slots[2];
+    let add_v = curve_slots[3];
+    let xname_v = curve_slots[5];
     // GNU's addF <- identical(add, FALSE) inverted: NA is *not* FALSE,
     // so add = NA enters adding mode exactly as TRUE does — the
     // regression curve(cos, add = NA) encodes since R 2.14.0.
@@ -2458,16 +2598,19 @@ pub fn curve_primitive(
         plot_window_primitive(heap, interner, win_args, caller_env)?;
     }
     // lines(x, y) through the primitive — type l exactly as default.
+    // The line-specific graphical parameters in dots are genuine lines()
+    // arguments; the remaining dots (ann, panel.first, and friends) are
+    // tolerated until curve's full plot() composition exists.
     {
-        let cell = |v: ValueId, rest: ValueId, heap: &mut Heap| {
-            heap.alloc(RObject::Pairlist { car: v, cdr: rest, tag: ValueId::NIL })
-        };
         let xs_obj = heap.alloc(RObject::Real(xs.clone()));
         let ys_obj = heap.alloc(RObject::Real(ys.clone()));
-        let line_args = {
-            let yc = cell(ys_obj, ValueId::NIL, heap);
-            cell(xs_obj, yc, heap)
-        };
+        let mut named: Vec<(&str, ValueId)> = Vec::new();
+        for name in ["col", "lty", "lwd"] {
+            if let Some(value) = dots_value(&curve_dots, name) {
+                named.push((name, value));
+            }
+        }
+        let line_args = graphics_call_args(heap, interner, &[xs_obj, ys_obj], &named);
         let _ = lines_primitive(heap, interner, line_args, caller_env);
     }
     // Invisible list(x = x, y = y) exactly as GNU.
@@ -2493,7 +2636,7 @@ pub fn matplot_primitive(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    let slots = eval_matched_args(heap, interner, args, caller_env, &["x", "y", "type", "col"])?;
+    let (slots, _dots) = eval_matched_args_dots(heap, interner, args, caller_env, &["x", "y", "type", "col"])?;
     let input = slots[0].unwrap_or(ValueId::NIL);
     // Columns spread from the dim attribute exactly as GNU's matrix
     // handling; a bare vector is one column.
@@ -2587,12 +2730,22 @@ pub fn scene_to_svg(scene: &r_graphics_engine::Scene) -> String {
                     }
                 }
                 let fill = if path.fill.a == 0 { "none".to_string() } else { color_hex(&path.fill) };
+                let dash = path.stroke.dash_pattern.as_ref().map(|dash| {
+                    let intervals = dash
+                        .intervals
+                        .iter()
+                        .map(|interval| format!("{:.2}", interval))
+                        .collect::<Vec<_>>()
+                        .join(",");
+                    format!(" stroke-dasharray=\"{}\" stroke-dashoffset=\"{:.2}\"", intervals, dash.offset)
+                }).unwrap_or_default();
                 out.push_str(&format!(
-                    "<path d=\"{}\" fill=\"{}\" stroke=\"{}\" stroke-width=\"{:.2}\"/>\n",
+                    "<path d=\"{}\" fill=\"{}\" stroke=\"{}\" stroke-width=\"{:.2}\"{}/>\n",
                     d.trim(),
                     fill,
                     color_hex(&path.stroke.color),
-                    path.stroke.width
+                    path.stroke.width,
+                    dash
                 ));
             }
             DrawOperation::Text { text, position, .. } => {
@@ -2760,7 +2913,7 @@ pub fn pie_primitive(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    let slots = eval_matched_args(heap, interner, args, caller_env,
+    let (slots, _dots) = eval_matched_args_dots(heap, interner, args, caller_env,
         &["x", "labels", "edges", "radius", "clockwise", "init.angle", "density", "angle", "col", "border", "lty", "main"])?;
     let xs = reals_of_value(heap, slots[0].unwrap_or(ValueId::NIL)).map_err(RSignal::from)?;
     if xs.iter().any(|x| x.is_nan() || *x < 0.0) {
@@ -2846,7 +2999,7 @@ pub fn stripchart_primitive(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    let slots = eval_matched_args(heap, interner, args, caller_env,
+    let (slots, _dots) = eval_matched_args_dots(heap, interner, args, caller_env,
         &["x", "method", "jitter", "offset", "vertical", "group.names", "add", "at"])?;
     let input = slots[0].unwrap_or(ValueId::NIL);
     let groups: Vec<Vec<f64>> = match heap.object(input).cloned() {
@@ -2942,7 +3095,7 @@ pub fn dotchart_primitive(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    let slots = eval_matched_args(heap, interner, args, caller_env, &["x", "labels", "groups", "gcolor", "cex", "pch", "col"])?;
+    let (slots, _dots) = eval_matched_args_dots(heap, interner, args, caller_env, &["x", "labels", "groups", "gcolor", "cex", "pch", "col"])?;
     let xs = reals_of_value(heap, slots[0].unwrap_or(ValueId::NIL)).map_err(RSignal::from)?;
     let n = xs.len();
     let xmin = xs.iter().copied().filter(|x| x.is_finite()).fold(0.0f64, f64::min);
@@ -3286,7 +3439,7 @@ pub fn rug_primitive(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    let slots = eval_matched_args(heap, interner, args, caller_env, &["x", "ticksize", "side", "lwd", "col"])?;
+    let (slots, _dots) = eval_matched_args_dots(heap, interner, args, caller_env, &["x", "ticksize", "side", "lwd", "col"])?;
     let xs: Vec<f64> = reals_of_value(heap, slots[0].unwrap_or(ValueId::NIL))
         .map_err(RSignal::from)?
         .into_iter()
@@ -3571,7 +3724,7 @@ pub fn barplot_primitive(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    let slots = eval_matched_args(heap, interner, args, caller_env,
+    let (slots, _dots) = eval_matched_args_dots(heap, interner, args, caller_env,
         &["height", "width", "space", "names.arg", "legend.text", "beside", "horiz", "col", "border", "main", "xlab", "ylab", "plot", "offset"])?;
     let input = slots[0].unwrap_or(ValueId::NIL);
     // Shape detection: matrix spreads rows as series, vectors become
@@ -3740,7 +3893,7 @@ pub fn segments_primitive(
     caller_env: ValueId,
 ) -> EvalResult {
     use r_graphics_engine::{Color, DrawOperation, Path, PathCommand};
-    let slots = eval_matched_args(heap, interner, args, caller_env, &["x0", "y0", "x1", "y1", "col"])?;
+    let (slots, _dots) = eval_matched_args_dots(heap, interner, args, caller_env, &["x0", "y0", "x1", "y1", "col", "lty", "lwd"])?;
     let x0 = slots[0].and_then(|v| reals_of_value(heap, v).ok()).unwrap_or_default();
     let y0 = slots[1].and_then(|v| reals_of_value(heap, v).ok()).unwrap_or_default();
     let x1 = slots[2].and_then(|v| reals_of_value(heap, v).ok()).unwrap_or_default();
@@ -3749,6 +3902,8 @@ pub fn segments_primitive(
     if n == 0 {
         return Ok(ValueId::NIL);
     }
+    let lwd = slots[6].and_then(|v| first_numeric(heap, v));
+    let lty = slots[5].and_then(|v| lty_of_value(heap, interner, v));
     for i in 0..n {
         let (xa, ya, xb, yb) = (
             x0[i % x0.len()],
@@ -3764,13 +3919,13 @@ pub fn segments_primitive(
         let col = slots[4]
             .and_then(|v| resolve_rcolor(heap, interner, v, i))
             .unwrap_or(Color::BLACK);
-        let parstroke_2 = par_stroke(heap, col);
+        let stroke = stroke_with_line_style(heap, col, lwd, lty.clone());
         heap.graphics.scene_mut().push(DrawOperation::Path(Path {
             commands: vec![
                 PathCommand::MoveTo(dx0, dy0),
                 PathCommand::LineTo(dx1, dy1),
             ],
-            stroke: parstroke_2,
+            stroke,
             anti_alias: true,
             ..Default::default()
         }));
@@ -3788,7 +3943,7 @@ pub fn abline_primitive(
     caller_env: ValueId,
 ) -> EvalResult {
     use r_graphics_engine::{Color, DrawOperation, Path, PathCommand};
-    let slots = eval_matched_args(heap, interner, args, caller_env, &["a", "b", "h", "v", "col"])?;
+    let (slots, _dots) = eval_matched_args_dots(heap, interner, args, caller_env, &["a", "b", "h", "v", "col", "lty", "lwd"])?;
     let usr = match heap.graphics.query("usr") {
         Some(r_core::graphics::layout::ParValue::Real(u)) if u.len() == 4 => u,
         _ => vec![0.0, 1.0, 0.0, 1.0],
@@ -3825,19 +3980,21 @@ pub fn abline_primitive(
             spans.push((usr[0], y0, usr[1], y1));
         }
     }
+    let lwd = slots[6].and_then(|v| first_numeric(heap, v));
+    let lty = slots[5].and_then(|v| lty_of_value(heap, interner, v));
     for (i, (xa, ya, xb, yb)) in spans.iter().enumerate() {
         let (dx0, dy0) = heap.graphics.user_to_device(*xa, *ya);
         let (dx1, dy1) = heap.graphics.user_to_device(*xb, *yb);
         let col = slots[4]
             .and_then(|v| resolve_rcolor(heap, interner, v, i))
             .unwrap_or(Color::BLACK);
-        let parstroke_1 = par_stroke(heap, col);
+        let stroke = stroke_with_line_style(heap, col, lwd, lty.clone());
         heap.graphics.scene_mut().push(DrawOperation::Path(Path {
             commands: vec![
                 PathCommand::MoveTo(dx0, dy0),
                 PathCommand::LineTo(dx1, dy1),
             ],
-            stroke: parstroke_1,
+            stroke,
             anti_alias: true,
             ..Default::default()
         }));
@@ -3855,7 +4012,7 @@ pub fn polygon_primitive(
     caller_env: ValueId,
 ) -> EvalResult {
     use r_graphics_engine::{Color, DrawOperation, Path, PathCommand};
-    let slots = eval_matched_args(heap, interner, args, caller_env, &["x", "y", "col", "border"])?;
+    let (slots, _dots) = eval_matched_args_dots(heap, interner, args, caller_env, &["x", "y", "col", "border", "lty", "lwd"])?;
     let xs = slots[0].and_then(|v| reals_of_value(heap, v).ok()).unwrap_or_default();
     let ys = slots[1].and_then(|v| reals_of_value(heap, v).ok()).unwrap_or_default();
     let n = xs.len().min(ys.len());
@@ -3870,6 +4027,8 @@ pub fn polygon_primitive(
         Some(v) => resolve_rcolor(heap, interner, v, 0).unwrap_or(TRANSPARENT),
         None => Color::BLACK,
     };
+    let lwd = slots[5].and_then(|v| first_numeric(heap, v));
+    let lty = slots[4].and_then(|v| lty_of_value(heap, interner, v));
     // Split at NA exactly as lines does, closing each run.
     let mut run: Vec<(f32, f32)> = Vec::new();
     let emit_run = |heap: &mut Heap, run: &mut Vec<(f32, f32)>| {
@@ -3879,11 +4038,11 @@ pub fn polygon_primitive(
                 commands.push(PathCommand::LineTo(x, y));
             }
             commands.push(PathCommand::Close);
-            let parstroke_0 = par_stroke(heap, border);
+            let stroke = stroke_with_line_style(heap, border, lwd, lty.clone());
             heap.graphics.scene_mut().push(DrawOperation::Path(Path {
                 commands,
                 fill,
-                stroke: parstroke_0,
+                stroke,
                 anti_alias: true,
             }));
         }
@@ -3904,15 +4063,31 @@ pub fn polygon_primitive(
 
 /// plot(x, y) — GNU's high-level numeric scatter exactly as
 /// plot.default composes: data-range limits, a fresh frame, the
-/// window, points, both axes, and the box. Type "p" points exactly
-/// as the default; the remaining types compose in their own time.
+/// window, points/lines, both axes, the box, and the title layer.
+/// Graphical parameters arriving through dots forward to the same
+/// glyph primitives user code would call.
 pub fn plot_primitive(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    let slots = eval_matched_args(heap, interner, args, caller_env, &["x", "y", "type"])?;
+    let raw_items = raw_tagged_args(heap, interner, args);
+    let (raw_x, raw_y) = raw_plot_xy_exprs(&raw_items);
+    // plot.default's fixed formals up to the dots. The drawing
+    // parameters themselves (pch/col/cex/lty/lwd/bg/…) deliberately
+    // remain in the dots payload exactly as GNU routes them onward.
+    let (slots, dots) = eval_matched_args_dots(
+        heap,
+        interner,
+        args,
+        caller_env,
+        &[
+            "x", "y", "type", "xlim", "ylim", "log", "lim2", "main", "sub",
+            "xlab", "ylab", "ann", "axes", "frame.plot", "panel.first", "panel.last",
+            "asp", "xgap.axis", "ygap.axis",
+        ],
+    )?;
     let mut xs = slots[0].and_then(|v| reals_of_value(heap, v).ok()).unwrap_or_default();
     let mut ys = slots[1].and_then(|v| reals_of_value(heap, v).ok()).unwrap_or_default();
     let plot_type = match slots[2].and_then(|v| match heap.object(v) {
@@ -3924,7 +4099,8 @@ pub fn plot_primitive(
     };
     // plot(x) with a single vector plots against the index exactly as
     // GNU's xy.coords default.
-    if ys.is_empty() && !xs.is_empty() {
+    let single_vector = ys.is_empty() && !xs.is_empty();
+    if single_vector {
         ys = std::mem::take(&mut xs);
         xs = (1..=ys.len()).map(|i| i as f64).collect();
     }
@@ -3941,53 +4117,128 @@ pub fn plot_primitive(
     let xhi = pairs.iter().map(|p| p.0).fold(f64::NEG_INFINITY, f64::max);
     let ylo = pairs.iter().map(|p| p.1).fold(f64::INFINITY, f64::min);
     let yhi = pairs.iter().map(|p| p.1).fold(f64::NEG_INFINITY, f64::max);
+    // Explicit xlim/ylim override the data ranges exactly as they feed
+    // plot.window; malformed or NULL limits fall back to the data range.
+    let xlim_values = slots[3].and_then(|v| reals_of_value(heap, v).ok()).unwrap_or_default();
+    let ylim_values = slots[4].and_then(|v| reals_of_value(heap, v).ok()).unwrap_or_default();
+    let (xlo, xhi) = if xlim_values.len() >= 2 {
+        (xlim_values[0], xlim_values[1])
+    } else {
+        (xlo, xhi)
+    };
+    let (ylo, yhi) = if ylim_values.len() >= 2 {
+        (ylim_values[0], ylim_values[1])
+    } else {
+        (ylo, yhi)
+    };
+    let ann = slots[11].map(|v| logical_scalar(heap, v)).unwrap_or(true);
+    let axes = slots[12].map(|v| logical_scalar(heap, v)).unwrap_or(true);
+    let frame_plot = slots[13].map(|v| logical_scalar(heap, v)).unwrap_or(axes);
     // Compose through the primitives exactly as user code would —
     // construct each call's evaluated arguments directly.
     let xlim = heap.alloc(RObject::Real(vec![xlo, xhi]));
     let ylim = heap.alloc(RObject::Real(vec![ylo, yhi]));
     let xv = heap.alloc(RObject::Real(pairs.iter().map(|p| p.0).collect::<Vec<_>>()));
     let yv = heap.alloc(RObject::Real(pairs.iter().map(|p| p.1).collect::<Vec<_>>()));
-    let cell = |v: ValueId, rest: ValueId, heap: &mut Heap| {
-        heap.alloc(RObject::Pairlist { car: v, cdr: rest, tag: ValueId::NIL })
-    };
     // plot.new()
     plot_new_primitive(heap, interner, ValueId::NIL, caller_env)?;
     // plot.window(xlim, ylim)
-    let win_args = {
-        let second = cell(ylim, ValueId::NIL, heap);
-        cell(xlim, second, heap)
-    };
+    let win_args = graphics_call_args(heap, interner, &[xlim, ylim], &[]);
     plot_window_primitive(heap, interner, win_args, caller_env)?;
-    // The glyph layer exactly as type selects: points, lines, both,
-    // overplotted, or nothing — "n" still draws axes and the frame.
-    let xy_args = {
-        let second = cell(yv, ValueId::NIL, heap);
-        cell(xv, second, heap)
-    };
+    // The glyph layer exactly as type selects. pch/col/cex ride into
+    // points and lty/lwd/col into lines exactly as plot.xy consumes
+    // them; every other dots entry is accepted and left for the
+    // primitive that eventually grows that parameter.
+    let mut point_named: Vec<(&str, ValueId)> = Vec::new();
+    for name in ["pch", "col", "cex"] {
+        if let Some(value) = dots_value(&dots, name) {
+            point_named.push((name, value));
+        }
+    }
+    let mut line_named: Vec<(&str, ValueId)> = Vec::new();
+    for name in ["lty", "lwd", "col"] {
+        if let Some(value) = dots_value(&dots, name) {
+            line_named.push((name, value));
+        }
+    }
     match plot_type.as_str() {
         "l" => {
+            let xy_args = graphics_call_args(heap, interner, &[xv, yv], &line_named);
             lines_primitive(heap, interner, xy_args, caller_env)?;
         }
         "b" | "o" => {
-            lines_primitive(heap, interner, xy_args, caller_env)?;
-            let second = cell(yv, ValueId::NIL, heap);
-            let again = cell(xv, second, heap);
-            points_primitive(heap, interner, again, caller_env)?;
+            let line_args = graphics_call_args(heap, interner, &[xv, yv], &line_named);
+            lines_primitive(heap, interner, line_args, caller_env)?;
+            let point_args = graphics_call_args(heap, interner, &[xv, yv], &point_named);
+            points_primitive(heap, interner, point_args, caller_env)?;
         }
         "n" => {}
         _ => {
+            let xy_args = graphics_call_args(heap, interner, &[xv, yv], &point_named);
             points_primitive(heap, interner, xy_args, caller_env)?;
         }
     }
-    // axis(1); axis(2)
-    let one = heap.alloc(RObject::Real(vec![1.0]));
-    let two = heap.alloc(RObject::Real(vec![2.0]));
-    let a1 = cell(one, ValueId::NIL, heap);
-    axis_primitive(heap, interner, a1, caller_env)?;
-    let a2 = cell(two, ValueId::NIL, heap);
-    axis_primitive(heap, interner, a2, caller_env)?;
-    // box()
-    box_primitive(heap, interner, ValueId::NIL, caller_env)?;
+    // axis(1); axis(2), then the plot box. GNU's local wrappers strip
+    // the glyph parameters before these calls, so no dots forward here.
+    if axes {
+        let one = heap.alloc(RObject::Real(vec![1.0]));
+        let two = heap.alloc(RObject::Real(vec![2.0]));
+        let a1 = graphics_call_args(heap, interner, &[one], &[]);
+        axis_primitive(heap, interner, a1, caller_env)?;
+        let a2 = graphics_call_args(heap, interner, &[two], &[]);
+        axis_primitive(heap, interner, a2, caller_env)?;
+    }
+    if frame_plot {
+        box_primitive(heap, interner, ValueId::NIL, caller_env)?;
+    }
+    // title(main, sub, xlab, ylab) after the axes and box exactly as
+    // plot.default. Missing axis labels take xy.coords' simple defaults:
+    // the deparsed input expressions, or Index/deparsed-x for plot(x).
+    if ann {
+        let x_default = if single_vector {
+            "Index".to_string()
+        } else {
+            raw_x
+                .map(|expr| r_core::print::deparse(heap, interner, expr))
+                .unwrap_or_else(|| "x".to_string())
+        };
+        let y_default = if single_vector {
+            raw_x
+                .map(|expr| r_core::print::deparse(heap, interner, expr))
+                .unwrap_or_else(|| "x".to_string())
+        } else {
+            raw_y
+                .map(|expr| r_core::print::deparse(heap, interner, expr))
+                .unwrap_or_else(|| "y".to_string())
+        };
+        let xlab_value = match slots[9] {
+            Some(value) if value != ValueId::NIL => value,
+            _ => {
+                let text = interner.intern_string(&x_default);
+                heap.alloc(RObject::String(vec![text]))
+            }
+        };
+        let ylab_value = match slots[10] {
+            Some(value) if value != ValueId::NIL => value,
+            _ => {
+                let text = interner.intern_string(&y_default);
+                heap.alloc(RObject::String(vec![text]))
+            }
+        };
+        let mut title_named: Vec<(&str, ValueId)> = vec![("xlab", xlab_value), ("ylab", ylab_value)];
+        if let Some(main) = slots[7]
+            && main != ValueId::NIL
+        {
+            title_named.push(("main", main));
+        }
+        if let Some(sub) = slots[8]
+            && sub != ValueId::NIL
+        {
+            title_named.push(("sub", sub));
+        }
+        let title_args = graphics_call_args(heap, interner, &[], &title_named);
+        title_primitive(heap, interner, title_args, caller_env)?;
+    }
     Ok(ValueId::NIL)
 }
 
