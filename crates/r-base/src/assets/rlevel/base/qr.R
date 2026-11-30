@@ -82,7 +82,7 @@ qr.resid <- function(qr, y) {
     if (NROW(y) != nrow(qr$qr))
         stop("'qr' and 'y' must have the same number of rows")
     qty <- qr.qty(qr, y)
-    if (is.matrix(qty)) qty[, seq_len(k)] <- 0 else qty[seq_len(k)] <- 0
+    if (is.matrix(qty)) qty[seq_len(k), ] <- 0 else qty[seq_len(k)] <- 0
     qr.qy(qr, qty)
 }
 
@@ -98,7 +98,7 @@ qr.fitted <- function(qr, y, k = qr$rank) {
     n <- nrow(qr$qr)
     if (k < n) {
         rest <- (k + 1):n
-        if (is.matrix(qty)) qty[, rest] <- 0 else qty[rest] <- 0
+        if (is.matrix(qty)) qty[rest, ] <- 0 else qty[rest] <- 0
     }
     qr.qy(qr, qty)
 }
