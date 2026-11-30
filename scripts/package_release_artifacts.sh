@@ -63,7 +63,7 @@ HOST_TARGET_DIR="$OUTPUT_ROOT/.host-bindgen-target-$version"
 rm -rf "$BUNDLE_DIR"
 rm -rf "$HOST_TARGET_DIR"
 mkdir -p \
-    "$BUNDLE_DIR/docs" \
+    "$BUNDLE_DIR/docs/licenses" \
     "$BUNDLE_DIR/oracle" \
     "$BUNDLE_DIR/bindings" \
     "$BUNDLE_DIR/android/jniLibs/arm64-v8a" \
@@ -94,6 +94,9 @@ cp -f \
     docs/upstream-port-map.md \
     docs/upstream-port-map.tsv \
     "$BUNDLE_DIR/docs/"
+cp -f \
+    crates/r-graphics-engine/assets/DejaVu-LICENSE.txt \
+    "$BUNDLE_DIR/docs/licenses/"
 
 {
     echo "rport $version"
@@ -119,6 +122,7 @@ if [[ "$CHECK" -eq 1 ]]; then
         "$BUNDLE_DIR/LICENSE"
         "$BUNDLE_DIR/COPYING"
         "$BUNDLE_DIR/docs/license-provenance.md"
+        "$BUNDLE_DIR/docs/licenses/DejaVu-LICENSE.txt"
         "$BUNDLE_DIR/oracle/r-oracle.json"
         "$BUNDLE_DIR/docs/release-packaging.md"
         "$BUNDLE_DIR/docs/upstream-port-map.tsv"

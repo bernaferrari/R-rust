@@ -29,6 +29,7 @@ reviews remain available in Git history.
 - [Runtime checkpoints and comparisons](runtime-checkpoints.md)
 - [Platform release matrix](platform-release-matrix.md)
 - [Artifact packaging](release-packaging.md)
+- [License and provenance](license-provenance.md)
 - [Upstream source map](upstream-port-map.md)
 
 The `.tsv` inventories beside these documents are inputs to automated checks.

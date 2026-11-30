@@ -1,25 +1,53 @@
 # Adversarial Safety Checks
 
-The pre-split adversarial parser/evaluator harness is currently retired. Its
-implementation lived in the deleted monolithic `rmath` crate, and the checked-in
-`scripts/adversarial_safety_checks.sh` wrapper still invokes that removed package.
-Running the wrapper today therefore does not validate the current workspace.
+`scripts/adversarial_safety_checks.sh` runs the deterministic adversarial gate
+against the post-split crates. The script materializes a small consumer crate
+under `target/adversarial-safety-harness` and tests `r-core` parsing plus the
+`r-runtime::embed::PureSession` public embedding boundary. Errors are expected;
+a Rust panic escaping any tested entry point is a failure.
 
-No migrated adversarial corpus exists in `r-core`, `r-base`, or `r-runtime` yet.
-Do not treat the old documentation or the presence of the shell wrapper as
-coverage evidence. Reintroducing the harness requires porting the deterministic
-cases to the post-split crates and repairing the script in the same change.
+Short/default mode:
 
-The historical coverage shape was:
+```bash
+scripts/adversarial_safety_checks.sh --check
+```
 
-- parser inputs generated from R syntax punctuation, quotes, comments, and
-  malformed delimiters had to return `Ok`/`Err`, not panic
-- NAMESPACE directive parsing covered comments, strings, nested calls, malformed
-  calls, `export`, `exportPattern`, `import`, `importFrom`, `S3method`, and
-  `useDynLib`
-- selected evaluator and subset errors had to stay contained as R errors
-- owned `RValue` conversion for generated numeric and string vectors had to keep
-  length and type shape
+Longer deterministic mode:
 
-That list is retained only as the acceptance shape for a future migration, not
-as a claim about current executable coverage.
+```bash
+scripts/adversarial_safety_checks.sh --long
+```
+
+Custom iteration count:
+
+```bash
+scripts/adversarial_safety_checks.sh --iterations 10000
+```
+
+Coverage today:
+
+- `r-core` parser inputs generated from R syntax punctuation, quotes, comments,
+  malformed delimiters, and namespace-directive-shaped text must return
+  `Ok`/`Err`, not panic.
+- Selected `PureSession` evaluator and subset errors must stay contained as R
+  errors.
+- Generated token scripts crossing the embedding boundary must return normally;
+  cooperative time limits bound inputs that express unbounded loops.
+- Owned `RValue` conversion for generated numeric and string vectors must keep
+  length and type shape.
+- Generated handle lifecycles must not panic; removed handles must go stale and
+  handles must not cross sessions.
+- A resource-limited `while (TRUE)` evaluation must terminate with the
+  runtime's time-limit error rather than escaping as a panic.
+
+The generator is deterministic and uses `RPORT_ADVERSARIAL_ITERS` to scale work.
+It requires no network, emulator, or corpus download.
+
+## Retired monolith coverage
+
+The pre-split harness also tested a hand-written Rust NAMESPACE directive
+parser. That implementation did not survive the monolith split as a separately
+testable Rust API, so directive extraction semantics are not claimed here. The
+current harness includes malformed directive-shaped source in parser robustness
+coverage only; re-adding directive-extraction coverage requires a real successor
+implementation rather than a vacuous test target.
