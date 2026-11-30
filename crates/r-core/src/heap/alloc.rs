@@ -9,6 +9,14 @@ impl Heap {
         self.allocations_since_gc += 1;
         self.payload_bytes += payload_estimate(&body);
         self.peak_payload_bytes = self.peak_payload_bytes.max(self.payload_bytes);
+        // Weakref allocation is registration exactly as GNU's NewWeakRef:
+        // a live key enters the heap-owned ordering table before the object
+        // can be exposed to user code. NIL-key references are unregistered
+        // serialization shells, exactly as GNU's load path arranges.
+        let registers_weakref = matches!(
+            &body,
+            RObject::WeakRef { key, .. } if *key != ValueId::NIL
+        );
         // Admission accounting — the cap crossing sticks because the
         // allocation genuinely happened over budget; boundary collection
         // can reclaim the object afterward without erasing that fact.
@@ -20,7 +28,7 @@ impl Heap {
             && self.live_count + 1 > cap {
                 self.node_cap_tripped = true;
             }
-        match self.free_head {
+        let id = match self.free_head {
             Some(free_index) => {
                 let slot_entry = &mut self.slots[free_index as usize];
                 let (generation, next_free) = match slot_entry {
@@ -49,7 +57,11 @@ impl Heap {
                 self.peak_live_count = self.peak_live_count.max(self.live_count);
                 ValueId::new(slot_index, generation)
             }
+        };
+        if registers_weakref {
+            self.register_weakref(id);
         }
+        id
     }
 
     /// True when the handle currently addresses a live object.

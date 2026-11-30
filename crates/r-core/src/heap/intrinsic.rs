@@ -32,6 +32,20 @@ impl Heap {
             out.push(id);
         }
         out.extend(self.package_registry.values().copied());
+        // Registered weakrefs are intrinsic roots exactly as GNU's global
+        // weakref chain: registration, not ordinary object reachability,
+        // keeps the weakref node alive until its key dies and its finalizer
+        // obligation is discharged. Pending drains also keep the key alive —
+        // GNU protects it while the finalizer is invoked, so collection must
+        // not reuse the slot underneath the queued call.
+        out.extend(self.registered_weakref_ids());
+        for (weakref, finalizer) in &self.pending_finalizers {
+            out.push(*weakref);
+            out.push(*finalizer);
+            if let Some(crate::object::RObject::WeakRef { key, .. }) = self.object(*weakref) {
+                out.push(*key);
+            }
+        }
         out.push(self.error_call);
         out.push(self.primitive_call);
         out.push(self.warning_call_override);

@@ -32,6 +32,15 @@ impl std::fmt::Display for SessionError {
     }
 }
 
+/// The nonfatal diagnostics one boundary finalizer drain produced. Output
+/// written by the finalizers themselves stays in the heap output buffer;
+/// these are the channels GNU separates from user output.
+#[derive(Default)]
+struct FinalizerDrain {
+    errors: Vec<String>,
+    warnings: Option<String>,
+}
+
 /// The new-world interpreter session — the unit of runtime embedding the
 /// host facade migrates onto.
 pub struct Session {
@@ -124,29 +133,6 @@ impl Session {
             let outcome = r_core::gc::collect(&mut self.heap, &roots);
             self.heap.pending_finalizers.extend(outcome.pending_finalizers);
         }
-        // Weak-reference finalizers run at this opportune point exactly as
-        // GNU's finalizer discipline — never inside the collector itself,
-        // so the queue mid-evaluation rounds filled drains here. Errors
-        // are swallowed exactly as finalizer machinery arranges: a dying
-        // object's cleanup must never take the statement down with it.
-        let queued = std::mem::take(&mut self.heap.pending_finalizers);
-        for (_weakref, finalizer) in queued {
-            let closure = match self.heap.object(finalizer) {
-                Some(r_core::object::RObject::Closure { formals, body, env }) => {
-                    (*formals, *body, *env)
-                }
-                _ => continue,
-            };
-            let _ = r_core::eval::apply_closure_public(
-                &mut self.heap,
-                &mut self.interner,
-                closure.0,
-                closure.1,
-                closure.2,
-                ValueId::NIL,
-                self.global_env,
-            );
-        }
         if memory_tripped {
             return Err("memory limit exceeded".to_string());
         }
@@ -154,6 +140,129 @@ impl Session {
             return Err("arena node limit exceeded".to_string());
         }
         Ok(())
+    }
+
+    /// Drain the heap-owned finalizer queue at a statement boundary. The
+    /// collector only discovers and queues these entries; user code runs
+    /// here, never inside mark/sweep. Every queued closure and key is
+    /// rooted for the whole drain so a collection triggered by an earlier
+    /// finalizer cannot sweep a later finalizer's argument. Weakref fields
+    /// are cleared before invocation exactly as GNU arranges, making the
+    /// exactly-once guarantee independent of errors or resurrection.
+    fn drain_pending_finalizers(&mut self) -> FinalizerDrain {
+        if self.heap.pending_finalizers.is_empty() {
+            return FinalizerDrain::default();
+        }
+        let queued = std::mem::take(&mut self.heap.pending_finalizers);
+        let mut records = Vec::new();
+        for (weakref, finalizer) in queued {
+            let key = match self.heap.object(weakref) {
+                Some(r_core::object::RObject::WeakRef { key, .. }) => *key,
+                _ => ValueId::NIL,
+            };
+            // Snapshot and disarm every queued weakref before the first
+            // invocation. Otherwise an allocating finalizer could collect
+            // mid-drain, rediscover a later dead key, and queue a duplicate
+            // while that entry is still only a Rust local here.
+            if let Some(r_core::object::RObject::WeakRef {
+                key: weakref_key,
+                value,
+                finalizer: weakref_finalizer,
+                ..
+            }) = self.heap.object_mut(weakref)
+            {
+                *weakref_key = ValueId::NIL;
+                *value = ValueId::NIL;
+                *weakref_finalizer = ValueId::NIL;
+            }
+            self.heap.release_weakref_registration(weakref);
+            records.push((weakref, finalizer, key));
+        }
+
+        let drain_roots = self.heap.eval_roots.frame();
+        for (weakref, finalizer, key) in &records {
+            drain_roots.protect(*weakref);
+            drain_roots.protect(*finalizer);
+            drain_roots.protect(*key);
+        }
+
+        let mut errors = Vec::new();
+        for (_weakref, finalizer, key) in records {
+            let closure = match self.heap.object(finalizer) {
+                Some(r_core::object::RObject::Closure { formals, body, env }) => {
+                    (*formals, *body, *env)
+                }
+                _ => continue,
+            };
+            // GNU invokes the finalizer as `f(key)` in the global
+            // environment. The pairlist carries the key as an unevaluated
+            // argument expression; environments self-evaluate, so ordinary
+            // promise discipline passes the object itself without a second
+            // evaluation channel.
+            let args = self.heap.alloc(r_core::object::RObject::Pairlist {
+                car: key,
+                cdr: ValueId::NIL,
+                tag: ValueId::NIL,
+            });
+            drain_roots.protect(args);
+            if let Err(signal) = r_core::eval::apply_closure_public(
+                &mut self.heap,
+                &mut self.interner,
+                closure.0,
+                closure.1,
+                closure.2,
+                args,
+                self.global_env,
+            ) {
+                // GNU isolates finalizers in their own top-level context:
+                // the diagnostic is emitted, the failing finalizer does
+                // not abort the originating statement, and later finalizers
+                // still run. The pure session records the contained error
+                // for the caller's nonfatal diagnostic channel.
+                errors.push(render_eval_error(&signal));
+            }
+        }
+        drop(drain_roots);
+
+        let warnings = if self.heap.pending_warnings.is_empty() {
+            None
+        } else {
+            let pending = std::mem::take(&mut self.heap.pending_warnings);
+            Some(format_warning_block(&pending))
+        };
+        FinalizerDrain { errors, warnings }
+    }
+
+    /// Drain finalizers into the merged output contract used by eval_script
+    /// and eval_value. Nonfatal finalizer errors precede the grouped
+    /// finalizer warnings, matching GNU's observed stderr ordering.
+    fn drain_finalizers_into_output(&mut self) {
+        let drain = self.drain_pending_finalizers();
+        for error in drain.errors {
+            self.heap.output.push_str(&format!("Error in finalizer: {error}\n"));
+        }
+        if let Some(warnings) = drain.warnings {
+            self.heap.output.push_str(&warnings);
+        }
+    }
+
+    /// Drain finalizers into the comprehensive stream contract. Finalizer
+    /// stdout remains stdout; contained errors and warnings are nonfatal
+    /// stderr diagnostics rather than evaluation failure.
+    fn drain_finalizers_into_full(&mut self, full: &mut FullEval) {
+        let drain = self.drain_pending_finalizers();
+        let chunk = std::mem::take(&mut self.heap.output);
+        full.stdout.push_str(&chunk);
+        full.output.push_str(&chunk);
+        for error in drain.errors {
+            let line = format!("Error in finalizer: {error}\n");
+            full.stderr.push_str(&line);
+            full.output.push_str(&line);
+        }
+        if let Some(warnings) = drain.warnings {
+            full.stderr.push_str(&warnings);
+            full.output.push_str(&warnings);
+        }
     }
 
     /// evaluate in order against the shared global environment, visible
@@ -183,12 +292,16 @@ impl Session {
                 Err(signal) => {
                     // The error path still collects — reclaiming the
                     // unwound garbage is what lets the next expression
-                    // admit again after a budget failure.
+                    // admit again after a budget failure. Finalizer cleanup
+                    // is contained exactly as on the success path and never
+                    // replaces the statement's own error.
                     let _ = self.boundary_maintenance(ValueId::NIL, expressions);
+                    self.drain_finalizers_into_output();
                     return Err(SessionError::Eval(signal));
                 }
             };
             if let Err(text) = self.boundary_maintenance(value, expressions) {
+                self.drain_finalizers_into_output();
                 return Err(SessionError::Eval(RSignal::from(EvalError::Condition(text))));
             }
             // Primitive writes (cat/print/writeLines) and auto-printed
@@ -234,6 +347,12 @@ impl Session {
                     }
                 }
             }
+            // Finalizers are boundary cleanup after the statement's own
+            // value printing and warning flush, so their output never
+            // interleaves backwards into effects the statement already
+            // completed. Any warnings or contained errors they produce are
+            // drained inside this helper rather than left for a later task.
+            self.drain_finalizers_into_output();
         }
         Ok(std::mem::take(&mut self.heap.output))
     }
@@ -255,11 +374,19 @@ impl Session {
         }
         let mut last = ValueId::NIL;
         for expr in &expressions {
-            last = eval(&mut self.heap, &mut self.interner, *expr, self.global_env)
-                .map_err(SessionError::Eval)?;
+            last = match eval(&mut self.heap, &mut self.interner, *expr, self.global_env) {
+                Ok(value) => value,
+                Err(signal) => {
+                    let _ = self.boundary_maintenance(ValueId::NIL, &expressions);
+                    self.drain_finalizers_into_output();
+                    return Err(SessionError::Eval(signal));
+                }
+            };
             if let Err(text) = self.boundary_maintenance(last, &expressions) {
+                self.drain_finalizers_into_output();
                 return Err(SessionError::Eval(RSignal::from(EvalError::Condition(text))));
             }
+            self.drain_finalizers_into_output();
         }
         Ok(last)
     }
@@ -313,6 +440,7 @@ impl Session {
                         let chunk = std::mem::take(&mut self.heap.output);
                         full.stdout.push_str(&chunk);
                         full.output.push_str(&chunk);
+                        self.drain_finalizers_into_full(&mut full);
                         let line = format!("Error: {text}\n");
                         full.stderr.push_str(&line);
                         full.output.push_str(&line);
@@ -332,26 +460,15 @@ impl Session {
                     full.output.push_str(&chunk);
                     if !self.heap.pending_warnings.is_empty() {
                         let pending = std::mem::take(&mut self.heap.pending_warnings);
-                        let mut block = String::new();
-                        if pending.len() == 1 {
-                            block.push_str("Warning message:\n");
-                            match &pending[0].1 {
-                                Some(call) => block.push_str(&format!("In {} : {}", call, pending[0].0)),
-                                None => block.push_str(&pending[0].0),
-                            }
-                            block.push('\n');
-                        } else {
-                            block.push_str("Warning messages:\n");
-                            for (i, (text, call)) in pending.iter().enumerate() {
-                                match call {
-                                    Some(c) => block.push_str(&format!("{}: In {} : {}\n", i + 1, c, text)),
-                                    None => block.push_str(&format!("{}: {}\n", i + 1, text)),
-                                }
-                            }
-                        }
+                        let block = format_warning_block(&pending);
                         full.stderr.push_str(&block);
                         full.output.push_str(&block);
                     }
+                    // The statement's output and deferred-warning task are
+                    // complete before finalizer cleanup runs. Its stdout and
+                    // nonfatal diagnostics join the streams after those
+                    // effects rather than rewriting their ordering.
+                    self.drain_finalizers_into_full(&mut full);
                     full.value = Some(value);
                     full.visible = self.heap.visible;
                 }
@@ -362,6 +479,7 @@ impl Session {
                     let chunk = std::mem::take(&mut self.heap.output);
                     full.stdout.push_str(&chunk);
                     full.output.push_str(&chunk);
+                    self.drain_finalizers_into_full(&mut full);
                     let text = render_eval_error(&signal);
                     let line = format!("Error: {text}\n");
                     full.stderr.push_str(&line);
@@ -402,6 +520,29 @@ pub struct FullEval {
     pub visible: bool,
     /// GNU-rendered error text when evaluation aborted.
     pub error: Option<String>,
+}
+
+/// GNU's end-of-task warning block exactly as the session renderers shape
+/// it — singular and plural headers with optional call attribution.
+fn format_warning_block(pending: &[(String, Option<String>)]) -> String {
+    let mut block = String::new();
+    if pending.len() == 1 {
+        block.push_str("Warning message:\n");
+        match &pending[0].1 {
+            Some(call) => block.push_str(&format!("In {} : {}", call, pending[0].0)),
+            None => block.push_str(&pending[0].0),
+        }
+        block.push('\n');
+    } else {
+        block.push_str("Warning messages:\n");
+        for (i, (text, call)) in pending.iter().enumerate() {
+            match call {
+                Some(c) => block.push_str(&format!("{}: In {} : {}\n", i + 1, c, text)),
+                None => block.push_str(&format!("{}: {}\n", i + 1, text)),
+            }
+        }
+    }
+    block
 }
 
 /// GNU's error text for one evaluation failure — the message body without
@@ -1533,4 +1674,87 @@ stopifnot(identical(err, "caught"))
             .expect("optimizer arima admission regression");
     }
 
+    /// Install the named closure as a weakref finalizer over a fresh dead
+    /// key, run one collection, and append the outcome exactly as the
+    /// loop/statement safepoints do. This is the Rust-level construction
+    /// surface used until reg.finalizer itself lands in the primitive table.
+    fn queue_dead_key_finalizer(session: &mut Session, finalizer_name: &str) -> (r_core::ValueId, r_core::ValueId) {
+        let sym = session.interner.intern_symbol(finalizer_name);
+        let finalizer = r_core::env::lookup(&session.heap, session.global_env, sym)
+            .expect("finalizer binding")
+            .1
+            .value;
+        let key = r_core::env::new_environment(&mut session.heap, session.global_env);
+        let weakref = session.heap.alloc(r_core::object::RObject::WeakRef {
+            key,
+            value: r_core::ValueId::NIL,
+            finalizer,
+            on_exit: false,
+        });
+        let stack = r_core::roots::RootStack::new();
+        let table = r_core::roots::RootTable::new();
+        let outcome = r_core::gc::collect(&mut session.heap, &r_core::gc::RootSet {
+            stack: &stack,
+            table: &table,
+            extra: &[],
+        });
+        assert_eq!(outcome.pending_finalizers, vec![(weakref, finalizer)]);
+        session.heap.pending_finalizers.extend(outcome.pending_finalizers);
+        (weakref, key)
+    }
+
+    #[test]
+    fn finalizer_runs_after_statement_effects_with_key_argument() {
+        let mut session = Session::new();
+        session
+            .eval_script("fin <- function(x) { seen <<- x; cat('fin\\n') }")
+            .expect("finalizer definition");
+        let (_weakref, key) = queue_dead_key_finalizer(&mut session, "fin");
+
+        let output = session.eval_script("cat('statement\\n')").expect("statement");
+        assert_eq!(output, "statement\nfin\n");
+        let seen_sym = session.interner.intern_symbol("seen");
+        let seen = r_core::env::lookup(&session.heap, session.global_env, seen_sym)
+            .expect("finalizer resurrection binding")
+            .1
+            .value;
+        assert_eq!(seen, key, "the finalizer receives the dying key itself");
+    }
+
+    #[test]
+    fn finalizer_error_is_contained_and_later_finalizers_still_run() {
+        let mut session = Session::new();
+        session
+            .eval_script("fin_ok <- function(x) cat('ok\\n')\nfin_error <- function(x) { cat('errfin\\n'); stop('boom') }")
+            .expect("finalizer definitions");
+        // Queue the erroring entry first; its contained error must not
+        // suppress the later finalizer when the boundary drain walks the
+        // pending queue in order.
+        queue_dead_key_finalizer(&mut session, "fin_error");
+        queue_dead_key_finalizer(&mut session, "fin_ok");
+
+        let output = session.eval_script("cat('statement\\n')").expect("statement");
+        assert_eq!(output, "statement\nerrfin\nok\nError in finalizer: boom\n");
+    }
+
+    #[test]
+    fn finalizer_warnings_flush_after_finalizer_output_and_main_warnings() {
+        let mut session = Session::new();
+        session
+            .eval_script("fin <- function(x) { cat('fin\\n'); warning('wfin') }")
+            .expect("finalizer definition");
+        queue_dead_key_finalizer(&mut session, "fin");
+
+        let output = session
+            .eval_script("{ cat('statement\\n'); warning('wmain') }")
+            .expect("statement");
+        let statement = output.find("statement\n").expect("statement output");
+        let main_warning = output.find("wmain").expect("main warning");
+        let finalizer_output = output.find("fin\n").expect("finalizer output");
+        let finalizer_warning = output.find("wfin").expect("finalizer warning");
+        assert!(
+            statement < main_warning && main_warning < finalizer_output && finalizer_output < finalizer_warning,
+            "unexpected ordering: {output:?}"
+        );
+    }
 }

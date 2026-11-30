@@ -6,6 +6,7 @@ use crate::intern::SymbolInterner;
 use crate::object::{RObject, Slot};
 
 mod alloc;
+mod finalizers;
 mod intrinsic;
 mod pressure;
 mod roots;
@@ -318,6 +319,15 @@ pub struct Heap {
     /// the queue is empty in practice; the execution contract lands with
     /// the constructor surface.
     pub pending_finalizers: Vec<(crate::id::ValueId, crate::id::ValueId)>,
+    /// Registration order for live weak references, newest-first ordering
+    /// reproducing GNU's head-inserted weakref chain when several keys die
+    /// in one collection. Handles are generation-checked, so slot reuse can
+    /// never collide with a stale registration entry.
+    weakref_epochs: std::collections::HashMap<crate::id::ValueId, u64>,
+    /// Monotonic source for weakref registration order. GNU's ordering is
+    /// a linked-list prepend; the pure heap keeps the same ordering as data
+    /// because its object graph has no intrusive next pointer.
+    next_weakref_epoch: u64,
     /// Fresh restart identity source.
     pub next_restart_id: u64,
     /// Message suppression depth — suppressMessages increments while its
