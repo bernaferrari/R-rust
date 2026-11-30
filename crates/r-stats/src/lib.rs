@@ -22,6 +22,8 @@ use r_core::object::RObject;
 /// positional+named argument resolution with scalar parameter defaults,
 /// vectorized over the first argument exactly as GNU's DPQ dispatch.
 pub mod linpack;
+pub mod qr;
+pub mod loglin;
 pub mod loessf;
 
 fn is_density_name(which: u32) -> bool {

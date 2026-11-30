@@ -5843,10 +5843,15 @@ lm <- function(formula, data, ...) {
     aliased_vec <- aliased
     names(aliased_vec) <- cnames
     na_excluded <- if (length(omit)) structure(omit, class = "exclude") else NULL
+    qfit <- qr(Xf)
+    eff <- qr.qty(qfit, yf)
+    names(eff) <- c(colnames(Xf)[qfit$pivot[seq_len(qfit$rank)]],
+                    rep.int("", nrow(Xf) - qfit$rank))
     structure(list(coefficients = beta, residuals = res, fitted.values = fittedv,
                    rank = p, df.residual = length(yf) - p, terms = formula, x.matrix = X,
                    aliased = aliased_vec, call = sys.call(), formula = formula,
-                   na.action = na_excluded, y = yf),
+                   na.action = na_excluded, y = yf,
+                   qr = qfit, effects = eff, assign = built$assign),
               class = "lm")
 }
 
@@ -7445,13 +7450,164 @@ getInitial <- function(object, data, ...) {
     val
 }
 
-# GNU's qr exactly — the decomposition lattice the influence machinery
-# reads.
-qr <- function(x, ...) {
-    structure(list(qr = x, x.matrix = x), class = "qr")
+## GNU's qr lattice exactly as base/R/qr.R — LINPACK dqrdc2 by default,
+## the pivoted GEQP3 arrangement for LAPACK and complex input.
+qr <- function(x, ...) UseMethod("qr")
+
+is.qr <- function(x) is.list(x) && inherits(x, "qr")
+
+qr.default <- function(x, tol = 1e-7, LAPACK = FALSE, ...) {
+    if (is.null(x)) stop("'data' must be of a vector type, was 'NULL'")
+    x <- as.matrix(x)
+    cplx <- is.complex(x)
+    if (!cplx) storage.mode(x) <- "double"
+    res <- .qr_factor(x, if (cplx || LAPACK) 0 else tol, cplx || LAPACK)
+    dn <- dimnames(x)
+    if (!is.null(dn)) {
+        if (!is.null(dn[[2L]])) dn[[2L]] <- dn[[2L]][res$pivot]
+        dimnames(res$qr) <- dn
+    }
+    if (!cplx && LAPACK) attr(res, "useLAPACK") <- TRUE
+    class(res) <- "qr"
+    res
 }
+
+qr.coef <- function(qr, y) {
+    if (!is.qr(qr)) stop("first argument must be a QR decomposition")
+    n <- nrow(qr$qr)
+    p <- ncol(qr$qr)
+    k <- qr$rank
+    im <- is.matrix(y)
+    if (!im) y <- as.matrix(y)
+    ny <- ncol(y)
+    if (nrow(y) != n) stop("'qr' and 'y' must have the same number of rows")
+    isC <- is.complex(qr$qr)
+    lap <- isTRUE(attr(qr, "useLAPACK"))
+    if (isC && !is.complex(y)) storage.mode(y) <- "complex"
+    if (!isC && !lap) storage.mode(y) <- "double"
+    res <- .qr_apply(qr$qr, qr$qraux, k, y, "coef", isC || lap)
+    coef <- matrix(if (isC) NA_complex_ else NA_real_, p, ny)
+    if (k > 0L) coef[qr$pivot, ] <- res
+    if (!is.null(nam <- colnames(qr$qr))) {
+        rn <- rep.int(NA_character_, p)
+        rn[qr$pivot] <- nam
+        rownames(coef) <- rn
+    }
+    if (im && !is.null(nam <- colnames(y))) colnames(coef) <- nam
+    if (im) coef else drop(coef)
+}
+
+qr.qy <- function(qr, y) {
+    if (!is.qr(qr)) stop("argument is not a QR decomposition")
+    isC <- is.complex(qr$qr)
+    lap <- isTRUE(attr(qr, "useLAPACK"))
+    if (isC || lap) {
+        y <- as.matrix(y)
+        return(.qr_apply(qr$qr, qr$qraux, qr$rank, y, "qy", TRUE))
+    }
+    if (NROW(y) != nrow(qr$qr))
+        stop("'qr' and 'y' must have the same number of rows")
+    storage.mode(y) <- "double"
+    .qr_apply(qr$qr, qr$qraux, qr$rank, y, "qy", FALSE)
+}
+
+qr.qty <- function(qr, y) {
+    if (!is.qr(qr)) stop("argument is not a QR decomposition")
+    isC <- is.complex(qr$qr)
+    lap <- isTRUE(attr(qr, "useLAPACK"))
+    if (isC || lap) {
+        y <- as.matrix(y)
+        return(.qr_apply(qr$qr, qr$qraux, qr$rank, y, "qty", TRUE))
+    }
+    if (NROW(y) != nrow(qr$qr))
+        stop("'qr' and 'y' must have the same number of rows")
+    storage.mode(y) <- "double"
+    .qr_apply(qr$qr, qr$qraux, qr$rank, y, "qty", FALSE)
+}
+
+qr.resid <- function(qr, y) {
+    if (!is.qr(qr)) stop("argument is not a QR decomposition")
+    if (is.complex(qr$qr)) stop("not implemented for complex 'qr'")
+    if (isTRUE(attr(qr, "useLAPACK"))) stop("not supported for LAPACK QR")
+    k <- as.integer(qr$rank)
+    if (k == 0L) return(y)
+    if (NROW(y) != nrow(qr$qr))
+        stop("'qr' and 'y' must have the same number of rows")
+    qty <- qr.qty(qr, y)
+    if (is.matrix(qty)) qty[, seq_len(k)] <- 0 else qty[seq_len(k)] <- 0
+    qr.qy(qr, qty)
+}
+
+qr.fitted <- function(qr, y, k = qr$rank) {
+    if (!is.qr(qr)) stop("argument is not a QR decomposition")
+    if (is.complex(qr$qr)) stop("not implemented for complex 'qr'")
+    if (isTRUE(attr(qr, "useLAPACK"))) stop("not supported for LAPACK QR")
+    k <- as.integer(k)
+    if (k > qr$rank) stop("'k' is too large")
+    if (NROW(y) != nrow(qr$qr))
+        stop("'qr' and 'y' must have the same number of rows")
+    qty <- qr.qty(qr, y)
+    n <- nrow(qr$qr)
+    if (k < n) {
+        rest <- (k + 1):n
+        if (is.matrix(qty)) qty[, rest] <- 0 else qty[rest] <- 0
+    }
+    qr.qy(qr, qty)
+}
+
+qr.Q <- function(qr, complete = FALSE, Dvec) {
+    if (!is.qr(qr)) stop("argument is not a QR decomposition")
+    dqr <- dim(qr$qr)
+    n <- dqr[1L]
+    cmplx <- mode(qr$qr) == "complex"
+    if (missing(Dvec))
+        Dvec <- rep.int(if (cmplx) 1 + 0i else 1,
+                        if (complete) n else min(dqr))
+    D <- if (complete) diag(Dvec, n)
+    else {
+        ncols <- min(dqr)
+        diag(Dvec[seq_len(ncols)], nrow = n, ncol = ncols)
+    }
+    qr.qy(qr, D)
+}
+
+qr.R <- function(qr, complete = FALSE) {
+    if (!is.qr(qr)) stop("argument is not a QR decomposition")
+    R <- qr$qr
+    if (!complete)
+        R <- R[seq.int(min(dim(R))), , drop = FALSE]
+    R[row(R) > col(R)] <- 0
+    R
+}
+
+qr.X <- function(qr, complete = FALSE,
+                 ncol = if (complete) nrow(R) else min(dim(R))) {
+    if (!is.qr(qr)) stop("argument is not a QR decomposition")
+    pivoted <- !identical(qr$pivot, ip <- seq_along(qr$pivot))
+    R <- qr.R(qr, complete = TRUE)
+    if (pivoted && ncol < length(qr$pivot))
+        stop("need larger value of 'ncol' as pivoting occurred")
+    cmplx <- mode(R) == "complex"
+    p <- as.integer(dim(R)[2L])
+    if (is.na(p)) stop("invalid NCOL(R)")
+    if (ncol < p)
+        R <- R[, seq_len(ncol), drop = FALSE]
+    else if (ncol > p) {
+        tmp <- diag(if (!cmplx) 1 else 1 + 0i, nrow(R), ncol)
+        tmp[, seq_len(p)] <- R
+        R <- tmp
+    }
+    res <- qr.qy(qr, R)
+    cn <- colnames(res)
+    if (pivoted) {
+        res[, qr$pivot] <- res[, ip]
+        if (!is.null(cn)) colnames(res)[qr$pivot] <- cn[ip]
+    }
+    res
+}
+
 qr.influence <- function(qr_obj, res) {
-    X <- qr_obj$x.matrix
+    X <- qr.X(qr_obj, ncol = length(qr_obj$pivot))
     n <- nrow(X)
     p <- ncol(X)
     XtXi <- solve(crossprod(X))
@@ -7466,6 +7622,71 @@ qr.influence <- function(qr_obj, res) {
     list(hat = h, sigma = sigma, coefficients = NULL, wt.res = res)
 }
 
+
+## GNU's cancor exactly as stats/R/cancor.R — Seber's arrangement after
+## Golub, the Qx'Qy singular vectors riding the triangular solve.
+cancor <- function(x, y, xcenter = TRUE, ycenter = TRUE) {
+    x <- as.matrix(x)
+    y <- as.matrix(y)
+    if ((nr <- nrow(x)) != nrow(y)) stop("unequal number of rows in 'cancor'")
+    ncx <- ncol(x)
+    ncy <- ncol(y)
+    if (!nr || !ncx || !ncy) stop("dimension 0 in 'x' or 'y'")
+    if (is.logical(xcenter)) {
+        if (xcenter) {
+            xcenter <- colMeans(x,)
+            x <- x - rep(xcenter, rep.int(nr, ncx))
+        }
+        else xcenter <- rep.int(0, ncx)
+    }
+    else {
+        xcenter <- rep_len(xcenter, ncx)
+        x <- x - rep(xcenter, rep.int(nr, ncx))
+    }
+    if (is.logical(ycenter)) {
+        if (ycenter) {
+            ycenter <- colMeans(y)
+            y <- y - rep(ycenter, rep.int(nr, ncy))
+        }
+        else ycenter <- rep.int(0, ncy)
+    }
+    else {
+        ycenter <- rep_len(ycenter, ncy)
+        y <- y - rep(ycenter, rep.int(nr, ncy))
+    }
+    qx <- qr(x)
+    qy <- qr(y)
+    dx <- qx$rank;	if(!dx) stop("'x' has rank 0")
+    dy <- qy$rank;	if(!dy) stop("'y' has rank 0")
+    z <- svd(qr.qty(qx, qr.qy(qy, diag(1, nr, dy)))[1L:dx, , drop = FALSE],
+             dx, dy)
+    xcoef <- backsolve((qx$qr)[1L:dx, 1L:dx, drop = FALSE], z$u)
+    rownames(xcoef) <- colnames(x)[qx$pivot][1L:dx]
+    ycoef <- backsolve((qy$qr)[1L:dy, 1L:dy, drop = FALSE], z$v)
+    rownames(ycoef) <- colnames(y)[qy$pivot][1L:dy]
+    list(cor = z$d, xcoef = xcoef, ycoef = ycoef, xcenter = xcenter,
+         ycenter = ycenter)
+}
+
+effects <- function(object, ...) UseMethod("effects")
+
+## GNU's effects.lm exactly as stats/R/lm.R — the stored effects with the
+## sign arrangement optional exactly as set.sign arranges.
+effects.lm <- function(object, set.sign = FALSE, ...) {
+    eff <- object$effects
+    if (is.null(eff)) stop("'object' has no 'effects' component")
+    if (set.sign) {
+        dd <- coef(object)
+        if (is.matrix(eff)) {
+            r <- 1L:dim(dd)[1L]
+            eff[r, ] <- sign(dd) * abs(eff[r, ])
+        } else {
+            r <- seq_along(dd)
+            eff[r] <- sign(dd) * abs(eff[r])
+        }
+    }
+    structure(eff, assign = object$assign, class = "coef")
+}
 
 # GNU's constrOptim exactly — the logarithmic-barrier outer loop over
 # the inner optim arrangement.
@@ -8664,19 +8885,177 @@ rcond <- function(x, norm = c("O", "I", "1"), ...) {
 }
 
 
-# GNU's backsolve/forwardsolve exactly — the triangular solvers exactly as
-# the substitution arrangements arrange.
-forwardsolve <- function(l, x, ...) {
-    n <- nrow(l)
-    out <- numeric(n)
-    for (i in 1:n) {
-        acc <- x[i]
-        if (i > 1) {
-            for (j in 1:(i - 1)) acc <- acc - l[i, j] * out[j]
+# GNU's forwardsolve exactly as base/R/backsolve.R arranges — backsolve
+# itself binds the triangular-solver primitive directly.
+forwardsolve <-
+    function(l, x, k = ncol(l), upper.tri = FALSE, transpose = FALSE)
+{
+    l <- as.matrix(l)
+    x.mat <- is.matrix(x)
+    if(!x.mat) x <- as.matrix(x)
+    z <- .Internal(backsolve(l, x, k, upper.tri, transpose))
+    if(x.mat) z else drop(z)
+}
+
+# GNU's loglin exactly as stats/R/loglin.R arranges — the iterative
+# proportional fitting kernel behind the .loglin_fit primitive, the
+# C buffer scaffolding (conf/nmar) dropped with the .Call.
+loglin <- function(table, margin, start = rep(1, length(table)), fit =
+                   FALSE, eps = 0.1, iter = 20L, param = FALSE, print =
+                   TRUE) {
+    rfit <- fit
+
+    dtab <- dim(table)
+    nvar <- length(dtab)
+
+    varnames <- names(dimnames(table))
+    for (k in seq_along(margin)) {
+        tmp <- margin[[k]]
+        if (is.character(tmp)) {
+            ## Rewrite margin names to numbers
+            tmp <- match(tmp, varnames)
+            margin[[k]] <- tmp
         }
-        out[i] <- acc / l[i, i]
+        if (!is.numeric(tmp) || any(is.na(tmp) | tmp <= 0))
+            stop("'margin' must contain names or numbers corresponding to 'table'")
     }
-    out
+
+    ntab <- length(table)
+    if (length(start) != ntab ) stop("'start' and 'table' must be same length")
+
+    z <- .loglin_fit(dtab, margin, table, start, eps, iter)
+    if (!z$converged && iter > 1L) warning("algorithm did not converge")
+
+    if (print) {
+        if(z$nlast > 0)
+            cat(z$nlast, "iterations: deviation", z$dev[z$nlast], "\n")
+        else
+            cat(z$nlast, "iterations\n")
+    }
+
+    fit <- z$fit
+    attributes(fit) <- attributes(table)
+
+    ## Pearson chi-sq test statistic
+    observed <- as.vector(table[start > 0])
+    expected <- as.vector(fit[start > 0])
+    pearson <- sum((observed - expected)^2 / expected)
+
+    ## Likelihood Ratio Test statistic
+    observed <- as.vector(table[table * fit > 0])
+    expected <- as.vector(fit[table * fit > 0])
+    lrt <- 2 * sum(observed * log(observed / expected))
+
+    ## Compute degrees of freedom.
+    ## Use a dyadic-style representation for the (possible) subsets B.
+    ## Let u_i(B) = 1 if i is contained in B and 0 otherwise.  Then B
+    ## <-> u(B) = (u_1(B),...,u_N(B)) <-> \sum_{i=1}^N u_i(B) 2^{i-1}.
+    ## See also the code for 'dyadic' below which computes the u_i(B).
+    subsets <- function(x) {
+        y <- list(vector(mode(x), length = 0))
+        for (i in seq_along(x)) {
+            y <- c(y, lapply(y, c, x[i]))
+        }
+        y[-1L]
+    }
+    df <- rep.int(0, 2^nvar)
+    for (k in seq_along(margin)) {
+        terms <- subsets(margin[[k]])
+        for (j in seq_along(terms))
+            df[sum(2 ^ (terms[[j]] - 1))] <- prod(dtab[terms[[j]]] - 1)
+    }
+
+    ## Rewrite margin numbers to names if possible
+    if (!is.null(varnames) && all(nzchar(varnames))) {
+        for (k in seq_along(margin))
+            margin[[k]] <- varnames[margin[[k]]]
+    } else {
+        varnames <- as.character(1 : ntab)
+    }
+
+    y <- list(lrt = lrt,
+              pearson = pearson,
+              df = ntab - sum(df) - 1,
+              margin = margin)
+
+    if (rfit)
+        y$fit <- fit
+
+    if (param) {
+        fit <- log(fit)
+        terms <- seq_along(df)[df > 0]
+
+        parlen <- length(terms) + 1
+        parval <- list(parlen)
+        parnam <- character(parlen)
+
+        parval[[1L]] <- mean(fit)
+        parnam[1L] <- "(Intercept)"
+        fit <- fit - parval[[1L]]
+
+        if(parlen > 1) {
+            ## Get the u_i(B) in the rows of 'dyadic', see above.
+            dyadic <- NULL
+            while(any(terms > 0)) {
+                dyadic <- cbind(dyadic, terms %% 2)
+                terms <- terms %/% 2
+            }
+            dyadic <- dyadic[order(rowSums(dyadic)), , drop = FALSE]
+
+            for (i in 2 : parlen) {
+                vars <- which(dyadic[i - 1, ] > 0)
+                parval[[i]] <- apply(fit, vars, mean)
+                parnam[i] <- paste(varnames[vars], collapse = ".")
+                fit <- sweep(fit, vars, parval[[i]], check.margin=FALSE)
+            }
+        }
+
+        names(parval) <- parnam
+        y$param <- parval
+    }
+
+    return(y)
+}
+
+# GNU's sweep exactly as base/R/sweep.R arranges.
+sweep <- function(x, MARGIN, STATS, FUN = "-", check.margin = TRUE, ...)
+{
+    FUN <- match.fun(FUN)
+    dims <- dim(x)
+
+    ## Extract the margins and associated dimnames
+
+    if (is.character(MARGIN)) {
+        dn <- dimnames(x) # possibly NULL
+        if(is.null(dnn <- names(dn))) # names(NULL) is NULL
+           stop("'x' must have named dimnames")
+        MARGIN <- match(MARGIN, dnn)
+        if (anyNA(MARGIN))
+            stop("not all elements of 'MARGIN' are names of dimensions")
+    }
+
+    if (check.margin) {
+        dimmargin <- dims[MARGIN]
+        dimstats <- dim(STATS)
+        lstats <- length(STATS)
+        if (lstats > prod(dimmargin)) {
+            warning("STATS is longer than the extent of 'dim(x)[MARGIN]'")
+        } else if (is.null(dimstats)) { # STATS is a vector
+            cumDim <- c(1L, cumprod(dimmargin))
+            upper <- min(cumDim[cumDim >= lstats])
+            lower <- max(cumDim[cumDim <= lstats])
+            if (lstats && (upper %% lstats != 0L || lstats %% lower != 0L))
+                warning("STATS does not recycle exactly across MARGIN")
+        } else {
+            dimmargin <- dimmargin[dimmargin > 1L]
+            dimstats <- dimstats[dimstats > 1L]
+            if (length(dimstats) != length(dimmargin) ||
+                any(dimstats != dimmargin))
+                warning("length(STATS) or dim(STATS) do not match dim(x)[MARGIN]")
+        }
+    }
+    perm <- c(MARGIN, seq_along(dims)[ - MARGIN])
+    FUN(x, aperm(array(STATS, dims[perm]), order(perm)), ...)
 }
 
 # GNU's poisson.test exactly — the exact Poisson test exactly as the
@@ -8795,13 +9174,18 @@ kappa <- function(z, exact = FALSE, method = c("qr", "direct"), ...) {
 }
 
 
-# GNU's svd exactly — singular values as the square roots of the
-# eigenvalues of the crossproduct exactly as the arrangement arranges.
-svd <- function(x, ...) {
-    gram <- t(x) %*% x
-    vals <- .eigen_symmetric_values(gram)
-    d <- sqrt(pmax(vals, 0))
-    list(d = sort(d, decreasing = TRUE))
+## GNU's svd exactly as base/R/svd.R — validation riding the upstream
+## arrangement, the decomposition answering through the faer kernel.
+svd <- function(x, nu = min(n, p), nv = min(n, p), LINPACK = FALSE) {
+    if (!missing(LINPACK))
+        stop("the LINPACK argument has been defunct since R 3.1.0")
+    x <- as.matrix(x)
+    if (any(!is.finite(x))) stop("infinite or missing values in 'x'")
+    dx <- dim(x)
+    n <- dx[1L]
+    p <- dx[2L]
+    if (!n || !p) stop("a dimension is zero")
+    .svd(x, nu, nv)
 }
 
 
