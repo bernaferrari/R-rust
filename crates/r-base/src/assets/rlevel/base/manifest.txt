@@ -397,3 +397,4 @@ add.part04.R
 dataframe.R
 zzz.part06.R
 serialize.R
+vector.R
