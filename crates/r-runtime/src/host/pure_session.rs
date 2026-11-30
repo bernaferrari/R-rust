@@ -908,6 +908,13 @@ impl PureSession {
         crate::value::env::define(heap, child, dot, current).map_err(|e| format!("{e:?}"))?;
         let expressions = crate::value::parser::parse_native_expressions(expr, heap, interner)
             .map_err(|e| format!("{e}"))?;
+        // The parsed batch roots exactly as the session drivers arrange —
+        // a mid-loop collection inside the first expression must not free
+        // the not-yet-evaluated tail this Rust loop alone still holds.
+        let parsed_roots = heap.eval_roots.frame();
+        for expression in &expressions {
+            parsed_roots.protect(*expression);
+        }
         let mut last = crate::value::id::ValueId::NIL;
         for expression in &expressions {
             last = crate::value::eval::eval(heap, interner, *expression, child).map_err(|e| format!("{e:?}"))?;
@@ -1191,6 +1198,68 @@ mod tests {
         let mut session = PureSession::new();
         session.eval("x <- 1:100");
         assert!(session.heap_live_nodes() > 0);
+    }
+
+    #[test]
+    fn long_loop_allocation_peak_plateaus() {
+        // The memory-bound proof: a while-loop allocating throwaway vectors
+        // must plateau in occupancy as iteration count scales, because the
+        // loop-iteration safepoint collects mid-evaluation. The protocol
+        // measures the high-water marks over a 25k/50k/100k scaling series
+        // — while-loops, never for-loops, whose per-element retention is
+        // inherent — and asserts the 100k peak stays within slack of the
+        // 50k peak while mid-evaluation collections scale with the work.
+        let mut peaks_live = Vec::new();
+        let mut peaks_payload = Vec::new();
+        let mut mid_collections = Vec::new();
+        for size in [25_000u32, 50_000, 100_000] {
+            let mut session = PureSession::new();
+            // Prime bootstrap collections exactly as the occupancy tests
+            // do, then measure one evaluation without bootstrap occupancy
+            // drowning the signal.
+            session.eval("0");
+            session.session.heap.reset_peak_live_count();
+            session.session.heap.reset_peak_payload_bytes();
+            let mid_before = session.session.heap.mid_eval_collection_count();
+            let result = session.eval(&format!(
+                "{{ i <- 0; while (i < {size}) {{ i <- i + 1; x <- numeric(100) }} }}"
+            ));
+            assert!(
+                !matches!(result.typed, RValue::Error(_)),
+                "size {size} typed: {:?}",
+                result.typed
+            );
+            peaks_live.push(session.session.heap.peak_live_count());
+            peaks_payload.push(session.session.heap.peak_payload_bytes());
+            mid_collections.push(session.session.heap.mid_eval_collection_count() - mid_before);
+        }
+        eprintln!(
+            "loop occupancy series: peaks_live={peaks_live:?} peaks_payload={peaks_payload:?} mid_collections={mid_collections:?}"
+        );
+        // Collection must actually happen inside the loops — plateaued
+        // peaks produced by the statement boundary alone would prove
+        // nothing about mid-evaluation occupancy.
+        assert!(
+            mid_collections.iter().all(|count| *count > 0),
+            "every loop size must collect mid-evaluation: {mid_collections:?}"
+        );
+        assert!(
+            mid_collections[1] > mid_collections[0] && mid_collections[2] > mid_collections[1],
+            "mid-evaluation collections scale with iterations: {mid_collections:?}"
+        );
+        let slack = |peak: usize| (peak * 5 / 4).max(peak + 1024);
+        assert!(
+            peaks_live[2] <= slack(peaks_live[1]),
+            "live-node peak must plateau: 50k={} 100k={}",
+            peaks_live[1],
+            peaks_live[2]
+        );
+        assert!(
+            peaks_payload[2] <= slack(peaks_payload[1]),
+            "payload-byte peak must plateau: 50k={} 100k={}",
+            peaks_payload[1],
+            peaks_payload[2]
+        );
     }
 
     #[test]

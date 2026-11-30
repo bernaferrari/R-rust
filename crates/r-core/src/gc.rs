@@ -32,6 +32,14 @@ pub struct RootSet<'a> {
 pub fn collect(heap: &mut Heap, roots: &RootSet<'_>) -> GcOutcome {
     // ---------- strong mark ----------
     let mut worklist: Vec<ValueId> = Vec::new();
+    // The heap carries two root authorities of its own: the evaluator's
+    // scoped frames (empty only at true statement boundaries) and the
+    // host-retained handle table. RootSet remains for external callers and
+    // boundary-specific additions; neither may replace these intrinsic
+    // roots or mid-evaluation collection would free the runtime itself.
+    worklist.extend(heap.eval_roots.roots());
+    worklist.extend(heap.retained_roots.roots());
+    heap.extend_intrinsic_roots(&mut worklist);
     worklist.extend(roots.stack.roots());
     worklist.extend(roots.table.roots());
     worklist.extend(roots.extra.iter().copied());

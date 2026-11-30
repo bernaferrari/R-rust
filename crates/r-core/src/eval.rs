@@ -40,6 +40,9 @@ pub enum EvalError {
     Condition(String),
 }
 
+/// The pre/post-dots formal split exactly as GNU's argument matching halves it.
+type FormalSplit = (Vec<(SymId, ValueId)>, Vec<(SymId, ValueId)>);
+
 /// Control-flow propagation — the pure-Rust replacement for GNU's longjmp
 /// context system.
 ///
@@ -47,9 +50,6 @@ pub enum EvalError {
 /// values that unwind exactly one construct (the closure body, the loop)
 /// and must never be swallowed by error handling. Errors ride the same
 /// channel because both unwind evaluation, which is what makes
-/// The pre/post-dots formal split exactly as GNU's argument matching halves it.
-type FormalSplit = (Vec<(SymId, ValueId)>, Vec<(SymId, ValueId)>);
-
 /// `Result<ValueId, RSignal>` the single evaluation result type the plan
 /// specifies — no panics, no catch_unwind.
 #[derive(Debug, Clone, PartialEq)]
@@ -129,6 +129,13 @@ pub fn eval(
             )));
         }
     heap.eval_depth += 1;
+    // Every active evaluation pair is a root exactly as GNU's RCNTXT
+    // expression/environment pair is. The frame owns a clone of the heap's
+    // root stack, so safe Rust can keep it open across the mutable heap
+    // reborrow below; it closes on normal, error, and panic unwinding.
+    let eval_frame = heap.eval_roots.frame();
+    eval_frame.protect(expr);
+    eval_frame.protect(env_id);
     let result = eval_node(heap, interner, expr, env_id);
     heap.eval_depth -= 1;
     result
@@ -283,6 +290,13 @@ pub fn force_if_promise(
     if let Some(RObject::Promise { value: slot, .. }) = heap.object_mut(value) {
         *slot = ValueId::MISSING;
     }
+    // Most promises are reachable through the binding that supplied them,
+    // but forcing itself owns the cache-write responsibility. Root the
+    // promise explicitly so a loop safepoint inside the forcing expression
+    // can never sweep the cell whose value slot this frame updates after
+    // the nested evaluation returns.
+    let promise_root = heap.eval_roots.frame();
+    promise_root.protect(value);
     let forced = eval(heap, interner, expr, env_id)?;
     if let Some(RObject::Promise { value: slot, .. }) = heap.object_mut(value) {
         *slot = forced;
@@ -298,6 +312,339 @@ pub fn new_promise(heap: &mut Heap, expr: ValueId, env: ValueId) -> ValueId {
         env,
         value: ValueId::UNBOUND,
     })
+}
+
+/// Collect the unevaluated operand expressions of a control form. This is
+/// the same pairlist walk the primitive special forms use; keeping it local
+/// avoids making the evaluator depend on the primitive-authoring layer.
+fn control_args(heap: &Heap, args: ValueId) -> Vec<ValueId> {
+    collect_pairlist(heap, args)
+        .into_iter()
+        .map(|(expr, _)| expr)
+        .collect()
+}
+
+/// Root every heap payload an evaluation result carries across a
+/// collection point: the Ok value, a `return` unwinding payload, and a
+/// restart invocation's already-evaluated argument vector. Break/next
+/// carry no values and error conditions hold only Rust strings, so the
+/// lattice below is exhaustive over what the mark phase must preserve.
+/// Any consumer holding an `EvalResult` in a Rust local across a point
+/// where collection can run — a loop safepoint or an on.exit handler
+/// chain — roots through this one helper, so the coverage question has
+/// exactly one answer.
+fn protect_eval_result_payload(frame: &crate::roots::RootFrame, outcome: &EvalResult) {
+    match outcome {
+        Ok(value) | Err(RSignal::Return(value)) => {
+            frame.protect(*value);
+        }
+        Err(RSignal::RestartInvoke { args, .. }) => {
+            for value in args {
+                frame.protect(*value);
+            }
+        }
+        Err(RSignal::Break | RSignal::Next | RSignal::Error(_)) => {}
+    }
+}
+
+/// Run the collector at a loop-iteration boundary when allocation pressure
+/// (or an explicit gc request) says a round is due. This is deliberately
+/// not arbitrary mid-expression collection: the boundary is a well-defined
+/// point where the core evaluator can account for every live control-flow
+/// value. Opaque primitive activations veto the round because their Rust
+/// locals are not individually inspectable; pressure remains latched and a
+/// later transparent boundary (or the statement boundary) collects instead.
+fn maybe_collect_at_iteration_boundary(heap: &mut Heap, outcome: &EvalResult) {
+    if heap.opaque_primitive_active() || !(heap.gc_pressure() || heap.gc_requested) {
+        return;
+    }
+    // Signals crossing the iteration are evaluator-owned Rust values until
+    // the match below re-enters the control frame. Root their payloads for
+    // the duration of the mark phase; ordinary discarded body results ride
+    // the same frame, costing at most one iteration of retention.
+    let signal_roots = heap.eval_roots.frame();
+    protect_eval_result_payload(&signal_roots, outcome);
+    heap.gc_requested = false;
+    let empty_stack = crate::roots::RootStack::new();
+    let empty_table = crate::roots::RootTable::new();
+    let extra = [];
+    let roots = crate::gc::RootSet {
+        stack: &empty_stack,
+        table: &empty_table,
+        extra: &extra,
+    };
+    // Finalizer outcomes route into the heap-owned queue rather than
+    // executing here: user code must never run inside the collector's
+    // safepoint, and the statement boundary drains exactly as GNU's
+    // opportune finalizer points arrange.
+    let outcome = crate::gc::collect(heap, &roots);
+    heap.pending_finalizers.extend(outcome.pending_finalizers);
+    heap.note_mid_eval_collection();
+}
+
+/// `{ ... }` — sequence evaluation in the same environment, value and
+/// visibility of the last expression; empty blocks yield NIL exactly as the
+/// primitive implementation this core form replaces.
+fn brace_form(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let parts = control_args(heap, args);
+    let Some((last, leading)) = parts.split_last() else {
+        return Ok(ValueId::NIL);
+    };
+    for expr in leading {
+        // Non-final answers are dead immediately. Scoping the evaluation
+        // result here keeps even semantically unreachable temporaries out
+        // of the root discipline's conservative in-flight set.
+        let _ = eval(heap, interner, *expr, caller_env)?;
+    }
+    eval(heap, interner, *last, caller_env)
+}
+
+/// `if (test) yes else no` with the same coercion lattice as the primitive
+/// implementation: logical/integer/numeric nonzero, string spellings of
+/// logicals, NA and over-length conditions as errors.
+fn if_form(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let parts = control_args(heap, args);
+    if parts.len() < 2 || parts.len() > 3 {
+        return Err(EvalError::UnsupportedForm("if arity").into());
+    }
+    let truth = {
+        let test = eval(heap, interner, parts[0], caller_env)?;
+        let test = force_if_promise(heap, interner, test)?;
+        match heap.object(test) {
+            Some(RObject::Logical(values)) if !values.is_empty() => {
+                if values.len() > 1 {
+                    return Err(EvalError::TypeError("the condition has length > 1").into());
+                }
+                if values[0] == crate::object::NA_INTEGER {
+                    return Err(EvalError::TypeError("missing value where TRUE/FALSE needed").into());
+                }
+                values[0] != 0
+            }
+            Some(RObject::Integer(values)) if !values.is_empty() => {
+                if values.len() > 1 {
+                    return Err(EvalError::TypeError("the condition has length > 1").into());
+                }
+                if values[0] == crate::object::NA_INTEGER {
+                    return Err(EvalError::TypeError("missing value where TRUE/FALSE needed").into());
+                }
+                values[0] != 0
+            }
+            Some(RObject::Real(values)) if !values.is_empty() => {
+                if values.len() > 1 {
+                    return Err(EvalError::TypeError("the condition has length > 1").into());
+                }
+                if values[0].is_nan() {
+                    return Err(EvalError::TypeError("missing value where TRUE/FALSE needed").into());
+                }
+                values[0] != 0.0
+            }
+            Some(RObject::String(values)) if !values.is_empty() => {
+                if values.len() > 1 {
+                    return Err(EvalError::TypeError("the condition has length > 1").into());
+                }
+                match interner.string_text(values[0]) {
+                    "TRUE" | "True" | "true" | "T" => true,
+                    "FALSE" | "False" | "false" | "F" => false,
+                    _ => {
+                        return Err(EvalError::TypeError("missing value where TRUE/FALSE needed").into());
+                    }
+                }
+            }
+            Some(RObject::Logical(_)) | Some(RObject::Integer(_)) | Some(RObject::Real(_)) | Some(RObject::String(_)) => {
+                return Err(EvalError::TypeError("argument is of length zero").into());
+            }
+            _ => {
+                return Err(EvalError::TypeError("if condition must be logical").into());
+            }
+        }
+    };
+    if truth {
+        eval(heap, interner, parts[1], caller_env)
+    } else if parts.len() == 3 {
+        eval(heap, interner, parts[2], caller_env)
+    } else {
+        heap.visible = false;
+        Ok(ValueId::NIL)
+    }
+}
+
+/// The loop condition coercion exactly as the evaluator's existing loop
+/// forms implement it: first element of a nonempty logical/integer/real,
+/// other shapes a type error.
+fn loop_truthy(heap: &Heap, value: ValueId) -> Result<bool, RSignal> {
+    match heap.object(value) {
+        Some(RObject::Logical(values)) if !values.is_empty() => Ok(values[0] != 0),
+        Some(RObject::Integer(values)) if !values.is_empty() => Ok(values[0] != 0),
+        Some(RObject::Real(values)) if !values.is_empty() => Ok(values[0] != 0.0),
+        _ => Err(EvalError::TypeError("condition must be logical").into()),
+    }
+}
+
+fn invisible_nil(heap: &mut Heap) -> ValueId {
+    heap.visible = false;
+    ValueId::NIL
+}
+
+/// `while (test) body` with collection opportunities after each body
+/// evaluation. Test and body results are dead before the safepoint; only
+/// control-flow payloads crossing the iteration receive temporary roots.
+fn while_form(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let parts = control_args(heap, args);
+    if parts.len() != 2 {
+        return Err(EvalError::UnsupportedForm("while arity").into());
+    }
+    loop {
+        let truth = {
+            let test = eval(heap, interner, parts[0], caller_env)?;
+            let test = force_if_promise(heap, interner, test)?;
+            loop_truthy(heap, test)?
+        };
+        if !truth {
+            return Ok(invisible_nil(heap));
+        }
+        let outcome = eval(heap, interner, parts[1], caller_env);
+        maybe_collect_at_iteration_boundary(heap, &outcome);
+        match outcome {
+            Err(RSignal::Break) => return Ok(invisible_nil(heap)),
+            Err(RSignal::Next) => continue,
+            other => {
+                let _ = other?;
+            }
+        }
+    }
+}
+
+/// `repeat body` — an unconditional loop; only `break` exits.
+fn repeat_form(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let parts = control_args(heap, args);
+    if parts.len() != 1 {
+        return Err(EvalError::UnsupportedForm("repeat arity").into());
+    }
+    loop {
+        let outcome = eval(heap, interner, parts[0], caller_env);
+        maybe_collect_at_iteration_boundary(heap, &outcome);
+        match outcome {
+            Err(RSignal::Break) => return Ok(invisible_nil(heap)),
+            Err(RSignal::Next) => continue,
+            other => {
+                let _ = other?;
+            }
+        }
+    }
+}
+
+/// `for (var in seq) body`. The not-yet-iterated element vector is the
+/// canonical Rust-local temporary that makes naive loop GC unsound; it is
+/// precisely the state the root frame below exists to protect.
+fn for_form(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let parts = control_args(heap, args);
+    if parts.len() != 3 {
+        return Err(EvalError::UnsupportedForm("for arity").into());
+    }
+    let sym = match heap.object(parts[0]) {
+        Some(RObject::Symbol { name, .. }) => *name,
+        _ => return Err(EvalError::TypeError("for variable must be a symbol").into()),
+    };
+    let seq = eval(heap, interner, parts[1], caller_env)?;
+    let seq = force_if_promise(heap, interner, seq)?;
+    let elements = sequence_elements(heap, seq)?;
+    let element_roots = heap.eval_roots.frame();
+    for element in &elements {
+        element_roots.protect(*element);
+    }
+    if elements.is_empty() {
+        env::define(heap, caller_env, sym, ValueId::NIL)
+            .map_err(|_| RSignal::Error(EvalError::UnsupportedForm("for define")))?;
+    }
+    for element in elements {
+        env::define(heap, caller_env, sym, element)
+            .map_err(|_| RSignal::Error(EvalError::UnsupportedForm("for define")))?;
+        let outcome = eval(heap, interner, parts[2], caller_env);
+        maybe_collect_at_iteration_boundary(heap, &outcome);
+        match outcome {
+            Err(RSignal::Break) => break,
+            Err(RSignal::Next) => continue,
+            other => {
+                let _ = other?;
+            }
+        }
+    }
+    Ok(invisible_nil(heap))
+}
+
+/// Explode a vector into per-element length-one vectors — what for-loop
+/// iteration binds. List elements pass through unboxed, exactly GNU.
+fn sequence_elements(heap: &mut Heap, seq: ValueId) -> Result<Vec<ValueId>, RSignal> {
+    let elements: Vec<RObject> = match heap.object(seq) {
+        Some(RObject::Real(values)) => values
+            .iter()
+            .map(|v| RObject::Real(vec![*v]))
+            .collect(),
+        Some(RObject::Integer(values)) => values
+            .iter()
+            .map(|v| RObject::Integer(vec![*v]))
+            .collect(),
+        Some(RObject::Logical(values)) => values
+            .iter()
+            .map(|v| RObject::Logical(vec![*v]))
+            .collect(),
+        Some(RObject::String(values)) => values
+            .iter()
+            .map(|v| RObject::String(vec![*v]))
+            .collect(),
+        Some(RObject::Complex(values)) => values
+            .iter()
+            .map(|v| RObject::Complex(vec![*v]))
+            .collect(),
+        Some(RObject::Raw(values)) => values
+            .iter()
+            .map(|v| RObject::Raw(vec![*v]))
+            .collect(),
+        Some(RObject::List(elements)) => return Ok(elements.clone()),
+        Some(RObject::Pairlist { .. }) => {
+            let mut out = Vec::new();
+            let mut cursor = seq;
+            while let Some(RObject::Pairlist { car, cdr, .. }) = heap.object(cursor) {
+                let (car, cdr) = (*car, *cdr);
+                out.push(car);
+                if cdr == ValueId::NIL {
+                    break;
+                }
+                cursor = cdr;
+            }
+            return Ok(out);
+        }
+        Some(RObject::Nil) | None => return Ok(Vec::new()),
+        _ => {
+            return Err(EvalError::TypeError("for sequence must be a vector").into());
+        }
+    };
+    Ok(elements.into_iter().map(|body| heap.alloc(body)).collect())
 }
 
 /// GNU's `findFun`: walk the enclosure chain for a callable binding,
@@ -434,20 +781,39 @@ fn call(
     let result = match heap.object(callee) {
         Some(RObject::Primitive(id)) => {
             let id = *id;
-            // The actual call rides the heap for the dispatch exactly as
-            // GNU's Rf_printcall discipline — mathlib warning attribution
-            // deparses the user's own invocation, alias head included.
-            // Replace/restore keeps nested primitive dispatches exact.
-            let saved_call = heap.primitive_call;
-            heap.primitive_call = call_expr;
-            let dispatched = match heap.primitive_dispatcher {
-                Some(dispatch) => dispatch(heap, interner, id, args, caller_env),
-                None => Err(RSignal::Error(EvalError::TypeError(
-                    "primitive dispatcher not installed",
-                ))),
-            };
-            heap.primitive_call = saved_call;
-            dispatched
+            // Control flow is evaluator machinery, not an opaque primitive
+            // activation: these forms recursively evaluate their operands
+            // and must stay transparent to the loop safepoint collector.
+            // The primitive registry keeps the same user-visible bindings;
+            // dispatch intercepts only the implementations whose Rust-local
+            // temporaries the core itself can root precisely. Interception
+            // sits after the dots splice so the operand pairlist the forms
+            // read is exactly the one the primitive implementations saw.
+            match id.0 {
+                crate::primitive_ids::BRACE => brace_form(heap, interner, args, caller_env),
+                crate::primitive_ids::IF => if_form(heap, interner, args, caller_env),
+                crate::primitive_ids::WHILE => while_form(heap, interner, args, caller_env),
+                crate::primitive_ids::REPEAT => repeat_form(heap, interner, args, caller_env),
+                crate::primitive_ids::FOR => for_form(heap, interner, args, caller_env),
+                _ => {
+                    // The actual call rides the heap for the dispatch exactly as
+                    // GNU's Rf_printcall discipline — mathlib warning attribution
+                    // deparses the user's own invocation, alias head included.
+                    // Replace/restore keeps nested primitive dispatches exact.
+                    let saved_call = heap.primitive_call;
+                    heap.primitive_call = call_expr;
+                    let opaque = heap.enter_opaque_primitive();
+                    let dispatched = match heap.primitive_dispatcher {
+                        Some(dispatch) => dispatch(heap, interner, id, args, caller_env),
+                        None => Err(RSignal::Error(EvalError::TypeError(
+                            "primitive dispatcher not installed",
+                        ))),
+                    };
+                    drop(opaque);
+                    heap.primitive_call = saved_call;
+                    dispatched
+                }
+            }
         }
         Some(RObject::Closure { formals, body, env }) => {
             let (formals, body, closure_env) = (*formals, *body, *env);
@@ -581,6 +947,21 @@ fn apply_closure(
     context_callenv: Option<ValueId>,
 ) -> EvalResult {
     let frame = env::new_environment(heap, closure_env);
+    // A closure activation owns more state than the heap context records
+    // before its body starts (and again after the context pops for on.exit):
+    // the fresh frame, the incoming argument chain, and the closure pieces
+    // are evaluator temporaries in Rust locals. Root the activation inputs
+    // for the whole application; the frame's bindings and the context entry
+    // supply the finer-grained object graph from there.
+    let application_roots = heap.eval_roots.frame();
+    application_roots.protect(frame);
+    application_roots.protect(formals);
+    application_roots.protect(body);
+    application_roots.protect(closure_env);
+    application_roots.protect(args);
+    application_roots.protect(caller_env);
+    application_roots.protect(call_expr);
+    application_roots.protect(closure_id);
 
     // Collect formal parameters: (name, default-expr) pairs in order.
     let formal_list = collect_formals(heap, formals);
@@ -857,6 +1238,19 @@ fn apply_closure(
     // completion, return, and error unwinding alike — in registration
     // order within the closure's own frame.
     if let Some(handlers) = heap.exit_handlers.remove(&frame) {
+        // Removal from the registry is what allows the frame to finish;
+        // until each handler has run, however, the not-yet-evaluated tail
+        // exists only in this Rust Vec — and the body's own result sits in
+        // a Rust local with no other owner once the context entry popped.
+        // Handler expressions can themselves allocate inside loops, so the
+        // whole tail and the result payload stay rooted across every
+        // collection the handler chain can trigger, exactly as GNU's
+        // R_run_onexits re-protects the remainder and the context value.
+        let handler_roots = heap.eval_roots.frame();
+        for handler in &handlers {
+            handler_roots.protect(*handler);
+        }
+        protect_eval_result_payload(&handler_roots, &result);
         for handler in handlers {
             let _ = eval(heap, interner, handler, frame);
         }

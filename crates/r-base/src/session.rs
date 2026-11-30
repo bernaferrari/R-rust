@@ -121,7 +121,31 @@ impl Session {
                 table: &table,
                 extra: &extra,
             };
-            r_core::gc::collect(&mut self.heap, &roots);
+            let outcome = r_core::gc::collect(&mut self.heap, &roots);
+            self.heap.pending_finalizers.extend(outcome.pending_finalizers);
+        }
+        // Weak-reference finalizers run at this opportune point exactly as
+        // GNU's finalizer discipline — never inside the collector itself,
+        // so the queue mid-evaluation rounds filled drains here. Errors
+        // are swallowed exactly as finalizer machinery arranges: a dying
+        // object's cleanup must never take the statement down with it.
+        let queued = std::mem::take(&mut self.heap.pending_finalizers);
+        for (_weakref, finalizer) in queued {
+            let closure = match self.heap.object(finalizer) {
+                Some(r_core::object::RObject::Closure { formals, body, env }) => {
+                    (*formals, *body, *env)
+                }
+                _ => continue,
+            };
+            let _ = r_core::eval::apply_closure_public(
+                &mut self.heap,
+                &mut self.interner,
+                closure.0,
+                closure.1,
+                closure.2,
+                ValueId::NIL,
+                self.global_env,
+            );
         }
         if memory_tripped {
             return Err("memory limit exceeded".to_string());
@@ -139,15 +163,17 @@ impl Session {
     pub fn eval_script(&mut self, source: &str) -> Result<String, SessionError> {
         let expressions = parse_native_expressions(source, &mut self.heap, &mut self.interner)
             .map_err(SessionError::Parse)?;
-        let tokens: Vec<_> = expressions
-            .iter()
-            .map(|expr| self.heap.retained_roots.register(*expr))
-            .collect();
-        let result = self.eval_script_loop(&expressions);
-        for token in tokens {
-            self.heap.retained_roots.release(token);
+        // Parsed-but-unevaluated expressions must survive collections
+        // triggered mid-evaluation — a long loop in the first expression
+        // collects with no knowledge of this loop's Rust locals, so the
+        // whole batch roots in one evaluator frame for the script's
+        // duration. The RAII guard closes on error and panic unwinding
+        // alike, with no release bookkeeping at any exit.
+        let parsed_roots = self.heap.eval_roots.frame();
+        for expr in &expressions {
+            parsed_roots.protect(*expr);
         }
-        result
+        self.eval_script_loop(&expressions)
     }
 
     fn eval_script_loop(&mut self, expressions: &[ValueId]) -> Result<String, SessionError> {
@@ -219,6 +245,14 @@ impl Session {
     pub fn eval_value(&mut self, source: &str) -> Result<ValueId, SessionError> {
         let expressions = parse_native_expressions(source, &mut self.heap, &mut self.interner)
             .map_err(SessionError::Parse)?;
+        // The same parsed-expression discipline as eval_script — a long
+        // loop in an early expression collects mid-evaluation now, and the
+        // not-yet-evaluated tail of this batch is invisible to the tracer
+        // except through the evaluator root frame the RAII guard holds.
+        let parsed_roots = self.heap.eval_roots.frame();
+        for expr in &expressions {
+            parsed_roots.protect(*expr);
+        }
         let mut last = ValueId::NIL;
         for expr in &expressions {
             last = eval(&mut self.heap, &mut self.interner, *expr, self.global_env)
@@ -251,12 +285,13 @@ impl Session {
         };
         // Parsed-but-unevaluated expressions must survive collections
         // triggered mid-evaluation — user-invoked gc() has no knowledge of
-        // this loop's Rust locals, so the expressions register as retained
-        // roots for the script's duration exactly as host handles do.
-        let tokens: Vec<_> = expressions
-            .iter()
-            .map(|expr| self.heap.retained_roots.register(*expr))
-            .collect();
+        // this loop's Rust locals, so the expressions root in one evaluator
+        // frame for the script's duration exactly as eval_script arranges;
+        // the RAII guard closes on every exit path with no bookkeeping.
+        let parsed_roots = self.heap.eval_roots.frame();
+        for expr in &expressions {
+            parsed_roots.protect(*expr);
+        }
         for (expr_index, expr) in expressions.iter().enumerate() {
             // Parse-time literal warnings keyed to this expression join
             // the deferred channel exactly as GNU's per-expression
@@ -282,9 +317,6 @@ impl Session {
                         full.stderr.push_str(&line);
                         full.output.push_str(&line);
                         full.error = Some(text);
-                        for token in tokens {
-                            self.heap.retained_roots.release(token);
-                        }
                         return full;
                     }
                     // Primitive writes accumulate in the output buffer; the
@@ -335,15 +367,9 @@ impl Session {
                     full.stderr.push_str(&line);
                     full.output.push_str(&line);
                     full.error = Some(text);
-                    for token in tokens {
-                        self.heap.retained_roots.release(token);
-                    }
                     return full;
                 }
             }
-        }
-        for token in tokens {
-            self.heap.retained_roots.release(token);
         }
         if self.heap.output_capture_truncated {
             // The capture marker joins stdout and the transcript exactly
