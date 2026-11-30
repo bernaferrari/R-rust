@@ -11,7 +11,7 @@ use super::normal::pnorm5_inner;
 use crate::constants::*;
 use crate::dpq::*;
 use crate::error::*;
-use crate::special::gamma::lgammafn;
+use crate::special::gamma::lgammafn_with_warnings;
 use crate::utils::*;
 use libm::*;
 use std::os::raw::{c_double, c_int};
@@ -223,7 +223,7 @@ pub fn ptukey_inner_with_warnings(
 
     // calculate leading constant
     let f2 = df * 0.5;
-    let mut f2lf = (f2 * log(df)) - (df * M_LN2) - lgammafn(f2);
+    let mut f2lf = (f2 * log(df)) - (df * M_LN2) - lgammafn_with_warnings(f2, warnings);
     let f21 = f2 - 1.0;
 
     // integral is divided into unit, half-unit, quarter-unit, or

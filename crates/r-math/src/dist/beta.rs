@@ -123,6 +123,10 @@ fn lbeta_fn(a: f64, b: f64) -> f64 {
     crate::special::lbeta::lbeta(a, b)
 }
 
+fn lbeta_fn_with_warnings(a: f64, b: f64, warnings: &mut WarningSink) -> f64 {
+    crate::special::lbeta::lbeta_with_warnings(a, b, warnings)
+}
+
 #[must_use]
 pub fn dbeta_inner(x: f64, a: f64, b: f64, give_log: bool) -> f64 {
     // IEEE_754
@@ -423,7 +427,7 @@ fn qbeta_raw(
 
     // initialize
     let p_ = r_dt_qiv(alpha, lower_tail, log_p);
-    let logbeta = lbeta_fn(p, q);
+    let logbeta = lbeta_fn_with_warnings(p, q, warnings);
 
     let mut swap_tail = p_ > 0.5;
 

@@ -6,7 +6,7 @@
 use crate::constants::*;
 use crate::dpq::*;
 use crate::error::*;
-use crate::special::choose::{choose, lchoose};
+use crate::special::choose::{choose_with_warnings, lchoose_with_warnings};
 use crate::utils::*;
 use libm::*;
 use std::os::raw::{c_double, c_int};
@@ -107,9 +107,11 @@ pub fn dwilcox_inner(ms: &mut crate::state::MathState, x: f64, m: f64, n: f64, l
     let xx = x as i32;
 
     if log_p {
-        log(cwilcox(ms, xx, mm, nn)) - lchoose(m + n, n)
+        let count = cwilcox(ms, xx, mm, nn);
+        log(count) - lchoose_with_warnings(m + n, n, &mut ms.warnings)
     } else {
-        cwilcox(ms, xx, mm, nn) / choose(m + n, n)
+        let count = cwilcox(ms, xx, mm, nn);
+        count / choose_with_warnings(m + n, n, &mut ms.warnings)
     }
 }
 
@@ -144,7 +146,7 @@ pub fn pwilcox_inner(ms: &mut crate::state::MathState, q: f64, m: f64, n: f64, l
     let mm = m as i32;
     let nn = n as i32;
 
-    let denom = choose(m + n, n);
+    let denom = choose_with_warnings(m + n, n, &mut ms.warnings);
     let mut p = 0.0;
     let mut lower_tail = lower_tail;
 
@@ -219,7 +221,7 @@ pub fn qwilcox_inner(ms: &mut crate::state::MathState, x: f64, m: f64, n: f64, l
     let mm = m as i32;
     let nn = n as i32;
 
-    let denom = choose(m + n, n);
+    let denom = choose_with_warnings(m + n, n, &mut ms.warnings);
     let mut p = 0.0;
     let mut q: i32 = 0;
 

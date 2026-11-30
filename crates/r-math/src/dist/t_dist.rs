@@ -111,9 +111,9 @@ pub fn pt_inner_with_warnings(x: f64, n: f64, lower_tail: bool, log_p: bool, war
         pbeta(z, a, b) ~ z^a(1-z)^b / aB(a,b) ~ z^a / aB(a,b),
         with z = 1/nx,  a = n/2,  b= 1/2 :
         lbeta(a,b) = lgammafn(a) + lgammafn(b) - lgammafn(a+b) */
-        let lbeta_val = crate::special::gamma::lgammafn(0.5 * n)
-            + crate::special::gamma::lgammafn(0.5)
-            - crate::special::gamma::lgammafn(0.5 * n + 0.5);
+        let lbeta_val = crate::special::gamma::lgammafn_with_warnings(0.5 * n, warnings)
+            + crate::special::gamma::lgammafn_with_warnings(0.5, warnings)
+            - crate::special::gamma::lgammafn_with_warnings(0.5 * n + 0.5, warnings);
         let lval = -0.5 * n * (2.0 * log(fabs(x)) - log(n)) - lbeta_val - log(0.5 * n);
         if log_p { lval } else { exp(lval) }
     } else if n > x * x {
@@ -217,12 +217,12 @@ pub fn qt_inner_with_warnings(p: f64, ndf: f64, lower_tail: bool, log_p: bool, w
         }
         let pp = fmin(1.0 - DBL_EPSILON, p * (1.0 + q_eps));
         ux = 1.0;
-        while ux < DBL_MAX && pt_inner(ux, ndf, true, false) < pp {
+        while ux < DBL_MAX && pt_inner_with_warnings(ux, ndf, true, false, warnings) < pp {
             ux *= 2.0;
         }
         let pp = p * (1.0 - q_eps);
         lx = -1.0;
-        while lx > -DBL_MAX && pt_inner(lx, ndf, true, false) > pp {
+        while lx > -DBL_MAX && pt_inner_with_warnings(lx, ndf, true, false, warnings) > pp {
             lx *= 2.0;
         }
 
@@ -230,7 +230,7 @@ pub fn qt_inner_with_warnings(p: f64, ndf: f64, lower_tail: bool, log_p: bool, w
         regula falsi failed on qt(0.1, 0.1) */
         loop {
             let nx = 0.5 * (lx + ux);
-            if pt_inner(nx, ndf, true, false) > p {
+            if pt_inner_with_warnings(nx, ndf, true, false, warnings) > p {
                 ux = nx;
             } else {
                 lx = nx;
@@ -408,7 +408,7 @@ pub fn qt_inner_with_warnings(p: f64, ndf: f64, lower_tail: bool, log_p: bool, w
                 if y_val <= 0.0 {
                     break;
                 }
-                let x_val = (pt_inner(q, ndf, false, false) - P / 2.0) / y_val;
+                let x_val = (pt_inner_with_warnings(q, ndf, false, false, warnings) - P / 2.0) / y_val;
                 if !r_finite(x_val) || fabs(x_val) <= 1e-14 * fabs(q) {
                     break;
                 }

@@ -177,6 +177,11 @@ pub fn df_inner(x: f64, m: f64, n: f64, give_log: bool) -> f64 {
 
 #[must_use]
 pub fn pf_inner(x: f64, df1: f64, df2: f64, lower_tail: bool, log_p: bool) -> f64 {
+    with_stderr_warnings(|warnings| pf_inner_with_warnings(x, df1, df2, lower_tail, log_p, warnings))
+}
+
+/// Explicit-sink form of [`pf_inner`].
+pub fn pf_inner_with_warnings(x: f64, df1: f64, df2: f64, lower_tail: bool, log_p: bool, warnings: &mut WarningSink) -> f64 {
     let mut x = x;
 
     // IEEE_754
@@ -222,20 +227,22 @@ pub fn pf_inner(x: f64, df1: f64, df2: f64, lower_tail: bool, log_p: bool) -> f6
 
     /* Avoid squeezing pbeta's first parameter against 1 : */
     if df1 * x > df2 {
-        x = crate::dist::beta::pbeta_inner(
+        x = crate::dist::beta::pbeta_inner_with_warnings(
             df2 / (df2 + df1 * x),
             df2 / 2.0,
             df1 / 2.0,
             !lower_tail,
             log_p,
+            warnings,
         );
     } else {
-        x = crate::dist::beta::pbeta_inner(
+        x = crate::dist::beta::pbeta_inner_with_warnings(
             df1 * x / (df2 + df1 * x),
             df1 / 2.0,
             df2 / 2.0,
             lower_tail,
             log_p,
+            warnings,
         );
     }
 
@@ -246,6 +253,11 @@ pub fn pf_inner(x: f64, df1: f64, df2: f64, lower_tail: bool, log_p: bool) -> f6
 
 #[must_use]
 pub fn qf_inner(p: f64, df1: f64, df2: f64, lower_tail: bool, log_p: bool) -> f64 {
+    with_stderr_warnings(|warnings| qf_inner_with_warnings(p, df1, df2, lower_tail, log_p, warnings))
+}
+
+/// Explicit-sink form of [`qf_inner`].
+pub fn qf_inner_with_warnings(p: f64, df1: f64, df2: f64, lower_tail: bool, log_p: bool, warnings: &mut WarningSink) -> f64 {
     // IEEE_754
     if isnan(p) || isnan(df1) || isnan(df2) {
         return p + df1 + df2;
@@ -294,7 +306,7 @@ pub fn qf_inner(p: f64, df1: f64, df2: f64, lower_tail: bool, log_p: bool) -> f6
 
     // Numerical note: when qb ~= 1, prefer the complementary-tail form to reduce cancellation.
     let result =
-        (1.0 / crate::dist::beta::qbeta_inner(p, df2 / 2.0, df1 / 2.0, !lower_tail, log_p) - 1.0)
+        (1.0 / crate::dist::beta::qbeta_inner_with_warnings(p, df2 / 2.0, df1 / 2.0, !lower_tail, log_p, warnings) - 1.0)
             * (df2 / df1);
     if r_finite(result) { result } else { ML_NAN }
 }
@@ -363,5 +375,23 @@ mod log_endpoint_tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn nested_beta_warnings_reach_the_f_distribution_sink() {
+        let mut warnings = crate::error::WarningSink::new();
+        let cdf = super::pf_inner_with_warnings(2.5e-297, 2e-15, 2.0, true, false, &mut warnings);
+        assert_eq!(cdf, 0.9999999999999964);
+        assert_eq!(
+            warnings.drain(),
+            ["bgrat(a=21, b=1e-15, x=1, y=2.5e-312): z=5.125e-311, b*z == 0 underflow, hence inaccurate pbeta()"]
+        );
+
+        let quantile = super::qf_inner_with_warnings(0.5, 2e-10, 2e-10, true, false, &mut warnings);
+        assert!((quantile / 5.3447032498474236e40 - 1.0).abs() < 1e-8, "{quantile}");
+        assert_eq!(
+            warnings.drain(),
+            ["full precision may not have been achieved in 'qbeta'\n"]
+        );
     }
 }
