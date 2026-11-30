@@ -48,45 +48,9 @@ conformance_dependency_dir() {
     printf '%s/%s/deps' "$(conformance_target_dir)" "$profile"
 }
 
-conformance_find_rmath_rlib() {
-    local target_dir="${1:-$(conformance_target_dir)}"
-    local profile
-    profile="$(conformance_profile)" || return
-    local found=""
-    local candidate
-    local candidates=()
-
-    shopt -s nullglob
-    candidates+=(
-        "$target_dir/$profile/deps/librmath-"*.rlib
-        "$target_dir/$profile/deps/librmath.rlib"
-        "$target_dir/$profile/librmath.rlib"
-    )
-    shopt -u nullglob
-
-    for candidate in "${candidates[@]}"; do
-        [[ -f "$candidate" ]] || continue
-        if [[ -z "$found" || "$candidate" -nt "$found" ]]; then
-            found="$candidate"
-        fi
-    done
-    printf '%s' "$found"
-}
-
-# Admit only the exact library emitted by this build, even when Cargo reused it.
-# A scoped subshell owns cleanup without replacing a caller's EXIT trap.
-conformance_build_rmath() (
-    local receipt status
-    receipt="$(mktemp "${TMPDIR:-/tmp}/rport-conformance-cargo.XXXXXX")" || exit
-    trap 'rm -f "$receipt"' EXIT
-    if conformance_cargo build -p rmath "$@" --message-format=json >"$receipt"; then
-        if [[ -n "${RPORT_CONFORMANCE_CARGO_RECEIPT:-}" ]]; then
-            cp -f "$receipt" "$RPORT_CONFORMANCE_CARGO_RECEIPT"
-        fi
-        python3 "$ROOT_DIR/scripts/conformance_cargo_artifact.py" "$receipt"
-    else
-        status=$?
-        cat "$receipt" >&2
-        exit "$status"
-    fi
-)
+# Library selection is deliberate per runner: each build helper captures the
+# Cargo JSON receipt for its own `-p <crate>` invocation and admits only the
+# exact artifact that receipt reports through conformance_cargo_artifact.py
+# (see conformance_parity.sh, gc_torture_stress.sh, upstream_core_slices.sh).
+# Timestamp- or name-based guesses at deps/libr_*.rlib siblings are not
+# evidence of the build that just ran, so no shared finder survives here.

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Count parsed Rust unsafe syntax in the core runtime and desktop CLI."""
+"""Count parsed Rust unsafe syntax across the workspace crate sources."""
 
 import argparse
 from collections import Counter, defaultdict
@@ -9,7 +9,18 @@ import re
 import subprocess
 
 ROOT = Path(__file__).resolve().parents[1]
-SOURCE_PATHS = ["crates/rmath/src", "crates/nmath/src", "crates/r-host-cli/src"]
+
+
+def default_source_paths(root):
+    # Every crate's handwritten sources count; enumerating the layout keeps
+    # the default honest when crates are split, renamed or retired.
+    return sorted(
+        path.relative_to(root).as_posix()
+        for path in (root / "crates").glob("*/src")
+        if path.is_dir()
+    )
+
+
 KINDS = {
     "function_type": "unsafe_function_types",
     "function_modifiers": "unsafe_function_declarations",
@@ -159,7 +170,7 @@ def measure(root, paths, production_only=False):
     scope = "Written Rust syntax, including inline tests. Macro expansion is excluded."
     if production_only:
         # Resolve declarations outside a requested subdirectory before counting it.
-        module_paths = [path for path in SOURCE_PATHS if (root / path).is_dir()]
+        module_paths = default_source_paths(root)
         for path in paths:
             if not any(Path(path).is_relative_to(parent) for parent in module_paths):
                 module_paths.append(path)
@@ -182,7 +193,8 @@ def main():
     parser.add_argument("paths", nargs="*", help="Rust source directories to count")
     args = parser.parse_args()
     try:
-        result = measure(args.source_root.resolve(), args.paths or SOURCE_PATHS, args.production)
+        root = args.source_root.resolve()
+        result = measure(root, args.paths or default_source_paths(root), args.production)
     except (OSError, ValueError) as error:
         parser.error(str(error))
     print(json.dumps(result, indent=2, sort_keys=True))

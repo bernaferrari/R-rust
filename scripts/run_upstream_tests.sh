@@ -106,13 +106,15 @@ from upstream_execution import fresh_directory
 fresh_directory(Path(sys.argv[2]))
 PYREPORT
 # Build the rport file-runner helper (standalone crate). Rebuild when the
-# helper or rmath sources are newer — otherwise oracle runs a stale rmath.
+# helper or any runtime-crate input is newer — otherwise the oracle compares
+# a stale engine. Build-output target directories inside crates/ are never
+# compile-time inputs, so they are pruned from the scan.
 if [[ -n "${CARGO_TARGET_DIR:-}" ]]; then
     HELPER_BIN="${CARGO_TARGET_DIR}/release/rport-upstream-run"
 else
     HELPER_BIN="$HELPER_CRATE/target/release/rport-upstream-run"
 fi
-if [[ ! -x "$HELPER_BIN" ]] || [[ -n "$(find "$HELPER_CRATE/src" "$HELPER_CRATE/Cargo.toml" "$ROOT_DIR/crates/rmath/src" "$ROOT_DIR/crates/rmath/Cargo.toml" "$ROOT_DIR/crates/nmath/src" "$ROOT_DIR/crates/nmath/Cargo.toml" -newer "$HELPER_BIN" 2>/dev/null)" ]]; then
+if [[ ! -x "$HELPER_BIN" ]] || [[ -n "$(find "$HELPER_CRATE/src" "$HELPER_CRATE/Cargo.toml" "$ROOT_DIR/crates" -path '*/target' -prune -o -type f -newer "$HELPER_BIN" -print 2>/dev/null)" ]]; then
 
     echo "INFO: building rport upstream helper (release)..." >&2
     python3 "$ROOT_DIR/scripts/upstream_execution.py" process \

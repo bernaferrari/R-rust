@@ -1,20 +1,22 @@
 #!/usr/bin/env bash
-# libc ratchet: the engine (crates/rmath/src) is on a one-way street to
-# zero libc. Each category has a committed budget in scripts/libc-budget.txt;
+# libc ratchet: the engine crates are on a one-way street to zero libc.
+# Each category has a committed budget in scripts/libc-budget.txt;
 # this gate FAILS if any live count exceeds its budget. Shrinking a count?
 # Also shrink the budget in the same commit — budgets only go down.
 #
-# Usage: scripts/libc_ratchet.sh [--update-hint]
+# Usage: scripts/libc_ratchet.sh
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-SRC="$ROOT_DIR/crates/rmath/src"
+# Every crate's handwritten Rust sources count. Build-output target
+# directories are not src/ trees, so the glob never reaches them.
+SRCS=("$ROOT_DIR"/crates/*/src)
 BUDGET="$ROOT_DIR/scripts/libc-budget.txt"
 
 count() {
   # Comment-only lines do not consume libc: budgets count code. grep exits
   # 1 on zero matches; the || true keeps set -e from aborting the gate.
-  { grep -rE "$1" "$SRC" --include='*.rs' 2>/dev/null || true; } | grep -vE "^[^:]+:[0-9]+:[[:space:]]*(//|/\*|\*)" | wc -l | tr -d ' ' || true
+  { grep -rE "$1" "${SRCS[@]}" --include='*.rs' 2>/dev/null || true; } | grep -vE "^[^:]+:[0-9]+:[[:space:]]*(//|/\*|\*)" | wc -l | tr -d ' ' || true
 }
 
 # category<TAB>regex — live counts computed fresh each run.

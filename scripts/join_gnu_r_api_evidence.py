@@ -229,9 +229,14 @@ def checked_resolver(directory: Path, census: Path, manifest: dict[str, Any], ma
                 "resolver features must be a string array")
     sources = provenance.get("source_files_sha256")
     verify_files(source_root, sources, "resolver source")
-    required = {"Cargo.toml", "Cargo.lock", "crates/rmath/Cargo.toml"}
-    required.update(path.relative_to(source_root).as_posix() for path in (source_root / "crates/rmath").rglob("*.rs"))
-    require(required.issubset(sources), "resolver source manifest omits compiled rmath/Cargo inputs")
+    # The exporter compiles against the workspace crate graph, so the recorded
+    # snapshot must cover the workspace Cargo files plus every crate manifest
+    # and Rust input in the tree; the split layout has no single monolith.
+    required = {"Cargo.toml", "Cargo.lock"}
+    required.update(path.relative_to(source_root).as_posix() for path in (source_root / "crates").glob("*/Cargo.toml"))
+    required.update(path.relative_to(source_root).as_posix() for path in (source_root / "crates").rglob("*.rs")
+                    if "target" not in path.relative_to(source_root / "crates").parts)
+    require(required.issubset(sources), "resolver source manifest omits compiled crate/Cargo inputs")
     expected_artifact = hex_digest(provenance.get("compiled_artifact_sha256"), "compiled artifact")
     if artifact is not None:
         require(digest(artifact) == expected_artifact, "compiled artifact hash mismatch")

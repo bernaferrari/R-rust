@@ -2,8 +2,9 @@
 """Scan for dead pub functions: zero external references across crates/,
 single internal occurrence (definition site only).
 
-Usage: python3 scripts/dead_fn_scan.py <subdir> [<subdir>...]
-  e.g. python3 scripts/dead_fn_scan.py mainutils eval library sexp
+Usage: python3 scripts/dead_fn_scan.py [<crate>...]
+  e.g. python3 scripts/dead_fn_scan.py r-core r-base
+  With no arguments, scans every crates/*/src tree.
 
 Writes deletion candidates to /tmp/deletion_candidates.json and prints
 a per-file summary. Verified methodology used for commits f283e41b6 and
@@ -19,10 +20,12 @@ import re, subprocess, json, sys
 from pathlib import Path
 from collections import defaultdict
 
-subs = sys.argv[1:] or ['mainutils']
+subs = sys.argv[1:]
+if not subs:
+    subs = sorted(p.parent.name for p in Path('crates').glob('*/src') if p.is_dir())
 defs = defaultdict(list)
 for sub in subs:
-    for p in Path(f'crates/rmath/src/{sub}').rglob('*.rs'):
+    for p in Path(f'crates/{sub}/src').rglob('*.rs'):
         try:
             text = p.read_text()
         except Exception:

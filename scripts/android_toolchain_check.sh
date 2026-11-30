@@ -55,8 +55,7 @@ done
 run_cargo check -p r-device-android-headless
 run_cargo check -p r-uniffi
 run_cargo check --target "$TARGET" \
-    -p rmath \
-    -p r-embed \
+    -p r-runtime \
     -p r-uniffi \
     -p r-device-android-headless
 

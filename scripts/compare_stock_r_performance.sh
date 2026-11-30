@@ -83,15 +83,6 @@ if [[ "$RUSTFLAGS_FOR_BUILD" != *"-Awarnings"* ]]; then
     RUSTFLAGS_FOR_BUILD="${RUSTFLAGS_FOR_BUILD:+$RUSTFLAGS_FOR_BUILD }-Awarnings"
 fi
 
-echo "INFO: building Rust rmath artifact for benchmark runner." >&2
-(cd "$ROOT_DIR" && env RUSTFLAGS="$RUSTFLAGS_FOR_BUILD" cargo build -p rmath >/dev/null)
-
-RUST_RLIB="$(conformance_find_rmath_rlib)"
-if [[ -z "$RUST_RLIB" ]]; then
-    echo "ERROR: Rust rmath artifact missing after build." >&2
-    exit 1
-fi
-
 RUNNER_TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/rport-stock-r-bench-runner.XXXXXX")"
 RUST_BIN="$RUNNER_TMP_DIR/rust_runner"
 cleanup_runner() {
@@ -99,7 +90,27 @@ cleanup_runner() {
 }
 trap cleanup_runner EXIT
 
-if ! rustc --edition=2024 "$RUST_RUNNER_SRC" -L dependency="$(conformance_dependency_dir)" --extern rmath="$RUST_RLIB" -o "$RUST_BIN" >"$RUNNER_TMP_DIR/rustc.log" 2>&1; then
+echo "INFO: building Rust r-runtime artifact for benchmark runner." >&2
+
+# Admit only the exact library emitted by this build, never a timestamp
+# sibling; the receipt survives in the runner scratch directory.
+if ! RUSTFLAGS="$RUSTFLAGS_FOR_BUILD" conformance_cargo build -p r-runtime --message-format=json >"$RUNNER_TMP_DIR/cargo-build.json" 2>"$RUNNER_TMP_DIR/cargo-build.err"; then
+    echo "ERROR: Rust r-runtime build failed" >&2
+    sed 's/^/  cargo | /' "$RUNNER_TMP_DIR/cargo-build.err" >&2
+    exit 1
+fi
+
+RUST_RLIB="$(python3 "$ROOT_DIR/scripts/conformance_cargo_artifact.py" "$RUNNER_TMP_DIR/cargo-build.json" r_runtime)"
+if [[ -z "$RUST_RLIB" || ! -f "$RUST_RLIB" ]]; then
+    echo "ERROR: Rust r-runtime artifact missing after build." >&2
+    exit 1
+fi
+
+# Pin a snapshot copy: concurrent Cargo invocations by siblings can mutate
+# the newest rlib mid-benchmark.
+cp -f "$RUST_RLIB" "$RUNNER_TMP_DIR/libr_runtime.rlib"
+
+if ! rustc --edition=2024 "$RUST_RUNNER_SRC" -L dependency="$(conformance_dependency_dir)" --extern r_runtime="$RUNNER_TMP_DIR/libr_runtime.rlib" -o "$RUST_BIN" >"$RUNNER_TMP_DIR/rustc.log" 2>&1; then
     echo "ERROR: failed to compile Rust benchmark runner"
     sed 's/^/  rustc | /' "$RUNNER_TMP_DIR/rustc.log"
     exit 1
