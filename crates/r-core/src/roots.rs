@@ -11,9 +11,9 @@ use crate::id::ValueId;
 /// collection happens — while frame guards enforce scoping: dropping a
 /// frame that is not innermost panics, because that is always an evaluator
 /// bug. This replaces the manual `PROTECT`/`UNPROTECT` protocol.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct RootStack {
-    frames: std::cell::RefCell<Vec<Vec<ValueId>>>,
+    frames: std::rc::Rc<std::cell::RefCell<Vec<Vec<ValueId>>>>,
 }
 
 impl RootStack {
@@ -22,11 +22,14 @@ impl RootStack {
     }
 
     /// Open a new root frame. The frame closes when the returned guard drops.
-    pub fn frame(&self) -> RootFrame<'_> {
+    /// The guard owns a clone of the stack handle rather than borrowing it:
+    /// evaluation can keep the frame open across `&mut Heap` reborrows, which
+    /// is exactly the shape mid-evaluation collection needs under safe Rust.
+    pub fn frame(&self) -> RootFrame {
         let mut frames = self.frames.borrow_mut();
         frames.push(Vec::new());
         RootFrame {
-            stack: self,
+            stack: self.clone(),
             depth: frames.len(),
         }
     }
@@ -53,27 +56,32 @@ impl RootStack {
 /// RAII guard for one root frame. Root additional handles with [`protect`].
 ///
 /// [`protect`]: RootFrame::protect
-pub struct RootFrame<'a> {
-    stack: &'a RootStack,
+pub struct RootFrame {
+    stack: RootStack,
     /// The frame count including this frame at creation — the guard is
     /// innermost exactly while the stack depth matches.
     depth: usize,
 }
 
-impl RootFrame<'_> {
+impl RootFrame {
     /// Add a handle to this frame, keeping it live until the frame closes.
+    /// The handle belongs to the frame this guard represents — never the
+    /// innermost frame, which may be a younger nested activation: a value
+    /// rooted "through" the wrong frame dies when that inner frame closes,
+    /// exactly the use-after-close hole the frame discipline exists to
+    /// prevent.
     pub fn protect(&self, id: ValueId) -> ValueId {
-        self.stack
-            .frames
-            .borrow_mut()
-            .last_mut()
-            .expect("frame guard outlives its frame")
-            .push(id);
+        let mut frames = self.stack.frames.borrow_mut();
+        assert!(
+            frames.len() >= self.depth,
+            "frame guard outlives its frame"
+        );
+        frames[self.depth - 1].push(id);
         id
     }
 }
 
-impl Drop for RootFrame<'_> {
+impl Drop for RootFrame {
     fn drop(&mut self) {
         let mut frames = self.stack.frames.borrow_mut();
         assert!(
@@ -237,6 +245,33 @@ mod tests {
         }
         assert_eq!(stack.frame_depth(), 0);
         assert_eq!(stack.roots().count(), 0);
+    }
+
+    #[test]
+    fn outer_frame_protect_survives_inner_frame_close() {
+        // The exact hole in the innermost-frame write: a handle rooted
+        // through the outer guard while an inner frame is open must land
+        // in the outer frame, or it dies when the inner frame closes.
+        let stack = RootStack::new();
+        let outer_id = ValueId::new(11, 1);
+        let inner_id = ValueId::new(12, 1);
+        let outer = stack.frame();
+        {
+            let inner = stack.frame();
+            outer.protect(outer_id);
+            inner.protect(inner_id);
+        }
+        let rooted: Vec<ValueId> = stack.roots().collect();
+        assert!(
+            rooted.contains(&outer_id),
+            "outer frame's handle must stay rooted after the inner frame closes"
+        );
+        assert!(
+            !rooted.contains(&inner_id),
+            "inner frame's handles close with their frame"
+        );
+        drop(outer);
+        assert_eq!(stack.frame_depth(), 0);
     }
 
     #[test]
