@@ -59,6 +59,7 @@ const T_DOTS: u8 = 48;
 
 struct Parsed {
     tag: u8,
+    meta: u32,
     refs: Vec<u32>,
     data: Vec<u8>,
     len: u32,
@@ -97,7 +98,7 @@ impl<'a> Cursor<'a> {
 
 fn parse_node(cursor: &mut Cursor<'_>) -> Option<Parsed> {
     let tag = cursor.u8()?;
-    let _meta = cursor.u32()?;
+    let meta = cursor.u32()?;
     let mut refs = Vec::new();
     let mut data = Vec::new();
     let mut len = 0u32;
@@ -176,6 +177,7 @@ fn parse_node(cursor: &mut Cursor<'_>) -> Option<Parsed> {
     }
     Some(Parsed {
         tag,
+        meta,
         refs,
         data,
         len,
@@ -250,6 +252,7 @@ pub fn decode_payload(
     let mut nodes: Vec<Parsed> = Vec::with_capacity(node_count);
     nodes.push(Parsed {
         tag: 0,
+        meta: 0,
         refs: vec![],
         data: vec![],
         len: 0,
@@ -275,14 +278,25 @@ pub fn decode_payload(
             T_UNBOUND => ValueId::UNBOUND,
             T_MISSING => ValueId::MISSING,
             T_CHAR => {
-                let text = if node.len == u32::MAX {
+                let interned = if node.len == u32::MAX {
                     // The NA string sentinel — exactly the interned NUL-
                     // prefixed form the rest of the world recognizes.
-                    "\0NA".to_string()
+                    interner.intern_string("\0NA")
                 } else {
-                    String::from_utf8(node.data.clone()).unwrap_or_default()
+                    // GNU's gp encoding bits exactly — the low two meta
+                    // bits carry the CHARSXP mark the writer observed,
+                    // meta zero decoding unmarked content exactly as the
+                    // legacy assets assume. Bytes otherwise retain their
+                    // raw identity through the byte index rather than
+                    // lossy text.
+                    match node.meta & 0b11 {
+                        1 => interner.intern_bytes_marked(&node.data, crate::intern::EncMark::Utf8),
+                        2 => interner.intern_bytes_marked(&node.data, crate::intern::EncMark::Latin1),
+                        3 => interner.intern_bytes_marked(&node.data, crate::intern::EncMark::Bytes),
+                        _ => interner.intern_bytes_marked(&node.data, crate::intern::EncMark::Unknown),
+                    }
                 };
-                chars[idx] = Some(interner.intern_string(&text));
+                chars[idx] = Some(interned);
                 ValueId::NIL
             }
             T_SYM => {
@@ -733,15 +747,29 @@ impl<'h, 'i> GraphWriter<'h, 'i> {
             }
             Key::Char(text) => {
                 out.push(T_CHAR);
-                self.push_meta(out);
-                let text = self.interner.string_text(text);
-                if text == "\0NA" {
+                // GNU's gp encoding bits exactly — the CHARSXP mark rides
+                // the low two meta bits, unknown and NA content writing
+                // zero exactly as the legacy arrangement. ASCII content
+                // never carries marks — the interner already normalized.
+                let bits = if self.interner.string_bytes(text) == b"\0NA" {
+                    0u32
+                } else {
+                    match self.interner.enc_mark(text) {
+                        crate::intern::EncMark::Utf8 => 1,
+                        crate::intern::EncMark::Latin1 => 2,
+                        crate::intern::EncMark::Bytes => 3,
+                        crate::intern::EncMark::Unknown => 0,
+                    }
+                };
+                out.extend_from_slice(&bits.to_le_bytes());
+                let bytes = self.interner.string_bytes(text);
+                if bytes == b"\0NA" {
                     // The NA string marker — negative length exactly as the
                     // canonical writer emits.
                     out.extend_from_slice(&(-1i32).to_le_bytes());
                 } else {
-                    out.extend_from_slice(&(text.len() as i32).to_le_bytes());
-                    out.extend_from_slice(text.as_bytes());
+                    out.extend_from_slice(&(bytes.len() as i32).to_le_bytes());
+                    out.extend_from_slice(bytes);
                 }
             }
             Key::Object(value) => {
@@ -941,4 +969,51 @@ pub fn encode_save(
         });
     }
     encode_rds(heap, interner, chain)
+}
+
+/// Legacy-asset metadata audit exactly as the format migration requires —
+/// walks the node records reporting every nonzero T_CHAR meta field, so
+/// the encoding-bit arrangement verifies no legacy writer used the low
+/// bits for obj/gp flags before they were assigned to encoding marks.
+pub fn scan_nonzero_char_meta(bytes: &[u8]) -> Option<Vec<(u32, u32)>> {
+    let payload = decode_frame_payload(bytes)?;
+    if payload.len() < 4 {
+        return None;
+    }
+    let mut cursor = Cursor { payload: &payload, pos: 0 };
+    let node_count = cursor.u32()? as usize;
+    if node_count == 0 || node_count > (1 << 28) {
+        return None;
+    }
+    let mut out = Vec::new();
+    for idx in 1..node_count {
+        let node = parse_node(&mut cursor)?;
+        if node.tag == T_CHAR && node.meta != 0 {
+            out.push((idx as u32, node.meta));
+        }
+    }
+    Some(out)
+}
+
+/// Detail variant of the audit scan — reports the meta value and a hex
+/// preview of the content for colliding nodes exactly as the migration
+/// analysis requires.
+pub fn scan_char_meta_details(bytes: &[u8]) -> Option<Vec<(u32, u32, Vec<u8>)>> {
+    let payload = decode_frame_payload(bytes)?;
+    if payload.len() < 4 {
+        return None;
+    }
+    let mut cursor = Cursor { payload: &payload, pos: 0 };
+    let node_count = cursor.u32()? as usize;
+    if node_count == 0 || node_count > (1 << 28) {
+        return None;
+    }
+    let mut out = Vec::new();
+    for idx in 1..node_count {
+        let node = parse_node(&mut cursor)?;
+        if node.tag == T_CHAR && node.meta & 0b11 != 0 {
+            out.push((idx as u32, node.meta, node.data.clone()));
+        }
+    }
+    Some(out)
 }

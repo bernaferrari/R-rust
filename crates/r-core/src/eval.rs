@@ -201,7 +201,7 @@ fn eval_node(
                             Some(RObject::Closure { formals, body, env: clos_env }) => {
                                 let applied = apply_closure(
                                     heap, interner, formals, body, clos_env, ValueId::NIL, env_id,
-                                    ValueId::NIL, binding.value,
+                                    ValueId::NIL, binding.value, None,
                                 )?;
                                 force_if_promise(heap, interner, applied)
                             }
@@ -451,7 +451,7 @@ fn call(
         }
         Some(RObject::Closure { formals, body, env }) => {
             let (formals, body, closure_env) = (*formals, *body, *env);
-            apply_closure(heap, interner, formals, body, closure_env, args, caller_env, call_expr, callee)
+            apply_closure(heap, interner, formals, body, closure_env, args, caller_env, call_expr, callee, None)
         }
         _ => Err(EvalError::NotCallable.into()),
     };
@@ -507,7 +507,7 @@ pub fn apply_closure_public(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    apply_closure(heap, interner, formals, body, closure_env, args, caller_env, ValueId::NIL, ValueId::NIL)
+    apply_closure(heap, interner, formals, body, closure_env, args, caller_env, ValueId::NIL, ValueId::NIL, None)
 }
 
 /// The same application carrying the closure's own identity into the
@@ -524,7 +524,46 @@ pub fn apply_closure_with_id(
     caller_env: ValueId,
     closure_id: ValueId,
 ) -> EvalResult {
-    apply_closure(heap, interner, formals, body, closure_env, args, caller_env, ValueId::NIL, closure_id)
+    apply_closure(heap, interner, formals, body, closure_env, args, caller_env, ValueId::NIL, closure_id, None)
+}
+
+/// Method-dispatch application exactly as GNU arranges — the method's
+/// context carries the generic's original call so sys.call/match.call
+/// inside the method reconstruct exactly as if the method had been
+/// invoked in the generic's place.
+#[allow(clippy::too_many_arguments)]
+pub fn apply_closure_dispatched(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    formals: ValueId,
+    body: ValueId,
+    closure_env: ValueId,
+    args: ValueId,
+    caller_env: ValueId,
+    closure_id: ValueId,
+    call_expr: ValueId,
+) -> EvalResult {
+    apply_closure(heap, interner, formals, body, closure_env, args, caller_env, call_expr, closure_id, None)
+}
+
+/// UseMethod/NextMethod dispatch exactly as GNU arranges — the method's
+/// argument promises force in the generic's frame (the caller env here)
+/// while the context records the generic's own calling environment, so
+/// parent.frame() inside the method answers the original caller exactly
+/// as if the method had been invoked in the generic's place.
+pub fn apply_closure_method_dispatch(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    formals: ValueId,
+    body: ValueId,
+    closure_env: ValueId,
+    args: ValueId,
+    caller_env: ValueId,
+    closure_id: ValueId,
+    call_expr: ValueId,
+    context_callenv: ValueId,
+) -> EvalResult {
+    apply_closure(heap, interner, formals, body, closure_env, args, caller_env, call_expr, closure_id, Some(context_callenv))
 }
 
 #[allow(clippy::too_many_arguments)] // algorithm-shaped signature exactly as the GNU/Fortran port arranges
@@ -538,6 +577,7 @@ fn apply_closure(
     caller_env: ValueId,
     call_expr: ValueId,
     closure_id: ValueId,
+    context_callenv: Option<ValueId>,
 ) -> EvalResult {
     let frame = env::new_environment(heap, closure_env);
 
@@ -751,7 +791,11 @@ fn apply_closure(
         call: call_expr,
         closure: closure_id,
         nargs: arg_list.len(),
-        callenv: caller_env,
+        // GNU's dispatch transparency exactly — UseMethod/NextMethod
+        // invocations record the generic's own calling environment so
+        // parent.frame() inside the method reads the original caller,
+        // argument promises still forcing in the generic's frame.
+        callenv: context_callenv.unwrap_or(caller_env),
         supplied,
     });
     // The closure boundary absorbs a `return` signal — exactly one frame

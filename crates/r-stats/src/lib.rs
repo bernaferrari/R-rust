@@ -56,8 +56,84 @@ pub fn dpq_primitive(
         }
         cursor = cdr;
     }
-    // GNU's argument matching: exact first, then a unique partial prefix
-    // exactly as matchArgs formal resolution.
+    // GNU's argument matching exactly as matchArgs arranges — positional
+    // arguments fill the formals in order, skipping every position a
+    // named argument already claimed. The family formal lattice arranges
+    // the positions exactly as the lookup lattice below consumes them.
+    let (fp1, fp2, fncp): (&str, &str, Option<usize>) = match which {
+        DNORM | PNORM | QNORM => ("mean", "sd", None),
+        DPOIS | PPOIS | QPOIS => ("lambda", "", None),
+        DBINOM | PBINOM | QBINOM => ("size", "prob", None),
+        PBETA | DBETA | QBETA => ("shape1", "shape2", None),
+        DT | PT | QT => ("df", "", Some(2)),
+        DF | PF | QF => ("df1", "df2", Some(3)),
+        DCAUCHY | PCAUCHY | QCAUCHY => ("location", "scale", None),
+        DCHISQ | PCHISQ | QCHISQ => ("df", "", Some(3)),
+        DEXP | PEXP | QEXP => ("rate", "", None),
+        DGAMMA | PGAMMA | QGAMMA => ("shape", "rate", None),
+        DGEOM | PGEOM | QGEOM => ("prob", "", None),
+        DNBINOM | PNBINOM | QNBINOM => ("size", "prob", None),
+        DWEIBULL | PWEIBULL | QWEIBULL => ("shape", "scale", None),
+        DUNIF | PUNIF | QUNIF => ("min", "max", None),
+        _ => ("", "", None),
+    };
+    // GNU's first formal exactly — x for the densities, q for the
+    // cumulative families, p for the quantile families.
+    let x_formals: [&str; 1] = [if is_density_name(which) {
+        "x"
+    } else if matches!(which, QNORM | QPOIS | QBINOM | QBETA | QT | QF | QCAUCHY | QCHISQ | QEXP | QGAMMA | QGEOM | QNBINOM | QWEIBULL | QUNIF) {
+        "p"
+    } else {
+        "q"
+    }];
+    let positional_map: std::collections::HashMap<usize, ValueId> = {
+        let is_density_f = is_density_name(which);
+        let param_count_f = (if fp1.is_empty() { 0 } else { 1 }) + (if fp2.is_empty() { 0 } else { 1 });
+        let ncp_slot = fncp.is_some() as usize;
+        let lt_pos = 1 + param_count_f + ncp_slot;
+        let log_pos = if is_density_f { lt_pos } else { lt_pos + 1 };
+        let mut formal_name: std::collections::HashMap<usize, &str> = std::collections::HashMap::new();
+        if !fp1.is_empty() {
+            formal_name.insert(1, fp1);
+        }
+        if !fp2.is_empty() {
+            formal_name.insert(2, fp2);
+        }
+        if let Some(np) = fncp {
+            formal_name.insert(np, "ncp");
+        }
+        formal_name.insert(lt_pos, "lower.tail");
+        formal_name.insert(log_pos, "log.p");
+        let claimed = |position: usize| -> bool {
+            let names_at: Vec<&str> = if position == 0 {
+                x_formals.to_vec()
+            } else {
+                formal_name.get(&position).copied().into_iter().collect()
+            };
+            names_at.iter().any(|formal| {
+                named.iter().any(|(n, _)| n == formal)
+                    || named
+                        .iter()
+                        .filter(|(n, _)| !n.is_empty() && formal.starts_with(n.as_str()))
+                        .count()
+                        == 1
+            })
+        };
+        let total = log_pos + 1;
+        let mut map = std::collections::HashMap::new();
+        let mut iter = positional.iter();
+        for position in 0..total {
+            if claimed(position) {
+                continue;
+            }
+            if let Some(v) = iter.next() {
+                map.insert(position, *v);
+            } else {
+                break;
+            }
+        }
+        map
+    };
     let lookup = |name: &str, position: usize| -> Option<ValueId> {
         named
             .iter()
@@ -75,7 +151,7 @@ pub fn dpq_primitive(
                     None
                 }
             })
-            .or_else(|| positional.get(position).copied())
+            .or_else(|| positional_map.get(&position).copied())
     };
     let real_arg = |name: &str, position: usize, default: f64| -> Result<f64, RSignal> {
         match lookup(name, position) {

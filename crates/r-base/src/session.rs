@@ -937,4 +937,173 @@ stopifnot(identical(strsplit("abc", NULL)[[1]], c("a","b","c")))
 "#;
         session.eval_script(script).expect("nlm/spline/matcharg regression");
     }
+    /// GNU's encoding lattice exactly — per-element CHARSXP marks immutable
+    /// once assigned, rawToChar answering unknown even over valid UTF-8,
+    /// bytes marks surviving c()/extraction/serialize roundtrips, distinct
+    /// invalid byte sequences never identical, overlong forms rejected,
+    /// and latin1 counting one character per byte.
+    #[test]
+    fn encoding_marks_durable_regression() {
+        let mut session = Session::new();
+        let script = r#"
+a <- 'é'
+b <- rawToChar(charToRaw(a))
+stopifnot(identical(Encoding(c(a, b)), c('UTF-8', 'unknown')))
+stopifnot(identical(a, b))
+d <- a
+Encoding(d) <- 'bytes'
+stopifnot(identical(Encoding(a), 'UTF-8'))
+stopifnot(identical(Encoding(d), 'bytes'))
+e <- c(d)
+stopifnot(identical(Encoding(e), 'bytes'))
+stopifnot(identical(Encoding(d[1]), 'bytes'))
+stopifnot(identical(as.integer(charToRaw(d)), c(195L, 169L)))
+x <- rawToChar(as.raw(c(0xff, 0xfe)))
+y <- rawToChar(as.raw(c(0xff, 0xfd)))
+stopifnot(!identical(x, y))
+stopifnot(!validUTF8(x))
+ov <- rawToChar(as.raw(c(0xc0, 0xaf)))
+stopifnot(!validUTF8(ov))
+stopifnot(validUTF8(NA_character_))
+Encoding(x) <- 'bytes'
+Encoding(y) <- 'latin1'
+stopifnot(validEnc(x), validEnc(y))
+stopifnot(nchar(y) == 2L)
+stopifnot(nchar(d, type = 'bytes') == 2L)
+err <- tryCatch(validUTF8(1), error = function(e) conditionMessage(e))
+stopifnot(err == "invalid 'x' argument")
+g <- 'abc'
+Encoding(g) <- 'UTF-8'
+stopifnot(identical(Encoding(g), 'unknown'))
+s <- serialize(d, NULL)
+d2 <- unserialize(s)
+stopifnot(identical(Encoding(d2), 'bytes'))
+stopifnot(identical(as.integer(charToRaw(d2)), c(195L, 169L)))
+s3 <- serialize(a, NULL)
+stopifnot(identical(Encoding(unserialize(s3)), 'UTF-8'))
+s2 <- serialize(b, NULL)
+stopifnot(identical(Encoding(unserialize(s2)), 'unknown'))
+v <- validUTF8(c('a', 'é'))
+stopifnot(identical(v, c(TRUE, TRUE)), is.null(names(v)))
+m <- rawToChar(as.raw(c(0x61, 0xc3, 0xa9, 0x62)), multiple = TRUE)
+stopifnot(identical(Encoding(m), c('unknown', 'unknown', 'unknown', 'unknown')))
+"#;
+        session.eval_script(script).expect("encoding marks regression");
+    }
+
+    /// GNU's model-selection lattice exactly — step genuinely selects
+    /// changed models in both directions over supplied data frames,
+    /// the AIC path and final formula matching the oracle rather than
+    /// returning the input untouched.
+    #[test]
+    fn model_selection_changed_model_regression() {
+        let mut session = Session::new();
+        let script = r#"
+y <- c(1, 2, 1, 4, 6, 5, 8, 7, 9)
+x <- 1:9
+z <- c(1, 0, 0, 1, 1, 0, 1, 0, 1)
+df <- data.frame(y = y, x = x, z = z)
+fwd <- step(lm(y ~ 1, data = df), scope = ~ x + z, direction = 'forward', trace = 0)
+stopifnot(identical(deparse(formula(fwd)), 'y ~ x + z'))
+stopifnot(abs(AIC(fwd) - 24.21724) < 1e-4)
+bwd <- step(lm(y ~ x + z, data = df), direction = 'backward', trace = 0)
+stopifnot(identical(deparse(formula(bwd)), 'y ~ x + z'))
+both <- step(lm(y ~ 1, data = df), scope = list(lower = ~ 1, upper = ~ x + z), direction = 'both', trace = 0)
+stopifnot(identical(deparse(formula(both)), 'y ~ x + z'))
+a1 <- add1(lm(y ~ 1, data = df), scope = ~ x + z, test = 'F')
+stopifnot(identical(rownames(a1), c('<none>', 'x', 'z')))
+d1 <- drop1(lm(y ~ x + z, data = df), test = 'F')
+stopifnot(identical(rownames(d1), c('<none>', 'x', 'z')))
+noise <- c(0, 1, 0, 1, 0, 1, 0, 1, 0)
+df2 <- data.frame(y = y, x = x, z = z, noise = noise)
+bwd2 <- step(lm(y ~ x + z + noise, data = df2), direction = 'backward', trace = 0)
+stopifnot(!grepl('noise', deparse(formula(bwd2))))
+## the changed-model oracle exactly — starting above the noise floor,
+## backward selection genuinely drops the noise column.
+stopifnot(identical(deparse(formula(bwd2)), 'y ~ x + z'))
+uneval <- update(lm(y ~ x), formula. = . ~ . + z, evaluate = FALSE)
+stopifnot(is.call(uneval))
+"#;
+        session.eval_script(script).expect("model selection regression");
+    }
+
+    /// GNU's regression lattice for the selection-batch repairs exactly —
+    /// logical matrix masks read as linear element masks rather than
+    /// coordinate matrices, factor extraction with drop re-factors through
+    /// the method lattice, .Internal-wrapped primitives attribute warnings
+    /// to the enclosing wrapper call, dispatched methods resolve caller
+    /// locals through the transparent parent frame, and latin1 identity
+    /// compares translated text rather than bytes.
+    #[test]
+    fn selection_batch_repairs_regression() {
+        let mut session = Session::new();
+        let script = r#"
+## logical matrix masking exactly — comparisons stamp dim, the mask
+## reading linearly over elements rather than as coordinate rows.
+m <- matrix(1:6, 2, 3)
+mask <- m > 3
+stopifnot(identical(dim(mask), c(2L, 3L)))
+stopifnot(identical(m[mask], 4:6))
+m2 <- m
+m2[mask] <- 0L
+stopifnot(identical(as.vector(m2), c(1L, 2L, 3L, 0L, 0L, 0L)))
+## genuine numeric coordinate matrices still read as coordinates.
+coords <- matrix(c(1, 2, 1, 2), 2, 2)
+stopifnot(identical(m[coords], c(1L, 4L)))
+## factor extraction with drop re-factors exactly as [.factor arranges.
+f <- factor(c('a', 'b', 'a'), levels = c('a', 'b', 'c'))
+fd <- f[1:2, drop = TRUE]
+stopifnot(identical(levels(fd), c('a', 'b')))
+fn <- f[1:2]
+stopifnot(identical(levels(fn), c('a', 'b', 'c')))
+fall <- f[, drop = TRUE]
+stopifnot(identical(levels(fall), c('a', 'b')))
+## ordinary vectors ignore the drop control entirely, missing subscript
+## spanning the whole extent.
+v <- c(10, 20, 30)
+stopifnot(identical(v[, drop = TRUE], v))
+stopifnot(identical(v[1, drop = TRUE], 10))
+## .Internal wrapper attribution exactly — the warning observes the
+## user's own wrapper call, never the .Internal framing; direct and
+## aliased primitives keep their invocation verbatim.
+seen <- NULL
+withCallingHandlers(pbeta(2.5e-312, 1e-15, 1),
+    warning = function(w) { seen <<- conditionCall(w); invokeRestart("muffleWarning") })
+stopifnot(!is.null(seen), identical(deparse(seen[[1]]), 'pbeta'))
+seen2 <- NULL
+f <- dpois
+withCallingHandlers(f(1.5, 1),
+    warning = function(w) { seen2 <<- conditionCall(w); invokeRestart("muffleWarning") })
+stopifnot(!is.null(seen2), identical(deparse(seen2[[1]]), 'f'))
+## dispatched methods resolve caller locals exactly as GNU's transparent
+## parent frame arranges — function-scoped shadowing included.
+y <- c(100, 200)
+x <- 1:2
+fitsub <- function() {
+    y <- c(1, 2, 2, 4, 5)
+    x <- 1:5
+    u <- update(lm(y ~ x))
+    coef(u)
+}
+cc <- fitsub()
+stopifnot(abs(cc[1] - (-0.2)) < 1e-9, abs(cc[2] - 1) < 1e-9)
+## sys.parent inside dispatch counts exactly as the transparent lattice.
+sp <- NULL
+g <- function(x) UseMethod('g')
+g.default <- function(x) sys.parent()
+sp <- g(1)
+stopifnot(is.numeric(sp))
+## latin1 translation identity exactly — the same text through different
+## bytes compares equal, invalid sequences comparing exact only.
+a <- 'é'
+la <- rawToChar(as.raw(c(0xe9)))
+Encoding(la) <- 'latin1'
+stopifnot(identical(la, a))
+iv1 <- rawToChar(as.raw(c(0xff, 0xfe)))
+iv2 <- rawToChar(as.raw(c(0xff, 0xfd)))
+stopifnot(!identical(iv1, iv2))
+"#;
+        session.eval_script(script).expect("selection batch repairs regression");
+    }
+
 }

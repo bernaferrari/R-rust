@@ -462,6 +462,61 @@ fn format_attributes(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> 
     out.trim_end().to_string()
 }
 
+
+/// GNU's recursive list-print lattice exactly — nested list elements
+/// print their components under the combined header path, `$name` for
+/// named entries and `[[i]]` for positional ones exactly as
+/// print.default arranges.
+fn format_list_items(
+    heap: &Heap,
+    interner: &SymbolInterner,
+    items: &[ValueId],
+    names: Option<&[String]>,
+    prefix: &str,
+    out: &mut String,
+) {
+    for (i, item) in items.iter().enumerate() {
+        let name = names
+            .and_then(|v| v.get(i))
+            .filter(|n| !n.is_empty() && *n != "\0NA");
+        let header = match name {
+            Some(n) => format!("{prefix}${n}"),
+            None => format!("{prefix}[[{}]]", i + 1),
+        };
+        out.push_str(&header);
+        out.push('\n');
+        // Nested plain lists recurse into the combined-header lattice
+        // exactly as GNU; classed lists print through their own surface.
+        let nested_plain = match heap.object(*item) {
+            Some(RObject::List(inner)) if !inner.is_empty()
+                && crate::attrib::get_attrib(heap, interner, *item, "class").is_none() =>
+            {
+                Some(inner.clone())
+            }
+            _ => None,
+        };
+        match nested_plain {
+            Some(inner) => {
+                let inner_names = crate::attrib::get_attrib(heap, interner, *item, "names")
+                    .and_then(|id| match heap.object(id) {
+                        Some(RObject::String(values)) => Some(
+                            values.iter().map(|v| interner.string_text(*v).to_string()).collect::<Vec<String>>(),
+                        ),
+                        _ => None,
+                    });
+                format_list_items(heap, interner, &inner, inner_names.as_deref(), &header, out);
+                // GNU's group separator exactly — a nested list's own
+                // blank line following its components.
+                out.push('\n');
+            }
+            None => {
+                out.push_str(&format_value(heap, interner, *item));
+                out.push_str("\n\n");
+            }
+        }
+    }
+}
+
 pub fn format_value(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> String {
     let object = match heap.object(value) {
         Some(o) => o,
@@ -825,20 +880,15 @@ pub fn format_value(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> S
                 _ => None,
             });
             let mut out = String::new();
-            for (i, item) in items.iter().enumerate() {
-                let name = names_vec
-                    .as_ref()
-                    .and_then(|v| v.get(i))
-                    .filter(|n| !n.is_empty() && *n != "\0NA");
-                match name {
-                    Some(n) => out.push_str(&format!("${n}\n")),
-                    None => out.push_str(&format!("[[{}]]\n", i + 1)),
-                }
-                out.push_str(&format_value(heap, interner, *item));
-                // GNU separates list elements with a blank line.
-                out.push_str("\n\n");
+            format_list_items(heap, interner, items, names_vec.as_deref(), "", &mut out);
+            // GNU's trailing lattice exactly — element blocks end with
+            // their blank line; exactly one trailing newline drops here
+            // since the print lattice supplies the final one.
+            if out.ends_with('\n') {
+                out.pop();
             }
-            return out.trim_end().to_string();
+            return out;
+
         }
         RObject::Closure { .. } => return "<function>".to_string(),
         RObject::Environment { .. } => {

@@ -31,7 +31,7 @@ use r_core::object::RObject;
 pub use r_core::primitive_ids;
 
 use r_core::object::BuiltinId;
-use primitive_ids::{ABS, ADD, AND, ASSIGN, BRACE, BREAK, COLON, CONCAT, DIV, EQ, EXP, EXTRACT, FOR, FUNCTION, GE, GT, IF, LE, LENGTH, LIST, LOG, LT, MAX, MIN, MUL, MOD, NCHAR, NE, NEXT, NOT, OR, PAREN, PASTE, PASTE0, POW, PRINT, PROD, REPEAT, RETURN, SHORT_AND, SHORT_OR, SQRT, SUB, SUBSET, SUBSET_ASSIGN, SUM, SUPERASSIGN, NUMERIC, INTEGER_CTOR, LOGICAL_CTOR, NAMES, NAMES_ASSIGN, DOLLAR, LAPPLY, SAPPLY, UNLIST, SEQ, SEQ_LEN, REP, MEAN, VAR, SD, MEDIAN, IS_NA, SORT, REV, UNIQUE, WHICH, ANY, ALL, IFELSE, STOP, IN, MATCH, NEW_ENV, EXISTS, LS, DOLLAR_ASSIGN, CAT, INVISIBLE, MATRIX, DIM, NROW, NCOL, TRYCATCH, CONDITION_MESSAGE, TYPEOF, STRUCTURE, ASSIGN_FN, GET, CHARACTER_CTOR, TEMPFILE, WRITELINES, READLINES, FILE_EXISTS, FILE_REMOVE, FILE_COPY, FILE_RENAME, SUPPRESS_WARNINGS, AS_LOGICAL, ATTR, ATTR_ASSIGN, ATTRIBUTES, ATTRIBUTES_ASSIGN, IS_NULL, LENGTH_ASSIGN, FILE_PATH, DATA_FRAME, AGGREGATE, FACTOR, LEVELS, LEVELS_ASSIGN, UNCLASS, TEMPDIR, SPRINTF, SYS_SETENV, SYS_GETENV, SYS_UNSETENV, UNLINK, INTERNAL, PRIMITIVE_FN, WARNING, GETTEXT, NGETTEXT, BINDTEXTDOMAIN, GETERRMESSAGE, SETERRMESSAGE, INTERRUPTS_SUSPENDED, IS_PRIMITIVE, IS_TRUE, SAVE, LOAD, RM, AS_VECTOR, AS_CHARACTER, TSP, TSP_ASSIGN, SETNAMES, IDENTICAL, GLOBALENV, BASEENV, ENVIRONMENT_NAME, ENVIRONMENT, R_VERSION_FN, GET_RVERSION, IS_LIST, ARRAY, IS_ARRAY, AS_DATE, WEEKDAYS, MONTHS, QUARTERS, FORMAT, IS_UNSORTED, TOSTRING, CAPTURE_OUTPUT, ROW_NAMES, ROW_NAMES_SET, TAPPLY, VAPPLY, AS_POSIXCT, PROC_TIME, QUOTE, TILDE, IS_CALL, IS_ENVIRONMENT, XTABS, SIN, COS, SINH, COSH, TANH_F, COMPLEX_CTOR, AS_COMPLEX, RE_C, IM_C, MOD_C, ARG_C, CONJ_C, IS_COMPLEX, AS_RAW, IS_RAW, MODE_FN, STORAGE_MODE, EXPRESSION_FN, RAW_CTOR, VECTOR_FN, IDENTITY_FN, PARSE_FN, EVAL_FN, DEPARSE1, DPUT, DGET, INHERITS, DIRNAME, GREGEXPR, GSUB, SUB_FN, FORMALS, OPTIONS_FN, GET_OPTION, CBIND, RBIND, IS_NUMERIC_FN, IS_INTEGER_FN, IS_DOUBLE_FN, IS_LOGICAL_FN, IS_CHARACTER_FN, SUBSTITUTE_FN, PRINT_DEFERRED_WARNINGS, DIR_CREATE, LIST_DIRS, BASENAME, GREPL, GREP, REGEXPR, DIMNAMES, DIMNAMES_ASSIGN, CLASS, CLASS_ASSIGN, ROWNAMES, ROWNAMES_ASSIGN, COLNAMES, COLNAMES_ASSIGN, WHILE, DNORM, PNORM, QNORM, DPOIS, PPOIS, DBINOM, PBINOM, MESSAGE_FN, MISSING_FN, PARENT_ENV, ORDER_FN, RANK_FN, ORDERED_FN, IS_ORDERED, IS_FACTOR, NA_OMIT, NA_EXCLUDE, PBETA, DBETA, QBETA, FIND_FN, USEMETHOD, NEXTMETHOD, GETS3METHOD, EMPTYENV, AS_INTEGER, AS_NUMERIC, STOPIFNOT, SEQUENCE, REP_INT, REP_LEN, DT, PT, QT, SAMPLE, SAMPLE_INT, BUILTINS, REGEXEC, DF, PF, QF, SUBSTR, FILE_FN, ISOPEN, CLOSE_FN, FLUSH_FN, WRITECHAR, READCHAR, UNION, INTERSECT, SETDIFF, SETEQUAL, TABLE, SETCLASS, NEW_S4, IS_S4, SLOT, SLOTNAMES, UNNAME, WHICH_MIN, WHICH_MAX, WITHVISIBLE, SYSTEM, WRITEBIN, READBIN, URL_FN, DIM_ASSIGN, STORAGE_MODE_ASSIGN, AS_LIST, BODY_FN, SUMMARY_FN, MATRIX_MULT, CROSSPROD, TCROSSPROD, MAXCOL, IDIV, NROW_FN, NCOL_FN, SYS_GETPID, OLSONNAMES, IQR_FN, SYS_CHMOD, FILE_INFO, SYS_GETLOCALE, SYS_SETLOCALE, NZCHAR, AT_OP, AT_ASSIGN, SYS_INFO, SYS_TIME, SYS_DATE, SYS_WHICH, FLOOR, CEILING, TRUNC, ROUND, SIGNIF, EXPM1, LOG1P, ACOSH, ASINH, ATANH, COSPI, SINPI, TANPI, ANYNA, SYS_LOCALECONV, AGREP, AGREPL, APPLY, AS_ENVIRONMENT, AS_CALL, ENC2NATIVE, ENC2UTF8, SEARCH_FN, AS_FACTOR, AS_ORDERED, ADDNA, APERM, ADDMARGINS, DOT_SUBSET, DOT_SUBSET2, ASPLIT, ATTACH, DETACH, POS_TO_ENV, DOT_CLASS2, GC_TIME, AVE, BACKSOLVE, BQUOTE, CALL_FN, CHAR_TO_RAW, CHARMATCH, CUMSUM, CUMPROD, CUMMIN, CUMMAX, COMMENT_FN, COMMENT_ASSIGN, COMPLETE_CASES, COLSUMS, ROWSUMS, COLMEANS, ROWMEANS, DCAUCHY, DCHISQ, DEXP, CUT, DATE_FN, CAPABILITIES, BY_FN, BROWSER_FN, DGAMMA, DGEOM, DNBINOM, DIFF, DIAG, DO_CALL, DWEIBULL, DROP_FN, DROPLEVELS, DUPLICATED, ANYDUPLICATED, DIR_EXISTS, FILE_CREATE, FILE_ACCESS, ENVIRONMENT_ASSIGN, FORCEANDCALL, DECLARE, PRIMTRACE, PRIMUNTRACE, STANDARDGENERIC, DMULTINOM, DOTS_LENGTH, DOTS_NAMES, DOTS_ELT, IS_DATA_FRAME, FILE_APPEND, FILE_LINK, FILE_SYMLINK, SYS_READLINK, FILE_SIZE, FILE_MTIME, GL, HEAD_FN, TAIL_FN, INTERACTION, GCINFO, GCTORTURE, GCTORTURE2, IS_FINITE, IS_INFINITE, IS_NAN, IS_VECTOR, IS_LOADED, L10N_INFO, CSTACK_INFO, EXTSOFTVERSION, LIST_FILES, MEMORY_PROFILE, ENV_IS_LOCKED, LOCK_BINDING, BINDING_IS_LOCKED, UNLOCK_BINDING, LOCK_ENVIRONMENT, MAKE_ACTIVE_BINDING, BINDING_IS_ACTIVE, SYS_UMASK, NORMALIZE_PATH, OLDCLASS, OLDCLASS_ASSIGN, IS_OBJECT, PAIRLIST_CTOR, AS_PAIRLIST, OUTER, ON_EXIT, IS_S4_TEST, NARGS, SYS_NFRAME, SYS_CALL, SYS_FRAME, SYS_FUNCTION, PARENT_FRAME, IS_FUNCTION, METHODS, PAR, LAYOUT, FORMAT_DF, LIB_PATHS, FIND_PACKAGE, SYSTEM_FILE, FORMAT_INFO, PCAUCHY, QCAUCHY, PCHISQ, QCHISQ, PEXP, QEXP, PGAMMA, QGAMMA, PGEOM, QGEOM, PNBINOM, QNBINOM, PWEIBULL, QWEIBULL, RANGE_FN, PMIN, PMAX, PMATCH, PROP_TABLE, ROW_FN, COL_FN, RELEVEL, SEARCHPATHS, PATH_EXPAND, PCRE_CONFIG, RAWTOCHAR, QHYPER, PTUKEY, QPOIS, QBINOM, DUNIF, PUNIF, QUNIF, SIGN, SEQ_ALONG, SEQ_INT, SCAN, SINGLE, SINK, SINK_NUMBER, SORT_LIST, SOURCE, SYS_SOURCE, SPLIT, SWITCH, SUPPRESS_MESSAGES, STRWRAP, XTFRM, CACHE_CLASS, STARTSWITH, ENDSWITH, TOUPPER, TOLOWER, CHARTR, TRIMWS, TABULATE, SYSTEM2, WITH, LENGTHS, WRITE_TABLE, WRITE_CSV2, READ_FWF, SAVE_RDS, READ_RDS, WITH_RESTARTS, INVOKE_RESTART, TRY_INVOKE_RESTART, FIND_RESTART, COMPUTE_RESTARTS, IS_RESTART, RESTART_DESCRIPTION, WITH_CALLING_HANDLERS, NS_GET, NS_GET3, LIBRARY, REQUIRE, DATA_FN, PLOT_NEW, PLOT_WINDOW, LINES_FN, RECT_FN, POINTS_FN, TEXT_FN, PRETTY_FN, GRCONVERTX, GRCONVERTY, AXIS_FN, BOX_FN, PLOT_FN, TITLE_FN, SEGMENTS_FN, ABLINE_FN, POLYGON_FN, LOG10, LOG2, TAN, ASIN, ACOS, ATAN, ATAN2, GAMMAFN, LGAMMAFN, DIGAMMA, TRIGAMMA, FACTORIAL, LFACTORIAL, BETA, LBETA, CHOOSE, LCHOOSE, STRSPLIT, TRANSPOSE, IS_MATRIX, AS_MATRIX, SET_SEED, RUNIF, RNORM, FILTER_FN, REDUCE_FN, MAPPLY, VAR_COV, COR_FN, QUANTILE, MAD, WEIGHTED_MEAN, MAP_FN, NEGATE, EXPAND_GRID, FINDINTERVAL, MAKE_NAMES, MAKE_UNIQUE, RBINOM, RPOIS, RGAMMA, REXP, RBETA, RCHISQ, RT, RF_DIST, RLNORM, RLOGIS, RCAUCHY, RGEOM, RWEIBULL, RNBINOM, RHYPER, SUBSET_DF, TRANSFORM, WITHIN, AS_DATA_FRAME, MERGE_DF, ABBREVIATE, FORMATC, RGB_FN, MTEXT, HSV_FN, RAINBOW, HEAT_COLORS, TERRAIN_COLORS, TOPO_COLORS, CM_COLORS, GRAY_FN, GREY_FN, COLORS_FN, COLOURS_FN, COL2RGB, PALETTE_FN, HCL_FN, ADJUSTCOLOR, ARROWS_FN, RGB2HSV, HIST, STEM, BARPLOT, FIVENUM, BOXPLOT_STATS, BOXPLOT, CURVE_FN, MATPLOT, SVG_FN, DEV_OFF, DEV_CUR, PIE_FN, STRIPCHART, DOTCHART, PRETTYNUM, SYSTEM_TIME, DENSITY_FN, GRID_FN, RUG_FN, PNG_FN, LOCAL_FN, CONDITION_CALL, EXTERNAL_GRAPHICS, IS_GENERIC, PUSH_BACK_LENGTH, SUBSET2_ASSIGN, RNGKIND, SOLVE_FN, RCOND_FN, LOESS_FN, PREDICT_FN, PSIGAMMA, GC_FN, SERIALIZE, UNSERIALIZE, RAWCONNECTION, ASNAMESPACE, ALIST, FFT, POLYROOT, MATCHARG, CHAREXPAND, DATAMATRIX, LOWESS, PHYPER, DHYPER, LIST2ENV, PDF_FN, MATCHCALL, AS_NAME, VALIDOBJECT, STRPTIME, SUPSMU, AS_POSIXLT, D_DERIV, DERIV3, DERIV, PANSARI, ARIMA_LIKE, GETQ0, KALMAN_LIKE, KALMAN_FORE, KALMAN_SMOOTH, STL_FIT, FFT_C, RSMIRNOV, GETWD, SETWD, C_PKG_DEP_SCAN, DOT_CALL, R2DTABLE, EIGEN_GENERAL, QR_FACTOR, QR_APPLY, SVD_FACTOR, PARENT_ENV_SET, LOGLIN_FIT, NLM_FIT, SPLINE_FIT, SPLINE_EVAL, BESSEL_J};
+use primitive_ids::{ABS, ADD, AND, ASSIGN, BRACE, BREAK, COLON, CONCAT, DIV, EQ, EXP, EXTRACT, FOR, FUNCTION, GE, GT, IF, LE, LENGTH, LIST, LOG, LT, MAX, MIN, MUL, MOD, NCHAR, NE, NEXT, NOT, OR, PAREN, PASTE, PASTE0, POW, PRINT, PROD, REPEAT, RETURN, SHORT_AND, SHORT_OR, SQRT, SUB, SUBSET, SUBSET_ASSIGN, SUM, SUPERASSIGN, NUMERIC, INTEGER_CTOR, LOGICAL_CTOR, NAMES, NAMES_ASSIGN, DOLLAR, LAPPLY, SAPPLY, UNLIST, SEQ, SEQ_LEN, REP, MEAN, VAR, SD, MEDIAN, IS_NA, SORT, REV, UNIQUE, WHICH, ANY, ALL, IFELSE, STOP, IN, MATCH, NEW_ENV, EXISTS, LS, DOLLAR_ASSIGN, CAT, INVISIBLE, MATRIX, DIM, NROW, NCOL, TRYCATCH, CONDITION_MESSAGE, TYPEOF, STRUCTURE, ASSIGN_FN, GET, CHARACTER_CTOR, TEMPFILE, WRITELINES, READLINES, FILE_EXISTS, FILE_REMOVE, FILE_COPY, FILE_RENAME, SUPPRESS_WARNINGS, AS_LOGICAL, ATTR, ATTR_ASSIGN, ATTRIBUTES, ATTRIBUTES_ASSIGN, IS_NULL, LENGTH_ASSIGN, FILE_PATH, DATA_FRAME, AGGREGATE, FACTOR, LEVELS, LEVELS_ASSIGN, UNCLASS, TEMPDIR, SPRINTF, SYS_SETENV, SYS_GETENV, SYS_UNSETENV, UNLINK, INTERNAL, PRIMITIVE_FN, WARNING, GETTEXT, NGETTEXT, BINDTEXTDOMAIN, GETERRMESSAGE, SETERRMESSAGE, INTERRUPTS_SUSPENDED, IS_PRIMITIVE, IS_TRUE, SAVE, LOAD, RM, AS_VECTOR, AS_CHARACTER, TSP, TSP_ASSIGN, SETNAMES, IDENTICAL, GLOBALENV, BASEENV, ENVIRONMENT_NAME, ENVIRONMENT, R_VERSION_FN, GET_RVERSION, IS_LIST, ARRAY, IS_ARRAY, AS_DATE, WEEKDAYS, MONTHS, QUARTERS, FORMAT, IS_UNSORTED, TOSTRING, CAPTURE_OUTPUT, ROW_NAMES, ROW_NAMES_SET, TAPPLY, VAPPLY, AS_POSIXCT, PROC_TIME, QUOTE, TILDE, IS_CALL, IS_ENVIRONMENT, XTABS, SIN, COS, SINH, COSH, TANH_F, COMPLEX_CTOR, AS_COMPLEX, RE_C, IM_C, MOD_C, ARG_C, CONJ_C, IS_COMPLEX, AS_RAW, IS_RAW, MODE_FN, STORAGE_MODE, EXPRESSION_FN, RAW_CTOR, VECTOR_FN, IDENTITY_FN, PARSE_FN, EVAL_FN, DEPARSE1, DPUT, DGET, INHERITS, DIRNAME, GREGEXPR, GSUB, SUB_FN, FORMALS, OPTIONS_FN, GET_OPTION, CBIND, RBIND, IS_NUMERIC_FN, IS_INTEGER_FN, IS_DOUBLE_FN, IS_LOGICAL_FN, IS_CHARACTER_FN, SUBSTITUTE_FN, PRINT_DEFERRED_WARNINGS, DIR_CREATE, LIST_DIRS, BASENAME, GREPL, GREP, REGEXPR, DIMNAMES, DIMNAMES_ASSIGN, CLASS, CLASS_ASSIGN, ROWNAMES, ROWNAMES_ASSIGN, COLNAMES, COLNAMES_ASSIGN, WHILE, DNORM, PNORM, QNORM, DPOIS, PPOIS, DBINOM, PBINOM, MESSAGE_FN, MISSING_FN, PARENT_ENV, ORDER_FN, RANK_FN, ORDERED_FN, IS_ORDERED, IS_FACTOR, NA_OMIT, NA_EXCLUDE, PBETA, DBETA, QBETA, FIND_FN, USEMETHOD, NEXTMETHOD, GETS3METHOD, EMPTYENV, AS_INTEGER, AS_NUMERIC, STOPIFNOT, SEQUENCE, REP_INT, REP_LEN, DT, PT, QT, SAMPLE, SAMPLE_INT, BUILTINS, REGEXEC, DF, PF, QF, SUBSTR, FILE_FN, ISOPEN, CLOSE_FN, FLUSH_FN, WRITECHAR, READCHAR, UNION, INTERSECT, SETDIFF, SETEQUAL, TABLE, SETCLASS, NEW_S4, IS_S4, SLOT, SLOTNAMES, UNNAME, WHICH_MIN, WHICH_MAX, WITHVISIBLE, SYSTEM, WRITEBIN, READBIN, URL_FN, DIM_ASSIGN, STORAGE_MODE_ASSIGN, AS_LIST, BODY_FN, SUMMARY_FN, MATRIX_MULT, CROSSPROD, TCROSSPROD, MAXCOL, IDIV, NROW_FN, NCOL_FN, SYS_GETPID, OLSONNAMES, IQR_FN, SYS_CHMOD, FILE_INFO, SYS_GETLOCALE, SYS_SETLOCALE, NZCHAR, AT_OP, AT_ASSIGN, SYS_INFO, SYS_TIME, SYS_DATE, SYS_WHICH, FLOOR, CEILING, TRUNC, ROUND, SIGNIF, EXPM1, LOG1P, ACOSH, ASINH, ATANH, COSPI, SINPI, TANPI, ANYNA, SYS_LOCALECONV, AGREP, AGREPL, APPLY, AS_ENVIRONMENT, AS_CALL, ENC2NATIVE, ENC2UTF8, SEARCH_FN, AS_FACTOR, AS_ORDERED, ADDNA, APERM, ADDMARGINS, DOT_SUBSET, DOT_SUBSET2, ASPLIT, ATTACH, DETACH, POS_TO_ENV, DOT_CLASS2, GC_TIME, AVE, BACKSOLVE, BQUOTE, CALL_FN, CHAR_TO_RAW, CHARMATCH, CUMSUM, CUMPROD, CUMMIN, CUMMAX, COMMENT_FN, COMMENT_ASSIGN, COMPLETE_CASES, COLSUMS, ROWSUMS, COLMEANS, ROWMEANS, DCAUCHY, DCHISQ, DEXP, CUT, DATE_FN, CAPABILITIES, BY_FN, BROWSER_FN, DGAMMA, DGEOM, DNBINOM, DIFF, DIAG, DO_CALL, DWEIBULL, DROP_FN, DROPLEVELS, DUPLICATED, ANYDUPLICATED, DIR_EXISTS, FILE_CREATE, FILE_ACCESS, ENVIRONMENT_ASSIGN, FORCEANDCALL, DECLARE, PRIMTRACE, PRIMUNTRACE, STANDARDGENERIC, DMULTINOM, DOTS_LENGTH, DOTS_NAMES, DOTS_ELT, IS_DATA_FRAME, FILE_APPEND, FILE_LINK, FILE_SYMLINK, SYS_READLINK, FILE_SIZE, FILE_MTIME, GL, HEAD_FN, TAIL_FN, INTERACTION, GCINFO, GCTORTURE, GCTORTURE2, IS_FINITE, IS_INFINITE, IS_NAN, IS_VECTOR, IS_LOADED, L10N_INFO, CSTACK_INFO, EXTSOFTVERSION, LIST_FILES, MEMORY_PROFILE, ENV_IS_LOCKED, LOCK_BINDING, BINDING_IS_LOCKED, UNLOCK_BINDING, LOCK_ENVIRONMENT, MAKE_ACTIVE_BINDING, BINDING_IS_ACTIVE, SYS_UMASK, NORMALIZE_PATH, OLDCLASS, OLDCLASS_ASSIGN, IS_OBJECT, PAIRLIST_CTOR, AS_PAIRLIST, OUTER, ON_EXIT, IS_S4_TEST, NARGS, SYS_NFRAME, SYS_CALL, SYS_FRAME, SYS_FUNCTION, PARENT_FRAME, IS_FUNCTION, METHODS, PAR, LAYOUT, FORMAT_DF, LIB_PATHS, FIND_PACKAGE, SYSTEM_FILE, FORMAT_INFO, PCAUCHY, QCAUCHY, PCHISQ, QCHISQ, PEXP, QEXP, PGAMMA, QGAMMA, PGEOM, QGEOM, PNBINOM, QNBINOM, PWEIBULL, QWEIBULL, RANGE_FN, PMIN, PMAX, PMATCH, PROP_TABLE, ROW_FN, COL_FN, RELEVEL, SEARCHPATHS, PATH_EXPAND, PCRE_CONFIG, RAWTOCHAR, QHYPER, PTUKEY, QPOIS, QBINOM, DUNIF, PUNIF, QUNIF, SIGN, SEQ_ALONG, SEQ_INT, SCAN, SINGLE, SINK, SINK_NUMBER, SORT_LIST, SOURCE, SYS_SOURCE, SPLIT, SWITCH, SUPPRESS_MESSAGES, STRWRAP, XTFRM, CACHE_CLASS, STARTSWITH, ENDSWITH, TOUPPER, TOLOWER, CHARTR, TRIMWS, TABULATE, SYSTEM2, WITH, LENGTHS, WRITE_TABLE, WRITE_CSV2, READ_FWF, SAVE_RDS, READ_RDS, WITH_RESTARTS, INVOKE_RESTART, TRY_INVOKE_RESTART, FIND_RESTART, COMPUTE_RESTARTS, IS_RESTART, RESTART_DESCRIPTION, WITH_CALLING_HANDLERS, NS_GET, NS_GET3, LIBRARY, REQUIRE, DATA_FN, PLOT_NEW, PLOT_WINDOW, LINES_FN, RECT_FN, POINTS_FN, TEXT_FN, PRETTY_FN, GRCONVERTX, GRCONVERTY, AXIS_FN, BOX_FN, PLOT_FN, TITLE_FN, SEGMENTS_FN, ABLINE_FN, POLYGON_FN, LOG10, LOG2, TAN, ASIN, ACOS, ATAN, ATAN2, GAMMAFN, LGAMMAFN, DIGAMMA, TRIGAMMA, FACTORIAL, LFACTORIAL, BETA, LBETA, CHOOSE, LCHOOSE, STRSPLIT, TRANSPOSE, IS_MATRIX, AS_MATRIX, SET_SEED, RUNIF, RNORM, FILTER_FN, REDUCE_FN, MAPPLY, VAR_COV, COR_FN, QUANTILE, MAD, WEIGHTED_MEAN, MAP_FN, NEGATE, EXPAND_GRID, FINDINTERVAL, MAKE_NAMES, MAKE_UNIQUE, RBINOM, RPOIS, RGAMMA, REXP, RBETA, RCHISQ, RT, RF_DIST, RLNORM, RLOGIS, RCAUCHY, RGEOM, RWEIBULL, RNBINOM, RHYPER, SUBSET_DF, TRANSFORM, WITHIN, AS_DATA_FRAME, MERGE_DF, ABBREVIATE, FORMATC, RGB_FN, MTEXT, HSV_FN, RAINBOW, HEAT_COLORS, TERRAIN_COLORS, TOPO_COLORS, CM_COLORS, GRAY_FN, GREY_FN, COLORS_FN, COLOURS_FN, COL2RGB, PALETTE_FN, HCL_FN, ADJUSTCOLOR, ARROWS_FN, RGB2HSV, HIST, STEM, BARPLOT, FIVENUM, BOXPLOT_STATS, BOXPLOT, CURVE_FN, MATPLOT, SVG_FN, DEV_OFF, DEV_CUR, PIE_FN, STRIPCHART, DOTCHART, PRETTYNUM, SYSTEM_TIME, DENSITY_FN, GRID_FN, RUG_FN, PNG_FN, LOCAL_FN, CONDITION_CALL, EXTERNAL_GRAPHICS, IS_GENERIC, PUSH_BACK_LENGTH, SUBSET2_ASSIGN, RNGKIND, SOLVE_FN, RCOND_FN, LOESS_FN, PREDICT_FN, PSIGAMMA, GC_FN, SERIALIZE, UNSERIALIZE, RAWCONNECTION, ASNAMESPACE, ALIST, FFT, POLYROOT, MATCHARG, CHAREXPAND, DATAMATRIX, LOWESS, PHYPER, DHYPER, LIST2ENV, PDF_FN, MATCHCALL, AS_NAME, VALIDOBJECT, STRPTIME, SUPSMU, AS_POSIXLT, D_DERIV, DERIV3, DERIV, PANSARI, ARIMA_LIKE, GETQ0, KALMAN_LIKE, KALMAN_FORE, KALMAN_SMOOTH, STL_FIT, FFT_C, RSMIRNOV, GETWD, SETWD, C_PKG_DEP_SCAN, DOT_CALL, R2DTABLE, EIGEN_GENERAL, QR_FACTOR, QR_APPLY, SVD_FACTOR, PARENT_ENV_SET, LOGLIN_FIT, NLM_FIT, SPLINE_FIT, SPLINE_EVAL, BESSEL_J, VALIDUTF8, VALIDENC, ENCODING_FN, ENCODING_ASSIGN, SYS_PARENT};
 
 /// Invoke a primitive with an unevaluated argument pairlist in the caller's
 /// environment — the same contract GNU primitives receive. The visibility
@@ -59,6 +59,35 @@ pub fn call_primitive(
         // explicitly into the signal path without touching the context
         // stack or sys.parent's accounting.
         let call = heap.primitive_call;
+        // GNU's .Internal attribution exactly — warnings raised inside an
+        // internal-wrapped execution attribute to the enclosing wrapper's
+        // own call exactly as the user's invocation reads, direct
+        // primitives keeping their alias call expression untouched.
+        let call = if matches!(
+            heap.object(call),
+            Some(RObject::Language { car, .. }) if matches!(
+                heap.object(*car),
+                Some(RObject::Symbol { name, .. }) if interner.symbol_name(*name) == ".Internal"
+            )
+        ) {
+            heap.contexts
+                .iter()
+                .rev()
+                .map(|ctx| ctx.call)
+                .find(|c| {
+                    matches!(heap.object(*c), Some(RObject::Language { .. }))
+                        && !matches!(
+                            heap.object(*c),
+                            Some(RObject::Language { car, .. }) if matches!(
+                                heap.object(*car),
+                                Some(RObject::Symbol { name, .. }) if interner.symbol_name(*name) == ".Internal"
+                            )
+                        )
+                })
+                .unwrap_or(call)
+        } else {
+            call
+        };
         for text in drained {
             // Mathlib's newline is print-side only — the condition message
             // carries no trailing newline exactly as GNU arranges.
@@ -1343,12 +1372,11 @@ pub fn call_primitive_inner(
             let stops = numerics_of(heap, operands[2]).map_err(RSignal::from)?;
             // GNU's byte-coordinate arrangement exactly: elements carrying
             // the bytes encoding extract by byte positions rather than
-            // character positions, the result preserving the bytes marking
-            // whenever non-ASCII bytes survive — pure-ASCII extraction
-            // demoting to unknown exactly as GNU normalizes.
-            let encodings: Vec<String> = match get_attrib(heap, interner, operands[0], "encoding") {
-                Some(id) => string_vec(heap, interner, id),
-                None => Vec::new(),
+            // character positions — the per-element CHARSXP marks reading
+            // straight from the interner exactly as GNU's mkChar lattice.
+            let source_ids: Vec<r_core::intern::InternedStr> = match heap.object(operands[0]) {
+                Some(RObject::String(ids)) => ids.clone(),
+                _ => Vec::new(),
             };
             // GNU's empty-bound arrangement exactly — zero-length start
             // or stop vectors are the invalid-arguments error.
@@ -1370,9 +1398,16 @@ pub fn call_primitive_inner(
                 }
                 let start = start as isize;
                 let stop = stop as isize;
-                let byte_mode = encodings.get(index % encodings.len().max(1)).map(|e| e == "bytes").unwrap_or(false);
+                let byte_mode = source_ids
+                    .get(index)
+                    .map(|id| interner.enc_mark(*id) == r_core::intern::EncMark::Bytes)
+                    .unwrap_or(false);
                 if byte_mode {
-                    let bytes = text.as_bytes();
+                    let source_bytes: Vec<u8> = source_ids
+                        .get(index)
+                        .map(|id| interner.string_bytes(*id).to_vec())
+                        .unwrap_or_else(|| text.as_bytes().to_vec());
+                    let bytes: &[u8] = &source_bytes;
                     let lo = (start.max(1) - 1).max(0) as usize;
                     let hi = (stop.max(0) as usize).min(bytes.len());
                     let piece: Vec<u8> = if lo >= hi || lo >= bytes.len() {
@@ -1380,10 +1415,12 @@ pub fn call_primitive_inner(
                     } else {
                         bytes[lo..hi].to_vec()
                     };
-                    let text_out = String::from_utf8_lossy(&piece).into_owned();
-                    let non_ascii = piece.iter().any(|b| *b >= 0x80);
-                    out_enc.push(if non_ascii { "bytes".to_string() } else { "unknown".to_string() });
-                    out.push(interner.intern_string(&text_out));
+                    // GNU's byte extraction exactly — the piece retains
+                    // verbatim bytes, the bytes marking preserved whenever
+                    // non-ASCII bytes survive (ASCII normalizing to
+                    // unknown inside the interner exactly as GNU).
+                    out_enc.push("unknown".to_string());
+                    out.push(interner.intern_bytes_marked(&piece, r_core::intern::EncMark::Bytes));
                 } else {
                     let chars: Vec<char> = text.chars().collect();
                     let lo = (start.max(1) - 1).max(0) as usize;
@@ -1398,13 +1435,9 @@ pub fn call_primitive_inner(
                 }
             }
             let mut result = heap.alloc(RObject::String(out));
-            if out_enc.iter().any(|e| e == "bytes") {
-                let enc_id = heap.alloc(RObject::String(out_enc.iter().map(|e| interner.intern_string(e)).collect()));
-                result = copy_with_attrib(heap, interner, result, "encoding", enc_id).map_err(RSignal::from)?;
-            }
             // GNU's attribute propagation exactly — the whole attribute
             // chain rides the extraction untouched, the encoding marks
-            // arranged per-element above rather than inherited.
+            // carried per-element on the CHARSXPs themselves.
             let source_chain = heap.get(operands[0]).map(|slot| slot.attrib).unwrap_or(ValueId::NIL);
             let mut chain_entries: Vec<(String, ValueId)> = Vec::new();
             let mut cursor = source_chain;
@@ -1423,9 +1456,6 @@ pub fn call_primitive_inner(
                 }
             }
             for (attr_name, av) in chain_entries {
-                if attr_name == "encoding" {
-                    continue;
-                }
                 result = copy_with_attrib(heap, interner, result, &attr_name, av).map_err(RSignal::from)?;
             }
             Ok(result)
@@ -3314,12 +3344,17 @@ pub fn call_primitive_inner(
             Ok(heap.alloc(RObject::Language { car: head, cdr: chain, tag: ValueId::NIL }))
         }
         CHAR_TO_RAW => {
-            // UTF-8 bytes of the first string exactly as GNU — the NA
+            // The authoritative bytes exactly as GNU's CHAR lattice — raw
+            // invalid sequences round-tripping byte-for-byte; the NA
             // sentinel converting as the literal bytes of "NA" exactly as
             // GNU's NA_STRING renders.
             let operands = eval_args(heap, interner, args, caller_env, 1)?;
-            let text = string_operand(heap, interner, operands[0]).unwrap_or_default();
-            let bytes: Vec<u8> = text.bytes().collect();
+            let bytes: Vec<u8> = match heap.object(operands[0]) {
+                Some(RObject::String(vals)) if !vals.is_empty() => {
+                    interner.string_bytes(vals[0]).to_vec()
+                }
+                _ => Vec::new(),
+            };
             let bytes = if bytes == b"\0NA" { b"NA".to_vec() } else { bytes };
             Ok(heap.alloc(RObject::Raw(bytes)))
         }
@@ -4435,6 +4470,16 @@ pub fn call_primitive_inner(
         SYS_NFRAME => {
             let n = heap.contexts.len();
             Ok(heap.alloc(RObject::Integer(vec![n as i32])))
+        }
+        SYS_PARENT => {
+            // GNU's parent frame number exactly — the calling frame's
+            // position in the frame lattice, zero at the top level. The
+            // context stack numbers frames in creation order, dispatch
+            // transparency arranging the method's parent as the generic's
+            // own caller exactly as the callenv lattice records.
+            let n = heap.contexts.len();
+            let answer = if n >= 2 { n as i32 - 1 } else { 0 };
+            Ok(heap.alloc(RObject::Integer(vec![answer])))
         }
         MATCHCALL => matchcall_primitive(heap, interner, args, caller_env),
         AS_NAME => {
@@ -6761,7 +6806,15 @@ pub fn call_primitive_inner(
             let v = eval(heap, interner, raw[0], caller_env)?;
             match heap.object(v) {
                 Some(RObject::Closure { env, .. }) => Ok(*env),
-                _ => Ok(v),
+                // GNU's formula lattice exactly — the .Environment
+                // attribute answering for formulas and terms objects
+                // exactly as the birth-frame arrangement arranges.
+                _ => {
+                    if let Some(ev) = get_attrib(heap, interner, v, ".Environment") {
+                        return Ok(ev);
+                    }
+                    Ok(v)
+                }
             }
         }
         R_VERSION_FN => {
@@ -7596,6 +7649,10 @@ pub fn call_primitive_inner(
         SPLINE_FIT => spline_fit_primitive(heap, interner, args, caller_env),
         SPLINE_EVAL => spline_eval_primitive(heap, interner, args, caller_env),
         BESSEL_J => r_stats::bessel_j_primitive(heap, interner, args, caller_env),
+        VALIDUTF8 => validutf8_primitive(heap, interner, args, caller_env, false),
+        VALIDENC => validutf8_primitive(heap, interner, args, caller_env, true),
+        ENCODING_FN => encoding_primitive(heap, interner, args, caller_env),
+        ENCODING_ASSIGN => encoding_assign_primitive(heap, interner, args, caller_env),
         C_PKG_DEP_SCAN => {
             let operands = eval_args(heap, interner, args, caller_env, 1)?;
             let x = force_if_promise(heap, interner, operands[0])?;
@@ -10355,7 +10412,56 @@ pub fn comparison(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
+    let raw = raw_args(heap, args);
+    if raw.len() == 2 {
+        let operands = eval_args(heap, interner, args, caller_env, 2)?;
+        let left = operands[0];
+        let right = operands[1];
+        let result = comparison_inner(heap, interner, op, args, caller_env, operands)?;
+        // GNU's attribute lattice exactly — comparisons carry the matrix
+        // dimensions, dimnames and element names of the longer operand,
+        // class never propagating through the logical result.
+        let mut out = result;
+        let left_len = vector_length(heap, left).unwrap_or(0);
+        let right_len = vector_length(heap, right).unwrap_or(0);
+        let source = if left_len >= right_len { left } else { right };
+        let alt = if left_len >= right_len { right } else { left };
+        if get_attrib(heap, interner, out, "dim").is_none() {
+            let dim_source = if get_attrib(heap, interner, source, "dim").is_some() {
+                source
+            } else {
+                alt
+            };
+            if let Some(dim) = get_attrib(heap, interner, dim_source, "dim")
+                && vector_length(heap, out).unwrap_or(0) == vector_length(heap, dim_source).unwrap_or(0)
+            {
+                out = copy_with_attrib(heap, interner, out, "dim", dim).map_err(RSignal::from)?;
+                if let Some(dn) = get_attrib(heap, interner, dim_source, "dimnames") {
+                    out = copy_with_attrib(heap, interner, out, "dimnames", dn).map_err(RSignal::from)?;
+                }
+            }
+        }
+        if get_attrib(heap, interner, out, "names").is_none()
+            && get_attrib(heap, interner, out, "dim").is_none()
+            && let Some(nm) = get_attrib(heap, interner, source, "names")
+            && vector_length(heap, out).unwrap_or(0) == vector_length(heap, source).unwrap_or(0)
+        {
+            out = copy_with_attrib(heap, interner, out, "names", nm).map_err(RSignal::from)?;
+        }
+        return Ok(out);
+    }
     let operands = eval_args(heap, interner, args, caller_env, 2)?;
+    comparison_inner(heap, interner, op, args, caller_env, operands)
+}
+
+fn comparison_inner(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    op: u32,
+    args: ValueId,
+    caller_env: ValueId,
+    operands: Vec<ValueId>,
+) -> EvalResult {
     // GNU's Ops.factor routing exactly — comparisons on a factor dispatch
     // to the group method exactly as the class lattice arranges.
     {
@@ -10806,9 +10912,9 @@ pub fn primitive_names() -> &'static [&'static str] {
         "<<-", "return", "while", "repeat", "for", "break", "next", "function", "c", "[",
         "length", ":", "(", "&", "|", "!", "&&", "||", "sum", "prod", "min", "max", "sqrt",
         "exp", "log", "abs", "^", "[[", "list", "paste", "paste0", "nchar", "print", "RNGkind", "solve", "rcond", "loess", "lowess", "predict", "psigamma", "[<-", "[[<-",
-        "numeric", "integer", "logical", "names", "names<-", "$", "lapply", "sapply", "unlist", "seq", "seq_len", "rep", "mean", "var", "sd", "median", "is.na", "sort", "rev", "unique", "which", "any", "all", "ifelse", "%%", "stop", "%in%", "match", "new.env", "exists", "ls", "$<-", "cat", "invisible", "typeof", "structure", "assign", "get", "character", "tempfile", "writeLines", "readLines", "file.exists", "file.remove", "file.copy", "file.rename", "suppressWarnings", "as.logical", "attr", "attr<-", "attributes", "attributes<-", "is.null", "length<-", "file.path", "data.frame", "aggregate", "factor", "levels", "levels<-", "unclass", "tempdir", "sprintf", "Sys.setenv", "Sys.getenv", "Sys.unsetenv", "unlink", "dir.create", "list.dirs", "basename", ".Internal", ".Primitive", "warning", "gettext", "ngettext", "bindtextdomain", "geterrmessage", "seterrmessage", "interruptsSuspended", "is.primitive", "isTRUE", "save", "load", "rm", "as.vector", "as.character", "setNames", "identical", "globalenv", "baseenv", "environmentName", "environment", "R.Version", "getRversion", "is.list", "array", "is.array", "as.Date", "weekdays", "months", "quarters", "format", "is.unsorted", "toString", "capture.output", "row.names", "row.names<-", "tapply", "vapply", "as.POSIXct", "proc.time", "quote", "~", "is.call", "is.environment", "xtabs", "sin", "cos", "sinh", "cosh", "tanh", "complex", "as.complex", "Re", "Im", "Mod", "Arg", "Conj", "is.complex", "as.raw", "is.raw", "mode", "storage.mode", "expression", "raw", "vector", "identity", "parse", "eval", "deparse1", "deparse", "dput", "dget", "inherits", "dirname", "gregexpr", "gsub", "sub", "formals", "options", "getOption", "cbind", "rbind", "is.numeric", "is.integer", "is.double", "is.logical", "is.character", "substitute", "tsp", "tsp<-", "printDeferredWarnings", "grepl", "grep", "regexpr", "dimnames", "dimnames<-", "class", "class<-", "rownames", "rownames<-", "colnames", "colnames<-", "tryCatch", "conditionMessage", "matrix", "dim", "nrow", "ncol", "dnorm", "pnorm", "qnorm", "dpois", "ppois", "dbinom", "pbinom", "message", "missing", "parent.env<-", "parent.env", "order", "rank", "ordered", "is.ordered", "is.factor", "na.omit", "na.exclude", "pbeta", "dbeta", "qbeta", "find", "UseMethod", "NextMethod", "getS3method", "emptyenv", "as.integer", "as.numeric", "as.double", "stopifnot", "sequence", "rep.int", "rep_len", "dt", "pt", "qt", "sample", "sample.int", "builtins", "regexec", "df", "pf", "qf", "substr", "file", "isOpen", "close", "flush", "writeChar", "readChar", "union", "intersect", "setdiff", "setequal", "table", "setClass", "new", "is", "slot", "slotNames", "validObject", "unname", "which.min", "which.max", "withVisible", "system", "writeBin", "readBin", "url", "dim<-", "storage.mode<-", "as.list", "body", "summary", "%*%", "crossprod", "tcrossprod", "max.col", "%/%", "NROW", "NCOL", "Sys.getpid", "OlsonNames", "IQR", "Sys.chmod", "file.info", "Sys.getlocale", "Sys.setlocale", "nzchar", "@", "@<-", "Sys.info", "Sys.time", "Sys.Date", "Sys.which", "floor", "ceiling", "trunc", "round", "signif", "expm1", "log1p", "acosh", "asinh", "atanh", "cospi", "sinpi", "tanpi", "anyNA", "Sys.localeconv", "agrep", "agrepl", "apply", "as.environment", "as.call", "enc2native", "enc2utf8", "search", "as.factor", "as.ordered", "addNA", "aperm", "addmargins", ".subset", ".subset2", "asplit", "attach", "detach", "pos.to.env", ".class2", "gc.time", "ave", "backsolve", "bquote", "call", "charToRaw", "charmatch", "cumsum", "cumprod", "cummin", "cummax", "comment", "comment<-", "complete.cases", "colSums", "rowSums", "colMeans", "rowMeans", "dcauchy", "dchisq", "dexp", "cut", "date", "capabilities", "by", "browser", "bzfile", "gzfile", "xzfile", "dgamma", "dgeom", "dnbinom", "diff", "diag", "do.call", "dweibull", "drop", "droplevels", "duplicated", "anyDuplicated", "dir.exists", "file.create", "file.access", "environment<-", "forceAndCall", "declare", ".primTrace", ".primUntrace", "standardGeneric", "dmultinom", "...length", "...names", "...elt", "is.data.frame", "file.append", "file.link", "file.symlink", "Sys.readlink", "file.size", "file.mtime", "gl", "head", "tail", "interaction", "gcinfo", "gctorture", "gctorture2", "is.finite", "is.infinite", "is.nan", "is.vector", "is.loaded", "l10n_info", "Cstack_info", "extSoftVersion", "list.files", "memory.profile", "environmentIsLocked", "lockBinding", "bindingIsLocked", "unlockBinding", "lockEnvironment", "makeActiveBinding", "bindingIsActive", "Sys.umask", "normalizePath", "oldClass", "oldClass<-", "is.object", "pairlist", "as.pairlist", "outer", "on.exit", "isS4", "nargs", "sys.nframe", "sys.call", "sys.frame", "sys.function", "parent.frame", "is.function", "methods", "par", "layout", "format.data.frame", ".libPaths", "find.package", "system.file", "format.info", "list2env", "match.call", "as.name", "strptime", "pansari", ".arima_like", ".getQ0", ".kalman_like", ".kalman_fore", ".kalman_smooth", ".stl_fit", ".fft_c", "as.POSIXlt", "D", "deriv", "deriv3", "supsmu", "pcauchy", "qcauchy", "pchisq", "qchisq", "pexp", "qexp", "pgamma", "qgamma", "pgeom", "qgeom", "pnbinom", "qnbinom", "pweibull", "qweibull", "range", "pmin", "pmax", "pmatch", "prop.table", "row", "col", "relevel", "searchpaths", "path.expand", "pcre_config", "rawToChar", "qhyper", "phyper", "dhyper", "ptukey", "qpois", "qbinom", "dunif", "punif", "qunif", "sign", "seq_along", "seq.int", "scan", "single", "sink", "sink.number", "sort.list", "source", "sys.source", "split", "switch", "suppressMessages", "strwrap", "xtfrm", ".cache_class", "startsWith", "endsWith", "toupper", "tolower", "chartr", "trimws", "tabulate", "system2", "with", "lengths", "write.table", "write.csv2", "read.fwf", "saveRDS", "readRDS", "gc", "serialize", "unserialize", "rawConnection", "withRestarts", "invokeRestart", "tryInvokeRestart", "findRestart", "computeRestarts", "isRestart", "restartDescription", "withCallingHandlers", "asNamespace", "alist", "::", ":::", "library", "require", "data", "local", "conditionCall", ".External.graphics", "isGeneric", "pushBackLength", "plot.new", "plot.window", "lines", "rect", "points", "text", "pretty", "grconvertX", "grconvertY", "axis", "box", "plot", "title", "segments", "abline", "polygon", "log10", "log2", "tan", "asin", "acos", "atan", "atan2", "gamma", "lgamma", "digamma", "trigamma", "factorial", "lfactorial", "beta", "lbeta", "choose", "lchoose", "strsplit", "t", "is.matrix", "as.matrix", "set.seed", "runif", "rnorm", "Filter", "Reduce", "mapply", "cov", "cor", "quantile", "mad", "weighted.mean", "fft", "polyroot", "match.arg", "char.expand", "data.matrix",
+        "numeric", "integer", "logical", "names", "names<-", "$", "lapply", "sapply", "unlist", "seq", "seq_len", "rep", "mean", "var", "sd", "median", "is.na", "sort", "rev", "unique", "which", "any", "all", "ifelse", "%%", "stop", "%in%", "match", "new.env", "exists", "ls", "$<-", "cat", "invisible", "typeof", "structure", "assign", "get", "character", "tempfile", "writeLines", "readLines", "file.exists", "file.remove", "file.copy", "file.rename", "suppressWarnings", "as.logical", "attr", "attr<-", "attributes", "attributes<-", "is.null", "length<-", "file.path", "data.frame", "aggregate", "factor", "levels", "levels<-", "unclass", "tempdir", "sprintf", "Sys.setenv", "Sys.getenv", "Sys.unsetenv", "unlink", "dir.create", "list.dirs", "basename", ".Internal", ".Primitive", "warning", "gettext", "ngettext", "bindtextdomain", "geterrmessage", "seterrmessage", "interruptsSuspended", "is.primitive", "isTRUE", "save", "load", "rm", "as.vector", "as.character", "setNames", "identical", "globalenv", "baseenv", "environmentName", "environment", "R.Version", "getRversion", "is.list", "array", "is.array", "as.Date", "weekdays", "months", "quarters", "format", "is.unsorted", "toString", "capture.output", "row.names", "row.names<-", "tapply", "vapply", "as.POSIXct", "proc.time", "quote", "~", "is.call", "is.environment", "xtabs", "sin", "cos", "sinh", "cosh", "tanh", "complex", "as.complex", "Re", "Im", "Mod", "Arg", "Conj", "is.complex", "as.raw", "is.raw", "mode", "storage.mode", "expression", "raw", "vector", "identity", "parse", "eval", "deparse1", "deparse", "dput", "dget", "inherits", "dirname", "gregexpr", "gsub", "sub", "formals", "options", "getOption", "cbind", "rbind", "is.numeric", "is.integer", "is.double", "is.logical", "is.character", "substitute", "tsp", "tsp<-", "printDeferredWarnings", "grepl", "grep", "regexpr", "dimnames", "dimnames<-", "class", "class<-", "rownames", "rownames<-", "colnames", "colnames<-", "tryCatch", "conditionMessage", "matrix", "dim", "nrow", "ncol", "dnorm", "pnorm", "qnorm", "dpois", "ppois", "dbinom", "pbinom", "message", "missing", "parent.env<-", "parent.env", "order", "rank", "ordered", "is.ordered", "is.factor", "na.omit", "na.exclude", "pbeta", "dbeta", "qbeta", "find", "UseMethod", "NextMethod", "getS3method", "emptyenv", "as.integer", "as.numeric", "as.double", "stopifnot", "sequence", "rep.int", "rep_len", "dt", "pt", "qt", "sample", "sample.int", "builtins", "regexec", "df", "pf", "qf", "substr", "file", "isOpen", "close", "flush", "writeChar", "readChar", "union", "intersect", "setdiff", "setequal", "table", "setClass", "new", "is", "slot", "slotNames", "validObject", "unname", "which.min", "which.max", "withVisible", "system", "writeBin", "readBin", "url", "dim<-", "storage.mode<-", "as.list", "body", "summary", "%*%", "crossprod", "tcrossprod", "max.col", "%/%", "NROW", "NCOL", "Sys.getpid", "OlsonNames", "IQR", "Sys.chmod", "file.info", "Sys.getlocale", "Sys.setlocale", "nzchar", "@", "@<-", "Sys.info", "Sys.time", "Sys.Date", "Sys.which", "floor", "ceiling", "trunc", "round", "signif", "expm1", "log1p", "acosh", "asinh", "atanh", "cospi", "sinpi", "tanpi", "anyNA", "Sys.localeconv", "agrep", "agrepl", "apply", "as.environment", "as.call", "enc2native", "enc2utf8", "search", "as.factor", "as.ordered", "addNA", "aperm", "addmargins", ".subset", ".subset2", "asplit", "attach", "detach", "pos.to.env", ".class2", "gc.time", "ave", "backsolve", "bquote", "call", "charToRaw", "charmatch", "cumsum", "cumprod", "cummin", "cummax", "comment", "comment<-", "complete.cases", "colSums", "rowSums", "colMeans", "rowMeans", "dcauchy", "dchisq", "dexp", "cut", "date", "capabilities", "by", "browser", "bzfile", "gzfile", "xzfile", "dgamma", "dgeom", "dnbinom", "diff", "diag", "do.call", "dweibull", "drop", "droplevels", "duplicated", "anyDuplicated", "dir.exists", "file.create", "file.access", "environment<-", "forceAndCall", "declare", ".primTrace", ".primUntrace", "standardGeneric", "dmultinom", "...length", "...names", "...elt", "is.data.frame", "file.append", "file.link", "file.symlink", "Sys.readlink", "file.size", "file.mtime", "gl", "head", "tail", "interaction", "gcinfo", "gctorture", "gctorture2", "is.finite", "is.infinite", "is.nan", "is.vector", "is.loaded", "l10n_info", "Cstack_info", "extSoftVersion", "list.files", "memory.profile", "environmentIsLocked", "lockBinding", "bindingIsLocked", "unlockBinding", "lockEnvironment", "makeActiveBinding", "bindingIsActive", "Sys.umask", "normalizePath", "oldClass", "oldClass<-", "is.object", "pairlist", "as.pairlist", "outer", "on.exit", "isS4", "nargs", "sys.nframe", "sys.parent", "sys.call", "sys.frame", "sys.function", "parent.frame", "is.function", "methods", "par", "layout", "format.data.frame", ".libPaths", "find.package", "system.file", "format.info", "list2env", "match.call", "as.name", "strptime", "pansari", ".arima_like", ".getQ0", ".kalman_like", ".kalman_fore", ".kalman_smooth", ".stl_fit", ".fft_c", "as.POSIXlt", "D", "deriv", "deriv3", "supsmu", "pcauchy", "qcauchy", "pchisq", "qchisq", "pexp", "qexp", "pgamma", "qgamma", "pgeom", "qgeom", "pnbinom", "qnbinom", "pweibull", "qweibull", "range", "pmin", "pmax", "pmatch", "prop.table", "row", "col", "relevel", "searchpaths", "path.expand", "pcre_config", "rawToChar", "qhyper", "phyper", "dhyper", "ptukey", "qpois", "qbinom", "dunif", "punif", "qunif", "sign", "seq_along", "seq.int", "scan", "single", "sink", "sink.number", "sort.list", "source", "sys.source", "split", "switch", "suppressMessages", "strwrap", "xtfrm", ".cache_class", "startsWith", "endsWith", "toupper", "tolower", "chartr", "trimws", "tabulate", "system2", "with", "lengths", "write.table", "write.csv2", "read.fwf", "saveRDS", "readRDS", "gc", "serialize", "unserialize", "rawConnection", "withRestarts", "invokeRestart", "tryInvokeRestart", "findRestart", "computeRestarts", "isRestart", "restartDescription", "withCallingHandlers", "asNamespace", "alist", "::", ":::", "library", "require", "data", "local", "conditionCall", ".External.graphics", "isGeneric", "pushBackLength", "plot.new", "plot.window", "lines", "rect", "points", "text", "pretty", "grconvertX", "grconvertY", "axis", "box", "plot", "title", "segments", "abline", "polygon", "log10", "log2", "tan", "asin", "acos", "atan", "atan2", "gamma", "lgamma", "digamma", "trigamma", "factorial", "lfactorial", "beta", "lbeta", "choose", "lchoose", "strsplit", "t", "is.matrix", "as.matrix", "set.seed", "runif", "rnorm", "Filter", "Reduce", "mapply", "cov", "cor", "quantile", "mad", "weighted.mean", "fft", "polyroot", "match.arg", "char.expand", "data.matrix",
         "Map", "expand.grid", "findInterval", "make.names", "make.unique",
-        "besselJ", "rbinom", "rpois", "rgamma", "rexp", "rbeta", "rchisq", "rt", "rf",
+        "besselJ", "validUTF8", "validEnc", "Encoding", "Encoding<-", "rbinom", "rpois", "rgamma", "rexp", "rbeta", "rchisq", "rt", "rf",
         "rlnorm", "rlogis", "rcauchy", "rgeom", "rweibull", "rnbinom", "rhyper", "rsmirnov", ".r2dtable", ".eigen_general", ".qr_factor", ".qr_apply", ".svd", ".loglin_fit", ".nlm_fit", ".spline_fit", ".spline_eval", "getwd", "setwd", "C_package_dependencies_scan", ".Call",
         "subset", "transform", "within", "as.data.frame", "merge",
         "abbreviate", "formatC", "rgb", "mtext", "hsv", "rainbow",
@@ -10975,6 +11081,7 @@ pub fn primitive_id_for_name(name: &str) -> Option<u32> {
         "isS4" => Some(IS_S4_TEST),
         "nargs" => Some(NARGS),
         "sys.nframe" => Some(SYS_NFRAME),
+        "sys.parent" => Some(SYS_PARENT),
         "sys.call" => Some(SYS_CALL),
         "sys.frame" => Some(SYS_FRAME),
         "sys.function" => Some(SYS_FUNCTION),
@@ -11173,6 +11280,10 @@ pub fn primitive_id_for_name(name: &str) -> Option<u32> {
             ".spline_fit" => Some(SPLINE_FIT),
             ".spline_eval" => Some(SPLINE_EVAL),
             "besselJ" => Some(BESSEL_J),
+            "validUTF8" => Some(VALIDUTF8),
+            "validEnc" => Some(VALIDENC),
+            "Encoding" => Some(ENCODING_FN),
+            "Encoding<-" => Some(ENCODING_ASSIGN),
         "parent.env<-" => Some(PARENT_ENV_SET),
         "getwd" => Some(GETWD),
         "C_package_dependencies_scan" => Some(C_PKG_DEP_SCAN),
@@ -12307,6 +12418,53 @@ pub fn subset_primitive(
     if raw.len() >= 3 && non_drop.len() == 2 {
         let object = eval(heap, interner, non_drop[0], caller_env)?;
         let object = force_if_promise(heap, interner, object)?;
+        // GNU's [.factor arrangement exactly — the dimensionless factor
+        // reads the extra margin through the factor lattice first, a
+        // drop = TRUE control re-factoring the extraction exactly as the
+        // matrix path arranges.
+        if is_factor(heap, interner, object)
+            && get_attrib(heap, interner, object, "dim").is_none()
+        {
+            let mut drop_levels = false;
+            for extra in raw.iter().skip(2) {
+                if let Some(RObject::Logical(v)) = heap.object(*extra) {
+                    if v.first().copied().unwrap_or(0) != 0 {
+                        drop_levels = true;
+                    }
+                }
+            }
+            let first = non_drop[1];
+            if first == ValueId::MISSING {
+                if drop_levels {
+                    return droplevels_impl(heap, interner, object);
+                }
+                return Ok(object);
+            }
+            let index = eval(heap, interner, first, caller_env)?;
+            let index = force_if_promise(heap, interner, index)?;
+            let bare = match heap.object(object) {
+                Some(RObject::Integer(vals)) => heap.alloc(RObject::Integer(vals.clone())),
+                _ => object,
+            };
+            let subsetted = subset_impl(heap, interner, bare, index)?;
+            let mut result = subsetted;
+            if let Some(levels) = get_attrib(heap, interner, object, "levels") {
+                result = copy_with_attrib(heap, interner, result, "levels", levels).map_err(RSignal::from)?;
+            }
+            if let Some(class) = get_attrib(heap, interner, object, "class") {
+                result = copy_with_attrib(heap, interner, result, "class", class).map_err(RSignal::from)?;
+            }
+            if drop_levels {
+                return droplevels_impl(heap, interner, result);
+            }
+            return Ok(result);
+        }
+        // GNU's control discipline exactly — ordinary vectors ignore the
+        // drop control entirely, the missing subscript spanning the whole
+        // extent exactly as x[] arranges.
+        if non_drop[1] == ValueId::MISSING {
+            return Ok(object);
+        }
         let index = eval(heap, interner, non_drop[1], caller_env)?;
         let index = force_if_promise(heap, interner, index)?;
         return subset_impl(heap, interner, object, index).map_err(Into::into);
@@ -12577,6 +12735,11 @@ pub fn matrix_subset(
 ) -> EvalResult {
     let object = eval(heap, interner, raw[0], caller_env)?;
     let object = force_if_promise(heap, interner, object)?;
+    // GNU's NULL leniency exactly — subscripting the null object answers
+    // NULL whatever the margins.
+    if object == ValueId::NIL {
+        return Ok(ValueId::NIL);
+    }
     // data.frames carry no dim attribute — their matrix indexing routes
     // through the column-list shape exactly as GNU's `[.data.frame`.
     if data_frame_shape(heap, interner, object).is_some() {
@@ -12882,7 +13045,15 @@ pub fn subset_impl(
     // row as coordinates — numeric entries stride column-major, character
     // entries matching the dimnames per margin, NA propagating in either
     // form, unmatched characters raising the subscript error.
-    if let Some(idim) = get_attrib(heap, interner, index, "dim")
+    // GNU's coordinate discipline exactly — the matrix-index reading is
+    // numeric or character only; a logical matrix is the linear logical
+    // mask over elements exactly as the logical lattice arranges.
+    let index_is_coord_type = matches!(
+        heap.object(index),
+        Some(RObject::Integer(_)) | Some(RObject::Real(_)) | Some(RObject::String(_))
+    );
+    if index_is_coord_type
+        && let Some(idim) = get_attrib(heap, interner, index, "dim")
         && let Some(sdim) = get_attrib(heap, interner, source, "dim") {
             let index_dims: Vec<usize> = match heap.object(idim) {
                 Some(RObject::Integer(v)) => v.iter().map(|x| (*x).max(0) as usize).collect(),
@@ -14292,10 +14463,6 @@ pub fn nchar_primitive(
             }
         }
     }
-    let nchar_encodings: Vec<String> = match get_attrib(heap, interner, operands[0], "encoding") {
-        Some(ev) => string_vec(heap, interner, ev),
-        None => Vec::new(),
-    };
     // GNU's bytes barrier errors exactly — scanning first since the
     // count closure cannot propagate, the message naming the count or
     // width arrangement with the one-based element index.
@@ -14304,10 +14471,20 @@ pub fn nchar_primitive(
             if interner.string_text(*s) == "\0NA" {
                 continue;
             }
-            let is_bytes = nchar_encodings.get(ei % nchar_encodings.len().max(1)).map(|e| e == "bytes").unwrap_or(false);
+            let is_bytes = matches!(interner.enc_mark(*s), r_core::intern::EncMark::Bytes);
             if is_bytes {
                 let what = if type_name == "width" { "width is not computable" } else { "number of characters is not computable" };
                 return Err(EvalError::Condition(format!("{} in \"bytes\" encoding, element {}", what, ei + 1)).into());
+            }
+            // GNU's invalid-multibyte barrier exactly — unmarked native
+            // strings whose bytes are not valid UTF-8 cannot count
+            // characters or width, allowNA answering NA instead. Latin1
+            // marks are always countable — every byte is one character
+            // exactly as GNU's latin1 lattice arranges.
+            if !interner.string_is_valid_utf8(*s)
+                && interner.enc_mark(*s) != r_core::intern::EncMark::Latin1
+            {
+                return Err(EvalError::Condition(format!("invalid multibyte string, element {}", ei + 1)).into());
             }
         }
     }
@@ -14325,7 +14502,7 @@ pub fn nchar_primitive(
             // GNU's bytes barrier exactly — bytes-encoded elements cannot
             // count characters or width, NA answering when allowNA
             // permits.
-            let is_bytes = nchar_encodings.get(ei % nchar_encodings.len().max(1)).map(|e| e == "bytes").unwrap_or(false);
+            let is_bytes = matches!(interner.enc_mark(*s), r_core::intern::EncMark::Bytes);
             if is_bytes && type_name != "bytes" {
                 if allow_na {
                     return r_core::object::NA_INTEGER;
@@ -14334,8 +14511,25 @@ pub fn nchar_primitive(
                 // the count or width arrangement with the element index.
                 return r_core::object::NA_INTEGER;
             }
+            if type_name != "bytes"
+                && !interner.string_is_valid_utf8(*s)
+                && interner.enc_mark(*s) != r_core::intern::EncMark::Latin1
+            {
+                // allowNA reaching here exactly as GNU — the barrier
+                // already errored otherwise.
+                return r_core::object::NA_INTEGER;
+            }
+            // GNU's latin1 lattice exactly — every byte one character of
+            // width one, raw 0xFF reading y-diaeresis exactly as the
+            // latin1 codepage arranges.
+            if type_name != "bytes"
+                && interner.enc_mark(*s) == r_core::intern::EncMark::Latin1
+                && !interner.string_is_valid_utf8(*s)
+            {
+                return interner.string_bytes(*s).len() as i32;
+            }
             match type_name.as_str() {
-                "bytes" => text.len() as i32,
+                "bytes" => interner.string_bytes(*s).len() as i32,
                 "width" => text
                     .chars()
                     .map(|ch| {
@@ -14971,14 +15165,51 @@ pub fn subset2_assign_primitive(
             }
         }
         let result = heap.alloc(RObject::List(new_items));
+        // GNU's attribute preservation exactly — the whole chain rides
+        // the replacement untouched, names rebuilt from the element
+        // lattice exactly as the arrangement arranges.
         let has_names = names.iter().any(|n| !n.is_empty());
-        if has_names {
+        let names_vec = if has_names {
             let interned: Vec<r_core::intern::InternedStr> =
                 names.iter().map(|n| interner.intern_string(n)).collect();
-            let names_vec = heap.alloc(RObject::String(interned));
-            return copy_with_attrib(heap, interner, result, "names", names_vec).map_err(RSignal::from);
+            Some(heap.alloc(RObject::String(interned)))
+        } else {
+            None
+        };
+        let mut out = result;
+        let source_chain = heap.get(object).map(|slot| slot.attrib).unwrap_or(ValueId::NIL);
+        let mut chain_entries: Vec<(String, ValueId)> = Vec::new();
+        let mut cursor = source_chain;
+        for _ in 0..10_000 {
+            if cursor == ValueId::NIL {
+                break;
+            }
+            match heap.object(cursor) {
+                Some(RObject::Pairlist { car, cdr, tag }) => {
+                    if let Some(RObject::Symbol { name, .. }) = heap.object(*tag) {
+                        chain_entries.push((interner.symbol_name(*name).to_string(), *car));
+                    }
+                    cursor = *cdr;
+                }
+                _ => break,
+            }
         }
-        return Ok(result);
+        let mut saw_names = false;
+        for (attr_name, av) in chain_entries {
+            if attr_name == "names" {
+                saw_names = true;
+                if let Some(nv) = names_vec {
+                    out = copy_with_attrib(heap, interner, out, "names", nv).map_err(RSignal::from)?;
+                }
+            } else {
+                out = copy_with_attrib(heap, interner, out, &attr_name, av).map_err(RSignal::from)?;
+            }
+        }
+        if !saw_names
+            && let Some(nv) = names_vec {
+                out = copy_with_attrib(heap, interner, out, "names", nv).map_err(RSignal::from)?;
+            }
+        return Ok(out);
     }
 
     // NULL object: x[['a']] <- v builds a fresh named list exactly as GNU.
@@ -15356,6 +15587,9 @@ fn subset_replace_core(
         ($variant:ident, $na:expr) => {
             match (heap.object(object), heap.object(value)) {
                 (Some(RObject::$variant(target)), Some(RObject::$variant(replacements))) => {
+                    if replacements.is_empty() {
+                        return Err(EvalError::TypeError("replacement has length zero").into());
+                    }
                     let mut out = target.clone();
                     let replacements = replacements.clone();
                     let required = positions.iter().max().map(|m| m + 1).unwrap_or(0);
@@ -15397,6 +15631,9 @@ fn subset_replace_core(
     // as the object model represents NA_character_.
     match (heap.object(object), heap.object(value)) {
         (Some(RObject::String(target)), Some(RObject::String(replacements))) => {
+            if replacements.is_empty() {
+                return Err(EvalError::TypeError("replacement has length zero").into());
+            }
             let mut out = target.clone();
             let replacements = replacements.clone();
             let required = positions.iter().max().map(|m| m + 1).unwrap_or(0);
@@ -15438,6 +15675,28 @@ fn subset_replace_core(
     // as.list semantics — atomic vectors distributing their elements,
     // length-one values recycling across the positions.
     if let Some(RObject::List(target)) = heap.object(object).cloned() {
+        // GNU's deletion lattice exactly — a NULL replacement removes the
+        // positions outright, the names vector shrinking alongside.
+        if value == ValueId::NIL {
+            let mut out: Vec<ValueId> = Vec::new();
+            for (i, item) in target.iter().enumerate() {
+                if !positions.contains(&i) {
+                    out.push(*item);
+                }
+            }
+            let result = heap.alloc(RObject::List(out));
+            if let Some(entries) = &source_name_entries {
+                let kept: Vec<r_core::intern::InternedStr> = entries
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, _)| !positions.contains(i))
+                    .map(|(_, e)| *e)
+                    .collect();
+                let names_vec = heap.alloc(RObject::String(kept));
+                return copy_with_attrib(heap, interner, result, "names", names_vec).map_err(|_e| EvalError::TypeError("names attach"));
+            }
+            return Ok(result);
+        }
         let elements: Vec<ValueId> = match heap.object(value) {
             Some(RObject::List(items)) => items.clone(),
             _ => {
@@ -16449,7 +16708,30 @@ pub fn seq_primitive(
                 );
             }
     }
-    let to = lookup("to", 1).ok_or(EvalError::TypeError("seq requires to"))?;
+    // GNU's single-argument lattice exactly as seq.default arranges —
+    // seq(n) with no `to` answers the sequence along one element or the
+    // vector's own length exactly as the omission arrangement arranges.
+    let to = match lookup("to", 1) {
+        Some(v) => v,
+        None => {
+            let len = match heap.object(from) {
+                Some(RObject::Real(v)) => v.len(),
+                Some(RObject::Integer(v)) | Some(RObject::Logical(v)) => v.len(),
+                Some(RObject::String(v)) => v.len(),
+                _ => 0,
+            };
+            let n = if len == 1 {
+                first_real(heap, from).map_err(RSignal::from)? as i64
+            } else {
+                len as i64
+            };
+            if n < 1 {
+                return Ok(heap.alloc(RObject::Integer(Vec::new())));
+            }
+            let out: Vec<i32> = (1..=n).map(|i| i as i32).collect();
+            return Ok(heap.alloc(RObject::Integer(out)));
+        }
+    };
     let from_v = first_real(heap, from).map_err(RSignal::from)?;
     let to_v = first_real(heap, to).map_err(RSignal::from)?;
     let length_out = match lookup("length.out", 3) {
@@ -16893,7 +17175,16 @@ pub fn is_na_primitive(heap: &mut Heap, interner: &mut SymbolInterner, value: Va
         }
         _ => return Err(EvalError::TypeError("is.na requires a vector").into()),
     };
-    Ok(heap.alloc(RObject::Logical(out)))
+    // GNU's attribute lattice exactly — names, dim and dimnames riding
+    // the logical result on atomic input, unrelated attributes never
+    // copying.
+    let mut result = heap.alloc(RObject::Logical(out));
+    for attr_name in ["dim", "dimnames", "names"] {
+        if let Some(av) = get_attrib(heap, interner, value, attr_name) {
+            result = copy_with_attrib(heap, interner, result, attr_name, av).map_err(RSignal::from)?;
+        }
+    }
+    Ok(result)
 }
 
 /// `sort`/`rev`/`unique` — ordering and deduplication over atomic vectors.
@@ -17320,12 +17611,45 @@ pub fn membership_primitive(heap: &mut Heap, interner: &mut SymbolInterner, left
 /// GNU's bitwise element keys — NA_real_ and NaN are distinct bit
 /// patterns, the string sentinel is its own key, and every comparison is
 /// exact: this is what makes NA match NA in the table.
+/// GNU's match keys exactly — the numeric lattice coerces logical and
+/// integer keys into the real keyspace so mixed-type matching compares
+/// values, never storage types. NA keys unify across numeric types, NaN
+/// matches NaN, and negative zero canonicalizes onto positive zero.
+fn numeric_match_key(v: f64) -> String {
+    if v.to_bits() == r_core::object::NA_REAL_BITS {
+        "n:NA".to_string()
+    } else if v.is_nan() {
+        "n:NAN".to_string()
+    } else {
+        let canon = if v == 0.0 { 0.0 } else { v };
+        format!("n:{}", canon.to_bits())
+    }
+}
+
 pub fn match_keys(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> Vec<String> {
     match heap.object(value) {
         Some(RObject::String(vals)) => vals.iter().map(|v| format!("s:{}", interner.string_text(*v))).collect(),
-        Some(RObject::Real(vals)) => vals.iter().map(|v| format!("r:{}", v.to_bits())).collect(),
-        Some(RObject::Integer(vals)) => vals.iter().map(|v| format!("i:{v}")).collect(),
-        Some(RObject::Logical(vals)) => vals.iter().map(|v| format!("l:{v}")).collect(),
+        Some(RObject::Real(vals)) => vals.iter().map(|v| numeric_match_key(*v)).collect(),
+        Some(RObject::Integer(vals)) => vals
+            .iter()
+            .map(|v| {
+                if *v == r_core::object::NA_INTEGER {
+                    numeric_match_key(f64::from_bits(r_core::object::NA_REAL_BITS))
+                } else {
+                    numeric_match_key(*v as f64)
+                }
+            })
+            .collect(),
+        Some(RObject::Logical(vals)) => vals
+            .iter()
+            .map(|v| {
+                if *v == r_core::object::NA_INTEGER {
+                    numeric_match_key(f64::from_bits(r_core::object::NA_REAL_BITS))
+                } else {
+                    numeric_match_key(*v as f64)
+                }
+            })
+            .collect(),
         _ => Vec::new(),
     }
 }
@@ -17395,6 +17719,19 @@ pub fn match_primitive(
     }
     if positional.len() < 2 {
         return Ok(heap.alloc(RObject::Integer(Vec::new())));
+    }
+    // GNU's positional lattice exactly — nomatch and incomparables ride
+    // the third and fourth positions when untagged exactly as the formals
+    // arrange.
+    if positional.len() > 2 && nomatch == r_core::object::NA_INTEGER {
+        nomatch = match heap.object(positional[2]) {
+            Some(RObject::Integer(vals)) | Some(RObject::Logical(vals)) => vals.first().copied().unwrap_or(nomatch),
+            Some(RObject::Real(vals)) => vals.first().copied().unwrap_or(nomatch as f64) as i32,
+            _ => nomatch,
+        };
+    }
+    if positional.len() > 3 && incomparables.is_empty() {
+        incomparables = match_keys(heap, interner, positional[3]);
     }
     let positions = match_positions(heap, interner, positional[0], positional[1], nomatch, &incomparables);
     Ok(heap.alloc(RObject::Integer(positions)))
@@ -17585,6 +17922,32 @@ fn prepare_df_column(
 /// returns; lists are copy-on-write value semantics exactly like vector
 /// replacement — the element replaces or appends with the names attribute
 /// extended.
+
+/// Pairlist cells in order exactly as the chain arranges — (car, tag,
+/// keep) triples, the keep flag letting the language replacement lattice
+/// mark removals without index surgery.
+fn collect_pairlist_cells(heap: &Heap, mut cursor: ValueId) -> Vec<(ValueId, ValueId, bool)> {
+    let mut cells = Vec::new();
+    for _ in 0..100_000 {
+        match heap.object(cursor) {
+            Some(RObject::Pairlist { car, cdr, tag }) => {
+                cells.push((*car, *tag, true));
+                if *cdr == ValueId::NIL {
+                    break;
+                }
+                cursor = *cdr;
+            }
+            _ => break,
+        }
+    }
+    cells
+}
+
+/// A bare unbound symbol object exactly as pairlist tags arrange.
+fn name_sym_obj(heap: &mut Heap, _interner: &mut SymbolInterner, sym: r_core::intern::SymId) -> ValueId {
+    heap.alloc(RObject::Symbol { name: sym, value: ValueId::UNBOUND, internal: ValueId::NIL })
+}
+
 pub fn dollar_assign_primitive(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
@@ -17719,6 +18082,41 @@ pub fn dollar_assign_primitive(
                     .map_err(RSignal::from)?;
             }
             Ok(result)
+        }
+        // GNU's language lattice exactly — a call answers as its
+        // pairlist arrangement, the tagged argument replacing in place,
+        // an untagged or absent name appending, NULL removing exactly as
+        // the list arrangement arranges.
+        Some(RObject::Language { car, cdr, .. }) => {
+            let (car, cdr) = (*car, *cdr);
+            let name_sym = interner.intern_symbol(&name);
+            let removal = value == ValueId::NIL || matches!(heap.object(value), Some(RObject::Nil));
+            let mut cells = collect_pairlist_cells(heap, cdr);
+            let mut replaced = false;
+            for cell in cells.iter_mut() {
+                let tag_name = match heap.object(cell.1) {
+                    Some(RObject::Symbol { name: tn, .. }) => Some(*tn),
+                    _ => None,
+                };
+                if tag_name == Some(name_sym) {
+                    replaced = true;
+                    if removal {
+                        cell.2 = false;
+                    } else {
+                        cell.0 = value;
+                    }
+                }
+            }
+            cells.retain(|c| c.2);
+            if !replaced && !removal {
+                cells.push((value, name_sym_obj(heap, interner, name_sym), true));
+            }
+            let mut newcdr = ValueId::NIL;
+            for (cval, ctag, _) in cells.iter().rev() {
+                newcdr = heap.alloc(RObject::Pairlist { car: *cval, cdr: newcdr, tag: *ctag });
+            }
+            let result = heap.alloc(RObject::Language { car, cdr: newcdr, tag: ValueId::NIL });
+            return Ok(result);
         }
         // GNU's NULL promotion exactly: assigning into the null object
         // materializes a fresh list carrying the single named element.
@@ -19275,6 +19673,14 @@ pub fn attr_assign_primitive(
     let operands = eval_args(heap, interner, args, caller_env, 3)?;
     let name = string_operand(heap, interner, operands[1])
         .ok_or(EvalError::TypeError("attr name must be character"))?;
+    // GNU's NULL lattice exactly — clearing an attribute on NULL answers
+    // NULL unchanged, while setting one raises the dedicated error.
+    if operands[0] == ValueId::NIL {
+        if operands[2] == ValueId::NIL {
+            return Ok(ValueId::NIL);
+        }
+        return Err(EvalError::TypeError("attempt to set an attribute on NULL").into());
+    }
     copy_with_attrib(heap, interner, operands[0], &name, operands[2]).map_err(RSignal::from)
 }
 
@@ -19297,13 +19703,9 @@ pub fn attributes_primitive(
         match heap.object(cursor) {
             Some(RObject::Pairlist { car, cdr, tag }) => {
                 if let Some(RObject::Symbol { name, .. }) = heap.object(*tag) {
-                    // GNU's encoding rides CHARSXP marks rather than the
-                    // attribute chain — attributes() never surfaces it.
                     let text = interner.symbol_name(*name).to_string();
-                    if text != "encoding" {
-                        names.push(text);
-                        values.push(*car);
-                    }
+                    names.push(text);
+                    values.push(*car);
                 }
                 cursor = *cdr;
             }
@@ -19478,6 +19880,7 @@ pub fn data_frame_primitive(
     let mut cursor = args;
     let mut positional = 0usize;
     let mut row_hint = 0usize;
+    let mut row_names_arg: Option<ValueId> = None;
     while let Some((car, cdr, tag)) = pairlist_parts(heap, cursor) {
         positional += 1;
         let evaluated = eval(heap, interner, car, caller_env)?;
@@ -19493,6 +19896,9 @@ pub fn data_frame_primitive(
             tag_name.as_deref(),
             Some("check.names") | Some("check.rows") | Some("stringsAsFactors") | Some("fix.empty.names") | Some("row.names")
         ) {
+            if tag_name.as_deref() == Some("row.names") && value != ValueId::NIL {
+                row_names_arg = Some(value);
+            }
             if cdr == ValueId::NIL {
                 break;
             }
@@ -19596,7 +20002,20 @@ pub fn data_frame_primitive(
             out
         })
         .collect();
-    build_data_frame(heap, interner, columns, unique_names)
+    let frame = build_data_frame(heap, interner, columns, unique_names)?;
+    // GNU exactly — a character row.names of matching length replaces the
+    // automatic sequence.
+    if let Some(rn) = row_names_arg
+        && let Some(RObject::String(_)) = heap.object(rn)
+    {
+        let frame_nrows = get_attrib(heap, interner, frame, "row.names")
+            .and_then(|r| vector_length(heap, r))
+            .unwrap_or(0);
+        if vector_length(heap, rn).unwrap_or(0) == frame_nrows {
+            return copy_with_attrib(heap, interner, frame, "row.names", rn).map_err(RSignal::from);
+        }
+    }
+    Ok(frame)
 }
 
 /// The shared data.frame assembly: equal-length column validation, the
@@ -21205,13 +21624,21 @@ pub fn regexpr_primitive(
     }
     // copy_with_attrib appends, so the application order is GNU's printed
     // order exactly — match.length first, then index.type, then useBytes.
-    let use_bytes = heap.alloc(RObject::Logical(vec![1]));
     let result = heap.alloc(RObject::Integer(positions));
     let length_obj = heap.alloc(RObject::Integer(lengths));
-    let result = copy_with_attrib(heap, interner, result, "match.length", length_obj).map_err(RSignal::from)?;
-    let index_type = heap.alloc(RObject::String(vec![interner.intern_string("chars")]));
-    let result = copy_with_attrib(heap, interner, result, "index.type", index_type).map_err(RSignal::from)?;
-    let result = copy_with_attrib(heap, interner, result, "useBytes", use_bytes).map_err(RSignal::from)?;
+    let mut result = copy_with_attrib(heap, interner, result, "match.length", length_obj).map_err(RSignal::from)?;
+    // GNU's reporting lattice exactly as grep.c arranges — index.type
+    // and useBytes attach only when the byte arrangement engaged through
+    // the explicit flag or the all-ASCII optimization, plain multibyte
+    // matching carrying neither.
+    let all_ascii = pattern.is_ascii() && texts.iter().all(|t| t.is_ascii());
+    if use_bytes_flag || all_ascii {
+        let label = if use_bytes_flag { "bytes" } else { "chars" };
+        let index_type = heap.alloc(RObject::String(vec![interner.intern_string(label)]));
+        result = copy_with_attrib(heap, interner, result, "index.type", index_type).map_err(RSignal::from)?;
+        let use_bytes = heap.alloc(RObject::Logical(vec![1]));
+        result = copy_with_attrib(heap, interner, result, "useBytes", use_bytes).map_err(RSignal::from)?;
+    }
     // The capture attributes attach only under the perl engine exactly
     // as grep.c — TRE and fixed never carry them.
     if perl && !fixed && group_count > 0 {
@@ -22177,6 +22604,61 @@ pub fn coerce_character(
 /// GNU's identical() — deep structural equality: same type, same values
 /// bitwise (NaN payloads distinguish NA from NaN), same attributes in the
 /// same order. Environments compare by identity exactly as GNU.
+/// GNU's CHARSXP identity exactly as the UTF-8-native translation lattice
+/// arranges: byte-for-byte identical content with compatible marks reads
+/// equal, but the comparison is over the TRANSLATED text — latin1 marks
+/// decode each byte as its Unicode scalar, native/UTF-8 marks parse as
+/// UTF-8 — so identical bytes differently interpreted can be unequal and
+/// different bytes can denote the same text. Bytes-marked non-ASCII
+/// content compares equal only to bytes-marked identical bytes; invalid
+/// native byte sequences compare exact-bytes only, never through lossy
+/// replacement text; pure-ASCII content is encoding-neutral throughout.
+pub fn charsxp_identical(
+    interner: &SymbolInterner,
+    x: r_core::intern::InternedStr,
+    y: r_core::intern::InternedStr,
+) -> bool {
+    use r_core::intern::EncMark;
+    if x == y {
+        return true;
+    }
+    let bx = interner.string_bytes(x);
+    let by = interner.string_bytes(y);
+    // The NA string is one object across every encoding exactly as GNU.
+    if bx == b"\0NA" || by == b"\0NA" {
+        return bx == by;
+    }
+    let mx = interner.enc_mark(x);
+    let my = interner.enc_mark(y);
+    let ascii_x = bx.iter().all(|b| *b < 0x80);
+    let ascii_y = by.iter().all(|b| *b < 0x80);
+    // Bytes marks over non-ASCII content compare exact mark and bytes
+    // only — translation never applies to the bytes lattice.
+    let nonascii_bytes = |m: EncMark, ascii: bool| m == EncMark::Bytes && !ascii;
+    if nonascii_bytes(mx, ascii_x) || nonascii_bytes(my, ascii_y) {
+        return mx == my && bx == by;
+    }
+    // ASCII content is encoding-neutral exactly as GNU — marks never
+    // distinguish pure-ASCII strings.
+    if ascii_x && ascii_y {
+        return bx == by;
+    }
+    // Translated comparison — latin1 decoding byte-wise, native and UTF-8
+    // marks parsing UTF-8, invalid native sequences comparing exact only.
+    let translated = |bytes: &[u8], mark: EncMark| -> Option<String> {
+        match mark {
+            EncMark::Latin1 => Some(bytes.iter().map(|b| *b as char).collect()),
+            _ => std::str::from_utf8(bytes).ok().map(|s| s.to_string()),
+        }
+    };
+    match (translated(bx, mx), translated(by, my)) {
+        (Some(tx), Some(ty)) => tx == ty,
+        // An invalid native sequence never translates — exact bytes are
+        // the whole comparison, no lossy U+FFFD lattice.
+        _ => bx == by && mx == my,
+    }
+}
+
 pub fn structural_identical(
     heap: &Heap,
     interner: &SymbolInterner,
@@ -22263,7 +22745,12 @@ pub fn structural_identical(
                     }
                 })
         }
-        (Some(RObject::String(a)), Some(RObject::String(b))) => a == b,
+        (Some(RObject::String(a)), Some(RObject::String(b))) => {
+            a.len() == b.len()
+                && a.iter().zip(b.iter()).all(|(x, y)| {
+                    charsxp_identical(interner, *x, *y)
+                })
+        }
         (Some(RObject::List(a)), Some(RObject::List(b))) => {
             a.len() == b.len()
                 && a.iter().zip(b.iter()).all(|(x, y)| structural_identical(heap, interner, *x, *y))
@@ -24956,11 +25443,11 @@ pub fn startsendswith_primitive(
         return Err(EvalError::Condition("non-character object(s)".to_string()).into());
     }
     // GNU's bytes barrier exactly — bytes-encoded elements cannot
-    // translate into the comparison.
+    // translate into the comparison, the per-element CHARSXP marks
+    // reading straight from the interner.
     for operand in operands.iter().take(2) {
-        if let Some(ev) = get_attrib(heap, interner, *operand, "encoding") {
-            let encs = string_vec(heap, interner, ev);
-            if encs.iter().any(|e| e == "bytes") {
+        if let Some(RObject::String(ids)) = heap.object(*operand) {
+            if ids.iter().any(|id| interner.enc_mark(*id) == r_core::intern::EncMark::Bytes) {
                 return Err(EvalError::Condition("translating strings with \"bytes\" encoding is not allowed".to_string()).into());
             }
         }
@@ -26096,33 +26583,192 @@ pub fn pcre_config_primitive(heap: &mut Heap, interner: &mut SymbolInterner) -> 
 }
 
 /// rawToChar — raw bytes reinterpreted as a single character string.
+
+/// rawToChar — raw bytes reinterpreted as character strings exactly as
+/// GNU's lattice: the single form strips trailing NULs, byte content
+/// otherwise verbatim.
 pub fn rawtochar_primitive(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    let positional = eval_args(heap, interner, args, caller_env, 1)?;
-    let x = positional.first().copied().ok_or(EvalError::TypeError("rawToChar requires input"))?;
+    let slots = eval_matched_args(heap, interner, args, caller_env, &["x", "multiple"])?;
+    let x = slots[0].ok_or(EvalError::TypeError("rawToChar requires input"))?;
     let bytes = match heap.object(x) {
         Some(RObject::Raw(b)) => b.clone(),
         _ => return Err(EvalError::TypeError("rawToChar requires a raw vector").into()),
     };
-    // GNU's UTF-8 arrangement exactly — bytes decode as the UTF-8
-    // sequence they encode, invalid input erroring exactly as GNU's
-    // embedded-nul and malformed-sequence checks arrange.
-    if bytes.contains(&0) {
-        return Err(EvalError::TypeError("embedded nul in string").into());
+    let multiple = slots[1]
+        .map(|v| matches!(heap.object(v), Some(RObject::Logical(vals)) if vals.first().copied().unwrap_or(0) != 0))
+        .unwrap_or(false);
+    if multiple {
+        // GNU's multiple lattice exactly — each nonzero byte one string,
+        // zero bytes mapping to the empty string.
+        // GNU's unknown arrangement exactly — raw bytes never carry the
+        // UTF-8 marking even when the sequence validates, the mark
+        // normalizing away for pure-ASCII content exactly as GNU's
+        // encoding-neutral bytes.
+        let out: Vec<r_core::intern::InternedStr> = bytes.iter().map(|b| {
+            if *b == 0 {
+                interner.intern_string("")
+            } else {
+                interner.intern_bytes_marked(&[*b], r_core::intern::EncMark::Unknown)
+            }
+        }).collect();
+        return Ok(heap.alloc(RObject::String(out)));
     }
-    let text = String::from_utf8(bytes)
-        .map_err(|_| RSignal::from(EvalError::TypeError("invalid multibyte string")))?;
-    let interned = interner.intern_string(&text);
+    // The single-string form strips trailing NULs exactly as GNU while
+    // internal NULs error — the bytes otherwise retain verbatim, invalid
+    // UTF-8 sequences included.
+    let mut end = bytes.len();
+    while end > 0 && bytes[end - 1] == 0 {
+        end -= 1;
+    }
+    if bytes[..end].contains(&0) {
+        // GNU's message exactly — the offending bytes rendering inside
+        // single quotes, non-printable sequences escaping octally.
+        let mut rendered = String::new();
+        for &b in &bytes[..end] {
+            if (0x20..0x7f).contains(&b) && b != b'\'' {
+                rendered.push(b as char);
+            } else {
+                rendered.push_str(&format!("\\{:03o}", b));
+            }
+        }
+        return Err(RSignal::Error(EvalError::Condition(format!("embedded nul in string: '{}'", rendered)).into()));
+    }
+    let interned = interner.intern_bytes_marked(&bytes[..end], r_core::intern::EncMark::Unknown);
     Ok(heap.alloc(RObject::String(vec![interned])))
+}
+
+/// validUTF8/validEnc exactly as GNU's validity lattice — char vectors
+/// only, one unnamed logical per element, NA answering true. validUTF8
+/// runs the strict UTF-8 validator over the authoritative bytes —
+/// overlong forms and surrogates rejecting exactly as std::str does;
+/// validEnc answers true for every valid sequence plus the bytes and
+/// latin1 marks.
+pub fn validutf8_primitive(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+    enc_form: bool,
+) -> EvalResult {
+    let operands = eval_args(heap, interner, args, caller_env, 1)?;
+    let x = operands.first().copied().unwrap_or(ValueId::NIL);
+    let vals = match heap.object(x) {
+        Some(RObject::String(vals)) => vals.clone(),
+        _ => {
+            return Err(RSignal::Error(EvalError::Condition(
+                "invalid 'x' argument".to_string(),
+            )))
+        }
+    };
+    let out: Vec<i32> = vals.iter().map(|s| {
+        let bytes = interner.string_bytes(*s);
+        let is_na = bytes == b"\0NA";
+        let valid = std::str::from_utf8(bytes).is_ok();
+        let answer = if is_na {
+            true
+        } else if enc_form {
+            valid || matches!(interner.enc_mark(*s), r_core::intern::EncMark::Bytes | r_core::intern::EncMark::Latin1)
+        } else {
+            valid
+        };
+        if answer { 1 } else { 0 }
+    }).collect();
+    Ok(heap.alloc(RObject::Logical(out)))
+}
+
+/// Encoding exactly as GNU's mark lattice — one string per element
+/// reading the interner's per-string mark, "unknown" for unmarked
+/// ASCII exactly as the native arrangement.
+pub fn encoding_primitive(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    use r_core::intern::EncMark;
+    let operands = eval_args(heap, interner, args, caller_env, 1)?;
+    let x = operands.first().copied().unwrap_or(ValueId::NIL);
+    let vals = match heap.object(x) {
+        Some(RObject::String(vals)) => vals.clone(),
+        _ => return Ok(heap.alloc(RObject::String(Vec::new()))),
+    };
+    let out: Vec<r_core::intern::InternedStr> = vals.iter().map(|s| {
+        let bytes = interner.string_bytes(*s);
+        let name = if bytes == b"\0NA" {
+            "unknown"
+        } else {
+            match interner.enc_mark(*s) {
+                EncMark::Utf8 => "UTF-8",
+                EncMark::Latin1 => "latin1",
+                EncMark::Bytes => "bytes",
+                EncMark::Unknown => "unknown",
+            }
+        };
+        interner.intern_string(name)
+    }).collect();
+    Ok(heap.alloc(RObject::String(out)))
 }
 
 
 
 
+
+/// `Encoding<-(x, value)` exactly as GNU's mark lattice — each element
+/// re-interns through the marked handle answering the requested encoding,
+/// the value recycling across the vector. ASCII content normalizes to
+/// unknown exactly as the encoding-neutral arrangement; unknown marks
+/// are never assigned over a meaningful mark the way GNU keeps latin1
+/// bytes legible. The copy-on-write discipline arranges the result as a
+/// fresh vector — aliasing values never observe the change.
+pub fn encoding_assign_primitive(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    use r_core::intern::EncMark;
+    let operands = eval_args(heap, interner, args, caller_env, 2)?;
+    let x = operands[0];
+    let marks = string_vec(heap, interner, operands[1]);
+    let vals = match heap.object(x) {
+        Some(RObject::String(vals)) => vals.clone(),
+        _ => return Err(EvalError::TypeError("a character vector argument expected").into()),
+    };
+    if marks.is_empty() {
+        return Err(EvalError::TypeError("replacement has length zero").into());
+    }
+    let out: Vec<r_core::intern::InternedStr> = vals
+        .iter()
+        .enumerate()
+        .map(|(i, s)| {
+            let bytes = interner.string_bytes(*s).to_vec();
+            if bytes == b"\0NA" {
+                return *s;
+            }
+            let mark = match marks[i % marks.len()].as_str() {
+                "UTF-8" => EncMark::Utf8,
+                "latin1" => EncMark::Latin1,
+                "bytes" => EncMark::Bytes,
+                _ => EncMark::Unknown,
+            };
+            interner.intern_bytes_marked(&bytes, mark)
+        })
+        .collect();
+    let bare = heap.alloc(RObject::String(out));
+    // GNU's copy discipline exactly — the attribute chain of the source
+    // rides the fresh vector untouched.
+    let chain = heap.get(x).map(|slot| slot.attrib).unwrap_or(ValueId::NIL);
+    if chain != ValueId::NIL
+        && let Some(slot) = heap.get_mut(bare) {
+            slot.attrib = chain;
+        }
+    Ok(bare)
+}
 
 /// find(x, mode, numeric) — the two-element search path the new world
 /// models exactly as GNU's user-first ordering: position 1 ".GlobalEnv",
@@ -26332,7 +26978,28 @@ fn s3_apply_args(
 ) -> EvalResult {
     match heap.object(method).cloned() {
         Some(RObject::Closure { formals, body, env }) => {
-            let applied = r_core::eval::apply_closure_with_id(heap, interner, formals, body, env, arg_node, caller_env, method)?;
+            // GNU's dispatch lattice exactly — the method's context
+            // carries the calling frame's original call, so match.call
+            // and sys.call inside the method read the invocation exactly
+            // as if the method had been called in the generic's place.
+            // The calling environment reads the generic's own caller —
+            // parent.frame() inside the method resolving exactly where
+            // the user invoked the generic, argument promises still
+            // forcing in the generic's frame exactly as GNU arranges.
+            let dispatch_call = heap.contexts.last().map(|ctx| ctx.call).unwrap_or(ValueId::NIL);
+            let generic_callenv = heap.contexts
+                .iter()
+                .rev()
+                .find(|ctx| ctx.frame == caller_env)
+                .map(|ctx| ctx.callenv);
+            let applied = match generic_callenv {
+                Some(callenv) => r_core::eval::apply_closure_method_dispatch(
+                    heap, interner, formals, body, env, arg_node, caller_env, method, dispatch_call, callenv,
+                )?,
+                None => r_core::eval::apply_closure_dispatched(
+                    heap, interner, formals, body, env, arg_node, caller_env, method, dispatch_call,
+                )?,
+            };
             force_if_promise(heap, interner, applied)
         }
         Some(RObject::Primitive(builtin)) => call_primitive(heap, interner, builtin, arg_node, caller_env),
@@ -28465,8 +29132,11 @@ pub fn regexec_primitive(
                             cl.push(gl);
                         }
                         None => {
-                            cs.push(r_core::object::NA_INTEGER);
-                            cl.push(r_core::object::NA_INTEGER);
+                            // GNU's unmatched-group arrangement exactly —
+                            // zero position and length rather than NA, the
+                            // extraction answering the empty string.
+                            cs.push(0);
+                            cl.push(0);
                         }
                     }
                 }
@@ -28475,7 +29145,6 @@ pub fn regexec_primitive(
             None => (-1, -1, Vec::new(), Vec::new()),
         };
         let _ = (&mut cap_starts, &mut cap_lens);
-        let use_bytes = heap.alloc(RObject::Logical(vec![if use_bytes_flag { 1 } else { 0 }]));
         // GNU's vector lattice exactly — the capture positions riding the
         // whole-match position inside the result vector itself exactly as
         // regexec arranges, lengths parallel exactly as the arrangement.
@@ -28486,33 +29155,35 @@ pub fn regexec_primitive(
         let entry = heap.alloc(RObject::Integer(position_vec));
         let length_obj = heap.alloc(RObject::Integer(length_vec));
         let entry = copy_with_attrib(heap, interner, entry, "match.length", length_obj).map_err(RSignal::from)?;
-        // GNU's attribute ordering is perl-dependent exactly as do_regexec
-        // arranges — perl riding useBytes ahead of index.type.
-        let index_type = heap.alloc(RObject::String(vec![interner.intern_string(if use_bytes_flag0 { "bytes" } else { "chars" })]));
-        let entry = if perl_flag {
-            let entry = copy_with_attrib(heap, interner, entry, "useBytes", use_bytes).map_err(RSignal::from)?;
-            copy_with_attrib(heap, interner, entry, "index.type", index_type).map_err(RSignal::from)?
-        } else {
-            let entry = copy_with_attrib(heap, interner, entry, "index.type", index_type).map_err(RSignal::from)?;
-            copy_with_attrib(heap, interner, entry, "useBytes", use_bytes).map_err(RSignal::from)?
-        };
+        // GNU's reporting lattice exactly — the byte arrangement reports
+        // only when the explicit flag engaged it or the all-ASCII
+        // optimization applied, the attribute ordering perl-dependent
+        // exactly as do_regexec arranges.
+        let report_bytes = use_bytes_flag0 || all_ascii;
         let mut entry = entry;
+        if report_bytes {
+            let use_bytes = heap.alloc(RObject::Logical(vec![1]));
+            let label = if use_bytes_flag0 { "bytes" } else { "chars" };
+            let index_type = heap.alloc(RObject::String(vec![interner.intern_string(label)]));
+            entry = if perl_flag {
+                let entry = copy_with_attrib(heap, interner, entry, "useBytes", use_bytes).map_err(RSignal::from)?;
+                copy_with_attrib(heap, interner, entry, "index.type", index_type).map_err(RSignal::from)?
+            } else {
+                let entry = copy_with_attrib(heap, interner, entry, "index.type", index_type).map_err(RSignal::from)?;
+                copy_with_attrib(heap, interner, entry, "useBytes", use_bytes).map_err(RSignal::from)?
+            };
+        }
         if group_count > 0 {
-            // GNU's arrangement exactly — capture positions ride the
-            // result vector itself, no separate attributes attaching.
-            let cs_obj = heap.alloc(RObject::Integer(cap_starts));
-            let _ = cs_obj;
-            // GNU's capture names exactly — the pattern's named groups
-            // riding for regmatches to name the extraction.
+            // GNU's arrangement exactly — the position vector carries the
+            // capture names directly, an empty string leading for the
+            // whole match and unnamed groups blank, the attribute only
+            // attaching when any group is named.
             if let Some(re) = &compiled {
-                let names: Vec<String> = re
-                    .capture_names()
-                    .skip(1)
-                    .map(|n| n.unwrap_or("").to_string())
-                    .collect();
+                let mut names: Vec<String> = vec![String::new()];
+                names.extend(re.capture_names().skip(1).map(|n| n.unwrap_or("").to_string()));
                 if names.iter().any(|n| !n.is_empty()) {
                     let name_obj = heap.alloc(RObject::String(names.iter().map(|n| interner.intern_string(n)).collect()));
-                    entry = copy_with_attrib(heap, interner, entry, "capture.names", name_obj).map_err(RSignal::from)?;
+                    entry = copy_with_attrib(heap, interner, entry, "names", name_obj).map_err(RSignal::from)?;
                 }
             }
         }
@@ -32988,11 +33659,18 @@ pub fn gregexpr_primitive(
         }
         let result = heap.alloc(RObject::Integer(positions));
         let ml = heap.alloc(RObject::Integer(lengths));
-        let result = copy_with_attrib(heap, interner, result, "match.length", ml).map_err(RSignal::from)?;
-        let it = heap.alloc(RObject::String(vec![interner.intern_string("chars")]));
-        let result = copy_with_attrib(heap, interner, result, "index.type", it).map_err(RSignal::from)?;
-        let ub = heap.alloc(RObject::Logical(vec![1]));
-        let result = copy_with_attrib(heap, interner, result, "useBytes", ub).map_err(RSignal::from)?;
+        let mut result = copy_with_attrib(heap, interner, result, "match.length", ml).map_err(RSignal::from)?;
+        // GNU's reporting lattice exactly — the byte arrangement reports
+        // only when the flag engaged it or the all-ASCII optimization
+        // applied, plain multibyte matching carrying neither attribute.
+        let all_ascii = pattern.is_ascii() && texts.iter().all(|t| t.is_ascii());
+        if use_bytes_flag || all_ascii {
+            let label = if use_bytes_flag { "bytes" } else { "chars" };
+            let it = heap.alloc(RObject::String(vec![interner.intern_string(label)]));
+            result = copy_with_attrib(heap, interner, result, "index.type", it).map_err(RSignal::from)?;
+            let ub = heap.alloc(RObject::Logical(vec![1]));
+            result = copy_with_attrib(heap, interner, result, "useBytes", ub).map_err(RSignal::from)?;
+        }
         elements.push(result);
     }
     Ok(heap.alloc(RObject::List(elements)))
@@ -33455,10 +34133,57 @@ pub fn bind_primitive(
         // each vector operand's contribution row by row.
         let mut column_entries: Vec<Vec<ValueId>> = frame_columns.iter().take(ncol).map(|c| vec![*c]).collect();
         let mut row_count = frame_rows;
-        let mut row_names: Vec<String> = (1..=frame_rows).map(|i| i.to_string()).collect();
+        // GNU's row-name lattice exactly — the frame's own row names ride
+        // first, each contributing operand's names appending in order.
+        let mut row_names: Vec<String> = get_attrib(heap, interner, frame, "row.names")
+            .map(|id| string_vec(heap, interner, id))
+            .filter(|v| !v.is_empty())
+            .unwrap_or_else(|| (1..=frame_rows).map(|i| i.to_string()).collect());
         for (pos, operand) in operands.iter().enumerate().skip(1) {
             let len = vector_length(heap, *operand).unwrap_or(0);
             if len == 0 {
+                continue;
+            }
+            // GNU's frame-operand arrangement exactly — a data frame
+            // operand contributes its rows whole, columns matching the
+            // leading frame by name exactly as rbind.data.frame arranges,
+            // row names reading the operand's own.
+            if data_frame_shape(heap, interner, *operand).is_some() {
+                let (op_rows, _op_ncol) = data_frame_shape(heap, interner, *operand).unwrap_or((0, 0));
+                let op_columns: Vec<ValueId> = match heap.object(*operand) {
+                    Some(RObject::List(items)) => items.clone(),
+                    _ => Vec::new(),
+                };
+                let op_names: Vec<String> = get_attrib(heap, interner, *operand, "names")
+                    .map(|id| string_vec(heap, interner, id))
+                    .unwrap_or_default();
+                for (j, entry) in column_entries.iter_mut().enumerate() {
+                    let source = op_names
+                        .iter()
+                        .position(|n| col_names.get(j).map(|c| c == n).unwrap_or(false))
+                        .and_then(|p| op_columns.get(p).copied());
+                    if let Some(col) = source {
+                        entry.push(col);
+                    } else {
+                        // GNU's missing-column arrangement exactly — NA
+                        // padding across the operand's row count.
+                        let na_pad = heap.alloc(RObject::Logical(vec![r_core::object::NA_INTEGER; op_rows]));
+                        entry.push(na_pad);
+                    }
+                }
+                let op_row_names: Vec<String> = get_attrib(heap, interner, *operand, "row.names")
+                    .map(|id| string_vec(heap, interner, id))
+                    .unwrap_or_default();
+                row_count += op_rows;
+                for r in 0..op_rows {
+                    row_names.push(
+                        op_row_names
+                            .get(r)
+                            .cloned()
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or_else(|| row_count.to_string()),
+                    );
+                }
                 continue;
             }
             let rows_here = if len % ncol.max(1) == 0 { len / ncol.max(1) } else { 1 };
@@ -35933,6 +36658,14 @@ pub fn coordinate_positions(
     source: ValueId,
     index: ValueId,
 ) -> Result<Option<Vec<usize>>, RSignal> {
+    // GNU's coordinate discipline exactly — numeric or character index
+    // matrices only; logical matrices read as the linear element mask.
+    if !matches!(
+        heap.object(index),
+        Some(RObject::Integer(_)) | Some(RObject::Real(_)) | Some(RObject::String(_))
+    ) {
+        return Ok(None);
+    }
     let (idim, sdim) = match (get_attrib(heap, interner, index, "dim"), get_attrib(heap, interner, source, "dim")) {
         (Some(a), Some(b)) => (a, b),
         _ => return Ok(None),

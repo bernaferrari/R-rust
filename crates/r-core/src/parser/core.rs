@@ -401,8 +401,9 @@ impl<'h, 'i> Parser<'h, 'i> {
     /// str-native; lossy conversion matches the sweep's coverage since no
     /// golden exercises non-UTF-8 literals through the native parser yet.
     pub fn scalar_bytes(&mut self, bytes: &[u8]) -> Result<ValueId, ParseError> {
-        let text = String::from_utf8_lossy(bytes).into_owned();
-        let interned = self.interner.intern_string(&text);
+        // Byte-exact interning exactly as GNU's CHARSXP lattice — invalid
+        // UTF-8 retains the raw sequence rather than lossy replacement.
+        let interned = self.interner.intern_bytes(bytes);
         Ok(self.heap.alloc(RObject::String(vec![interned])))
     }
 

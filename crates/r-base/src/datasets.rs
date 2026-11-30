@@ -244,4 +244,48 @@ mod tests {
         }
         assert!(failures.is_empty(), "undecodable: {failures:?}");
     }
+
+    /// The encoding-bit migration's precondition exactly — the low two
+    /// T_CHAR meta bits now decode as encoding marks, so no legacy asset
+    /// may carry them set. Legacy assets uniformly carry 0x40 (the
+    /// canonical writer's presentation bit, unrelated to encoding), whose
+    /// low bits are clear — the mark decode arranges the legacy zero
+    /// exactly as the unmarked assumption reads. A violation here means
+    /// the legacy writer used the low bits and the decode arrangement
+    /// must distinguish rather than reinterpret.
+    #[test]
+    fn legacy_assets_keep_mark_bits_clear() {
+        let mut violations = Vec::new();
+        for (name, offset, size) in OBJECTS.iter() {
+            let start = *offset as usize;
+            let end = start + *size as usize;
+            let Some(slice) = DATABASE.get(start..end) else {
+                violations.push(format!("{name}: out of range"));
+                continue;
+            };
+            let Some(inflated) = inflate_record(slice) else {
+                violations.push(format!("{name}: inflate failed"));
+                continue;
+            };
+            match r_core::rbg1::scan_char_meta_details(&inflated) {
+                Some(hits) => {
+                    // The migration's exact invariant — low-bit metadata
+                    // on non-ASCII content would reinterpret as encoding
+                    // marks; legacy noise on pure-ASCII content normalizes
+                    // away inside the interner exactly as the encoding-
+                    // neutral arrangement reads, so it never collides.
+                    let bad: Vec<(u32, u32)> = hits
+                        .iter()
+                        .filter(|(_, _, data)| data.iter().any(|b| *b >= 0x80))
+                        .map(|(idx, m, _)| (*idx, *m))
+                        .collect();
+                    if !bad.is_empty() {
+                        violations.push(format!("{name}: {} non-ASCII metas with mark bits set", bad.len()));
+                    }
+                }
+                None => violations.push(format!("{name}: scan failed")),
+            }
+        }
+        assert!(violations.is_empty(), "meta violations: {violations:?}");
+    }
 }

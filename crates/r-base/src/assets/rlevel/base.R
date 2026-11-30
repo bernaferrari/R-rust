@@ -697,33 +697,8 @@ all.equal.language <- function(target, current, ...)
 isFALSE <- function(x) is.logical(x) && length(x) == 1L && !is.na(x) && !x
 
 
-## GNU's Encoding surface over attribute storage — the migration slice
-## tracks encodings as attributes rather than CHARSXP marks.
-Encoding <- function(x) {
-    e <- attr(x, "encoding")
-    if (!is.null(e)) {
-        ## GNU's ASCII-neutrality exactly — pure-ASCII elements answering
-        ## unknown regardless of the marking exactly as the arrangement,
-        ## non-ASCII elements carrying the assigned encoding.
-        for (i in seq_along(x)) {
-            v <- x[i]
-            if (!is.na(v) && !grepl("[^\x01-\x7F]", v)) e[i] <- "unknown"
-        }
-        return(e)
-    }
-    ## GNU's inherent arrangement exactly — non-ASCII elements carry the
-    ## UTF-8 marking in a UTF-8 locale, pure-ASCII elements unknown.
-    out <- character(length(x))
-    for (i in seq_along(x)) {
-        v <- x[i]
-        out[i] <- if (is.na(v)) "unknown" else if (grepl("[^\x01-\x7F]", v)) "UTF-8" else "unknown"
-    }
-    out
-}
-`Encoding<-` <- function(x, value) {
-    attr(x, "encoding") <- value
-    x
-}
+## GNU's Encoding lattice — the primitives carry the per-element
+## CHARSXP marks exactly as the arrangement; no R-level shadow.
 
 ## GNU's replicate exactly: n repetitions through sapply over integer(n),
 ## the nullary closure capturing expr for evaluation in the parent frame.
@@ -953,10 +928,9 @@ simpleMessage <- function(msg, call = NULL)
     n <- length(x)
     if (length(value) == 0L) stop("invalid value")
     if (length(start) == 0L || length(stop) == 0L) stop("invalid substring arguments")
-    venc0 <- attr(value, "encoding")
     value <- rep_len(value, n)
-    enc <- attr(x, "encoding")
-    venc <- if (is.null(venc0)) NULL else rep_len(venc0, n)
+    enc <- Encoding(x)
+    venc <- Encoding(value)
     out <- character(n)
     outenc <- character(n)
     ns <- length(start)
@@ -966,8 +940,8 @@ simpleMessage <- function(msg, call = NULL)
         vi <- value[i]
         s <- start[((i - 1) %% ns) + 1]
         e <- stop[((i - 1) %% ne) + 1]
-        vbytes <- !is.null(venc) && !is.na(venc[i]) && venc[i] == "bytes"
-        xbytes <- !is.null(enc) && !is.na(enc[i]) && enc[i] == "bytes"
+        vbytes <- !is.na(venc[i]) && venc[i] == "bytes"
+        xbytes <- !is.na(enc[i]) && enc[i] == "bytes"
         ## GNU's bytes-translation barrier exactly — a bytes-encoded
         ## replacement cannot mix into a non-bytes target.
         if (vbytes && !xbytes) stop('translating strings with "bytes" encoding is not allowed')
@@ -981,7 +955,7 @@ simpleMessage <- function(msg, call = NULL)
             bytes <- as.numeric(charToRaw(xi))
             vb <- as.numeric(charToRaw(vi))
             len <- length(bytes)
-            inenc <- if (!is.null(enc)) enc[i] else "unknown"
+            inenc <- enc[i]
             if (s > len) {
                 ## GNU's beyond-end arrangement exactly — the element
                 ## rides through untouched.
@@ -1014,13 +988,13 @@ simpleMessage <- function(msg, call = NULL)
             pre <- if (lo > 1) paste0(chars[1:(lo - 1)], collapse = "") else ""
             post <- if (hi < len) paste0(chars[(hi + 1):len], collapse = "") else ""
             out[i] <- paste0(pre, vi, post)
-            outenc[i] <- "unknown"
+            outenc[i] <- Encoding(out[i])
         }
     }
     result <- out
-    if (any(outenc == "bytes")) attr(result, "encoding") <- outenc
+    if (any(outenc == "bytes")) Encoding(result) <- outenc
     for (a in names(attributes(x))) {
-        if (a != "encoding") attr(result, a) <- attr(x, a)
+        attr(result, a) <- attr(x, a)
     }
     result
 }
@@ -1047,7 +1021,7 @@ regmatches <- function(x, m, invert = FALSE) {
                 out[j] <- rawToChar(as.raw(seg))
                 marks[j] <- if (any(seg >= 128)) "bytes" else "unknown"
             }
-            if (any(marks == "bytes")) attr(out, "encoding") <- marks
+            if (any(marks == "bytes")) Encoding(out) <- marks
         } else {
             chars <- strsplit(xi, "", fixed = TRUE)[[1]]
             for (j in seq_along(pos)) {
@@ -1060,26 +1034,33 @@ regmatches <- function(x, m, invert = FALSE) {
     }
     if (is.list(m)) {
         ## gregexpr/regexec arrangement — one position vector per element,
-        ## capture groups expanding the extraction when present.
+        ## capture positions riding the vector itself exactly as GNU's
+        ## regexec arranges, the names propagating to the extraction.
         result <- vector("list", length(x))
         for (i in seq_along(x)) {
             pos <- as.vector(m[[i]])
             lens <- attr(m[[i]], "match.length")
-            ub <- isTRUE(attr(m[[i]], "useBytes"))
-            cap_start <- attr(m[[i]], "capture.start")
-            if (!is.null(cap_start) && pos[1] > 0) {
-                ## regexec arrangement exactly — the whole match first,
-                ## each capture group following in order, positions riding
-                ## the result vector itself exactly as GNU arranges.
-                cap_len <- attr(m[[i]], "capture.length")
-                all_pos <- as.vector(pos)
-                all_len <- as.vector(lens)
-                keep <- !is.na(all_pos) & all_pos > 0
-                piece <- extract_one(x[i], all_pos[keep], all_len[keep], ub)
-                cap_names <- attr(m[[i]], "capture.names")
-                if (!is.null(cap_names) && length(piece) == length(all_pos)) {
-                    names(piece) <- c("", as.vector(cap_names))
+            ## GNU's byte arrangement exactly — index.type reports the
+            ## effective coordinate system; useBytes alone can indicate
+            ## nothing more than the ASCII optimization.
+            ub <- identical(attr(m[[i]], "index.type"), "bytes")
+            nm <- names(m[[i]])
+            if (!isTRUE(invert) && !(length(invert) == 1 && is.na(invert)) &&
+                length(pos) > 0 && pos[1] > 0 && length(pos) > 1) {
+                ## regexec arrangement exactly — every position element
+                ## answering in order, unmatched optional groups with zero
+                ## position and length extracting as the empty string.
+                piece <- character(length(pos))
+                hit <- !is.na(pos) & pos > 0
+                if (any(hit)) {
+                    ext <- extract_one(x[i], pos[hit], lens[hit], ub)
+                    piece[hit] <- ext
+                    enc <- Encoding(ext)
+                    allenc <- rep("unknown", length(pos))
+                    allenc[hit] <- enc
+                    if (any(allenc == "bytes")) Encoding(piece) <- allenc
                 }
+                if (!is.null(nm) && length(nm) == length(piece)) names(piece) <- nm
                 result[[i]] <- piece
             } else if (isTRUE(invert) || (length(invert) == 1 && is.na(invert))) {
                 ## GNU's inversion arrangement exactly — the complement
@@ -1128,14 +1109,18 @@ regmatches <- function(x, m, invert = FALSE) {
                     result[[i]] <- extract_one(xi, ipos, ilen, ub)
                 }
             } else {
-                result[[i]] <- extract_one(x[i], pos, lens, ub)
+                ## gregexpr arrangement exactly — positive positions
+                ## extracting, the whole vector -1 answering character(0).
+                piece <- extract_one(x[i], pos, lens, ub)
+                if (!is.null(nm) && length(nm) == length(piece) && length(piece) > 0) names(piece) <- nm
+                result[[i]] <- piece
             }
         }
         return(result)
     }
     lens <- attr(m, "match.length")
     result <- vector("list", length(x))
-    ub <- isTRUE(attr(m, "useBytes"))
+    ub <- identical(attr(m, "index.type"), "bytes")
     for (i in seq_along(x)) {
         if (i <= length(m) && m[i] > 0) {
             result[[i]] <- extract_one(x[i], m[i], lens[i], ub)
@@ -1152,9 +1137,7 @@ regmatches <- function(x, m, invert = FALSE) {
 substring <- function(text, first, last = 1000000L) {
     n <- max(length(text), length(first), length(last))
     if (length(text) < n && length(text) > 0) {
-        enc <- attr(text, "encoding")
         text <- rep_len(text, n)
-        if (!is.null(enc)) attr(text, "encoding") <- rep_len(enc, n)
     }
     substr(text, first, last)
 }
@@ -1410,17 +1393,15 @@ strtrim <- function(x, width) {
     ## never applying.
     if (any(is.na(width)) || any(width < 0)) stop("invalid 'width' argument")
     if (length(width) != 1L && length(width) != length(x)) stop("invalid 'width' argument")
-    enc <- attr(x, "encoding")
     source_attrs <- attributes(x)
     n <- max(length(x), length(width))
     width <- rep_len(width, n)
-    if (!is.null(enc)) enc <- rep_len(enc, n)
     x <- rep_len(x, n)
     out <- character(n)
     for (i in seq_len(n)) {
         xi <- x[i]
         w <- width[i]
-        if (!is.null(enc) && !is.na(enc[i]) && enc[i] == "bytes" && !is.na(xi)) {
+        if (Encoding(xi) == "bytes" && !is.na(xi)) {
             stop('translating strings with "bytes" encoding is not allowed')
         }
         if (is.na(xi) || is.na(w)) {
@@ -1447,7 +1428,7 @@ strtrim <- function(x, width) {
         out[i] <- paste0(keep, collapse = "")
     }
     for (a in names(source_attrs)) {
-        if (a != "encoding") attr(out, a) <- source_attrs[[a]]
+        attr(out, a) <- source_attrs[[a]]
     }
     out
 }
@@ -1457,23 +1438,20 @@ strtrim <- function(x, width) {
 # values the invalid-times error.
 strrep <- function(x, times) {
     if (any(times < 0)) stop("invalid 'times' value")
-    enc <- attr(x, "encoding")
     n <- max(length(x), length(times))
     times <- rep_len(times, n)
-    enc <- if (is.null(enc)) NULL else rep_len(enc, n)
-    x0 <- x
     x <- rep_len(x, n)
     out <- vapply(seq_len(n), function(i) paste(rep(x[i], times[i]), collapse = ""), character(1))
     ## GNU's encoding propagation exactly — bytes-encoded input answers
     ## bytes-encoded output when the repetition keeps non-ASCII bytes.
-    if (!is.null(enc) && any(enc == "bytes")) {
+    if (any(Encoding(x) == "bytes")) {
         marks <- character(n)
         for (i in seq_len(n)) {
-            inenc <- enc[((i - 1) %% length(enc)) + 1]
+            inenc <- Encoding(x[i])
             has_high <- any(as.numeric(charToRaw(out[i])) >= 128)
-            marks[i] <- if (inenc == "bytes" && has_high) "bytes" else "unknown"
+            marks[i] <- if (inenc == "bytes" && has_high) "bytes" else Encoding(out[i])
         }
-        if (any(marks == "bytes")) attr(out, "encoding") <- marks
+        if (any(marks == "bytes")) Encoding(out) <- marks
     }
     out
 }
@@ -5851,6 +5829,13 @@ lm <- function(formula, data, ...) {
     collect <- function(node) {
         if (is.call(node) && identical(node[[1]], as.name("+"))) {
             c(collect(node[[2]]), collect(node[[3]]))
+        } else if (is.call(node) && identical(node[[1]], as.name("-"))) {
+            ## GNU's terms algebra exactly — subtraction removing the
+            ## matching terms from the left side rather than arithmetic.
+            lhs <- collect(node[[2]])
+            drop_keys <- vapply(collect(node[[3]]), function(e) paste(deparse(e), collapse = " "), "")
+            lhs_keys <- vapply(lhs, function(e) paste(deparse(e), collapse = " "), "")
+            lhs[!(lhs_keys %in% drop_keys)]
         } else list(node)
     }
     terms_list <- collect(rhs)
@@ -5886,8 +5871,8 @@ lm <- function(formula, data, ...) {
         omit <- setdiff(seq_len(n), keep_rows)
         na_excluded <- if (length(omit)) structure(omit, class = "exclude") else NULL
         return(structure(list(coefficients = beta, residuals = res, fitted.values = fittedv,
-                       rank = p, df.residual = nrow(yf) - p, terms = formula, x.matrix = X,
-                       aliased = aliased_vec, call = sys.call(), formula = formula,
+                       rank = p, df.residual = nrow(yf) - p, terms = terms(formula), x.matrix = X,
+                       aliased = aliased_vec, call = match.call(), formula = formula,
                        na.action = na_excluded, y = yf,
                        qr = qfit, effects = eff, assign = built$assign),
                   class = c("mlm", "lm")))
@@ -5944,8 +5929,8 @@ lm <- function(formula, data, ...) {
     names(eff) <- c(colnames(Xf)[qfit$pivot[seq_len(qfit$rank)]],
                     rep.int("", nrow(Xf) - qfit$rank))
     structure(list(coefficients = beta, residuals = res, fitted.values = fittedv,
-                   rank = p, df.residual = length(yf) - p, terms = formula, x.matrix = X,
-                   aliased = aliased_vec, call = sys.call(), formula = formula,
+                   rank = p, df.residual = length(yf) - p, terms = terms(formula), x.matrix = X,
+                   aliased = aliased_vec, call = match.call(), formula = formula,
                    na.action = na_excluded, y = yf,
                    qr = qfit, effects = eff, assign = built$assign),
               class = "lm")
@@ -5964,6 +5949,13 @@ predict.lm <- function(object, newdata, ...) {
     collect <- function(node) {
         if (is.call(node) && identical(node[[1]], as.name("+"))) {
             c(collect(node[[2]]), collect(node[[3]]))
+        } else if (is.call(node) && identical(node[[1]], as.name("-"))) {
+            ## GNU's terms algebra exactly — subtraction removing the
+            ## matching terms from the left side rather than arithmetic.
+            lhs <- collect(node[[2]])
+            drop_keys <- vapply(collect(node[[3]]), function(e) paste(deparse(e), collapse = " "), "")
+            lhs_keys <- vapply(lhs, function(e) paste(deparse(e), collapse = " "), "")
+            lhs[!(lhs_keys %in% drop_keys)]
         } else list(node)
     }
     terms_list <- collect(rhs)
@@ -6019,6 +6011,13 @@ model.matrix <- function(object, data, ...) {
     collect <- function(node) {
         if (is.call(node) && identical(node[[1]], as.name("+"))) {
             c(collect(node[[2]]), collect(node[[3]]))
+        } else if (is.call(node) && identical(node[[1]], as.name("-"))) {
+            ## GNU's terms algebra exactly — subtraction removing the
+            ## matching terms from the left side rather than arithmetic.
+            lhs <- collect(node[[2]])
+            drop_keys <- vapply(collect(node[[3]]), function(e) paste(deparse(e), collapse = " "), "")
+            lhs_keys <- vapply(lhs, function(e) paste(deparse(e), collapse = " "), "")
+            lhs[!(lhs_keys %in% drop_keys)]
         } else list(node)
     }
     terms_list <- collect(rhs)
@@ -6212,6 +6211,40 @@ runmed <- function(x, k, endrule = c("median", "keep", "constant"), ...) {
     }
     structure(out, k = k)
 }
+# GNU's model.frame.lm exactly as lm.R arranges — the stored call
+# reconstructing the model frame evaluation with the fitted terms,
+# environment reading off the terms lattice exactly as the arrangement.
+model.frame.lm <- function(formula, ...)
+{
+    dots <- list(...)
+    nargs <- dots[match(c("data", "na.action", "subset"), names(dots), 0)]
+    if (length(nargs) || is.null(formula$model)) {
+        fcall <- formula$call
+        ## GNU's call reconstruction exactly — head model.frame, the
+        ## fitted terms as formula, the original call's data/subset/
+        ## weights/na.action/offset expressions carried forward
+        ## unevaluated, arranged through as.call exactly as the pairlist
+        ## lattice arranges.
+        pieces <- list(as.name("model.frame"))
+        pieces$formula <- terms(formula)
+        ## the original call's extras carrying forward unevaluated exactly
+        ## as GNU's index selection arranges — dollar access answering
+        ## NULL for absent entries.
+        if (!is.null(fcall$data)) pieces$data <- fcall$data
+        if (!is.null(fcall$subset)) pieces$subset <- fcall$subset
+        if (!is.null(fcall$weights)) pieces$weights <- fcall$weights
+        if (!is.null(fcall$na.action)) pieces$na.action <- fcall$na.action
+        if (!is.null(fcall$offset)) pieces$offset <- fcall$offset
+        pieces$drop.unused.levels <- TRUE
+        pieces$xlev <- formula$xlevels
+        fcall <- as.call(pieces)
+        env <- environment(formula$terms)
+        if (is.null(env)) env <- parent.frame()
+        eval(fcall, env)
+    }
+    else formula$model
+}
+
 # GNU's model.frame.default exactly — the formula variables extracting
 # from the data exactly as the terms lattice arranges.
 model.frame.default <- function(formula, data = NULL, subset = NULL, na.action = na.fail, drop.unused.levels = FALSE, xlev = NULL, ...) {
@@ -7312,6 +7345,13 @@ glm <- function(formula, family = gaussian, data, weights, subset, na.action, ..
     collect <- function(node) {
         if (is.call(node) && identical(node[[1]], as.name("+"))) {
             c(collect(node[[2]]), collect(node[[3]]))
+        } else if (is.call(node) && identical(node[[1]], as.name("-"))) {
+            ## GNU's terms algebra exactly — subtraction removing the
+            ## matching terms from the left side rather than arithmetic.
+            lhs <- collect(node[[2]])
+            drop_keys <- vapply(collect(node[[3]]), function(e) paste(deparse(e), collapse = " "), "")
+            lhs_keys <- vapply(lhs, function(e) paste(deparse(e), collapse = " "), "")
+            lhs[!(lhs_keys %in% drop_keys)]
         } else list(node)
     }
     terms_list <- collect(rhs)
@@ -8293,6 +8333,13 @@ predict.glm <- function(object, newdata = NULL, type = c("link", "response", "te
     collect <- function(node) {
         if (is.call(node) && identical(node[[1]], as.name("+"))) {
             c(collect(node[[2]]), collect(node[[3]]))
+        } else if (is.call(node) && identical(node[[1]], as.name("-"))) {
+            ## GNU's terms algebra exactly — subtraction removing the
+            ## matching terms from the left side rather than arithmetic.
+            lhs <- collect(node[[2]])
+            drop_keys <- vapply(collect(node[[3]]), function(e) paste(deparse(e), collapse = " "), "")
+            lhs_keys <- vapply(lhs, function(e) paste(deparse(e), collapse = " "), "")
+            lhs[!(lhs_keys %in% drop_keys)]
         } else list(node)
     }
     terms_list <- collect(rhs)
@@ -8535,6 +8582,40 @@ BIC.default <- function(object, ...) {
 logLik <- function(object, ...) UseMethod("logLik")
 logLik.logLik <- function(object, ...) object
 
+## GNU's logLik.lm verbatim — the Gaussian log-likelihood over the
+## weighted residual lattice exactly as stats arranges.
+logLik.lm <- function(object, REML = FALSE, ...)
+{
+    if (inherits(object, "mlm"))
+        stop("'logLik.lm' does not support multiple responses")
+    res <- object$residuals
+    p <- object$rank
+    N <- length(res)
+    if (is.null(w <- object$weights)) {
+        w <- rep.int(1, N)
+    }
+    else {
+        excl <- w == 0
+        if (any(excl)) {
+            res <- res[!excl]
+            N <- length(res)
+            w <- w[!excl]
+        }
+    }
+    N0 <- N
+    if (REML)
+        N <- N - p
+    val <- 0.5 * (sum(log(w)) - N * (log(2 * pi) + 1 - log(N) +
+        log(sum(w * res^2))))
+    if (REML)
+        val <- val - sum(log(abs(diag(object$qr$qr)[1L:p])))
+    attr(val, "nall") <- N0
+    attr(val, "nobs") <- N
+    attr(val, "df") <- p + 1
+    class(val) <- "logLik"
+    val
+}
+
 
 # GNU's sigma.default exactly — the residual scale estimate exactly as
 # the deviance-over-df arrangement arranges.
@@ -8569,9 +8650,60 @@ rstudent <- function(model, ...) UseMethod("rstudent")
 dffits <- function(model, ...) UseMethod("dffits")
 vcov <- function(object, ...) UseMethod("vcov")
 
+# GNU's formula.terms exactly — the terms object stripping to its
+# formula core with the environment retained exactly as models.R arranges.
+formula.terms <- function(x, ...) {
+    env <- attr(x, ".Environment")
+    attributes(x) <- list(class = "formula")
+    attr(x, ".Environment") <- if (!is.null(env)) env else globalenv()
+    x
+}
+
+## str2lang exactly as GNU's single-expression parse arrangement.
+str2lang <- function(s) parse(text = s, keep.source = FALSE)[[1L]]
+
+## GNU's safe_pchisq/safe_pf exactly as add.R arranges — zero and
+## negative degrees of freedom answering NA rather than warning.
+safe_pchisq <- function(q, df, ...)
+{
+    df[df <= 0] <- NA
+    pchisq(q=q, df=df, ...)
+}
+safe_pf <- function(q, df1, ...)
+{
+    df1[df1 <= 0] <- NA
+    pf(q=q, df1=df1, ...)
+}
+
+## GNU's check_exact exactly — the essentially-perfect-fit warning.
+check_exact <- function(object)
+{
+    w <- object$weights
+    if(is.null(w)) {
+        mss <- sum(object$fitted.values^2)
+        rss <- sum(object$residuals^2)
+    } else {
+        mss <- sum(w * object$fitted.values^2)
+        rss <- sum(w * object$residuals^2)
+    }
+    if(rss < 1e-10*mss)
+	warning("attempting model selection on an essentially perfect fit is nonsense",
+		call. = FALSE)
+}
+
 # GNU's extractAIC exactly — the (df, AIC) pair exactly as the penalty
 # arrangement arranges.
 extractAIC <- function(fit, scale, k = 2, ...) UseMethod("extractAIC")
+extractAIC.lm <- function(fit, scale = 0, k = 2, ...)
+{
+    n <- length(fit$residuals)
+    edf <- n  - fit$df.residual
+    RSS <- deviance.lm(fit)
+    dev <- if(scale > 0) RSS/scale - n else n * log(RSS/n)
+    c(edf, dev + k * edf)
+}
+extractAIC.aov <- extractAIC.lm
+
 extractAIC.glm <- function(fit, scale, k = 2, ...) {
     df <- length(fit$residuals) - fit$df.residual
     c(df, fit$aic + (k - 2) * df)
@@ -8654,7 +8786,17 @@ nobs.default <- function(object, ...) length(object$residuals)
 
 # GNU's formula extraction exactly — the terms lattice reads the stored
 # formula exactly as the arrangement arranges.
-formula.lm <- function(x, ...) x$formula
+formula.lm <- function(x, ...) {
+    ## GNU's arrangement exactly — the terms object stripping to its
+    ## formula class, the raw retained formula answering only when no
+    ## terms lattice exists.
+    z <- x$terms
+    if (!is.null(z) && inherits(z, "terms")) {
+        oldClass(z) <- "formula"
+        return(z)
+    }
+    x$formula
+}
 formula.default <- function(x, ...) {
     if (!is.null(x$formula)) return(x$formula)
     if (!is.null(x$terms)) return(x$terms)
@@ -8716,6 +8858,12 @@ as.formula <- function(x, env = parent.frame()) {
     if (inherits(x, "formula")) return(x)
     if (is.character(x)) {
         return(eval(parse(text = x[1])[[1]]))
+    }
+    ## GNU's object coercion exactly — model objects extract through the
+    ## formula generic's terms lattice rather than passing through raw.
+    if (is.object(x) || !is.null(x$terms) || !is.null(x$formula)) {
+        f <- formula(x)
+        if (!is.null(f)) return(f)
     }
     x
 }
@@ -10842,6 +10990,20 @@ terms.formula <- function(x, ..., data = NULL) {
     variables <- as.call(c(list(as.name("list")), vlist))
     icpt <- expanded$intercept
     intercept <- if (icpt == -1) 0L else 1L
+    ## GNU's simplify pass exactly — the canonical rebuild replacing the
+    ## underlying tree with the sorted term lattice exactly as C_termscan
+    ## arranges, the intercept riding as a bare 1 or trailing - 1.
+    dots <- list(...)
+    if (isTRUE(dots$simplify)) {
+        termtext <- if (length(labels)) paste(labels, collapse = "+") else ""
+        if (intercept == 1L) {
+            if (!length(labels)) termtext <- "1"
+        } else {
+            termtext <- if (length(labels)) paste(termtext, "- 1") else "1 - 1"
+        }
+        newrhs <- str2lang(termtext)
+        if (has_response) x[[3]] <- newrhs else x[[2]] <- newrhs
+    }
     # explicit zero with no terms at all answering zero exactly as GNU.
     attributes(x) <- c(attributes(x), list(
         variables = variables,
@@ -10863,31 +11025,82 @@ model.matrix.default <- function(object, data, ...) model.matrix(object, data, .
 # GNU's update.formula exactly — the dot-expansion merge exactly as the
 # arrangement arranges.
 update.formula <- function(old, new, ...) {
-    oldtxt <- deparse(old)
-    newtxt <- deparse(new)
-    ## the dot expands to the old rhs exactly as GNU arranges
-    parts <- strsplit(newtxt, "~")[[1]]
-    newrhs <- trimws(parts[length(parts)])
-    oldparts <- strsplit(oldtxt, "~")[[1]]
-    lhs <- trimws(oldparts[1])
-    oldrhs <- trimws(oldparts[length(oldparts)])
-    expanded <- gsub("\\.", oldrhs, newrhs)
-    ## the paren-wrapping strips exactly as the parse-tree arrangement
-    ## arranges — outer parens survive as calls otherwise
-    if (substr(expanded, 1, 1) == "(" && substr(expanded, nchar(expanded), nchar(expanded)) == ")") {
-        expanded <- substr(expanded, 2, nchar(expanded) - 1)
+    ## GNU's structural merge exactly as C_updateform arranges — the dot
+    ## in the new rhs expanding to the old rhs parse tree, the dot in the
+    ## new lhs to the old lhs, never a textual substitution.
+    old <- as.formula(old)
+    new <- as.formula(new)
+    oldenv <- attr(old, ".Environment")
+    newenv <- attr(new, ".Environment")
+    oldlhs <- if (length(old) == 3L) old[[2L]] else NULL
+    oldrhs <- if (length(old) == 3L) old[[3L]] else old[[2L]]
+    haslhs <- length(new) == 3L
+    newlhs <- if (haslhs) new[[2L]] else NULL
+    newrhs <- if (haslhs) new[[3L]] else new[[2L]]
+    subst_dot <- function(node) {
+        if (is.symbol(node)) {
+            if (identical(node, as.name("."))) oldrhs else node
+        } else if (is.call(node)) {
+            parts <- lapply(as.list(node), function(el) {
+                if (is.symbol(el) || is.call(el)) subst_dot(el) else el
+            })
+            for (i in seq_along(parts)) node[[i]] <- parts[[i]]
+            node
+        } else node
     }
-    eval(parse(text = paste(lhs, "~", expanded))[[1]])
+    subst_dot_lhs <- function(node) {
+        if (is.null(node)) return(NULL)
+        if (is.symbol(node)) {
+            if (identical(node, as.name("."))) oldlhs else node
+        } else if (is.call(node)) {
+            parts <- lapply(as.list(node), function(el) {
+                if (is.symbol(el) || is.call(el)) subst_dot_lhs(el) else el
+            })
+            for (i in seq_along(parts)) node[[i]] <- parts[[i]]
+            node
+        } else node
+    }
+    rhs <- subst_dot(newrhs)
+    lhs <- if (haslhs) subst_dot_lhs(newlhs) else oldlhs
+    out <- if (is.null(lhs)) {
+        f <- ~x
+        f[[2L]] <- rhs
+        f
+    } else {
+        f <- x ~ y
+        f[[2L]] <- lhs
+        f[[3L]] <- rhs
+        f
+    }
+    ## GNU exactly — the old formula's environment winning, the new
+    ## formula's answering only when the old carries none.
+    attr(out, ".Environment") <- if (!is.null(oldenv)) oldenv else newenv
+    class(out) <- "formula"
+    ## GNU's simplify pass exactly — the terms arrangement flattening
+    ## the expanded tree exactly as formula(terms(simplify=TRUE))
+    ## arranges.
+    formula(terms(out, simplify = TRUE))
 }
 update <- function(object, ...) UseMethod("update")
-update.default <- function(object, ...) {
-    cl <- object$call
-    # GNU's evaluation lattice exactly — the call re-evaluates where the
-    # model's variables resolve exactly as the formula environment
-    # arrangement arranges, falling back to the caller's frame.
-    fenv <- if (!is.null(object$formula)) attr(object$formula, ".Environment") else NULL
-    if (is.null(fenv)) fenv <- parent.frame()
-    eval(cl, fenv)
+update.default <-
+    function (object, formula., ..., evaluate = TRUE)
+{
+    if (is.null(call <- getCall(object)))
+	stop("need an object with call component")
+    extras <- match.call(expand.dots = FALSE)$...
+    if (!missing(formula.))
+	call$formula <- update(formula(object), formula.)
+    if(length(extras)) {
+	existing <- !is.na(match(names(extras), names(call)))
+	## do these individually to allow NULL to remove entries.
+	for (a in names(extras)[existing]) call[[a]] <- extras[[a]]
+	if(any(!existing)) {
+	    call <- c(as.list(call), extras[!existing])
+	    call <- as.call(as.list(call))
+	}
+    }
+    if(evaluate) eval(call, parent.frame())
+    else call
 }
 
 # GNU's contr.sum exactly — the sum-to-zero contrast arrangement.
@@ -11048,34 +11261,9 @@ intToUtf8 <- function(x, multiple = FALSE) {
     }
     paste(vapply(as.integer(x), enc_one, character(1)), collapse = "")
 }
-# GNU's validEnc exactly — the encoding validity arrangement.
-validEnc <- function(x) validUTF8(x)
-validUTF8 <- function(x) {
-    # the validation arrangement — ASCII passes exactly as the byte
-    # lattice arranges
-    vapply(x, function(s) {
-        if (is.na(s)) return(TRUE)
-        bytes <- charToRaw(s)
-        i <- 1
-        ok <- TRUE
-        while (i <= length(bytes)) {
-            b <- as.integer(bytes[i])
-            if (b < 128) {
-                i <- i + 1
-            } else if (b >= 192 && b < 224 && i + 1 <= length(bytes) && as.integer(bytes[i + 1]) >= 128 && as.integer(bytes[i + 1]) < 192) {
-                i <- i + 2
-            } else if (b >= 224 && b < 240 && i + 2 <= length(bytes) && all(as.integer(bytes[(i + 1):(i + 2)]) >= 128) && all(as.integer(bytes[(i + 1):(i + 2)]) < 192)) {
-                i <- i + 3
-            } else if (b >= 240 && i + 3 <= length(bytes) && all(as.integer(bytes[(i + 1):(i + 3)]) >= 128) && all(as.integer(bytes[(i + 1):(i + 3)]) < 192)) {
-                i <- i + 4
-            } else {
-                ok <- FALSE
-                break
-            }
-        }
-        ok
-    }, logical(1))
-}
+## GNU's validUTF8/validEnc lattice — the primitives answer strictly
+## over the authoritative bytes; no R-level shadow.
+
 # GNU's jitter exactly — the noise scale derived from the rounded unique
 # spacing exactly as the arrangement arranges.
 jitter <- function(x, factor = 1, amount = NULL) {
@@ -13550,3 +13738,818 @@ representation <- function(...) {
     }
     structure(value, class = "representation")
 }
+
+
+## ---- GNU add.R verbatim for lm — model selection lattice ----
+
+add1 <- function(object, scope, ...) UseMethod("add1")
+
+add1.default <- function(object, scope, scale = 0, test=c("none", "Chisq"),
+			 k = 2, trace = FALSE, ...)
+{
+    if(missing(scope) || is.null(scope)) stop("no terms in scope")
+    if(!is.character(scope))
+	scope <- add.scope(object, update.formula(object, scope))
+    if(!length(scope))
+	stop("no terms in scope for adding to object")
+    ns <- length(scope)
+    ans <- matrix(nrow = ns + 1L, ncol = 2L,
+                  dimnames = list(c("<none>", scope), c("df", "AIC")))
+    ans[1L,  ] <- extractAIC(object, scale, k = k, ...)
+    n0 <- nobs(object, use.fallback = TRUE)
+    env <- environment(formula(object))
+    for(i in seq_len(ns)) {
+	tt <- scope[i]
+	if(trace > 1) {
+	    cat("trying +", tt, "\n", sep = "")
+	    flush.console()
+	}
+	nfit <- update(object, as.formula(paste("~ . +", tt)),
+                       evaluate = FALSE)
+	nfit <- eval(nfit, envir=env)
+	ans[i+1L, ] <- extractAIC(nfit, scale, k = k, ...)
+        nnew <- nobs(nfit, use.fallback = TRUE)
+        if(all(is.finite(c(n0, nnew))) && nnew != n0)
+            stop("number of rows in use has changed: remove missing values?")
+    }
+    dfs <- ans[, 1L] - ans[1L, 1L]
+    dfs[1L] <- NA
+    aod <- data.frame(Df = dfs, AIC = ans[, 2L])
+    test <- match.arg(test)
+    if(test == "Chisq") {
+	dev <- ans[, 2L] - k*ans[, 1L]
+	dev <- dev[1L] - dev; dev[1L] <- NA
+	nas <- !is.na(dev)
+	P <- dev
+	P[nas] <- safe_pchisq(dev[nas], dfs[nas], lower.tail=FALSE)
+	aod[, c("LRT", "Pr(>Chi)")] <- list(dev, P)
+    }
+    head <- c("Single term additions", "\nModel:", deparse(formula(object)),
+	      if(scale > 0) paste("\nscale: ", format(scale), "\n"))
+    class(aod) <- c("anova", "data.frame")
+    attr(aod, "heading") <- head
+    aod
+}
+
+add1.lm <- function(object, scope, scale = 0, test=c("none", "Chisq", "F"),
+		    x = NULL, k = 2,...)
+{
+    Fstat <- function(table, RSS, rdf) {
+	dev <- table$"Sum of Sq"
+	df <- table$Df
+	rms <- (RSS - dev)/(rdf - df)
+	Fs <- (dev/df)/rms
+	Fs[df < .Machine$double.eps] <- NA
+	P <- Fs
+	nnas <- !is.na(Fs)
+	P[nnas] <- safe_pf(Fs[nnas], df[nnas], rdf - df[nnas], lower.tail=FALSE)
+	list(Fs=Fs, P=P)
+    }
+
+    check_exact(object)
+    if(missing(scope) || is.null(scope)) stop("no terms in scope")
+    if(!is.character(scope))
+	scope <- add.scope(object, update.formula(object, scope))
+    if(!length(scope))
+	stop("no terms in scope for adding to object")
+    oTerms <- attr(object$terms, "term.labels")
+    int <- attr(object$terms, "intercept")
+    y <- object$residuals + object$fitted.values
+    ns <- length(scope)
+    dfs <- numeric(ns+1L); names(dfs) <- c("<none>", scope)
+    RSS <- dfs
+    add.rhs <- eval(str2lang(paste("~ . +", paste(scope, collapse = "+"))))
+    new.form <- update.formula(object, add.rhs)
+    Terms <- terms(new.form)
+    if(is.null(x)) {
+	fc <- object$call
+	fc$formula <- Terms
+	fob <- list(call = fc, terms = Terms)
+	class(fob) <- oldClass(object)
+	m <- model.frame(fob, xlev = object$xlevels)
+	x <- model.matrix(Terms, m, contrasts.arg = object$contrasts)
+        offset <- model.offset(m)
+        wt <- model.weights(m)
+        oldn <- length(y)
+        y <- model.response(m, "numeric")
+        newn <- length(y)
+        if(newn < oldn)
+            warning(sprintf(ngettext(newn,
+                                     "using the %d/%d row from a combined fit",
+                                     "using the %d/%d rows from a combined fit"),
+                            newn, oldn), domain = NA)
+    } else {
+        wt <- object$weights
+        offset <- object$offset
+    }
+    n <- nrow(x)
+    Terms <- attr(Terms, "term.labels")
+    asgn <- attr(x, "assign")
+    ousex <- match(asgn, match(oTerms, Terms), 0L) > 0L
+    if(int) ousex[1L] <- TRUE
+    iswt <- !is.null(wt)
+    X <- x[, ousex, drop = FALSE]
+    z <- if(iswt) lm.wfit(X, y, wt, offset=offset)
+	 else     lm.fit (X, y,     offset=offset)
+    dfs[1L] <- z$rank
+    class(z) <- "lm"
+    RSS[1L] <- deviance(z)
+    sTerms <- vapply(strsplit(Terms, ":", fixed=TRUE),
+                     function(x) paste(sort(x), collapse=":"),
+                     "")
+    for(tt in scope) {
+        stt <- paste(sort(strsplit(tt, ":")[[1L]]), collapse=":")
+	usex <- match(asgn, match(stt, sTerms), 0L) > 0L
+	X <- x[, usex|ousex, drop = FALSE]
+	z <- if(iswt) lm.wfit(X, y, wt, offset=offset)
+	     else     lm.fit (X, y,     offset=offset)
+        class(z) <- "lm"
+	dfs[tt] <- z$rank
+	RSS[tt] <- deviance(z)
+    }
+    if(scale > 0) aic <- RSS/scale - n + k*dfs
+    else aic <- n * log(RSS/n) + k*dfs
+    dfs <- dfs - dfs[1L]
+    dfs[1L] <- NA
+    aod <- data.frame(Df = dfs, "Sum of Sq" = c(NA, RSS[1L] - RSS[-1L]),
+		      RSS = RSS, AIC = aic,
+                      row.names = names(dfs), check.names = FALSE)
+    if(scale > 0) names(aod) <- c("Df", "Sum of Sq", "RSS", "Cp")
+    test <- match.arg(test)
+    if(test == "Chisq") {
+        dev <- aod$"Sum of Sq"
+        if(scale == 0) {
+            dev <- n * log(RSS/n)
+            dev <- dev[1L] - dev
+            dev[1L] <- NA
+        } else dev <- dev/scale
+        df <- aod$Df
+        nas <- !is.na(df)
+        dev[nas] <- safe_pchisq(dev[nas], df[nas], lower.tail=FALSE)
+        aod[, "Pr(>Chi)"] <- dev
+    } else if(test == "F") {
+	rdf <- object$df.residual
+	aod[, c("F value", "Pr(>F)")] <- Fstat(aod, aod$RSS[1L], rdf)
+    }
+    head <- c("Single term additions", "\nModel:", deparse(formula(object)),
+	      if(scale > 0) paste("\nscale: ", format(scale), "\n"))
+    class(aod) <- c("anova", "data.frame")
+    attr(aod, "heading") <- head
+    aod
+}
+
+add1.mlm <- function(object, scope, ...)
+    stop("no 'add1' method implemented for \"mlm\" models")
+
+drop1 <- function(object, scope, ...) UseMethod("drop1")
+
+drop1.default <- function(object, scope, scale = 0, test=c("none", "Chisq"),
+			  k = 2, trace = FALSE, ...)
+{
+    tl <- attr(terms(object), "term.labels")
+    if(missing(scope)) scope <- drop.scope(object)
+    else {
+	if(!is.character(scope))
+	    scope <- attr(terms(update.formula(object, scope)), "term.labels")
+	if(!all(match(scope, tl, 0L) > 0L))
+	    stop("scope is not a subset of term labels")
+    }
+    ns <- length(scope)
+    ans <- matrix(nrow = ns + 1L, ncol = 2L,
+                  dimnames =  list(c("<none>", scope), c("df", "AIC")))
+    ans[1, ] <- extractAIC(object, scale, k = k, ...)
+    n0 <- nobs(object, use.fallback = TRUE)
+    env <- environment(formula(object))
+    for(i in seq_len(ns)) {
+	tt <- scope[i]
+	if(trace > 1) {
+	    cat("trying -", tt, "\n", sep = "")
+	    flush.console()
+        }
+        nfit <- update(object, as.formula(paste("~ . -", tt)),
+                       evaluate = FALSE)
+	nfit <- eval(nfit, envir=env)
+	ans[i+1L, ] <- extractAIC(nfit, scale, k = k, ...)
+        nnew <- nobs(nfit, use.fallback = TRUE)
+        if(all(is.finite(c(n0, nnew))) && nnew != n0)
+            stop("number of rows in use has changed: remove missing values?")
+    }
+    dfs <- ans[1L, 1L] - ans[, 1L]
+    dfs[1L] <- NA
+    aod <- data.frame(Df = dfs, AIC = ans[, 2])
+    test <- match.arg(test)
+    if(test == "Chisq") {
+        dev <- ans[, 2L] - k*ans[, 1L]
+        dev <- dev - dev[1L] ; dev[1L] <- NA
+        nas <- !is.na(dev)
+        P <- dev
+        P[nas] <- safe_pchisq(dev[nas], dfs[nas], lower.tail = FALSE)
+        aod[, c("LRT", "Pr(>Chi)")] <- list(dev, P)
+    }
+    head <- c("Single term deletions", "\nModel:", deparse(formula(object)),
+	      if(scale > 0) paste("\nscale: ", format(scale), "\n"))
+    class(aod) <- c("anova", "data.frame")
+    attr(aod, "heading") <- head
+    aod
+}
+
+drop1.lm <- function(object, scope, scale = 0, all.cols = TRUE,
+		     test=c("none", "Chisq", "F"), k = 2, ...)
+{
+    check_exact(object)
+    x <- model.matrix(object)
+    offset <- model.offset(model.frame(object))
+    iswt <- !is.null(wt <- object$weights)
+    n <- nrow(x)
+    asgn <- attr(x, "assign")
+    tl <- attr(object$terms, "term.labels")
+    if(missing(scope)) scope <- drop.scope(object)
+    else {
+	if(!is.character(scope))
+	    scope <- attr(terms(update.formula(object, scope)), "term.labels")
+	if(!all(match(scope, tl, 0L) > 0L))
+	    stop("scope is not a subset of term labels")
+    }
+    ndrop <- match(scope, tl)
+    ns <- length(scope)
+    rdf <- object$df.residual
+    chisq <- deviance.lm(object)
+    dfs <- numeric(ns)
+    RSS <- numeric(ns)
+    y <- object$residuals + object$fitted.values
+    na.coef <- seq_along(object$coefficients)[!is.na(object$coefficients)]
+    for(i in seq_len(ns)) {
+	ii <- seq_along(asgn)[asgn == ndrop[i]]
+	jj <- setdiff(if(all.cols) seq(ncol(x)) else na.coef, ii)
+	z <- if(iswt) lm.wfit(x[, jj, drop = FALSE], y, wt, offset=offset)
+	else lm.fit(x[, jj, drop = FALSE], y, offset=offset)
+	dfs[i] <- z$rank
+        oldClass(z) <- "lm"
+	RSS[i] <- deviance(z)
+    }
+    scope <- c("<none>", scope)
+    dfs <- c(object$rank, dfs)
+    RSS <- c(chisq, RSS)
+    if(scale > 0) aic <- RSS/scale - n + k*dfs
+    else aic <- n * log(RSS/n) + k*dfs
+    dfs <- dfs[1L] - dfs
+    dfs[1L] <- NA
+    aod <- data.frame(Df = dfs, "Sum of Sq" = c(NA, RSS[-1L] - RSS[1L]),
+		      RSS = RSS, AIC = aic,
+                      row.names = scope, check.names = FALSE)
+    if(scale > 0) names(aod) <- c("Df", "Sum of Sq", "RSS", "Cp")
+    test <- match.arg(test)
+    if(test == "Chisq") {
+        dev <- aod$"Sum of Sq"
+        if(scale == 0) {
+            dev <- n * log(RSS/n)
+            dev <- dev - dev[1L]
+            dev[1L] <- NA
+        } else dev <- dev/scale
+        df <- aod$Df
+        nas <- !is.na(df)
+        dev[nas] <- safe_pchisq(dev[nas], df[nas], lower.tail=FALSE)
+        aod[, "Pr(>Chi)"] <- dev
+    } else if(test == "F") {
+	dev <- aod$"Sum of Sq"
+	dfs <- aod$Df
+	rdf <- object$df.residual
+	rms <- aod$RSS[1L]/rdf
+	Fs <- (dev/dfs)/rms
+	Fs[dfs < 1e-4] <- NA
+	P <- Fs
+	nas <- !is.na(Fs)
+	P[nas] <- safe_pf(Fs[nas], dfs[nas], rdf, lower.tail=FALSE)
+	aod[, c("F value", "Pr(>F)")] <- list(Fs, P)
+    }
+    head <- c("Single term deletions", "\nModel:", deparse(formula(object)),
+	      if(scale > 0) paste("\nscale: ", format(scale), "\n"))
+    class(aod) <- c("anova", "data.frame")
+    attr(aod, "heading") <- head
+    aod
+}
+
+drop1.mlm <- function(object, scope, ...)
+    stop("no 'drop1' method for \"mlm\" models")
+
+## flush.console exactly as GNU's console flush — rport's output lattice
+## writes unbuffered, so the flush answers invisible NULL immediately.
+flush.console <- function() invisible(NULL)
+
+step <- function(object, scope, scale = 0,
+		 direction = c("both", "backward", "forward"),
+		 trace = 1, keep = NULL, steps = 1000, k = 2, ...)
+{
+    mydeviance <- function(x, ...) {
+        d <- deviance(x)
+        if (is.null(d)) extractAIC(x, k=0)[2L] else d
+    }
+
+    cut.string <- function(string)
+    {
+	if(length(string) > 1L)
+	    string[-1L] <- paste0("\n", string[-1L])
+	string
+    }
+    re.arrange <- function(keep)
+    {
+	namr <- names(k1 <- keep[[1L]])
+	namc <- names(keep)
+	nc <- length(keep)
+	nr <- length(k1)
+	array(unlist(keep, recursive = FALSE), c(nr, nc), list(namr, namc))
+    }
+
+    step.results <- function(models, fit, object, usingCp=FALSE)
+    {
+	change <- sapply(models, `[[`, "change")
+	rd <- sapply(models, `[[`, "deviance")
+        dd <- c(NA, abs(diff(rd)))
+	rdf <- sapply(models, `[[`, "df.resid")
+	ddf <- c(NA, diff(rdf))
+	AIC <- sapply(models, `[[`, "AIC")
+	heading <- c("Stepwise Model Path \nAnalysis of Deviance Table",
+		     "\nInitial Model:", deparse(formula(object)),
+		     "\nFinal Model:", deparse(formula(fit)),
+		     "\n")
+	aod <- data.frame(Step = I(change), Df = ddf, Deviance = dd,
+                          "Resid. Df" = rdf, "Resid. Dev" = rd, AIC = AIC,
+                          check.names = FALSE)
+        if(usingCp) {
+            cn <- colnames(aod)
+            cn[cn == "AIC"] <- "Cp"
+            colnames(aod) <- cn
+        }
+	attr(aod, "heading") <- heading
+	fit$anova <- aod
+	fit
+    }
+
+    Terms <- terms(object)
+    ## GNU's object$call$formula <- object$formula <- Terms exactly — the
+    ## nested replacement sequencing written through the single-level
+    ## lattice, identical semantics.
+    object$formula <- Terms
+    .calltmp <- object$call
+    .calltmp$formula <- Terms
+    object$call <- .calltmp
+    md <- missing(direction)
+    direction <- match.arg(direction)
+    backward <- direction == "both" | direction == "backward"
+    forward  <- direction == "both" | direction == "forward"
+    if(missing(scope)) {
+	fdrop <- numeric()
+        fadd <- attr(Terms, "factors")
+        if(md) forward <- FALSE
+    }
+    else {
+	if(is.list(scope)) {
+	    fdrop <- if(!is.null(fdrop <- scope$lower))
+		attr(terms(update.formula(object, fdrop)), "factors")
+	    else numeric()
+	    fadd <- if(!is.null(fadd <- scope$upper))
+		attr(terms(update.formula(object, fadd)), "factors")
+	}
+        else {
+	    fadd <- if(!is.null(fadd <- scope))
+		attr(terms(update.formula(object, scope)), "factors")
+	    fdrop <- numeric()
+	}
+    }
+    models <- vector("list", steps)
+    if(!is.null(keep)) keep.list <- vector("list", steps)
+    n <- nobs(object, use.fallback = TRUE)
+    fit <- object
+    bAIC <- extractAIC(fit, scale, k = k, ...)
+    edf <- bAIC[1L]
+    bAIC <- bAIC[2L]
+    if(is.na(bAIC))
+        stop("AIC is not defined for this model, so 'step' cannot proceed")
+    if(bAIC == -Inf)
+        stop("AIC is -infinity for this model, so 'step' cannot proceed")
+    nm <- 1
+    if(trace) {
+	cat("Start:  AIC=", format(round(bAIC, 2)), "\n",
+	    cut.string(deparse(formula(fit))), "\n\n", sep = "")
+        flush.console()
+    }
+
+    models[[nm]] <- list(deviance = mydeviance(fit), df.resid = n - edf,
+			 change = "", AIC = bAIC)
+    if(!is.null(keep)) keep.list[[nm]] <- keep(fit, bAIC)
+    usingCp <- FALSE
+    while(steps > 0) {
+	steps <- steps - 1
+	AIC <- bAIC
+	ffac <- attr(Terms, "factors")
+	scope <- factor.scope(ffac, list(add = fadd, drop = fdrop))
+	aod <- NULL
+	change <- NULL
+	if(backward && length(scope$drop)) {
+	    aod <- drop1(fit, scope$drop, scale = scale,
+                         trace = trace, k = k, ...)
+	    rn <- row.names(aod)
+	    row.names(aod) <- c(rn[1L], paste("-", rn[-1L]))
+	    if(any(aod$Df == 0, na.rm=TRUE)) {
+		zdf <- aod$Df == 0 & !is.na(aod$Df)
+		change <- rev(rownames(aod)[zdf])[1L]
+	    }
+	}
+	if(is.null(change)) {
+	    if(forward && length(scope$add)) {
+		aodf <- add1(fit, scope$add, scale = scale,
+                             trace = trace, k = k, ...)
+		rn <- row.names(aodf)
+		row.names(aodf) <- c(rn[1L], paste("+", rn[-1L]))
+		aod <-
+                    if(is.null(aod)) aodf
+                    else rbind(aod, aodf[-1, , drop = FALSE])
+	    }
+	    attr(aod, "heading") <- NULL
+	    nzdf <- if(!is.null(aod$Df))
+		aod$Df != 0 | is.na(aod$Df)
+	    aod <- aod[nzdf, ]
+	    if(is.null(aod) || ncol(aod) == 0) break
+	    nc <- match(c("Cp", "AIC"), names(aod))
+	    nc <- nc[!is.na(nc)][1L]
+	    o <- order(aod[, nc])
+	    if(trace) print(aod[o, ])
+	    if(o[1L] == 1) break
+	    change <- rownames(aod)[o[1L]]
+	}
+	usingCp <- match("Cp", names(aod), 0L) > 0L
+	fit <- update(fit, paste("~ .", change), evaluate = FALSE)
+        fit <- eval.parent(fit)
+        nnew <- nobs(fit, use.fallback = TRUE)
+        if(all(is.finite(c(n, nnew))) && nnew != n)
+            stop("number of rows in use has changed: remove missing values?")
+        Terms <- terms(fit)
+	bAIC <- extractAIC(fit, scale, k = k, ...)
+	edf <- bAIC[1L]
+	bAIC <- bAIC[2L]
+	if(trace) {
+	    cat("\nStep:  AIC=", format(round(bAIC, 2)), "\n",
+		cut.string(deparse(formula(fit))), "\n\n", sep = "")
+            flush.console()
+        }
+	if(bAIC >= AIC + 1e-7) break
+	nm <- nm + 1
+	models[[nm]] <-
+	    list(deviance = mydeviance(fit), df.resid = n - edf,
+		 change = change, AIC = bAIC)
+	if(!is.null(keep)) keep.list[[nm]] <- keep(fit, bAIC)
+    }
+    if(!is.null(keep)) fit$keep <- re.arrange(keep.list[seq(nm)])
+    step.results(models = models[seq(nm)], fit, object, usingCp)
+}
+
+## GNU's .row_names_info exactly — the row-name lattice answering the
+## names themselves, their character rendering or the row count exactly
+## as the type switch arranges.
+.row_names_info <- function(x, type = 1L)
+{
+    rn <- attr(x, "row.names")
+    if (type == 0L) rn
+    else if (type == 2L) length(rn)
+    else as.character(rn)
+}
+
+## GNU's xpdrows.data.frame verbatim — the row-expansion lattice padding
+## each column with its first value's NA exactly as the type arranges.
+xpdrows.data.frame <- function(x, old.rows, new.rows)
+{
+    nc <- length(x)
+    nro <- length(old.rows)
+    nrn <- length(new.rows)
+    nr <- nro + nrn
+    for (i in seq_len(nc)) {
+	y <- x[[i]]
+	dy <- dim(y)
+	cy <- oldClass(y)
+	class(y) <- NULL
+	if (length(dy) == 2L) {
+	    dny <- dimnames(y)
+	    if (length(dny[[1L]]) > 0L)
+		dny[[1L]] <- c(dny[[1L]], new.rows)
+	    z <- array(y[1L], dim = c(nr, nc), dimnames = dny)
+	    z[seq_len(nro), ] <- y
+	    class(z) <- cy
+	    x[[i]] <- z
+	}
+	else {
+	    ay <- attributes(y)
+	    if (length(names(y)) > 0L)
+		ay$names <- c(ay$names, new.rows)
+	    length(y) <- nr
+	    attributes(y) <- ay
+	    class(y) <- cy
+	    x[[i]] <- y
+	}
+    }
+    nm <- c(old.rows, new.rows)
+    if (any(duplicated(nm))) nm <- make.unique(as.character(nm))
+    attr(x, "row.names") <- nm
+    x
+}
+
+## GNU's `[<-.data.frame` exactly as dataframe.R arranges — the nested
+## replacement chains written through the single-level writeback lattice
+## with identical semantics.
+`[<-.data.frame` <- function(x, i, j, value)
+{
+    nA <- nargs()
+    if(nA == 4L) {
+	has.i <- !missing(i)
+	has.j <- !missing(j)
+    }
+    else if(nA == 3L) {
+        if (is.atomic(value) && !is.null(names(value)))
+            names(value) <- NULL
+        if(missing(i) && missing(j)) {
+            i <- j <- NULL
+            has.i <- has.j <- FALSE
+            if(is.null(value)) return(x[logical()])
+        } else {
+            if(is.numeric(i) && is.matrix(i) && ncol(i) == 2) {
+                index <- rep.int(FALSE, prod(dim(x)))
+                dim(index) <- dim(x)
+                index[i] <- TRUE
+                o <- order(i[,2], i[,1])
+                N <- length(value)
+                if (length(o) %% N != 0L)
+                    warning("number of items to replace is not a multiple of replacement length")
+                if (N < length(o))
+                    value <- rep(value, length.out=length(o))
+                value <- value[o]
+                i <- index
+            }
+            if(is.logical(i) && is.matrix(i) && all(dim(i) == dim(x))) {
+                nreplace <- sum(i, na.rm=TRUE)
+                if(!nreplace) return(x)
+                N <- length(value)
+                if(N > 1L && N < nreplace && (nreplace %% N) == 0L)
+                    value <- rep(value, length.out = nreplace)
+                if(N > 1L && (length(value) != nreplace))
+                    stop("'value' is the wrong length")
+                n <- 0L
+                nv <- nrow(x)
+                for(v in seq_len(dim(i)[2L])) {
+                    thisvar <- i[, v, drop = TRUE]
+                    nv <- sum(thisvar, na.rm = TRUE)
+                    if(nv) {
+                        if(is.matrix(x[[v]])) {
+                            xv <- x[[v]]
+                            xv[thisvar, ] <- if(N > 1L) value[n+seq_len(nv)] else value
+                            x[[v]] <- xv
+                        } else {
+                            xv <- x[[v]]
+                            xv[thisvar] <- if(N > 1L) value[n+seq_len(nv)] else value
+                            x[[v]] <- xv
+                        }
+                    }
+                    n <- n+nv
+                }
+                return(x)
+            }
+            if(is.matrix(i))
+                stop("unsupported matrix index in replacement")
+            j <- i
+            i <- NULL
+            has.i <- FALSE
+            has.j <- TRUE
+        }
+    }
+    else
+	stop("need 0, 1, or 2 subscripts")
+
+    if ((has.j && !length(j)) ||
+        (has.i && !length(i) && !has.j))
+	return(x)
+
+    cl <- oldClass(x)
+    class(x) <- NULL
+    new.cols <- NULL
+    nvars <- length(x)
+    nrows <- .row_names_info(x, 2L)
+    if(has.i && length(i)) {
+        rows <- NULL
+        if(anyNA(i))
+            stop("missing values are not allowed in subscripted assignments of data frames")
+	if(char.i <- is.character(i)) {
+            rows <- attr(x, "row.names")
+	    ii <- match(i, rows)
+	    nextra <- sum(new.rows <- is.na(ii))
+	    if(nextra > 0L) {
+		ii[new.rows] <- seq.int(from = nrows + 1L, length.out = nextra)
+		new.rows <- i[new.rows]
+	    }
+	    i <- ii
+	}
+	if(!is.logical(i) &&
+	   (char.i && nextra  ||  all(i >= 0L) && (nn <- max(i)) > nrows)) {
+            if(is.null(rows)) rows <- attr(x, "row.names")
+	    if(!char.i) {
+		nrr <- (nrows + 1L):nn
+		if(inherits(value, "data.frame") &&
+		   (dim(value)[1L]) >= length(nrr)) {
+		    new.rows <- attr(value, "row.names")[seq_along(nrr)]
+		    repl <- duplicated(new.rows) | match(new.rows, rows, 0L)
+		    if(any(repl)) new.rows[repl] <- nrr[repl]
+		}
+		else new.rows <- nrr
+	    }
+	    x <- xpdrows.data.frame(x, rows, new.rows)
+	    rows <- attr(x, "row.names")
+	    nrows <- length(rows)
+	}
+	iseq <- seq_len(nrows)[i]
+	if(anyNA(iseq)) stop("non-existent rows not allowed")
+    }
+    else iseq <- NULL
+
+    if(has.j) {
+        if(anyNA(j))
+            stop("missing values are not allowed in subscripted assignments of data frames")
+	if(is.character(j)) {
+            if("" %in% j) stop("column name \"\" cannot match any column")
+	    jseq <- match(j, names(x))
+	    if(anyNA(jseq)) {
+		n <- is.na(jseq)
+		jseq[n] <- nvars + seq_len(sum(n))
+		new.cols <- j[n]
+	    }
+	}
+	else if(is.logical(j) || min(j) < 0L)
+	    jseq <- seq_along(x)[j]
+	else {
+	    jseq <- j
+	    if(max(jseq) > nvars) {
+		new.cols <- paste0("V",
+                                   seq.int(from = nvars + 1L, to = max(jseq)))
+		if(length(new.cols)  != sum(jseq > nvars))
+		    stop("new columns would leave holes after existing columns")
+                if(is.list(value) && !is.null(vnm <- names(value))) {
+                    p <- length(jseq)
+                    if(length(vnm) < p) vnm <- rep_len(vnm, p)
+                    new.cols <- vnm[jseq > nvars]
+                }
+	    }
+	}
+    }
+    else jseq <- seq_along(x)
+
+    if(has.i && !length(iseq) && all(1L <= jseq & jseq <= nvars)) {
+        class(x) <- cl
+	return(x)
+    }
+
+    if(anyDuplicated(jseq))
+        stop("duplicate subscripts for columns")
+    n <- length(iseq)
+    if(n == 0L) n <- nrows
+    p <- length(jseq)
+    if (is.null(value)) {
+        value <- list(NULL)
+    }
+    m <- length(value)
+    if(!is.list(value)) {
+        if(p == 1L) {
+            N <- NROW(value)
+            if(N > n)
+                stop(sprintf(ngettext(N,
+                                      "replacement has %d row, data has %d",
+                                      "replacement has %d rows, data has %d"),
+                             N, n), domain = NA)
+            if(N < n && N > 0L)
+                if(n %% N == 0L && length(dim(value)) <= 1L)
+                    value <- rep(value, length.out = n)
+                else
+                    stop(sprintf(ngettext(N,
+                                          "replacement has %d row, data has %d",
+                                          "replacement has %d rows, data has %d"),
+                                 N, nrows), domain = NA)
+            if (!is.null(names(value))) names(value) <- NULL
+            value <- list(value)
+         } else {
+            if(m < n*p && (m == 0L || (n*p) %% m))
+                stop(sprintf(ngettext(m,
+                                      "replacement has %d item, need %d",
+                                      "replacement has %d items, need %d"),
+                             m, n*p), domain = NA)
+            value <- matrix(value, n, p)
+            value <- split(c(value), col(value))
+        }
+	dimv <- c(n, p)
+    } else {
+        value <- unclass(value)
+        lens <- vapply(value, NROW, 1L)
+        for(k in seq_along(lens)) {
+            N <- lens[k]
+            if(n != N && length(dim(value[[k]])) == 2L)
+                stop(sprintf(ngettext(N,
+                                      "replacement element %d is a matrix/data frame of %d row, need %d",
+                                      "replacement element %d is a matrix/data frame of %d rows, need %d"),
+                             k, N, n),
+                     domain = NA)
+            if(N > 0L && N < n && n %% N)
+                stop(sprintf(ngettext(N,
+                                      "replacement element %d has %d row, need %d",
+                                      "replacement element %d has %d rows, need %d"),
+                             k, N, n), domain = NA)
+            if(N > 0L && N < n) value[[k]] <- rep(value[[k]], length.out = n)
+            if(N > n) {
+                warning(sprintf(ngettext(N,
+                                         "replacement element %d has %d row to replace %d rows",
+                                         "replacement element %d has %d rows to replace %d rows"),
+                                k, N, n), domain = NA)
+                value[[k]] <- value[[k]][seq_len(n)]
+            }
+        }
+	dimv <- c(n, length(value))
+    }
+    nrowv <- dimv[1L]
+    if(nrowv < n && nrowv > 0L) {
+	if(n %% nrowv == 0L)
+	    value <- value[rep_len(seq_len(nrowv), n),,drop = FALSE]
+	else
+            stop(sprintf(ngettext(nrowv,
+                                  "%d row in value to replace %d rows",
+                                  "%d rows in value to replace %d rows"),
+                         nrowv, n), domain = NA)
+    }
+    else if(nrowv > n)
+        warning(sprintf(ngettext(nrowv,
+                                 "replacement data has %d row to replace %d rows",
+                                 "replacement data has %d rows to replace %d rows"),
+                        nrowv, n), domain = NA)
+    ncolv <- dimv[2L]
+    jvseq <- seq_len(p)
+    if(ncolv < p) jvseq <- rep_len(seq_len(ncolv), p)
+    else if(p != 0L && ncolv > p) {
+        warning(sprintf(ngettext(ncolv,
+                                 "provided %d variable to replace %d variables",
+                                 "provided %d variables to replace %d variables"),
+                        ncolv, p), domain = NA)
+        new.cols <- new.cols[seq_len(p)]
+    }
+    if(length(new.cols)) {
+        nm <- names(x)
+        rows <- .row_names_info(x, 0L)
+        a <- attributes(x); a["names"] <- NULL
+        x <- c(x, vector("list", length(new.cols)))
+        attributes(x) <- a
+        names(x) <- c(nm, new.cols)
+        attr(x, "row.names") <- rows
+    }
+    if(has.i)
+	for(jjj in seq_len(p)) {
+	    jj <- jseq[jjj]
+	    vjj <- value[[ jvseq[[jjj]] ]]
+            if(jj <= nvars) {
+                if(length(dim(x[[jj]])) != 2L) {
+                    xj <- x[[jj]]
+                    xj[iseq] <- vjj
+                    x[[jj]] <- xj
+                } else {
+                    xj <- x[[jj]]
+                    xj[iseq, ] <- vjj
+                    x[[jj]] <- xj
+                }
+            } else {
+                x[[jj]] <- vjj[FALSE]
+                if(length(dim(vjj)) == 2L) {
+                    xj <- x[[jj]]
+                    length(xj) <- nrows * ncol(vjj)
+                    dim(xj) <- c(nrows, ncol(vjj))
+                    xj[iseq, ] <- vjj
+                    x[[jj]] <- xj
+                } else {
+                    xj <- x[[jj]]
+                    length(xj) <- nrows
+                    xj[iseq] <- vjj
+                    x[[jj]] <- xj
+                }
+            }
+	}
+    else if(p > 0L)
+      for(jjj in order(jseq)[p:1L]) {
+        jj <- jseq[jjj]
+        v <- value[[ jvseq[[jjj]] ]]
+        if (!is.null(v) && nrows > 0L && !length(v)) length(v) <- nrows
+	x[[jj]] <- v
+        if (!is.null(v) && is.atomic(x[[jj]]) && !is.null(names(x[[jj]]))) {
+            xv <- x[[jj]]
+            names(xv) <- NULL
+            x[[jj]] <- xv
+        }
+    }
+    if(length(new.cols) > 0L) {
+        new.cols <- names(x)
+        if(anyDuplicated(new.cols)) names(x) <- make.unique(new.cols)
+    }
+    class(x) <- cl
+    x
+}
+
+## is.pairlist exactly as GNU's type probe arrangement.
+is.pairlist <- function(x) is.null(x) || typeof(x) == "pairlist"
