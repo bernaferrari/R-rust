@@ -2273,6 +2273,32 @@ cat(grconvertX(0:1, "user", "device"), grconvertY(0:1, "user", "device"), "\n")
     }
 
     #[test]
+    #[cfg(feature = "renderplot-device")]
+    fn superseded_file_device_flushes_at_original_geometry() {
+        let mut session = PureSession::new();
+        session.enable_browser_files();
+        session
+            .eval_output("png('old.png'); plot(1:3)")
+            .expect("open original png device and draw");
+
+        session
+            .render_with_dimensions("png('new.png'); plot(4:6)", 320, 240)
+            .expect("host render that switches devices");
+
+        let old = session
+            .export_file("old.png")
+            .expect("superseded device flushes during reconciliation");
+        assert_eq!(png_dimensions(&old), (480, 480));
+        assert!(
+            session.export_file("new.png").is_err(),
+            "the newer device is still open and must not flush early"
+        );
+        session.eval_output("dev.off()").expect("close newer device");
+        let new = session.export_file("new.png").expect("newer device output");
+        assert_eq!(png_dimensions(&new), (480, 480));
+    }
+
+    #[test]
     fn file_device_survives_record_scene_at_own_geometry() {
         let mut session = PureSession::new();
         session.enable_browser_files();
