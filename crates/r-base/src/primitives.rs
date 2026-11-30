@@ -36,6 +36,10 @@ use r_core::object::BuiltinId;
 /// table exactly as apply.c arranges, never bound as a baseenv primitive.
 const ISLISTFACTOR: u32 = 747;
 
+/// GNU's internal-only substr replacement entry — the replacement form is
+/// reachable through .Internal exactly as character.c arranges.
+const SUBSTR_ASSIGN: u32 = 748;
+
 use primitive_ids::{ABS, ADD, AND, ASSIGN, BRACE, BREAK, COLON, CONCAT, DIV, EQ, EXP, EXTRACT, FOR, FUNCTION, GE, GT, IF, LE, LENGTH, LIST, LOG, LT, MAX, MIN, MUL, MOD, NCHAR, NE, NEXT, NOT, OR, PAREN, PASTE, PASTE0, POW, PRINT, PROD, REPEAT, RETURN, SHORT_AND, SHORT_OR, SQRT, SUB, SUBSET, SUBSET_ASSIGN, SUM, SUPERASSIGN, NUMERIC, INTEGER_CTOR, LOGICAL_CTOR, NAMES, NAMES_ASSIGN, DOLLAR, LAPPLY, SAPPLY, UNLIST, SEQ, SEQ_LEN, REP, MEAN, VAR, SD, MEDIAN, IS_NA, SORT, REV, UNIQUE, WHICH, ANY, ALL, IFELSE, STOP, IN, MATCH, NEW_ENV, EXISTS, LS, DOLLAR_ASSIGN, CAT, INVISIBLE, MATRIX, DIM, NROW, NCOL, TRYCATCH, CONDITION_MESSAGE, TYPEOF, STRUCTURE, ASSIGN_FN, GET, CHARACTER_CTOR, TEMPFILE, WRITELINES, READLINES, FILE_EXISTS, FILE_REMOVE, FILE_COPY, FILE_RENAME, SUPPRESS_WARNINGS, AS_LOGICAL, ATTR, ATTR_ASSIGN, ATTRIBUTES, ATTRIBUTES_ASSIGN, IS_NULL, LENGTH_ASSIGN, FILE_PATH, DATA_FRAME, AGGREGATE, FACTOR, LEVELS, LEVELS_ASSIGN, UNCLASS, TEMPDIR, SPRINTF, SYS_SETENV, SYS_GETENV, SYS_UNSETENV, UNLINK, INTERNAL, PRIMITIVE_FN, WARNING, GETTEXT, NGETTEXT, BINDTEXTDOMAIN, GETERRMESSAGE, SETERRMESSAGE, INTERRUPTS_SUSPENDED, IS_PRIMITIVE, IS_TRUE, SAVE, LOAD, RM, AS_VECTOR, AS_CHARACTER, TSP, TSP_ASSIGN, SETNAMES, IDENTICAL, GLOBALENV, BASEENV, ENVIRONMENT_NAME, ENVIRONMENT, R_VERSION_FN, GET_RVERSION, IS_LIST, ARRAY, IS_ARRAY, AS_DATE, WEEKDAYS, MONTHS, QUARTERS, FORMAT, IS_UNSORTED, TOSTRING, CAPTURE_OUTPUT, ROW_NAMES, ROW_NAMES_SET, TAPPLY, VAPPLY, AS_POSIXCT, PROC_TIME, QUOTE, TILDE, IS_CALL, IS_ENVIRONMENT, XTABS, SIN, COS, SINH, COSH, TANH_F, COMPLEX_CTOR, AS_COMPLEX, RE_C, IM_C, MOD_C, ARG_C, CONJ_C, IS_COMPLEX, AS_RAW, IS_RAW, MODE_FN, STORAGE_MODE, EXPRESSION_FN, RAW_CTOR, VECTOR_FN, IDENTITY_FN, PARSE_FN, EVAL_FN, DEPARSE1, DPUT, DGET, INHERITS, DIRNAME, GREGEXPR, GSUB, SUB_FN, FORMALS, OPTIONS_FN, GET_OPTION, CBIND, RBIND, IS_NUMERIC_FN, IS_INTEGER_FN, IS_DOUBLE_FN, IS_LOGICAL_FN, IS_CHARACTER_FN, SUBSTITUTE_FN, PRINT_DEFERRED_WARNINGS, DIR_CREATE, LIST_DIRS, BASENAME, GREPL, GREP, REGEXPR, DIMNAMES, DIMNAMES_ASSIGN, CLASS, CLASS_ASSIGN, ROWNAMES, ROWNAMES_ASSIGN, COLNAMES, COLNAMES_ASSIGN, WHILE, DNORM, PNORM, QNORM, DPOIS, PPOIS, DBINOM, PBINOM, MESSAGE_FN, MISSING_FN, PARENT_ENV, ORDER_FN, RANK_FN, ORDERED_FN, IS_ORDERED, IS_FACTOR, NA_OMIT, NA_EXCLUDE, PBETA, DBETA, QBETA, FIND_FN, USEMETHOD, NEXTMETHOD, GETS3METHOD, EMPTYENV, AS_INTEGER, AS_NUMERIC, STOPIFNOT, SEQUENCE, REP_INT, REP_LEN, DT, PT, QT, SAMPLE, SAMPLE_INT, BUILTINS, REGEXEC, DF, PF, QF, SUBSTR, FILE_FN, ISOPEN, CLOSE_FN, FLUSH_FN, WRITECHAR, READCHAR, UNION, INTERSECT, SETDIFF, SETEQUAL, TABLE, SETCLASS, NEW_S4, IS_S4, SLOT, SLOTNAMES, UNNAME, WHICH_MIN, WHICH_MAX, WITHVISIBLE, SYSTEM, WRITEBIN, READBIN, URL_FN, DIM_ASSIGN, STORAGE_MODE_ASSIGN, AS_LIST, BODY_FN, SUMMARY_FN, MATRIX_MULT, CROSSPROD, TCROSSPROD, MAXCOL, IDIV, NROW_FN, NCOL_FN, SYS_GETPID, OLSONNAMES, IQR_FN, SYS_CHMOD, FILE_INFO, SYS_GETLOCALE, SYS_SETLOCALE, NZCHAR, AT_OP, AT_ASSIGN, SYS_INFO, SYS_TIME, SYS_DATE, SYS_WHICH, FLOOR, CEILING, TRUNC, ROUND, SIGNIF, EXPM1, LOG1P, ACOSH, ASINH, ATANH, COSPI, SINPI, TANPI, ANYNA, SYS_LOCALECONV, AGREP, AGREPL, APPLY, AS_ENVIRONMENT, AS_CALL, ENC2NATIVE, ENC2UTF8, SEARCH_FN, AS_FACTOR, AS_ORDERED, ADDNA, APERM, ADDMARGINS, DOT_SUBSET, DOT_SUBSET2, ASPLIT, ATTACH, DETACH, POS_TO_ENV, DOT_CLASS2, GC_TIME, AVE, BACKSOLVE, BQUOTE, CALL_FN, CHAR_TO_RAW, CHARMATCH, CUMSUM, CUMPROD, CUMMIN, CUMMAX, COMMENT_FN, COMMENT_ASSIGN, COMPLETE_CASES, COLSUMS, ROWSUMS, COLMEANS, ROWMEANS, DCAUCHY, DCHISQ, DEXP, CUT, DATE_FN, CAPABILITIES, BY_FN, BROWSER_FN, DGAMMA, DGEOM, DNBINOM, DIFF, DIAG, DO_CALL, DWEIBULL, DROP_FN, DROPLEVELS, DUPLICATED, ANYDUPLICATED, DIR_EXISTS, FILE_CREATE, FILE_ACCESS, ENVIRONMENT_ASSIGN, FORCEANDCALL, DECLARE, PRIMTRACE, PRIMUNTRACE, STANDARDGENERIC, DMULTINOM, DOTS_LENGTH, DOTS_NAMES, DOTS_ELT, IS_DATA_FRAME, FILE_APPEND, FILE_LINK, FILE_SYMLINK, SYS_READLINK, FILE_SIZE, FILE_MTIME, GL, HEAD_FN, TAIL_FN, INTERACTION, GCINFO, GCTORTURE, GCTORTURE2, IS_FINITE, IS_INFINITE, IS_NAN, IS_VECTOR, IS_LOADED, L10N_INFO, CSTACK_INFO, EXTSOFTVERSION, LIST_FILES, MEMORY_PROFILE, ENV_IS_LOCKED, LOCK_BINDING, BINDING_IS_LOCKED, UNLOCK_BINDING, LOCK_ENVIRONMENT, MAKE_ACTIVE_BINDING, BINDING_IS_ACTIVE, SYS_UMASK, NORMALIZE_PATH, OLDCLASS, OLDCLASS_ASSIGN, IS_OBJECT, PAIRLIST_CTOR, AS_PAIRLIST, OUTER, ON_EXIT, IS_S4_TEST, NARGS, SYS_NFRAME, SYS_CALL, SYS_FRAME, SYS_FUNCTION, PARENT_FRAME, IS_FUNCTION, METHODS, PAR, LAYOUT, FORMAT_DF, LIB_PATHS, FIND_PACKAGE, SYSTEM_FILE, FORMAT_INFO, PCAUCHY, QCAUCHY, PCHISQ, QCHISQ, PEXP, QEXP, PGAMMA, QGAMMA, PGEOM, QGEOM, PNBINOM, QNBINOM, PWEIBULL, QWEIBULL, RANGE_FN, PMIN, PMAX, PMATCH, PROP_TABLE, ROW_FN, COL_FN, RELEVEL, SEARCHPATHS, PATH_EXPAND, PCRE_CONFIG, RAWTOCHAR, QHYPER, PTUKEY, QPOIS, QBINOM, DUNIF, PUNIF, QUNIF, SIGN, SEQ_ALONG, SEQ_INT, SCAN, SINGLE, SINK, SINK_NUMBER, SORT_LIST, SOURCE, SYS_SOURCE, SPLIT, SWITCH, SUPPRESS_MESSAGES, STRWRAP, XTFRM, CACHE_CLASS, STARTSWITH, ENDSWITH, TOUPPER, TOLOWER, CHARTR, TRIMWS, TABULATE, SYSTEM2, WITH, LENGTHS, WRITE_TABLE, WRITE_CSV2, READ_FWF, SAVE_RDS, READ_RDS, WITH_RESTARTS, INVOKE_RESTART, TRY_INVOKE_RESTART, FIND_RESTART, COMPUTE_RESTARTS, IS_RESTART, RESTART_DESCRIPTION, WITH_CALLING_HANDLERS, NS_GET, NS_GET3, LIBRARY, REQUIRE, DATA_FN, PLOT_NEW, PLOT_WINDOW, LINES_FN, RECT_FN, POINTS_FN, TEXT_FN, PRETTY_FN, GRCONVERTX, GRCONVERTY, AXIS_FN, BOX_FN, PLOT_FN, TITLE_FN, SEGMENTS_FN, ABLINE_FN, POLYGON_FN, LOG10, LOG2, TAN, ASIN, ACOS, ATAN, ATAN2, GAMMAFN, LGAMMAFN, DIGAMMA, TRIGAMMA, FACTORIAL, LFACTORIAL, BETA, LBETA, CHOOSE, LCHOOSE, STRSPLIT, TRANSPOSE, IS_MATRIX, AS_MATRIX, SET_SEED, RUNIF, RNORM, FILTER_FN, REDUCE_FN, MAPPLY, VAR_COV, COR_FN, QUANTILE, MAD, WEIGHTED_MEAN, MAP_FN, NEGATE, EXPAND_GRID, FINDINTERVAL, MAKE_NAMES, MAKE_UNIQUE, RBINOM, RPOIS, RGAMMA, REXP, RBETA, RCHISQ, RT, RF_DIST, RLNORM, RLOGIS, RCAUCHY, RGEOM, RWEIBULL, RNBINOM, RHYPER, SUBSET_DF, TRANSFORM, WITHIN, AS_DATA_FRAME, MERGE_DF, ABBREVIATE, FORMATC, RGB_FN, MTEXT, HSV_FN, RAINBOW, HEAT_COLORS, TERRAIN_COLORS, TOPO_COLORS, CM_COLORS, GRAY_FN, GREY_FN, COLORS_FN, COLOURS_FN, COL2RGB, PALETTE_FN, HCL_FN, ADJUSTCOLOR, ARROWS_FN, RGB2HSV, HIST, STEM, BARPLOT, FIVENUM, BOXPLOT_STATS, BOXPLOT, CURVE_FN, MATPLOT, SVG_FN, DEV_OFF, DEV_CUR, PIE_FN, STRIPCHART, DOTCHART, PRETTYNUM, SYSTEM_TIME, DENSITY_FN, GRID_FN, RUG_FN, PNG_FN, LOCAL_FN, CONDITION_CALL, EXTERNAL_GRAPHICS, IS_GENERIC, PUSH_BACK_LENGTH, SUBSET2_ASSIGN, RNGKIND, SOLVE_FN, LOESS_FN, PREDICT_FN, PSIGAMMA, GC_FN, SERIALIZE, UNSERIALIZE, RAWCONNECTION, ASNAMESPACE, ALIST, FFT, POLYROOT, MATCHARG, CHAREXPAND, DATAMATRIX, LOWESS, PHYPER, DHYPER, LIST2ENV, PDF_FN, MATCHCALL, AS_NAME, VALIDOBJECT, STRPTIME, SUPSMU, AS_POSIXLT, D_DERIV, DERIV3, DERIV, PANSARI, ARIMA_LIKE, GETQ0, KALMAN_LIKE, KALMAN_FORE, KALMAN_SMOOTH, STL_FIT, FFT_C, RSMIRNOV, GETWD, SETWD, C_PKG_DEP_SCAN, DOT_CALL, R2DTABLE, EIGEN_GENERAL, QR_FACTOR, QR_APPLY, SVD_FACTOR, PARENT_ENV_SET, LOGLIN_FIT, NLM_FIT, SPLINE_FIT, SPLINE_EVAL, BESSEL_J, VALIDUTF8, VALIDENC, ENCODING_FN, ENCODING_ASSIGN, SYS_PARENT, LBFGSB_FIT, ARIMA0_EVAL, RAWCONNECTION_VALUE};
 
 /// Invoke a primitive with an unevaluated argument pairlist in the caller's
@@ -1704,11 +1708,26 @@ fn call_primitive_cold(
         SAMPLE_INT => sample_primitive(heap, interner, args, caller_env, true),
         BUILTINS => builtins_primitive(heap, interner, args, caller_env),
         REGEXEC => regexec_primitive(heap, interner, args, caller_env),
+        SUBSTR_ASSIGN => substr_assign_primitive(heap, interner, args, caller_env),
         SUBSTR => {
-            let operands = eval_args(heap, interner, args, caller_env, 3)?;
+            let raw = raw_args(heap, args);
+            if raw.len() < 2 || raw.len() > 3 {
+                return Err(EvalError::UnsupportedForm("wrong argument count").into());
+            }
+            let mut operands = Vec::new();
+            for expr in &raw {
+                let v = eval(heap, interner, *expr, caller_env)?;
+                operands.push(force_if_promise(heap, interner, v)?);
+            }
             let texts = string_vec(heap, interner, operands[0]);
             let starts = numerics_of(heap, operands[1]).map_err(RSignal::from)?;
-            let stops = numerics_of(heap, operands[2]).map_err(RSignal::from)?;
+            // GNU drops a NULL stop in the closure; the two-argument
+            // internal form uses INT_MAX as the end exactly as do_substr.
+            let stops = if operands.len() == 3 && operands[2] != ValueId::NIL {
+                numerics_of(heap, operands[2]).map_err(RSignal::from)?
+            } else {
+                vec![i32::MAX as f64]
+            };
             // GNU's byte-coordinate arrangement exactly: elements carrying
             // the bytes encoding extract by byte positions rather than
             // character positions — the per-element CHARSXP marks reading
@@ -12087,6 +12106,7 @@ pub fn primitive_id_for_name(name: &str) -> Option<u32> {
         "pf" => Some(PF),
         "qf" => Some(QF),
         "substr" => Some(SUBSTR),
+        "substr<-" => Some(SUBSTR_ASSIGN),
         "file" => Some(FILE_FN),
         "isOpen" => Some(ISOPEN),
         "close" => Some(CLOSE_FN),
@@ -16871,6 +16891,105 @@ pub fn simplify_sapply(heap: &mut Heap, interner: &mut SymbolInterner, results: 
             Ok(heap.alloc(RObject::Real(out)))
         }
     }
+}
+
+/// GNU's substr<- internal exactly — x/start/stop/value positional. The
+/// replacement overwrites at most stop-start+1 characters rather than
+/// splicing: a shorter value leaves the remaining original characters in
+/// place and a longer one truncates, exactly as substrset arranges.
+pub fn substr_assign_primitive(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let operands = eval_args(heap, interner, args, caller_env, 4)?;
+    let x = operands[0];
+    if !matches!(heap.object(x), Some(RObject::String(_))) {
+        return Err(EvalError::Condition("replacing substrings in a non-character object".to_string()).into());
+    }
+    if !matches!(heap.object(operands[3]), Some(RObject::String(_))) || vector_length(heap, operands[3]).unwrap_or(0) == 0 {
+        return Err(EvalError::Condition("invalid value".to_string()).into());
+    }
+    let starts = numerics_of(heap, operands[1]).map_err(RSignal::from)?;
+    let stops = if operands[2] != ValueId::NIL {
+        numerics_of(heap, operands[2]).map_err(RSignal::from)?
+    } else {
+        vec![i32::MAX as f64]
+    };
+    if starts.is_empty() || stops.is_empty() {
+        return Err(EvalError::Condition("invalid substring arguments".to_string()).into());
+    }
+    let texts = string_vec(heap, interner, x);
+    let values = string_vec(heap, interner, operands[3]);
+    let value_ids: Vec<r_core::intern::InternedStr> = match heap.object(operands[3]) {
+        Some(RObject::String(ids)) => ids.clone(),
+        _ => Vec::new(),
+    };
+    let na_str = interner.intern_string("\0NA");
+    let mut out = Vec::with_capacity(texts.len());
+    for (i, text) in texts.iter().enumerate() {
+        let start = starts[i % starts.len()];
+        let stop = stops[i % stops.len()];
+        let value = values[i % values.len()].clone();
+        if text == "\0NA" || value == "\0NA" || start.is_nan() || stop.is_nan() {
+            out.push(na_str);
+            continue;
+        }
+        let byte_mode = value_ids
+            .get(i % values.len())
+            .map(|id| interner.enc_mark(*id) == r_core::intern::EncMark::Bytes)
+            .unwrap_or(false);
+        if byte_mode {
+            // Bytes-encoded replacement is rare in the pinned corpus; use
+            // the same positional overwrite discipline over raw bytes.
+            let mut bytes = text.as_bytes().to_vec();
+            let vbytes = value.as_bytes();
+            let lo = (start as isize).max(1) as usize;
+            if lo <= bytes.len() {
+                let width = (stop as isize - lo as isize + 1).max(0) as usize;
+                let nrepl = width.min(vbytes.len());
+                for j in 0..nrepl.min(bytes.len() - lo + 1) {
+                    bytes[lo - 1 + j] = vbytes[j];
+                }
+            }
+            out.push(interner.intern_bytes_marked(&bytes, r_core::intern::EncMark::Bytes));
+            continue;
+        }
+        let mut chars: Vec<char> = text.chars().collect();
+        let vchars: Vec<char> = value.chars().collect();
+        let lo = (start as isize).max(1) as usize;
+        if lo <= chars.len() {
+            let width = (stop as isize - lo as isize + 1).max(0) as usize;
+            let nrepl = width.min(vchars.len());
+            for j in 0..nrepl.min(chars.len() - lo + 1) {
+                chars[lo - 1 + j] = vchars[j];
+            }
+        }
+        out.push(interner.intern_string(&chars.into_iter().collect::<String>()));
+    }
+    let mut result = heap.alloc(RObject::String(out));
+    // GNU's shallow attribute copy — names and other attributes ride the
+    // replacement result exactly as the extraction primitive arranges.
+    let source_chain = heap.get(x).map(|slot| slot.attrib).unwrap_or(ValueId::NIL);
+    let mut entries = Vec::new();
+    let mut cursor = source_chain;
+    for _ in 0..10_000 {
+        if cursor == ValueId::NIL { break; }
+        match heap.object(cursor) {
+            Some(RObject::Pairlist { car, cdr, tag }) => {
+                if let Some(RObject::Symbol { name, .. }) = heap.object(*tag) {
+                    entries.push((interner.symbol_name(*name).to_string(), *car));
+                }
+                cursor = *cdr;
+            }
+            _ => break,
+        }
+    }
+    for (name, value) in entries {
+        result = copy_with_attrib(heap, interner, result, &name, value).map_err(RSignal::from)?;
+    }
+    Ok(result)
 }
 
 /// GNU's asBool2 scalar coercion exactly as the internal arguments use it:
