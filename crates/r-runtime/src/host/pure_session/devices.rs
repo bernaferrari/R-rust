@@ -1,0 +1,233 @@
+//! Device-boundary evaluation, host-surface capture, file-device
+//! reconciliation, and session teardown flushing.
+
+use r_core::graphics::state::{
+    DeviceKind, HostDeviceSuspension, reconcile_file_device, suspend_file_device,
+};
+
+use super::rendering::render_scene_to_png;
+use super::types::PureSession;
+
+impl PureSession {
+    /// The runtime identity surface the facade's runtime_info exposes:
+    /// whether evaluation is live, the library search roots and the
+    /// scratch directory. The pure world carries no library roots yet —
+    /// the packages arc owns that surface.
+    /// Install the device raster geometry exactly as an embedder's
+    /// surface resize does — the layout cascade and the scene both
+    /// recompute against the new page.
+    pub fn set_device_size(&mut self, width: f64, height: f64) {
+        self.session.heap.graphics.set_device_size(width, height);
+    }
+
+    /// The frame's display list as engine-encoded bytes — the
+    /// backend-neutral scene embedders replay or diff. Serialization
+    /// is the engine's own wire format exactly as the old world's
+    /// renderplot snapshots.
+    pub fn scene_snapshot(&self) -> Vec<u8> {
+        self.session
+            .heap
+            .graphics
+            .scene()
+            .encode()
+            .unwrap_or_default()
+    }
+
+    /// Evaluate once, returning captured console output and a PNG only
+    /// when the evaluation issued at least one drawing operation — the
+    /// facade's interactive contract exactly. The canvas resize matches
+    /// the embedder's surface exactly as a device replacement does;
+    /// rasterization replays the recorded scene through the Vello CPU
+    /// renderer, no GPU anywhere in the chain.
+    pub fn eval_interactive(
+        &mut self,
+        code: &str,
+        width: u32,
+        height: u32,
+    ) -> Result<super::facade::InteractiveOutput, super::facade::RSessionError> {
+        if width < 32 || height < 32 {
+            return Err(super::facade::RSessionError::RenderError(
+                "plot width and height must be at least 32 pixels".to_string(),
+            ));
+        }
+        if u64::from(width) * u64::from(height) > 16_777_216 {
+            return Err(super::facade::RSessionError::RenderError(
+                "plot exceeds 16M-pixel limit".to_string(),
+            ));
+        }
+        let suspended = suspend_file_device(&mut self.session.heap);
+        self.session
+            .heap
+            .graphics
+            .set_device_size(f64::from(width), f64::from(height));
+        self.session.heap.graphics.clear_scene();
+        let before = self.session.heap.graphics.scene().operations().len();
+        let full = self.session.eval_full(code);
+        let scene = self.session.heap.graphics.host_surface_scene();
+        let drew = scene.operations().len() > before;
+        let png = if drew {
+            render_scene_to_png(scene)
+        } else {
+            None
+        };
+        // The suspended file device is reconciled before the result
+        // returns exactly as the old world's event dispatch revalidated
+        // the device after every callback — the embedder's surface
+        // replacement must not strand the user's open device.
+        reconcile_host_file_device(&mut self.session.heap, suspended);
+        // The facade's interactive contract exactly: evaluation that
+        // errors after producing output or drawing answers the
+        // error-with-output shape, never a silent fold — graphics may
+        // have progressed before the error and the embedder is owed
+        // both halves. Clean output rides stdout; the error line itself
+        // belongs to the message, not the transcript.
+        match full.error {
+            Some(message) => Err(super::facade::RSessionError::EvalErrorWithOutput {
+                message,
+                output: full.stdout,
+                png,
+            }),
+            None => Ok(super::facade::InteractiveOutput {
+                output: full.output,
+                png,
+            }),
+        }
+    }
+
+    // Render ordinary R evaluation into owned PNG bytes — the facade's
+    // `render_with_dimensions` contract exactly: evaluation errors
+    // propagate, and a plot-less evaluation still renders — the device
+    // finish hands back the blank canvas exactly as the facade's
+    // renderer does, since blank is what R drew.
+    #[cfg(feature = "renderplot-device")]
+    pub fn render_with_dimensions(
+        &mut self,
+        code: &str,
+        width: u32,
+        height: u32,
+    ) -> Result<Vec<u8>, super::facade::RSessionError> {
+        if width < 32 || height < 32 {
+            return Err(super::facade::RSessionError::RenderError(
+                "plot width and height must be at least 32 pixels".to_string(),
+            ));
+        }
+        if u64::from(width) * u64::from(height) > 16_777_216 {
+            return Err(super::facade::RSessionError::RenderError(
+                "plot exceeds 16M-pixel limit".to_string(),
+            ));
+        }
+        let suspended = suspend_file_device(&mut self.session.heap);
+        self.session
+            .heap
+            .graphics
+            .set_device_size(f64::from(width), f64::from(height));
+        self.session.heap.graphics.clear_scene();
+        let full = self.session.eval_full(code);
+        // Rasterize before reconciliation exactly as the render contract
+        // owns the live scene until the result is produced; the error
+        // path carries the same obligation, so the outcome is computed
+        // first and the device restored before either return.
+        let outcome = match full.error {
+            Some(message) => Err(super::facade::RSessionError::EvalError(message)),
+            None => render_scene_to_png(self.session.heap.graphics.host_surface_scene()).ok_or_else(|| {
+                super::facade::RSessionError::RenderError("scene rasterization failed".to_string())
+            }),
+        };
+        reconcile_host_file_device(&mut self.session.heap, suspended);
+        outcome
+    }
+
+    /// Capture an owned graphics scene after evaluation — the facade's
+    /// `record_scene` contract. The scene is plain data (`Scene` is
+    /// `Clone`), so the snapshot carries no interpreter borrow and the
+    /// embedder may close the session before a GPU renders it.
+    pub fn record_scene(
+        &mut self,
+        code: &str,
+        width: u32,
+        height: u32,
+    ) -> Result<r_graphics_engine::Scene, String> {
+        if width < 32 || height < 32 {
+            return Err("plot width and height must be at least 32 pixels".to_string());
+        }
+        if u64::from(width) * u64::from(height) > 16_777_216 {
+            return Err("plot exceeds 16M-pixel limit".to_string());
+        }
+        let suspended = suspend_file_device(&mut self.session.heap);
+        self.session
+            .heap
+            .graphics
+            .set_device_size(f64::from(width), f64::from(height));
+        self.session.heap.graphics.clear_scene();
+        let before = self.session.heap.graphics.scene().operations().len();
+        let evaluated = self.eval_output(code);
+        let scene = self.session.heap.graphics.host_surface_scene();
+        let outcome = match evaluated {
+            Err(error) => Err(error),
+            Ok(_) if scene.operations().len() > before => Ok(scene.clone()),
+            Ok(_) => Err("evaluation drew no plot".to_string()),
+        };
+        reconcile_host_file_device(&mut self.session.heap, suspended);
+        outcome
+    }
+
+    /// How many pages the device has begun — embedders detect page
+    /// turns across evals since the resetting display list cannot.
+    pub fn page_count(&self) -> u64 {
+        u64::from(self.session.heap.graphics.page_count())
+    }
+
+    /// Session teardown exactly as GNU's: an open file device is closed
+    /// with its pending output flushed at the device's own geometry —
+    /// the plot the user opened a device for must not die silently with
+    /// the session.
+    pub fn close(&mut self) {
+        let suspended = suspend_file_device(&mut self.session.heap);
+        if let Some(device) = suspended.file_device() {
+            // Teardown has no error channel exactly as process exit does
+            // not: the close contract is to make the same best-effort
+            // close-then-write attempt dev.off() would have made.
+            let _ = flush_file_device(
+                &mut self.session.heap,
+                device.file(),
+                device.kind(),
+                device.scene(),
+            );
+        }
+    }
+}
+
+/// Reconcile one finished host-surface evaluation. When the evaluation
+/// opened a newer file device, the runtime's single active-device slot
+/// belongs to that newer device; the displaced suspended device is closed
+/// by flushing its untouched pending output at its original geometry.
+fn reconcile_host_file_device(heap: &mut r_core::heap::Heap, suspended: HostDeviceSuspension) {
+    if let Some(device) = reconcile_file_device(heap, suspended) {
+        let _ = flush_file_device(heap, device.file(), device.kind(), device.scene());
+    }
+}
+
+/// Serialize and write a file device's pending page exactly as dev.off's
+/// close-then-write path does. The renderer is host-side because r-core
+/// owns device state while the optional Vello raster backend belongs to
+/// the runtime feature chain.
+fn flush_file_device(
+    heap: &mut r_core::heap::Heap,
+    file: &str,
+    kind: DeviceKind,
+    scene: &r_graphics_engine::Scene,
+) -> Result<(), String> {
+    let bytes = match kind {
+        DeviceKind::Svg => r_graphics_engine::scene_to_svg(scene).into_bytes(),
+        DeviceKind::Png => render_scene_to_png(scene)
+            .ok_or_else(|| "png rasterization failed".to_string())?,
+        DeviceKind::Pdf => {
+            let mut bytes = Vec::new();
+            r_graphics_engine::write_pdf(std::slice::from_ref(scene), &mut bytes)
+                .map_err(|_| "pdf serialization failed".to_string())?;
+            bytes
+        }
+    };
+    r_core::vfile::write_file(heap, file, &bytes)
+        .map_err(|_| "cannot open device file".to_string())
+}

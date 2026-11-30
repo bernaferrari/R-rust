@@ -1,0 +1,160 @@
+//! Retained-value and opaque typed-handle ownership across host evaluations.
+
+use super::super::value_snapshot::snapshot_value;
+use super::super::values::RValue;
+use super::types::{PureSession, PureValueHandle};
+
+impl PureSession {
+    /// Evaluate code and retain the result as a host-held handle — the
+    /// facade's define_retained exactly: the value stays live across
+    /// collections until the embedder releases it.
+    pub fn define_retained(&mut self, code: &str) -> Result<u64, String> {
+        let full = self.session.eval_full(code);
+        match (full.error, full.value) {
+            (Some(message), _) => Err(message),
+            (None, Some(value)) => {
+                let token = self.session.heap.retained_roots.register(value);
+                Ok(token.to_bits())
+            }
+            (None, None) => Err("evaluation produced no value".to_string()),
+        }
+    }
+
+    /// Snapshot a retained value — the FFI boundary's read exactly.
+    pub fn retained_snapshot(&self, handle: u64) -> Result<RValue, String> {
+        let token = crate::value::roots::RootToken::from_bits(handle);
+        match self.session.heap.retained_roots.get(token) {
+            Some(value) => Ok(snapshot_value(
+                &self.session.heap,
+                &self.session.interner,
+                value,
+            )),
+            None => Err("stale or unknown retained handle".to_string()),
+        }
+    }
+
+    /// Whether the handle still references a live retained value.
+    pub fn validate_retained(&self, handle: u64) -> bool {
+        let token = crate::value::roots::RootToken::from_bits(handle);
+        self.session.heap.retained_roots.get(token).is_some()
+    }
+
+    /// Replace a retained value with a fresh evaluation — the embedder's
+    /// update path exactly as the facade's set_retained contract.
+    pub fn set_retained(&mut self, handle: u64, code: &str) -> Result<(), String> {
+        if !self.validate_retained(handle) {
+            return Err("stale or unknown retained handle".to_string());
+        }
+        let token = crate::value::roots::RootToken::from_bits(handle);
+        self.session.heap.retained_roots.release(token);
+        let full = self.session.eval_full(code);
+        match (full.error, full.value) {
+            (Some(message), _) => Err(message),
+            (None, Some(value)) => {
+                self.session.heap.retained_roots.register(value);
+                Ok(())
+            }
+            (None, None) => Err("evaluation produced no value".to_string()),
+        }
+    }
+
+    /// Release a retained value — releasing twice is a harmless no-op
+    /// exactly as the root table's generation discipline pins.
+    pub fn remove_retained(&mut self, handle: u64) {
+        let token = crate::value::roots::RootToken::from_bits(handle);
+        self.session.heap.retained_roots.release(token);
+    }
+
+    /// Evaluate `expr` and retain the result under a private host root,
+    /// answering the opaque handle exactly as the facade's define_handle
+    /// contracts. The value stays live across garbage collections until
+    /// remove_handle releases it; R bindings never observe the root.
+    pub fn define_handle(&mut self, expr: &str) -> Result<PureValueHandle, String> {
+        let value = self
+            .session
+            .eval_value(expr)
+            .map_err(|e| format!("{e}"))?;
+        let token = self.session.heap.retained_roots.register(value);
+        Ok(PureValueHandle {
+            session_id: self.session_id,
+            token_bits: token.to_bits(),
+        })
+    }
+
+    fn validate_handle(&self, handle: &PureValueHandle) -> Result<crate::value::roots::RootToken, String> {
+        if handle.session_id != self.session_id {
+            return Err(format!(
+                "value handle belongs to session {}, used on session {}",
+                handle.session_id, self.session_id
+            ));
+        }
+        let token = crate::value::roots::RootToken::from_bits(handle.token_bits);
+        if self.session.heap.retained_roots.get(token).is_none() {
+            return Err("value handle refers to a released or stale slot".to_string());
+        }
+        Ok(token)
+    }
+
+    /// Materialize an owned typed snapshot of the handle's value. Reading
+    /// never evaluates R code exactly as the facade's read contract —
+    /// and because the snapshot is owned outright, no borrow guard
+    /// constrains the session afterward.
+    pub fn read_handle(&mut self, handle: &PureValueHandle) -> Result<RValue, String> {
+        let token = self.validate_handle(handle)?;
+        let value = self.session.heap.retained_roots.get(token).expect("validated");
+        Ok(snapshot_value(&self.session.heap, &self.session.interner, value))
+    }
+
+    /// Replace the slot's value with the result of evaluating `expr` in
+    /// the global environment. On error the slot keeps its previous
+    /// value exactly as the facade's write contract; the handle itself
+    /// survives the write.
+    pub fn set_handle(&mut self, handle: &PureValueHandle, expr: &str) -> Result<(), String> {
+        let token = self.validate_handle(handle)?;
+        let value = self
+            .session
+            .eval_value(expr)
+            .map_err(|e| format!("{e}"))?;
+        self.session.heap.retained_roots.replace(token, value);
+        Ok(())
+    }
+
+    /// Evaluate `expr` with the slot's current value bound to `.` in a
+    /// fresh private child frame of the global environment — the facade's
+    /// update semantics exactly. Its successful result replaces the
+    /// root; failed evaluation keeps the previous slot.
+    pub fn update_handle(&mut self, handle: &PureValueHandle, expr: &str) -> Result<(), String> {
+        let token = self.validate_handle(handle)?;
+        let current = self.session.heap.retained_roots.get(token).expect("validated");
+        let global_env = self.session.global_env;
+        let heap = &mut self.session.heap;
+        let interner = &mut self.session.interner;
+        let child = crate::value::env::new_environment(heap, global_env);
+        let dot = interner.intern_symbol(".");
+        crate::value::env::define(heap, child, dot, current).map_err(|e| format!("{e:?}"))?;
+        let expressions = crate::value::parser::parse_native_expressions(expr, heap, interner)
+            .map_err(|e| format!("{e}"))?;
+        // The parsed batch roots exactly as the session drivers arrange —
+        // a mid-loop collection inside the first expression must not free
+        // the not-yet-evaluated tail this Rust loop alone still holds.
+        let parsed_roots = heap.eval_roots.frame();
+        for expression in &expressions {
+            parsed_roots.protect(*expression);
+        }
+        let mut last = crate::value::id::ValueId::NIL;
+        for expression in &expressions {
+            last = crate::value::eval::eval(heap, interner, *expression, child).map_err(|e| format!("{e:?}"))?;
+        }
+        self.session.heap.retained_roots.replace(token, last);
+        Ok(())
+    }
+
+    /// Release the private owning root and invalidate the handle exactly
+    /// as the facade's removal contract — later reads, writes and
+    /// removals through the same handle fail validation.
+    pub fn remove_handle(&mut self, handle: &PureValueHandle) -> Result<(), String> {
+        let token = self.validate_handle(handle)?;
+        self.session.heap.retained_roots.release(token);
+        Ok(())
+    }
+}
