@@ -11,6 +11,9 @@
 //! corpus.
 
 use crate::value::session::Session;
+use r_core::graphics::state::{
+    DeviceKind, HostDeviceSuspension, reconcile_file_device, suspend_file_device,
+};
 
 use super::value_snapshot::snapshot_value;
 use super::values::RResult;
@@ -422,6 +425,7 @@ impl PureSession {
                 "plot exceeds 16M-pixel limit".to_string(),
             ));
         }
+        let suspended = suspend_file_device(&mut self.session.heap);
         self.session
             .heap
             .graphics
@@ -429,13 +433,18 @@ impl PureSession {
         self.session.heap.graphics.clear_scene();
         let before = self.session.heap.graphics.scene().operations().len();
         let full = self.session.eval_full(code);
-        let scene = self.session.heap.graphics.scene();
+        let scene = self.session.heap.graphics.host_surface_scene();
         let drew = scene.operations().len() > before;
         let png = if drew {
             render_scene_to_png(scene)
         } else {
             None
         };
+        // The suspended file device is reconciled before the result
+        // returns exactly as the old world's event dispatch revalidated
+        // the device after every callback — the embedder's surface
+        // replacement must not strand the user's open device.
+        reconcile_host_file_device(&mut self.session.heap, suspended);
         // The facade's interactive contract exactly: evaluation that
         // errors after producing output or drawing answers the
         // error-with-output shape, never a silent fold — graphics may
@@ -477,18 +486,25 @@ impl PureSession {
                 "plot exceeds 16M-pixel limit".to_string(),
             ));
         }
+        let suspended = suspend_file_device(&mut self.session.heap);
         self.session
             .heap
             .graphics
             .set_device_size(f64::from(width), f64::from(height));
         self.session.heap.graphics.clear_scene();
         let full = self.session.eval_full(code);
-        if let Some(message) = full.error {
-            return Err(super::facade::RSessionError::EvalError(message));
-        }
-        render_scene_to_png(self.session.heap.graphics.scene()).ok_or_else(|| {
-            super::facade::RSessionError::RenderError("scene rasterization failed".to_string())
-        })
+        // Rasterize before reconciliation exactly as the render contract
+        // owns the live scene until the result is produced; the error
+        // path carries the same obligation, so the outcome is computed
+        // first and the device restored before either return.
+        let outcome = match full.error {
+            Some(message) => Err(super::facade::RSessionError::EvalError(message)),
+            None => render_scene_to_png(self.session.heap.graphics.host_surface_scene()).ok_or_else(|| {
+                super::facade::RSessionError::RenderError("scene rasterization failed".to_string())
+            }),
+        };
+        reconcile_host_file_device(&mut self.session.heap, suspended);
+        outcome
     }
 
     /// Capture an owned graphics scene after evaluation — the facade's
@@ -507,19 +523,22 @@ impl PureSession {
         if u64::from(width) * u64::from(height) > 16_777_216 {
             return Err("plot exceeds 16M-pixel limit".to_string());
         }
+        let suspended = suspend_file_device(&mut self.session.heap);
         self.session
             .heap
             .graphics
             .set_device_size(f64::from(width), f64::from(height));
         self.session.heap.graphics.clear_scene();
         let before = self.session.heap.graphics.scene().operations().len();
-        self.eval_output(code)?;
-        let scene = self.session.heap.graphics.scene();
-        if scene.operations().len() > before {
-            Ok(scene.clone())
-        } else {
-            Err("evaluation drew no plot".to_string())
-        }
+        let evaluated = self.eval_output(code);
+        let scene = self.session.heap.graphics.host_surface_scene();
+        let outcome = match evaluated {
+            Err(error) => Err(error),
+            Ok(_) if scene.operations().len() > before => Ok(scene.clone()),
+            Ok(_) => Err("evaluation drew no plot".to_string()),
+        };
+        reconcile_host_file_device(&mut self.session.heap, suspended);
+        outcome
     }
 
     /// How many pages the device has begun — embedders detect page
@@ -801,7 +820,24 @@ impl PureSession {
         super::packages::installed_packages_from_library_paths(&self.runtime_paths.library_paths())
     }
 
-    pub fn close(&mut self) {}
+    /// Session teardown exactly as GNU's: an open file device is closed
+    /// with its pending output flushed at the device's own geometry —
+    /// the plot the user opened a device for must not die silently with
+    /// the session.
+    pub fn close(&mut self) {
+        let suspended = suspend_file_device(&mut self.session.heap);
+        if let Some(device) = suspended.file_device() {
+            // Teardown has no error channel exactly as process exit does
+            // not: the close contract is to make the same best-effort
+            // close-then-write attempt dev.off() would have made.
+            let _ = flush_file_device(
+                &mut self.session.heap,
+                device.file(),
+                device.kind(),
+                device.scene(),
+            );
+        }
+    }
 
     /// Evaluate `expr` and retain the result under a private host root,
     /// answering the opaque handle exactly as the facade's define_handle
@@ -944,6 +980,40 @@ fn baked_package_info(package: &str) -> Option<super::packages::RPackageInfo> {
     })
 }
 
+/// Reconcile one finished host-surface evaluation. When the evaluation
+/// opened a newer file device, the runtime's single active-device slot
+/// belongs to that newer device; the displaced suspended device is closed
+/// by flushing its untouched pending output at its original geometry.
+fn reconcile_host_file_device(heap: &mut r_core::heap::Heap, suspended: HostDeviceSuspension) {
+    if let Some(device) = reconcile_file_device(heap, suspended) {
+        let _ = flush_file_device(heap, device.file(), device.kind(), device.scene());
+    }
+}
+
+/// Serialize and write a file device's pending page exactly as dev.off's
+/// close-then-write path does. The renderer is host-side because r-core
+/// owns device state while the optional Vello raster backend belongs to
+/// the runtime feature chain.
+fn flush_file_device(
+    heap: &mut r_core::heap::Heap,
+    file: &str,
+    kind: DeviceKind,
+    scene: &r_graphics_engine::Scene,
+) -> Result<(), String> {
+    let bytes = match kind {
+        DeviceKind::Svg => r_graphics_engine::scene_to_svg(scene).into_bytes(),
+        DeviceKind::Png => render_scene_to_png(scene)
+            .ok_or_else(|| "png rasterization failed".to_string())?,
+        DeviceKind::Pdf => {
+            let mut bytes = Vec::new();
+            r_graphics_engine::write_pdf(std::slice::from_ref(scene), &mut bytes)
+                .map_err(|_| "pdf serialization failed".to_string())?;
+            bytes
+        }
+    };
+    r_core::vfile::write_file(heap, file, &bytes)
+        .map_err(|_| "cannot open device file".to_string())
+}
 
 // Rasterize one recorded scene through the Vello CPU renderer exactly
 /// as the device file path does — the host-facing and file-facing
@@ -2152,6 +2222,140 @@ cat(grconvertX(0:1, "user", "device"), grconvertY(0:1, "user", "device"), "\n")
             session.render_with_dimensions("stop('boom')", 200, 150).is_err(),
             "evaluation errors must propagate"
         );
+    }
+
+    #[cfg(feature = "renderplot-device")]
+    fn png_dimensions(png: &[u8]) -> (u32, u32) {
+        assert_eq!(&png[1..4], b"PNG", "not a png stream");
+        (
+            u32::from_be_bytes([png[16], png[17], png[18], png[19]]),
+            u32::from_be_bytes([png[20], png[21], png[22], png[23]]),
+        )
+    }
+
+    #[test]
+    #[cfg(feature = "renderplot-device")]
+    fn file_device_survives_host_render_at_own_geometry() {
+        let mut session = PureSession::new();
+        session.enable_browser_files();
+        session
+            .eval_output("png('leak.png'); plot(1:3)")
+            .expect("open png device and draw");
+
+        let host = session
+            .render_with_dimensions("plot(4:6)", 320, 240)
+            .expect("host render");
+        assert_eq!(png_dimensions(&host), (320, 240));
+        session.eval_output("dev.off()").expect("close file device");
+
+        let file = session.export_file("leak.png").expect("file device output");
+        assert_eq!(
+            png_dimensions(&file),
+            (480, 480),
+            "host rendering must not rewrite the open file device's geometry"
+        );
+    }
+
+    #[test]
+    #[cfg(feature = "renderplot-device")]
+    fn device_switch_mid_render_keeps_host_geometry() {
+        let mut session = PureSession::new();
+        session.enable_browser_files();
+
+        let host = session
+            .render_with_dimensions("png('switch.png'); plot(1:3)", 320, 240)
+            .expect("host render");
+        assert_eq!(png_dimensions(&host), (320, 240));
+        session.eval_output("dev.off()").expect("close switched-to device");
+
+        let file = session.export_file("switch.png").expect("file device output");
+        assert_eq!(png_dimensions(&file), (480, 480));
+    }
+
+    #[test]
+    fn file_device_survives_record_scene_at_own_geometry() {
+        let mut session = PureSession::new();
+        session.enable_browser_files();
+        session
+            .eval_output("svg('record-leak.svg'); plot(1:3)")
+            .expect("open svg device and draw");
+
+        let scene = session
+            .record_scene("plot(4:6)", 320, 240)
+            .expect("host scene");
+        assert_eq!(scene.dimensions(), (320, 240));
+        session.eval_output("dev.off()").expect("close file device");
+
+        let svg = String::from_utf8(
+            session
+                .export_file("record-leak.svg")
+                .expect("file device output"),
+        )
+        .expect("svg is utf-8");
+        assert!(
+            svg.contains("width=\"504\" height=\"504\""),
+            "file device geometry must survive scene recording: {svg}"
+        );
+    }
+
+    #[test]
+    fn dev_off_inside_record_scene_returns_to_host_surface() {
+        let mut session = PureSession::new();
+        session.enable_browser_files();
+
+        let scene = session
+            .record_scene(
+                "svg('roundtrip.svg'); plot(1:3); dev.off(); plot(4:6)",
+                320,
+                240,
+            )
+            .expect("post-close plot returns to the host surface");
+
+        assert_eq!(scene.dimensions(), (320, 240));
+        assert!(
+            scene.operations().len() > 1,
+            "the post-close plot must be recorded on the host scene"
+        );
+        assert!(
+            session.export_file("roundtrip.svg").is_ok(),
+            "dev.off must still flush the switched-to file device"
+        );
+    }
+
+    #[test]
+    fn close_flushes_pending_svg_device_output() {
+        let mut session = PureSession::new();
+        session.enable_browser_files();
+        session
+            .eval_output("svg('close.svg'); plot(1:3)")
+            .expect("open svg device and draw");
+
+        session.close();
+
+        let svg = String::from_utf8(
+            session
+                .export_file("close.svg")
+                .expect("session close flushes pending svg output"),
+        )
+        .expect("svg is utf-8");
+        assert!(svg.contains("<svg"), "{svg}");
+        assert!(svg.contains("</svg>"), "{svg}");
+    }
+
+    #[test]
+    fn close_flushes_pending_pdf_device_output() {
+        let mut session = PureSession::new();
+        session.enable_browser_files();
+        session
+            .eval_output("pdf('close.pdf'); plot(1:3)")
+            .expect("open pdf device and draw");
+
+        session.close();
+
+        let pdf = session
+            .export_file("close.pdf")
+            .expect("session close flushes pending pdf output");
+        assert!(pdf.starts_with(b"%PDF-"), "not a pdf stream: {pdf:?}");
     }
 
     #[test]

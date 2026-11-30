@@ -10,71 +10,7 @@ use r_core::intern::SymbolInterner;
 use r_core::object::RObject;
 use r_core::prim::{eval_matched_args, reals_of_value, string_operand};
 
-/// Serialize the scene to SVG — paths become path elements, text
-/// anchored at position, clears as the background rect. Device
-/// coordinates are y-down in SVG exactly as the scene records them.
-pub fn scene_to_svg(scene: &r_graphics_engine::Scene) -> String {
-    use r_graphics_engine::{DrawOperation, PathCommand};
-    let (w, h) = scene.dimensions();
-    let mut out = format!(
-        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{}\" height=\"{}\" viewBox=\"0 0 {} {}\">\n",
-        w, h, w, h
-    );
-    let color_hex = |c: &r_graphics_engine::Color| format!("#{:02X}{:02X}{:02X}", c.r, c.g, c.b);
-    for op in scene.operations() {
-        match op {
-            DrawOperation::Clear(c) => {
-                out.push_str(&format!(
-                    "<rect x=\"0\" y=\"0\" width=\"{}\" height=\"{}\" fill=\"{}\"/>\n",
-                    w, h, color_hex(c)
-                ));
-            }
-            DrawOperation::Path(path) => {
-                let mut d = String::new();
-                for cmd in &path.commands {
-                    match cmd {
-                        PathCommand::MoveTo(x, y) => d.push_str(&format!("M {:.2} {:.2} ", x, y)),
-                        PathCommand::LineTo(x, y) => d.push_str(&format!("L {:.2} {:.2} ", x, y)),
-                        PathCommand::QuadTo(cx, cy, x, y) => d.push_str(&format!("Q {:.2} {:.2} {:.2} {:.2} ", cx, cy, x, y)),
-                        PathCommand::CubicTo(c1x, c1y, c2x, c2y, x, y) => d.push_str(&format!(
-                            "C {:.2} {:.2} {:.2} {:.2} {:.2} {:.2} ", c1x, c1y, c2x, c2y, x, y
-                        )),
-                        PathCommand::ArcTo { x, y, .. } => d.push_str(&format!("L {:.2} {:.2} ", x, y)),
-                        PathCommand::Close => d.push('Z'),
-                    }
-                }
-                let fill = if path.fill.a == 0 { "none".to_string() } else { color_hex(&path.fill) };
-                let dash = path.stroke.dash_pattern.as_ref().map(|dash| {
-                    let intervals = dash
-                        .intervals
-                        .iter()
-                        .map(|interval| format!("{:.2}", interval))
-                        .collect::<Vec<_>>()
-                        .join(",");
-                    format!(" stroke-dasharray=\"{}\" stroke-dashoffset=\"{:.2}\"", intervals, dash.offset)
-                }).unwrap_or_default();
-                out.push_str(&format!(
-                    "<path d=\"{}\" fill=\"{}\" stroke=\"{}\" stroke-width=\"{:.2}\"{}/>\n",
-                    d.trim(),
-                    fill,
-                    color_hex(&path.stroke.color),
-                    path.stroke.width,
-                    dash
-                ));
-            }
-            DrawOperation::Text { text, position, .. } => {
-                let escaped = text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
-                out.push_str(&format!(
-                    "<text x=\"{:.2}\" y=\"{:.2}\" font-size=\"12\" fill=\"black\">{}</text>\n",
-                    position.x, position.y, escaped
-                ));
-            }
-            _ => {}
-        }
-    }
-    out.push_str("</svg>\n");
-    out
-}
+pub use r_graphics_engine::scene_to_svg;
 
 /// Rasterize one recorded scene into PNG bytes — the Vello CPU renderer
 /// replays operations exactly as the facade's headless pipeline does,
@@ -110,9 +46,12 @@ pub fn svg_primitive(
     };
     let width_in = slots[1].and_then(|v| reals_of_value(heap, v).ok()).and_then(|r| r.first().copied()).unwrap_or(7.0);
     let height_in = slots[2].and_then(|v| reals_of_value(heap, v).ok()).and_then(|r| r.first().copied()).unwrap_or(7.0);
-    heap.graphics.set_device_size(width_in * 72.0, height_in * 72.0);
-    heap.graphics.device_file = Some(filename);
-    heap.graphics.device_kind = r_core::graphics::state::DeviceKind::Svg;
+    heap.graphics.open_file_device(
+        filename,
+        width_in * 72.0,
+        height_in * 72.0,
+        r_core::graphics::state::DeviceKind::Svg,
+    );
     heap.visible = false;
     Ok(ValueId::NIL)
 }
@@ -132,9 +71,12 @@ pub fn png_primitive(
         .unwrap_or_else(|| "Rplot%03d.png".to_string());
     let width = slots[1].and_then(|v| reals_of_value(heap, v).ok()).and_then(|r| r.first().copied()).unwrap_or(480.0);
     let height = slots[2].and_then(|v| reals_of_value(heap, v).ok()).and_then(|r| r.first().copied()).unwrap_or(480.0);
-    heap.graphics.set_device_size(width, height);
-    heap.graphics.device_file = Some(filename);
-    heap.graphics.device_kind = r_core::graphics::state::DeviceKind::Png;
+    heap.graphics.open_file_device(
+        filename,
+        width,
+        height,
+        r_core::graphics::state::DeviceKind::Png,
+    );
     heap.visible = false;
     Ok(ValueId::NIL)
 }
@@ -156,9 +98,12 @@ pub fn pdf_primitive(
     // contract pins — the defaults are the 7x7 inch device square.
     let width = slots[1].and_then(|v| reals_of_value(heap, v).ok()).and_then(|r| r.first().copied()).unwrap_or(7.0) * 72.0;
     let height = slots[2].and_then(|v| reals_of_value(heap, v).ok()).and_then(|r| r.first().copied()).unwrap_or(7.0) * 72.0;
-    heap.graphics.set_device_size(width, height);
-    heap.graphics.device_file = Some(filename);
-    heap.graphics.device_kind = r_core::graphics::state::DeviceKind::Pdf;
+    heap.graphics.open_file_device(
+        filename,
+        width,
+        height,
+        r_core::graphics::state::DeviceKind::Pdf,
+    );
     heap.visible = false;
     Ok(ValueId::NIL)
 }
@@ -172,32 +117,38 @@ pub fn dev_off_primitive(
     _caller_env: ValueId,
 ) -> EvalResult {
     if let Some(filename) = heap.graphics.device_file.take() {
-        match heap.graphics.device_kind {
+        let write_result: Result<(), &'static str> = match heap.graphics.device_kind {
             r_core::graphics::state::DeviceKind::Svg => {
-                let svg = scene_to_svg(heap.graphics.scene());
-                if r_core::vfile::write_file(heap, &filename, svg.as_bytes()).is_err() {
-                    return Err(EvalError::TypeError("cannot open device file").into());
-                }
+                let svg = r_graphics_engine::scene_to_svg(heap.graphics.scene());
+                r_core::vfile::write_file(heap, &filename, svg.as_bytes())
+                    .map_err(|_| "cannot open device file")
             }
             r_core::graphics::state::DeviceKind::Png => {
-                let png_bytes = render_scene_png(heap.graphics.scene())
-                    .ok_or(EvalError::TypeError("png rasterization failed"))?;
-                if r_core::vfile::write_file(heap, &filename, &png_bytes).is_err() {
-                    return Err(EvalError::TypeError("cannot open device file").into());
+                match render_scene_png(heap.graphics.scene()) {
+                    Some(png_bytes) => r_core::vfile::write_file(heap, &filename, &png_bytes)
+                        .map_err(|_| "cannot open device file"),
+                    None => Err("png rasterization failed"),
                 }
             }
             r_core::graphics::state::DeviceKind::Pdf => {
                 let scene = heap.graphics.scene().clone();
                 let mut bytes: Vec<u8> = Vec::new();
                 if r_graphics_engine::write_pdf(&[scene], &mut bytes).is_err() {
-                    return Err(EvalError::TypeError("pdf serialization failed").into());
-                }
-                if r_core::vfile::write_file(heap, &filename, &bytes).is_err() {
-                    return Err(EvalError::TypeError("cannot open device file").into());
+                    Err("pdf serialization failed")
+                } else {
+                    r_core::vfile::write_file(heap, &filename, &bytes)
+                        .map_err(|_| "cannot open device file")
                 }
             }
+        };
+        // Device closure is a state transition even when serialization or
+        // the output path fails — exactly as GNU's close-then-report
+        // discipline. During host rendering this also hands the surface
+        // back to the banked embedder device.
+        heap.graphics.finish_file_device_close();
+        if let Err(message) = write_result {
+            return Err(EvalError::TypeError(message).into());
         }
-        heap.graphics.set_device_size(504.0, 504.0);
     }
     heap.visible = false;
     Ok(heap.alloc(RObject::Integer(vec![1])))

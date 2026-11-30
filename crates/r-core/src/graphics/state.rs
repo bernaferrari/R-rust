@@ -4,6 +4,7 @@
 //! the oracle fixtures byte-pin.
 
 use super::layout::{LayoutResult, LayoutState, ParValue, Regions};
+use crate::heap::Heap;
 use std::collections::BTreeMap;
 use r_graphics_engine::{Color, DrawOperation, Scene};
 
@@ -44,6 +45,11 @@ pub struct GraphicsParState {
     /// Pages begun on this device — the clear events the reset display
     /// list itself can no longer distinguish.
     page_count: u32,
+    /// Host-render boundary state. While an embedder-owned surface is
+    /// evaluating, a file device opened by R code banks the host surface
+    /// here so the two devices cannot overwrite each other's geometry or
+    /// pending output.
+    host_boundary: Option<HostBoundaryState>,
 }
 
 /// The file-backed device's output format exactly as GNU's device
@@ -53,6 +59,117 @@ pub enum DeviceKind {
     Svg,
     Png,
     Pdf,
+}
+
+/// Every device-local piece of `GraphicsParState`. Host rendering and file
+/// devices are separate devices in GNU even though this portable runtime
+/// exposes one active device slot at a time; boundary handoffs therefore
+/// move the whole context, never just the pixel dimensions.
+#[derive(Debug, Clone)]
+struct DeviceStateSnapshot {
+    layout: LayoutState,
+    overrides: BTreeMap<String, ParValue>,
+    pending_mfg_before_first_plot: bool,
+    frame_started: bool,
+    device_width: f64,
+    device_height: f64,
+    scene: Scene,
+    device_file: Option<String>,
+    device_kind: DeviceKind,
+    page_count: u32,
+}
+
+/// A file device suspended while an embedder-owned host surface evaluates.
+/// The scene, geometry, layout cascade, page counter and plot-in-progress
+/// flags are all preserved: flushing or restoring the device must behave
+/// as though the host surface never touched it.
+#[derive(Debug)]
+pub struct SuspendedFileDevice {
+    state: DeviceStateSnapshot,
+}
+
+impl SuspendedFileDevice {
+    /// The output path passed to the file-device primitive.
+    pub fn file(&self) -> &str {
+        self.state
+            .device_file
+            .as_deref()
+            .expect("suspended file device always carries its output path")
+    }
+
+    /// The serialization format selected by the device primitive.
+    pub fn kind(&self) -> DeviceKind {
+        self.state.device_kind
+    }
+
+    /// The pending page exactly as recorded at the device's own geometry.
+    pub fn scene(&self) -> &Scene {
+        &self.state.scene
+    }
+
+    fn into_state(self) -> DeviceStateSnapshot {
+        self.state
+    }
+}
+
+/// Token for one host-surface boundary. It is intentionally not `Copy`:
+/// reconciliation must consume the token exactly once, after evaluation and
+/// after the host has read or rasterized its own scene.
+#[derive(Debug)]
+pub struct HostDeviceSuspension {
+    file_device: Option<SuspendedFileDevice>,
+}
+
+impl HostDeviceSuspension {
+    /// The file device displaced by the host surface, when one was open.
+    pub fn file_device(&self) -> Option<&SuspendedFileDevice> {
+        self.file_device.as_ref()
+    }
+}
+
+/// The host surface banked at the moment R code switches to a file device.
+/// Keeping the whole context (not only the scene) lets `dev.off()` return
+/// evaluation to the host surface with its pre-switch par/layout state.
+#[derive(Debug, Default)]
+struct HostBoundaryState {
+    host_device: Option<DeviceStateSnapshot>,
+}
+
+/// Suspend the active file device before crossing into embedder-owned host
+/// rendering. The device is hidden for the duration of that host surface:
+/// drawing in the render evaluation cannot append to its pending page, and
+/// host resizing cannot rewrite its geometry. Reconciliation consumes the
+/// returned token and either restores the device or reports it as superseded.
+pub fn suspend_file_device(heap: &mut Heap) -> HostDeviceSuspension {
+    let file_device = if heap.graphics.device_file.is_some() {
+        let state = heap.graphics.device_state_snapshot();
+        heap.graphics.device_file = None;
+        Some(SuspendedFileDevice { state })
+    } else {
+        None
+    };
+    heap.graphics.host_boundary = Some(HostBoundaryState::default());
+    HostDeviceSuspension { file_device }
+}
+
+/// Restore the device ownership arrangement after host rendering. A file
+/// device opened by the render evaluation is newer than the suspended one
+/// and keeps the runtime's single active-device slot; in that case the
+/// suspended device is returned so the host can close it by flushing its
+/// untouched pending output at its own geometry. Otherwise the suspended
+/// device is restored exactly as it was, and the return value is `None`.
+pub fn reconcile_file_device(
+    heap: &mut Heap,
+    suspension: HostDeviceSuspension,
+) -> Option<SuspendedFileDevice> {
+    heap.graphics.host_boundary = None;
+    let file_device = suspension.file_device?;
+    if heap.graphics.device_file.is_some() {
+        Some(file_device)
+    } else {
+        heap.graphics.restore_device_state(file_device.into_state());
+        None
+    }
 }
 
 /// The validated figure transition exactly as the old world's
@@ -81,6 +198,7 @@ impl GraphicsParState {
             device_file: None,
             device_kind: DeviceKind::Svg,
             page_count: 0,
+            host_boundary: None,
         }
     }
 
@@ -107,6 +225,101 @@ impl GraphicsParState {
     /// scene across evals use the counter to detect page turns.
     pub fn page_count(&self) -> u32 {
         self.page_count
+    }
+
+    /// Capture the complete device-local context. The host-boundary
+    /// bookkeeping is deliberately excluded: it describes a temporary
+    /// ownership handoff, not the device being captured.
+    fn device_state_snapshot(&self) -> DeviceStateSnapshot {
+        DeviceStateSnapshot {
+            layout: self.layout.clone(),
+            overrides: self.overrides.clone(),
+            pending_mfg_before_first_plot: self.pending_mfg_before_first_plot,
+            frame_started: self.frame_started,
+            device_width: self.device_width,
+            device_height: self.device_height,
+            scene: self.scene.clone(),
+            device_file: self.device_file.clone(),
+            device_kind: self.device_kind,
+            page_count: self.page_count,
+        }
+    }
+
+    /// Restore a complete device-local context without recalculating it.
+    /// Recomputing the layout at the nominal size would lose figure state
+    /// (`mfg`, current cell, plot-in-progress and region transforms) that
+    /// GNU preserves on the device itself.
+    fn restore_device_state(&mut self, state: DeviceStateSnapshot) {
+        self.layout = state.layout;
+        self.overrides = state.overrides;
+        self.pending_mfg_before_first_plot = state.pending_mfg_before_first_plot;
+        self.frame_started = state.frame_started;
+        self.device_width = state.device_width;
+        self.device_height = state.device_height;
+        self.scene = state.scene;
+        self.device_file = state.device_file;
+        self.device_kind = state.device_kind;
+        self.page_count = state.page_count;
+    }
+
+    /// Open a file-backed device. Outside a host boundary this is exactly
+    /// the historical single-slot behavior: resize the active state and
+    /// install the output identity. Inside a host boundary the embedder's
+    /// surface is first banked whole, so switching devices mid-render does
+    /// not resize or overwrite the scene the host is contractually rendering.
+    pub fn open_file_device(
+        &mut self,
+        filename: String,
+        width: f64,
+        height: f64,
+        kind: DeviceKind,
+    ) {
+        let should_bank_host = self
+            .host_boundary
+            .as_ref()
+            .is_some_and(|boundary| boundary.host_device.is_none());
+        if should_bank_host {
+            let mut host = self.device_state_snapshot();
+            // The banked context is the embedder surface, never a file
+            // device. Suspension removes a pre-existing file identity before
+            // arming the boundary; clearing it here keeps that invariant
+            // explicit even if a future caller arms the boundary differently.
+            host.device_file = None;
+            if let Some(boundary) = self.host_boundary.as_mut() {
+                boundary.host_device = Some(host);
+            }
+        }
+        self.set_device_size(width, height);
+        self.device_file = Some(filename);
+        self.device_kind = kind;
+    }
+
+    /// Finish the state half of `dev.off()` after the caller has serialized
+    /// the active file device. Closing a file device opened from a host
+    /// surface returns evaluation to that banked surface; outside a host
+    /// boundary the portable null device resets to GNU's 7in square exactly
+    /// as the historical implementation did.
+    pub fn finish_file_device_close(&mut self) {
+        let host = self
+            .host_boundary
+            .as_mut()
+            .and_then(|boundary| boundary.host_device.take());
+        if let Some(host) = host {
+            self.restore_device_state(host);
+        } else {
+            self.set_device_size(504.0, 504.0);
+        }
+    }
+
+    /// The scene owned by the embedder surface while a host boundary is
+    /// active. When R code never switched devices this is simply the active
+    /// scene; after a switch it is the banked pre-switch host scene, still
+    /// at the host-installed geometry.
+    pub fn host_surface_scene(&self) -> &Scene {
+        self.host_boundary
+            .as_ref()
+            .and_then(|boundary| boundary.host_device.as_ref())
+            .map_or(&self.scene, |host| &host.scene)
     }
 
     /// Map user coordinates onto device raster units exactly as GNU's
