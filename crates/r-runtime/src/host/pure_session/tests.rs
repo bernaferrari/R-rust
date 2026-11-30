@@ -395,18 +395,18 @@
     #[test]
     fn opaque_primitive_extent_vetoes_loop_collection() {
         // The coverage contract's other half: loops under a genuinely
-        // opaque primitive's dynamic extent — here tryCatch's, whose
-        // handler-construction temporaries are uninspectable to the tracer
-        // — are NOT transparent safepoints. The veto holds the whole
-        // extent; a later transparent loop of the same shape collects
-        // exactly as usual. lapply once filled this role, but its port is
+        // opaque primitive's dynamic extent — here sqrt's argument
+        // evaluation, whose registry temporaries are uninspectable to the
+        // tracer — are NOT transparent safepoints. The veto holds the
+        // whole extent; a later transparent loop of the same shape collects
+        // exactly as usual. tryCatch once filled this role, but its port is
         // evaluator-transparent now, so the veto characterization moves to
         // an extent that genuinely remains opaque.
         let mut session = PureSession::new();
         session.eval("0");
         let before_opaque = session.session.heap.mid_eval_collection_count();
         let opaque_result = session.eval(
-            "tryCatch({ i <- 0; while (i < 1000) { i <- i + 1; junk <- numeric(2000) }; 2 }, error = function(e) 3)"
+            "sqrt({ i <- 0; while (i < 1000) { i <- i + 1; junk <- numeric(2000) }; 4 })"
         );
         assert!(
             !matches!(opaque_result.typed, RValue::Error(_)),
@@ -416,7 +416,7 @@
         let after_opaque = session.session.heap.mid_eval_collection_count();
         assert_eq!(
             before_opaque, after_opaque,
-            "loops under tryCatch's opaque extent must never collect mid-evaluation"
+            "loops under sqrt's opaque extent must never collect mid-evaluation"
         );
         // The veto latches rather than drops the pressure: the transparent
         // loop still collects, proving pressure accounting survived.
@@ -711,6 +711,244 @@
             "tryCatch(lapply(1:5, function(k) if (k == 3) stop(\"midway\") else k), error = function(e) conditionMessage(e))"
         );
         assert_eq!(result.stdout, "[1] \"midway\"\n", "stdout: {:?}", result.stdout);
+    }
+
+    /// The tryCatch transparency shape: the allocation-heavy while-loop is
+    /// INSIDE the guarded body, never in an outer transparent statement —
+    /// an opaque tryCatch extent vetoes every collection this series counts.
+    fn trycatch_gc_churn(iterations: u32) -> String {
+        format!(
+            "tryCatch({{ i <- 0; while (i < {iterations}) {{ i <- i + 1; junk <- numeric(100) }}; 2 }}, error = function(e) 3)"
+        )
+    }
+
+    /// The eval transparency shape: the loop itself is the eval'd
+    /// expression. A while-loop merely CALLING eval once per iteration
+    /// would be structurally vacuous here — its iteration boundary sits
+    /// outside eval's extent and collects whether eval is transparent or
+    /// not — so the scaling dimension lives inside quote's payload.
+    fn eval_gc_churn(iterations: u32) -> String {
+        format!(
+            "eval(quote({{ i <- 0; while (i < {iterations}) {{ i <- i + 1; junk <- numeric(100) }}; 2 }}))"
+        )
+    }
+
+    /// The strict 25k/50k/100k plateau protocol shared by the body-
+    /// transparency proofs: exact peaks, monotonically scaling mid-
+    /// evaluation collections, and a fresh session per size so bootstrap
+    /// occupancy cannot smear the series.
+    fn assert_extent_peak_plateaus(label: &str, shape: impl Fn(u32) -> String) {
+        let mut peaks_live = Vec::new();
+        let mut peaks_payload = Vec::new();
+        let mut mid_collections = Vec::new();
+        for size in [25_000u32, 50_000, 100_000] {
+            let mut session = PureSession::new();
+            session.eval("0");
+            session.session.heap.reset_peak_live_count();
+            session.session.heap.reset_peak_payload_bytes();
+            let mid_before = session.session.heap.mid_eval_collection_count();
+            let result = session.eval(&shape(size));
+            assert!(
+                !matches!(result.typed, RValue::Error(_)),
+                "{label} size {size} typed: {:?}",
+                result.typed
+            );
+            peaks_live.push(session.session.heap.peak_live_count());
+            peaks_payload.push(session.session.heap.peak_payload_bytes());
+            mid_collections.push(session.session.heap.mid_eval_collection_count() - mid_before);
+        }
+        eprintln!(
+            "{label} occupancy series: peaks_live={peaks_live:?} peaks_payload={peaks_payload:?} mid_collections={mid_collections:?}"
+        );
+        assert!(
+            mid_collections.iter().all(|count| *count > 0),
+            "{label}: every size must collect inside the transparent extent: {mid_collections:?}"
+        );
+        assert!(
+            mid_collections[1] > mid_collections[0] && mid_collections[2] > mid_collections[1],
+            "{label}: mid-extent collections scale with iterations: {mid_collections:?}"
+        );
+        assert_eq!(
+            peaks_live[0], peaks_live[1],
+            "{label}: live-node peak must plateau exactly: 25k={} 50k={}",
+            peaks_live[0], peaks_live[1]
+        );
+        assert_eq!(
+            peaks_live[1], peaks_live[2],
+            "{label}: live-node peak must plateau exactly: 50k={} 100k={}",
+            peaks_live[1], peaks_live[2]
+        );
+        assert_eq!(
+            peaks_payload[0], peaks_payload[1],
+            "{label}: payload-byte peak must plateau exactly: 25k={} 50k={}",
+            peaks_payload[0], peaks_payload[1]
+        );
+        assert_eq!(
+            peaks_payload[1], peaks_payload[2],
+            "{label}: payload-byte peak must plateau exactly: 50k={} 100k={}",
+            peaks_payload[1], peaks_payload[2]
+        );
+    }
+
+    #[test]
+    fn trycatch_body_loop_allocation_peak_plateaus() {
+        assert_extent_peak_plateaus("trycatch-body", trycatch_gc_churn);
+    }
+
+    #[test]
+    fn eval_expression_loop_allocation_peak_plateaus() {
+        assert_extent_peak_plateaus("eval-expression", eval_gc_churn);
+    }
+
+    #[test]
+    fn with_calling_handlers_body_loop_collects_mid_evaluation() {
+        // Registration itself is not the proof — the allocation-heavy loop
+        // is the first operand's own evaluation, inside the dynamic extent
+        // the opaque implementation used to veto wholesale.
+        let mut session = PureSession::new();
+        session.eval("0");
+        let mid_before = session.session.heap.mid_eval_collection_count();
+        let result = session.eval(&format!(
+            "withCallingHandlers({{ {}; 2 }}, warning = function(w) 3)",
+            gc_churn(1000)
+        ));
+        assert!(
+            !matches!(result.typed, RValue::Error(_)),
+            "typed: {:?}",
+            result.typed
+        );
+        assert_eq!(result.value, 2.0, "typed: {:?}", result.typed);
+        assert!(
+            session.session.heap.mid_eval_collection_count() > mid_before,
+            "withCallingHandlers body loops must collect mid-evaluation"
+        );
+    }
+
+    #[test]
+    fn with_restarts_body_loop_collects_mid_evaluation() {
+        let mut session = PureSession::new();
+        session.eval("0");
+        let mid_before = session.session.heap.mid_eval_collection_count();
+        let result = session.eval(&format!(
+            "withRestarts({{ {}; 2 }}, escape = function(x) x)",
+            gc_churn(1000)
+        ));
+        assert!(
+            !matches!(result.typed, RValue::Error(_)),
+            "typed: {:?}",
+            result.typed
+        );
+        assert_eq!(result.value, 2.0, "typed: {:?}", result.typed);
+        assert!(
+            session.session.heap.mid_eval_collection_count() > mid_before,
+            "withRestarts body loops must collect mid-evaluation"
+        );
+    }
+
+    #[test]
+    fn trycatch_error_handler_body_collects_and_preserves_condition() {
+        // The handler application is user evaluation inside tryCatch's
+        // extent too: the condition object must survive the handler body's
+        // own collections and still answer byte-identically afterwards.
+        let mut session = PureSession::new();
+        session.eval("0");
+        let mid_before = session.session.heap.mid_eval_collection_count();
+        let result = session.eval(&format!(
+            "tryCatch(stop(\"boom\"), error = function(e) {{ {}; conditionMessage(e) }})",
+            gc_churn(600)
+        ));
+        assert_eq!(result.stdout, "[1] \"boom\"\n", "stdout: {:?}", result.stdout);
+        assert!(
+            session.session.heap.mid_eval_collection_count() > mid_before,
+            "tryCatch handler-body loops must collect mid-evaluation"
+        );
+    }
+
+    #[test]
+    fn trycatch_condition_survives_handler_expression_collection() {
+        // The condition object is constructed before the handler EXPRESSION
+        // evaluates. That expression here is itself an allocation-heavy
+        // loop yielding the handler closure, so a missing scoped root would
+        // sweep the condition before application.
+        let mut session = PureSession::new();
+        session.eval("0");
+        let mid_before = session.session.heap.mid_eval_collection_count();
+        let result = session.eval(&format!(
+            "tryCatch(stop(\"boom\"), error = {{ {}; function(e) conditionMessage(e) }})",
+            gc_churn(600)
+        ));
+        assert_eq!(result.stdout, "[1] \"boom\"\n", "stdout: {:?}", result.stdout);
+        assert!(
+            session.session.heap.mid_eval_collection_count() > mid_before,
+            "handler-expression loops must collect mid-evaluation for this survival proof"
+        );
+    }
+
+    #[test]
+    fn restart_handler_body_collects_and_preserves_invocation_payload() {
+        // The restart frame pops before its handler applies. The invocation
+        // argument and popped handler therefore ride only the transparent
+        // form's scoped frame across collections inside the handler body.
+        let mut session = PureSession::new();
+        session.eval("0");
+        let mid_before = session.session.heap.mid_eval_collection_count();
+        let result = session.eval(&format!(
+            "withRestarts(invokeRestart(\"escape\", 30), escape = function(x) {{ {}; x + 1 }})",
+            gc_churn(600)
+        ));
+        assert!(
+            !matches!(result.typed, RValue::Error(_)),
+            "typed: {:?}",
+            result.typed
+        );
+        assert_eq!(result.value, 31.0, "typed: {:?}", result.typed);
+        assert!(
+            session.session.heap.mid_eval_collection_count() > mid_before,
+            "restart handler-body loops must collect mid-evaluation"
+        );
+    }
+
+    #[test]
+    fn eval_data_mask_survives_evaluated_loop_collections() {
+        // A list envir materializes a fresh data-mask frame that no user
+        // environment references. It must stay rooted while the eval'd
+        // loop collects, then still supply the binding afterwards.
+        let mut session = PureSession::new();
+        session.eval("0");
+        let mid_before = session.session.heap.mid_eval_collection_count();
+        let result = session.eval(&format!(
+            "eval(quote({{ {}; x + incr }}), list(x = 30, incr = 12))",
+            gc_churn(600)
+        ));
+        assert!(
+            !matches!(result.typed, RValue::Error(_)),
+            "typed: {:?}",
+            result.typed
+        );
+        assert_eq!(result.value, 42.0, "typed: {:?}", result.typed);
+        assert!(
+            session.session.heap.mid_eval_collection_count() > mid_before,
+            "eval'd loops in a data mask must collect mid-evaluation"
+        );
+    }
+
+    #[test]
+    fn condition_eval_root_stack_empties_at_statement_boundary() {
+        // Every transparent condition/eval extent frame is scoped: normal,
+        // handled-error, restart-invocation, and unhandled-error paths all
+        // close LIFO before the statement boundary.
+        let mut session = PureSession::new();
+        session.eval("tryCatch(stop(\"boom\"), error = function(e) 1)");
+        session.eval("withRestarts(invokeRestart(\"escape\", 1), escape = function(x) x)");
+        session.eval("withCallingHandlers(1, warning = function(w) w)");
+        session.eval("eval(quote(1))");
+        session.eval("substitute(x + y, list(x = 1))");
+        session.eval("stop(\"unhandled\")");
+        assert_eq!(
+            session.session.heap.eval_roots.frame_depth(),
+            0,
+            "condition/eval transparent frames must close by the statement boundary"
+        );
     }
 
     #[test]
