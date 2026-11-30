@@ -1,4 +1,5 @@
-use r_runtime::host::{RSession, RValue};
+use r_runtime::host::RValue;
+use r_runtime::host::pure_session::PureSession;
 use std::{hint::black_box, time::Instant};
 fn main() {
     let iterations = std::env::var("RMATH_BENCH_ITERS")
@@ -19,7 +20,7 @@ fn main() {
         ("math_rnorm", "rnorm(1)"),
         ("unif_rand", "runif(1)"),
     ] {
-        let mut session = RSession::new();
+        let mut session = PureSession::new();
         let start = Instant::now();
         for _ in 0..iterations {
             let result = session.eval(black_box(code));

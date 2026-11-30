@@ -1,4 +1,4 @@
-//! Portable acceptance tests for the FMA-affected kernels.
+//! Portable acceptance tests for the FMA-affected numerical paths.
 //!
 //! These check NUMERICAL PROPERTIES (monotonicity, round-trip identities,
 //! orthogonality, convergence invariants), never decimal strings, so they
@@ -9,11 +9,20 @@
 //!
 //! Exact-oracle reproduction (bit-identical iterates, fn-evaluation counts)
 //! is a separate, narrower contract owned by the conformance corpus and the
-//! in-module golden tests (e.g. optim.rs `bfgs_restarts_...`); it is NOT
-//! re-asserted here.
+//! in-module golden tests; it is NOT re-asserted here.
+//!
+//! Surface notes: the beta kernels remain direct Rust entry points in
+//! `r-math` and are exercised in place. The optimization and QR kernels
+//! retired their raw-pointer FFI layer with the `appl` module; their living
+//! equivalents are the R-level `optim(method = "BFGS")`, `qr()` and `lm()`
+//! surfaces, so those contracts are exercised through `PureSession` exactly
+//! as the embedders drive them. The retired kernel-only contracts that have
+//! no living equivalent — vmmin's maxit=0 evaluation-count freeze and
+//! dqrsl's in-place qty aliasing — are intentionally not re-asserted: they
+//! pinned the deleted FFI plumbing, not numerical behavior.
 
-use r_runtime::appl::linpack_qr::{dqrdc2, dqrsl};
-use r_runtime::appl::optim::{OptimFn, OptimGr, vmmin};
+use r_runtime::embed::PureSession;
+use r_runtime::host::RValue;
 use r_runtime::nmath::dist::beta::{dbeta_inner, pbeta_inner, qbeta_inner};
 
 // ===========================================================================
@@ -231,350 +240,221 @@ fn dbeta_is_the_derivative_of_pbeta() {
 }
 
 // ===========================================================================
-// optim BFGS (vmmin): convergence code, decrease, gradient norm, optimum
+// R-level scalar extraction helpers — the contracts below read numeric
+// scalars back out of the session and assert tolerances in Rust, keeping
+// the bounds independent of the printing surface.
 // ===========================================================================
 
-unsafe fn rosenbrock(
-    n: std::os::raw::c_int,
-    point: *mut f64,
-    _ex: *mut std::ffi::c_void,
-) -> f64 {
-    let (x, y) = unsafe { (*point, *point.add(1)) };
-    debug_assert_eq!(n, 2);
-    100.0 * (y - x * x).powi(2) + (1.0 - x).powi(2)
-}
-
-unsafe fn rosenbrock_gr(
-    _n: std::os::raw::c_int,
-    point: *mut f64,
-    g: *mut f64,
-    _ex: *mut std::ffi::c_void,
-) {
-    unsafe {
-        let (x, y) = (*point, *point.add(1));
-        *g = -400.0 * x * (y - x * x) - 2.0 * (1.0 - x);
-        *g.add(1) = 200.0 * (y - x * x);
+/// Evaluate `expr` in `session` and extract the scalar as f64, failing with
+/// full context when the expression errors or is not a scalar.
+fn scalar(session: &mut PureSession, expr: &str) -> f64 {
+    let result = session.eval(expr);
+    match result.typed {
+        RValue::Real(Some(value)) => value,
+        RValue::Integer(Some(value)) => f64::from(value),
+        RValue::Logical(Some(value)) => f64::from(value as u8),
+        other => panic!("scalar extraction failed for `{expr}`: {other:?} stderr {:?}", result.stderr),
     }
 }
 
-unsafe fn quadratic(
-    n: std::os::raw::c_int,
-    point: *mut f64,
-    _ex: *mut std::ffi::c_void,
-) -> f64 {
-    debug_assert_eq!(n, 2);
-    let (x, y) = unsafe { (*point, *point.add(1)) };
-    (x - 3.0).powi(2) + 10.0 * (y + 2.0).powi(2)
-}
-
-unsafe fn quadratic_gr(
-    _n: std::os::raw::c_int,
-    point: *mut f64,
-    g: *mut f64,
-    _ex: *mut std::ffi::c_void,
-) {
-    unsafe {
-        let (x, y) = (*point, *point.add(1));
-        *g = 2.0 * (x - 3.0);
-        *g.add(1) = 20.0 * (y + 2.0);
+/// Evaluate a multi-line setup script, failing with context on any error.
+fn setup(session: &mut PureSession, script: &str) {
+    let result = session.eval(script);
+    if let RValue::Error(message) = result.typed {
+        panic!("setup script errored: {message}\nstderr: {:?}", result.stderr);
     }
 }
 
-fn run_vmmin(
-    n: std::os::raw::c_int,
-    start: &mut [f64],
-    f: OptimFn,
-    g: OptimGr,
-    maxit: std::os::raw::c_int,
-) -> (f64, Vec<f64>, i32, i32, i32) {
-    let mask = vec![1i32; n as usize];
-    let (mut fmin, mut fncount, mut grcount, mut fail) = (f64::NAN, 0, 0, -1);
-    // SAFETY: buffers outlive the call and match the declared dimensions;
-    // vmmin touches no other global state on the success path checked here.
-    unsafe {
-        vmmin(
-            n,
-            start.as_mut_ptr(),
-            &mut fmin,
-            f,
-            g,
-            maxit,
-            0,
-            mask.as_ptr(),
-            f64::NEG_INFINITY,
-            1e-8,
-            10,
-            std::ptr::null_mut(),
-            &mut fncount,
-            &mut grcount,
-            &mut fail,
-        );
-    }
-    (fmin, start.to_vec(), fncount, grcount, fail)
-}
+// ===========================================================================
+// optim BFGS (through the R-level surface): convergence code, decrease,
+// gradient norm, optimum — the portable contract vmmin upheld, now driven
+// through `optim(method = "BFGS")` exactly as user code reaches it.
+// ===========================================================================
+
+const ROSENBROCK_SETUP: &str = r#"
+fr <- function(p) 100 * (p[2] - p[1]^2)^2 + (1 - p[1])^2
+grr <- function(p) c(-400 * p[1] * (p[2] - p[1]^2) - 2 * (1 - p[1]), 200 * (p[2] - p[1]^2))
+rb <- optim(c(-1.2, 1), fr, grr, method = "BFGS")
+"#;
 
 #[test]
 fn bfgs_rosenbrock_satisfies_portable_convergence_contract() {
-    // SAFETY: two initialized coordinates are supplied for n=2.
-    let f0 = unsafe { rosenbrock(2, [-1.2, 1.0].as_mut_ptr(), std::ptr::null_mut()) };
-    let mut start = [-1.2f64, 1.0];
-    let (fmin, point, _fn, _gr, fail) = run_vmmin(2, &mut start, rosenbrock, rosenbrock_gr, 200);
+    let mut session = PureSession::new();
+    setup(&mut session, ROSENBROCK_SETUP);
 
-    // Convergence code: 0 = success (both fused and unfused line searches
-    // converge here; only the evaluation count differs between them).
-    assert_eq!(fail, 0, "vmmin reported failure on Rosenbrock");
-    // Objective decrease from the (finite) start.
-    assert!(fmin < f0, "no decrease: f0={f0} fmin={fmin}");
+    // Convergence code: 0 = success, exactly as the C vmmin reported it.
+    assert_eq!(scalar(&mut session, "rb$convergence"), 0.0, "BFGS reported failure on Rosenbrock");
+    // Objective decrease from the (finite) start: rosenbrock(-1.2, 1) = 24.2.
+    let fmin = scalar(&mut session, "rb$value");
+    assert!(fmin < 24.2, "no decrease: f0=24.2 fmin={fmin}");
     // Statistical tolerance on the optimum (1,1) — the analytic minimum.
-    assert!(
-        point.iter().all(|c| (c - 1.0).abs() < 1e-4),
-        "optimum: {point:?}"
-    );
+    let x_err = scalar(&mut session, "abs(rb$par[1] - 1)");
+    let y_err = scalar(&mut session, "abs(rb$par[2] - 1)");
+    assert!(x_err < 1e-4, "optimum x error: {x_err}");
+    assert!(y_err < 1e-4, "optimum y error: {y_err}");
     assert!(fmin < 1e-10, "objective at optimum: {fmin}");
     // Gradient norm bound at the returned point, computed independently.
-    let mut grad = [0.0f64; 2];
-    let mut point = point;
-    // SAFETY: two coordinates and two writable gradient slots are supplied.
-    unsafe {
-        rosenbrock_gr(
-            2,
-            point.as_mut_ptr(),
-            grad.as_mut_ptr(),
-            std::ptr::null_mut(),
-        )
-    };
-    let gnorm = (grad[0] * grad[0] + grad[1] * grad[1]).sqrt();
+    let gnorm = scalar(&mut session, "sqrt(sum(grr(rb$par)^2))");
     assert!(gnorm < 1e-3, "gradient norm at result: {gnorm}");
 }
 
 #[test]
 fn bfgs_quadratic_recovers_the_exact_minimum() {
-    let mut start = [0.0f64, 0.0];
-    let (fmin, point, _fn, _gr, fail) = run_vmmin(2, &mut start, quadratic, quadratic_gr, 100);
-    assert_eq!(fail, 0);
-    assert!((point[0] - 3.0).abs() < 1e-8, "x: {point:?}");
-    assert!((point[1] + 2.0).abs() < 1e-8, "y: {point:?}");
+    let mut session = PureSession::new();
+    setup(
+        &mut session,
+        r#"
+qf <- function(p) (p[1] - 3)^2 + 10 * (p[2] + 2)^2
+qg <- function(p) c(2 * (p[1] - 3), 20 * (p[2] + 2))
+qb <- optim(c(0, 0), qf, qg, method = "BFGS")
+"#,
+    );
+
+    assert_eq!(scalar(&mut session, "qb$convergence"), 0.0);
+    let x_err = scalar(&mut session, "abs(qb$par[1] - 3)");
+    let y_err = scalar(&mut session, "abs(qb$par[2] + 2)");
+    assert!(x_err < 1e-8, "x error: {x_err}");
+    assert!(y_err < 1e-8, "y error: {y_err}");
+    let fmin = scalar(&mut session, "qb$value");
     assert!(fmin < 1e-16, "fmin: {fmin}");
 }
 
-#[test]
-fn bfgs_maxit_zero_reports_the_starting_value_without_iterating() {
-    let mut start = [-1.2f64, 1.0];
-    let (fmin, point, fncount, grcount, fail) =
-        run_vmmin(2, &mut start, rosenbrock, rosenbrock_gr, 0);
-    assert_eq!((fail, fncount, grcount), (0, 0, 0));
-    assert_eq!(point, vec![-1.2, 1.0]);
-    assert!((fmin - 24.2).abs() < 1e-12); // rosenbrock(-1.2, 1), up to rounding
-}
-
 // ===========================================================================
-// lm QR (dqrdc2/dqrsl): rank recovery, residual orthogonality, fitted values
+// lm/qr (through the R-level surface): rank recovery, factorization
+// structure, residual orthogonality, fitted values — the portable contract
+// the LINPACK dqrdc2/dqrsl pair upheld, now driven through `qr()` and
+// `lm()` exactly as user code reaches them.
 // ===========================================================================
 
-/// Fits y on X (column-major, ldx = n) by the LINPACK pivoted QR path lm
-/// uses, returning (rank, unpivoted coefficients, residuals, fitted).
-fn qr_fit(
-    x_orig: &[f64],
-    n: usize,
-    p: usize,
-    tol: f64,
-    y: &[f64],
-) -> (usize, Vec<f64>, Vec<f64>, Vec<f64>) {
-    let mut x = x_orig.to_vec();
-    let mut jpvt: Vec<i32> = (1..=p as i32).collect();
-    let mut qraux = vec![0.0f64; p];
-    let mut work = vec![0.0f64; 2 * p];
-    let mut k = 0i32;
-    // SAFETY: all buffers are fully initialized and match the declared
-    // leading dimension n.
-    unsafe {
-        dqrdc2(
-            x.as_mut_ptr(),
-            n as i32,
-            n as i32,
-            p as i32,
-            tol,
-            &mut k,
-            qraux.as_mut_ptr(),
-            jpvt.as_mut_ptr(),
-            work.as_mut_ptr(),
-        );
-        let kk = k as usize;
-        let mut b = vec![0.0f64; kk.max(1)];
-        let mut rsd = vec![0.0f64; n];
-        let mut xb = vec![0.0f64; n];
-        let mut qty = vec![0.0f64; n];
-        let mut qy = vec![0.0f64; n];
-        let mut info = 0i32;
-        dqrsl(
-            x.as_mut_ptr(),
-            n as i32,
-            n as i32,
-            k,
-            qraux.as_ptr(),
-            y.as_ptr(),
-            qy.as_mut_ptr(),
-            qty.as_mut_ptr(),
-            b.as_mut_ptr(),
-            rsd.as_mut_ptr(),
-            xb.as_mut_ptr(),
-            11111,
-            &mut info,
-        );
-        assert_eq!(info, 0, "dqrsl info: {info}");
-        let mut beta = vec![f64::NAN; p];
-        for j in 0..kk {
-            beta[(jpvt[j] - 1) as usize] = b[j];
-        }
-        (kk, beta, rsd, xb)
-    }
-}
-
-#[test]
-fn lm_qr_accepts_in_place_qty_and_omitted_outputs() {
-    let mut x = [2.0, 0.0];
-    let qraux = [0.0];
-    let mut qty = [6.0, 7.0];
-    let in_place = qty.as_mut_ptr();
-    let mut coefficient = 0.0;
-    let mut info = -1;
-    // SAFETY: The input and selected output buffers match the documented
-    // dimensions. The kernel explicitly supports using y as qty.
-    unsafe {
-        dqrsl(
-            x.as_mut_ptr(),
-            2,
-            2,
-            1,
-            qraux.as_ptr(),
-            in_place.cast_const(),
-            std::ptr::null_mut(),
-            in_place,
-            &mut coefficient,
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
-            100,
-            &mut info,
-        );
-    }
-    assert_eq!(info, 0);
-    assert_eq!(coefficient, 3.0);
-    assert_eq!(qty, [6.0, 7.0]);
-}
+/// The deterministic noise-free design shared by the QR contract tests:
+/// a ramp x1, an independent modular-permutation column x2, and linear
+/// combinations of them — no RNG anywhere, so the contract pins only the
+/// decomposition arithmetic.
+const DESIGN_SETUP: &str = r#"
+n <- 40L
+x1 <- (0:(n - 1)) / n - 0.5
+x2 <- ((0:(n - 1)) * 7 + 3) %% n / n - 0.4
+ones <- rep(1, n)
+"#;
 
 #[test]
 fn lm_qr_recovers_rank_on_known_rank_problems() {
-    let n = 12usize;
-    // Full-rank design: x1 ramp, x2 independent, x3 = noise-free mixture
-    // column that is still independent of (x1, x2).
-    let x1: Vec<f64> = (0..n).map(|i| i as f64 / (n as f64 - 1.0) - 0.5).collect();
-    let x2: Vec<f64> = (0..n)
-        .map(|i| ((i * 7 + 3) % n) as f64 / n as f64 - 0.4)
-        .collect();
-    let x3: Vec<f64> = x1
-        .iter()
-        .zip(&x2)
-        .map(|(a, b)| a * 0.3 - b * 1.1 + 0.05)
-        .collect();
-    let mut x_full = Vec::with_capacity(3 * n);
-    for col in [&x1, &x2, &x3] {
-        x_full.extend_from_slice(col);
-    }
-    let y: Vec<f64> = (0..n)
-        .map(|i| 1.5 * x1[i] - 2.0 * x2[i] + 3.0 * x3[i] + 0.1)
-        .collect();
-    let (k, _, _, _) = qr_fit(&x_full, n, 3, 1e-7, &y);
-    assert_eq!(k, 3, "full-rank design misranked");
+    let mut session = PureSession::new();
+    setup(&mut session, DESIGN_SETUP);
+    // Full-rank design: x3 is an independent mixture of (x1, x2) — still
+    // algebraically independent of them.
+    setup(
+        &mut session,
+        r#"
+x3 <- x1 * 0.3 - x2 * 1.1 + 0.05
+xfull <- cbind(x1, x2, x3)
+"#,
+    );
+    assert_eq!(
+        scalar(&mut session, "qr(xfull)$rank"),
+        3.0,
+        "full-rank design misranked"
+    );
 
     // Exactly collinear third column: rank must drop to 2.
-    let x3_dep: Vec<f64> = x1.iter().zip(&x2).map(|(a, b)| a + 2.0 * b).collect();
-    let mut x_dep = Vec::with_capacity(3 * n);
-    for col in [&x1, &x2, &x3_dep] {
-        x_dep.extend_from_slice(col);
-    }
-    let y_dep: Vec<f64> = (0..n).map(|i| x1[i] - x2[i]).collect();
-    let (k2, _, _, _) = qr_fit(&x_dep, n, 3, 1e-7, &y_dep);
-    assert_eq!(k2, 2, "collinear design misranked");
+    setup(
+        &mut session,
+        r#"
+x3dep <- x1 + 2 * x2
+xdep <- cbind(x1, x2, x3dep)
+"#,
+    );
+    assert_eq!(
+        scalar(&mut session, "qr(xdep)$rank"),
+        2.0,
+        "collinear design misranked"
+    );
+}
+
+#[test]
+fn qr_factorization_is_structured_and_reconstructs_the_input() {
+    let mut session = PureSession::new();
+    setup(&mut session, DESIGN_SETUP);
+    setup(
+        &mut session,
+        r#"
+x <- cbind(ones, x1, x2)
+qrx <- qr(x)
+qq <- qr.Q(qrx)
+rr <- qr.R(qrx)
+"#,
+    );
+
+    // Q is orthonormal: t(Q) %*% Q == I to rounding level.
+    let qtq_err = scalar(&mut session, "max(abs(t(qq) %*% qq - diag(3)))");
+    assert!(qtq_err <= 1e-12, "Q orthonormality broken: {qtq_err}");
+    // R is upper triangular: nothing below the diagonal.
+    let sub_tri = scalar(&mut session, "max(abs(rr[2, 1]), abs(rr[3, 1]), abs(rr[3, 2]))");
+    assert!(sub_tri <= 1e-14, "R not upper triangular: {sub_tri}");
+    // Q %*% R reproduces the input columns in pivot order — the
+    // decomposition contract the reflector lattice exists to satisfy.
+    let recon_err = scalar(&mut session, "max(abs(qq %*% rr - x[, qrx$pivot]))");
+    assert!(recon_err <= 1e-12, "QR reconstruction error: {recon_err}");
 }
 
 #[test]
 fn lm_qr_residuals_are_orthogonal_to_the_column_space() {
-    // Noisy regression: residual must be orthogonal to all columns of X,
-    // relatively bounded — the invariant ddot/daxpy contraction must not
-    // disturb (a fused or unfused dot product both give X'y inexact only at
-    // rounding level; orthogonality itself is enforced by the reflections).
-    let n = 40usize;
-    let mut x = Vec::with_capacity(3 * n);
-    // deterministic pseudo-random design (LCG), fixed for reproducibility
-    let mut seed = 12345u64;
-    let mut lcg = || {
-        seed = seed
-            .wrapping_mul(6364136223846793005)
-            .wrapping_add(1442695040888963407);
-        ((seed >> 33) as f64 / (u32::MAX >> 1) as f64) - 1.0
-    };
-    let x1: Vec<f64> = (0..n).map(|_| lcg()).collect();
-    let x2: Vec<f64> = (0..n).map(|_| lcg() * 3.0).collect();
-    let ones: Vec<f64> = vec![1.0; n];
-    for col in [&ones, &x1, &x2] {
-        x.extend_from_slice(col);
-    }
-    let beta_true = [2.0, -1.5, 0.75];
-    let y: Vec<f64> = (0..n)
-        .map(|i| beta_true[0] + beta_true[1] * x1[i] + beta_true[2] * x2[i] + 0.3 * lcg())
-        .collect();
+    let mut session = PureSession::new();
+    setup(&mut session, DESIGN_SETUP);
+    // Out-of-span signal: the quadratic and interaction terms are not in
+    // the column space of (1, x1, x2), so the residual is nonzero and the
+    // orthogonality check has teeth — the invariant the reflector
+    // arithmetic must not disturb at above-rounding level.
+    setup(
+        &mut session,
+        r#"
+y <- 2.0 - 1.5 * x1 + 0.75 * x2 + 0.3 * x1^2 + 0.2 * x1 * x2
+fit <- lm(y ~ x1 + x2)
+r <- resid(fit)
+xb <- fitted(fit)
+"#,
+    );
 
-    let (k, beta, rsd, xb) = qr_fit(&x, n, 3, 1e-7, &y);
-    assert_eq!(k, 3);
-
-    // ||X' r||_inf relative to the scale of the computation.
-    for (j, col) in [&ones, &x1, &x2].iter().enumerate() {
-        let xtr: f64 = (0..n).map(|i| col[i] * rsd[i]).sum();
-        let col_norm: f64 = (0..n).map(|i| col[i] * col[i]).sum::<f64>().sqrt();
-        let rsd_norm: f64 = (0..n).map(|i| rsd[i] * rsd[i]).sum::<f64>().sqrt();
+    // Residuals must be nonzero (else orthogonality is vacuous) but
+    // orthogonal to every column of the design at rounding level relative
+    // to the scale of the computation.
+    let r_scale = scalar(&mut session, "sqrt(sum(r^2))");
+    assert!(r_scale > 1e-6, "residuals vacuously zero: {r_scale}");
+    for (col, expr) in [("ones", "abs(sum(r))"), ("x1", "abs(sum(r * x1))"), ("x2", "abs(sum(r * x2))")] {
+        let xtr = scalar(&mut session, expr);
         assert!(
-            xtr.abs() <= 1e-10 * col_norm * rsd_norm * (n as f64),
-            "orthogonality broken: column {j} X'r={xtr}"
+            xtr <= 1e-10 * r_scale * 40.0,
+            "orthogonality broken: column {col} X'r={xtr} scale {r_scale}"
         );
     }
     // Fitted values decompose y exactly: xb + rsd == y.
-    for i in 0..n {
-        assert!(
-            (xb[i] + rsd[i] - y[i]).abs() <= 1e-12 * y[i].abs().max(1.0),
-            "y decomposition: i={i} xb={:?} rsd={:?}",
-            xb[i],
-            rsd[i]
-        );
-    }
-    // Coefficients within statistical tolerance of the truth (noise sd 0.3
-    // on n=40 gives standard errors well below 0.05 for this design).
-    for (got, want) in beta.iter().zip(&beta_true) {
-        assert!(
-            (got - want).abs() < 0.15,
-            "coefficient estimate: got {got}, want {want}"
-        );
-    }
+    let decomp = scalar(&mut session, "max(abs(xb + r - y))");
+    assert!(
+        decomp <= 1e-12,
+        "y decomposition broken: {decomp}"
+    );
 }
 
 #[test]
 fn lm_qr_exact_system_has_machine_level_residual() {
-    // Consistent system: y lies exactly in the column space, so the residual
-    // is pure rounding — bounded relative to ||y||, not a statistical bound.
-    let n = 20usize;
-    let x1: Vec<f64> = (1..=n).map(|i| i as f64).collect();
-    let x2: Vec<f64> = x1.iter().map(|v| v * 0.5 + 1.0).collect();
-    let mut x = Vec::with_capacity(2 * n);
-    x.extend_from_slice(&x1);
-    x.extend_from_slice(&x2);
-    let y: Vec<f64> = (0..n).map(|i| 3.0 * x1[i] - 1.0 * x2[i]).collect();
-    let (k, beta, rsd, _) = qr_fit(&x, n, 2, 1e-7, &y);
-    assert_eq!(k, 2);
-    assert!((beta[0] - 3.0).abs() < 1e-10, "beta1: {beta:?}");
-    assert!((beta[1] + 1.0).abs() < 1e-10, "beta2: {beta:?}");
-    let y_norm: f64 = y.iter().map(|v| v * v).sum::<f64>().sqrt();
-    let r_norm: f64 = rsd.iter().map(|v| v * v).sum::<f64>().sqrt();
+    let mut session = PureSession::new();
+    setup(&mut session, DESIGN_SETUP);
+    // Consistent system: y lies exactly in the column space, so the
+    // coefficients recover the truth and the residual is pure rounding —
+    // bounded relative to ||y||, not a statistical bound.
+    setup(
+        &mut session,
+        r#"
+y <- 2.0 - 1.5 * x1 + 0.75 * x2
+fit <- lm(y ~ x1 + x2)
+"#,
+    );
+
+    let coef_err = scalar(&mut session, "max(abs(coef(fit) - c(2.0, -1.5, 0.75)))");
+    assert!(coef_err <= 1e-10, "coefficient recovery: {coef_err}");
+    let rel_resid = scalar(&mut session, "sqrt(sum(resid(fit)^2)) / sqrt(sum(y^2))");
     assert!(
-        r_norm <= 1e-12 * y_norm,
-        "consistent system residual: {r_norm} vs ||y|| {y_norm}"
+        rel_resid <= 1e-12,
+        "consistent system residual relative to ||y||: {rel_resid}"
     );
 }

@@ -26,40 +26,9 @@ r-math = { path = "../r-math" }
 r-core = { path = "../r-core" }
 r-base = { path = "../r-base" }
 web-time = "1"
-# Keep math in portable Rust, including when another dependency enables arch.
-# Decimal parsing still requires the correctly rounded software FMA.
-libm = { version = "0.2.16", default-features = false, features = ["force-soft-floats"] }
-num = "0.4"
-hashbrown.workspace = true
-allocator-api2 = "0.2"
-flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
-bzip2 = "0.6"
-lzma-rust2 = { version = "0.21", default-features = false, features = ["std", "xz", "encoder"] }
-md-5 = "0.11"
-sha2 = "0.11"
-getrandom = { version = "0.4", features = ["wasm_js"] }
-fancy-regex = "0.19"
-serde = { version = "1.0", features = ["derive"] }
-serde_json = "1.0"
-
-# Pure Rust linear algebra backend. Keep default features off so wasm builds
-# do not pull faer's rayon/spindle parallel backend, which depends on
-# native-style atomic waits.
-faer = { version = "0.24", default-features = false, features = ["std", "linalg"] }
 
 r-graphics-engine = { path = "../r-graphics-engine" }
 r-device-android-headless = { path = "../r-device-android-headless", optional = true }
-regex-syntax = "0.8.11"
-
-[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
-js-sys = "0.3"
-
-[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-# libc is native-only: the portable engine surface (types, printf, heap,
-# env, time, string/mem, stdio) is libc-free; the remaining libc users
-# (including process control and sockets) are cfg-gated off wasm32.
-libc = "0.2"
-
 
 [build-dependencies]
 flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }

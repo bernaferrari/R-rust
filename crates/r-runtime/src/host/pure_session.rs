@@ -1344,9 +1344,17 @@ mod tests {
     #[test]
     fn node_cap_limits_allocation() {
         let mut session = PureSession::new();
+        // The baseline measures after a priming evaluation exactly as the
+        // occupancy test pins: the bootstrap's parse artifacts collect at
+        // the first capped boundary, so an unprimed baseline overstates
+        // true occupancy by thousands of collectible nodes — a ceiling set
+        // just past it would never trip.
+        session.eval("0");
         let baseline = session.arena_stats().active_nodes as usize;
         // The ceiling just past bootstraps occupancy admits small
-        // evaluation; tight loops allocating fresh objects exceed it.
+        // evaluation; tight loops allocating fresh objects exceed it since
+        // collection never runs mid-expression — uncollected garbage is
+        // live until the boundary exactly as the admission poll counts it.
         session.set_node_cap(Some(baseline + 50));
         session.eval("1 + 1");
         let result = session.eval("for (i in 1:1000) x <- list(i, i, i)");
