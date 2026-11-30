@@ -13,8 +13,6 @@ use crate::constants::*;
 use crate::diagnostics::{General, Text};
 use crate::error::*;
 use crate::special::bessel_j::{bessel_j_ex_with_warnings, bessel_j_with_warnings};
-#[cfg(test)]
-use crate::special::bessel_j::bessel_j_ex;
 use crate::special::cospi::{cospi, sinpi};
 use core::fmt::Write;
 use libm::*;
@@ -633,43 +631,26 @@ pub fn bessel_y_positive_status(
 #[cfg(test)]
 mod shared_warning_tests {
     use super::*;
-    use std::cell::RefCell;
-    thread_local! {
-        static WARNINGS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
-    }
-    fn record(message: &str) {
-        WARNINGS.with(|warnings| warnings.borrow_mut().push(message.to_owned()));
-        let mut other = [0.0];
-        assert_eq!(bessel_j_ex(0.0, 0.0, &mut other), 1.0);
-    }
-    struct Reset;
-    impl Drop for Reset {
-        fn drop(&mut self) {
-            crate::error::set_warning_hook(None);
-        }
-    }
+    use crate::error::WarningSink;
+
     #[test]
-    fn shared_y_gnu_warnings_and_independent_reentry() {
-        WARNINGS.with(|warnings| warnings.borrow_mut().clear());
-        crate::error::set_warning_hook(Some(record));
-        let _reset = Reset;
-        assert_eq!(bessel_y(1.0, 500.25), f64::NEG_INFINITY);
-        assert_eq!(bessel_y_ex(1.0, 500.25, &mut [0.0; 501]), f64::NEG_INFINITY);
-        assert!(bessel_y(1.0, 10_000_001.0).is_nan());
-        assert!(bessel_y_ex(1.0, 10_000_001.0, &mut [0.0]).is_nan());
-        assert!(bessel_y(1.0, f64::INFINITY).is_nan());
-        WARNINGS.with(|warnings| {
-            assert_eq!(
-                &*warnings.borrow(),
-                &[
-                    "bessel_y(1,nu=500.25): precision lost in result\n",
-                    "bessel_y(1,nu=500.25): precision lost in result\n",
-                    "besselY(x, nu): nu=1e+07 too large for bessel_y() algorithm",
-                    "besselY(x, nu): nu=1e+07 too large for bessel_y() algorithm",
-                    "besselY(x, nu): nu=inf too large for bessel_y() algorithm",
-                ]
-            )
-        });
+    fn shared_y_gnu_warnings_collect_in_order() {
+        let mut warnings = WarningSink::new();
+        assert_eq!(bessel_y_with_warnings(1.0, 500.25, &mut warnings), f64::NEG_INFINITY);
+        assert_eq!(bessel_y_ex_with_warnings(1.0, 500.25, &mut [0.0; 501], &mut warnings), f64::NEG_INFINITY);
+        assert!(bessel_y_with_warnings(1.0, 10_000_001.0, &mut warnings).is_nan());
+        assert!(bessel_y_ex_with_warnings(1.0, 10_000_001.0, &mut [0.0], &mut warnings).is_nan());
+        assert!(bessel_y_with_warnings(1.0, f64::INFINITY, &mut warnings).is_nan());
+        assert_eq!(
+            warnings.drain(),
+            [
+                "bessel_y(1,nu=500.25): precision lost in result\n",
+                "bessel_y(1,nu=500.25): precision lost in result\n",
+                "besselY(x, nu): nu=1e+07 too large for bessel_y() algorithm",
+                "besselY(x, nu): nu=1e+07 too large for bessel_y() algorithm",
+                "besselY(x, nu): nu=inf too large for bessel_y() algorithm",
+            ]
+        );
     }
 }
 

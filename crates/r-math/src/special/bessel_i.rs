@@ -557,71 +557,43 @@ pub fn bessel_i_positive_status_with_workspace<W: BesselWorkspace + ?Sized>(
 #[cfg(test)]
 mod shared_warning_tests {
     use super::*;
-    use std::cell::RefCell;
-    thread_local! {
-        static WARNINGS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
-    }
-    fn record(message: &str) {
-        WARNINGS.with(|warnings| warnings.borrow_mut().push(message.to_owned()));
-    }
-    fn stop(message: &str) {
-        record(message);
-        panic!("warning promoted to error");
-    }
-    fn reenter(message: &str) {
-        record(message);
-        let mut other = [0.0];
-        assert_eq!(bessel_i_ex(0.0, 0.0, 1.0, &mut other), 1.0);
-    }
-    struct Reset;
-    impl Drop for Reset {
-        fn drop(&mut self) {
-            crate::error::set_warning_hook(None);
-        }
-    }
+    use crate::error::WarningSink;
+
     #[test]
     fn invalid_scaling_preserves_initialized_workspace() {
-        let _reset = Reset;
-        crate::error::set_warning_hook(Some(record));
+        let mut warnings = WarningSink::new();
         let mut work = [42.0];
-        assert_eq!(bessel_i_ex(1.0, 0.0, 3.0, &mut work), 42.0);
+        assert_eq!(bessel_i_ex_with_warnings(1.0, 0.0, 3.0, &mut work, &mut warnings), 42.0);
+        assert_eq!(
+            warnings.drain(),
+            ["bessel_i(1): ncalc (=-1) != nb (=1); alpha=0. Arg. out of range?\n"]
+        );
     }
 
     #[test]
     fn shared_i_reports_gnu_precision_range_and_reflection_warnings() {
-        WARNINGS.with(|warnings| warnings.borrow_mut().clear());
-        crate::error::set_warning_hook(Some(record));
-        let _reset = Reset;
-        assert_eq!(bessel_i(1.0, 500.0, 1.0), 0.0);
-        assert_eq!(bessel_i_ex(1.0, 500.0, 2.0, &mut [0.0; 501]), 0.0);
-        assert_eq!(bessel_i_ex(1.0, 0.0, 3.0, &mut [42.0]), 42.0);
-        let _ = bessel_i_ex(1e-320, -2.25, 1.0, &mut [0.0; 3]);
-        WARNINGS.with(|warnings| assert_eq!(&*warnings.borrow(), &[
+        let mut warnings = WarningSink::new();
+        assert_eq!(bessel_i_with_warnings(1.0, 500.0, 1.0, &mut warnings), 0.0);
+        assert_eq!(bessel_i_ex_with_warnings(1.0, 500.0, 2.0, &mut [0.0; 501], &mut warnings), 0.0);
+        assert_eq!(bessel_i_ex_with_warnings(1.0, 0.0, 3.0, &mut [42.0], &mut warnings), 42.0);
+        let _ = bessel_i_ex_with_warnings(1e-320, -2.25, 1.0, &mut [0.0; 3], &mut warnings);
+        assert_eq!(warnings.drain(), [
             "bessel_i(1,nu=500): precision lost in result\n",
             "bessel_i(1,nu=500): precision lost in result\n",
             "bessel_i(1): ncalc (=-1) != nb (=1); alpha=0. Arg. out of range?\n",
             "bessel_i(9.99989e-321,nu=2.25): precision lost in result\n",
             "bessel_k(9.99989e-321): ncalc (=-1) != nb (=3); alpha=0.25. Arg. out of range?\n",
-        ]));
+        ]);
     }
 
     #[test]
-    fn shared_i_warning_reentry_and_unwind_preserve_workspace() {
-        WARNINGS.with(|warnings| warnings.borrow_mut().clear());
-        let _reset = Reset;
-        crate::error::set_warning_hook(Some(reenter));
+    fn shared_i_explicit_sink_preserves_workspace_across_calls() {
+        let mut warnings = WarningSink::new();
         let mut work = [0.0; 501];
-        assert_eq!(bessel_i_ex(1.0, 500.0, 1.0, &mut work), 0.0);
-        WARNINGS.with(|warnings| assert_eq!(warnings.borrow().len(), 1));
-        WARNINGS.with(|warnings| warnings.borrow_mut().clear());
-        crate::error::set_warning_hook(Some(stop));
-        let error = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            bessel_i_ex(1.0, -500.25, 1.0, &mut work)
-        }));
-        assert!(error.is_err());
-        WARNINGS.with(|warnings| assert_eq!(warnings.borrow().len(), 1));
-        crate::error::set_warning_hook(Some(record));
-        assert_eq!(bessel_i_ex(0.0, 0.0, 1.0, &mut work), 1.0);
+        assert_eq!(bessel_i_ex_with_warnings(1.0, 500.0, 1.0, &mut work, &mut warnings), 0.0);
+        assert_eq!(warnings.drain().len(), 1);
+        assert_eq!(bessel_i_ex_with_warnings(0.0, 0.0, 1.0, &mut work, &mut warnings), 1.0);
+        assert!(warnings.drain().is_empty());
     }
 }
 

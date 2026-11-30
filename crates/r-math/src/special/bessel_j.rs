@@ -11,8 +11,6 @@ use crate::constants::*;
 use crate::diagnostics::{General, Text};
 use crate::error::*;
 use crate::special::bessel_y::{bessel_y_ex_with_warnings, bessel_y_with_warnings};
-#[cfg(test)]
-use crate::special::bessel_y::{bessel_y, bessel_y_ex};
 use crate::special::cospi::{cospi, sinpi};
 use crate::special::gamma_cody::Rf_gamma_cody;
 use crate::utils::*;
@@ -732,139 +730,61 @@ pub fn bessel_j_positive_status(
 #[cfg(test)]
 mod shared_diagnostic_tests {
     use super::*;
-    use std::cell::RefCell;
-
-    thread_local! {
-        static WARNINGS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
-    }
-    fn record(message: &str) {
-        WARNINGS.with(|warnings| warnings.borrow_mut().push(message.to_owned()));
-    }
-    fn stop_on_warning(message: &str) {
-        record(message);
-        panic!("warning promoted to error");
-    }
-    fn reenter_with_separate_workspace(message: &str) {
-        record(message);
-        let first = WARNINGS.with(|warnings| warnings.borrow().len() == 1);
-        if first {
-            let mut other = [0.0; 501];
-            assert_eq!(bessel_j_ex(1.0, 500.0, &mut other), 0.0);
-        }
-    }
-    struct WarningScope;
-    impl WarningScope {
-        fn new() -> Self {
-            WARNINGS.with(|warnings| warnings.borrow_mut().clear());
-            crate::error::set_warning_hook(Some(record));
-            Self
-        }
-    }
-    impl Drop for WarningScope {
-        fn drop(&mut self) {
-            crate::error::set_warning_hook(None);
-        }
-    }
+    use crate::error::WarningSink;
 
     #[test]
     fn scalar_and_workspace_diagnostics_match_gnu_controls() {
-        let _scope = WarningScope::new();
+        let mut warnings = WarningSink::new();
         let mut work = [0.0; 501];
-        assert_eq!(bessel_j(1.0, 500.25), 0.0);
-        assert_eq!(bessel_j_ex(1.0, 500.25, &mut work), 0.0);
-        assert!(bessel_j(1.0, 10_000_001.0).is_nan());
-        assert!(bessel_j_ex(1.0, 10_000_001.0, &mut [0.0]).is_nan());
-        assert!(bessel_j(1.0, f64::INFINITY).is_nan());
-        assert!(bessel_j_ex(1.0, f64::INFINITY, &mut [0.0]).is_nan());
-        WARNINGS.with(|warnings| {
-            assert_eq!(
-                &*warnings.borrow(),
-                &[
-                    "bessel_j(1,nu=500.25): precision lost in result\n",
-                    "bessel_j(1,nu=500.25): precision lost in result\n",
-                    "besselJ(x, nu): nu=1e+07 too large for bessel_j() algorithm",
-                    "besselJ(x, nu): nu=1e+07 > 1e7; too large for bessel_j() algorithm",
-                    "besselJ(x, nu): nu=inf too large for bessel_j() algorithm",
-                    "besselJ(x, nu): nu=inf > 1e7; too large for bessel_j() algorithm",
-                ]
-            );
-        });
+        assert_eq!(bessel_j_with_warnings(1.0, 500.25, &mut warnings), 0.0);
+        assert_eq!(bessel_j_ex_with_warnings(1.0, 500.25, &mut work, &mut warnings), 0.0);
+        assert!(bessel_j_with_warnings(1.0, 10_000_001.0, &mut warnings).is_nan());
+        assert!(bessel_j_ex_with_warnings(1.0, 10_000_001.0, &mut [0.0], &mut warnings).is_nan());
+        assert!(bessel_j_with_warnings(1.0, f64::INFINITY, &mut warnings).is_nan());
+        assert!(bessel_j_ex_with_warnings(1.0, f64::INFINITY, &mut [0.0], &mut warnings).is_nan());
+        assert_eq!(
+            warnings.drain(),
+            [
+                "bessel_j(1,nu=500.25): precision lost in result\n",
+                "bessel_j(1,nu=500.25): precision lost in result\n",
+                "besselJ(x, nu): nu=1e+07 too large for bessel_j() algorithm",
+                "besselJ(x, nu): nu=1e+07 > 1e7; too large for bessel_j() algorithm",
+                "besselJ(x, nu): nu=inf too large for bessel_j() algorithm",
+                "besselJ(x, nu): nu=inf > 1e7; too large for bessel_j() algorithm",
+            ]
+        );
     }
 
     #[test]
     fn reflected_j_and_y_warnings_match_gnu_order() {
-        let _scope = WarningScope::new();
+        let mut warnings = WarningSink::new();
         let mut work = [0.0; 501];
-        assert_eq!(bessel_j(1.0, -500.25), f64::INFINITY);
-        assert_eq!(bessel_y(1.0, -500.25), f64::NEG_INFINITY);
-        assert_eq!(bessel_j_ex(1.0, -500.25, &mut work), f64::INFINITY);
-        assert_eq!(bessel_y_ex(1.0, -500.25, &mut work), f64::NEG_INFINITY);
-        WARNINGS.with(|warnings| {
-            assert_eq!(
-                &*warnings.borrow(),
-                &[
-                    "bessel_j(1,nu=500.25): precision lost in result\n",
-                    "bessel_y(1,nu=500.25): precision lost in result\n",
-                    "bessel_y(1,nu=500.25): precision lost in result\n",
-                    "bessel_j(1,nu=500.25): precision lost in result\n",
-                    "bessel_j(1,nu=500.25): precision lost in result\n",
-                    "bessel_y(1,nu=500.25): precision lost in result\n",
-                    "bessel_y(1,nu=500.25): precision lost in result\n",
-                    "bessel_j(1,nu=500.25): precision lost in result\n",
-                ]
-            )
-        });
+        assert_eq!(bessel_j_with_warnings(1.0, -500.25, &mut warnings), f64::INFINITY);
+        assert_eq!(bessel_y_with_warnings(1.0, -500.25, &mut warnings), f64::NEG_INFINITY);
+        assert_eq!(bessel_j_ex_with_warnings(1.0, -500.25, &mut work, &mut warnings), f64::INFINITY);
+        assert_eq!(bessel_y_ex_with_warnings(1.0, -500.25, &mut work, &mut warnings), f64::NEG_INFINITY);
+        assert_eq!(
+            warnings.drain(),
+            [
+                "bessel_j(1,nu=500.25): precision lost in result\n",
+                "bessel_y(1,nu=500.25): precision lost in result\n",
+                "bessel_y(1,nu=500.25): precision lost in result\n",
+                "bessel_j(1,nu=500.25): precision lost in result\n",
+                "bessel_j(1,nu=500.25): precision lost in result\n",
+                "bessel_y(1,nu=500.25): precision lost in result\n",
+                "bessel_y(1,nu=500.25): precision lost in result\n",
+                "bessel_j(1,nu=500.25): precision lost in result\n",
+            ]
+        );
     }
 
     #[test]
-    fn reflected_y_warning_unwind_stops_j_and_preserves_workspace() {
-        let _scope = WarningScope::new();
-        crate::error::set_warning_hook(Some(stop_on_warning));
+    fn explicit_sink_collection_preserves_workspace_across_calls() {
+        let mut warnings = WarningSink::new();
         let mut work = [0.0; 501];
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            bessel_y_ex(1.0, -500.25, &mut work)
-        }));
-        assert!(result.is_err());
-        WARNINGS.with(|warnings| {
-            assert_eq!(
-                &*warnings.borrow(),
-                &["bessel_y(1,nu=500.25): precision lost in result\n"]
-            )
-        });
-        crate::error::set_warning_hook(Some(record));
-        assert_eq!(bessel_j_ex(1.0, 0.0, &mut work), bessel_j(1.0, 0.0));
-    }
-
-    #[test]
-    fn warning_unwind_stops_reflection_and_leaves_workspace_usable() {
-        let _scope = WarningScope::new();
-        crate::error::set_warning_hook(Some(stop_on_warning));
-        let mut work = [42.0];
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            bessel_j_ex(1.0, -10_000_001.0, &mut work)
-        }));
-        assert!(result.is_err());
-        assert_eq!(work, [42.0]);
-        WARNINGS.with(|warnings| assert_eq!(warnings.borrow().len(), 1));
-        crate::error::set_warning_hook(Some(record));
-        assert_eq!(bessel_j_ex(1.0, 0.0, &mut work), bessel_j(1.0, 0.0));
-    }
-
-    #[test]
-    fn warning_reentry_with_an_independent_workspace_preserves_results() {
-        let _scope = WarningScope::new();
-        crate::error::set_warning_hook(Some(reenter_with_separate_workspace));
-        let mut work = [0.0; 501];
-        assert_eq!(bessel_j_ex(1.0, 500.0, &mut work), 0.0);
-        WARNINGS.with(|warnings| {
-            assert_eq!(
-                &*warnings.borrow(),
-                &[
-                    "bessel_j(1,nu=500): precision lost in result\n",
-                    "bessel_j(1,nu=500): precision lost in result\n"
-                ]
-            );
-        });
+        assert_eq!(bessel_j_ex_with_warnings(1.0, 500.0, &mut work, &mut warnings), 0.0);
+        assert_eq!(warnings.drain(), ["bessel_j(1,nu=500): precision lost in result\n"]);
+        assert_eq!(bessel_j_ex_with_warnings(1.0, 0.0, &mut work, &mut warnings), bessel_j_with_warnings(1.0, 0.0, &mut warnings));
     }
 }
 

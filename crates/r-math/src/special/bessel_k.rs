@@ -671,54 +671,30 @@ mod imp {
 #[cfg(test)]
 mod shared_warning_tests {
     use super::*;
-    use std::cell::RefCell;
-    thread_local! {
-        static WARNINGS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
-    }
-    fn record(message: &str) {
-        WARNINGS.with(|warnings| warnings.borrow_mut().push(message.to_owned()));
-    }
-    fn stop(message: &str) {
-        record(message);
-        panic!("warning promoted to error");
-    }
-    struct Reset;
-    impl Drop for Reset {
-        fn drop(&mut self) {
-            crate::error::set_warning_hook(None);
-        }
-    }
+    use crate::error::WarningSink;
+
     #[test]
     fn shared_k_reports_subnormal_and_reflected_i_warnings() {
-        WARNINGS.with(|warnings| warnings.borrow_mut().clear());
-        crate::error::set_warning_hook(Some(record));
-        let _reset = Reset;
-        assert_eq!(bessel_k(1e-320, 1.0, 1.0), 0.0);
-        assert_eq!(bessel_k_ex(1e-320, 2.25, 2.0, &mut [42.0; 3]), 42.0);
+        let mut warnings = WarningSink::new();
+        assert_eq!(bessel_k_with_warnings(1e-320, 1.0, 1.0, &mut warnings), 0.0);
+        assert_eq!(bessel_k_ex_with_warnings(1e-320, 2.25, 2.0, &mut [42.0; 3], &mut warnings), 42.0);
         let mut work = [0.0; 3];
-        let _ = crate::special::bessel_i::bessel_i_ex(1e-320, -2.25, 1.0, &mut work);
-        WARNINGS.with(|warnings| assert_eq!(&*warnings.borrow(), &[
+        let _ = crate::special::bessel_i::bessel_i_ex_with_warnings(1e-320, -2.25, 1.0, &mut work, &mut warnings);
+        assert_eq!(warnings.drain(), [
             "bessel_k(9.99989e-321): ncalc (=-1) != nb (=2); alpha=0. Arg. out of range?\n",
             "bessel_k(9.99989e-321): ncalc (=-1) != nb (=3); alpha=0.25. Arg. out of range?\n",
-                "bessel_i(9.99989e-321,nu=2.25): precision lost in result\n",
+            "bessel_i(9.99989e-321,nu=2.25): precision lost in result\n",
             "bessel_k(9.99989e-321): ncalc (=-1) != nb (=3); alpha=0.25. Arg. out of range?\n",
-        ]));
+        ]);
     }
 
     #[test]
-    fn shared_k_warning_unwind_keeps_workspace_usable() {
-        WARNINGS.with(|warnings| warnings.borrow_mut().clear());
-        crate::error::set_warning_hook(Some(stop));
-        let _reset = Reset;
+    fn shared_k_explicit_sink_keeps_workspace_usable() {
+        let mut warnings = WarningSink::new();
         let mut work = [42.0; 2];
-        let error = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            bessel_k_ex(1e-320, 1.0, 1.0, &mut work)
-        }));
-        assert!(error.is_err());
-        assert_eq!(work[1], 42.0);
-        WARNINGS.with(|warnings| assert_eq!(warnings.borrow().len(), 1));
-        crate::error::set_warning_hook(Some(record));
-        assert!(bessel_k_ex(0.0, 0.0, 1.0, &mut work).is_infinite());
+        let _ = bessel_k_ex_with_warnings(1e-320, 1.0, 1.0, &mut work, &mut warnings);
+        assert_eq!(warnings.drain().len(), 1);
+        assert!(bessel_k_ex_with_warnings(0.0, 0.0, 1.0, &mut work, &mut warnings).is_infinite());
     }
 }
 
@@ -728,17 +704,6 @@ mod status_tests {
 
     #[test]
     fn k_status_reports_initialized_subnormal_controls_without_callbacks() {
-        fn unexpected(_: &str) {
-            panic!("status API invoked warning hook")
-        }
-        struct Reset;
-        impl Drop for Reset {
-            fn drop(&mut self) {
-                crate::error::set_warning_hook(None);
-            }
-        }
-        crate::error::set_warning_hook(Some(unexpected));
-        let _reset = Reset;
         for order in [1.0, 2.25] {
             for scaling in [1.0, 2.0] {
                 let mut work = [42.0; 4];

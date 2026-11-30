@@ -10,16 +10,16 @@
 use crate::constants::*;
 use crate::dpq::*;
 use crate::error::*;
-use crate::special::gamma::lgammafn;
+use crate::special::gamma::lgammafn_with_warnings;
 use crate::utils::*;
 use libm::*;
 use std::os::raw::{c_double, c_int};
 
-use super::beta::pbeta_inner;
+use super::beta::pbeta_inner_with_warnings;
 use super::chisq::rchisq_inner;
 use super::nchisq::rnchisq_inner;
 use super::normal::{dnorm4_inner, norm_rand, pnorm5_inner};
-use super::t_dist::{dt_inner, pt_inner, qt_inner};
+use super::t_dist::{dt_inner, pt_inner_with_warnings, qt_inner_with_warnings};
 
 // Constants
 const M_SQRT_2dPI: f64 = 0.79788456080286535587989211986876; // sqrt(2/pi)
@@ -33,6 +33,11 @@ const DBL_MIN_EXP: i32 = -1022;
 
 #[must_use]
 pub fn dnt_inner(x: f64, df: f64, ncp: f64, log_p: bool) -> f64 {
+    with_stderr_warnings(|warnings| dnt_inner_with_warnings(x, df, ncp, log_p, warnings))
+}
+
+/// Explicit-sink form of [`dnt_inner`].
+pub fn dnt_inner_with_warnings(x: f64, df: f64, ncp: f64, log_p: bool, warnings: &mut WarningSink) -> f64 {
 
     // IEEE_754
     if isnan(x) || isnan(df) {
@@ -68,14 +73,14 @@ pub fn dnt_inner(x: f64, df: f64, ncp: f64, log_p: bool) -> f64 {
         // |x| > eps * sqrt(df)
         log(df) - log(fabs(x))
             + log(fabs(
-                pnt_inner(x * sqrt((df + 2.0) / df), df + 2.0, ncp, true, false)
-                    - pnt_inner(x, df, ncp, true, false),
+                pnt_inner_with_warnings(x * sqrt((df + 2.0) / df), df + 2.0, ncp, true, false, warnings)
+                    - pnt_inner_with_warnings(x, df, ncp, true, false, warnings),
             ))
         /* Numerical note: the expression above still suffers from some cancellation. */
     } else {
         /* x ~= 0 : -> same value as for  x = 0 */
-        lgammafn((df + 1.0) / 2.0)
-            - lgammafn(df / 2.0)
+        lgammafn_with_warnings((df + 1.0) / 2.0, warnings)
+            - lgammafn_with_warnings(df / 2.0, warnings)
             - (M_LN_SQRT_PI + 0.5 * (log(df) + ncp * ncp))
     };
 
@@ -86,7 +91,12 @@ pub fn dnt_inner(x: f64, df: f64, ncp: f64, log_p: bool) -> f64 {
 
 #[must_use]
 pub fn pnt_inner(t: f64, df: f64, ncp: f64, lower_tail: bool, log_p: bool) -> f64 {
-    pnt_with_limit::<1000>(t, df, ncp, lower_tail, log_p)
+    with_stderr_warnings(|warnings| pnt_inner_with_warnings(t, df, ncp, lower_tail, log_p, warnings))
+}
+
+/// Explicit-sink form of [`pnt_inner`].
+pub fn pnt_inner_with_warnings(t: f64, df: f64, ncp: f64, lower_tail: bool, log_p: bool, warnings: &mut WarningSink) -> f64 {
+    pnt_with_limit::<1000>(t, df, ncp, lower_tail, log_p, warnings)
 }
 
 // The production instantiation retains GNU's fixed 1000-iteration limit.
@@ -97,6 +107,7 @@ fn pnt_with_limit<const ITRMAX: i32>(
     ncp: f64,
     lower_tail: bool,
     log_p: bool,
+    warnings: &mut WarningSink,
 ) -> f64 {
     let mut lower_tail = lower_tail;
 
@@ -125,7 +136,7 @@ fn pnt_with_limit<const ITRMAX: i32>(
         return ml_warn_return_nan();
     }
     if ncp == 0.0 {
-        return pt_inner(t, df, lower_tail, log_p);
+        return pt_inner_with_warnings(t, df, lower_tail, log_p, warnings);
     }
 
     if !r_finite(t) {
@@ -175,8 +186,8 @@ fn pnt_with_limit<const ITRMAX: i32>(
         if p == 0.0 {
             /* underflow! */
             /*========== really use an other algorithm for this case !!! */
-            crate::error::ml_warning(crate::constants::ME_UNDERFLOW, "pnt");
-            crate::error::ml_warning(crate::constants::ME_RANGE, "pnt");
+            crate::error::ml_warning_to(crate::constants::ME_UNDERFLOW, "pnt", warnings);
+            crate::error::ml_warning_to(crate::constants::ME_RANGE, "pnt", warnings);
             return r_dt_0(lower_tail, log_p);
         }
         q = M_SQRT_2dPI * p * del;
@@ -190,8 +201,8 @@ fn pnt_with_limit<const ITRMAX: i32>(
         /* rxb = (1 - x) ^ b   [ ~= 1 - b*x for tiny x --> see 'xeven' below]
          *       where '(1 - x)' =: rxb {accurately!} above */
         rxb = pow(rxb, b);
-        albeta = M_LN_SQRT_PI + lgammafn(b) - lgammafn(0.5 + b);
-        xodd = pbeta_inner(x, a, b, true, false); /* lower=TRUE, log_p=FALSE */
+        albeta = M_LN_SQRT_PI + lgammafn_with_warnings(b, warnings) - lgammafn_with_warnings(0.5 + b, warnings);
+        xodd = pbeta_inner_with_warnings(x, a, b, true, false, warnings); /* lower=TRUE, log_p=FALSE */
         godd = 2.0 * rxb * exp(a * log(x) - albeta);
         let tnc_val = b * x;
         xeven = if tnc_val < DBL_EPSILON {
@@ -219,7 +230,7 @@ fn pnt_with_limit<const ITRMAX: i32>(
             /* R 2.4.0 added test for rounding error here. */
             if s < -1.0e-10 {
                 /* happens e.g. for (t,df,ncp)=(40,10,38.5), after 799 it.*/
-                crate::error::ml_warning(crate::constants::ME_PRECISION, "pnt");
+                crate::error::ml_warning_to(crate::constants::ME_PRECISION, "pnt", warnings);
                 break;
             }
             if s <= 0.0 && it > 1 {
@@ -232,7 +243,7 @@ fn pnt_with_limit<const ITRMAX: i32>(
             it += 1;
         }
         if it > itrmax {
-            crate::error::ml_warning(crate::constants::ME_NOCONV, "pnt");
+            crate::error::ml_warning_to(crate::constants::ME_NOCONV, "pnt", warnings);
         }
     } else {
         /* x = t = 0 */
@@ -243,7 +254,7 @@ fn pnt_with_limit<const ITRMAX: i32>(
 
     lower_tail = lower_tail != negdel; /* xor */
     if tnc > 1.0 - 1e-10 && lower_tail {
-        crate::error::ml_warning(crate::constants::ME_PRECISION, "pnt{final}");
+        crate::error::ml_warning_to(crate::constants::ME_PRECISION, "pnt{final}", warnings);
     }
 
     r_dt_val(fmin2(tnc, 1.0), lower_tail, log_p) /* Precaution */
@@ -253,6 +264,11 @@ fn pnt_with_limit<const ITRMAX: i32>(
 
 #[must_use]
 pub fn qnt_inner(p: f64, df: f64, ncp: f64, lower_tail: bool, log_p: bool) -> f64 {
+    with_stderr_warnings(|warnings| qnt_inner_with_warnings(p, df, ncp, lower_tail, log_p, warnings))
+}
+
+/// Explicit-sink form of [`qnt_inner`].
+pub fn qnt_inner_with_warnings(p: f64, df: f64, ncp: f64, lower_tail: bool, log_p: bool, warnings: &mut WarningSink) -> f64 {
     let accu: f64 = 1e-13;
     let eps: f64 = 1e-11; /* must be > accu */
 
@@ -270,7 +286,7 @@ pub fn qnt_inner(p: f64, df: f64, ncp: f64, lower_tail: bool, log_p: bool) -> f6
     }
 
     if ncp == 0.0 && df >= 1.0 {
-        return qt_inner(p, df, lower_tail, log_p);
+        return qt_inner_with_warnings(p, df, lower_tail, log_p, warnings);
     }
 
     // R_Q_P01_boundaries(p, ML_NEGINF, ML_POSINF);
@@ -310,19 +326,19 @@ pub fn qnt_inner(p: f64, df: f64, ncp: f64, lower_tail: bool, log_p: bool) -> f6
     }
     pp = fmin2(1.0 - DBL_EPSILON, p * (1.0 + eps));
     ux = fmax2(1.0, ncp);
-    while ux < DBL_MAX && pnt_inner(ux, df, ncp, true, false) < pp {
+    while ux < DBL_MAX && pnt_inner_with_warnings(ux, df, ncp, true, false, warnings) < pp {
         ux *= 2.0;
     }
     pp = p * (1.0 - eps);
     lx = fmin2(-1.0, -ncp);
-    while lx > -DBL_MAX && pnt_inner(lx, df, ncp, true, false) > pp {
+    while lx > -DBL_MAX && pnt_inner_with_warnings(lx, df, ncp, true, false, warnings) > pp {
         lx *= 2.0;
     }
 
     /* 2. interval (lx,ux)  halving : */
     loop {
         let nx = 0.5 * (lx + ux); // could be zero
-        if pnt_inner(nx, df, ncp, true, false) > p {
+        if pnt_inner_with_warnings(nx, df, ncp, true, false, warnings) > p {
             ux = nx;
         } else {
             lx = nx;
@@ -415,90 +431,55 @@ mod noncentral_log_endpoint_tests {
 #[cfg(test)]
 mod warning_tests {
     use super::*;
-    use std::cell::RefCell;
+    use crate::error::WarningSink;
 
-    thread_local! {
-        static WARNINGS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
-    }
-    fn record(message: &str) {
-        WARNINGS.with(|warnings| warnings.borrow_mut().push(message.to_owned()));
-    }
-    fn stop(message: &str) {
-        record(message);
-        panic!("warning promoted to error");
-    }
-    struct Reset;
-    impl Drop for Reset {
-        fn drop(&mut self) {
-            crate::error::set_warning_hook(None);
-        }
-    }
     #[test]
     fn normal_limit_matches_pinned_gnu_neighbors() {
-        WARNINGS.with(|warnings| warnings.borrow_mut().clear());
-        crate::error::set_warning_hook(Some(record));
-        let _reset = Reset;
+        let mut warnings = WarningSink::new();
         for (t, df, ncp, expected) in [
             (1.0, 10.0, 2.0, 0.15851505953749501),
             (-2.0, 5.0, 1.0, 0.0058964622900392616),
             (40.0, 10.0, 38.5, 0.52215206434178218),
         ] {
-            let actual = pnt_inner(t, df, ncp, true, false);
+            let actual = pnt_inner_with_warnings(t, df, ncp, true, false, &mut warnings);
             assert!(
                 (actual - expected).abs() < 1e-12,
                 "{t}, {df}, {ncp}: {actual}"
             );
         }
-        WARNINGS.with(|warnings| assert!(warnings.borrow().is_empty()));
+        assert!(warnings.drain().is_empty());
     }
 
     // Pinned GNU with a two-iteration limit; the normal GNU kernel was
     // instrumented to confirm this input reaches the second-iteration exit.
     #[test]
     fn two_iteration_boundary_matches_pinned_gnu() {
-        WARNINGS.with(|warnings| warnings.borrow_mut().clear());
-        crate::error::set_warning_hook(Some(record));
-        let _reset = Reset;
+        let mut warnings = WarningSink::new();
         let result = pnt_with_limit::<2>(
             2022.5067499243628,
             3015.4821127636951,
             0.0025750311311942531,
             true,
             false,
+            &mut warnings,
         );
         assert!((result - 0.99999999999999989).abs() < 1e-14);
-        WARNINGS.with(|warnings| {
-            assert_eq!(
-                &*warnings.borrow(),
-                &["full precision may not have been achieved in 'pnt{final}'\n"]
-            )
-        });
+        assert_eq!(
+            warnings.drain(),
+            ["full precision may not have been achieved in 'pnt{final}'\n"]
+        );
     }
 
     // Pinned GNU pnt.c with only itrmax changed to one supplies this oracle.
     #[test]
     fn bounded_exhaustion_matches_pinned_gnu_warning() {
-        WARNINGS.with(|warnings| warnings.borrow_mut().clear());
-        crate::error::set_warning_hook(Some(record));
-        let _reset = Reset;
-        let value = pnt_with_limit::<1>(1.0, 10.0, 2.0, true, false);
+        let mut warnings = WarningSink::new();
+        let value = pnt_with_limit::<1>(1.0, 10.0, 2.0, true, false, &mut warnings);
         assert!((value - 0.14907506573616536).abs() < 1e-14, "{value}");
-        WARNINGS
-            .with(|warnings| assert_eq!(&*warnings.borrow(), &["convergence failed in 'pnt'\n"]));
-        WARNINGS.with(|warnings| warnings.borrow_mut().clear());
+        assert_eq!(warnings.drain(), ["convergence failed in 'pnt'\n"]);
         assert!(
-            (pnt_with_limit::<1>(0.0, 10.0, 2.0, true, false) - 0.022750131948179212).abs() < 1e-14
+            (pnt_with_limit::<1>(0.0, 10.0, 2.0, true, false, &mut warnings) - 0.022750131948179212).abs() < 1e-14
         );
-        WARNINGS.with(|warnings| assert!(warnings.borrow().is_empty()));
-        crate::error::set_warning_hook(Some(stop));
-        assert!(
-            std::panic::catch_unwind(|| pnt_with_limit::<1>(1.0, 10.0, 2.0, true, false)).is_err()
-        );
-        WARNINGS
-            .with(|warnings| assert_eq!(&*warnings.borrow(), &["convergence failed in 'pnt'\n"]));
-        crate::error::set_warning_hook(Some(record));
-        assert!(
-            (pnt_with_limit::<1>(0.0, 10.0, 2.0, true, false) - 0.022750131948179212).abs() < 1e-14
-        );
+        assert!(warnings.drain().is_empty());
     }
 }

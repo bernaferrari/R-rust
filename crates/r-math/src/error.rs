@@ -2,37 +2,10 @@
 // ML_WARNING, ML_WARN_return_NAN macros translated to Rust
 
 use core::fmt::Write;
-#[cfg(test)]
-use std::cell::RefCell;
 
 use crate::constants::*;
 use crate::diagnostics::Text;
 
-/// Test-only capture hook retained while legacy warning tests migrate to
-/// the explicit sink API. Production builds have no hook or ambient state.
-#[cfg(test)]
-pub type WarningHook = fn(message: &str);
-
-#[cfg(test)]
-thread_local! {
-    static WARNING_HOOK: RefCell<Option<WarningHook>> = const { RefCell::new(None) };
-}
-
-#[cfg(test)]
-pub fn set_warning_hook(hook: Option<WarningHook>) {
-    WARNING_HOOK.with(|slot| *slot.borrow_mut() = hook);
-}
-
-#[cfg(test)]
-fn write_fallback(message: &str) {
-    let hook = WARNING_HOOK.with(|slot| *slot.borrow());
-    match hook {
-        Some(hook) => hook(message),
-        None => eprint!("{message}"),
-    }
-}
-
-#[cfg(not(test))]
 fn write_fallback(message: &str) {
     eprint!("{message}");
 }
@@ -89,16 +62,8 @@ pub(crate) fn with_stderr_warnings<T>(f: impl FnOnce(&mut WarningSink) -> T) -> 
     value
 }
 
-/// Legacy zero-argument drain retained while the primitive dispatcher moves
-/// to the explicit sink embedded in `MathState`.
-///
-/// There is deliberately no hidden queue behind this shim, so it always
-/// answers empty. Runtime integration must drain the caller-owned sink
-/// instead; removing this adapter is part of the remaining crate-boundary
-/// migration.
-pub fn drain_warnings() -> Vec<String> {
-    Vec::new()
-}
+// Runtime integration drains the caller-owned sink embedded in `MathState`;
+// there is deliberately no ambient queue behind these entry points.
 
 /// A plain runtime warning riding the same deferred channel exactly as
 /// the mathlib lattice — primitive-level warnings (RNG kind notices and

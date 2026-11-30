@@ -15,8 +15,8 @@ use crate::error::*;
 use crate::utils::*;
 
 use super::beta::dbeta_inner;
-use crate::special::gamma::lgammafn;
-use crate::special::toms708::bratio;
+use crate::special::gamma::lgammafn_with_warnings;
+use crate::special::toms708::bratio_with_warnings;
 
 // Constants
 const DBL_EPSILON: f64 = 2.220446049250313e-16;
@@ -131,10 +131,11 @@ fn pnbeta_raw(x: f64, o_x: f64, a: f64, b: f64, ncp: f64, warnings: &mut Warning
     // initialize the series
     let x0 = floor(fmax2(c - 7.0 * sqrt(c), 0.0));
     let a0 = a + x0;
-    let l_beta = lgammafn(a0) + lgammafn(b) - lgammafn(a0 + b);
+    let l_beta = lgammafn_with_warnings(a0, warnings) + lgammafn_with_warnings(b, warnings)
+        - lgammafn_with_warnings(a0 + b, warnings);
 
     // GNU: bratio(a0, b, x, o_x, &temp, &tmp_c, &ierr, FALSE)
-    let (temp, _tmp_c, _ierr) = bratio(a0, b, x, o_x, false);
+    let (temp, _tmp_c, _ierr) = bratio_with_warnings(a0, b, x, o_x, false, warnings);
     let mut temp = temp;
 
     let mut gx =
@@ -142,7 +143,7 @@ fn pnbeta_raw(x: f64, o_x: f64, a: f64, b: f64, ncp: f64, warnings: &mut Warning
 
     let q = if a0 > a {
         // x0 >= 1
-        exp(-c + x0 * log(c) - lgammafn(x0 + 1.0))
+        exp(-c + x0 * log(c) - lgammafn_with_warnings(x0 + 1.0, warnings))
     } else {
         exp(-c)
     };
@@ -182,20 +183,6 @@ fn pnbeta_raw(x: f64, o_x: f64, a: f64, b: f64, ncp: f64, warnings: &mut Warning
 
 /// pnbeta2: pnbeta with o_x parameter (1 - x, for accuracy)
 /// Ported from pnbeta.c -- pnbeta2
-pub(crate) fn pnbeta2(
-    x: f64,
-    o_x: f64,
-    a: f64,
-    b: f64,
-    ncp: f64,
-    lower_tail: bool,
-    log_p: bool,
-) -> f64 {
-    with_stderr_warnings(|warnings| {
-        pnbeta2_with_warnings(x, o_x, a, b, ncp, lower_tail, log_p, warnings)
-    })
-}
-
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn pnbeta2_with_warnings(
     x: f64,

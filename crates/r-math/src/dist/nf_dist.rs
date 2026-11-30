@@ -16,7 +16,7 @@ use super::chisq::{pchisq_inner, qchisq_inner, rchisq_inner};
 use super::gamma::{dgamma_inner, rgamma_inner};
 use super::poisson::rpois_inner;
 use crate::dist::gamma::logspace_add;
-use crate::special::gamma::lgammafn;
+use crate::special::gamma::lgammafn_with_warnings;
 
 // Constants
 const DBL_EPSILON: f64 = 2.220446049250313e-16;
@@ -41,7 +41,7 @@ fn dchisq(x: f64, df: f64, give_log: bool) -> f64 {
 
 /// Noncentral chi-squared density
 /// Ported from dnchisq.c
-fn dnchisq(x: f64, df: f64, ncp: f64, give_log: bool) -> f64 {
+fn dnchisq(x: f64, df: f64, ncp: f64, give_log: bool, _warnings: &mut WarningSink) -> f64 {
     let eps = 5e-15;
 
     // IEEE_754
@@ -144,6 +144,7 @@ fn pnchisq_raw(
     itrmax: i32,
     lower_tail: bool,
     log_p: bool,
+    warnings: &mut WarningSink,
 ) -> f64 {
     let _dbl_min_exp = 0.693147180559945309417232121458 * (-1022.0_f64); // M_LN2 * DBL_MIN_EXP
 
@@ -170,7 +171,7 @@ fn pnchisq_raw(
             && f > 0.0
             && log(x)
                 < 0.693147180559945309417232121458
-                    + 2.0 / f * (lgammafn(f / 2.0 + 1.0) + _dbl_min_exp)
+                    + 2.0 / f * (lgammafn_with_warnings(f / 2.0 + 1.0, warnings) + _dbl_min_exp)
         {
             // log-space computation
             let mut sum = ML_NEGINF;
@@ -233,7 +234,7 @@ fn pnchisq_raw(
                 - 0.918938533204672741780329736406 // M_LN_SQRT_2PI
                 - 0.5 * log(f2 + 1.0)
         } else {
-            f2 * log(x2) - x2 - lgammafn(f2 + 1.0)
+            f2 * log(x2) - x2 - lgammafn_with_warnings(f2 + 1.0, warnings)
         }
     };
 
@@ -308,7 +309,7 @@ fn pnchisq_raw(
 }
 
 /// Noncentral chi-squared probability (public wrapper)
-fn pnchisq(x: f64, df: f64, ncp: f64, lower_tail: bool, log_p: bool) -> f64 {
+fn pnchisq(x: f64, df: f64, ncp: f64, lower_tail: bool, log_p: bool, warnings: &mut WarningSink) -> f64 {
     // IEEE_754
     if isnan(x) || isnan(df) || isnan(ncp) {
         return x + df + ncp;
@@ -329,6 +330,7 @@ fn pnchisq(x: f64, df: f64, ncp: f64, lower_tail: bool, log_p: bool) -> f64 {
         1000000,
         lower_tail,
         log_p,
+        warnings,
     );
 
     if x <= 0.0 || x == ML_POSINF {
@@ -346,7 +348,7 @@ fn pnchisq(x: f64, df: f64, ncp: f64, lower_tail: bool, log_p: bool) -> f64 {
                     1e-10
                 })
             {
-                ml_warning(ME_PRECISION, "pnchisq");
+                ml_warning_to(ME_PRECISION, "pnchisq", warnings);
             }
             if !log_p && ans < 0.0 {
                 return 0.0;
@@ -367,6 +369,7 @@ fn pnchisq(x: f64, df: f64, ncp: f64, lower_tail: bool, log_p: bool) -> f64 {
             1000000,
             !lower_tail,
             false,
+            warnings,
         );
         log1p(-ans2)
     }
@@ -374,7 +377,7 @@ fn pnchisq(x: f64, df: f64, ncp: f64, lower_tail: bool, log_p: bool) -> f64 {
 
 /// Noncentral chi-squared quantile
 /// Ported from qnchisq.c
-fn qnchisq(p: f64, df: f64, ncp: f64, lower_tail: bool, log_p: bool) -> f64 {
+fn qnchisq(p: f64, df: f64, ncp: f64, lower_tail: bool, log_p: bool, warnings: &mut WarningSink) -> f64 {
     let accu = 1e-13;
     let _racc = 4.0 * DBL_EPSILON;
     let eps = 1e-11;
@@ -433,7 +436,7 @@ fn qnchisq(p: f64, df: f64, ncp: f64, lower_tail: bool, log_p: bool) -> f64 {
 
     if !lower_tail && ncp >= 80.0 {
         if pp < 1e-10 {
-            ml_warning(ME_PRECISION, "qnchisq");
+            ml_warning_to(ME_PRECISION, "qnchisq", warnings);
         }
         p = if log_p { -expm1(p) } else { 0.5 - p + 0.5 };
         lower_tail = true;
@@ -445,21 +448,21 @@ fn qnchisq(p: f64, df: f64, ncp: f64, lower_tail: bool, log_p: bool) -> f64 {
     let mut lx;
 
     if lower_tail {
-        while ux < DBL_MAX && pnchisq_raw(ux, df, ncp, eps, 1e-10, 10000, true, false) < pp {
+        while ux < DBL_MAX && pnchisq_raw(ux, df, ncp, eps, 1e-10, 10000, true, false, warnings) < pp {
             ux *= 2.0;
         }
         pp = p * (1.0 - eps);
         lx = fmin2(ux0, DBL_MAX);
-        while lx > DBL_MIN && pnchisq_raw(lx, df, ncp, eps, 1e-10, 10000, true, false) > pp {
+        while lx > DBL_MIN && pnchisq_raw(lx, df, ncp, eps, 1e-10, 10000, true, false, warnings) > pp {
             lx *= 0.5;
         }
     } else {
-        while ux < DBL_MAX && pnchisq_raw(ux, df, ncp, eps, 1e-10, 10000, false, false) > pp {
+        while ux < DBL_MAX && pnchisq_raw(ux, df, ncp, eps, 1e-10, 10000, false, false, warnings) > pp {
             ux *= 2.0;
         }
         pp = p * (1.0 - eps);
         lx = fmin2(ux0, DBL_MAX);
-        while lx > DBL_MIN && pnchisq_raw(lx, df, ncp, eps, 1e-10, 10000, false, false) < pp {
+        while lx > DBL_MIN && pnchisq_raw(lx, df, ncp, eps, 1e-10, 10000, false, false, warnings) < pp {
             lx *= 0.5;
         }
     }
@@ -476,6 +479,7 @@ fn qnchisq(p: f64, df: f64, ncp: f64, lower_tail: bool, log_p: bool) -> f64 {
             100000,
             lower_tail,
             false,
+            warnings,
         );
         if lower_tail {
             if cmp > p {
@@ -529,6 +533,11 @@ fn rnchisq(rng: &mut dyn FnMut() -> f64, ms: &mut crate::state::MathState, df: f
 
 #[must_use]
 pub fn dnf_inner(x: f64, df1: f64, df2: f64, ncp: f64, log_p: bool) -> f64 {
+    with_stderr_warnings(|warnings| dnf_inner_with_warnings(x, df1, df2, ncp, log_p, warnings))
+}
+
+/// Explicit-sink form of [`dnf_inner`].
+pub fn dnf_inner_with_warnings(x: f64, df1: f64, df2: f64, ncp: f64, log_p: bool, warnings: &mut WarningSink) -> f64 {
     // IEEE_754
     if isnan(x) || isnan(df1) || isnan(df2) || isnan(ncp) {
         return x + df2 + df1 + ncp;
@@ -554,7 +563,7 @@ pub fn dnf_inner(x: f64, df1: f64, df2: f64, ncp: f64, log_p: bool) -> f64 {
     }
     if !r_finite(df2) {
         // df2 = +Inf
-        return df1 * dnchisq(x * df1, df1, ncp, log_p);
+        return df1 * dnchisq(x * df1, df1, ncp, log_p, warnings);
     }
     if df1 > 1e14 && ncp < 1e7 {
         let f = 1.0 + ncp / df1;
@@ -581,6 +590,11 @@ pub fn dnf_inner(x: f64, df1: f64, df2: f64, ncp: f64, log_p: bool) -> f64 {
 
 #[must_use]
 pub fn pnf_inner(x: f64, df1: f64, df2: f64, ncp: f64, lower_tail: bool, log_p: bool) -> f64 {
+    with_stderr_warnings(|warnings| pnf_inner_with_warnings(x, df1, df2, ncp, lower_tail, log_p, warnings))
+}
+
+/// Explicit-sink form of [`pnf_inner`].
+pub fn pnf_inner_with_warnings(x: f64, df1: f64, df2: f64, ncp: f64, lower_tail: bool, log_p: bool, warnings: &mut WarningSink) -> f64 {
     // IEEE_754
     if isnan(x) || isnan(df1) || isnan(df2) || isnan(ncp) {
         return x + df2 + df1 + ncp;
@@ -607,11 +621,11 @@ pub fn pnf_inner(x: f64, df1: f64, df2: f64, ncp: f64, lower_tail: bool, log_p: 
     }
 
     if df2 > 1e8 {
-        return pnchisq(x * df1, df1, ncp, lower_tail, log_p);
+        return pnchisq(x * df1, df1, ncp, lower_tail, log_p, warnings);
     }
 
     let y = (df1 / df2) * x;
-    super::nbeta::pnbeta2(
+    super::nbeta::pnbeta2_with_warnings(
         y / (1.0 + y),
         1.0 / (1.0 + y),
         df1 / 2.0,
@@ -619,6 +633,7 @@ pub fn pnf_inner(x: f64, df1: f64, df2: f64, ncp: f64, lower_tail: bool, log_p: 
         ncp,
         lower_tail,
         log_p,
+        warnings,
     )
 }
 
@@ -628,6 +643,11 @@ pub fn pnf_inner(x: f64, df1: f64, df2: f64, ncp: f64, lower_tail: bool, log_p: 
 
 #[must_use]
 pub fn qnf_inner(p: f64, df1: f64, df2: f64, ncp: f64, lower_tail: bool, log_p: bool) -> f64 {
+    with_stderr_warnings(|warnings| qnf_inner_with_warnings(p, df1, df2, ncp, lower_tail, log_p, warnings))
+}
+
+/// Explicit-sink form of [`qnf_inner`].
+pub fn qnf_inner_with_warnings(p: f64, df1: f64, df2: f64, ncp: f64, lower_tail: bool, log_p: bool, warnings: &mut WarningSink) -> f64 {
     // IEEE_754
     if isnan(p) || isnan(df1) || isnan(df2) || isnan(ncp) {
         return p + df1 + df2 + ncp;
@@ -666,7 +686,7 @@ pub fn qnf_inner(p: f64, df1: f64, df2: f64, ncp: f64, lower_tail: bool, log_p: 
     }
 
     if df2 > 1e8 {
-        return qnchisq(p, df1, ncp, lower_tail, log_p) / df1;
+        return qnchisq(p, df1, ncp, lower_tail, log_p, warnings) / df1;
     }
 
     let y = super::nbeta::qnbeta_inner(p, df1 / 2.0, df2 / 2.0, ncp, lower_tail, log_p);

@@ -6,9 +6,9 @@
 // Some modifications for IEEE 754 compliance.
 
 use crate::constants::*;
-use crate::error::ml_warn_return_nan;
-use crate::special::gamma::gammafn;
-use crate::special::lbeta::lbeta;
+use crate::error::{ml_warn_return_nan, with_stderr_warnings, WarningSink};
+use crate::special::gamma::gammafn_with_warnings;
+use crate::special::lbeta::lbeta_with_warnings;
 use libm::exp;
 
 // For IEEE double precision DBL_EPSILON = 2^-52:
@@ -18,7 +18,7 @@ const XMAX: f64 = 171.61447887182298;
 mod imp {
     use super::*;
 
-    pub fn beta(a: f64, b: f64) -> f64 {
+    pub fn beta(a: f64, b: f64, warnings: &mut WarningSink) -> f64 {
         // NaNs propagated correctly
         if isnan(a) || isnan(b) {
             return a + b;
@@ -37,13 +37,13 @@ mod imp {
             // or small arguments. They are never much less than one.
             // gammafn(x) can still overflow for x ~ 1e-308,
             // but the result would too.
-            let gab = gammafn(a + b);
+            let gab = gammafn_with_warnings(a + b, warnings);
             if gab == 0.0 {
                 return 0.0;
             }
-            (1.0 / gab) * gammafn(a) * gammafn(b)
+            (1.0 / gab) * gammafn_with_warnings(a, warnings) * gammafn_with_warnings(b, warnings)
         } else {
-            let val = lbeta(a, b);
+            let val = lbeta_with_warnings(a, b, warnings);
             exp(val)
         }
     }
@@ -51,7 +51,12 @@ mod imp {
 
 /// Compute the beta function B(a, b) = gamma(a)*gamma(b)/gamma(a+b).
 pub fn beta(a: f64, b: f64) -> f64 {
-    imp::beta(a, b)
+    with_stderr_warnings(|warnings| beta_with_warnings(a, b, warnings))
+}
+
+/// Explicit-sink form of [`beta`].
+pub fn beta_with_warnings(a: f64, b: f64, warnings: &mut WarningSink) -> f64 {
+    imp::beta(a, b, warnings)
 }
 
 // =====================================================================
@@ -59,9 +64,9 @@ pub fn beta(a: f64, b: f64) -> f64 {
 // =====================================================================
 
 pub fn Rf_beta(a: f64, b: f64) -> f64 {
-    imp::beta(a, b)
+    beta(a, b)
 }
 
 pub fn beta_c(a: f64, b: f64) -> f64 {
-    imp::beta(a, b)
+    beta(a, b)
 }

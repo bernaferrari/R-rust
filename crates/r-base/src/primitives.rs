@@ -46,11 +46,11 @@ pub fn call_primitive(
     caller_env: ValueId,
 ) -> EvalResult {
     let result = call_primitive_inner(heap, interner, id, args, caller_env);
-    // Mathlib warnings queue inside r-math during evaluation; drain and
-    // re-signal each through GNU's warning machinery while the dynamic
-    // extent still holds the caller's condition handlers.
-    let drained = r_math::error::drain_warnings();
-    if result.is_ok() && !drained.is_empty() {
+    // Mathlib warnings collect in the session-owned MathState during
+    // evaluation; drain and re-signal each through GNU's warning machinery
+    // while the dynamic extent still holds the caller's condition handlers.
+    let drained = heap.math.warnings.drain();
+    if !drained.is_empty() {
         // GNU's warning-call attribution exactly as findCall answers it:
         // mathlib warnings observe the primitive's own evaluated call —
         // the user's invocation verbatim, alias head included — never an
@@ -4132,9 +4132,9 @@ fn call_primitive_cold(
             let probs = reals_of_value(heap, positional[1]).map_err(RSignal::from)?;
             let total: f64 = probs.iter().sum();
             let n: f64 = xs.iter().sum();
-            let mut lp = lgamma1p(n);
+            let mut lp = lgamma1p(n, &mut heap.math.warnings);
             for (i, &x) in xs.iter().enumerate() {
-                lp -= lgamma1p(x);
+                lp -= lgamma1p(x, &mut heap.math.warnings);
                 let pi = probs.get(i).copied().unwrap_or(0.0) / total;
                 if x > 0.0 {
                     if pi <= 0.0 {
@@ -32319,14 +32319,14 @@ pub fn trig_unary(
                     ASIN => v.asin(),
                     ACOS => v.acos(),
                     ATAN => v.atan(),
-                    GAMMAFN => r_math::special::gamma::gammafn(*v),
-                    LGAMMAFN => r_math::special::gamma::lgammafn(*v),
+                    GAMMAFN => r_math::special::gamma::gammafn_with_warnings(*v, &mut heap.math.warnings),
+                    LGAMMAFN => r_math::special::gamma::lgammafn_with_warnings(*v, &mut heap.math.warnings),
                     DIGAMMA => r_math::special::polygamma::digamma(*v),
                     TRIGAMMA => r_math::special::polygamma::trigamma(*v),
                     // factorial and lfactorial are gamma(x+1) exactly as
                     // GNU's math1.c.
-                    FACTORIAL => r_math::special::gamma::gammafn(*v + 1.0),
-                    LFACTORIAL => r_math::special::gamma::lgammafn(*v + 1.0),
+                    FACTORIAL => r_math::special::gamma::gammafn_with_warnings(*v + 1.0, &mut heap.math.warnings),
+                    LFACTORIAL => r_math::special::gamma::lgammafn_with_warnings(*v + 1.0, &mut heap.math.warnings),
                     _ => v.tanh(),
                 }
             }
@@ -32465,10 +32465,10 @@ pub fn math2_primitive(
             } else {
                 match op {
                     ATAN2 => x.atan2(y),
-                    BETA => r_math::special::beta_util::beta(x, y),
-                    LBETA => r_math::special::lbeta::lbeta(x, y),
-                    CHOOSE => r_math::special::choose::choose(x, y),
-                    LCHOOSE => r_math::special::choose::lchoose(x, y),
+                    BETA => r_math::special::beta_util::beta_with_warnings(x, y, &mut heap.math.warnings),
+                    LBETA => r_math::special::lbeta::lbeta_with_warnings(x, y, &mut heap.math.warnings),
+                    CHOOSE => r_math::special::choose::choose_with_warnings(x, y, &mut heap.math.warnings),
+                    LCHOOSE => r_math::special::choose::lchoose_with_warnings(x, y, &mut heap.math.warnings),
                     PSIGAMMA => r_math::special::polygamma::psigamma(x, y),
                     _ => f64::NAN,
                 }
@@ -37384,8 +37384,8 @@ pub fn civil_from_days(z: i64) -> (i64, u32, u32) {
 }
 
 /// lgamma(x + 1) — log-factorial exactly as GNU's multinomial needs.
-pub fn lgamma1p(x: f64) -> f64 {
-    r_math::special::gamma::lgammafn1p(x)
+pub fn lgamma1p(x: f64, warnings: &mut r_math::error::WarningSink) -> f64 {
+    r_math::special::gamma::lgammafn1p_with_warnings(x, warnings)
 }
 
 /// `fft` — GNU's discrete Fourier transform exactly: input coerces to

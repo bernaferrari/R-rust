@@ -406,6 +406,7 @@ pub fn dpq_primitive(
         return Ok(empty);
     }
     let out_len = xs.len().max(param1s.len()).max(param2s.len()).max(ncps.len());
+    let warnings = &mut heap.math.warnings;
     let out: Vec<f64> = (0..out_len)
         .map(|i| {
             let x0 = xs[i % xs.len()];
@@ -428,51 +429,51 @@ pub fn dpq_primitive(
                 DNORM => r_math::dist::normal::dnorm4_inner(x, param1, param2, log_flag),
                 PNORM => r_math::dist::normal::pnorm5_inner(x, param1, param2, lower_flag, log_flag),
                 QNORM => r_math::dist::normal::qnorm5_inner(x, param1, param2, lower_flag, log_flag),
-                DPOIS => r_math::dist::poisson::dpois_inner(x, param1, log_flag),
-                PPOIS => r_math::dist::poisson::ppois_inner(x, param1, lower_flag, log_flag),
-                DBINOM => r_math::dist::binomial::dbinom_inner(x, param1, param2, log_flag),
-                PBINOM => r_math::dist::binomial::pbinom_inner(x, param1, param2, lower_flag, log_flag),
+                DPOIS => r_math::dist::poisson::dpois_inner_with_warnings(x, param1, log_flag, warnings),
+                PPOIS => r_math::dist::poisson::ppois_inner_with_warnings(x, param1, lower_flag, log_flag, warnings),
+                DBINOM => r_math::dist::binomial::dbinom_inner_with_warnings(x, param1, param2, log_flag, warnings),
+                PBINOM => r_math::dist::binomial::pbinom_inner_with_warnings(x, param1, param2, lower_flag, log_flag, warnings),
                 DBETA => r_math::dist::beta::dbeta_inner(x, param1, param2, log_flag),
-                PBETA => r_math::dist::beta::pbeta_inner(x, param1, param2, lower_flag, log_flag),
-                QBETA => r_math::dist::beta::qbeta_inner(x, param1, param2, lower_flag, log_flag),
+                PBETA => r_math::dist::beta::pbeta_inner_with_warnings(x, param1, param2, lower_flag, log_flag, warnings),
+                QBETA => r_math::dist::beta::qbeta_inner_with_warnings(x, param1, param2, lower_flag, log_flag, warnings),
                 DT => {
                     if ncp != 0.0 {
-                        r_math::dist::nt_dist::dnt_inner(x, param1, ncp, log_flag)
+                        r_math::dist::nt_dist::dnt_inner_with_warnings(x, param1, ncp, log_flag, warnings)
                     } else {
                         r_math::dist::t_dist::dt_inner(x, param1, log_flag)
                     }
                 }
                 PT => {
                     if ncp != 0.0 {
-                        r_math::dist::nt_dist::pnt_inner(x, param1, ncp, lower_flag, log_flag)
+                        r_math::dist::nt_dist::pnt_inner_with_warnings(x, param1, ncp, lower_flag, log_flag, warnings)
                     } else {
-                        r_math::dist::t_dist::pt_inner(x, param1, lower_flag, log_flag)
+                        r_math::dist::t_dist::pt_inner_with_warnings(x, param1, lower_flag, log_flag, warnings)
                     }
                 }
                 QT => {
                     if ncp != 0.0 {
-                        r_math::dist::nt_dist::qnt_inner(x, param1, ncp, lower_flag, log_flag)
+                        r_math::dist::nt_dist::qnt_inner_with_warnings(x, param1, ncp, lower_flag, log_flag, warnings)
                     } else {
-                        r_math::dist::t_dist::qt_inner(x, param1, lower_flag, log_flag)
+                        r_math::dist::t_dist::qt_inner_with_warnings(x, param1, lower_flag, log_flag, warnings)
                     }
                 }
                 DF => {
                     if ncp != 0.0 {
-                        r_math::dist::nf_dist::dnf_inner(x, param1, param2, ncp, log_flag)
+                        r_math::dist::nf_dist::dnf_inner_with_warnings(x, param1, param2, ncp, log_flag, warnings)
                     } else {
                         r_math::dist::f_dist::df_inner(x, param1, param2, log_flag)
                     }
                 }
                 PF => {
                     if ncp != 0.0 {
-                        r_math::dist::nf_dist::pnf_inner(x, param1, param2, ncp, lower_flag, log_flag)
+                        r_math::dist::nf_dist::pnf_inner_with_warnings(x, param1, param2, ncp, lower_flag, log_flag, warnings)
                     } else {
                         r_math::dist::f_dist::pf_inner(x, param1, param2, lower_flag, log_flag)
                     }
                 }
                 QF => {
                     if ncp != 0.0 {
-                        r_math::dist::nf_dist::qnf_inner(x, param1, param2, ncp, lower_flag, log_flag)
+                        r_math::dist::nf_dist::qnf_inner_with_warnings(x, param1, param2, ncp, lower_flag, log_flag, warnings)
                     } else {
                         r_math::dist::f_dist::qf_inner(x, param1, param2, lower_flag, log_flag)
                     }
@@ -492,17 +493,17 @@ pub fn dpq_primitive(
                 DGAMMA => r_math::dist::gamma::dgamma_inner(x, param1, 1.0 / param2, log_flag),
                 PGAMMA => r_math::dist::gamma::pgamma_inner(x, param1, 1.0 / param2, lower_flag, log_flag),
                 QGAMMA => r_math::dist::gamma::qgamma_inner(x, param1, 1.0 / param2, lower_flag, log_flag),
-                DGEOM => r_math::dist::geometric::dgeom_inner(x, param1, log_flag),
+                DGEOM => r_math::dist::geometric::dgeom_inner_with_warnings(x, param1, log_flag, warnings),
                 PGEOM => r_math::dist::geometric::pgeom_inner(x, param1, lower_flag, log_flag),
                 QGEOM => r_math::dist::geometric::qgeom_inner(x, param1, lower_flag, log_flag),
-                DNBINOM => r_math::dist::nbinom::dnbinom_inner(x, param1, param2, log_flag),
-                PNBINOM => r_math::dist::nbinom::pnbinom_inner(x, param1, param2, lower_flag, log_flag),
+                DNBINOM => r_math::dist::nbinom::dnbinom_inner_with_warnings(x, param1, param2, log_flag, warnings),
+                PNBINOM => r_math::dist::nbinom::pnbinom_inner_with_warnings(x, param1, param2, lower_flag, log_flag, warnings),
                 QNBINOM => r_math::dist::nbinom::qnbinom_inner(x, param1, param2, lower_flag, log_flag),
                 DWEIBULL => r_math::dist::weibull::dweibull_inner(x, param1, param2, log_flag),
                 PWEIBULL => r_math::dist::weibull::pweibull_inner(x, param1, param2, lower_flag, log_flag),
                 QWEIBULL => r_math::dist::weibull::qweibull_inner(x, param1, param2, lower_flag, log_flag),
-                QPOIS => r_math::dist::poisson::qpois_inner(x, param1, lower_flag, log_flag),
-                QBINOM => r_math::dist::binomial::qbinom_inner(x, param1, param2, lower_flag, log_flag),
+                QPOIS => r_math::dist::poisson::qpois_inner_with_warnings(x, param1, lower_flag, log_flag, warnings),
+                QBINOM => r_math::dist::binomial::qbinom_inner_with_warnings(x, param1, param2, lower_flag, log_flag, warnings),
                 DUNIF => r_math::dist::uniform::dunif_inner(x, param1, param2, log_flag),
                 PUNIF => r_math::dist::uniform::punif_inner(x, param1, param2, lower_flag, log_flag),
                 QUNIF => r_math::dist::uniform::qunif_inner(x, param1, param2, lower_flag, log_flag),
@@ -517,7 +518,7 @@ pub fn dpq_primitive(
         v.is_nan() && !xs.get(idx % xs.len().max(1)).copied().unwrap_or(f64::NAN).is_nan()
     });
     if produced {
-        r_math::error::warn_nans_produced();
+        r_math::error::warn_nans_produced_to(&mut heap.math.warnings);
     }
     Ok(heap.alloc(RObject::Real(out)))
 }
@@ -558,7 +559,7 @@ pub fn bessel_j_primitive(
         if x.is_nan() || nu.is_nan() {
             out.push(f64::NAN);
         } else {
-            out.push(r_math::special::bessel_j::bessel_j(x, nu));
+            out.push(r_math::special::bessel_j::bessel_j_with_warnings(x, nu, &mut heap.math.warnings));
         }
     }
     let produced = out.iter().enumerate().any(|(i, v)| {
@@ -567,7 +568,7 @@ pub fn bessel_j_primitive(
             && !nus[i % nus.len()].is_nan()
     });
     if produced {
-        r_math::error::warn_nans_produced();
+        r_math::error::warn_nans_produced_to(&mut heap.math.warnings);
     }
     Ok(heap.alloc(RObject::Real(out)))
 }
@@ -592,7 +593,7 @@ pub fn qhyper_primitive(
     let logp = positional.get(5).and_then(present).unwrap_or(false);
     let out: Vec<f64> = xs
         .iter()
-        .map(|&v| r_math::dist::hypergeometric::qhyper_inner(v, m, n, k, lower, logp))
+        .map(|&v| r_math::dist::hypergeometric::qhyper_inner_with_warnings(v, m, n, k, lower, logp, &mut heap.math.warnings))
         .collect();
     Ok(heap.alloc(RObject::Real(out)))
 }
@@ -617,7 +618,7 @@ pub fn phyper_primitive(
     let logp = positional.get(5).and_then(present).unwrap_or(false);
     let out: Vec<f64> = xs
         .iter()
-        .map(|&v| r_math::dist::hypergeometric::phyper_inner(v, m, n, k, lower, logp))
+        .map(|&v| r_math::dist::hypergeometric::phyper_inner_with_warnings(v, m, n, k, lower, logp, &mut heap.math.warnings))
         .collect();
     Ok(heap.alloc(RObject::Real(out)))
 }
@@ -657,12 +658,13 @@ pub fn dhyper_primitive(
     }
     let out: Vec<f64> = (0..out_len)
         .map(|i| {
-            r_math::dist::hypergeometric::dhyper_inner(
+            r_math::dist::hypergeometric::dhyper_inner_with_warnings(
                 xs[i % xs.len()],
                 ms[i % ms.len()],
                 ns[i % ns.len()],
                 ks[i % ks.len()],
                 logp,
+                &mut heap.math.warnings,
             )
         })
         .collect();
@@ -689,7 +691,7 @@ pub fn ptukey_primitive(
     let logp = positional.get(5).and_then(present).unwrap_or(false);
     let out: Vec<f64> = xs
         .iter()
-        .map(|&v| r_math::dist::tukey::ptukey_inner(v, nranges, nmeans, df, lower, logp))
+        .map(|&v| r_math::dist::tukey::ptukey_inner_with_warnings(v, nranges, nmeans, df, lower, logp, &mut heap.math.warnings))
         .collect();
     Ok(heap.alloc(RObject::Real(out)))
 }
@@ -1798,7 +1800,7 @@ pub fn rngkind_primitive(
     // The wrapper's warnings fire after the internal exactly as GNU's
     // sequencing — the state change is visible to condition handlers.
     for text in warnings {
-        r_math::error::warn_message(&text);
+        r_math::error::warn_message_to(&text, &mut heap.math.warnings);
     }
     heap.visible = !any_setter;
     let interned = prior.iter().map(|t| interner.intern_string(t)).collect();
@@ -1851,7 +1853,7 @@ pub fn set_seed_primitive(
     heap.rng.set_seed(seed);
     sync_random_seed(heap, interner, caller_env);
     for text in warnings {
-        r_math::error::warn_message(&text);
+        r_math::error::warn_message_to(&text, &mut heap.math.warnings);
     }
     heap.visible = false;
     Ok(ValueId::NIL)
@@ -2724,7 +2726,7 @@ pub fn r2dtable_primitive(
     let mut fact: Vec<f64> = Vec::new();
     fact.try_reserve_exact(total as usize + 1)
         .map_err(|_| EvalError::Condition("allocation is too large".to_string()))?;
-    fact.extend((0..=total).map(|i| r_math::special::gamma::lgammafn(i as f64 + 1.0)));
+    fact.extend((0..=total).map(|i| r_math::special::gamma::lgammafn_with_warnings(i as f64 + 1.0, &mut heap.math.warnings)));
     let dims = heap.alloc(RObject::Integer(vec![nrow_i32, ncol_i32]));
     let tag = heap.alloc(RObject::Symbol {
         name: interner.intern_symbol("dim"),
