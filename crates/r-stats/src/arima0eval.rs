@@ -152,13 +152,9 @@ pub fn primitive(heap: &mut Heap, interner: &mut SymbolInterner, args: ValueId, 
 
     let mut g = StarmaModel::new(orders5, ni32, mi32, ncond, if trans { 1 } else { 0 }, delta)
         .map_err(|e| EvalError::Condition(format!("starma setup failed: {e}")))?;
-    for i in 0..n {
-        g.w[i] = x[i];
-        g.wkeep[i] = x[i];
-    }
-    for i in 0..xreg.len() {
-        g.reg[i] = xreg[i];
-    }
+    g.w[..n].copy_from_slice(&x);
+    g.wkeep[..n].copy_from_slice(&x);
+    g.reg[..xreg.len()].copy_from_slice(&xreg);
     let npar_total = narma + m;
     let mut params = vec![0.0f64; npar_total.max(1)];
     dotrans(
@@ -227,8 +223,7 @@ pub fn primitive(heap: &mut Heap, interner: &mut SymbolInterner, args: ValueId, 
         }
     }
 
-    let ans;
-    if css {
+    let ans = if css {
         // The CSS recursion exactly — AR and MA lags bounded by the
         // conditioned lattice, non-NaN residuals alone contributing.
         let cp = mp + ns * msp;
@@ -255,7 +250,7 @@ pub fn primitive(heap: &mut Heap, interner: &mut SymbolInterner, args: ValueId, 
             }
         }
         g.s2 = ssq / nu as f64;
-        ans = 0.5 * g.s2.ln();
+        0.5 * g.s2.ln()
     } else {
         let mut ifault = 0i32;
         starma(&mut g, &mut ifault);
@@ -267,8 +262,8 @@ pub fn primitive(heap: &mut Heap, interner: &mut SymbolInterner, args: ValueId, 
         let mut it = 0i32;
         karma(&mut g, &mut sumlog, &mut ssq, 1, &mut it);
         g.s2 = ssq / g.nused as f64;
-        ans = 0.5 * ((ssq / g.nused as f64).ln() + sumlog / g.nused as f64);
-    }
+        0.5 * ((ssq / g.nused as f64).ln() + sumlog / g.nused as f64)
+    };
 
     let value_id = heap.alloc(RObject::Real(vec![ans]));
     let s2_id = heap.alloc(RObject::Real(vec![g.s2]));

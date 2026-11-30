@@ -162,7 +162,7 @@ pub fn format_real_params_d(vals: &[f64], digits: i32) -> (usize, usize, i32) {
     let mut e = if mxl > 100 || mnl <= -99 { 2 } else { 1 };
     let mut d = mxns - 1;
     let mut w = neg + if d > 0 { 1 } else { 0 } + d + 4 + e;
-    if w_f <= w + 0 {
+    if w_f <= w {
         // scipen = 0 exactly as the default print options pin.
         e = 0;
         w = w_f;
@@ -1605,36 +1605,36 @@ fn infix_precedence(op: &str) -> u8 {
 /// The outermost operator precedence of an expression — None for atoms
 /// and calls, which bind tightest and never parenthesize.
 fn expression_precedence(heap: &Heap, interner: &SymbolInterner, v: crate::id::ValueId) -> Option<(u8, bool)> {
-    if let Some(RObject::Language { car, cdr, .. }) = heap.object(v) {
-        if let Some(RObject::Symbol { name, .. }) = heap.object(*car) {
-            let op = interner.symbol_name(*name).to_string();
-            // count operands
-            let mut n = 0usize;
-            let mut cursor = *cdr;
-            while let Some(RObject::Pairlist { cdr: next, .. }) = heap.object(cursor) {
-                n += 1;
-                if *next == crate::id::ValueId::NIL {
-                    break;
-                }
-                cursor = *next;
-                if n > 4 {
-                    break;
-                }
+    if let Some(RObject::Language { car, cdr, .. }) = heap.object(v)
+        && let Some(RObject::Symbol { name, .. }) = heap.object(*car)
+    {
+        let op = interner.symbol_name(*name).to_string();
+        // count operands
+        let mut n = 0usize;
+        let mut cursor = *cdr;
+        while let Some(RObject::Pairlist { cdr: next, .. }) = heap.object(cursor) {
+            n += 1;
+            if *next == crate::id::ValueId::NIL {
+                break;
             }
-            return match op.as_str() {
-                "^" if n == 2 => Some((12, true)),
-                "-" | "+" if n == 1 => Some((11, false)),
-                ":" if n == 2 => Some((10, false)),
-                _ if n == 2 && op.starts_with('%') => Some((9, false)),
-                "*" | "/" if n == 2 => Some((8, false)),
-                "+" | "-" if n == 2 => Some((7, false)),
-                "<" | ">" | "<=" | ">=" | "==" | "!=" if n == 2 => Some((6, false)),
-                "&" | "&&" if n == 2 => Some((4, false)),
-                "|" | "||" if n == 2 => Some((3, false)),
-                "~" if n == 2 => Some((2, false)),
-                _ => None,
-            };
+            cursor = *next;
+            if n > 4 {
+                break;
+            }
         }
+        return match op.as_str() {
+            "^" if n == 2 => Some((12, true)),
+            "-" | "+" if n == 1 => Some((11, false)),
+            ":" if n == 2 => Some((10, false)),
+            _ if n == 2 && op.starts_with('%') => Some((9, false)),
+            "*" | "/" if n == 2 => Some((8, false)),
+            "+" | "-" if n == 2 => Some((7, false)),
+            "<" | ">" | "<=" | ">=" | "==" | "!=" if n == 2 => Some((6, false)),
+            "&" | "&&" if n == 2 => Some((4, false)),
+            "|" | "||" if n == 2 => Some((3, false)),
+            "~" if n == 2 => Some((2, false)),
+            _ => None,
+        };
     }
     None
 }
@@ -1653,9 +1653,7 @@ fn deparse_operand(heap: &Heap, interner: &SymbolInterner, v: crate::id::ValueId
             if parent_prec == 12 && child_prec == 11 {
                 return inner;
             }
-            let needs = if is_left_of_power {
-                child_prec <= parent_prec
-            } else if equal_needs_parens {
+            let needs = if is_left_of_power || equal_needs_parens {
                 child_prec <= parent_prec
             } else {
                 child_prec < parent_prec
@@ -1956,7 +1954,7 @@ fn deparse_base(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> Strin
                 .iter()
                 .map(|item| deparse(heap, interner, *item))
                 .collect();
-            return format!("expression({})", parts.join(", "));
+            format!("expression({})", parts.join(", "))
         }
         Some(RObject::Language { car, cdr, .. }) => {
             let op_text = match heap.object(*car) {

@@ -160,7 +160,7 @@ pub fn qr_solve(x: &[f64], qraux: &[f64], jpvt: &[i64], b: &[f64], n: usize, p: 
     // column jpvt[j]; coefficients beyond rank k are zero exactly as LINPACK.
     let mut coef = vec![0.0f64; p];
     for j in 0..p {
-        let orig = jpvt[j].abs() as usize - 1;
+        let orig = jpvt[j].unsigned_abs() as usize - 1;
         coef[orig] = if j < k { c[j] } else { 0.0 };
     }
     coef

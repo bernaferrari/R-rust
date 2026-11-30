@@ -45,7 +45,7 @@ pub fn run_tests() -> Result<(), String> {
     assert_nan(trigamma(f64::NAN), "trigamma(NaN)");
     // digamma(1) = -Euler's constant
     let d1 = digamma(1.0);
-    let expected_d1 = -0.5772156649015329_f64;
+    let expected_d1 = -std::f64::consts::EULER_GAMMA;
     if (d1 - expected_d1).abs().partial_cmp(&1e-14) != Some(std::cmp::Ordering::Less) {
         return Err(format!("digamma(1) = {}, expected ~{}", d1, expected_d1));
     }

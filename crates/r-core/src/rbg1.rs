@@ -1084,7 +1084,7 @@ mod tests {
 
     fn frame_for_one() -> (Vec<u8>, Vec<u8>) {
         // A frame encoding integer 1 — small and stable.
-        let (mut heap, mut interner) = bare_heap();
+        let (mut heap, interner) = bare_heap();
         let value = heap.alloc(RObject::Integer(vec![1]));
         let bytes = encode_rds(&heap, &interner, value);
         let payload = decode_frame_payload(&bytes).expect("self frame decodes").into_owned();

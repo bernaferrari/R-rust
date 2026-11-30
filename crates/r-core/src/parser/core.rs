@@ -1,5 +1,9 @@
 use super::*;
 
+/// Shared top-level parse result — the expressions, their char spans, and
+/// the terminator end position (line, byte, col) when the parse truncated.
+type TopLevelParse = (Vec<ValueId>, Vec<(usize, usize)>, Option<(usize, usize, usize)>);
+
 impl<'h, 'i> Parser<'h, 'i> {
     /// Kept so callers can request file-parse mode. Newline-`else` follows
     /// the group opener either way.
@@ -608,7 +612,7 @@ impl<'h, 'i> Parser<'h, 'i> {
         &mut self,
         max_exprs: Option<usize>,
         want_spans: bool,
-    ) -> Result<(Vec<ValueId>, Vec<(usize, usize)>, Option<(usize, usize, usize)>), ParseError> {
+    ) -> Result<TopLevelParse, ParseError> {
         let mut exprs = Vec::new();
         let mut spans = Vec::new();
         let mut truncated_end = None;
@@ -651,19 +655,19 @@ impl<'h, 'i> Parser<'h, 'i> {
                     Token::Semicolon | Token::Newline => {
                         let tok_idx = self.pos;
                         self.pos += 1;
-                        if self.srcrefs_active() {
-                            if let Some(&(ts, _te)) = self.spans.get(tok_idx) {
-                                let is_newline = self.source.get(ts) == Some(&'\n');
-                                if is_newline {
-                                    let line = self.pos_line.get(ts).copied().unwrap_or(1) + 1;
-                                    truncated_end = Some((line, 0, 0));
-                                } else {
-                                    truncated_end = Some((
-                                        self.pos_line.get(ts).copied().unwrap_or(1),
-                                        self.pos_byte.get(ts).copied().unwrap_or(1),
-                                        self.pos_col.get(ts).copied().unwrap_or(1),
-                                    ));
-                                }
+                        if self.srcrefs_active()
+                            && let Some(&(ts, _te)) = self.spans.get(tok_idx)
+                        {
+                            let is_newline = self.source.get(ts) == Some(&'\n');
+                            if is_newline {
+                                let line = self.pos_line.get(ts).copied().unwrap_or(1) + 1;
+                                truncated_end = Some((line, 0, 0));
+                            } else {
+                                truncated_end = Some((
+                                    self.pos_line.get(ts).copied().unwrap_or(1),
+                                    self.pos_byte.get(ts).copied().unwrap_or(1),
+                                    self.pos_col.get(ts).copied().unwrap_or(1),
+                                ));
                             }
                         }
                     }

@@ -4,6 +4,9 @@
 //! final interpolation smooth. The port keeps the original's indexing
 //! arithmetic and online mean/variance recurrences statement-for-statement.
 
+// The Fortran port keeps the original's indexed loop shapes exactly.
+#![allow(clippy::needless_range_loop)]
+
 const SPANS: [f64; 3] = [0.05, 0.2, 0.5];
 const BIG: f64 = 1.0e20;
 const SML: f64 = 1.0e-7;
@@ -272,22 +275,15 @@ pub fn supsmu(x: &[f64], y: &[f64], w: &[f64], iper: i32, span: f64, alpha: f64)
     smooth(x, &spans_col, w, SPANS[1], -jper, vsmlsq, &mut scratch, &mut vec![0.0; n]);
     let mut interp_input = vec![0.0; n];
     for r in 0..n {
-        let mut s2 = scratch[r];
-        if s2 <= SPANS[0] {
-            s2 = SPANS[0];
-        }
-        if s2 >= SPANS[2] {
-            s2 = SPANS[2];
-        }
+        let s2 = scratch[r].clamp(SPANS[0], SPANS[2]);
         let mut f = s2 - SPANS[1];
-        let val;
-        if f < 0.0 {
+        let val = if f < 0.0 {
             f = -f / (SPANS[1] - SPANS[0]);
-            val = (1.0 - f) * sc[r][2] + f * sc[r][0];
+            (1.0 - f) * sc[r][2] + f * sc[r][0]
         } else {
             f /= SPANS[2] - SPANS[1];
-            val = (1.0 - f) * sc[r][2] + f * sc[r][4];
-        }
+            (1.0 - f) * sc[r][2] + f * sc[r][4]
+        };
         interp_input[r] = val;
     }
     let mut acvr = vec![0.0; n];

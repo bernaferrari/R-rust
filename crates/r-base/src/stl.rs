@@ -3,6 +3,11 @@
 //! weight discipline of the loess core preserved throughout. The psort
 //! partial sort collapses to a full sort: the median is path-independent.
 
+// The transliteration keeps the C loop shapes deliberately: index loops
+// mirror the original for-loops including their boundary arithmetic, and
+// the counter variables read exactly as the reference arranges them.
+#![allow(clippy::needless_range_loop, clippy::explicit_counter_loop, clippy::int_plus_one, clippy::too_many_arguments)]
+
 fn pow3(x: f64) -> f64 {
     let x3 = x * x * x;
     let inner = 1.0 - x3;
@@ -41,7 +46,7 @@ fn stlest(
                 w[j] = pow3(r / h);
             }
             if use_rw {
-                w[j] = rw[j] * w[j];
+                w[j] *= rw[j];
             }
             a += w[j];
         } else {
@@ -110,7 +115,7 @@ fn stless(
             i += newnj;
         }
     } else {
-        let nsh = (len + 1) / 2;
+        let nsh = len.div_ceil(2);
         if newnj == 1 {
             nleft = 1;
             nright = len;
@@ -252,9 +257,7 @@ fn stlss(
         // stless output written starting at work2[1]
         let mut sub = vec![0.0f64; k + 2];
         stless(work1, k, ns, isdeg, nsjump, use_rw, work3, &mut sub[1..], work4);
-        for i in 0..sub.len() {
-            work2[i] = sub[i];
-        }
+        work2[..sub.len()].copy_from_slice(&sub);
         let nright = ns.min(k);
         work2[0] = match stlest(work1, k, ns, isdeg, 0.0, 1, nright, work4, use_rw, work3) {
             Some(v) => v,
@@ -309,14 +312,10 @@ fn stlstp(
         stlfts(&work2, n2p, np, &mut work3, work);
         // stless over the first n entries of work3 into work, work5 workspace
         let mut seg = vec![0.0f64; n];
-        for i in 0..n {
-            seg[i] = work3[i];
-        }
+        seg[..n].copy_from_slice(&work3[..n]);
         let mut outl = vec![0.0f64; n];
         stless(&seg, n, nl, ildeg, nljump, false, &work4, &mut outl, &mut work5);
-        for i in 0..n {
-            work[i] = outl[i];
-        }
+        work[..n].copy_from_slice(&outl[..n]);
         for i in 0..n {
             season[i] = work2[np + i] - work[i];
         }
@@ -324,9 +323,7 @@ fn stlstp(
             work[i] = y[i] - season[i];
         }
         let mut seg2 = vec![0.0f64; n];
-        for i in 0..n {
-            seg2[i] = work[i];
-        }
+        seg2[..n].copy_from_slice(&work[..n]);
         stless(&seg2, n, nt, itdeg, ntjump, use_rw, rw, trend, &mut work3);
     }
 }
@@ -384,13 +381,13 @@ pub fn stl(
     let mut newns = ns.max(3);
     let mut newnt = nt.max(3);
     let mut newnl = nl.max(3);
-    if newns % 2 == 0 {
+    if newns.is_multiple_of(2) {
         newns += 1;
     }
-    if newnt % 2 == 0 {
+    if newnt.is_multiple_of(2) {
         newnt += 1;
     }
-    if newnl % 2 == 0 {
+    if newnl.is_multiple_of(2) {
         newnl += 1;
     }
     let nperiod = np.max(2);

@@ -4,12 +4,14 @@
 //! 0-based C indexing converts mechanically exactly as the original
 //! arithmetic arranges.
 
+// The transliteration keeps the C loop and signature shapes deliberately —
+// index arithmetic and parameter lists mirror the reference exactly.
+#![allow(clippy::needless_range_loop, clippy::too_many_arguments)]
+
 /// GNU's inclu2 exactly — the Givens-rotation update absorbing one row
 /// into the triangular factorization.
-fn inclu2(np: usize, xnext: &[f64], xrow: &mut Vec<f64>, ynext: &mut f64, d: &mut [f64], rbar: &mut [f64], thetab: &mut [f64]) {
-    for i in 0..np {
-        xrow[i] = xnext[i];
-    }
+fn inclu2(np: usize, xnext: &[f64], xrow: &mut [f64], ynext: &mut f64, d: &mut [f64], rbar: &mut [f64], thetab: &mut [f64]) {
+    xrow[..np].copy_from_slice(&xnext[..np]);
     let mut ithisr = 0usize;
     for i in 0..np {
         if xrow[i] != 0.0 {
@@ -136,11 +138,7 @@ pub fn get_q0(phi: &[f64], theta: &[f64]) -> Vec<f64> {
             im -= 1;
         }
         // Reordering exactly as GNU's arrangement.
-        let mut indr = npr;
-        for i in 0..r {
-            xnext[i] = p_vec[indr];
-            indr += 1;
-        }
+        xnext[..r].copy_from_slice(&p_vec[npr..(r + npr)]);
         let mut ind = np as i64 - 1;
         let mut ind1b = npr as i64 - 1;
         for _i in 0..npr {
@@ -148,9 +146,7 @@ pub fn get_q0(phi: &[f64], theta: &[f64]) -> Vec<f64> {
             ind -= 1;
             ind1b -= 1;
         }
-        for i in 0..r {
-            p_vec[i] = xnext[i];
-        }
+        p_vec[..r].copy_from_slice(&xnext[..r]);
     } else {
         // the pure-MA lattice exactly as the cumulative arrangement
         let mut indn = np as i64;
@@ -172,9 +168,7 @@ pub fn get_q0(phi: &[f64], theta: &[f64]) -> Vec<f64> {
     // positions the loop never writes retain their packed values, which
     // are already the correct matrix entries by construction.
     let mut out = vec![0.0f64; r * r];
-    for k in 0..np {
-        out[k] = p_vec[k];
-    }
+    out[..np].copy_from_slice(&p_vec[..np]);
     let mut ind = np as i64;
     for i in (1..r).rev() {
         for j in (i..r).rev() {
@@ -199,10 +193,8 @@ pub fn get_q0(phi: &[f64], theta: &[f64]) -> Vec<f64> {
 pub fn partrans(p: usize, raw: &[f64]) -> Vec<f64> {
     let mut new = vec![0.0f64; p];
     let mut work = vec![0.0f64; p];
-    for j in 0..p {
-        work[j] = raw[j];
-        new[j] = raw[j];
-    }
+    work[..p].copy_from_slice(&raw[..p]);
+    new[..p].copy_from_slice(&raw[..p]);
     for j in 1..p {
         for k in 0..j {
             work[k] -= new[j] * new[j - 1 - k];
@@ -233,6 +225,10 @@ pub fn invpartrans(p: usize, phi: &[f64]) -> Vec<f64> {
     out
 }
 
+/// The arima_like result lattice — (ssq, sumlog, nu-based) scalars and the
+/// residual/state vector outputs exactly as GNU's arima_like returns them.
+pub type ArimaLikeResult = (f64, f64, f64, Vec<f64>, Vec<f64>, Vec<f64>, Vec<f64>);
+
 /// GNU's ARIMA_Like exactly — the specialized recursion exploiting the
 /// ARMA state-space structure, returning (ssq, sumlog, nu) undivided
 /// exactly as the C arranges. The covariance memory layout aliases
@@ -246,7 +242,7 @@ pub fn arima_like(
     p_init: &[f64],
     pn_init: &[f64],
     up: usize,
-) -> (f64, f64, f64, Vec<f64>, Vec<f64>, Vec<f64>, Vec<f64>) {
+) -> ArimaLikeResult {
     let n = y.len();
     let rd = a0.len();
     let p = phi.len();
@@ -276,9 +272,7 @@ pub fn arima_like(
             anew[i] = tmp;
         }
         if d > 0 {
-            for i in (r + 1)..rd {
-                anew[i] = a[i - 1];
-            }
+            anew[(r + 1)..rd].copy_from_slice(&a[(r + 1 - 1)..(rd - 1)]);
             let mut tmp = a[0];
             for i in 0..d {
                 tmp += delta[i] * a[r + i];
@@ -406,12 +400,8 @@ pub fn arima_like(
                 }
             }
         } else {
-            for i in 0..rd {
-                a[i] = anew[i];
-            }
-            for i in 0..rd * rd {
-                pcov[i] = pnew[i];
-            }
+            a[..rd].copy_from_slice(&anew[..rd]);
+            pcov[..(rd * rd)].copy_from_slice(&pnew[..(rd * rd)]);
         }
     }
     // GNU's in-place mutation lattice exactly — the C arranges the final
@@ -504,12 +494,8 @@ pub fn kalman_like(
                 }
             }
         } else {
-            for i in 0..p {
-                a[i] = anew[i];
-            }
-            for i in 0..p * p {
-                pcov[i] = pnew[i];
-            }
+            a[..p].copy_from_slice(&anew[..p]);
+            pcov[..(p * p)].copy_from_slice(&pnew[..(p * p)]);
         }
         for j in 0..p {
             states[l + n * j] = a[j];
@@ -546,9 +532,7 @@ pub fn kalman_fore(
             anew[i] = tmp;
             fc += tmp * z[i];
         }
-        for i in 0..p {
-            a[i] = anew[i];
-        }
+        a[..p].copy_from_slice(&anew[..p]);
         forecasts[l] = fc;
         for i in 0..p {
             for j in 0..p {
@@ -575,9 +559,7 @@ pub fn kalman_fore(
             }
         }
         se[l] = tmp;
-        for i in 0..p * p {
-            pcov[i] = pnew[i];
-        }
+        pcov[..(p * p)].copy_from_slice(&pnew[..(p * p)]);
     }
     (forecasts, se)
 }
@@ -675,9 +657,7 @@ pub fn kalman_smooth(
                 a[i] = anew[i];
                 mt[l + n * i] = 0.0;
             }
-            for i in 0..p * p {
-                pcov[i] = pnew[i];
-            }
+            pcov[..(p * p)].copy_from_slice(&pnew[..(p * p)]);
         }
     }
     // the backward pass exactly as the rt/Nt recursion arranges

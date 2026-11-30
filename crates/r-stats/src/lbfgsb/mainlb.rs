@@ -6,6 +6,10 @@
 )]
 #![allow(clippy::comparison_chain)]
 #![allow(clippy::manual_memcpy, clippy::comparison_to_empty)]
+// Fortran subroutine signatures are kept exactly as the reference port
+// arranges them — restructuring parameter lists would obscure the
+// translation.
+#![allow(clippy::too_many_arguments)]
 use super::*;
 
 #[inline(always)]
@@ -95,8 +99,8 @@ pub(crate) fn dscal(n: i32, da: f64, dx: &mut [f64], incx: i32) {
             return;
         }
         if incx == 1 {
-            for i in 0..n as usize {
-                dx[i] *= da;
+            for x in &mut dx[..n as usize] {
+                *x *= da;
             }
         } else {
             let mut ix = 0usize;
@@ -680,9 +684,7 @@ fn mainlb(
                 } else {
                     if iprint >= 1 {
                         eprintln!(
-                            "{}\n{}",
-                            "Bad direction in the line search;",
-                            "   refresh the lbfgs memory and restart the iteration."
+                            "Bad direction in the line search;\n   refresh the lbfgs memory and restart the iteration."
                         );
                     }
                     if st.info == 0 {
@@ -826,9 +828,7 @@ fn mainlb(
                 if st.info != 0 {
                     if iprint >= 0 {
                         eprintln!(
-                            "{}\n{}",
-                            "Nonpositive definiteness in Cholesky factorization in formt();",
-                            "   refresh the lbfgs memory and restart the iteration."
+                            "Nonpositive definiteness in Cholesky factorization in formt();\n   refresh the lbfgs memory and restart the iteration."
                         );
                     }
                     st.info = 0;
@@ -882,7 +882,7 @@ fn mainlb(
         }
 
         if cstrncmp(task, b"STOP", 4) {
-            if cstrncmp(&mut task[6..], b"CPU", 3) {
+            if cstrncmp(&task[6..], b"CPU", 3) {
                 dcopy(n, t, 1, x, 1);
                 dcopy(n, r, 1, g, 1);
                 *f = st.fold;
@@ -958,9 +958,7 @@ fn mainlb(
                 if st.info != 0 {
                     if iprint >= 1 {
                         eprintln!(
-                            "{}\n{}",
-                            "Singular triangular system detected;",
-                            "   refresh the lbfgs memory and restart the iteration."
+                            "Singular triangular system detected;\n   refresh the lbfgs memory and restart the iteration."
                         );
                     }
                     st.info = 0;
@@ -1018,9 +1016,7 @@ fn mainlb(
                 if st.info != 0 {
                     if iprint >= 0 {
                         eprintln!(
-                            "{}\n{}",
-                            "Nonpositive definiteness in Cholesky factorization in formk;",
-                            "   refresh the lbfgs memory and restart the iteration."
+                            "Nonpositive definiteness in Cholesky factorization in formk;\n   refresh the lbfgs memory and restart the iteration."
                         );
                     }
                     st.info = 0;
@@ -1054,9 +1050,7 @@ fn mainlb(
                 if st.info != 0 {
                     if iprint >= 1 {
                         eprintln!(
-                            "{}\n{}",
-                            "Singular triangular system detected;",
-                            "   refresh the lbfgs memory and restart the iteration."
+                            "Singular triangular system detected;\n   refresh the lbfgs memory and restart the iteration."
                         );
                     }
                     st.info = 0;
@@ -1091,9 +1085,7 @@ fn mainlb(
                 if st.info != 0 {
                     if iprint >= 1 {
                         eprintln!(
-                            "{}\n{}",
-                            "Singular triangular system detected;",
-                            "   refresh the lbfgs memory and restart the iteration."
+                            "Singular triangular system detected;\n   refresh the lbfgs memory and restart the iteration."
                         );
                     }
                     st.info = 0;
@@ -1166,9 +1158,7 @@ fn mainlb(
                 } else {
                     if iprint >= 1 {
                         eprintln!(
-                            "{}\n{}",
-                            "Bad direction in the line search;",
-                            "   refresh the lbfgs memory and restart the iteration."
+                            "Bad direction in the line search;\n   refresh the lbfgs memory and restart the iteration."
                         );
                     }
                     if st.info == 0 {
@@ -1306,7 +1296,7 @@ pub(crate) fn bmv(
         for i in 1..col_i {
             let i2 = col_i + i;
             let mut sum = 0.0_f64;
-            for k in 0..i as usize {
+            for k in 0..i {
                 sum += sy[i + k * m_i] * v[k] / sy[k + k * m_i];
             }
             p[i2] = v[i2] + sum;

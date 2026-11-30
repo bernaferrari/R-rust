@@ -3,6 +3,10 @@
 //! Fortran originals arrange.
 
 #![allow(clippy::needless_range_loop, clippy::too_many_arguments, dead_code)]
+// The banded-matrix index arithmetic keeps row zero written explicitly
+// exactly as the Fortran arranges it — `abd[0 + (j + 3) * ld4]` documents
+// the band row in step with rows 1..3 beside it.
+#![allow(clippy::identity_op, clippy::erasing_op)]
 // Names mirror the sbart.c/sslvrg.f/sgram.f reference — CRIT, BIG_f,
 // c_Gold, SSPLINE_COMP, Ratio, Fparabol and the findInterval entry points
 // keep the originals' spelling as provenance documentation.
@@ -137,7 +141,7 @@ pub fn dpbsl(abd: &[f64], lda: c_int, n: c_int, m: c_int, b: &mut [f64]) {
         let lm = if k > m { m } else { k - 1 }; // min(k-1, m)
         let la = m + 1 - lm;
         let lb = k - lm;
-        b[k - 1] = b[k - 1] / abd[m + (k - 1) * lda];
+        b[k - 1] /= abd[m + (k - 1) * lda];
         let t = -b[k - 1];
         daxpy(
             t,
@@ -329,8 +333,6 @@ pub fn findInterval2(
 ///
 /// `n`, `x`, `rightmost_closed`, `all_inside`, `ilo` must be valid for one read and `mflag` for one
 /// write; `xt` must be valid for reads of `*n` doubles.
-
-
 pub(crate) struct BsplineState {
     bsplvb_j: c_int,
     deltal: [f64; 20],
@@ -551,17 +553,16 @@ pub fn bvalue(t: &[f64], bcoef: &[f64], k: c_int, x: f64, jderiv: c_int) -> f64 
     let nplusk = n + k;
 
     // Find interval containing x using interv (0-indexed result)
-    let i: usize;
-    if x != t[n] || t[n] != t[nplusk - 1] {
+    let i: usize = if x != t[n] || t[n] != t[nplusk - 1] {
         let (i_ret, mflag) = findInterval(&t[..nplusk], x, false, false, 1);
         if mflag != 0 {
             return 0.0;
         }
         // findInterval returns 0-indexed; bvalue internally uses 1-indexed
-        i = i_ret as usize + 1;
+        i_ret as usize + 1
     } else {
-        i = n;
-    }
+        n
+    };
 
     // k = 1: bvalue = bcoef(i)
     let km1 = k - 1;
@@ -665,7 +666,6 @@ pub fn bvalue(t: &[f64], bcoef: &[f64], k: c_int, x: f64, jderiv: c_int) -> f64 
 /// - `p2ip`: output array, dimension (ldnk, nk) — column-major
 /// - `ldnk`: leading dimension of p2ip
 /// - `flag`: 0 = skip pass 2, nonzero = compute pass 2
-
 pub fn sinerp(
     abd: &[f64],
     ld4: c_int,
@@ -1409,22 +1409,18 @@ pub(crate) fn sbart_(
         let mut v: f64;
         let mut w: f64;
         let mut x: f64;
-        let ax: f64;
         let mut fu: f64;
         let mut fv: f64;
         let mut fw: f64;
         let mut fx: f64;
-        let bx: f64;
         let mut xm: f64;
         let mut tol1: f64;
         let mut tol2: f64;
-        let maxit: c_int;
         // Fparabol is the original's pure tracing state — it gates only
         // the "GS" versus "GS --" trace annotation in sbart.c, never the
         // parabolic-step decision, and the trace macros here compile to
         // no-ops exactly as the disabled tracing arranges.
         let mut _Fparabol: bool = false;
-        let tracing: bool;
         let spar_is_lambda: bool;
 
         // -----------------------------------------------------------------------
@@ -1462,7 +1458,7 @@ pub(crate) fn sbart_(
         }
 
         // Compute estimate
-        tracing = false;
+        let tracing: bool = false;
 
         if *ispar == 1 {
             // Value of spar supplied
@@ -1506,15 +1502,15 @@ pub(crate) fn sbart_(
         }
 
         // ---- spar not supplied --> compute it using Brent's method ----
-        ax = *lspar;
-        bx = *uspar;
+        let ax: f64 = *lspar;
+        let bx: f64 = *uspar;
 
         // Use Forsythe, Malcom and Moler routine to MINIMIZE criterion.
         // Combination of golden section search and successive parabolic interpolation.
         // Based on Brent, "Algorithms for Minimization without Derivatives", 1973.
 
         // Initialization
-        maxit = *iter;
+        let maxit: c_int = *iter;
         *iter = 0;
         a = ax;
         b = bx;
@@ -2029,7 +2025,7 @@ mod tests {
             1, 0, 500, false, 0.0, -1.5, 1.5, 1e-4, 2e-8, xs.len(), 4, 1,
         );
         assert_eq!(res.ier, 0);
-        assert!((res.crit - 4.33096912315360694e0).abs() < 1e-6, "crit {}", res.crit);
+        assert!((res.crit - 4.330_969_123_153_607).abs() < 1e-6, "crit {}", res.crit);
         assert!(
             (res.lev.iter().sum::<f64>() - 2.000000248692881).abs() < 2e-6,
             "df {}", res.lev.iter().sum::<f64>()
@@ -2040,8 +2036,8 @@ mod tests {
             return;
         }
         assert_eq!(res.iter, 33);
-        assert_eq!(res.spar.to_bits(), 1.46641253680383654e0f64.to_bits());
-        assert_eq!(res.crit.to_bits(), 4.33096912315360694e0f64.to_bits());
+        assert_eq!(res.spar.to_bits(), 1.466_412_536_803_836_5_f64.to_bits());
+        assert_eq!(res.crit.to_bits(), 4.330_969_123_153_607_f64.to_bits());
         assert_bits(&res.coef, &[
             2.29255271740643, 2.2890066756043224, 2.281914592006206,
             2.267730418437294, 2.250000195615522, 2.228723641757165,
@@ -2067,17 +2063,17 @@ mod tests {
             2, 0, 500, false, 0.0, -1.5, 1.5, 1e-4, 2e-8, xs.len(), 4, 1,
         );
         assert_eq!(res.ier, 0);
-        assert!((res.crit - 3.56445993259865901e0).abs() < 1e-6, "crit {}", res.crit);
+        assert!((res.crit - 3.564_459_932_598_659).abs() < 1e-6, "crit {}", res.crit);
         assert!(
-            (res.lev.iter().sum::<f64>() - 2.0000023969002378).abs() < 2e-6,
+            (res.lev.iter().sum::<f64>() - 2.000_002_396_900_238).abs() < 2e-6,
             "df {}", res.lev.iter().sum::<f64>()
         );
         if !cfg!(all(target_os = "macos", target_arch = "aarch64")) {
             return;
         }
         assert_eq!(res.iter, 20);
-        assert_eq!(res.spar.to_bits(), 1.35568396430560201e0f64.to_bits());
-        assert_eq!(res.crit.to_bits(), 3.56445993259865901e0f64.to_bits());
+        assert_eq!(res.spar.to_bits(), 1.355_683_964_305_602_f64.to_bits());
+        assert_eq!(res.crit.to_bits(), 3.564_459_932_598_659_f64.to_bits());
         assert_bits(&res.coef, &[
             2.2925518638694813, 2.2890060576536846, 2.281914445260566,
             2.267731180267245, 2.250002062049896, 2.228725312745407,

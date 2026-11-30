@@ -54,47 +54,46 @@ fn is_one(heap: &Heap, v: ValueId) -> bool {
 /// Unary minus recognition exactly as isUminus arranges: a length-2 minus
 /// call, or a length-3 call with the second argument missing.
 fn is_uminus(heap: &Heap, interner: &SymbolInterner, v: ValueId) -> bool {
-    if let Some(RObject::Language { car, cdr, .. }) = heap.object(v) {
-        if let Some(RObject::Symbol { name, .. }) = heap.object(*car) {
-            if interner.symbol_name(*name) != "-" {
-                return false;
-            }
-            // count the arguments
-            let mut n = 0;
-            let mut cursor = *cdr;
-            while let Some(RObject::Pairlist { car: _, cdr: next, .. }) = heap.object(cursor) {
-                n += 1;
-                if *next == ValueId::NIL {
-                    break;
-                }
-                cursor = *next;
-                if n > 3 {
-                    break;
-                }
-            }
-            return n == 1;
+    if let Some(RObject::Language { car, cdr, .. }) = heap.object(v)
+        && let Some(RObject::Symbol { name, .. }) = heap.object(*car)
+    {
+        if interner.symbol_name(*name) != "-" {
+            return false;
         }
+        // count the arguments
+        let mut n = 0;
+        let mut cursor = *cdr;
+        while let Some(RObject::Pairlist { car: _, cdr: next, .. }) = heap.object(cursor) {
+            n += 1;
+            if *next == ValueId::NIL {
+                break;
+            }
+            cursor = *next;
+            if n > 3 {
+                break;
+            }
+        }
+        return n == 1;
     }
     false
 }
 
 /// The first/second argument of a language object — CADR/CADDR exactly.
 fn cadr(heap: &Heap, v: ValueId) -> ValueId {
-    if let Some(RObject::Language { cdr, .. }) = heap.object(v) {
-        if let Some(RObject::Pairlist { car, .. }) = heap.object(*cdr) {
-            return *car;
-        }
+    if let Some(RObject::Language { cdr, .. }) = heap.object(v)
+        && let Some(RObject::Pairlist { car, .. }) = heap.object(*cdr)
+    {
+        return *car;
     }
     ValueId::NIL
 }
 
 fn caddr(heap: &Heap, v: ValueId) -> ValueId {
-    if let Some(RObject::Language { cdr, .. }) = heap.object(v) {
-        if let Some(RObject::Pairlist { cdr: c2, .. }) = heap.object(*cdr) {
-            if let Some(RObject::Pairlist { car, .. }) = heap.object(*c2) {
-                return *car;
-            }
-        }
+    if let Some(RObject::Language { cdr, .. }) = heap.object(v)
+        && let Some(RObject::Pairlist { cdr: c2, .. }) = heap.object(*cdr)
+        && let Some(RObject::Pairlist { car, .. }) = heap.object(*c2)
+    {
+        return *car;
     }
     ValueId::NIL
 }
@@ -123,10 +122,10 @@ fn call_len(heap: &Heap, v: ValueId) -> usize {
 // simplifier currently reads heads through call_len's lattice instead.
 #[allow(dead_code)]
 fn head_name(heap: &Heap, interner: &SymbolInterner, v: ValueId) -> Option<String> {
-    if let Some(RObject::Language { car, .. }) = heap.object(v) {
-        if let Some(RObject::Symbol { name, .. }) = heap.object(*car) {
-            return Some(interner.symbol_name(*name).to_string());
-        }
+    if let Some(RObject::Language { car, .. }) = heap.object(v)
+        && let Some(RObject::Symbol { name, .. }) = heap.object(*car)
+    {
+        return Some(interner.symbol_name(*name).to_string());
     }
     None
 }
@@ -203,9 +202,7 @@ pub fn simplify(heap: &mut Heap, interner: &mut SymbolInterner, fun: &str, arg1:
             }
         }
         "^" => {
-            if is_zero(heap, arg1) || is_one(heap, arg1) {
-                constant(heap, 1.0)
-            } else if is_zero(heap, arg2) {
+            if is_zero(heap, arg1) || is_one(heap, arg1) || is_zero(heap, arg2) {
                 constant(heap, 1.0)
             } else if is_one(heap, arg2) {
                 arg1
@@ -508,27 +505,26 @@ pub fn deriv3_primitive(
 ) -> Result<ValueId, EvalError> {
     // Unwrap the formula/expression exactly as the methods arrange.
     let mut target = expr_value;
-    if let Some(RObject::Language { car, cdr, .. }) = heap.object(target).cloned() {
-        if let Some(RObject::Symbol { name, .. }) = heap.object(car) {
-            if interner.symbol_name(*name).to_string() == "~" {
-                // the right-hand side is the last element
-                let mut last = ValueId::NIL;
-                let mut cursor = cdr;
-                while let Some(RObject::Pairlist { car, cdr: next, .. }) = heap.object(cursor).cloned() {
-                    last = car;
-                    if next == ValueId::NIL {
-                        break;
-                    }
-                    cursor = next;
-                }
-                target = last;
+    if let Some(RObject::Language { car, cdr, .. }) = heap.object(target).cloned()
+        && let Some(RObject::Symbol { name, .. }) = heap.object(car)
+        && interner.symbol_name(*name) == "~"
+    {
+        // the right-hand side is the last element
+        let mut last = ValueId::NIL;
+        let mut cursor = cdr;
+        while let Some(RObject::Pairlist { car, cdr: next, .. }) = heap.object(cursor).cloned() {
+            last = car;
+            if next == ValueId::NIL {
+                break;
             }
+            cursor = next;
         }
+        target = last;
     }
-    if let Some(RObject::Expression(items)) = heap.object(target).cloned() {
-        if let Some(first) = items.first() {
-            target = *first;
-        }
+    if let Some(RObject::Expression(items)) = heap.object(target).cloned()
+        && let Some(first) = items.first()
+    {
+        target = *first;
     }
     let expr_text = r_core::print::deparse(heap, interner, target);
     // first and second derivatives
@@ -554,7 +550,11 @@ pub fn deriv3_primitive(
     // the column-major filling arranges — the mixed second
     // derivatives concatenating in (j, k) order with j fastest.
     let mut hess_entries: Vec<String> = Vec::new();
+    // The (j, k) concatenation order is the column-major hessian layout the
+    // generated R array() call consumes exactly — keep the indexed loops.
+    #[allow(clippy::needless_range_loop)]
     for k in 0..names.len() {
+        #[allow(clippy::needless_range_loop)]
         for j in 0..names.len() {
             hess_entries.push(format!("({})", second[j][k]));
         }

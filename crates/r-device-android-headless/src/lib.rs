@@ -370,7 +370,9 @@ mod tests {
         let both = render(FontFace::BoldItalic);
         let ink = |pixels: &[u8]| {
             pixels
-                .chunks_exact(4)
+                .as_chunks::<4>()
+                .0
+                .iter()
                 .map(|p| u64::from(255 - p[0]))
                 .sum::<u64>()
         };
@@ -476,8 +478,10 @@ mod tests {
         assert!(
             renderer
                 .pixels()
-                .chunks_exact(4)
-                .any(|rgba| rgba != [255, 255, 255, 255])
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .any(|rgba| rgba != &[255, 255, 255, 255])
         );
     }
     #[test]

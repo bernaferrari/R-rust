@@ -52,7 +52,7 @@ fn match_name(input: &[u8], names: &[&str]) -> Option<(usize, usize)> {
         if input.len() >= nb.len() {
             let mut ok = true;
             for (k, ch) in nb.iter().enumerate() {
-                if input[k].to_ascii_lowercase() != ch.to_ascii_lowercase() {
+                if !input[k].eq_ignore_ascii_case(ch) {
                     ok = false;
                     break;
                 }
@@ -174,10 +174,10 @@ fn scan(input: &str, format: &str) -> Option<Raw> {
                     let rest = &inp[ip.min(inp.len())..];
                     if rest.len() >= 2 {
                         let pair = [rest[0].to_ascii_lowercase(), rest[1].to_ascii_lowercase()];
-                        if pair == [b'a', b'm'] {
+                        if pair == *b"am" {
                             raw.pm = Some(false);
                             ip += 2;
-                        } else if pair == [b'p', b'm'] {
+                        } else if pair == *b"pm" {
                             raw.pm = Some(true);
                             ip += 2;
                         } else {
@@ -339,7 +339,7 @@ fn reconcile(raw: &Raw, today: i64) -> Broken {
     if let Some(d) = mday && !(1..=31).contains(&d) { return invalid; }
     if let Some(h) = raw.hour && !(0..=23).contains(&h) { return invalid; }
     if let Some(mi) = raw.min && !(0..=59).contains(&mi) { return invalid; }
-    if let Some(s) = raw.sec && s.is_finite() && !(s >= 0.0 && s < 62.0) { return invalid; }
+    if let Some(s) = raw.sec && s.is_finite() && !(0.0..62.0).contains(&s) { return invalid; }
     if let Some(h) = raw.hour12 && !(1..=12).contains(&h) { return invalid; }
     if let Some(w) = raw.wday && !(0..=6).contains(&w) { return invalid; }
 
@@ -389,8 +389,6 @@ fn reconcile(raw: &Raw, today: i64) -> Broken {
     // arrangement composes — a parse carrying only clock components
     // reading today's date exactly as R's strptime arranges.
     let mut year = year;
-    let mut mon = mon;
-    let mut mday = mday;
     let has_time = raw.hour.is_some() || raw.min.is_some() || raw.sec.is_some() || raw.hour12.is_some();
     if year.is_none() && mon.is_none() && mday.is_none() && raw.yday.is_none()
         && raw.week_u.is_none() && raw.week_w.is_none() && has_time {
@@ -476,7 +474,7 @@ fn reconcile(raw: &Raw, today: i64) -> Broken {
 
 /// The POSIXlt assembly exactly as GNU arranges — eleven named components
 /// in the documented order, the class pair and the tzone attribute.
-
+///
 /// Decompose epoch seconds into the broken-down shape exactly as POSIXct
 /// conversion arranges: civil date from the day count, clock time from the
 /// remainder, weekday and day-of-year derived.
@@ -564,15 +562,15 @@ pub fn tz_offset_seconds(zone: &str) -> f64 {
         "" | "UTC" | "GMT" | "Etc/UTC" | "Etc/GMT" | "Etc/Universal" | "Etc/Zulu" | "Zulu" | "Universal" => 0.0,
         _ => {
             if let Some(rest) = zone.strip_prefix("Etc/GMT") {
-                if let Some(sign) = rest.strip_prefix('-') {
-                    if let Ok(h) = sign.parse::<f64>() {
-                        return h * 3600.0;
-                    }
+                if let Some(sign) = rest.strip_prefix('-')
+                    && let Ok(h) = sign.parse::<f64>()
+                {
+                    return h * 3600.0;
                 }
-                if let Some(sign) = rest.strip_prefix('+') {
-                    if let Ok(h) = sign.parse::<f64>() {
-                        return -h * 3600.0;
-                    }
+                if let Some(sign) = rest.strip_prefix('+')
+                    && let Ok(h) = sign.parse::<f64>()
+                {
+                    return -h * 3600.0;
                 }
                 0.0
             } else {
@@ -696,8 +694,7 @@ let list = r_core::prim::copy_with_attrib(heap, interner, list, "names", names_o
     ]));
 let list = r_core::prim::copy_with_attrib(heap, interner, list, "class", class_obj).unwrap_or(list);
     let tzone_obj = heap.alloc(RObject::String(vec![zone_id]));
-let list = r_core::prim::copy_with_attrib(heap, interner, list, "tzone", tzone_obj).unwrap_or(list);
-    list
+    r_core::prim::copy_with_attrib(heap, interner, list, "tzone", tzone_obj).unwrap_or(list)
 }
 
 /// Parse a vector of inputs exactly as the primitive arranges — format

@@ -5,6 +5,12 @@
 //! column-major arrays; the rounding order is preserved statement for
 //! statement so the values match GNU bit-for-bit.
 
+// The one-based index arithmetic is the translation's documentation:
+// zero/one coefficients pin the connectivity-slot dimensions exactly as
+// the Fortran arranges them, and range loops over the strided arrays keep
+// the original DO-loop shape.
+#![allow(clippy::needless_range_loop, clippy::identity_op, clippy::erasing_op)]
+
 use crate::linpack::dqrdc;
 
 /// ifloor — Fortran's integer-floor exactly as the helper arranges.
@@ -433,7 +439,7 @@ pub fn ehg127(
     if tdeg >= 2 {
         // Squared terms of degree-2 coordinates first.
         for j in 1..=d {
-            if cdeg[j - 1] >= 1 && cdeg[j - 1] >= 2 {
+            if cdeg[j - 1] >= 2 {
                 column += 1;
                 let i6 = q[j - 1];
                 for i3 in 1..=nf {
@@ -580,7 +586,7 @@ pub fn ehg128(z: &[f64], d: usize, tess: &Tess, vval: &[f64]) -> f64 {
 /// containing leaf, at split boundaries both sides.
 pub fn ehg137(z: &[f64], tess: &Tess) -> Vec<usize> {
     let mut leaf = Vec::new();
-    let mut pstack = vec![0usize; 21];
+    let mut pstack = [0usize; 21];
     let mut stackt = 0usize;
     let mut p = 1i64;
     while p > 0 {
@@ -691,13 +697,9 @@ pub fn loess_fit_exact(
     let mut vval = vec![0.0f64; (d + 1) * tess.nvmax];
     let cdeg = vec![degree as i64; d];
     let mut ycm = vec![0.0f64; n + 1];
-    for i in 0..n {
-        ycm[i + 1] = ys[i];
-    }
+    ycm[1..n + 1].copy_from_slice(&ys[..n]);
     let mut rwcm = vec![0.0f64; n + 1];
-    for i in 0..n {
-        rwcm[i + 1] = weights[i];
-    }
+    rwcm[1..n + 1].copy_from_slice(&weights[..n]);
     // Per-vertex fits with the leverage accumulation exactly.
     let diagonal = vec![0.0f64; n + 1];
     // lf/lq — the per-vertex coefficient storage exactly as setlf arranges.
@@ -852,9 +854,7 @@ pub fn lowesw(resid: &[f64]) -> Vec<f64> {
     {
         // ehg106 over one-based padded rw exactly.
         let mut rwp = vec![0.0f64; n + 1];
-        for i in 0..n {
-            rwp[i + 1] = rw[i];
-        }
+        rwp[1..n + 1].copy_from_slice(&rw[..n]);
         ehg106(1, n, nh, &rwp, &mut pi);
         let cmad = if (n - nh) + 1 < nh {
             ehg106(1, nh - 1, nh - 1, &rwp, &mut pi);
@@ -876,7 +876,7 @@ pub fn lowesw(resid: &[f64]) -> Vec<f64> {
                 0.0
             };
         }
-        return out;
+        out
     }
 }
 
@@ -953,13 +953,9 @@ pub fn direct_fit(
     };
     let cdeg = vec![degree as i64; d];
     let mut ycm = vec![0.0f64; n + 1];
-    for i in 0..n {
-        ycm[i + 1] = ys[i];
-    }
+    ycm[1..n + 1].copy_from_slice(&ys[..n]);
     let mut rwcm = vec![0.0f64; n + 1];
-    for i in 0..n {
-        rwcm[i + 1] = rw[i];
-    }
+    rwcm[1..n + 1].copy_from_slice(&rw[..n]);
     let mut fits = Vec::with_capacity(points.len());
     let mut rows = Vec::with_capacity(points.len());
     for &z in points {
@@ -1005,9 +1001,7 @@ pub fn lowesp(y: &[f64], yhat: &[f64], pwgts: &[f64], rwgts: &[f64]) -> Vec<f64>
     let c = (6.0 * mad).powi(2) / 5.0;
     let mut out = vec![0.0f64; n];
     if c <= 0.0 {
-        for i in 0..n {
-            out[i] = yhat[i];
-        }
+        out[..n].copy_from_slice(&yhat[..n]);
         return out;
     }
     let mut wts = vec![0.0f64; n];
@@ -1019,7 +1013,7 @@ pub fn lowesp(y: &[f64], yhat: &[f64], pwgts: &[f64], rwgts: &[f64]) -> Vec<f64>
         // the Fortran reverse-order accumulation exactly
         let mut acc = 0.0;
         for i in (0..n).rev() {
-            acc = wts[i] + acc;
+            acc += wts[i];
         }
         acc
     };

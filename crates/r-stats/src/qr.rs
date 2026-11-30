@@ -135,7 +135,7 @@ pub(crate) fn dqrdc2_impl(
                     nrmxl
                 };
                 dscal(1.0 / signed_norm, &mut x[l + l * ldx..l + l * ldx + (n - l)]);
-                x[l + l * ldx] = 1.0 + x[l + l * ldx];
+                x[l + l * ldx] += 1.0;
 
                 if p > l {
                     for j in (l + 1)..p {
@@ -248,7 +248,7 @@ fn geqp3(a: &mut [c64], m: usize, p: usize) -> (Vec<c64>, Vec<i32>) {
         }
         let mut beta_out = c64::new(beta, 0.0);
         for _ in 0..rescale_count {
-            beta_out = beta_out * safmin;
+            beta_out *= safmin;
         }
         a[j + j * m] = beta_out;
         // Apply H^H to the remaining columns.
@@ -343,7 +343,7 @@ pub fn qr_factor_primitive(
     };
     let lapack = logical_or_na(heap, operands[2]).unwrap_or(false);
     let (n, p) = matrix_shape(heap, interner, x)?;
-    admit_alloc(heap, n.checked_mul(p).unwrap_or(usize::MAX), 16)?;
+    admit_alloc(heap, n.saturating_mul(p), 16)?;
     let is_complex = matches!(heap.object(x), Some(RObject::Complex(_)));
     if !is_complex && !lapack {
         // LINPACK dqrdc2 exactly as GNU's Fortran lattice arranges.
@@ -604,7 +604,7 @@ pub fn qr_apply_primitive(
     }
     let complex_out = packed_complex || y_complex;
     let out_cols = if mode == "coef" { p } else { m };
-    admit_alloc(heap, out_cols.checked_mul(ny).unwrap_or(usize::MAX), 16)?;
+    admit_alloc(heap, out_cols.saturating_mul(ny), 16)?;
 
     // Column extraction over c64 lanes — the numeric-only validation
     // above means every lane below is reachable numeric data.
@@ -701,6 +701,7 @@ pub fn qr_apply_primitive(
 
 /// RHS shape restoration exactly as GNU's qy lattice arranges — matrix
 /// inputs keep dims and dimnames, vectors keep names.
+#[allow(clippy::too_many_arguments)] // the qy lattice restoration context exactly as GNU passes it
 fn finish_qr_rhs(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
@@ -962,9 +963,7 @@ mod tests {
             // Apply Q to R column: Qr = Q * rcol — reverse reflector order.
             let mut b = rcol.clone();
             linpack_apply(&data, n, &qraux, rank as usize, &mut b, false);
-            for i in 0..n {
-                e[i] = b[i];
-            }
+            e[..n].copy_from_slice(&b[..n]);
             let orig_col = jpvt[col] as usize - 1;
             for i in 0..n {
                 let expect = x[i + orig_col * n];

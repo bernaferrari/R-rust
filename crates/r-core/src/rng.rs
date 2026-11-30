@@ -146,10 +146,10 @@ impl PureRng {
                 // seed word reduced mod the WH moduli, zeros mapping to 1
                 // exactly as FixupSeeds.
                 const WH_MOD: [u32; 3] = [30269, 30307, 30323];
-                for i in 0..3 {
+                for (wh, &modulus) in self.wh.iter_mut().zip(WH_MOD.iter()) {
                     s = s.wrapping_mul(69069).wrapping_add(1);
-                    let w = (s as u32) % WH_MOD[i];
-                    self.wh[i] = if w == 0 { 1 } else { w };
+                    let w = (s as u32) % modulus;
+                    *wh = if w == 0 { 1 } else { w };
                 }
             }
         }

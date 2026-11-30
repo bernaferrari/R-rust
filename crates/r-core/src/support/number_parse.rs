@@ -232,12 +232,33 @@ pub fn parse_number(input: &[u8], decimal: u8, allow_na: bool, exact: i32) -> Pa
     }
 }
 
+/// Parse a complete GNU numeric string — the trimmed input must consume
+/// exactly, or the parse fails. Canonical home for the pure world's lexer.
+pub fn parse_double_str(s: &str) -> Option<f64> {
+    let trimmed =
+        s.trim_matches(|c: char| matches!(c, ' ' | '\t' | '\n' | '\u{0b}' | '\u{0c}' | '\r'));
+    if trimmed.is_empty() || trimmed.as_bytes().contains(&0) {
+        return None;
+    }
+    let parsed = parse_number(trimmed.as_bytes(), b'.', false, 0);
+    (parsed.consumed == trimmed.len()).then_some(parsed.value)
+}
+
+/// NA bit-pattern check for the numeric parser's tests — NaN with GNU's
+/// payload exactly as value::object::NA_REAL_BITS encodes.
+#[cfg(test)]
+fn is_na_bits(x: f64) -> bool {
+    x.is_nan() && (x.to_bits() as u32) == 0x07A2
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     fn bytes(hex: &str) -> Vec<u8> {
         hex.as_bytes()
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap())
             .collect()
     }
@@ -329,23 +350,4 @@ mod tests {
         assert_eq!(parse_number(b"+NA", b'.', true, 0).consumed, 0);
         assert_eq!(parse_number(b"1\0suffix", b'.', false, 0).consumed, 1);
     }
-}
-
-/// Parse a complete GNU numeric string — the trimmed input must consume
-/// exactly, or the parse fails. Canonical home for the pure world's lexer.
-pub fn parse_double_str(s: &str) -> Option<f64> {
-    let trimmed =
-        s.trim_matches(|c: char| matches!(c, ' ' | '\t' | '\n' | '\u{0b}' | '\u{0c}' | '\r'));
-    if trimmed.is_empty() || trimmed.as_bytes().contains(&0) {
-        return None;
-    }
-    let parsed = parse_number(trimmed.as_bytes(), b'.', false, 0);
-    (parsed.consumed == trimmed.len()).then_some(parsed.value)
-}
-
-/// NA bit-pattern check for the numeric parser's tests — NaN with GNU's
-/// payload exactly as value::object::NA_REAL_BITS encodes.
-#[cfg(test)]
-fn is_na_bits(x: f64) -> bool {
-    x.is_nan() && (x.to_bits() as u32) == 0x07A2
 }

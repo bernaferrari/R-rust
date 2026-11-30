@@ -193,15 +193,14 @@ pub fn lbfgsb_fit<C: OptimCallback>(
             }
             None => {
                 for i in 0..n {
-                    let epsused;
                     let mut eps = control.ndeps[i];
                     let mut tmp = p[i] + eps;
-                    if tmp > upper[i] {
+                    let epsused = if tmp > upper[i] {
                         tmp = upper[i];
-                        epsused = tmp - p[i];
+                        tmp - p[i]
                     } else {
-                        epsused = eps;
-                    }
+                        eps
+                    };
                     let mut user1 = user.clone();
                     user1[i] = tmp * parscale[i];
                     let val1 = cb.fn_value(&user1).map_err(LbfgsbError::Callback)? / fnscale;
@@ -270,10 +269,9 @@ pub fn lbfgsb_fit<C: OptimCallback>(
             break;
         } else if task_starts(&task, b"CONV") {
             break;
-        } else if task_starts(&task, b"ERROR") {
-            fail = 52;
-            break;
         } else {
+            // ERROR and every unrecognized task state fail exactly as the
+            // Fortran driver's default stop arranges.
             fail = 52;
             break;
         }
@@ -548,10 +546,10 @@ mod tests {
         type Error = String;
         fn fn_value(&mut self, user_pars: &[f64]) -> Result<f64, Self::Error> {
             self.calls += 1;
-            if let Some(at) = self.fail_at {
-                if self.calls >= at {
-                    return Err("user stop".to_string());
-                }
+            if let Some(at) = self.fail_at
+                && self.calls >= at
+            {
+                return Err("user stop".to_string());
             }
             if self.nonfinite {
                 return Ok(f64::NAN);

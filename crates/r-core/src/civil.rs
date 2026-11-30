@@ -64,22 +64,6 @@ pub const MONTH_NAMES: [&str; 12] = [
     "September", "October", "November", "December",
 ];
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn civil_roundtrip_epoch_and_leap() {
-        assert_eq!(days_from_civil(1970, 1, 1), 0);
-        assert_eq!(civil_from_days(0), (1970, 1, 1));
-        assert_eq!(days_from_civil(2020, 2, 3), 18295);
-        assert_eq!(civil_from_days(18295), (2020, 2, 3));
-        assert_eq!(format_iso(18295), "2020-02-03");
-        assert_eq!(parse_iso("2020-02-03"), Some(18295));
-        assert_eq!(weekday_of(18295), 1); // Monday
-    }
-}
-
 /// Parse "YYYY-MM-DD HH:MM:SS" or "YYYY-MM-DD" into seconds since the
 /// epoch (UTC exactly — the slice's timezone discipline). Returns None for
 /// malformed input.
@@ -106,4 +90,20 @@ pub fn format_iso_datetime(seconds: i64) -> String {
     let min = (rem % 3600) / 60;
     let sec = rem % 60;
     format!("{:04}-{:02}-{:02} {:02}:{:02}:{:02}", y, m, d, hour, min, sec)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn civil_roundtrip_epoch_and_leap() {
+        assert_eq!(days_from_civil(1970, 1, 1), 0);
+        assert_eq!(civil_from_days(0), (1970, 1, 1));
+        assert_eq!(days_from_civil(2020, 2, 3), 18295);
+        assert_eq!(civil_from_days(18295), (2020, 2, 3));
+        assert_eq!(format_iso(18295), "2020-02-03");
+        assert_eq!(parse_iso("2020-02-03"), Some(18295));
+        assert_eq!(weekday_of(18295), 1); // Monday
+    }
 }

@@ -1034,19 +1034,15 @@ pub fn nlm_fit<O: Objective>(
             }
 
             f = fpls;
-            for i in 0..n {
-                x[i] = xpls[i];
-                g[i] = gpls[i];
-            }
+            x[..n].copy_from_slice(&xpls[..n]);
+            g[..n].copy_from_slice(&gpls[..n]);
         }
     }
 
     if itrmcd == 3 {
         fpls = f;
-        for i in 0..n {
-            xpls[i] = x[i];
-            gpls[i] = g[i];
-        }
+        xpls[..n].copy_from_slice(&x[..n]);
+        gpls[..n].copy_from_slice(&g[..n]);
     }
 
     let hessian = if want_hessian {

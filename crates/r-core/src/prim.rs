@@ -359,13 +359,13 @@ pub fn eval_matched_args(
     let unused: Vec<usize> = (0..items.len()).filter(|i| !used[*i]).collect();
     if !unused.is_empty() {
         for &i in &unused {
-            if let Some(tag) = items[i].0.as_deref() {
-                if names.iter().any(|formal| *formal == tag) {
-                    return Err(RSignal::Error(EvalError::Condition(format!(
-                        "formal argument \"{}\" matched by multiple actual arguments",
-                        tag
-                    ))));
-                }
+            if let Some(tag) = items[i].0.as_deref()
+                && names.contains(&tag)
+            {
+                return Err(RSignal::Error(EvalError::Condition(format!(
+                    "formal argument \"{}\" matched by multiple actual arguments",
+                    tag
+                ))));
             }
         }
         let parts: Vec<String> = unused
@@ -394,6 +394,10 @@ pub fn eval_matched_args(
     Ok(slots)
 }
 
+/// The eval_matched_args_dots payload — formal slots in signature order
+/// plus the unconsumed dots as (tag, value) pairs in supplied order.
+type MatchedArgsDots = (Vec<Option<ValueId>>, Vec<(Option<String>, ValueId)>);
+
 /// GNU primitive argument matching for implementations whose R-level
 /// signature ends in `...`: the exact, partial, and positional passes are
 /// identical to eval_matched_args, but arguments no formal consumes are
@@ -406,7 +410,7 @@ pub fn eval_matched_args_dots(
     args: ValueId,
     caller_env: ValueId,
     names: &[&str],
-) -> Result<(Vec<Option<ValueId>>, Vec<(Option<String>, ValueId)>), RSignal> {
+) -> Result<MatchedArgsDots, RSignal> {
     let mut slots: Vec<Option<ValueId>> = vec![None; names.len()];
     // Collect (tag, value) pairs without evaluating — matching is
     // structural exactly as GNU's argument resolution precedes forcing.
@@ -488,7 +492,7 @@ pub fn eval_matched_args_dots(
             continue;
         }
         if let Some(tag) = tag.as_deref()
-            && names.iter().any(|formal| *formal == tag)
+            && names.contains(&tag)
         {
             return Err(RSignal::Error(EvalError::Condition(format!(
                 "formal argument \"{}\" matched by multiple actual arguments",

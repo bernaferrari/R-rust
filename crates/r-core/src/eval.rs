@@ -551,6 +551,7 @@ pub fn apply_closure_dispatched(
 /// while the context records the generic's own calling environment, so
 /// parent.frame() inside the method answers the original caller exactly
 /// as if the method had been invoked in the generic's place.
+#[allow(clippy::too_many_arguments)] // thin wrapper over apply_closure, mirroring GNU's dispatch shape
 pub fn apply_closure_method_dispatch(
     heap: &mut Heap,
     interner: &mut SymbolInterner,

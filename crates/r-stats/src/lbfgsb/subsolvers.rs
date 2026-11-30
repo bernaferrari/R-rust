@@ -6,6 +6,11 @@
 )]
 #![allow(clippy::comparison_chain)]
 #![allow(clippy::manual_memcpy, clippy::comparison_to_empty)]
+// Fortran subroutine signatures and strided index arithmetic are kept
+// exactly as the reference port arranges them — iterator rewrites would
+// obscure the translation and risk altering empty-range and bounds
+// behavior of the original DO loops.
+#![allow(clippy::too_many_arguments, clippy::needless_range_loop)]
 use super::*;
 
 pub(crate) fn cauchy(
@@ -941,8 +946,8 @@ pub(crate) fn matupd(
         let col0 = (*col - 1) as usize;
         let mut pointr = (*head - 1) as usize;
         for j in 0..col0 {
-            sy[col0 + j * mi] = ddot(n, d, 1, &mut wy[pointr * ni..], 1);
-            ss[j + col0 * mi] = ddot(n, &mut ws[pointr * ni..], 1, d, 1);
+            sy[col0 + j * mi] = ddot(n, d, 1, &wy[pointr * ni..], 1);
+            ss[j + col0 * mi] = ddot(n, &ws[pointr * ni..], 1, d, 1);
             pointr = (pointr + 1) % mi;
         }
         if *stp == 1.0 {
@@ -1558,9 +1563,7 @@ pub(crate) fn prn3lb(
                 -7 => eprintln!("l({}) > u({}).  No feasible solution", k, k),
                 -8 => eprintln!("The triangular system is singular."),
                 -9 => eprintln!(
-                    "{}\n{}",
-                    "Line search cannot locate an adequate point after 20 function",
-                    "and gradient evaluations"
+                    "Line search cannot locate an adequate point after 20 function\nand gradient evaluations"
                 ),
                 _ => {}
             }

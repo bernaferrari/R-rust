@@ -4,6 +4,10 @@
 //! flow mirror the C translation line for line so numerical behavior —
 //! including clustered exact-multiplicity roots — matches GNU bit for bit.
 
+// The Jenkins–Traub port keeps the original's indexed loop shapes exactly —
+// index arithmetic mirrors the reference translation line for line.
+#![allow(clippy::needless_range_loop)]
+
 const ETA: f64 = f64::EPSILON;
 const ARE: f64 = f64::EPSILON;
 const MRE: f64 = 2.0 * std::f64::consts::SQRT_2 * f64::EPSILON;
@@ -474,8 +478,8 @@ impl Cpoly {
 /// opr/opi: coefficients in order of DECREASING powers (leading first),
 /// degree entries plus one. Returns (roots, fail).
 pub fn r_cpolyroot(opr: &[f64], opi: &[f64], degree: usize) -> (Vec<(f64, f64)>, bool) {
-    let cosr: f64 = -0.06975647374412529990; // cos 94 degrees
-    let sinr: f64 = 0.99756405025982424767; // sin 94 degrees
+    let cosr: f64 = -0.069_756_473_744_125_3; // cos 94 degrees
+    let sinr: f64 = 0.997_564_050_259_824_2; // sin 94 degrees
     let mut xx: f64 = std::f64::consts::FRAC_1_SQRT_2;
     let mut yy: f64 = -xx;
 

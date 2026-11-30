@@ -282,11 +282,11 @@ pub fn dpq_primitive(
             .map(|(_, v)| *v)
             .collect();
         let scale_value = scale_exact.or_else(|| if scale_partials.len() == 1 { Some(scale_partials[0]) } else { None });
-        if let Some(sv) = scale_value {
-            if let Ok(sc) = first_real(heap, sv) {
-                for entry in param2s.iter_mut() {
-                    *entry = 1.0 / sc;
-                }
+        if let Some(sv) = scale_value
+            && let Ok(sc) = first_real(heap, sv)
+        {
+            for entry in param2s.iter_mut() {
+                *entry = 1.0 / sc;
             }
         }
     }
@@ -1030,17 +1030,17 @@ pub fn loess_primitive(
             let v = force_if_promise(heap, interner, v)?;
             match tname.as_str() {
                 "weights" => {
-                    if let Ok(ws) = reals_of_value(heap, v) {
-                        if ws.len() == xs.len() {
-                            weights = ws;
-                        }
+                    if let Ok(ws) = reals_of_value(heap, v)
+                        && ws.len() == xs.len()
+                    {
+                        weights = ws;
                     }
                 }
                 "family" => {
-                    if let Some(RObject::String(ss)) = heap.object(v) {
-                        if let Some(f0) = ss.first() {
-                            family = interner.string_text(*f0).to_string();
-                        }
+                    if let Some(RObject::String(ss)) = heap.object(v)
+                        && let Some(f0) = ss.first()
+                    {
+                        family = interner.string_text(*f0).to_string();
                     }
                 }
                 "control" => {
@@ -1048,38 +1048,38 @@ pub fn loess_primitive(
                         let items = items.clone();
                         // read the tagged control entries by name
                         let names = get_attrib(heap, interner, v, "names");
-                        if let Some(nm) = names {
-                            if let Some(RObject::String(nms)) = heap.object(nm) {
-                                let nms = nms.clone();
-                                for (ix, item) in items.iter().enumerate() {
-                                    let key = interner.string_text(nms[ix]).to_string();
-                                    match key.as_str() {
-                                        "surface" => {
-                                            if let Some(RObject::String(ss)) = heap.object(*item) {
-                                                if let Some(f0) = ss.first() {
-                                                    surface = interner.string_text(*f0).to_string();
-                                                }
-                                            }
+                        if let Some(nm) = names
+                            && let Some(RObject::String(nms)) = heap.object(nm)
+                        {
+                            let nms = nms.clone();
+                            for (ix, item) in items.iter().enumerate() {
+                                let key = interner.string_text(nms[ix]).to_string();
+                                match key.as_str() {
+                                    "surface" => {
+                                        if let Some(RObject::String(ss)) = heap.object(*item)
+                                            && let Some(f0) = ss.first()
+                                        {
+                                            surface = interner.string_text(*f0).to_string();
                                         }
-                                        "statistics" => {
-                                            if let Some(RObject::String(ss)) = heap.object(*item) {
-                                                if let Some(f0) = ss.first() {
-                                                    statistics = interner.string_text(*f0).to_string();
-                                                }
-                                            }
-                                        }
-                                        "cell" => {
-                                            if let Ok(r) = first_real(heap, *item) {
-                                                cell = r;
-                                            }
-                                        }
-                                        "iterations" => {
-                                            if let Ok(r) = first_real(heap, *item) {
-                                                iterations_ctl = r as usize;
-                                            }
-                                        }
-                                        _ => {}
                                     }
+                                    "statistics" => {
+                                        if let Some(RObject::String(ss)) = heap.object(*item)
+                                            && let Some(f0) = ss.first()
+                                        {
+                                            statistics = interner.string_text(*f0).to_string();
+                                        }
+                                    }
+                                    "cell" => {
+                                        if let Ok(r) = first_real(heap, *item) {
+                                            cell = r;
+                                        }
+                                    }
+                                    "iterations" => {
+                                        if let Ok(r) = first_real(heap, *item) {
+                                            iterations_ctl = r as usize;
+                                        }
+                                    }
+                                    _ => {}
                                 }
                             }
                         }
@@ -1302,7 +1302,6 @@ pub fn loess_primitive(
             vec!["n", "fitted", "residuals", "trace.hat", "one.delta", "two.delta", "s", ".x", ".y", ".weights", ".robust", ".pars", "x", "na.action"],
         )
     };
-    let components = components;
     let result = heap.alloc(RObject::List(components));
     let names = names
         .iter()
@@ -1318,7 +1317,7 @@ pub fn loess_primitive(
 /// default: no newdata returns the fitted values. The full generic's
 /// UseMethod dispatch belongs with the stats R-level layer; this
 /// primitive covers the loess contract the graphics smoke consumes.
-
+///
 /// GNU's exact no-method error lattice — the implicit class vector of
 /// unclassed input deparsing exactly as the UseMethod arrangement.
 fn predict_no_method_error(heap: &Heap, object: ValueId) -> RSignal {
@@ -1398,9 +1397,8 @@ pub fn predict_primitive(
             // contract arranges.
             let mut newdata: Option<Vec<f64>> = None;
             let mut want_se = false;
-            let mut position = 0usize;
             let mut cursor = args;
-            for _ in 0..16 {
+            for (position, _) in (0..16).enumerate() {
                 let (car, cdr, tag) = match heap.object(cursor) {
                     Some(RObject::Pairlist { car, cdr, tag }) => (*car, *cdr, *tag),
                     _ => break,
@@ -1418,12 +1416,11 @@ pub fn predict_primitive(
                             // column reads directly.
                             if let Ok(rs) = reals_of_value(heap, v) {
                                 newdata = Some(rs);
-                            } else if let Some(RObject::List(cols)) = heap.object(v) {
-                                if let Some(first) = cols.first() {
-                                    if let Ok(rs) = reals_of_value(heap, *first) {
-                                        newdata = Some(rs);
-                                    }
-                                }
+                            } else if let Some(RObject::List(cols)) = heap.object(v)
+                                && let Some(first) = cols.first()
+                                && let Ok(rs) = reals_of_value(heap, *first)
+                            {
+                                newdata = Some(rs);
                             }
                         }
                         "se" => {
@@ -1442,26 +1439,24 @@ pub fn predict_primitive(
                         let v = force_if_promise(heap, interner, v)?;
                         if let Ok(rs) = reals_of_value(heap, v) {
                             newdata = Some(rs);
-                        } else if let Some(RObject::List(cols)) = heap.object(v) {
-                            if let Some(first) = cols.first() {
-                                if let Ok(rs) = reals_of_value(heap, *first) {
-                                    newdata = Some(rs);
-                                }
-                            }
+                        } else if let Some(RObject::List(cols)) = heap.object(v)
+                            && let Some(first) = cols.first()
+                            && let Ok(rs) = reals_of_value(heap, *first)
+                        {
+                            newdata = Some(rs);
                         }
                     }
                 }
-                position += 1;
                 if cdr == ValueId::NIL {
                     break;
                 }
                 cursor = cdr;
             }
             let fitted = component("fitted");
-            if newdata.is_none() && !want_se {
-                if let Some(f) = fitted {
-                    return Ok(f);
-                }
+            if newdata.is_none() && !want_se
+                && let Some(f) = fitted
+            {
+                return Ok(f);
             }
             // Recompute the exact fit exactly as the deterministic surface
             // arranges — the object carries every input.
@@ -2460,9 +2455,7 @@ pub fn rcont2(
     let nr_1 = nrow - 1;
     let nc_1 = ncol - 1;
     let mut ib = 0i32;
-    for j in 0..nc_1 {
-        jwork[j] = ncolt[j];
-    }
+    jwork[..nc_1].copy_from_slice(&ncolt[..nc_1]);
     let mut jc = ntotal;
     for l in 0..nr_1 {
         let mut ia = nrowt[l];

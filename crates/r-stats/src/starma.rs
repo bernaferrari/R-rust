@@ -465,7 +465,7 @@ pub fn starma(G: &mut StarmaModel, ifault: &mut c_int) {
                 P[ind as usize] = V[ind as usize];
                 if j != 0 {
                     indn -= 1;
-                    P[ind as usize] = P[ind as usize] + P[indn as usize];
+                    P[ind as usize] += P[indn as usize];
                 }
             }
         }
@@ -525,7 +525,7 @@ pub fn karma(
                             ind += 1;
                             P[ind as usize] = V[ind as usize];
                             if l < r - 1 {
-                                P[ind as usize] = P[ind as usize] + P[indn as usize];
+                                P[ind as usize] += P[indn as usize];
                                 indn += 1;
                             }
                         }
@@ -544,8 +544,7 @@ pub fn karma(
                             ind += 1;
                             P[ind as usize] = V[ind as usize] + phi[l as usize] * phijdt;
                             if j < r - 1 {
-                                P[ind as usize] =
-                                    P[ind as usize] + work[(j + 1) as usize] * phi[l as usize];
+                                P[ind as usize] += work[(j + 1) as usize] * phi[l as usize];
                             }
                             if l < r - 1 {
                                 P[ind as usize] = P[ind as usize]
@@ -568,7 +567,7 @@ pub fn karma(
                         let g_val = P[j as usize] / ft;
                         a[j as usize] += g_val * ut;
                         for l in j..r {
-                            P[ind_p as usize] = P[ind_p as usize] - g_val * P[l as usize];
+                            P[ind_p as usize] -= g_val * P[l as usize];
                             ind_p += 1;
                         }
                     }
@@ -594,6 +593,7 @@ pub fn karma(
 }
 
 /// Quick recursions helper — extracted from karma's L610 label.
+#[allow(clippy::too_many_arguments)] // signature mirrors karma's Fortran calling context exactly
 fn quick_recur(
     nit: &mut c_int,
     ssq: &mut f64,
@@ -615,6 +615,9 @@ fn quick_recur(
     for ii in start_i..n as usize {
         et = w[ii];
         indw = ii as c_int;
+        // The backward-walking indw index is the Fortran recurrence exactly;
+        // an iterator rewrite would alter the out-of-range break behavior.
+        #[allow(clippy::needless_range_loop)]
         for j in 0..p as usize {
             indw -= 1;
             if indw < 0 {
@@ -733,16 +736,13 @@ pub fn forkal(
     let mut k: c_int;
     let mut nu: c_int = 0;
     let mut k1: c_int;
-    let i45: c_int;
     let mut jj: c_int;
     let mut kk: c_int;
     let mut lk: c_int;
     let mut ll: c_int;
-    let nt: c_int;
     let mut kk1: c_int;
     let mut lk1: c_int;
     let mut ind: c_int;
-    let jkl: c_int;
     let mut kkk: c_int;
     let mut ind1: c_int;
     let mut ind2: c_int;
@@ -762,7 +762,7 @@ pub fn forkal(
     // GNU R stats/src/starma.c stores G.w[n-j-2], including its one-observation
     // offset. forecast_dimensions validates the history this indexing needs.
     /* Calculate data transformations */
-    nt = n - d;
+    let nt: c_int = n - d;
     if d > 0 {
         for j in 0..d {
             store[j as usize] = G.w[(n - j - 2) as usize];
@@ -831,8 +831,8 @@ pub fn forkal(
         }
     }
 
-    i45 = 2 * rd + 1;
-    jkl = r * (2 * d + r + 1) / 2;
+    let i45: c_int = 2 * rd + 1;
+    let jkl: c_int = r * (2 * d + r + 1) / 2;
 
     for l in 0..il {
         /* predict a */
@@ -882,8 +882,7 @@ pub fn forkal(
             }
             P[jkl as usize] = P[0];
             for i in 0..d {
-                P[jkl as usize] = P[jkl as usize]
-                    + delta[i as usize] * (store[i as usize] + 2.0 * P[(r + i) as usize]);
+                P[jkl as usize] += delta[i as usize] * (store[i as usize] + 2.0 * P[(r + i) as usize]);
             }
             for i in 0..d {
                 store[i as usize] = P[(r + i) as usize];
@@ -896,7 +895,7 @@ pub fn forkal(
                     k = k1 + i;
                     P[k as usize] = phi[j as usize] * store[i as usize];
                     if j < r - 1 {
-                        P[k as usize] = P[k as usize] + P[kk as usize];
+                        P[k as usize] += P[kk as usize];
                     }
                 }
             }
@@ -920,7 +919,7 @@ pub fn forkal(
                 k = j * (2 * rd - j - 1) / 2 + r;
                 P[k as usize] = store[j as usize] + phi[j as usize] * P[0];
                 if j < r - 1 {
-                    P[k as usize] = P[k as usize] + P[(j + 1) as usize];
+                    P[k as usize] += P[(j + 1) as usize];
                 }
             }
         }
@@ -940,7 +939,7 @@ pub fn forkal(
                 phii = phi[i as usize];
                 P[ind2 as usize] = V[ind as usize] + phii * phijdt;
                 if j < r - 1 {
-                    P[ind2 as usize] = P[ind2 as usize] + store[(j + 1) as usize] * phii;
+                    P[ind2 as usize] += store[(j + 1) as usize] * phii;
                 }
                 if i < r - 1 {
                     ind1 += 1;
