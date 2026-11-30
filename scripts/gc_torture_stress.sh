@@ -26,24 +26,28 @@ if [[ "$RUSTFLAGS_FOR_BUILD" != *"-Awarnings"* ]]; then
     RUSTFLAGS_FOR_BUILD="${RUSTFLAGS_FOR_BUILD:+$RUSTFLAGS_FOR_BUILD }-Awarnings"
 fi
 
-echo "INFO: building Rust rmath artifact for the GC torture runner." >&2
-(cd "$ROOT_DIR" && env RUSTFLAGS="$RUSTFLAGS_FOR_BUILD" cargo build -p rmath >/dev/null)
-
-RUST_RLIB="$(conformance_find_rmath_rlib)"
-if [[ -z "$RUST_RLIB" ]]; then
-    echo "ERROR: Rust rmath artifact missing after build." >&2
-    exit 1
-fi
-
 WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/rport-gc-torture.XXXXXX")"
 trap 'rm -rf "$WORK_DIR"' EXIT
 
+echo "INFO: building Rust r-runtime artifact for the GC torture runner." >&2
+if ! RUSTFLAGS="$RUSTFLAGS_FOR_BUILD" conformance_cargo build -p r-runtime --message-format=json >"$WORK_DIR/cargo-build.json" 2>"$WORK_DIR/cargo-build.err"; then
+    echo "ERROR: Rust r-runtime build failed" >&2
+    sed 's/^/  cargo | /' "$WORK_DIR/cargo-build.err" >&2
+    exit 1
+fi
+
+RUST_RLIB="$(python3 "$ROOT_DIR/scripts/conformance_cargo_artifact.py" "$WORK_DIR/cargo-build.json" r_runtime)"
+if [[ -z "$RUST_RLIB" ]]; then
+    echo "ERROR: Rust r-runtime artifact missing after build." >&2
+    exit 1
+fi
+
 RUST_BIN="$WORK_DIR/rust_runner"
-cp "$RUST_RLIB" "$WORK_DIR/librmath.rlib"
+cp -f "$RUST_RLIB" "$WORK_DIR/libr_runtime.rlib"
 
 if ! rustc --edition=2024 "$ROOT_DIR/tests/conformance/src/main.rs" \
     -L dependency="$(conformance_dependency_dir)" \
-    --extern rmath="$WORK_DIR/librmath.rlib" \
+    --extern r_runtime="$WORK_DIR/libr_runtime.rlib" \
     -o "$RUST_BIN" >"$WORK_DIR/rustc.log" 2>&1; then
     echo "ERROR: failed to compile Rust conformance runner"
     sed 's/^/  rustc | /' "$WORK_DIR/rustc.log"

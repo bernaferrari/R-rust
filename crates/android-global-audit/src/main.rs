@@ -397,7 +397,7 @@ fn collect_files(dir: &Path, files: &mut Vec<PathBuf>) -> Result<(), String> {
             ));
         }
         if file_type.is_dir() {
-            if entry.file_name() != "support" {
+            if entry.file_name() != "target" {
                 collect_files(&path, files)?;
             }
         } else if path.extension().is_some_and(|e| e == "rs") {
@@ -406,9 +406,39 @@ fn collect_files(dir: &Path, files: &mut Vec<PathBuf>) -> Result<(), String> {
     }
     Ok(())
 }
+// The audit covers the sources linked into the embedded runtime: every
+// crate's `src` tree under `crates/`. Build-output `target` directories are
+// never sources; crate directories without a `src` tree ship no Rust code.
+fn scan_roots(root: &Path) -> Result<Vec<PathBuf>, String> {
+    let crates = root.join("crates");
+    let mut roots = vec![];
+    for entry in fs::read_dir(&crates).map_err(|e| format!("{}: {e}", crates.display()))? {
+        let entry = entry.map_err(|e| e.to_string())?;
+        let path = entry.path();
+        let file_type = entry
+            .file_type()
+            .map_err(|e| format!("{}: {e}", path.display()))?;
+        if file_type.is_symlink() {
+            return Err(format!(
+                "{}: source symlink requires review",
+                path.display()
+            ));
+        }
+        if file_type.is_dir() && entry.file_name() != "target" {
+            let src = path.join("src");
+            if src.is_dir() {
+                roots.push(src);
+            }
+        }
+    }
+    roots.sort();
+    Ok(roots)
+}
 fn scan(root: &Path) -> Result<Vec<Key>, String> {
     let mut files = vec![];
-    collect_files(&root.join("crates/rmath/src"), &mut files)?;
+    for src in scan_roots(root)? {
+        collect_files(&src, &mut files)?;
+    }
     files.sort();
     let source_files = std::rc::Rc::new(
         files

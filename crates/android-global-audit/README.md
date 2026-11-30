@@ -8,8 +8,10 @@ macro bodies, and unresolved module path overrides are errors. Direct module
 path overrides are accepted only when every possible literal path resolves to a
 file in the scanned set; nested module paths remain unresolved. Includes can
 load code outside the scanned tree and require review; `include_str!` and `include_bytes!` are data.
-The scanner excludes conditions requiring `test` and the legacy `support`
-directories; other configuration conditions are recorded rather than evaluated.
+The scanner audits every crate `src` tree under `crates/` — the sources
+linked into the embedded runtime — skipping build-output `target`
+directories. It excludes conditions requiring `test`; other configuration
+conditions are recorded rather than evaluated.
 
 The Android release gate compares this inventory with the declaration-level
 manifest. Each classification carries the source-file fingerprint reviewed; a

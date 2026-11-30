@@ -26,10 +26,14 @@ run_cargo() {
 }
 
 run_cargo check --target "$TARGET" \
-    -p rmath \
+    -p r-math \
+    -p r-core \
+    -p r-base \
+    -p r-stats \
+    -p r-graphics \
+    -p r-runtime \
     -p r-graphics-engine \
     -p r-device-android-headless \
-    -p r-embed \
     -p r-wasm
 
 echo "WASM toolchain check passed for $TARGET."

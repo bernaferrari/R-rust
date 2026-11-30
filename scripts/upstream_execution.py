@@ -44,7 +44,9 @@ def runtime_configuration(runtime_profile, package_policy):
     features = ["default"]
     device = None
     if runtime_profile == "graphics":
-        features += ["r-graphics-engine", "renderplot-device"]
+        # Cargo reports every feature enabled on the r-runtime package, including
+        # the implicit feature of the optional device dependency.
+        features += ["r-device-android-headless", "renderplot-device"]
         device = {"name": "renderplot-scene", "width": 504, "height": 504,
                   "font": "bundled DejaVu Sans", "output": "owned display list"}
     return {"name": runtime_profile, "cargo_features": features,
@@ -591,7 +593,7 @@ def checked_builds(directory, contract):
         return
     messages = [json.loads(line) for line in cargo.read_text().splitlines() if line.lstrip().startswith("{")]
     libraries = [message for message in messages if message.get("reason") == "compiler-artifact"
-                 and message.get("target", {}).get("name") == "rmath"
+                 and message.get("target", {}).get("name") == "r_runtime"
                  and not message.get("profile", {}).get("test")]
     if len(libraries) != 1 or sorted(libraries[0].get("features", [])) != sorted(contract["runtime"]["cargo_features"]):
         raise ValueError("actual Cargo features differ from runtime profile")
@@ -599,7 +601,7 @@ def checked_builds(directory, contract):
     if selected not in libraries[0].get("filenames", []):
         raise ValueError("selected library differs from Cargo feature receipt")
     command = checked_process(directory / "runner-build")["command"]
-    if "rmath=" + selected not in command:
+    if "r_runtime=" + selected not in command:
         raise ValueError("runner did not link the selected runtime library")
     installed = "rport_renderplot" in command
     if installed != (contract["runtime"]["name"] == "graphics"):

@@ -85,7 +85,20 @@ python3 "$ROOT_DIR/scripts/upstream_execution.py" process \
     --directory "$REPORT_DIR/library-build" --cwd "$ROOT_DIR" --timeout "$CASE_TIMEOUT" \
     --separate-streams -- env ROOT_DIR="$ROOT_DIR" RUSTFLAGS="$RUSTFLAGS_FOR_BUILD" \
     RPORT_CONFORMANCE_CARGO_RECEIPT="$REPORT_DIR/library-cargo.json" \
-    bash -c 'source "$1"; if [[ "$2" == graphics ]]; then conformance_build_rmath --features renderplot-device; else conformance_build_rmath; fi' \
+    bash -c 'source "$1"
+args=()
+if [[ "$2" == graphics ]]; then args+=(--features renderplot-device); fi
+receipt="$(mktemp "${TMPDIR:-/tmp}/rport-upstream-cargo.XXXXXX")" || exit 1
+if conformance_cargo build -p r-runtime "${args[@]+"${args[@]}"}" --message-format=json >"$receipt"; then
+    [[ -z "${RPORT_CONFORMANCE_CARGO_RECEIPT:-}" ]] || cp -f "$receipt" "$RPORT_CONFORMANCE_CARGO_RECEIPT"
+    python3 "$ROOT_DIR/scripts/conformance_cargo_artifact.py" "$receipt" r_runtime
+    status=$?
+else
+    status=$?
+    cat "$receipt" >&2
+fi
+rm -f "$receipt"
+exit "$status"' \
     _ "$ROOT_DIR/scripts/conformance_artifacts.sh" "$RUNTIME_PROFILE"
 RUST_RLIB="$(cat "$REPORT_DIR/library-build/stdout.log")"
 [[ -f "$RUST_RLIB" ]] || { echo "ERROR: selected Cargo library is missing" >&2; exit 1; }
@@ -100,7 +113,7 @@ fi
 python3 "$ROOT_DIR/scripts/upstream_execution.py" process \
     --directory "$REPORT_DIR/runner-build" --cwd "$ROOT_DIR" --timeout "$CASE_TIMEOUT" \
     -- rustc --edition=2024 "$ROOT_DIR/tests/conformance/src/main.rs" \
-    -L "dependency=$(conformance_dependency_dir)" --extern "rmath=$RUST_RLIB" \
+    -L "dependency=$(conformance_dependency_dir)" --extern "r_runtime=$RUST_RLIB" \
     ${DEVICE_ARGS[@]+"${DEVICE_ARGS[@]}"} -o "$RUST_BIN"
 python3 "$ROOT_DIR/scripts/upstream_execution.py" run --root "$ROOT_DIR" \
     --report "$REPORT_DIR" --gnu "$GNU_BIN" --rust "$RUST_BIN" --rlib "$RUST_RLIB"

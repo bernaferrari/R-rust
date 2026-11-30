@@ -5,8 +5,9 @@
   tree build, ehg125 vertex propagation, ehg127 WLS fit, ehg128 Hermite
   blending, ehg137 leaf descent, loess_fit_exact driver, lowesc statistics.
 - `linpack.rs`: dqrdc/qr_solve/qty/dnrm2.
-- Test harness: `crates/r-stats/examples/loess_test.rs` — run with
-  `cargo run --example loess_test` from crates/r-stats.
+- Test harness: the scratch `crates/r-stats/examples/loess_test.rs` example
+  was retired with the crate split; the fit is now exercised through the
+  `crates/r-runtime/tests/fixtures/loess-*.R` oracle fixtures.
 - Case data: x=seq(0,1,len=30), y=sin(5x)+cos(31x)/8, w=1+x.
 - Golden: fitted[1,15,30] = -0.0044871,0.6536559,-1.0234164;
   trace.hat,one.delta,two.delta,s = 4.8325647,24.788964,24.474259,0.1365471.
@@ -59,7 +60,8 @@
 - ehg127 isolated at q=0: gives -1.7489322, naive normal-equations WLS gives
   -0.0045975 ≈ golden -0.0044871 → the naive math is right; the dqrdc/qr_solve
   LINPACK port is BROKEN.
-- Trivial test dbgqr.rs: X=[1 1;1 2;1 3], y=(1,2,3) expect coef (0,1), got
+- Trivial test (scratch `dbgqr.rs` example, since retired): X=[1 1;1 2;1 3],
+  y=(1,2,3) expect coef (0,1), got
   (-0.7002, 0.2437). jpvt=[2,1] correct, R diag=-3.7417 correct.
 - HAND-VERIFIED correct so far: Householder scaling of first column,
   reflection application, qty for j=0 gives exactly (-3.7417, 0, 0).
@@ -70,9 +72,9 @@
   reference implementation exactly. TEST NEXT: print intermediate qy after
   each reflection and R matrix entries, compare against hand computation or
   reference LINPACK (netlib linpack/dqrdc.f).
-- Once qr path fixed: rerun loess_test expecting fitted ≈ golden, then wire
-  loess_primitive to the exact fit, then symmetric/robustify + predict/se +
-  direct surface + case tail.
+- Once qr path fixed: rerun the fit against the golden expecting fitted ≈
+  golden, then wire loess_primitive to the exact fit, then
+  symmetric/robustify + predict/se + direct surface + case tail.
 
 
 ## BREAKTHROUGH (end of cycle 2) — fit core BYTE-EXACT

@@ -203,12 +203,30 @@ if [[ "$RUSTFLAGS_FOR_BUILD" != *"-Awarnings"* ]]; then
     RUSTFLAGS_FOR_BUILD="${RUSTFLAGS_FOR_BUILD:+$RUSTFLAGS_FOR_BUILD }-Awarnings"
 fi
 
+# Build the runtime library and select the exact artifact Cargo emitted,
+# never a timestamp sibling. A scoped subshell owns the receipt cleanup.
+conformance_build_runtime() (
+    local receipt status
+    receipt="$(mktemp "${TMPDIR:-/tmp}/rport-conformance-cargo.XXXXXX")" || exit
+    trap 'rm -f "$receipt"' EXIT
+    if conformance_cargo build -p r-runtime "$@" --message-format=json >"$receipt"; then
+        if [[ -n "${RPORT_CONFORMANCE_CARGO_RECEIPT:-}" ]]; then
+            cp -f "$receipt" "$RPORT_CONFORMANCE_CARGO_RECEIPT"
+        fi
+        python3 "$ROOT_DIR/scripts/conformance_cargo_artifact.py" "$receipt" r_runtime
+    else
+        status=$?
+        cat "$receipt" >&2
+        exit "$status"
+    fi
+)
+
 if [[ "$MODE" != "--regen-goldens" ]]; then
-    echo "INFO: building Rust rmath artifact for conformance runner." >&2
-    RUST_RLIB="$(RUSTFLAGS="$RUSTFLAGS_FOR_BUILD" conformance_build_rmath)"
+    echo "INFO: building Rust r-runtime artifact for conformance runner." >&2
+    RUST_RLIB="$(RUSTFLAGS="$RUSTFLAGS_FOR_BUILD" conformance_build_runtime)"
 
     if [[ -z "$RUST_RLIB" ]]; then
-        echo "ERROR: Rust rmath artifact still missing after build." >&2
+        echo "ERROR: Rust r-runtime artifact still missing after build." >&2
         exit 1
     fi
 
@@ -216,7 +234,7 @@ if [[ "$MODE" != "--regen-goldens" ]]; then
     # mutate/delete the newest rlib mid-suite and skew per-case results.
     RUNNER_TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/rport-conformance-runner.XXXXXX")"
     RUST_BIN="$RUNNER_TMP_DIR/rust_runner"
-    RUST_RLIB_SNAPSHOT="$RUNNER_TMP_DIR/librmath.rlib"
+    RUST_RLIB_SNAPSHOT="$RUNNER_TMP_DIR/libr_runtime.rlib"
     cp -f "$RUST_RLIB" "$RUST_RLIB_SNAPSHOT"
     RUST_RLIB="$RUST_RLIB_SNAPSHOT"
 
@@ -232,7 +250,7 @@ if [[ "$MODE" != "--regen-goldens" ]]; then
     EXECUTION_JSON="$RUNNER_TMP_DIR/execution.json"
 
 
-    if ! rustc --edition=2024 "$RUST_RUNNER_SRC" -L dependency="$(conformance_dependency_dir)" --extern rmath="$RUST_RLIB" -o "$RUST_BIN" >"$RUNNER_TMP_DIR/rustc.log" 2>&1; then
+    if ! rustc --edition=2024 "$RUST_RUNNER_SRC" -L dependency="$(conformance_dependency_dir)" --extern r_runtime="$RUST_RLIB" -o "$RUST_BIN" >"$RUNNER_TMP_DIR/rustc.log" 2>&1; then
         echo "ERROR: failed to compile Rust conformance runner"
         sed 's/^/  rustc | /' "$RUNNER_TMP_DIR/rustc.log"
         exit 1
