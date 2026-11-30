@@ -57,7 +57,6 @@ fn format_element(_heap: &Heap, interner: &SymbolInterner, value: &RObject, inde
 /// elements, one line. Multi-line width wrapping is outside the slice;
 /// conformance vectors are short enough that the single-line shape covers
 /// them.
-
 /// Render the attribute chain as GNU's attr(,"name") blocks — insertion
 /// order, each value formatted inline exactly as print.default does.
 fn format_attributes(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> String {
@@ -801,7 +800,6 @@ fn format_attribute_blocks(heap: &Heap, interner: &SymbolInterner, value: ValueI
 }
 
 /// The dim attribute of an object as integer extents, when present.
-
 /// Print options which change array and matrix rendering. `right` follows
 /// GNU's print.default argument for two-dimensional character matrices;
 /// higher-dimensional slices use the hard-coded left adjustment inside
@@ -913,6 +911,7 @@ fn atomic_len_for_print(object: &RObject) -> usize {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn column_widths_and_params(
     heap: &Heap,
     interner: &SymbolInterner,
@@ -1085,9 +1084,8 @@ fn format_gnu_matrix(
         }
     }
     let _ = positional_cols;
-    for i in 0..nrow {
+    for (i, label) in row_labels.iter().enumerate().take(nrow) {
         out.push('\n');
-        let label = &row_labels[i];
         if positional_rows {
             out.push_str(&" ".repeat(rlabw.saturating_sub(label.len())));
             out.push_str(label);
@@ -1160,7 +1158,7 @@ fn format_named_vector_gnu(
     }
     let mut real_d = 0usize;
     let mut real_e = 0i32;
-    let mut value_width = 0usize;
+    let value_width: usize;
     match object {
         RObject::Real(values) => {
             let (w, d, e) = format_real_params_d(values, options.digits);
@@ -1271,9 +1269,7 @@ pub fn format_array_value(
         // GNU prints a one-dimensional array as an ordinary indexed vector
         // unless dimnames[[1]] is non-NULL; only then does printNamedVector
         // take over, with names(dimnames)[1] as its title.
-        let Some(names) = labels.first().and_then(|v| v.as_deref()) else {
-            return None;
-        };
+        let names = labels.first().and_then(|v| v.as_deref())?;
         let title = dnn.as_ref().and_then(|v| v.first().map(String::as_str));
         return Some(format_named_vector_gnu(
             heap,
@@ -1325,8 +1321,7 @@ pub fn format_array_value(
         if nslices > 0 {
             out.push_str(", ");
             let mut stride = 1usize;
-            for axis in 2..dims_usize.len() {
-                let extent = dims_usize[axis];
+            for (axis, &extent) in dims_usize.iter().enumerate().skip(2) {
                 let index = if extent == 0 { 0 } else { (slice / stride) % extent };
                 stride *= extent.max(1);
                 if let Some(names) = labels.get(axis).and_then(|v| v.as_ref()) {
