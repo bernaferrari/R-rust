@@ -68,11 +68,11 @@ pub fn dpq_primitive(
         DNORM | PNORM | QNORM => ("mean", "sd", None),
         DPOIS | PPOIS | QPOIS => ("lambda", "", None),
         DBINOM | PBINOM | QBINOM => ("size", "prob", None),
-        PBETA | DBETA | QBETA => ("shape1", "shape2", None),
+        PBETA | DBETA | QBETA => ("shape1", "shape2", Some(3)),
         DT | PT | QT => ("df", "", Some(2)),
         DF | PF | QF => ("df1", "df2", Some(3)),
         DCAUCHY | PCAUCHY | QCAUCHY => ("location", "scale", None),
-        DCHISQ | PCHISQ | QCHISQ => ("df", "", Some(3)),
+        DCHISQ | PCHISQ | QCHISQ => ("df", "", Some(2)),
         DEXP | PEXP | QEXP => ("rate", "", None),
         DGAMMA | PGAMMA | QGAMMA => ("shape", "rate", None),
         DGEOM | PGEOM | QGEOM => ("prob", "", None),
@@ -184,11 +184,11 @@ pub fn dpq_primitive(
             Some(v) => {
                 let vals = match heap.object(v) {
                     Some(RObject::Real(vals)) => vals.clone(),
-                    Some(RObject::Integer(vals)) => vals.iter().map(|&e| if e == i32::MIN { f64::NAN } else { e as f64 }).collect(),
-                    Some(RObject::Logical(vals)) => vals.iter().map(|&e| if e == i32::MIN { f64::NAN } else { e as f64 }).collect(),
+                    Some(RObject::Integer(vals)) => vals.iter().map(|&e| if e == i32::MIN { f64::from_bits(r_core::object::NA_REAL_BITS) } else { e as f64 }).collect(),
+                    Some(RObject::Logical(vals)) => vals.iter().map(|&e| if e == i32::MIN { f64::from_bits(r_core::object::NA_REAL_BITS) } else { e as f64 }).collect(),
                     None | Some(RObject::Nil) => return Err(EvalError::TypeError("Non-numeric argument to mathematical function").into()),
-                    Some(RObject::String(_)) => return Err(EvalError::TypeError("non-numeric argument to binary operator").into()),
-                    _ => return Err(EvalError::TypeError("numeric argument expected").into()),
+                    Some(RObject::String(_)) => return Err(EvalError::TypeError("Non-numeric argument to mathematical function").into()),
+                    _ => return Err(EvalError::TypeError("Non-numeric argument to mathematical function").into()),
                 };
                 Ok(vals)
             }
@@ -218,10 +218,9 @@ pub fn dpq_primitive(
                 return logical_of(heap, partials[0]);
             }
         }
-        if let Some(v) = positional.get(position)
-            && !named.iter().any(|(n, _)| names.contains(&n.as_str())) {
-                return logical_of(heap, *v);
-            }
+        if let Some(v) = positional_map.get(&position) {
+            return logical_of(heap, *v);
+        }
         Ok(default)
     };
     let x_name = if is_density_name(which) {
@@ -242,8 +241,8 @@ pub fn dpq_primitive(
     // validation arranges.
     let xs: Vec<f64> = match heap.object(x_value) {
         Some(RObject::Real(vals)) => vals.clone(),
-        Some(RObject::Integer(vals)) => vals.iter().map(|&v| if v == i32::MIN { f64::NAN } else { v as f64 }).collect(),
-        Some(RObject::Logical(vals)) => vals.iter().map(|&v| if v == i32::MIN { f64::NAN } else { v as f64 }).collect(),
+        Some(RObject::Integer(vals)) => vals.iter().map(|&v| if v == i32::MIN { f64::from_bits(r_core::object::NA_REAL_BITS) } else { v as f64 }).collect(),
+        Some(RObject::Logical(vals)) => vals.iter().map(|&v| if v == i32::MIN { f64::from_bits(r_core::object::NA_REAL_BITS) } else { v as f64 }).collect(),
         _ => return Err(EvalError::TypeError("Non-numeric argument to mathematical function").into()),
     };
     let (p1n, p1d, p2n, p2d): (&str, f64, &str, f64) = match which {
@@ -363,35 +362,27 @@ pub fn dpq_primitive(
         }
     let param2 = param2s.first().copied().unwrap_or(0.0);
     let _ = param2;
-    // GNU's ncp lattice exactly: the t family carries it third, the F and
-    // chi-squared families after their degrees of freedom — zero selects
-    // the central kernels exactly as the noncentral entries arrange.
+    // GNU's ncp lattice exactly: beta carries it after both shapes, t
+    // after df, F after both degrees of freedom, and chi-squared after
+    // df — zero selects the central kernels exactly as the noncentral
+    // entries arrange.
     let ncp_position = match which {
-        DT | PT | QT => 2,
-        DF | PF | QF | DCHISQ | PCHISQ | QCHISQ => 3,
+        PBETA | DBETA | QBETA => 3,
+        DT | PT | QT | DCHISQ | PCHISQ | QCHISQ => 2,
+        DF | PF | QF => 3,
         _ => usize::MAX,
     };
     let ncps: Vec<f64> = if ncp_position == usize::MAX {
         vec![0.0]
     } else {
-        match lookup("ncp", ncp_position) {
-            Some(v) => {
-                match heap.object(v) {
-                    Some(RObject::Real(vals)) => vals.clone(),
-                    Some(RObject::Integer(vals)) => vals.iter().map(|&e| if e == i32::MIN { f64::NAN } else { e as f64 }).collect(),
-                    Some(RObject::Logical(vals)) => vals.iter().map(|&e| if e == i32::MIN { f64::NAN } else { e as f64 }).collect(),
-                    _ => vec![0.0],
-                }
-            }
-            None => vec![0.0],
-        }
+        real_vec("ncp", ncp_position, 0.0)?
     };
     // GNU's positional formals exactly: each family carries lower.tail and
     // log.p after its distributional parameters — two-parameter families
     // with ncp place the flags at positions four and five, one-parameter
     // families at two and three.
     let param_count = (if p1n.is_empty() { 0 } else { 1 }) + (if p2n.is_empty() { 0 } else { 1 });
-    let has_ncp_slot = matches!(which, DT | PT | QT | DF | PF | QF | DCHISQ | PCHISQ | QCHISQ);
+    let has_ncp_slot = matches!(which, PBETA | DBETA | QBETA | DT | PT | QT | DF | PF | QF | DCHISQ | PCHISQ | QCHISQ);
     let lt_position = 1 + param_count + if has_ncp_slot { 1 } else { 0 };
     // The density variants carry no lower.tail — their log flag occupies
     // the position the quantile and cumulative variants give lower.tail.
@@ -401,31 +392,35 @@ pub fn dpq_primitive(
     let lower_flag = logical_flag(&["lower.tail"], lt_position, true)?;
     // GNU's zero-length arrangement exactly — any empty input recycles
     // the lattice to length zero rather than answering scalar values.
-    if xs.is_empty() || param1s.is_empty() || param2s.is_empty() {
+    if xs.is_empty() || param1s.is_empty() || param2s.is_empty() || ncps.is_empty() {
         let empty = heap.alloc(RObject::Real(Vec::new()));
         return Ok(empty);
     }
     let out_len = xs.len().max(param1s.len()).max(param2s.len()).max(ncps.len());
     let warnings = &mut heap.math.warnings;
+    let mut produced_nan = false;
     let out: Vec<f64> = (0..out_len)
         .map(|i| {
             let x0 = xs[i % xs.len()];
             let param1 = param1s[i % param1s.len()];
             let param2 = param2s[i % param2s.len()];
             let ncp = ncps[i % ncps.len()];
-            let x = if x0.is_nan() || param1.is_nan() || param2.is_nan() {
-                // GNU's NA propagation exactly — any missing input answers
-                // NA for its own element without poisoning the lattice
-                if x0.is_nan() && !(param1.is_nan() || param2.is_nan()) {
-                    x0
-                } else {
-                    f64::NAN
-                }
+            let x = x0;
+            // GNU's SETUP_Math lattice exactly: any NA input answers the
+            // canonical NA without entering the kernel; otherwise any NaN
+            // input answers NaN the same way. Missing inputs therefore
+            // never raise the wrapper's produced-NaN aggregate.
+            let input_na = x0.to_bits() == r_core::object::NA_REAL_BITS
+                || param1.to_bits() == r_core::object::NA_REAL_BITS
+                || param2.to_bits() == r_core::object::NA_REAL_BITS
+                || ncp.to_bits() == r_core::object::NA_REAL_BITS;
+            let input_nan = x0.is_nan() || param1.is_nan() || param2.is_nan() || ncp.is_nan();
+            if input_na {
+                f64::from_bits(r_core::object::NA_REAL_BITS)
+            } else if input_nan {
+                f64::NAN
             } else {
-                x0
-            };
-            let x = if x.is_nan() { f64::NAN } else { x };
-            match which {
+            let value = match which {
                 DNORM => r_math::dist::normal::dnorm4_inner(x, param1, param2, log_flag),
                 PNORM => r_math::dist::normal::pnorm5_inner(x, param1, param2, lower_flag, log_flag),
                 QNORM => r_math::dist::normal::qnorm5_inner(x, param1, param2, lower_flag, log_flag),
@@ -433,9 +428,27 @@ pub fn dpq_primitive(
                 PPOIS => r_math::dist::poisson::ppois_inner_with_warnings(x, param1, lower_flag, log_flag, warnings),
                 DBINOM => r_math::dist::binomial::dbinom_inner_with_warnings(x, param1, param2, log_flag, warnings),
                 PBINOM => r_math::dist::binomial::pbinom_inner_with_warnings(x, param1, param2, lower_flag, log_flag, warnings),
-                DBETA => r_math::dist::beta::dbeta_inner(x, param1, param2, log_flag),
-                PBETA => r_math::dist::beta::pbeta_inner_with_warnings(x, param1, param2, lower_flag, log_flag, warnings),
-                QBETA => r_math::dist::beta::qbeta_inner_with_warnings(x, param1, param2, lower_flag, log_flag, warnings),
+                DBETA => {
+                    if ncp != 0.0 {
+                        r_math::dist::nbeta::dnbeta_inner(x, param1, param2, ncp, log_flag)
+                    } else {
+                        r_math::dist::beta::dbeta_inner(x, param1, param2, log_flag)
+                    }
+                }
+                PBETA => {
+                    if ncp != 0.0 {
+                        r_math::dist::nbeta::pnbeta_inner_with_warnings(x, param1, param2, ncp, lower_flag, log_flag, warnings)
+                    } else {
+                        r_math::dist::beta::pbeta_inner_with_warnings(x, param1, param2, lower_flag, log_flag, warnings)
+                    }
+                }
+                QBETA => {
+                    if ncp != 0.0 {
+                        r_math::dist::nbeta::qnbeta_inner_with_warnings(x, param1, param2, ncp, lower_flag, log_flag, warnings)
+                    } else {
+                        r_math::dist::beta::qbeta_inner_with_warnings(x, param1, param2, lower_flag, log_flag, warnings)
+                    }
+                }
                 DT => {
                     if ncp != 0.0 {
                         r_math::dist::nt_dist::dnt_inner_with_warnings(x, param1, ncp, log_flag, warnings)
@@ -481,9 +494,27 @@ pub fn dpq_primitive(
                 DCAUCHY => r_math::dist::cauchy::dcauchy_inner(x, param1, param2, log_flag),
                 PCAUCHY => r_math::dist::cauchy::pcauchy_inner(x, param1, param2, lower_flag, log_flag),
                 QCAUCHY => r_math::dist::cauchy::qcauchy_inner(x, param1, param2, lower_flag, log_flag),
-                DCHISQ => r_math::dist::chisq::dchisq_inner(x, param1, log_flag),
-                PCHISQ => r_math::dist::chisq::pchisq_inner(x, param1, lower_flag, log_flag),
-                QCHISQ => r_math::dist::chisq::qchisq_inner(x, param1, lower_flag, log_flag),
+                DCHISQ => {
+                    if ncp != 0.0 {
+                        r_math::dist::nchisq::dnchisq_inner(x, param1, ncp, log_flag)
+                    } else {
+                        r_math::dist::chisq::dchisq_inner(x, param1, log_flag)
+                    }
+                }
+                PCHISQ => {
+                    if ncp != 0.0 {
+                        r_math::dist::nchisq::pnchisq_inner_with_warnings(x, param1, ncp, lower_flag, log_flag, warnings)
+                    } else {
+                        r_math::dist::chisq::pchisq_inner(x, param1, lower_flag, log_flag)
+                    }
+                }
+                QCHISQ => {
+                    if ncp != 0.0 {
+                        r_math::dist::nchisq::qnchisq_inner_with_warnings(x, param1, ncp, lower_flag, log_flag, warnings)
+                    } else {
+                        r_math::dist::chisq::qchisq_inner(x, param1, lower_flag, log_flag)
+                    }
+                }
                 DEXP => r_math::dist::exponential::dexp_inner(x, 1.0 / param1, log_flag),
                 // rate inverts to the core's scale exactly as the d-variant.
                 PEXP => r_math::dist::exponential::pexp_inner(x, 1.0 / param1, lower_flag, log_flag),
@@ -508,16 +539,19 @@ pub fn dpq_primitive(
                 PUNIF => r_math::dist::uniform::punif_inner(x, param1, param2, lower_flag, log_flag),
                 QUNIF => r_math::dist::uniform::qunif_inner(x, param1, param2, lower_flag, log_flag),
                 _ => unreachable!(),
+            };
+            if value.is_nan() {
+                produced_nan = true;
+            }
+            value
             }
         })
         .collect();
     // GNU's wrapper aggregate exactly — a produced NaN over input that
     // carried none raises the single "NaNs produced" after the per-element
-    // mathlib warnings have queued; incoming NA/NaN never warns.
-    let produced = out.iter().enumerate().any(|(idx, v)| {
-        v.is_nan() && !xs.get(idx % xs.len().max(1)).copied().unwrap_or(f64::NAN).is_nan()
-    });
-    if produced {
+    // mathlib warnings have queued; incoming NA/NaN never warns because
+    // those elements bypassed the kernel above.
+    if produced_nan {
         r_math::error::warn_nans_produced_to(&mut heap.math.warnings);
     }
     Ok(heap.alloc(RObject::Real(out)))

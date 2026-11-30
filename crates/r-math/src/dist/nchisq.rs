@@ -147,6 +147,7 @@ pub(crate) fn pnchisq_raw(
     let mut _lu = lu;
     let mut _l_lam = l_lam;
     let mut _t = t;
+    let mut _lt = lt;
     let mut _t_sml = t_sml;
     let mut _lam_sml = lam_sml;
     let mut _l_x: f64 = 0.0;
@@ -176,9 +177,9 @@ pub(crate) fn pnchisq_raw(
             v += u;
         }
         if _t_sml {
-            _l_x -= log(f_2n);
-            if _l_x >= _DBL_MIN_EXP {
-                _t = exp(_l_x);
+            _lt += _l_x - log(f_2n);
+            if _lt >= _DBL_MIN_EXP {
+                _t = exp(_lt);
                 _t_sml = false;
             }
         } else {

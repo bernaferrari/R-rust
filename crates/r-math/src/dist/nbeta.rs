@@ -131,8 +131,7 @@ fn pnbeta_raw(x: f64, o_x: f64, a: f64, b: f64, ncp: f64, warnings: &mut Warning
     // initialize the series
     let x0 = floor(fmax2(c - 7.0 * sqrt(c), 0.0));
     let a0 = a + x0;
-    let l_beta = lgammafn_with_warnings(a0, warnings) + lgammafn_with_warnings(b, warnings)
-        - lgammafn_with_warnings(a0 + b, warnings);
+    let l_beta = crate::special::lbeta::lbeta_with_warnings(a0, b, warnings);
 
     // GNU: bratio(a0, b, x, o_x, &temp, &tmp_c, &ierr, FALSE)
     let (temp, _tmp_c, _ierr) = bratio_with_warnings(a0, b, x, o_x, false, warnings);
@@ -248,6 +247,11 @@ pub fn pnbeta_inner_with_warnings(x: f64, a: f64, b: f64, ncp: f64, lower_tail: 
 
 #[must_use]
 pub fn qnbeta_inner(p: f64, a: f64, b: f64, ncp: f64, lower_tail: bool, log_p: bool) -> f64 {
+    with_stderr_warnings(|warnings| qnbeta_inner_with_warnings(p, a, b, ncp, lower_tail, log_p, warnings))
+}
+
+/// Explicit-sink form of [`qnbeta_inner`].
+pub fn qnbeta_inner_with_warnings(p: f64, a: f64, b: f64, ncp: f64, lower_tail: bool, log_p: bool, warnings: &mut WarningSink) -> f64 {
     let accu = 1e-15;
     let eps = 1e-14;
 
@@ -296,20 +300,20 @@ pub fn qnbeta_inner(p: f64, a: f64, b: f64, ncp: f64, lower_tail: bool, log_p: b
 
     let mut pp = fmin2(1.0 - DBL_EPSILON, p * (1.0 + eps));
     let mut ux = 0.5;
-    while ux < 1.0 - DBL_EPSILON && pnbeta_inner(ux, a, b, ncp, true, false) < pp {
+    while ux < 1.0 - DBL_EPSILON && pnbeta_inner_with_warnings(ux, a, b, ncp, true, false, warnings) < pp {
         ux = 0.5 * (1.0 + ux);
     }
 
     pp = p * (1.0 - eps);
     let mut lx = 0.5;
-    while lx > DBL_MIN && pnbeta_inner(lx, a, b, ncp, true, false) > pp {
+    while lx > DBL_MIN && pnbeta_inner_with_warnings(lx, a, b, ncp, true, false, warnings) > pp {
         lx *= 0.5;
     }
 
     // 2. interval (lx, ux) halving
     loop {
         let nx = 0.5 * (lx + ux);
-        if pnbeta_inner(nx, a, b, ncp, true, false) > p {
+        if pnbeta_inner_with_warnings(nx, a, b, ncp, true, false, warnings) > p {
             ux = nx;
         } else {
             lx = nx;
