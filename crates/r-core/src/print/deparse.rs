@@ -6,7 +6,16 @@ use crate::id::ValueId;
 use crate::intern::SymbolInterner;
 use crate::object::RObject;
 
-use super::number::format_real;
+use super::number::format_real_scalar_d;
+
+/// GNU's deparse digit lattice exactly as deparse.c: R_print.digits pins
+/// to DBL_DIG — 15 significant digits — for the whole deparse walk, each
+/// real element formatting through the per-element formatReal/EncodeReal0
+/// arrangement at that precision. The shared scalar machinery carries the
+/// correctly-rounded digit generation subnormal magnitudes require.
+fn deparse_real(v: f64) -> String {
+    format_real_scalar_d(v, 15)
+}
 
 /// Deparse a language object into R source text exactly as GNU's
 /// print.language — infix operators render infix, calls parenthesize
@@ -346,7 +355,7 @@ fn deparse_attributed(heap: &Heap, interner: &SymbolInterner, value: ValueId, de
 /// construction — scalar renderings exactly as GNU's c() entries.
 fn deparse_elements(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> Vec<String> {
     match heap.object(value) {
-        Some(RObject::Real(vals)) => vals.iter().map(|v| format_real(*v)).collect(),
+        Some(RObject::Real(vals)) => vals.iter().map(|v| deparse_real(*v)).collect(),
         Some(RObject::Integer(vals)) => vals
             .iter()
             .map(|&v| if v == crate::object::NA_INTEGER { "NA_integer_".to_string() } else { format!("{v}L") })
@@ -649,7 +658,7 @@ fn deparse_base(heap: &Heap, interner: &SymbolInterner, value: ValueId, depth: u
                 .collect();
             format!("{}({})", deparse_name(&op_text), rendered.join(", "))
         }
-        Some(RObject::Real(vals)) if vals.len() == 1 => format_real(vals[0]),
+        Some(RObject::Real(vals)) if vals.len() == 1 => deparse_real(vals[0]),
         Some(RObject::Integer(vals)) if vals.len() == 1 => {
             if vals[0] == crate::object::NA_INTEGER {
                 "NA_integer_".to_string()
@@ -686,7 +695,7 @@ fn deparse_base(heap: &Heap, interner: &SymbolInterner, value: ValueId, depth: u
         // Multi-element atomic vectors deparse to their c() construction
         // exactly as GNU — each element rendering through the scalar forms.
         Some(RObject::Real(vals)) if !vals.is_empty() => {
-            let parts: Vec<String> = vals.iter().map(|v| format_real(*v)).collect();
+            let parts: Vec<String> = vals.iter().map(|v| deparse_real(*v)).collect();
             format!("c({})", parts.join(", "))
         }
         Some(RObject::Integer(vals)) if !vals.is_empty() => {

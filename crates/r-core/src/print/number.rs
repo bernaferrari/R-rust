@@ -1,8 +1,6 @@
 //! Real and complex scalar formatting — GNU's format.c width, precision,
 //! and notation machinery.
 
-use crate::object::NA_REAL_BITS;
-
 /// Format a real scalar exactly as R's 7-significant-digit default.
 /// NA is the dedicated bit pattern; NaN (a different payload) prints as
 /// The digit-parameterized core of gnu_scientific — coercion paths run
@@ -21,6 +19,25 @@ fn gnu_scientific_d(x: f64, digits: i32) -> (bool, i32, i32, bool) {
         1e10, 1e11, 1e12, 1e13, 1e14, 1e15, 1e16, 1e17, 1e18, 1e19,
         1e20, 1e21, 1e22,
     ];
+    if DIGITS >= 16 {
+        // GNU's format_via_sprintf exactly as format.c: beyond DBL_DIG the
+        // integer alpha lattice exceeds the 53-bit mantissa, so kpower and
+        // nsig read off the correctly-rounded %#.*e rendering instead —
+        // the significant count scanning the last nonzero decimal digit,
+        // the exponent carrying the rounding exactly as printf arranges.
+        let rendered = format!("{:.*e}", (DIGITS - 1) as usize, r);
+        let epos = rendered.find('e').unwrap_or(rendered.len());
+        let kpower: i32 = rendered[epos + 1..].parse().unwrap_or(0);
+        let bytes = rendered.as_bytes();
+        let mut nsig = 1;
+        for i in (2..=DIGITS as usize).rev() {
+            if i < bytes.len() && bytes[i] != b'0' {
+                nsig = i as i32;
+                break;
+            }
+        }
+        return (neg, kpower, nsig, false);
+    }
     let mut kp = r.log10().floor() as i32 - DIGITS + 1;
     let mut r_prec = r;
     if kp.abs() <= 22 {
@@ -41,15 +58,9 @@ fn gnu_scientific_d(x: f64, digits: i32) -> (bool, i32, i32, bool) {
         r_prec *= 10.0;
         kp -= 1;
     }
-    let mut alpha = r_prec.round();
-    // nearbyint rounds half-to-even exactly as GNU — f64::round is
-    // half-away, so correct the exact-half boundary cases.
-    if (r_prec - r_prec.floor() - 0.5).abs() < 1e-9 && (r_prec.floor() as i64) % 2 == 1 {
-        // exactly at .5 with odd floor — half-to-even rounds down, not up
-        if r_prec.fract() == 0.5 {
-            alpha = r_prec.floor();
-        }
-    }
+    // GNU rounds alpha with nearbyint — half-to-even exactly as the IEEE
+    // default rounding mode arranges — not the half-away f64::round.
+    let mut alpha = r_prec.round_ties_even();
     let mut nsig = DIGITS;
     for _ in 1..=DIGITS {
         alpha /= 10.0;
@@ -230,46 +241,16 @@ pub fn format_real_scalar_d(v: f64, digits: i32) -> String {
     encode_real(v, w, d, e).trim_start().to_string()
 }
 
+/// GNU's per-element scalar rendering exactly as EncodeElement0: the
+/// element formats through the formatReal width lattice at digits=7 —
+/// the single shared machinery carrying GNU's denormal-aware exponent
+/// analysis and the correctly-rounded digit generation. A dedicated
+/// manual-scaling implementation once lived here; its mantissa division
+/// by 10^kpower underflowed in subnormal territory, rendering the
+/// "infe-311" corruption — the shared lattice is the fix exactly as
+/// printutils.c's printf-driven arrangement arranges.
 pub fn format_real(v: f64) -> String {
-    if v.is_nan() {
-        return if v.to_bits() == NA_REAL_BITS {
-            "NA".to_string()
-        } else {
-            "NaN".to_string()
-        };
-    }
-    if v.is_infinite() {
-        return if v > 0.0 { "Inf".to_string() } else { "-Inf".to_string() };
-    }
-    if v == 0.0 {
-        return "0".to_string();
-    }
-    // GNU format.c's formatReal exactly: fixed notation whenever its
-    // width does not exceed scientific width plus scipen — a width
-    // comparison, not an exponent threshold. digits=7 and scipen=0
-    // are the pinned defaults.
-    let (_neg, kpower, nsig) = scientific_parts(v);
-    let left = kpower + 1;
-    let right = nsig - left;
-    let rgt = right.max(0);
-    let _d = nsig - 1;
-    if needs_scientific(v) {
-        // Scientific exactly as GNU: nsig significant digits in the
-        // mantissa, two-digit minimum exponent.
-        let mantissa = v / 10f64.powi(kpower);
-        // Rounding to nsig significant digits can carry into the next
-        // power exactly as GNU — the exponent shifts with it.
-        let mut mantissa_text = trim_fixed(mantissa, (nsig - 1).max(0) as usize);
-        let mut kpower = kpower;
-        if mantissa_text.parse::<f64>().unwrap_or(0.0).abs() >= 10.0 {
-            mantissa_text = trim_fixed(mantissa / 10.0, (nsig - 1).max(0) as usize);
-            kpower += 1;
-        }
-        let sign = if kpower < 0 { "-" } else { "+" };
-        format!("{}e{}{:02}", mantissa_text, sign, kpower.abs())
-    } else {
-        trim_fixed(v, rgt as usize)
-    }
+    format_real_scalar_d(v, 7)
 }
 
 /// GNU format.c's scientific(): (neg, kpower, nsig) with nsig the
@@ -293,20 +274,6 @@ fn scientific_parts(v: f64) -> (i32, i32, i32) {
     (neg, kpower, nsig)
 }
 
-/// Fixed-notation formatting with trailing zeros and a trailing decimal
-/// point trimmed — GNU drops both: 2.0 prints as "2", 0.10 as "0.1".
-fn trim_fixed(v: f64, decimals: usize) -> String {
-    let text = format!("{:.*}", decimals, v);
-    if text.contains('.') {
-        let trimmed = text.trim_end_matches('0').trim_end_matches('.');
-        trimmed.to_string()
-    } else {
-        text
-    }
-}
-
-/// The decimals a fixed-notation element actually uses after trailing-zero
-/// trimming — the input to GNU's uniform-decimal computation.
 /// One complex element's display text — real part, explicit imaginary
 /// sign, magnitude, trailing i exactly as GNU's complex printing; an NA
 /// in either part renders the whole element NA.
@@ -361,3 +328,88 @@ pub(super) fn fixed_exact(v: f64, decimals: usize) -> String {
     format!("{:.*}", decimals, v)
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// GNU R's actual bit patterns for subnormal literals — R's own
+    /// Rstrtod misrounds a few subnormals by one or two ulp and rport's
+    /// parser replicates the lattice bug-for-bug, so the doubles reaching
+    /// the formatting machinery carry these exact bits. Expected strings
+    /// are byte-copied from Rscript 4.6.2 output.
+    const SUBNORMAL_CASES: &[(u64, &str, &str, &str)] = &[
+        // (bits, format_real digits=7, scalar digits=15, scalar digits=7)
+        (0x0000000000000001, "4.940656e-324", "4.94065645841247e-324", "4.940656e-324"),
+        (0x0000000000000002, "9.881313e-324", "9.88131291682493e-324", "9.881313e-324"),
+        (0x00000075d04938f4, "2.5e-312", "2.49999999999863e-312", "2.5e-312"),
+        (0x000012688b70e62b, "1e-310", "9.99999999999997e-311", "1e-310"),
+        (0x000730d67819e8d1, "1e-308", "9.99999999999999e-309", "1e-308"),
+        (0x000fd1d7d505cd00, "2.2e-308", "2.2e-308", "2.2e-308"),
+    ];
+
+    #[test]
+    fn subnormal_scalars_match_gnu() {
+        for &(bits, d7, d15, scalar7) in SUBNORMAL_CASES {
+            let v = f64::from_bits(bits);
+            assert_eq!(format_real(v), d7, "format_real bits={bits:#x}");
+            assert_eq!(format_real_scalar_d(v, 15), d15, "scalar_d15 bits={bits:#x}");
+            assert_eq!(format_real_scalar_d(v, 7), scalar7, "scalar_d7 bits={bits:#x}");
+            let neg = -v;
+            assert_eq!(format_real(neg), format!("-{d7}"), "neg format_real bits={bits:#x}");
+        }
+    }
+
+    #[test]
+    fn subnormal_wide_digits_match_gnu() {
+        // GNU's format_via_sprintf lattice at digits >= 16 — correctly-
+        // rounded significant counts byte-compared against Rscript print.
+        let v = f64::from_bits(0x00000075d04938f4u64); // 2.5e-312
+        assert_eq!(format_real_scalar_d(v, 17), "2.4999999999986337e-312");
+        assert_eq!(format_real_scalar_d(v, 22), "2.499999999998633681806e-312");
+        let dmin = f64::from_bits(1u64); // 4.94e-324 denormal minimum
+        assert_eq!(format_real_scalar_d(dmin, 17), "4.9406564584124654e-324");
+    }
+
+    #[test]
+    fn normal_scalars_unchanged() {
+        // The conformance-pinned surface: ordinary magnitudes render
+        // exactly as they did before the subnormal correction.
+        assert_eq!(format_real(0.1), "0.1");
+        assert_eq!(format_real(1.5), "1.5");
+        assert_eq!(format_real(1.0 / 3.0), "0.3333333");
+        assert_eq!(format_real(100000.0), "1e+05");
+        assert_eq!(format_real(1e300), "1e+300");
+        assert_eq!(format_real(1e-300), "1e-300");
+        assert_eq!(format_real(-0.0), "0");
+        assert_eq!(format_real_scalar_d(std::f64::consts::PI, 15), "3.14159265358979");
+        assert_eq!(format_real_scalar_d(1.0 / 3.0, 15), "0.333333333333333");
+        assert_eq!(format_real_scalar_d(std::f64::consts::PI, 22), "3.141592653589793115998");
+    }
+
+    #[test]
+    fn scalar_sweep_agrees_with_lattice() {
+        // format_real is format_real_scalar_d at digits=7 exactly — the
+        // sweep pins the delegation across magnitudes and bit patterns.
+        let mut samples: Vec<f64> = Vec::new();
+        for e in -308i32..=308 {
+            for m in [1.0, 1.5, 2.5, 9.99, 3.333333, 1.23456789, 5.000001] {
+                samples.push(m * 10f64.powi(e));
+                samples.push(-m * 10f64.powi(e));
+            }
+        }
+        let mut state = 0x9e3779b97f4a7c15u64;
+        for _ in 0..20000 {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            let bits = state & !(0x7ffu64 << 52) | ((state >> 8) & 0x7ff) << 52;
+            let v = f64::from_bits(bits);
+            if v.is_finite() && v != 0.0 {
+                samples.push(v);
+            }
+        }
+        for v in samples {
+            assert_eq!(format_real(v), format_real_scalar_d(v, 7), "v={v:e}");
+        }
+    }
+}
