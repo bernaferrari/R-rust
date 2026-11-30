@@ -775,4 +775,28 @@ pub const LBFGSB_FIT: u32 = 744;
 pub const ARIMA0_EVAL: u32 = 745;
 /// rawConnectionValue(con) — snapshot of an open writable raw connection.
 pub const RAWCONNECTION_VALUE: u32 = 746;
+/// GNU's three standard terminal connections — internal-only zero-argument entries.
+pub const STDIN_CONN: u32 = 747;
+pub const STDOUT_CONN: u32 = 748;
+pub const STDERR_CONN: u32 = 749;
+/// pipe(description, open, encoding) — command-backed connection construction.
+pub const PIPE_FN: u32 = 750;
+/// GNU's cheap typeof predicates.
+pub const IS_SYMBOL: u32 = 751;
+pub const IS_EXPRESSION: u32 = 752;
+pub const IS_LANGUAGE: u32 = 753;
+pub const IS_PAIRLIST: u32 = 754;
+pub const IS_SINGLE: u32 = 755;
+pub const INTERACTIVE: u32 = 756;
+pub const IS_ATOMIC: u32 = 757;
+pub const IS_RECURSIVE: u32 = 758;
+/// Foreign-interface entries whose pure build diagnoses missing native routines.
+pub const DOT_C: u32 = 759;
+pub const DOT_FORTRAN: u32 = 760;
+pub const DOT_EXTERNAL: u32 = 761;
+pub const DOT_EXTERNAL2: u32 = 762;
+/// Memory-tracing entries — no-op identity shapes without memory profiling.
+pub const TRACEMEM: u32 = 763;
+pub const RETRACEMEM: u32 = 764;
+pub const UNTRACEMEM: u32 = 765;
     pub const ALIST: u32 = 695;

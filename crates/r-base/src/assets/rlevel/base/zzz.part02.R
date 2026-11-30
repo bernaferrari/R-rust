@@ -1,4 +1,2 @@
-# GNU's session interactivity exactly as batch execution pins it — the
-# script runner is never interactive, so the predicate is constant FALSE.
-interactive <- function() FALSE
+# interactive is a primitive in the converted surface.
 

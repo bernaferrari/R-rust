@@ -1,7 +1,3 @@
-is.atomic <- function(x) typeof(x) %in% c("NULL", "logical", "integer", "double", "complex", "character", "raw")
-
-is.recursive <- function(x) typeof(x) %in% c("list", "pairlist", "closure", "environment", "language", "expression", "symbol")
-
 ###--- Arguments (for printing and QC analysis) for the .Primitive functions ----
 
 .BaseNamespaceEnv <- baseenv()
@@ -173,7 +169,6 @@ assign("cumsum", function(x) UseMethod("cumsum"), envir = .GenericArgsEnv)
 assign("cumprod", function(x) UseMethod("cumprod"), envir = .GenericArgsEnv)
 assign("cummax", function(x) UseMethod("cummax"), envir = .GenericArgsEnv)
 assign("cummin", function(x) UseMethod("cummin"), envir = .GenericArgsEnv)
-assign("cumvar", function(x) UseMethod("cumvar"), envir = .GenericArgsEnv)
 assign("+", function(e1, e2) UseMethod("+"), envir = .GenericArgsEnv)
 assign("-", function(e1, e2) UseMethod("-"), envir = .GenericArgsEnv)
 assign("*", function(e1, e2) UseMethod("*"), envir = .GenericArgsEnv)

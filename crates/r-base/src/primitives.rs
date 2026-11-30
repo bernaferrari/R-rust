@@ -40,7 +40,7 @@ const ISLISTFACTOR: u32 = 747;
 /// reachable through .Internal exactly as character.c arranges.
 const SUBSTR_ASSIGN: u32 = 748;
 
-use primitive_ids::{ABS, ADD, AND, ASSIGN, BRACE, BREAK, COLON, CONCAT, DIV, EQ, EXP, EXTRACT, FOR, FUNCTION, GE, GT, IF, LE, LENGTH, LIST, LOG, LT, MAX, MIN, MUL, MOD, NCHAR, NE, NEXT, NOT, OR, PAREN, PASTE, PASTE0, POW, PRINT, PROD, REPEAT, RETURN, SHORT_AND, SHORT_OR, SQRT, SUB, SUBSET, SUBSET_ASSIGN, SUM, SUPERASSIGN, NUMERIC, INTEGER_CTOR, LOGICAL_CTOR, NAMES, NAMES_ASSIGN, DOLLAR, LAPPLY, SAPPLY, UNLIST, SEQ, SEQ_LEN, REP, MEAN, VAR, SD, MEDIAN, IS_NA, SORT, REV, UNIQUE, WHICH, ANY, ALL, IFELSE, STOP, IN, MATCH, NEW_ENV, EXISTS, LS, DOLLAR_ASSIGN, CAT, INVISIBLE, MATRIX, DIM, NROW, NCOL, TRYCATCH, CONDITION_MESSAGE, TYPEOF, STRUCTURE, ASSIGN_FN, GET, CHARACTER_CTOR, TEMPFILE, WRITELINES, READLINES, FILE_EXISTS, FILE_REMOVE, FILE_COPY, FILE_RENAME, SUPPRESS_WARNINGS, AS_LOGICAL, ATTR, ATTR_ASSIGN, ATTRIBUTES, ATTRIBUTES_ASSIGN, IS_NULL, LENGTH_ASSIGN, FILE_PATH, DATA_FRAME, AGGREGATE, FACTOR, LEVELS, LEVELS_ASSIGN, UNCLASS, TEMPDIR, SPRINTF, SYS_SETENV, SYS_GETENV, SYS_UNSETENV, UNLINK, INTERNAL, PRIMITIVE_FN, WARNING, GETTEXT, NGETTEXT, BINDTEXTDOMAIN, GETERRMESSAGE, SETERRMESSAGE, INTERRUPTS_SUSPENDED, IS_PRIMITIVE, IS_TRUE, SAVE, LOAD, RM, AS_VECTOR, AS_CHARACTER, TSP, TSP_ASSIGN, SETNAMES, IDENTICAL, GLOBALENV, BASEENV, ENVIRONMENT_NAME, ENVIRONMENT, R_VERSION_FN, GET_RVERSION, IS_LIST, ARRAY, IS_ARRAY, AS_DATE, WEEKDAYS, MONTHS, QUARTERS, FORMAT, IS_UNSORTED, TOSTRING, CAPTURE_OUTPUT, ROW_NAMES, ROW_NAMES_SET, TAPPLY, VAPPLY, AS_POSIXCT, PROC_TIME, QUOTE, TILDE, IS_CALL, IS_ENVIRONMENT, XTABS, SIN, COS, SINH, COSH, TANH_F, COMPLEX_CTOR, AS_COMPLEX, RE_C, IM_C, MOD_C, ARG_C, CONJ_C, IS_COMPLEX, AS_RAW, IS_RAW, MODE_FN, STORAGE_MODE, EXPRESSION_FN, RAW_CTOR, VECTOR_FN, IDENTITY_FN, PARSE_FN, EVAL_FN, DEPARSE1, DPUT, DGET, INHERITS, DIRNAME, GREGEXPR, GSUB, SUB_FN, FORMALS, OPTIONS_FN, GET_OPTION, CBIND, RBIND, IS_NUMERIC_FN, IS_INTEGER_FN, IS_DOUBLE_FN, IS_LOGICAL_FN, IS_CHARACTER_FN, SUBSTITUTE_FN, PRINT_DEFERRED_WARNINGS, DIR_CREATE, LIST_DIRS, BASENAME, GREPL, GREP, REGEXPR, DIMNAMES, DIMNAMES_ASSIGN, CLASS, CLASS_ASSIGN, ROWNAMES, ROWNAMES_ASSIGN, COLNAMES, COLNAMES_ASSIGN, WHILE, DNORM, PNORM, QNORM, DPOIS, PPOIS, DBINOM, PBINOM, MESSAGE_FN, MISSING_FN, PARENT_ENV, ORDER_FN, RANK_FN, ORDERED_FN, IS_ORDERED, IS_FACTOR, NA_OMIT, NA_EXCLUDE, PBETA, DBETA, QBETA, FIND_FN, USEMETHOD, NEXTMETHOD, GETS3METHOD, EMPTYENV, AS_INTEGER, AS_NUMERIC, STOPIFNOT, SEQUENCE, REP_INT, REP_LEN, DT, PT, QT, SAMPLE, SAMPLE_INT, BUILTINS, REGEXEC, DF, PF, QF, SUBSTR, FILE_FN, ISOPEN, CLOSE_FN, FLUSH_FN, WRITECHAR, READCHAR, UNION, INTERSECT, SETDIFF, SETEQUAL, TABLE, SETCLASS, NEW_S4, IS_S4, SLOT, SLOTNAMES, UNNAME, WHICH_MIN, WHICH_MAX, WITHVISIBLE, SYSTEM, WRITEBIN, READBIN, URL_FN, DIM_ASSIGN, STORAGE_MODE_ASSIGN, AS_LIST, BODY_FN, SUMMARY_FN, MATRIX_MULT, CROSSPROD, TCROSSPROD, MAXCOL, IDIV, NROW_FN, NCOL_FN, SYS_GETPID, OLSONNAMES, IQR_FN, SYS_CHMOD, FILE_INFO, SYS_GETLOCALE, SYS_SETLOCALE, NZCHAR, AT_OP, AT_ASSIGN, SYS_INFO, SYS_TIME, SYS_DATE, SYS_WHICH, FLOOR, CEILING, TRUNC, ROUND, SIGNIF, EXPM1, LOG1P, ACOSH, ASINH, ATANH, COSPI, SINPI, TANPI, ANYNA, SYS_LOCALECONV, AGREP, AGREPL, APPLY, AS_ENVIRONMENT, AS_CALL, ENC2NATIVE, ENC2UTF8, SEARCH_FN, AS_FACTOR, AS_ORDERED, ADDNA, APERM, ADDMARGINS, DOT_SUBSET, DOT_SUBSET2, ASPLIT, ATTACH, DETACH, POS_TO_ENV, DOT_CLASS2, GC_TIME, AVE, BACKSOLVE, BQUOTE, CALL_FN, CHAR_TO_RAW, CHARMATCH, CUMSUM, CUMPROD, CUMMIN, CUMMAX, COMMENT_FN, COMMENT_ASSIGN, COMPLETE_CASES, COLSUMS, ROWSUMS, COLMEANS, ROWMEANS, DCAUCHY, DCHISQ, DEXP, CUT, DATE_FN, CAPABILITIES, BY_FN, BROWSER_FN, DGAMMA, DGEOM, DNBINOM, DIFF, DIAG, DO_CALL, DWEIBULL, DROP_FN, DROPLEVELS, DUPLICATED, ANYDUPLICATED, DIR_EXISTS, FILE_CREATE, FILE_ACCESS, ENVIRONMENT_ASSIGN, FORCEANDCALL, DECLARE, PRIMTRACE, PRIMUNTRACE, STANDARDGENERIC, DMULTINOM, DOTS_LENGTH, DOTS_NAMES, DOTS_ELT, IS_DATA_FRAME, FILE_APPEND, FILE_LINK, FILE_SYMLINK, SYS_READLINK, FILE_SIZE, FILE_MTIME, GL, HEAD_FN, TAIL_FN, INTERACTION, GCINFO, GCTORTURE, GCTORTURE2, IS_FINITE, IS_INFINITE, IS_NAN, IS_VECTOR, IS_LOADED, L10N_INFO, CSTACK_INFO, EXTSOFTVERSION, LIST_FILES, MEMORY_PROFILE, ENV_IS_LOCKED, LOCK_BINDING, BINDING_IS_LOCKED, UNLOCK_BINDING, LOCK_ENVIRONMENT, MAKE_ACTIVE_BINDING, BINDING_IS_ACTIVE, SYS_UMASK, NORMALIZE_PATH, OLDCLASS, OLDCLASS_ASSIGN, IS_OBJECT, PAIRLIST_CTOR, AS_PAIRLIST, OUTER, ON_EXIT, IS_S4_TEST, NARGS, SYS_NFRAME, SYS_CALL, SYS_FRAME, SYS_FUNCTION, PARENT_FRAME, IS_FUNCTION, METHODS, PAR, LAYOUT, FORMAT_DF, LIB_PATHS, FIND_PACKAGE, SYSTEM_FILE, FORMAT_INFO, PCAUCHY, QCAUCHY, PCHISQ, QCHISQ, PEXP, QEXP, PGAMMA, QGAMMA, PGEOM, QGEOM, PNBINOM, QNBINOM, PWEIBULL, QWEIBULL, RANGE_FN, PMIN, PMAX, PMATCH, PROP_TABLE, ROW_FN, COL_FN, RELEVEL, SEARCHPATHS, PATH_EXPAND, PCRE_CONFIG, RAWTOCHAR, QHYPER, PTUKEY, QPOIS, QBINOM, DUNIF, PUNIF, QUNIF, SIGN, SEQ_ALONG, SEQ_INT, SCAN, SINGLE, SINK, SINK_NUMBER, SORT_LIST, SOURCE, SYS_SOURCE, SPLIT, SWITCH, SUPPRESS_MESSAGES, STRWRAP, XTFRM, CACHE_CLASS, STARTSWITH, ENDSWITH, TOUPPER, TOLOWER, CHARTR, TRIMWS, TABULATE, SYSTEM2, WITH, LENGTHS, WRITE_TABLE, WRITE_CSV2, READ_FWF, SAVE_RDS, READ_RDS, WITH_RESTARTS, INVOKE_RESTART, TRY_INVOKE_RESTART, FIND_RESTART, COMPUTE_RESTARTS, IS_RESTART, RESTART_DESCRIPTION, WITH_CALLING_HANDLERS, NS_GET, NS_GET3, LIBRARY, REQUIRE, DATA_FN, PLOT_NEW, PLOT_WINDOW, LINES_FN, RECT_FN, POINTS_FN, TEXT_FN, PRETTY_FN, GRCONVERTX, GRCONVERTY, AXIS_FN, BOX_FN, PLOT_FN, TITLE_FN, SEGMENTS_FN, ABLINE_FN, POLYGON_FN, LOG10, LOG2, TAN, ASIN, ACOS, ATAN, ATAN2, GAMMAFN, LGAMMAFN, DIGAMMA, TRIGAMMA, FACTORIAL, LFACTORIAL, BETA, LBETA, CHOOSE, LCHOOSE, STRSPLIT, TRANSPOSE, IS_MATRIX, AS_MATRIX, SET_SEED, RUNIF, RNORM, FILTER_FN, REDUCE_FN, MAPPLY, VAR_COV, COR_FN, QUANTILE, MAD, WEIGHTED_MEAN, MAP_FN, NEGATE, EXPAND_GRID, FINDINTERVAL, MAKE_NAMES, MAKE_UNIQUE, RBINOM, RPOIS, RGAMMA, REXP, RBETA, RCHISQ, RT, RF_DIST, RLNORM, RLOGIS, RCAUCHY, RGEOM, RWEIBULL, RNBINOM, RHYPER, SUBSET_DF, TRANSFORM, WITHIN, AS_DATA_FRAME, MERGE_DF, ABBREVIATE, FORMATC, RGB_FN, MTEXT, HSV_FN, RAINBOW, HEAT_COLORS, TERRAIN_COLORS, TOPO_COLORS, CM_COLORS, GRAY_FN, GREY_FN, COLORS_FN, COLOURS_FN, COL2RGB, PALETTE_FN, HCL_FN, ADJUSTCOLOR, ARROWS_FN, RGB2HSV, HIST, STEM, BARPLOT, FIVENUM, BOXPLOT_STATS, BOXPLOT, CURVE_FN, MATPLOT, SVG_FN, DEV_OFF, DEV_CUR, PIE_FN, STRIPCHART, DOTCHART, PRETTYNUM, SYSTEM_TIME, DENSITY_FN, GRID_FN, RUG_FN, PNG_FN, LOCAL_FN, CONDITION_CALL, EXTERNAL_GRAPHICS, IS_GENERIC, PUSH_BACK_LENGTH, SUBSET2_ASSIGN, RNGKIND, SOLVE_FN, LOESS_FN, PREDICT_FN, PSIGAMMA, GC_FN, SERIALIZE, UNSERIALIZE, RAWCONNECTION, ASNAMESPACE, ALIST, FFT, POLYROOT, MATCHARG, CHAREXPAND, DATAMATRIX, LOWESS, PHYPER, DHYPER, LIST2ENV, PDF_FN, MATCHCALL, AS_NAME, VALIDOBJECT, STRPTIME, SUPSMU, AS_POSIXLT, D_DERIV, DERIV3, DERIV, PANSARI, ARIMA_LIKE, GETQ0, KALMAN_LIKE, KALMAN_FORE, KALMAN_SMOOTH, STL_FIT, FFT_C, RSMIRNOV, GETWD, SETWD, C_PKG_DEP_SCAN, DOT_CALL, R2DTABLE, EIGEN_GENERAL, QR_FACTOR, QR_APPLY, SVD_FACTOR, PARENT_ENV_SET, LOGLIN_FIT, NLM_FIT, SPLINE_FIT, SPLINE_EVAL, BESSEL_J, VALIDUTF8, VALIDENC, ENCODING_FN, ENCODING_ASSIGN, SYS_PARENT, LBFGSB_FIT, ARIMA0_EVAL, RAWCONNECTION_VALUE};
+use primitive_ids::{ABS, ADD, AND, ASSIGN, BRACE, BREAK, COLON, CONCAT, DIV, EQ, EXP, EXTRACT, FOR, FUNCTION, GE, GT, IF, LE, LENGTH, LIST, LOG, LT, MAX, MIN, MUL, MOD, NCHAR, NE, NEXT, NOT, OR, PAREN, PASTE, PASTE0, POW, PRINT, PROD, REPEAT, RETURN, SHORT_AND, SHORT_OR, SQRT, SUB, SUBSET, SUBSET_ASSIGN, SUM, SUPERASSIGN, NUMERIC, INTEGER_CTOR, LOGICAL_CTOR, NAMES, NAMES_ASSIGN, DOLLAR, LAPPLY, SAPPLY, UNLIST, SEQ, SEQ_LEN, REP, MEAN, VAR, SD, MEDIAN, IS_NA, SORT, REV, UNIQUE, WHICH, ANY, ALL, IFELSE, STOP, IN, MATCH, NEW_ENV, EXISTS, LS, DOLLAR_ASSIGN, CAT, INVISIBLE, MATRIX, DIM, NROW, NCOL, TRYCATCH, CONDITION_MESSAGE, TYPEOF, STRUCTURE, ASSIGN_FN, GET, CHARACTER_CTOR, TEMPFILE, WRITELINES, READLINES, FILE_EXISTS, FILE_REMOVE, FILE_COPY, FILE_RENAME, SUPPRESS_WARNINGS, AS_LOGICAL, ATTR, ATTR_ASSIGN, ATTRIBUTES, ATTRIBUTES_ASSIGN, IS_NULL, LENGTH_ASSIGN, FILE_PATH, DATA_FRAME, AGGREGATE, FACTOR, LEVELS, LEVELS_ASSIGN, UNCLASS, TEMPDIR, SPRINTF, SYS_SETENV, SYS_GETENV, SYS_UNSETENV, UNLINK, INTERNAL, PRIMITIVE_FN, WARNING, GETTEXT, NGETTEXT, BINDTEXTDOMAIN, GETERRMESSAGE, SETERRMESSAGE, INTERRUPTS_SUSPENDED, IS_PRIMITIVE, IS_TRUE, SAVE, LOAD, RM, AS_VECTOR, AS_CHARACTER, TSP, TSP_ASSIGN, SETNAMES, IDENTICAL, GLOBALENV, BASEENV, ENVIRONMENT_NAME, ENVIRONMENT, R_VERSION_FN, GET_RVERSION, IS_LIST, ARRAY, IS_ARRAY, AS_DATE, WEEKDAYS, MONTHS, QUARTERS, FORMAT, IS_UNSORTED, TOSTRING, CAPTURE_OUTPUT, ROW_NAMES, ROW_NAMES_SET, TAPPLY, VAPPLY, AS_POSIXCT, PROC_TIME, QUOTE, TILDE, IS_CALL, IS_ENVIRONMENT, XTABS, SIN, COS, SINH, COSH, TANH_F, COMPLEX_CTOR, AS_COMPLEX, RE_C, IM_C, MOD_C, ARG_C, CONJ_C, IS_COMPLEX, AS_RAW, IS_RAW, MODE_FN, STORAGE_MODE, EXPRESSION_FN, RAW_CTOR, VECTOR_FN, IDENTITY_FN, PARSE_FN, EVAL_FN, DEPARSE1, DPUT, DGET, INHERITS, DIRNAME, GREGEXPR, GSUB, SUB_FN, FORMALS, OPTIONS_FN, GET_OPTION, CBIND, RBIND, IS_NUMERIC_FN, IS_INTEGER_FN, IS_DOUBLE_FN, IS_LOGICAL_FN, IS_CHARACTER_FN, SUBSTITUTE_FN, PRINT_DEFERRED_WARNINGS, DIR_CREATE, LIST_DIRS, BASENAME, GREPL, GREP, REGEXPR, DIMNAMES, DIMNAMES_ASSIGN, CLASS, CLASS_ASSIGN, ROWNAMES, ROWNAMES_ASSIGN, COLNAMES, COLNAMES_ASSIGN, WHILE, DNORM, PNORM, QNORM, DPOIS, PPOIS, DBINOM, PBINOM, MESSAGE_FN, MISSING_FN, PARENT_ENV, ORDER_FN, RANK_FN, ORDERED_FN, IS_ORDERED, IS_FACTOR, NA_OMIT, NA_EXCLUDE, PBETA, DBETA, QBETA, FIND_FN, USEMETHOD, NEXTMETHOD, GETS3METHOD, EMPTYENV, AS_INTEGER, AS_NUMERIC, STOPIFNOT, SEQUENCE, REP_INT, REP_LEN, DT, PT, QT, SAMPLE, SAMPLE_INT, BUILTINS, REGEXEC, DF, PF, QF, SUBSTR, FILE_FN, ISOPEN, CLOSE_FN, FLUSH_FN, WRITECHAR, READCHAR, UNION, INTERSECT, SETDIFF, SETEQUAL, TABLE, SETCLASS, NEW_S4, IS_S4, SLOT, SLOTNAMES, UNNAME, WHICH_MIN, WHICH_MAX, WITHVISIBLE, SYSTEM, WRITEBIN, READBIN, URL_FN, DIM_ASSIGN, STORAGE_MODE_ASSIGN, AS_LIST, BODY_FN, SUMMARY_FN, MATRIX_MULT, CROSSPROD, TCROSSPROD, MAXCOL, IDIV, NROW_FN, NCOL_FN, SYS_GETPID, OLSONNAMES, IQR_FN, SYS_CHMOD, FILE_INFO, SYS_GETLOCALE, SYS_SETLOCALE, NZCHAR, AT_OP, AT_ASSIGN, SYS_INFO, SYS_TIME, SYS_DATE, SYS_WHICH, FLOOR, CEILING, TRUNC, ROUND, SIGNIF, EXPM1, LOG1P, ACOSH, ASINH, ATANH, COSPI, SINPI, TANPI, ANYNA, SYS_LOCALECONV, AGREP, AGREPL, APPLY, AS_ENVIRONMENT, AS_CALL, ENC2NATIVE, ENC2UTF8, SEARCH_FN, AS_FACTOR, AS_ORDERED, ADDNA, APERM, ADDMARGINS, DOT_SUBSET, DOT_SUBSET2, ASPLIT, ATTACH, DETACH, POS_TO_ENV, DOT_CLASS2, GC_TIME, AVE, BACKSOLVE, BQUOTE, CALL_FN, CHAR_TO_RAW, CHARMATCH, CUMSUM, CUMPROD, CUMMIN, CUMMAX, COMMENT_FN, COMMENT_ASSIGN, COMPLETE_CASES, COLSUMS, ROWSUMS, COLMEANS, ROWMEANS, DCAUCHY, DCHISQ, DEXP, CUT, DATE_FN, CAPABILITIES, BY_FN, BROWSER_FN, DGAMMA, DGEOM, DNBINOM, DIFF, DIAG, DO_CALL, DWEIBULL, DROP_FN, DROPLEVELS, DUPLICATED, ANYDUPLICATED, DIR_EXISTS, FILE_CREATE, FILE_ACCESS, ENVIRONMENT_ASSIGN, FORCEANDCALL, DECLARE, PRIMTRACE, PRIMUNTRACE, STANDARDGENERIC, DMULTINOM, DOTS_LENGTH, DOTS_NAMES, DOTS_ELT, IS_DATA_FRAME, FILE_APPEND, FILE_LINK, FILE_SYMLINK, SYS_READLINK, FILE_SIZE, FILE_MTIME, GL, HEAD_FN, TAIL_FN, INTERACTION, GCINFO, GCTORTURE, GCTORTURE2, IS_FINITE, IS_INFINITE, IS_NAN, IS_VECTOR, IS_LOADED, L10N_INFO, CSTACK_INFO, EXTSOFTVERSION, LIST_FILES, MEMORY_PROFILE, ENV_IS_LOCKED, LOCK_BINDING, BINDING_IS_LOCKED, UNLOCK_BINDING, LOCK_ENVIRONMENT, MAKE_ACTIVE_BINDING, BINDING_IS_ACTIVE, SYS_UMASK, NORMALIZE_PATH, OLDCLASS, OLDCLASS_ASSIGN, IS_OBJECT, PAIRLIST_CTOR, AS_PAIRLIST, OUTER, ON_EXIT, IS_S4_TEST, NARGS, SYS_NFRAME, SYS_CALL, SYS_FRAME, SYS_FUNCTION, PARENT_FRAME, IS_FUNCTION, METHODS, PAR, LAYOUT, FORMAT_DF, LIB_PATHS, FIND_PACKAGE, SYSTEM_FILE, FORMAT_INFO, PCAUCHY, QCAUCHY, PCHISQ, QCHISQ, PEXP, QEXP, PGAMMA, QGAMMA, PGEOM, QGEOM, PNBINOM, QNBINOM, PWEIBULL, QWEIBULL, RANGE_FN, PMIN, PMAX, PMATCH, PROP_TABLE, ROW_FN, COL_FN, RELEVEL, SEARCHPATHS, PATH_EXPAND, PCRE_CONFIG, RAWTOCHAR, QHYPER, PTUKEY, QPOIS, QBINOM, DUNIF, PUNIF, QUNIF, SIGN, SEQ_ALONG, SEQ_INT, SCAN, SINGLE, SINK, SINK_NUMBER, SORT_LIST, SOURCE, SYS_SOURCE, SPLIT, SWITCH, SUPPRESS_MESSAGES, STRWRAP, XTFRM, CACHE_CLASS, STARTSWITH, ENDSWITH, TOUPPER, TOLOWER, CHARTR, TRIMWS, TABULATE, SYSTEM2, WITH, LENGTHS, WRITE_TABLE, WRITE_CSV2, READ_FWF, SAVE_RDS, READ_RDS, WITH_RESTARTS, INVOKE_RESTART, TRY_INVOKE_RESTART, FIND_RESTART, COMPUTE_RESTARTS, IS_RESTART, RESTART_DESCRIPTION, WITH_CALLING_HANDLERS, NS_GET, NS_GET3, LIBRARY, REQUIRE, DATA_FN, PLOT_NEW, PLOT_WINDOW, LINES_FN, RECT_FN, POINTS_FN, TEXT_FN, PRETTY_FN, GRCONVERTX, GRCONVERTY, AXIS_FN, BOX_FN, PLOT_FN, TITLE_FN, SEGMENTS_FN, ABLINE_FN, POLYGON_FN, LOG10, LOG2, TAN, ASIN, ACOS, ATAN, ATAN2, GAMMAFN, LGAMMAFN, DIGAMMA, TRIGAMMA, FACTORIAL, LFACTORIAL, BETA, LBETA, CHOOSE, LCHOOSE, STRSPLIT, TRANSPOSE, IS_MATRIX, AS_MATRIX, SET_SEED, RUNIF, RNORM, FILTER_FN, REDUCE_FN, MAPPLY, VAR_COV, COR_FN, QUANTILE, MAD, WEIGHTED_MEAN, MAP_FN, NEGATE, EXPAND_GRID, FINDINTERVAL, MAKE_NAMES, MAKE_UNIQUE, RBINOM, RPOIS, RGAMMA, REXP, RBETA, RCHISQ, RT, RF_DIST, RLNORM, RLOGIS, RCAUCHY, RGEOM, RWEIBULL, RNBINOM, RHYPER, SUBSET_DF, TRANSFORM, WITHIN, AS_DATA_FRAME, MERGE_DF, ABBREVIATE, FORMATC, RGB_FN, MTEXT, HSV_FN, RAINBOW, HEAT_COLORS, TERRAIN_COLORS, TOPO_COLORS, CM_COLORS, GRAY_FN, GREY_FN, COLORS_FN, COLOURS_FN, COL2RGB, PALETTE_FN, HCL_FN, ADJUSTCOLOR, ARROWS_FN, RGB2HSV, HIST, STEM, BARPLOT, FIVENUM, BOXPLOT_STATS, BOXPLOT, CURVE_FN, MATPLOT, SVG_FN, DEV_OFF, DEV_CUR, PIE_FN, STRIPCHART, DOTCHART, PRETTYNUM, SYSTEM_TIME, DENSITY_FN, GRID_FN, RUG_FN, PNG_FN, LOCAL_FN, CONDITION_CALL, EXTERNAL_GRAPHICS, IS_GENERIC, PUSH_BACK_LENGTH, SUBSET2_ASSIGN, RNGKIND, SOLVE_FN, LOESS_FN, PREDICT_FN, PSIGAMMA, GC_FN, SERIALIZE, UNSERIALIZE, RAWCONNECTION, ASNAMESPACE, ALIST, FFT, POLYROOT, MATCHARG, CHAREXPAND, DATAMATRIX, LOWESS, PHYPER, DHYPER, LIST2ENV, PDF_FN, MATCHCALL, AS_NAME, VALIDOBJECT, STRPTIME, SUPSMU, AS_POSIXLT, D_DERIV, DERIV3, DERIV, PANSARI, ARIMA_LIKE, GETQ0, KALMAN_LIKE, KALMAN_FORE, KALMAN_SMOOTH, STL_FIT, FFT_C, RSMIRNOV, GETWD, SETWD, C_PKG_DEP_SCAN, DOT_CALL, R2DTABLE, EIGEN_GENERAL, QR_FACTOR, QR_APPLY, SVD_FACTOR, PARENT_ENV_SET, LOGLIN_FIT, NLM_FIT, SPLINE_FIT, SPLINE_EVAL, BESSEL_J, VALIDUTF8, VALIDENC, ENCODING_FN, ENCODING_ASSIGN, SYS_PARENT, LBFGSB_FIT, ARIMA0_EVAL, RAWCONNECTION_VALUE, STDIN_CONN, STDOUT_CONN, STDERR_CONN, PIPE_FN, IS_SYMBOL, IS_EXPRESSION, IS_LANGUAGE, IS_PAIRLIST, IS_SINGLE, INTERACTIVE, IS_ATOMIC, IS_RECURSIVE, DOT_C, DOT_FORTRAN, DOT_EXTERNAL, DOT_EXTERNAL2, TRACEMEM, RETRACEMEM, UNTRACEMEM};
 
 /// Invoke a primitive with an unevaluated argument pairlist in the caller's
 /// environment — the same contract GNU primitives receive. The visibility
@@ -280,6 +280,14 @@ fn call_delegated_primitive(
         BUILTINS => builtins_primitive(heap, interner, args, caller_env),
         REGEXEC => regexec_primitive(heap, interner, args, caller_env),
         FILE_FN => file_primitive(heap, interner, args, caller_env),
+        STDIN_CONN => standard_connection_primitive(heap, interner, args, caller_env, 0),
+        STDOUT_CONN => standard_connection_primitive(heap, interner, args, caller_env, 1),
+        STDERR_CONN => standard_connection_primitive(heap, interner, args, caller_env, 2),
+        PIPE_FN => pipe_primitive(heap, interner, args, caller_env),
+        IS_SYMBOL | IS_EXPRESSION | IS_LANGUAGE | IS_PAIRLIST | IS_SINGLE | IS_ATOMIC | IS_RECURSIVE => type_predicate_primitive(heap, interner, args, caller_env, id.0),
+        INTERACTIVE => interactive_primitive(heap, interner, args, caller_env),
+        DOT_C | DOT_FORTRAN | DOT_EXTERNAL | DOT_EXTERNAL2 => foreign_interface_stub(heap, interner, args, caller_env, id.0),
+        TRACEMEM | RETRACEMEM | UNTRACEMEM => tracemem_primitive(heap, interner, args, caller_env, id.0),
         ISOPEN => isopen_primitive(heap, interner, args, caller_env),
         CLOSE_FN => close_primitive(heap, interner, args, caller_env),
         WRITECHAR => writechar_primitive(heap, interner, args, caller_env),
@@ -846,115 +854,7 @@ fn call_primitive_cold(
             ls_primitive(heap, interner, env, all_names, pattern.as_deref())
         }
         DOLLAR_ASSIGN => dollar_assign_primitive(heap, interner, args, caller_env),
-        CAT => {
-            // Variadic output: operands coerce elementwise and concatenate
-            // with the separator — tagged sep exactly as GNU, default one
-            // space. Output lands in the session capture buffer, or the
-            // tagged file (append honored) exactly as GNU's connection
-            // redirection.
-            let mut pieces: Vec<String> = Vec::new();
-            let mut seps: Vec<String> = vec![" ".to_string()];
-            let mut file_target: Option<String> = None;
-            let mut append = false;
-            let mut cursor = args;
-            while let Some((car, cdr, tag)) = pairlist_parts(heap, cursor) {
-                let tag_name = match heap.object(tag) {
-                    Some(RObject::Symbol { name, .. }) => Some(interner.symbol_name(*name).to_string()),
-                    _ => None,
-                };
-                let evaluated = eval(heap, interner, car, caller_env)?;
-                let value = force_if_promise(heap, interner, evaluated)?;
-                if tag_name.as_deref() == Some("sep") {
-                    if let Some(RObject::String(values)) = heap.object(value) {
-                        seps = values.iter().map(|v| interner.string_text(*v).to_string()).collect();
-                    }
-                } else if tag_name.as_deref() == Some("file") {
-                    file_target = string_operand(heap, interner, value);
-                } else if tag_name.as_deref() == Some("append") {
-                    if let Some(RObject::Logical(vals)) = heap.object(value) {
-                        append = !vals.is_empty() && vals[0] != 0 && vals[0] != r_core::object::NA_INTEGER;
-                    }
-                } else {
-                    // Every element of the operand contributes, vector or scalar.
-                    let length = vector_length(heap, value).unwrap_or(0);
-                    if let Some(object) = heap.object(value) {
-                        match object {
-                            RObject::Real(vals) => {
-                                // GNU's digits lattice exactly — cat's numeric
-                                // coercion reads the session digits option.
-                                let digits = heap.options
-                                    .iter()
-                                    .find(|(key, _)| key == "digits")
-                                    .and_then(|(_, value)| match heap.object(*value) {
-                                        Some(RObject::Real(v)) => v.first().copied().map(|x| x as i32),
-                                        Some(RObject::Integer(v)) => v.first().copied(),
-                                        _ => None,
-                                    })
-                                    .unwrap_or(7);
-                                let vals = vals.clone();
-                                for v in vals.iter().take(length) {
-                                    pieces.push(r_core::print::format_cat_real_d(*v, digits));
-                                }
-                            }
-                            RObject::Integer(_) | RObject::Logical(_) | RObject::String(_) | RObject::Complex(_) | RObject::Raw(_) => {
-                                for i in 0..length {
-                                    pieces.push(r_core::print::format_cat_element(heap, interner, object, i));
-                                }
-                            }
-                            _ => {}
-                        }
-                    }
-                }
-                if cdr == ValueId::NIL {
-                    break;
-                }
-                cursor = cdr;
-            }
-            // GNU cat exactly — the separator vector cycles between
-            // elements, and a newline-bearing separator terminates the
-            // whole output with a newline exactly as builtin.c arranges,
-            // even when the final piece already carries one.
-            let mut joined = String::new();
-            for (index, piece) in pieces.iter().enumerate() {
-                if index != 0 && !seps.is_empty() {
-                    joined.push_str(&seps[(index - 1) % seps.len()]);
-                }
-                joined.push_str(piece);
-            }
-            if seps.iter().any(|s| s.contains('\n')) {
-                joined.push('\n');
-            }
-            match file_target {
-                Some(path) => {
-                    // GNU: file connections open write or append per the
-                    /// tagged append argument.
-                    use std::io::Write;
-                    let file = match r_core::path_policy::resolve_host_path(
-                        heap.path_policy.as_ref(),
-                        &path,
-                    ) {
-                        Some(host) => {
-                            if append {
-                                std::fs::OpenOptions::new().append(true).create(true).open(&host)
-                            } else {
-                                std::fs::File::create(&host)
-                            }
-                        }
-                        None => Err(std::io::Error::new(
-                            std::io::ErrorKind::PermissionDenied,
-                            "path refused",
-                        )),
-                    };
-                    let mut file = file.map_err(|_| RSignal::Error(EvalError::TypeError(
-                        "cat: cannot open file",
-                    )))?;
-                    file.write_all(joined.as_bytes())
-                        .map_err(|_| RSignal::Error(EvalError::TypeError("cat: write failed")))?;
-                }
-                None => heap.emit(&joined),
-            }
-            Ok(ValueId::NIL)
-        }
+        CAT => cat_internal_primitive(heap, interner, args, caller_env),
         INVISIBLE => {
             // GNU's default exactly: the bare invisible() call hides NULL —
             // the argument is optional with NULL as its value.
@@ -1644,9 +1544,10 @@ fn call_primitive_cold(
             let operands = eval_args(heap, interner, args, caller_env, 1)?;
             let name = string_operand(heap, interner, operands[0])
                 .ok_or(EvalError::TypeError(".Primitive requires a name"))?;
+            let internal_only = gnu_internal_only_primitive(&name);
             match primitive_id_for_name(&name) {
-                Some(id) => Ok(heap.alloc(RObject::Primitive(BuiltinId(id)))),
-                None => Err(EvalError::TypeError("no such primitive function").into()),
+                Some(id) if !internal_only => Ok(heap.alloc(RObject::Primitive(BuiltinId(id)))),
+                _ => Err(EvalError::TypeError("no such primitive function").into()),
             }
         }
         WARNING => {
@@ -11450,7 +11351,7 @@ pub fn primitive_names() -> &'static [&'static str] {
         "<<-", "return", "while", "repeat", "for", "break", "next", "function", "c", "[",
         "length", ":", "(", "&", "|", "!", "&&", "||", "sum", "prod", "min", "max", "sqrt",
         "exp", "log", "abs", "^", "[[", "list", "paste", "paste0", "nchar", "print", "RNGkind", "solve", "loess", "lowess", "predict", "psigamma", "[<-", "[[<-",
-        "numeric", "integer", "logical", "names", "names<-", "$", "lapply", "sapply", "unlist", "seq", "seq_len", "rep", "mean", "var", "sd", "median", "is.na", "sort", "rev", "unique", "which", "any", "all", "ifelse", "%%", "stop", "%in%", "match", "new.env", "exists", "ls", "$<-", "cat", "invisible", "typeof", "structure", "assign", "get", "character", "tempfile", "writeLines", "readLines", "file.exists", "file.remove", "file.copy", "file.rename", "suppressWarnings", "as.logical", "attr", "attr<-", "attributes", "attributes<-", "is.null", "length<-", "file.path", "data.frame", "aggregate", "factor", "levels", "levels<-", "unclass", "tempdir", "sprintf", "Sys.setenv", "Sys.getenv", "Sys.unsetenv", "unlink", "dir.create", "list.dirs", "basename", ".Internal", ".Primitive", "warning", "gettext", "ngettext", "bindtextdomain", "geterrmessage", "seterrmessage", "interruptsSuspended", "is.primitive", "isTRUE", "save", "load", "rm", "as.vector", "as.character", "setNames", "identical", "globalenv", "baseenv", "environmentName", "environment", "R.Version", "getRversion", "is.list", "array", "is.array", "as.Date", "weekdays", "months", "quarters", "format", "is.unsorted", "toString", "capture.output", "row.names", "row.names<-", "tapply", "vapply", "as.POSIXct", "proc.time", "quote", "~", "is.call", "is.environment", "xtabs", "sin", "cos", "sinh", "cosh", "tanh", "complex", "as.complex", "Re", "Im", "Mod", "Arg", "Conj", "is.complex", "as.raw", "is.raw", "mode", "storage.mode", "expression", "raw", "vector", "identity", "parse", "eval", "deparse1", "deparse", "dput", "dget", "inherits", "dirname", "gregexpr", "gsub", "sub", "formals", "options", "getOption", "cbind", "rbind", "is.numeric", "is.integer", "is.double", "is.logical", "is.character", "substitute", "tsp", "tsp<-", "printDeferredWarnings", "grepl", "grep", "regexpr", "dimnames", "dimnames<-", "class", "class<-", "rownames", "rownames<-", "colnames", "colnames<-", "tryCatch", "conditionMessage", "matrix", "dim", "nrow", "ncol", "dnorm", "pnorm", "qnorm", "dpois", "ppois", "dbinom", "pbinom", "message", "missing", "parent.env<-", "parent.env", "order", "rank", "ordered", "is.ordered", "is.factor", "na.omit", "na.exclude", "pbeta", "dbeta", "qbeta", "find", "UseMethod", "NextMethod", "getS3method", "emptyenv", "as.integer", "as.numeric", "as.double", "stopifnot", "sequence", "rep.int", "rep_len", "dt", "pt", "qt", "sample", "sample.int", "builtins", "regexec", "df", "pf", "qf", "substr", "file", "isOpen", "close", "flush", "writeChar", "readChar", "union", "intersect", "setdiff", "setequal", "table", "setClass", "new", "is", "slot", "slotNames", "validObject", "unname", "which.min", "which.max", "withVisible", "system", "writeBin", "readBin", "url", "dim<-", "storage.mode<-", "as.list", "body", "summary", "%*%", "crossprod", "tcrossprod", "max.col", "%/%", "NROW", "NCOL", "Sys.getpid", "OlsonNames", "IQR", "Sys.chmod", "file.info", "Sys.getlocale", "Sys.setlocale", "nzchar", "@", "@<-", "Sys.info", "Sys.time", "Sys.Date", "Sys.which", "floor", "ceiling", "trunc", "round", "signif", "expm1", "log1p", "acosh", "asinh", "atanh", "cospi", "sinpi", "tanpi", "anyNA", "Sys.localeconv", "agrep", "agrepl", "apply", "as.environment", "as.call", "enc2native", "enc2utf8", "search", "as.factor", "as.ordered", "addNA", "aperm", "addmargins", ".subset", ".subset2", "asplit", "attach", "detach", "pos.to.env", ".class2", "gc.time", "ave", "backsolve", "bquote", "call", "charToRaw", "charmatch", "cumsum", "cumprod", "cummin", "cummax", "comment", "comment<-", "complete.cases", "colSums", "rowSums", "colMeans", "rowMeans", "dcauchy", "dchisq", "dexp", "cut", "date", "capabilities", "by", "browser", "bzfile", "gzfile", "xzfile", "dgamma", "dgeom", "dnbinom", "diff", "diag", "do.call", "dweibull", "drop", "droplevels", "duplicated", "anyDuplicated", "dir.exists", "file.create", "file.access", "environment<-", "forceAndCall", "declare", ".primTrace", ".primUntrace", "standardGeneric", "dmultinom", "...length", "...names", "...elt", "is.data.frame", "file.append", "file.link", "file.symlink", "Sys.readlink", "file.size", "file.mtime", "gl", "head", "tail", "interaction", "gcinfo", "gctorture", "gctorture2", "is.finite", "is.infinite", "is.nan", "is.vector", "is.loaded", "l10n_info", "Cstack_info", "extSoftVersion", "list.files", "memory.profile", "environmentIsLocked", "lockBinding", "bindingIsLocked", "unlockBinding", "lockEnvironment", "makeActiveBinding", "bindingIsActive", "Sys.umask", "normalizePath", "oldClass", "oldClass<-", "is.object", "pairlist", "as.pairlist", "outer", "on.exit", "isS4", "nargs", "sys.nframe", "sys.parent", "sys.call", "sys.frame", "sys.function", "parent.frame", "is.function", "methods", "par", "layout", "format.data.frame", ".libPaths", "find.package", "system.file", "format.info", "list2env", "match.call", "as.name", "strptime", "pansari", ".arima_like", ".getQ0", ".kalman_like", ".kalman_fore", ".kalman_smooth", ".stl_fit", ".fft_c", "as.POSIXlt", "D", "deriv", "deriv3", "supsmu", "pcauchy", "qcauchy", "pchisq", "qchisq", "pexp", "qexp", "pgamma", "qgamma", "pgeom", "qgeom", "pnbinom", "qnbinom", "pweibull", "qweibull", "range", "pmin", "pmax", "pmatch", "prop.table", "row", "col", "relevel", "searchpaths", "path.expand", "pcre_config", "rawToChar", "qhyper", "phyper", "dhyper", "ptukey", "qpois", "qbinom", "dunif", "punif", "qunif", "sign", "seq_along", "seq.int", "scan", "single", "sink", "sink.number", "sort.list", "source", "sys.source", "split", "switch", "suppressMessages", "strwrap", "xtfrm", ".cache_class", "startsWith", "endsWith", "toupper", "tolower", "chartr", "trimws", "tabulate", "system2", "with", "lengths", "write.table", "write.csv2", "read.fwf", "saveRDS", "readRDS", "gc", ".rbg_serialize", ".rbg_unserialize", "rawConnection", "rawConnectionValue", "withRestarts", "invokeRestart", "tryInvokeRestart", "findRestart", "computeRestarts", "isRestart", "restartDescription", "withCallingHandlers", "asNamespace", "alist", "::", ":::", "library", "require", "data", "local", "conditionCall", ".External.graphics", "isGeneric", "pushBackLength", "plot.new", "plot.window", "lines", "rect", "points", "text", "pretty", "grconvertX", "grconvertY", "axis", "box", "plot", "title", "segments", "abline", "polygon", "log10", "log2", "tan", "asin", "acos", "atan", "atan2", "gamma", "lgamma", "digamma", "trigamma", "factorial", "lfactorial", "beta", "lbeta", "choose", "lchoose", "strsplit", "t", "is.matrix", "as.matrix", "set.seed", "runif", "rnorm", "Filter", "Reduce", "mapply", "cov", "cor", "quantile", "mad", "weighted.mean", "fft", "polyroot", "match.arg", "char.expand", "data.matrix",
+        "numeric", "integer", "logical", "names", "names<-", "$", "lapply", "sapply", "unlist", "seq", "seq_len", "rep", "mean", "var", "sd", "median", "is.na", "sort", "rev", "unique", "which", "any", "all", "ifelse", "%%", "stop", "%in%", "match", "new.env", "exists", "ls", "$<-", "cat", "invisible", "typeof", "structure", "assign", "get", "character", "tempfile", "writeLines", "readLines", "file.exists", "file.remove", "file.copy", "file.rename", "suppressWarnings", "as.logical", "attr", "attr<-", "attributes", "attributes<-", "is.null", "length<-", "file.path", "data.frame", "aggregate", "factor", "levels", "levels<-", "unclass", "tempdir", "sprintf", "Sys.setenv", "Sys.getenv", "Sys.unsetenv", "unlink", "dir.create", "list.dirs", "basename", ".Internal", ".Primitive", "warning", "gettext", "ngettext", "bindtextdomain", "geterrmessage", "seterrmessage", "interruptsSuspended", "is.primitive", "isTRUE", "save", "load", "rm", "as.vector", "as.character", "setNames", "identical", "globalenv", "baseenv", "environmentName", "environment", "R.Version", "getRversion", "is.list", "array", "is.array", "as.Date", "weekdays", "months", "quarters", "format", "is.unsorted", "toString", "capture.output", "row.names", "row.names<-", "tapply", "vapply", "as.POSIXct", "proc.time", "quote", "~", "is.call", "is.environment", "xtabs", "sin", "cos", "sinh", "cosh", "tanh", "complex", "as.complex", "Re", "Im", "Mod", "Arg", "Conj", "is.complex", "as.raw", "is.raw", "mode", "storage.mode", "expression", "raw", "vector", "identity", "parse", "eval", "deparse1", "deparse", "dput", "dget", "inherits", "dirname", "gregexpr", "gsub", "sub", "formals", "options", "getOption", "cbind", "rbind", "is.numeric", "is.integer", "is.double", "is.logical", "is.character", "substitute", "tsp", "tsp<-", "printDeferredWarnings", "grepl", "grep", "regexpr", "dimnames", "dimnames<-", "class", "class<-", "rownames", "rownames<-", "colnames", "colnames<-", "tryCatch", "conditionMessage", "matrix", "dim", "nrow", "ncol", "dnorm", "pnorm", "qnorm", "dpois", "ppois", "dbinom", "pbinom", "message", "missing", "parent.env<-", "parent.env", "order", "rank", "ordered", "is.ordered", "is.factor", "na.omit", "na.exclude", "pbeta", "dbeta", "qbeta", "find", "UseMethod", "NextMethod", "getS3method", "emptyenv", "as.integer", "as.numeric", "as.double", "stopifnot", "sequence", "rep.int", "rep_len", "dt", "pt", "qt", "sample", "sample.int", "builtins", "regexec", "df", "pf", "qf", "substr", "file", "stdin", "stdout", "stderr", "pipe", "isOpen", "close", "flush", "writeChar", "readChar", "is.symbol", "is.name", "is.expression", "is.language", "is.pairlist", "is.single", "interactive", "is.atomic", "is.recursive", ".C", ".Fortran", ".External", ".External2", "tracemem", "retracemem", "untracemem", "union", "intersect", "setdiff", "setequal", "table", "setClass", "new", "is", "slot", "slotNames", "validObject", "unname", "which.min", "which.max", "withVisible", "system", "writeBin", "readBin", "url", "dim<-", "storage.mode<-", "as.list", "body", "summary", "%*%", "crossprod", "tcrossprod", "max.col", "%/%", "NROW", "NCOL", "Sys.getpid", "OlsonNames", "IQR", "Sys.chmod", "file.info", "Sys.getlocale", "Sys.setlocale", "nzchar", "@", "@<-", "Sys.info", "Sys.time", "Sys.Date", "Sys.which", "floor", "ceiling", "trunc", "round", "signif", "expm1", "log1p", "acosh", "asinh", "atanh", "cospi", "sinpi", "tanpi", "anyNA", "Sys.localeconv", "agrep", "agrepl", "apply", "as.environment", "as.call", "enc2native", "enc2utf8", "search", "as.factor", "as.ordered", "addNA", "aperm", "addmargins", ".subset", ".subset2", "asplit", "attach", "detach", "pos.to.env", ".class2", "gc.time", "ave", "backsolve", "bquote", "call", "charToRaw", "charmatch", "cumsum", "cumprod", "cummin", "cummax", "comment", "comment<-", "complete.cases", "colSums", "rowSums", "colMeans", "rowMeans", "dcauchy", "dchisq", "dexp", "cut", "date", "capabilities", "by", "browser", "bzfile", "gzfile", "xzfile", "dgamma", "dgeom", "dnbinom", "diff", "diag", "do.call", "dweibull", "drop", "droplevels", "duplicated", "anyDuplicated", "dir.exists", "file.create", "file.access", "environment<-", "forceAndCall", "declare", ".primTrace", ".primUntrace", "standardGeneric", "dmultinom", "...length", "...names", "...elt", "is.data.frame", "file.append", "file.link", "file.symlink", "Sys.readlink", "file.size", "file.mtime", "gl", "head", "tail", "interaction", "gcinfo", "gctorture", "gctorture2", "is.finite", "is.infinite", "is.nan", "is.vector", "is.loaded", "l10n_info", "Cstack_info", "extSoftVersion", "list.files", "memory.profile", "environmentIsLocked", "lockBinding", "bindingIsLocked", "unlockBinding", "lockEnvironment", "makeActiveBinding", "bindingIsActive", "Sys.umask", "normalizePath", "oldClass", "oldClass<-", "is.object", "pairlist", "as.pairlist", "outer", "on.exit", "isS4", "nargs", "sys.nframe", "sys.parent", "sys.call", "sys.frame", "sys.function", "parent.frame", "is.function", "methods", "par", "layout", "format.data.frame", ".libPaths", "find.package", "system.file", "format.info", "list2env", "match.call", "as.name", "strptime", "pansari", ".arima_like", ".getQ0", ".kalman_like", ".kalman_fore", ".kalman_smooth", ".stl_fit", ".fft_c", "as.POSIXlt", "D", "deriv", "deriv3", "supsmu", "pcauchy", "qcauchy", "pchisq", "qchisq", "pexp", "qexp", "pgamma", "qgamma", "pgeom", "qgeom", "pnbinom", "qnbinom", "pweibull", "qweibull", "range", "pmin", "pmax", "pmatch", "prop.table", "row", "col", "relevel", "searchpaths", "path.expand", "pcre_config", "rawToChar", "qhyper", "phyper", "dhyper", "ptukey", "qpois", "qbinom", "dunif", "punif", "qunif", "sign", "seq_along", "seq.int", "scan", "single", "sink", "sink.number", "sort.list", "source", "sys.source", "split", "switch", "suppressMessages", "strwrap", "xtfrm", ".cache_class", "startsWith", "endsWith", "toupper", "tolower", "chartr", "trimws", "tabulate", "system2", "with", "lengths", "write.table", "write.csv2", "read.fwf", "saveRDS", "readRDS", "gc", ".rbg_serialize", ".rbg_unserialize", "rawConnection", "rawConnectionValue", "withRestarts", "invokeRestart", "tryInvokeRestart", "findRestart", "computeRestarts", "isRestart", "restartDescription", "withCallingHandlers", "asNamespace", "alist", "::", ":::", "library", "require", "data", "local", "conditionCall", ".External.graphics", "isGeneric", "pushBackLength", "plot.new", "plot.window", "lines", "rect", "points", "text", "pretty", "grconvertX", "grconvertY", "axis", "box", "plot", "title", "segments", "abline", "polygon", "log10", "log2", "tan", "asin", "acos", "atan", "atan2", "gamma", "lgamma", "digamma", "trigamma", "factorial", "lfactorial", "beta", "lbeta", "choose", "lchoose", "strsplit", "t", "is.matrix", "as.matrix", "set.seed", "runif", "rnorm", "Filter", "Reduce", "mapply", "cov", "cor", "quantile", "mad", "weighted.mean", "fft", "polyroot", "match.arg", "char.expand", "data.matrix",
         "Map", "expand.grid", "findInterval", "make.names", "make.unique",
         "besselJ", "validUTF8", "validEnc", "Encoding", "Encoding<-", "rbinom", "rpois", "rgamma", "rexp", "rbeta", "rchisq", "rt", "rf",
         "rlnorm", "rlogis", "rcauchy", "rgeom", "rweibull", "rnbinom", "rhyper", "rsmirnov", ".r2dtable", ".eigen_general", ".qr_factor", ".qr_apply", ".svd", ".loglin_fit", ".nlm_fit", ".lbfgsb_fit", ".arima0_eval", ".spline_fit", ".spline_eval", "getwd", "setwd", "C_package_dependencies_scan", ".Call",
@@ -12165,6 +12066,26 @@ pub fn primitive_id_for_name(name: &str) -> Option<u32> {
         "substr" => Some(SUBSTR),
         "substr<-" => Some(SUBSTR_ASSIGN),
         "file" => Some(FILE_FN),
+        "stdin" => Some(STDIN_CONN),
+        "stdout" => Some(STDOUT_CONN),
+        "stderr" => Some(STDERR_CONN),
+        "pipe" => Some(PIPE_FN),
+        "is.symbol" => Some(IS_SYMBOL),
+        "is.name" => Some(IS_SYMBOL),
+        "is.expression" => Some(IS_EXPRESSION),
+        "is.language" => Some(IS_LANGUAGE),
+        "is.pairlist" => Some(IS_PAIRLIST),
+        "is.single" => Some(IS_SINGLE),
+        "interactive" => Some(INTERACTIVE),
+        "is.atomic" => Some(IS_ATOMIC),
+        "is.recursive" => Some(IS_RECURSIVE),
+        ".C" => Some(DOT_C),
+        ".Fortran" => Some(DOT_FORTRAN),
+        ".External" => Some(DOT_EXTERNAL),
+        ".External2" => Some(DOT_EXTERNAL2),
+        "tracemem" => Some(TRACEMEM),
+        "retracemem" => Some(RETRACEMEM),
+        "untracemem" => Some(UNTRACEMEM),
         "isOpen" => Some(ISOPEN),
         "close" => Some(CLOSE_FN),
         "flush" => Some(FLUSH_FN),
@@ -12200,6 +12121,84 @@ pub fn primitive_id_for_name(name: &str) -> Option<u32> {
         "max.col" => Some(MAXCOL),
         _ => None,
     }
+}
+
+/// GNU names.c entries whose eval bits mark them internal-only (11/111).
+/// .Internal can resolve them through the table, but .Primitive cannot
+/// materialize them as user-visible builtin objects.
+const GNU_INTERNAL_ONLY_NAMES: &[&str] = &[
+        "stop", "warning", "gettext", "ngettext", "bindtextdomain", ".addCondHands", ".addGlobHands", ".resetCondHands",
+        ".signalCondition", ".dfltStop", ".dfltWarn", ".addRestart", ".getRestart", ".invokeRestart", ".addTryHandlers", "geterrmessage",
+        "seterrmessage", "printDeferredWarnings", "interruptsSuspended", "as.function.default", "debug", "undebug", "isdebugged", "debugonce",
+        "delayedAssign", "makeLazy", "identical", "C_tryCatchHelper", "vector", "complex", "matrix", "array",
+        "diag", "backsolve", "max.col", "row", "col", "unlist", "drop", "all.names",
+        "comment", "comment<-", "get", "get0", "mget", "exists", "assign", "list2env",
+        "remove", "duplicated", "unique", "anyDuplicated", "which", "which.min", "pmin", "pmax",
+        "which.max", "match", "pmatch", "charmatch", "match.call", "asplit", "lengths", "sequence",
+        "vhash", "attach", "detach", "search", "setFileTime", "atan2", "lbeta", "beta",
+        "lchoose", "choose", "dchisq", "pchisq", "qchisq", "dexp", "pexp", "qexp",
+        "dgeom", "pgeom", "qgeom", "dpois", "ppois", "qpois", "dt", "pt",
+        "qt", "dsignrank", "psignrank", "qsignrank", "besselJ", "besselY", "psigamma", "dbeta",
+        "pbeta", "qbeta", "dbinom", "pbinom", "qbinom", "dcauchy", "pcauchy", "qcauchy",
+        "df", "pf", "qf", "dgamma", "pgamma", "qgamma", "dlnorm", "plnorm",
+        "qlnorm", "dlogis", "plogis", "qlogis", "dnbinom", "pnbinom", "qnbinom", "dnorm",
+        "pnorm", "qnorm", "dunif", "punif", "qunif", "dweibull", "pweibull", "qweibull",
+        "dnchisq", "pnchisq", "qnchisq", "dnt", "pnt", "qnt", "dwilcox", "pwilcox",
+        "qwilcox", "besselI", "besselK", "dnbinom_mu", "pnbinom_mu", "qnbinom_mu", "dhyper", "phyper",
+        "qhyper", "dnbeta", "pnbeta", "qnbeta", "dnf", "pnf", "qnf", "dtukey",
+        "ptukey", "qtukey", "rchisq", "rexp", "rgeom", "rpois", "rt", "rsignrank",
+        "rbeta", "rbinom", "rcauchy", "rf", "rgamma", "rlnorm", "rlogis", "rnbinom",
+        "rnbinom_mu", "rnchisq", "rnorm", "runif", "rweibull", "rwilcox", "rhyper", "sample",
+        "sample2", "RNGkind", "set.seed", "mean", "asCharacterFactor", "as.vector", "paste", "paste0",
+        "file.path", "format", "format.info", "cat", "str2lang", "str2expression", "nchar", "substr",
+        "startsWith", "endsWith", "substr<-", "strsplit", "abbreviate", "make.names", "pcre_config", "grep",
+        "grepl", "grepRaw", "sub", "gsub", "regexpr", "gregexpr", "regexec", "agrep",
+        "agrepl", "adist", "aregexec", "tolower", "toupper", "chartr", "sprintf", "make.unique",
+        "charToRaw", "rawToChar", "rawShift", "intToBits", "numToBits", "numToInts", "rawToBits", "packBits",
+        "utf8ToInt", "intToUtf8", "validUTF8", "validEnc", "encodeString", "iconv", "strtrim", "strtoi",
+        "strrep", "is.vector", "rep.int", "rep_len", "mapply", "Version", "machine", "commandArgs",
+        "internalsID", "shell.exec", "Sys.which", "mkjunction", "tzone_name", "parse", "save", "saveToConn",
+        "load", "loadFromConn2", "loadInfoFromConn2", "serializeToConn", "unserializeFromConn", "serializeInfoFromConn", "deparse", "dput",
+        "dump", "quit", "readline", "print.default", "prmatrix", "gc", "gcinfo", "gctorture",
+        "gctorture2", "memory.profile", "mem.maxVSize", "mem.maxNSize", "split", "is.loaded", "dyn.load", "dyn.unload",
+        "ls", "typeof", "returnValue", "sys.parent", "sys.call", "sys.frame", "sys.nframe", "sys.calls",
+        "sys.frames", "sys.on.exit", "sys.parents", "sys.function", "traceback", "browserText", "browserCondition", "browserSetDebug",
+        "parent.frame", "sort", "is.unsorted", "sorted_fpass", "psort", "qsort", "radixsort", "order",
+        "rank", "scan", "t.default", "aperm", "builtins", "args", "formals", "body",
+        "bodyCode", "environment", "environmentName", "env2list", "reg.finalizer", "getOption", "sink", "sink.number",
+        "rapply", "islistfactor", "colSums", "colMeans", "rowSums", "rowMeans", "inspect", "address",
+        "named", "refcnt", "merge", "capabilities", "capabilitiesX11", "new.env", "parent.env", "parent.env<-",
+        "topenv", "l10n_info", "Cstack_info", "mmap_file", "munmap_file", "wrap_meta", "tryWrap", "altrep_class",
+        "file.show", "file.create", "file.remove", "file.rename", "file.append", "file.symlink", "file.link", "file.copy",
+        "list.files", "list.dirs", "file.exists", "file.choose", "file.info", "file.access", "dir.exists", "dir.create",
+        "tempfile", "tempdir", "R.home", "date", "Sys.getenv", "Sys.setenv", "Sys.unsetenv", "getwd",
+        "setwd", "basename", "dirname", "Sys.chmod", "Sys.readlink", "Sys.info", "Sys.sleep", "Sys.getlocale",
+        "Sys.setlocale", "Sys.localeconv", "path.expand", "Sys.getpid", "normalizePath", "Sys.glob", "unlink", "polyroot",
+        "inherits", "Sys.time", "as.POSIXct", "as.POSIXlt", "format.POSIXlt", "strptime", "Date2POSIXlt", "POSIXlt2Date",
+        "balancePOSIXlt", "compareNumericVersion", "mkCode", "bcClose", "is.builtin.internal", "disassemble", "bcVersion", "load.from.file",
+        "save.to.file", "growconst", "putconst", "getconst", "enableJIT", "compilePKGS", "setNumMathThreads", "setMaxNumMathThreads",
+        "stdin", "stdout", "stderr", "isatty", "readLines", "writeLines", "readBin", "readChar",
+        "open", "isOpen", "isIncomplete", "isSeekable", "close", "flush", "file", "url",
+        "pipe", "fifo", "gzfile", "bzfile", "xzfile", "zstdfile", "unz", "seek",
+        "truncate", "pushBack", "clearPushBack", "pushBackLength", "rawConnection", "rawConnectionValue", "textConnection", "textConnectionValue",
+        "socketConnection", "socketAccept", "sockSelect", "serverSocket", "socketTimeout", "getConnection", "getAllConnections", "summary.connection",
+        "gzcon", "memCompress", "memDecompress", "readDCF", "lockEnvironment", "environmentIsLocked", "lockBinding", "unlockBinding",
+        "bindingIsLocked", "makeActiveBinding", "bindingIsActive", "activeBindingFunction", "getBindingType", "delayedBindingExpression", "delayedBindingEnvironment", "forcedBindingExpression",
+        "dotsExist", "getDotType", "dotDelayedExpression", "dotDelayedEnvironment", "dotForcedExpression", "dotsLength", "dotsNames", "dotsElt",
+        "mkUnbound", "isNamespaceEnv", "registerNamespace", "unregisterNamespace", "getRegisteredNamespace", "isRegisteredNamespace", "getNamespaceRegistry", "importIntoEnv",
+        "Encoding", "setEncoding", "setTimeLimit", "setSessionTimeLimit", "icuSetCollate", "icuGetCollate", "readRenviron", "shortRowNames",
+        "copyDFattr", "getRegisteredRoutines", "getLoadedDLLs", "getSymbolInfo", "lazyLoadDBflush", "getVarsFromFrame", "lazyLoadDBinsertValue", "bincode",
+        "tabulate", "findInterval", "pretty", "formatC", "crc64", "bitwiseAnd", "bitwiseNot", "bitwiseOr",
+        "bitwiseXor", "bitwiseShiftL", "bitwiseShiftR", "serialize", "serializeb", "unserialize", "rowsum_matrix", "rowsum_df",
+        "setS4Object", "traceOnOff", "debugOnOff", "La_qr_cmplx", "La_rs", "La_rs_cmplx", "La_rg", "La_rg_cmplx",
+        "La_dlange", "La_dgecon", "La_dtrcon", "La_dtrcon3", "La_zlange", "La_zgecon", "La_ztrcon", "La_ztrcon3",
+        "La_solve_cmplx", "La_solve", "La_qr", "La_chol", "La_chol2inv", "qr_coef_real", "qr_qy_real", "det_ge_real",
+        "qr_coef_cmplx", "qr_qy_cmplx", "La_svd", "La_svd_cmplx", "La_version", "La_library", "bcprofcounts", "bcprofstart",
+        "bcprofstop", "eSoftVersion", "curlVersion", "curlGetHeaders", "curlDownload", "compilerVersion",
+];
+
+fn gnu_internal_only_primitive(name: &str) -> bool {
+    GNU_INTERNAL_ONLY_NAMES.contains(&name)
 }
 
 /// `function (formals) body` — closure construction. Neither operand
@@ -19995,6 +19994,345 @@ pub fn tempfile_primitive(
     Ok(heap.alloc(RObject::String(out)))
 }
 
+/// GNU's cheap typeof predicates — direct type matches without method
+/// dispatch or coercions.
+pub fn type_predicate_primitive(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+    primitive: u32,
+) -> EvalResult {
+    let operands = eval_args(heap, interner, args, caller_env, 1)?;
+    let object = heap.object(operands[0]);
+    let answer = match primitive {
+        IS_SYMBOL => matches!(object, Some(RObject::Symbol { .. })),
+        IS_EXPRESSION => matches!(object, Some(RObject::Expression(_))),
+        IS_LANGUAGE => matches!(
+            object,
+            Some(RObject::Symbol { .. }) | Some(RObject::Language { .. }) | Some(RObject::Expression(_))
+        ),
+        IS_PAIRLIST => matches!(object, Some(RObject::Pairlist { .. }) | Some(RObject::Nil) | None),
+        IS_ATOMIC => matches!(
+            object,
+            Some(RObject::Logical(_)) | Some(RObject::Integer(_)) | Some(RObject::Real(_)) | Some(RObject::Complex(_)) | Some(RObject::String(_)) | Some(RObject::Raw(_))
+        ),
+        IS_RECURSIVE => matches!(
+            object,
+            Some(RObject::List(_)) | Some(RObject::Pairlist { .. }) | Some(RObject::Closure { .. }) | Some(RObject::Environment { .. }) | Some(RObject::Promise { .. }) | Some(RObject::Language { .. }) | Some(RObject::Primitive(_)) | Some(RObject::Expression(_))
+        ),
+        _ => false,
+    };
+    if primitive == IS_SINGLE {
+        return Err(EvalError::Condition("type \"single\" unimplemented in R".to_string()).into());
+    }
+    Ok(heap.alloc(RObject::Logical(vec![answer as i32])))
+}
+
+/// interactive() — batch and embedded pure sessions are non-interactive.
+pub fn interactive_primitive(
+    heap: &mut Heap,
+    _interner: &mut SymbolInterner,
+    args: ValueId,
+    _caller_env: ValueId,
+) -> EvalResult {
+    let argc = raw_args(heap, args).len();
+    if argc != 0 {
+        return Err(EvalError::Condition(format!(
+            "{argc} argument{} passed to 'interactive' which requires 0",
+            if argc == 1 { "" } else { "s" }
+        ))
+        .into());
+    }
+    Ok(heap.alloc(RObject::Logical(vec![0])))
+}
+
+/// Foreign-interface entries diagnose the absent native routine exactly as
+/// GNU's registration lookup does in a session with no loaded DLL symbol.
+pub fn foreign_interface_stub(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+    primitive: u32,
+) -> EvalResult {
+    let operands = eval_args_up_to(heap, interner, args, caller_env, 1)?;
+    let name = operands
+        .first()
+        .and_then(|v| string_operand(heap, interner, *v))
+        .unwrap_or_default();
+    let family = if primitive == DOT_FORTRAN { "Fortran" } else { "C" };
+    Err(EvalError::Condition(format!(
+        "{family} symbol name \"{name}\" not in load table"
+    ))
+    .into())
+}
+
+/// Memory-tracing no-ops without GNU's memory profiler: tracemem answers
+/// the trace-address string shape, retracemem/untracemem NULL.
+pub fn tracemem_primitive(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+    primitive: u32,
+) -> EvalResult {
+    let operands = eval_args_up_to(heap, interner, args, caller_env, 1)?;
+    if primitive == TRACEMEM {
+        let address = operands
+            .first()
+            .and_then(|v| v.slot_index())
+            .unwrap_or(0);
+        let text = interner.intern_string(&format!("<0x{address:012x}>"));
+        return Ok(heap.alloc(RObject::String(vec![text])));
+    }
+    heap.visible = false;
+    Ok(ValueId::NIL)
+}
+
+fn cat_object_type_name(object: Option<&RObject>) -> &'static str {
+    match object {
+        Some(RObject::List(_)) => "list",
+        Some(RObject::Pairlist { .. }) => "pairlist",
+        Some(RObject::Language { .. }) => "language",
+        Some(RObject::Expression(_)) => "expression",
+        Some(RObject::Closure { .. }) => "closure",
+        Some(RObject::Environment { .. }) => "environment",
+        Some(RObject::Primitive(_)) => "builtin",
+        Some(RObject::Promise { .. }) => "promise",
+        Some(RObject::External(_)) => "externalptr",
+        Some(RObject::Nil) | None => "NULL",
+        _ => "unknown",
+    }
+}
+
+/// Format one atomic cat element exactly as EncodeElement0 at the session
+/// digits setting; symbols print their printname exactly as GNU cat.
+fn cat_element_text(
+    heap: &Heap,
+    interner: &SymbolInterner,
+    object: &RObject,
+    index: usize,
+    digits: i32,
+) -> String {
+    match object {
+        RObject::Real(values) => r_core::print::format_cat_real_d(values[index], digits),
+        RObject::Symbol { name, .. } => interner.symbol_name(*name).to_string(),
+        _ => r_core::print::format_cat_element(heap, interner, object, index),
+    }
+}
+
+/// GNU do_cat exactly: `.Internal(cat(list(...), file, sep, fill, labels,
+/// append))`. The separator lattice, object separators for zero-length
+/// non-NULL objects, fill wrapping, labels, and the terminal newline all
+/// follow builtin.c's width/ntot bookkeeping rather than a joined-string
+/// approximation.
+pub fn cat_internal_primitive(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let operands = eval_args(heap, interner, args, caller_env, 6)?;
+    let objs = operands[0];
+    let file = operands[1];
+    let sepr = operands[2];
+    let fill = operands[3];
+    let labels = operands[4];
+    let append_v = operands[5];
+
+    let objects: Vec<ValueId> = match heap.object(objs) {
+        Some(RObject::List(items)) => items.clone(),
+        _ => Vec::new(),
+    };
+    let seps: Vec<String> = match heap.object(sepr) {
+        Some(RObject::String(vals)) => vals
+            .iter()
+            .map(|v| interner.string_text(*v).to_string())
+            .collect(),
+        _ => {
+            return Err(EvalError::Condition("invalid 'sep' specification".to_string()).into())
+        }
+    };
+    let nlsep = seps.iter().any(|s| s.contains('\n'));
+
+    let mut pwidth = usize::MAX;
+    let mut fill_positive = false;
+    match heap.object(fill) {
+        Some(RObject::Logical(vals)) if vals.len() == 1 => {
+            if vals[0] == 1 {
+                let width_value = lookup_option(heap, interner, "width");
+                let width = width_value
+                    .and_then(|v| match heap.object(v) {
+                        Some(RObject::Real(x)) => x.first().copied(),
+                        Some(RObject::Integer(x)) => x.first().copied().map(|n| n as f64),
+                        _ => None,
+                    })
+                    .unwrap_or(80.0);
+                pwidth = width.max(1.0) as usize;
+                fill_positive = true;
+            }
+        }
+        Some(RObject::Integer(vals)) if vals.len() == 1 => {
+            let n = vals[0];
+            if n <= 0 {
+                signal_warning(heap, interner, "non-positive 'fill' argument will be ignored", caller_env)?;
+            } else {
+                pwidth = n as usize;
+                fill_positive = true;
+            }
+        }
+        Some(RObject::Real(vals)) if vals.len() == 1 => {
+            let n = vals[0];
+            if !n.is_finite() || n <= 0.0 {
+                signal_warning(heap, interner, "non-positive 'fill' argument will be ignored", caller_env)?;
+            } else {
+                pwidth = n as usize;
+                fill_positive = true;
+            }
+        }
+        _ => return Err(EvalError::Condition("invalid 'fill' argument".to_string()).into()),
+    }
+
+    let label_texts: Vec<String> = match heap.object(labels) {
+        Some(RObject::Nil) | None => Vec::new(),
+        Some(RObject::String(vals)) => vals
+            .iter()
+            .map(|v| interner.string_text(*v).to_string())
+            .collect(),
+        _ => return Err(EvalError::Condition("invalid 'labels' argument".to_string()).into()),
+    };
+    if matches!(heap.object(append_v), Some(RObject::Logical(vals)) if vals.first().copied().unwrap_or(0) == r_core::object::NA_INTEGER)
+    {
+        return Err(EvalError::Condition("invalid 'append' specification".to_string()).into());
+    }
+
+    // Validate the target before producing output. Standard output/input
+    // indexes are fixed; user connections resolve through the table.
+    if let Some(index) = connection_index(heap, file) {
+        if index == 0 {
+            return Err(EvalError::Condition("cannot write to this connection".to_string()).into());
+        }
+        if index >= 3 {
+            let state = with_conn(heap, file, |state| (state.open, state.readable));
+            match state {
+                Some((true, true)) => {
+                    return Err(EvalError::Condition("cannot write to this connection".to_string()).into())
+                }
+                Some(_) => {}
+                None => return Err(EvalError::TypeError("invalid connection").into()),
+            }
+        }
+    } else {
+        return Err(EvalError::TypeError("invalid connection").into());
+    }
+    let wasopen = with_conn(heap, file, |state| state.open).unwrap_or(true);
+
+    let digits = heap
+        .options
+        .iter()
+        .find(|(key, _)| key == "digits")
+        .and_then(|(_, value)| match heap.object(*value) {
+            Some(RObject::Real(v)) => v.first().copied().map(|x| x as i32),
+            Some(RObject::Integer(v)) => v.first().copied(),
+            _ => None,
+        })
+        .unwrap_or(7);
+
+    let sep_at = |ntot: isize| -> &str {
+        if seps.is_empty() { "" } else { seps[(ntot.max(0) as usize) % seps.len()].as_str() }
+    };
+    let sep_width = |ntot: isize| -> usize { sep_at(ntot).chars().count() };
+    let mut output = String::new();
+    let mut width = 0usize;
+    let mut ntot = 0isize;
+    let mut nlines = 0usize;
+    let newline = |output: &mut String, width: &mut usize, nlines: usize| {
+        output.push('\n');
+        *width = 0;
+        if fill_positive && !label_texts.is_empty() {
+            let label = &label_texts[nlines % label_texts.len()];
+            output.push_str(label);
+            output.push(' ');
+            *width += label.chars().count() + 1;
+        }
+    };
+
+    for (iobj, object_id) in objects.iter().enumerate() {
+        let is_null = matches!(heap.object(*object_id), Some(RObject::Nil) | None);
+        if iobj != 0 && !is_null {
+            output.push_str(sep_at(ntot));
+            ntot += 1;
+        }
+        let n = vector_length(heap, *object_id).unwrap_or_else(|| {
+            if matches!(heap.object(*object_id), Some(RObject::Symbol { .. })) { 1 } else { 0 }
+        });
+        if n == 0 {
+            continue;
+        }
+        if !label_texts.is_empty() && iobj == 0 && fill_positive {
+            let label = &label_texts[nlines % label_texts.len()];
+            output.push_str(label);
+            output.push(' ');
+            width += label.chars().count() + 1;
+            nlines += 1;
+        }
+        let object_snapshot = heap.object(*object_id).cloned();
+        let Some(object) = object_snapshot else { continue };
+        let atomic = matches!(
+            object,
+            RObject::Logical(_) | RObject::Integer(_) | RObject::Real(_) | RObject::Complex(_) | RObject::String(_) | RObject::Raw(_)
+        );
+        if !atomic && !matches!(object, RObject::Symbol { .. }) {
+            return Err(EvalError::Condition(format!(
+                "argument {} (type '{}') cannot be handled by 'cat'",
+                1 + iobj,
+                cat_object_type_name(Some(&object))
+            ))
+            .into());
+        }
+        let mut p = cat_element_text(heap, interner, &object, 0, digits);
+        let mut w = p.chars().count();
+        let mut sepw = sep_width(ntot);
+        if iobj > 0 && width + w + sepw > pwidth {
+            newline(&mut output, &mut width, nlines);
+            nlines += 1;
+        }
+        let mut i = 0usize;
+        while i < n {
+            output.push_str(&p);
+            width += w + sepw;
+            if i + 1 < n {
+                output.push_str(sep_at(ntot));
+                p = cat_element_text(heap, interner, &object, i + 1, digits);
+                w = p.chars().count();
+                sepw = sep_width(ntot);
+                if width + w + sepw > pwidth {
+                    newline(&mut output, &mut width, nlines);
+                    nlines += 1;
+                }
+            } else {
+                ntot -= 1;
+            }
+            i += 1;
+            ntot += 1;
+        }
+    }
+    if pwidth != usize::MAX || nlsep {
+        output.push('\n');
+    }
+
+    connection_write(heap, interner, file, output.as_bytes()).map_err(RSignal::from)?;
+    if !wasopen && connection_index(heap, file).is_some_and(|index| index >= 3) {
+        // cat's private cleanup closes the stream without unregistering the
+        // connection object — unlike close(), the closed object remains a
+        // valid connection and can reopen on a later write exactly as GNU.
+        let _ = with_conn(heap, file, |state| state.open = false);
+    }
+    heap.visible = false;
+    Ok(ValueId::NIL)
+}
+
 /// `writeLines(text, con)`: every element of text plus a trailing newline,
 /// con a filename string exactly as the conformance slice uses it.
 pub fn writelines_primitive(
@@ -20030,6 +20368,10 @@ pub fn writelines_primitive(
                     text_arg = v;
                 } else if positional == 2 {
                     con_arg = v;
+                } else if positional == 3
+                    && let Some(s) = string_operand(heap, interner, v)
+                {
+                    sep = s;
                 }
             }
         }
@@ -20052,7 +20394,7 @@ pub fn writelines_primitive(
     } else if con_arg == ValueId::NIL || matches!(heap.object(con_arg), Some(RObject::Nil)) {
         // GNU's default connection exactly: writeLines absent con writes
         // stdout — the session capture stream cat shares.
-        heap.output.push_str(&content);
+        heap.emit(&content);
     } else {
         let path = string_operand(heap, interner, con_arg)
             .ok_or(EvalError::TypeError("writeLines connection must be a filename"))?;
@@ -20075,6 +20417,7 @@ pub fn readlines_primitive(
     // in the migration slice.
     let mut con_arg = ValueId::NIL;
     let mut n_limit: Option<usize> = None;
+    let mut warn_incomplete = true;
     let mut positional = 0usize;
     let mut cursor = args;
     while let Some((car, cdr, tag)) = pairlist_parts(heap, cursor) {
@@ -20087,20 +20430,37 @@ pub fn readlines_primitive(
         let v = force_if_promise(heap, interner, evaluated)?;
         match tag_name.as_deref() {
             Some("n") => {
-                if let Some(RObject::Real(vals)) = heap.object(v)
-                    && !vals.is_empty() {
-                        n_limit = Some(vals[0] as usize);
-                    }
+                let parsed = match heap.object(v) {
+                    Some(RObject::Real(vals)) => vals.first().copied().map(|x| x as isize),
+                    Some(RObject::Integer(vals)) | Some(RObject::Logical(vals)) => vals.first().copied().map(|x| x as isize),
+                    _ => None,
+                };
+                if let Some(n) = parsed
+                    && n >= 0
+                {
+                    n_limit = Some(n as usize);
+                }
             }
-            Some("warn") => {}
+            Some("warn") => {
+                warn_incomplete = matches!(heap.object(v), Some(RObject::Logical(vals)) if vals.first().copied().unwrap_or(1) == 1);
+            }
             _ => {
                 if positional == 1 {
                     con_arg = v;
-                } else if positional == 2 && n_limit.is_none()
-                    && let Some(RObject::Real(vals)) = heap.object(v)
-                        && !vals.is_empty() {
-                            n_limit = Some(vals[0] as usize);
-                        }
+                } else if positional == 2 && n_limit.is_none() {
+                    let parsed = match heap.object(v) {
+                        Some(RObject::Real(vals)) => vals.first().copied().map(|x| x as isize),
+                        Some(RObject::Integer(vals)) | Some(RObject::Logical(vals)) => vals.first().copied().map(|x| x as isize),
+                        _ => None,
+                    };
+                    if let Some(n) = parsed
+                        && n >= 0
+                    {
+                        n_limit = Some(n as usize);
+                    }
+                } else if positional == 4 {
+                    warn_incomplete = matches!(heap.object(v), Some(RObject::Logical(vals)) if vals.first().copied().unwrap_or(1) == 1);
+                }
             }
         }
         if cdr == ValueId::NIL {
@@ -20112,8 +20472,11 @@ pub fn readlines_primitive(
     // at the first nul exactly as GNU's C-string line reading.
     let mut skip_nul = false;
     let mut scan = args;
+    let mut scan_positional = 0usize;
     while let Some((car, cdr, tag)) = pairlist_parts(heap, scan) {
-        let is_skip = matches!(heap.object(tag), Some(RObject::Symbol { name, .. }) if interner.symbol_name(*name) == "skipNul");
+        scan_positional += 1;
+        let is_skip = matches!(heap.object(tag), Some(RObject::Symbol { name, .. }) if interner.symbol_name(*name) == "skipNul")
+            || (tag == ValueId::NIL && scan_positional == 6);
         if is_skip {
             let evaluated = eval(heap, interner, car, caller_env)?;
             let v = force_if_promise(heap, interner, evaluated)?;
@@ -20124,7 +20487,15 @@ pub fn readlines_primitive(
         }
         scan = cdr;
     }
-    let content = if is_connection(heap, con_arg) {
+    let description = with_conn(heap, con_arg, |state| state.path.clone())
+        .flatten()
+        .or_else(|| string_operand(heap, interner, con_arg));
+    let content = if connection_index(heap, con_arg) == Some(0) {
+        // Batch stdin is at EOF exactly as GNU's non-interactive terminal
+        // connection — no bytes, hence character(0) after line splitting.
+        String::new()
+    } else if is_connection(heap, con_arg) {
+        ensure_file_read_open(heap, con_arg).map_err(RSignal::from)?;
         // Connection reads stream from the cursor exactly as GNU — the
         // position advances past everything read so repeated calls
         // continue where the last stopped.
@@ -20161,6 +20532,15 @@ pub fn readlines_primitive(
         .collect();
     if lines.last().map(|l| l.as_str()) == Some("") {
         lines.pop();
+    }
+    if warn_incomplete && !content.is_empty() && !content.ends_with('\n') {
+        let where_ = description.unwrap_or_default();
+        signal_warning(
+            heap,
+            interner,
+            &format!("incomplete final line found on '{where_}'"),
+            caller_env,
+        )?;
     }
     if let Some(n) = n_limit {
         lines.truncate(n);
@@ -30586,18 +30966,60 @@ pub struct ConnCell(pub std::cell::RefCell<ConnState>);
 
 pub struct ConnState {
     /// The backing path for file connections — raw connections carry no
-    /// path at all, their bytes live in the in-memory buffer.
+    /// path at all, their bytes live in the in-memory buffer. Pipe
+    /// connections carry the command text here.
     pub path: Option<String>,
     pub open: bool,
     pub readable: bool,
     pub read_buf: Vec<u8>,
     pub cursor: usize,
+    /// GNU's connection flavor — file/raw/pipe behavior differs even when
+    /// the byte buffer shape is shared.
+    pub kind: ConnKind,
+    /// The mode requested at creation — closed file connections reopen
+    /// through the temporary write-text mode exactly as GNU's cat and
+    /// writeLines arrange.
+    pub mode: String,
+    /// Buffered payload for write pipes. rport materializes the pipe at
+    /// close rather than streaming bytes into the child incrementally.
+    pub pipe_buf: Vec<u8>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ConnKind {
+    File,
+    Raw,
+    Pipe,
+}
+
+/// Extract GNU's connection-table index from the integer vector object.
+fn connection_index(heap: &Heap, value: ValueId) -> Option<usize> {
+    match heap.object(value) {
+        Some(RObject::Integer(vals)) if vals.len() == 1 && vals[0] >= 0 => Some(vals[0] as usize),
+        _ => None,
+    }
+}
+
+/// Resolve the external identity object GNU's conn_id attribute exposes.
+/// User connections resolve through the session's integer-indexed table;
+/// pre-conversion external objects remain readable as a compatibility
+/// fallback inside this implementation slice.
+fn connection_external(heap: &Heap, value: ValueId) -> Option<ValueId> {
+    if matches!(heap.object(value), Some(RObject::External(_))) {
+        return Some(value);
+    }
+    let index = connection_index(heap, value)?;
+    if index < 3 {
+        return None;
+    }
+    heap.connection_table.get(index).copied().flatten()
 }
 
 /// Scoped access to the connection state through the shared cell — the
 /// downcast reference is enough because RefCell provides the mutation.
 pub fn with_conn<R>(heap: &Heap, value: ValueId, f: impl FnOnce(&mut ConnState) -> R) -> Option<R> {
-    match heap.object(value) {
+    let external = connection_external(heap, value)?;
+    match heap.object(external) {
         Some(RObject::External(any)) => any
             .downcast_ref::<ConnCell>()
             .map(|cell| f(&mut cell.0.borrow_mut())),
@@ -30605,8 +31027,71 @@ pub fn with_conn<R>(heap: &Heap, value: ValueId, f: impl FnOnce(&mut ConnState) 
     }
 }
 
+/// Register a user connection in GNU's lowest-free-slot table discipline —
+/// stdin/stdout/stderr own indexes 0/1/2, so user connections start at 3.
+fn register_connection(heap: &mut Heap, external: ValueId) -> i32 {
+    for index in 3..heap.connection_table.len() {
+        if heap.connection_table[index].is_none() {
+            heap.connection_table[index] = Some(external);
+            return index as i32;
+        }
+    }
+    while heap.connection_table.len() < 3 {
+        heap.connection_table.push(None);
+    }
+    heap.connection_table.push(Some(external));
+    (heap.connection_table.len() - 1) as i32
+}
+
+/// Construct GNU's user-visible connection object: a length-one integer
+/// vector carrying the table index, classed by flavor, with the shared
+/// external identity in the conn_id attribute.
+fn make_connection_object(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    cell: std::rc::Rc<ConnCell>,
+    flavor: &str,
+) -> Result<ValueId, EvalError> {
+    let external = heap.alloc(RObject::External(cell));
+    let index = register_connection(heap, external);
+    let conn = heap.alloc(RObject::Integer(vec![index]));
+    let class = heap.alloc(RObject::String(vec![
+        interner.intern_string(flavor),
+        interner.intern_string("connection"),
+    ]));
+    let conn = copy_with_attrib(heap, interner, conn, "class", class)?;
+    copy_with_attrib(heap, interner, conn, "conn_id", external)
+}
+
+/// GNU's standard connection objects — integer indexes 0, 1 and 2 with
+/// only the terminal/connection class attribute.
+fn standard_connection_object(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    index: i32,
+) -> Result<ValueId, EvalError> {
+    let conn = heap.alloc(RObject::Integer(vec![index]));
+    let class = heap.alloc(RObject::String(vec![
+        interner.intern_string("terminal"),
+        interner.intern_string("connection"),
+    ]));
+    copy_with_attrib(heap, interner, conn, "class", class)
+}
+
 pub fn is_connection(heap: &Heap, value: ValueId) -> bool {
-    matches!(heap.object(value), Some(RObject::External(any)) if any.downcast_ref::<ConnCell>().is_some())
+    if matches!(heap.object(value), Some(RObject::External(any)) if any.downcast_ref::<ConnCell>().is_some()) {
+        return true;
+    }
+    match connection_index(heap, value) {
+        Some(index) if index < 3 => true,
+        Some(index) => heap
+            .connection_table
+            .get(index)
+            .copied()
+            .flatten()
+            .is_some_and(|external| matches!(heap.object(external), Some(RObject::External(any)) if any.downcast_ref::<ConnCell>().is_some())),
+        None => false,
+    }
 }
 
 /// file(path, mode) — create the connection exactly as GNU: write modes
@@ -30617,10 +31102,14 @@ pub fn file_primitive(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    let operands = eval_args(heap, interner, args, caller_env, 2)?;
+    let operands = eval_args_up_to(heap, interner, args, caller_env, 6)?;
     let path = string_operand(heap, interner, operands[0])
-        .ok_or(EvalError::TypeError("file requires a path"))?;
-    let mode = string_operand(heap, interner, operands[1]).unwrap_or_else(|| "r".to_string());
+        .ok_or(EvalError::TypeError("'description' must be a character string"))?;
+    let mode = operands
+        .get(1)
+        .and_then(|v| string_operand(heap, interner, *v))
+        .unwrap_or_default();
+    heap.visible = true;
     open_file_connection(heap, interner, path, mode, "file")
 }
 
@@ -31040,56 +31529,126 @@ pub fn read_rds_primitive(
 
 pub fn open_file_connection(heap: &mut Heap, interner: &mut SymbolInterner, path: String, mode: String, flavor: &str) -> EvalResult {
     let readable = mode.starts_with('r');
-    // Browser-file sessions treat the virtual store as the filesystem
-    // exactly as the facade's browser profile does — no host resolution
-    // at all: reads require the key to exist, write modes truncate or
-    // create in the store, and the connection carries the R-visible
-    // path so the virtual-aware write-through keys correctly.
-    if heap.browser_files_enabled {
-        let read_buf = if readable {
-            match heap.browser_files.get(&path) {
-                Some(bytes) => bytes.clone(),
-                None => {
-                    return Err(RSignal::from(EvalError::Condition(format!(
-                        "cannot open the connection to '{path}'"
-                    ))));
+    // GNU file connections are lazy: construction registers the object
+    // without touching the backing file; first use materializes the mode.
+    // URL-like flavors retain eager content capture in this migration
+    // slice because their bytes cannot be re-fetched by path operations.
+    let lazy = flavor == "file" && mode.is_empty();
+    let mut open_now = !lazy;
+    let mut read_buf = Vec::new();
+    let path = if heap.browser_files_enabled {
+        if !lazy {
+            if readable {
+                match heap.browser_files.get(&path) {
+                    Some(bytes) => read_buf = bytes.clone(),
+                    None => {
+                        return Err(RSignal::from(EvalError::Condition(format!(
+                            "cannot open the connection to '{path}'"
+                        ))));
+                    }
                 }
-            }
-        } else {
-            if !mode.starts_with('a') {
+            } else if !mode.starts_with('a') {
                 heap.browser_files.insert(path.clone(), Vec::new());
             }
-            Vec::new()
-        };
-        let state = ConnState { path: Some(path), open: true, readable, read_buf, cursor: 0 };
-        let cell = std::rc::Rc::new(ConnCell(std::cell::RefCell::new(state)));
-        let conn = heap.alloc(RObject::External(cell));
-        let class = heap.alloc(RObject::String(vec![
-            interner.intern_string(flavor),
-            interner.intern_string("connection"),
-        ]));
-        return copy_with_attrib(heap, interner, conn, "class", class).map_err(RSignal::from);
-    }
-    let path = r_core::path_policy::resolve_host_path(heap.path_policy.as_ref(), &path)
-        .ok_or_else(|| RSignal::from(EvalError::Condition(format!("cannot open the connection to '{path}'"))))?;
-    let read_buf = if readable {
-        decompress_transparent(r_core::vfile::read_file(heap, &path).unwrap_or_default())
-    } else {
-        // Append modes preserve existing content exactly as GNU — only
-        // pure write modes truncate at open.
-        if !mode.starts_with('a') {
-            let _ = r_core::vfile::write_file(heap, &path, b"");
         }
+        path
+    } else {
+        let resolved = r_core::path_policy::resolve_host_path(heap.path_policy.as_ref(), &path)
+            .ok_or_else(|| RSignal::from(EvalError::Condition(format!("cannot open the connection to '{path}'"))))?;
+        if !lazy {
+            if readable {
+                let bytes = r_core::vfile::read_file(heap, &resolved).map_err(|_| {
+                    RSignal::from(EvalError::Condition("cannot open the connection".to_string()))
+                })?;
+                read_buf = decompress_transparent(bytes);
+            } else if !mode.starts_with('a') {
+                let _ = r_core::vfile::write_file(heap, &resolved, b"");
+            }
+        }
+        resolved
+    };
+    // GNU file("", ...) refers to stdin rather than a filesystem path;
+    // keep ordinary empty-open modes closed while treating the special
+    // input path as open exactly as the terminal-like contract expects.
+    if lazy && path.is_empty() && readable {
+        open_now = true;
+    }
+    let state = ConnState {
+        path: Some(path),
+        open: open_now,
+        readable,
+        read_buf,
+        cursor: 0,
+        kind: ConnKind::File,
+        mode,
+        pipe_buf: Vec::new(),
+    };
+    let cell = std::rc::Rc::new(ConnCell(std::cell::RefCell::new(state)));
+    make_connection_object(heap, interner, cell, flavor).map_err(RSignal::from)
+}
+
+/// stdin()/stdout()/stderr() — GNU's terminal connections are the fixed
+/// integer indexes 0, 1 and 2 classed as terminal/connection.
+pub fn standard_connection_primitive(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    _caller_env: ValueId,
+    index: i32,
+) -> EvalResult {
+    let argc = raw_args(heap, args).len();
+    if argc != 0 {
+        let name = match index { 0 => "stdin", 1 => "stdout", _ => "stderr" };
+        return Err(EvalError::Condition(format!(
+            "{argc} argument{} passed to .Internal({name}) which requires 0",
+            if argc == 1 { "" } else { "s" }
+        ))
+        .into());
+    }
+    heap.visible = true;
+    standard_connection_object(heap, interner, index).map_err(RSignal::from)
+}
+
+/// pipe(description, open, encoding) — command-backed connections. Read
+/// pipes materialize the command output at construction; write pipes
+/// buffer their payload and feed the command's stdin when close runs.
+pub fn pipe_primitive(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let operands = eval_args_up_to(heap, interner, args, caller_env, 3)?;
+    let command = string_operand(heap, interner, operands[0])
+        .ok_or(EvalError::TypeError("'description' must be a character string"))?;
+    let mode = operands
+        .get(1)
+        .and_then(|v| string_operand(heap, interner, *v))
+        .unwrap_or_else(|| "r".to_string());
+    let readable = mode.starts_with('r');
+    let read_buf = if readable {
+        let output = std::process::Command::new("/bin/sh")
+            .arg("-c")
+            .arg(&command)
+            .output()
+            .map_err(|e| EvalError::Condition(format!("cannot open the connection: {e}")))?;
+        output.stdout
+    } else {
         Vec::new()
     };
-    let state = ConnState { path: Some(path), open: true, readable, read_buf, cursor: 0 };
+    let state = ConnState {
+        path: Some(command),
+        open: true,
+        readable,
+        read_buf,
+        cursor: 0,
+        kind: ConnKind::Pipe,
+        mode,
+        pipe_buf: Vec::new(),
+    };
     let cell = std::rc::Rc::new(ConnCell(std::cell::RefCell::new(state)));
-    let conn = heap.alloc(RObject::External(cell));
-    let class = heap.alloc(RObject::String(vec![
-        interner.intern_string(flavor),
-        interner.intern_string("connection"),
-    ]));
-    copy_with_attrib(heap, interner, conn, "class", class).map_err(RSignal::from)
+    heap.visible = true;
+    make_connection_object(heap, interner, cell, "pipe").map_err(RSignal::from)
 }
 
 /// isOpen(con) — GNU errors "invalid connection" on closed connections
@@ -31112,14 +31671,38 @@ pub fn isopen_primitive(
     if positional.is_empty() {
         return Err(EvalError::TypeError("invalid connection").into());
     }
+    // GNU's internal rw argument is pmatch's integer code: 0 either
+    // direction, 1 read, 2 write. Legacy character mode spellings remain
+    // accepted for direct pre-conversion callers.
+    let rw_code = positional.get(1).and_then(|v| match heap.object(*v) {
+        Some(RObject::Integer(vals)) | Some(RObject::Logical(vals)) => vals.first().copied(),
+        Some(RObject::Real(vals)) => vals.first().copied().map(|x| x as i32),
+        _ => None,
+    });
     let mode_query = positional.get(1).and_then(|v| string_operand(heap, interner, *v));
-    match with_conn(heap, positional[0], |state| (state.open, state.readable)) {
-        Some((true, readable)) => {
-            let answer = match mode_query.as_deref() {
-                Some("r") | Some("read") => readable,
-                Some("w") | Some("write") | Some("a") | Some("append") => !readable,
+    let direction = |readable: bool| -> bool {
+        if let Some(code) = rw_code {
+            return match code {
+                1 => readable,
+                2 => !readable,
                 _ => true,
             };
+        }
+        match mode_query.as_deref() {
+            Some("r") | Some("read") => readable,
+            Some("w") | Some("write") | Some("a") | Some("append") => !readable,
+            _ => true,
+        }
+    };
+    if let Some(index) = connection_index(heap, positional[0])
+        && index < 3
+    {
+        let answer = direction(index == 0);
+        return Ok(heap.alloc(RObject::Logical(vec![answer as i32])));
+    }
+    match with_conn(heap, positional[0], |state| (state.open, state.readable)) {
+        Some((open, readable)) => {
+            let answer = open && direction(readable);
             Ok(heap.alloc(RObject::Logical(vec![answer as i32])))
         }
         _ => Err(EvalError::TypeError("invalid connection").into()),
@@ -31135,10 +31718,45 @@ pub fn close_primitive(
     caller_env: ValueId,
 ) -> EvalResult {
     let operands = eval_args(heap, interner, args, caller_env, 1)?;
-    match with_conn(heap, operands[0], |state| {
+    if let Some(index) = connection_index(heap, operands[0])
+        && index < 3
+    {
+        return Err(EvalError::Condition("cannot close standard connections".to_string()).into());
+    }
+    let outcome = with_conn(heap, operands[0], |state| {
         state.open = false;
-    }) {
-        Some(()) => {
+        if state.kind == ConnKind::Pipe && !state.readable {
+            Some((state.path.clone().unwrap_or_default(), std::mem::take(&mut state.pipe_buf)))
+        } else {
+            None
+        }
+    });
+    match outcome {
+        Some(pipe_write) => {
+            if let Some((command, payload)) = pipe_write {
+                let child = std::process::Command::new("/bin/sh")
+                    .arg("-c")
+                    .arg(&command)
+                    .stdin(std::process::Stdio::piped())
+                    .spawn();
+                match child {
+                    Ok(mut child) => {
+                        if let Some(mut input) = child.stdin.take() {
+                            use std::io::Write;
+                            let _ = input.write_all(&payload);
+                        }
+                        let _ = child.wait();
+                    }
+                    Err(e) => {
+                        return Err(EvalError::Condition(format!("cannot close the pipe connection: {e}")).into())
+                    }
+                }
+            }
+            if let Some(index) = connection_index(heap, operands[0])
+                && index >= 3 && index < heap.connection_table.len()
+            {
+                heap.connection_table[index] = None;
+            }
             heap.visible = false;
             Ok(ValueId::NIL)
         }
@@ -31146,11 +31764,99 @@ pub fn close_primitive(
     }
 }
 
+/// Materialize a closed lazy file connection for writing. GNU's cat and
+/// writeLines reopen closed write targets in write-text mode; explicit
+/// append modes preserve their append direction.
+fn ensure_file_write_open(heap: &mut Heap, con: ValueId) -> Result<(), EvalError> {
+    let needed = with_conn(heap, con, |state| {
+        if state.kind == ConnKind::File && !state.open {
+            state.path.clone().map(|path| (path, state.mode.starts_with('a')))
+        } else {
+            None
+        }
+    }).flatten();
+    let Some((path, append)) = needed else { return Ok(()) };
+    if heap.browser_files_enabled {
+        if !append {
+            heap.browser_files.insert(path.clone(), Vec::new());
+        } else {
+            heap.browser_files.entry(path.clone()).or_default();
+        }
+    } else if !append {
+        r_core::vfile::write_file(heap, &path, b"")
+            .map_err(|_| EvalError::Condition("cannot open the connection".to_string()))?;
+    } else {
+        use std::io::Write;
+        let mut file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)
+            .map_err(|_| EvalError::Condition("cannot open the connection".to_string()))?;
+        file.write_all(b"")
+            .map_err(|_| EvalError::Condition("cannot open the connection".to_string()))?;
+    }
+    let opened = with_conn(heap, con, |state| {
+        state.open = true;
+        state.readable = false;
+    });
+    if opened.is_some() { Ok(()) } else { Err(EvalError::TypeError("invalid connection")) }
+}
+
+/// Materialize a closed lazy file connection for reading exactly as the
+/// first readLines/scan use arranges — the bytes enter the shared buffer
+/// and the cursor starts at the head.
+fn ensure_file_read_open(heap: &mut Heap, con: ValueId) -> Result<(), EvalError> {
+    let needed = with_conn(heap, con, |state| {
+        if state.kind == ConnKind::File && !state.open {
+            state.path.clone()
+        } else {
+            None
+        }
+    }).flatten();
+    let Some(path) = needed else { return Ok(()) };
+    let bytes = if heap.browser_files_enabled {
+        heap.browser_files
+            .get(&path)
+            .cloned()
+            .ok_or_else(|| EvalError::Condition("cannot open the connection".to_string()))?
+    } else {
+        r_core::vfile::read_file(heap, &path)
+            .map_err(|_| EvalError::Condition("cannot open the connection".to_string()))?
+    };
+    let plain = decompress_transparent(bytes);
+    let opened = with_conn(heap, con, |state| {
+        state.open = true;
+        state.readable = true;
+        state.read_buf = plain;
+        state.cursor = 0;
+    });
+    if opened.is_some() { Ok(()) } else { Err(EvalError::TypeError("invalid connection")) }
+}
+
 /// Append bytes through a write connection — file connections write
 /// through to disk, raw connections grow their in-memory buffer exactly
 /// as GNU's raw connection arranges. Direction is checked before any
 /// byte moves and real I/O errors propagate instead of being swallowed.
 pub fn connection_write(heap: &mut Heap, interner: &SymbolInterner, con: ValueId, bytes: &[u8]) -> Result<(), EvalError> {
+    // Terminal indexes write through the runtime output/error channel;
+    // stdout routes through heap.emit so sink diversion and the output cap
+    // observe exactly the same byte stream as ordinary R output.
+    if let Some(index) = connection_index(heap, con) {
+        match index {
+            1 => {
+                heap.emit(&String::from_utf8_lossy(bytes));
+                return Ok(());
+            }
+            2 => {
+                use std::io::Write;
+                let _ = std::io::stderr().write_all(bytes);
+                return Ok(());
+            }
+            0 => return Err(EvalError::TypeError("cannot write to this connection")),
+            _ => {}
+        }
+    }
+    ensure_file_write_open(heap, con)?;
     // GNU accepts a filename in place of a connection — the write opens
     // the path directly, truncating exactly as a freshly opened write
     // connection would.
@@ -31170,10 +31876,10 @@ pub fn connection_write(heap: &mut Heap, interner: &SymbolInterner, con: ValueId
             return Err(EvalError::TypeError("invalid connection"));
         }
         if state.readable {
-            return Err(EvalError::TypeError("cannot write to a read-mode connection"));
+            return Err(EvalError::TypeError("cannot write to this connection"));
         }
-        match &state.path {
-            None => {
+        match state.kind {
+            ConnKind::Raw => {
                 // Raw connections write at the cursor exactly as GNU —
                 // overwriting buffered bytes up to its length, extending
                 // only when the write runs past the end.
@@ -31188,7 +31894,14 @@ pub fn connection_write(heap: &mut Heap, interner: &SymbolInterner, con: ValueId
                 state.cursor = end;
                 Ok(Target::Done)
             }
-            Some(path) => Ok(Target::File(path.clone())),
+            ConnKind::Pipe => {
+                state.pipe_buf.extend_from_slice(bytes);
+                Ok(Target::Done)
+            }
+            ConnKind::File => match &state.path {
+                Some(path) => Ok(Target::File(path.clone())),
+                None => Err(EvalError::TypeError("invalid connection")),
+            },
         }
     });
     let target = match outcome {
@@ -32321,6 +33034,9 @@ pub fn unserialize_primitive(
     if is_connection(heap, connection) {
         return read_frame_from_connection(heap, interner, connection, caller_env);
     }
+    if connection_index(heap, connection).is_some() {
+        return Err(EvalError::TypeError("invalid connection").into());
+    }
     Err(EvalError::TypeError("'connection' must be a connection").into())
 }
 
@@ -32411,15 +33127,13 @@ pub fn rawconnection_primitive(
         readable,
         read_buf: bytes,
         cursor,
+        kind: ConnKind::Raw,
+        mode,
+        pipe_buf: Vec::new(),
     };
     let cell = std::rc::Rc::new(ConnCell(std::cell::RefCell::new(state)));
-    let con = heap.alloc(RObject::External(cell));
-    let class = heap.alloc(RObject::String(vec![
-        interner.intern_string("rawConnection"),
-        interner.intern_string("connection"),
-    ]));
     heap.visible = true;
-    copy_with_attrib(heap, interner, con, "class", class).map_err(RSignal::from)
+    make_connection_object(heap, interner, cell, "rawConnection").map_err(RSignal::from)
 }
 
 /// writeBin(object, con, size, endian) — typed binary serialization

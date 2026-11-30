@@ -138,3 +138,67 @@ paste <- function (..., sep = " ", collapse = NULL, recycle0=FALSE)
     .Internal(paste(list(...), sep, collapse, recycle0))
 paste0 <- function(..., collapse = NULL, recycle0=FALSE)
     .Internal(paste0(list(...), collapse, recycle0))
+
+## GNU verbatim from src/library/base/R/connections.R — the standard
+## terminal constructors and connection closures carrying GNU's exact
+## argument matching around the internal entries.
+stdin <- function() .Internal(stdin())
+stdout <- function() .Internal(stdout())
+stderr <- function() .Internal(stderr())
+
+readLines <- function(con = stdin(), n = -1L, ok = TRUE, warn = TRUE,
+                      encoding = "unknown", skipNul = FALSE)
+{
+    if(is.character(con)) {
+        con <- file(con, "r")
+        on.exit(close(con))
+    }
+    .Internal(readLines(con, n, ok, warn, encoding, skipNul))
+}
+
+writeLines <- function(text, con = stdout(), sep = "\n", useBytes = FALSE)
+{
+    if(!is.character(text))
+        stop("can only write character objects")
+    if(is.character(con)) {
+        con <- file(con, "w")
+        on.exit(close(con))
+    }
+    .Internal(writeLines(text, con, sep, useBytes))
+}
+
+isOpen <- function(con, rw = "")
+{
+    rw <- pmatch(rw, c("read", "write"), 0L)
+    .Internal(isOpen(con, rw))
+}
+
+close <- function(con, ...)
+    UseMethod("close")
+
+close.connection <- function (con, type = "rw", ...)
+    .Internal(close(con, type))
+
+file <- function(description = "", open = "", blocking = TRUE,
+                 encoding = getOption("encoding"), raw = FALSE,
+                 method = getOption("url.method", "default")) {
+    .Internal(file(description, open, blocking, encoding, method, raw))
+}
+pipe <- function(description, open = "", encoding = getOption("encoding"))
+    .Internal(pipe(description, open, encoding))
+
+## GNU verbatim from src/library/base/R/cat.R.
+cat <- function(..., file = "", sep = " ", fill = FALSE,
+                labels = NULL, append = FALSE)
+{
+    if(is.character(file))
+        if(file == "") file <- stdout()
+        else if(startsWith(file, "|")) {
+            file <- pipe(substring(file, 2L), "w")
+            on.exit(close(file))
+        } else {
+            file <- file(file, ifelse(append, "a", "w"))
+            on.exit(close(file))
+        }
+    .Internal(cat(list(...), file, sep, fill, labels, append))
+}

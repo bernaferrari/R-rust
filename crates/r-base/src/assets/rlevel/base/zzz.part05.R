@@ -1,6 +1,2 @@
-# GNU's is.symbol exactly — the name-type predicate aliased exactly as
-# base arranges.
-is.symbol <- function(x) typeof(x) == "symbol"
-is.name <- is.symbol
-
+# is.symbol and its is.name alias are primitives in the converted surface.
 
