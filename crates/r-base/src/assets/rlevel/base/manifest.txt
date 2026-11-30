@@ -125,6 +125,9 @@ spectrum.part03.R
 kernel.part01.R
 spectrum.part04.R
 dendrogram.part02.R
+rev.R
+sort.R
+rank.R
 table.R
 ftable.R
 hclust.part02.R

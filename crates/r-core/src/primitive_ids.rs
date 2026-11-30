@@ -799,4 +799,11 @@ pub const DOT_EXTERNAL2: u32 = 762;
 pub const TRACEMEM: u32 = 763;
 pub const RETRACEMEM: u32 = 764;
 pub const UNTRACEMEM: u32 = 765;
+/// GNU's internal-only sort machinery entries. These resolve through
+/// .Internal's table without becoming user-materializable base primitives.
+pub const SORTED_FPASS: u32 = 766;
+pub const QSORT: u32 = 767;
+pub const PSORT: u32 = 768;
+pub const RADIXSORT: u32 = 769;
+pub const WRAP_META: u32 = 770;
     pub const ALIST: u32 = 695;

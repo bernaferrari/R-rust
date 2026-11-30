@@ -34,13 +34,13 @@ use r_core::object::BuiltinId;
 
 /// GNU's internal-only islistfactor entry — reachable through .Internal's
 /// table exactly as apply.c arranges, never bound as a baseenv primitive.
-const ISLISTFACTOR: u32 = 747;
+const ISLISTFACTOR: u32 = 9001;
 
 /// GNU's internal-only substr replacement entry — the replacement form is
 /// reachable through .Internal exactly as character.c arranges.
-const SUBSTR_ASSIGN: u32 = 748;
+const SUBSTR_ASSIGN: u32 = 9002;
 
-use primitive_ids::{ABS, ADD, AND, ASSIGN, BRACE, BREAK, COLON, CONCAT, DIV, EQ, EXP, EXTRACT, FOR, FUNCTION, GE, GT, IF, LE, LENGTH, LIST, LOG, LT, MAX, MIN, MUL, MOD, NCHAR, NE, NEXT, NOT, OR, PAREN, PASTE, PASTE0, POW, PRINT, PROD, REPEAT, RETURN, SHORT_AND, SHORT_OR, SQRT, SUB, SUBSET, SUBSET_ASSIGN, SUM, SUPERASSIGN, NUMERIC, INTEGER_CTOR, LOGICAL_CTOR, NAMES, NAMES_ASSIGN, DOLLAR, LAPPLY, SAPPLY, UNLIST, SEQ, SEQ_LEN, REP, MEAN, VAR, SD, MEDIAN, IS_NA, SORT, REV, UNIQUE, WHICH, ANY, ALL, IFELSE, STOP, IN, MATCH, NEW_ENV, EXISTS, LS, DOLLAR_ASSIGN, CAT, INVISIBLE, MATRIX, DIM, NROW, NCOL, TRYCATCH, CONDITION_MESSAGE, TYPEOF, STRUCTURE, ASSIGN_FN, GET, CHARACTER_CTOR, TEMPFILE, WRITELINES, READLINES, FILE_EXISTS, FILE_REMOVE, FILE_COPY, FILE_RENAME, SUPPRESS_WARNINGS, AS_LOGICAL, ATTR, ATTR_ASSIGN, ATTRIBUTES, ATTRIBUTES_ASSIGN, IS_NULL, LENGTH_ASSIGN, FILE_PATH, DATA_FRAME, AGGREGATE, FACTOR, LEVELS, LEVELS_ASSIGN, UNCLASS, TEMPDIR, SPRINTF, SYS_SETENV, SYS_GETENV, SYS_UNSETENV, UNLINK, INTERNAL, PRIMITIVE_FN, WARNING, GETTEXT, NGETTEXT, BINDTEXTDOMAIN, GETERRMESSAGE, SETERRMESSAGE, INTERRUPTS_SUSPENDED, IS_PRIMITIVE, IS_TRUE, SAVE, LOAD, RM, AS_VECTOR, AS_CHARACTER, TSP, TSP_ASSIGN, SETNAMES, IDENTICAL, GLOBALENV, BASEENV, ENVIRONMENT_NAME, ENVIRONMENT, R_VERSION_FN, GET_RVERSION, IS_LIST, ARRAY, IS_ARRAY, AS_DATE, WEEKDAYS, MONTHS, QUARTERS, FORMAT, IS_UNSORTED, TOSTRING, CAPTURE_OUTPUT, ROW_NAMES, ROW_NAMES_SET, TAPPLY, VAPPLY, AS_POSIXCT, PROC_TIME, QUOTE, TILDE, IS_CALL, IS_ENVIRONMENT, XTABS, SIN, COS, SINH, COSH, TANH_F, COMPLEX_CTOR, AS_COMPLEX, RE_C, IM_C, MOD_C, ARG_C, CONJ_C, IS_COMPLEX, AS_RAW, IS_RAW, MODE_FN, STORAGE_MODE, EXPRESSION_FN, RAW_CTOR, VECTOR_FN, IDENTITY_FN, PARSE_FN, EVAL_FN, DEPARSE1, DPUT, DGET, INHERITS, DIRNAME, GREGEXPR, GSUB, SUB_FN, FORMALS, OPTIONS_FN, GET_OPTION, CBIND, RBIND, IS_NUMERIC_FN, IS_INTEGER_FN, IS_DOUBLE_FN, IS_LOGICAL_FN, IS_CHARACTER_FN, SUBSTITUTE_FN, PRINT_DEFERRED_WARNINGS, DIR_CREATE, LIST_DIRS, BASENAME, GREPL, GREP, REGEXPR, DIMNAMES, DIMNAMES_ASSIGN, CLASS, CLASS_ASSIGN, ROWNAMES, ROWNAMES_ASSIGN, COLNAMES, COLNAMES_ASSIGN, WHILE, DNORM, PNORM, QNORM, DPOIS, PPOIS, DBINOM, PBINOM, MESSAGE_FN, MISSING_FN, PARENT_ENV, ORDER_FN, RANK_FN, ORDERED_FN, IS_ORDERED, IS_FACTOR, NA_OMIT, NA_EXCLUDE, PBETA, DBETA, QBETA, FIND_FN, USEMETHOD, NEXTMETHOD, GETS3METHOD, EMPTYENV, AS_INTEGER, AS_NUMERIC, STOPIFNOT, SEQUENCE, REP_INT, REP_LEN, DT, PT, QT, SAMPLE, SAMPLE_INT, BUILTINS, REGEXEC, DF, PF, QF, SUBSTR, FILE_FN, ISOPEN, CLOSE_FN, FLUSH_FN, WRITECHAR, READCHAR, UNION, INTERSECT, SETDIFF, SETEQUAL, TABLE, SETCLASS, NEW_S4, IS_S4, SLOT, SLOTNAMES, UNNAME, WHICH_MIN, WHICH_MAX, WITHVISIBLE, SYSTEM, WRITEBIN, READBIN, URL_FN, DIM_ASSIGN, STORAGE_MODE_ASSIGN, AS_LIST, BODY_FN, SUMMARY_FN, MATRIX_MULT, CROSSPROD, TCROSSPROD, MAXCOL, IDIV, NROW_FN, NCOL_FN, SYS_GETPID, OLSONNAMES, IQR_FN, SYS_CHMOD, FILE_INFO, SYS_GETLOCALE, SYS_SETLOCALE, NZCHAR, AT_OP, AT_ASSIGN, SYS_INFO, SYS_TIME, SYS_DATE, SYS_WHICH, FLOOR, CEILING, TRUNC, ROUND, SIGNIF, EXPM1, LOG1P, ACOSH, ASINH, ATANH, COSPI, SINPI, TANPI, ANYNA, SYS_LOCALECONV, AGREP, AGREPL, APPLY, AS_ENVIRONMENT, AS_CALL, ENC2NATIVE, ENC2UTF8, SEARCH_FN, AS_FACTOR, AS_ORDERED, ADDNA, APERM, ADDMARGINS, DOT_SUBSET, DOT_SUBSET2, ASPLIT, ATTACH, DETACH, POS_TO_ENV, DOT_CLASS2, GC_TIME, AVE, BACKSOLVE, BQUOTE, CALL_FN, CHAR_TO_RAW, CHARMATCH, CUMSUM, CUMPROD, CUMMIN, CUMMAX, COMMENT_FN, COMMENT_ASSIGN, COMPLETE_CASES, COLSUMS, ROWSUMS, COLMEANS, ROWMEANS, DCAUCHY, DCHISQ, DEXP, CUT, DATE_FN, CAPABILITIES, BY_FN, BROWSER_FN, DGAMMA, DGEOM, DNBINOM, DIFF, DIAG, DO_CALL, DWEIBULL, DROP_FN, DROPLEVELS, DUPLICATED, ANYDUPLICATED, DIR_EXISTS, FILE_CREATE, FILE_ACCESS, ENVIRONMENT_ASSIGN, FORCEANDCALL, DECLARE, PRIMTRACE, PRIMUNTRACE, STANDARDGENERIC, DMULTINOM, DOTS_LENGTH, DOTS_NAMES, DOTS_ELT, IS_DATA_FRAME, FILE_APPEND, FILE_LINK, FILE_SYMLINK, SYS_READLINK, FILE_SIZE, FILE_MTIME, GL, HEAD_FN, TAIL_FN, INTERACTION, GCINFO, GCTORTURE, GCTORTURE2, IS_FINITE, IS_INFINITE, IS_NAN, IS_VECTOR, IS_LOADED, L10N_INFO, CSTACK_INFO, EXTSOFTVERSION, LIST_FILES, MEMORY_PROFILE, ENV_IS_LOCKED, LOCK_BINDING, BINDING_IS_LOCKED, UNLOCK_BINDING, LOCK_ENVIRONMENT, MAKE_ACTIVE_BINDING, BINDING_IS_ACTIVE, SYS_UMASK, NORMALIZE_PATH, OLDCLASS, OLDCLASS_ASSIGN, IS_OBJECT, PAIRLIST_CTOR, AS_PAIRLIST, OUTER, ON_EXIT, IS_S4_TEST, NARGS, SYS_NFRAME, SYS_CALL, SYS_FRAME, SYS_FUNCTION, PARENT_FRAME, IS_FUNCTION, METHODS, PAR, LAYOUT, FORMAT_DF, LIB_PATHS, FIND_PACKAGE, SYSTEM_FILE, FORMAT_INFO, PCAUCHY, QCAUCHY, PCHISQ, QCHISQ, PEXP, QEXP, PGAMMA, QGAMMA, PGEOM, QGEOM, PNBINOM, QNBINOM, PWEIBULL, QWEIBULL, RANGE_FN, PMIN, PMAX, PMATCH, PROP_TABLE, ROW_FN, COL_FN, RELEVEL, SEARCHPATHS, PATH_EXPAND, PCRE_CONFIG, RAWTOCHAR, QHYPER, PTUKEY, QPOIS, QBINOM, DUNIF, PUNIF, QUNIF, SIGN, SEQ_ALONG, SEQ_INT, SCAN, SINGLE, SINK, SINK_NUMBER, SORT_LIST, SOURCE, SYS_SOURCE, SPLIT, SWITCH, SUPPRESS_MESSAGES, STRWRAP, XTFRM, CACHE_CLASS, STARTSWITH, ENDSWITH, TOUPPER, TOLOWER, CHARTR, TRIMWS, TABULATE, SYSTEM2, WITH, LENGTHS, WRITE_TABLE, WRITE_CSV2, READ_FWF, SAVE_RDS, READ_RDS, WITH_RESTARTS, INVOKE_RESTART, TRY_INVOKE_RESTART, FIND_RESTART, COMPUTE_RESTARTS, IS_RESTART, RESTART_DESCRIPTION, WITH_CALLING_HANDLERS, NS_GET, NS_GET3, LIBRARY, REQUIRE, DATA_FN, PLOT_NEW, PLOT_WINDOW, LINES_FN, RECT_FN, POINTS_FN, TEXT_FN, PRETTY_FN, GRCONVERTX, GRCONVERTY, AXIS_FN, BOX_FN, PLOT_FN, TITLE_FN, SEGMENTS_FN, ABLINE_FN, POLYGON_FN, LOG10, LOG2, TAN, ASIN, ACOS, ATAN, ATAN2, GAMMAFN, LGAMMAFN, DIGAMMA, TRIGAMMA, FACTORIAL, LFACTORIAL, BETA, LBETA, CHOOSE, LCHOOSE, STRSPLIT, TRANSPOSE, IS_MATRIX, AS_MATRIX, SET_SEED, RUNIF, RNORM, FILTER_FN, REDUCE_FN, MAPPLY, VAR_COV, COR_FN, QUANTILE, MAD, WEIGHTED_MEAN, MAP_FN, NEGATE, EXPAND_GRID, FINDINTERVAL, MAKE_NAMES, MAKE_UNIQUE, RBINOM, RPOIS, RGAMMA, REXP, RBETA, RCHISQ, RT, RF_DIST, RLNORM, RLOGIS, RCAUCHY, RGEOM, RWEIBULL, RNBINOM, RHYPER, SUBSET_DF, TRANSFORM, WITHIN, AS_DATA_FRAME, MERGE_DF, ABBREVIATE, FORMATC, RGB_FN, MTEXT, HSV_FN, RAINBOW, HEAT_COLORS, TERRAIN_COLORS, TOPO_COLORS, CM_COLORS, GRAY_FN, GREY_FN, COLORS_FN, COLOURS_FN, COL2RGB, PALETTE_FN, HCL_FN, ADJUSTCOLOR, ARROWS_FN, RGB2HSV, HIST, STEM, BARPLOT, FIVENUM, BOXPLOT_STATS, BOXPLOT, CURVE_FN, MATPLOT, SVG_FN, DEV_OFF, DEV_CUR, PIE_FN, STRIPCHART, DOTCHART, PRETTYNUM, SYSTEM_TIME, DENSITY_FN, GRID_FN, RUG_FN, PNG_FN, LOCAL_FN, CONDITION_CALL, EXTERNAL_GRAPHICS, IS_GENERIC, PUSH_BACK_LENGTH, SUBSET2_ASSIGN, RNGKIND, SOLVE_FN, LOESS_FN, PREDICT_FN, PSIGAMMA, GC_FN, SERIALIZE, UNSERIALIZE, RAWCONNECTION, ASNAMESPACE, ALIST, FFT, POLYROOT, MATCHARG, CHAREXPAND, DATAMATRIX, LOWESS, PHYPER, DHYPER, LIST2ENV, PDF_FN, MATCHCALL, AS_NAME, VALIDOBJECT, STRPTIME, SUPSMU, AS_POSIXLT, D_DERIV, DERIV3, DERIV, PANSARI, ARIMA_LIKE, GETQ0, KALMAN_LIKE, KALMAN_FORE, KALMAN_SMOOTH, STL_FIT, FFT_C, RSMIRNOV, GETWD, SETWD, C_PKG_DEP_SCAN, DOT_CALL, R2DTABLE, EIGEN_GENERAL, QR_FACTOR, QR_APPLY, SVD_FACTOR, PARENT_ENV_SET, LOGLIN_FIT, NLM_FIT, SPLINE_FIT, SPLINE_EVAL, BESSEL_J, VALIDUTF8, VALIDENC, ENCODING_FN, ENCODING_ASSIGN, SYS_PARENT, LBFGSB_FIT, ARIMA0_EVAL, RAWCONNECTION_VALUE, STDIN_CONN, STDOUT_CONN, STDERR_CONN, PIPE_FN, IS_SYMBOL, IS_EXPRESSION, IS_LANGUAGE, IS_PAIRLIST, IS_SINGLE, INTERACTIVE, IS_ATOMIC, IS_RECURSIVE, DOT_C, DOT_FORTRAN, DOT_EXTERNAL, DOT_EXTERNAL2, TRACEMEM, RETRACEMEM, UNTRACEMEM};
+use primitive_ids::{ABS, ADD, AND, ASSIGN, BRACE, BREAK, COLON, CONCAT, DIV, EQ, EXP, EXTRACT, FOR, FUNCTION, GE, GT, IF, LE, LENGTH, LIST, LOG, LT, MAX, MIN, MUL, MOD, NCHAR, NE, NEXT, NOT, OR, PAREN, PASTE, PASTE0, POW, PRINT, PROD, REPEAT, RETURN, SHORT_AND, SHORT_OR, SQRT, SUB, SUBSET, SUBSET_ASSIGN, SUM, SUPERASSIGN, NUMERIC, INTEGER_CTOR, LOGICAL_CTOR, NAMES, NAMES_ASSIGN, DOLLAR, LAPPLY, SAPPLY, UNLIST, SEQ, SEQ_LEN, REP, MEAN, VAR, SD, MEDIAN, IS_NA, SORT, REV, UNIQUE, WHICH, ANY, ALL, IFELSE, STOP, IN, MATCH, NEW_ENV, EXISTS, LS, DOLLAR_ASSIGN, CAT, INVISIBLE, MATRIX, DIM, NROW, NCOL, TRYCATCH, CONDITION_MESSAGE, TYPEOF, STRUCTURE, ASSIGN_FN, GET, CHARACTER_CTOR, TEMPFILE, WRITELINES, READLINES, FILE_EXISTS, FILE_REMOVE, FILE_COPY, FILE_RENAME, SUPPRESS_WARNINGS, AS_LOGICAL, ATTR, ATTR_ASSIGN, ATTRIBUTES, ATTRIBUTES_ASSIGN, IS_NULL, LENGTH_ASSIGN, FILE_PATH, DATA_FRAME, AGGREGATE, FACTOR, LEVELS, LEVELS_ASSIGN, UNCLASS, TEMPDIR, SPRINTF, SYS_SETENV, SYS_GETENV, SYS_UNSETENV, UNLINK, INTERNAL, PRIMITIVE_FN, WARNING, GETTEXT, NGETTEXT, BINDTEXTDOMAIN, GETERRMESSAGE, SETERRMESSAGE, INTERRUPTS_SUSPENDED, IS_PRIMITIVE, IS_TRUE, SAVE, LOAD, RM, AS_VECTOR, AS_CHARACTER, TSP, TSP_ASSIGN, SETNAMES, IDENTICAL, GLOBALENV, BASEENV, ENVIRONMENT_NAME, ENVIRONMENT, R_VERSION_FN, GET_RVERSION, IS_LIST, ARRAY, IS_ARRAY, AS_DATE, WEEKDAYS, MONTHS, QUARTERS, FORMAT, IS_UNSORTED, TOSTRING, CAPTURE_OUTPUT, ROW_NAMES, ROW_NAMES_SET, TAPPLY, VAPPLY, AS_POSIXCT, PROC_TIME, QUOTE, TILDE, IS_CALL, IS_ENVIRONMENT, XTABS, SIN, COS, SINH, COSH, TANH_F, COMPLEX_CTOR, AS_COMPLEX, RE_C, IM_C, MOD_C, ARG_C, CONJ_C, IS_COMPLEX, AS_RAW, IS_RAW, MODE_FN, STORAGE_MODE, EXPRESSION_FN, RAW_CTOR, VECTOR_FN, IDENTITY_FN, PARSE_FN, EVAL_FN, DEPARSE1, DPUT, DGET, INHERITS, DIRNAME, GREGEXPR, GSUB, SUB_FN, FORMALS, OPTIONS_FN, GET_OPTION, CBIND, RBIND, IS_NUMERIC_FN, IS_INTEGER_FN, IS_DOUBLE_FN, IS_LOGICAL_FN, IS_CHARACTER_FN, SUBSTITUTE_FN, PRINT_DEFERRED_WARNINGS, DIR_CREATE, LIST_DIRS, BASENAME, GREPL, GREP, REGEXPR, DIMNAMES, DIMNAMES_ASSIGN, CLASS, CLASS_ASSIGN, ROWNAMES, ROWNAMES_ASSIGN, COLNAMES, COLNAMES_ASSIGN, WHILE, DNORM, PNORM, QNORM, DPOIS, PPOIS, DBINOM, PBINOM, MESSAGE_FN, MISSING_FN, PARENT_ENV, ORDER_FN, RANK_FN, ORDERED_FN, IS_ORDERED, IS_FACTOR, NA_OMIT, NA_EXCLUDE, PBETA, DBETA, QBETA, FIND_FN, USEMETHOD, NEXTMETHOD, GETS3METHOD, EMPTYENV, AS_INTEGER, AS_NUMERIC, STOPIFNOT, SEQUENCE, REP_INT, REP_LEN, DT, PT, QT, SAMPLE, SAMPLE_INT, BUILTINS, REGEXEC, DF, PF, QF, SUBSTR, FILE_FN, ISOPEN, CLOSE_FN, FLUSH_FN, WRITECHAR, READCHAR, UNION, INTERSECT, SETDIFF, SETEQUAL, TABLE, SETCLASS, NEW_S4, IS_S4, SLOT, SLOTNAMES, UNNAME, WHICH_MIN, WHICH_MAX, WITHVISIBLE, SYSTEM, WRITEBIN, READBIN, URL_FN, DIM_ASSIGN, STORAGE_MODE_ASSIGN, AS_LIST, BODY_FN, SUMMARY_FN, MATRIX_MULT, CROSSPROD, TCROSSPROD, MAXCOL, IDIV, NROW_FN, NCOL_FN, SYS_GETPID, OLSONNAMES, IQR_FN, SYS_CHMOD, FILE_INFO, SYS_GETLOCALE, SYS_SETLOCALE, NZCHAR, AT_OP, AT_ASSIGN, SYS_INFO, SYS_TIME, SYS_DATE, SYS_WHICH, FLOOR, CEILING, TRUNC, ROUND, SIGNIF, EXPM1, LOG1P, ACOSH, ASINH, ATANH, COSPI, SINPI, TANPI, ANYNA, SYS_LOCALECONV, AGREP, AGREPL, APPLY, AS_ENVIRONMENT, AS_CALL, ENC2NATIVE, ENC2UTF8, SEARCH_FN, AS_FACTOR, AS_ORDERED, ADDNA, APERM, ADDMARGINS, DOT_SUBSET, DOT_SUBSET2, ASPLIT, ATTACH, DETACH, POS_TO_ENV, DOT_CLASS2, GC_TIME, AVE, BACKSOLVE, BQUOTE, CALL_FN, CHAR_TO_RAW, CHARMATCH, CUMSUM, CUMPROD, CUMMIN, CUMMAX, COMMENT_FN, COMMENT_ASSIGN, COMPLETE_CASES, COLSUMS, ROWSUMS, COLMEANS, ROWMEANS, DCAUCHY, DCHISQ, DEXP, CUT, DATE_FN, CAPABILITIES, BY_FN, BROWSER_FN, DGAMMA, DGEOM, DNBINOM, DIFF, DIAG, DO_CALL, DWEIBULL, DROP_FN, DROPLEVELS, DUPLICATED, ANYDUPLICATED, DIR_EXISTS, FILE_CREATE, FILE_ACCESS, ENVIRONMENT_ASSIGN, FORCEANDCALL, DECLARE, PRIMTRACE, PRIMUNTRACE, STANDARDGENERIC, DMULTINOM, DOTS_LENGTH, DOTS_NAMES, DOTS_ELT, IS_DATA_FRAME, FILE_APPEND, FILE_LINK, FILE_SYMLINK, SYS_READLINK, FILE_SIZE, FILE_MTIME, GL, HEAD_FN, TAIL_FN, INTERACTION, GCINFO, GCTORTURE, GCTORTURE2, IS_FINITE, IS_INFINITE, IS_NAN, IS_VECTOR, IS_LOADED, L10N_INFO, CSTACK_INFO, EXTSOFTVERSION, LIST_FILES, MEMORY_PROFILE, ENV_IS_LOCKED, LOCK_BINDING, BINDING_IS_LOCKED, UNLOCK_BINDING, LOCK_ENVIRONMENT, MAKE_ACTIVE_BINDING, BINDING_IS_ACTIVE, SYS_UMASK, NORMALIZE_PATH, OLDCLASS, OLDCLASS_ASSIGN, IS_OBJECT, PAIRLIST_CTOR, AS_PAIRLIST, OUTER, ON_EXIT, IS_S4_TEST, NARGS, SYS_NFRAME, SYS_CALL, SYS_FRAME, SYS_FUNCTION, PARENT_FRAME, IS_FUNCTION, METHODS, PAR, LAYOUT, FORMAT_DF, LIB_PATHS, FIND_PACKAGE, SYSTEM_FILE, FORMAT_INFO, PCAUCHY, QCAUCHY, PCHISQ, QCHISQ, PEXP, QEXP, PGAMMA, QGAMMA, PGEOM, QGEOM, PNBINOM, QNBINOM, PWEIBULL, QWEIBULL, RANGE_FN, PMIN, PMAX, PMATCH, PROP_TABLE, ROW_FN, COL_FN, RELEVEL, SEARCHPATHS, PATH_EXPAND, PCRE_CONFIG, RAWTOCHAR, QHYPER, PTUKEY, QPOIS, QBINOM, DUNIF, PUNIF, QUNIF, SIGN, SEQ_ALONG, SEQ_INT, SCAN, SINGLE, SINK, SINK_NUMBER, SORT_LIST, SOURCE, SYS_SOURCE, SPLIT, SWITCH, SUPPRESS_MESSAGES, STRWRAP, XTFRM, CACHE_CLASS, STARTSWITH, ENDSWITH, TOUPPER, TOLOWER, CHARTR, TRIMWS, TABULATE, SYSTEM2, WITH, LENGTHS, WRITE_TABLE, WRITE_CSV2, READ_FWF, SAVE_RDS, READ_RDS, WITH_RESTARTS, INVOKE_RESTART, TRY_INVOKE_RESTART, FIND_RESTART, COMPUTE_RESTARTS, IS_RESTART, RESTART_DESCRIPTION, WITH_CALLING_HANDLERS, NS_GET, NS_GET3, LIBRARY, REQUIRE, DATA_FN, PLOT_NEW, PLOT_WINDOW, LINES_FN, RECT_FN, POINTS_FN, TEXT_FN, PRETTY_FN, GRCONVERTX, GRCONVERTY, AXIS_FN, BOX_FN, PLOT_FN, TITLE_FN, SEGMENTS_FN, ABLINE_FN, POLYGON_FN, LOG10, LOG2, TAN, ASIN, ACOS, ATAN, ATAN2, GAMMAFN, LGAMMAFN, DIGAMMA, TRIGAMMA, FACTORIAL, LFACTORIAL, BETA, LBETA, CHOOSE, LCHOOSE, STRSPLIT, TRANSPOSE, IS_MATRIX, AS_MATRIX, SET_SEED, RUNIF, RNORM, FILTER_FN, REDUCE_FN, MAPPLY, VAR_COV, COR_FN, QUANTILE, MAD, WEIGHTED_MEAN, MAP_FN, NEGATE, EXPAND_GRID, FINDINTERVAL, MAKE_NAMES, MAKE_UNIQUE, RBINOM, RPOIS, RGAMMA, REXP, RBETA, RCHISQ, RT, RF_DIST, RLNORM, RLOGIS, RCAUCHY, RGEOM, RWEIBULL, RNBINOM, RHYPER, SUBSET_DF, TRANSFORM, WITHIN, AS_DATA_FRAME, MERGE_DF, ABBREVIATE, FORMATC, RGB_FN, MTEXT, HSV_FN, RAINBOW, HEAT_COLORS, TERRAIN_COLORS, TOPO_COLORS, CM_COLORS, GRAY_FN, GREY_FN, COLORS_FN, COLOURS_FN, COL2RGB, PALETTE_FN, HCL_FN, ADJUSTCOLOR, ARROWS_FN, RGB2HSV, HIST, STEM, BARPLOT, FIVENUM, BOXPLOT_STATS, BOXPLOT, CURVE_FN, MATPLOT, SVG_FN, DEV_OFF, DEV_CUR, PIE_FN, STRIPCHART, DOTCHART, PRETTYNUM, SYSTEM_TIME, DENSITY_FN, GRID_FN, RUG_FN, PNG_FN, LOCAL_FN, CONDITION_CALL, EXTERNAL_GRAPHICS, IS_GENERIC, PUSH_BACK_LENGTH, SUBSET2_ASSIGN, RNGKIND, SOLVE_FN, LOESS_FN, PREDICT_FN, PSIGAMMA, GC_FN, SERIALIZE, UNSERIALIZE, RAWCONNECTION, ASNAMESPACE, ALIST, FFT, POLYROOT, MATCHARG, CHAREXPAND, DATAMATRIX, LOWESS, PHYPER, DHYPER, LIST2ENV, PDF_FN, MATCHCALL, AS_NAME, VALIDOBJECT, STRPTIME, SUPSMU, AS_POSIXLT, D_DERIV, DERIV3, DERIV, PANSARI, ARIMA_LIKE, GETQ0, KALMAN_LIKE, KALMAN_FORE, KALMAN_SMOOTH, STL_FIT, FFT_C, RSMIRNOV, GETWD, SETWD, C_PKG_DEP_SCAN, DOT_CALL, R2DTABLE, EIGEN_GENERAL, QR_FACTOR, QR_APPLY, SVD_FACTOR, PARENT_ENV_SET, LOGLIN_FIT, NLM_FIT, SPLINE_FIT, SPLINE_EVAL, BESSEL_J, VALIDUTF8, VALIDENC, ENCODING_FN, ENCODING_ASSIGN, SYS_PARENT, LBFGSB_FIT, ARIMA0_EVAL, RAWCONNECTION_VALUE, STDIN_CONN, STDOUT_CONN, STDERR_CONN, PIPE_FN, IS_SYMBOL, IS_EXPRESSION, IS_LANGUAGE, IS_PAIRLIST, IS_SINGLE, INTERACTIVE, IS_ATOMIC, IS_RECURSIVE, DOT_C, DOT_FORTRAN, DOT_EXTERNAL, DOT_EXTERNAL2, TRACEMEM, RETRACEMEM, UNTRACEMEM, SORTED_FPASS, QSORT, PSORT, RADIXSORT, WRAP_META};
 
 /// Invoke a primitive with an unevaluated argument pairlist in the caller's
 /// environment — the same contract GNU primitives receive. The visibility
@@ -240,7 +240,8 @@ fn call_delegated_primitive(
         SEQ => seq_primitive(heap, interner, args, caller_env),
         REP => rep_dispatch(heap, interner, args, caller_env),
         MEAN | VAR | SD | MEDIAN => stat_primitive(heap, interner, id.0, args, caller_env),
-        SORT | REV => ordering_primitive(heap, interner, id.0, args, caller_env),
+        SORT => sort_internal_primitive(heap, interner, args, caller_env),
+        REV => ordering_primitive(heap, interner, id.0, args, caller_env),
         UNIQUE => unique_primitive(heap, interner, args, caller_env),
         IFELSE => ifelse_primitive(heap, interner, args, caller_env),
         MATCH => match_primitive(heap, interner, args, caller_env),
@@ -325,9 +326,14 @@ fn call_delegated_primitive(
         MATRIX_MULT | CROSSPROD | TCROSSPROD | MAXCOL => matrix_ops_primitive(heap, interner, id.0, args, caller_env),
         USEMETHOD => usemethod_primitive(heap, interner, args, caller_env),
         NEXTMETHOD => nextmethod_primitive(heap, interner, caller_env),
-        ORDER_FN => order_primitive(heap, interner, args, caller_env),
+        ORDER_FN => order_internal_primitive(heap, interner, args, caller_env),
+        SORTED_FPASS => sorted_fpass_primitive(heap, interner, args, caller_env),
+        QSORT => qsort_internal_primitive(heap, interner, args, caller_env),
+        PSORT => psort_internal_primitive(heap, interner, args, caller_env),
+        RADIXSORT => radixsort_internal_primitive(heap, interner, args, caller_env),
+        WRAP_META => wrap_meta_primitive(heap, interner, args, caller_env),
         FIND_FN => find_primitive(heap, interner, args, caller_env),
-        RANK_FN => rank_primitive(heap, interner, args, caller_env),
+        RANK_FN => rank_internal_primitive(heap, interner, args, caller_env),
         ORDERED_FN => ordered_primitive(heap, interner, args, caller_env),
         NA_OMIT | NA_EXCLUDE => na_action_primitive(heap, interner, id.0, args, caller_env),
         PRINT_DEFERRED_WARNINGS => Ok(ValueId::NIL),
@@ -689,7 +695,8 @@ fn call_primitive_cold(
             }
             Ok(result)
         }
-        SORT | REV => ordering_primitive(heap, interner, id.0, args, caller_env),
+        SORT => sort_internal_primitive(heap, interner, args, caller_env),
+        REV => ordering_primitive(heap, interner, id.0, args, caller_env),
         UNIQUE => unique_primitive(heap, interner, args, caller_env),
         WHICH => {
             let operands = eval_args(heap, interner, args, caller_env, 1)?;
@@ -1350,92 +1357,6 @@ fn call_primitive_cold(
                                     r_core::env::define(heap, assign_env_v, sym, promise)
                                         .map_err(|_| RSignal::Error(EvalError::UnsupportedForm("delayedAssign define")))?;
                                     return Ok(ValueId::NIL);
-                                }
-                                "radixsort" => {
-                                    // radixsort(na.last, decreasing, group,
-                                    // sortstr, x): a stable index ordering
-                                    // by the character keys — na.last TRUE
-                                    // trailing, FALSE leading, NA dropping;
-                                    // grouping carries ends/maxgrpn and the
-                                    // grouping class exactly as GNU.
-                                    let raw_inner = raw_args(heap, inner_args);
-                                    let mut ops: Vec<ValueId> = Vec::new();
-                                    for expr in &raw_inner {
-                                        let v = eval(heap, interner, *expr, caller_env)?;
-                                        ops.push(force_if_promise(heap, interner, v)?);
-                                    }
-                                    if ops.len() < 5 {
-                                        return Err(EvalError::TypeError("radixsort arity").into());
-                                    }
-                                    let na_last = match heap.object(ops[0]) {
-                                        Some(RObject::Logical(vals)) => vals.first().copied().unwrap_or(0),
-                                        _ => 1,
-                                    };
-                                    let decreasing = match heap.object(ops[1]) {
-                                        Some(RObject::Logical(vals)) => vals.first().copied().unwrap_or(0) == 1,
-                                        _ => false,
-                                    };
-                                    let group = match heap.object(ops[2]) {
-                                        Some(RObject::Logical(vals)) => vals.first().copied().unwrap_or(0) == 1,
-                                        _ => false,
-                                    };
-                                    let keys = string_vec(heap, interner, ops[4]);
-                                    let mut indexed: Vec<(usize, String)> = keys
-                                        .iter()
-                                        .enumerate()
-                                        .map(|(i, k)| (i, k.clone()))
-                                        .collect();
-                                    let is_na = |k: &str| k == "\0NA";
-                                    if na_last == r_core::object::NA_INTEGER {
-                                        indexed.retain(|(_, k)| !is_na(k));
-                                    }
-                                    indexed.sort_by(|(ai, ak), (bi, bk)| {
-                                        let a_na = is_na(ak);
-                                        let b_na = is_na(bk);
-                                        if a_na && b_na {
-                                            return ai.cmp(bi);
-                                        }
-                                        if a_na {
-                                            return if na_last == 1 { std::cmp::Ordering::Greater } else { std::cmp::Ordering::Less };
-                                        }
-                                        if b_na {
-                                            return if na_last == 1 { std::cmp::Ordering::Less } else { std::cmp::Ordering::Greater };
-                                        }
-                                        let ord = ak.cmp(bk);
-                                        let directed = if decreasing { ord.reverse() } else { ord };
-                                        directed.then(ai.cmp(bi))
-                                    });
-                                    let order: Vec<i32> = indexed.iter().map(|(i, _)| (*i + 1) as i32).collect();
-                                    let result = heap.alloc(RObject::Integer(order));
-                                    if group {
-                                        // Group boundaries scan the sorted
-                                        // keys — ends mark each group's
-                                        // final position, maxgrpn the
-                                        // largest run exactly as GNU.
-                                        let sorted_keys: Vec<&str> = indexed.iter().map(|(_, k)| k.as_str()).collect();
-                                        let mut ends: Vec<i32> = Vec::new();
-                                        let mut max_run = 0i32;
-                                        let mut run = 1i32;
-                                        for pos in 1..=sorted_keys.len() {
-                                            if pos < sorted_keys.len() && sorted_keys[pos] == sorted_keys[pos - 1] {
-                                                run += 1;
-                                            } else {
-                                                ends.push(pos as i32);
-                                                max_run = max_run.max(run);
-                                                run = 1;
-                                            }
-                                        }
-                                        let ends_obj = heap.alloc(RObject::Integer(ends));
-                                        let with_ends = copy_with_attrib(heap, interner, result, "ends", ends_obj).map_err(RSignal::from)?;
-                                        let maxgrpn_obj = heap.alloc(RObject::Integer(vec![max_run]));
-                                        let with_max = copy_with_attrib(heap, interner, with_ends, "maxgrpn", maxgrpn_obj).map_err(RSignal::from)?;
-                                        let class_obj = heap.alloc(RObject::String(vec![
-                                            interner.intern_string("grouping"),
-                                            interner.intern_string("integer"),
-                                        ]));
-                                        return copy_with_attrib(heap, interner, with_max, "class", class_obj).map_err(RSignal::from);
-                                    }
-                                    return Ok(result);
                                 }
                                 "file.show" => {
                                     // file.show(files, header, title,
@@ -6949,9 +6870,14 @@ fn call_primitive_cold(
                 None => Err(EvalError::Condition(format!("S3 method '{generic}.{class}' not found")).into()),
             }
         }
-        ORDER_FN => order_primitive(heap, interner, args, caller_env),
+        ORDER_FN => order_internal_primitive(heap, interner, args, caller_env),
+        SORTED_FPASS => sorted_fpass_primitive(heap, interner, args, caller_env),
+        QSORT => qsort_internal_primitive(heap, interner, args, caller_env),
+        PSORT => psort_internal_primitive(heap, interner, args, caller_env),
+        RADIXSORT => radixsort_internal_primitive(heap, interner, args, caller_env),
+        WRAP_META => wrap_meta_primitive(heap, interner, args, caller_env),
         FIND_FN => find_primitive(heap, interner, args, caller_env),
-        RANK_FN => rank_primitive(heap, interner, args, caller_env),
+        RANK_FN => rank_internal_primitive(heap, interner, args, caller_env),
         ORDERED_FN => ordered_primitive(heap, interner, args, caller_env),
         IS_ORDERED => {
             let operands = eval_args(heap, interner, args, caller_env, 1)?;
@@ -7786,50 +7712,65 @@ fn call_primitive_cold(
                 let applied = apply_fun_to_extra(heap, interner, fun, element, &extras, caller_env)?;
                 results.push(applied);
             }
-            let first_of = |heap: &Heap, v: ValueId| -> (f64, Option<r_core::intern::InternedStr>) {
-                match heap.object(v) {
-                    Some(RObject::Real(vals)) => (vals.first().copied().unwrap_or(0.0), None),
-                    Some(RObject::Integer(vals)) | Some(RObject::Logical(vals)) => {
-                        (vals.first().copied().unwrap_or(0) as f64, None)
-                    }
-                    Some(RObject::String(vals)) => {
-                        (0.0, vals.first().copied())
-                    }
-                    _ => (0.0, None),
-                }
-            };
             let pairlist_names = iteration_names(heap, interner, x);
             let names = get_attrib(heap, interner, x, "names");
-            let combined: ValueId = match heap.object(template) {
+            let template_len = vector_length(heap, template).unwrap_or(1);
+            for (pos, result) in results.iter().enumerate() {
+                let len = vector_length(heap, *result).unwrap_or(1);
+                if len != template_len {
+                    return Err(EvalError::Condition(format!(
+                        "values must be length {template_len}, but FUN(X[[{}]]) result is length {len}",
+                        pos + 1
+                    ))
+                    .into());
+                }
+            }
+            // simplify2array's column-major lattice exactly: every application
+            // contributes one column of template_len rows; a scalar template
+            // remains a plain vector while longer templates carry
+            // c(template length, length(X)) dimensions.
+            let mut combined: ValueId = match heap.object(template) {
                 Some(RObject::String(_)) => {
-                    let out: Vec<r_core::intern::InternedStr> = results
-                        .iter()
-                        .map(|&r| {
-                            let (_, s) = first_of(heap, r);
-                            s.unwrap_or_else(|| interner.intern_string("\0NA"))
-                        })
-                        .collect();
+                    let mut out: Vec<r_core::intern::InternedStr> = Vec::new();
+                    for &result in &results {
+                        out.extend(strings_of_value(heap, interner, result).map_err(RSignal::from)?);
+                    }
                     heap.alloc(RObject::String(out))
                 }
                 Some(RObject::Integer(_)) => {
-                    let out: Vec<i32> = results
-                        .iter()
-                        .map(|&r| first_of(heap, r).0 as i32)
-                        .collect();
+                    let mut out: Vec<i32> = Vec::new();
+                    for &result in &results {
+                        match heap.object(result) {
+                            Some(RObject::Integer(vals)) | Some(RObject::Logical(vals)) => out.extend(vals.iter().copied()),
+                            Some(RObject::Real(vals)) => out.extend(vals.iter().map(|v| {
+                                if v.is_nan() { r_core::object::NA_INTEGER } else { *v as i32 }
+                            })),
+                            _ => out.extend(std::iter::repeat_n(r_core::object::NA_INTEGER, template_len)),
+                        }
+                    }
                     heap.alloc(RObject::Integer(out))
                 }
                 Some(RObject::Logical(_)) => {
-                    let out: Vec<i32> = results
-                        .iter()
-                        .map(|&r| first_of(heap, r).0 as i32)
-                        .collect();
+                    let mut out: Vec<i32> = Vec::new();
+                    for &result in &results {
+                        out.extend(logicals_of_value(heap, result).map_err(RSignal::from)?);
+                    }
                     heap.alloc(RObject::Logical(out))
                 }
                 _ => {
-                    let out: Vec<f64> = results.iter().map(|&r| first_of(heap, r).0).collect();
+                    let mut out: Vec<f64> = Vec::new();
+                    for &result in &results {
+                        out.extend(numeric_vector(heap, result));
+                    }
                     heap.alloc(RObject::Real(out))
                 }
             };
+            let x_len = results.len();
+            let matrix_shaped = template_len != 1 && x_len > 0;
+            if matrix_shaped {
+                let dim = heap.alloc(RObject::Integer(vec![template_len as i32, x_len as i32]));
+                combined = copy_with_attrib(heap, interner, combined, "dim", dim).map_err(RSignal::from)?;
+            }
             if !use_names {
                 Ok(combined)
             } else if !pairlist_names.is_empty() && matches!(heap.object(x), Some(RObject::Pairlist { .. })) {
@@ -12033,6 +11974,11 @@ pub fn primitive_id_for_name(name: &str) -> Option<u32> {
         "parent.env" => Some(PARENT_ENV),
         "order" => Some(ORDER_FN),
         "rank" => Some(RANK_FN),
+        "sorted_fpass" => Some(SORTED_FPASS),
+        "qsort" => Some(QSORT),
+        "psort" => Some(PSORT),
+        "radixsort" => Some(RADIXSORT),
+        "wrap_meta" => Some(WRAP_META),
         "ordered" => Some(ORDERED_FN),
         "is.ordered" => Some(IS_ORDERED),
         "is.factor" => Some(IS_FACTOR),
@@ -15934,7 +15880,7 @@ fn subset_replace_core(
     let length = vector_length(heap, object)
         .ok_or(EvalError::TypeError("replacement requires a vector"))?;
     enum Positions {
-        Replace(Vec<usize>),
+        Replace(Vec<usize>, usize),
     }
     let positions = match heap.object(index) {
         Some(RObject::Integer(values)) | Some(RObject::Logical(values)) => {
@@ -15948,14 +15894,14 @@ fn subset_replace_core(
                         out.push(i);
                     }
                 }
-                Positions::Replace(out)
+                Positions::Replace(out, values.len())
             } else if values.iter().any(|v| *v < 0 && *v != r_core::object::NA_INTEGER) {
                 let excluded: Vec<usize> = values
                     .iter()
                     .filter(|v| **v < 0 && **v != r_core::object::NA_INTEGER)
                     .map(|v| (-*v - 1) as usize)
                     .collect();
-                Positions::Replace((0..length).filter(|i| !excluded.contains(i)).collect())
+                Positions::Replace((0..length).filter(|i| !excluded.contains(i)).collect(), 0)
             } else {
                 Positions::Replace(
                     values
@@ -15963,6 +15909,7 @@ fn subset_replace_core(
                         .filter(|v| **v > 0)
                         .map(|v| (*v - 1) as usize)
                         .collect(),
+                    0,
                 )
             }
         }
@@ -15982,10 +15929,10 @@ fn subset_replace_core(
         }
         // GNU's NULL index exactly — subscript.c's null subscript selects
         // nothing, the replacement a no-op returning the target unchanged.
-        Some(RObject::Nil) | None => Positions::Replace(Vec::new()),
+        Some(RObject::Nil) | None => Positions::Replace(Vec::new(), 0),
         _ => return Err(EvalError::TypeError("unsupported replacement index")),
     };
-    let Positions::Replace(positions) = positions;
+    let Positions::Replace(positions, minimum_length) = positions;
     if positions.is_empty() {
         return Ok(object);
     }
@@ -16122,7 +16069,7 @@ fn subset_replace_core(
                     }
                     let mut out = target.clone();
                     let replacements = replacements.clone();
-                    let required = positions.iter().max().map(|m| m + 1).unwrap_or(0);
+                    let required = positions.iter().max().map(|m| m + 1).unwrap_or(0).max(minimum_length);
                     while out.len() < required {
                         out.push($na);
                     }
@@ -16165,7 +16112,7 @@ fn subset_replace_core(
         }
         let mut out = target.clone();
         let replacements = replacements.clone();
-        let required = positions.iter().max().map(|m| m + 1).unwrap_or(0);
+        let required = positions.iter().max().map(|m| m + 1).unwrap_or(0).max(minimum_length);
         while out.len() < required {
             out.push(interner.intern_string("\0NA"));
         }
@@ -16243,7 +16190,7 @@ fn subset_replace_core(
         };
         if !elements.is_empty() {
             let mut out = target.clone();
-            let required = positions.iter().max().map(|m| m + 1).unwrap_or(0);
+            let required = positions.iter().max().map(|m| m + 1).unwrap_or(0).max(minimum_length);
             while out.len() < required {
                 out.push(ValueId::NIL);
             }
@@ -17933,6 +17880,847 @@ pub fn is_na_primitive(heap: &mut Heap, interner: &mut SymbolInterner, value: Va
         }
     }
     Ok(result)
+}
+
+
+/// Evaluate every argument in an internal positional call. GNU's internal
+/// entries do not match names; their pairlist is positional exactly as the
+/// do_* contracts consume it.
+fn eval_internal_args(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> Result<Vec<ValueId>, RSignal> {
+    let raw = raw_args(heap, args);
+    let mut out = Vec::with_capacity(raw.len());
+    for expr in raw {
+        let value = eval(heap, interner, expr, caller_env)?;
+        out.push(force_if_promise(heap, interner, value)?);
+    }
+    Ok(out)
+}
+
+#[derive(Clone)]
+enum SortScalar {
+    Int(i32),
+    Real(f64),
+    Complex(f64, f64),
+    Text(String),
+}
+
+fn sort_scalars(heap: &Heap, interner: &SymbolInterner, x: ValueId) -> Option<Vec<SortScalar>> {
+    match heap.object(x) {
+        Some(RObject::Logical(vals)) | Some(RObject::Integer(vals)) => {
+            Some(vals.iter().map(|v| SortScalar::Int(*v)).collect())
+        }
+        Some(RObject::Real(vals)) => Some(vals.iter().map(|v| SortScalar::Real(*v)).collect()),
+        Some(RObject::Complex(vals)) => Some(vals.iter().map(|v| SortScalar::Complex(v.r, v.i)).collect()),
+        Some(RObject::String(vals)) => Some(
+            vals.iter()
+                .map(|v| SortScalar::Text(interner.string_text(*v).to_string()))
+                .collect(),
+        ),
+        _ => None,
+    }
+}
+
+fn sort_scalar_missing(value: &SortScalar) -> bool {
+    match value {
+        SortScalar::Int(v) => *v == r_core::object::NA_INTEGER,
+        SortScalar::Real(v) => v.is_nan(),
+        SortScalar::Complex(r, i) => r.is_nan() || i.is_nan(),
+        SortScalar::Text(v) => v == "\0NA",
+    }
+}
+
+fn compare_sort_scalars(a: &SortScalar, b: &SortScalar) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    let am = sort_scalar_missing(a);
+    let bm = sort_scalar_missing(b);
+    match (am, bm) {
+        (true, true) => return Ordering::Equal,
+        (true, false) => return Ordering::Greater,
+        (false, true) => return Ordering::Less,
+        (false, false) => {}
+    }
+    match (a, b) {
+        (SortScalar::Int(x), SortScalar::Int(y)) => x.cmp(y),
+        (SortScalar::Real(x), SortScalar::Real(y)) => x.partial_cmp(y).unwrap_or(Ordering::Equal),
+        (SortScalar::Complex(xr, xi), SortScalar::Complex(yr, yi)) => {
+            xr.partial_cmp(yr).unwrap_or(Ordering::Equal).then_with(|| {
+                xi.partial_cmp(yi).unwrap_or(Ordering::Equal)
+            })
+        }
+        (SortScalar::Text(x), SortScalar::Text(y)) => x.cmp(y),
+        _ => Ordering::Equal,
+    }
+}
+
+fn rebuild_sort_value(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    source: ValueId,
+    values: &[SortScalar],
+) -> Result<ValueId, EvalError> {
+    Ok(match heap.object(source) {
+        Some(RObject::Logical(_)) => heap.alloc(RObject::Logical(
+            values.iter().map(|v| match v { SortScalar::Int(x) => *x, _ => 0 }).collect(),
+        )),
+        Some(RObject::Integer(_)) => heap.alloc(RObject::Integer(
+            values.iter().map(|v| match v { SortScalar::Int(x) => *x, _ => 0 }).collect(),
+        )),
+        Some(RObject::Real(_)) => heap.alloc(RObject::Real(
+            values.iter().map(|v| match v { SortScalar::Real(x) => *x, _ => f64::NAN }).collect(),
+        )),
+        Some(RObject::Complex(_)) => heap.alloc(RObject::Complex(
+            values.iter().map(|v| match v {
+                SortScalar::Complex(r, i) => r_core::object::RComplex { r: *r, i: *i },
+                _ => r_core::object::RComplex { r: f64::NAN, i: f64::NAN },
+            }).collect(),
+        )),
+        Some(RObject::String(_)) => heap.alloc(RObject::String(
+            values.iter().map(|v| match v {
+                SortScalar::Text(x) => interner.intern_string(x),
+                _ => interner.intern_string("\0NA"),
+            }).collect(),
+        )),
+        _ => return Err(EvalError::Condition("only atomic vectors can be sorted".to_string())),
+    })
+}
+
+fn atomic_is_missing(heap: &Heap, interner: &SymbolInterner, x: ValueId, index: usize) -> bool {
+    match heap.object(x) {
+        Some(RObject::Logical(vals)) | Some(RObject::Integer(vals)) => {
+            vals.get(index).copied() == Some(r_core::object::NA_INTEGER)
+        }
+        Some(RObject::Real(vals)) => vals.get(index).is_some_and(|v| v.is_nan()),
+        Some(RObject::Complex(vals)) => vals.get(index).is_some_and(|v| v.r.is_nan() || v.i.is_nan()),
+        Some(RObject::String(vals)) => vals
+            .get(index)
+            .is_some_and(|v| interner.string_text(*v) == "\0NA"),
+        _ => false,
+    }
+}
+
+fn atomic_compare_elements(
+    heap: &Heap,
+    interner: &SymbolInterner,
+    x: ValueId,
+    a: usize,
+    b: usize,
+) -> Option<std::cmp::Ordering> {
+    use std::cmp::Ordering;
+    match heap.object(x) {
+        Some(RObject::Logical(vals)) | Some(RObject::Integer(vals)) => {
+            Some(vals.get(a)?.cmp(vals.get(b)?))
+        }
+        Some(RObject::Real(vals)) => {
+            Some(vals.get(a)?.partial_cmp(vals.get(b)?).unwrap_or(Ordering::Equal))
+        }
+        Some(RObject::Complex(vals)) => {
+            let x = vals.get(a)?;
+            let y = vals.get(b)?;
+            Some(
+                x.r.partial_cmp(&y.r).unwrap_or(Ordering::Equal).then_with(|| {
+                    x.i.partial_cmp(&y.i).unwrap_or(Ordering::Equal)
+                }),
+            )
+        }
+        Some(RObject::String(vals)) => {
+            let x = interner.string_text(*vals.get(a)?);
+            let y = interner.string_text(*vals.get(b)?);
+            Some(x.cmp(y))
+        }
+        _ => None,
+    }
+}
+
+/// Stable multi-key ordering shared by GNU's order and radixsort internal
+/// entries. Missing placement is controlled by na.last before the key-wise
+/// decreasing reversal; ties retain original position exactly as R's
+/// index-tiebreaking shell/radix arrangements answer.
+fn stable_multi_order(
+    heap: &Heap,
+    interner: &SymbolInterner,
+    keys: &[ValueId],
+    decreasing: &[bool],
+    na_last: Option<bool>,
+    string_appearance_order: bool,
+) -> Result<Vec<usize>, EvalError> {
+    if keys.is_empty() {
+        return Ok(Vec::new());
+    }
+    let n = vector_length(heap, keys[0]).unwrap_or(0);
+    let mut appearance_ranks: Vec<Option<Vec<usize>>> = Vec::with_capacity(keys.len());
+    for key in keys {
+        if !string_appearance_order || !matches!(heap.object(*key), Some(RObject::String(_))) {
+            appearance_ranks.push(None);
+            continue;
+        }
+        let mut first_seen = std::collections::HashMap::<String, usize>::new();
+        let mut ranks = vec![0usize; n];
+        if let Some(RObject::String(vals)) = heap.object(*key) {
+            for (i, value) in vals.iter().enumerate() {
+                let text = interner.string_text(*value).to_string();
+                let next = first_seen.len();
+                ranks[i] = *first_seen.entry(text).or_insert(next);
+            }
+        }
+        appearance_ranks.push(Some(ranks));
+    }
+    let mut row_missing = vec![false; n];
+    for key in keys {
+        for (i, missing) in row_missing.iter_mut().enumerate() {
+            *missing |= atomic_is_missing(heap, interner, *key, i);
+        }
+    }
+    let mut indices: Vec<usize> = (0..n).collect();
+    indices.sort_by(|&a, &b| {
+        use std::cmp::Ordering;
+        for (col, key) in keys.iter().enumerate() {
+            let am = atomic_is_missing(heap, interner, *key, a);
+            let bm = atomic_is_missing(heap, interner, *key, b);
+            let ord = match (am, bm) {
+                (true, true) => Ordering::Equal,
+                (true, false) => {
+                    if na_last == Some(false) { Ordering::Less } else { Ordering::Greater }
+                }
+                (false, true) => {
+                    if na_last == Some(false) { Ordering::Greater } else { Ordering::Less }
+                }
+                (false, false) => {
+                    let plain = if let Some(ranks) = appearance_ranks.get(col).and_then(|v| v.as_ref()) {
+                        ranks[a].cmp(&ranks[b])
+                    } else {
+                        atomic_compare_elements(heap, interner, *key, a, b).unwrap_or(Ordering::Equal)
+                    };
+                    if decreasing.get(col).copied().unwrap_or(false) && appearance_ranks.get(col).and_then(|v| v.as_ref()).is_none() { plain.reverse() } else { plain }
+                }
+            };
+            if ord != Ordering::Equal {
+                return ord;
+            }
+        }
+        a.cmp(&b)
+    });
+    if na_last.is_none() {
+        indices.retain(|i| !row_missing[*i]);
+    }
+    Ok(indices)
+}
+
+fn permute_atomic_value(
+    heap: &mut Heap,
+    _interner: &mut SymbolInterner,
+    x: ValueId,
+    indices: &[usize],
+) -> Result<ValueId, EvalError> {
+    Ok(match heap.object(x) {
+        Some(RObject::Logical(vals)) => heap.alloc(RObject::Logical(indices.iter().map(|i| vals[*i]).collect())),
+        Some(RObject::Integer(vals)) => heap.alloc(RObject::Integer(indices.iter().map(|i| vals[*i]).collect())),
+        Some(RObject::Real(vals)) => heap.alloc(RObject::Real(indices.iter().map(|i| vals[*i]).collect())),
+        Some(RObject::Complex(vals)) => heap.alloc(RObject::Complex(indices.iter().map(|i| vals[*i]).collect())),
+        Some(RObject::String(vals)) => heap.alloc(RObject::String(indices.iter().map(|i| vals[*i]).collect())),
+        _ => return Err(EvalError::Condition("only atomic vectors can be sorted".to_string())),
+    })
+}
+
+/// GNU's internal sorted_fpass entry. rport does not carry ALTREP sortedness
+/// metadata, so the fastpass can never fire; returning FALSE is the exact
+/// conservative answer until ALTREP exists.
+pub fn sorted_fpass_primitive(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let _ = eval_args(heap, interner, args, caller_env, 3)?;
+    Ok(heap.alloc(RObject::Logical(vec![0])))
+}
+
+/// GNU's wrap_meta entry as a no-op shape: without ALTREP metadata the
+/// vector passes through unchanged while preserving the internal contract.
+pub fn wrap_meta_primitive(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let operands = eval_args(heap, interner, args, caller_env, 3)?;
+    Ok(operands[0])
+}
+
+/// .Internal(sort(x, decreasing)) — duplicate the atomic payload, strip all
+/// attributes, and sort it in the requested direction.
+pub fn sort_internal_primitive(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let operands = eval_args(heap, interner, args, caller_env, 2)?;
+    let x = operands[0];
+    if x == ValueId::NIL {
+        return Ok(ValueId::NIL);
+    }
+    if matches!(heap.object(x), Some(RObject::Raw(_))) {
+        return Err(EvalError::Condition("raw vectors cannot be sorted".to_string()).into());
+    }
+    if sort_scalars(heap, interner, x).is_none() {
+        return Err(EvalError::Condition("only atomic vectors can be sorted".to_string()).into());
+    }
+    let decreasing = logical_or_na(heap, operands[1]);
+    if decreasing.is_none() {
+        return Err(EvalError::Condition("'decreasing' must be TRUE or FALSE".to_string()).into());
+    }
+    let decreasing = decreasing == Some(true);
+    let n = vector_length(heap, x).unwrap_or(0);
+    let mut indices: Vec<usize> = (0..n).collect();
+    indices.sort_by(|&a, &b| {
+        use std::cmp::Ordering;
+        let am = atomic_is_missing(heap, interner, x, a);
+        let bm = atomic_is_missing(heap, interner, x, b);
+        let ord = match (am, bm) {
+            (true, true) => Ordering::Equal,
+            (true, false) => Ordering::Greater,
+            (false, true) => Ordering::Less,
+            (false, false) => {
+                let plain = atomic_compare_elements(heap, interner, x, a, b).unwrap_or(Ordering::Equal);
+                if decreasing { plain.reverse() } else { plain }
+            }
+        };
+        ord.then(a.cmp(&b))
+    });
+    permute_atomic_value(heap, interner, x, &indices).map_err(RSignal::from)
+}
+
+
+
+fn qsort_less(a: &SortScalar, b: &SortScalar) -> bool {
+    match (a, b) {
+        (SortScalar::Int(x), SortScalar::Int(y)) => x < y,
+        (SortScalar::Real(x), SortScalar::Real(y)) => x < y,
+        _ => false,
+    }
+}
+
+fn qsort_less_equal(a: &SortScalar, b: &SortScalar) -> bool {
+    match (a, b) {
+        (SortScalar::Int(x), SortScalar::Int(y)) => x <= y,
+        (SortScalar::Real(x), SortScalar::Real(y)) => x <= y,
+        _ => false,
+    }
+}
+
+fn qsort_greater(a: &SortScalar, b: &SortScalar) -> bool {
+    match (a, b) {
+        (SortScalar::Int(x), SortScalar::Int(y)) => x > y,
+        (SortScalar::Real(x), SortScalar::Real(y)) => x > y,
+        _ => false,
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum QsortState {
+    L10,
+    L20,
+    L80,
+    L100,
+}
+
+/// The common tail after qsort-body.c's partition and segment-pop labels.
+/// Long segments partition again through L20 without advancing the pivot
+/// generator; the original segment's lower bound restarts through L10;
+/// every other short segment enters the L100 insertion pass.
+fn qsort_tail(i: &mut usize, j: usize, ii: usize) -> QsortState {
+    if j - *i > 10 {
+        QsortState::L20
+    } else if *i == ii {
+        QsortState::L10
+    } else {
+        *i -= 1;
+        QsortState::L100
+    }
+}
+
+/// Singleton's modified Hoare quicksort exactly as qsort-body.c arranges,
+/// including its observable tie permutation. The slices are one-based: slot
+/// zero is sentinel padding and the L10/L20/L80/L100 states transcribe the
+/// C labels without re-ordering arithmetic or comparisons.
+fn qsort_singleton(v: &mut [SortScalar], index: &mut [usize], first: usize, last: usize) {
+    let mut il = [0usize; 40];
+    let mut iu = [0usize; 40];
+    let mut r = 0.375f64;
+    let mut i = first;
+    let mut j = last;
+    let ii = i;
+    let mut m = 1usize;
+    let mut state = QsortState::L10;
+
+    loop {
+        match state {
+            QsortState::L10 => {
+                if i < j {
+                    if r < 0.5898437 {
+                        r += 0.0390625;
+                    } else {
+                        r -= 0.21875;
+                    }
+                    state = QsortState::L20;
+                } else {
+                    state = QsortState::L80;
+                }
+            }
+            QsortState::L20 => {
+                let mut k = i;
+                let ij = i + ((j - i) as f64 * r) as usize;
+                let mut it = index[ij];
+                let mut vt = v[ij].clone();
+                if qsort_greater(&v[i], &vt) {
+                    index[ij] = index[i];
+                    index[i] = it;
+                    it = index[ij];
+                    v[ij] = v[i].clone();
+                    v[i] = vt.clone();
+                    vt = v[ij].clone();
+                }
+                let mut l = j;
+                if qsort_less(&v[j], &vt) {
+                    index[ij] = index[j];
+                    index[j] = it;
+                    it = index[ij];
+                    v[ij] = v[j].clone();
+                    v[j] = vt.clone();
+                    vt = v[ij].clone();
+                    if qsort_greater(&v[i], &vt) {
+                        index[ij] = index[i];
+                        index[i] = it;
+                        it = index[ij];
+                        v[ij] = v[i].clone();
+                        v[i] = vt.clone();
+                        vt = v[ij].clone();
+                    }
+                }
+                let _ = it;
+                loop {
+                    l -= 1;
+                    while qsort_greater(&v[l], &vt) {
+                        l -= 1;
+                    }
+                    let tt = index[l];
+                    let vtt = v[l].clone();
+                    k += 1;
+                    while qsort_less(&v[k], &vt) {
+                        k += 1;
+                    }
+                    if k > l {
+                        break;
+                    }
+                    index[l] = index[k];
+                    index[k] = tt;
+                    v[l] = v[k].clone();
+                    v[k] = vtt;
+                }
+                m += 1;
+                if l - i <= j - k {
+                    il[m] = k;
+                    iu[m] = j;
+                    j = l;
+                } else {
+                    il[m] = i;
+                    iu[m] = l;
+                    i = k;
+                }
+                state = qsort_tail(&mut i, j, ii);
+            }
+            QsortState::L80 => {
+                if m == 1 {
+                    return;
+                }
+                i = il[m];
+                j = iu[m];
+                m -= 1;
+                state = qsort_tail(&mut i, j, ii);
+            }
+            QsortState::L100 => {
+                loop {
+                    i += 1;
+                    if i == j {
+                        state = QsortState::L80;
+                        break;
+                    }
+                    let it = index[i + 1];
+                    let vt = v[i + 1].clone();
+                    if !qsort_less_equal(&v[i], &vt) {
+                        let mut k = i;
+                        loop {
+                            index[k + 1] = index[k];
+                            v[k + 1] = v[k].clone();
+                            k -= 1;
+                            if !qsort_less(&vt, &v[k]) {
+                                break;
+                            }
+                        }
+                        index[k + 1] = it;
+                        v[k + 1] = vt;
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// GNU's qsort(x, index.return) internal entry for numeric vectors. The
+/// answer preserves the input storage type and strips attributes exactly as
+/// do_qsort's duplicate-and-clear arrangement.
+pub fn qsort_internal_primitive(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let operands = eval_args(heap, interner, args, caller_env, 2)?;
+    let x = operands[0];
+    let numeric = matches!(heap.object(x), Some(RObject::Logical(_) | RObject::Integer(_) | RObject::Real(_)));
+    if !numeric {
+        return Err(EvalError::Condition("argument is not a numeric vector".to_string()).into());
+    }
+    let n = vector_length(heap, x).unwrap_or(0);
+    let mut values = sort_scalars(heap, interner, x).unwrap_or_default();
+    if n > 1 {
+        values.insert(0, values[0].clone());
+        let mut one_based: Vec<usize> = (0..=n).collect();
+        qsort_singleton(&mut values, &mut one_based, 1, n);
+        values.remove(0);
+        let indices: Vec<usize> = one_based[1..].iter().map(|i| i - 1).collect();
+        let sorted = rebuild_sort_value(heap, interner, x, &values).map_err(RSignal::from)?;
+        if logical_or_na(heap, operands[1]) != Some(true) {
+            return Ok(sorted);
+        }
+        let ix = heap.alloc(RObject::Integer(indices.iter().map(|i| *i as i32 + 1).collect()));
+        let result = heap.alloc(RObject::List(vec![sorted, ix]));
+        let names = heap.alloc(RObject::String(vec![interner.intern_string("x"), interner.intern_string("ix")]));
+        return copy_with_attrib(heap, interner, result, "names", names).map_err(RSignal::from);
+    }
+    let indices: Vec<usize> = (0..n).collect();
+    let sorted = rebuild_sort_value(heap, interner, x, &values).map_err(RSignal::from)?;
+    if logical_or_na(heap, operands[1]) != Some(true) {
+        return Ok(sorted);
+    }
+    let ix = heap.alloc(RObject::Integer(indices.iter().map(|i| *i as i32 + 1).collect()));
+    let result = heap.alloc(RObject::List(vec![sorted, ix]));
+    let names = heap.alloc(RObject::String(vec![interner.intern_string("x"), interner.intern_string("ix")]));
+    copy_with_attrib(heap, interner, result, "names", names).map_err(RSignal::from)
+}
+
+fn compare_psort_values(a: &SortScalar, b: &SortScalar) -> std::cmp::Ordering {
+    compare_sort_scalars(a, b)
+}
+
+fn psort_range(values: &mut [SortScalar], lo: usize, hi: usize, k: usize) {
+    let mut left = lo;
+    let mut right = hi;
+    while left < right {
+        let pivot = values[k].clone();
+        let mut i = left as isize;
+        let mut j = right as isize;
+        while i <= j {
+            while compare_psort_values(&values[i as usize], &pivot) == std::cmp::Ordering::Less {
+                i += 1;
+            }
+            while compare_psort_values(&pivot, &values[j as usize]) == std::cmp::Ordering::Less {
+                j -= 1;
+            }
+            if i <= j {
+                values.swap(i as usize, j as usize);
+                i += 1;
+                j -= 1;
+            }
+        }
+        if (j as usize) < k {
+            left = i as usize;
+        }
+        if k < i as usize {
+            right = j as usize;
+        }
+    }
+}
+
+fn psort_indices(values: &mut [SortScalar], lo: usize, hi: usize, ind: &[usize]) {
+    if ind.is_empty() || hi <= lo {
+        return;
+    }
+    if ind.len() == 1 {
+        psort_range(values, lo, hi, ind[0] - 1);
+        return;
+    }
+    let mid = (lo + hi) / 2;
+    let mut this = 0usize;
+    for (pos, index) in ind.iter().enumerate() {
+        if *index - 1 <= mid {
+            this = pos;
+        }
+    }
+    let z = ind[this] - 1;
+    psort_range(values, lo, hi, z);
+    psort_indices(values, lo, z.saturating_sub(1), &ind[..this]);
+    let right_lo = (z + 1).min(hi);
+    psort_indices(values, right_lo, hi, &ind[this + 1..]);
+}
+
+/// GNU's psort(x, partial) internal entry — the quickselect lattice whose
+/// requested one-based positions carry their final order statistic.
+pub fn psort_internal_primitive(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let operands = eval_args(heap, interner, args, caller_env, 2)?;
+    let x = operands[0];
+    if matches!(heap.object(x), Some(RObject::Raw(_))) {
+        return Err(EvalError::Condition("raw vectors cannot be sorted".to_string()).into());
+    }
+    let Some(mut values) = sort_scalars(heap, interner, x) else {
+        return Err(EvalError::Condition("only atomic vectors can be sorted".to_string()).into());
+    };
+    let n = values.len();
+    let mut ind: Vec<usize> = Vec::new();
+    match heap.object(operands[1]) {
+        Some(RObject::Integer(vals)) => {
+            for raw in vals {
+                if *raw == r_core::object::NA_INTEGER {
+                    return Err(EvalError::Condition("NA index".to_string()).into());
+                }
+                if *raw < 1 || *raw as usize > n {
+                    return Err(EvalError::Condition(format!("'partial' index {raw} outside bounds")).into());
+                }
+                ind.push(*raw as usize);
+            }
+        }
+        Some(RObject::Real(vals)) => {
+            for raw in vals {
+                if !raw.is_finite() {
+                    return Err(EvalError::Condition("NA or infinite index".to_string()).into());
+                }
+                let index = *raw as i64;
+                if index < 1 || index as usize > n {
+                    return Err(EvalError::Condition(format!("'partial' index {index} outside bounds")).into());
+                }
+                ind.push(index as usize);
+            }
+        }
+        _ => return Err(EvalError::Condition("NA index".to_string()).into()),
+    }
+    ind.sort_unstable();
+    if n > 0 {
+        psort_indices(&mut values, 0, n - 1, &ind);
+    }
+    rebuild_sort_value(heap, interner, x, &values).map_err(RSignal::from)
+}
+
+/// GNU's order(na.last, decreasing, ...) internal entry: positional flags
+/// followed by any number of equal-length vector keys.
+pub fn order_internal_primitive(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let operands = eval_internal_args(heap, interner, args, caller_env)?;
+    if operands.len() < 2 {
+        return Err(EvalError::UnsupportedForm("wrong argument count").into());
+    }
+    let na_last = logical_or_na(heap, operands[0]);
+    if na_last.is_none() {
+        return Err(EvalError::Condition("invalid 'na.last' value".to_string()).into());
+    }
+    let decreasing = logical_or_na(heap, operands[1]);
+    if decreasing.is_none() {
+        return Err(EvalError::Condition("'decreasing' must be TRUE or FALSE".to_string()).into());
+    }
+    if operands.len() == 2 {
+        return Ok(ValueId::NIL);
+    }
+    let keys = &operands[2..];
+    let mut n: Option<usize> = None;
+    for (pos, key) in keys.iter().enumerate() {
+        let Some(len) = vector_length(heap, *key) else {
+            return Err(EvalError::Condition(format!("argument {} is not a vector", pos + 1)).into());
+        };
+        if sort_scalars(heap, interner, *key).is_none() {
+            return Err(EvalError::Condition(format!("argument {} is not a vector", pos + 1)).into());
+        }
+        match n {
+            None => n = Some(len),
+            Some(prev) if prev != len => {
+                return Err(EvalError::Condition("argument lengths differ".to_string()).into());
+            }
+            _ => {}
+        }
+    }
+    let decreasing = decreasing == Some(true);
+    let decreasing = vec![decreasing; keys.len()];
+    let indices = stable_multi_order(heap, interner, keys, &decreasing, na_last, false).map_err(RSignal::from)?;
+    Ok(heap.alloc(RObject::Integer(indices.iter().map(|i| *i as i32 + 1).collect())))
+}
+
+/// GNU's radixsort(na.last, decreasing, group, sortStr, ...) internal
+/// entry. The implementation uses stable lexicographic key ordering rather
+/// than radix passes, preserving the observable permutation and grouping
+/// contract without arithmetic reordering.
+pub fn radixsort_internal_primitive(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let operands = eval_internal_args(heap, interner, args, caller_env)?;
+    if operands.len() < 4 {
+        return Err(EvalError::UnsupportedForm("wrong argument count").into());
+    }
+    let na_mode = match heap.object(operands[0]) {
+        Some(RObject::Logical(vals)) if vals.first().copied() == Some(r_core::object::NA_INTEGER) => None,
+        _ => Some(logical_or_na(heap, operands[0]) == Some(true)),
+    };
+    let group = logical_or_na(heap, operands[2]) == Some(true);
+    let sort_str = logical_or_na(heap, operands[3]) == Some(true);
+    if operands.len() == 4 {
+        return Ok(ValueId::NIL);
+    }
+    let keys = &operands[4..];
+    let decreasing_len = vector_length(heap, operands[1]).unwrap_or(0);
+    if decreasing_len != keys.len() {
+        return Err(EvalError::Condition("length(decreasing) must match the number of order arguments".to_string()).into());
+    }
+    let mut decreasing = Vec::with_capacity(keys.len());
+    if let Some(RObject::Logical(vals)) = heap.object(operands[1]) {
+        for value in vals {
+            if *value == r_core::object::NA_INTEGER {
+                return Err(EvalError::Condition("'decreasing' elements must be TRUE or FALSE".to_string()).into());
+            }
+            decreasing.push(*value != 0);
+        }
+    } else {
+        return Err(EvalError::Condition("'decreasing' elements must be TRUE or FALSE".to_string()).into());
+    }
+    let mut n: Option<usize> = None;
+    for (pos, key) in keys.iter().enumerate() {
+        let Some(len) = vector_length(heap, *key) else {
+            return Err(EvalError::Condition(format!("argument {} is not a vector", pos + 1)).into());
+        };
+        if sort_scalars(heap, interner, *key).is_none() {
+            return Err(EvalError::Condition(format!("argument {} is not a vector", pos + 1)).into());
+        }
+        match n {
+            None => n = Some(len),
+            Some(prev) if prev != len => {
+                return Err(EvalError::Condition("argument lengths differ".to_string()).into());
+            }
+            _ => {}
+        }
+    }
+    let indices = stable_multi_order(heap, interner, keys, &decreasing, na_mode, !sort_str).map_err(RSignal::from)?;
+    let result = heap.alloc(RObject::Integer(indices.iter().map(|i| *i as i32 + 1).collect()));
+    if !group {
+        return Ok(result);
+    }
+    let mut ends: Vec<i32> = Vec::new();
+    let mut max_group = 0i32;
+    let mut run = 1i32;
+    for pos in 1..=indices.len() {
+        let same = if pos < indices.len() {
+            let a = indices[pos - 1];
+            let b = indices[pos];
+            keys.iter().all(|key| {
+                let am = atomic_is_missing(heap, interner, *key, a);
+                let bm = atomic_is_missing(heap, interner, *key, b);
+                (am && bm) || (!am && !bm && atomic_compare_elements(heap, interner, *key, a, b) == Some(std::cmp::Ordering::Equal))
+            })
+        } else {
+            false
+        };
+        if same {
+            run += 1;
+        } else {
+            ends.push(pos as i32);
+            max_group = max_group.max(run);
+            run = 1;
+        }
+    }
+    if indices.is_empty() {
+        max_group = r_core::object::NA_INTEGER;
+    }
+    let ends_obj = heap.alloc(RObject::Integer(ends));
+    let result = copy_with_attrib(heap, interner, result, "ends", ends_obj).map_err(RSignal::from)?;
+    let max_obj = heap.alloc(RObject::Integer(vec![max_group]));
+    let result = copy_with_attrib(heap, interner, result, "maxgrpn", max_obj).map_err(RSignal::from)?;
+    let class = heap.alloc(RObject::String(vec![interner.intern_string("grouping"), interner.intern_string("integer")]));
+    copy_with_attrib(heap, interner, result, "class", class).map_err(RSignal::from)
+}
+
+/// GNU's rank(x, length, ties.method) internal entry — average/min/max
+/// ties over the NA-stripped vector supplied by the R-level rank closure.
+pub fn rank_internal_primitive(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let operands = eval_args(heap, interner, args, caller_env, 3)?;
+    let x = operands[0];
+    if matches!(heap.object(x), Some(RObject::Raw(_))) {
+        return Err(EvalError::Condition("raw vectors cannot be sorted".to_string()).into());
+    }
+    if sort_scalars(heap, interner, x).is_none() {
+        return Err(EvalError::Condition("only atomic vectors can be sorted".to_string()).into());
+    }
+    let n = match heap.object(operands[1]) {
+        Some(RObject::Integer(vals)) => vals.first().copied().unwrap_or(r_core::object::NA_INTEGER) as i64,
+        Some(RObject::Real(vals)) => vals.first().copied().unwrap_or(f64::NAN) as i64,
+        _ => r_core::object::NA_INTEGER as i64,
+    };
+    if n < 0 || n == r_core::object::NA_INTEGER as i64 {
+        return Err(EvalError::Condition("invalid 'length(xx)' value".to_string()).into());
+    }
+    let ties = string_operand(heap, interner, operands[2]).unwrap_or_else(|| "average".to_string());
+    if !matches!(ties.as_str(), "average" | "min" | "max") {
+        return Err(EvalError::Condition("invalid ties.method for rank() [should never happen]".to_string()).into());
+    }
+    let len = vector_length(heap, x).unwrap_or(0).min(n as usize);
+    let mut order: Vec<usize> = (0..len).collect();
+    order.sort_by(|&a, &b| {
+        let ord = atomic_compare_elements(heap, interner, x, a, b).unwrap_or(std::cmp::Ordering::Equal);
+        ord.then(a.cmp(&b))
+    });
+    let average = ties == "average";
+    let mut ranks_real = vec![0.0; len];
+    let mut ranks_int = vec![0i32; len];
+    let mut cursor = 0usize;
+    while cursor < order.len() {
+        let mut end = cursor + 1;
+        while end < order.len()
+            && atomic_compare_elements(heap, interner, x, order[cursor], order[end]) == Some(std::cmp::Ordering::Equal)
+        {
+            end += 1;
+        }
+        for &idx in order.iter().take(end).skip(cursor) {
+            if average {
+                ranks_real[idx] = (cursor + end + 1) as f64 / 2.0;
+            } else if ties == "min" {
+                ranks_int[idx] = cursor as i32 + 1;
+            } else {
+                ranks_int[idx] = end as i32;
+            }
+        }
+        cursor = end;
+    }
+    if average {
+        Ok(heap.alloc(RObject::Real(ranks_real)))
+    } else {
+        Ok(heap.alloc(RObject::Integer(ranks_int)))
+    }
 }
 
 /// `sort`/`rev`/`unique` — ordering and deduplication over atomic vectors.
@@ -26860,6 +27648,38 @@ pub fn xtfrm_primitive(
 ) -> EvalResult {
     let operands = eval_args(heap, interner, args, caller_env, 1)?;
     let x = operands[0];
+    // GNU's xtfrm is an internal S3 generic: class methods win first, and
+    // the unclassed fallthrough invokes xtfrm.default rather than carrying a
+    // second ranking implementation in Rust.
+    let mut method = None;
+    if let Some(class_attr) = get_attrib(heap, interner, x, "class") {
+        for class in string_vec(heap, interner, class_attr) {
+            if class == "\0NA" {
+                continue;
+            }
+            let sym = interner.intern_symbol(&format!("xtfrm.{class}"));
+            if let Some((_, binding)) = r_core::env::lookup(heap, caller_env, sym) {
+                let candidate = force_if_promise(heap, interner, binding.value)?;
+                if matches!(heap.object(candidate), Some(RObject::Closure { .. })) {
+                    method = Some(candidate);
+                    break;
+                }
+            }
+        }
+    }
+    if method.is_none() {
+        let sym = interner.intern_symbol("xtfrm.default");
+        if let Some((_, binding)) = r_core::env::lookup(heap, caller_env, sym) {
+            let candidate = force_if_promise(heap, interner, binding.value)?;
+            if matches!(heap.object(candidate), Some(RObject::Closure { .. })) {
+                method = Some(candidate);
+            }
+        }
+    }
+    if let Some(method) = method {
+        let node = heap.alloc(RObject::Pairlist { car: x, cdr: ValueId::NIL, tag: ValueId::NIL });
+        return s3_apply_args(heap, interner, method, node, caller_env);
+    }
     match heap.object(x) {
         Some(RObject::Real(vals)) => {
             // The payload returns unclassed exactly as GNU — xtfrm strips
