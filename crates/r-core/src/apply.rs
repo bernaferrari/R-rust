@@ -7,8 +7,7 @@
 //! pattern: when the evaluator itself drives a form's recursion, every
 //! live temporary is reachable from the root authorities at each iteration
 //! boundary, so collection can fire mid-extent instead of vetoing for the
-//! whole dynamic extent. The forms here extend that treatment to the two
-//! pieces of the idiomatic iteration chain:
+//! whole dynamic extent. The forms here extend that treatment to:
 //!
 //! - `lapply(X, FUN, ...)` — the idiomatic iteration primitive. The opaque
 //!   registry implementation accumulates results and exploded elements in
@@ -20,6 +19,12 @@
 //!   `x <- lapply(...)`, `x <- while(...)`. Replacement targets and quoted
 //!   string targets keep the opaque registry implementation: they carry
 //!   the desugar lattice's own temporaries and are rare in iterative code.
+//! - `tryCatch` / `withCallingHandlers` / `withRestarts` and
+//!   `eval` / `substitute` — evaluator-recursive bodies rather than
+//!   primitive-driven iteration. Their registrations, restart objects,
+//!   conditions, evaluated operands, and data-mask frames ride the heap's
+//!   intrinsic roots plus scoped frames while the body evaluates outside
+//!   the opaque activation.
 //!
 //! Every line of user-visible behavior is ported byte-exactly from the
 //! registry implementations these forms replace at dispatch time; the only
@@ -535,6 +540,792 @@ fn lapply_extent(
     // in the flag.
     heap.visible = true;
     Ok(result)
+}
+
+// ---------------------------------------------------------------------------
+// condition-handling forms
+// ---------------------------------------------------------------------------
+
+/// Collect a call's operands as (optional tag, unevaluated expression)
+/// entries — the exact raw lattice the condition forms consume. Every
+/// ValueId in the result remains reachable through the operand pairlist;
+/// callers root that pairlist for the whole transparent extent.
+fn tagged_entries(
+    heap: &Heap,
+    interner: &SymbolInterner,
+    args: ValueId,
+) -> Vec<(Option<String>, ValueId)> {
+    let mut entries = Vec::new();
+    let mut cursor = args;
+    while let Some((car, cdr, tag)) = crate::prim::pairlist_parts(heap, cursor) {
+        let tag_name = match heap.object(tag) {
+            Some(RObject::Symbol { name, .. }) => Some(interner.symbol_name(*name).to_string()),
+            _ => None,
+        };
+        entries.push((tag_name, car));
+        if cdr == ValueId::NIL {
+            break;
+        }
+        cursor = cdr;
+    }
+    entries
+}
+
+/// Wrap values as pre-forced promise arguments exactly as the registry's
+/// application helper arranges — the receiver's formals bind directly.
+fn promise_args(heap: &mut Heap, values: &[ValueId], env: ValueId) -> ValueId {
+    let mut head = ValueId::NIL;
+    for value in values.iter().rev() {
+        let forced = heap.alloc(RObject::Promise {
+            expr: *value,
+            env,
+            value: *value,
+        });
+        head = heap.alloc(RObject::Pairlist {
+            car: forced,
+            cdr: head,
+            tag: ValueId::NIL,
+        });
+    }
+    head
+}
+
+/// Apply a closure value to already-computed argument values exactly as
+/// the registry helper arranges. Restart handlers are closures in the
+/// current user-visible lattice; non-closures keep the same NotCallable
+/// answer rather than gaining a new dispatch path here.
+fn apply_closure_value(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    fun: ValueId,
+    values: &[ValueId],
+    caller_env: ValueId,
+) -> EvalResult {
+    match heap.object(fun).cloned() {
+        Some(RObject::Closure { formals, body, env }) => {
+            let arg_node = promise_args(heap, values, caller_env);
+            apply_closure_public(heap, interner, formals, body, env, arg_node, caller_env)
+        }
+        _ => Err(EvalError::NotCallable.into()),
+    }
+}
+
+/// Build GNU's restart record exactly as the registry implementation:
+/// the six-field list carrying name, exit, handler, description, test,
+/// interactive in exactly that order, classed as a restart.
+fn build_restart_object(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    name: &str,
+    handler: ValueId,
+) -> ValueId {
+    let name_obj = heap.alloc(RObject::String(vec![interner.intern_string(name)]));
+    let desc_obj = heap.alloc(RObject::String(vec![interner.intern_string("")]));
+    let false_obj = heap.alloc(RObject::Logical(vec![0]));
+    let fields = vec![name_obj, ValueId::NIL, handler, desc_obj, false_obj, false_obj];
+    let object = heap.alloc(RObject::List(fields));
+    let names: Vec<_> = ["name", "exit", "handler", "description", "test", "interactive"]
+        .iter()
+        .map(|n| interner.intern_string(n))
+        .collect();
+    let names_obj = heap.alloc(RObject::String(names));
+    let with_names = crate::prim::copy_with_attrib(heap, interner, object, "names", names_obj)
+        .unwrap_or(object);
+    let class_obj = heap.alloc(RObject::String(vec![interner.intern_string("restart")]));
+    crate::prim::copy_with_attrib(heap, interner, with_names, "class", class_obj)
+        .unwrap_or(with_names)
+}
+
+/// The doTryCatch invocation synthesis exactly as GNU's tryCatchOne frame
+/// arranges — primitive-raised conditions inside the guarded expression
+/// attribute to the innermost closure frame GNU would have had. The shape
+/// is byte-for-byte the registry implementation's condition-call record.
+fn synthesize_dotrycatch_call(heap: &mut Heap, interner: &mut SymbolInterner) -> ValueId {
+    let sym = |heap: &mut Heap, interner: &mut SymbolInterner, text: &str| {
+        let id = interner.intern_symbol(text);
+        heap.alloc(RObject::Symbol {
+            name: id,
+            value: ValueId::NIL,
+            internal: ValueId::NIL,
+        })
+    };
+    let do_sym = sym(heap, interner, "doTryCatch");
+    let return_sym = sym(heap, interner, "return");
+    let expr_sym = sym(heap, interner, "expr");
+    let name_sym = sym(heap, interner, "name");
+    let parentenv_sym = sym(heap, interner, "parentenv");
+    let handler_sym = sym(heap, interner, "handler");
+    let return_tail = heap.alloc(RObject::Pairlist {
+        car: expr_sym,
+        cdr: ValueId::NIL,
+        tag: ValueId::NIL,
+    });
+    let return_call = heap.alloc(RObject::Language {
+        car: return_sym,
+        cdr: return_tail,
+        tag: ValueId::NIL,
+    });
+    let a4 = heap.alloc(RObject::Pairlist {
+        car: handler_sym,
+        cdr: ValueId::NIL,
+        tag: ValueId::NIL,
+    });
+    let a3 = heap.alloc(RObject::Pairlist {
+        car: parentenv_sym,
+        cdr: a4,
+        tag: ValueId::NIL,
+    });
+    let a2 = heap.alloc(RObject::Pairlist {
+        car: name_sym,
+        cdr: a3,
+        tag: ValueId::NIL,
+    });
+    let a1 = heap.alloc(RObject::Pairlist {
+        car: return_call,
+        cdr: a2,
+        tag: ValueId::NIL,
+    });
+    heap.alloc(RObject::Language {
+        car: do_sym,
+        cdr: a1,
+        tag: ValueId::NIL,
+    })
+}
+
+/// `tryCatch(expr, error = handler)` — the evaluator-transparent port of
+/// the registry implementation. The guarded expression evaluates through
+/// the evaluator without an opaque primitive guard, while the scoped frame
+/// covers the operand pairlist and every condition/handler object that must
+/// survive collections reachable from the body or handler evaluations.
+pub fn trycatch_form(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+    call_expr: ValueId,
+) -> EvalResult {
+    let frame = heap.eval_roots.frame();
+    frame.protect(args);
+    frame.protect(caller_env);
+    frame.protect(call_expr);
+    let saved_call = heap.primitive_call;
+    heap.primitive_call = call_expr;
+    let result = trycatch_extent(heap, interner, args, caller_env, &frame);
+    heap.primitive_call = saved_call;
+    result
+}
+
+/// The tryCatch extent proper — byte-exact registry semantics with the
+/// rooting obligations spelled out at every nested-evaluation boundary.
+fn trycatch_extent(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+    frame: &crate::roots::RootFrame,
+) -> EvalResult {
+    // Collect UNEVALUATED operands with tags: the expression is positional
+    // first, handlers arrive tagged by condition class. The entries are
+    // Rust strings plus handles reachable through the rooted args chain.
+    let mut positional: Vec<ValueId> = Vec::new();
+    let mut named: Vec<(String, ValueId)> = Vec::new();
+    let mut cursor = args;
+    while let Some((car, cdr, tag)) = crate::prim::pairlist_parts(heap, cursor) {
+        match heap.object(tag) {
+            Some(RObject::Symbol { name, .. }) => {
+                named.push((interner.symbol_name(*name).to_string(), car));
+            }
+            _ => positional.push(car),
+        }
+        if cdr == ValueId::NIL {
+            break;
+        }
+        cursor = cdr;
+    }
+    let expr = match positional.first() {
+        Some(e) => *e,
+        None => return Err(EvalError::TypeError("tryCatch requires an expression").into()),
+    };
+    // Exiting warning registration exactly as the registry arranges. Once
+    // pushed, the handler rides the heap's intrinsic condition roots across
+    // every collection the guarded expression can reach.
+    let warning_entry = match named.iter().find(|(n, _)| n == "warning").map(|(_, e)| *e) {
+        Some(handler_expr) => {
+            let handler_value = eval(heap, interner, handler_expr, caller_env)?;
+            frame.protect(handler_value);
+            let id = heap.next_restart_id.max(1);
+            heap.next_restart_id = id + 1;
+            heap.exiting_warning_handlers
+                .push((id, handler_value, heap.contexts.len()));
+            Some(id)
+        }
+        None => None,
+    };
+    let expr_result = eval(heap, interner, expr, caller_env);
+    if let Some(id) = warning_entry
+        && let Some(pos) = heap
+            .exiting_warning_handlers
+            .iter()
+            .position(|(eid, _, _)| *eid == id)
+    {
+        heap.exiting_warning_handlers.remove(pos);
+    }
+    match expr_result {
+        Err(RSignal::RestartInvoke { id, mut args }) if warning_entry == Some(id) => {
+            // The exiting warning handler's outcome answers as the
+            // tryCatch value exactly as GNU's jump into the handler
+            // continuation arranges.
+            Ok(args.pop().unwrap_or(ValueId::NIL))
+        }
+        Ok(value) => Ok(value),
+        Err(RSignal::Error(error)) => {
+            let handler_expr = match named.iter().find(|(n, _)| n == "error").map(|(_, e)| *e) {
+                Some(e) => e,
+                // No matching handler: the condition propagates exactly as
+                // GNU's unwinding continues outward.
+                None => return Err(RSignal::Error(error)),
+            };
+            let message = match &error {
+                EvalError::Condition(text) => text.clone(),
+                EvalError::TypeError(text) => text.to_string(),
+                EvalError::UnboundVariable(name) => format!("object '{name}' not found"),
+                EvalError::MissingArgument(name) => {
+                    format!("argument \"{name}\" is missing, with no default")
+                }
+                other => format!("{other:?}"),
+            };
+            let message_str = heap.alloc(RObject::String(vec![interner.intern_string(&message)]));
+            let raising_call = heap.error_call;
+            heap.error_call = ValueId::NIL;
+            let raising_call = if raising_call == ValueId::NIL {
+                synthesize_dotrycatch_call(heap, interner)
+            } else {
+                raising_call
+            };
+            let condition = heap.alloc(RObject::List(vec![message_str, raising_call]));
+            let names_vec = heap.alloc(RObject::String(vec![
+                interner.intern_string("message"),
+                interner.intern_string("call"),
+            ]));
+            let condition = crate::prim::copy_with_attrib(heap, interner, condition, "names", names_vec)
+                .map_err(RSignal::from)?;
+            let class_vec = heap.alloc(RObject::String(vec![
+                interner.intern_string("simpleError"),
+                interner.intern_string("error"),
+                interner.intern_string("condition"),
+            ]));
+            let condition = crate::prim::copy_with_attrib(heap, interner, condition, "class", class_vec)
+                .map_err(RSignal::from)?;
+            // The handler expression is user code and can collect long
+            // before the condition is passed to the handler. Until that
+            // application the condition exists only in this Rust local —
+            // root the final object here; its message and call slots are
+            // then reachable through the list's own heap edges.
+            frame.protect(condition);
+            let handler = eval(heap, interner, handler_expr, caller_env)?;
+            frame.protect(handler);
+            let handler = force_if_promise(heap, interner, handler)?;
+            frame.protect(handler);
+            match heap.object(handler) {
+                Some(RObject::Closure { formals, body, env }) => {
+                    let (formals, body, closure_env) = (*formals, *body, *env);
+                    let arg_node = heap.alloc(RObject::Pairlist {
+                        car: condition,
+                        cdr: ValueId::NIL,
+                        tag: ValueId::NIL,
+                    });
+                    apply_closure_public(
+                        heap, interner, formals, body, closure_env, arg_node, caller_env,
+                    )
+                }
+                Some(RObject::Primitive(_)) => {
+                    let arg_node = heap.alloc(RObject::Pairlist {
+                        car: condition,
+                        cdr: ValueId::NIL,
+                        tag: ValueId::NIL,
+                    });
+                    let call = heap.alloc(RObject::Language {
+                        car: handler,
+                        cdr: arg_node,
+                        tag: ValueId::NIL,
+                    });
+                    eval(heap, interner, call, caller_env)
+                }
+                _ => Err(EvalError::TypeError("tryCatch handler must be a function").into()),
+            }
+        }
+        // Control flow is not a condition — break/next/return propagate.
+        Err(signal) => Err(signal),
+    }
+}
+
+/// `withCallingHandlers(expr, ...)` — register condition-class handlers
+/// for the transparent dynamic extent. Registration order and error
+/// propagation are byte-exact with the registry implementation; the body
+/// itself evaluates without the opaque veto while the heap-owned handler
+/// chain remains an intrinsic root authority.
+pub fn with_calling_handlers_form(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+    call_expr: ValueId,
+) -> EvalResult {
+    let frame = heap.eval_roots.frame();
+    frame.protect(args);
+    frame.protect(caller_env);
+    frame.protect(call_expr);
+    let saved_call = heap.primitive_call;
+    heap.primitive_call = call_expr;
+    let result = with_calling_handlers_extent(heap, interner, args, caller_env, &frame);
+    heap.primitive_call = saved_call;
+    result
+}
+
+fn with_calling_handlers_extent(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+    frame: &crate::roots::RootFrame,
+) -> EvalResult {
+    let entries = tagged_entries(heap, interner, args);
+    if entries.is_empty() {
+        return Err(EvalError::TypeError("withCallingHandlers requires an expression").into());
+    }
+    let expr = entries[0].1;
+    let depth_before = heap.calling_handlers.len();
+    // GNU pushes reversed so the innermost-first signal walk fires the
+    // frame's handlers in forward argument order exactly as do_addCondHands.
+    for (tag, car) in entries.iter().skip(1).rev() {
+        let Some(class) = tag else { continue };
+        let handler_evaluated = eval(heap, interner, *car, caller_env)?;
+        let handler = force_if_promise(heap, interner, handler_evaluated)?;
+        frame.protect(handler);
+        heap.calling_handlers.push(crate::heap::CallingHandlerEntry {
+            class_name: interner.intern_string(class),
+            handler,
+        });
+    }
+    let result = eval(heap, interner, expr, caller_env);
+    heap.calling_handlers.truncate(depth_before);
+    match result {
+        Ok(value) => {
+            frame.protect(value);
+            force_if_promise(heap, interner, value)
+        }
+        Err(signal) => Err(signal),
+    }
+}
+
+/// `withRestarts(expr, ...)` — register tagged restart handlers for the
+/// transparent dynamic extent. The restart objects and handlers already
+/// ride the heap's intrinsic roots while registered; the scoped frame
+/// additionally covers the popped frame entries and invocation payload
+/// across the handler application itself.
+pub fn with_restarts_form(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+    call_expr: ValueId,
+) -> EvalResult {
+    let frame = heap.eval_roots.frame();
+    frame.protect(args);
+    frame.protect(caller_env);
+    frame.protect(call_expr);
+    let saved_call = heap.primitive_call;
+    heap.primitive_call = call_expr;
+    let result = with_restarts_extent(heap, interner, args, caller_env, &frame);
+    heap.primitive_call = saved_call;
+    result
+}
+
+fn with_restarts_extent(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+    frame: &crate::roots::RootFrame,
+) -> EvalResult {
+    let entries = tagged_entries(heap, interner, args);
+    if entries.is_empty() {
+        return Err(EvalError::TypeError("withRestarts requires an expression").into());
+    }
+    let expr = entries[0].1;
+    let depth_before = heap.restart_stack.len();
+    let mut registered_ids: Vec<u64> = Vec::new();
+    for (tag, car) in entries.iter().skip(1) {
+        let Some(name) = tag else { continue };
+        let handler_evaluated = eval(heap, interner, *car, caller_env)?;
+        let handler = force_if_promise(heap, interner, handler_evaluated)?;
+        frame.protect(handler);
+        let object = build_restart_object(heap, interner, name, handler);
+        frame.protect(object);
+        let id = heap.next_restart_id.max(1);
+        heap.next_restart_id = id + 1;
+        heap.restart_stack.push(crate::heap::RestartEntry { id, handler, object });
+        registered_ids.push(id);
+    }
+    let result = eval(heap, interner, expr, caller_env);
+    // The frame pops however the evaluation completes. Popped entries are
+    // no longer intrinsic roots, so the invocation path below re-roots the
+    // pieces it still uses before applying user code.
+    let entries_owned: Vec<crate::heap::RestartEntry> = heap.restart_stack.split_off(depth_before);
+    match result {
+        Ok(value) => {
+            frame.protect(value);
+            force_if_promise(heap, interner, value)
+        }
+        Err(RSignal::RestartInvoke { id, args }) if registered_ids.contains(&id) => {
+            let handler = entries_owned
+                .iter()
+                .find(|entry| entry.id == id)
+                .map(|entry| entry.handler)
+                .ok_or(EvalError::TypeError("restart frame lost"))?;
+            frame.protect(handler);
+            for value in &args {
+                frame.protect(*value);
+            }
+            let applied = apply_closure_value(heap, interner, handler, &args, caller_env)?;
+            frame.protect(applied);
+            force_if_promise(heap, interner, applied)
+        }
+        Err(signal) => Err(signal),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// eval and substitute
+// ---------------------------------------------------------------------------
+
+/// `eval(expr, envir, enclos)` — the evaluator-transparent port of the
+/// registry implementation. The evaluated expression already reaches this
+/// evaluator recursively; the port's only semantic-work beyond the registry
+/// lattice is rooting the evaluated operands and the data-mask frame so
+/// loop safepoints inside that recursion cannot sweep them.
+pub fn eval_form(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+    call_expr: ValueId,
+) -> EvalResult {
+    let frame = heap.eval_roots.frame();
+    frame.protect(args);
+    frame.protect(caller_env);
+    frame.protect(call_expr);
+    let saved_call = heap.primitive_call;
+    heap.primitive_call = call_expr;
+    let result = eval_extent(heap, interner, args, caller_env, &frame);
+    heap.primitive_call = saved_call;
+    result
+}
+
+fn eval_extent(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+    frame: &crate::roots::RootFrame,
+) -> EvalResult {
+    let operands = crate::prim::eval_args_up_to_rooted(heap, interner, args, caller_env, 3, frame)?;
+    if operands.is_empty() {
+        return Err(EvalError::TypeError("eval requires an expression").into());
+    }
+    // GNU's data lattice exactly as the registry arranges — a list or
+    // data.frame envir evaluating inside a frame binding the named
+    // elements, the enclosure answering enclos or the caller's frame.
+    let enclos = operands
+        .get(2)
+        .and_then(|v| match heap.object(*v) {
+            Some(RObject::Environment { .. }) => Some(*v),
+            _ => None,
+        })
+        .unwrap_or(caller_env);
+    let eval_env = match operands.get(1).map(|v| heap.object(*v).cloned()) {
+        Some(Some(RObject::Environment { .. })) => operands[1],
+        Some(Some(RObject::List(items))) => {
+            let mask = crate::env::new_environment(heap, enclos);
+            // A data-mask frame exists only in this Rust local until the
+            // evaluation returns it nowhere at all. It must be a root for
+            // every collection the evaluated expression can reach.
+            frame.protect(mask);
+            let names_attr = crate::attrib::get_attrib(heap, interner, operands[1], "names");
+            let names: Vec<String> = match names_attr {
+                Some(n) => crate::attrib::string_vec(heap, interner, n),
+                None => Vec::new(),
+            };
+            for (pos, item) in items.iter().enumerate() {
+                if let Some(name) = names.get(pos)
+                    && !name.is_empty()
+                {
+                    let sym = interner.intern_symbol(name);
+                    let _ = crate::env::define(heap, mask, sym, *item);
+                }
+            }
+            mask
+        }
+        _ => caller_env,
+    };
+    frame.protect(eval_env);
+    match heap.object(operands[0]) {
+        Some(RObject::Expression(items)) => {
+            // The clone is only the walking cursor: every item remains
+            // reachable through operands[0], which eval_args_up_to_rooted
+            // protected as soon as it was produced.
+            let items = items.clone();
+            let mut last = ValueId::NIL;
+            for item in items {
+                last = eval(heap, interner, item, eval_env)?;
+            }
+            Ok(last)
+        }
+        _ => eval(heap, interner, operands[0], eval_env),
+    }
+}
+
+/// `substitute(expr, env)` — the evaluator-transparent port of the
+/// registry's matchArgs lattice and tree substitution. Only the env
+/// operand evaluates; the expression itself remains unevaluated exactly
+/// as GNU. Rooted coverage protects the unevaluated actuals and the
+/// evaluated environment across that one evaluation window.
+pub fn substitute_form(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+    call_expr: ValueId,
+) -> EvalResult {
+    let frame = heap.eval_roots.frame();
+    frame.protect(args);
+    frame.protect(caller_env);
+    frame.protect(call_expr);
+    let saved_call = heap.primitive_call;
+    heap.primitive_call = call_expr;
+    let result = substitute_extent(heap, interner, args, caller_env, &frame);
+    heap.primitive_call = saved_call;
+    if result.is_ok() {
+        // The registry's central visibility discipline marks substitute
+        // visible after a successful call; interception must not inherit
+        // whatever the env operand's evaluation left in the flag.
+        heap.visible = true;
+    }
+    result
+}
+
+fn substitute_extent(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+    frame: &crate::roots::RootFrame,
+) -> EvalResult {
+    struct Actual {
+        car: ValueId,
+        tag: Option<String>,
+        index: usize,
+    }
+    let mut actuals = Vec::new();
+    let mut cursor = args;
+    for i in 0..MAX_LIST_LENGTH {
+        if cursor == ValueId::NIL {
+            break;
+        }
+        let (car, tag, next) = match heap.object(cursor) {
+            Some(RObject::Pairlist { car, tag, cdr, .. }) => (*car, *tag, *cdr),
+            _ => break,
+        };
+        let tag_name = match heap.object(tag) {
+            Some(RObject::Symbol { name, .. }) => Some(interner.symbol_name(*name).to_string()),
+            _ => None,
+        };
+        actuals.push(Actual { car, tag: tag_name, index: i });
+        cursor = next;
+    }
+    let formals = ["expr", "env"];
+    let mut bound: [Option<ValueId>; 2] = [None, None];
+    let mut exact_taken = [false; 2];
+    let mut partial_taken = [false; 2];
+    let mut used = vec![false; actuals.len()];
+    // Pass 1: exact names.
+    for (ai, actual) in actuals.iter().enumerate() {
+        if let Some(tag) = &actual.tag
+            && let Some(fi) = formals.iter().position(|f| *f == tag)
+        {
+            if exact_taken[fi] || partial_taken[fi] || bound[fi].is_some() {
+                return Err(EvalError::Condition(format!(
+                    "formal argument \"{}\" matched by multiple actual arguments",
+                    formals[fi]
+                ))
+                .into());
+            }
+            bound[fi] = Some(actual.car);
+            exact_taken[fi] = true;
+            used[ai] = true;
+        }
+    }
+    // Pass 2: partial matching among non-exact-bound formals.
+    for (ai, actual) in actuals.iter().enumerate() {
+        if used[ai] {
+            continue;
+        }
+        if let Some(tag) = &actual.tag {
+            if tag.is_empty() {
+                continue;
+            }
+            let matches: Vec<usize> = (0..2)
+                .filter(|&fi| !exact_taken[fi] && formals[fi].starts_with(tag.as_str()))
+                .collect();
+            if matches.len() > 1 {
+                return Err(EvalError::Condition(format!(
+                    "argument {} matches multiple formal arguments",
+                    actual.index + 1
+                ))
+                .into());
+            }
+            if matches.len() == 1 {
+                let fi = matches[0];
+                if partial_taken[fi] {
+                    return Err(EvalError::Condition(format!(
+                        "formal argument \"{}\" matched by multiple actual arguments",
+                        formals[fi]
+                    ))
+                    .into());
+                }
+                bound[fi] = Some(actual.car);
+                partial_taken[fi] = true;
+                used[ai] = true;
+            }
+        }
+    }
+    // Pass 3: untagged actuals fill unbound formals in order.
+    for (ai, actual) in actuals.iter().enumerate() {
+        if used[ai] || actual.tag.is_some() {
+            continue;
+        }
+        if let Some(fi) = (0..2).find(|&fi| bound[fi].is_none()) {
+            bound[fi] = Some(actual.car);
+            used[ai] = true;
+        }
+    }
+    // Leftovers error with their deparsed actuals exactly as GNU.
+    for (ai, actual) in actuals.iter().enumerate() {
+        if used[ai] {
+            continue;
+        }
+        let rendered = crate::print::deparse(heap, interner, actual.car);
+        let detail = match &actual.tag {
+            Some(tag) => format!("{tag} = {rendered}"),
+            None => rendered,
+        };
+        return Err(EvalError::Condition(format!("unused argument ({detail})")).into());
+    }
+    let expr = bound[0].unwrap_or(ValueId::NIL);
+    if let Some(expr) = bound[0] {
+        frame.protect(expr);
+    }
+    // The environment argument evaluates exactly as any argument does.
+    let env_value = match bound[1] {
+        Some(env_expr) => {
+            let evaluated = eval(heap, interner, env_expr, caller_env)?;
+            let forced = force_if_promise(heap, interner, evaluated)?;
+            frame.protect(forced);
+            forced
+        }
+        None => caller_env,
+    };
+    frame.protect(env_value);
+    Ok(substitute_in_tree(heap, interner, expr, env_value))
+}
+
+/// Recursive symbol substitution through a language tree — symbols named
+/// in the environment list replace with their values exactly as GNU's
+/// substitute; everything else rebuilds structurally. This is byte-exact
+/// with the registry implementation, including dots promise splicing.
+fn substitute_in_tree(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    expr: ValueId,
+    env: ValueId,
+) -> ValueId {
+    if let Some(RObject::Symbol { name, .. }) = heap.object(expr) {
+        let text = interner.symbol_name(*name).to_string();
+        if let Some(RObject::List(items)) = heap.object(env) {
+            let names = crate::attrib::get_attrib(heap, interner, env, "names")
+                .map(|id| crate::attrib::string_vec(heap, interner, id))
+                .unwrap_or_default();
+            for (i, item) in items.clone().iter().enumerate() {
+                if names.get(i).map(|n| n == &text).unwrap_or(false) {
+                    return *item;
+                }
+            }
+        }
+        // GNU's frame semantics: a symbol bound to a promise in the
+        // calling frame substitutes the promise's unevaluated expression;
+        // plain bindings and misses leave the symbol standing.
+        if matches!(heap.object(env), Some(RObject::Environment { .. })) {
+            let sym = interner.intern_symbol(&text);
+            if let Some(binding) = crate::env::lookup_in_frame(heap, env, sym)
+                && let Some(RObject::Promise { expr: promise_expr, .. }) = heap.object(binding.value)
+                && *promise_expr != ValueId::MISSING
+            {
+                return *promise_expr;
+            }
+        }
+        return expr;
+    }
+    if let Some(RObject::Language { car, cdr, tag }) = heap.object(expr).cloned() {
+        let new_car = substitute_in_tree(heap, interner, car, env);
+        let new_cdr = substitute_in_tree(heap, interner, cdr, env);
+        return heap.alloc(RObject::Language {
+            car: new_car,
+            cdr: new_cdr,
+            tag,
+        });
+    }
+    if let Some(RObject::Pairlist { car, cdr, tag, .. }) = heap.object(expr).cloned() {
+        // substitute() splices a bare ... cell into the surrounding
+        // pairlist exactly as GNU's dots capture arranges. Promise cells
+        // contribute their unevaluated expressions.
+        let is_dots = matches!(heap.object(car), Some(RObject::Symbol { name, .. })
+            if interner.symbol_name(*name) == "...");
+        if is_dots
+            && matches!(heap.object(env), Some(RObject::Environment { .. }))
+            && let Some(cells) = crate::eval::dots_cells(heap, interner, env)
+        {
+            let new_cdr = substitute_in_tree(heap, interner, cdr, env);
+            let mut expanded: Vec<(ValueId, ValueId)> = Vec::new();
+            for (dot_car, dot_tag) in cells {
+                let substituted = match heap.object(dot_car) {
+                    Some(RObject::Promise { expr: promise_expr, .. })
+                        if *promise_expr != ValueId::MISSING =>
+                    {
+                        substitute_in_tree(heap, interner, *promise_expr, env)
+                    }
+                    _ => substitute_in_tree(heap, interner, dot_car, env),
+                };
+                expanded.push((substituted, dot_tag));
+            }
+            let mut tail = new_cdr;
+            for (expanded_car, expanded_tag) in expanded.iter().rev() {
+                tail = heap.alloc(RObject::Pairlist {
+                    car: *expanded_car,
+                    cdr: tail,
+                    tag: *expanded_tag,
+                });
+            }
+            return tail;
+        }
+        let new_car = substitute_in_tree(heap, interner, car, env);
+        let new_cdr = substitute_in_tree(heap, interner, cdr, env);
+        return heap.alloc(RObject::Pairlist {
+            car: new_car,
+            cdr: new_cdr,
+            tag,
+        });
+    }
+    expr
 }
 
 // ---------------------------------------------------------------------------

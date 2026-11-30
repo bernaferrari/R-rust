@@ -541,11 +541,15 @@ fn protect_eval_result_payload(frame: &crate::roots::RootFrame, outcome: &EvalRe
 /// edges, and the host retained table.
 ///
 /// Loops under a primitive's dynamic extent are NOT covered unless the
-/// primitive itself is one of the evaluator-transparent forms: `x <- while(...)`
-/// (assignment RHS) and `lapply(…, function(.) while(...))` now evaluate
-/// through the transparent ports in `crate::apply`, whose iteration state
-/// rides scoped root frames exactly as the loop forms' own does.
-/// `tryCatch(while(...))`, `eval(quote(while(...)))` and every other
+/// primitive itself is one of the evaluator-transparent forms. Assignment
+/// RHS (`x <- while(...)`) and `lapply(…, function(.) while(...))` evaluate
+/// through transparent ports whose iteration state rides scoped root frames
+/// exactly as the loop forms' own does. The condition/eval family —
+/// `tryCatch(while(...))`, `withCallingHandlers(while(...))`,
+/// `withRestarts(while(...))`, and `eval(quote(while(...)))` — is likewise
+/// intercepted: their bodies are evaluator recursion, and their handler,
+/// restart, condition, and data-mask state rides the intrinsic heap roots
+/// plus scoped frames rather than an opaque activation. Every other
 /// primitive-driven iteration still evaluates loop bodies while the
 /// primitive's own Rust locals are live and uninspectable, so the veto in
 /// `opaque_primitive_active` holds collection off for the entire extent.
@@ -1024,6 +1028,31 @@ fn call(
                 // iteration.
                 crate::primitive_ids::LAPPLY => {
                     crate::apply::lapply_form(heap, interner, args, caller_env, call_expr)
+                }
+                // The condition forms are evaluator extents rather than
+                // iteration drivers: their first operand is user code, and
+                // the handler/restart registrations already live in the
+                // heap's intrinsic root tables. Interception removes only
+                // the opaque activation around that body evaluation; the
+                // ports preserve the registry lattice byte-for-byte.
+                crate::primitive_ids::TRYCATCH => {
+                    crate::apply::trycatch_form(heap, interner, args, caller_env, call_expr)
+                }
+                crate::primitive_ids::WITH_CALLING_HANDLERS => {
+                    crate::apply::with_calling_handlers_form(heap, interner, args, caller_env, call_expr)
+                }
+                crate::primitive_ids::WITH_RESTARTS => {
+                    crate::apply::with_restarts_form(heap, interner, args, caller_env, call_expr)
+                }
+                // eval's payload is likewise evaluator recursion that the
+                // opaque activation would otherwise veto wholesale, and
+                // substitute shares the same special-form treatment for
+                // its evaluated environment operand.
+                crate::primitive_ids::EVAL_FN => {
+                    crate::apply::eval_form(heap, interner, args, caller_env, call_expr)
+                }
+                crate::primitive_ids::SUBSTITUTE_FN => {
+                    crate::apply::substitute_form(heap, interner, args, caller_env, call_expr)
                 }
                 // Assignment RHS evaluation is the other half of the
                 // idiomatic chain: `x <- lapply(...)` and `x <- while(...)`

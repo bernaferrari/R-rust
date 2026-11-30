@@ -115,6 +115,43 @@ pub fn eval_args_rooted(
     Ok(operands)
 }
 
+/// Lenient positional collection exactly as the registry's
+/// `eval_args_up_to` arranges — up to `max` arguments in call order,
+/// named or not, stopping quietly at a missing actual — with the same
+/// immediate-rooting discipline [`eval_args_rooted`] provides. Eval's
+/// expression operand can be an unreferenced quote result while the
+/// environment operands evaluate behind it, so the operand window must
+/// be rooted one result at a time inside evaluator-transparent forms.
+pub fn eval_args_up_to_rooted(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+    max: usize,
+    frame: &crate::roots::RootFrame,
+) -> Result<Vec<ValueId>, RSignal> {
+    let mut operands = Vec::new();
+    let mut cursor = args;
+    while operands.len() < max {
+        let (car, cdr) = match heap.object(cursor) {
+            Some(RObject::Pairlist { car, cdr, .. }) => (*car, *cdr),
+            _ => break,
+        };
+        if car == ValueId::MISSING {
+            break;
+        }
+        let evaluated = eval(heap, interner, car, caller_env)?;
+        let forced = force_if_promise(heap, interner, evaluated)?;
+        frame.protect(forced);
+        operands.push(forced);
+        if cdr == ValueId::NIL {
+            break;
+        }
+        cursor = cdr;
+    }
+    Ok(operands)
+}
+
 pub fn vector_length(heap: &Heap, value: ValueId) -> Option<usize> {
     match heap.object(value) {
         Some(RObject::Logical(v)) => Some(v.len()),
