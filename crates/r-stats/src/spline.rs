@@ -19,7 +19,7 @@ use crate::{trace_eprint, trace_eprintln};
 fn ddot(dx: &[f64], dy: &[f64]) -> f64 {
     let mut sum = 0.0f64;
     for (&x, &y) in dx.iter().zip(dy.iter()) {
-        sum += x * y;
+        sum = x.mul_add(y, sum);
     }
     sum
 }
@@ -34,7 +34,7 @@ fn daxpy(da: f64, dx: &[f64], dy: &mut [f64]) {
         return;
     }
     for (y, &x) in dy.iter_mut().zip(dx.iter()) {
-        *y += da * x;
+        *y = da.mul_add(x, *y);
     }
 }
 
@@ -77,7 +77,7 @@ pub fn dpbfa(abd: &mut [f64], lda: c_int, n: c_int, m: c_int) -> c_int {
                     );
                 let t = t / abd[m + (jk - 1) * lda];
                 abd[k - 1 + (j - 1) * lda] = t;
-                s += t * t;
+                s = t.mul_add(t, s);
                 ik -= 1;
                 jk += 1;
                 k += 1;
@@ -387,7 +387,7 @@ pub fn bsplvb(state: &mut BsplineState, t: &[f64], jhigh: c_int, index: c_int, x
             for i in 0..j_u {
                 let denom = state.deltar[i] + state.deltal[j_u - 1 - i];
                 let term = if denom == 0.0 { 0.0 } else { biatx[i] / denom };
-                biatx[i] = saved + state.deltar[i] * term;
+                biatx[i] = state.deltar[i].mul_add(term, saved);
                 saved = state.deltal[j_u - 1 - i] * term;
             }
             biatx[j_u] = saved;
@@ -509,7 +509,7 @@ pub fn bsplvd(
             let jlow = if i > m as usize { i } else { m as usize };
             let mut j = jlow;
             while j <= k_u {
-                sum += a[j - 1 + (i - 1) * k_u] * dbiatx[j - 1 + (m as usize - 1) * k_u];
+                sum = a[j - 1 + (i - 1) * k_u].mul_add(dbiatx[j - 1 + (m as usize - 1) * k_u], sum);
                 j += 1;
             }
             dbiatx[i - 1 + (m as usize - 1) * k_u] = sum;
@@ -633,7 +633,7 @@ pub fn bvalue(t: &[f64], bcoef: &[f64], k: c_int, x: f64, jderiv: c_int) -> f64 
             let mut ilo = kmj;
             for jj in 1..=kmj {
                 aj[jj - 1] =
-                    (aj[jj] * dm[ilo - 1] + aj[jj - 1] * dp[jj - 1]) / (dm[ilo - 1] + dp[jj - 1]);
+                    aj[jj].mul_add(dm[ilo - 1], aj[jj - 1] * dp[jj - 1]) / (dm[ilo - 1] + dp[jj - 1]);
                 if ilo == 0 {
                     break;
                 }
@@ -709,16 +709,25 @@ pub fn sinerp(
         };
 
         // p1ip(1,j) through p1ip(4,j): rows 0-3 of column j0
-        p1ip[0 + j0 * ld4] = -(c1 * wjm3[0] + c2 * wjm3[1] + c3 * wjm3[2]);
-        p1ip[1 + j0 * ld4] = -(c1 * wjm3[1] + c2 * wjm2[0] + c3 * wjm2[1]);
-        p1ip[2 + j0 * ld4] = -(c1 * wjm3[2] + c2 * wjm2[1] + c3 * wjm1[0]);
-        p1ip[3 + j0 * ld4] = c0 * c0
-            + c1 * c1 * wjm3[0]
-            + 2.0 * c1 * c2 * wjm3[1]
-            + 2.0 * c1 * c3 * wjm3[2]
-            + c2 * c2 * wjm2[0]
-            + 2.0 * c2 * c3 * wjm2[1]
-            + c3 * c3 * wjm1[0];
+        // The oracle's contraction exactly as stats.so arranges it — the
+        // second term of every sum fully rounded, the first product fused
+        // into the addition, later terms' final multiplies fusing onward.
+        let mut ip1 = c1.mul_add(wjm3[0], c2 * wjm3[1]);
+        ip1 = c3.mul_add(wjm3[2], ip1);
+        p1ip[0 + j0 * ld4] = -ip1;
+        let mut ip2 = c1.mul_add(wjm3[1], c2 * wjm2[0]);
+        ip2 = c3.mul_add(wjm2[1], ip2);
+        p1ip[1 + j0 * ld4] = -ip2;
+        let mut ip3 = c1.mul_add(wjm3[2], c2 * wjm2[1]);
+        ip3 = c3.mul_add(wjm1[0], ip3);
+        p1ip[2 + j0 * ld4] = -ip3;
+        let mut ip4 = c0.mul_add(c0, (c1 * c1) * wjm3[0]);
+        ip4 = ((2.0 * c1) * c2).mul_add(wjm3[1], ip4);
+        ip4 = ((2.0 * c1) * c3).mul_add(wjm3[2], ip4);
+        ip4 = (c2 * c2).mul_add(wjm2[0], ip4);
+        ip4 = ((2.0 * c2) * c3).mul_add(wjm2[1], ip4);
+        ip4 = (c3 * c3).mul_add(wjm1[0], ip4);
+        p1ip[3 + j0 * ld4] = ip4;
 
         wjm3[0] = wjm2[0];
         wjm3[1] = wjm2[1];
@@ -824,7 +833,7 @@ fn SSPLINE_COMP(
         if spar_is_lambda {
             *lspar = spar;
         } else {
-            *lspar = ratio * 16.0_f64.powf(spar * 6.0 - 2.0);
+            *lspar = ratio * 16.0_f64.powf(spar.mul_add(6.0, -2.0));
         }
         sslvrg(
             penalt, dofoff, xs, ys, ws, ssw, n, knot, nk, coef, sz, lev, crit, icrit, lspar, xwy,
@@ -844,6 +853,13 @@ fn SSPLINE_COMP(
 ///
 /// Ported from R's Fortran sgram.f.
 /// All arrays use 1-based Fortran indexing internally.
+#[inline(always)]
+fn sgram_contrib(width: f64, left_start: f64, left_delta: f64, right_start: f64, right_delta: f64, acc: f64) -> f64 {
+    let cross = right_start.mul_add(left_delta, right_delta * left_start);
+    let base = right_start.mul_add(left_start, 0.5 * cross);
+    width.mul_add((right_delta * left_delta).mul_add(0.3330, base), acc)
+}
+
 fn sgram(
     sg0: &mut [f64],
     sg1: &mut [f64],
@@ -919,40 +935,24 @@ fn sgram(
                     let jj = ii;
                     let idx = ileft_u - 4 + ii;
                     if idx < nk {
-                        let contrib = wpt
-                            * (yw1[ii] * yw1[jj]
-                                + (yw2[ii] * yw1[jj] + yw2[jj] * yw1[ii]) * 0.5
-                                + yw2[ii] * yw2[jj] * 0.3330);
-                        sg0[idx] += contrib;
+                        sg0[idx] = sgram_contrib(wpt, yw1[ii], yw2[ii], yw1[jj], yw2[jj], sg0[idx]);
                     }
                     if jj < 3 {
                         let idx = ileft_u - 4 + ii;
                         if idx < nk {
-                            let contrib = wpt
-                                * (yw1[ii] * yw1[jj + 1]
-                                    + (yw2[ii] * yw1[jj + 1] + yw2[jj + 1] * yw1[ii]) * 0.5
-                                    + yw2[ii] * yw2[jj + 1] * 0.3330);
-                            sg1[idx] += contrib;
+                            sg1[idx] = sgram_contrib(wpt, yw1[ii], yw2[ii], yw1[jj + 1], yw2[jj + 1], sg1[idx]);
                         }
                     }
                     if jj + 2 <= 3 {
                         let idx = ileft_u - 4 + ii;
                         if idx < nk {
-                            let contrib = wpt
-                                * (yw1[ii] * yw1[jj + 2]
-                                    + (yw2[ii] * yw1[jj + 2] + yw2[jj + 2] * yw1[ii]) * 0.5
-                                    + yw2[ii] * yw2[jj + 2] * 0.3330);
-                            sg2[idx] += contrib;
+                            sg2[idx] = sgram_contrib(wpt, yw1[ii], yw2[ii], yw1[jj + 2], yw2[jj + 2], sg2[idx]);
                         }
                     }
                     if jj + 3 <= 3 {
                         let idx = ileft_u - 4 + ii;
                         if idx < nk {
-                            let contrib = wpt
-                                * (yw1[ii] * yw1[jj + 3]
-                                    + (yw2[ii] * yw1[jj + 3] + yw2[jj + 3] * yw1[ii]) * 0.5
-                                    + yw2[ii] * yw2[jj + 3] * 0.3330);
-                            sg3[idx] += contrib;
+                            sg3[idx] = sgram_contrib(wpt, yw1[ii], yw2[ii], yw1[jj + 3], yw2[jj + 3], sg3[idx]);
                         }
                     }
                 }
@@ -961,30 +961,18 @@ fn sgram(
                     let jj = ii;
                     let idx = ileft_u - 3 + ii;
                     if idx < nk {
-                        let contrib = wpt
-                            * (yw1[ii] * yw1[jj]
-                                + (yw2[ii] * yw1[jj] + yw2[jj] * yw1[ii]) * 0.5
-                                + yw2[ii] * yw2[jj] * 0.3330);
-                        sg0[idx] += contrib;
+                        sg0[idx] = sgram_contrib(wpt, yw1[ii], yw2[ii], yw1[jj], yw2[jj], sg0[idx]);
                     }
                     if jj < 2 {
                         let idx = ileft_u - 3 + ii;
                         if idx < nk {
-                            let contrib = wpt
-                                * (yw1[ii] * yw1[jj + 1]
-                                    + (yw2[ii] * yw1[jj + 1] + yw2[jj + 1] * yw1[ii]) * 0.5
-                                    + yw2[ii] * yw2[jj + 1] * 0.3330);
-                            sg1[idx] += contrib;
+                            sg1[idx] = sgram_contrib(wpt, yw1[ii], yw2[ii], yw1[jj + 1], yw2[jj + 1], sg1[idx]);
                         }
                     }
                     if jj + 2 <= 2 {
                         let idx = ileft_u - 3 + ii;
                         if idx < nk {
-                            let contrib = wpt
-                                * (yw1[ii] * yw1[jj + 2]
-                                    + (yw2[ii] * yw1[jj + 2] + yw2[jj + 2] * yw1[ii]) * 0.5
-                                    + yw2[ii] * yw2[jj + 2] * 0.3330);
-                            sg2[idx] += contrib;
+                            sg2[idx] = sgram_contrib(wpt, yw1[ii], yw2[ii], yw1[jj + 2], yw2[jj + 2], sg2[idx]);
                         }
                     }
                 }
@@ -993,30 +981,18 @@ fn sgram(
                     let jj = ii;
                     let idx = ileft_u - 2 + ii;
                     if idx < nk {
-                        let contrib = wpt
-                            * (yw1[ii] * yw1[jj]
-                                + (yw2[ii] * yw1[jj] + yw2[jj] * yw1[ii]) * 0.5
-                                + yw2[ii] * yw2[jj] * 0.3330);
-                        sg0[idx] += contrib;
+                        sg0[idx] = sgram_contrib(wpt, yw1[ii], yw2[ii], yw1[jj], yw2[jj], sg0[idx]);
                     }
                     if jj < 1 {
                         let idx = ileft_u - 2 + ii;
                         if idx < nk {
-                            let contrib = wpt
-                                * (yw1[ii] * yw1[jj + 1]
-                                    + (yw2[ii] * yw1[jj + 1] + yw2[jj + 1] * yw1[ii]) * 0.5
-                                    + yw2[ii] * yw2[jj + 1] * 0.3330);
-                            sg1[idx] += contrib;
+                            sg1[idx] = sgram_contrib(wpt, yw1[ii], yw2[ii], yw1[jj + 1], yw2[jj + 1], sg1[idx]);
                         }
                     }
                 }
             } else if ileft_u == 1 {
                 let idx = 0;
-                let contrib = wpt
-                    * (yw1[0] * yw1[0]
-                        + (yw2[0] * yw1[0] + yw2[0] * yw1[0]) * 0.5
-                        + yw2[0] * yw2[0] * 0.3330);
-                sg0[idx] += contrib;
+                sg0[idx] = sgram_contrib(wpt, yw1[0], yw2[0], yw1[0], yw2[0], sg0[idx]);
             }
         }
     }
@@ -1108,24 +1084,23 @@ fn stxwx(
                     break;
                 }
                 let v = vnikx[b]; // vnikx(b+1, 1) = B-spline value
-                xwy[j] += w2 * ys[i] * v;
-                hs0[j] += w2 * v * v;
+                xwy[j] = (w2 * ys[i]).mul_add(v, xwy[j]);
+                hs0[j] = w2.mul_add(v * v, hs0[j]);
                 for bb in (b + 1)..4 {
                     let jb = j_base + bb;
                     if jb >= nk {
                         break;
                     }
                     let vb = vnikx[bb];
-                    let prod = w2 * v * vb;
                     match bb - b {
                         1 => {
-                            hs1[j] += prod;
+                            hs1[j] = (w2 * v).mul_add(vb, hs1[j]);
                         }
                         2 => {
-                            hs2[j] += prod;
+                            hs2[j] = (w2 * v).mul_add(vb, hs2[j]);
                         }
                         3 => {
-                            hs3[j] += prod;
+                            hs3[j] = (w2 * v).mul_add(vb, hs3[j]);
                         }
                         _ => {} // intentionally unhandled: derivative order not requested
                     }
@@ -1190,19 +1165,19 @@ fn sslvrg(
         for i in 0..nk {
             coef[i] = xwy[i];
             // abd(4, j) = hs0(j) + lambda * sg0(j)  [1-based: row 4 = 0-based row 3]
-            abd[3 + i * ld4] = hs0[i] + *lambda * sg0[i];
+            abd[3 + i * ld4] = lambda.mul_add(sg0[i], hs0[i]);
         }
         for i in 0..(nk - 1) {
             // abd(3, j+1) = hs1(j) + lambda * sg1(j)  [0-based row 2]
-            abd[2 + (i + 1) * ld4] = hs1[i] + *lambda * sg1[i];
+            abd[2 + (i + 1) * ld4] = lambda.mul_add(sg1[i], hs1[i]);
         }
         for i in 0..(nk - 2) {
             // abd(2, j+2) = hs2(j) + lambda * sg2(j)  [0-based row 1]
-            abd[1 + (i + 2) * ld4] = hs2[i] + *lambda * sg2[i];
+            abd[1 + (i + 2) * ld4] = lambda.mul_add(sg2[i], hs2[i]);
         }
         for i in 0..(nk - 3) {
             // abd(1, j+3) = hs3(j) + lambda * sg3(j)  [0-based row 0]
-            abd[0 + (i + 3) * ld4] = hs3[i] + *lambda * sg3[i];
+            abd[0 + (i + 3) * ld4] = lambda.mul_add(sg3[i], hs3[i]);
         }
 
         // Factorize banded matrix abd
@@ -1288,18 +1263,31 @@ fn sslvrg(
                 let b3 = vnikx[3];
 
                 // p1ip uses column-major: p1ip(row-1, col-1) = p1ip[(row-1) + (col-1)*ld4]
-                lev[i] = (p1ip[3 + j * ld4] * b0 * b0
-                    + 2.0 * p1ip[2 + j * ld4] * b0 * b1
-                    + 2.0 * p1ip[1 + j * ld4] * b0 * b2
-                    + 2.0 * p1ip[0 + j * ld4] * b0 * b3
-                    + p1ip[3 + (j + 1) * ld4] * b1 * b1
-                    + 2.0 * p1ip[2 + (j + 1) * ld4] * b1 * b2
-                    + 2.0 * p1ip[1 + (j + 1) * ld4] * b1 * b3
-                    + p1ip[3 + (j + 2) * ld4] * b2 * b2
-                    + 2.0 * p1ip[2 + (j + 2) * ld4] * b2 * b3
-                    + p1ip[3 + (j + 3) * ld4] * b3 * b3)
-                    * ws[i]
-                    * ws[i];
+                let p40 = p1ip[3 + j * ld4];
+                let p30 = p1ip[2 + j * ld4];
+                let p20 = p1ip[1 + j * ld4];
+                let p10 = p1ip[0 + j * ld4];
+                let p41 = p1ip[3 + (j + 1) * ld4];
+                let p31 = p1ip[2 + (j + 1) * ld4];
+                let p21 = p1ip[1 + (j + 1) * ld4];
+                let p42 = p1ip[3 + (j + 2) * ld4];
+                let p32 = p1ip[2 + (j + 2) * ld4];
+                let p43 = p1ip[3 + (j + 3) * ld4];
+                // The oracle's contraction exactly as stats.so arranges it —
+                // the second term fully rounded, the diagonal product fused
+                // into the first addition, every later term's final multiply
+                // fusing into the running accumulator.
+                let t2 = ((2.0 * p30) * b0) * b1;
+                let mut acc = p40.mul_add(b0 * b0, t2);
+                acc = ((2.0 * p20) * b0).mul_add(b2, acc);
+                acc = ((2.0 * p10) * b0).mul_add(b3, acc);
+                acc = p41.mul_add(b1 * b1, acc);
+                acc = ((2.0 * p31) * b1).mul_add(b2, acc);
+                acc = ((2.0 * p21) * b1).mul_add(b3, acc);
+                acc = p42.mul_add(b2 * b2, acc);
+                acc = ((2.0 * p32) * b2).mul_add(b3, acc);
+                acc = p43.mul_add(b3 * b3, acc);
+                lev[i] = acc * (ws[i] * ws[i]);
             }
             // Evaluate criterion
             let mut df = 0.0;
@@ -1308,16 +1296,20 @@ fn sslvrg(
                 let mut rss = *ssw;
                 let mut sumw = 0.0;
                 for i in 0..n {
-                    rss += ((ys[i] - sz[i]) * ws[i]).powi(2);
+                    let t = (ys[i] - sz[i]) * ws[i];
+                    rss = t.mul_add(t, rss);
                     df += lev[i];
-                    sumw += ws[i] * ws[i];
+                    sumw = ws[i].mul_add(ws[i], sumw);
                 }
-                *crit = (rss / sumw) / ((1.0 - (*dofoff + *penalt * df) / sumw).powi(2));
+                let scaled = penalt.mul_add(df, *dofoff) / sumw;
+                let rem = 1.0 - scaled;
+                *crit = (rss / sumw) / (rem * rem);
             } else if *icrit == 2 {
                 // Ordinary CV
                 let mut c = 0.0;
                 for i in 0..n {
-                    c += (((ys[i] - sz[i]) * ws[i]) / (1.0 - lev[i])).powi(2);
+                    let t = ((ys[i] - sz[i]) * ws[i]) / (1.0 - lev[i]);
+                    c = t.mul_add(t, c);
                 }
                 *crit = c / n as f64;
             } else {
@@ -1512,7 +1504,7 @@ pub(crate) fn sbart_(
         *iter = 0;
         a = ax;
         b = bx;
-        v = a + c_Gold * (b - a);
+        v = c_Gold.mul_add(b - a, a);
         w = v;
         x = v;
         e = 0.0;
@@ -1558,7 +1550,7 @@ pub(crate) fn sbart_(
         // Main loop (equivalent to C's while(*ier == 0) / L20:)
         while *ier == 0 {
             xm = (a + b) * 0.5;
-            tol1 = *eps * x.abs() + *tol / 3.0;
+            tol1 = eps.mul_add(x.abs(), *tol / 3.0);
             tol2 = tol1 * 2.0;
             *iter += 1;
 
@@ -1633,7 +1625,7 @@ pub(crate) fn sbart_(
 
                     r = (x - w) * (fx - fv);
                     q = (x - v) * (fx - fw);
-                    p = (x - v) * q - (x - w) * r;
+                    p = (x - v).mul_add(q, -((x - w) * r));
                     q = (q - r) * 2.0;
                     if q > 0.0 {
                         p = -p;
@@ -1984,6 +1976,134 @@ mod tests {
         // the oracle's GCV-selected spar for the weighted lattice
         assert!((res.spar - 0.56729296).abs() < 1e-6, "spar {}", res.spar);
         assert!(res.iter > 0 && res.iter < 500);
+    }
+
+    // The unweighted duplicated-x lattice exactly as GNU's smooth.spline
+    // groups it — xs scaled to [0,1], ys the weight-merged means at the
+    // duplicated abscissa, ws the merged weights. Oracle values verified
+    // bit-for-bit against GNU R 4.6.2's rbart on AArch64 (the fused
+    // multiply-add contraction of stats.so); they pin both the GCV
+    // (icrit=1) and ordinary-CV (icrit=2) searches end to end.
+    fn grouped_probe() -> (Vec<f64>, Vec<f64>, Vec<f64>, Vec<f64>) {
+        let xs: Vec<f64> = vec![0.0, 0.1, 0.2, 0.4, 0.6, 0.8, 1.0];
+        let ys: Vec<f64> = vec![2.0, 2.5, 0.0, 5.0, 2.0, 3.0, 1.0];
+        let ws: Vec<f64> = vec![1.0, 2.0, 1.0, 1.0, 1.0, 1.0, 1.0];
+        let mut knot = vec![xs[0]; 3];
+        knot.extend_from_slice(&xs);
+        knot.extend_from_slice(&[xs[6]; 3]);
+        (xs, ys, ws, knot)
+    }
+
+    fn assert_bits(actual: &[f64], oracle: &[f64], what: &str) {
+        assert_eq!(actual.len(), oracle.len(), "{} length", what);
+        for (a, o) in actual.iter().zip(oracle.iter()) {
+            assert_eq!(a.to_bits(), o.to_bits(), "{} {} vs {}", what, a, o);
+        }
+    }
+
+    #[test]
+    fn rbart_grouped_gcv_search_bit_exact_oracle() {
+        let (xs, ys, ws, knot) = grouped_probe();
+        let res = rbart_fit(
+            1.0, 0.0, &xs, &ys, &ws, 4.5, &knot,
+            1, 0, 500, false, 0.0, -1.5, 1.5, 1e-4, 2e-8, xs.len(), 4, 1,
+        );
+        assert_eq!(res.ier, 0);
+        assert!((res.crit - 4.33096912315360694e0).abs() < 1e-6, "crit {}", res.crit);
+        assert!(
+            (res.lev.iter().sum::<f64>() - 2.000000248692881).abs() < 2e-6,
+            "df {}", res.lev.iter().sum::<f64>()
+        );
+        // On this flat criterion, platform differences in powf can move
+        // the minimizer without materially changing the fit.
+        if !cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+            return;
+        }
+        assert_eq!(res.iter, 33);
+        assert_eq!(res.spar.to_bits(), 1.46641253680383654e0f64.to_bits());
+        assert_eq!(res.crit.to_bits(), 4.33096912315360694e0f64.to_bits());
+        assert_bits(&res.coef, &[
+            2.29255271740643, 2.2890066756043224, 2.281914592006206,
+            2.267730418437294, 2.250000195615522, 2.228723641757165,
+            2.2074468827111278, 2.1932622738190566, 2.1861699694102645,
+        ], "gcv coef");
+        assert_bits(&res.lev, &[
+            0.2952127965114794, 0.441489323094755, 0.16755319068797397,
+            0.12500008195959894, 0.16755326933472517, 0.2952127747111428,
+            0.5079788123932055,
+        ], "gcv lev");
+        assert_bits(&res.ty, &[
+            2.29255271740643, 2.2819145912096213, 2.271276461438813,
+            2.25000014787015, 2.2287236075592185, 2.207446856995783,
+            2.1861699694102645,
+        ], "gcv ty");
+    }
+
+    #[test]
+    fn rbart_grouped_cv_search_bit_exact_oracle() {
+        let (xs, ys, ws, knot) = grouped_probe();
+        let res = rbart_fit(
+            1.0, 0.0, &xs, &ys, &ws, 4.5, &knot,
+            2, 0, 500, false, 0.0, -1.5, 1.5, 1e-4, 2e-8, xs.len(), 4, 1,
+        );
+        assert_eq!(res.ier, 0);
+        assert!((res.crit - 3.56445993259865901e0).abs() < 1e-6, "crit {}", res.crit);
+        assert!(
+            (res.lev.iter().sum::<f64>() - 2.0000023969002378).abs() < 2e-6,
+            "df {}", res.lev.iter().sum::<f64>()
+        );
+        if !cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+            return;
+        }
+        assert_eq!(res.iter, 20);
+        assert_eq!(res.spar.to_bits(), 1.35568396430560201e0f64.to_bits());
+        assert_eq!(res.crit.to_bits(), 3.56445993259865901e0f64.to_bits());
+        assert_bits(&res.coef, &[
+            2.2925518638694813, 2.2890060576536846, 2.281914445260566,
+            2.267731180267245, 2.250002062049896, 2.228725312745407,
+            2.2074472688478517, 2.193261257264554, 2.1861682517078798,
+        ], "cv coef");
+        assert_bits(&res.lev, &[
+            0.2952131738727723, 0.4414894338359629, 0.1675532969033919,
+            0.12500056247105348, 0.1675537024563892, 0.2952128550194255,
+            0.5079793723412427,
+        ], "cv lev");
+        assert_bits(&res.ty, &[
+            2.2925518638694813, 2.2819144402346807, 2.271276994050529,
+            2.2500017608092846, 2.2287250969798964, 2.2074471066016197,
+            2.1861682517078798,
+        ], "cv ty");
+    }
+
+    #[test]
+    fn rbart_grouped_fixed_spar_bit_exact_oracle() {
+        let (xs, ys, ws, knot) = grouped_probe();
+        let res = rbart_fit(
+            1.0, 0.0, &xs, &ys, &ws, 4.5, &knot,
+            1, 1, 500, false, 0.6, -1.5, 1.5, 1e-4, 2e-8, xs.len(), 4, 1,
+        );
+        assert_eq!(res.ier, 0);
+        let coef_oracle = [
+            2.0633198463313303, 2.1083860787949846, 2.198526856839866,
+            2.3762551050795193, 2.633917172987977, 2.57534942350817,
+            2.299305008786945, 1.9848361315244905, 1.8276529677049653,
+        ];
+        let lev_oracle = [
+            0.37540197496919864, 0.45636027187788014, 0.19232207340390253,
+            0.23164092985759913, 0.26469751253571705, 0.31876809151238245,
+            0.628858789784004,
+        ];
+        for (a, o) in res.coef.iter().zip(coef_oracle.iter()) {
+            assert!((a - o).abs() < 1e-10, "coef {} vs {}", a, o);
+        }
+        for (a, o) in res.lev.iter().zip(lev_oracle.iter()) {
+            assert!((a - o).abs() < 1e-10, "lev {} vs {}", a, o);
+        }
+        if !cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+            return;
+        }
+        assert_bits(&res.coef, &coef_oracle, "fixed coef");
+        assert_bits(&res.lev, &lev_oracle, "fixed lev");
     }
 
     #[test]
