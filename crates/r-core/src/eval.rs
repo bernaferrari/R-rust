@@ -473,17 +473,21 @@ fn protect_eval_result_payload(frame: &crate::roots::RootFrame, outcome: &EvalRe
 /// frame below, the for-loop element frame, the heap's intrinsic runtime
 /// edges, and the host retained table.
 ///
-/// Loops under a primitive's dynamic extent are NOT covered: `x <- while(...)`
-/// (assignment RHS), `tryCatch(while(...))`, `eval(quote(while(...)))`,
-/// `lapply(…, function(.) while(...))` and every other primitive-driven
-/// iteration evaluates loop bodies while the primitive's own Rust locals
-/// are live and uninspectable, so the veto in `opaque_primitive_active`
-/// holds collection off for the entire extent. Pressure is latched rather
-/// than dropped: the round runs at the first transparent boundary after
-/// the extent unwinds, or at the statement boundary exactly as before.
-/// Widening coverage into those extents is follow-up work — it requires
-/// primitive-by-primitive rooting discipline, not more evaluator machinery.
-fn maybe_collect_at_iteration_boundary(heap: &mut Heap, outcome: &EvalResult) {
+/// Loops under a primitive's dynamic extent are NOT covered unless the
+/// primitive itself is one of the evaluator-transparent forms: `x <- while(...)`
+/// (assignment RHS) and `lapply(…, function(.) while(...))` now evaluate
+/// through the transparent ports in `crate::apply`, whose iteration state
+/// rides scoped root frames exactly as the loop forms' own does.
+/// `tryCatch(while(...))`, `eval(quote(while(...)))` and every other
+/// primitive-driven iteration still evaluates loop bodies while the
+/// primitive's own Rust locals are live and uninspectable, so the veto in
+/// `opaque_primitive_active` holds collection off for the entire extent.
+/// Pressure is latched rather than dropped: the round runs at the first
+/// transparent boundary after the extent unwinds, or at the statement
+/// boundary exactly as before. Widening coverage into those extents is
+/// follow-up work — it requires primitive-by-primitive rooting discipline,
+/// not more evaluator machinery.
+pub(crate) fn maybe_collect_at_iteration_boundary(heap: &mut Heap, outcome: &EvalResult) {
     if heap.opaque_primitive_active() || !(heap.gc_pressure() || heap.gc_requested) {
         return;
     }
@@ -943,6 +947,36 @@ fn call(
                 crate::primitive_ids::WHILE => while_form(heap, interner, args, caller_env),
                 crate::primitive_ids::REPEAT => repeat_form(heap, interner, args, caller_env),
                 crate::primitive_ids::FOR => for_form(heap, interner, args, caller_env),
+                // The idiomatic iteration primitive joins the transparent
+                // forms: lapply's per-element applications re-enter the
+                // evaluator exactly as closure invocations do, and the
+                // port in crate::apply roots its accumulated results, its
+                // input, and its extraction state across every safepoint
+                // the element bodies can reach — the same treatment the
+                // control forms received, extended to primitive-driven
+                // iteration.
+                crate::primitive_ids::LAPPLY => {
+                    crate::apply::lapply_form(heap, interner, args, caller_env, call_expr)
+                }
+                // Assignment RHS evaluation is the other half of the
+                // idiomatic chain: `x <- lapply(...)` and `x <- while(...)`
+                // only stay transparent end-to-end when the assignment
+                // itself is not an opaque extent. Simple-symbol targets
+                // carry no evaluator-invisible state across the RHS
+                // evaluation beyond what the scoped frame can root, so
+                // they intercept here; replacement targets (`x[i] <- v`)
+                // and quoted-string targets keep the conservative opaque
+                // dispatch exactly as before.
+                crate::primitive_ids::ASSIGN
+                    if crate::apply::transparent_assign_target(heap, args) =>
+                {
+                    crate::apply::assign_form(heap, interner, args, caller_env, false)
+                }
+                crate::primitive_ids::SUPERASSIGN
+                    if crate::apply::transparent_assign_target(heap, args) =>
+                {
+                    crate::apply::assign_form(heap, interner, args, caller_env, true)
+                }
                 _ => {
                     // The actual call rides the heap for the dispatch exactly as
                     // GNU's Rf_printcall discipline — mathlib warning attribution

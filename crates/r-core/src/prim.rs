@@ -68,6 +68,53 @@ pub fn eval_args(
     Ok(operands)
 }
 
+/// Evaluate and force the leading `expected` arguments exactly as
+/// [`eval_args`] arranges, rooting each operand into the frame the moment
+/// it is produced. The plain helper accumulates operands in a Rust vector
+/// across successive argument evaluations; inside an opaque primitive
+/// extent that is correct because the veto holds collection off entirely,
+/// but evaluator-transparent forms collect mid-extent — while the second
+/// argument's expression evaluates, the first operand would otherwise sit
+/// in the Rust vector alone, uninspectable to the tracer exactly as the
+/// veto documentation warns. The evaluation lattice itself is identical,
+/// frame protection aside.
+pub fn eval_args_rooted(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+    expected: usize,
+    frame: &crate::roots::RootFrame,
+) -> Result<Vec<ValueId>, RSignal> {
+    let mut operands = Vec::new();
+    let mut cursor = args;
+    while operands.len() < expected {
+        let (car, cdr) = match heap.object(cursor) {
+            Some(RObject::Pairlist { car, cdr, .. }) => (*car, *cdr),
+            _ => break,
+        };
+        if car == ValueId::MISSING {
+            return Err(EvalError::Condition(format!(
+                "argument {} is empty",
+                operands.len() + 1
+            ))
+            .into());
+        }
+        let evaluated = eval(heap, interner, car, caller_env)?;
+        let forced = force_if_promise(heap, interner, evaluated)?;
+        frame.protect(forced);
+        operands.push(forced);
+        if cdr == ValueId::NIL {
+            break;
+        }
+        cursor = cdr;
+    }
+    if operands.len() != expected {
+        return Err(EvalError::UnsupportedForm("wrong argument count").into());
+    }
+    Ok(operands)
+}
+
 pub fn vector_length(heap: &Heap, value: ValueId) -> Option<usize> {
     match heap.object(value) {
         Some(RObject::Logical(v)) => Some(v.len()),

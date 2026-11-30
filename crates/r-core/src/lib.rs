@@ -9,6 +9,7 @@
 //! (docs/pure-rust-foundation-plan.md section 2.1) — the first extraction
 //! of the rmath monolith split (rport-c2v5f.15).
 
+pub mod apply;
 pub mod attrib;
 pub mod civil;
 pub mod env;
