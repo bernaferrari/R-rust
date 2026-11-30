@@ -14803,95 +14803,130 @@ pub fn paste_primitive(
     caller_env: ValueId,
     default_sep: &str,
 ) -> EvalResult {
-    // Walk the pairlist manually: tags decide the argument's role.
-    let mut operands = Vec::new();
-    let mut sep = default_sep.to_string();
-    let mut collapse: Option<String> = None;
-    let mut cursor = args;
-    while let Some((car, cdr, tag)) = pairlist_parts(heap, cursor) {
-        let tag_name = match heap.object(tag) {
-            Some(RObject::Symbol { name, .. }) => Some(interner.symbol_name(*name).to_string()),
-            _ => None,
+    // GNU's internal contract is list-first:
+    //   paste(list(...), sep, collapse, recycle0)
+    //   paste0(list(...), collapse, recycle0)
+    // The closure layer owns dots collection and defaults. This arm therefore
+    // never interprets argument tags as vector operands; every operand is
+    // positional exactly as do_paste arranges.
+    let use_sep = default_sep == " ";
+    let operands = eval_args(heap, interner, args, caller_env, if use_sep { 4 } else { 3 })?;
+    let items: Vec<ValueId> = match heap.object(operands[0]) {
+        Some(RObject::List(items)) => items.clone(),
+        _ => return Err(EvalError::Condition("invalid first argument".to_string()).into()),
+    };
+    let mut sep = String::new();
+    let collapse_index;
+    let recycle_index;
+    if use_sep {
+        let sep_value = operands[1];
+        let valid = matches!(heap.object(sep_value), Some(RObject::String(vals)) if !vals.is_empty());
+        if !valid {
+            return Err(EvalError::Condition("invalid separator".to_string()).into());
+        }
+        sep = match heap.object(sep_value) {
+            Some(RObject::String(vals)) => {
+                let text = interner.string_text(vals[0]);
+                if text == "\0NA" {
+                    return Err(EvalError::Condition("invalid separator".to_string()).into());
+                }
+                text.to_string()
+            }
+            _ => unreachable!(),
         };
-        let evaluated = eval(heap, interner, car, caller_env)?;
-        let forced = force_if_promise(heap, interner, evaluated)?;
-        match tag_name.as_deref() {
-            Some("sep") => {
-                let strings = strings_of_value(heap, interner, forced).map_err(RSignal::from)?;
-                if let Some(first) = strings.first() {
-                    sep = interner.string_text(*first).to_string();
-                }
-            }
-            Some("collapse") => {
-                let strings = strings_of_value(heap, interner, forced).map_err(RSignal::from)?;
-                if let Some(first) = strings.first() {
-                    collapse = Some(interner.string_text(*first).to_string());
-                }
-            }
-            _ => operands.push(forced),
-        }
-        if cdr == ValueId::NIL {
-            break;
-        }
-        cursor = cdr;
+        collapse_index = 2;
+        recycle_index = 3;
+    } else {
+        collapse_index = 1;
+        recycle_index = 2;
     }
-    if operands.is_empty() {
-        // GNU's empty-call matrix: no vector operands yields character(0)
-        // unless collapse is present, in which case the collapsed empty
-        // vector is a single empty string exactly.
+    let collapse_value = operands[collapse_index];
+    let collapse: Option<String> = if collapse_value == ValueId::NIL || matches!(heap.object(collapse_value), Some(RObject::Nil)) {
+        None
+    } else {
+        let valid = matches!(heap.object(collapse_value), Some(RObject::String(vals)) if !vals.is_empty());
+        if !valid {
+            return Err(EvalError::Condition("invalid 'collapse' argument".to_string()).into());
+        }
+        match heap.object(collapse_value) {
+            Some(RObject::String(vals)) => {
+                let text = interner.string_text(vals[0]);
+                if text == "\0NA" {
+                    return Err(EvalError::Condition("invalid 'collapse' argument".to_string()).into());
+                }
+                Some(text.to_string())
+            }
+            _ => unreachable!(),
+        }
+    };
+    let recycle0 = gnu_boolean_scalar(heap, interner, operands[recycle_index]).map_err(RSignal::from)?;
+    let empty_result = |heap: &mut Heap, interner: &mut SymbolInterner, collapse: &Option<String>| -> EvalResult {
         if collapse.is_some() {
             let empty = interner.intern_string("");
-            return Ok(heap.alloc(RObject::String(vec![empty])));
-        }
-        return Ok(heap.alloc(RObject::String(Vec::new())));
-    }
-    // Coerce and recycle elementwise — NULL operands contribute empty
-    // columns exactly as GNU's paste(NULL) yields character(0).
-    let mut columns = Vec::new();
-    for operand in operands {
-        if operand == ValueId::NIL || matches!(heap.object(operand), Some(RObject::Nil)) {
-            columns.push(Vec::new());
+            Ok(heap.alloc(RObject::String(vec![empty])))
         } else {
-            columns.push(strings_of_value(heap, interner, operand).map_err(RSignal::from)?);
+            Ok(heap.alloc(RObject::String(Vec::new())))
         }
+    };
+    if items.is_empty() {
+        return empty_result(heap, interner, &collapse);
     }
-    // GNU paste coercion renders NA_character_ as the text "NA" — the
-    // conversion lives here, not in shared string coercion, so nchar and
-    // friends still see genuine missingness.
-    for column in columns.iter_mut() {
+
+    // Coerce every column before measuring exactly as GNU. Object inputs
+    // first offer as.character dispatch; unclassed inputs use the ordinary
+    // character coercion lattice. Symbols contribute their print names.
+    let mut columns: Vec<Vec<r_core::intern::InternedStr>> = Vec::new();
+    let mut has_zero_len = false;
+    let mut maxlen = 0usize;
+    for item in items {
+        let classed = get_attrib(heap, interner, item, "class").is_some();
+        let mut coerced_value = item;
+        if classed && !matches!(heap.object(item), Some(RObject::String(_)))
+            && let Some(dispatched) = coerce_s3_method(heap, interner, "as.character", item, caller_env)
+        {
+            coerced_value = dispatched;
+        }
+        let mut column = if matches!(heap.object(coerced_value), Some(RObject::Symbol { .. })) {
+            let text = r_core::print::deparse(heap, interner, coerced_value);
+            vec![interner.intern_string(&text)]
+        } else {
+            strings_of_value(heap, interner, coerced_value).map_err(RSignal::from)?
+        };
+        // paste deliberately renders NA_STRING as the two letters rather
+        // than propagating missingness exactly as do_paste documents.
         for element in column.iter_mut() {
             if interner.string_text(*element) == "\0NA" {
                 *element = interner.intern_string("NA");
             }
         }
-    }
-    let width = columns.iter().map(Vec::len).max().unwrap_or(0);
-    if width == 0 {
-        // Every operand zero-length: the result is character(0), or a
-        // single empty string when collapse joins the empty output.
-        if collapse.is_some() {
-            let empty = interner.intern_string("");
-            return Ok(heap.alloc(RObject::String(vec![empty])));
-        }
-        return Ok(heap.alloc(RObject::String(Vec::new())));
-    }
-    // GNU treats zero-length operands in mixed company as a single empty
-    // string recycling across the result width exactly.
-    let empty_text = interner.intern_string("");
-    for column in columns.iter_mut() {
         if column.is_empty() {
-            column.push(empty_text);
+            has_zero_len = true;
         }
+        maxlen = maxlen.max(column.len());
+        columns.push(column);
     }
-    // GNU paste recycles silently even when lengths are not multiples —
-    // unlike arithmetic, no warning or error attaches.
-    let mut out = Vec::new();
-    for i in 0..width {
-        let mut pieces = Vec::new();
-        for column in &columns {
-            pieces.push(interner.string_text(column[i % column.len()]).to_string());
+    if recycle0 && has_zero_len {
+        return empty_result(heap, interner, &collapse);
+    }
+    if maxlen == 0 {
+        return empty_result(heap, interner, &collapse);
+    }
+
+    // GNU recycles nonzero columns silently. A zero-length column contributes
+    // no characters, but the separator positions between columns remain —
+    // paste(1:3, character(0)) therefore ends each element with sep.
+    let mut out = Vec::with_capacity(maxlen);
+    for i in 0..maxlen {
+        let mut text = String::new();
+        for (j, column) in columns.iter().enumerate() {
+            if !column.is_empty() {
+                text.push_str(interner.string_text(column[i % column.len()]));
+            }
+            if use_sep && j + 1 != columns.len() {
+                text.push_str(&sep);
+            }
         }
-        out.push(interner.intern_string(&pieces.join(&sep)));
+        out.push(interner.intern_string(&text));
     }
     if let Some(collapse_sep) = collapse {
         let joined = out

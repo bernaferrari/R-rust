@@ -132,3 +132,9 @@ nchar <- function(x, type = "chars", allowNA = FALSE, keepNA = NA)
 
 ## GNU verbatim from src/library/base/R/New-Internal.R.
 sprintf <- function(fmt, ...) .Internal(sprintf(fmt, ...))
+
+## GNU verbatim from src/library/base/R/paste.R.
+paste <- function (..., sep = " ", collapse = NULL, recycle0=FALSE)
+    .Internal(paste(list(...), sep, collapse, recycle0))
+paste0 <- function(..., collapse = NULL, recycle0=FALSE)
+    .Internal(paste0(list(...), collapse, recycle0))
