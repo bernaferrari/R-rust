@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Select the actual rmath library reported by one successful Cargo build."""
+"""Select the actual r_runtime library reported by one successful Cargo build."""
 import json
 from pathlib import Path
 import sys
 
 
-def select_artifact(lines, crate="rmath", *, shared=False):
+def select_artifact(lines, crate="r_runtime", *, shared=False):
     artifacts = set()
     finished = []
     for number, line in enumerate(lines, 1):
@@ -55,7 +55,7 @@ def select_artifact(lines, crate="rmath", *, shared=False):
 def main():
     try:
         with open(sys.argv[1], encoding="utf-8") as stream:
-            artifact = select_artifact(stream, sys.argv[2] if len(sys.argv) > 2 else "rmath",
+            artifact = select_artifact(stream, sys.argv[2] if len(sys.argv) > 2 else "r_runtime",
                                        shared="--shared" in sys.argv[3:])
     except (OSError, ValueError, IndexError) as error:
         print(f"Conformance Cargo artifact selection failed: {error}", file=sys.stderr)

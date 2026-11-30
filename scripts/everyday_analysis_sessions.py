@@ -43,11 +43,14 @@ build_args=(--locked)
 if [[ "$3" == renderplot ]]; then
     build_args+=(--features renderplot-device)
 fi
-rlib="$(conformance_build_rmath "${build_args[@]}")"
-cp -f "$rlib" "$2/librmath.rlib"
+# The Cargo JSON receipt stays beside the runner as build evidence; artifact
+# selection admits only the exact r_runtime library that receipt reports.
+conformance_cargo build -p r-runtime "${build_args[@]}" --message-format=json >"$2/cargo-build.json"
+rlib="$(python3 "$ROOT_DIR/scripts/conformance_cargo_artifact.py" "$2/cargo-build.json" r_runtime)"
+cp -f "$rlib" "$2/libr_runtime.rlib"
 rustc --edition=2024 "$ROOT_DIR/tests/conformance/src/main.rs" \
     -L dependency="$(conformance_dependency_dir)" \
-    --extern rmath="$2/librmath.rlib" -o "$2/native-r"
+    --extern r_runtime="$2/libr_runtime.rlib" -o "$2/native-r"
 '''
     subprocess.run(['bash', '-c', script, 'build-native-runner', ROOT, directory,
                     'renderplot' if renderplot else 'base'], cwd=ROOT, env=env, check=True)

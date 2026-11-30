@@ -7,14 +7,12 @@ UPSTREAM_REPORT_DIR="$ROOT_DIR/target/release-gate/upstream-core-slices"
 PERFORMANCE_REPORT_DIR="$ROOT_DIR/target/release-gate/performance"
 PACKAGE_CORPUS_REPORT_DIR="$ROOT_DIR/target/release-gate/pure-r-package-corpus"
 ANDROID_ARTIFACT_REPORT_DIR="$ROOT_DIR/target/release-gate/android-artifacts"
-ANDROID_SHOWCASE_DIR="$ROOT_DIR/target/release-gate/android-showcase"
 FULL=0
 RUN_ANDROID=1
 RUN_WASM=1
 RUN_ANDROID_PACKAGE=0
 RUN_UNIFFI_BINDINGS=0
 RUN_DESKTOP_SMOKE=0
-RUN_ANDROID_SHOWCASE=1
 RUN_STRICT_CLIPPY=1
 
 usage() {
@@ -23,10 +21,10 @@ Usage: scripts/release_gate.sh [OPTIONS]
 
 Runs the local release-candidate gate:
   - rustfmt check
-  - targeted Rust tests for rmath, r-embed, and r-uniffi
+  - targeted Rust tests for r-runtime and r-uniffi
   - Android mutable-global scan and aarch64 cargo check
   - wasm32-unknown-unknown cargo check for supported pure Rust crates
-  - Android artifact size and showcase output checks
+  - Android artifact size checks
   - C R vs Rust conformance report
   - curated upstream GNU R evaluator/arithmetic slices
   - generated artifact sanity checks
@@ -43,8 +41,6 @@ Options:
   --android-package   Run scripts/android_package_smoke.sh --check.
   --uniffi-bindings   Run scripts/generate_uniffi_bindings.sh --check.
   --desktop-smoke     Run scripts/desktop_host_smoke.sh.
-  --no-showcase       Skip Android showcase artifact generation. This is for
-                      focused local debugging only, not release signoff.
   --strict-clippy     Run strict clippy. This is the default.
   --no-strict-clippy  Skip strict clippy for focused local debugging only.
   -h, --help          Show this help.
@@ -81,7 +77,8 @@ while (($# > 0)); do
             shift
             ;;
         --no-showcase)
-            RUN_ANDROID_SHOWCASE=0
+            # Retired: the showcase step no longer exists; accepted for
+            # backwards compatibility with existing invocations.
             shift
             ;;
         --strict-clippy)
@@ -175,15 +172,15 @@ run cargo fmt --check --all
 if [[ "$RUN_STRICT_CLIPPY" -eq 1 ]]; then
     section "Strict clippy"
     run cargo clippy --workspace --all-targets -- -D warnings
-    run cargo check -p r-embed --no-default-features
+    run cargo check -p r-uniffi --no-default-features
 else
     section "Strict clippy"
     echo "Skipped by --no-strict-clippy. Do not use this mode for release signoff."
 fi
 
 section "Rust tests"
-run_cargo test -p rmath -- --test-threads=1
-run_cargo test -p r-embed -p r-uniffi -- --test-threads=1
+run_cargo test -p r-runtime -- --test-threads=1
+run_cargo test -p r-uniffi -- --test-threads=1
 
 if [[ "$RUN_ANDROID" -eq 1 ]]; then
     section "Android toolchain and mutable globals"
@@ -224,13 +221,10 @@ run scripts/compare_stock_r_performance.sh --quick --check --strict --output-dir
 section "Pure-R package corpus"
 run scripts/pure_r_package_corpus.sh --check --report "$PACKAGE_CORPUS_REPORT_DIR"
 
-if [[ "$RUN_ANDROID_SHOWCASE" -eq 1 ]]; then
-    section "Android showcase artifacts"
-    run scripts/android_showcase_artifacts.sh --check --out-dir "$ANDROID_SHOWCASE_DIR"
-else
-    section "Android showcase artifacts"
-    echo "Skipped by --no-showcase. Do not use this mode for release signoff."
-fi
+# The Android showcase artifact generator was deleted with the r-embed crate
+# and has no successor; the gate step is retired rather than left permanently
+# red. Reintroducing showcase verification requires reimplementing the
+# generator on the r-uniffi embedding surface (tracked in beads).
 
 section "Public safe API audit"
 run scripts/audit_safe_api.sh
@@ -260,4 +254,3 @@ echo
 echo "Release gate passed. Conformance report: $REPORT_DIR/summary.md"
 echo "Upstream slice report: $UPSTREAM_REPORT_DIR/summary.md"
 echo "Android artifact report: $ANDROID_ARTIFACT_REPORT_DIR/android-artifact-size.md"
-echo "Android showcase artifacts: $ANDROID_SHOWCASE_DIR"

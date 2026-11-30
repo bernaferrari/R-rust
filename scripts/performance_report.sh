@@ -12,11 +12,12 @@ usage() {
     cat <<'USAGE'
 Usage: scripts/performance_report.sh [OPTIONS]
 
-Runs representative embedding performance probes and writes Markdown/JSON
-artifacts under target/performance.
+Runs runtime performance measurements (stock GNU R comparison, Android
+artifact size) and writes Markdown/JSON artifacts under target/performance.
 
 Options:
-  --iterations N        Iterations for steady-state probes, default 100.
+  --iterations N        Iterations per runtime and case in the stock GNU R
+                        comparison, default 100.
   --quick               Use 10 iterations for a fast local regression check.
   --output-dir DIR      Write report artifacts to DIR.
   --check               Enforce loose thresholds for obvious regressions.
@@ -67,13 +68,11 @@ done
 cd "$ROOT_DIR"
 mkdir -p "$OUTPUT_DIR"
 
-probe_args=(--iterations "$ITERATIONS" --output-dir "$OUTPUT_DIR")
-if [[ "$CHECK" -eq 1 ]]; then
-    probe_args+=(--check)
-fi
-
-env RUSTFLAGS="${RUSTFLAGS:-}" cargo run -p r-embed --example performance_probe --release -- "${probe_args[@]}"
-
+# The embedding performance probe step is removed: its only implementation
+# was the r-embed crate's performance_probe example, and both the crate and
+# the example were deleted when r-embed merged into r-runtime. No successor
+# probe exists in the tree. If one is reimplemented, restore the probe step
+# here and the performance-summary artifact listing below.
 if [[ "$RUN_STOCK_R" -eq 1 ]]; then
     stock_args=(--iterations "$ITERATIONS" --output-dir "$OUTPUT_DIR/stock-r")
     if [[ "$CHECK" -eq 1 ]]; then
@@ -92,8 +91,6 @@ fi
 
 echo
 echo "Performance report artifacts:"
-echo "  $OUTPUT_DIR/performance-summary.md"
-echo "  $OUTPUT_DIR/performance-summary.json"
 if [[ "$RUN_ANDROID_SIZE" -eq 1 ]]; then
     echo "  $OUTPUT_DIR/android-artifact-size.md"
     echo "  $OUTPUT_DIR/android-artifact-size.json"

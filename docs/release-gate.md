@@ -14,7 +14,7 @@ local release gate requires the same marked runtime. Floating `release` and
 `.github/workflows/nightly.yml` adds the deeper sweeps: Miri over the sexp
 safe-layer test subset and a GC-torture differential stress run against the
 same exact oracle. Everything
-else below — Android checks, packaging, showcase artifacts, and the safe API
+else below — Android checks, packaging, and the safe API
 audit — remains the local release-gate bar.
 
 
@@ -69,7 +69,6 @@ Do not use `--no-wasm` for release signoff. The default gate includes the
 | Conformance parity | yes | yes | `scripts/conformance_parity.sh --check --report target/release-gate/conformance` |
 | Pinned upstream GNU R inventory and slices | yes | yes | `scripts/upstream_core_slices.sh --strict --report target/release-gate/upstream-core-slices` |
 | Artifact sanity | yes | yes | JSON/Markdown conformance report validation |
-| Android showcase artifacts | yes | yes | `scripts/android_showcase_artifacts.sh --check` |
 | Public safe API audit | yes | yes | `scripts/audit_safe_api.sh` |
 | Upstream port map | yes | yes | `scripts/check_upstream_port_map.sh` |
 | Git whitespace | yes | yes | `git diff --check` |
@@ -108,9 +107,6 @@ The gate writes conformance reports to:
 - `target/release-gate/upstream-core-slices/upstream-inventory.md`
 - `target/release-gate/android-artifacts/android-artifact-size.json`
 - `target/release-gate/android-artifacts/android-artifact-size.md`
-- `target/release-gate/android-showcase/showcase-transcript.txt`
-- `target/release-gate/android-showcase/line-plot.png`
-- `target/release-gate/android-showcase/point-plot.png`
 
 The JSON report is checked for nonzero total cases and zero failing or
 unexpected-passing cases. The Markdown report is the human-readable release
@@ -123,11 +119,6 @@ The upstream source map is checked from:
 See `docs/upstream-port-map.md` for sync-mode definitions and the comparison
 workflow.
 
-The Android showcase script can also be run directly:
-
-```bash
-scripts/android_showcase_artifacts.sh --check
-```
 
 The Android shared library size gate can also be run directly:
 
