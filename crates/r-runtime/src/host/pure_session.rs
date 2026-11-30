@@ -16,7 +16,7 @@ use super::value_snapshot::snapshot_value;
 use super::values::RResult;
 use super::values::RValue;
 
-/// A host session whose evaluation runs entirely on the new-world heap —
+// A host session whose evaluation runs entirely on the new-world heap —
 /// no SEXP, no slab allocator, no panic-based control flow.
 /// Admission check over the owned snapshot — the facade's cost model
 /// exactly: per-element formatting overhead, depth-capped, occurrences
@@ -58,7 +58,7 @@ fn admit_rvalue(value: &RValue, limit: usize) -> Result<(), String> {
     Ok(())
 }
 
-/// The arena occupancy snapshot exactly as the facade's ArenaStats —
+// The arena occupancy snapshot exactly as the facade's ArenaStats —
 /// the two measures every embedder budget reads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PureArenaStats {
@@ -66,7 +66,7 @@ pub struct PureArenaStats {
     pub retained_bytes: u64,
 }
 
-/// The runtime identity exactly as the facade's RuntimeInfo.
+// The runtime identity exactly as the facade's RuntimeInfo.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PureRuntimeInfo {
     pub is_active: bool,
@@ -74,7 +74,7 @@ pub struct PureRuntimeInfo {
     pub temp_dir: String,
 }
 
-/// The configured resource ceilings exactly as the facade's
+// The configured resource ceilings exactly as the facade's
 /// ResourceLimits — unset ceilings read as None, unbounded.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PureResourceLimits {
@@ -92,7 +92,7 @@ pub struct PureSession {
     max_execution_time_ms: u64,
 }
 
-/// Opaque, copyable identity for a privately retained pure-world value.
+// Opaque, copyable identity for a privately retained pure-world value.
 ///
 /// The token bits encode the root table's generational slot exactly as
 /// the facade's RetainedValueId encodes its namespace/slot/generation —
@@ -455,11 +455,11 @@ impl PureSession {
         }
     }
 
-    /// Render ordinary R evaluation into owned PNG bytes — the facade's
-    /// `render_with_dimensions` contract exactly: evaluation errors
-    /// propagate, and a plot-less evaluation still renders — the device
-    /// finish hands back the blank canvas exactly as the facade's
-    /// renderer does, since blank is what R drew.
+    // Render ordinary R evaluation into owned PNG bytes — the facade's
+    // `render_with_dimensions` contract exactly: evaluation errors
+    // propagate, and a plot-less evaluation still renders — the device
+    // finish hands back the blank canvas exactly as the facade's
+    // renderer does, since blank is what R drew.
     #[cfg(feature = "renderplot-device")]
     pub fn render_with_dimensions(
         &mut self,
@@ -895,7 +895,7 @@ impl PureSession {
 // base-package inventory GNU R installs, minus the internal compiler
 // assets that never surface as a user package.
 
-/// Read one field of a Debian-control-format DESCRIPTION exactly as the
+// Read one field of a Debian-control-format DESCRIPTION exactly as the
 /// facade's filesystem parser does — continuation lines join with spaces.
 fn description_field(description: &str, field: &str) -> String {
     let prefix = format!("{field}:");
@@ -946,7 +946,7 @@ fn baked_package_info(package: &str) -> Option<super::packages::RPackageInfo> {
 }
 
 
-/// Rasterize one recorded scene through the Vello CPU renderer exactly
+// Rasterize one recorded scene through the Vello CPU renderer exactly
 /// as the device file path does — the host-facing and file-facing
 /// pipelines share every operation.
 #[cfg(feature = "renderplot-device")]
@@ -957,7 +957,7 @@ fn render_scene_to_png(scene: &r_graphics_engine::Scene) -> Option<Vec<u8>> {
     renderer.try_finish().ok()
 }
 
-/// Slim builds report the unavailable rasterizer honestly exactly as
+// Slim builds report the unavailable rasterizer honestly exactly as
 /// the png device does.
 #[cfg(not(feature = "renderplot-device"))]
 fn render_scene_to_png(_scene: &r_graphics_engine::Scene) -> Option<Vec<u8>> {
@@ -1316,9 +1316,9 @@ mod tests {
     fn arena_stats_report_live_occupancy() {
         let mut session = PureSession::new();
         // GC timing is workload-dependent — the R-level bootstrap's parse
-        /// trees collect during the first evaluation whenever they cross
-        /// the threshold — so the baseline measures after a priming
-        /// evaluation exactly as the growth measurement does.
+        // trees collect during the first evaluation whenever they cross
+        // the threshold — so the baseline measures after a priming
+        // evaluation exactly as the growth measurement does.
         session.eval("0");
         let before = session.arena_stats();
         assert!(before.active_nodes > 0, "bootstrap allocates");
@@ -1404,8 +1404,8 @@ par(new=FALSE); plot.new(); emit("after-new-false")
     #[test]
     fn graphics_fresh_device_mfg_matches_oracle() {
         // GNU's fresh-device reset: the pending mfg governs new/page
-        /// reporting, but the first plot.new restarts at cell 1 — then
-        /// ordinary stepping takes over in row and column order.
+        // reporting, but the first plot.new restarts at cell 1 — then
+        // ordinary stepping takes over in row and column order.
         let row_script = r#"
 emit <- function(tag) cat(tag, "|", paste(par("mfg"), collapse=","), "|",
                        par("new"), "|", par("page"), "\n", sep="")
@@ -1493,8 +1493,8 @@ plot.new(); emit("mfrow2")
     #[test]
     fn graphics_near_i32_max_values_are_safe() {
         // GNU's overflow-hardened behavior exactly as the oracle pins:
-        /// huge-but-valid grids step without overflow, and out-of-range
-        /// mfrow rejects atomically with the exact error text.
+        // huge-but-valid grids step without overflow, and out-of-range
+        // mfrow rejects atomically with the exact error text.
         let mut session = PureSession::new();
         let script = r#"
 par(mfrow=c(46340,46340)); par(mfg=c(46340,46340))
@@ -1569,7 +1569,7 @@ cat("after|", paste(par("mfg"), collapse=","), "|",
         assert!(matches!(commands[0], PathCommand::MoveTo(_, _)));
         assert!(matches!(commands[1], PathCommand::LineTo(_, _)));
         // The diagonal runs bottom-left to top-right in user space —
-        /// y flips into the y-down raster exactly once.
+        // y flips into the y-down raster exactly once.
         if let (PathCommand::MoveTo(x0, y0), PathCommand::LineTo(x1, y1)) =
             (commands[0].clone(), commands[1].clone())
         {
@@ -1610,8 +1610,8 @@ cat("after|", paste(par("mfg"), collapse=","), "|",
             .next()
             .expect("one path");
         // GNU's xaxs="r" default extends usr by 4% per side, so (0,1) becomes
-        /// (-0.04, 1.04): user x=0 lands at fraction 1/27 across the plot
-        /// width and user x=1 at 26/27 exactly as GNU positions them.
+        // (-0.04, 1.04): user x=0 lands at fraction 1/27 across the plot
+        // width and user x=1 at 26/27 exactly as GNU positions them.
         let width = plot[2] - plot[0];
         let height = plot[3] - plot[1];
         match (path.commands[0].clone(), path.commands[1].clone()) {
@@ -1641,7 +1641,7 @@ cat("after|", paste(par("mfg"), collapse=","), "|",
         assert_eq!(quads.len(), 1, "one rect emitted");
         assert!(matches!(quads[0].commands.last(), Some(PathCommand::Close)));
         // Recycling: scalar left/bottom against vector right/top yields
-        /// the vector length exactly as GNU's lockstep recycling.
+        // the vector length exactly as GNU's lockstep recycling.
         let mut session = PureSession::new();
         session.eval("plot.new(); plot.window(c(0,1), c(0,1)); rect(0, 0, c(.3,.6,.9), 1)");
         let count = session
@@ -1819,8 +1819,8 @@ cat(length(pretty(numeric(0))), "\n", sep="")
     #[test]
     fn grconvert_matches_the_margin_oracle() {
         // GNU's exact capture: 160x120 raster, one-line margins, exact
-        /// axis styles — user corners hit the margin edges in device
-        /// units exactly as the pinned output.
+        // axis styles — user corners hit the margin edges in device
+        // units exactly as the pinned output.
         let mut session = PureSession::new();
         session.session.heap.graphics.set_device_size(160.0, 120.0);
         let out = session.eval(r#"
@@ -1846,7 +1846,7 @@ cat(grconvertX(0:1, "user", "device"), grconvertY(0:1, "user", "device"), "\n")
             .collect();
         assert_eq!(paths.len(), 1, "one axis path");
         // usr (0,1) pretty-ticks at 0,.2,...,1 — the axis line plus
-        /// six two-segment ticks exactly.
+        // six two-segment ticks exactly.
         let moves = paths[0]
             .commands
             .iter()
@@ -1883,7 +1883,7 @@ cat(grconvertX(0:1, "user", "device"), grconvertY(0:1, "user", "device"), "\n")
         session.eval("plot(c(1,2,3), c(2,4,3))");
         let ops = session.session.heap.graphics.scene().operations();
         // The composition emits: the clear, point symbols, two axis
-        /// paths with their labels, and the box frame.
+        // paths with their labels, and the box frame.
         let paths = ops
             .iter()
             .filter(|op| matches!(op, DrawOperation::Path(_)))
@@ -2213,15 +2213,15 @@ cat(grconvertX(0:1, "user", "device"), grconvertY(0:1, "user", "device"), "\n")
         session.import_file("data/lines.txt", b"alpha\nbeta\n");
         session.enable_browser_files();
         // The connection-mediated path — file() plus readLines(con) —
-        /// is what read.fwf, read.csv and source() ride on; it must
-        /// consult the virtual store exactly as the direct path does.
+        // is what read.fwf, read.csv and source() ride on; it must
+        // consult the virtual store exactly as the direct path does.
         let out = session
             .eval_output("con <- file('data/lines.txt', 'r'); lines <- readLines(con); close(con); print(lines)")
             .unwrap_or_else(|e| e);
         assert!(out.contains("alpha"), "virtual connection read failed: {out}");
         assert!(out.contains("beta"), "second line missing: {out}");
         // A missing virtual key errors exactly as a missing host file
-        /// would — no silent empty reads in enabled mode.
+        // would — no silent empty reads in enabled mode.
         let missing = session
             .eval_output("file('data/absent.txt', 'r')")
             .unwrap_or_else(|e| e);
@@ -2237,7 +2237,7 @@ cat(grconvertX(0:1, "user", "device"), grconvertY(0:1, "user", "device"), "\n")
         session.enable_browser_files();
         // writeLines through a connection lands in the virtual store —
         // exportable host-side immediately, exactly as the browser needs.
-        session.eval_output("con <- file('out.txt', 'w'); writeLines('hello', con); close(con)");
+        session.eval_output("con <- file('out.txt', 'w'); writeLines('hello', con); close(con)").expect("writeLines through virtual connection");
         let exported = session.export_file("out.txt");
         assert_eq!(exported.as_deref().ok().map(|b| String::from_utf8_lossy(b).to_string()), Some("hello\n".to_string()));
     }
@@ -2324,8 +2324,8 @@ cat(grconvertX(0:1, "user", "device"), grconvertY(0:1, "user", "device"), "\n")
     #[test]
     fn filesystem_package_loads_and_evaluates() {
         // The tiny-package shape exactly as the embedding contract pins:
-        /// a DESCRIPTION plus one R source, loaded through library() and
-        /// called from the global environment.
+        // a DESCRIPTION plus one R source, loaded through library() and
+        // called from the global environment.
         let root = std::env::temp_dir().join(format!(
             "rport-pure-pkg-{}-{}",
             std::process::id(),
