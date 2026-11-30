@@ -771,4 +771,6 @@ pub const VALIDENC: u32 = 740;
 pub const ENCODING_FN: u32 = 741;
 pub const ENCODING_ASSIGN: u32 = 742;
 pub const SYS_PARENT: u32 = 743;
+pub const LBFGSB_FIT: u32 = 744;
+pub const ARIMA0_EVAL: u32 = 745;
     pub const ALIST: u32 = 695;

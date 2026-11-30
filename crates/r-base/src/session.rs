@@ -1106,4 +1106,153 @@ stopifnot(!identical(iv1, iv2))
         session.eval_script(script).expect("selection batch repairs regression");
     }
 
+    /// GNU numerical oracle coverage for the genuine optimizer and arima0
+    /// ports — factanal uniquenesses/loadings, bounded L-BFGS-B with an
+    /// analytic gradient, Rosenbrock through BFGS honouring gr, and the
+    /// arima0 CSS/ML/differencing/MA/xreg/fixed/seasonal lattice, every
+    /// value checked against GNU R output rather than internal consistency.
+    #[test]
+    fn stats_optimizer_arima_oracle_regression() {
+        let mut session = Session::new();
+        let script = r#"
+## factanal independent covariance oracle (GNU R 4.x, tol 1e-5).
+S <- matrix(c(1,.56,.42,.35,.56,1,.48,.4,.42,.48,1,.3,.35,.4,.3,1), 4)
+fa <- factanal(covmat = S, n.obs = 100, factors = 1, rotation = "none")
+uexp <- c(.51, .36, .640003, .75)
+lexp <- c(.7, .8, .599999, .5)
+stopifnot(max(abs(fa$uniquenesses - uexp)) < 1e-5)
+stopifnot(max(abs(abs(as.vector(fa$loadings)) - lexp)) < 1e-5)
+## 864 fixture oracle exactly.
+x <- matrix(c(1, 2, 3, 2, 3, 4, 3, 4, 6, 5, 6, 8), 4, 3)
+f8 <- factanal(x, factors = 1)
+u8 <- c(1, .770584176725289, .770584176725288)
+l8 <- c(0, .478973672108015, .478973672108016)
+stopifnot(max(abs(f8$uniquenesses - u8)) < 1e-5)
+stopifnot(max(abs(as.vector(f8$loadings) - l8)) < 1e-5)
+## factanal scores genuinely differ between regression and Bartlett.
+fs <- factanal(x, factors = 1, scores = "regression")
+fb <- factanal(x, factors = 1, scores = "Bartlett")
+stopifnot(is.matrix(fs$scores), is.matrix(fb$scores))
+stopifnot(nrow(fs$scores) == 4, nrow(fb$scores) == 4)
+stopifnot(max(abs(fs$scores - fb$scores)) > 1e-3)
+## Bounded quadratic through genuine L-BFGS-B with analytic gradient:
+## min (x-2)^2 + (y+1)^2 over x in [0,1], y in [-5,5] -> boundary (1,-1).
+qf <- function(p) (p[1] - 2)^2 + (p[2] + 1)^2
+qg <- function(p) c(2 * (p[1] - 2), 2 * (p[2] + 1))
+lb <- optim(c(0.5, 0), qf, qg, method = "L-BFGS-B", lower = c(0, -5), upper = c(1, 5))
+stopifnot(lb$convergence == 0)
+stopifnot(abs(lb$par[1] - 1) < 1e-6, abs(lb$par[2] - (-1)) < 1e-6)
+stopifnot(abs(lb$value - 1) < 1e-6)
+## Rosenbrock through BFGS honouring the analytic gradient exactly.
+fr <- function(p) 100 * (p[2] - p[1]^2)^2 + (1 - p[1])^2
+grr <- function(p) c(-400 * p[1] * (p[2] - p[1]^2) - 2 * (1 - p[1]), 200 * (p[2] - p[1]^2))
+rb <- optim(c(-1.2, 1), fr, grr, method = "BFGS")
+stopifnot(rb$convergence == 0)
+stopifnot(abs(rb$par[1] - 1) < 1e-4, abs(rb$par[2] - 1) < 1e-4)
+## optimHess matches the numerical lattice at the optimum.
+hh <- optimHess(c(1, 1), fr, grr)
+stopifnot(abs(hh[1, 1] - 802) < 1, abs(hh[2, 2] - 200) < 1, abs(hh[1, 2] + 400) < 1)
+## arima0 oracle data exactly (GNU R, tol 1e-5).
+xx <- c(2,1,3,1,4,5,8,4,6,4,7,1,3,5,4,7,6,3,8,4,3,1)
+a.css <- arima0(xx, order = c(1, 0, 0), method = "CSS")
+stopifnot(abs(a.css$coef[1] - .04665557) < 1e-5)
+stopifnot(abs(a.css$coef[2] - 4.175108) < 1e-5)
+stopifnot(abs(a.css$sigma2 - 4.71661) < 1e-5)
+stopifnot(abs(a.css$loglik - (-48.27864)) < 1e-5)
+a.ml <- arima0(xx, order = c(1, 0, 0), method = "ML")
+stopifnot(abs(a.ml$coef[1] - .121561) < 1e-5)
+stopifnot(abs(a.ml$coef[2] - 4.059145) < 1e-5)
+stopifnot(abs(a.ml$sigma2 - 4.65309) < 1e-5)
+stopifnot(abs(a.ml$loglik - (-48.13694)) < 1e-5)
+## var.coef positive definite and matching GNU.
+stopifnot(abs(a.ml$var.coef[1, 1] - .04971) < 1e-4)
+stopifnot(abs(a.ml$var.coef[2, 2] - .27507) < 1e-4)
+## differencing, nontrivial MA, xreg, single fixed term, seasonal oracle.
+a.d <- arima0(xx, order = c(1, 1, 0), method = "ML")
+stopifnot(abs(a.d$coef[1] - (-.5519884)) < 1e-5, abs(a.d$sigma2 - 5.5046174) < 1e-5)
+a.m <- arima0(xx, order = c(0, 0, 1), method = "ML")
+stopifnot(abs(a.m$coef[1] - .08443241) < 1e-5, abs(a.m$coef[2] - 4.07347166) < 1e-5)
+stopifnot(abs(a.m$sigma2 - 4.67349431) < 1e-5)
+a.x <- arima0(xx, order = c(1, 0, 0), xreg = seq_len(length(xx)), method = "ML")
+stopifnot(abs(a.x$coef[1] - .07453266) < 1e-5, abs(a.x$coef[2] - 3.35998106) < 1e-5)
+stopifnot(abs(a.x$coef[3] - .06192440) < 1e-5, abs(a.x$sigma2 - 4.52924350) < 1e-5)
+a.f <- arima0(xx, order = c(1, 0, 0), fixed = c(0.3, NA), method = "ML", transform.pars = FALSE)
+stopifnot(abs(a.f$coef[1] - .3) < 1e-9, abs(a.f$coef[2] - 3.993750) < 1e-5)
+stopifnot(abs(a.f$sigma2 - 4.772253) < 1e-5)
+a.s <- arima0(xx, order = c(1, 0, 0), seasonal = list(order = c(0, 0, 1), period = 3), method = "ML")
+stopifnot(abs(a.s$coef[1] - .1172938) < 1e-5, abs(a.s$coef[2] - (-.1640208)) < 1e-5)
+stopifnot(abs(a.s$coef[3] - 4.1416888) < 1e-5, abs(a.s$sigma2 - 4.5624971) < 1e-5)
+## callback errors must propagate, never swallowed.
+bad <- tryCatch(optim(c(1, 1), function(p) stop("boom"), method = "BFGS"),
+                error = function(e) conditionMessage(e))
+stopifnot(identical(bad, "boom"))
+bad2 <- tryCatch(arima0(xx, order = c(1, 0, 0), init0 = c(NA, NA), method = "ML"),
+                 error = function(e) "caught")
+stopifnot(identical(bad2, "caught"))
+"#;
+        session
+            .eval_script(script)
+            .expect("stats optimizer arima oracle regression");
+    }
+
+    /// The admission lattice exactly as the review arranges — oversized
+    /// seasonal orders, malformed controls and callback stops refuse
+    /// through the error lattice rather than panicking in safe Rust or
+    /// silently continuing.
+    #[test]
+    fn optimizer_arima_admission_regression() {
+        let mut session = Session::new();
+        let script = r#"
+## Oversized seasonal period rejects rather than overflowing packed
+## dimension arithmetic.
+err <- tryCatch(.arima0_eval(c(0,0,1,0,100000), 1:10, NULL, 0.2, .01, FALSE, FALSE, 0),
+                error = function(e) "caught")
+stopifnot(identical(err, "caught"))
+## Negative orders reject.
+err <- tryCatch(.arima0_eval(c(-1,0,0,0,1), 1:10, NULL, 0.2, .01, FALSE, FALSE, 0),
+                error = function(e) "caught")
+stopifnot(identical(err, "caught"))
+## Empty series rejects.
+err <- tryCatch(.arima0_eval(c(1,0,0,0,1), numeric(0), NULL, 0.2, .01, FALSE, FALSE, 0),
+                error = function(e) "caught")
+stopifnot(identical(err, "caught"))
+## Non-integer or non-finite ncond rejects.
+err <- tryCatch(.arima0_eval(c(1,0,0,0,1), 1:10, NULL, c(0.2, 5), .01, FALSE, FALSE, NA),
+                error = function(e) "caught")
+stopifnot(identical(err, "caught"))
+err <- tryCatch(.arima0_eval(c(1,0,0,0,1), 1:10, NULL, c(0.2, 5), .01, FALSE, FALSE, 1.5),
+                error = function(e) "caught")
+stopifnot(identical(err, "caught"))
+## xreg of conflicting length rejects.
+err <- tryCatch(.arima0_eval(c(1,0,0,0,1), 1:10, matrix(1:6, 3, 2), c(0.2, 5), .01, FALSE, FALSE, 0),
+                error = function(e) "caught")
+stopifnot(identical(err, "caught"))
+## A non-finite objective refuses with GNU's exact message rather than
+## iterating meaninglessly.
+err <- tryCatch(optim(c(1, 1), function(p) NaN, method = "L-BFGS-B", lower = c(-5, -5), upper = c(5, 5)),
+                error = function(e) conditionMessage(e))
+stopifnot(identical(err, "L-BFGS-B needs finite values of 'fn'"))
+## A malformed gradient refuses rather than panicking on the index.
+err <- tryCatch(optim(c(1, 1), function(p) sum(p^2), function(p) c(1, 2, 3),
+                      method = "L-BFGS-B", lower = c(-5, -5), upper = c(5, 5)),
+                error = function(e) "caught")
+stopifnot(identical(err, "caught"))
+## A callback stop halts the lattice and no further evaluations happen.
+evals <- 0
+err <- tryCatch(optim(c(1, 1), function(p) { evals <<- evals + 1; if (evals >= 2) stop("halt"); sum(p^2) },
+                      method = "L-BFGS-B", lower = c(-5, -5), upper = c(5, 5)),
+                error = function(e) conditionMessage(e))
+stopifnot(identical(err, "halt"))
+stopifnot(evals <= 4)
+## Zero fnscale refuses rather than dividing by zero.
+err <- tryCatch(optim(c(1, 1), function(p) sum(p^2), method = "L-BFGS-B",
+                      lower = c(-5, -5), upper = c(5, 5), control = list(fnscale = 0)),
+                error = function(e) "caught")
+stopifnot(identical(err, "caught"))
+"#;
+        session
+            .eval_script(script)
+            .expect("optimizer arima admission regression");
+    }
+
 }

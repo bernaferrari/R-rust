@@ -21,6 +21,10 @@ use r_core::object::RObject;
 /// Density/distribution family over nmath's pure-Rust cores — GNU's exact
 /// positional+named argument resolution with scalar parameter defaults,
 /// vectorized over the first argument exactly as GNU's DPQ dispatch.
+pub mod lbfgsb;
+pub mod arima0eval;
+pub mod optimlbfgsb;
+pub mod starma;
 pub mod linpack;
 pub mod qr;
 pub mod loglin;

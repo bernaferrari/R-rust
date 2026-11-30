@@ -3032,137 +3032,6 @@ decompose <- function(x, type = c("additive", "multiplicative"), filter = NULL) 
 # over the free variables, the search direction projecting away the
 # components that press outward at a bound, the Hessian resetting whenever
 # the active set changes. Validated against the HoltWinters landscape.
-.optim_lbfgsb <- function(par, fn, lower, upper, maxit = 200L, parscale = rep.int(1, length(par)),
-                          ndeps = rep.int(1e-3, length(par)), fnscale = 1) {
-    n <- length(par)
-    x <- pmax(lower, pmin(upper, par))
-    fminfn <- function(v) fn(v) / fnscale
-    grad <- function(v) {
-        g <- numeric(n)
-        for (i in 1:n) {
-            eps <- ndeps[i] * parscale[i]
-            xp <- v
-            xm <- v
-            xp[i] <- min(upper[i], v[i] + eps)
-            xm[i] <- max(lower[i], v[i] - eps)
-            if (xp[i] == xm[i]) {
-                g[i] <- 0
-            } else {
-                g[i] <- (fminfn(xp) - fminfn(xm)) / (xp[i] - xm[i])
-            }
-        }
-        g
-    }
-    f <- fminfn(x)
-    Hm <- diag(n)
-    prevactive <- rep(FALSE, n)
-    stall <- 0
-    conv <- 1
-    iters <- maxit
-    for (iter in 1:maxit) {
-        g <- grad(x)
-        atlo <- x <= lower + 1e-10
-        athi <- x >= upper - 1e-10
-        active <- (atlo & g >= 0) | (athi & g <= 0)
-        free <- !active
-        if (any(active != prevactive)) {
-            Hm <- diag(n)
-            prevactive <- active
-        }
-        nf <- sum(free)
-        if (nf == 0) {
-            conv <- 0
-            iters <- iter
-            break
-        }
-        fi <- which(free)
-        Hf <- Hm[fi, fi, drop = FALSE]
-        d <- numeric(n)
-        gf <- g[fi]
-        d[fi] <- -as.numeric(Hf %*% gf)
-        if (sum(d[fi] * gf) >= 0 || any(!is.finite(d))) {
-            Hm <- diag(n)
-            d <- numeric(n)
-            d[fi] <- -gf
-        }
-        # the projected direction exactly as the gradient-projection
-        # arrangement — components pressing outward at a bound are zeroed
-        # rather than capping the whole step
-        for (i in fi) {
-            if (x[i] >= upper[i] - 1e-10 && d[i] > 0) d[i] <- 0
-            if (x[i] <= lower[i] + 1e-10 && d[i] < 0) d[i] <- 0
-        }
-        if (all(d[fi] == 0)) {
-            pg <- g
-            for (i in fi) {
-                if (x[i] >= upper[i] - 1e-10 && pg[i] < 0) pg[i] <- 0
-                if (x[i] <= lower[i] + 1e-10 && pg[i] > 0) pg[i] <- 0
-            }
-            d <- numeric(n)
-            d[fi] <- -pg[fi]
-            if (all(d[fi] == 0)) {
-                conv <- 0
-                iters <- iter
-                break
-            }
-        }
-        tmax <- 1
-        for (i in fi) {
-            if (d[i] > 0) tmax <- min(tmax, (upper[i] - x[i]) / d[i])
-            if (d[i] < 0) tmax <- min(tmax, (lower[i] - x[i]) / d[i])
-        }
-        if (tmax <= 0 || !is.finite(tmax)) tmax <- 1
-        t <- tmax
-        accepted <- FALSE
-        xnew <- x
-        fnew <- f
-        for (ls in 1:60) {
-            trial <- pmax(lower, pmin(upper, x + t * d))
-            ft <- fminfn(trial)
-            if (is.finite(ft) && ft < f - 1e-12) {
-                accepted <- TRUE
-                xnew <- trial
-                fnew <- ft
-                break
-            }
-            t <- t * 0.5
-            if (t < 1e-14) break
-        }
-        if (!accepted) {
-            stall <- stall + 1
-            if (stall > 3) {
-                conv <- 0
-                iters <- iter
-                break
-            }
-            Hm <- diag(n)
-            next
-        }
-        stall <- 0
-        stepv <- xnew - x
-        x <- xnew
-        gnew <- grad(x)
-        yv <- gnew - g
-        f <- fnew
-        ys <- sum(yv[fi] * stepv[fi])
-        if (ys > 1e-12) {
-            rho <- 1 / ys
-            sf <- stepv[fi]
-            yf <- yv[fi]
-            Iu <- diag(nf)
-            sm <- matrix(sf, ncol = 1)
-            ym <- matrix(yf, ncol = 1)
-            Hf <- (Iu - rho * sm %*% t(ym)) %*% Hf %*% (Iu - rho * ym %*% t(sm)) + rho * sm %*% t(sm)
-            Hm[fi, fi] <- Hf
-        }
-        if (max(abs(stepv)) < 1e-10) {
-            conv <- 0
-            iters <- iter
-            break
-        }
-    }
-    list(par = x, value = f * fnscale, convergence = conv, counts = c(NA, NA))
-}
 
 .optim_bfgs <- function(par, fn, gr = NULL, maxit = 100L, abstol = -Inf,
                         reltol = sqrt(.Machine$double.eps), parscale = rep.int(1, length(par)),
@@ -3178,22 +3047,27 @@ decompose <- function(x, type = c("additive", "multiplicative"), filter = NULL) 
     fminfn <- function(bv) {
         fn(bv * parscale) / fnscale
     }
-    # the numerical gradient exactly as the C fmingr arranges — central
-    # differences in the scaled lattice
-    fmingr <- function(bv) {
-        df <- numeric(n0)
-        base <- bv * parscale
-        for (i in 1:n0) {
-            eps <- ndeps[i]
-            xp <- base
-            xm <- base
-            xp[i] <- (bv[i] + eps) * parscale[i]
-            xm[i] <- (bv[i] - eps) * parscale[i]
-            val1 <- fn(xp) / fnscale
-            val2 <- fn(xm) / fnscale
-            df[i] <- (val1 - val2) / (2 * eps)
+    # the gradient exactly as the C fmingr arranges — the analytic
+    # lattice scaling by parscale/fnscale when supplied, central
+    # differences in the scaled lattice otherwise
+    fmingr <- if (!is.null(gr)) {
+        function(bv) gr(bv * parscale) * parscale / fnscale
+    } else {
+        function(bv) {
+            df <- numeric(n0)
+            base <- bv * parscale
+            for (i in 1:n0) {
+                eps <- ndeps[i]
+                xp <- base
+                xm <- base
+                xp[i] <- (bv[i] + eps) * parscale[i]
+                xm[i] <- (bv[i] - eps) * parscale[i]
+                val1 <- fn(xp) / fnscale
+                val2 <- fn(xm) / fnscale
+                df[i] <- (val1 - val2) / (2 * eps)
+            }
+            df
         }
-        df
     }
     f <- fminfn(b)
     Fmin <- f
@@ -3301,32 +3175,156 @@ decompose <- function(x, type = c("additive", "multiplicative"), filter = NULL) 
          counts = c(funcount, gradcount))
 }
 
-optim <- function(par, fn, method = "Nelder-Mead", lower = -Inf, upper = Inf, control = list(), ...) {
+## GNU's optim exactly as src/library/stats/R/optim.R arranges — the
+## public signature, control lattice and warnings verbatim, the L-BFGS-B
+## branch driving the ported kernel through `.lbfgsb_fit`, BFGS and
+## Nelder-Mead riding the runtime's transliterated vmmin/simplex engines.
+optim <- function(par, fn, gr = NULL, ...,
+                  method = c("Nelder-Mead", "BFGS", "CG", "L-BFGS-B", "SANN", "Brent"),
+                  lower = -Inf, upper = Inf,
+                  control = list(), hessian = FALSE)
+{
+    fn1 <- function(par) fn(par, ...)
+    gr1 <- if (!is.null(gr)) function(par) gr(par, ...)
+    method <- match.arg(method)
+    if((any(lower > -Inf) || any(upper < Inf))
+       && !any(method == c("L-BFGS-B", "Brent"))) {
+        warning("bounds can only be used with method L-BFGS-B (or Brent)")
+        method <- "L-BFGS-B"
+    }
+    npar <- length(par)
+    con <- list(trace = 0, fnscale = 1, parscale = rep.int(1, npar),
+                ndeps = rep.int(1e-3, npar),
+                maxit = 100L, abstol = -Inf, reltol = sqrt(.Machine$double.eps),
+                alpha = 1.0, beta = 0.5, gamma = 2.0,
+                REPORT = 10, warn.1d.NelderMead = TRUE,
+                type = 1,
+                lmm = 5, factr = 1e7, pgtol = 0,
+                tmax = 10, temp = 10.0)
+    nmsC <- names(con)
+    if (method == "Nelder-Mead") con$maxit <- 500
+    if (method == "SANN") {
+        con$maxit <- 10000
+        con$REPORT <- 100
+    }
+    con[(namc <- names(control))] <- control
+    if(length(noNms <- namc[!namc %in% nmsC]))
+        warning("unknown names in control: ", paste(noNms, collapse = ", "))
+    if(con$trace < 0)
+        warning("read the documentation for 'trace' more carefully")
+    else if (method == "SANN" && con$trace && as.integer(con$REPORT) == 0)
+        stop("'trace != 0' needs 'REPORT >= 1'")
+    if (method == "L-BFGS-B" &&
+        any(!is.na(match(c("reltol", "abstol"), namc))))
+        warning("method L-BFGS-B uses 'factr' (and 'pgtol') instead of 'reltol' and 'abstol'")
+    if(npar == 1 && method == "Nelder-Mead" && isTRUE(con$warn.1d.NelderMead))
+        warning("one-dimensional optimization by Nelder-Mead is unreliable:\nuse \"Brent\" or optimize() directly")
+    if(npar > 1 && method == "Brent")
+        stop('method = "Brent" is only available for one-dimensional optimization')
+    lower <- as.double(rep_len(lower, npar))
+    upper <- as.double(rep_len(upper, npar))
+    res <- if(method == "Brent") {
+        if(any(!is.finite(c(upper, lower))))
+           stop("'lower' and 'upper' must be finite values")
+        res <- optimize(function(par) fn(par, ...)/con$fnscale,
+                        lower = lower, upper = upper, tol = con$reltol)
+        names(res)[names(res) == c("minimum", "objective")] <- c("par", "value")
+        res$value <- res$value * con$fnscale
+        c(res, list(counts = c(`function` = NA, gradient = NA),
+                    convergence = 0L, message = NULL))
+    } else if (method == "L-BFGS-B") {
+        .lbfgsb_fit(par, fn1, gr1, lower, upper,
+                    list(parscale = con$parscale, fnscale = con$fnscale,
+                         ndeps = con$ndeps, maxit = con$maxit,
+                         factr = con$factr, pgtol = con$pgtol, lmm = con$lmm))
+    } else if (method == "BFGS") {
+        r <- .optim_bfgs(par, fn1, gr = gr1, maxit = con$maxit, abstol = con$abstol,
+                         reltol = con$reltol, parscale = con$parscale,
+                         ndeps = con$ndeps, fnscale = con$fnscale)
+        r$counts <- c(`function` = r$counts[1], gradient = r$counts[2])
+        r$message <- NULL
+        r
+    } else if (method == "Nelder-Mead") {
+        .optim_nm(par, fn1, lower = lower, upper = upper, maxit = con$maxit)
+    } else {
+        stop(sprintf('method "%s" is not available in this build', method))
+    }
+    if (hessian)
+        res$hessian <- optimHess(res$par, fn, gr, ..., control = con)
+    res
+}
+
+## GNU's optimHess exactly — the finite-difference Hessian over the
+## gradient lattice as stats/src/optim.c arranges, central differences of
+## the gradient scaled by parscale and fnscale, symmetrized verbatim.
+optimHess <- function(par, fn, gr = NULL, ..., control = list())
+{
+    fn1 <- function(par) fn(par, ...)
+    gr1 <- if (!is.null(gr)) function(par) gr(par, ...)
+    npar <- length(par)
+    con <- list(fnscale = 1, parscale = rep.int(1, npar),
+                ndeps = rep.int(1e-3, npar))
+    con[(names(control))] <- control
+    fnscale <- con$fnscale
+    parscale <- con$parscale
+    ndeps <- con$ndeps
+    ## fmingr exactly as the C arranges — analytic gradients scaled by
+    ## parscale/fnscale, central differences of the objective otherwise,
+    ## the internal lattice divided by parscale.
+    fmingr <- function(dp) {
+        if (!is.null(gr1)) {
+            gr1(dp * parscale) * parscale / fnscale
+        } else {
+            df <- numeric(npar)
+            xp <- dp * parscale
+            xm <- dp * parscale
+            for (i in 1:npar) {
+                eps <- ndeps[i]
+                xp[i] <- (dp[i] + eps) * parscale[i]
+                xm[i] <- (dp[i] - eps) * parscale[i]
+                val1 <- fn1(xp) / fnscale
+                val2 <- fn1(xm) / fnscale
+                df[i] <- (val1 - val2) / (2 * eps)
+                xp[i] <- dp[i] * parscale[i]
+                xm[i] <- dp[i] * parscale[i]
+            }
+            df
+        }
+    }
+    dpar <- par / parscale
+    ans <- matrix(0, npar, npar)
+    for (i in 1:npar) {
+        eps <- ndeps[i] / parscale[i]
+        dpar[i] <- dpar[i] + eps
+        df1 <- fmingr(dpar)
+        dpar[i] <- dpar[i] - 2 * eps
+        df2 <- fmingr(dpar)
+        for (j in 1:npar)
+            ans[i, j] <- fnscale * (df1[j] - df2[j]) / (2 * eps * parscale[i] * parscale[j])
+        dpar[i] <- dpar[i] + eps
+    }
+    for (i in 1:npar) {
+        for (j in seq_len(i - 1)) {
+            if (j < 1) next
+            tmp <- 0.5 * (ans[i, j] + ans[j, i])
+            ans[i, j] <- tmp
+            ans[j, i] <- tmp
+        }
+    }
+    ans
+}
+
+## The Nelder-Mead simplex engine exactly as the runtime's transliterated
+## arrangement — box constraints clamping, the convergence lattice over
+## the parameter-space spread, counts tracked as GNU's nmmin arranges.
+.optim_nm <- function(par, fn, lower, upper, maxit = 500L) {
     n <- length(par)
-    if (method == "BFGS") {
-        maxit <- if (is.null(control$maxit)) 100L else control$maxit
-        abstol <- if (is.null(control$abstol)) -Inf else control$abstol
-        reltol <- if (is.null(control$reltol)) sqrt(.Machine$double.eps) else control$reltol
-        parscale <- if (is.null(control$parscale)) rep.int(1, n) else control$parscale
-        ndeps <- if (is.null(control$ndeps)) rep.int(1e-3, n) else control$ndeps
-        fnscale <- if (is.null(control$fnscale)) 1 else control$fnscale
-        return(.optim_bfgs(par, fn, maxit = maxit, abstol = abstol, reltol = reltol,
-                           parscale = parscale, ndeps = ndeps, fnscale = fnscale))
-    }
-    if (method == "L-BFGS-B") {
-        lo0 <- as.double(rep_len(lower, n))
-        hi0 <- as.double(rep_len(upper, n))
-        maxit <- if (is.null(control$maxit)) 100L else control$maxit
-        parscale <- if (is.null(control$parscale)) rep.int(1, n) else control$parscale
-        ndeps <- if (is.null(control$ndeps)) rep.int(1e-3, n) else control$ndeps
-        fnscale <- if (is.null(control$fnscale)) 1 else control$fnscale
-        return(.optim_lbfgsb(par, fn, lower = lo0, upper = hi0, maxit = maxit,
-                             parscale = parscale, ndeps = ndeps, fnscale = fnscale))
-    }
-    lo <- as.double(rep_len(lower, n))
-    hi <- as.double(rep_len(upper, n))
+    lo <- lower
+    hi <- upper
     clamp <- function(p) pmax(lo, pmin(hi, p))
+    funcount <- 0
     objective <- function(p) {
+        funcount <<- funcount + 1
         v <- fn(clamp(p))
         if (!is.finite(v)) 1e300 else v
     }
@@ -3379,8 +3377,10 @@ optim <- function(par, fn, method = "Nelder-Mead", lower = -Inf, upper = Inf, co
         }
     }
     o <- order(f)
-    list(par = as.numeric(x[o[1], ]), value = f[o[1]], convergence = 0)
+    list(par = as.numeric(x[o[1], ]), value = f[o[1]], convergence = 0L,
+         counts = c(`function` = funcount, gradient = NA), message = NULL)
 }
+
 optimize <- function(f, interval, ..., lower = min(interval), upper = max(interval),
                      maximum = FALSE, tol = .Machine$double.eps^0.25) {
     a <- lower
@@ -8288,32 +8288,6 @@ proj.lm <- function(x, ...) {
 }
 
 
-# GNU's optimHess exactly — the finite-difference Hessian over the
-# parameter lattice exactly as the central-difference arrangement arranges.
-optimHess <- function(par, fn, gr = NULL, ..., control = list()) {
-    n <- length(par)
-    eps <- 1e-4
-    h <- matrix(0, n, n)
-    for (i in seq_len(n)) {
-        for (j in seq_len(n)) {
-            pi <- par
-            pj <- par
-            pi[i] <- pi[i] + eps
-            pi[j] <- pi[j] + eps
-            fpp <- fn(pi + (pj - par))
-            pi2 <- par
-            pi2[i] <- pi2[i] + eps
-            pj2 <- par
-            pj2[j] <- pj2[j] + eps
-            fij <- fn(pi2 + pj2 - par)
-            fi <- fn(pi2)
-            fj <- fn(pj2)
-            f0 <- fn(par)
-            h[i, j] <- (fij - fi - fj + f0) / (eps * eps)
-        }
-    }
-    h
-}
 
 # GNU's predict.glm exactly — the linear predictor reads the fitted values
 # exactly as the inverse-link lattice arranges for the identity family.
@@ -9453,6 +9427,16 @@ svd <- function(x, nu = min(n, p), nv = min(n, p), LINPACK = FALSE) {
     .svd(x, nu, nv)
 }
 
+## La.svd exactly as GNU's Lapack arrangement answers — the transpose
+## riding the same decomposition so varimax's u %*% vt lattice matches.
+La.svd <- function(x, nu = min(n, p), nv = min(n, p)) {
+    dx <- dim(x)
+    n <- dx[1L]
+    p <- dx[2L]
+    s <- .svd(x, nu, nv)
+    list(d = s$d, u = s$u, vt = t(s$v))
+}
+
 
 # GNU's symmetric eigendecomposition exactly — cyclic Jacobi rotations
 # accumulating the eigenvector matrix exactly as the arrangement arranges.
@@ -9503,73 +9487,341 @@ svd <- function(x, nu = min(n, p), nv = min(n, p), LINPACK = FALSE) {
 }
 
 # GNU's varimax exactly — Kaiser normalization with iterative SVD plane
-# rotations maximizing the variance of the squared loadings exactly as the
-# arrangement arranges.
-varimax <- function(x, normalize = TRUE, eps = 1e-5) {
+## GNU's factanal lattice verbatim from src/library/stats/R/factanal.R —
+## the MLE fit riding the genuine L-BFGS-B kernel, sortLoadings, the
+## print methods and the rotation helpers exactly as upstream arranges.
+
+.check_vars_numeric <- function(mf)
+{
+    ## we need to test just the columns which are actually used.
+    mt <- attr(mf, "terms")
+    mterms <- attr(mt, "factors")
+    mterms <- rownames(mterms)[apply(mterms, 1L, function(x) any(x > 0L))]
+    any(vapply(mterms,
+               function(x) is.factor(mf[,x]) || !is.numeric(mf[,x]),
+               NA))
+}
+
+factanal <-
+    function (x, factors, data = NULL, covmat = NULL, n.obs = NA,
+              subset, na.action, start = NULL,
+              scores = c("none", "regression", "Bartlett"),
+              rotation = "varimax",
+              control = NULL, ...)
+{
+    sortLoadings <- function(Lambda, rotm = NULL)
+    {
+        cn <- colnames(Lambda)
+        Phi <- attr(Lambda, "covariance")
+        io.ssq <- order(- if(is.null(Phi)) colSums(Lambda^2) else diag(Phi %*% crossprod(Lambda)))
+        Lambda <- Lambda[, io.ssq, drop = FALSE]
+        neg <- colSums(Lambda) < 0
+        Lambda[, neg] <- -Lambda[, neg]
+        colnames(Lambda) <- cn
+        has.rot <- !is.null(rotm)
+        has.Ph  <- !is.null(Phi)
+        if(has.rot || has.Ph) # used for both
+            unit <- c(1, -1)[neg+1L] # = ifelse(neg, -1, 1)
+        ## FIXME:  <M>  %*%  diag(unit)  can be made faster (for non-small cases) below
+        if(has.rot)
+            rotm <- rotm[, io.ssq] %*% diag(unit)
+        if (has.Ph) {
+            attr(Lambda, "covariance") <-
+                diag(unit) %*% Phi[io.ssq, io.ssq] %*% diag(unit)
+        }
+        list(Lambda = Lambda, rotm = rotm)
+    }
+    cl <- match.call()
+    na.act <- NULL
+    if (is.list(covmat)) {
+        if (anyNA(match(c("cov", "n.obs"), names(covmat))))
+            stop("'covmat' is not a valid covariance list")
+        cv <- covmat$cov
+        n.obs <- covmat$n.obs
+        have.x <- FALSE
+    }
+    else if (is.matrix(covmat)) {
+        cv <- covmat
+        have.x <- FALSE
+    }
+    else if (is.null(covmat)) {
+        if(missing(x)) stop("neither 'x' nor 'covmat' supplied")
+        have.x <- TRUE
+        if(inherits(x, "formula")) {
+            ## this is not a `standard' model-fitting function,
+            ## so no need to consider contrasts or levels
+            mt <- terms(x, data = data)
+            if(attr(mt, "response") > 0)
+                stop("response not allowed in formula")
+            attr(mt, "intercept") <- 0
+            mf <- match.call(expand.dots = FALSE)
+            names(mf)[names(mf) == "x"] <- "formula"
+            mf$factors <- mf$covmat <- mf$scores <- mf$start <-
+                mf$rotation <- mf$control <- mf$... <- NULL
+            ## need stats:: for non-standard evaluation
+            mf[[1L]] <- quote(model.frame)
+            mf <- eval.parent(mf)
+            na.act <- attr(mf, "na.action")
+            if (.check_vars_numeric(mf))
+                stop("factor analysis applies only to numerical variables")
+            z <- model.matrix(mt, mf)
+        } else {
+            z <- as.matrix(x)
+            if(!is.numeric(z))
+                stop("factor analysis applies only to numerical variables")
+            if(!missing(subset)) z <- z[subset, , drop = FALSE]
+        }
+        covmat <- cov.wt(z)
+        cv <- covmat$cov
+        n.obs <- covmat$n.obs
+    }
+    else stop("'covmat' is of unknown type")
+    scores <- match.arg(scores)
+    if(scores != "none" && !have.x)
+        stop("requested scores without an 'x' matrix")
+    p <- ncol(cv)
+    if(p < 3) stop("factor analysis requires at least three variables")
+    dof <- 0.5 * ((p - factors)^2 - p - factors)
+    if(dof < 0)
+        stop(sprintf(ngettext(factors,
+                              "%d factor is too many for %d variables",
+                              "%d factors are too many for %d variables"),
+                     factors, p), domain = NA)
+    ## FIXME: cov2cor() shows how to do this faster (for large dim)
+    sds <- sqrt(diag(cv))
+    cv <- cv/(sds %o% sds)
+
+    cn <- list(nstart = 1, trace = FALSE, lower = 0.005)
+    cn[names(control)] <- control
+    more <- if(...length())
+                Filter(length, # drop NULL components in
+                       list(...)[c("nstart", "trace", "lower", "opt", "rotate")])
+    if(length(more)) cn[names(more)] <- more
+
+    if(is.null(start)) {
+        start <- (1 - 0.5*factors/p)/diag(solve(cv))
+        if((ns <- cn$nstart) > 1)
+            start <- cbind(start, matrix(runif(ns-1), p, ns-1, byrow=TRUE))
+    }
+    start <- as.matrix(start)
+    if(nrow(start) != p)
+        stop(sprintf(ngettext(p,
+                       "'start' must have %d row",
+                       "'start' must have %d rows"),
+                     p), domain = NA)
+    nc <- ncol(start)
+    if(nc < 1) stop("no starting values supplied")
+    best <- Inf
+    for (i in 1L:nc) {
+        ## factanal.fit.mle(cmat, factors, start=NULL, lower = 0.005, control = NULL, ...)
+        nfit <- factanal.fit.mle(cv, factors, start[, i], max(cn$lower, 0), cn$opt)
+        if(cn$trace)
+            cat("start", i, "value:", format(nfit$criteria[1L]),
+                "uniqs:", format(as.vector(round(nfit$uniquenesses, 4))), "\n")
+        if(nfit$converged && nfit$criteria[1L] < best) {
+            fit <- nfit
+            best <- fit$criteria[1L]
+        }
+    }
+    if(best == Inf)
+        stop(ngettext(nc,
+                      "unable to optimize from this starting value",
+                      "unable to optimize from these starting values"),
+             domain = NA)
+                                        # the following line changed by C. Bernaards, 20 December 2022
+    load <- sortLoadings(fit$loadings)$Lambda
+    if(is.function(rotation) || rotation != "none") {
+        rot <- do.call(rotation, c(list(load), cn$rotate))
+        load <- if (is.list(rot)) {
+                    fit$rotmat <-
+                        if(inherits(rot, "GPArotation")) t(solve(rot$Th))
+                        else rot$rotmat
+                    rot$loadings
+                } else rot
+        if(is.list(rot) && !is.null(rot$Phi)) attr(load, "covariance") <- rot$Phi
+    }
+                                        # the following lines added by C. Bernaards, 20 December 2022
+    loadrot <- sortLoadings(load, fit$rotmat)
+    fit$loadings <- loadrot$Lambda
+    if(!is.null(loadrot$rotm)) fit$rotmat <- loadrot$rotm
+                                        # end additions C. Bernaards, 20 December 2022
+    class(fit$loadings) <- "loadings"
+    fit$na.action <- na.act # book keeping
+    if(have.x && scores != "none") {
+        Lambda <- fit$loadings
+        zz <- scale(z, TRUE, TRUE)
+        switch(scores,
+               regression = {
+                   sc <- zz %*% solve(cv, Lambda)
+                   if(!is.null(Phi <- attr(Lambda, "covariance")))
+                       sc <- sc %*% Phi
+               },
+               Bartlett = {
+                   d <- 1/fit$uniquenesses
+                   tmp <- t(Lambda * d)
+                   sc <- t(solve(tmp %*% Lambda, tmp %*% t(zz)))
+               })
+        rownames(sc) <- rownames(z)
+        colnames(sc) <- colnames(Lambda)
+        if(!is.null(na.act)) sc <- napredict(na.act, sc)
+        fit$scores <- sc
+    }
+    if(!is.na(n.obs) && dof > 0) {
+        fit$STATISTIC <- (n.obs - 1 - (2 * p + 5)/6 -
+                     (2 * factors)/3) * fit$criteria["objective"]
+        fit$PVAL <- pchisq(fit$STATISTIC, dof, lower.tail = FALSE)
+    }
+    fit$n.obs <- n.obs
+    fit$call <- cl
+    fit
+}
+
+factanal.fit.mle <-
+    function(cmat, factors, start=NULL, lower = 0.005, control = NULL, ...)
+{
+    FAout <- function(Psi, S, q)
+    {
+        sc <- diag(1/sqrt(Psi))
+        Sstar <- sc %*% S %*% sc
+        E <- eigen(Sstar, symmetric = TRUE)
+        L <- E$vectors[, 1L:q, drop = FALSE]
+        load <- L %*% diag(sqrt(pmax(E$values[1L:q] - 1, 0)), q)
+        diag(sqrt(Psi)) %*% load
+    }
+    FAfn <- function(Psi, S, q)
+    {
+        sc <- diag(1/sqrt(Psi))
+        Sstar <- sc %*% S %*% sc
+        E <- eigen(Sstar, symmetric = TRUE, only.values = TRUE)
+        e <- E$values[-(1L:q)]
+        e <- sum(log(e) - e) - q + nrow(S)
+##        print(round(c(Psi, -e), 5))  # for tracing
+        -e
+    }
+    FAgr <- function(Psi, S, q)
+    {
+        sc <- diag(1/sqrt(Psi))
+        Sstar <- sc %*% S %*% sc
+        E <- eigen(Sstar, symmetric = TRUE)
+        L <- E$vectors[, 1L:q, drop = FALSE]
+        load <- L %*% diag(sqrt(pmax(E$values[1L:q] - 1, 0)), q)
+        load <- diag(sqrt(Psi)) %*% load
+        g <- load %*% t(load) + diag(Psi) - S
+        diag(g)/Psi^2
+    }
+    p <- ncol(cmat)
+    if(is.null(start))
+        start <- (1 - 0.5*factors/p)/diag(solve(cmat))
+    res <- optim(start, FAfn, FAgr, method = "L-BFGS-B",
+                 lower = lower, upper = 1,
+                 control = c(list(fnscale = 1,
+                                  parscale = rep(0.01, length(start))), control),
+                 q = factors, S = cmat)
+    Lambda <- FAout(res$par, cmat, factors)
+    dimnames(Lambda) <- list(dimnames(cmat)[[1L]],
+                             paste0("Factor", 1L:factors))
+    p <- ncol(cmat)
+    dof <- 0.5 * ((p - factors)^2 - p - factors)
+    un <- setNames(res$par, colnames(cmat))
+    class(Lambda) <- "loadings"
+    ans <- list(converged = res$convergence == 0,
+                loadings = Lambda, uniquenesses = un,
+                correlation = cmat,
+                criteria = c(objective = res$value, counts = res$counts),
+                factors = factors, dof = dof, method = "mle")
+    class(ans) <- "factanal"
+    ans
+}
+
+print.loadings <- function(x, digits = 3L, cutoff = 0.1, sort = FALSE, ...)
+{
+    Lambda <- unclass(x)
+    p <- nrow(Lambda)
+    factors <- ncol(Lambda)
+    if (sort) {
+        mx <- max.col(abs(Lambda))
+        ind <- cbind(1L:p, mx)
+        mx[abs(Lambda[ind]) < 0.5] <- factors + 1
+        Lambda <- Lambda[order(mx, 1L:p), , drop=FALSE]
+    }
+    cat("\nLoadings:\n")
+    fx <- setNames(format(round(Lambda, digits)), NULL) # char matrix
+    nc <- nchar(fx[1L], type="c")
+    fx[abs(Lambda) < cutoff] <- strrep(" ", nc)
+    print(fx, quote = FALSE, ...)
+    Phi <- attr(Lambda, "covariance")
+    vx <- if(is.null(Phi)) colSums(Lambda^2) else diag(Phi %*% crossprod(Lambda))
+    names(vx) <- colnames(Lambda)
+    varex <- rbind("SS loadings" = vx)
+    if(is.null(attr(x, "covariance"))) {
+        varex <- rbind(varex, "Proportion Var" = vx/p)
+        if(factors > 1)
+            varex <- rbind(varex, "Cumulative Var" = cumsum(vx/p))
+    }
+    cat("\n")
+    print(round(varex, digits))
+    invisible(x)
+}
+
+print.factanal <- function(x, digits = 3, ...)
+{
+    cat("\nCall:\n", deparse(x$call), "\n\n", sep = "")
+    cat("Uniquenesses:\n")
+    print(round(x$uniquenesses, digits), ...)
+    print(x$loadings, digits = digits, ...) #-> print.loadings()
+                                        # the following lines added by J. Fox, 26 June 2005
+    if(!is.null(x$rotmat)) {
+        tmat <- solve(x$rotmat)
+        R <- tcrossprod(tmat) # t . t'
+        factors <- x$factors
+        rownames(R) <- colnames(R) <- paste0("Factor", 1:factors)
+
+                                        # the following line changed by Ulrich Keller, 9 Sept 2008
+        if (!isTRUE(all.equal(c(R), c(diag(factors))))) {
+            cat("\nFactor Correlations:\n")
+            print(R, digits=digits, ...)
+        }
+    }
+                                        # end additions J. Fox, 23 June 2005
+    if(!is.null(x$STATISTIC)) {
+        factors <- x$factors
+        cat("\nTest of the hypothesis that", factors, if(factors == 1)
+            "factor is" else "factors are", "sufficient.\n")
+        cat("The chi square statistic is", round(x$STATISTIC, 2), "on", x$dof,
+            if(x$dof == 1) "degree" else "degrees",
+            "of freedom.\nThe p-value is", signif(x$PVAL, 3), "\n")
+    } else {
+        cat(paste("\nThe degrees of freedom for the model is",
+                  x$dof, "and the fit was", round(x$criteria["objective"], 4),
+                  "\n"))
+    }
+    invisible(x)
+}
+
+varimax <- function(x, normalize = TRUE, eps = 1e-5)
+{
     nc <- ncol(x)
-    if (nc < 2) return(list(loadings = x))
-    sc <- rep(1, nrow(x))
-    if (normalize) {
-        for (i in 1:nrow(x)) {
-            sc[i] <- sqrt(sum(x[i, ]^2))
-        }
-        for (i in 1:nrow(x)) {
-            for (j in 1:nc) x[i, j] <- x[i, j] / sc[i]
-        }
+    if(nc < 2) return(x)
+    if(normalize) {
+        sc <- sqrt(drop(apply(x, 1L, function(x) sum(x^2))))
+        x <- x/sc
     }
     p <- nrow(x)
     TT <- diag(nc)
     d <- 0
-    for (i in 1:1000) {
+    for(i in 1L:1000L) {
         z <- x %*% TT
-        zsq <- matrix(0, p, nc)
-        zcubed <- matrix(0, p, nc)
-        for (r in 1:p) {
-            for (c2 in 1:nc) {
-                zcubed[r, c2] <- z[r, c2]^3
-                zsq[r, c2] <- z[r, c2]^2
-            }
-        }
-        ## column means of the squares spread along the diagonal
-        cm <- numeric(nc)
-        for (c2 in 1:nc) {
-            acc <- 0
-            for (r in 1:p) acc <- acc + zsq[r, c2]
-            cm[c2] <- acc / p
-        }
-        zd <- z %*% diag(cm)
-        B <- t(x) %*% (zcubed - zd)
-        ## full svd of the small square B over the eigen arrangement
-        gram <- t(B) %*% B
-        eg <- .eigen_symmetric(gram)
-        ord <- order(eg$values, decreasing = TRUE)
-        sv <- sqrt(pmax(eg$values, 0))
-        Vm <- matrix(0, nc, nc)
-        for (r in 1:nc) {
-            for (c2 in 1:nc) Vm[r, c2] <- eg$vectors[r, ord[c2]]
-        }
-        Um <- matrix(0, nc, nc)
-        for (c2 in 1:nc) {
-            if (sv[ord[c2]] > 1e-12) {
-                colv <- Vm[, c2]
-                prod <- B %*% colv
-                for (r in 1:nc) Um[r, c2] <- prod[r] / sv[ord[c2]]
-            } else {
-                Um[c2, c2] <- 1
-            }
-        }
-        TTold <- TT
-        TT <- Um %*% t(Vm)
-        dnew <- sum(sv[ord])
-        if (dnew - d < eps * dnew && i > 1) break
-        d <- dnew
+        B  <- t(x) %*% (z^3 - z %*% diag(drop(rep(1, p) %*% z^2))/p)
+        sB <- La.svd(B)
+        TT <- sB$u %*% sB$vt
+        dpast <- d
+        d <- sum(sB$d)
+        if(d < dpast * (1 + eps)) break
     }
     z <- x %*% TT
-    if (normalize) {
-        for (i in 1:p) {
-            for (j in 1:nc) z[i, j] <- z[i, j] * sc[i]
-        }
-    }
+    if(normalize) z <- z * sc
+    dimnames(z) <- dimnames(x)
+    class(z) <- "loadings"
     list(loadings = z, rotmat = TT)
 }
 
@@ -9580,7 +9832,7 @@ promax <- function(x, m = 4)
     xx <- varimax(x)
     x <- xx$loadings
     Q <- x * abs(x)^(m-1)
-    U <- solve(crossprod(x), crossprod(x, Q))
+    U <- lm.fit(x, Q)$coefficients
     d <- diag(solve(t(U) %*% U))
     U <- U %*% diag(sqrt(d))
     dimnames(U) <- NULL
@@ -9590,6 +9842,8 @@ promax <- function(x, m = 4)
     class(z) <- "loadings"
     list(loadings = z, rotmat = U)
 }
+
+
 
 
 ## GNU's cmdscale exactly as stats/R/cmdscale.R — the classical
@@ -10364,6 +10618,381 @@ ppplot <- function(x, y, plot.it = TRUE,
 
 ## GNU's defunct lattice exactly — arima0.diag errors with the defunct
 ## message exactly as the arrangement arranges.
+## GNU's arima0 lattice verbatim from src/library/stats/R/arma0.R, the
+## stateful .Call lattice folded into the `.arima0_eval` value primitive —
+## every objective evaluation constructing the Starma state locally, the
+## parameter transforms riding pure R transliterations of pacf.c exactly.
+
+## pacf.c's partrans exactly — tanh onto the PACF lattice then the
+## Durbin-Levinson recursion recovering autoregression coefficients.
+.arima0_partrans <- function(raw) {
+    p <- length(raw)
+    if (p > 100) stop("can only transform 100 pars in arima0")
+    if (p == 0) return(raw)
+    work <- numeric(p)
+    new <- numeric(p)
+    for (j in 1:p) {
+        mapped <- tanh(raw[j])
+        work[j] <- mapped
+        new[j] <- mapped
+    }
+    if (p > 1) {
+        for (j in 2:p) {
+            a <- new[j]
+            for (k in 1:(j - 1)) {
+                work[k] <- work[k] - a * new[j - k]
+            }
+            new[1:(j - 1)] <- work[1:(j - 1)]
+        }
+    }
+    new
+}
+
+## pacf.c's invpartrans exactly — the recursion reversed then atanh.
+.arima0_invpartrans <- function(phi) {
+    p <- length(phi)
+    if (p > 100) stop("can only transform 100 pars in arima0")
+    if (p == 0) return(phi)
+    work <- numeric(p)
+    new <- numeric(p)
+    for (j in 1:p) {
+        work[j] <- phi[j]
+        new[j] <- phi[j]
+    }
+    if (p > 1) {
+        for (j in (p - 1):1) {
+            a <- new[j + 1]
+            denom <- 1 - a * a
+            for (k in 1:j) {
+                work[k] <- (new[k] + a * new[j + 1 - k]) / denom
+            }
+            new[1:j] <- work[1:j]
+        }
+    }
+    for (j in 1:p) new[j] <- atanh(new[j])
+    new
+}
+
+## pacf.c's dotrans exactly — each ARMA group transforming independently,
+## regression coefficients passing through untouched.
+.arima0_dotrans <- function(mp, mq, msp, msq, m, raw, trans) {
+    n <- mp + mq + msp + msq + m
+    new <- raw[1:n]
+    if (!trans) return(new)
+    start <- 1
+    for (order in c(mp, mq, msp, msq)) {
+        end <- start + order - 1
+        if (order > 0) new[start:end] <- .arima0_partrans(raw[start:end])
+        start <- end + 1
+    }
+    new
+}
+
+## pacf.c's Invtrans exactly — the inverse applied per group.
+.arima0_invtrans <- function(mp, mq, msp, msq, m, raw) {
+    n <- mp + mq + msp + msq
+    new <- raw
+    start <- 1
+    for (order in c(mp, mq, msp, msq)) {
+        end <- start + order - 1
+        if (order > 0) new[start:end] <- .arima0_invpartrans(raw[start:end])
+        start <- end + 1
+    }
+    if (m > 0 && n + m <= length(raw)) new[(n + 1):(n + m)] <- raw[(n + 1):(n + m)]
+    new
+}
+
+## pacf.c's Gradtrans exactly — the one-sided numerical Jacobian of the
+## transform with eps = 1e-3, identity outside the ARMA groups.
+.arima0_gradtrans <- function(mp, mq, msp, msq, m, raw) {
+    eps <- 1e-3
+    n <- mp + mq + msp + msq + m
+    A <- diag(n)
+    start <- 1
+    for (order in c(mp, mq, msp, msq)) {
+        if (order > 0) {
+            end <- start + order - 1
+            base <- raw[start:end]
+            w2 <- .arima0_partrans(base)
+            for (i in 1:order) {
+                w1 <- base
+                w1[i] <- w1[i] + eps
+                w3 <- .arima0_partrans(w1)
+                for (j in 1:order) {
+                    A[start + i - 1, start + j - 1] <- (w3[j] - w2[j]) / eps
+                }
+            }
+        }
+        start <- start + order
+    }
+    A
+}
+
+arima0 <- function(x, order = c(0L, 0L, 0L),
+                   seasonal = list(order = c(0L, 0L, 0L), period = NA),
+                   xreg = NULL, include.mean = TRUE, delta = 0.01,
+                   transform.pars = TRUE, fixed = NULL, init = NULL,
+                   method = c("ML", "CSS"), n.cond,
+                   optim.control = list())
+{
+    arCheck <- function(ar)
+    {
+        p <- max(which(c(1, -ar) != 0)) - 1
+        if(!p) return(TRUE)
+        all(Mod(polyroot(c(1, -ar[1L:p]))) > 1)
+    }
+
+    maInvert <- function(ma)
+    {
+        ## polyroot can't cope with leading zero.
+        q <- length(ma)
+        q0 <- max(which(c(1,ma) != 0)) - 1L
+        if(!q0) return(ma)
+        roots <- polyroot(c(1, ma[1L:q0]))
+        ind <- Mod(roots) < 1
+        if(all(!ind)) return(ma)
+        warning("converting non-invertible initial MA values")
+        if(q0 == 1) return(c(1/ma[1L], rep(0, q-q0)))
+        roots[ind] <- 1/roots[ind]
+        x <- 1
+        for(r in roots) x <- c(x, 0) - c(0, x)/r
+        c(Re(x[-1L]), rep(0, q-q0))
+    }
+
+    series <- deparse1(substitute(x))
+    if(NCOL(x) > 1L)
+        stop("only implemented for univariate time series")
+    method <- match.arg(method)
+
+    x <- as.ts(x)
+    if(!is.numeric(x))
+        stop("'x' must be numeric")
+    dim(x) <- NULL
+    n <- length(x)
+
+    if(!missing(order))
+        if(!is.numeric(order) || length(order) != 3L || any(order < 0))
+            stop("'order' must be a non-negative numeric vector of length 3")
+    if(!missing(seasonal))
+        if(is.list(seasonal)) {
+            if(is.null(seasonal$order))
+                stop("'seasonal' must be a list with component 'order'")
+            if(!is.numeric(seasonal$order) || length(seasonal$order) != 3L
+               || any(seasonal$order < 0L))
+                stop("'seasonal$order' must be a non-negative numeric vector of length 3")
+        } else if(is.numeric(seasonal)) {
+            if(length(seasonal) != 3L || any(seasonal < 0))
+                stop("if not a list, 'seasonal' must be a non-negative numeric vector of length 3")
+            seasonal <- list(order=seasonal)
+        } else stop("'seasonal' is neither a list with component 'order' nor a numeric vector of length 3")
+
+    if(is.null(seasonal$period) || is.na(seasonal$period)
+       || seasonal$period == 0) seasonal$period <- frequency(x)
+    arma <- c(order[-2L], seasonal$order[-2L], seasonal$period,
+              order[2L], seasonal$order[2L])
+    narma <- sum(arma[1L:4L])
+    if(d <- order[2L]) x <- diff(x, 1, d)
+    if(d <- seasonal$order[2L]) x <- diff(x, seasonal$period, d)
+    xtsp <- tsp(x)
+    tsp(x) <- NULL
+    nd <- order[2L] + seasonal$order[2L]
+    n.used <- length(x)
+    ncond <- n - n.used
+    if(method == "CSS") {
+        ncond1 <- order[1L] + seasonal$period * seasonal$order[1L]
+        ncond <- if(!missing(n.cond)) ncond + max(n.cond, ncond1)
+        else ncond + ncond1
+    }
+    if(is.null(xreg)) {
+        ncxreg <- 0
+    } else {
+        if(NROW(xreg) != n) stop("lengths of 'x' and 'xreg' do not match")
+        ncxreg <- NCOL(xreg)
+    }
+    class(xreg) <- NULL
+    if(include.mean && (nd == 0)) {
+        if(is.matrix(xreg) && is.null(colnames(xreg)))
+            colnames(xreg) <- paste0("xreg", 1L:ncxreg)
+        xreg <- cbind(intercept = rep_len(1, n), xreg = xreg)
+        ncxreg <- ncxreg + 1
+    }
+
+    if (is.null(fixed)) fixed <- rep_len(NA_real_, narma + ncxreg)
+    else if(length(fixed) != narma + ncxreg) stop("wrong length for 'fixed'")
+    mask <- is.na(fixed)
+    if(!any(mask)) stop("all parameters were fixed")
+    if(transform.pars && any(!mask[1L:narma])) {
+        warning("some ARMA parameters were fixed: setting transform.pars = FALSE")
+        transform.pars <- FALSE
+    }
+
+    if(ncxreg) {
+        if(d <- order[2L]) xreg <- diff(xreg, 1, d)
+        if(d <- seasonal$order[2L]) xreg <- diff(xreg, seasonal$period, d)
+        xreg <- as.matrix(xreg)
+        if(qr(na.omit(xreg))$rank < ncol(xreg)) stop("'xreg' is collinear")
+        if(is.null(cn <- colnames(xreg)))
+            cn <- paste0("xreg", 1L:ncxreg)
+    }
+    if(anyNA(x) || (ncxreg && anyNA(xreg)))
+        if(method == "ML" && delta >= 0) {
+            warning("NAs present: setting 'delta' to -1")
+            delta <- -1
+        }
+
+    init0 <- rep_len(0, narma)
+    parscale <- rep_len(1, narma)
+    if (ncxreg) {
+        orig.xreg <- (ncxreg == 1) || any(!mask[narma + 1L:ncxreg])
+        if(!orig.xreg) {
+            S <- svd(na.omit(xreg))
+            xreg <- xreg %*% S$v
+        }
+        ## lm.fit's QR least squares exactly — complete cases first, the
+        ## coefficients through the triangular factor and the standard
+        ## errors from the diagonal of the triangular inverse exactly as
+        ## summary.lm's chol2inv lattice arranges.
+        cc <- complete.cases(x, xreg)
+        xx <- as.double(x[cc])
+        xr <- xreg[cc, , drop = FALSE]
+        zfit <- qr(xr)
+        xcoef <- qr.coef(zfit, xx)
+        xresid <- xx - qr.fitted(zfit, xx)
+        xdf <- length(xx) - zfit$rank
+        xsigma <- sqrt(sum(xresid^2) / xdf)
+        Rfac <- qr.R(zfit)
+        Rinv <- backsolve(Rfac, diag(ncol(Rfac)))
+        ses <- xsigma * sqrt(diag(Rinv %*% t(Rinv)))
+        init0 <- c(init0, xcoef)
+        parscale <- c(parscale, ses)
+    }
+
+    storage.mode(x) <- storage.mode(xreg) <- "double"
+    if(method == "CSS") transform.pars <- 0
+    ncond2 <- ncond - (n - n.used)
+    is.css <- method == "CSS"
+    trans.flag <- transform.pars > 0
+
+    ## the stateful .Call lattice folded into the value primitive — one
+    ## evaluation constructing the Starma state locally exactly as
+    ## pacf.c's arma0fa arranges.
+    arma0f <- function(p)
+    {
+        par <- as.double(fixed)
+        par[mask] <- p
+        .arima0_eval(arma, x, xreg, par, delta, trans.flag, is.css, ncond2)$value
+    }
+
+    if(!is.null(init)) {
+        if(length(init) != length(init0))
+            stop("'init' is of the wrong length")
+        if(any(ind <- is.na(init))) init[ind] <- init0[ind]
+        if(transform.pars) {
+            if(any(!mask[1L:narma]))
+                warning("transformed ARMA parameters were fixed")
+            if(arma[1L] > 0)
+                if(!arCheck(init[1L:arma[1L]]))
+                    stop("non-stationary AR part")
+            if(arma[3L] > 0)
+                if(!arCheck(init[sum(arma[1L:2L]) + 1L:arma[3L]]))
+                    stop("non-stationary seasonal AR part")
+            if(arma[2L] > 0) {
+                ind <- arma[1L] + 1L:arma[2L]
+                init[ind] <- maInvert(init[ind])
+            }
+            if(arma[4L] > 0) {
+                ind <- sum(arma[1L:3L]) + 1L:arma[4L]
+                init[ind] <- maInvert(init[ind])
+            }
+            init <- .arima0_invtrans(arma[1L], arma[2L], arma[3L], arma[4L], ncxreg, as.double(init))
+        }
+    } else init <- init0
+
+    if(!("parscale" %in% names(optim.control)))
+       optim.control$parscale <- parscale[mask]
+    res <- optim(init[mask], arma0f, method = "BFGS",
+                 hessian = TRUE, control = optim.control)
+    if((code <- res$convergence) > 0)
+        warning(gettextf("possible convergence problem: optim gave code = %d",
+                         code), domain = NA)
+    coef <- res$par
+
+    if(transform.pars) {
+        cf <- fixed
+        cf[mask] <- coef
+        ## the Jacobian computed inside the stationarity region exactly
+        ## as pacf.c's Gradtrans arranges
+        A <- .arima0_gradtrans(arma[1L], arma[2L], arma[3L], arma[4L], ncxreg, as.double(cf))[mask, mask]
+        var <- t(A) %*% solve(res$hessian*length(x)) %*% A
+        coef <- .arima0_dotrans(arma[1L], arma[2L], arma[3L], arma[4L], ncxreg, as.double(cf), TRUE)[mask]
+    } else var <- solve(res$hessian*length(x))
+    ## the final evaluation exactly — transformed coefficients in the
+    ## untransformed lattice, sigma2 and residuals from the same pass.
+    par.final <- as.double(fixed)
+    par.final[mask] <- coef
+    final <- .arima0_eval(arma, x, xreg, par.final, delta, FALSE, is.css, ncond2)
+    sigma2 <- final$sigma2
+    resid <- final$resid
+    tsp(resid) <- xtsp
+    class(resid) <- "ts"
+    n.used <- sum(!is.na(resid))
+    nm <- NULL
+    if(arma[1L] > 0L) nm <- c(nm, paste0("ar", 1L:arma[1L]))
+    if(arma[2L] > 0L) nm <- c(nm, paste0("ma", 1L:arma[2L]))
+    if(arma[3L] > 0L) nm <- c(nm, paste0("sar", 1L:arma[3L]))
+    if(arma[4L] > 0L) nm <- c(nm, paste0("sma", 1L:arma[4L]))
+    fixed[mask] <- coef
+    if(ncxreg > 0L) {
+        nm <- c(nm, cn)
+        if(!orig.xreg) {
+            ind <- narma + 1L:ncxreg
+            fixed[ind] <- S$v %*% fixed[ind]
+            A <- diag(narma + ncxreg)
+            A[ind, ind] <- S$v
+            A <- A[mask, mask]
+            var <- A %*% var %*% t(A)
+        }
+    }
+    names(fixed) <- nm
+    names(arma) <- c("ar", "ma", "sar", "sma", "period", "diff", "sdiff")
+    dimnames(var) <- list(nm[mask], nm[mask])
+    value <- 2 * n.used * res$value + n.used + n.used*log(2*pi)
+    aic <- if(method != "CSS") value + 2*length(coef) + 2 else NA
+    res <- list(coef = fixed, sigma2 = sigma2, var.coef = var, mask = mask,
+                loglik = -0.5*value, aic = aic, arma = arma,
+                residuals = resid,
+                call = match.call(), series = series,
+                code = code, n.cond = ncond)
+    class(res) <- "arima0"
+    res
+}
+
+print.arima0 <- function(x, digits = max(3L, getOption("digits") - 3L),
+                         se = TRUE, ...)
+{
+    cat("\nCall:", deparse(x$call, width.cutoff = 75L), "", sep = "\n")
+    cat("Coefficients:\n")
+    coef <- round(x$coef, digits = digits)
+    if (se && nrow(x$var.coef)) {
+        ses <- rep_len(0, length(coef))
+        ses[x$mask] <- round(sqrt(diag(x$var.coef)), digits = digits)
+        coef <- matrix(coef, 1, dimnames = list(NULL, names(coef)))
+        coef <- rbind(coef, s.e. = ses)
+    }
+    print.default(coef, print.gap = 2)
+    cm <- x$call$method
+    if(is.null(cm) || cm != "CSS")
+        cat("\nsigma^2 estimated as ", format(x$sigma2, digits = digits),
+            ":  log likelihood = ", format(round(x$loglik, 2L)),
+            ",  aic = ", format(round(x$aic, 2L)), "\n", sep = "")
+    else
+        cat("\nsigma^2 estimated as ",
+            format(x$sigma2, digits = digits),
+            ":  part log likelihood = ", format(round(x$loglik,2)),
+            "\n", sep = "")
+    invisible(x)
+}
+
 arima0.diag <- function(...) {
     stop("'arima0.diag' is defunct.\nSee help(\"Defunct\")", call. = FALSE)
 }
@@ -10449,10 +11078,14 @@ SSbiexp <- function(input, A1, lrc1, A2, lrc2, ...) A1 * exp(-exp(lrc1) * input)
 # GNU's lm.fit exactly — the direct least-squares arrangement exactly as
 # the QR lattice arranges.
 lm.fit <- function(x, y, ...) {
-    beta <- (solve(t(x) %*% x) %*% t(x) %*% y)[, 1]
-    fv <- (x %*% beta)[, 1]
+    beta <- solve(t(x) %*% x) %*% t(x) %*% y
+    fv <- x %*% beta
+    if (is.null(dim(y))) {
+        beta <- beta[, 1]
+        fv <- fv[, 1]
+    }
     ri <- y - fv
-    list(coefficients = beta, residuals = ri, fitted.values = fv, df.residual = length(y) - ncol(x), rank = ncol(x))
+    list(coefficients = beta, residuals = ri, fitted.values = fv, df.residual = NROW(y) - ncol(x), rank = ncol(x))
 }
 # GNU's lm.wfit exactly — the weighted least squares arrangement scaling
 # rows by the root weights exactly as the weighted fit arranges, the
@@ -10461,10 +11094,14 @@ lm.wfit <- function(x, y, w, ...) {
     wts <- sqrt(w)
     xw <- x * wts
     yw <- y * wts
-    beta <- (solve(t(xw) %*% xw) %*% t(xw) %*% yw)[, 1]
-    fv <- (x %*% beta)[, 1]
+    beta <- solve(t(xw) %*% xw) %*% t(xw) %*% yw
+    fv <- x %*% beta
+    if (is.null(dim(y))) {
+        beta <- beta[, 1]
+        fv <- fv[, 1]
+    }
     ri <- y - fv
-    list(coefficients = beta, residuals = ri, fitted.values = fv, df.residual = length(y) - ncol(x), rank = ncol(x))
+    list(coefficients = beta, residuals = ri, fitted.values = fv, df.residual = NROW(y) - ncol(x), rank = ncol(x))
 }
 
 

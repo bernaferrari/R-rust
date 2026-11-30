@@ -131,6 +131,16 @@ pub fn copy_with_attrib(
     attr_name: &str,
     attr_value: ValueId,
 ) -> Result<ValueId, EvalError> {
+    // GNU's NULL attribute lattice exactly — clearing an attribute on
+    // NULL is a no-op while setting one refuses, no chain ever existing
+    // for the null object itself.
+    if obj == ValueId::NIL {
+        return if attr_value == ValueId::NIL {
+            Ok(ValueId::NIL)
+        } else {
+            Err(EvalError::Condition("attempt to set an attribute on NULL".to_string()))
+        };
+    }
     let body = heap
         .object(obj)
         .cloned()
