@@ -4,7 +4,9 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT_DIR"
 
-APP_CRATES=(crates/r-embed/src crates/r-uniffi/src crates/r-wasm/src)
+# The r-embed facade merged into r-runtime (r_runtime::embed / r_runtime::host),
+# so the runtime crate is now the embedding boundary this audit guards.
+APP_CRATES=(crates/r-runtime/src crates/r-uniffi/src crates/r-wasm/src)
 
 raw_public_pattern='^\s*pub(\([^)]*\))?\s+(use\s+.*\b(SEXP|SEXPTYPE|Sexprec|R_xlen_t|c_char|c_int|c_double)\b|(?:unsafe\s+)?(fn|struct|enum|type|trait|const|static)\b.*\b(SEXP|SEXPTYPE|Sexprec|R_xlen_t|c_char|c_int|c_double)\b)'
 unsafe_pattern='^\s*(pub(\([^)]*\))?\s+)?unsafe\s+fn\b|unsafe\s*\{'

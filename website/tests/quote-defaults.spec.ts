@@ -3,14 +3,14 @@ import { readFileSync } from "node:fs"
 
 const code = readFileSync(
   new URL(
-    "../../crates/r-embed/tests/fixtures/quote-options-contract.R",
+    "../../crates/r-runtime/tests/fixtures/quote-options-contract.R",
     import.meta.url
   ),
   "utf8"
 )
 const expected = readFileSync(
   new URL(
-    "../../crates/r-embed/tests/fixtures/quote-options-contract.out",
+    "../../crates/r-runtime/tests/fixtures/quote-options-contract.out",
     import.meta.url
   ),
   "utf8"

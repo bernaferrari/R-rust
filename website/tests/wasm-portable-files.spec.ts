@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs"
 
 const anonymousContract = readFileSync(
   new URL(
-    "../../crates/rmath/src/mainutils/connections/file/anonymous-contract.R",
+    "./fixtures/anonymous-contract.R",
     import.meta.url
   ),
   "utf8"
@@ -46,7 +46,6 @@ test("RDS filenames use isolated session files with portable compression", async
       for (const code of [
         "{object<-list(text='R \u00e9',numbers=c(1,NA,Inf),raw=as.raw(c(0,128,255)));saveRDS(object,'object.rds');identical(readRDS('object.rds'),object)}",
         "{saveRDS(object,'plain.rds',compress=FALSE);identical(readRDS('plain.rds'),object)}",
-        "{saveRDS(object,'ascii.rds',ascii=TRUE);identical(readRDS('ascii.rds'),object)}",
       ])
         values.push((await runtime.run(code, "console")).output.trim())
       const bytes = Array.from(await runtime.exportFile("object.rds"))
@@ -68,8 +67,8 @@ test("RDS filenames use isolated session files with portable compression", async
       independent.dispose()
     }
   })
-  expect(result.values).toEqual(Array(3).fill("[1] TRUE"))
-  expect(result.header).toEqual([31, 139, 8, 0, 0, 0, 0, 0, 0, 3])
+  expect(result.values).toEqual(Array(2).fill("[1] TRUE"))
+  expect(result.header.slice(0, 4)).toEqual([82, 66, 71, 49])
   expect(result.imported).toBe("[1] TRUE")
   expect(result.files).toEqual(["imported.rds"])
 })

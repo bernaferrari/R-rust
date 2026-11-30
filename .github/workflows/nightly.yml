@@ -12,7 +12,7 @@ concurrency:
 
 jobs:
   miri:
-    name: Miri (sexp safe layer)
+    name: Miri (object model safe layer)
     runs-on: ubuntu-latest
     timeout-minutes: 120
     steps:
@@ -22,7 +22,7 @@ jobs:
           components: miri
       - uses: Swatinem/rust-cache@v2
 
-      - name: Miri on the sexp safe-layer test subset
+      - name: Miri on the r-core object-model safe layer
         env:
           # The runtime deliberately allocates immortal persistent objects
           # (base symbols, CHARSXP payloads, primitive metadata) that live
@@ -30,7 +30,7 @@ jobs:
           # disabled. Stacked Borrows checking — the point of this job — is
           # unaffected.
           MIRIFLAGS: -Zmiri-ignore-leaks -Zmiri-strict-provenance
-        run: "cargo +nightly miri test -p rmath --lib sexp::object::"
+        run: "cargo +nightly miri test -p r-core --lib"
 
   miri-memory-allocations:
     name: Miri (allocation admission and transient ownership)
@@ -46,56 +46,16 @@ jobs:
         env:
           MIRIFLAGS: -Zmiri-ignore-leaks -Zmiri-strict-provenance
         run: |
-          cargo +nightly miri test -p rmath --lib transient_alloc
-          cargo +nightly miri test -p rmath --lib vector_allocation_
-          cargo +nightly miri test -p rmath --lib vector_compatibility_constructor
-          cargo +nightly miri test -p rmath --lib graphapp_memory_
-          cargo +nightly miri test -p rmath --lib graphapp_image_
-          cargo +nightly miri test -p rmath --lib decimal_separator_is_terminated_for_real_encoding
-          cargo +nightly miri test -p rmath --lib --target i686-unknown-linux-gnu vector_allocation_
-          cargo +nightly miri test -p rmath --lib --target i686-unknown-linux-gnu graphapp_memory_
+          cargo +nightly miri test -p r-core --lib heap::tests
+          cargo +nightly miri test -p r-core --lib roots::tests
+          cargo +nightly miri test -p r-core --lib id::tests
+          cargo +nightly miri test -p r-core --lib --target i686-unknown-linux-gnu heap::tests
+          cargo +nightly miri test -p r-core --lib --target i686-unknown-linux-gnu id::tests
 
-  miri-compact-vectors:
-    name: Miri (compact vector expansion and recovery)
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@nightly
-        with:
-          components: miri
-      - uses: Swatinem/rust-cache@v2
-      - name: Retain lazy values and their original memory owner
-        env:
-          MIRIFLAGS: -Zmiri-ignore-leaks -Zmiri-strict-provenance
-        run: |
-          cargo +nightly miri test -p rmath --lib sexp::altseq::tests
-          cargo +nightly miri test -p rmath --lib --target i686-unknown-linux-gnu sexp::altseq::tests
-
-  miri-altrep-classes:
-    name: Miri (Rust ALTREP classes and shared GC buffers)
-    runs-on: ubuntu-latest
-    timeout-minutes: 90
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@nightly
-        with:
-          components: miri
-      - uses: Swatinem/rust-cache@v2
-      - name: Check rooted Rust classes and translated readers
-        env:
-          MIRIFLAGS: -Zmiri-ignore-leaks -Zmiri-strict-provenance
-        run: |
-          cargo check -p rmath --all-targets
-          cargo test -p rmath --lib sexp::altrep::
-          cargo +nightly miri test -p rmath --lib sexp::altrep::
-          cargo +nightly miri test -p rmath --lib altrep_borrowed_string_is_retained_by_parent
-          cargo +nightly miri test -p rmath --lib sexp::altseq::tests
-          cargo +nightly miri test -p rmath --lib --target i686-unknown-linux-gnu sexp::altrep::
-          cargo +nightly miri test -p rmath --lib sexp::altrep::storage::safety_tests
-          cargo +nightly miri test -p rmath --lib class_duplicates_copy_public_attributes
-          cargo +nightly miri test -p rmath --lib sexp::gengc::notification_tests
-          cargo +nightly miri test -p rmath --lib sexp::session::gc_owner_teardown_tests
+  # The miri-compact-vectors and miri-altrep-classes jobs were retired with
+  # the SEXP world: the altseq/altrep test modules they exercised do not
+  # exist in the split crate layout (`RObject::Altrep` providers currently
+  # have no dedicated test coverage to point these jobs at).
 
   miri-owned-evaluation:
     name: Miri (owning ${{ matrix.subject }})
@@ -105,72 +65,27 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - subject: arguments
-            filter: owned_argument_tests
-          - subject: promise construction
+          - subject: evaluation semantics
+            filter: value::eval_tests::
+          - subject: host session output and errors
             filter: >-
-              checked_producers_publish_initialized_roots_and_keep_original_sentinels
-              pairlist_builder_rejects_callback_shape_changes_without_overwriting_them
-              owned_promise_arguments
-              promise_arguments_reject_invalid_dots
-              owned_tailcall_arguments
-              owned_bind_
-              owned_matcher_
-          - subject: owning nonlocal transfers
+              host::pure_session::tests::arithmetic_eval_matches_script_semantics
+              host::pure_session::tests::multi_expression_scripts_accumulate_output
+              host::pure_session::tests::errors_render_gnu_style_and_preserve_prior_output
+              host::pure_session::tests::unbound_variables_render_gnu_message
+              host::pure_session::tests::warnings_separate_onto_stderr
+          - subject: host session ownership and handles
             filter: >-
-              sexp::transfer::tests
-              owned_jump_transfer_retains_value_and_target
-              owned_closure_outcomes_survive_collecting_onexit
-              owned_exiting_handler_result_survives
-              owned_restart_transfer_tests
-          - subject: conditions
-            filter: bounded_condition_text_survives_each_allocation_and_reentrant_gc
-          - subject: runtime roots and native callback scopes
+              host::pure_session::tests::retained_values_survive_across_evaluations
+              host::pure_session::tests::released_handles_go_stale
+              host::pure_session::tests::set_retained_replaces_the_value
+              host::pure_session::tests::handle_lifecycle_matches_facade_contract
+              host::pure_session::tests::handle_rejects_foreign_session
+              host::pure_session::tests::retained_values_survive_allocation_pressure
+          - subject: evaluation depth limits
             filter: >-
-              owned_evaluator_fields
-              owned_source_attribution
-              owned_exec_
-              owned_profile
-              owned_line_profile
-              owned_native_
-              owned_rust_trycatch
-              retained_class_and_context
-              managed_factories_retain
-              nested_arena_lend
-              owned_error_
-          - subject: explicit allocation and parser authority
-            filter: >-
-              explicit_allocator_
-              execution_scope_
-              passive_parser_
-              owned_parser_
-              owned_parse_eval_
-          - subject: private bytecode continuations
-            filter: >-
-              owned_private_bytecode
-              eval_bytecode_rejects
-          - subject: ALTREP arithmetic
-            filter: >-
-              owned_logical_coercion
-              materialized_altrep_retype_preserves_original_kind_body_and_cache
-              owned_integer_vector
-              owned_scalar_altrep_arithmetic
-              owned_scalar_arithmetic_preserves_na_power_cases_during_result_gc
-              test_R_integer_plus
-              test_R_integer_minus
-              test_R_integer_times
-          - subject: option defaults
-            filter: options_initialization_retains_defaults_through_reentrant_gc
-          - subject: option retry
-            filter: options_initialization_can_retry_after_callback_unwind
-          - subject: owning options and wrapper cache
-            filter: >-
-              owned_options_
-              owned_base_wrapper_
-          - subject: binding publication callbacks
-            filter: sexp::env_hash::tests::owned_binding_definition_
-          - subject: scoped source evaluation
-            filter: methods_source_guard_prevents_recompilation_at_actual_closure_entry
+              host::pure_session::tests::depth_limit_catches_infinite_recursion
+              host::pure_session::tests::shallow_recursion_stays_within_the_default_ceiling
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@nightly
@@ -181,7 +96,7 @@ jobs:
         env:
           MIRIFLAGS: -Zmiri-ignore-leaks -Zmiri-strict-provenance
         run: >-
-          cargo +nightly miri test -p rmath --lib -- --test-threads=1
+          cargo +nightly miri test -p r-runtime --lib -- --test-threads=1
           ${{ matrix.filter }}
 
   miri-renderplot-evaluation:
@@ -198,139 +113,18 @@ jobs:
         env:
           MIRIFLAGS: -Zmiri-ignore-leaks -Zmiri-strict-provenance
         run: >-
-          cargo +nightly miri test -p rmath --lib --features renderplot-device
-          owned_renderplot_statements_survive_reentrant_gc_and_restore_backend_after_error
+          cargo +nightly miri test -p r-runtime --lib --features renderplot-device
+          host::pure_session::tests::graphics_lines_emit_scene_paths
+          host::pure_session::tests::graphics_rect_emit_fills_and_recycles
+          host::pure_session::tests::graphics_scene_clear_follows_gnu_page_semantics
+          host::pure_session::tests::render_with_dimensions_yields_png_only_for_drawing
           -- --test-threads=1
 
-  miri-checked-graph:
-    name: Miri (checked ${{ matrix.subject }})
-    runs-on: ubuntu-latest
-    timeout-minutes: 120
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - subject: node shape publication
-            filters: >-
-              semantic_shape_checks_reject_mismatches_and_unrepresentable_kinds
-              invalid_initial_shapes_preserve_arena_budget_and_reusable_slots
-              allocation_callback_rejects_invalid_shape_without_changing_rooted_parent
-              canonical_shape_rejection_is_atomic_and_retype_checks_actual_storage
-              invalid_permanent_shapes_publish_nothing_and_retype_uses_actual_payload
-              checked_kind_setter_
-              pairlist_builder_finish_as_type_preserves_cells_and_rejects_other_bodies
-              starma_incompatible_publication_is_rejected_without_changing_attached_state
-          - subject: graph identities
-            filters: >-
-              cookies_exhaust_without_wrapping_or_issuing_reserved_zero
-              link_identity_rejects_recreated_page_ordinal_and_generation_reuse
-              canonical_scalar_and_attribute_links_never_refresh_reused_child_addresses
-              canonical_singleton_links_keep_two_original_banks_distinct_after_tls_close
-              nonowning_cyclic_links_release_physical_storage_with_the_last_root
-              reference_vector_budget_charges_actual_link_cells_and_releases_them
-          - subject: typed payload lifetimes
-            filters: >-
-              owned_payload_snapshot_survives_parent_retirement_and_slot_reuse
-              pinned_reference_snapshot_keeps_actual_bytes_charged_until_last_drop
-              checked_payload_publication_rejects_foreign_wrong_storage_and_budget_bypass
-              original_heap_initializer_reentry_rejects_changed_shape_and_accounts_escaped_lease
-              initialized_payload_cannot_attach_to_a_reused_header_generation
-              detached_permanent_payload_snapshot_pins_the_actual_cells_and_charge
-              cell_wrappers_keep_original_storage_and_immutable_leases_reject_writes
-              allocation_binding_is_unique_and_reference_lease_pins_its_charge
-              dense_payload_sharing_preserves_lazy_target_bookkeeping
-              raw_factory_rejects_unowned_headers_before_any_safe_reader
-          - subject: provider declaration publication
-            filters: >-
-              provider_declaration_replacement_rejects_length_and_element_publication
-              rejected_dense_payload_publication_keeps_provider_cache_cells_unchanged
-          - subject: duplication workspace
-            filters: >-
-              traversal_allocator_admits_replacement_peak_and_refunds_both_containers
-              owning_depth_budget_denial_releases_workspace_and_allows_retry
-              owning_depth_provider_revocation_cleans_all_suspended_paths
-          - subject: owned deparse bytes and output
-            filters: >-
-              bounded_line_growth_empty_unicode_and_rejection_preserve_bytes
-              owned_deparse_
-          - subject: original binding cell indexes
-            filters: >-
-              owned_binding_index
-              owned_binding_indexes
-          - subject: immutable character publication
-            filters: >-
-              byte_cell_ownership_rejects_safe_aliases_before_sealing
-              published_characters_keep_exact_sealed_bytes_through_metadata_and_retirement
-              generic_empty_character_allocation_is_sealed_and_budgeted
-              character_allocation_callbacks_observe_only_sealed_initialized_bytes
-              permanent_characters_are_sealed_and_cannot_replace_their_original_storage
-              character_native_reads_are_const_and_mutable_projection_is_rejected
-              immutable_na_character_keeps_its_const_sentinel_read
-          - subject: revocable runtime authority
-            filters: >-
-              sexp::owner::tests::
-              sexp::session::tests::managed_
-              sexp::session::tests::detached_bootstrap
-              sexp::init::tests::managed_initialization
-              eval::limits::depth_limit_tests::owned_evaluation_
-              eval::runtime::tests::owned_visibility_
-              evaluation_guards_skip_destroyed_standalone_fixture
-              evaluation_depth_overflow_preserves_original_depth
-          - subject: owning execution contexts
-            filters: >-
-              owned_context_
-              owned_traceback
-              owned_recall
-          - subject: owning bytecode operands and constants
-            filters: >-
-              owned_bytecode_
-              owned_gnu_
-              owned_switch_
-              test_bc_eval_operand_stack_survives_gc_
-          - subject: graph rewrites
-            filters: >-
-              canonical_saved_link_rejects_same_address_reuse_without_marking_replacement
-              copied_canonical_edges_keep_the_original_generation_after_slot_reuse
-              copied_child_rewrites_reject_foreign_links_before_any_field_is_published
-              graph_rewrite_distinguishes_recycled_allocation_generations
-              copied_child_visitors_preserve_reentrant_header_updates
-              parent_shape_changes_reject_all_rewrites_and_preserve_callback_state
-              selected_scalar_conflict_rejects_earlier_pending_rewrite
-              selected_reference_conflict_rejects_pending_attribute_rewrite
-              sparse_reference_rewrites_preserve_unselected_cells_flags_and_scalar_edges
-              reference_lease_retains_original_cells_and_distinguishes_equal_capacity_allocations
-          - subject: external pointer copies
-            filters: >-
-              deep_external_pointer_duplicate_roots_result_through_collecting_providers
-              shallow_external_pointer_duplicate_roots_shared_children_through_reentrant_gc
-              external_pointer_duplicates_share_native_resource_before_callbacks
-          - subject: native resource lifetimes
-            filters: >-
-              canonical_resources_reject_foreign_types_and_retired_generations
-              retired_resources_reenter_only_after_normal_or_unwinding_arena_lends
-              permanent_resource_removal_defers_release_and_preserves_typed_borrowers
-              canonical_resource_lives_until_final_physical_page_owner_drops
-              standalone_arena_teardown_releases_detached_resources_once
-              resource_cleanup_uses_exact_identity_after_type_or_body_mutation
-              collected_node_resources_reenter_only_after_collection_and_arena_lends_end
-          - subject: native numerical state
-            filters: library::stats::starma_api::tests
-          - subject: compact vector publication
-            filters: >-
-              checked_classification_and_materialization_respect_existing_arena_lends
-              compact_sequence_automatic_roots_precede_post_lend_compatibility_guards
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@nightly
-        with:
-          components: miri
-      - uses: Swatinem/rust-cache@v2
-      - name: Reject stale identities and overlapping owner loans
-        env:
-          MIRIFLAGS: -Zmiri-ignore-leaks -Zmiri-strict-provenance
-        run: >-
-          cargo +nightly miri test -p rmath --lib -- --test-threads=1
-          ${{ matrix.filters }}
+  # The miri-checked-graph matrix was retired with the SEXP world: every
+  # subject exercised arena-internal invariants (slab identities, payload
+  # publication, canonical links) of the deleted pointer-laundering heap.
+  # The generational-heap successors are covered by the miri and
+  # miri-memory-allocations jobs over r-core.
 
   miri-modules:
     name: Miri (session-constructing modules)
@@ -340,15 +134,14 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - filter: "serialize::"
+          # The RBG1 graph codec is the serialize module's successor.
+          - crate: r-core
+            filter: "rbg1::tests"
             isolation: ""
-          - filter: "connections::"
+          # civil time conversion is the tzone module's successor.
+          - crate: r-core
+            filter: "civil::tests"
             isolation: ""
-          # tzone's wall-clock default resolves /etc/localtime via
-          # readlink — an fs syscall Miri only allows with isolation
-          # disabled. Environment limitation, not aliasing.
-          - filter: "tzone::"
-            isolation: "-Zmiri-disable-isolation"
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@nightly
@@ -359,7 +152,7 @@ jobs:
       - name: Miri on ${{ matrix.filter }} (P1/P2 aliasing discipline)
         env:
           MIRIFLAGS: -Zmiri-ignore-leaks ${{ matrix.isolation }}
-        run: 'cargo +nightly miri test -p rmath --lib "${{ matrix.filter }}"'
+        run: 'cargo +nightly miri test -p ${{ matrix.crate }} --lib "${{ matrix.filter }}"'
 
   miri-collector:
     name: Miri (protected vectors through real GC)
@@ -376,7 +169,7 @@ jobs:
           # The fixture uses real session storage without evaluating the R
           # library. Full runtime bootstrap is covered by native stress tests.
           MIRIFLAGS: -Zmiri-ignore-leaks -Zmiri-strict-provenance
-        run: cargo +nightly miri test -p rmath --lib gc_stress_protected_vectors_retain_data_across_collections
+        run: cargo +nightly miri test -p r-core --lib gc::tests
 
   miri-gc-torture:
     name: Miri (GC-torture x serialize reentrancy)
@@ -395,7 +188,7 @@ jobs:
           # serialize callbacks run inside with_arena lends, so this job is
           # the standing evidence for the P1 reentrancy discipline.
           MIRIFLAGS: -Zmiri-ignore-leaks -Zmiri-disable-isolation
-        run: "cargo +nightly miri test -p rmath --test serialize_torture"
+        run: "cargo +nightly miri test -p r-runtime --lib host::pure_session::tests::save_load_closure_roundtrips_environment_identity"
 
   miri-graphics-recording:
     name: Miri (graphics recording and backend lifetimes)
@@ -410,7 +203,11 @@ jobs:
       - name: Check owned recording, GC and device restoration
         env:
           MIRIFLAGS: -Zmiri-ignore-leaks -Zmiri-disable-isolation
-        run: cargo +nightly miri test -p rmath --features renderplot-device --test graphics_recording_torture
+        run: >-
+          cargo +nightly miri test -p r-runtime --lib --features renderplot-device
+          host::pure_session::tests::scene_snapshot_roundtrips_through_the_engine_codec
+          host::pure_session::tests::record_scene_captures_owned_operations_and_rejects_blank_evals
+          -- --test-threads=1
 
   gc-torture:
     name: GC torture stress (exact R oracle)

@@ -8,11 +8,11 @@ const contracts = [
   "gregexpr-capture-attribution-contract",
 ].map((name) => ({
   code: readFileSync(
-    new URL(`../../crates/r-embed/tests/fixtures/${name}.R`, import.meta.url),
+    new URL(`../../crates/r-runtime/tests/fixtures/${name}.R`, import.meta.url),
     "utf8"
   ),
   expected: readFileSync(
-    new URL(`../../crates/r-embed/tests/fixtures/${name}.out`, import.meta.url),
+    new URL(`../../crates/r-runtime/tests/fixtures/${name}.out`, import.meta.url),
     "utf8"
   ),
 }))

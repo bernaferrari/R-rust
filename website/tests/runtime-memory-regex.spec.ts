@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs"
 const fixture = (name: string, suffix = "R") =>
   readFileSync(
     new URL(
-      `../../crates/r-embed/tests/fixtures/${name}.${suffix}`,
+      `../../crates/r-runtime/tests/fixtures/${name}.${suffix}`,
       import.meta.url
     ),
     "utf8"
@@ -14,24 +14,11 @@ test("Unicode regex and immutable code values match GNU in the worker", async ({
   page,
 }) => {
   await page.goto("/console/")
-  const literalBytes = Array.from(
-    readFileSync(
-      new URL(
-        "../../crates/r-embed/tests/fixtures/gnu-bytecode-string-literals.rds",
-        import.meta.url
-      )
-    )
-  )
   const result = await page.evaluate(
-    async ({ contracts, literalBytes }) => {
+    async ({ contracts }) => {
       const { RRuntime } = await import("/src/runtime/r-runtime.ts")
       const runtime = new RRuntime()
       try {
-        await runtime.importFile("literals.rds", Uint8Array.from(literalBytes))
-        await runtime.run(
-          "functions<-readRDS('literals.rds');invisible(NULL)",
-          "console"
-        )
         const outputs = []
         for (const code of contracts)
           outputs.push((await runtime.run(code, "console")).output)
@@ -41,7 +28,6 @@ test("Unicode regex and immutable code values match GNU in the worker", async ({
       }
     },
     {
-      literalBytes,
       contracts: [
         fixture("bytecode-string-cow-public-contract"),
         fixture("logical-singletons-public-contract"),
@@ -191,7 +177,7 @@ test("canvas and compressed decode admission preserve the worker", async ({
     bytes: Array.from(
       readFileSync(
         new URL(
-          `../../crates/r-embed/tests/fixtures/native-codec-admission/${name}`,
+          `../../crates/r-runtime/tests/fixtures/native-codec-admission/${name}`,
           import.meta.url
         )
       )

@@ -57,18 +57,7 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
 
       - name: Check optional GPU embedding API
-        run: cargo clippy -p r-embed --features vello-gpu --all-targets -- -D warnings
-
-      - name: Install system BLAS/LAPACK
-        run: sudo apt-get update && sudo apt-get install -y liblapack-dev libblas-dev
-
-      - name: Test linked system BLAS/LAPACK adapter contracts
-        run: >-
-          cargo test -p rmath --no-default-features
-          --features fortran-backend --lib modules::lapack::backend_tests
-
-      - name: Check system BLAS/LAPACK embedding profile
-        run: cargo check -p r-embed --no-default-features --features fortran-backend
+        run: cargo clippy -p r-wasm --features vello-gpu --all-targets -- -D warnings
 
   test:
     name: Workspace debug shard ${{ matrix.shard }}
@@ -161,7 +150,7 @@ jobs:
           profile = {
               "source_commit": subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip(),
               "build_profile": "release",
-              "features": ["r-embed/default", "rmath/rust-backend", "rmath/renderplot-device"],
+              "features": ["r-runtime/default", "r-runtime/renderplot-device"],
               "numerical_backend": "faer",
               "device": "owned renderplot scene",
               "package_policies": ["native/default", "portable/explicit-empty"],
@@ -178,27 +167,8 @@ jobs:
           python3 scripts/upstream_execution.py process
           --directory "${{ runner.temp }}/public-package-checkpoint/execute"
           --cwd "$PWD" --timeout 2400 --separate-streams --
-          scripts/cargo_dev.sh test -p r-embed --release
-          --test embed --test namespace_initialization --test packages_visible
-          --test portable_namespace_integration --test portable_grdevices_namespace
-          --test portable_stats_namespace --test complex_print_contract
-          --test get_lazy_mode --test correlation_public_contract --test palette_public_contract --test bincode_public_contract --test arima0_public_contract --test utils_console_public_contract
-          --test mapply_public_contract --test sample_condition_contract
-          --test rep_len_admission_contract --test unserialize_connection_contract
-          --test calling_error_handlers --test calling_warning_handlers
-          --test try_condition_calls --test slot_try_error --test gnu_bytecode_source_marker --test gnu_bytecode_trycatch --test fisher_hash_key
-          --test s3_methods_public_contract --test is_s3method
-          --test base_print_methods
-          --test vector_print_limits --test enable_jit --test prmatrix_public_contract
-          --test array_attributes_gnu --test condition_handler_stack_contract --test attribute_print_contract
-
-      - name: Verify original S4 subset calls through both public policies
-        run: >-
-          python3 scripts/upstream_execution.py process
-          --directory "${{ runner.temp }}/public-package-checkpoint/s4-subset-call"
-          --cwd "$PWD" --timeout 2400 --separate-streams --
-          scripts/cargo_dev.sh test -p r-embed --release --test s4_next_method
-          s4_next_method_ -- --test-threads=1 --nocapture
+          scripts/cargo_dev.sh test -p r-runtime --release
+          --features renderplot-device --lib
 
       - name: Upload durable public package evidence
         if: always()

@@ -71,8 +71,11 @@ const draft = await model.chat.completions.create({
 const result = await runtime.run(reviewedCode, "plot");
 // Render result.png in your interface.`,
   Mobile: `// The same interpreter, embedded in your Rust host.
-let mut r = r_embed::RSession::new()?;
-let result = r.eval("mean(c(4, 8, 15, 16))")?;
+use r_runtime::embed::PureSession;
+
+let mut r = PureSession::new();
+let result = r.eval("mean(c(4, 8, 15, 16))");
+// result.output is "[1] 10.75\\n"
 let png = r.render_with_dimensions(
     "plot(1:10)", 640, 480,
 )?;
@@ -224,7 +227,7 @@ function EmbedSection() {
             Mobile · Kotlin & Swift bindings
           </span>
         </div>
-        <a className="text-link" href={`${github}/tree/main/crates/r-embed`}>
+        <a className="text-link" href={`${github}/tree/main/crates/r-runtime`}>
           Explore the embedding APIs <ArrowUpRight size={17} />
         </a>
       </div>

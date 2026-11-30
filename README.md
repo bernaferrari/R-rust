@@ -9,7 +9,7 @@
 Explore data, make beautiful plots, and give local AI a statistical tool—
 in a browser, a desktop application, or a mobile app.
 
-[Run the website](website/README.md) · [Embed R](crates/r-embed) · [Compatibility](docs/conformance.md) · [Contribute](#build-something-with-us)
+[Run the website](website/README.md) · [Embed R](crates/r-runtime) · [Compatibility](docs/conformance.md) · [Contribute](#build-something-with-us)
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/bernaferrari/R-rust/main/website/public/examples/loess-dark.png">
@@ -51,11 +51,11 @@ The website has **18 editable examples**: statistics, simulations, correlation m
 | Where | What you can build | Start here |
 | --- | --- | --- |
 | **Browser** | A WebAssembly editor, local analysis and PNG plots, running in a worker | [Website setup](website/README.md) |
-| **Rust** | An embedded interpreter with owned values and session-scoped handles | [r-embed](crates/r-embed) |
+| **Rust** | An embedded interpreter with owned values and session-scoped handles | [r-runtime](crates/r-runtime) |
 | **Mobile** | Kotlin and Swift integrations through UniFFI bindings | [r-uniffi](crates/r-uniffi) |
 | **Local AI** | A model drafts R; the runtime computes and plots the answer | [Runnable AI demo](website/README.md) |
 | **Graphics** | Portable CPU rendering and optional GPU canvas/window presentation APIs | [Vello GPU](crates/r-device-vello-gpu/README.md) |
-| **Numerics** | Distribution and special-function routines without the interpreter | [Standalone nmath](crates/nmath) |
+| **Numerics** | Distribution and special-function routines without the interpreter | [Standalone r-math](crates/r-math) |
 
 The local AI page connects to Ollama on your computer. Review the generated R code before opening it in the playground; the model runs separately from the R runtime.
 
@@ -79,7 +79,7 @@ For a native interactive R session, from the repository root:
 cargo run -p r-host-cli
 ```
 
-Rust is pinned in `rust-toolchain.toml`; dependencies are locked. The default numerical backend is pure Rust/faer. A desktop-only Fortran BLAS/LAPACK profile is also available through the mutually exclusive `fortran-backend` feature; see [backend features](crates/r-embed/Cargo.toml).
+Rust is pinned in `rust-toolchain.toml`; dependencies are locked. The numerical backend is pure Rust/faer — there is no Fortran or system BLAS/LAPACK dependency.
 
 ## What works—and what is still growing
 
@@ -90,7 +90,7 @@ The important limits are concrete:
 - **Packages:** arbitrary CRAN packages, native extensions and serialized package data are not generally supported in the browser.
 - **Language fidelity:** compiler/bytecode behavior, namespaces, locales and parts of the GNU R API remain incomplete.
 - **Graphics:** advanced grid semantics and exact GNU R font typography still need work. The website uses Vello CPU; GPU presentation is a separate integration surface.
-- **Safety:** owned host APIs keep raw interpreter objects private, but unsafe internals still need wider auditing. The runtime is experimental and is not a security boundary for untrusted programs.
+- **Safety:** the computational crates carry `#![forbid(unsafe_code)]` and owned host APIs keep interpreter objects behind session-scoped handles. The runtime is experimental and is not a security boundary for untrusted programs.
 - **Resource limits:** the browser has a worker timeout and a combined 1 MiB console capture limit. The browser also enforces a 64 MiB R arena budget, bounded result export, and a 256 MiB Wasm linear-memory ceiling. Browser overhead and AI model weights are separate; native hosts must configure their own limits.
 
 See the [compatibility evidence](docs/conformance.md) and [graphics contracts](docs/loess-and-portable-graphics.md) for the exact scope. Android, browser and desktop support each have different host constraints; bindings alone do not establish a finished mobile integration.
@@ -125,8 +125,12 @@ The most useful contributions close a real contract: a small R program, its GNU 
 
 | Inside the repository | Purpose |
 | --- | --- |
-| [`crates/rmath`](crates/rmath) | Parser, evaluator, object model, GC and translated library operations |
-| [`crates/r-embed`](crates/r-embed) | Owned host API and session handles |
+| [`crates/r-math`](crates/r-math) | Standalone distribution, special-function and random-number routines |
+| [`crates/r-core`](crates/r-core) | Object model, generational heap, GC, parser and evaluator |
+| [`crates/r-base`](crates/r-base) | Base R builtins and the primitive registry |
+| [`crates/r-stats`](crates/r-stats) | Statistics builtins: distributions, samplers and the loess/predict modeling chain |
+| [`crates/r-graphics`](crates/r-graphics) | Graphics builtins: plots, axes, colors, devices and `par()` |
+| [`crates/r-runtime`](crates/r-runtime) | Owned host API, session handles and resource limits |
 | [`crates/r-wasm`](crates/r-wasm) | Browser runtime boundary |
 | [`crates/r-graphics-engine`](crates/r-graphics-engine) | Portable graphics and mathematical layout |
 | [`website`](website) | React showcase, editor, examples and local AI |
@@ -136,10 +140,10 @@ The most useful contributions close a real contract: a small R program, its GNU 
 | [`docs`](docs/README.md) | Maintained contracts, verification and release guides |
 
 Root configuration files are used by Cargo, formatting, CI and agent tooling.
-`.cargo` must stay here for Cargo discovery. `LICENSE`, `COPYING` and `NOTICE.md`
+`.cargo` must stay here for Cargo discovery. `LICENSE` and `NOTICE.md`
 preserve license discovery and upstream attribution. Generated artifacts belong
 under `target/`; `r-source/` is an optional, ignored upstream reference checkout.
-The Rust engine embeds exact pinned base R files from `crates/rmath/upstream`,
+The Rust engine embeds exact pinned base R files from `crates/r-runtime/upstream`,
 including their license and checksum manifest, so clean builds need no reference
 checkout. CI authenticates these inputs with `scripts/validate_embedded_r_sources.py`.
 
@@ -147,6 +151,6 @@ Read the [architecture](docs/rust-r-port-architecture.md), [upstream port map](d
 
 ## License & origins
 
-**GPL-2.0-or-later**, matching upstream R. See [LICENSE](LICENSE), [COPYING](COPYING), and [license provenance](docs/license-provenance.md).
+**GPL-2.0-or-later**, matching upstream R. See [LICENSE](LICENSE); the pinned upstream R inputs keep their own license copy in `crates/r-runtime/upstream/COPYING`.
 
 This project builds on the work of the R Core Team, the R Foundation, and R's contributors. The GNU R source reference is reproducible from a pinned revision; it is used to guide and verify the port. Rust changes do not erase that provenance.
