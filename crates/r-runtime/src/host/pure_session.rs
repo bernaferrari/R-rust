@@ -1262,6 +1262,270 @@ mod tests {
         );
     }
 
+    // ---------- mid-evaluation collection survival proofs ----------
+    //
+    // Every test below arranges for the loop-iteration safepoint collector
+    // to fire while a specific evaluator-owned value is in flight. The
+    // loop bodies allocate numeric(2000) vectors — 16KB of payload each —
+    // so the byte-pressure trigger equilibrates to a collection roughly
+    // every 75 iterations even after the adaptive threshold grows; two to
+    // four collections per test exercise the rooting exactly where the
+    // naive design swept live state.
+
+    /// The loop shape shared by the survival tests: transparent while-loop
+    /// allocating throwaway vectors so byte pressure fires mid-loop.
+    fn gc_churn(iterations: u32) -> String {
+        format!("i <- 0; while (i < {iterations}) {{ i <- i + 1; junk <- numeric(2000) }}")
+    }
+
+    // The on.exit survival proofs call the closure in transparent
+    // statement position — never under an assignment RHS, whose opaque
+    // primitive extent would veto the very collections under test — and
+    // read the value straight out of the driver's final handle.
+    fn assert_final_value_is_real_of_len(full: &crate::value::session::FullEval, session: &PureSession, len: usize) {
+        let value = full.value.expect("final value present");
+        match session.session.heap.object(value) {
+            Some(crate::value::object::RObject::Real(values)) => {
+                assert_eq!(values.len(), len, "result payload length");
+            }
+            other => panic!("expected a real vector of length {len}, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn on_exit_result_survives_handler_loop_collection() {
+        // The audit's counterexample exactly: the body result sits in the
+        // activation's Rust local while the handler loop collects — the
+        // pre-fix design swept it before the return completed.
+        let mut session = PureSession::new();
+        let full = session.session.eval_full(&format!(
+            "f <- function() {{ on.exit({{ {} }}); numeric(1000) }}\nf()",
+            gc_churn(1000)
+        ));
+        assert!(full.error.is_none(), "error: {:?}", full.error);
+        assert_final_value_is_real_of_len(&full, &session, 1000);
+        assert!(
+            session.session.heap.mid_eval_collection_count() > 0,
+            "the handler loop must have collected mid-evaluation for the test to prove anything"
+        );
+    }
+
+    #[test]
+    fn on_exit_return_signal_survives_handler_loop_collection() {
+        // The return() variant — the result rides the Return unwinding
+        // payload rather than normal completion.
+        let mut session = PureSession::new();
+        let full = session.session.eval_full(&format!(
+            "f <- function() {{ on.exit({{ {} }}); return(numeric(1000)) }}\nf()",
+            gc_churn(1000)
+        ));
+        assert!(full.error.is_none(), "error: {:?}", full.error);
+        assert_final_value_is_real_of_len(&full, &session, 1000);
+        assert!(
+            session.session.heap.mid_eval_collection_count() > 0,
+            "the handler loop must have collected mid-evaluation for the test to prove anything"
+        );
+    }
+
+    #[test]
+    fn unevaluated_tail_survives_eval_value_loop_collection() {
+        // The driver hole: define_handle routes through Session::eval_value,
+        // whose parsed-but-unevaluated expressions were invisible to the
+        // mid-loop collector before the RAII batch frame. The first
+        // expression churns; the second is the answer the tail must still
+        // evaluate to.
+        let mut session = PureSession::new();
+        let handle = session
+            .define_handle(&format!("{}\n40 + 2", gc_churn(800)))
+            .expect("define");
+        match session.read_handle(&handle) {
+            Ok(RValue::Real(value)) => assert_eq!(value, Some(42.0)),
+            other => panic!("tail expression must evaluate to 42 after loop collection: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn promise_survives_loop_collection_before_forcing() {
+        // f(42) binds x as an unforced promise; the loop's mid-evaluation
+        // collections cross before the body ever forces it.
+        let mut session = PureSession::new();
+        let result = session.eval(&format!(
+            "f <- function(x) {{ {}; x }}\nf(42)",
+            gc_churn(600)
+        ));
+        assert!(
+            !matches!(result.typed, RValue::Error(_)),
+            "typed: {:?}",
+            result.typed
+        );
+        assert_eq!(result.value, 42.0, "typed: {:?}", result.typed);
+    }
+
+    #[test]
+    fn for_loop_sequence_elements_survive_collection() {
+        // The canonical hole: the not-yet-iterated element vector exists
+        // only as a Rust local — here the sequence itself is a temporary
+        // no environment ever references, so only the evaluator's root
+        // frame keeps the elements live across body-loop collections.
+        let mut session = PureSession::new();
+        let result = session.eval(&format!(
+            "total <- 0\nfor (x in 1:400) {{ {}; total <- total + x }}\ntotal",
+            gc_churn(2)
+        ));
+        assert!(
+            !matches!(result.typed, RValue::Error(_)),
+            "typed: {:?}",
+            result.typed
+        );
+        // sum(1:400) == 80200 — and every element must be the exact
+        // length-one vector the sequence exploded into, never a swept or
+        // recycled slot.
+        assert_eq!(result.value, 80200.0, "typed: {:?}", result.typed);
+    }
+
+    #[test]
+    fn for_loop_list_elements_survive_collection() {
+        // List elements pass through iteration unboxed exactly as GNU —
+        // the temporary list dies after the explode, so its elements ride
+        // only the root frame across the body's collections.
+        let mut session = PureSession::new();
+        let result = session.eval(&format!(
+            "mk <- function() {{ v <- vector(\"list\", 60); for (j in 1:60) v[[j]] <- numeric(2000); v }}\ntotal <- 0\nfor (el in mk()) {{ {}; total <- total + length(el) }}\ntotal",
+            gc_churn(2)
+        ));
+        assert!(
+            !matches!(result.typed, RValue::Error(_)),
+            "typed: {:?}",
+            result.typed
+        );
+        assert_eq!(result.value, 120000.0, "typed: {:?}", result.typed);
+    }
+
+    #[test]
+    fn return_payload_survives_loop_iteration_boundary() {
+        // A return() crossing the loop boundary carries its value through
+        // the safepoint itself — the iteration-end collection must not
+        // sweep the payload before the control frame consumes it.
+        let mut session = PureSession::new();
+        let result = session.eval(
+            "f <- function() {\n  i <- 0\n  while (i < 1000) {\n    i <- i + 1\n    junk <- numeric(2000)\n    if (i == 999) return(numeric(1000))\n  }\n}\nv <- f()\nlength(v)"
+        );
+        assert!(
+            !matches!(result.typed, RValue::Error(_)),
+            "typed: {:?}",
+            result.typed
+        );
+        assert_eq!(result.value, 1000.0, "typed: {:?}", result.typed);
+    }
+
+    #[test]
+    fn break_and_next_survive_loop_collections() {
+        // Break/next carry no payload, but the control flow itself must
+        // stay exact across iteration-boundary collections.
+        let mut session = PureSession::new();
+        let result = session.eval(
+            "i <- 0\nb <- 0\nwhile (TRUE) {\n  i <- i + 1\n  junk <- numeric(2000)\n  if (i >= 1000) break\n  if (i %% 2 == 0) next\n  b <- b + 1\n}\nb"
+        );
+        assert!(
+            !matches!(result.typed, RValue::Error(_)),
+            "typed: {:?}",
+            result.typed
+        );
+        assert_eq!(result.value, 500.0, "typed: {:?}", result.typed);
+    }
+
+    #[test]
+    fn opaque_primitive_extent_vetoes_loop_collection() {
+        // The coverage contract's other half: loops under a primitive's
+        // dynamic extent — here lapply's — are NOT transparent safepoints,
+        // because the primitive's own Rust locals are uninspectable. The
+        // veto holds the whole extent; a later transparent loop of the
+        // same shape collects exactly as usual.
+        let mut session = PureSession::new();
+        session.eval("0");
+        let before_opaque = session.session.heap.mid_eval_collection_count();
+        let opaque_result = session.eval(
+            "v <- lapply(1:2, function(k) { i <- 0; while (i < 1000) { i <- i + 1; junk <- numeric(2000) }; k })\nv[[2]]"
+        );
+        assert!(
+            !matches!(opaque_result.typed, RValue::Error(_)),
+            "typed: {:?}",
+            opaque_result.typed
+        );
+        let after_opaque = session.session.heap.mid_eval_collection_count();
+        assert_eq!(
+            before_opaque, after_opaque,
+            "loops under lapply's opaque extent must never collect mid-evaluation"
+        );
+        // The veto latches rather than drops the pressure: the transparent
+        // loop still collects, proving pressure accounting survived.
+        let transparent = session.eval(&gc_churn(600));
+        assert!(
+            !matches!(transparent.typed, RValue::Error(_)),
+            "typed: {:?}",
+            transparent.typed
+        );
+        assert!(
+            session.session.heap.mid_eval_collection_count() > after_opaque,
+            "transparent loops collect mid-evaluation exactly as before"
+        );
+    }
+
+    #[test]
+    fn eval_root_stack_empties_at_statement_boundary() {
+        // The boundary invariant: every evaluator root frame closes as its
+        // evaluation unwinds, so the stack is empty at rest. A leaked frame
+        // would retain garbage forever — and signal a LIFO violation in
+        // the making.
+        let mut session = PureSession::new();
+        session.eval("{ i <- 0; while (i < 100) { i <- i + 1; x <- numeric(100) } }");
+        assert_eq!(
+            session.session.heap.eval_roots.frame_depth(),
+            0,
+            "evaluator root frames must all close by the statement boundary"
+        );
+        session.eval("f <- function(x) { on.exit(1 + 1); x + 1 }\nf(41)");
+        assert_eq!(
+            session.session.heap.eval_roots.frame_depth(),
+            0,
+            "closure and on.exit frames must all close by the statement boundary"
+        );
+        // Error unwinding closes frames exactly as normal unwinding does.
+        session.eval("stop(\"boom\")");
+        assert_eq!(session.session.heap.eval_roots.frame_depth(), 0);
+    }
+
+    #[test]
+    fn control_form_semantic_parity() {
+        // Invisibility and error lattice of the intercepted forms — the
+        // byte-exact GNU contract the dispatch bypass must preserve.
+        let mut session = PureSession::new();
+        // Loop results are invisible: nothing prints for the while itself.
+        let result = session.eval("while (FALSE) 1");
+        assert_eq!(result.stdout.trim(), "", "stdout: {:?}", result.stdout);
+        // Brace blocks propagate the last expression's visibility exactly.
+        let result = session.eval("{ 1 }");
+        assert!(result.stdout.contains("[1] 1"), "stdout: {:?}", result.stdout);
+        let result = session.eval("{ invisible(1) }\nx <- 1");
+        assert_eq!(result.stdout.trim(), "", "stdout: {:?}", result.stdout);
+        // if error lattice: length-zero, NA, over-length all error exactly.
+        let result = session.eval("if (logical(0)) 1");
+        assert!(matches!(result.typed, RValue::Error(_)), "typed: {:?}", result.typed);
+        let result = session.eval("if (NA) 1");
+        assert!(matches!(result.typed, RValue::Error(_)), "typed: {:?}", result.typed);
+        let result = session.eval("if (c(TRUE, TRUE)) 1");
+        assert!(matches!(result.typed, RValue::Error(_)), "typed: {:?}", result.typed);
+        // if without else answers invisible NULL on false exactly as GNU.
+        let result = session.eval("if (FALSE) 1");
+        assert_eq!(result.stdout.trim(), "", "stdout: {:?}", result.stdout);
+        // withVisible reads the loop invisibility flag directly.
+        let result = session.eval("withVisible(while (FALSE) 1)$visible");
+        assert_eq!(result.stdout.trim(), "[1] FALSE", "stdout: {:?}", result.stdout);
+        // Empty sequences iterate zero times and answer invisible NULL.
+        let result = session.eval("for (x in integer(0)) cat(\"never\")\ncat(\"done\")");
+        assert_eq!(result.stdout.trim(), "done", "stdout: {:?}", result.stdout);
+    }
+
     #[test]
     fn retained_values_survive_across_evaluations() {
         let mut session = PureSession::new();

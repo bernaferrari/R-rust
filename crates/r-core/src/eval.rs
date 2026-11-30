@@ -354,6 +354,27 @@ fn protect_eval_result_payload(frame: &crate::roots::RootFrame, outcome: &EvalRe
 /// value. Opaque primitive activations veto the round because their Rust
 /// locals are not individually inspectable; pressure remains latched and a
 /// later transparent boundary (or the statement boundary) collects instead.
+///
+/// COVERAGE CONTRACT — the narrow milestone this safepoint proves:
+/// collection mid-evaluation is sound exactly for *transparent* loops —
+/// `while`/`repeat`/`for` bodies evaluated through the core forms below
+/// (including nesting through `{`/`if`/closure bodies, which are equally
+/// transparent). At the iteration boundary every live value is reachable
+/// from the root authorities: the per-node eval frames (expression and
+/// environment), the closure-activation frames, the control-flow payload
+/// frame below, the for-loop element frame, the heap's intrinsic runtime
+/// edges, and the host retained table.
+///
+/// Loops under a primitive's dynamic extent are NOT covered: `x <- while(...)`
+/// (assignment RHS), `tryCatch(while(...))`, `eval(quote(while(...)))`,
+/// `lapply(…, function(.) while(...))` and every other primitive-driven
+/// iteration evaluates loop bodies while the primitive's own Rust locals
+/// are live and uninspectable, so the veto in `opaque_primitive_active`
+/// holds collection off for the entire extent. Pressure is latched rather
+/// than dropped: the round runs at the first transparent boundary after
+/// the extent unwinds, or at the statement boundary exactly as before.
+/// Widening coverage into those extents is follow-up work — it requires
+/// primitive-by-primitive rooting discipline, not more evaluator machinery.
 fn maybe_collect_at_iteration_boundary(heap: &mut Heap, outcome: &EvalResult) {
     if heap.opaque_primitive_active() || !(heap.gc_pressure() || heap.gc_requested) {
         return;
