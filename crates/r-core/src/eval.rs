@@ -76,6 +76,82 @@ impl From<EvalError> for RSignal {
     }
 }
 
+/// The portable default evaluation stack budget in bytes — the measured
+/// native-stack consumption one evaluation may use below its outermost
+/// entry before the guard unwinds it. Sized so the floor of embedder
+/// thread shapes (512 KiB spawnable threads) survives evaluation with the
+/// entry chain and the reserve accounted: embedders on larger threads
+/// raise the ceiling for capacity exactly as GNU embedders tune
+/// R_CStackLimit, and the depth ceiling above remains the portable
+/// capacity contract either way.
+#[cfg(not(debug_assertions))]
+pub const DEFAULT_EVAL_STACK_BUDGET: usize = 384 * 1024;
+/// Debug frames weigh an order of magnitude more — a shallow primitive
+/// chain through the base library's wide dispatcher frames measures in
+/// the hundreds of KiB — so no small-thread contract can hold in this
+/// profile regardless of the budget. The debug default instead gives
+/// ordinary evaluation generous headroom while firing well below the
+/// platform's smallest realistic thread (the 8 MiB main thread), and the
+/// small-thread contract itself is a release-profile property embedders
+/// calibrate with `set_eval_stack_budget` exactly as GNU embedders tune
+/// R_CStackLimit for their threads.
+#[cfg(debug_assertions)]
+pub const DEFAULT_EVAL_STACK_BUDGET: usize = 4 * 1024 * 1024;
+
+/// The consumption a single evaluation level can add below the deepest
+/// guard check — the chain from one eval entry through call dispatch and
+/// closure application down to the next entry, plus the error-unwinding
+/// path itself. The guard fires early by exactly this margin so the
+/// deepest legal entry can never overflow before its own check runs.
+/// Debug frames are several times wider than release frames, so the
+/// reserve follows the build profile.
+#[cfg(debug_assertions)]
+pub const EVAL_STACK_RESERVE: usize = 160 * 1024;
+/// Release frames slim to a fraction of the debug shapes; the reserve
+/// still covers the worst single-level chain with slack.
+#[cfg(not(debug_assertions))]
+pub const EVAL_STACK_RESERVE: usize = 16 * 1024;
+
+/// Sample the current native-stack watermark — the address of a frame
+/// local exactly as GNU's C-stack check reads the stack pointer. Taking
+/// the address forces the slot into memory, so the measurement reflects
+/// true recursion consumption on every target, wasm's linear-memory
+/// shadow stack included. Direction-independent: the magnitude of the
+/// delta from the baseline is the consumption either way.
+pub(crate) fn stack_watermark() -> usize {
+    let probe = 0u8;
+    &probe as *const u8 as usize
+}
+
+/// The measured-stack guard exactly as GNU's CStackThreshold check: the
+/// evaluation's consumption below its outermost entry, bounded before the
+/// host thread's guard page rather than after. GNU's exact error text —
+/// deep recursion on a small thread errors here ahead of the expressions
+/// ceiling precisely as GNU's own smaller-ulimit runs do.
+fn eval_stack_guard(heap: &mut Heap) -> Result<(), RSignal> {
+    let watermark = stack_watermark();
+    if heap.eval_depth == 0 {
+        heap.eval_stack_base = watermark;
+        // Per-statement high water: the mark measures the evaluation now
+        // starting, so capacity instrumentation reads one statement's
+        // peak rather than the session's historical maximum.
+        heap.eval_stack_high_water = 0;
+    }
+    let usage = heap.eval_stack_base.abs_diff(watermark);
+    if usage > heap.eval_stack_high_water {
+        heap.eval_stack_high_water = usage;
+    }
+    let budget = heap
+        .eval_stack_budget
+        .unwrap_or(DEFAULT_EVAL_STACK_BUDGET);
+    if usage + EVAL_STACK_RESERVE > budget {
+        return Err(RSignal::from(EvalError::Condition(
+            "node stack overflow".to_string(),
+        )));
+    }
+    Ok(())
+}
+
 /// Evaluate an expression in an environment.
 ///
 /// Atomic vectors self-evaluate. Symbols resolve through the environment
@@ -105,6 +181,12 @@ pub fn eval(
             "evaluation nested too deeply: infinite recursion / options(expressions=)?".to_string(),
         )));
     }
+    // GNU's measured C-stack ceiling — R_CStackLimit in shape, the host
+    // thread's survival in authority. The expressions counter cannot see
+    // shape-dependent frame costs (one arithmetic nesting level costs one
+    // depth unit but several kilobytes of native stack), so the byte
+    // measurement guards what the counter cannot.
+    eval_stack_guard(heap)?;
     // The deadline shares the cancellation poll site — one cheap check
     // pair per node against the tree walk's cost.
     if let Some(deadline) = heap.eval_deadline
@@ -189,66 +271,12 @@ fn eval_node(
         }
         RObject::Symbol { name, .. } => {
             let sym = *name;
-            let label = interner.symbol_name(sym).to_string();
-            heap.visible = true;
-            match env::lookup(heap, env_id, sym) {
-                Some((found_env, binding)) => {
-                    // GNU's missing formal exactly — a defaultless unsupplied
-                    // formal errors when forced exactly as do_usemethod's
-                    // argument lattice arranges; dots forwarding never reads
-                    // this path since the forwarded value is a fresh promise.
-                    if binding.value == ValueId::MISSING
-                        && heap.missing_formals.contains(&(found_env, sym)) {
-                        return Err(RSignal::from(EvalError::MissingArgument(label.clone())));
-                    }
-                    if binding.active {
-                        // GNU's active-binding read: the stored closure fires
-                        // with zero arguments and its result is the value.
-                        match heap.object(binding.value).cloned() {
-                            Some(RObject::Closure { formals, body, env: clos_env }) => {
-                                let applied = apply_closure(
-                                    heap, interner, formals, body, clos_env, ValueId::NIL, env_id,
-                                    ValueId::NIL, binding.value, None,
-                                )?;
-                                force_if_promise(heap, interner, applied)
-                            }
-                            _ => force_if_promise(heap, interner, binding.value),
-                        }
-                    } else {
-                        force_if_promise(heap, interner, binding.value)
-                    }
-                }
-                None => {
-                    // `..N` reads the Nth dots element directly — GNU's
-                    // positional dots access resolved at lookup time.
-                    if let Some(index) = parse_dotdot_index(&label) {
-                        return dots_elt(heap, interner, env_id, index)
-                            .ok_or(EvalError::UnboundVariable(label)).map_err(RSignal::from);
-                    }
-                    Err(RSignal::from(EvalError::UnboundVariable(label)))
-                }
-            }
+            eval_symbol(heap, interner, sym, env_id)
         }
         RObject::Promise { .. } => force_if_promise(heap, interner, expr),
         RObject::Language { car, cdr, .. } => {
             let (car, cdr) = (*car, *cdr);
-            // GNU's findFun: a symbolic call head resolves through function
-            // lookup, which skips non-callable bindings — a variable named
-            // `names` never shadows the primitive in function position.
-            let callee = match heap.object(car) {
-                Some(RObject::Symbol { name, .. }) => {
-                    let sym = *name;
-                    match lookup_callable(heap, interner, env_id, sym)? {
-                        Some(value) => value,
-                        None => {
-                            let label = interner.symbol_name(sym).to_string();
-                            return Err(RSignal::from(EvalError::UnboundVariable(label)));
-                        }
-                    }
-                }
-                _ => eval(heap, interner, car, env_id)?,
-            };
-            call(heap, interner, callee, cdr, env_id, expr)
+            eval_language(heap, interner, car, cdr, env_id, expr)
         }
         RObject::List(_) | RObject::Expression(_) => Ok(expr),
         RObject::Pairlist { .. } | RObject::Closure { .. } | RObject::Environment { .. } => {
@@ -260,6 +288,86 @@ fn eval_node(
             Err(EvalError::UnsupportedForm("altrep/weakref evaluation").into())
         }
     }
+}
+
+/// Symbol resolution exactly as the evaluator's single arm arranges —
+/// outlined so the lookup and active-binding machinery's slots weigh only
+/// the symbol evaluations that need them, never the dispatch frame every
+/// recursion level shares.
+fn eval_symbol(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    sym: SymId,
+    env_id: ValueId,
+) -> EvalResult {
+    let label = interner.symbol_name(sym).to_string();
+    heap.visible = true;
+    match env::lookup(heap, env_id, sym) {
+        Some((found_env, binding)) => {
+            // GNU's missing formal exactly — a defaultless unsupplied
+            // formal errors when forced exactly as do_usemethod's
+            // argument lattice arranges; dots forwarding never reads
+            // this path since the forwarded value is a fresh promise.
+            if binding.value == ValueId::MISSING
+                && heap.missing_formals.contains(&(found_env, sym)) {
+                return Err(RSignal::from(EvalError::MissingArgument(label.clone())));
+            }
+            if binding.active {
+                // GNU's active-binding read: the stored closure fires
+                // with zero arguments and its result is the value.
+                match heap.object(binding.value).cloned() {
+                    Some(RObject::Closure { formals, body, env: clos_env }) => {
+                        let applied = apply_closure(
+                            heap, interner, formals, body, clos_env, ValueId::NIL, env_id,
+                            ValueId::NIL, binding.value, None,
+                        )?;
+                        force_if_promise(heap, interner, applied)
+                    }
+                    _ => force_if_promise(heap, interner, binding.value),
+                }
+            } else {
+                force_if_promise(heap, interner, binding.value)
+            }
+        }
+        None => {
+            // `..N` reads the Nth dots element directly — GNU's
+            // positional dots access resolved at lookup time.
+            if let Some(index) = parse_dotdot_index(&label) {
+                return dots_elt(heap, interner, env_id, index)
+                    .ok_or(EvalError::UnboundVariable(label)).map_err(RSignal::from);
+            }
+            Err(RSignal::from(EvalError::UnboundVariable(label)))
+        }
+    }
+}
+
+/// Language-node evaluation — the call dispatch half of the evaluator's
+/// recursion, outlined exactly as the symbol arm is.
+fn eval_language(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    car: ValueId,
+    cdr: ValueId,
+    env_id: ValueId,
+    expr: ValueId,
+) -> EvalResult {
+    // GNU's findFun: a symbolic call head resolves through function
+    // lookup, which skips non-callable bindings — a variable named
+    // `names` never shadows the primitive in function position.
+    let callee = match heap.object(car) {
+        Some(RObject::Symbol { name, .. }) => {
+            let sym = *name;
+            match lookup_callable(heap, interner, env_id, sym)? {
+                Some(value) => value,
+                None => {
+                    let label = interner.symbol_name(sym).to_string();
+                    return Err(RSignal::from(EvalError::UnboundVariable(label)));
+                }
+            }
+        }
+        _ => eval(heap, interner, car, env_id)?,
+    };
+    call(heap, interner, callee, cdr, env_id, expr)
 }
 
 /// Force a value if it is a promise, otherwise return it unchanged.
@@ -708,6 +816,84 @@ fn lookup_callable(
     Ok(None)
 }
 
+/// Dots forwarding exactly as GNU: a bare `...` argument splices the
+/// caller's dots pairlist into the call, promises carried intact so
+/// downstream forcing shares the original cells. This machinery lives
+/// outside the call frame because its vectors and rebuild walk are cold —
+/// almost no call sites mention `...` — and the tree-walking recursion
+/// descends through the frame that would otherwise reserve their slots on
+/// every level.
+#[inline(never)]
+fn splice_dots(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> ValueId {
+    let dots_sym = interner.intern_symbol("...");
+    // Rebuild the chain: ordinary cells copy through, `...` cells
+    // expand into the visible dots in order.
+    let mut source: Vec<(ValueId, ValueId)> = Vec::new();
+    let mut cursor = args;
+    for _ in 0..MAX_LIST_LENGTH {
+        match heap.object(cursor) {
+            Some(RObject::Pairlist { car, cdr, tag }) => {
+                source.push((*car, *tag));
+                if *cdr == ValueId::NIL {
+                    break;
+                }
+                cursor = *cdr;
+            }
+            _ => break,
+        }
+    }
+    let mut expanded: Vec<(ValueId, ValueId)> = Vec::new();
+    let mut spliced = false;
+    for (car, tag) in source {
+        if matches!(heap.object(car), Some(RObject::Symbol { name, .. }) if *name == dots_sym) {
+            if let Some(cells) = dots_cells(heap, interner, caller_env) {
+                for (cell_car, cell_tag) in cells {
+                    expanded.push((cell_car, cell_tag));
+                }
+                spliced = true;
+            }
+        } else {
+            expanded.push((car, tag));
+        }
+    }
+    if spliced {
+        let mut rebuilt = ValueId::NIL;
+        for (car, tag) in expanded.iter().rev() {
+            rebuilt = heap.alloc(RObject::Pairlist { car: *car, cdr: rebuilt, tag: *tag });
+        }
+        rebuilt
+    } else {
+        args
+    }
+}
+
+/// Whether this argument pairlist carries a bare `...` cell — the cheap
+/// scan that keeps the splice machinery cold.
+fn args_have_dots(heap: &Heap, interner: &mut SymbolInterner, args: ValueId) -> bool {
+    let dots_sym = interner.intern_symbol("...");
+    let mut cursor = args;
+    for _ in 0..MAX_LIST_LENGTH {
+        match heap.object(cursor) {
+            Some(RObject::Pairlist { car, cdr, .. }) => {
+                if matches!(heap.object(*car), Some(RObject::Symbol { name, .. }) if *name == dots_sym) {
+                    return true;
+                }
+                if *cdr == ValueId::NIL {
+                    return false;
+                }
+                cursor = *cdr;
+            }
+            _ => return false,
+        }
+    }
+    false
+}
+
 /// Call a resolved callee with an argument pairlist in the caller's
 /// environment.
 fn call(
@@ -735,67 +921,8 @@ fn call(
         Some(RObject::Primitive(id)) => id.0 == crate::primitive_ids::MISSING_FN,
         _ => false,
     };
-    let dots_sym = interner.intern_symbol("...");
-    let needs_splice = !literal_name_callee && !missing_callee && {
-        let mut cursor = args;
-        let mut found = false;
-        for _ in 0..MAX_LIST_LENGTH {
-            match heap.object(cursor) {
-                Some(RObject::Pairlist { car, cdr, .. }) => {
-                    if matches!(heap.object(*car), Some(RObject::Symbol { name, .. }) if *name == dots_sym) {
-                        found = true;
-                        break;
-                    }
-                    if *cdr == ValueId::NIL {
-                        break;
-                    }
-                    cursor = *cdr;
-                }
-                _ => break,
-            }
-        }
-        found
-    };
-    let args = if needs_splice {
-        // Rebuild the chain: ordinary cells copy through, `...` cells
-        // expand into the visible dots in order.
-        let mut source: Vec<(ValueId, ValueId)> = Vec::new();
-        let mut cursor = args;
-        for _ in 0..MAX_LIST_LENGTH {
-            match heap.object(cursor) {
-                Some(RObject::Pairlist { car, cdr, tag }) => {
-                    source.push((*car, *tag));
-                    if *cdr == ValueId::NIL {
-                        break;
-                    }
-                    cursor = *cdr;
-                }
-                _ => break,
-            }
-        }
-        let mut expanded: Vec<(ValueId, ValueId)> = Vec::new();
-        let mut spliced = false;
-        for (car, tag) in source {
-            if matches!(heap.object(car), Some(RObject::Symbol { name, .. }) if *name == dots_sym) {
-                if let Some(cells) = dots_cells(heap, interner, caller_env) {
-                    for (cell_car, cell_tag) in cells {
-                        expanded.push((cell_car, cell_tag));
-                    }
-                    spliced = true;
-                }
-            } else {
-                expanded.push((car, tag));
-            }
-        }
-        if spliced {
-            let mut rebuilt = ValueId::NIL;
-            for (car, tag) in expanded.iter().rev() {
-                rebuilt = heap.alloc(RObject::Pairlist { car: *car, cdr: rebuilt, tag: *tag });
-            }
-            rebuilt
-        } else {
-            args
-        }
+    let args = if !literal_name_callee && !missing_callee && args_have_dots(heap, interner, args) {
+        splice_dots(heap, interner, args, caller_env)
     } else {
         args
     };
@@ -984,6 +1111,86 @@ fn apply_closure(
     application_roots.protect(call_expr);
     application_roots.protect(closure_id);
 
+    // Argument matching, promise construction, and binding all complete
+    // before the body evaluation begins and never recurse themselves, so
+    // they run in their own frame: the recursion descends through this
+    // slim activation frame alone rather than through the matching
+    // machinery's vectors on every level.
+    let (supplied, nargs) = bind_closure_arguments(heap, interner, formals, args, caller_env, frame)?;
+
+    // The context entry GNU's sys.* family reads — pushed for the body
+    // evaluation exactly as GNU's context stack, popped on every exit.
+    heap.contexts.push(ContextFrame {
+        frame,
+        call: call_expr,
+        closure: closure_id,
+        nargs,
+        // GNU's dispatch transparency exactly — UseMethod/NextMethod
+        // invocations record the generic's own calling environment so
+        // parent.frame() inside the method reads the original caller,
+        // argument promises still forcing in the generic's frame.
+        callenv: context_callenv.unwrap_or(caller_env),
+        supplied,
+    });
+    // The closure boundary absorbs a `return` signal — exactly one frame
+    // of unwinding — while break/next/errors propagate outward.
+    let result = eval(heap, interner, body, frame);
+    heap.contexts.pop();
+    finish_closure_activation(heap, interner, frame, result)
+}
+
+/// The on.exit epilogue and return-signal absorption of a closure
+/// activation — a separate frame so the handler-chain machinery's slots
+/// never weigh the body evaluation's recursion path.
+fn finish_closure_activation(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    frame: ValueId,
+    result: EvalResult,
+) -> EvalResult {
+    // on.exit handlers fire on every exit path exactly as GNU — normal
+    // completion, return, and error unwinding alike — in registration
+    // order within the closure's own frame.
+    if let Some(handlers) = heap.exit_handlers.remove(&frame) {
+        // Removal from the registry is what allows the frame to finish;
+        // until each handler has run, however, the not-yet-evaluated tail
+        // exists only in this Rust Vec — and the body's own result sits in
+        // a Rust local with no other owner once the context entry popped.
+        // Handler expressions can themselves allocate inside loops, so the
+        // whole tail and the result payload stay rooted across every
+        // collection the handler chain can trigger, exactly as GNU's
+        // R_run_onexits re-protects the remainder and the context value.
+        let handler_roots = heap.eval_roots.frame();
+        for handler in &handlers {
+            handler_roots.protect(*handler);
+        }
+        protect_eval_result_payload(&handler_roots, &result);
+        for handler in handlers {
+            let _ = eval(heap, interner, handler, frame);
+        }
+    }
+    match result {
+        Err(RSignal::Return(value)) => Ok(value),
+        other => other,
+    }
+}
+
+/// GNU match.c's argument matching and binding lattice — the fat,
+/// non-recursive half of closure application. Exact tags first across
+/// every non-dots formal, partial prefix matching over unmatched pre-dots
+/// formals only, positional filling last; supplied arguments become
+/// promises in the caller's environment, defaults promises in the
+/// application frame. Returns the supplied lattice and argument count the
+/// context entry records.
+#[inline(never)]
+fn bind_closure_arguments(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    formals: ValueId,
+    args: ValueId,
+    caller_env: ValueId,
+    frame: ValueId,
+) -> Result<(ValueId, usize), RSignal> {
     // Collect formal parameters: (name, default-expr) pairs in order.
     let formal_list = collect_formals(heap, formals);
     // Collect supplied arguments: (optional name, expr) in order.
@@ -1237,49 +1444,7 @@ fn apply_closure(
             });
         }
     }
-    // The context entry GNU's sys.* family reads — pushed for the body
-    // evaluation exactly as GNU's context stack, popped on every exit.
-    heap.contexts.push(ContextFrame {
-        frame,
-        call: call_expr,
-        closure: closure_id,
-        nargs: arg_list.len(),
-        // GNU's dispatch transparency exactly — UseMethod/NextMethod
-        // invocations record the generic's own calling environment so
-        // parent.frame() inside the method reads the original caller,
-        // argument promises still forcing in the generic's frame.
-        callenv: context_callenv.unwrap_or(caller_env),
-        supplied,
-    });
-    // The closure boundary absorbs a `return` signal — exactly one frame
-    // of unwinding — while break/next/errors propagate outward.
-    let result = eval(heap, interner, body, frame);
-    heap.contexts.pop();
-    // on.exit handlers fire on every exit path exactly as GNU — normal
-    // completion, return, and error unwinding alike — in registration
-    // order within the closure's own frame.
-    if let Some(handlers) = heap.exit_handlers.remove(&frame) {
-        // Removal from the registry is what allows the frame to finish;
-        // until each handler has run, however, the not-yet-evaluated tail
-        // exists only in this Rust Vec — and the body's own result sits in
-        // a Rust local with no other owner once the context entry popped.
-        // Handler expressions can themselves allocate inside loops, so the
-        // whole tail and the result payload stay rooted across every
-        // collection the handler chain can trigger, exactly as GNU's
-        // R_run_onexits re-protects the remainder and the context value.
-        let handler_roots = heap.eval_roots.frame();
-        for handler in &handlers {
-            handler_roots.protect(*handler);
-        }
-        protect_eval_result_payload(&handler_roots, &result);
-        for handler in handlers {
-            let _ = eval(heap, interner, handler, frame);
-        }
-    }
-    match result {
-        Err(RSignal::Return(value)) => Ok(value),
-        other => other,
-    }
+    Ok((supplied, arg_list.len()))
 }
 
 /// Flatten a pairlist chain into its cells in order, each as (car, tag).

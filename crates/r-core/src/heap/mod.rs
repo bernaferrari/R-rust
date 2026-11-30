@@ -251,6 +251,24 @@ pub struct Heap {
     pub eval_depth: usize,
     /// The configured depth ceiling; zero selects the GNU default.
     pub max_eval_depth: usize,
+    /// The stack watermark baseline — the host stack pointer observed at
+    /// the outermost eval entry of the current evaluation, exactly as
+    /// GNU's R_CStackStart anchors its C-stack measurement. Zero means no
+    /// evaluation is active; nested entries measure their usage against
+    /// this origin.
+    pub eval_stack_base: usize,
+    /// The host-configured evaluation stack budget in bytes — the measured
+    /// native-stack consumption past which evaluation unwinds with GNU's
+    /// node-stack error exactly as R_CStackLimit bounds C recursion. None
+    /// selects the conservative portable default; embedders on larger
+    /// threads raise it for capacity, embedders on smaller threads lower
+    /// it for safety.
+    pub eval_stack_budget: Option<usize>,
+    /// High-water mark of measured evaluation stack consumption in bytes
+    /// for the statement currently evaluating — reset at each outermost
+    /// eval entry, the instrumentation capacity planning and the
+    /// regression probes read exactly as the heap's other high-water marks.
+    pub eval_stack_high_water: usize,
     /// The host-configured output byte budget — emission past the
     /// cap drops silently, the memory protection exactly as the
     /// facade's output limit. Sink writes bypass: they never

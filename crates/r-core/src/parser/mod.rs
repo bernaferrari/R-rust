@@ -82,6 +82,11 @@ pub struct Parser<'h, 'i> {
     /// 1-based display column at each char index — tabs advancing the
     /// cursor to the next multiple of 8 exactly as gram.c's xxgetc.
     pub(crate) pos_col: Vec<usize>,
+    /// The parser's own stack-watermark baseline for top-level parses —
+    /// zero until the first guard check, exactly as the evaluator's
+    /// baseline arranges. Parses nested inside evaluation measure against
+    /// the evaluation's baseline instead.
+    pub(crate) stack_base: usize,
 }
 
 /// Parse R source into top-level expressions as new-world heap objects —

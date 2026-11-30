@@ -87,7 +87,38 @@ impl<'h, 'i> Parser<'h, 'i> {
             pos_line: Vec::new(),
             pos_byte: Vec::new(),
             pos_col: Vec::new(),
+            stack_base: 0,
         }
+    }
+
+    /// The measured native-stack guard exactly as the evaluator's
+    /// CStackThreshold arrangement: recursive descent for nested input —
+    /// parenthesized expressions, brace blocks, call chains — consumes
+    /// host stack per level, so deep input must unwind as a parse error
+    /// before the thread's guard page rather than crashing the embedder.
+    /// GNU's exact node-stack text rides the error exactly as evaluation
+    /// arranges; GNU's own parser ceilings are platform-dependent the
+    /// same way. Parses inside evaluation measure against the evaluation
+    /// baseline so the total consumption is what the budget bounds.
+    pub(crate) fn parse_stack_guard(&mut self) -> Result<(), ParseError> {
+        let watermark = crate::eval::stack_watermark();
+        let base = if self.heap.eval_depth > 0 {
+            self.heap.eval_stack_base
+        } else {
+            if self.stack_base == 0 {
+                self.stack_base = watermark;
+            }
+            self.stack_base
+        };
+        let usage = base.abs_diff(watermark);
+        let budget = self
+            .heap
+            .eval_stack_budget
+            .unwrap_or(crate::eval::DEFAULT_EVAL_STACK_BUDGET);
+        if usage + crate::eval::EVAL_STACK_RESERVE > budget {
+            return Err(ParseError("node stack overflow".to_string()));
+        }
+        Ok(())
     }
 
     pub fn set_srcfile(&mut self, env: ValueId) {

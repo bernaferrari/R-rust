@@ -6,6 +6,9 @@ impl<'h, 'i> Parser<'h, 'i> {
     // -----------------------------------------------------------------------
 
     pub fn parse_expr(&mut self) -> Result<ValueId, ParseError> {
+        // Every nested descent funnels through here — the measured guard
+        // keeps machine-generated deep input a parse error, never a crash.
+        self.parse_stack_guard()?;
         self.parse_help()
     }
 

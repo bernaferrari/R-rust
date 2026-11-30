@@ -339,6 +339,17 @@ impl PureSession {
         self.session.heap.node_cap = cap;
     }
 
+    /// The evaluation stack budget in bytes — the measured native-stack
+    /// consumption one evaluation may use below its outermost entry
+    /// before unwinding with GNU's node-stack error, exactly as GNU's
+    /// R_CStackLimit bounds C recursion. None restores the conservative
+    /// portable default (safe for 512 KiB embedder threads); embedders
+    /// on larger threads raise it for recursion capacity, embedders on
+    /// smaller threads lower it for survival margin.
+    pub fn set_eval_stack_budget(&mut self, budget: Option<usize>) {
+        self.session.heap.eval_stack_budget = budget;
+    }
+
     pub fn payload_bytes(&self) -> usize {
         self.session.heap.payload_bytes()
     }

@@ -6,6 +6,9 @@ impl<'h, 'i> Parser<'h, 'i> {
     // -----------------------------------------------------------------------
 
     pub fn parse_primary(&mut self) -> Result<ValueId, ParseError> {
+        // Control-structure and grouping recursion re-enters here on every
+        // level — the same measured guard as the expression funnel.
+        self.parse_stack_guard()?;
         match self.peek().clone() {
             // Keywords
             Token::KwIf => self.parse_if(),
