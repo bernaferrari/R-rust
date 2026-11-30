@@ -27319,17 +27319,52 @@ pub fn first_frame_value(heap: &Heap, env: ValueId) -> Option<ValueId> {
 /// plot.<class> through the method-lookup chain exactly as UseMethod does,
 /// and only the default fallthrough reaches the drawing primitive. The
 /// method's own visibility governs the result exactly as GNU's dispatch.
+/// GNU's single-evaluation discipline exactly: every supplied argument
+/// rides into the dispatch as a promise over its original expression —
+/// the closure generic's promise lattice — so the dispatch probe's forcing
+/// of the first argument caches in its promise and downstream forcing
+/// never re-evaluates, exactly as GNU's plot(x, y, ...) frame arranges.
 pub fn plot_generic(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    // The object evaluates once — exactly as UseMethod's dispatch argument.
-    let raw = raw_args(heap, args);
-    if let Some(expr) = raw.first() {
-        let v = eval(heap, interner, *expr, caller_env)?;
-        let object = force_if_promise(heap, interner, v)?;
+    // Promised lattice first: every argument wraps exactly once, missing
+    // markers surviving untouched and already-promised cells riding
+    // through exactly as the closure invocation lattice arranges. Tags
+    // preserve verbatim so the method's formals re-match by name and
+    // position exactly as the supplied call arranges.
+    let mut items: Vec<(ValueId, ValueId)> = Vec::new();
+    let mut cursor = args;
+    while let Some((car, cdr, tag)) = pairlist_parts(heap, cursor) {
+        let cell = if car == ValueId::MISSING || matches!(heap.object(car), Some(RObject::Promise { .. })) {
+            car
+        } else {
+            r_core::eval::new_promise(heap, car, caller_env)
+        };
+        items.push((cell, tag));
+        if cdr == ValueId::NIL {
+            break;
+        }
+        cursor = cdr;
+    }
+    let mut promised_args = ValueId::NIL;
+    for (cell, tag) in items.iter().rev() {
+        promised_args = heap.alloc(RObject::Pairlist {
+            car: *cell,
+            cdr: promised_args,
+            tag: *tag,
+        });
+    }
+    // The dispatch probe forces the first argument's promise — the one
+    // evaluation caching inside the promise exactly as GNU's UseMethod
+    // forcing arranges, so the method's or the default's downstream
+    // forcing reads the cached value rather than evaluating again.
+    if let Some((first_cell, _)) = items.first()
+        && *first_cell != ValueId::MISSING
+    {
+        let object = force_if_promise(heap, interner, *first_cell)?;
         let classes = class_vector(heap, interner, object);
         for class in &classes {
             let sym = interner.intern_symbol(&format!("plot.{class}"));
@@ -27341,14 +27376,14 @@ pub fn plot_generic(
                 let method = force_if_promise(heap, interner, binding.value)?;
                 let remaining: Vec<String> = Vec::new();
                 heap.s3_dispatch.push(("plot".to_string(), object, remaining));
-                let result = s3_apply(heap, interner, method, object, caller_env);
+                let result = s3_apply_args(heap, interner, method, promised_args, caller_env);
                 heap.s3_dispatch.pop();
                 return result;
             }
         }
     }
     // The default drawing path is plot.default exactly — invisible NULL.
-    let result = plot_primitive(heap, interner, args, caller_env)?;
+    let result = plot_primitive(heap, interner, promised_args, caller_env)?;
     heap.visible = false;
     Ok(result)
 }

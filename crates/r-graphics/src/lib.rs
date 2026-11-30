@@ -158,18 +158,28 @@ fn raw_tagged_args(
 
 /// Recover the raw expressions bound to plot's x and y arguments for the
 /// common exact/positional shapes. x and y are one-letter formals, so
-/// partial matching contributes nothing beyond the exact tags.
-fn raw_plot_xy_exprs(items: &[(Option<String>, ValueId)]) -> (Option<ValueId>, Option<ValueId>) {
+/// partial matching contributes nothing beyond the exact tags. Promised
+/// cells unwrap to their underlying syntax exactly as GNU's deparse of
+/// the forwarded promise lattice arranges — the generic's single-
+/// evaluation discipline wraps every argument, and the label reads the
+/// original expression rather than the wrapper.
+fn raw_plot_xy_exprs(heap: &r_core::heap::Heap, items: &[(Option<String>, ValueId)]) -> (Option<ValueId>, Option<ValueId>) {
+    let unwrap = |mut syntax: ValueId| -> ValueId {
+        while let Some(RObject::Promise { expr: inner, .. }) = heap.object(syntax) {
+            syntax = *inner;
+        }
+        syntax
+    };
     let exact = |name: &str| -> Option<ValueId> {
         items
             .iter()
             .find(|(tag, _)| tag.as_deref() == Some(name))
-            .map(|(_, expr)| *expr)
+            .map(|(_, expr)| unwrap(*expr))
     };
     let untagged: Vec<ValueId> = items
         .iter()
         .filter(|(tag, _)| tag.is_none())
-        .map(|(_, expr)| *expr)
+        .map(|(_, expr)| unwrap(*expr))
         .collect();
     let exact_x = exact("x");
     let exact_y = exact("y");
@@ -4073,7 +4083,7 @@ pub fn plot_primitive(
     caller_env: ValueId,
 ) -> EvalResult {
     let raw_items = raw_tagged_args(heap, interner, args);
-    let (raw_x, raw_y) = raw_plot_xy_exprs(&raw_items);
+    let (raw_x, raw_y) = raw_plot_xy_exprs(heap, &raw_items);
     // plot.default's fixed formals up to the dots. The drawing
     // parameters themselves (pch/col/cex/lty/lwd/bg/…) deliberately
     // remain in the dots payload exactly as GNU routes them onward.
