@@ -100,9 +100,8 @@ pub fn pt_inner(x: f64, n: f64, lower_tail: bool, log_p: bool) -> f64 {
     }
 
     let nx = 1.0 + (x / n) * x;
-    let val: f64;
 
-    if nx > 1e100 {
+    let val: f64 = if nx > 1e100 {
         /* Danger of underflow. So use Abramowitz & Stegun 26.5.4
         pbeta(z, a, b) ~ z^a(1-z)^b / aB(a,b) ~ z^a / aB(a,b),
         with z = 1/nx,  a = n/2,  b= 1/2 :
@@ -111,24 +110,24 @@ pub fn pt_inner(x: f64, n: f64, lower_tail: bool, log_p: bool) -> f64 {
             + crate::special::gamma::lgammafn(0.5)
             - crate::special::gamma::lgammafn(0.5 * n + 0.5);
         let lval = -0.5 * n * (2.0 * log(fabs(x)) - log(n)) - lbeta_val - log(0.5 * n);
-        val = if log_p { lval } else { exp(lval) };
+        if log_p { lval } else { exp(lval) }
     } else if n > x * x {
-        val = crate::dist::beta::pbeta_inner(
+        crate::dist::beta::pbeta_inner(
             x * x / (n + x * x),
             0.5,
             n / 2.0,
             false, /* lower_tail = 0 */
             log_p,
-        );
+        )
     } else {
-        val = crate::dist::beta::pbeta_inner(
+        crate::dist::beta::pbeta_inner(
             1.0 / nx,
             n / 2.0,
             0.5,
             true, /* lower_tail = 1 */
             log_p,
-        );
-    }
+        )
+    };
 
     /* Use "1 - v"  if lower_tail  and  x > 0 (but not both): */
     if x <= 0.0 {
@@ -430,7 +429,7 @@ pub fn rt_inner(rng: &mut dyn FnMut() -> f64, ms: &mut crate::state::MathState, 
     }
 
     if !r_finite(df) {
-        return crate::dist::normal::norm_rand(rng, );
+        crate::dist::normal::norm_rand(rng, )
     } else {
         let num = crate::dist::normal::norm_rand(rng, );
         num / sqrt(crate::dist::chisq::rchisq_inner(rng, ms, df) / df)

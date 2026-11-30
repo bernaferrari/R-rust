@@ -46,16 +46,16 @@ fn warn_order_cap(alpha: f64, workspace: bool) {
 fn warn_incomplete(x: f64, fraction: f64, count: i32, ncalc: i32) {
     let mut message = Text::<256>::new();
     if ncalc < 0 {
-        write!(
+        writeln!(
             &mut message,
-            "bessel_j({}): ncalc (={ncalc}) != nb (={count}); alpha={}. Arg. out of range?\n",
+            "bessel_j({}): ncalc (={ncalc}) != nb (={count}); alpha={}. Arg. out of range?",
             General(x),
             General(fraction)
         )
     } else {
-        write!(
+        writeln!(
             &mut message,
-            "bessel_j({},nu={}): precision lost in result\n",
+            "bessel_j({},nu={}): precision lost in result",
             General(x),
             General(fraction + f64::from(count) - 1.0)
         )
@@ -122,12 +122,10 @@ fn j_bessel(x: f64, alpha: f64, nb: i32, b: &mut [f64]) -> i32 {
     let mut tover: f64;
 
     // Check for out of range arguments.
-    if nb > 0 && x >= 0.0 && 0.0 <= nu && nu < 1.0 {
+    if nb > 0 && x >= 0.0 && (0.0..1.0).contains(&nu) {
         let mut ncalc = nb;
         // Initialize result array to zero.
-        for i in 0..(nb as usize) {
-            b[i] = 0.0;
-        }
+        b[..nb as usize].fill(0.0);
 
         // x past 1e24 is the limit 0. Smaller large x uses the asymptotic
         // series so the cutoff is not applied orders of magnitude too early.
@@ -244,6 +242,11 @@ fn j_bessel(x: f64, alpha: f64, nb: i32, b: &mut [f64]) -> i32 {
             let mut vcos = cos(z);
             let mut gnu = twonu;
 
+            // the two-pass recurrence below mirrors the Fortran original's
+            // structure (early return for nb == 1 after the first write);
+            // the indexed form also preserves the original panic behavior on
+            // undersized output arrays, which truncation would hide
+            #[allow(clippy::needless_range_loop)]
             for i in 0..2 {
                 s = (xm - 1.0 - gnu) * (xm - 1.0 + gnu) * xin * 0.5;
                 t = (gnu - (xm - 3.0)) * (gnu + (xm - 3.0));

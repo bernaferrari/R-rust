@@ -30,6 +30,7 @@ const _DBL_MIN_EXP: f64 = M_LN2 * (DBL_MIN_EXP as f64);
 // ---- pnchisq_raw ----
 // Internal function used by pnchisq and qnchisq.
 // This is the core algorithm from pnchisq.c.
+#[allow(clippy::too_many_arguments)] // parameter list mirrors the reference C/Fortran routine's signature
 pub(crate) fn pnchisq_raw(
     x: f64,
     f: f64,
@@ -475,11 +476,11 @@ pub fn rnchisq_inner(rng: &mut dyn FnMut() -> f64, ms: &mut crate::state::MathSt
     }
 
     if lambda == 0.0 {
-        return if df == 0.0 {
+        if df == 0.0 {
             0.0
         } else {
             rgamma_inner(rng, ms, df / 2.0, 2.0)
-        };
+        }
     } else {
         let mut r = rpois_inner(rng, ms, lambda / 2.0);
         if r > 0.0 {

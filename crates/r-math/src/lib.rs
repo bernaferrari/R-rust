@@ -12,33 +12,23 @@
 //! consumers fall back to per-thread defaults.
 
 #![forbid(unsafe_code)]
-// C-to-Rust translation conventions (R's nmath library uses C naming)
-// Enable all clippy lints including pedantic
-#![warn(clippy::all)]
-#![warn(clippy::pedantic)]
-// --- Pervasive C-port patterns (organized by category) ---
+// Lint policy: the strict `clippy::all` gate (correctness, suspicious,
+// style, complexity, perf) plus rustc's default warnings is enforced
+// workspace-wide with `-D warnings`. The opt-in `clippy::pedantic` group
+// is intentionally not enabled: several of its lints are fundamentally
+// incompatible with a faithful numeric transliteration — coefficient
+// tables must carry the reference sources' digits verbatim, exact float
+// comparisons mirror the originals' NaN semantics, and single-letter
+// bindings mirror the mathematical notation — so every one of those
+// warnings would be suppressed rather than fixed, which is suppression
+// theater rather than a lint policy.
 //
-// This crate is a direct C-to-Rust translation of R's nmath statistical
-// library. The following allows suppress lints that fire hundreds/thousands
-// of times due to inherent C coding patterns. Safety/correctness lints
-// (unwrap_used, transmutes, eq_op, etc.) are intentionally NOT suppressed.
-
-// Numeric casts: pervasive in C math code (f64/i32/i64/usize interop)
-// C-port completeness: the crate mirrors libRmath.a's full public surface;
-// entrypoints not yet consumed by the rmath host remain as part of the
-// standalone-library contract.
-// Pointer operations: inherent to C FFI and memory allocation patterns
-// Math code style: single-char variables, precise constants, float comparisons
-// Older C-port tests assert panic paths without stable panic strings.
-// Documentation: C code doesn't follow Rust doc conventions
-// adding 1600+ boilerplate "# Safety" sections adds no real safety value.
-// C control flow idioms: direct translations from C if/else/match patterns
-// C expression/closure patterns
-// Naming and structure: C conventions don't follow Rust idioms
-// Function size: C translation produces long functions with many params
-// Container and loop forms: retain C/Fortran-translated storage and iteration
-// shapes where pointer identity, stable addresses, or source diffability matter.
-// Miscellaneous pervasive C-port patterns
+// Lints in the strict gate that conflict with verbatim transliteration
+// (ported symbol names, reference literal precision) are allowed with
+// justification scoped to the transliteration trees — see `dist/mod.rs`
+// and `special/mod.rs` — never crate-wide, so the non-ported support
+// modules below remain fully linted.
+#![warn(clippy::all)]
 
 pub mod constants;
 pub mod diagnostics;
@@ -50,8 +40,6 @@ pub mod rng;
 pub mod special;
 pub mod state;
 pub mod utils;
-
-#[cfg(test)]
 
 pub use rng::RngState;
 pub use state::MathState;

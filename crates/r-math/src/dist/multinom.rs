@@ -23,7 +23,7 @@ pub fn rmultinom_inner(rng: &mut dyn FnMut() -> f64, ms: &mut crate::state::Math
     }
     if n < 0 {
         ml_warning(ME_DOMAIN, "rmultinom");
-        if rn.len() > 0 {
+        if !rn.is_empty() {
             rn[0] = -1.0;
         }
         return;

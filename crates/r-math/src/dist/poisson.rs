@@ -154,9 +154,8 @@ fn do_search_pois(
     } else {
         loop {
             let prevy = y;
-            let newz;
             y += incr;
-            newz = ppois_inner(y, lambda, lower_tail, log_p);
+            let newz = ppois_inner(y, lambda, lower_tail, log_p);
             if isnan(newz) || (lower_tail && newz >= p) || (!lower_tail && newz < p) {
                 if incr <= 1.0 {
                     *z = newz;
@@ -273,7 +272,7 @@ pub fn qpois_inner(p: f64, lambda: f64, lower_tail: bool, log_p: bool) -> f64 {
             break;
         }
     }
-    return y;
+    y
 }
 
 // ---- rpois ----
@@ -498,10 +497,8 @@ pub fn rpois_inner(rng: &mut dyn FnMut() -> f64, ms: &mut crate::state::MathStat
             }
         };
 
-        if g_pos {
-            if step_f(pois, 0, fk, difmuk, 0.0, u_sq, &st) {
-                return pois;
-            }
+        if g_pos && step_f(pois, 0, fk, difmuk, 0.0, u_sq, st) {
+            return pois;
         }
 
         loop {
@@ -512,7 +509,7 @@ pub fn rpois_inner(rng: &mut dyn FnMut() -> f64, ms: &mut crate::state::MathStat
                 let pois_v = floor(mu + st.s * t);
                 let fk_v = pois_v;
                 let difmuk_v = mu - fk_v;
-                if step_f(pois_v, 1, fk_v, difmuk_v, e, u, &st) {
+                if step_f(pois_v, 1, fk_v, difmuk_v, e, u, st) {
                     return pois_v;
                 }
             }

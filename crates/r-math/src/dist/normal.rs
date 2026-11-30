@@ -73,7 +73,7 @@ pub fn dnorm4_inner(x: f64, mu: f64, sigma: f64, give_log: bool) -> f64 {
      */
     let x1 = ldexp(r_forceint(ldexp(x, 16)), -16);
     let x2 = x - x1;
-    return M_1_SQRT_2PI / sigma * (exp(-0.5 * x1 * x1) * exp((-0.5 * x2 - x1) * x2));
+    M_1_SQRT_2PI / sigma * (exp(-0.5 * x1 * x1) * exp((-0.5 * x2 - x1) * x2))
 }
 
 // ---- pnorm ----
@@ -379,20 +379,19 @@ pub fn qnorm5_inner(p: f64, mu: f64, sigma: f64, lower_tail: bool, log_p: bool) 
                 + 42.313330701600911252)
                 * r
                 + 1.0);
-        return mu + sigma * val;
+        mu + sigma * val
     } else {
         /* closer than 0.075 from {0,1} boundary :
          *  r := log(p~);  p~ = min(p, 1-p) < 0.075 :  */
-        let lp: f64;
-        if log_p && ((lower_tail && q <= 0.0) || (!lower_tail && q > 0.0)) {
-            lp = p;
+        let lp: f64 = if log_p && ((lower_tail && q <= 0.0) || (!lower_tail && q > 0.0)) {
+            p
         } else {
-            lp = log(if q > 0.0 {
+            log(if q > 0.0 {
                 r_dt_civ(p, lower_tail, log_p) /* 1-p */
             } else {
                 p_ /* = R_DT_Iv(p) ^=  p */
-            });
-        }
+            })
+        };
         // r = sqrt( - log(min(p,1-p)) )  <==>  min(p, 1-p) = exp( - r^2 ) :
         let mut r = sqrt(-lp);
 
@@ -490,7 +489,7 @@ pub fn qnorm5_inner(p: f64, mu: f64, sigma: f64, lower_tail: bool, log_p: bool) 
             }
         }
         let val = if q < 0.0 { -val } else { val };
-        return mu + sigma * val;
+        mu + sigma * val
     }
 }
 
@@ -502,9 +501,9 @@ pub fn rnorm_inner(rng: &mut dyn FnMut() -> f64, mu: f64, sigma: f64) -> f64 {
         return ml_warn_return_nan();
     }
     if sigma == 0.0 || !r_finite(mu) {
-        return mu; /* includes mu = +/- Inf with finite sigma */
+        mu /* includes mu = +/- Inf with finite sigma */
     } else {
-        return mu + sigma * norm_rand(rng, );
+        mu + sigma * norm_rand(rng, )
     }
 }
 

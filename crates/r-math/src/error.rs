@@ -120,7 +120,7 @@ pub fn ml_warning(err_code: u32, func_name: &str) {
         _ => "unknown error in '",
     };
     let mut message = Text::<256>::new();
-    if write!(&mut message, "{prefix}{func_name}'\n").is_ok() {
+    if writeln!(&mut message, "{prefix}{func_name}'").is_ok() {
         emit_warning(message.text());
     } else {
         // Preserve unbounded public names rather than truncating diagnostics.

@@ -36,16 +36,16 @@ pub const MAX_ALPHA_I: f64 = 1e9;
 fn warn_incomplete(x: f64, fraction: f64, count: i32, ncalc: i32) {
     let mut message = Text::<256>::new();
     if ncalc < 0 {
-        write!(
+        writeln!(
             &mut message,
-            "bessel_i({}): ncalc (={ncalc}) != nb (={count}); alpha={}. Arg. out of range?\n",
+            "bessel_i({}): ncalc (={ncalc}) != nb (={count}); alpha={}. Arg. out of range?",
             General(x),
             General(fraction)
         )
     } else {
-        write!(
+        writeln!(
             &mut message,
-            "bessel_i({},nu={}): precision lost in result\n",
+            "bessel_i({},nu={}): precision lost in result",
             General(x),
             General(fraction + f64::from(count) - 1.0)
         )
@@ -84,7 +84,7 @@ fn i_bessel<W: BesselWorkspace + ?Sized>(x: f64, alpha: f64, nb: i32, ize: i32, 
     let twonu: f64 = ldexp(nu, 1); // = 2 * nu
 
     // Check for X, NB, or IZE out of range
-    if nb > 0 && x >= 0.0 && 0.0 <= nu && nu < 1.0 && 1 <= ize && ize <= 2 {
+    if nb > 0 && x >= 0.0 && (0.0..1.0).contains(&nu) && (1..=2).contains(&ize) {
         let mut ncalc = nb;
 
         if ize == 1 && x > EXPARG_BESS {

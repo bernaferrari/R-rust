@@ -6,12 +6,14 @@ use libm::{exp, expm1, log, log1p};
 use crate::constants::*;
 
 // R_D__0 : "0"
+#[allow(non_snake_case)] // name mirrors R's dpq.h R_D__0 macro verbatim
 #[inline(always)]
 pub fn r_d__0(log_p: bool) -> f64 {
     if log_p { ML_NEGINF } else { 0.0 }
 }
 
 // R_D__1 : "1"
+#[allow(non_snake_case)] // name mirrors R's dpq.h R_D__1 macro verbatim
 #[inline(always)]
 pub fn r_d__1(log_p: bool) -> f64 {
     if log_p { 0.0 } else { 1.0 }

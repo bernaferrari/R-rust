@@ -134,6 +134,7 @@ fn dnchisq(x: f64, df: f64, ncp: f64, give_log: bool) -> f64 {
 
 /// Noncentral chi-squared probability (raw, used internally)
 /// Ported from pnchisq.c -- pnchisq_raw
+#[allow(clippy::too_many_arguments)] // parameter list mirrors the reference C/Fortran routine's signature
 fn pnchisq_raw(
     x: f64,
     f: f64,
@@ -294,11 +295,9 @@ fn pnchisq_raw(
             t *= x / f_2n;
         }
 
-        if !lam_sml || lu >= _dbl_min_exp {
-            if !t_sml || lt >= _dbl_min_exp {
-                term = v * t;
-                ans += term;
-            }
+        if (!lam_sml || lu >= _dbl_min_exp) && (!t_sml || lt >= _dbl_min_exp) {
+            term = v * t;
+            ans += term;
         }
 
         f_2n += 2.0;
@@ -507,11 +506,11 @@ fn rnchisq(rng: &mut dyn FnMut() -> f64, ms: &mut crate::state::MathState, df: f
     }
 
     if lambda == 0.0 {
-        return if df == 0.0 {
+        if df == 0.0 {
             0.0
         } else {
             rgamma_inner(rng, ms, df / 2.0, 2.0)
-        };
+        }
     } else {
         let mut r = rpois_inner(rng, ms, lambda / 2.0);
         if r > 0.0 {
@@ -623,24 +622,6 @@ pub fn pnf_inner(x: f64, df1: f64, df2: f64, ncp: f64, lower_tail: bool, log_p: 
     )
 }
 
-#[cfg(test)]
-mod pnf_tests {
-    use super::pnf_inner;
-
-    #[test]
-    fn pnf_large_x_ncp_log_survival_stays_finite() {
-        let mut rng_state = crate::rng::RngState::default();
-        let x = 1e16 * 1.1_f64.powi(0);
-        let p = pnf_inner(x, 1.0, 1.0, 20.0, false, true);
-        assert!(
-            p.is_finite(),
-            "pnf({x}, 1, 1, ncp=20, lower=F, log=T) = {p}"
-        );
-        assert!(p < 0.0);
-        assert!((-18.0..-16.0).contains(&p), "got {p}");
-    }
-}
-
 // =====================================================================
 // qnf
 // =====================================================================
@@ -705,12 +686,11 @@ pub fn rnf_inner(rng: &mut dyn FnMut() -> f64, ms: &mut crate::state::MathState,
         return ml_warn_return_nan();
     }
 
-    let v1;
-    if !r_finite(df1) {
-        v1 = 1.0;
+    let v1 = if !r_finite(df1) {
+        1.0
     } else {
-        v1 = rnchisq(rng, ms, df1, ncp) / df1;
-    }
+        rnchisq(rng, ms, df1, ncp) / df1
+    };
 
     let v2 = if !r_finite(df2) {
         1.0
@@ -743,4 +723,21 @@ pub fn qnf(p: f64, df1: f64, df2: f64, ncp: f64, lower_tail: i32, log_p: i32) ->
 #[must_use]
 pub fn rnf(rng: &mut dyn FnMut() -> f64, ms: &mut crate::state::MathState, df1: f64, df2: f64, ncp: f64) -> f64 {
     rnf_inner(rng, ms, df1, df2, ncp)
+}
+
+#[cfg(test)]
+mod pnf_tests {
+    use super::pnf_inner;
+
+    #[test]
+    fn pnf_large_x_ncp_log_survival_stays_finite() {
+        let x = 1e16 * 1.1_f64.powi(0);
+        let p = pnf_inner(x, 1.0, 1.0, 20.0, false, true);
+        assert!(
+            p.is_finite(),
+            "pnf({x}, 1, 1, ncp=20, lower=F, log=T) = {p}"
+        );
+        assert!(p < 0.0);
+        assert!((-18.0..-16.0).contains(&p), "got {p}");
+    }
 }

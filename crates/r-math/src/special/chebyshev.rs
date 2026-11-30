@@ -35,7 +35,7 @@ pub(crate) fn chebyshev_init(dos: &[f64], nos: usize, eta: f64) -> usize {
 /// Evaluates the n-term Chebyshev series `a` at `x`.
 /// NaNs propagated correctly.
 pub(crate) fn chebyshev_eval(x: f64, a: &[f64], n: i32) -> f64 {
-    if n < 1 || n > 1000 {
+    if !(1..=1000).contains(&n) {
         return ml_warn_return_nan();
     }
 

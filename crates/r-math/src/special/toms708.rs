@@ -204,9 +204,7 @@ pub fn bratio(a: f64, b: f64, x: f64, y: f64, log_p: bool) -> (f64, f64, i32) {
             w1 = if log_p { r_log1_exp(w) } else { 0.5 - w + 0.5 };
             // L_end:
             if do_swap {
-                let t = w;
-                w = w1;
-                w1 = t;
+                std::mem::swap(&mut w, &mut w1);
             }
             return (w, w1, ierr);
         }
@@ -223,9 +221,7 @@ pub fn bratio(a: f64, b: f64, x: f64, y: f64, log_p: bool) -> (f64, f64, i32) {
             }
             // L_end:
             if do_swap {
-                let t = w;
-                w = w1;
-                w1 = t;
+                std::mem::swap(&mut w, &mut w1);
             }
             return (w, w1, ierr);
         }
@@ -239,9 +235,7 @@ pub fn bratio(a: f64, b: f64, x: f64, y: f64, log_p: bool) -> (f64, f64, i32) {
                 w1 = if log_p { r_log1_exp(w) } else { 0.5 - w + 0.5 };
                 // L_end:
                 if do_swap {
-                    let t = w;
-                    w = w1;
-                    w1 = t;
+                    std::mem::swap(&mut w, &mut w1);
                 }
                 return (w, w1, ierr);
             }
@@ -256,9 +250,7 @@ pub fn bratio(a: f64, b: f64, x: f64, y: f64, log_p: bool) -> (f64, f64, i32) {
                 };
                 // L_end:
                 if do_swap {
-                    let t = w;
-                    w = w1;
-                    w1 = t;
+                    std::mem::swap(&mut w, &mut w1);
                 }
                 return (w, w1, ierr);
             }
@@ -269,9 +261,7 @@ pub fn bratio(a: f64, b: f64, x: f64, y: f64, log_p: bool) -> (f64, f64, i32) {
                 w1 = if log_p { r_log1_exp(w) } else { 0.5 - w + 0.5 };
                 // L_end:
                 if do_swap {
-                    let t = w;
-                    w = w1;
-                    w1 = t;
+                    std::mem::swap(&mut w, &mut w1);
                 }
                 return (w, w1, ierr);
             }
@@ -309,9 +299,7 @@ pub fn bratio(a: f64, b: f64, x: f64, y: f64, log_p: bool) -> (f64, f64, i32) {
                     }
                     // L_end:
                     if do_swap {
-                        let t = w;
-                        w = w1;
-                        w1 = t;
+                        std::mem::swap(&mut w, &mut w1);
                     }
                     return (w, w1, ierr);
                 }
@@ -327,9 +315,7 @@ pub fn bratio(a: f64, b: f64, x: f64, y: f64, log_p: bool) -> (f64, f64, i32) {
                 }
                 // L_end:
                 if do_swap {
-                    let t = w;
-                    w = w1;
-                    w1 = t;
+                    std::mem::swap(&mut w, &mut w1);
                 }
                 return (w, w1, ierr);
             }
@@ -341,9 +327,7 @@ pub fn bratio(a: f64, b: f64, x: f64, y: f64, log_p: bool) -> (f64, f64, i32) {
                 w1 = if log_p { r_log1_exp(w) } else { 0.5 - w + 0.5 };
                 // L_end:
                 if do_swap {
-                    let t = w;
-                    w = w1;
-                    w1 = t;
+                    std::mem::swap(&mut w, &mut w1);
                 }
                 return (w, w1, ierr);
             }
@@ -354,9 +338,7 @@ pub fn bratio(a: f64, b: f64, x: f64, y: f64, log_p: bool) -> (f64, f64, i32) {
                 w1 = if log_p { r_log1_exp(w) } else { 0.5 - w + 0.5 };
                 // L_end:
                 if do_swap {
-                    let t = w;
-                    w = w1;
-                    w1 = t;
+                    std::mem::swap(&mut w, &mut w1);
                 }
                 return (w, w1, ierr);
             }
@@ -371,9 +353,7 @@ pub fn bratio(a: f64, b: f64, x: f64, y: f64, log_p: bool) -> (f64, f64, i32) {
                 };
                 // L_end:
                 if do_swap {
-                    let t = w;
-                    w = w1;
-                    w1 = t;
+                    std::mem::swap(&mut w, &mut w1);
                 }
                 return (w, w1, ierr);
             }
@@ -406,9 +386,7 @@ pub fn bratio(a: f64, b: f64, x: f64, y: f64, log_p: bool) -> (f64, f64, i32) {
             }
             // L_end:
             if do_swap {
-                let t = w;
-                w = w1;
-                w1 = t;
+                std::mem::swap(&mut w, &mut w1);
             }
             return (w, w1, ierr);
         }
@@ -424,11 +402,9 @@ pub fn bratio(a: f64, b: f64, x: f64, y: f64, log_p: bool) -> (f64, f64, i32) {
         }
         // L_end:
         if do_swap {
-            let t = w;
-            w = w1;
-            w1 = t;
+            std::mem::swap(&mut w, &mut w1);
         }
-        return (w, w1, ierr);
+        (w, w1, ierr)
     } else {
         // L30: both a, b > 1 {a0 > 1  &  b0 > 1}
 
@@ -541,11 +517,9 @@ pub fn bratio(a: f64, b: f64, x: f64, y: f64, log_p: bool) -> (f64, f64, i32) {
 
         // L_end:
         if do_swap {
-            let t = w;
-            w = w1;
-            w1 = t;
+            std::mem::swap(&mut w, &mut w1);
         }
-        return (w, w1, ierr);
+        (w, w1, ierr)
     }
 }
 
@@ -555,7 +529,6 @@ fn fpser(a: f64, b: f64, x: f64, eps: f64, log_p: bool) -> f64 {
     let mut s: f64;
     let mut t: f64;
     let mut an: f64;
-    let tol: f64;
 
     // SET  ans := x^a :
     if log_p {
@@ -579,7 +552,7 @@ fn fpser(a: f64, b: f64, x: f64, eps: f64, log_p: bool) -> f64 {
         ans *= b / a;
     }
 
-    tol = eps / a;
+    let tol: f64 = eps / a;
     an = a + 1.0;
     t = x;
     s = t / an;
@@ -604,8 +577,6 @@ fn fpser(a: f64, b: f64, x: f64, eps: f64, log_p: bool) -> f64 {
 fn apser(a: f64, b: f64, x: f64, eps: f64) -> f64 {
     let g: f64 = 0.577215664901533;
 
-    let tol: f64;
-    let c: f64;
     let mut j: f64;
     let mut s: f64;
     let mut t: f64;
@@ -613,14 +584,14 @@ fn apser(a: f64, b: f64, x: f64, eps: f64) -> f64 {
     let bx = b * x;
 
     t = x - bx;
-    if b * eps <= 0.02 {
-        c = log(x) + psi(b) + g + t;
+    let c: f64 = if b * eps <= 0.02 {
+        log(x) + psi(b) + g + t
     } else {
         // b > 2e13 : psi(b) ~= log(b)
-        c = log(bx) + g + t;
-    }
+        log(bx) + g + t
+    };
 
-    tol = eps * 5.0 * fabs(c);
+    let tol: f64 = eps * 5.0 * fabs(c);
     j = 1.0;
     s = 0.0;
     loop {
@@ -667,14 +638,12 @@ fn bpser(a: f64, b: f64, x: f64, eps: f64, log_p: bool) -> f64 {
                     }
                 }
                 apb = a + b;
-                let c: f64;
-                if apb > 1.0 {
+                let c: f64 = if apb > 1.0 {
                     u = a + b - 1.0;
-                    let z = (gam1(u) + 1.0) / apb;
-                    c = z;
+                    (gam1(u) + 1.0) / apb
                 } else {
-                    c = gam1(apb) + 1.0;
-                }
+                    gam1(apb) + 1.0
+                };
                 let c_val = (gam1(a) + 1.0) * (gam1(b) + 1.0) / c;
                 if log_p {
                     ans += log(c_val * (b / apb));
@@ -990,11 +959,11 @@ fn brcomp(a: f64, b: f64, x: f64, y: f64, log_p: bool) -> f64 {
             gam1(apb) + 1.0
         };
 
-        return if log_p {
+        if log_p {
             log(a0) + z + log1p(gam1(b0)) - log(t)
         } else {
             a0 * exp(z) * (gam1(b0) + 1.0) / t
-        };
+        }
     } else {
         // PROCEDURE FOR a >= 8 AND b >= 8
         let const__ = 0.398942280401433_f64; // == 1/sqrt(2*pi);
@@ -1019,33 +988,30 @@ fn brcomp(a: f64, b: f64, x: f64, y: f64, log_p: bool) -> f64 {
         }
 
         let e = -lambda / a;
-        let u: f64;
-        let v: f64;
-        let z: f64;
-        if fabs(e) > 0.6 {
-            u = e - log(x / x0);
+        let u: f64 = if fabs(e) > 0.6 {
+            e - log(x / x0)
         } else {
-            u = rlog1(e);
-        }
+            rlog1(e)
+        };
 
         let e = lambda / b;
-        if fabs(e) <= 0.6 {
-            v = rlog1(e);
+        let v: f64 = if fabs(e) <= 0.6 {
+            rlog1(e)
         } else {
-            v = e - log(y / y0);
-        }
+            e - log(y / y0)
+        };
 
-        z = if log_p {
+        let z: f64 = if log_p {
             -(a * u + b * v)
         } else {
             exp(-(a * u + b * v))
         };
 
-        return if log_p {
+        if log_p {
             -M_LN_SQRT_2PI + 0.5 * log(b * x0) + z - bcorr(a, b)
         } else {
             const__ * sqrt(b * x0) * z * exp(-bcorr(a, b))
-        };
+        }
     }
 }
 
@@ -1129,11 +1095,11 @@ fn brcmp1(mu: i32, a: f64, b: f64, x: f64, y: f64, give_log: bool) -> f64 {
             gam1(apb) + 1.0
         };
         // L72:
-        return if give_log {
+        if give_log {
             log(a0) + esum(mu, z, true) + log1p(gam1(b0)) - log(t)
         } else {
             a0 * esum(mu, z, false) * (gam1(b0) + 1.0) / t
-        };
+        }
     } else {
         // PROCEDURE FOR A >= 8 AND B >= 8
         let const__ = 0.398942280401433_f64; // == 1/sqrt(2*pi);
@@ -1162,33 +1128,31 @@ fn brcmp1(mu: i32, a: f64, b: f64, x: f64, y: f64, give_log: bool) -> f64 {
 
         // L110:
         let e = -lambda / a;
-        let u: f64;
-        let v: f64;
-        let z: f64;
-        if fabs(e) > 0.6 {
-            u = e - log(x / x0);
+        let u: f64 = if fabs(e) > 0.6 {
+            e - log(x / x0)
         } else {
-            u = rlog1(e);
-        }
+            rlog1(e)
+        };
 
         // L120:
         let e = lambda / b;
-        if fabs(e) > 0.6 {
-            v = e - log(y / y0);
+        let v: f64 = if fabs(e) > 0.6 {
+            e - log(y / y0)
         } else {
-            v = rlog1(e);
-        }
+            rlog1(e)
+        };
 
         // L130:
-        z = esum(mu, -(a * u + b * v), give_log);
-        return if give_log {
+        let z: f64 = esum(mu, -(a * u + b * v), give_log);
+        if give_log {
             log(const__) + (log(b) + lx0) / 2.0 + z - bcorr(a, b)
         } else {
             const__ * sqrt(b * x0) * z * exp(-bcorr(a, b))
-        };
+        }
     }
 }
 
+#[allow(clippy::too_many_arguments)] // parameter list mirrors the reference C/Fortran routine's signature
 fn bgrat(a: f64, b: f64, x: f64, y: f64, w: &mut f64, eps: f64, ierr: &mut i32, log_w: bool) {
     let n_terms_bgrat = 30usize;
     let mut c = [0.0_f64; 30];
@@ -1295,20 +1259,19 @@ fn grat_r(a: f64, x: f64, log_r: f64, eps: f64) -> f64 {
 
     if a * x == 0.0 {
         if x <= a {
-            return exp(-log_r);
+            exp(-log_r)
         } else {
-            return 0.0;
+            0.0
         }
     } else if a == 0.5 {
         // e.g. when called from pt()
         if x < 0.25 {
             let p = erf__(sqrt(x));
-            return (0.5 - p + 0.5) * exp(-log_r);
+            (0.5 - p + 0.5) * exp(-log_r)
         } else {
             // improvement for "large" x: direct computation of q/r:
             let sx = sqrt(x);
-            let q_r = erfc1(1, sx) / sx * M_SQRT_PI;
-            return q_r;
+            erfc1(1, sx) / sx * M_SQRT_PI
         }
     } else if x < 1.1 {
         // L10: Taylor series for P(a,x)/x^a
@@ -1337,13 +1300,13 @@ fn grat_r(a: f64, x: f64, log_r: f64, eps: f64) -> f64 {
             let l = rexpm1(z);
             let q = ((l + 0.5 + 0.5) * j - l) * g - h;
             if q <= 0.0 {
-                return 0.0;
+                0.0
             } else {
-                return q * exp(-log_r);
+                q * exp(-log_r)
             }
         } else {
             let p = exp(z) * g * (0.5 - j + 0.5);
-            return (0.5 - p + 0.5) * exp(-log_r);
+            (0.5 - p + 0.5) * exp(-log_r)
         }
     } else {
         // L50: (x >= 1.1) Continued Fraction Expansion
@@ -1913,7 +1876,7 @@ fn gamln1(a: f64) -> f64 {
         let q6 = 6.67465618796164e-4_f64;
         w = ((((((p6 * a + p5) * a + p4) * a + p3) * a + p2) * a + p1) * a + p0)
             / ((((((q6 * a + q5) * a + q4) * a + q3) * a + q2) * a + q1) * a + 1.0);
-        return -(a) * w;
+        -(a) * w
     } else {
         // 0.6 <= a <= 1.25
         let r0 = 0.422784335098467_f64;
@@ -1930,7 +1893,7 @@ fn gamln1(a: f64) -> f64 {
         let x = a - 0.5 - 0.5;
         w = (((((r5 * x + r4) * x + r3) * x + r2) * x + r1) * x + r0)
             / (((((s5 * x + s4) * x + s3) * x + s2) * x + s1) * x + 1.0);
-        return x * w;
+        x * w
     }
 }
 
@@ -1984,7 +1947,6 @@ fn psi(x: f64) -> f64 {
     let _sgn: f64;
     let xmx0: f64;
     let mut xmax1: f64;
-    let xsmall: f64;
     let mut x = x;
 
     // XMAX1 = THE SMALLEST POSITIVE FLOATING POINT CONSTANT
@@ -1997,7 +1959,7 @@ fn psi(x: f64) -> f64 {
 
     // XSMALL = ABSOLUTE ARGUMENT BELOW WHICH PI*COTAN(PI*X)
     // MAY BE REPRESENTED BY 1/X.
-    xsmall = 1e-9;
+    let xsmall: f64 = 1e-9;
 
     aug = 0.0;
     if x < 0.5 {
@@ -2324,6 +2286,7 @@ fn gamln(a: f64) -> f64 {
 // =====================================================================
 
 /// C-compatible bratio: stores results via mutable references.
+#[allow(clippy::too_many_arguments)] // parameter list mirrors the reference C/Fortran routine's signature
 pub fn Rf_bratio(
     a: f64,
     b: f64,

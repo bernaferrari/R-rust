@@ -112,9 +112,7 @@ pub fn phyper_inner(x: f64, nr: f64, nb: f64, n: f64, lower_tail: bool, log_p: b
 
     if x * (nr + nb) > n * nr {
         // Swap tails
-        let old_nb = nb;
-        nb = nr;
-        nr = old_nb;
+        std::mem::swap(&mut nb, &mut nr);
         x = n - x - 1.0;
         // lower_tail = !lower_tail; -- handled below
         return phyper_inner(x, nr, nb, n, !lower_tail, log_p);

@@ -88,7 +88,7 @@ fn dpsifn(x: f64, n: i32, kode: i32, m: i32) -> (Vec<f64>, i32, i32) {
     let mut ans = vec![0.0; m as usize];
     let mut nz: i32 = 0;
 
-    if n < 0 || kode < 1 || kode > 2 || m < 1 {
+    if n < 0 || !(1..=2).contains(&kode) || m < 1 {
         return (ans, nz, 1);
     }
 
@@ -97,7 +97,7 @@ fn dpsifn(x: f64, n: i32, kode: i32, m: i32) -> (Vec<f64>, i32, i32) {
         if x == round(x) {
             // non-positive integer: +Inf or NaN depends on n
             for j in 0..m {
-                let k = (j + n) as i32;
+                let k = j + n;
                 ans[j as usize] = if (k % 2) != 0 { ML_POSINF } else { ML_NAN };
             }
             return (ans, nz, 0);
@@ -334,7 +334,7 @@ fn dpsifn(x: f64, n: i32, kode: i32, m: i32) -> (Vec<f64>, i32, i32) {
                         let mut xm_j = xinc - 1.0;
                         let mut fx_j = x + xm_j;
                         for i in 1..=nx_l {
-                            trmr[i as usize] = trmr[i as usize] * fx_j;
+                            trmr[i as usize] *= fx_j;
                             s_j += trmr[i as usize];
                             xm_j -= 1.0;
                             fx_j = x + xm_j;

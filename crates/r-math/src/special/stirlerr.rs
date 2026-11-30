@@ -177,7 +177,7 @@ pub(crate) fn stirlerr(n: f64) -> f64 {
                 / n;
         }
         // 6.1 >= n > 5.25  (k = 16)
-        return (S0
+        (S0
             - (S1
                 - (S2
                     - (S3
@@ -209,7 +209,7 @@ pub(crate) fn stirlerr(n: f64) -> f64 {
                         / nn)
                     / nn)
                 / nn)
-            / n;
+            / n
     } else {
         // n > 23.5
         let nn = n * n;
@@ -229,7 +229,7 @@ pub(crate) fn stirlerr(n: f64) -> f64 {
             return (S0 - (S1 - (S2 - (S3 - S4 / nn) / nn) / nn) / nn) / n;
         }
         // 23.5 < n <= 27
-        return (S0 - (S1 - (S2 - (S3 - (S4 - S5 / nn) / nn) / nn) / nn) / nn) / n;
+        (S0 - (S1 - (S2 - (S3 - (S4 - S5 / nn) / nn) / nn) / nn) / nn) / n
     }
 }
 

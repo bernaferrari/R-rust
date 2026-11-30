@@ -240,6 +240,7 @@ pub fn pnbinom_mu_inner(x: f64, size: f64, mu: f64, lower_tail: bool, log_p: boo
 
 // ---- qnbinom (size, prob parametrization) ----
 
+#[allow(clippy::too_many_arguments)] // parameter list mirrors the reference C/Fortran routine's signature
 fn do_search_nbinom(
     mut y: f64,
     z: &mut f64,
@@ -268,9 +269,8 @@ fn do_search_nbinom(
     } else {
         loop {
             let prevy = y;
-            let newz;
             y += incr;
-            newz = pnbinom_inner(y, size, prob, lower_tail, log_p);
+            let newz = pnbinom_inner(y, size, prob, lower_tail, log_p);
             if isnan(newz) || (lower_tail && newz >= p) || (!lower_tail && newz < p) {
                 if incr <= 1.0 {
                     *z = newz;
@@ -379,9 +379,10 @@ pub fn qnbinom_inner(p: f64, size: f64, prob: f64, lower_tail: bool, log_p: bool
             break;
         }
     }
-    return y;
+    y
 }
 
+#[allow(clippy::too_many_arguments)] // parameter list mirrors the reference C/Fortran routine's signature
 fn do_search_nbinom_mu(
     mut y: f64,
     z: &mut f64,
@@ -410,9 +411,8 @@ fn do_search_nbinom_mu(
     } else {
         loop {
             let prevy = y;
-            let newz;
             y += incr;
-            newz = pnbinom_mu_inner(y, size, mu, lower_tail, log_p);
+            let newz = pnbinom_mu_inner(y, size, mu, lower_tail, log_p);
             if isnan(newz) || (lower_tail && newz >= p) || (!lower_tail && newz < p) {
                 if incr <= 1.0 {
                     *z = newz;
@@ -521,7 +521,7 @@ pub fn qnbinom_mu_inner(p: f64, size: f64, mu: f64, lower_tail: bool, log_p: boo
             break;
         }
     }
-    return y;
+    y
 }
 
 // ---- rnbinom ----

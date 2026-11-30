@@ -26,7 +26,7 @@ fn cwilcox(ms: &mut crate::state::MathState, k: i32, m: i32, n: i32) -> f64 {
         return 0.0;
     }
     let mut k = k;
-    let c = (u / 2) as i32;
+    let c = u / 2;
     if k > c {
         k = u - k; // hence k <= floor(u / 2)
     }
@@ -106,13 +106,11 @@ pub fn dwilcox_inner(ms: &mut crate::state::MathState, x: f64, m: f64, n: f64, l
     let nn = n as i32;
     let xx = x as i32;
 
-    let d = if log_p {
+    if log_p {
         log(cwilcox(ms, xx, mm, nn)) - lchoose(m + n, n)
     } else {
         cwilcox(ms, xx, mm, nn) / choose(m + n, n)
-    };
-
-    d
+    }
 }
 
 // =====================================================================
@@ -226,7 +224,7 @@ pub fn qwilcox_inner(ms: &mut crate::state::MathState, x: f64, m: f64, n: f64, l
     let mut q: i32 = 0;
 
     if x <= 0.5 {
-        x = x - 10.0 * DBL_EPSILON;
+        x -= 10.0 * DBL_EPSILON;
         loop {
             p += cwilcox(ms, q, mm, nn) / denom;
             if p >= x {

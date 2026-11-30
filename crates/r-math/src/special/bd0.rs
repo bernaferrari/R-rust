@@ -923,6 +923,10 @@ pub(crate) fn ebd0(x: f64, m: f64) -> (f64, f64) {
     }
 
     // else (fg != 1) :
+    // j indexes two rows of BD0_SCALE in lockstep (row `i` and row 0), which
+    // no single iterator expresses — the indexed form mirrors the reference
+    // table layout directly
+    #[allow(clippy::needless_range_loop)]
     for j in 0..4 {
         if !add1(x * BD0_SCALE[i as usize][j]) {
             // handles  x*log(fg*2^e)

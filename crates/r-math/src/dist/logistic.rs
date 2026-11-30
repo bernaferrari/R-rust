@@ -137,7 +137,7 @@ pub fn rlogis_inner(rng: &mut dyn FnMut() -> f64, location: f64, scale: f64) -> 
     }
 
     if scale == 0.0 || !r_finite(location) {
-        return location;
+        location
     } else {
         let u = rng();
         location + scale * log(u / (1.0 - u))

@@ -93,9 +93,9 @@ pub fn Rf_gamma_cody(x: f64) -> f64 {
     if y < f64::EPSILON {
         // Argument < EPS
         if y >= f64::MIN_POSITIVE {
-            return 1.0 / y;
+            1.0 / y
         } else {
-            return ML_POSINF;
+            ML_POSINF
         }
     } else if y < 12.0 {
         let yi = y;
@@ -137,8 +137,8 @@ pub fn Rf_gamma_cody(x: f64) -> f64 {
         if y <= XBIG {
             let ysq = y * y;
             let mut sum = C[6];
-            for i in 0..6 {
-                sum = sum / ysq + C[i];
+            for &c_coef in C.iter().take(6) {
+                sum = sum / ysq + c_coef;
             }
             sum = sum / y - y + SQRTPI;
             sum += (y - 0.5) * log(y);

@@ -17,6 +17,12 @@ impl<const N: usize> Text<N> {
         core::str::from_utf8(&self.bytes[..self.len]).expect("formatted UTF-8")
     }
 }
+
+impl<const N: usize> Default for Text<N> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 impl<const N: usize> Write for Text<N> {
     fn write_str(&mut self, s: &str) -> fmt::Result {
         let end = self.len.checked_add(s.len()).ok_or(fmt::Error)?;
@@ -89,6 +95,9 @@ impl fmt::Display for General {
             out.write_str(core::str::from_utf8(&digits[..len]).map_err(|_| fmt::Error)?)?;
         } else {
             let point = exponent as usize + 1;
+            // the index deliberately runs past `digits` for zero-padding, so an
+            // iterator over the buffer cannot express this loop
+            #[allow(clippy::needless_range_loop)]
             for i in 0..len.max(point) {
                 if i == point {
                     out.write_char('.')?;

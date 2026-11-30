@@ -3,6 +3,13 @@
 // This module centralizes all mathematical constants used across the nmath library.
 // Previously, constants like M_LN2, DBL_EPSILON, etc. were duplicated in 5+ files.
 
+// The constant definitions below carry the exact decimal digits written in
+// R's reference nmath.h/Rmath.h headers. Truncating them to the shortest
+// round-trip form or substituting std constants would diverge the port from
+// the reference sources (and in the worst case shift a constant by an ulp)
+// for zero behavioral benefit, so the precision lints are allowed here.
+#![allow(clippy::excessive_precision, clippy::approx_constant)]
+
 // ─── Infinity and NaN ─────────────────────────────────────────────────────
 
 pub const ML_POSINF: f64 = f64::INFINITY;

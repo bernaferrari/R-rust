@@ -97,7 +97,7 @@ pub fn qcauchy_inner(p: f64, location: f64, scale: f64, lower_tail: bool, log_p:
             if p == 0.0 {
                 return location + (if lt { scale } else { -scale }) * ML_NEGINF;
             }
-            return location + (if lt { -scale } else { scale }) / tanpi(p);
+            location + (if lt { -scale } else { scale }) / tanpi(p)
         } else {
             let p = exp(p);
             if p == 0.5 {
@@ -106,7 +106,7 @@ pub fn qcauchy_inner(p: f64, location: f64, scale: f64, lower_tail: bool, log_p:
             if p == 0.0 {
                 return location + (if lower_tail { scale } else { -scale }) * ML_NEGINF;
             }
-            return location + (if lower_tail { -scale } else { scale }) / tanpi(p);
+            location + (if lower_tail { -scale } else { scale }) / tanpi(p)
         }
     } else {
         let mut p = p;

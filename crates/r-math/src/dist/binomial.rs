@@ -165,6 +165,7 @@ pub fn pbinom_inner(x: f64, n: f64, p: f64, lower_tail: bool, log_p: bool) -> f6
 
 // ---- qbinom ----
 
+#[allow(clippy::too_many_arguments)] // parameter list mirrors the reference C/Fortran routine's signature
 fn do_search_binom(
     mut y: f64,
     z: &mut f64,
@@ -319,7 +320,7 @@ pub fn qbinom_inner(p: f64, n: f64, pr: f64, lower_tail: bool, log_p: bool) -> f
             break;
         }
     }
-    return y;
+    y
 }
 
 // ---- rbinom ----
@@ -611,7 +612,7 @@ pub fn rbinom_inner(rng: &mut dyn FnMut() -> f64, ms: &mut crate::state::MathSta
         if st.psave > 0.5 {
             return (n - result) as f64;
         }
-        return result as f64;
+        result as f64
 
 }
 
@@ -703,7 +704,7 @@ mod tests {
     /// Marsaglia-MultiCarry stream, seed (2058, 2058*7919+13); the
     /// pre-2026 algorithm (and the vendored old r-source) draws
     /// [82, 79, 59, 65, 92, 76] on the same stream.
-
+    ///
     /// Trunk rbinom.c computes the inverse-CDF seed probability as
     /// q^n when p > 0.25 and exp(n * log1p(-p)) otherwise (where 1-p may
     /// have rounded to 1). Check both arms through the cached state.

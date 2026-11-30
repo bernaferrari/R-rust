@@ -60,14 +60,14 @@ fn dpois_wrap(x_plus_1: f64, lambda: f64, give_log: bool) -> f64 {
         return dpois_raw(x_plus_1 - 1.0, lambda, give_log);
     }
     if lambda > fabs(x_plus_1 - 1.0) * M_CUTOFF {
-        return r_d_exp(-lambda - lgammafn(x_plus_1), give_log);
+        r_d_exp(-lambda - lgammafn(x_plus_1), give_log)
     } else {
         let d = dpois_raw(x_plus_1, lambda, give_log);
-        return if give_log {
+        if give_log {
             d + log(x_plus_1 / lambda)
         } else {
             d * (x_plus_1 / lambda)
-        };
+        }
     }
 }
 
@@ -142,15 +142,15 @@ fn pgamma_smallx(x: f64, alph: f64, lower_tail: bool, log_p: bool) -> f64 {
         } else {
             f2 = pow(x, alph) / exp(lgammafn1p(alph));
         }
-        return if log_p { f1 + f2 } else { f1 * f2 };
+        if log_p { f1 + f2 } else { f1 * f2 }
     } else {
         let lf2 = alph * log(x) - lgammafn1p(alph);
         if log_p {
-            return r_log1_exp(log1p(sum) + lf2);
+            r_log1_exp(log1p(sum) + lf2)
         } else {
             let f1m1 = sum;
             let f2m1 = expm1(lf2);
-            return -(f1m1 + f2m1 + f1m1 * f2m1);
+            -(f1m1 + f2m1 + f1m1 * f2m1)
         }
     }
 }
@@ -340,8 +340,8 @@ fn ppois_asymp(x: f64, lambda: f64, lower_tail: bool, log_p: bool) -> f64 {
 
     let mut elfb = x;
     let mut elfb_term = 1.0;
-    for i in 1..8 {
-        elfb += elfb_term * COEFS_B[i];
+    for &coef in COEFS_B.iter().skip(1) {
+        elfb += elfb_term * coef;
         elfb_term /= x;
     }
     if !lower_tail {
@@ -354,10 +354,10 @@ fn ppois_asymp(x: f64, lambda: f64, lower_tail: bool, log_p: bool) -> f64 {
 
     if log_p {
         let n_d_over_p = dpnorm(s2pt, !lower_tail, np);
-        return np + log1p(f * n_d_over_p);
+        np + log1p(f * n_d_over_p)
     } else {
         let nd = dnorm4_inner(s2pt, 0.0, 1.0, log_p);
-        return np + f * nd;
+        np + f * nd
     }
 }
 
@@ -421,7 +421,7 @@ pub(crate) fn pgamma_raw(x: f64, alph: f64, lower_tail: bool, log_p: bool) -> f6
     // where the final result is very close to DBL_MIN.
     // In those cases, simply redo via log space.
     if !log_p && res < DBL_MIN / DBL_EPSILON {
-        return exp(pgamma_raw(x, alph, lower_tail, true));
+        exp(pgamma_raw(x, alph, lower_tail, true))
     } else {
         res
     }
@@ -488,11 +488,11 @@ pub fn dgamma_inner(x: f64, shape: f64, scale: f64, give_log: bool) -> f64 {
     }
     // else shape >= 1
     pr = dpois_raw(shape - 1.0, x / scale, give_log);
-    return if give_log {
+    if give_log {
         pr - log(scale)
     } else {
         pr / scale
-    };
+    }
 }
 
 // =====================================================================
@@ -561,8 +561,7 @@ fn qchisq_appr(p: f64, nu: f64, g: f64, lower_tail: bool, log_p: bool, tol: f64)
         } else {
             log(alpha) + g
         };
-        let ch = exp((lgam1pa + r_dt_log(p, lower_tail, log_p)) / alpha + M_LN2);
-        ch
+        exp((lgam1pa + r_dt_log(p, lower_tail, log_p)) / alpha + M_LN2)
     } else if nu > 0.32 {
         // using Wilson and Hilferty estimate
         let x = qnorm5_inner(p, 0.0, 1.0, lower_tail, log_p);

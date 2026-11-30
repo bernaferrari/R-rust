@@ -184,6 +184,7 @@ fn fround_inner(x: f64, digits: f64) -> f64 {
 // C FFI shims
 // =====================================================================
 
+#[allow(non_snake_case)] // name mirrors R's mathlib Rf_fprec entrypoint verbatim
 pub fn Rf_fprec(x: f64, digits: f64) -> f64 {
     fprec_inner(x, digits)
 }
@@ -192,6 +193,7 @@ pub fn fprec_c(x: f64, digits: f64) -> f64 {
     fprec_inner(x, digits)
 }
 
+#[allow(non_snake_case)] // name mirrors R's mathlib Rf_fround entrypoint verbatim
 pub fn Rf_fround(x: f64, digits: f64) -> f64 {
     fround_inner(x, digits)
 }

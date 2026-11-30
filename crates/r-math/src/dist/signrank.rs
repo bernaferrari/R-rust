@@ -21,7 +21,7 @@ const DBL_EPSILON: f64 = 2.220446049250313e-16;
 /// Returns the number of ways to get statistic = k for n signed ranks.
 fn csignrank(ms: &mut crate::state::MathState, k: i32, n: i32) -> f64 {
     let u = n * (n + 1) / 2;
-    let c = (u / 2) as i32;
+    let c = u / 2;
 
     if k < 0 || k > u {
         return 0.0;
@@ -52,7 +52,7 @@ fn csignrank(ms: &mut crate::state::MathState, k: i32, n: i32) -> f64 {
         }
 
         for j in 2..=(n as usize) {
-            let end = imin2((j * (j + 1) / 2) as i32, c as i32) as usize;
+            let end = imin2((j * (j + 1) / 2) as i32, c) as usize;
             let jj = j;
             for i in (jj..=end).rev() {
                 entry[i] += entry[i - jj];
@@ -96,9 +96,8 @@ pub fn dsignrank_with_count(    x: f64,
     }
 
     let nn = n as i32;
-    let d = r_d_exp(log(count(x as i32, nn)) - n * M_LN2, log_p);
 
-    d
+    r_d_exp(log(count(x as i32, nn)) - n * M_LN2, log_p)
 }
 
 // =====================================================================
@@ -223,7 +222,7 @@ pub fn qsignrank_with_count(    x: f64,
     let mut q: i32 = 0;
 
     if x <= 0.5 {
-        x = x - 10.0 * DBL_EPSILON;
+        x -= 10.0 * DBL_EPSILON;
         loop {
             p += count(q, nn) * f;
             if p >= x {
@@ -299,10 +298,4 @@ pub fn qsignrank(ms: &mut crate::state::MathState, p: c_double, n: c_double, low
 #[must_use]
 pub fn rsignrank(rng: &mut dyn FnMut() -> f64, n: c_double) -> c_double {
     rsignrank_inner(rng, n)
-}
-
-#[cfg(all(test, not(target_arch = "wasm32")))]
-mod tests {
-    use super::*;
-
 }

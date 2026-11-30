@@ -45,7 +45,7 @@ pub fn R_pow(x: f64, y: f64) -> f64 {
             return y;
         } // y is NA or NaN
     }
-    if x >= -11.0 && x <= 11.0 {
+    if (-11.0..=11.0).contains(&x) {
         // Small-magnitude bases: multiply chains for y == 3/4 differ from
         // pow() by 1 ulp intentionally (stock arithmetic.c R_pow).
         if y == 4.0 {
@@ -81,15 +81,13 @@ pub fn R_pow(x: f64, y: f64) -> f64 {
             }
         }
     }
-    if !isfinite(y) {
-        if x >= 0.0 {
-            if y > 0.0 {
-                // y == +Inf
-                return if x >= 1.0 { ML_POSINF } else { 0.0 };
-            } else {
-                // y == -Inf
-                return if x < 1.0 { ML_POSINF } else { 0.0 };
-            }
+    if !isfinite(y) && x >= 0.0 {
+        if y > 0.0 {
+            // y == +Inf
+            return if x >= 1.0 { ML_POSINF } else { 0.0 };
+        } else {
+            // y == -Inf
+            return if x < 1.0 { ML_POSINF } else { 0.0 };
         }
     }
     ML_NAN

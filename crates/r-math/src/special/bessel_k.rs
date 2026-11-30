@@ -27,16 +27,16 @@ pub const MAX_ALPHA_K: f64 = 1e9;
 fn warn_incomplete(x: f64, fraction: f64, count: i32, ncalc: i32) {
     let mut message = Text::<256>::new();
     if ncalc < 0 {
-        write!(
+        writeln!(
             &mut message,
-            "bessel_k({}): ncalc (={ncalc}) != nb (={count}); alpha={}. Arg. out of range?\n",
+            "bessel_k({}): ncalc (={ncalc}) != nb (={count}); alpha={}. Arg. out of range?",
             General(x),
             General(fraction)
         )
     } else {
-        write!(
+        writeln!(
             &mut message,
-            "bessel_k({},nu={}): precision lost in result\n",
+            "bessel_k({},nu={}): precision lost in result",
             General(x),
             General(fraction + f64::from(count) - 1.0)
         )
@@ -251,7 +251,7 @@ fn k_bessel<W: BesselWorkspace + ?Sized>(
     let mut nu = alpha;
     *ncalc = min0(nb, 0) - 2;
 
-    if !(nb > 0 && (0.0 <= nu && nu < 1.0) && (1 <= ize && ize <= 2)) {
+    if !(nb > 0 && (0.0..1.0).contains(&nu) && (1..=2).contains(&ize)) {
         return;
     }
 
@@ -326,8 +326,8 @@ fn k_bessel<W: BesselWorkspace + ?Sized>(
         if fabs(f1) <= 0.5 {
             let f1sq = f1 * f1;
             d2 = 0.0;
-            for ii in 0..6 {
-                d2 = f1sq * d2 + T_COEFF[ii];
+            for &t_coeff in T_COEFF.iter() {
+                d2 = f1sq * d2 + t_coeff;
             }
             d2 = f0 + f0 * f1sq * d2;
         } else {
@@ -387,7 +387,6 @@ fn k_bessel<W: BesselWorkspace + ?Sized>(
                 *ncalc += 1;
                 i += 1;
             }
-            return;
         } else {
             /* ------------------------------------------------------
             10^-10 < X <= 1.0
@@ -423,17 +422,15 @@ fn k_bessel<W: BesselWorkspace + ?Sized>(
             }
             bk1 = f1_sav + bk1;
             bk2 = 2.0 * (f2 + bk2) / ex;
-            let wminf;
             if ize == 2 {
                 d1 = exp(ex);
                 bk1 *= d1;
                 bk2 *= d1;
             }
-            wminf = ESTF[0] * ex + ESTF[1];
+            let wminf = ESTF[0] * ex + ESTF[1];
 
             /* Fall through to common forward recurrence section */
             k_bessel_forward(ex, nu, twonu, iend, k, ize, nb, bk, ncalc, bk1, bk2, wminf);
-            return;
         }
     } else if DBL_EPSILON * ex > 1.0 {
         /* -------------------------------------------------
@@ -444,7 +441,6 @@ fn k_bessel<W: BesselWorkspace + ?Sized>(
         for i in 0..(nb as usize) {
             bk[i] = bk1;
         }
-        return;
     } else {
         /* -------------------------------------------------------
         X > 1.0
@@ -453,11 +449,9 @@ fn k_bessel<W: BesselWorkspace + ?Sized>(
         let mut blpha = 0.0;
         let mut ratio = 0.0;
 
-        let wminf;
         let mut bk1;
-        let bk2;
 
-        if ex <= 4.0 {
+        let wminf = if ex <= 4.0 {
             /* ----------------------------------------------------------
             Calculation of K(ALPHA+1,X)/K(ALPHA,X),  1.0 <= X <= 4.0
             ---------------------------------------------------------- */
@@ -511,7 +505,7 @@ fn k_bessel<W: BesselWorkspace + ?Sized>(
             if ize == 1 {
                 bk1 *= exp(-ex);
             }
-            wminf = ESTF[2] * ex + ESTF[3];
+            ESTF[2] * ex + ESTF[3]
         } else {
             /* ---------------------------------------------------------
             Calculation of K(ALPHA,X) and K(ALPHA+1,X)/K(ALPHA,X), by
@@ -536,14 +530,14 @@ fn k_bessel<W: BesselWorkspace + ?Sized>(
             if ize == 1 {
                 bk1 *= exp(-ex);
             }
-            wminf = ESTF[4] * (ex - fabs(ex - ESTF[6])) + ESTF[5];
-        }
+            ESTF[4] * (ex - fabs(ex - ESTF[6])) + ESTF[5]
+        };
 
         /* ---------------------------------------------------------
         Calculation of K(ALPHA+1,X)
         from K(ALPHA,X) and  K(ALPHA+1,X)/K(ALPHA,X)
         --------------------------------------------------------- */
-        bk2 = bk1 + bk1 * (nu + 0.5 - ratio) / ex;
+        let bk2 = bk1 + bk1 * (nu + 0.5 - ratio) / ex;
 
         /* Fall through to common forward recurrence section */
         k_bessel_forward(ex, nu, twonu, iend, k, ize, nb, bk, ncalc, bk1, bk2, wminf);
@@ -555,6 +549,7 @@ fn k_bessel<W: BesselWorkspace + ?Sized>(
 ///
 /// This corresponds to lines 489-559 of the original C code (the shared tail
 /// after the three main computation branches).
+#[allow(clippy::too_many_arguments)] // parameter list mirrors the reference C/Fortran routine's signature
 fn k_bessel_forward<W: BesselWorkspace + ?Sized>(
     ex: f64,
     nu: f64,
@@ -658,7 +653,6 @@ fn k_bessel_forward<W: BesselWorkspace + ?Sized>(
 
 // C FFI shims
 mod imp {
-    
 
 }
 

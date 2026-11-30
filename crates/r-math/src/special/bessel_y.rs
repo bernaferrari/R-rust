@@ -38,16 +38,16 @@ fn warn_order_cap(alpha: f64) {
 fn warn_incomplete(x: f64, fraction: f64, count: i32, ncalc: i32) {
     let mut message = Text::<256>::new();
     if ncalc < -1 {
-        write!(
+        writeln!(
             &mut message,
-            "bessel_y({}): ncalc (={ncalc}) != nb (={count}); alpha={}. Arg. out of range?\n",
+            "bessel_y({}): ncalc (={ncalc}) != nb (={count}); alpha={}. Arg. out of range?",
             General(x),
             General(fraction)
         )
     } else {
-        write!(
+        writeln!(
             &mut message,
-            "bessel_y({},nu={}): precision lost in result\n",
+            "bessel_y({},nu={}): precision lost in result",
             General(x),
             General(fraction + f64::from(count) - 1.0)
         )
@@ -163,7 +163,6 @@ fn y_bessel(x: f64, alpha: f64, nb: i32, by: &mut [f64]) -> i32 {
     let mut en: f64;
     let mut en1: f64;
     let mut nu: f64;
-    let ex: f64;
     let mut ya: f64;
     let mut ya1: f64;
     let twobyx: f64;
@@ -178,9 +177,9 @@ fn y_bessel(x: f64, alpha: f64, nb: i32, by: &mut [f64]) -> i32 {
     ya = 0.0;
     ya1 = 0.0;
 
-    ex = x;
+    let ex: f64 = x;
     nu = alpha;
-    if nb > 0 && 0.0 <= nu && nu < 1.0 {
+    if nb > 0 && (0.0..1.0).contains(&nu) {
         if ex < DBL_MIN || ex > XLRG_BESS_Y {
             /* Warning is not really appropriate, give
              * proper limit:
@@ -413,11 +412,9 @@ fn y_bessel(x: f64, alpha: f64, nb: i32, by: &mut [f64]) -> i32 {
         }
         if na == 1 {
             h = 2.0 * (nu + 1.0) / ex;
-            if h > 1.0 {
-                if fabs(ya1) > DBL_MAX / h {
-                    h = 0.0;
-                    ya = 0.0;
-                }
+            if h > 1.0 && fabs(ya1) > DBL_MAX / h {
+                h = 0.0;
+                ya = 0.0;
             }
             h = h * ya1 - ya;
             ya = ya1;
@@ -456,6 +453,10 @@ fn y_bessel(x: f64, alpha: f64, nb: i32, by: &mut [f64]) -> i32 {
             }
         }
         // L450:
+        // a slice-fill here would panic when ncalc >= nb where the indexed
+        // range simply iterates zero times, so the indexed loop is the
+        // faithful form
+        #[allow(clippy::needless_range_loop)]
         for ii in (ncalc as usize)..(nb as usize) {
             by[ii] = ML_NEGINF; /* was 0 */
         }

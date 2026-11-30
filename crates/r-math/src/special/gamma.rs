@@ -300,13 +300,13 @@ pub fn gammafn(x: f64) -> f64 {
             for i in 0..n_pos {
                 value /= x + i as f64;
             }
-            return value;
+            value
         } else {
             // gamma(x) for 2 <= x <= 10
             for i in 1..=n {
                 value *= y_loc + i as f64;
             }
-            return value;
+            value
         }
     } else {
         // gamma(x) for y = |x| > 10.

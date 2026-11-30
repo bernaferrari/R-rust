@@ -33,7 +33,6 @@ const DBL_MIN_EXP: i32 = -1022;
 
 #[must_use]
 pub fn dnt_inner(x: f64, df: f64, ncp: f64, log_p: bool) -> f64 {
-    let u: f64;
 
     // IEEE_754
     if isnan(x) || isnan(df) {
@@ -65,20 +64,20 @@ pub fn dnt_inner(x: f64, df: f64, ncp: f64, log_p: bool) -> f64 {
     /* Do calculations on log scale to stabilize */
 
     /* Consider two cases: x ~= 0 or not */
-    if fabs(x) > sqrt(df * DBL_EPSILON) {
+    let u: f64 = if fabs(x) > sqrt(df * DBL_EPSILON) {
         // |x| > eps * sqrt(df)
-        u = log(df) - log(fabs(x))
+        log(df) - log(fabs(x))
             + log(fabs(
                 pnt_inner(x * sqrt((df + 2.0) / df), df + 2.0, ncp, true, false)
                     - pnt_inner(x, df, ncp, true, false),
-            ));
+            ))
         /* Numerical note: the expression above still suffers from some cancellation. */
     } else {
         /* x ~= 0 : -> same value as for  x = 0 */
-        u = lgammafn((df + 1.0) / 2.0)
+        lgammafn((df + 1.0) / 2.0)
             - lgammafn(df / 2.0)
-            - (M_LN_SQRT_PI + 0.5 * (log(df) + ncp * ncp));
-    }
+            - (M_LN_SQRT_PI + 0.5 * (log(df) + ncp * ncp))
+    };
 
     if log_p { u } else { exp(u) }
 }

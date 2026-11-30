@@ -93,18 +93,16 @@ pub(crate) fn dbinom_raw(x: f64, n: f64, p: f64, q: f64, give_log: bool) -> f64 
         return r_d__0(give_log);
     }
 
-    if !r_finite(n) {
-        if r_finite(x) {
-            return r_d__0(give_log);
-        }
-        // else n = DBL_MAX
+    if !r_finite(n) && r_finite(x) {
+        return r_d__0(give_log);
     }
+    // else n = DBL_MAX
 
     // We need bd0 and stirlerr which are in special::bd0 and special::stirlerr
     use crate::special::bd0::bd0;
     use crate::special::stirlerr::stirlerr;
 
-    let n_eff = if !r_finite(n) { DBL_MAX as f64 } else { n };
+    let n_eff = if !r_finite(n) { DBL_MAX } else { n };
 
     let lc = stirlerr(n_eff)
         - stirlerr(x)
@@ -470,7 +468,7 @@ fn qbeta_raw(
                     / 2.0
         {
             // MM's one-step correction (cheaper than 1 Newton!)
-            rp = rp * exp(u0); // = rp*x0
+            rp *= exp(u0); // = rp*x0
             u = if rp > -1.0 { u0 - log1p(rp) / pp } else { u0 };
             tx = exp(u);
             xinbta = exp(u);
@@ -738,7 +736,7 @@ fn qbeta_raw(
                     // take full Newton steps at the beginning; only then safe guard:
                     if i_pb < n_n || fabs(adj) < prev {
                         tx = xinbta - adj; // x_{n+1} = x_n - g*w
-                        if 0.0 <= tx && tx <= 1.0 {
+                        if (0.0..=1.0).contains(&tx) {
                             if prev <= acu || fabs(w) <= acu {
                                 inner_converged = true;
                                 break;
@@ -803,15 +801,14 @@ fn qbeta_raw(
             } else {
                 fabs(y - a) > 1e-4
             })
+            && !(log_ && y == ML_NEGINF && pbeta_raw(DBL_1__EPS, pp, qq, true, true) > la + 2.0)
         {
-            if !(log_ && y == ML_NEGINF && pbeta_raw(DBL_1__EPS, pp, qq, true, true) > la + 2.0) {
-                // MATHLIB_WARNING2: low accuracy for more platform independent output
-                ml_warn_message(&format!(
-                    "qbeta(a, *) =: x0 with |pbeta(x0,*{}) - alpha| = {} is not accurate",
-                    if log_ { ", log_" } else { "" },
-                    fmt_g5(fabs(if log_ { y - la } else { y - a }))
-                ));
-            }
+            // MATHLIB_WARNING2: low accuracy for more platform independent output
+            ml_warn_message(&format!(
+                "qbeta(a, *) =: x0 with |pbeta(x0,*{}) - alpha| = {} is not accurate",
+                if log_ { ", log_" } else { "" },
+                fmt_g5(fabs(if log_ { y - la } else { y - a }))
+            ));
         }
 
         // L_return:
@@ -989,7 +986,6 @@ pub fn rbeta_inner(rng: &mut dyn FnMut() -> f64, ms: &mut crate::state::MathStat
     }
 
     let (a, b): (f64, f64);
-    let alpha: f64;
 
     let qsame = { let state = &mut ms.beta_state;
         let same = (state.olda == aa) && (state.oldb == bb);
@@ -1002,7 +998,7 @@ pub fn rbeta_inner(rng: &mut dyn FnMut() -> f64, ms: &mut crate::state::MathStat
 
     a = fmin2(aa, bb);
     b = fmax2(aa, bb); // a <= b
-    alpha = a + b;
+    let alpha: f64 = a + b;
 
 
     if a <= 1.0 {
@@ -1083,7 +1079,7 @@ pub fn rbeta_inner(rng: &mut dyn FnMut() -> f64, ms: &mut crate::state::MathStat
             }
         }
 
-        return if aa != a { b / (b + w) } else { w / (b + w) };
+        if aa != a { b / (b + w) } else { w / (b + w) }
     }
 }
 
@@ -1137,7 +1133,6 @@ mod tests {
     fn rbeta_matches_stock_multicarry_stream() {
         let mut ms_state = crate::state::MathState::default();
         fn assert_close(got: &[f64], want: &[f64]) {
-        let mut rng_state = crate::rng::RngState::default();
             assert_eq!(got.len(), want.len());
             for (i, (g, w)) in got.iter().zip(want).enumerate() {
                 assert!(
