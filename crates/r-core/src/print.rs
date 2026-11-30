@@ -16,4 +16,6 @@ pub use number::{
     encode_real, format_complex, format_real, format_real_params, format_real_params_d,
     format_real_scalar_d,
 };
-pub use value::{format_cat_element, format_cat_real_d, format_value};
+pub use value::{
+    format_cat_element, format_cat_real_d, format_value, format_value_with_array_options,
+};

@@ -9080,7 +9080,8 @@ fn call_primitive_cold(
                             ))
                         })
                         .collect();
-                    return Ok(heap.alloc(RObject::String(out)));
+                    let formatted = heap.alloc(RObject::String(out));
+                    return format_preserve_geometry(heap, interner, operands[0], formatted);
                 }
                 // GNU's character lattice exactly as format.c — string
                 // input padding through the justify arrangement exactly as
@@ -9152,13 +9153,15 @@ fn call_primitive_cold(
                                 interner.intern_string(&rendered)
                             })
                             .collect();
-                        return Ok(heap.alloc(RObject::String(out)));
+                        let formatted = heap.alloc(RObject::String(out));
+                        return format_preserve_geometry(heap, interner, operands[0], formatted);
                     }
                     let out: Vec<r_core::intern::InternedStr> = texts
                         .iter()
                         .map(|t| interner.intern_string(t))
                         .collect();
-                    return Ok(heap.alloc(RObject::String(out)));
+                    let formatted = heap.alloc(RObject::String(out));
+                    return format_preserve_geometry(heap, interner, operands[0], formatted);
                 }
                 // GNU's logical lattice exactly as format.c — elements
                 // rendering TRUE, FALSE and NA exactly as the string
@@ -9185,7 +9188,8 @@ fn call_primitive_cold(
                             interner.intern_string(&format!("{}{}", " ".repeat(pad), t))
                         })
                         .collect();
-                    return Ok(heap.alloc(RObject::String(out)));
+                    let formatted = heap.alloc(RObject::String(out));
+                    return format_preserve_geometry(heap, interner, operands[0], formatted);
                 }
                 let numeric_family = matches!(
                     heap.object(operands[0]),
@@ -9355,18 +9359,13 @@ fn call_primitive_cold(
                         } else if v.is_infinite() {
                             if v > 0.0 { "Inf".to_string() } else { "-Inf".to_string() }
                         } else if sci {
-                            // GNU's scientific rendering exactly — mantissa
-                            // decimals unified across the vector exactly as
-                            // the shared arrangement arranges, exponents
-                            // signed two-digit exactly as printf arranges.
-                            let (neg, kpower, nsig, _) = format_scientific_params(v, digits);
-                            let _ = neg;
-                            let _ = nsig;
-                            let mantissa = v / 10f64.powi(kpower);
-                            let mbody = format!("{:.*}", decimals, mantissa);
-                            let sign = if v < 0.0 { "-" } else { "" };
-                            let mtrim = mbody.trim_start_matches('-');
-                            format!("{}{}e{}{:02}", sign, mtrim, if kpower < 0 { "-" } else { "+" }, kpower.abs())
+                            // GNU's EncodeReal0 scientific branch exactly:
+                            // correctly-rounded printf digit generation with
+                            // a signed at-least-two-digit exponent. Rust's
+                            // floating-point formatting keeps subnormals in
+                            // range, avoiding the old manual mantissa scaling
+                            // underflow entirely.
+                            r_core::print::encode_real(v, 0, decimals, 1)
                         } else {
                             format!("{:.*}", decimals, v)
                         }
@@ -9492,7 +9491,8 @@ fn call_primitive_cold(
                         .iter()
                         .map(|t| interner.intern_string(t))
                         .collect();
-                    return Ok(heap.alloc(RObject::String(out)));
+                    let formatted = heap.alloc(RObject::String(out));
+                    return format_preserve_geometry(heap, interner, operands[0], formatted);
                 }
                 Ok(coerced)
             }
@@ -9604,12 +9604,198 @@ fn call_primitive_cold(
         PASTE0 => paste_primitive(heap, interner, args, caller_env, ""),
         NCHAR => nchar_primitive(heap, interner, args, caller_env),
         PRINT => {
-            let operands = eval_args(heap, interner, args, caller_env, 1)?;
-            let text = r_core::print::format_value(heap, interner, operands[0]);
+            // print.default's internal argument order is exactly
+            // (x, digits, quote, na.print, print.gap, right, max, width,
+            // useSource). The primitive accepts the same positional or
+            // tagged lattice; x evaluates exactly once before generic
+            // dispatch exactly as GNU's promise discipline arranges.
+            let mut x_value: Option<ValueId> = None;
+            let mut digits_override: Option<i32> = None;
+            let mut quote = true;
+            let mut right = false;
+            let mut print_gap = 1usize;
+            let mut positional = 0usize;
+            let mut cursor = args;
+            while let Some((car, cdr, tag)) = pairlist_parts(heap, cursor) {
+                let value = eval(heap, interner, car, caller_env)?;
+                let value = force_if_promise(heap, interner, value)?;
+                let tag_name = match heap.object(tag) {
+                    Some(RObject::Symbol { name, .. }) => Some(interner.symbol_name(*name).to_string()),
+                    _ => None,
+                };
+                let logicalish = |v: ValueId| -> Option<bool> {
+                    match heap.object(v) {
+                        Some(RObject::Logical(vals)) => vals.first().map(|x| *x != 0 && *x != r_core::object::NA_INTEGER),
+                        Some(RObject::Integer(vals)) => vals.first().map(|x| *x != 0 && *x != r_core::object::NA_INTEGER),
+                        Some(RObject::Real(vals)) => vals.first().map(|x| *x != 0.0 && !x.is_nan()),
+                        _ => None,
+                    }
+                };
+                let numberish = |v: ValueId| -> Option<f64> {
+                    match heap.object(v) {
+                        Some(RObject::Real(vals)) => vals.first().copied(),
+                        Some(RObject::Integer(vals)) => vals.first().map(|x| *x as f64),
+                        Some(RObject::Logical(vals)) => vals.first().map(|x| if *x == r_core::object::NA_INTEGER { f64::NAN } else { *x as f64 }),
+                        _ => None,
+                    }
+                };
+                match tag_name.as_deref() {
+                    Some("digits") => digits_override = numberish(value).map(|v| (v as i32).clamp(1, 22)),
+                    Some("quote") => quote = logicalish(value).unwrap_or(true),
+                    Some("right") => right = logicalish(value).unwrap_or(false),
+                    Some("print.gap") => print_gap = numberish(value).unwrap_or(1.0).max(0.0) as usize,
+                    Some("x") => x_value = Some(value),
+                    Some(_) => {}
+                    None => {
+                        if positional == 0 {
+                            x_value = Some(value);
+                        } else if positional == 1 {
+                            digits_override = numberish(value).map(|v| (v as i32).clamp(1, 22));
+                        } else if positional == 2 {
+                            quote = logicalish(value).unwrap_or(true);
+                        } else if positional == 4 {
+                            print_gap = numberish(value).unwrap_or(1.0).max(0.0) as usize;
+                        } else if positional == 5 {
+                            right = logicalish(value).unwrap_or(false);
+                        }
+                    }
+                }
+                positional += 1;
+                if cdr == ValueId::NIL {
+                    break;
+                }
+                cursor = cdr;
+            }
+            let Some(source) = x_value else {
+                return Err(EvalError::TypeError("argument \"x\" is missing, with no default").into());
+            };
+
+            // Internal S3 genericity exactly as GNU's print primitive: a
+            // classed object resolving print.<class> in the caller lattice
+            // evaluates the whole call through that method rather than the
+            // default printer.
+            if let Some(class_attr) = get_attrib(heap, interner, source, "class") {
+                let classes = string_vec(heap, interner, class_attr);
+                for (class_index, cls) in classes.iter().enumerate() {
+                    // summaryDefault has a specialist printer in GNU's base
+                    // namespace. Until that closure migrates, the classed
+                    // fallthrough must not accidentally select print.table:
+                    // summaryDefault merely carries table as a secondary
+                    // class for layout heritage, and the default lattice
+                    // below implements the specialist's exact two-row shape.
+                    if cls == "table" && classes[..class_index].iter().any(|prior| prior == "summaryDefault") {
+                        break;
+                    }
+                    let method_name = format!("print.{cls}");
+                    let sym = interner.intern_symbol(&method_name);
+                    if let Some((_, binding)) = r_core::env::lookup(heap, caller_env, sym) {
+                        let method = binding.value;
+                        if matches!(heap.object(method), Some(RObject::Closure { .. })) {
+                            let mut tagged: Vec<(ValueId, ValueId)> = Vec::new();
+                            let mut call_cursor = args;
+                            let mut first = true;
+                            while let Some((car, cdr, tag)) = pairlist_parts(heap, call_cursor) {
+                                if first {
+                                    tagged.push((source, ValueId::NIL));
+                                    first = false;
+                                } else {
+                                    let v = eval(heap, interner, car, caller_env)?;
+                                    tagged.push((force_if_promise(heap, interner, v)?, tag));
+                                }
+                                if cdr == ValueId::NIL {
+                                    break;
+                                }
+                                call_cursor = cdr;
+                            }
+                            let mut node = ValueId::NIL;
+                            for (operand, tag) in tagged.iter().rev() {
+                                node = heap.alloc(RObject::Pairlist {
+                                    car: *operand,
+                                    cdr: node,
+                                    tag: *tag,
+                                });
+                            }
+                            let call = heap.alloc(RObject::Language {
+                                car: method,
+                                cdr: node,
+                                tag: ValueId::NIL,
+                            });
+                            let result = eval(heap, interner, call, caller_env)?;
+                            return force_if_promise(heap, interner, result);
+                        }
+                    }
+                }
+            }
+
+            // Explicit digits are an argument of print.default rather than
+            // a session-option mutation. The shared vector lattice reads
+            // the option store, so install the override only for this one
+            // formatting call and restore the prior entry exactly after.
+            let old_digits = heap
+                .options
+                .iter()
+                .position(|(name, _)| name == "digits")
+                .map(|idx| (idx, heap.options[idx].1));
+            if let Some(digits) = digits_override {
+                let value = heap.alloc(RObject::Real(vec![digits as f64]));
+                if let Some((idx, _)) = old_digits {
+                    heap.options[idx].1 = value;
+                } else {
+                    heap.options.push(("digits".to_string(), value));
+                }
+            }
+            let old_print_gap = heap
+                .options
+                .iter()
+                .position(|(name, _)| name == "print.gap")
+                .map(|idx| (idx, heap.options[idx].1));
+            let gap_value = heap.alloc(RObject::Real(vec![print_gap as f64]));
+            if let Some((idx, _)) = old_print_gap {
+                heap.options[idx].1 = gap_value;
+            } else {
+                heap.options.push(("print.gap".to_string(), gap_value));
+            }
+            let old_print_quote = heap
+                .options
+                .iter()
+                .position(|(name, _)| name == "print.quote")
+                .map(|idx| (idx, heap.options[idx].1));
+            let quote_value = heap.alloc(RObject::Logical(vec![if quote { 1 } else { 0 }]));
+            if let Some((idx, _)) = old_print_quote {
+                heap.options[idx].1 = quote_value;
+            } else {
+                heap.options.push(("print.quote".to_string(), quote_value));
+            }
+            let text = r_core::print::format_value_with_array_options(
+                heap,
+                interner,
+                source,
+                quote,
+                right,
+                print_gap,
+            );
+            if let Some((idx, old)) = old_print_quote {
+                heap.options[idx].1 = old;
+            } else if let Some(idx) = heap.options.iter().rposition(|(name, _)| name == "print.quote") {
+                heap.options.remove(idx);
+            }
+            if let Some((idx, old)) = old_print_gap {
+                heap.options[idx].1 = old;
+            } else if let Some(idx) = heap.options.iter().rposition(|(name, _)| name == "print.gap") {
+                heap.options.remove(idx);
+            }
+            if let Some(digits) = digits_override {
+                let _ = digits;
+                if let Some((idx, old)) = old_digits {
+                    heap.options[idx].1 = old;
+                } else if let Some(idx) = heap.options.iter().rposition(|(name, _)| name == "digits") {
+                    heap.options.remove(idx);
+                }
+            }
             heap.emit(&text);
             heap.emit("\n");
             // GNU: print returns its argument invisibly.
-            Ok(operands[0])
+            Ok(source)
         }
         LIST => {
             // Variadic: every evaluated operand becomes one list element;
@@ -22506,7 +22692,26 @@ pub fn factor_primitive(
     // scalar discipline, logicals through TRUE/FALSE.
     let texts = {
         let direct = string_vec(heap, interner, operands[0]);
-        match heap.object(operands[0]) {
+        // factor input coerces through its level labels exactly as GNU's
+        // asCharacterFactor lattice — integer codes never become the
+        // character payload itself. This is also what table's manual
+        // addNA refacttoring relies upon.
+        if is_factor(heap, interner, operands[0])
+            && let Some(levels_id) = get_attrib(heap, interner, operands[0], "levels")
+            && let Some(RObject::Integer(codes)) = heap.object(operands[0])
+        {
+            let levels = string_vec(heap, interner, levels_id);
+            codes
+                .iter()
+                .map(|&code| {
+                    if code == r_core::object::NA_INTEGER || code < 1 || code as usize > levels.len() {
+                        "\0NA".to_string()
+                    } else {
+                        levels[(code - 1) as usize].clone()
+                    }
+                })
+                .collect::<Vec<_>>()
+        } else { match heap.object(operands[0]) {
             Some(RObject::Integer(v)) if !v.is_empty() && direct.len() < v.len() => v
                 .iter()
                 .map(|x| {
@@ -22542,7 +22747,7 @@ pub fn factor_primitive(
                 })
                 .collect(),
             _ => direct,
-        }
+        } }
     };
     // A tagged levels argument supplies the level set verbatim — order and
     // empties included — exactly as GNU; otherwise levels derive sorted
@@ -22567,7 +22772,46 @@ pub fn factor_primitive(
             let v = eval(heap, interner, car, caller_env)?;
             let v = force_if_promise(heap, interner, v)?;
             if v != ValueId::NIL && !matches!(heap.object(v), Some(RObject::Nil)) {
-                exclude = Some(string_vec(heap, interner, v));
+                // exclude participates after as.character coercion exactly
+                // as factor arranges; numeric NA/NaN both denote the
+                // missing-value exclusion sentinel.
+                exclude = Some(match heap.object(v) {
+                    Some(RObject::Integer(vals)) => vals
+                        .iter()
+                        .map(|x| {
+                            if *x == r_core::object::NA_INTEGER {
+                                "\0NA".to_string()
+                            } else {
+                                x.to_string()
+                            }
+                        })
+                        .collect(),
+                    Some(RObject::Real(vals)) => vals
+                        .iter()
+                        .map(|x| {
+                            if x.is_nan() {
+                                "\0NA".to_string()
+                            } else if x.fract() == 0.0 && x.abs() < 1e15 {
+                                format!("{}", *x as i64)
+                            } else {
+                                format!("{}", x)
+                            }
+                        })
+                        .collect(),
+                    Some(RObject::Logical(vals)) => vals
+                        .iter()
+                        .map(|x| {
+                            if *x == r_core::object::NA_INTEGER {
+                                "\0NA".to_string()
+                            } else if *x != 0 {
+                                "TRUE".to_string()
+                            } else {
+                                "FALSE".to_string()
+                            }
+                        })
+                        .collect(),
+                    _ => string_vec(heap, interner, v),
+                });
             } else {
                 exclude = Some(Vec::new());
             }
@@ -23971,40 +24215,84 @@ pub fn try_method_dispatch(
     Ok(None)
 }
 
+/// format() returns a character payload but keeps the input's vector
+/// geometry exactly as GNU's format.default: names for vectors and dim +
+/// dimnames for matrices/arrays ride the formatted result, while class is
+/// deliberately not carried across.
+fn format_preserve_geometry(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    source: ValueId,
+    formatted: ValueId,
+) -> Result<ValueId, RSignal> {
+    let mut out = formatted;
+    for attr_name in ["names", "dim", "dimnames"] {
+        if let Some(attr_value) = get_attrib(heap, interner, source, attr_name) {
+            out = copy_with_attrib(heap, interner, out, attr_name, attr_value)?;
+        }
+    }
+    Ok(out)
+}
+
 /// GNU's formatReal scientific-determination lattice exactly as format.c —
 /// per element computing the decimal exponent and significant-digit count
 /// under the print-digits cap exactly as the alpha arrangement arranges.
 /// Returns (negative, kpower, nsig, roundingwidens).
 fn format_scientific_params(x: f64, digits: usize) -> (bool, i32, usize, bool) {
+    // GNU format.c's scientific() exactly on the double-precision aarch64
+    // lattice: exact power-table scaling where possible, the denormal-safe
+    // (r * 1e303) / 10^(kp+303) rearrangement below the normal range,
+    // nearbyint's ties-to-even alpha rounding, and the sprintf lattice once
+    // the requested precision exceeds the double mantissa. The earlier
+    // naive r/10^kp division underflowed for subnormals and produced the
+    // "infe-311" mantissa corruption.
+    const TBL: [f64; 23] = [
+        1e00, 1e01, 1e02, 1e03, 1e04, 1e05, 1e06, 1e07, 1e08, 1e09,
+        1e10, 1e11, 1e12, 1e13, 1e14, 1e15, 1e16, 1e17, 1e18, 1e19,
+        1e20, 1e21, 1e22,
+    ];
+    const KP_MAX: i32 = 22;
     if x == 0.0 {
         return (false, 0, 1, false);
     }
     let neg = x < 0.0;
     let r = x.abs();
     let dig = digits as i32;
+    if dig >= 16 {
+        // format_via_sprintf: read the exponent and last nonzero digit off
+        // the correctly-rounded %#.*e rendering exactly as GNU does once
+        // digits exceeds DBL_DIG.
+        let rendered = format!("{:.*e}", (dig - 1) as usize, r);
+        let epos = rendered.find('e').unwrap_or(rendered.len());
+        let kpower: i32 = rendered[epos + 1..].parse().unwrap_or(0);
+        let bytes = rendered.as_bytes();
+        let mut nsig = 1usize;
+        for i in (2..=dig as usize).rev() {
+            if i < bytes.len() && bytes[i] != b'0' {
+                nsig = i;
+                break;
+            }
+        }
+        return (neg, kpower, nsig, false);
+    }
     let mut kp = r.log10().floor() as i32 - dig + 1;
-    // Exact scaling for small exponents exactly as the table arrangement.
-    let mut r_prec = r / 10f64.powi(kp);
-    if r_prec < 10f64.powi(dig - 1) {
+    let mut r_prec = r;
+    if kp.abs() <= KP_MAX {
+        if kp >= 0 {
+            r_prec /= TBL[kp as usize];
+        } else {
+            r_prec *= TBL[(-kp) as usize];
+        }
+    } else if kp <= -308 {
+        r_prec = (r_prec * 1e303) / 10f64.powi(kp + 303);
+    } else {
+        r_prec /= 10f64.powi(kp);
+    }
+    if r_prec < TBL[(dig - 1) as usize] {
         r_prec *= 10.0;
         kp -= 1;
     }
-    // Round alpha to the integer significant lattice exactly as nearbyint —
-    // half rounding to even exactly as the IEEE arrangement arranges.
-    let alpha_floor = r_prec.floor();
-    let frac = r_prec - alpha_floor;
-    // GNU format.c keeps the below-half and exact-even-tie arms separate;
-    // the duplicated result is part of the reference shape.
-    #[allow(clippy::if_same_then_else)]
-    let mut alpha = if frac > 0.5 {
-        alpha_floor + 1.0
-    } else if frac < 0.5 {
-        alpha_floor
-    } else if (alpha_floor as i64) % 2 == 0 {
-        alpha_floor
-    } else {
-        alpha_floor + 1.0
-    };
+    let mut alpha = r_prec.round_ties_even();
     let mut nsig = digits;
     for _ in 1..=digits {
         alpha /= 10.0;
@@ -24022,9 +24310,9 @@ fn format_scientific_params(x: f64, digits: usize) -> (bool, i32, usize, bool) {
     let kpower = kp2 + dig - 1;
     // roundingwidens exactly as the fuzz arrangement.
     let mut rgt = dig - kpower;
-    rgt = rgt.clamp(0, 22);
-    let fuzz = 0.5 / 10f64.powi(rgt);
-    let roundingwidens = kpower > 0 && kpower <= 22 && r < 10f64.powi(kpower) - fuzz;
+    rgt = rgt.clamp(0, KP_MAX);
+    let fuzz = 0.5 / TBL[rgt as usize];
+    let roundingwidens = kpower > 0 && kpower <= KP_MAX && r < TBL[kpower as usize] - fuzz;
     (neg, kpower, nsig, roundingwidens)
 }
 
@@ -27182,22 +27470,32 @@ pub fn tabulate_primitive(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    let bound = bind_formals(heap, interner, args, caller_env, &["bin", "nbins"])?;
-    let x = bound[0].ok_or(EvalError::TypeError("tabulate requires input")).map_err(RSignal::from)?;
-    let values = numeric_vector(heap, x);
-    let default_nbins = values.iter().filter(|v| !v.is_nan()).fold(0.0f64, |a, b| a.max(*b)) as usize;
-    let nbins = bound[1]
-        .and_then(|v| first_real(heap, v).ok())
-        .map(|v| v as usize)
-        .unwrap_or(default_nbins.max(1));
+    // GNU's internal tabulate contract exactly: the user-level closure in
+    // tabulate.R performs numeric/factor validation and integer coercion,
+    // while the internal accepts only an integer bin vector plus nbin.
+    let operands = eval_args(heap, interner, args, caller_env, 2)?;
+    let values = match heap.object(operands[0]) {
+        Some(RObject::Integer(values)) => values.clone(),
+        _ => return Err(EvalError::TypeError("invalid input").into()),
+    };
+    let nbins_value = force_if_promise(heap, interner, operands[1])?;
+    let nbins = match heap.object(nbins_value) {
+        Some(RObject::Integer(values)) => values.first().copied().unwrap_or(r_core::object::NA_INTEGER),
+        Some(RObject::Real(values)) => values
+            .first()
+            .map(|v| if v.is_nan() { r_core::object::NA_INTEGER } else { *v as i32 })
+            .unwrap_or(r_core::object::NA_INTEGER),
+        Some(RObject::Logical(values)) => values.first().copied().unwrap_or(r_core::object::NA_INTEGER),
+        _ => r_core::object::NA_INTEGER,
+    };
+    if nbins == r_core::object::NA_INTEGER || nbins < 0 {
+        return Err(EvalError::Condition("invalid 'nbin' argument".to_string()).into());
+    }
+    let nbins = nbins as usize;
     let mut counts = vec![0i32; nbins];
-    for v in &values {
-        if v.is_nan() {
-            continue;
-        }
-        let bin = *v as i64;
-        if bin >= 1 && bin <= nbins as i64 {
-            counts[(bin - 1) as usize] += 1;
+    for value in values {
+        if value != r_core::object::NA_INTEGER && value > 0 && value as usize <= nbins {
+            counts[(value - 1) as usize] += 1;
         }
     }
     Ok(heap.alloc(RObject::Integer(counts)))
@@ -38295,6 +38593,39 @@ pub fn substitute_in_tree(
         return heap.alloc(RObject::Language { car: new_car, cdr: new_cdr, tag });
     }
     if let Some(RObject::Pairlist { car, cdr, tag, .. }) = heap.object(expr).cloned() {
+        // substitute() splices a bare ... cell into the surrounding
+        // pairlist exactly as GNU's dots capture arranges. Promise cells
+        // contribute their unevaluated expressions — this is what makes
+        // substitute(list(...)) inside a variadic closure reconstruct the
+        // actual call lattice rather than the literal symbol "...". The
+        // table() generic's list.names depends on that exact shape.
+        let is_dots = matches!(heap.object(car), Some(RObject::Symbol { name, .. })
+            if interner.symbol_name(*name) == "...");
+        if is_dots
+            && matches!(heap.object(env), Some(RObject::Environment { .. }))
+            && let Some(cells) = r_core::eval::dots_cells(heap, interner, env)
+        {
+            let new_cdr = substitute_in_tree(heap, interner, cdr, env);
+            let mut expanded: Vec<(ValueId, ValueId)> = Vec::new();
+            for (dot_car, dot_tag) in cells {
+                let substituted = match heap.object(dot_car) {
+                    Some(RObject::Promise { expr: promise_expr, .. }) if *promise_expr != ValueId::MISSING => {
+                        substitute_in_tree(heap, interner, *promise_expr, env)
+                    }
+                    _ => substitute_in_tree(heap, interner, dot_car, env),
+                };
+                expanded.push((substituted, dot_tag));
+            }
+            let mut tail = new_cdr;
+            for (expanded_car, expanded_tag) in expanded.iter().rev() {
+                tail = heap.alloc(RObject::Pairlist {
+                    car: *expanded_car,
+                    cdr: tail,
+                    tag: *expanded_tag,
+                });
+            }
+            return tail;
+        }
         let new_car = substitute_in_tree(heap, interner, car, env);
         let new_cdr = substitute_in_tree(heap, interner, cdr, env);
         return heap.alloc(RObject::Pairlist { car: new_car, cdr: new_cdr, tag });

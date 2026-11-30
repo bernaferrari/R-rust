@@ -57,16 +57,6 @@ fn format_element(_heap: &Heap, interner: &SymbolInterner, value: &RObject, inde
 /// elements, one line. Multi-line width wrapping is outside the slice;
 /// conformance vectors are short enough that the single-line shape covers
 /// them.
-/// table class membership exactly as the factor helper.
-fn is_table(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> bool {
-    match crate::attrib::get_attrib(heap, interner, value, "class") {
-        Some(class_id) => crate::attrib::string_vec_pub(heap, interner, class_id)
-            .iter()
-            .any(|c| c == "table"),
-        None => false,
-    }
-}
-
 
 /// Render the attribute chain as GNU's attr(,"name") blocks — insertion
 /// order, each value formatted inline exactly as print.default does.
@@ -295,62 +285,6 @@ pub fn format_value(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> S
         let value_row: Vec<String> = cells.iter().map(|c| format!("{:>width$}", c, width = width)).collect();
         return format!("{}\n{}", header_row.join(" "), value_row.join(" "));
     }
-    // table printing: the category header row above the count row, columns
-    // right-aligned to the wider of the two exactly as print.table.
-    if matches!(object, RObject::Integer(_)) && is_table(heap, interner, value) {
-        let counts: Vec<i32> = match object {
-            RObject::Integer(vals) => vals.clone(),
-            _ => Vec::new(),
-        };
-        let categories: Vec<String> = match crate::attrib::get_attrib(heap, interner, value, "dimnames")
-            .and_then(|dn| match heap.object(dn) {
-                Some(RObject::List(items)) => items.first().copied(),
-                _ => None,
-            })
-            .map(|cats| crate::attrib::string_vec_pub(heap, interner, cats))
-        {
-            Some(c) if !c.is_empty() => c,
-            _ => match crate::attrib::get_attrib(heap, interner, value, "names") {
-                Some(n) => crate::attrib::string_vec_pub(heap, interner, n),
-                None => Vec::new(),
-            },
-        };
-        // GNU's named-vector discipline exactly as printvector.c: one
-        // uniform width across the whole table — the wider of the
-        // formatted counts and the category labels — every cell right-
-        // justified inside it and followed by the single-space gap. The
-        // dimnames dimension name prints as the leading title line, an
-        // empty name yielding the blank line the goldens pin.
-        let mut width = 0usize;
-        for count in counts.iter() {
-            width = width.max(count.to_string().len());
-        }
-        for cat in categories.iter() {
-            width = width.max(cat.len());
-        }
-        let mut header = String::new();
-        let mut body = String::new();
-        for (index, count) in counts.iter().enumerate() {
-            let cat = categories.get(index).cloned().unwrap_or_default();
-            header.push_str(&format!("{:>width$} ", cat, width = width));
-            body.push_str(&format!("{:>width$} ", count, width = width));
-        }
-        // The title line exactly as printNamedVector — names(dimnames)[1]
-        // printing before the layout whenever present, the table's empty
-        // dimension name drawing the blank line.
-        let title = match crate::attrib::get_attrib(heap, interner, value, "dimnames") {
-            Some(dn) => crate::attrib::get_attrib(heap, interner, dn, "names")
-                .and_then(|n| match heap.object(n) {
-                    Some(RObject::String(vals)) => vals.first().map(|v| interner.string_text(*v).to_string()),
-                    _ => None,
-                }),
-            None => None,
-        };
-        let title_line = title.map(|t| format!("{}\n", t)).unwrap_or_default();
-        // printvector.c keeps the line-final blank exactly as every cell's
-        // trailing gap arranges — no trimming.
-        return format!("{}{}\n{}", title_line, header, body);
-    }
     // POSIXct printing: classed epoch seconds display as quoted datetimes
     // carrying the tzone suffix exactly as print.POSIXct.
     if matches!(object, RObject::Real(_) | RObject::Integer(_))
@@ -566,22 +500,30 @@ pub fn format_value(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> S
         }
         return format!("{base}\n{attrs}");
     }
-    // Matrix layout: a two-length integer dim attribute lays the vector out
-    // column-major under [,j] column headers and [i,] row labels exactly as
-    // GNU's print.matrix does.
+    // Arrays and matrices lay out through GNU's printarray.c lattice:
+    // per-column formatReal parameters, dimnames corner labels, and slice
+    // headers for dimension three and beyond.
     if let Some(dim) = dim_attribute(heap, interner, value)
-        && dim.len() == 2 && dim[0] > 0 && dim[1] > 0 && dim[0] * dim[1] == length as i32 {
-            let (row_names, col_names) = dimnames_of(heap, interner, value);
-            return format_matrix_inner(
-                heap,
-                interner,
-                object,
-                dim[0] as usize,
-                dim[1] as usize,
-                row_names,
-                col_names,
-            );
+        && !dim.is_empty()
+        && dim.iter().all(|d| *d >= 0)
+        && dim.iter().map(|d| *d as usize).product::<usize>() == length
+    {
+        let mut options = ArrayPrintOptions::default();
+        options.digits = heap
+            .options
+            .iter()
+            .find(|(name, _)| name == "digits")
+            .and_then(|(_, id)| match heap.object(*id) {
+                Some(RObject::Real(vals)) => vals.first().copied(),
+                Some(RObject::Integer(vals)) => vals.first().map(|v| *v as f64),
+                _ => None,
+            })
+            .map(|v| (v as i32).clamp(1, 22))
+            .unwrap_or(7);
+        if let Some(text) = format_array_value(heap, interner, value, object, &dim, options) {
+            return text;
         }
+    }
     // GNU right-justifies every element to the widest element text so the
     // columnar reading holds — NA padding is the visible consequence.
     // Real vectors share one decimal count across all elements — GNU's
@@ -625,6 +567,26 @@ pub fn format_value(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> S
         })
         .map(|v| (v as i32).clamp(1, 22))
         .unwrap_or(7);
+    let print_gap: usize = heap
+        .options
+        .iter()
+        .find(|(name, _)| name == "print.gap")
+        .and_then(|(_, id)| match heap.object(*id) {
+            Some(RObject::Real(vals)) => vals.first().copied(),
+            Some(RObject::Integer(vals)) => vals.first().map(|v| *v as f64),
+            _ => None,
+        })
+        .map(|v| v.max(0.0) as usize)
+        .unwrap_or(1);
+    let print_quote: bool = heap
+        .options
+        .iter()
+        .find(|(name, _)| name == "print.quote")
+        .and_then(|(_, id)| match heap.object(*id) {
+            Some(RObject::Logical(vals)) => vals.first().map(|v| *v != 0 && *v != NA_INTEGER),
+            _ => None,
+        })
+        .unwrap_or(true);
     let elements: Vec<String> = match object {
         // GNU's printvector discipline exactly: real vectors format
         // through one uniform (width, decimals, scientific) triple
@@ -664,6 +626,10 @@ pub fn format_value(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> S
                 })
                 .collect()
         }
+        RObject::String(values) => values
+            .iter()
+            .map(|v| escape_print_string(interner.string_text(*v), print_quote))
+            .collect(),
         _ => (0..length)
             .map(|i| {
                 if let (Some(dec), RObject::Real(values)) = (uniform_decimals, object) {
@@ -714,7 +680,7 @@ pub fn format_value(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> S
             for name in names.iter() {
                 out.push_str(&" ".repeat(uniform - name.len()));
                 out.push_str(name);
-                out.push(' ');
+                out.push_str(&" ".repeat(print_gap));
             }
             while out.ends_with(' ') {
                 out.pop();
@@ -723,7 +689,7 @@ pub fn format_value(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> S
             for element in elements.iter() {
                 out.push_str(&" ".repeat(uniform - element.len()));
                 out.push_str(element);
-                out.push(' ');
+                out.push_str(&" ".repeat(print_gap));
             }
             while out.ends_with(' ') {
                 out.pop();
@@ -766,7 +732,7 @@ pub fn format_value(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> S
                 d
             };
             let index_width = digits + 2;
-            let nperline = ((width_opt.saturating_sub(index_width)) / (cell + 1)).max(1);
+            let nperline = ((width_opt.saturating_sub(index_width)) / (cell + print_gap)).max(1);
             if elements.is_empty() {
                 out.push_str("[1]");
             }
@@ -777,7 +743,7 @@ pub fn format_value(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> S
                 out.push_str(&" ".repeat(index_width.saturating_sub(label.len())));
                 out.push_str(&label);
                 for (offset, element) in elements[idx..end].iter().enumerate() {
-                    out.push(' ');
+                    out.push_str(&" ".repeat(print_gap));
                     if is_string {
                         // GNU character vectors column-align LEFT-justified —
                         // the padding interior exactly, never inflating the
@@ -835,6 +801,577 @@ fn format_attribute_blocks(heap: &Heap, interner: &SymbolInterner, value: ValueI
 }
 
 /// The dim attribute of an object as integer extents, when present.
+
+/// Print options which change array and matrix rendering. `right` follows
+/// GNU's print.default argument for two-dimensional character matrices;
+/// higher-dimensional slices use the hard-coded left adjustment inside
+/// GNU's printArray exactly as printarray.c arranges.
+#[derive(Clone, Copy)]
+pub struct ArrayPrintOptions {
+    pub digits: i32,
+    pub quote: bool,
+    pub right: bool,
+    pub gap: usize,
+}
+
+impl Default for ArrayPrintOptions {
+    fn default() -> Self {
+        Self { digits: 7, quote: true, right: false, gap: 1 }
+    }
+}
+
+fn index_width(n: usize) -> usize {
+    (((n as f64) + 0.5).log10() + 1.0) as usize
+}
+
+fn string_is_na(text: &str) -> bool {
+    text == "\0NA"
+}
+
+fn escape_print_string(text: &str, quote: bool) -> String {
+    if string_is_na(text) {
+        return if quote { "NA" } else { "<NA>" }.to_string();
+    }
+    let mut escaped = String::new();
+    for ch in text.chars() {
+        match ch {
+            '\\' => escaped.push_str("\\\\"),
+            '"' => escaped.push_str("\\\""),
+            '\n' => escaped.push_str("\\n"),
+            '\t' => escaped.push_str("\\t"),
+            '\r' => escaped.push_str("\\r"),
+            _ => escaped.push(ch),
+        }
+    }
+    if quote {
+        format!("\"{escaped}\"")
+    } else {
+        escaped
+    }
+}
+
+fn encode_string(text: &str, width: usize, quote: bool, right: bool) -> String {
+    let body = escape_print_string(text, quote);
+    let padding = width.saturating_sub(body.len());
+    if right {
+        format!("{}{}", " ".repeat(padding), body)
+    } else {
+        format!("{}{}", body, " ".repeat(padding))
+    }
+}
+
+fn dimnames_full(
+    heap: &Heap,
+    interner: &SymbolInterner,
+    value: ValueId,
+    ndim: usize,
+) -> (Vec<Option<Vec<String>>>, Option<Vec<String>>) {
+    let Some(id) = crate::attrib::get_attrib(heap, interner, value, "dimnames") else {
+        return (vec![None; ndim], None);
+    };
+    let items = match heap.object(id) {
+        Some(RObject::List(items)) => items.clone(),
+        _ => return (vec![None; ndim], None),
+    };
+    let labels = (0..ndim)
+        .map(|idx| {
+            let item = items.get(idx)?;
+            match heap.object(*item) {
+                Some(RObject::String(values)) if !values.is_empty() => Some(
+                    values
+                        .iter()
+                        .map(|v| interner.string_text(*v).to_string())
+                        .collect(),
+                ),
+                _ => None,
+            }
+        })
+        .collect();
+    let dnn = crate::attrib::get_attrib(heap, interner, id, "names").and_then(|nid| {
+        match heap.object(nid) {
+            Some(RObject::String(values)) if !values.is_empty() => Some(
+                values
+                    .iter()
+                    .map(|v| interner.string_text(*v).to_string())
+                    .collect(),
+            ),
+            _ => None,
+        }
+    });
+    (labels, dnn)
+}
+
+fn atomic_len_for_print(object: &RObject) -> usize {
+    match object {
+        RObject::Real(v) => v.len(),
+        RObject::Integer(v) => v.len(),
+        RObject::Logical(v) => v.len(),
+        RObject::String(v) => v.len(),
+        RObject::Complex(v) => v.len(),
+        RObject::Raw(v) => v.len(),
+        _ => 0,
+    }
+}
+
+fn column_widths_and_params(
+    heap: &Heap,
+    interner: &SymbolInterner,
+    object: &RObject,
+    offset: usize,
+    nrow: usize,
+    ncol: usize,
+    headers: &[String],
+    quote: bool,
+    gap: usize,
+    digits: i32,
+) -> (Vec<usize>, Vec<(usize, i32)>) {
+    let mut widths = Vec::with_capacity(ncol);
+    let mut real_params = Vec::with_capacity(ncol);
+    for j in 0..ncol {
+        let base = offset + j * nrow;
+        let (mut data_width, mut decimals, mut scientific) = match object {
+            RObject::Real(values) => {
+                let end = (base + nrow).min(values.len());
+                let slice = if base < end { &values[base..end] } else { &[] };
+                let (w, d, e) = format_real_params_d(slice, digits);
+                (w, d, e)
+            }
+            RObject::Integer(values) => {
+                let mut w = 1usize;
+                for i in 0..nrow {
+                    let v = values.get(base + i).copied().unwrap_or(NA_INTEGER);
+                    w = w.max(if v == NA_INTEGER { 2 } else { v.to_string().len() });
+                }
+                (w, 0, 0)
+            }
+            RObject::Logical(values) => {
+                let mut w = 1usize;
+                for i in 0..nrow {
+                    let v = values.get(base + i).copied().unwrap_or(NA_INTEGER);
+                    w = w.max(if v == NA_INTEGER { 2 } else if v != 0 { 4 } else { 5 });
+                }
+                (w, 0, 0)
+            }
+            RObject::String(values) => {
+                let mut w = 0usize;
+                for i in 0..nrow {
+                    let text = values
+                        .get(base + i)
+                        .map(|v| interner.string_text(*v))
+                        .unwrap_or("\0NA");
+                    w = w.max(escape_print_string(text, quote).len());
+                }
+                (w, 0, 0)
+            }
+            _ => {
+                let mut w = 0usize;
+                for i in 0..nrow {
+                    w = w.max(format_element(heap, interner, object, base + i).len());
+                }
+                (w, 0, 0)
+            }
+        };
+        let header_width = headers.get(j).map_or(0, |h| h.len());
+        if data_width < header_width {
+            data_width = header_width;
+        }
+        // Numeric, logical, raw and complex columns fold print.gap into
+        // the width after the header comparison. Character matrices keep
+        // the width bare and emit the gap separately — the visible
+        // trailing-padding distinction in GNU's printStringMatrix.
+        if !matches!(object, RObject::String(_)) {
+            data_width += gap;
+        }
+        widths.push(data_width);
+        // Keep the real-format parameters before header-width widening;
+        // widening affects only justification, never digit generation.
+        if matches!(object, RObject::Real(_)) {
+            real_params.push((decimals, scientific));
+        } else {
+            real_params.push((0, 0));
+        }
+        let _ = &mut decimals;
+        let _ = &mut scientific;
+    }
+    (widths, real_params)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn format_gnu_matrix(
+    heap: &Heap,
+    interner: &SymbolInterner,
+    object: &RObject,
+    offset: usize,
+    nrow: usize,
+    ncol: usize,
+    row_names: Option<&[String]>,
+    col_names: Option<&[String]>,
+    rn: Option<&str>,
+    cn: Option<&str>,
+    options: ArrayPrintOptions,
+) -> String {
+    if nrow == 0 && ncol == 0 {
+        return "<0 x 0 matrix>\n".to_string();
+    }
+    let positional_rows = row_names.is_none();
+    let positional_cols = col_names.is_none();
+    let row_labels: Vec<String> = match row_names {
+        Some(names) => (0..nrow)
+            .map(|i| names.get(i).cloned().unwrap_or_else(|| format!("[{},]", i + 1)))
+            .collect(),
+        None => (0..nrow).map(|i| format!("[{},]", i + 1)).collect(),
+    };
+    let headers: Vec<String> = match col_names {
+        Some(names) => (0..ncol)
+            .map(|j| names.get(j).cloned().unwrap_or_else(|| format!("[,{}]", j + 1)))
+            .collect(),
+        None => (0..ncol).map(|j| format!("[,{}]", j + 1)).collect(),
+    };
+    let mut rlabw = if let Some(names) = row_names {
+        names.iter().take(nrow).map(|s| if string_is_na(s) { 2 } else { s.len() }).max().unwrap_or(0)
+    } else {
+        index_width(nrow + 1) + 3
+    };
+    let mut lbloff = 0usize;
+    if let Some(rn_text) = rn {
+        let rnw = rn_text.len();
+        if rnw < rlabw + 2 {
+            lbloff = 2;
+        } else {
+            lbloff = rnw - rlabw;
+        }
+        rlabw += lbloff;
+    }
+    let (widths, real_params) = column_widths_and_params(
+        heap,
+        interner,
+        object,
+        offset,
+        nrow,
+        ncol,
+        &headers,
+        options.quote,
+        options.gap,
+        options.digits,
+    );
+    let is_string = matches!(object, RObject::String(_));
+    let mut out = String::new();
+    if let Some(cn_text) = cn {
+        out.push_str(&" ".repeat(rlabw));
+        out.push_str(cn_text);
+        out.push('\n');
+    }
+    if let Some(rn_text) = rn {
+        out.push_str(rn_text);
+        out.push_str(&" ".repeat(rlabw.saturating_sub(rn_text.len())));
+    } else {
+        out.push_str(&" ".repeat(rlabw));
+    }
+    for j in 0..ncol {
+        let header = &headers[j];
+        if is_string {
+            out.push_str(&" ".repeat(options.gap));
+            let padding = widths[j].saturating_sub(header.len());
+            if options.right {
+                out.push_str(&" ".repeat(padding));
+                out.push_str(header);
+            } else {
+                out.push_str(header);
+                out.push_str(&" ".repeat(padding));
+            }
+        } else {
+            out.push_str(&" ".repeat(widths[j].saturating_sub(header.len())));
+            out.push_str(header);
+        }
+    }
+    let _ = positional_cols;
+    for i in 0..nrow {
+        out.push('\n');
+        let label = &row_labels[i];
+        if positional_rows {
+            out.push_str(&" ".repeat(rlabw.saturating_sub(label.len())));
+            out.push_str(label);
+        } else {
+            out.push_str(&" ".repeat(lbloff));
+            out.push_str(label);
+            out.push_str(&" ".repeat(rlabw.saturating_sub(label.len() + lbloff)));
+        }
+        for j in 0..ncol {
+            let idx = offset + i + j * nrow;
+            if is_string {
+                out.push_str(&" ".repeat(options.gap));
+                let text = match object {
+                    RObject::String(values) => values
+                        .get(idx)
+                        .map(|v| interner.string_text(*v))
+                        .unwrap_or("\0NA"),
+                    _ => "\0NA",
+                };
+                out.push_str(&encode_string(text, widths[j], options.quote, options.right));
+            } else {
+                let cell = match object {
+                    RObject::Real(values) => {
+                        let v = values.get(idx).copied().unwrap_or(f64::NAN);
+                        let (d, e) = real_params[j];
+                        encode_real(v, widths[j], d, e)
+                    }
+                    RObject::Integer(values) => {
+                        let v = values.get(idx).copied().unwrap_or(NA_INTEGER);
+                        let body = if v == NA_INTEGER { "NA".to_string() } else { v.to_string() };
+                        format!("{}{}", " ".repeat(widths[j].saturating_sub(body.len())), body)
+                    }
+                    RObject::Logical(values) => {
+                        let v = values.get(idx).copied().unwrap_or(NA_INTEGER);
+                        let body = if v == NA_INTEGER { "NA" } else if v != 0 { "TRUE" } else { "FALSE" };
+                        format!("{}{}", " ".repeat(widths[j].saturating_sub(body.len())), body)
+                    }
+                    _ => {
+                        let body = format_element(heap, interner, object, idx);
+                        format!("{}{}", " ".repeat(widths[j].saturating_sub(body.len())), body)
+                    }
+                };
+                out.push_str(&cell);
+            }
+        }
+    }
+    out.push('\n');
+    out
+}
+
+/// GNU's printNamedVector lattice for one-dimensional arrays: names and
+/// values share one uniform cell width, each cell followed by print.gap.
+/// The title is names(dimnames(x))[1] exactly as printarray.c arranges.
+fn format_named_vector_gnu(
+    heap: &Heap,
+    interner: &SymbolInterner,
+    object: &RObject,
+    names: Option<&[String]>,
+    title: Option<&str>,
+    options: ArrayPrintOptions,
+) -> String {
+    let n = atomic_len_for_print(object);
+    let mut out = String::new();
+    if let Some(title) = title {
+        out.push_str(title);
+        out.push('\n');
+    }
+    if n == 0 {
+        return out;
+    }
+    let mut real_d = 0usize;
+    let mut real_e = 0i32;
+    let mut value_width = 0usize;
+    match object {
+        RObject::Real(values) => {
+            let (w, d, e) = format_real_params_d(values, options.digits);
+            value_width = w;
+            real_d = d;
+            real_e = e;
+        }
+        RObject::Integer(values) => {
+            value_width = values.iter().map(|v| if *v == NA_INTEGER { 2 } else { v.to_string().len() }).max().unwrap_or(0);
+        }
+        RObject::Logical(values) => {
+            value_width = values.iter().map(|v| if *v == NA_INTEGER { 2 } else if *v != 0 { 4 } else { 5 }).max().unwrap_or(0);
+        }
+        RObject::String(values) => {
+            value_width = values.iter().map(|v| {
+                let text = interner.string_text(*v);
+                if string_is_na(text) && !options.quote { 4 } else { escape_print_string(text, options.quote).len() }
+            }).max().unwrap_or(0);
+        }
+        _ => {
+            value_width = (0..n).map(|i| format_element(heap, interner, object, i).len()).max().unwrap_or(0);
+        }
+    }
+    let name_width = names.map(|ns| {
+        ns.iter().map(|name| if string_is_na(name) { 2 } else { escape_print_string(name, false).len() }).max().unwrap_or(0)
+    }).unwrap_or(0);
+    let width = value_width.max(name_width);
+    let width_total = width + options.gap;
+    let print_width = 80usize;
+    let nperline = (print_width / width_total.max(1)).max(1);
+    let mut pos = 0usize;
+    let mut first_band = true;
+    while pos < n {
+        if !first_band {
+            out.push('\n');
+        }
+        first_band = false;
+        let end = (pos + nperline).min(n);
+        for i in pos..end {
+            let name = names
+                .and_then(|ns| ns.get(i))
+                .map(String::as_str)
+                .unwrap_or("");
+            let body = escape_print_string(name, false);
+            out.push_str(&" ".repeat(width.saturating_sub(body.len())));
+            out.push_str(&body);
+            out.push_str(&" ".repeat(options.gap));
+        }
+        out.push('\n');
+        for i in pos..end {
+            let body = match object {
+                RObject::Real(values) => encode_real(values.get(i).copied().unwrap_or(f64::NAN), width, real_d, real_e),
+                RObject::Integer(values) => {
+                    let v = values.get(i).copied().unwrap_or(NA_INTEGER);
+                    let b = if v == NA_INTEGER { "NA".to_string() } else { v.to_string() };
+                    format!("{}{}", " ".repeat(width.saturating_sub(b.len())), b)
+                }
+                RObject::Logical(values) => {
+                    let v = values.get(i).copied().unwrap_or(NA_INTEGER);
+                    let b = if v == NA_INTEGER { "NA" } else if v != 0 { "TRUE" } else { "FALSE" };
+                    format!("{}{}", " ".repeat(width.saturating_sub(b.len())), b)
+                }
+                RObject::String(values) => {
+                    let text = values.get(i).map(|v| interner.string_text(*v)).unwrap_or(" NA");
+                    let b = if string_is_na(text) && !options.quote {
+                        "<NA>".to_string()
+                    } else {
+                        escape_print_string(text, options.quote)
+                    };
+                    format!("{}{}", " ".repeat(width.saturating_sub(b.len())), b)
+                }
+                _ => {
+                    let b = format_element(heap, interner, object, i);
+                    format!("{}{}", " ".repeat(width.saturating_sub(b.len())), b)
+                }
+            };
+            out.push_str(&body);
+            out.push_str(&" ".repeat(options.gap));
+        }
+        pos = end;
+    }
+    out
+}
+
+/// Format a dim-bearing atomic object through GNU's printarray.c lattice.
+/// The returned text follows the format_value convention: matrices carry
+/// no final newline, while multi-slice arrays carry exactly one trailing
+/// newline so the caller's final newline reproduces GNU's blank line after
+/// the last slice.
+pub fn format_array_value(
+    heap: &Heap,
+    interner: &SymbolInterner,
+    value: ValueId,
+    object: &RObject,
+    dims: &[i32],
+    options: ArrayPrintOptions,
+) -> Option<String> {
+    if dims.is_empty() || dims.iter().any(|d| *d < 0) {
+        return None;
+    }
+    let dims_usize: Vec<usize> = dims.iter().map(|d| *d as usize).collect();
+    let length = atomic_len_for_print(object);
+    if length == 0 || dims_usize.iter().product::<usize>() != length {
+        return None;
+    }
+    let (labels, dnn) = dimnames_full(heap, interner, value, dims_usize.len());
+    if dims_usize.len() == 1 {
+        // GNU prints a one-dimensional array as an ordinary indexed vector
+        // unless dimnames[[1]] is non-NULL; only then does printNamedVector
+        // take over, with names(dimnames)[1] as its title.
+        let Some(names) = labels.first().and_then(|v| v.as_deref()) else {
+            return None;
+        };
+        let title = dnn.as_ref().and_then(|v| v.first().map(String::as_str));
+        return Some(format_named_vector_gnu(
+            heap,
+            interner,
+            object,
+            Some(names),
+            title,
+            options,
+        ));
+    }
+    if dims_usize.len() == 2 {
+        let rn = dnn.as_ref().and_then(|v| v.first().map(String::as_str));
+        let cn = dnn.as_ref().and_then(|v| v.get(1).map(String::as_str));
+        let mut text = format_gnu_matrix(
+            heap,
+            interner,
+            object,
+            0,
+            dims_usize[0],
+            dims_usize[1],
+            labels.first().and_then(|v| v.as_deref()),
+            labels.get(1).and_then(|v| v.as_deref()),
+            rn,
+            cn,
+            options,
+        );
+        // format_value supplies its final newline externally for the
+        // two-dimensional case exactly as for vectors.
+        if text.ends_with('\n') {
+            text.pop();
+        }
+        return Some(text);
+    }
+    if dims_usize.len() < 3 {
+        return None;
+    }
+    let nrow = dims_usize[0];
+    let ncol = dims_usize[1];
+    let slice_len = nrow * ncol;
+    let nslices: usize = dims_usize[2..].iter().product();
+    let rn = dnn.as_ref().and_then(|v| v.first().map(String::as_str));
+    let cn = dnn.as_ref().and_then(|v| v.get(1).map(String::as_str));
+    // GNU's printArray hard-codes left adjustment for character slices;
+    // only the two-dimensional printMatrix path honors print(right=).
+    let mut slice_options = options;
+    slice_options.right = false;
+    let mut out = String::new();
+    for slice in 0..nslices.max(1) {
+        if nslices > 0 {
+            out.push_str(", ");
+            let mut stride = 1usize;
+            for axis in 2..dims_usize.len() {
+                let extent = dims_usize[axis];
+                let index = if extent == 0 { 0 } else { (slice / stride) % extent };
+                stride *= extent.max(1);
+                if let Some(names) = labels.get(axis).and_then(|v| v.as_ref()) {
+                    let label = names.get(index).map(String::as_str).unwrap_or("");
+                    if let Some(axis_name) = dnn.as_ref().and_then(|v| v.get(axis)) {
+                        out.push_str(&format!(", {axis_name} = {label}"));
+                    } else {
+                        out.push_str(&format!(", {label}"));
+                    }
+                } else {
+                    out.push_str(&format!(", {}", index + 1));
+                }
+            }
+            out.push_str("\n\n");
+        } else {
+            out.push_str(&format!(
+                "<{} array>\n",
+                dims_usize.iter().map(|d| d.to_string()).collect::<Vec<_>>().join(" x ")
+            ));
+        }
+        out.push_str(&format_gnu_matrix(
+            heap,
+            interner,
+            object,
+            slice * slice_len,
+            nrow,
+            ncol,
+            labels.first().and_then(|v| v.as_deref()),
+            labels.get(1).and_then(|v| v.as_deref()),
+            rn,
+            cn,
+            slice_options,
+        ));
+        out.push('\n');
+    }
+    // printMatrix already ended the last row with one newline and the
+    // slice separator adds another. Drop the final separator newline so
+    // the caller's universal final newline creates exactly GNU's blank
+    // line rather than a doubled one.
+    if out.ends_with('\n') {
+        out.pop();
+    }
+    Some(out)
+}
+
 fn dim_attribute(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> Option<Vec<i32>> {
     let dim_id = crate::attrib::get_attrib(heap, interner, value, "dim")?;
     match heap.object(dim_id) {
@@ -845,155 +1382,44 @@ fn dim_attribute(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> Opti
 }
 
 
-#[allow(clippy::too_many_arguments)]
-fn format_matrix_inner(
-    heap: &Heap,
-    interner: &SymbolInterner,
-    object: &RObject,
-    nrow: usize,
-    ncol: usize,
-    row_names: Option<Vec<String>>,
-    col_names: Option<Vec<String>>,
-) -> String {
-    let element = |i: usize, j: usize| format_element(heap, interner, object, i + j * nrow);
-    // Character matrix columns left-align exactly as GNU's printMatrix —
-    // numeric columns right-align.
-    let left_align = matches!(object, RObject::String(_));
-    let headers: Vec<String> = match &col_names {
-        Some(names) => names.clone(),
-        None => (0..ncol).map(|j| format!("[,{}]", j + 1)).collect(),
-    };
-    let widths: Vec<usize> = (0..ncol)
-        .map(|j| {
-            let mut width = headers[j].len();
-            for i in 0..nrow {
-                width = width.max(element(i, j).len());
-            }
-            width
-        })
-        .collect();
-    let row_labels: Vec<String> = match &row_names {
-        Some(names) => names.clone(),
-        None => (0..nrow).map(|i| format!("[{},]", i + 1)).collect(),
-    };
-    let label_width = row_labels.iter().map(|l| l.len()).max().unwrap_or(0);
-    // Positional headers carry a leading space column the bare dimnames
-    // headers do not — GNU's alignment detail.
-    let positional = row_names.is_none() && col_names.is_none();
-    let mut out = String::new();
-    out.push_str(&" ".repeat(label_width + 1));
-    for (j, header) in headers.iter().enumerate() {
-        if j > 0 {
-            out.push(' ');
-        }
-        out.push_str(&" ".repeat(widths[j] - header.len()));
-        out.push_str(header);
-    }
-    let _ = positional;
-    #[allow(clippy::needless_range_loop)] // multi-array index arithmetic is the algorithm
-    for i in 0..nrow {
-        out.push('\n');
-        out.push_str(&row_labels[i]);
-        out.push_str(&" ".repeat(label_width - row_labels[i].len() + 1));
-        #[allow(clippy::needless_range_loop)] // multi-array index arithmetic is the algorithm
-        for j in 0..ncol {
-            if j > 0 {
-                out.push(' ');
-            }
-            let text = element(i, j);
-            if left_align {
-                out.push_str(&text);
-                out.push_str(&" ".repeat(widths[j] - text.len()));
-            } else {
-                out.push_str(&" ".repeat(widths[j] - text.len()));
-                out.push_str(&text);
-            }
-        }
-    }
-    out
-}
-
-/// The cat-coercion of a scalar: unquoted, NA drops exactly as GNU (NA
-/// contributes nothing to output).
-pub fn format_cat_element(_heap: &Heap, interner: &SymbolInterner, value: &RObject, index: usize) -> String {
-    match value {
-        RObject::Real(values) => format_real(values[index]),
-        RObject::Integer(values) | RObject::Logical(values) => {
-            let v = values[index];
-            if v == NA_INTEGER {
-                "NA".to_string()
-            } else if matches!(value, RObject::Logical(_)) {
-                if v != 0 {
-                    "TRUE".to_string()
-                } else {
-                    "FALSE".to_string()
-                }
-            } else {
-                v.to_string()
-            }
-        }
-        RObject::String(values) => {
-            let text = interner.string_text(values[index]);
-            if text == "\0NA" {
-                "NA".to_string()
-            } else {
-                text.to_string()
-            }
-        }
-        RObject::Complex(values) => {
-            let z = values[index];
-            // GNU's sign discipline exactly: the separator answers the
-            // imaginary rendering's own leading minus — negative zero
-            // never drawing one, just as format_real renders it bare.
-            let im = format_real(z.i);
-            let sign = if im.starts_with('-') { "" } else { "+" };
-            format!("{}{}{}i", format_real(z.r), sign, im)
-        }
-        RObject::Raw(values) => format!("{:02x}", values[index]),
-        _ => "?".to_string(),
-    }
-}
-
-/// GNU's cat numeric coercion exactly — the as.character lattice at the
-/// session digits: significant-digit rounding through the %g window,
-/// scientific outside [-4, digits), trailing zeros trimming exactly as
-/// the coercion arranges.
-pub fn format_cat_real_d(v: f64, digits: i32) -> String {
-    // GNU's cat coercion exactly — formatReal's width comparison deciding
-    // notation exactly as format.c arranges, fixed width winning ties
-    // exactly as the strict-inequality arrangement arranges.
-    format_real_scalar_d(v, digits.max(1))
-}
-
-/// Extract dimnames as unquoted row/column name vectors when present.
-fn dimnames_of(
+/// format_value with explicit print.default controls. The array/matrix
+/// branches honor quote and right directly; all other values share the
+/// standard lattice, with digits, print.gap, and quote read through the
+/// temporary option lattice exactly as GNU's internal print defaults arrange.
+pub fn format_value_with_array_options(
     heap: &Heap,
     interner: &SymbolInterner,
     value: ValueId,
-) -> (Option<Vec<String>>, Option<Vec<String>>) {
-    let id = match crate::attrib::get_attrib(heap, interner, value, "dimnames") {
-        Some(v) => v,
-        None => return (None, None),
-    };
-    let items = match heap.object(id) {
-        Some(RObject::List(items)) => items.clone(),
-        _ => return (None, None),
-    };
-    let extract = |idx: usize| -> Option<Vec<String>> {
-        let item = items.get(idx)?;
-        match heap.object(*item) {
-            // Empty vectors ride as absent exactly as GNU's NULL dimnames
-            // entries — positional labels take their place.
-            Some(RObject::String(values)) if !values.is_empty() => Some(
-                values
-                    .iter()
-                    .map(|v| interner.string_text(*v).to_string())
-                    .collect(),
-            ),
-            _ => None,
+    quote: bool,
+    right: bool,
+    gap: usize,
+) -> String {
+    if let Some(object) = heap.object(value)
+        && let Some(dim) = dim_attribute(heap, interner, value)
+        && !dim.is_empty()
+        && dim.iter().all(|d| *d >= 0)
+        && dim.iter().map(|d| *d as usize).product::<usize>() == atomic_len_for_print(object)
+    {
+        let mut options = ArrayPrintOptions::default();
+        options.quote = quote;
+        options.right = right;
+        options.gap = gap;
+        options.digits = heap
+            .options
+            .iter()
+            .find(|(name, _)| name == "digits")
+            .and_then(|(_, id)| match heap.object(*id) {
+                Some(RObject::Real(vals)) => vals.first().copied(),
+                Some(RObject::Integer(vals)) => vals.first().map(|v| *v as f64),
+                _ => None,
+            })
+            .map(|v| (v as i32).clamp(1, 22))
+            .unwrap_or(7);
+        if let Some(text) = format_array_value(heap, interner, value, object, &dim, options) {
+            return text;
         }
-    };
-    (extract(0), extract(1))
+    }
+    format_value(heap, interner, value)
 }
 
 /// The class attribute holds data.frame — the object shape test.
@@ -1105,6 +1531,56 @@ fn format_data_frame(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> 
         }
     }
     out
+}
+
+pub fn format_cat_element(_heap: &Heap, interner: &SymbolInterner, value: &RObject, index: usize) -> String {
+    match value {
+        RObject::Real(values) => format_real(values[index]),
+        RObject::Integer(values) | RObject::Logical(values) => {
+            let v = values[index];
+            if v == NA_INTEGER {
+                "NA".to_string()
+            } else if matches!(value, RObject::Logical(_)) {
+                if v != 0 {
+                    "TRUE".to_string()
+                } else {
+                    "FALSE".to_string()
+                }
+            } else {
+                v.to_string()
+            }
+        }
+        RObject::String(values) => {
+            let text = interner.string_text(values[index]);
+            if text == "\0NA" {
+                "NA".to_string()
+            } else {
+                text.to_string()
+            }
+        }
+        RObject::Complex(values) => {
+            let z = values[index];
+            // GNU's sign discipline exactly: the separator answers the
+            // imaginary rendering's own leading minus — negative zero
+            // never drawing one, just as format_real renders it bare.
+            let im = format_real(z.i);
+            let sign = if im.starts_with('-') { "" } else { "+" };
+            format!("{}{}{}i", format_real(z.r), sign, im)
+        }
+        RObject::Raw(values) => format!("{:02x}", values[index]),
+        _ => "?".to_string(),
+    }
+}
+
+/// GNU's cat numeric coercion exactly — the as.character lattice at the
+/// session digits: significant-digit rounding through the %g window,
+/// scientific outside [-4, digits), trailing zeros trimming exactly as
+/// the coercion arranges.
+pub fn format_cat_real_d(v: f64, digits: i32) -> String {
+    // GNU's cat coercion exactly — formatReal's width comparison deciding
+    // notation exactly as format.c arranges, fixed width winning ties
+    // exactly as the strict-inequality arrangement arranges.
+    format_real_scalar_d(v, digits.max(1))
 }
 
 fn is_difftime(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> bool {
