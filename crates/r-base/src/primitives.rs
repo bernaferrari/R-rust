@@ -47,6 +47,62 @@ use primitive_ids::{ABS, ADD, AND, ASSIGN, BRACE, BREAK, COLON, CONCAT, DIV, EQ,
 /// flag lands here centrally: every primitive is visible except GNU's
 /// invisible-returning forms, and the flag is set AFTER the body completes
 /// so inner evaluations never leak their state into the caller's answer.
+/// Expand a bare `...` cell in an internal argument pairlist exactly as
+/// GNU's dots forwarding arranges. The visible dots cells copy through with
+/// their promise payloads and tags intact; an empty dots pairlist drops the
+/// forwarding cell. This is the same lattice the evaluator applies on the
+/// normal call path, factored here because .Internal deliberately bypasses
+/// ordinary call evaluation before dispatching the inner primitive.
+fn splice_internal_dots(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> ValueId {
+    let dots_sym = interner.intern_symbol("...");
+    let mut source: Vec<(ValueId, ValueId)> = Vec::new();
+    let mut cursor = args;
+    let mut found = false;
+    for _ in 0..100_000 {
+        match heap.object(cursor) {
+            Some(RObject::Pairlist { car, cdr, tag }) => {
+                if matches!(heap.object(*car), Some(RObject::Symbol { name, .. }) if *name == dots_sym) {
+                    found = true;
+                }
+                source.push((*car, *tag));
+                if *cdr == ValueId::NIL {
+                    break;
+                }
+                cursor = *cdr;
+            }
+            _ => break,
+        }
+    }
+    if !found {
+        return args;
+    }
+    let mut expanded: Vec<(ValueId, ValueId)> = Vec::new();
+    let mut spliced = false;
+    for (car, tag) in source {
+        if matches!(heap.object(car), Some(RObject::Symbol { name, .. }) if *name == dots_sym) {
+            if let Some(cells) = r_core::eval::dots_cells(heap, interner, caller_env) {
+                expanded.extend(cells);
+                spliced = true;
+            }
+        } else {
+            expanded.push((car, tag));
+        }
+    }
+    if !spliced {
+        return args;
+    }
+    let mut rebuilt = ValueId::NIL;
+    for (car, tag) in expanded.iter().rev() {
+        rebuilt = heap.alloc(RObject::Pairlist { car: *car, cdr: rebuilt, tag: *tag });
+    }
+    rebuilt
+}
+
 pub fn call_primitive(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
@@ -1574,6 +1630,7 @@ fn call_primitive_cold(
                         if let Some(RObject::Symbol { name, .. }) = heap.object(*car) {
                             let head = interner.symbol_name(*name).to_string();
                             if let Some(id) = primitive_id_for_name(&head) {
+                                let inner_args = splice_internal_dots(heap, interner, inner_args, caller_env);
                                 return call_primitive(heap, interner, BuiltinId(id), inner_args, caller_env);
                             }
                         }
@@ -21357,6 +21414,7 @@ pub fn factor_primitive(
 /// argument collector shapes it.
 pub type BinArgs = (Vec<ValueId>, Vec<(String, ValueId)>);
 
+#[derive(Clone)]
 pub struct ConvSpec {
     zero_pad: bool,
     plus: bool,
@@ -21365,6 +21423,12 @@ pub struct ConvSpec {
     width: usize,
     precision: Option<usize>,
     conversion: char,
+    arg_index: Option<usize>,
+    width_star: bool,
+    precision_star: bool,
+    width_arg_index: Option<usize>,
+    precision_arg_index: Option<usize>,
+    raw: String,
 }
 
 /// `sprintf(fmt, ...)`: C-style conversion specs vectorized over recycled
@@ -21523,11 +21587,24 @@ pub fn sprintf_primitive(
     // inputs unsupported exactly as the arrangement arranges, the measure
     // reading the converted shape exactly as sprintf.c arranges.
     if !first_specs.is_empty() {
-        for (k, input) in inputs.iter().enumerate() {
+        for k in 0..inputs.len() {
             let conversion = first_specs[k % first_specs.len()];
             let numericish = matches!(conversion, 'd' | 'i' | 'x' | 'X' | 'o' | 'f' | 'e' | 'E' | 'g' | 'G' | 'a' | 'A');
-            if numericish && matches!(heap.object(*input), Some(RObject::List(_)) | Some(RObject::Expression(_))) {
+            if numericish && matches!(heap.object(inputs[k]), Some(RObject::List(_)) | Some(RObject::Expression(_))) {
                 return Err(EvalError::TypeError("unsupported type").into());
+            }
+            // Complex values participate in the floating conversions through
+            // their real parts exactly as GNU's coercion lattice; any nonzero
+            // imaginary component raises the discard warning once. Integer
+            // conversions remain the unsupported-type error.
+            if matches!(conversion, 'f' | 'e' | 'E' | 'g' | 'G' | 'a' | 'A')
+                && let Some(RObject::Complex(vals)) = heap.object(inputs[k]).cloned()
+            {
+                if vals.iter().any(|z| z.i != 0.0) {
+                    signal_warning(heap, interner, "imaginary parts discarded in coercion", caller_env)?;
+                }
+                let real_parts: Vec<f64> = vals.iter().map(|z| z.r).collect();
+                inputs[k] = heap.alloc(RObject::Real(real_parts));
             }
         }
     }
@@ -21555,23 +21632,131 @@ pub fn sprintf_primitive(
     if fmts.len() > 1 && out_len % fmts.len() != 0 {
         return Err(EvalError::TypeError("arguments cannot be recycled to the same length").into());
     }
+    let mut used_inputs = vec![false; inputs.len()];
     let mut results: Vec<String> = Vec::with_capacity(out_len);
     for i in 0..out_len {
         let element_fmt = &fmts[i % fmts.len()];
         let pieces = parse_format_pieces(element_fmt);
         let mut text = String::new();
+        // Sequential conversion arguments advance independently of explicit
+        // positional references exactly as GNU's sprintf lattice arranges:
+        // `%1$s %s` therefore reads the first argument twice.
         let mut input_index = 0usize;
         for piece in &pieces {
             match piece {
                 Ok(lit) => text.push_str(lit),
-                Err(spec) => {
-                    let input = inputs.get(input_index).copied().unwrap_or(ValueId::NIL);
-                    input_index += 1;
-                    text.push_str(&format_spec(heap, interner, spec, input, i));
+                Err(original) => {
+                    if original.width_star && original.precision_star {
+                        return Err(EvalError::Condition(
+                            "at most one asterisk '*' is supported in each conversion specification".to_string(),
+                        ).into());
+                    }
+                    if !matches!(original.conversion, 'd' | 'i' | 'o' | 'x' | 'X' | 'f' | 'e' | 'E' | 'g' | 'G' | 'a' | 'A' | 's') {
+                        return Err(EvalError::Condition(format!(
+                            "unrecognised format specification '{}'", original.raw
+                        )).into());
+                    }
+                    let mut spec = original.clone();
+                    if spec.width_star || spec.precision_star {
+                        let explicit = if spec.width_star {
+                            spec.width_arg_index
+                        } else {
+                            spec.precision_arg_index
+                        };
+                        let star_pos = explicit.map(|n| n.saturating_sub(1)).unwrap_or(input_index);
+                        if explicit.is_none() {
+                            input_index += 1;
+                        }
+                        if star_pos >= inputs.len() {
+                            return Err(EvalError::Condition("too few arguments".to_string()).into());
+                        }
+                        used_inputs[star_pos] = true;
+                        let star_input = inputs[star_pos];
+                        let star_len = vector_length(heap, star_input).unwrap_or(1).max(1);
+                        let star_i = i % star_len;
+                        let number = match heap.object(star_input) {
+                            Some(RObject::Integer(vals)) | Some(RObject::Logical(vals)) => vals
+                                .get(star_i)
+                                .and_then(|v| if *v == r_core::object::NA_INTEGER { None } else { Some(*v as f64) }),
+                            Some(RObject::Real(vals)) => vals
+                                .get(star_i)
+                                .and_then(|v| if v.is_nan() { None } else { Some(*v) }),
+                            _ => None,
+                        };
+                        let Some(number) = number else {
+                            return Err(EvalError::Condition(
+                                "argument for '*' conversion specification must be a number".to_string(),
+                            ).into());
+                        };
+                        if spec.width_star {
+                            if number < 0.0 {
+                                spec.minus = true;
+                                spec.width = (-number) as usize;
+                            } else {
+                                spec.width = number as usize;
+                            }
+                        } else if number >= 0.0 {
+                            spec.precision = Some(number as usize);
+                        } else {
+                            spec.precision = None;
+                        }
+                    }
+                    let positional = spec.arg_index.map(|n| n.saturating_sub(1));
+                    let input_pos = positional.unwrap_or(input_index);
+                    if positional.is_none() {
+                        input_index += 1;
+                    }
+                    if input_pos >= inputs.len() {
+                        return Err(EvalError::Condition("too few arguments".to_string()).into());
+                    }
+                    used_inputs[input_pos] = true;
+                    let input = inputs[input_pos];
+                    let integer_conversion = matches!(spec.conversion, 'd' | 'i' | 'o' | 'x' | 'X');
+                    let numeric_conversion = matches!(spec.conversion, 'f' | 'e' | 'E' | 'g' | 'G' | 'a' | 'A');
+                    if spec.conversion != 's' && matches!(heap.object(input), Some(RObject::String(_))) {
+                        return Err(EvalError::Condition(format!(
+                            "invalid format '{}'; use format %s for character objects", spec.raw
+                        )).into());
+                    }
+                    if integer_conversion
+                        && let Some(RObject::Real(vals)) = heap.object(input)
+                    {
+                        // Integral doubles participate in integer conversions
+                        // exactly as GNU: finite, precisely integral, and inside
+                        // the 32-bit integer lattice. NA_real_ renders NA;
+                        // fractional, infinite, NaN, and out-of-range values
+                        // reject the conversion rather than truncating.
+                        let invalid = vals.iter().any(|v| {
+                            if v.to_bits() == r_core::object::NA_REAL_BITS {
+                                false
+                            } else {
+                                !v.is_finite() || v.fract() != 0.0 || *v < -2147483648.0 || *v > 2147483647.0
+                            }
+                        });
+                        if invalid {
+                            return Err(EvalError::Condition(format!(
+                                "invalid format '{}'; use format %f, %e, %g or %a for numeric objects", spec.raw
+                            )).into());
+                        }
+                    }
+                    if integer_conversion && matches!(heap.object(input), Some(RObject::Complex(_))) {
+                        return Err(EvalError::Condition("unsupported type".to_string()).into());
+                    }
+                    let _ = numeric_conversion;
+                    text.push_str(&format_spec(heap, interner, &spec, input, i));
                 }
             }
         }
         results.push(text);
+    }
+    let unused = used_inputs.iter().filter(|used| !**used).count();
+    if unused > 0 {
+        let message = if unused == 1 {
+            format!("one argument not used by format '{}'", fmts[0])
+        } else {
+            format!("{} arguments not used by format '{}'", unused, fmts[0])
+        };
+        signal_warning(heap, interner, &message, caller_env)?;
     }
     let interned: Vec<r_core::intern::InternedStr> = results
         .iter()
@@ -21581,73 +21766,110 @@ pub fn sprintf_primitive(
 }
 
 /// Parse one sprintf format string into interleaved literals and
-/// conversion specs exactly as the C printf grammar subset requires.
+/// conversion specs. The grammar is GNU's printf lattice: optional
+/// positional argument, flags, width or one star, precision or one star,
+/// and the conversion letter. Invalid and truncated specifications remain
+/// as specs carrying their raw text so the evaluation pass can report
+/// GNU's unrecognised-format error verbatim.
 pub fn parse_format_pieces(fmt: &str) -> Vec<Result<String, ConvSpec>> {
+    let chars: Vec<char> = fmt.chars().collect();
     let mut pieces: Vec<Result<String, ConvSpec>> = Vec::new();
-    let mut chars = fmt.chars().peekable();
     let mut literal = String::new();
-    while let Some(c) = chars.next() {
-        if c != '%' {
-            literal.push(c);
+    let mut pos = 0usize;
+    while pos < chars.len() {
+        if chars[pos] != '%' {
+            literal.push(chars[pos]);
+            pos += 1;
             continue;
         }
-        if chars.peek() == Some(&'%') {
-            chars.next();
+        if pos + 1 < chars.len() && chars[pos + 1] == '%' {
             literal.push('%');
+            pos += 2;
             continue;
         }
         if !literal.is_empty() {
             pieces.push(Ok(std::mem::take(&mut literal)));
         }
+        let start = pos;
+        pos += 1;
+        let mut arg_index = None;
+        let mut digits_start = pos;
+        while pos < chars.len() && chars[pos].is_ascii_digit() {
+            pos += 1;
+        }
+        if pos < chars.len() && chars[pos] == '$' && pos > digits_start {
+            arg_index = chars[digits_start..pos].iter().collect::<String>().parse::<usize>().ok();
+            pos += 1;
+        } else {
+            pos = digits_start;
+        }
         let mut zero_pad = false;
         let mut plus = false;
         let mut minus = false;
         let mut space = false;
-        let mut width = 0usize;
-        let mut precision = None;
-        while let Some(&f) = chars.peek() {
-            match f {
-                '0' => {
-                    zero_pad = true;
-                    chars.next();
-                }
-                '+' => {
-                    plus = true;
-                    chars.next();
-                }
-                '-' => {
-                    minus = true;
-                    chars.next();
-                }
-                ' ' => {
-                    space = true;
-                    chars.next();
-                }
+        while pos < chars.len() {
+            match chars[pos] {
+                '0' => zero_pad = true,
+                '+' => plus = true,
+                '-' => minus = true,
+                ' ' => space = true,
                 _ => break,
             }
+            pos += 1;
         }
-        while let Some(&d) = chars.peek() {
-            if d.is_ascii_digit() {
-                width = width * 10 + d.to_digit(10).unwrap() as usize;
-                chars.next();
-            } else {
-                break;
+        let mut width = 0usize;
+        let mut width_star = false;
+        let mut width_arg_index = None;
+        if pos < chars.len() && chars[pos] == '*' {
+            width_star = true;
+            pos += 1;
+            digits_start = pos;
+            while pos < chars.len() && chars[pos].is_ascii_digit() {
+                pos += 1;
+            }
+            if pos < chars.len() && chars[pos] == '$' && pos > digits_start {
+                width_arg_index = chars[digits_start..pos].iter().collect::<String>().parse::<usize>().ok();
+                pos += 1;
+            }
+        } else {
+            while pos < chars.len() && chars[pos].is_ascii_digit() {
+                width = width * 10 + chars[pos].to_digit(10).unwrap() as usize;
+                pos += 1;
             }
         }
-        if chars.peek() == Some(&'.') {
-            chars.next();
-            let mut prec = 0usize;
-            while let Some(&d) = chars.peek() {
-                if d.is_ascii_digit() {
-                    prec = prec * 10 + d.to_digit(10).unwrap() as usize;
-                    chars.next();
-                } else {
-                    break;
+        let mut precision = None;
+        let mut precision_star = false;
+        let mut precision_arg_index = None;
+        if pos < chars.len() && chars[pos] == '.' {
+            pos += 1;
+            if pos < chars.len() && chars[pos] == '*' {
+                precision_star = true;
+                pos += 1;
+                digits_start = pos;
+                while pos < chars.len() && chars[pos].is_ascii_digit() {
+                    pos += 1;
                 }
+                if pos < chars.len() && chars[pos] == '$' && pos > digits_start {
+                    precision_arg_index = chars[digits_start..pos].iter().collect::<String>().parse::<usize>().ok();
+                    pos += 1;
+                }
+            } else {
+                let mut prec = 0usize;
+                while pos < chars.len() && chars[pos].is_ascii_digit() {
+                    prec = prec * 10 + chars[pos].to_digit(10).unwrap() as usize;
+                    pos += 1;
+                }
+                precision = Some(prec);
             }
-            precision = Some(prec);
         }
-        let conversion = chars.next().unwrap_or('s');
+        let conversion = if pos < chars.len() {
+            let c = chars[pos];
+            pos += 1;
+            c
+        } else {
+            '\0'
+        };
+        let raw: String = chars[start..pos].iter().collect();
         pieces.push(Err(ConvSpec {
             zero_pad,
             plus,
@@ -21656,6 +21878,12 @@ pub fn parse_format_pieces(fmt: &str) -> Vec<Result<String, ConvSpec>> {
             width,
             precision,
             conversion,
+            arg_index,
+            width_star,
+            precision_star,
+            width_arg_index,
+            precision_arg_index,
+            raw,
         }));
     }
     if !literal.is_empty() {
@@ -21747,10 +21975,11 @@ pub fn format_spec(
                 return finish("NA".to_string(), false, spec);
             }
             let v = int_value(heap);
+            let bits = v as i32 as u32;
             let digits = match spec.conversion {
-                'x' => format!("{:x}", v),
-                'X' => format!("{:X}", v),
-                _ => format!("{:o}", v),
+                'x' => format!("{:x}", bits),
+                'X' => format!("{:X}", bits),
+                _ => format!("{:o}", bits),
             };
             finish(digits, false, spec)
         }
@@ -21823,6 +22052,80 @@ pub fn format_spec(
             };
             finish(text, v.is_sign_negative(), spec)
         }
+        'a' | 'A' => {
+            if is_na_value(heap) {
+                return finish("NA".to_string(), false, spec);
+            }
+            let v = real_value(heap);
+            if v.is_nan() {
+                finish("NaN".to_string(), false, spec)
+            } else if v.is_infinite() {
+                finish("Inf".to_string(), v.is_sign_negative(), spec)
+            } else if v == 0.0 {
+                let digits = match spec.precision {
+                    Some(0) | None => "0x0p+0".to_string(),
+                    Some(p) => format!("0x0.{}p+0", "0".repeat(p)),
+                };
+                finish(digits, v.is_sign_negative(), spec)
+            } else {
+                let abs = v.abs();
+                let bits = abs.to_bits();
+                let raw_exp = ((bits >> 52) & 0x7ff) as i32;
+                let fraction = bits & ((1u64 << 52) - 1);
+                let (mut exponent, mut significand) = if raw_exp == 0 {
+                    (-1022, fraction)
+                } else {
+                    (raw_exp - 1023, (1u64 << 52) | fraction)
+                };
+                // Normalize subnormals into the same 1.xxx * 2^exponent
+                // lattice exactly as the binary significand arranges.
+                while significand != 0 && (significand & (1u64 << 52)) == 0 {
+                    significand <<= 1;
+                    exponent -= 1;
+                }
+                let default_precision = spec.precision.is_none();
+                let precision = spec.precision.unwrap_or(13);
+                let scaled = if precision >= 13 {
+                    let extra = precision - 13;
+                    significand.checked_shl((4 * extra) as u32).unwrap_or(significand)
+                } else {
+                    let shift = 52 - 4 * precision;
+                    let mut base = significand >> shift;
+                    let remainder = significand & ((1u64 << shift) - 1);
+                    let half = 1u64 << (shift - 1);
+                    if remainder > half || (remainder == half && (base & 1) == 1) {
+                        base += 1;
+                    }
+                    // Rounding 1.ffff... upward carries into 2.0; C's %a
+                    // renormalizes that to 1.0 with the exponent advanced.
+                    if base >= (2u64 << (4 * precision)) {
+                        base >>= 1;
+                        exponent += 1;
+                    }
+                    base
+                };
+                let leading = if precision == 0 { scaled } else { scaled >> (4 * precision) };
+                let frac_bits = if precision == 0 { 0 } else { scaled & ((1u64 << (4 * precision)) - 1) };
+                let mut frac = String::new();
+                if precision > 0 {
+                    frac.push('.');
+                    for digit in (0..precision).rev() {
+                        let nibble = (frac_bits >> (4 * digit)) & 0xf;
+                        frac.push(char::from_digit(nibble as u32, 16).unwrap());
+                    }
+                }
+                if default_precision {
+                    while frac.ends_with('0') {
+                        frac.pop();
+                    }
+                    if frac.ends_with('.') {
+                        frac.pop();
+                    }
+                }
+                let text = format!("0x{:x}{}p{}{}", leading, frac, if exponent < 0 { "-" } else { "+" }, exponent.abs());
+                finish(text, v.is_sign_negative(), spec)
+            }
+        }
         _ => {
             // %s — string coercion of the element, width-justified without
             // sign discipline. GNU's list lattice exactly — elements
@@ -21878,7 +22181,10 @@ pub fn format_spec(
             let text = match heap.object(input) {
                 Some(RObject::String(values)) => values
                     .get(i)
-                    .map(|v| interner.string_text(*v).to_string())
+                    .map(|v| {
+                        let text = interner.string_text(*v);
+                        if text == "\0NA" { "NA".to_string() } else { text.to_string() }
+                    })
                     .unwrap_or_default(),
                 Some(RObject::Real(values)) => r_core::print::format_real(
                     values.get(i).copied().unwrap_or(0.0),
@@ -21928,11 +22234,19 @@ pub fn format_spec(
                 }
                 _ => String::new(),
             };
+            let text = if let Some(precision) = spec.precision {
+                text.chars().take(precision).collect::<String>()
+            } else {
+                text
+            };
             if spec.width > text.len() {
+                let padding = spec.width - text.len();
                 if spec.minus {
-                    format!("{}{}", text, " ".repeat(spec.width - text.len()))
+                    format!("{}{}", text, " ".repeat(padding))
+                } else if spec.zero_pad {
+                    format!("{}{}", "0".repeat(padding), text)
                 } else {
-                    format!("{}{}", " ".repeat(spec.width - text.len()), text)
+                    format!("{}{}", " ".repeat(padding), text)
                 }
             } else {
                 text

@@ -129,3 +129,6 @@ unlist <- function(x, recursive=TRUE, use.names=TRUE)
 ## GNU verbatim from src/library/base/R/New-Internal.R.
 nchar <- function(x, type = "chars", allowNA = FALSE, keepNA = NA)
     .Internal(nchar(x, type, allowNA, keepNA))
+
+## GNU verbatim from src/library/base/R/New-Internal.R.
+sprintf <- function(fmt, ...) .Internal(sprintf(fmt, ...))
