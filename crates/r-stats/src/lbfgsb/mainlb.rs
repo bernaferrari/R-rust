@@ -530,7 +530,10 @@ fn mainlb(
     task: &mut [c_char],
     iprint: i32,
     csave: &mut [c_char],
-    isave: &mut [i32],
+    // GNU's mainlb writes only isave[12] (nfgv) and the port performs
+    // that write in the driver wrapper — the parameter rides the
+    // Fortran signature unused here exactly as the rearrangement notes.
+    _isave: &mut [i32],
     st: &mut LbfgsbState,
 ) {
     {
@@ -541,8 +544,10 @@ fn mainlb(
 
         let mut k: i32 = 0;
         let mut wrk: i32 = 0;
-        let mut dr: f64 = 0.0;
-        let mut rr: f64 = 0.0;
+        // dr/rr are assigned in the L777 update before first use exactly
+        // as the Fortran arranges — no initial value is ever observed.
+        let dr: f64;
+        let rr: f64;
         let mut ddum: f64;
 
         if cstrncmp(task, b"START", 5) {

@@ -219,7 +219,7 @@ fn scan(input: &str, format: &str) -> Option<Raw> {
                         ip += 1;
                         let (hh, n1) = read_int(inp, ip, 2)?;
                         ip += n1;
-                        let mut mm = 0i64;
+                        let mm: i64;
                         if ip < inp.len() && inp[ip] == b':' {
                             ip += 1;
                             let (m, n2) = read_int(inp, ip, 2)?;
@@ -330,7 +330,7 @@ fn reconcile(raw: &Raw, today: i64) -> Broken {
         invalid.valid = true;
         return invalid;
     }
-    let mut year = raw.year;
+    let year = raw.year;
     let mut mon = raw.mon;
     let mut mday = raw.mday;
 

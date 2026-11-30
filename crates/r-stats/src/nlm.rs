@@ -746,7 +746,7 @@ fn secfac(
         return;
     }
     mvmltu(nr, n, a, s, u);
-    let mut den2 = ddot(n, u, u);
+    let den2 = ddot(n, u, u);
     let mut alp = sqrt(den1 / den2);
     if *noupdt {
         for j in 0..n {
@@ -756,7 +756,9 @@ fn secfac(
             }
         }
         *noupdt = false;
-        den2 = den1;
+        // uncmin.c's `den2 = den1` here is a dead store even in the
+        // original — nothing reads den2 afterwards; it documents the
+        // rescaling invariant behind `alp = 1` below.
         alp = 1.0;
     }
     mvmltl(nr, n, a, u, w);
@@ -889,7 +891,9 @@ pub fn nlm_fit<O: Objective>(
     let mut xpls = vec![0.0_f64; n];
     let mut gpls = vec![0.0_f64; n];
     let mut fpls = 0.0_f64;
-    let mut itrmcd = 0_i32;
+    // opt_stop answers itrmcd before any read exactly as the original's
+    // uninitialized local arranges.
+    let mut itrmcd: i32;
     let mut itncnt = 0_i32;
     let mut mxtake = false;
     let mut noupdt = false;
@@ -965,7 +969,6 @@ pub fn nlm_fit<O: Objective>(
             // the secant lattice maintains the Cholesky factor directly —
             // chlhsn re-factoring only the analytic-Hessian arrangement.
             let mut do_chlhsn = iexp == 0;
-            step_iretcd = 0;
             loop {
                 if do_chlhsn {
                     chlhsn(nr, n, &mut a, epsm, &sx, &mut udiag);
@@ -974,6 +977,8 @@ pub fn nlm_fit<O: Objective>(
                     wrk1[i] = -g[i];
                 }
                 lltslv(nr, n, &a, &mut p, &wrk1);
+                // The reset rides the inner loop exactly as the retry
+                // path arranges — lnsrch answers iretcd on every entry.
                 step_iretcd = 0;
                 lnsrch(
                     n, x, f, &g, &mut p, &mut xpls, &mut fpls, obj, &mut mxtake, &mut step_iretcd,

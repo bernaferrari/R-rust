@@ -3,6 +3,10 @@
 //! Fortran originals arrange.
 
 #![allow(clippy::needless_range_loop, clippy::too_many_arguments, dead_code)]
+// Names mirror the sbart.c/sslvrg.f/sgram.f reference — CRIT, BIG_f,
+// c_Gold, SSPLINE_COMP, Ratio, Fparabol and the findInterval entry points
+// keep the originals' spelling as provenance documentation.
+#![allow(non_snake_case, non_upper_case_globals)]
 
 use std::os::raw::c_int;
 
@@ -14,7 +18,7 @@ macro_rules! trace_eprintln {
 macro_rules! trace_eprint {
     ($($arg:tt)*) => {{ let _ = stringify!($($arg)*); }};
 }
-use crate::{trace_eprint, trace_eprintln};
+// The macros resolve through textual scope — no import needed.
 
 fn ddot(dx: &[f64], dy: &[f64]) -> f64 {
     let mut sum = 0.0f64;
@@ -358,7 +362,7 @@ impl Default for BsplineState {
 /// - `x`: evaluation point
 /// - `left`: interval index such that t[left] <= x <= t[left+1] (0-indexed)
 /// - `biatx`: output array of length jhigh
-pub fn bsplvb(state: &mut BsplineState, t: &[f64], jhigh: c_int, index: c_int, x: f64, left: c_int, biatx: &mut [f64]) {
+pub(crate) fn bsplvb(state: &mut BsplineState, t: &[f64], jhigh: c_int, index: c_int, x: f64, left: c_int, biatx: &mut [f64]) {
     const JMAX: usize = 20;
 
         let mut j = state.bsplvb_j;
@@ -547,7 +551,7 @@ pub fn bvalue(t: &[f64], bcoef: &[f64], k: c_int, x: f64, jderiv: c_int) -> f64 
     let nplusk = n + k;
 
     // Find interval containing x using interv (0-indexed result)
-    let mut i: usize;
+    let i: usize;
     if x != t[n] || t[n] != t[nplusk - 1] {
         let (i_ret, mflag) = findInterval(&t[..nplusk], x, false, false, 1);
         if mflag != 0 {
@@ -570,7 +574,8 @@ pub fn bvalue(t: &[f64], bcoef: &[f64], k: c_int, x: f64, jderiv: c_int) -> f64 
     let imk = i as isize - k as isize;
 
     if imk >= 0 {
-        let imk = imk as usize;
+        // Fortran's imk conversion happens once at the bcoef copy below
+        // (imk_idx) — the original carries the signed value throughout.
         for j in 1..=km1 {
             dm[j - 1] = x - t[i + 1 - j - 1];
         }
@@ -1035,7 +1040,7 @@ fn stxwx(
             hs3[i] = 0.0;
         }
 
-        let mut ileft: c_int = 1; // 1-based
+        let ileft: c_int = 1; // 1-based
 
         for i in 0..n {
             // Find interval
@@ -1389,29 +1394,38 @@ pub(crate) fn sbart_(
         let mut ratio: f64 = 1.0; // static in C; not needed in R
         let mut a: f64;
         let mut b: f64;
+        // d keeps the C original's defensive zero exactly as sbart.c's
+        // "unnecessary initializations to keep -Wall happy" arranges —
+        // the parabolic branch reads it through `e = d` on a path the
+        // compiler cannot rule out.
         let mut d: f64 = 0.0;
         let mut e: f64;
         let mut p: f64;
         let mut q: f64;
         let mut r: f64;
-        let mut u: f64 = 0.0;
+        // u/fu are assigned before every read exactly as the Brent flow
+        // arranges — the C zero-initializers answer no possible read.
+        let mut u: f64;
         let mut v: f64;
         let mut w: f64;
         let mut x: f64;
-        let mut ax: f64;
-        let mut fu: f64 = 0.0;
+        let ax: f64;
+        let mut fu: f64;
         let mut fv: f64;
         let mut fw: f64;
         let mut fx: f64;
-        let mut bx: f64;
+        let bx: f64;
         let mut xm: f64;
         let mut tol1: f64;
         let mut tol2: f64;
-        let mut i: c_int;
-        let mut maxit: c_int;
-        let mut Fparabol: bool = false;
+        let maxit: c_int;
+        // Fparabol is the original's pure tracing state — it gates only
+        // the "GS" versus "GS --" trace annotation in sbart.c, never the
+        // parabolic-step decision, and the trace macros here compile to
+        // no-ops exactly as the disabled tracing arranges.
+        let mut _Fparabol: bool = false;
         let tracing: bool;
-        let mut spar_is_lambda: bool;
+        let spar_is_lambda: bool;
 
         // -----------------------------------------------------------------------
         // Trevor fixed this 4/19/88
@@ -1556,8 +1570,9 @@ pub(crate) fn sbart_(
 
             if tracing {
                 if *iter == 1 {
-                    // Write header
-                    let crit_name = if *icrit == 1 {
+                    // Write header — the name only rides the compiled-out
+                    // trace exactly as the dead tracing lattice arranges.
+                    let _crit_name = if *icrit == 1 {
                         "GCV"
                     } else if *icrit == 2 {
                         "CV"
@@ -1589,7 +1604,7 @@ pub(crate) fn sbart_(
                     b - a,
                     e
                 );
-                Fparabol = false;
+                _Fparabol = false;
             }
 
             // Check the (somewhat peculiar) stopping criterion:
@@ -1603,7 +1618,10 @@ pub(crate) fn sbart_(
             //   - If golden section is needed, compute d, then break out to evaluate u
             //   - If parabolic fit is attempted but rejected, 'continue' retries golden section
             //   - If parabolic fit succeeds, compute d, then break out to evaluate u
-            let golden_sect: bool = 'compute_d: {
+            // The block's boolean documents which step computed d exactly
+            // as the goto flow arranges — the value itself answers nothing
+            // beyond the compiled-out trace.
+            let _golden_sect: bool = 'compute_d: {
                 if e.abs() <= tol1 || fx >= BIG_f || fv >= BIG_f || fw >= BIG_f {
                     // Golden section step
                     if tracing {
@@ -1620,7 +1638,7 @@ pub(crate) fn sbart_(
                     // Try parabolic fit
                     if tracing {
                         trace_eprint!(" FP");
-                        Fparabol = true;
+                        _Fparabol = true;
                     }
 
                     r = (x - w) * (fx - fv);
@@ -1917,7 +1935,9 @@ mod tests {
             syy.push(ysq);
         }
         let ybar: Vec<f64> = sy.iter().zip(wbar.iter()).map(|(s, w)| s / w).collect();
-        let yssw: f64 = syy.iter().zip(wbar.iter()).zip(ybar.iter())
+        // yssw documents the tapply1 lattice exactly as the probe arranges —
+        // the callers read the value through probe_yssw instead.
+        let _yssw: f64 = syy.iter().zip(wbar.iter()).zip(ybar.iter())
             .map(|((s2, w), yb)| s2 - w * yb * yb).sum();
         let mut knot = vec![xbar[0]; 3];
         knot.extend_from_slice(&xbar);
@@ -2132,7 +2152,6 @@ mod tests {
     fn rbart_recovers_linear_identity() {
         // x 1..8 scaled exactly as the public wrapper arranges, y = x —
         // the GCV-selected fit reproduces the line within roundoff.
-        let xs: Vec<f64> = (1..=8).map(|v| v as f64 / 8.0 - 1.0 / 8.0).collect();
         let xs: Vec<f64> = {
             let xmin = 1.0_f64;
             let range = 7.0_f64;

@@ -44,23 +44,26 @@ pub(crate) fn cauchy(
         let col2 = *col * 2;
         let mut bkmin = 0.0_f64;
         let mut f1 = 0.0_f64;
-        let mut f2 = 0.0_f64;
-        let mut dibp = 0.0_f64;
-        let mut zibp = 0.0_f64;
-        let mut neggi = 0.0_f64;
-        let mut tsum = 0.0_f64;
-        let mut dt = 0.0_f64;
-        let mut tj = 0.0_f64;
-        let mut tj0 = 0.0_f64;
-        let mut dtm = 0.0_f64;
-        let mut wmc = 0.0_f64;
-        let mut wmp = 0.0_f64;
-        let mut wmw = 0.0_f64;
-        let mut ibp = 0i32;
-        let mut iter = 0i32;
+        // The Fortran leaves these locals uninitialized and assigns each
+        // before first use exactly as the flow below arranges; the reads
+        // never observe an uninitialized value.
+        let mut f2: f64;
+        let mut dibp: f64;
+        let mut zibp: f64;
+        let mut neggi: f64;
+        let mut tsum: f64;
+        let mut dt: f64;
+        let mut tj: f64;
+        let mut tj0: f64;
+        let mut dtm: f64;
+        let mut wmc: f64;
+        let mut wmp: f64;
+        let mut wmw: f64;
+        let mut ibp: i32;
+        let mut iter: i32;
         let mut nfree = n + 1;
         let mut nbreak = 0i32;
-        let mut nleft = 0i32;
+        let mut nleft: i32;
         let mut ibkmin = 0i32;
         let mut bnded = 1i32;
 
@@ -441,7 +444,7 @@ pub(crate) fn formk(
         let m2i = m2 as usize;
         let mi = m as usize;
         let ni = n as usize;
-        let mut upcl: i32;
+        let upcl: i32;
 
         if *updatd != 0 {
             if *iupdat > m {
@@ -1016,12 +1019,13 @@ pub(crate) fn subsm(
     iword: &mut i32,
     wv: &mut [f64],
     wn: &[f64],
-    iprint: i32,
+    // GNU's subsm never reads iprint either — the parameter rides the
+    // Fortran signature without a printing site in the body.
+    _iprint: i32,
     info: &mut i32,
 ) {
     {
         let m2 = 2 * m;
-        let m2i = m2 as usize;
         let mi = m as usize;
         let ni = n as usize;
         let col2 = *col * 2;
@@ -1308,15 +1312,15 @@ fn dcstep(
 ) {
     {
         let sgnd = *dp * (*dx / fabs(*dx));
-        let mut theta: f64;
-        let mut s: f64;
+        let theta: f64;
+        let s: f64;
         let mut gamm: f64;
-        let mut p: f64;
-        let mut q: f64;
-        let mut r__: f64;
-        let mut stpc: f64;
+        let p: f64;
+        let q: f64;
+        let r__: f64;
+        let stpc: f64;
         let mut stpf: f64;
-        let mut stpq: f64;
+        let stpq: f64;
 
         if *fp > *fx {
             theta = (*fx - *fp) * 3.0 / (*stp - *stx) + *dx + *dp;
@@ -1476,14 +1480,16 @@ pub(crate) fn prn2lb(
     g: &[f64],
     iprint: i32,
     iter: i32,
-    nfgv: i32,
-    nact: i32,
+    // The trailing parameters ride the Fortran signature exactly as GNU's
+    // prn2lb carries them — the original's body prints none of them.
+    _nfgv: i32,
+    _nact: i32,
     sbgnrm: f64,
-    nint: i32,
-    word: &[u8],
-    iword: i32,
+    _nint: i32,
+    _word: &[u8],
+    _iword: i32,
     iback: i32,
-    stp: f64,
+    _stp: f64,
     xstep: f64,
 ) {
     {
@@ -1515,11 +1521,13 @@ pub(crate) fn prn3lb(
     nskip: i32,
     nact: i32,
     sbgnrm: f64,
-    nint: i32,
-    word: &[u8],
-    iback: i32,
-    stp: f64,
-    xstep: f64,
+    // nint/word/iback/stp/xstep ride the Fortran signature exactly as
+    // GNU's prn3lb carries them — the original's body prints none of them.
+    _nint: i32,
+    _word: &[u8],
+    _iback: i32,
+    _stp: f64,
+    _xstep: f64,
     k: i32,
 ) {
     {

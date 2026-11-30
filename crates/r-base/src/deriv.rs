@@ -119,6 +119,9 @@ fn call_len(heap: &Heap, v: ValueId) -> usize {
     }
 }
 
+// The head-symbol reader mirrors GNU's expr-arrangement inspection — the
+// simplifier currently reads heads through call_len's lattice instead.
+#[allow(dead_code)]
 fn head_name(heap: &Heap, interner: &SymbolInterner, v: ValueId) -> Option<String> {
     if let Some(RObject::Language { car, .. }) = heap.object(v) {
         if let Some(RObject::Symbol { name, .. }) = heap.object(*car) {

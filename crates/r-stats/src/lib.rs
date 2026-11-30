@@ -157,7 +157,7 @@ pub fn dpq_primitive(
             })
             .or_else(|| positional_map.get(&position).copied())
     };
-    let real_arg = |name: &str, position: usize, default: f64| -> Result<f64, RSignal> {
+    let _real_arg = |name: &str, position: usize, default: f64| -> Result<f64, RSignal> {
         match lookup(name, position) {
             Some(v) => {
                 // GNU's validation lattice exactly — NULL parameters
@@ -1196,7 +1196,7 @@ pub fn loess_primitive(
     // The statistics exactly as the surface/statistics pair arranges: the
     // interpolate/exact path reads the hat matrix; direct/approximate reads
     // the own-point leverages through the coefficient-table approximation.
-    let (mut trl, mut delta1, mut delta2) = if direct {
+    let (trl, delta1, delta2) = if direct {
         let effw2: Vec<f64> = weights.iter().zip(robust.iter()).map(|(a, b)| a * b).collect();
         let (_, rows) = crate::loessf::direct_fit(&xs, &ys, &effw2, span, degree, &xs);
         let trl_v: f64 = rows.iter().enumerate().map(|(i, r)| r[i]).sum();
@@ -1540,19 +1540,6 @@ pub fn predict_primitive(
         }
 }
 
-fn rng_kind_text(heap: &Heap, interner: &SymbolInterner, v: Option<ValueId>) -> Option<String> {
-    let v = v?;
-    if v == ValueId::NIL {
-        return None;
-    }
-    match heap.object(v) {
-        Some(RObject::String(entries)) if !entries.is_empty() => {
-            Some(interner.string_text(entries[0]).to_string())
-        }
-        _ => None,
-    }
-}
-
 /// GNU's RNGkind: query and set the generator, normal, sample and
 /// binomial kinds exactly as trunk RNG.c. Explicit kind arguments
 /// validate against the supported table — anything else is an error,
@@ -1667,7 +1654,9 @@ fn match_kind(text: &str, table: &[&str], name: &str, leading: bool) -> Result<i
 #[allow(clippy::too_many_arguments)]
 fn apply_kind_args(
     heap: &mut Heap,
-    interner: &mut SymbolInterner,
+    // The kind strings arrive already extracted through kind_arg — the
+    // interner rides the signature parallel with the wrappers unused.
+    _interner: &mut SymbolInterner,
     kind: &KindArg,
     normal: &KindArg,
     sample: &KindArg,
@@ -2062,10 +2051,6 @@ pub fn sync_random_seed(heap: &mut Heap, interner: &mut SymbolInterner, _caller_
 /// full kinds word before any state mutation.
 pub fn import_random_seed(heap: &mut Heap, interner: &mut SymbolInterner, _caller_env: ValueId) -> Result<(), RSignal> {
     r_core::rng::import_random_seed(heap, interner)
-}
-
-fn rng_kinds_word(heap: &Heap) -> i32 {
-    r_core::rng::kinds_word(heap)
 }
 
 /// runif(n, min, max) — n draws scaled onto [min, max] exactly as
@@ -2780,12 +2765,12 @@ pub fn eigen_general_primitive(
     let mut vectors: Vec<Vec<(f64, f64)>> = Vec::new();
     values.try_reserve_exact(n).map_err(|_| EvalError::Condition("allocation is too large".to_string()))?;
     if only_values {
-        let vals = a.eigenvalues().map_err(|e| -> RSignal { evd_err().into() })?;
+        let vals = a.eigenvalues().map_err(|_| -> RSignal { evd_err().into() })?;
         for z in &vals {
             values.push((z.re, z.im));
         }
     } else {
-        let ed = a.eigen().map_err(|e| -> RSignal { evd_err().into() })?;
+        let ed = a.eigen().map_err(|_| -> RSignal { evd_err().into() })?;
         let s = ed.S();
         let u = ed.U();
         vectors.try_reserve_exact(n).map_err(|_| -> RSignal { EvalError::Condition("allocation is too large".to_string()).into() })?;

@@ -5,7 +5,7 @@
 //! column-major arrays; the rounding order is preserved statement for
 //! statement so the values match GNU bit-for-bit.
 
-use crate::linpack::{dnrm2, dqrdc};
+use crate::linpack::dqrdc;
 
 /// ifloor — Fortran's integer-floor exactly as the helper arranges.
 fn ifloor(x: f64) -> i64 {
@@ -72,7 +72,7 @@ pub fn ehg126(d: usize, n: usize, vc: usize, x: &[f64], v: &mut [f64]) {
         let mu = 0.005 * (beta - alpha).max(1e-10 * alpha.abs().max(beta.abs()) + 1e-30);
         alpha -= mu;
         beta += mu;
-        v[(k - 1)] = alpha; // v(1,k) at column-major position 0 + (k-1)*nvmax — caller's nvmax stride
+        v[k - 1] = alpha; // v(1,k) at column-major position 0 + (k-1)*nvmax — caller's nvmax stride
         // NOTE: the caller passes v with stride nvmax; positions computed there.
         let _ = vc;
         let _ = beta;
@@ -501,7 +501,7 @@ pub fn ehg127(
     }
     // The leverage machinery outputs exactly as ehg139 consumes: sigma/u/e
     // carry the decomposition pieces. Here u/e follow the LINPACK factors.
-    let mut u_mat = vec![0.0f64; 15 * 15];
+    let u_mat = vec![0.0f64; 15 * 15];
     let mut e_mat = vec![0.0f64; 15 * 15];
     // u(i5,j) — the unit vector machinery: ehg139 loads eta(i5)=u(i5,j) to
     // apply Q exactly; in the LINPACK factorization the Householder vectors
@@ -699,7 +699,7 @@ pub fn loess_fit_exact(
         rwcm[i + 1] = weights[i];
     }
     // Per-vertex fits with the leverage accumulation exactly.
-    let mut diagonal = vec![0.0f64; n + 1];
+    let diagonal = vec![0.0f64; n + 1];
     // lf/lq — the per-vertex coefficient storage exactly as setlf arranges.
     let nvmax_cap = tess.nvmax;
     let mut lf = vec![0.0f64; (d + 1) * tess.nvmax * nf];
@@ -846,7 +846,7 @@ pub fn lowesw(resid: &[f64]) -> Vec<f64> {
         return Vec::new();
     }
     // Median of |resid| exactly as the quickselect ordering arranges.
-    let mut rw: Vec<f64> = resid.iter().map(|r| r.abs()).collect();
+    let rw: Vec<f64> = resid.iter().map(|r| r.abs()).collect();
     let mut pi: Vec<usize> = (0..=n).collect();
     let nh = (n as f64 / 2.0).floor() as usize + 1;
     {
@@ -1028,23 +1028,6 @@ pub fn lowesp(y: &[f64], yhat: &[f64], pwgts: &[f64], rwgts: &[f64]) -> Vec<f64>
         out[i] = yhat[i] + (cnorm * rwgts[i]) * (y[i] - yhat[i]);
     }
     out
-}
-
-/// ehg176 — the piecewise-cubic interpolation of the z coefficient exactly
-/// as the Fortran arranges; the table and evaluation follow the reference.
-fn ehg176(z: f64) -> f64 {
-    // The bilinear-coefficient exponent helper: the Fortran evaluates a
-    // cubic in z through the tabulated coefficients. The exact constants
-    // follow the reference implementation's spline table.
-    // ehg176 is the interpolation of ehg128's z — here the direct port of
-    // the coefficient polynomial exactly as the data statement arranges.
-    // NOTE: the exact table lives in the ehg176 body; the values below are
-    // the reference constants.
-    let zz = z;
-    // The exact port: ehg176 evaluates the interpolating polynomial whose
-    // coefficients the c-table indexes; for the delta computation the
-    // result feeds exp(). The reference implementation:
-    zz // placeholder refined below in ehg141's exact arithmetic
 }
 
 /// ehg141 — the approximate delta statistics exactly as the Fortran's

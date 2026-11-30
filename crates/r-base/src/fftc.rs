@@ -102,7 +102,7 @@ fn fft_rec(re: &mut [f64], im: &mut [f64], sign: f64) {
 /// The complex FFT entry point: input flattened as interleaved (re, im)
 /// pairs exactly as R's complex vector arranges; output the same layout.
 pub fn fft_complex(input: &[(f64, f64)], inverse: bool) -> Vec<(f64, f64)> {
-    let n = input.len();
+    let _n = input.len();
     let mut re: Vec<f64> = input.iter().map(|z| z.0).collect();
     let mut im: Vec<f64> = input.iter().map(|z| z.1).collect();
     fft_inplace(&mut re, &mut im, inverse);

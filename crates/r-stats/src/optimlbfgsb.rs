@@ -168,7 +168,7 @@ pub fn lbfgsb_fit<C: OptimCallback>(
 
     // fminfn exactly — unscale into the user lattice, raw value scaled by
     // fnscale; non-finite objective values refuse exactly as optim.c.
-    let mut eval_f = |cb: &mut C, p: &[f64]| -> Result<f64, LbfgsbError<C::Error>> {
+    let eval_f = |cb: &mut C, p: &[f64]| -> Result<f64, LbfgsbError<C::Error>> {
         let user: Vec<f64> = p.iter().zip(parscale.iter()).map(|(v, s)| v * s).collect();
         let raw = cb.fn_value(&user).map_err(LbfgsbError::Callback)?;
         Ok(raw / fnscale)
@@ -176,7 +176,7 @@ pub fn lbfgsb_fit<C: OptimCallback>(
     // fmingr exactly — analytic gradients scale by parscale/fnscale, the
     // numerical lattice truncating its steps at the scaled bounds exactly
     // as optim.c's usebounds branch arranges.
-    let mut eval_g = |cb: &mut C, p: &[f64], g: &mut [f64]| -> Result<(), LbfgsbError<C::Error>> {
+    let eval_g = |cb: &mut C, p: &[f64], g: &mut [f64]| -> Result<(), LbfgsbError<C::Error>> {
         let user: Vec<f64> = p.iter().zip(parscale.iter()).map(|(v, s)| v * s).collect();
         match cb.gr_value(&user).map_err(LbfgsbError::Callback)? {
             Some(raw) => {
@@ -193,7 +193,7 @@ pub fn lbfgsb_fit<C: OptimCallback>(
             }
             None => {
                 for i in 0..n {
-                    let mut epsused;
+                    let epsused;
                     let mut eps = control.ndeps[i];
                     let mut tmp = p[i] + eps;
                     if tmp > upper[i] {

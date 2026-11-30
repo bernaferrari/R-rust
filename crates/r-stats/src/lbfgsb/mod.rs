@@ -40,4 +40,6 @@ pub mod mainlb;
 pub mod subsolvers;
 
 pub use mainlb::*;
-pub use subsolvers::*;
+// Every subsolvers item is pub(crate) — the reexport matches that
+// visibility rather than advertising a vacuous pub surface.
+pub(crate) use subsolvers::*;

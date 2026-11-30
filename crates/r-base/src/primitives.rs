@@ -2099,7 +2099,7 @@ pub fn call_primitive_inner(
             } else {
                 vec![if id.0 == ROUND { 0.0 } else { 6.0 }]
             };
-            let digits = digits_vec[0];
+            let _digits = digits_vec[0];
             // GNU's complex rounding exactly as complex.c: round answers
             // z_rround — ties-even at the digit position per part, digits
             // recycling per element — while signif answers z_prec, both
@@ -7403,7 +7403,7 @@ pub fn call_primitive_inner(
                     Some(RObject::String(vals)) => vals.iter().map(|v| interner.string_text(*v).to_string()).collect(),
                     _ => Vec::new(),
                 };
-                let mut comp = |key: &str| -> Option<Vec<f64>> {
+                let comp = |key: &str| -> Option<Vec<f64>> {
                     let idx = names.iter().position(|n| n == key)?;
                     if let Some(RObject::Real(vals)) = heap.object(fields[idx]) {
                         Some(vals.clone())
@@ -9646,7 +9646,7 @@ pub fn arithmetic(
             // Unary negation of a classed timespan keeps the chain —
             // -difftime negates the value and preserves units exactly as
             // GNU's unary method.
-            let classed = is_difftime_classed(heap, interner, unary[0])
+            let _classed = is_difftime_classed(heap, interner, unary[0])
                 || is_date_classed(heap, interner, unary[0])
                 || is_posixct_classed(heap, interner, unary[0]);
             if let Some(RObject::Complex(vals)) = heap.object(unary[0]) {
@@ -14502,7 +14502,7 @@ pub fn nchar_primitive(
     let counts: Vec<i32> = strings
         .iter()
         .enumerate()
-        .map(|(ei, s)| {
+        .map(|(_ei, s)| {
             let text = interner.string_text(*s);
             // GNU: nchar of NA is NA in the character counts exactly as
             // the sentinel marks it, width answering the printed width
@@ -18692,7 +18692,7 @@ pub fn trycatch_primitive(
                     let id = interner.intern_symbol(text);
                     heap.alloc(RObject::Symbol { name: id, value: ValueId::NIL, internal: ValueId::NIL })
                 };
-                let mut node = |heap: &mut Heap, car, cdr| heap.alloc(RObject::Pairlist {
+                let node = |heap: &mut Heap, car, cdr| heap.alloc(RObject::Pairlist {
                     car,
                     cdr,
                     tag: ValueId::NIL,
@@ -20505,7 +20505,7 @@ pub fn apply_fun_to_extra(
         env: caller_env,
         value: arg,
     });
-    let mut arg_node = heap.alloc(RObject::Pairlist {
+    let arg_node = heap.alloc(RObject::Pairlist {
         car: forced,
         cdr: ValueId::NIL,
         tag: ValueId::NIL,
@@ -25650,7 +25650,7 @@ pub fn source_primitive(
 ) -> EvalResult {
     // GNU's expr arrangement exactly — a list of language objects evaluates
     // in place of file input, echo prefixing each with the prompt and
-    /// continuation lines exactly as source(echo = TRUE) arranges.
+    // continuation lines exactly as source(echo = TRUE) arranges.
     let raw_args = raw_args(heap, args);
     let mut expr_input: Option<ValueId> = None;
     let mut echo = false;
@@ -27354,7 +27354,7 @@ pub fn stopifnot_primitive(
     caller_env: ValueId,
 ) -> EvalResult {
     let raw = raw_args(heap, args);
-    for (index, expr) in raw.iter().enumerate() {
+    for (_index, expr) in raw.iter().enumerate() {
         let v = eval(heap, interner, *expr, caller_env)?;
         let v = force_if_promise(heap, interner, v)?;
         let all_true = match heap.object(v) {
@@ -33285,7 +33285,7 @@ fn nlm_fit_primitive(
 
     let mut names = Vec::new();
     let mut values = Vec::new();
-    let mut push = |heap: &mut Heap, interner: &mut SymbolInterner, names: &mut Vec<ValueId>, values: &mut Vec<ValueId>, name: &str, value: RObject| {
+    let push = |heap: &mut Heap, interner: &mut SymbolInterner, names: &mut Vec<ValueId>, values: &mut Vec<ValueId>, name: &str, value: RObject| {
         names.push(heap.alloc(RObject::String(vec![interner.intern_string(name)])));
         values.push(heap.alloc(value));
     };
@@ -33424,7 +33424,7 @@ fn spline_fit_primitive(
         parms[0], parms[1], parms[2], parms[3], lev_len, 4, 1,
     );
 
-    let mklist = |heap: &mut Heap, interner: &mut SymbolInterner, entries: Vec<(&str, RObject)>| -> ValueId {
+    let _mklist = |heap: &mut Heap, interner: &mut SymbolInterner, entries: Vec<(&str, RObject)>| -> ValueId {
         let mut names = Vec::new();
         let mut values = Vec::new();
         for (nm, obj) in entries {
@@ -34022,7 +34022,7 @@ pub fn gsub_primitive(
         _ => return Err(EvalError::TypeError("replacement must be character").into()),
     };
     let fixed = has_true_tag(heap, interner, args, caller_env, "fixed");
-    let perl = has_true_tag(heap, interner, args, caller_env, "perl");
+    let _perl = has_true_tag(heap, interner, args, caller_env, "perl");
     let texts: Vec<String> = match heap.object(operands[2]) {
         Some(RObject::String(vals)) => vals
             .iter()

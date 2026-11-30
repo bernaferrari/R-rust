@@ -20,6 +20,10 @@
  */
 
 #![forbid(unsafe_code)]
+// Names mirror the starma.c reference — the c_double/c_int aliases, the
+// ISNAN macro spelling, the model's P/V Kalman buffers and the G model
+// handle keep the originals' spelling as provenance documentation.
+#![allow(non_snake_case, non_camel_case_types)]
 
 type c_double = f64;
 type c_int = i32;
@@ -346,8 +350,8 @@ pub fn starma(G: &mut StarmaModel, ifault: &mut c_int) {
     }
 
     /* Now set a(0), V and phi. */
-    let mut i: c_int;
-    let mut j: c_int;
+    // The C loop counters i/j live on the for loops themselves exactly
+    // as the Rust iteration arranges — no outer declaration answers anything.
     for i in 1..r {
         a[i as usize] = 0.0;
         if i >= p {
@@ -394,7 +398,7 @@ pub fn starma(G: &mut StarmaModel, ifault: &mut c_int) {
             indj += 1;
             let mut indi: c_int = npr1 + j;
             for i in j..r {
-                let mut ynext = V[ind as usize];
+                let ynext = V[ind as usize];
                 ind += 1;
                 let phii = phi[i as usize];
                 if j != r - 1 {
@@ -443,7 +447,7 @@ pub fn starma(G: &mut StarmaModel, ifault: &mut c_int) {
         }
         ind = np - 1;
         ind1 = npr - 1;
-        for i in 0..npr {
+        for _i in 0..npr {
             P[ind as usize] = P[ind1 as usize];
             ind -= 1;
             ind1 -= 1;
@@ -816,7 +820,7 @@ pub fn forkal(
         ind = 0;
         for j in 0..r {
             k = j * (rd + 1) - j * (j + 1) / 2;
-            for i in j..r {
+            for _i in j..r {
                 P[k as usize] = xrow[ind as usize];
                 ind += 1;
                 k += 1;
@@ -866,7 +870,7 @@ pub fn forkal(
                     jj = d - j - 1;
                     lk = (jj - 1) * (2 * d + 2 - jj) / 2 + jkl;
                     lk1 = jj * (2 * d + 1 - jj) / 2 + jkl;
-                    for i in 0..=j {
+                    for _i in 0..=j {
                         P[lk1 as usize] = P[lk as usize];
                         lk1 += 1;
                         lk += 1;
@@ -907,7 +911,7 @@ pub fn forkal(
             }
             for j in 0..r {
                 k = (j + 1) * (rd + 1) - (j + 1) * (j + 2) / 2;
-                for i in 0..d - 1 {
+                for _i in 0..d - 1 {
                     k -= 1;
                     P[k as usize] = P[(k - 1) as usize];
                 }

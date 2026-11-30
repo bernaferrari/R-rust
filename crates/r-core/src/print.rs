@@ -15,17 +15,9 @@ use crate::object::{RObject, NA_INTEGER, NA_REAL_BITS};
 
 /// Format a real scalar exactly as R's 7-significant-digit default.
 /// NA is the dedicated bit pattern; NaN (a different payload) prints as
-/// NaN exactly as GNU distinguishes them.
-/// GNU's scientific() digit analysis exactly as format.c: the exponent
-/// and significant-digit count of one finite nonzero value under the
-/// default digits=7 — alpha rounding through the exact power-of-ten
-/// scaling, trailing zeros trimming the significant count.
-fn gnu_scientific(x: f64) -> (bool, i32, i32, bool) {
-    gnu_scientific_d(x, 7)
-}
-
 /// The digit-parameterized core of gnu_scientific — coercion paths run
 /// the identical analysis at DBL_DIG exactly as coerce.c arranges.
+#[allow(non_snake_case)] // DIGITS mirrors format.c's integer constant
 fn gnu_scientific_d(x: f64, digits: i32) -> (bool, i32, i32, bool) {
     // Returns (neg, kpower, nsig, roundingwidens).
     if x == 0.0 {
