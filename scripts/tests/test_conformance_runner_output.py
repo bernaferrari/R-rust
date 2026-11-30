@@ -22,37 +22,29 @@ class RunnerEmissionTests(unittest.TestCase):
         # A test double supplies exact pre-captured bytes. It makes no claim
         # about evaluating R; this test checks the real standalone runner's I/O.
         stub.write_text('''
-pub mod android {
-    #[derive(Clone, Copy, Debug, PartialEq)]
-    pub enum TopLevelEvaluationMode { Console, Script }
-    pub enum RValue { Error(String), Value }
-    pub struct Result { pub typed: RValue, pub output: String }
-    pub struct RuntimePathPolicy;
-    impl RuntimePathPolicy {
-        pub fn new(paths: Vec<std::path::PathBuf>, _temp: std::path::PathBuf) -> Self {
-            assert!(paths.is_empty());
-            Self
+pub mod value {
+    pub mod session {
+        pub struct SessionError(String);
+        impl std::fmt::Display for SessionError {
+            fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str(&self.0)
+            }
         }
-    }
-    pub struct RSession { policy: &'static str, mode: TopLevelEvaluationMode }
-    impl RSession {
-        pub fn new() -> Self { Self { policy: "native", mode: TopLevelEvaluationMode::Console } }
-        pub fn new_with_path_policy(_policy: RuntimePathPolicy) -> Self { Self { policy: "portable", mode: TopLevelEvaluationMode::Console } }
-        pub fn set_top_level_evaluation_mode(&mut self, mode: TopLevelEvaluationMode) { self.mode = mode; }
-        pub fn runtime_info(&self) -> &'static str { self.policy }
-        pub fn enable_host_process_capabilities(&mut self) {}
-        pub fn eval(&mut self, code: &str) -> Result {
-            assert_eq!(self.mode, TopLevelEvaluationMode::Script);
-            match code.strip_prefix("ERROR:") {
-                Some(output) => Result { typed: RValue::Error(String::new()), output: output.into() },
-                None => Result { typed: RValue::Value, output: code.into() },
+        pub struct Session;
+        impl Session {
+            pub fn new() -> Self { Self }
+            pub fn eval_script(&mut self, code: &str) -> Result<String, SessionError> {
+                match code.strip_prefix("ERROR:") {
+                    Some(error) => Err(SessionError(error.into())),
+                    None => Ok(code.into()),
+                }
             }
         }
     }
 }
 ''', encoding="utf-8")
         subprocess.run(
-            ["rustc", "--edition=2024", "--crate-type=rlib", "--crate-name=rmath",
+            ["rustc", "--edition=2024", "--crate-type=rlib", "--crate-name=r_runtime",
              str(stub), "--out-dir", str(directory)], check=True, capture_output=True,
         )
         cls.binary = directory / "runner"
@@ -61,18 +53,14 @@ pub mod android {
         ))
         subprocess.run(
             ["rustc", "--edition=2024", str(source), "--extern",
-             f"rmath={directory / 'librmath.rlib'}", "-o", str(cls.binary)],
+             f"r_runtime={directory / 'libr_runtime.rlib'}", "-o", str(cls.binary)],
             check=True, capture_output=True,
         )
 
-    def invoke(self, payload, **overrides):
+    def invoke(self, payload):
         case = Path(self.directory.name) / "case.R"
         case.write_bytes(payload)
-        environment = dict(os.environ)
-        environment.pop("RPORT_RUNTIME_PACKAGE_POLICY", None)
-        environment.pop("RPORT_RUNTIME_RECEIPT", None)
-        environment.update(overrides)
-        return subprocess.run([str(self.binary), str(case)], capture_output=True, check=False, env=environment)
+        return subprocess.run([str(self.binary), str(case)], capture_output=True, check=False)
 
     def test_stdout_has_no_added_newline_or_trimming(self):
         result = self.invoke(b"output  ")
@@ -81,25 +69,24 @@ pub mod android {
         self.assertEqual(result.stderr, b"")
 
     def test_error_stream_preserves_newlines_and_failure_status(self):
-        result = self.invoke(b"ERROR:prior output  \nError: failed\n\n")
+        result = self.invoke(b"ERROR:failed  \nwhile evaluating")
         self.assertEqual(result.returncode, 1)
         self.assertEqual(result.stdout, b"")
-        self.assertEqual(result.stderr, b"prior output  \nError: failed\n\n")
+        self.assertEqual(result.stderr, b"Error: failed  \nwhile evaluating\n")
 
-    def test_portable_policy_records_the_selected_constructor(self):
-        receipt = Path(self.directory.name) / "runtime-info.txt"
-        result = self.invoke(b"portable output", RPORT_RUNTIME_PACKAGE_POLICY="portable",
-                             RPORT_RUNTIME_RECEIPT=str(receipt))
-        self.assertEqual(result.returncode, 0)
-        self.assertEqual(result.stdout, b"portable output")
-        self.assertEqual(result.stderr, b"")
-        self.assertEqual(receipt.read_text(), 'top_level_evaluation_mode: Script\n\"portable\"\n')
-
-    def test_invalid_package_policy_is_rejected_before_evaluation(self):
-        result = self.invoke(b"unexpected output", RPORT_RUNTIME_PACKAGE_POLICY="invalid")
+    def test_missing_case_argument_is_a_usage_error(self):
+        result = subprocess.run([str(self.binary)], capture_output=True, check=False)
         self.assertEqual(result.returncode, 2)
         self.assertEqual(result.stdout, b"")
-        self.assertEqual(result.stderr, b"invalid runtime package policy: invalid\n")
+        self.assertEqual(result.stderr, b"usage: rport-conformance-runner <case-file>\n")
+
+    def test_missing_case_file_is_rejected_before_evaluation(self):
+        missing = Path(self.directory.name) / "missing-case.R"
+        result = subprocess.run([str(self.binary), str(missing)], capture_output=True, check=False)
+        self.assertEqual(result.returncode, 2)
+        self.assertEqual(result.stdout, b"")
+        self.assertRegex(result.stderr.decode(),
+                         r"\Afailed to read case file .*/missing-case\.R: ")
 
     def test_an_empty_capture_emits_no_bytes(self):
         result = self.invoke(b"")

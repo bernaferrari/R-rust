@@ -1,4 +1,4 @@
-extern crate rmath;
+extern crate r_runtime;
 
 use std::env;
 use std::fs;
@@ -25,7 +25,7 @@ fn main() {
     // The pure-Rust Session owns parse/eval/print with no SEXP machinery —
     // the rport-c2v5f.11 runtime cutover. Mirrors Rscript: an uncaught
     // error prints the composed output to stderr and exits non-zero.
-    let mut session = rmath::value::session::Session::new();
+    let mut session = r_runtime::value::session::Session::new();
     let (output, failed) = match session.eval_script(&code) {
         Ok(output) => (output, false),
         Err(error) => (format!("Error: {error}\n"), true),

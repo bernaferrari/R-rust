@@ -570,8 +570,8 @@ class ShellIntegrationTests(unittest.TestCase):
             + f"artifact=Path({str(self.fixture.rlib)!r})\n"
             + "import sys\nfeatures=['default']\n"
               "graphics='renderplot-device' in sys.argv\n"
-              "if graphics: features+=['r-graphics-engine','renderplot-device']\n"
-            + "print(json.dumps({'reason':'compiler-artifact','target':{'name':'rmath','kind':['rlib']},"
+              "if graphics: features+=['r-device-android-headless','renderplot-device']\n"
+            + "print(json.dumps({'reason':'compiler-artifact','target':{'name':'r_runtime','kind':['rlib']},"
               "'profile':{'test':False},'features':features,'filenames':[str(artifact)]}))\n"
               "if graphics: print(json.dumps({'reason':'compiler-artifact','target':{'name':'r_graphics_engine','kind':['rlib']},"
               "'profile':{'test':False},'filenames':[str(artifact)]}))\n")
