@@ -1,5 +1,10 @@
 # Session memory admission
 
+**Archival pre-split accounting contract.** This document describes the retired
+arena/workspace reservation implementation. Preserve it as design and forensic
+evidence only; verify any current memory claim against the post-split `r-core`
+heap and `r-runtime` host layer before relying on it.
+
 `RResourceLimits.max_alloc_bytes` admits arena backing and registered native
 workspaces against one original-session ledger. `RSession::memory_usage()`
 reports arena bytes, workspace reservations and their sum. A reservation must

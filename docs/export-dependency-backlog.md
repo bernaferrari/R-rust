@@ -1,6 +1,6 @@
 # base-package export dependency backlog (demos.R driver)
 
-Generated 2026-10-12 by running `ls(as.environment("package:base"),
+Historical snapshot generated 2026-10-12 by running `ls(as.environment("package:base"),
 all.names=TRUE)` on both the pinned oracle Rscript
 (bac583951b728e97b9786804d3b4081f0fe18df5; 1415 names) and the rport engine
 (`/tmp/rust_runner`; 791 names), then classifying every missing name from the

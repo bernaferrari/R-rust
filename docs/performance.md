@@ -36,8 +36,8 @@ order-of-magnitude regressions while avoiding flaky CI-style failures on normal
 developer machines. Treat a threshold failure as a prompt to inspect the report,
 not as a calibrated benchmark claim.
 
-`cargo bench -p rmath --bench bench_eval` remains available for lower-level
-allocator, ALTREP, distribution, and raw evaluator timing.
+`cargo bench -p r-runtime --bench bench_eval` remains available for lower-level
+evaluator and allocation timing.
 
 ## Stock R Comparison
 

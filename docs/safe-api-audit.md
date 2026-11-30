@@ -44,9 +44,8 @@ The dependency order is one-way, verified cycle-free:
 Clippy correctness lints are enabled workspace-wide, including
 `never_loop`, `while_immutable_condition`, `mut_range_bound`,
 `absurd_extreme_comparisons`, `drop_non_drop`, and `dead_code`. The
-remaining crate-level allows in `r-math`/`r-runtime` cover style lints
-inherited from the mechanical C-port translation; retiring that tail is
-tracked in `rport-c2v5f.16`. Site-specific allows carry justification
+workspace is clippy-green under `-D warnings`. There are no crate-wide
+clippy suppression tails in `r-math` or `r-runtime`. Site-specific allows carry justification
 comments where a lint pattern is intentional (Fortran range-bound reuse,
 regex greediness flags retained for the unimplemented GNU extension
 surface, parser bookkeeping fields).

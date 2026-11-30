@@ -47,10 +47,10 @@ The Android app now has a checked-in Gradle wrapper, a real `:app:assembleDebug`
 
 ### Graphics (Android + WASM)
 - Legacy desktop backend modules (X11, Quartz, Windows, Cairo, PicTeX and their native bitmap bridges) have been removed. The runtime uses the same portable devices on native, Android and Wasm hosts. The registered X11 compatibility boundary still reports unavailability and a recoverable error.
-- Internal R graphics (grDevices::plot etc) on Android uses pure-Rust `DeviceRegistry` + pixel canvas in `rmath library/grdevices/device_registry.rs` (headless, no native).
+- Internal R graphics on Android uses the pure-Rust portable graphics stack in `r-graphics`/`r-graphics-engine` with a headless pixel canvas (no native windowing device).
 - Embed `RSession::render(code, w, h)` (and UniFFI) uses portable `r-device-android-headless` (Vello CPU vector paths/glyphs -> PNG bytes). Bundled Noto Sans supplies text on Wasm and hosts without filesystem fonts. Fontdue supplies metrics; Vello paints glyph outlines. No GPU initialization is required.
-- `scripts/wasm_toolchain_check.sh` checks the supported pure Rust WASM surface: `rmath`, `r-graphics-engine`, and `r-device-android-headless` on `wasm32-unknown-unknown` with warnings denied.
-- WASM includes the interpreter and `r-embed` through the `r-wasm` binding. CI executes the Node smoke; the Kotlin browser workbench uses a Rust worker by default, with an explicit WebR alternative. See `docs/web-architecture.md`.
+- `scripts/wasm_toolchain_check.sh` checks the supported pure Rust WASM surface: `r-math`, `r-core`, `r-base`, `r-stats`, `r-graphics`, `r-runtime`, `r-graphics-engine`, `r-device-android-headless`, and `r-wasm` on `wasm32-unknown-unknown` with warnings denied.
+- WASM includes the interpreter through the `r-wasm` binding over `r-runtime`. CI executes the Node smoke; the Kotlin browser workbench uses a Rust worker by default, with an explicit WebR alternative. See `docs/web-architecture.md`.
 - Portable PDF/PostScript remains available through devps. Unsupported snapshot/events operations report recoverable errors.
 
 ## Acceptance Commands

@@ -4,15 +4,19 @@
 It is the release-facing proof that a checked-in fixture behaves the same in
 both engines.
 
-The 2026-10-25 complete checkpoint passes **1,261/1,261** curated cases
+The 2026-10-25 historical checkpoint passed **1,261/1,261** curated cases
 (1,193 normal and 68 expected errors) at source `90588275`, with zero failures,
 skips, xfails, timeouts, or unattempted cases. Six release shards use the pinned
 GNU oracle and the unchanged 300-second deadlines. The
 [checkpoint](ci-checkpoints/gnu-conformance-complete-2026-10-25.json) and
 [all case results](ci-checkpoints/gnu-conformance-complete-2026-10-25-cases.json)
 record the exact source, corpus, locale, oracle, and browser artifact identities.
-This certifies the curated portable profile; full upstream tests and native
-localized monetary formatting retain separately tracked work. The focused
+That receipt certified the curated portable profile at that source revision;
+it is historical evidence, not a fresh post-split result. Full upstream tests
+and native localized monetary formatting retain separately tracked work.
+The current post-split expectation is 497/497 core cases and 1,209 full
+behavior comparisons, with six intentional GNU serialization wire-format
+incompatibilities excluded from that parity claim. The focused
 32-bit strict-Miri default test passes; the full-options Miri stress run was
 interrupted after more than 40 minutes and is tracked as incomplete in
 `rport-jxfp.3.12.6.16.3`.
@@ -182,11 +186,10 @@ not part of the PR bar.
 
 ### Miri subset
 
-The nightly object gate runs `cargo +nightly miri test -p rmath --lib
-sexp::object::` with `-Zmiri-strict-provenance -Zmiri-ignore-leaks` and isolation
-enabled. The current refinement passed 68 object tests and two additional
-checked-mutation tests locally. A separate collector gate runs the protected
-vector stress fixture through real marking, sweeping and slab reuse.
+The nightly object gate runs `cargo +nightly miri test -p r-core --lib` (and
+narrower heap/root/id selections) with strict provenance and isolation options
+configured in `.github/workflows/nightly.yml`. These are path-specific checks
+over the post-split object model, not the retired `rmath` SEXP suite.
 
 These fixtures use real session storage with deterministic paths and omit R
 library bootstrap. Native tests retain full base-runtime and default-package
@@ -195,8 +198,8 @@ torture gates provide additional path-specific evidence; their configuration
 alone is not a passing result or a whole-runtime proof.
 
 The leak check is disabled for deliberately persistent runtime objects.
-See [object ownership and GC safety](rust-r-port-architecture.md#object-ownership-and-gc-safety)
-for the checked-handle invariants and the remaining unsafe boundaries.
+See [the object model](rust-r-port-architecture.md#object-model)
+for the checked-handle invariants and ownership boundaries.
 
 ### GC-torture stress
 
@@ -212,11 +215,11 @@ collector damage, not just crashes.
 
 ### Compile-fail tests
 
-The integration suite in `crates/rmath/tests/compile_fail` checks that external
-Rust callers cannot access private SEXP internals or construct raw handles.
-This is boundary/privacy coverage. It does not prove internal payload borrowing,
-GC liveness, or R behavior. Moving a non-`Copy` handle also does not prove that
-other clones or raw aliases are absent.
+The pre-split compile-fail suite in `crates/rmath/tests/compile_fail` was
+retired with the monolith. Its privacy concern is now structural: computational
+crates forbid unsafe code and expose typed `ValueId`/owned-value interfaces
+rather than raw SEXP handles. This does not by itself prove GC liveness or R
+behavior.
 
 By the same policy as parity numbers: passing Miri results are
 path-specific evidence, not a whole-runtime claim. The release-facing safety stance
@@ -232,9 +235,9 @@ gate for current executable proof.
 
 | Inventory | Count |
 | --- | ---: |
-| Ordinary conformance fixtures | 1,113 |
-| Expected-error conformance fixtures | 68 |
-| Total conformance fixtures | 1,181 |
+| Ordinary conformance fixtures | generated from `tests/conformance/cases` |
+| Expected-error conformance fixtures | generated from `tests/conformance/error_cases` |
+| Total conformance fixtures | see `docs/capability-evidence.md` / report output |
 | Conformance xfail entries | 0 |
 | Curated upstream slices | 15 |
 | Whole upstream drivers declared expected-pass | 39 |
@@ -327,7 +330,7 @@ work needs a scoped bead and a stock-R or target-specific gate.
 | Surface | Current stance | Owner bead | Proof or gate |
 | --- | --- | --- | --- |
 | Full GNU R compatibility | Not claimed by the Android release subset. All top-level upstream tests are now pinned and dispositioned; curated slices are green while the full files remain explicitly owned work. | `rport-2gpp.1` through `rport-2gpp.5` | `scripts/conformance_parity.sh --check --strict`, `scripts/upstream_core_slices.sh --strict` |
-| WASM interpreter embedding | Not currently exposed through `r-embed` or `r-uniffi`; those crates depend on the native/Android interpreter session and UniFFI runtime surface. WASM support is the pure Rust math/headless-graphics surface. | `rport-flq8`, `rport-mczh` | `scripts/wasm_toolchain_check.sh` |
+| WASM interpreter embedding | Exposed through `r-wasm` over `r-runtime`; `r-uniffi` remains the native/mobile worker surface. Browser capability is still bounded by the Rust implementation ledger. | `rport-flq8`, `rport-mczh` | `scripts/wasm_toolchain_check.sh` |
 | Native/compiled package loading | Intentionally rejected for Android-style embedding until a host-specific native extension policy is implemented. Pure-R packages are the release surface. | `rport-ku08`, `rport-rmbf` | `scripts/pure_r_package_corpus.sh --check` |
 | Exact `.Random.seed` byte-stream parity | Claimed for the seeded default path: `set.seed`/`RNGkind`/`.Random.seed` and the Mersenne-Twister default reproduce stock R 4.6.1 streams bit-for-bit (`set.seed(42); runif(1)` and the 626-integer `.Random.seed` match stock). Non-default kinds are engine-faithful ports but not individually gated against stock streams. | `rport-pcqa` | Manual A/B probes against stock R 4.6.1 plus conformance RNG fixtures |
 | Host UI, network, and native devices | Policy constrained outside the mobile/headless release surface. Unsupported devices or host calls should fail cleanly instead of silently pretending to work. | `rport-a5w7`, `rport-h0jm` | Platform/global scans plus targeted conformance fixtures |
@@ -339,7 +342,7 @@ parallel sessions. The R-level surface (`set.seed`, `RNGkind`, `runif`,
 `rnorm`, `rbinom`, the `r*` sampler family, `sample`) is a port of stock R's
 `RNG.c`/`random.c` dispatch: all eight RNG kinds, string-argument validation
 with stock error messages, `.Random.seed` round-tripping, and the
-Mersenne-Twister default. The nmath distribution samplers draw from the same
+Mersenne-Twister default. The `r-math` distribution samplers draw from the same
 session stream via a uniform hook, so seeded sequences match stock R 4.6.1
 bit-for-bit on the default kind.
 
@@ -367,6 +370,12 @@ parity gate focused on stock-R behavior contracts: shape, type, replacement
 rules, probability validation, tail/log flags, and numeric edge handling.
 
 ## Test-first GNU regressions (September 9, 2026)
+
+This dated section is archival evidence from the pre-split workspace. Its
+`r-embed` paths and `cargo test -p r-embed` commands describe crates and test
+targets that no longer exist; do not run them against the current workspace.
+The behavioral lessons remain useful history, but current proof must come from
+the post-split conformance and workspace gates.
 
 The public `RSession` probes in `crates/r-embed/tests/gnu_red_methods.rs`,
 `gnu_red_restarts.rs`, and `gnu_red_compiler.rs` were added as deliberately failing

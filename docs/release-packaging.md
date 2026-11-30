@@ -3,6 +3,13 @@
 Release artifacts are local, reproducible bundles. The project is not published
 from this repository by default.
 
+
+> Current blocker: `scripts/package_release_artifacts.sh` still requires the
+> deliberately deleted `docs/license-provenance.md` and a root `COPYING` file.
+> Those inputs are absent, so the packaging command is not currently a green
+> reproducible gate. Repair the script or restore the intended license inputs
+> before treating this page as release instructions.
+
 ## Build A Bundle
 
 From a clean checkout with Rust, Java 17, Android SDK/NDK, and

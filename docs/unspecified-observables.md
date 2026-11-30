@@ -1,7 +1,7 @@
 # Unspecified-order observables
 
-Classification of exact-build divergences that are not semantic contract
-violations. Companion to the architecture doctrine: portable numerical
+Classification of historical exact-build divergences that are not semantic
+contract violations. The monolith paths below are pre-split evidence locations. Companion to the architecture doctrine: portable numerical
 compatibility (operation-specific tolerances and invariants) is the product
 contract; exact-build reproduction against the pinned oracle is separate,
 narrower evidence.
@@ -16,7 +16,7 @@ incompressible byte vectors at low compression levels; byte-identical compressed
 files are not claimed. R serialization inside the container is unchanged.
 
 The independent pinned GNU fixtures in
-`crates/rmath/src/mainutils/zlib/gnu-gzip.tsv` cover every compression level,
+the pre-split `crates/rmath/src/mainutils/zlib/gnu-gzip.tsv` cover every compression level,
 empty/text/raw inputs and inputs larger than a deflate window. Tests require
 exact header and decoded-payload agreement for both implementations. Original
 whole-driver comparisons retain their existing exact-build dispositions.
@@ -39,7 +39,7 @@ differ (rebound loop variables). This is an *unspecified-order observable*:
   right value), the locale/C-ordered `ls(sorted = TRUE)` listing, the
   binding kinds (active vs. ordinary), and order-insensitive membership of
   the unsorted enumeration. This is covered by
-  `crates/rmath/src/sexp/envir/global_env_enumeration_tests.rs`, whose
+  the pre-split `crates/rmath/src/sexp/envir/global_env_enumeration_tests.rs`, whose
   golden output is byte-identical to the pinned oracle build (r90451) on a
   representative history (assignments, loop rebinds, `rm()` + re-add, an
   active binding).

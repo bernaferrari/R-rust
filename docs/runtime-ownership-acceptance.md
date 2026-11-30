@@ -1,6 +1,12 @@
 # Runtime ownership acceptance
 
-This matrix records executable acceptance obligations for the current checked
+**Archival pre-split evidence.** This document describes the retired SEXP/slab
+runtime and the deleted `rmath`/`r-embed` crates. It is useful migration history,
+but its paths, commands, counts, and "current" language are not executable or
+current post-split status. See `rust-r-port-architecture.md` and
+`safe-api-audit.md` for the current model.
+
+This matrix recorded executable acceptance obligations for the pre-split checked
 heap. It is not a completion percentage or a proof that every internal raw
 projection is safe. Beads holds the implementation work and unresolved issues;
 the names below identify production regressions and bounded evidence.

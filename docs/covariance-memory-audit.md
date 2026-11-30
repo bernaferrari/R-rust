@@ -1,5 +1,9 @@
 # Covariance workspace and runtime admission
 
+**Archival pre-split audit.** The paths and dispatcher implementation below
+refer to the deleted monolithic runtime. The numerical contract may remain
+useful background, but this is not a description of the current crate layout.
+
 The covariance parity change routes `C_cov` through the existing `C_cor`
 implementation in `crates/rmath/src/library/stats/correlation.rs`. It fixes
 missing-row policy, shape, dimension validation and Kendall results. The

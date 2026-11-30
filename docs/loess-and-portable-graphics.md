@@ -44,7 +44,7 @@ The synchronous host API works without a GPU on native and Wasm. The optional
 explicit asynchronous initialization, adapter information, texture rendering and
 RGBA/PNG readback or a GPU texture for host compositing. The browser API can attach, resize and present directly to an HTML canvas. Native Rust hosts can pass a safe wgpu window target into `new_for_surface` and use the same intermediate-texture/blit strategy. Android/Swift UI-layer surface integration still requires a host implementation. `RSession::record_scene` finishes R evaluation synchronously;
 the resulting owned scene can outlive the session and be rendered asynchronously.
-Enable `r-embed/vello-gpu` for its `GpuRenderer` re-export. See [GPU API and tests](../crates/r-device-vello-gpu/README.md) for native and
+Enable the `r-wasm/vello-gpu` feature for the browser `WasmGpuRenderer`, or use `r-device-vello-gpu` directly from Rust hosts. See [GPU API and tests](../crates/r-device-vello-gpu/README.md) for native and
 browser usage. GPU initialization
 errors are returned to the caller; no implicit CPU fallback is performed. Canvas admission rejects zero dimensions,
 dimensions above 65,535, and more than 16,777,216 pixels.
@@ -171,7 +171,7 @@ FreeType, pkg-config, a C compiler, and the pinned GNU R executable available:
 
 ```sh
 R_BIN=/path/to/pinned/R bash scripts/plotmath_font_oracle.sh
-cargo test -p rmath --features renderplot-device --lib decoded_expressions_match_gnu_r_same_font_metrics
+scripts/cargo_dev.sh test -p r-runtime --features renderplot-device --lib decoded_expressions_match_gnu_r_same_font_metrics
 ```
 
 This establishes same-font metric parity for that corpus, not universal GNU R

@@ -1,12 +1,14 @@
 # Runtime checkpoints
 
 Record the source commit, platform, execution profile and artifact path for each
-run. Keep a completed historical result until the same gate has run again.
+run. Entries below are historical checkpoints; retired crate names and paths are
+preserved as evidence, not current instructions. Keep a completed historical
+result until the same gate has run again.
 Use Beads to track failures and missing coverage.
 
 | Gate | Measure | Verified reference |
 | --- | --- | --- |
-| Pinned GNU R conformance | Passes, failures, timeouts, unattempted cases and verdict changes on unchanged fixtures | 1,281/1,281 passed at `eddd0913`. [Receipt](ci-checkpoints/gnu-conformance-main-eddd0913.json) |
+| Pinned GNU R conformance | Passes, failures, timeouts, unattempted cases and verdict changes on unchanged fixtures | Historical best: 1,281/1,281 passed at pre-split `eddd0913`. [Receipt](ci-checkpoints/gnu-conformance-main-eddd0913.json). Current post-split expectation: 497/497 core and 1,209 full behavior comparisons, excluding six intentional GNU serialization wire-format cases. |
 | Unmodified GNU R drivers | Whole and curated results, with skipped and unattempted drivers counted explicitly | 22 passed, 18 failed and 30 skipped whole drivers at `1faa7f2a`. All 15 curated slices passed. [Receipt](ci-checkpoints/upstream-main-1faa7f2a.json) |
 | Safety | Public API audit, targeted strict Miri checks, and recovery under the original memory and node limits | [Public API audit and strict Miri scope](safe-api-audit.md) |
 | Production Wasm | Optimized bytes and SHA-256, public runtime contracts, and Chromium pass/fail/flaky counts under unchanged deadlines | 332 public contract executions at `87328a0c`. Chromium passed 77/77 at `c7fa992f` on macOS arm64 and at `ad04d62f` on hosted Linux. |

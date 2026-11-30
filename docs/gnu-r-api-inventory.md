@@ -26,9 +26,9 @@ namespaces `compiler`, `datasets`, and `stats4` scan successfully with zero
 issues. The pinned build omits recommended packages, so neither result inventories
 the complete GNU distribution.
 
-Port registration evidence is a separate boundary. The native admission fixture
+Port registration evidence is a separate boundary. The historical native admission fixture
 `owning_native_external_payload_metadata_matches_independent_gnu_registry`
-reconciles 107 independent GNU External entries against the actual Rust resolver.
+reconciled 107 independent GNU External entries against the pre-split Rust resolver.
 It checks the fixed or variadic payload metadata of all 66 resolved entries.
 Unresolved entries are not counted as passing invocations. Some resolved graphics
 entries still use incomplete handlers; matching arity does not establish their
@@ -88,8 +88,8 @@ census native table and provenance, and the oracle manifest by SHA-256. It also
 records the actual source revision, dirty-state boolean, all recorded source
 file hashes, compiler version, command, successful exit status, target, build
 profile, flags, default features, and compiled binary hash. The source snapshot
-must cover the workspace Cargo files and every rmath Rust/Cargo input. All
-recorded source files are rechecked, including any captured build configuration.
+must cover the workspace Cargo files and every relevant workspace Rust/Cargo
+input. All recorded source files are rechecked, including any captured build configuration.
 `--compiled-artifact PATH` additionally rechecks a retained binary; without that
 option, its digest remains a recorded identifier, explicitly marked as not
 rechecked. Dependency sources are not a complete build attestation.
@@ -122,6 +122,14 @@ unsupported rows, transactional output, and reproducibility. They provide no
 runtime or GNU behavior proof.
 
 ## Reproducing the Rust resolver inventory
+
+**Post-split availability note:** the resolver producer is currently stale.
+`scripts/generate_rust_native_inventory.py` still targets the deleted monolithic
+`rmath` package and the `mainutils::dotcode::native_inventory` exporter, neither
+of which exists in the current workspace. The commands below therefore document
+the evidence-production contract and historical receipts, not a runnable
+current workflow. A new exporter must be implemented against the post-split
+crates before these counts can be refreshed.
 
 Generate the resolver artifact directly from a validated census:
 
@@ -159,8 +167,8 @@ Failed builds, incomplete runs and timeouts retain logs and `failure.json` with
 also retains the runner's marker. Invalid input admission can fail before the
 output directory is created.
 
-The source archive includes workspace Cargo files, every rmath Rust file,
-rmath Cargo metadata, available workspace Cargo configuration and Rust toolchain
+The source archive includes workspace Cargo files, workspace crate Rust files
+and Cargo metadata, available workspace Cargo configuration and Rust toolchain
 selectors. On source `fd015216`, this scope contains 674 files, including
 `rust-toolchain.toml`; the earlier manually prepared inventory retained 673 and
 omitted that selector. Existing ancestor/Cargo-home configurations are hashed

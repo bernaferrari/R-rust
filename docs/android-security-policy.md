@@ -14,7 +14,7 @@ runtime core.
 - `tempdir()` and `tempfile()` use `cache_dir/Rtmp`.
 - A bundled package library may be added as a read-only search root after the
   writable user library.
-- The configured paths are stored on `RInstance`, so separate sessions can use
+- The configured paths are stored in session state, so separate sessions can use
   different app directories without process-global path state.
 - `.libPaths()`, `find.package()`, `library()`, `require()`, `tempdir()`, and
   `tempfile()` resolve through the active session policy.

@@ -1,37 +1,25 @@
 # Adversarial Safety Checks
 
-The release gate already runs these tests through `cargo test -p rmath`, but
-the focused script is useful while changing parser, evaluator, namespace, SEXP,
-or Android input paths.
+The pre-split adversarial parser/evaluator harness is currently retired. Its
+implementation lived in the deleted monolithic `rmath` crate, and the checked-in
+`scripts/adversarial_safety_checks.sh` wrapper still invokes that removed package.
+Running the wrapper today therefore does not validate the current workspace.
 
-Short mode:
+No migrated adversarial corpus exists in `r-core`, `r-base`, or `r-runtime` yet.
+Do not treat the old documentation or the presence of the shell wrapper as
+coverage evidence. Reintroducing the harness requires porting the deterministic
+cases to the post-split crates and repairing the script in the same change.
 
-```bash
-scripts/adversarial_safety_checks.sh --check
-```
-
-Longer deterministic mode:
-
-```bash
-scripts/adversarial_safety_checks.sh --long
-```
-
-Custom iteration count:
-
-```bash
-scripts/adversarial_safety_checks.sh --iterations 10000
-```
-
-Coverage today:
+The historical coverage shape was:
 
 - parser inputs generated from R syntax punctuation, quotes, comments, and
-  malformed delimiters must return `Ok`/`Err`, not panic
-- NAMESPACE directive parsing handles comments, strings, nested calls, malformed
+  malformed delimiters had to return `Ok`/`Err`, not panic
+- NAMESPACE directive parsing covered comments, strings, nested calls, malformed
   calls, `export`, `exportPattern`, `import`, `importFrom`, `S3method`, and
   `useDynLib`
-- selected evaluator and subset errors must stay contained as R errors
-- owned `RValue` conversion for generated numeric and string vectors must keep
+- selected evaluator and subset errors had to stay contained as R errors
+- owned `RValue` conversion for generated numeric and string vectors had to keep
   length and type shape
 
-The generator is deterministic and uses `RPORT_ADVERSARIAL_ITERS` to scale work.
-It requires no network, emulator, or corpus download.
+That list is retained only as the acceptance shape for a future migration, not
+as a claim about current executable coverage.

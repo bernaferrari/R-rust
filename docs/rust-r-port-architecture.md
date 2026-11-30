@@ -73,19 +73,21 @@ them.
 
 ## Validation gates
 
-- **Conformance sweep**: 495/495 golden-output cases against the pinned
-  GNU oracle, zero mismatches.
+- **Conformance sweep**: the post-split core sweep passes 497/497 cases;
+  the full behavior corpus passes 1,209 comparisons, excluding six intentional
+  GNU serialization wire-compatibility cases from that parity claim.
 - **`rmath-test`**: 18/18 including bit-exact golden RNG streams for
   both walker sampling algorithms.
 - **`r-math`**: 103/103 distribution and special-function oracles.
 - **uniffi** 33/33, **wasm smoke**: owned values, errors, numeric
   contracts, graphics, and session isolation under `panic = "abort"`.
-- Test accounting across the split: r-core 33 + r-base 3 + r-runtime 90
-  = the pre-split total exactly.
+- Test accounting across the split is maintained by the workspace harness;
+  use the generated reports rather than hard-coded per-crate totals as tests
+  continue to move.
 
 ## Lint policy
 
 Clippy correctness lints are enabled workspace-wide; the unsafe-op
 allowlist is retired because the operations it tracked no longer exist.
-The remaining style-lint tail from the mechanical C-port translation is
-tracked in `rport-c2v5f.16`.
+The workspace is clippy-green under `-D warnings`; remaining scoped allows are
+local implementation exceptions rather than a crate-wide lint tail.

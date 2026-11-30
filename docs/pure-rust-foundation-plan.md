@@ -1,6 +1,7 @@
 # Pure-Rust Foundation Architecture & Migration Plan
 
-Status: **Approved architectural direction (2026-11-25)**  
+Status: **Approved architectural direction (2026-11-25); foundation crate split now implemented**
+This is the design and migration record. Baseline and imperative roadmap language describes the pre-split workspace unless a section explicitly says otherwise. Current architecture is summarized in `rust-r-port-architecture.md`.
 Baseline measured at: `667,123 LOC` across `1,729` Rust files (`crates/rmath` = `598,540 LOC`, `6,528` `unsafe` blocks, `1,227` `unsafe fn`s, `19,956` `SEXP` references, `65` `thread_local!` blocks, `189` duplicate `do_*` builtins).
 
 ## 1. Strategic Decisions (Non-Negotiable Constraints)
@@ -11,7 +12,7 @@ To eliminate the dual-architecture tax of impersonating GNU R's 1990s C internal
 
 1. **Drop C ABI compatibility.** No `SEXP` raw-pointer ABI, no `#[no_mangle]` C runtime exports, no `extern "C"` internal dispatch, no `dlopen`/`rdynload`/foreign `.so` loading, no `PROTECT`/`UNPROTECT` C stack, no `R_alloc`/`vmaxget`/`vmaxset`, no `staticlib`/`cdylib` or `libRmath.a` shim.
 2. **Drop GNU R `.rds`/`.RData`/XDR wire format compatibility.** Replace the ~12.6k LOC of XDR/ASCII/native-endian V1–V3 serializers, `saveload.rs`, `xdr.rs`, and multi-codec plumbing with a single compact, safe, versioned Rust binary graph format (backed by `flate2`). Convert bundled `datasets` and `portable_package` assets to this native format once.
-3. **Drop the optional `fortran-backend`.** Pure-Rust `faer` is the sole linear algebra backend. Delete `fortran-backend` feature gates, Fortran FFI declarations, `accelerate.rs`, `veclib_g95c.rs`, `init_win.rs`, and `build.rs` system LAPACK linking.
+3. **Drop the optional `fortran-backend`.** The plan made pure-Rust `faer` the sole linear algebra backend by deleting `fortran-backend` feature gates, Fortran FFI declarations, `accelerate.rs`, `veclib_g95c.rs`, `init_win.rs`, and `build.rs` system LAPACK linking.
 
 **Preserved invariants:**
 - R language behavior and statistical/numerical results match the pinned GNU R oracle (except intentionally changed wire formats for `save`/`load`/`serialize`/`unserialize` and disabled dynamic C `.so` loading).
@@ -24,7 +25,7 @@ To eliminate the dual-architecture tax of impersonating GNU R's 1990s C internal
 
 ### 2.1 Object Model & Heap (`ValueId` + Direct Generational Arena)
 
-Today, `sexp/heap.rs` already stores canonical graph edges as safe 16-byte `NodeLink` IDs, yet every `CAR`/`CDR`/`TYPEOF` projects those IDs into raw `SEXP = *mut SexprecCore` pointers and then immediately reverse-looks them up through a thread-local `BTreeMap` (`SLAB_META`) + `SLAB_CACHE` while cloning multiple `Rc`s and copying `SexprecCore` headers.
+At that pre-split baseline, `sexp/heap.rs` already stored canonical graph edges as safe 16-byte `NodeLink` IDs, yet every `CAR`/`CDR`/`TYPEOF` projects those IDs into raw `SEXP = *mut SexprecCore` pointers and then immediately reverse-looks them up through a thread-local `BTreeMap` (`SLAB_META`) + `SLAB_CACHE` while cloning multiple `Rc`s and copying `SexprecCore` headers.
 
 **Target design (`#![forbid(unsafe_code)]`):**
 
@@ -79,7 +80,7 @@ Retire all `65` `thread_local!` blocks, `CURRENT_INSTANCE`, `CurrentInstanceGuar
   - `pub symbols: SymbolInterner`
   - `pub eval: EvalState` (call stack / `RCNTXT` frames, limits, cancellation, visibility)
   - `pub errors: ErrorState` (warnings, condition handlers, restarts)
-  - `pub rng: RngState` and `pub math: MathState` (passed explicitly into `r-math`, removing TLS from `crates/nmath`)
+  - `pub rng: RngState` and `pub math: MathState` (passed explicitly into `r-math`, removing production TLS from the former `crates/nmath`)
   - `pub env_vars: SessionEnv` (per-session `HashMap<String, String>`, eliminating `static mut environ` and UB-prone `std::env::set_var`)
   - `pub io: IoState` (connections, output capture, virtual FS, path policy)
   - `pub graphics: GraphicsState` (device list + active `r-graphics-engine` target)
@@ -147,10 +148,10 @@ Retire the C-ported graphics/device duplication (`library/grdevices/{devps,stubs
 
 ### 2.7 Target Workspace Layout (7 Core Crates + Platform Adapters)
 
-Break the `598k LOC` `crates/rmath` monolith into a DAG of cleanly scoped crates (no circular dependencies, fast incremental rebuilds):
+The migration broke the `598k LOC` `crates/rmath` monolith into a DAG of cleanly scoped crates (no circular dependencies, fast incremental rebuilds):
 
 ```
-r-math          (renamed crates/nmath; pure Rust dist/special/rng, explicit &mut RngState/&mut MathState, zero TLS)
+r-math          (successor to the former crates/nmath; pure Rust dist/special/rng, explicit &mut RngState/&mut MathState, zero TLS)
   ▲
 r-core          (ValueId, Heap, GC, SymbolInterner, Parser/AST, Bytecode VM, Evaluator, Result<ValueId, RSignal>, #![forbid(unsafe_code)])
   ▲
@@ -158,7 +159,7 @@ r-core          (ValueId, Heap, GC, SymbolInterner, Parser/AST, Bytecode VM, Eva
   ├── r-stats     (stats, splines, loess, pure-Rust faer linalg, appl optimizers)
   └── r-graphics  (unified r-graphics-engine + portable_plot + portable_grid + plotmath + graphics/grid builtins)
         ▲
-r-runtime       (merges rmath::android + r-embed: ONE RSession, RValue, ValueHandle, resource limits, cancellation, virtual FS)
+r-runtime       (merges the former rmath::android + r-embed: ONE RSession, RValue, ValueHandle, resource limits, cancellation, virtual FS)
   ▲
   ├── r-host-cli            (desktop REPL/CLI)
   ├── r-wasm                (browser/Node wasm-bindgen boundary)
@@ -170,14 +171,20 @@ r-runtime       (merges rmath::android + r-embed: ONE RSession, RValue, ValueHan
 
 ## 3. Phased Strangler-Fig Migration Roadmap
 
-Every phase keeps `main` green and builds on the previous one. Avoid big-bang rewrites; ship small verified commits.
+**Implementation framing:** this roadmap is the approved migration plan, not a
+present-tense checklist. The crate split in Phase 5 and the central foundation
+pieces (`ValueId`/typed heap, explicit runtime state, RBG1, unified portable
+graphics, and retirement of the C/Fortran compatibility layers) have landed.
+Some behavioral and cleanup details remain iterative work. Every phase was
+required to keep `main` green and build on the previous one; small verified
+commits remain the contribution rule.
 
 ### Phase 1 — Hygiene, Dead-Code Deletion & Soundness Quick Wins
 *Goal: cut ~30–50k LOC of dead C shims, fix immediate UB, remove duplicate dependencies and duplicate builtins.*
 
-1. **Delete dead C portability shims & re-export stubs**: `trio/` (3.6k LOC), `alloca.rs`, `strncasecmp.rs`, `flexiblas.rs`, `strdup.rs`, `mkdtemp.rs`, `mainutils/inlined.rs`, `library/tcltk/`, and the 7 tiny `rmath/src/{dist,special,dpq,fprec,constants,error,utils}` wrappers; remove `libRmath.a` copy from `build.rs` and `staticlib`/`cdylib` from `crates/rmath/Cargo.toml`.
-2. **Drop `fortran-backend` & C-library duplicates**:
-   - Remove `fortran-backend` feature, `modules/lapack/{accelerate,init_win,veclib_g95c,lapack}.rs`, and Fortran linking in `build.rs`.
+1. **Deleted dead C portability shims & re-export stubs**: `trio/` (3.6k LOC), `alloca.rs`, `strncasecmp.rs`, `flexiblas.rs`, `strdup.rs`, `mkdtemp.rs`, `mainutils/inlined.rs`, `library/tcltk/`, and the 7 tiny `rmath/src/{dist,special,dpq,fprec,constants,error,utils}` wrappers; remove `libRmath.a` copy from `build.rs` and `staticlib`/`cdylib` from `crates/rmath/Cargo.toml`.
+2. **Dropped `fortran-backend` & C-library duplicates**:
+   - Removed the `fortran-backend` feature, `modules/lapack/{accelerate,init_win,veclib_g95c,lapack}.rs`, and Fortran linking in `build.rs`.
    - Remove `lzma-rs` (consolidate on `lzma-rust2` until Phase 2 decides whether `connections` keeps XZ).
    - Replace hand-ported `library/tools/{md5,sha256}.rs` with pure-Rust `md-5` / `sha2`.
    - Delete `intl/` (2k LOC, unused on Android/Wasm, barely referenced).
@@ -227,7 +234,7 @@ Every phase keeps `main` green and builds on the previous one. Avoid big-bang re
 ### Phase 5 — Crate Split & Strict Lint Enforcement
 *Goal: modular workspace DAG, fast incremental compiles, real Clippy safety net.*
 
-15. **Split `crates/rmath` into `r-core`, `r-base`, `r-stats`, `r-graphics`, `r-runtime`** (and rename `crates/nmath` → `crates/r-math`), enforcing `#![forbid(unsafe_code)]` at the crate root of every non-FFI crate.
+15. **Split `crates/rmath` into `r-core`, `r-base`, `r-stats`, `r-graphics`, `r-runtime`** (and rename `crates/nmath` → `crates/r-math`), enforcing `#![forbid(unsafe_code)]` at the crate root of every non-FFI crate. **Status: implemented.**
 16. **Re-enable suppressed Clippy correctness lints** (remove the ~140 crate-wide `#![allow(clippy::...)]` entries in `lib.rs`, especially `cast_ptr_alignment`, `absurd_extreme_comparisons`, `while_immutable_condition`, `never_loop`, `mut_range_bound`, `missing_safety_doc`, and `dead_code`).
 
 ---
@@ -253,7 +260,7 @@ Update `docs/rust-r-port-architecture.md` and `docs/safe-api-audit.md` as each p
 
 ## 5. Implementation Progress Log
 
-### 2026-11-25 — Phase 1 dead-code and consolidation milestones (all pushed to `main`)
+### 2026-11-25 — Phase 1 dead-code and consolidation milestones (historical checkpoint, all pushed to `main`)
 
 Beads epic `rport-xs7hh` tracks the work; `.1` (dead shims) and `.2` (compression/crypto/env) are **closed**. Completed milestones:
 
@@ -273,6 +280,6 @@ Beads epic `rport-xs7hh` tracks the work; `.1` (dead shims) and `.2` (compressio
 
 **Dedup state (`rport-xs7hh.3`, in progress):** mechanical zero-reference tier complete. Remaining: (a) ~566 candidates with internal cross-references needing cluster analysis — rerun `scripts/dead_fn_scan.py` after each batch since deletions cascade; (b) the semantic tier — 189 duplicated builtin names where parallel dispatch paths (`eval/builtin` handler tables vs `.Internal` `internal_builtin_handler` in `mainutils/names/mod.rs:811+`) reference *different* implementations. Correct method: unify dispatch on one implementation per name (usually the faithful/modern one), verify behavior, then delete the shadowed copy. Detailed analysis in the beads issue notes.
 
-**Known pre-existing issues (not regressions):** `loess_isolation` fails 3/3 on clean HEAD ("expected integer vector, got 10"); `reg.finalizer` wiring verification filed as `rport-psnhc`; rmath lib tests have ~23 pre-existing compile errors.
+**Known pre-existing issues at that historical checkpoint (not regressions, now superseded):** `loess_isolation` fails 3/3 on clean HEAD ("expected integer vector, got 10"); `reg.finalizer` wiring verification filed as `rport-psnhc`; rmath lib tests have ~23 pre-existing compile errors.
 
 **Infrastructure note:** `bd dolt push` is blocked by the never-configured origin remote (user URL pending since October); `.beads/issues.jsonl` git export is the durability channel — re-export with `bd export -o .beads/issues.jsonl` and commit at each session close.

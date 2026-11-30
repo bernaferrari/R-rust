@@ -1,5 +1,11 @@
 # Runtime hardening assessment
 
+**Archival hardening log.** Most entries describe the retired SEXP arena,
+`rmath`, and `r-embed` architecture. They are preserved as historical evidence;
+paths, fixture locations, test counts, and control-flow statements are not
+current post-split instructions or status unless independently restated in the
+current architecture documents.
+
 This change improves memory ownership, R behavior and deployable browser/mobile
 boundaries. It does not establish complete GNU R compatibility or a proof that
 all internal unsafe code is sound.

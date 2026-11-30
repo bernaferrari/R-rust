@@ -7,9 +7,9 @@ UniFFI. The browser defaults to the Rust interpreter through `r-wasm`; add
 The runtime label identifies which engine is executing a script.
 
 The Rust browser path is Kotlin UI → Promise bridge → module Worker →
-wasm-bindgen → `r-embed::RSession`. Each worker owns one session and queues
+wasm-bindgen → `WasmRSession` over `r_runtime::embed::PureSession`. Each worker owns one session and queues
 requests. Values cross the boundary as owned strings or PNG bytes; no borrowed
-SEXP or pointer crosses into JavaScript. Checked evaluation rejects errors;
+interpreter handle or pointer crosses into JavaScript. Checked evaluation rejects errors;
 `eval_string` extracts a typed character scalar without parsing printed output.
 Plotting runs ordinary R evaluation, including function and S3 dispatch, before
 portable numeric `plot.default` draws on the headless device. This is basic

@@ -61,14 +61,16 @@ Do not use `--no-wasm` for release signoff. The default gate includes the
 | Area | Default | Full | Command |
 | --- | --- | --- | --- |
 | Rust formatting | yes | yes | `cargo fmt --check --all` |
-| Rust tests | yes | yes | `cargo test -p rmath`, `cargo test -p r-embed -p r-uniffi` |
+| Rust tests | yes | yes | `scripts/cargo_dev.sh test -p r-runtime`, `scripts/cargo_dev.sh test -p r-uniffi` |
 | Android global-state scan | yes | yes | `scripts/check_android_globals.sh` through `scripts/android_toolchain_check.sh` |
 | Android aarch64 cargo check | yes | yes | `scripts/android_toolchain_check.sh` |
 | WASM cargo check | yes | yes | `scripts/wasm_toolchain_check.sh` |
 | Android shared library size | yes | yes | `scripts/android_artifact_size.sh --check` |
-| Conformance parity | yes | yes | `scripts/conformance_parity.sh --check --report target/release-gate/conformance` |
+| Conformance parity | yes | yes | `scripts/conformance_parity.sh --check --strict --report target/release-gate/conformance` |
 | Pinned upstream GNU R inventory and slices | yes | yes | `scripts/upstream_core_slices.sh --strict --report target/release-gate/upstream-core-slices` |
 | Artifact sanity | yes | yes | JSON/Markdown conformance report validation |
+| Stock R performance comparison | yes | yes | `scripts/compare_stock_r_performance.sh --quick --check --strict` |
+| Pure-R package corpus | yes | yes | `scripts/pure_r_package_corpus.sh --check` |
 | Public safe API audit | yes | yes | `scripts/audit_safe_api.sh` |
 | Upstream port map | yes | yes | `scripts/check_upstream_port_map.sh` |
 | Git whitespace | yes | yes | `git diff --check` |
@@ -91,11 +93,12 @@ Do not use `--no-wasm` for release signoff. The default gate includes the
 
 ## Warning Policy
 
-The gate enforces formatting and strict clippy. For compile/test commands it
-adds `-Awarnings` to `RUSTFLAGS`, matching the current porting state where some
-legacy translated modules still emit ordinary compiler warnings. Do not treat
-that as permission to add warnings in Rust-shaped public surfaces; app-facing
-crates are also checked by `scripts/audit_safe_api.sh`.
+The gate enforces formatting and strict warnings-denied clippy. For compile/test
+commands it still adds `-Awarnings` to `RUSTFLAGS` as a legacy noise filter,
+but that compatibility setting is not the correctness gate: workspace clippy
+runs with `-D warnings`, and app-facing crates are also checked by
+`scripts/audit_safe_api.sh`. New warnings are not acceptable in Rust-shaped
+public surfaces.
 
 ## Artifacts
 
@@ -105,6 +108,8 @@ The gate writes conformance reports to:
 - `target/release-gate/conformance/summary.md`
 - `target/release-gate/upstream-core-slices/summary.md`
 - `target/release-gate/upstream-core-slices/upstream-inventory.md`
+- `target/release-gate/performance/stock-r/stock-r-performance-summary.md`
+- `target/release-gate/pure-r-package-corpus/summary.md`
 - `target/release-gate/android-artifacts/android-artifact-size.json`
 - `target/release-gate/android-artifacts/android-artifact-size.md`
 

@@ -753,7 +753,7 @@ range.Date	b	r-source/src/library/base/R/range.R	range.POSIXct	chained assignmen
 range.POSIXct	b	r-source/src/library/base/R/range.R	range.Date	chained assignment sharing implementation with range.Date	
 unique.array	b	r-source/src/library/base/R/duplicated.R	unique.matrix	chained assignment sharing implementation with unique.matrix	
 unique.matrix	b	r-source/src/library/base/R/duplicated.R	unique.array	chained assignment sharing implementation with unique.array	
-.Last.value	c	(crates/rmath evaluator)		evaluator-managed toplevel binding; referenced 23x in crates but never bound in package:base	
+.Last.value	c	(r-core/r-base evaluator)		evaluator-managed toplevel binding; referenced 23x in crates but never bound in package:base	
 .C_R_addTaskCallback	d	r-source/src/library/base/R (usage); registration in src/main	.C_R_addTaskCallback	native routine object (.Call/.Fortran symbol) registered into base namespace; needs native-symbol registration	
 .C_R_getTaskCallbackNames	d	r-source/src/library/base/R (usage); registration in src/main	.C_R_getTaskCallbackNames	native routine object (.Call/.Fortran symbol) registered into base namespace; needs native-symbol registration	
 .C_R_removeTaskCallback	d	r-source/src/library/base/R (usage); registration in src/main	.C_R_removeTaskCallback	native routine object (.Call/.Fortran symbol) registered into base namespace; needs native-symbol registration	
