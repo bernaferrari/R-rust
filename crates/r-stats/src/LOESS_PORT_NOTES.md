@@ -14,6 +14,30 @@
 - CURRENT BUG: fitted[1,15,30] = -1.7433592,1.8760953,-2.7016164 — badly
   wrong; trl=8.97 vs golden 4.83.
 
+## Diagonal and ehg126 resolution
+- ehg126's old `v[k - 1]` write was a real transliteration bug: Fortran's
+  `v(1,k)` is `(k-1)*nvmax` in column-major storage, not `k-1`. The helper
+  also omitted `v(vc,k)` and the bit-reversed interior cube vertices. The
+  live univariate driver happened to avoid the bug by open-coding the two
+  endpoints (`vc=2` has no interior vertices), so this was latent rather
+  than a fitted-value bug. The helper now implements the full routine and
+  the driver calls it.
+- `diagl` is the leverage/own-response diagonal accumulated by ehg139. The
+  port now follows that loop shape: invert each vertex fit's neighborhood
+  permutation, visit the leaves touching the vertex, evaluate the isolated
+  single-vertex influence surface at each leaf member's own x, and accumulate
+  in vertex order. The coefficients come from the same unit-response QR rows
+  stored in lf; in exact linear algebra the resulting diagonal is the
+  diagonal of the hat matrix ehg191/lowesl builds. GNU native oracle probe
+  (n=20, x=1:20, y=sin(x), unit weights, span=.75, degree=2, cell=.15)
+  matches elementwise within 8e-16; the n=8 weighted native kernel oracle is
+  tested in the crate.
+- `diagl` itself is not what predict.loess standard errors consume: direct
+  prediction uses the full rows from lowesf/ehg136 and interpolate uses the
+  full rows from lowesl/ehg191. The diagonal feeds the approximate
+  trace.hat path in loess_raw. Thus filling it does not change se.fit when
+  the full-row machinery was already correct.
+
 ## Confirmed Fortran facts
 - ntol = floor(n × cell) = floor(30 × 0.2) = 6 (lowesb: ifloor(iv(3)*wv(2)))
 - fd input wv(3) = 0 (Calloc zeroed, never written) → diameter condition

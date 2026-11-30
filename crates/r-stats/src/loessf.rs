@@ -64,8 +64,9 @@ pub fn ehg106(il: usize, ir: usize, k: usize, p: &[f64], pi: &mut [usize]) {
 /// ehg126 — the bounding-box vertex construction: corners expanded by the
 /// 0.5-percent mu exactly as the Fortran, the interior vertices of the
 /// vc-cube filled by the bit-reversal ordering.
-pub fn ehg126(d: usize, n: usize, vc: usize, x: &[f64], v: &mut [f64]) {
-    // x is n×d column-major; v is nvmax×d column-major.
+pub fn ehg126(d: usize, n: usize, vc: usize, x: &[f64], v: &mut [f64], nvmax: usize) {
+    // x is n×d column-major; v is nvmax×d column-major exactly as the
+    // Fortran leading dimension arranges it.
     let machin = f64::MAX; // d1mach(2) — the largest magnitude exactly.
     for k in 1..=d {
         let mut alpha = machin;
@@ -78,10 +79,19 @@ pub fn ehg126(d: usize, n: usize, vc: usize, x: &[f64], v: &mut [f64]) {
         let mu = 0.005 * (beta - alpha).max(1e-10 * alpha.abs().max(beta.abs()) + 1e-30);
         alpha -= mu;
         beta += mu;
-        v[k - 1] = alpha; // v(1,k) at column-major position 0 + (k-1)*nvmax — caller's nvmax stride
-        // NOTE: the caller passes v with stride nvmax; positions computed there.
-        let _ = vc;
-        let _ = beta;
+        v[(k - 1) * nvmax] = alpha; // v(1,k)
+        v[(vc - 1) + (k - 1) * nvmax] = beta; // v(vc,k)
+    }
+    // Remaining vertices: the bit-reversal ordering exactly as the Fortran,
+    // with j carrying across the dimension loop and halved by integer
+    // division after each coordinate.
+    for i in 2..vc {
+        let mut j = i - 1;
+        for k in 1..=d {
+            let source = 1 + (j % 2) * (vc - 1);
+            v[(i - 1) + (k - 1) * nvmax] = v[(source - 1) + (k - 1) * nvmax];
+            j = (j as f64 / 2.0) as usize;
+        }
     }
 }
 
@@ -658,20 +668,12 @@ pub fn loess_fit_exact(
         1 => d + 1,
         _ => ((d + 2) * (d + 1)) / 2,
     };
+    // x in column-major n×d for the worker functions.
+    let xcm: Vec<f64> = xs.to_vec();
     let mut tess = Tess::new(d, n);
     // ehg126 bounding box exactly.
-    let machin = f64::MAX;
-    {
-        let mut alpha = machin;
-        let mut beta = -machin;
-        for &xv in xs {
-            alpha = alpha.min(xv);
-            beta = beta.max(xv);
-        }
-        let mu = 0.005 * (beta - alpha).max(1e-10 * alpha.abs().max(beta.abs()) + 1e-30);
-        tess.set_vv(1, 1, alpha - mu);
-        tess.set_vv(vc, 1, beta + mu);
-    }
+    let nvmax = tess.nvmax;
+    ehg126(d, n, vc, &xcm, &mut tess.v, nvmax);
     tess.nv = vc;
     // Initial cell: corners are vertices 1..vc exactly as ehg131 arranges.
     for j in 1..=vc {
@@ -683,8 +685,6 @@ pub fn loess_fit_exact(
     let fd = 0.0;
     // pi — the identity permutation one-based.
     let mut pi: Vec<usize> = (0..=n).collect();
-    // x in column-major n×d for the worker functions.
-    let xcm: Vec<f64> = xs.to_vec();
     // ntol — the Fortran's leaf-count threshold: iv(20)=1 hmm — the exact
     // value follows the cell control through the fc parameter; the original
     // arranges fc = max(1, floor(cell×n)) hmm — the R front-end passes ntol
@@ -701,7 +701,7 @@ pub fn loess_fit_exact(
     let mut rwcm = vec![0.0f64; n + 1];
     rwcm[1..n + 1].copy_from_slice(&weights[..n]);
     // Per-vertex fits with the leverage accumulation exactly.
-    let diagonal = vec![0.0f64; n + 1];
+    let mut diagonal = vec![0.0f64; n + 1];
     // lf/lq — the per-vertex coefficient storage exactly as setlf arranges.
     let nvmax_cap = tess.nvmax;
     let mut lf = vec![0.0f64; (d + 1) * tess.nvmax * nf];
@@ -735,6 +735,39 @@ pub fn loess_fit_exact(
             for i1 in 0..=d {
                 let cf = if i1 < cofs.len() { cofs[i1] } else { 0.0 };
                 lf[i1 + (l - 1) * (d + 1) + (i6 - 1) * (d + 1) * nvmax_cap] = cf;
+            }
+        }
+        // diagl — ehg139's leverage accumulation exactly in shape: invert
+        // the neighborhood permutation, visit the leaves touching this
+        // vertex, and add this vertex's own-response contribution for each
+        // leaf member in vertex order. The coefficient surface carries only
+        // vertex l for each candidate and is reset immediately, exactly as
+        // the Fortran vval2 workspace discipline arranges.
+        let mut phi = vec![0usize; n + 1];
+        for i in 1..=nf {
+            phi[fit.psi[i]] = i;
+        }
+        let z = vec![tess.vv(l, 1)];
+        let leaves = ehg137(&z, &tess);
+        let mut vval2_diag = vec![0.0f64; (d + 1) * tess.nvmax];
+        for leaf in leaves {
+            let lo_pos = tess.lo[leaf] as usize;
+            let hi_pos = tess.hi[leaf] as usize;
+            for ii in lo_pos..=hi_pos {
+                let point = pi[ii];
+                let p = phi[point];
+                if p != 0 {
+                    for i1 in 0..=d {
+                        vval2_diag[i1 + (l - 1) * (d + 1)] =
+                            lf[i1 + (l - 1) * (d + 1) + (p - 1) * (d + 1) * nvmax_cap];
+                    }
+                    let zi = vec![xs[point - 1]];
+                    let term = ehg128(&zi, d, &tess, &vval2_diag);
+                    diagonal[point] += term;
+                    for i1 in 0..=d {
+                        vval2_diag[i1 + (l - 1) * (d + 1)] = 0.0;
+                    }
+                }
             }
         }
     }
@@ -1120,4 +1153,133 @@ pub fn lowesa(trl: f64, n: usize, d: usize, tau: usize, nsing: usize) -> (f64, f
     }
     let alpha = (tau as f64 - dka as f64) / (dkb as f64 - dka as f64);
     ((1.0 - alpha) * d1a + alpha * d1b, (1.0 - alpha) * d2a + alpha * d2b)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{direct_fit, ehg126, loess_fit_exact};
+
+    #[test]
+    fn ehg126_uses_nvmax_stride_and_bit_reversed_corners() {
+        let d = 2usize;
+        let n = 3usize;
+        let vc = 4usize;
+        let nvmax = 5usize;
+        // x is n×d column-major: first coordinates 1,3,5; second 10,20,30.
+        let x = vec![1.0, 3.0, 5.0, 10.0, 20.0, 30.0];
+        let mut v = vec![0.0f64; nvmax * d];
+        ehg126(d, n, vc, &x, &mut v, nvmax);
+        let at = |i: usize, k: usize| (i - 1) + (k - 1) * nvmax;
+        assert_eq!(v[at(1, 1)], 0.98);
+        assert_eq!(v[at(4, 1)], 5.02);
+        assert_eq!(v[at(1, 2)], 9.9);
+        assert_eq!(v[at(4, 2)], 30.1);
+        // The interior vertices are the two remaining cube corners, copied
+        // in the Fortran bit-reversal order rather than packed contiguously.
+        assert_eq!(v[at(2, 1)], v[at(4, 1)]);
+        assert_eq!(v[at(2, 2)], v[at(1, 2)]);
+        assert_eq!(v[at(3, 1)], v[at(1, 1)]);
+        assert_eq!(v[at(3, 2)], v[at(4, 2)]);
+    }
+
+    #[test]
+    fn interpolate_diagonal_matches_gnu_leverage_oracle() {
+        // GNU native-kernel oracle: n=8, x=seq(-1,1,length.out=8),
+        // y=sin(seq_len(n)*0.3), weights=seq(0.5,1.5,length.out=8),
+        // span=0.9, degree=1, direct native cell=0.18.
+        let xs = vec![
+            -1.0,
+            -0.7142857142857143,
+            -0.4285714285714286,
+            -0.1428571428571429,
+            0.1428571428571428,
+            0.4285714285714284,
+            0.7142857142857142,
+            1.0,
+        ];
+        let ys = vec![
+            0.29552020666133955,
+            0.5646424733950354,
+            0.7833269096274833,
+            0.9320390859672263,
+            0.9974949866040544,
+            0.9738476308781953,
+            0.8632093666488737,
+            0.6754631805511511,
+        ];
+        let weights = vec![
+            0.5,
+            0.6428571428571428,
+            0.7857142857142857,
+            0.9285714285714286,
+            1.0714285714285714,
+            1.2142857142857142,
+            1.3571428571428572,
+            1.5,
+        ];
+        let expected = [
+            0.5312969671113336,
+            0.3298617207791244,
+            0.2467699090006444,
+            0.2963314052884357,
+            0.29398421927720775,
+            0.23014211555115388,
+            0.2980706144930788,
+            0.6748288836227263,
+        ];
+        let state = loess_fit_exact(&xs, &ys, &weights, 0.9, 1, 0.18);
+        assert_eq!(state.diagonal.len(), expected.len());
+        for (actual, oracle) in state.diagonal.iter().zip(expected.iter()) {
+            assert!((actual - oracle).abs() < 1e-12, "actual={actual:?} oracle={oracle:?}");
+        }
+    }
+
+    #[test]
+    fn direct_own_point_leverage_matches_gnu_oracle() {
+        let xs = vec![
+            -1.0,
+            -0.7142857142857143,
+            -0.4285714285714286,
+            -0.1428571428571429,
+            0.1428571428571428,
+            0.4285714285714284,
+            0.7142857142857142,
+            1.0,
+        ];
+        let ys = vec![
+            0.29552020666133955,
+            0.5646424733950354,
+            0.7833269096274833,
+            0.9320390859672263,
+            0.9974949866040544,
+            0.9738476308781953,
+            0.8632093666488737,
+            0.6754631805511511,
+        ];
+        let weights = vec![
+            0.5,
+            0.6428571428571428,
+            0.7857142857142857,
+            0.9285714285714286,
+            1.0714285714285714,
+            1.2142857142857142,
+            1.3571428571428572,
+            1.5,
+        ];
+        let expected = [
+            0.5312969671113336,
+            0.3298617207791245,
+            0.2467699090006444,
+            0.2963314052884357,
+            0.29398421927720775,
+            0.23014211555115383,
+            0.2980706144930788,
+            0.6740289428357363,
+        ];
+        let (_, rows) = direct_fit(&xs, &ys, &weights, 0.9, 1, &xs);
+        for (i, oracle) in expected.iter().enumerate() {
+            let actual = rows[i][i];
+            assert!((actual - oracle).abs() < 1e-12, "actual={actual:?} oracle={oracle:?}");
+        }
+    }
 }

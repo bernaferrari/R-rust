@@ -1340,6 +1340,14 @@ fn predict_no_method_error(heap: &Heap, object: ValueId) -> RSignal {
     )).into()
 }
 
+/// The stored prediction state is user-visible list data once a loess object
+/// is serialized or mutated, so prediction validates its shape before the
+/// Fortran transliteration indexes it. Corruption is an R-level error, never
+/// a slice panic.
+fn corrupted_loess_error() -> RSignal {
+    EvalError::Condition("invalid or corrupted loess object".to_string()).into()
+}
+
 pub fn predict_primitive(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
@@ -1465,13 +1473,44 @@ pub fn predict_primitive(
             let ws = component(".weights").and_then(|v| reals_of_value(heap, v).ok()).unwrap_or_default();
             let rb = component(".robust").and_then(|v| reals_of_value(heap, v).ok()).unwrap_or_default();
             let pars = component(".pars").and_then(|v| reals_of_value(heap, v).ok()).unwrap_or_default();
-            let s_val = component("s").and_then(|v| first_real(heap, v).ok()).unwrap_or(0.0);
-            let d1 = component("one.delta").and_then(|v| first_real(heap, v).ok()).unwrap_or(0.0);
-            let d2 = component("two.delta").and_then(|v| first_real(heap, v).ok()).unwrap_or(0.0);
-            if xs.is_empty() || pars.len() < 4 {
-                return Err(predict_no_method_error(heap, object));
+            let s_val = component("s").and_then(|v| first_real(heap, v).ok());
+            let d1 = component("one.delta").and_then(|v| first_real(heap, v).ok());
+            let d2 = component("two.delta").and_then(|v| first_real(heap, v).ok());
+            let n = xs.len();
+            if n == 0
+                || ys.len() != n
+                || ws.len() != n
+                || rb.len() != n
+                || pars.len() < 4
+            {
+                return Err(corrupted_loess_error());
             }
-            let (span, degree, cell) = (pars[0], pars[1] as usize, pars[2]);
+            let (span, degree_raw, cell) = (pars[0], pars[1], pars[2]);
+            if !span.is_finite()
+                || span <= 0.0
+                || !degree_raw.is_finite()
+                || degree_raw < 0.0
+                || degree_raw > 2.0
+                || degree_raw.fract() != 0.0
+                || !cell.is_finite()
+                || cell < 0.0
+            {
+                return Err(corrupted_loess_error());
+            }
+            let degree = degree_raw as usize;
+            let d = 1usize;
+            let nf = n.min((n as f64 * span + 1e-5).floor() as usize);
+            let k = match degree {
+                0 => 1,
+                1 => d + 1,
+                _ => ((d + 2) * (d + 1)) / 2,
+            };
+            if nf < k {
+                return Err(corrupted_loess_error());
+            }
+            let (Some(s_val), Some(d1), Some(d2)) = (s_val, d1, d2) else {
+                return Err(corrupted_loess_error());
+            };
             let direct_surface = pars.len() > 4 && pars[4] != 0.0;
             let state = crate::loessf::loess_fit_exact_weighted(&xs, &ys, &ws, &rb, span, degree, span * cell);
             let eval_points: Vec<f64> = match &newdata {
