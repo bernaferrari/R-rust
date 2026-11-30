@@ -11,6 +11,7 @@ crate-type = ["rlib"]
 name = "r_core"
 
 [dependencies]
+stacker = "0.1"
 r-graphics-engine = { path = "../r-graphics-engine" }
 r-math = { path = "../r-math" }
 web-time = "1"

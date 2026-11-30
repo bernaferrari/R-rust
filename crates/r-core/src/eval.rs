@@ -103,14 +103,26 @@ pub const DEFAULT_EVAL_STACK_BUDGET: usize = 4 * 1024 * 1024;
 /// closure application down to the next entry, plus the error-unwinding
 /// path itself. The guard fires early by exactly this margin so the
 /// deepest legal entry can never overflow before its own check runs.
-/// Debug frames are several times wider than release frames, so the
-/// reserve follows the build profile.
+/// The reserve must price the WORST segment's irreducible frame weight,
+/// not the average: checkpoint density cannot help because the frames
+/// coexist simultaneously. Debug measurements across the conformance
+/// corpus show primitive-heavy segments — the sort/stats internal chains
+/// — holding 100-150 KiB of simultaneous frame weight per eval-to-eval
+/// link, so the debug reserve carries that plus the unwinding slack;
+/// release frames slim to a fraction of the debug shapes.
 #[cfg(debug_assertions)]
-pub const EVAL_STACK_RESERVE: usize = 160 * 1024;
-/// Release frames slim to a fraction of the debug shapes; the reserve
-/// still covers the worst single-level chain with slack.
+pub const EVAL_STACK_RESERVE: usize = 384 * 1024;
+/// Release frames slim to a fraction of the debug shapes, but the
+/// reserve still prices three independent costs: the worst single
+/// segment (release primitive chains hold single to low-double-digit
+/// KiB of simultaneous frame weight), the error-unwinding path below
+/// the firing checkpoint, and the platform's measurement imprecision —
+/// pthread stack bounds answer in page granularity and can round past
+/// the requested size by KiBs, so a smaller reserve would calibrate
+/// the firing point against a wall that is not where the measurement
+/// placed it.
 #[cfg(not(debug_assertions))]
-pub const EVAL_STACK_RESERVE: usize = 16 * 1024;
+pub const EVAL_STACK_RESERVE: usize = 32 * 1024;
 
 /// Sample the current native-stack watermark — the address of a frame
 /// local exactly as GNU's C-stack check reads the stack pointer. Taking
@@ -121,6 +133,59 @@ pub const EVAL_STACK_RESERVE: usize = 16 * 1024;
 pub(crate) fn stack_watermark() -> usize {
     let probe = 0u8;
     &probe as *const u8 as usize
+}
+
+/// The bytes of native stack remaining below the current position on
+/// this thread — the total consumption any recursion rooted here may
+/// legally use before the guard page. The measurement rides stacker's
+/// platform machinery — pthread bounds on unix, the NT thread
+/// environment block on Windows, the linear-memory shadow stack on
+/// wasm — so the ceiling prices each thread's real extent rather than
+/// a profile constant: the conformance corpus on a default 2 MiB
+/// spawned thread crashed beneath a 4 MiB debug budget before this
+/// measurement existed. Where the platform cannot answer, the
+/// embedder's configured budget is the whole contract, exactly as
+/// GNU's own R_CStackLimit documentation arranges for the platforms
+/// its measurement cannot read.
+fn thread_stack_remaining(_probe: usize) -> Option<usize> {
+    stacker::remaining_stack()
+}
+
+/// Alignment and measurement slack subtracted from the measured thread
+/// remainder — the pthread bounds answer in page granularity, frame
+/// pressure between the probe site and the deepest checkpoint, and the
+/// unwinding margin GNU folds into its own CStackThreshold slack. Small
+/// next to the reserve: the reserve already prices the worst single
+/// eval-to-eval segment.
+pub const EVAL_STACK_THREAD_MARGIN: usize = 8 * 1024;
+
+/// The budget one evaluation may consume below its outermost entry —
+/// the host's configured ceiling intersected with what this thread
+/// physically has left. GNU's R_CStackLimit arrangement measures the
+/// consumption but trusts the embedder's ulimit arithmetic for the
+/// ceiling; rport measures the ceiling too, because embedder threads
+/// arrive in shapes no profile constant can describe — the conformance
+/// corpus on a default 2 MiB spawned thread crashed beneath a 4 MiB
+/// debug budget before this measurement existed. Where the platform
+/// cannot answer, the configured ceiling stands alone.
+pub(crate) fn effective_stack_budget(heap: &Heap) -> usize {
+    let configured = heap
+        .eval_stack_budget
+        .unwrap_or(DEFAULT_EVAL_STACK_BUDGET);
+    match heap.eval_stack_thread_remaining {
+        0 => configured,
+        remaining => configured.min(remaining.saturating_sub(EVAL_STACK_THREAD_MARGIN)),
+    }
+}
+
+/// Measure the host thread's remaining stack into the heap — the outermost
+/// checkpoint of a parse or evaluation, where the watermark baseline is
+/// also set, so the measured remainder prices exactly the bytes below the
+/// same origin the usage measurement reads. Zero means unmeasured: the
+/// platform abstains or no outermost checkpoint has run yet.
+pub(crate) fn measure_thread_stack_into(heap: &mut Heap) {
+    heap.eval_stack_thread_remaining =
+        thread_stack_remaining(stack_watermark()).unwrap_or(0);
 }
 
 /// The measured-stack guard exactly as GNU's CStackThreshold check: the
@@ -136,15 +201,17 @@ fn eval_stack_guard(heap: &mut Heap) -> Result<(), RSignal> {
         // starting, so capacity instrumentation reads one statement's
         // peak rather than the session's historical maximum.
         heap.eval_stack_high_water = 0;
+        // The thread's real remainder prices the ceiling this evaluation
+        // may consume — measured here, at the same origin the usage
+        // measurement reads, so a 2 MiB embedder thread bounds what a
+        // 32 MiB test thread would survive either way.
+        measure_thread_stack_into(heap);
     }
     let usage = heap.eval_stack_base.abs_diff(watermark);
     if usage > heap.eval_stack_high_water {
         heap.eval_stack_high_water = usage;
     }
-    let budget = heap
-        .eval_stack_budget
-        .unwrap_or(DEFAULT_EVAL_STACK_BUDGET);
-    if usage + EVAL_STACK_RESERVE > budget {
+    if usage + EVAL_STACK_RESERVE > effective_stack_budget(heap) {
         return Err(RSignal::from(EvalError::Condition(
             "node stack overflow".to_string(),
         )));

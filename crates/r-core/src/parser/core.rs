@@ -107,15 +107,16 @@ impl<'h, 'i> Parser<'h, 'i> {
         } else {
             if self.stack_base == 0 {
                 self.stack_base = watermark;
+                // The parse's outermost checkpoint is this thread's
+                // baseline exactly as the eval entry arranges — measure
+                // the thread's real remainder here so small embedder
+                // threads bound deep input before their guard pages.
+                crate::eval::measure_thread_stack_into(self.heap);
             }
             self.stack_base
         };
         let usage = base.abs_diff(watermark);
-        let budget = self
-            .heap
-            .eval_stack_budget
-            .unwrap_or(crate::eval::DEFAULT_EVAL_STACK_BUDGET);
-        if usage + crate::eval::EVAL_STACK_RESERVE > budget {
+        if usage + crate::eval::EVAL_STACK_RESERVE > crate::eval::effective_stack_budget(self.heap) {
             return Err(ParseError("node stack overflow".to_string()));
         }
         Ok(())

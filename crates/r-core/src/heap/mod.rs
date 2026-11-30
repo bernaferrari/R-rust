@@ -269,6 +269,15 @@ pub struct Heap {
     /// eval entry, the instrumentation capacity planning and the
     /// regression probes read exactly as the heap's other high-water marks.
     pub eval_stack_high_water: usize,
+    /// The host thread's measured native-stack remainder below the
+    /// outermost checkpoint — the pthread-reported bytes this thread may
+    /// physically grow through, captured where the usage baseline is set.
+    /// The effective budget is the configured ceiling intersected with
+    /// this measurement, so small embedder threads error instead of
+    /// overflowing no matter what the profile default assumes. Zero means
+    /// unmeasured (the platform cannot answer, or no outermost checkpoint
+    /// has run) and the configured ceiling then stands alone.
+    pub eval_stack_thread_remaining: usize,
     /// The host-configured output byte budget — emission past the
     /// cap drops silently, the memory protection exactly as the
     /// facade's output limit. Sink writes bypass: they never

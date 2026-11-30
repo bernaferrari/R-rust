@@ -54,6 +54,18 @@ fn scenario_source(scenario: &str, depth: usize) -> String {
         "lapply" => {
             format!("f <- function(n) {{ if (n == 0) 0 else lapply(n - 1, f)[[1]] }}; f({depth})")
         }
+        // The internal-machinery chains — sort/order over NA-bearing input
+        // routed through the GNU-internal R-level implementation. No deep
+        // recursion at all: the segments themselves hold the widest
+        // simultaneous frame weight in the corpus (100-150 KiB per link
+        // in debug), so the scenario prices the reserve rather than the
+        // recursion depth — the conformance-corpus crash shape.
+        "machinery" => {
+            // A single invocation nests dozens of eval levels inside the
+            // internal implementation — the consumption is irreducible
+            // frame weight, so the depth parameter is irrelevant by design.
+            "sort(c('b', NA, 'a'), na.last = TRUE); order(c(2, NA, 1), na.last = TRUE)".to_string()
+        }
         other => panic!("unknown scenario {other}"),
     }
 }
@@ -151,12 +163,14 @@ fn deep_recursion_never_crashes_embedder_threads() {
     // first — the expressions counter cannot see shape-dependent frame
     // costs, exactly as GNU's own two independent ceilings arrange.
     for stack in contract_thread_sizes() {
-        for scenario in ["closure", "flatarith", "promise", "lapply"] {
-            // Debug children calibrate the budget to the thread —
-            // release children run the portable default, whose
-            // out-of-the-box safety on the embedder floor is itself
-            // part of the contract.
-            let budget = if cfg!(debug_assertions) { stack / 4 } else { 0 };
+        for scenario in ["closure", "flatarith", "promise", "lapply", "machinery"] {
+            // Every child runs the portable default outright: the guard
+            // intersects the configured ceiling with the thread's
+            // measured remainder, so out-of-the-box safety no longer
+            // depends on the profile's constant matching the thread —
+            // the exact property the conformance corpus's 2 MiB-crash
+            // proved absent before the measurement existed.
+            let budget = 0;
             let outcome = run_scenario_subprocess_budget(
                 "deep_recursion_never_crashes_embedder_threads",
                 stack,
@@ -165,6 +179,13 @@ fn deep_recursion_never_crashes_embedder_threads() {
                 budget,
             );
             let line = outcome.unwrap_or_else(|e| panic!("{scenario} on {stack}-byte thread: {e}"));
+            if scenario == "machinery" && line.starts_with("CHILD-OK:") {
+                // The machinery scenario's consumption is fixed frame
+                // weight, not recursion: where the thread genuinely fits
+                // it, success IS the correct outcome exactly as GNU — the
+                // contract only forbids the crash.
+                continue;
+            }
             assert!(
                 line.starts_with("CHILD-ERR:"),
                 "{scenario} on {stack}-byte thread: depth-2000 must error, got {line}"
