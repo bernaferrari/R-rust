@@ -8,7 +8,7 @@
 /// environments at bootstrap — GNU's base/utils R-layer functions
 /// exactly as the package sources define them.
 pub const RLEVEL_SOURCES: &[(&str, &str)] = &[
-    ("base", include_str!("assets/rlevel/base.R")),
+    ("base", include_str!(concat!(env!("OUT_DIR"), "/base.R"))),
     ("utils", include_str!("assets/rlevel/utils.R")),
     ("compiler", include_str!("assets/rlevel/compiler.R")),
     ("tools", include_str!("assets/rlevel/tools.R")),

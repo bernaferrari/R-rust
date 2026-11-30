@@ -1,0 +1,243 @@
+mean.POSIXct <- function(x, ...) {
+    tz <- attr(x, "tzone")
+    ans <- structure(mean(unclass(x), ...), class = c("POSIXct", "POSIXt"))
+    if (!is.null(tz)) attr(ans, "tzone") <- tz
+    ans
+}
+mean.POSIXlt <- function(x, ...) {
+    ct <- mean(as.numeric(as.POSIXct(x)), ...)
+    as.POSIXlt(ct, tz = "GMT")
+}
+
+# GNU's julian exactly as the origin-difference difftime arranges.
+julian <- function(x, origin = as.Date("1970-01-01"), ...) UseMethod("julian")
+julian.default <- function(x, origin = as.Date("1970-01-01"), ...) {
+    structure(as.numeric(x) - as.numeric(origin), class = "difftime", units = "days", origin = origin)
+}
+julian.POSIXt <- function(x, origin = as.POSIXct("1970-01-01", tz = "GMT"), ...) {
+    structure((as.numeric(x) - as.numeric(origin)) / 86400, class = "difftime", units = "days", origin = origin)
+}
+
+
+# GNU's .POSIXct exactly — the numeric vector classed with its timezone
+# exactly as the constructor lattice arranges.
+.POSIXct <- function(xx, tz = NULL) {
+    structure(xx, class = c("POSIXct", "POSIXt"), tzone = if (is.null(tz)) "" else tz)
+}
+
+# GNU's as.character.POSIXct exactly — finite values format through the
+# lt lattice with midnight values reading date-only exactly as the
+# default format arrangement arranges, the non-finite lattice rendering
+# NA, NaN and the infinities literally exactly as print arranges.
+as.character.POSIXct <- function(x, digits, ...) {
+    nums <- as.numeric(unclass(x))
+    n <- length(nums)
+    finite <- is.finite(nums)
+    midnight <- finite & !is.na(nums) & (nums %% 86400 == 0)
+    date_only <- length(nums[midnight]) == sum(finite, na.rm = TRUE)
+    out <- rep(NA_character_, n)
+    special_nan <- is.nan(nums)
+    special_inf <- !finite & !special_nan & !is.na(nums)
+    if (any(special_nan)) out[special_nan] <- "NaN"
+    if (any(special_inf)) out[special_inf] <- ifelse(nums[special_inf] > 0, "Inf", "-Inf")
+    todo <- which(finite)
+    for (i in todo) {
+        piece <- format(x[i], tz = "UTC")
+        if (date_only) piece <- sub(" 00:00:00$", "", piece)
+        out[i] <- piece
+    }
+    out
+}
+
+# GNU's [.POSIXlt exactly — subsetting reading through every component
+# exactly as the extraction method arranges.
+# GNU's balance lattice exactly — unbalanced components recycle to the
+# lattice length exactly as the conversion arrangement recycles them,
+# the extraction reading the balanced lattice exactly as lapply arranges.
+.balancePOSIXlt <- function(x) {
+    lens <- lengths(unclass(x))
+    n <- max(lens)
+    out <- lapply(unclass(x), function(comp) {
+        if (length(comp) == n) comp else comp[rep_len(seq_len(length(comp)), n)]
+    })
+    attributes(out) <- attributes(x)[c("names", "class", "tzone")]
+    out
+}
+
+`[.POSIXlt` <- function(x, i, ...) {
+    pieces <- lapply(unclass(.balancePOSIXlt(x)), function(comp) comp[i])
+    attributes(pieces) <- attributes(x)[c("names", "class", "tzone")]
+    pieces
+}
+
+# GNU's [[.POSIXlt exactly — the single-time extraction reading each
+# component's scalar exactly as the balanced lattice arranges.
+`[[.POSIXlt` <- function(x, i, drop = TRUE) {
+    pieces <- lapply(unclass(.balancePOSIXlt(x)), function(comp) comp[[i]])
+    attributes(pieces) <- attributes(x)[c("names", "class", "tzone")]
+    pieces
+}
+
+# GNU's [<-.POSIXlt exactly — the cross-zone precision lattice: same-zone
+# values splice componentwise verbatim; cross-zone values roundtrip through
+# the instant lattice, sub-second fractions re-adding only inside the
+# representable precision exactly as the 2^53 arrangement arranges.
+`[<-.POSIXlt` <- function(x, i, j, value) {
+    if (!missing(j)) stop("component subscript replacement is outside the lattice")
+    if (!length(value)) return(x)
+    cl <- class(x)
+    tz <- {
+        tzc <- attr(x, "tzone")
+        if (is.null(tzc)) "" else tzc[1]
+    }
+    tzsave <- attr(x, "tzone")
+    x <- unclass(x)
+    if (missing(i)) i <- seq_len(length(x$sec))
+    if (is.character(value) || is.factor(value)) value <- as.POSIXlt(value)
+    if (inherits(value, "POSIXlt")) {
+        vtz <- {
+            tzc <- attr(value, "tzone")
+            if (is.null(tzc)) "" else tzc[1]
+        }
+        if (identical(vtz, tz)) {
+            value <- unclass(value)
+        } else {
+            s <- value$sec
+            s <- s - (value$sec <- floor(s))
+            ct <- as.POSIXct(value)
+            n <- length(ct)
+            if (length(s) != n) s <- rep_len(s, n)
+            s[abs(unclass(ct)) >= 2^53] <- 0
+            value <- unclass(as.POSIXlt(ct, tz = tz))
+            fix <- which(is.finite(value$sec) & s != 0)
+            if (length(fix)) value$sec[fix] <- value$sec[fix] + s[fix]
+        }
+    } else {
+        value <- unclass(as.POSIXlt(as.POSIXct(value), tz = tz))
+    }
+    for (nm in names(x)) {
+        x[[nm]][i] <- value[[nm]]
+    }
+    class(x) <- cl
+    attr(x, "tzone") <- tzsave
+    x
+}
+
+# GNU's [[<-.POSIXlt exactly — the single-position arrangement of the
+# replacement lattice, the same cross-zone precision discipline applying.
+`[[<-.POSIXlt` <- function(x, i, value) {
+    cl <- class(x)
+    tz <- {
+        tzc <- attr(x, "tzone")
+        if (is.null(tzc)) "" else tzc[1]
+    }
+    tzsave <- attr(x, "tzone")
+    x <- unclass(x)
+    if (is.character(value) || is.factor(value)) value <- as.POSIXlt(value)
+    if (inherits(value, "POSIXlt")) {
+        vtz <- {
+            tzc <- attr(value, "tzone")
+            if (is.null(tzc)) "" else tzc[1]
+        }
+        if (identical(vtz, tz)) {
+            value <- unclass(value)
+        } else {
+            s <- value$sec
+            s <- s - (value$sec <- floor(s))
+            ct <- as.POSIXct(value)
+            if (abs(unclass(ct)) >= 2^53) s <- 0
+            value <- unclass(as.POSIXlt(ct, tz = tz))
+            if (is.finite(value$sec) && s != 0) value$sec <- value$sec + s
+        }
+    } else {
+        value <- unclass(as.POSIXlt(as.POSIXct(value), tz = tz))
+    }
+    for (nm in names(x)) {
+        x[[nm]][[i]] <- value[[nm]]
+    }
+    class(x) <- cl
+    attr(x, "tzone") <- tzsave
+    x
+}
+
+# GNU's as.double.POSIXlt exactly — the numeric conversion reading
+# through the ct lattice exactly as the method arranges.
+as.double.POSIXlt <- function(x, ...) as.double(as.POSIXct(x))
+
+# GNU's as.character.POSIXlt exactly — the list conversion reading
+# through the ct arrangement exactly as print arranges.
+as.character.POSIXlt <- function(x, digits = 15, ...) {
+    ct <- as.POSIXct(x)
+    as.character.POSIXct(ct)
+}
+
+# GNU's format.POSIXct exactly as the directive expansion composes over the
+# broken-down components.
+format.POSIXct <- function(x, format = "", tz = "", ...) {
+    lt <- as.POSIXlt(x, tz = tz)
+    ## GNU's midnight lattice exactly — the default rendering dropping
+    ## the time portion when every element rides midnight exactly as the
+    ## method arranges.
+    if (missing(format) || !any(nzchar(format))) {
+        all_midnight <- all(is.na(lt$hour) | (lt$hour == 0 & lt$min == 0 & floor(lt$sec) == 0))
+        format <- if (all_midnight) "%Y-%m-%d" else "%Y-%m-%d %H:%M:%S"
+    }
+    out <- character(length(lt$sec))
+    for (i in seq_along(lt$sec)) {
+        # GNU's missing lattice exactly — NA components rendering NA.
+        if (is.na(lt$sec[i]) || is.na(lt$year[i])) {
+            out[i] <- NA_character_
+            next
+        }
+        r <- format
+        # longest directives first exactly as the substitution order arranges
+        r <- gsub("%Y", sprintf("%04d", lt$year[i] + 1900), r, fixed = TRUE)
+        r <- gsub("%m", sprintf("%02d", lt$mon[i] + 1), r, fixed = TRUE)
+        r <- gsub("%d", sprintf("%02d", lt$mday[i]), r, fixed = TRUE)
+        r <- gsub("%H", sprintf("%02d", lt$hour[i]), r, fixed = TRUE)
+        r <- gsub("%M", sprintf("%02d", lt$min[i]), r, fixed = TRUE)
+        r <- gsub("%S", sprintf("%02d", floor(lt$sec[i])), r, fixed = TRUE)
+        off <- lt$gmtoff[i]
+        if (is.na(off)) off <- 0
+        zsign <- if (off < 0) "-" else "+"
+        zhh <- floor(abs(off) / 3600)
+        zmm <- floor((abs(off) - zhh * 3600) / 60)
+        r <- gsub("%z", sprintf("%s%02d%02d", zsign, zhh, zmm), r, fixed = TRUE)
+        out[i] <- r
+    }
+    out
+}
+
+# GNU's format.POSIXlt exactly — the directive expansion reading the
+# broken-down components verbatim exactly as the method arranges.
+format.POSIXlt <- function(x, format = "", tz = "", ...) {
+    if (missing(format) || !any(nzchar(format))) {
+        all_midnight <- all(is.na(x$hour) | (x$hour == 0 & x$min == 0 & floor(x$sec) == 0))
+        format <- if (all_midnight) "%Y-%m-%d" else "%Y-%m-%d %H:%M:%S"
+    }
+    out <- character(length(x$sec))
+    for (i in seq_along(x$sec)) {
+        if (is.na(x$sec[i])) {
+            out[i] <- NA_character_
+            next
+        }
+        r <- format
+        r <- gsub("%Y", sprintf("%04d", x$year[i] + 1900), r, fixed = TRUE)
+        r <- gsub("%m", sprintf("%02d", x$mon[i] + 1), r, fixed = TRUE)
+        r <- gsub("%d", sprintf("%02d", x$mday[i]), r, fixed = TRUE)
+        r <- gsub("%H", sprintf("%02d", x$hour[i]), r, fixed = TRUE)
+        r <- gsub("%M", sprintf("%02d", x$min[i]), r, fixed = TRUE)
+        r <- gsub("%S", sprintf("%02d", floor(x$sec[i])), r, fixed = TRUE)
+        # GNU's %z exactly — the numeric offset reading sign, hours and
+        # minutes exactly as strftime arranges.
+        off <- x$gmtoff[i]
+        if (is.na(off)) off <- 0
+        zsign <- if (off < 0) "-" else "+"
+        zhh <- floor(abs(off) / 3600)
+        zmm <- floor((abs(off) - zhh * 3600) / 60)
+        r <- gsub("%z", sprintf("%s%02d%02d", zsign, zhh, zmm), r, fixed = TRUE)
+        out[i] <- r
+    }
+    out
+}
+

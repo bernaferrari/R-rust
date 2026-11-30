@@ -5,6 +5,7 @@ edition = "2024"
 license.workspace = true
 repository.workspace = true
 description = "The primitive registry: base, stats, and graphics builtins over the r-core substrate (staging crate of the rmath monolith split — domain separation into r-stats/r-graphics follows)"
+build = "build.rs"
 
 [lib]
 crate-type = ["rlib"]

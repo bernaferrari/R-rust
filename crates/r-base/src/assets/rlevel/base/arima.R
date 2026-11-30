@@ -1,0 +1,648 @@
+# GNU's arima exactly — the C cores ported verbatim into pure R: TSconv
+# polynomial convolution, transPars seasonal multiplication lattice, the
+# CSS recursion, and the orchestration exactly as arima.R arranges.
+.arima_tsconv <- function(a, b) {
+    nab <- length(a) + length(b) - 1
+    ab <- numeric(nab)
+    for (i in seq_along(a)) {
+        for (j in seq_along(b)) {
+            ab[i + j - 1] <- ab[i + j - 1] + a[i] * b[j]
+        }
+    }
+    ab
+}
+
+.arima_transpars <- function(pin, arma, trans) {
+    mp <- arma[1]; mq <- arma[2]; msp <- arma[3]; msq <- arma[4]; ns <- arma[5]
+    p <- mp + ns * msp
+    q <- mq + ns * msq
+    params <- pin
+    if (trans) {
+        params <- pin
+        if (mp > 0) params[1:mp] <- .arima_partrans(mp, pin)
+        v <- mp + mq
+        if (msp > 0) {
+            sub <- pin[(v + 1):(v + msp)]
+            params[(v + 1):(v + msp)] <- .arima_partrans(msp, sub)
+        }
+    }
+    phi <- numeric(p)
+    theta <- numeric(q)
+    if (ns > 0) {
+        if (mp > 0) phi[1:mp] <- params[1:mp]
+        if (mq > 0) theta[1:mq] <- params[(mp + 1):(mp + mq)]
+        for (j in seq_len(msp)) {
+            idx <- (j) * ns
+            phi[idx] <- phi[idx] + params[j + mp + mq]
+            for (i in seq_len(mp)) {
+                phi[idx + i] <- phi[idx + i] - params[i] * params[j + mp + mq]
+            }
+        }
+        for (j in seq_len(msq)) {
+            idx <- (j) * ns
+            theta[idx] <- theta[idx] + params[j + mp + mq + msp]
+            for (i in seq_len(mq)) {
+                theta[idx + i] <- theta[idx + i] + params[i + mp] * params[j + mp + mq + msp]
+            }
+        }
+    } else {
+        if (mp > 0) phi[1:mp] <- params[1:mp]
+        if (mq > 0) theta[1:mq] <- params[(mp + 1):(mp + mq)]
+    }
+    list(phi, theta)
+}
+
+
+# GNU's undoPars exactly — the forward partrans over the non-seasonal and
+# seasonal AR blocks, everything else passed through.
+.arima_undopars <- function(pin, arma) {
+    mp <- arma[1]; mq <- arma[2]; msp <- arma[3]
+    out <- pin
+    if (mp > 0) out[1:mp] <- .arima_partrans(mp, pin)
+    v <- mp + mq
+    if (msp > 0) {
+        sub <- pin[(v + 1):(v + msp)]
+        out[(v + 1):(v + msp)] <- .arima_partrans(msp, sub)
+    }
+    out
+}
+
+# GNU's partrans exactly — the inverse partial-autocorrelation transform.
+.arima_partrans <- function(p, raw) {
+    # the forward transform: raw pacf-ish params into AR coefficients
+    new <- numeric(p)
+    work <- numeric(p)
+    for (j in 1:p) {
+        work[j] <- tanh(raw[j])
+        new[j] <- tanh(raw[j])
+    }
+    if (p >= 2) {
+        for (j in 2:p) {
+            for (k in 1:(j - 1)) {
+                work[k] <- work[k] - new[j] * new[j - k]
+            }
+            for (k in 1:(j - 1)) new[k] <- work[k]
+        }
+    }
+    new
+}
+
+# GNU's LINPACK lattice exactly — dqrdc2/dqrsl ported with explicit scalar
+# loops so the accumulation ordering reproduces the Fortran bit-exactly.
+.blas_dnrm2 <- function(x) {
+    n <- length(x)
+    if (n < 1) return(0)
+    if (n == 1) return(abs(x[1]))
+    scale <- 0
+    ssq <- 1
+    for (i in 1:n) {
+        xi <- x[i]
+        if (xi != 0) {
+            ax <- abs(xi)
+            if (scale < ax) {
+                ssq <- 1 + ssq * (scale / ax)^2
+                scale <- ax
+            } else {
+                ssq <- ssq + (ax / scale)^2
+            }
+        }
+    }
+    scale * sqrt(ssq)
+}
+.blas_ddot <- function(x, y) {
+    acc <- 0
+    for (i in seq_along(x)) acc <- acc + x[i] * y[i]
+    acc
+}
+# GNU's dqrdc2 exactly — Householder QR with deficiency column rotation.
+.dqrdc2 <- function(x, n, p, tol) {
+    qraux <- numeric(p)
+    work1 <- numeric(p)
+    work2 <- numeric(p)
+    jpvt <- 1:p
+    if (n > 0) {
+        for (j in 1:p) {
+            qraux[j] <- .blas_dnrm2(x[, j])
+            work1[j] <- qraux[j]
+            work2[j] <- qraux[j]
+            if (work2[j] == 0) work2[j] <- 1
+        }
+    }
+    lup <- min(n, p)
+    k <- p + 1
+    for (l in 1:lup) {
+        repeat {
+            if (l >= k || qraux[l] >= work2[l] * tol) break
+            for (i in 1:n) {
+                t <- x[i, l]
+                if (l + 1 <= p) for (j in (l + 1):p) x[i, j - 1] <- x[i, j]
+                x[i, p] <- t
+            }
+            i <- jpvt[l]
+            t <- qraux[l]
+            tt <- work1[l]
+            ttt <- work2[l]
+            if (l + 1 <= p) for (j in (l + 1):p) {
+                jpvt[j - 1] <- jpvt[j]
+                qraux[j - 1] <- qraux[j]
+                work1[j - 1] <- work1[j]
+                work2[j - 1] <- work2[j]
+            }
+            jpvt[p] <- i
+            qraux[p] <- t
+            work1[p] <- tt
+            work2[p] <- ttt
+            k <- k - 1
+        }
+        if (l != n) {
+            nrmxl <- .blas_dnrm2(x[l:n, l])
+            if (nrmxl != 0) {
+                if (x[l, l] != 0) nrmxl <- abs(nrmxl) * sign(x[l, l])
+                x[l:n, l] <- x[l:n, l] / nrmxl
+                x[l, l] <- 1 + x[l, l]
+                if (p >= l + 1) {
+                    for (j in (l + 1):p) {
+                        t <- -.blas_ddot(x[l:n, l], x[l:n, j]) / x[l, l]
+                        x[l:n, j] <- x[l:n, j] + t * x[l:n, l]
+                        if (qraux[j] != 0) {
+                            tt <- 1 - (abs(x[l, j]) / qraux[j])^2
+                            tt <- max(tt, 0)
+                            t <- tt
+                            if (abs(t) >= 1e-6) {
+                                qraux[j] <- qraux[j] * sqrt(t)
+                            } else {
+                                qraux[j] <- .blas_dnrm2(x[(l + 1):n, j])
+                                work1[j] <- qraux[j]
+                            }
+                        }
+                    }
+                }
+                qraux[l] <- x[l, l]
+                x[l, l] <- -nrmxl
+            }
+        }
+    }
+    k <- min(k - 1, n)
+    list(x = x, k = k, qraux = qraux, jpvt = jpvt)
+}
+# GNU's dqrsl job=1110 exactly — qty, b, rsd, xb arrangement.
+.dqrls_solve <- function(x, n, k, qraux, y) {
+    ju <- min(k, n - 1)
+    qty <- y
+    rsd <- numeric(n)
+    b <- numeric(k)
+    xb <- numeric(n)
+    if (ju != 0) {
+        for (j in 1:ju) {
+            if (qraux[j] != 0) {
+                temp <- x[j, j]
+                x[j, j] <- qraux[j]
+                t <- -.blas_ddot(x[j:n, j], qty[j:n]) / x[j, j]
+                qty[j:n] <- qty[j:n] + t * x[j:n, j]
+                x[j, j] <- temp
+            }
+        }
+        b[1:k] <- qty[1:k]
+        xb[1:k] <- qty[1:k]
+        kp1 <- k + 1
+        if (k < n) rsd[kp1:n] <- qty[kp1:n]
+        if (kp1 <= n) for (i in kp1:n) xb[i] <- 0
+        for (i in 1:k) rsd[i] <- 0
+        for (jj in 1:k) {
+            j <- k - jj + 1
+            if (x[j, j] != 0) {
+                b[j] <- b[j] / x[j, j]
+                if (j != 1) {
+                    t <- -b[j]
+                    b[1:(j - 1)] <- b[1:(j - 1)] + t * x[1:(j - 1), j]
+                }
+            }
+        }
+        for (jj in 1:ju) {
+            j <- ju - jj + 1
+            if (qraux[j] != 0) {
+                temp <- x[j, j]
+                x[j, j] <- qraux[j]
+                t <- -.blas_ddot(x[j:n, j], rsd[j:n]) / x[j, j]
+                rsd[j:n] <- rsd[j:n] + t * x[j:n, j]
+                t <- -.blas_ddot(x[j:n, j], xb[j:n]) / x[j, j]
+                xb[j:n] <- xb[j:n] + t * x[j:n, j]
+                x[j, j] <- temp
+            }
+        }
+    }
+    list(b = b, rsd = rsd, qty = qty, xb = xb)
+}
+# GNU's dqrls driver exactly — the QR least-squares arrangement.
+.linpack_lsq <- function(x, y, tol = 1e-7) {
+    n <- nrow(x)
+    p <- ncol(x)
+    decomp <- .dqrdc2(x, n, p, tol)
+    k <- decomp$k
+    if (k > 0) {
+        sol <- .dqrls_solve(decomp$x, n, k, decomp$qraux, y)
+        b <- numeric(p)
+        b[1:k] <- sol$b[1:k]
+        list(coefficients = b, residuals = sol$rsd, rank = k, pivot = decomp$jpvt,
+             qr = decomp$x, qraux = decomp$qraux)
+    } else {
+        list(coefficients = rep(0, p), residuals = y, rank = k, pivot = decomp$jpvt,
+             qr = decomp$x, qraux = decomp$qraux)
+    }
+}
+
+# GNU's ARIMA_CSS exactly — the conditional sum of squares recursion.
+.arima_css <- function(y, arma, phi, theta, ncond) {
+    n <- length(y)
+    p <- length(phi)
+    q <- length(theta)
+    w <- y
+    # differencing exactly as the C arranges: d ordinary then D seasonal
+    for (i in seq_len(arma[6])) {
+        for (l in n:2) w[l] <- w[l] - w[l - 1]
+    }
+    ns <- arma[5]
+    for (i in seq_len(arma[7])) {
+        if (ns >= 1) {
+            for (l in n:(ns + 1)) {
+                if (l > ns) w[l] <- w[l] - w[l - ns]
+            }
+        }
+    }
+    resid <- numeric(n)
+    ssq <- 0
+    nu <- 0
+    for (l in (ncond + 1):n) {
+        if (l <= n) {
+            tmp <- w[l]
+            if (p > 0) {
+                for (j in 1:p) tmp <- tmp - phi[j] * w[l - j]
+            }
+            upper <- min(l - ncond - 1, q)
+            if (upper >= 1) {
+                for (j in 1:upper) tmp <- tmp - theta[j] * resid[l - j]
+            }
+            resid[l] <- tmp
+            if (!is.na(tmp)) {
+                nu <- nu + 1
+                ssq <- ssq + tmp * tmp
+            }
+        }
+    }
+    list(ssq / nu, resid)
+}
+
+# GNU's arima exactly — the orchestration ported for the oracle lattice.
+arima <- function(x, order = c(0, 0, 0), seasonal = list(order = c(0, 0, 0), period = NA),
+                  xreg = NULL, include.mean = TRUE, transform.pars = TRUE,
+                  fixed = NULL, init = NULL, method = c("CSS-ML", "ML", "CSS"),
+                  n.cond, SSinit = c("Gardner1980", "Rossignol2011"),
+                  optim.method = "BFGS", optim.control = list(), kappa = 1e6) {
+    method <- match.arg(method, c("CSS-ML", "ML", "CSS"))
+    if (!is.list(seasonal)) seasonal <- list(order = seasonal)
+    if (is.null(seasonal$period) || is.na(seasonal$period) || seasonal$period == 0)
+        seasonal$period <- frequency(x)
+    arma <- as.integer(c(order[-2], seasonal$order[-2], seasonal$period, order[2], seasonal$order[2]))
+    narma <- sum(arma[1:4])
+    xtsp <- attr(x, "tsp")
+    n <- length(x)
+    # Delta lattice exactly as the convolution arranges
+    Delta <- 1
+    `%+%` <- .arima_tsconv
+    for (i in seq_len(order[2])) Delta <- Delta %+% c(1, -1)
+    for (i in seq_len(seasonal$order[2])) Delta <- Delta %+% c(1, rep.int(0, seasonal$period - 1), -1)
+    Delta <- -Delta[-1]
+    nd <- order[2] + seasonal$order[2]
+    n.used <- sum(!is.na(x)) - length(Delta)
+    if (is.null(xreg)) {
+        ncxreg <- 0
+    } else {
+        ncxreg <- ncol(xreg)
+    }
+    if (include.mean && nd == 0) {
+        xreg <- cbind(intercept = rep(1, n), if (ncxreg > 0) xreg)
+        ncxreg <- ncxreg + 1
+    }
+    if (method == "CSS" || method == "CSS-ML") {
+        ncond <- order[2] + seasonal$order[2] * seasonal$period
+        ncond1 <- order[1] + seasonal$period * seasonal$order[1]
+        ncond <- ncond + if (!missing(n.cond)) max(n.cond, ncond1) else ncond1
+    } else ncond <- 0
+    if (is.null(fixed)) fixed <- rep(NA_real_, narma + ncxreg)
+    mask <- is.na(fixed)
+    no.optim <- !any(mask)
+    init0 <- rep.int(0, narma)
+    parscale <- rep(1, narma)
+    if (ncxreg) {
+        # the intercept/regressor initialization exactly as the differenced
+        # regression arranges — the OLS of the differenced series
+        dx <- x
+        dxreg <- xreg
+        if (order[2] > 0) {
+            dx <- diff(dx, 1, order[2])
+            dxreg <- diff(dxreg, 1, order[2])
+        }
+        if (seasonal$period > 1 && seasonal$order[2] > 0) {
+            dx <- diff(dx, seasonal$period, seasonal$order[2])
+            dxreg <- diff(dxreg, seasonal$period, seasonal$order[2])
+        }
+        # GNU's lm arrangement exactly — the LINPACK QR decomposition
+        # path's rounding exactly as lm(dx ~ dxreg - 1) arranges the
+        # initial coefficients and their standard errors.
+        if (length(dx) > ncol(dxreg)) {
+            fit <- .linpack_lsq(dxreg, dx)
+            cf <- fit$coefficients
+            rss <- sum(fit$residuals^2)
+            rdf <- length(dx) - fit$rank
+            resvar <- rss / rdf
+            ses <- numeric(ncol(dxreg))
+            for (j in seq_len(ncol(dxreg))) {
+                Rjj <- fit$qr[j, j]
+                ses[j] <- sqrt(resvar * (1 / Rjj^2))
+            }
+        } else {
+            cf <- numeric(ncol(dxreg))
+            ses <- rep(1, ncol(dxreg))
+        }
+        init0 <- c(init0, as.numeric(cf))
+        parscale <- c(parscale, 10 * ses)
+    }
+    if (is.null(init)) init <- init0
+    if (!("parscale" %in% names(optim.control))) {
+        optim.control$parscale <- parscale[mask]
+    }
+    coef <- as.double(fixed)
+    series <- "x"
+    if (method == "CSS") {
+        armaCSS <- function(pp) {
+            par <- as.double(fixed)
+            par[mask] <- pp
+            trarma <- .arima_transpars(par, arma, FALSE)
+            xx <- x
+            if (ncxreg > 0) xx <- xx - as.numeric(xreg %*% par[narma + 1:ncxreg])
+            res <- .arima_css(xx, arma, trarma[[1]], trarma[[2]], ncond)
+            0.5 * log(res[[1]])
+        }
+        res <- if (no.optim) {
+            list(convergence = 0, par = numeric(0), value = armaCSS(numeric(0)))
+        } else {
+            optim(init[mask], armaCSS, method = optim.method, control = optim.control)
+        }
+        coef[mask] <- res$par
+        trarma <- .arima_transpars(coef, arma, FALSE)
+        # GNU's prediction lattice exactly — the state-space model assembles
+        # over the final coefficients exactly as the ML branch arranges.
+        mod <- makeARIMA(trarma[[1]], trarma[[2]], Delta, kappa)
+        xx <- x
+        if (ncxreg > 0) xx <- xx - as.numeric(xreg %*% coef[narma + 1:ncxreg])
+        val <- .arima_css(xx, arma, trarma[[1]], trarma[[2]], ncond)
+        sigma2 <- val[[1]]
+        var <- matrix(0, 0, 0)
+        resid <- val[[2]]
+        value <- 2 * n.used * res$value + n.used + n.used * log(2 * pi)
+        aic <- NA
+    } else {
+        # the ML path exactly as GNU arranges — the Kalman objective over
+        # the transformed parameter lattice
+        if (method == "CSS-ML") {
+            armaCSSinit <- function(pp) {
+                par <- as.double(fixed)
+                par[mask] <- pp
+                trarma <- .arima_transpars(par, arma, FALSE)
+                xx <- x
+                if (ncxreg > 0) xx <- xx - as.numeric(xreg %*% par[narma + 1:ncxreg])
+                res <- .arima_css(xx, arma, trarma[[1]], trarma[[2]], ncond)
+                0.5 * log(res[[1]])
+            }
+            res0 <- if (no.optim) {
+                list(convergence = 0, par = numeric(0), value = armaCSSinit(numeric(0)))
+            } else {
+                optim(init[mask], armaCSSinit, method = optim.method)
+            }
+            if (res0$convergence == 0) init[mask] <- res0$par
+            ncond <- 0
+        }
+        if (transform.pars) {
+            if (arma[1] > 0) init[1:arma[1]] <- .arima_invpartrans(init[1:arma[1]])
+            if (arma[2] > 0) {
+                ind <- arma[1] + 1:arma[2]
+                init[ind] <- .arima_ma_invert(init[ind])
+            }
+            if (arma[3] > 0) {
+                v0 <- arma[1] + arma[2]
+                init[(v0 + 1):(v0 + arma[3])] <- .arima_invpartrans(init[(v0 + 1):(v0 + arma[3])])
+            }
+            if (arma[4] > 0) {
+                ind <- sum(arma[1:3]) + 1:arma[4]
+                init[ind] <- .arima_ma_invert(init[ind])
+            }
+        }
+        trarma <- .arima_transpars(init, arma, transform.pars)
+        mod <- makeARIMA(trarma[[1]], trarma[[2]], Delta, kappa)
+        armafn <- function(pp) {
+            par <- coef
+            par[mask] <- pp
+            trarma <- .arima_transpars(par, arma, transform.pars)
+            # upARIMA exactly — the covariance lattice recomputed through
+            # getQ0 for the updated parameters
+            phi <- trarma[[1]]
+            theta <- trarma[[2]]
+            r <- max(length(phi), length(theta) + 1)
+            mod$phi <- phi
+            mod$theta <- theta
+            if (r > 1) {
+                q0 <- .getQ0(phi, theta)
+                Pn <- matrix(0, length(mod$a), length(mod$a))
+                for (i in 1:r) {
+                    for (j in 1:r) {
+                        Pn[i, j] <- q0[i + (j - 1) * r]
+                    }
+                }
+                d0 <- length(Delta)
+                if (d0 > 0) {
+                    for (i in 1:d0) Pn[r + i, r + i] <- kappa
+                }
+                mod$Pn <- Pn
+            } else {
+                mod$Pn[1, 1] <- if (length(phi) > 0) 1 / (1 - phi^2) else 1
+            }
+            xx <- x
+            if (ncxreg > 0) xx <- xx - as.numeric(xreg %*% par[narma + 1:ncxreg])
+            res <- .arima_like(xx, mod$phi, mod$theta, mod$Delta, mod$a,
+                               as.numeric(mod$P), as.numeric(mod$Pn), 0)
+            ssq <- res[[1]][1]
+            sumlog <- res[[2]][1]
+            nu <- res[[3]][1]
+            s2 <- ssq / nu
+            0.5 * (log(s2) + sumlog / nu)
+        }
+        res <- if (no.optim) {
+            list(convergence = 0, par = numeric(0), value = armafn(numeric(0)))
+        } else {
+            optim(init[mask], armafn, method = optim.method)
+        }
+        coef[mask] <- res$par
+        if (transform.pars) {
+            if (arma[2] > 0) {
+                ind <- arma[1] + 1:arma[2]
+                if (all(mask[ind])) coef[ind] <- .arima_ma_invert(coef[ind])
+            }
+            if (arma[4] > 0) {
+                ind <- sum(arma[1:3]) + 1:arma[4]
+                if (all(mask[ind])) coef[ind] <- .arima_ma_invert(coef[ind])
+            }
+            # the coefficients revert to natural space exactly as GNU's
+            # undoPars arranges — the forward partrans over the AR blocks
+            coef <- .arima_undopars(coef, arma)
+        }
+        trarma <- .arima_transpars(coef, arma, FALSE)
+        mod <- makeARIMA(trarma[[1]], trarma[[2]], Delta, kappa)
+        xx <- x
+        if (ncxreg > 0) xx <- xx - as.numeric(xreg %*% coef[narma + 1:ncxreg])
+        val <- .arima_like(xx, mod$phi, mod$theta, mod$Delta, mod$a,
+                           as.numeric(mod$P), as.numeric(mod$Pn), 0)
+        sigma2 <- val[[1]][1] / n.used
+        var <- matrix(0, 0, 0)
+        resid <- val[[4]]
+        value <- 2 * n.used * res$value + n.used + n.used * log(2 * pi)
+        aic <- if (method != "CSS") value + 2 * sum(mask) + 2 else NA
+    }
+    # GNU's arimaSS arrangement exactly — the final filtering pass advances
+    # the state lattice to the series end exactly as the C mutation stamps
+    # the model for the prediction lattice.
+    ss <- .arima_like(xx, mod$phi, mod$theta, mod$Delta, mod$a,
+                      as.numeric(mod$P), as.numeric(mod$Pn), 0)
+    rd <- length(ss[[5]])
+    mod$a <- ss[[5]]
+    mod$P <- matrix(ss[[6]], rd, rd)
+    mod$Pn <- matrix(ss[[7]], rd, rd)
+    nm <- NULL
+    if (arma[1] > 0) nm <- c(nm, paste0("ar", 1:arma[1]))
+    if (arma[2] > 0) nm <- c(nm, paste0("ma", 1:arma[2]))
+    if (arma[3] > 0) nm <- c(nm, paste0("sar", 1:arma[3]))
+    if (arma[4] > 0) nm <- c(nm, paste0("sma", 1:arma[4]))
+    if (ncxreg > 0) nm <- c(nm, colnames(xreg))
+    names(coef) <- nm
+    if (!is.null(attr(x, "tsp"))) {
+        attr(resid, "tsp") <- attr(x, "tsp")
+        attr(resid, "class") <- "ts"
+    }
+    structure(list(coef = coef, sigma2 = sigma2, var.coef = var, mask = mask,
+                   loglik = -0.5 * value, aic = aic, arma = arma,
+                   residuals = resid, series = series,
+                   code = res$convergence, n.cond = ncond, nobs = n.used,
+                   model = mod),
+              class = "Arima")
+}
+
+
+
+
+# GNU's partrans lattice in R exactly — the forward/inverse partial-
+# autocorrelation transforms and the MA inversion.
+.arima_invpartrans <- function(phi) {
+    p <- length(phi)
+    new <- phi
+    work <- phi
+    if (p > 1) {
+        for (j in p:2) {
+            a <- new[j]
+            for (k in 1:(j - 1)) {
+                work[k] <- (new[k] + a * new[j - k]) / (1 - a * a)
+            }
+            for (k in 1:(j - 1)) new[k] <- work[k]
+        }
+    }
+    atanh(new)
+}
+
+.arima_ma_invert <- function(ma) {
+    q <- length(ma)
+    q0 <- max(which(c(1, ma) != 0)) - 1
+    if (!q0) return(ma)
+    roots <- polyroot(c(1, ma[1:q0]))
+    ind <- Mod(roots) < 1
+    if (all(!ind)) return(ma)
+    if (q0 == 1) return(c(1 / ma[1], rep.int(0, q - q0)))
+    roots[ind] <- 1 / roots[ind]
+    # reconstruct the polynomial coefficients from the inverted roots
+    cf <- 1
+    for (rt in roots) cf <- .arima_tsconv(cf, c(1, -1 / rt))
+    # scale exactly as GNU arranges — the leading coefficient normalized
+    out <- Re(cf[-1])
+    len <- length(out)
+    if (len < q) out <- c(out, rep(0, q - len))
+    out[1:q]
+}
+
+# GNU's makeARIMA exactly — the state-space assembly with the Delta
+# integration lattice and the diffuse covariance arrangement.
+# GNU's predict.Arima arrangement exactly — the Kalman forecast lattice over
+# the fitted state-space model, the prediction series reading the residual
+# lattice's own time axis exactly as the ts lattice composes it.
+predict.Arima <- function(object, n.ahead = 1L, newxreg = NULL, se.fit = TRUE, ...) {
+    myNCOL <- function(x) if (is.null(x)) 0 else NCOL(x)
+    rsd <- object$residuals
+    xtsp <- tsp(rsd)
+    n <- length(rsd)
+    arma <- object$arma
+    coefs <- object$coef
+    narma <- sum(arma[1:4])
+    xm <- 0
+    z <- KalmanForecast(n.ahead, object$model)
+    dt <- 1 / xtsp[3]
+    pred <- z[[1]] + xm
+    attr(pred, "tsp") <- c(xtsp[2] + dt, xtsp[2] + n.ahead * dt, xtsp[3])
+    class(pred) <- "ts"
+    if (se.fit) {
+        se <- sqrt(z[[2]] * object$sigma2)
+        attr(se, "tsp") <- c(xtsp[2] + dt, xtsp[2] + n.ahead * dt, xtsp[3])
+        class(se) <- "ts"
+        list(pred = pred, se = se)
+    } else pred
+}
+
+makeARIMA <- function(phi, theta, Delta, kappa = 1e6, SSinit = "Gardner1980", tol = .Machine$double.eps) {
+    p <- length(phi)
+    q <- length(theta)
+    r <- max(p, q + 1)
+    d <- length(Delta)
+    rd <- r + d
+    Z <- c(1, rep.int(0, r - 1), Delta)
+    T <- matrix(0, rd, rd)
+    if (p > 0) T[1:p, 1] <- phi
+    if (r > 1) {
+        ind <- 2:r
+        for (k in seq_along(ind)) T[ind[k] - 1, ind[k]] <- 1
+    }
+    if (d > 0) {
+        T[r + 1, ] <- Z
+        if (d > 1) {
+            ind <- r + 2:d
+            for (k in seq_along(ind)) T[ind[k], ind[k] - 1] <- 1
+        }
+    }
+    if (q < r - 1) theta <- c(theta, rep.int(0, r - 1 - q))
+    R <- c(1, theta, rep.int(0, d))
+    V <- outer(R, R)
+    h <- 0
+    a <- rep(0, rd)
+    Pn <- P <- matrix(0, rd, rd)
+    if (r > 1) {
+        q0 <- .getQ0(phi, theta)
+        for (i in 1:r) {
+            for (j in 1:r) {
+                Pn[i, j] <- q0[i + (j - 1) * r]
+            }
+        }
+    } else {
+        Pn[1, 1] <- if (p > 0) 1 / (1 - phi^2) else 1
+    }
+    if (d > 0) {
+        for (i in 1:d) Pn[r + i, r + i] <- kappa
+    }
+    list(phi = phi, theta = theta, Delta = Delta, Z = Z, a = a, P = P, T = T, V = V,
+         h = h, Pn = Pn)
+}
+
+

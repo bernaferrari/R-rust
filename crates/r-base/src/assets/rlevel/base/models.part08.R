@@ -1,0 +1,1 @@
+df.residual <- function(object, ...) UseMethod("df.residual")
