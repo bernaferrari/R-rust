@@ -138,7 +138,7 @@ fn altrep_provider_edges_are_traced() {
 
     let mut heap = Heap::new();
     let backing = heap.alloc(RObject::Real(vec![1.0, 2.0]));
-    let altrep = heap.alloc(RObject::Altrep(Box::new(LazySeq { backing })));
+    let altrep = heap.alloc(RObject::Altrep(std::rc::Rc::new(LazySeq { backing })));
     let (stack, table) = empty_fixture();
     collect(
         &mut heap,

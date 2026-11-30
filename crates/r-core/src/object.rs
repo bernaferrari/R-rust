@@ -23,10 +23,9 @@ pub struct RComplex {
 }
 
 impl Clone for RObject {
-    /// Object duplication for copy-on-write attribute discipline. Altrep
-    /// providers are trait objects that cannot duplicate; the migration
-    /// slice never produces them in this heap, so the panic is unreachable
-    /// in practice and documents the invariant at the boundary.
+    /// Object duplication for copy-on-write attribute discipline. Opaque
+    /// reference payloads share their underlying resource exactly as GNU's
+    /// object duplication does; vector payloads still duplicate by value.
     fn clone(&self) -> RObject {
         match self {
             RObject::Nil => RObject::Nil,
@@ -69,11 +68,24 @@ impl Clone for RObject {
             RObject::List(v) => RObject::List(v.clone()),
             RObject::Expression(v) => RObject::Expression(v.clone()),
             RObject::Bytecode(chunk) => RObject::Bytecode(chunk.clone()),
-            RObject::Altrep(_) => unreachable!("altrep objects cannot duplicate"),
+            // ALTREP providers are reference objects — the Rc shares the
+            // provider exactly as bytecode chunks share one compilation.
+            RObject::Altrep(provider) => RObject::Altrep(provider.clone()),
             // External payloads are reference objects — the Rc shares the
             // underlying resource exactly as GNU's connection duplication.
             RObject::External(cell) => RObject::External(cell.clone()),
-            _ => unreachable!("variant duplication arrives with its migration slice"),
+            RObject::WeakRef {
+                key,
+                value,
+                finalizer,
+                on_exit,
+            } => RObject::WeakRef {
+                key: *key,
+                value: *value,
+                finalizer: *finalizer,
+                on_exit: *on_exit,
+            },
+            RObject::S4Object => RObject::S4Object,
         }
     }
 }
@@ -272,7 +284,7 @@ pub enum RObject {
     List(Vec<ValueId>),
     Expression(Vec<ValueId>),
     Bytecode(Rc<BytecodeChunk>),
-    Altrep(Box<dyn AltrepProvider>),
+    Altrep(Rc<dyn AltrepProvider>),
     External(Rc<dyn Any>),
     WeakRef {
         key: ValueId,
@@ -374,6 +386,94 @@ impl Slot {
             flags: ObjectFlags::default(),
             attrib: ValueId::NIL,
             body,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::heap::Heap;
+    use crate::intern::SymbolInterner;
+    use crate::prim::copy_with_attrib;
+
+    fn copy_with_test_attr(
+        heap: &mut Heap,
+        interner: &mut SymbolInterner,
+        target: ValueId,
+    ) -> ValueId {
+        let attr_value = heap.alloc(RObject::Integer(vec![1]));
+        copy_with_attrib(heap, interner, target, "test", attr_value)
+            .expect("copying the object with an attribute must not panic or fail")
+    }
+
+    #[test]
+    fn copy_with_attrib_clones_s4_objects() {
+        let mut heap = Heap::new();
+        let mut interner = SymbolInterner::new();
+        let target = heap.alloc(RObject::S4Object);
+
+        let copy = copy_with_test_attr(&mut heap, &mut interner, target);
+
+        assert_ne!(copy, target);
+        assert!(matches!(heap.object(copy), Some(RObject::S4Object)));
+        assert_ne!(heap.get(copy).expect("copy slot").attrib, ValueId::NIL);
+    }
+
+    #[test]
+    fn copy_with_attrib_clones_weakref_fields() {
+        let mut heap = Heap::new();
+        let mut interner = SymbolInterner::new();
+        let key = heap.alloc(RObject::Integer(vec![1]));
+        let value = heap.alloc(RObject::Integer(vec![2]));
+        let finalizer = heap.alloc(RObject::Integer(vec![3]));
+        let target = heap.alloc(RObject::WeakRef {
+            key,
+            value,
+            finalizer,
+            on_exit: true,
+        });
+
+        let copy = copy_with_test_attr(&mut heap, &mut interner, target);
+
+        match heap.object(copy) {
+            Some(RObject::WeakRef {
+                key: copied_key,
+                value: copied_value,
+                finalizer: copied_finalizer,
+                on_exit,
+            }) => {
+                assert_eq!(*copied_key, key);
+                assert_eq!(*copied_value, value);
+                assert_eq!(*copied_finalizer, finalizer);
+                assert!(*on_exit);
+            }
+            other => panic!("expected weakref copy, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn copy_with_attrib_shares_altrep_provider() {
+        #[derive(Debug)]
+        struct EmptyProvider;
+        impl AltrepProvider for EmptyProvider {
+            fn len(&self) -> usize {
+                0
+            }
+        }
+
+        let mut heap = Heap::new();
+        let mut interner = SymbolInterner::new();
+        let provider: Rc<dyn AltrepProvider> = Rc::new(EmptyProvider);
+        let target = heap.alloc(RObject::Altrep(provider.clone()));
+
+        let copy = copy_with_test_attr(&mut heap, &mut interner, target);
+
+        match heap.object(copy) {
+            Some(RObject::Altrep(copied)) => {
+                assert!(Rc::ptr_eq(copied, &provider));
+            }
+            other => panic!("expected altrep copy, got {other:?}"),
         }
     }
 }
