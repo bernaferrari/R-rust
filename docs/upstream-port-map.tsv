@@ -44,7 +44,7 @@ crates/r-base/src/primitives.rs	r-source/src/main/complex.c	complex arithmetic h
 crates/r-base/src/primitives.rs	r-source/src/main/objects.c	UseMethod, NextMethod	rust-shaped	S3 dispatch semantics with session-owned method lookup.
 crates/r-core/src/eval.rs	r-source/src/main/context.c	RCNTXT, findcontext	rust-shaped	Control-flow state is explicit evaluator data rather than process-global state.
 crates/r-core/src/object.rs	r-source/src/include/Rinternals.h	INTEGER_ELT, REAL_ELT, SET_*_ELT	rust-shaped	Checked exact-type accessors replace raw vector-buffer reinterpretation.
-crates/r-core/src/heap.rs	r-source/src/main/memory.c	allocVector, duplicate, PROTECT	rust-shaped	Arena/session ownership replaces process-global heap where possible.
+crates/r-core/src/heap/mod.rs	r-source/src/main/memory.c	allocVector, duplicate, PROTECT	rust-shaped	Arena/session ownership replaces process-global heap where possible.
 crates/r-base/src/session.rs	r-source/src/main/memory.c	R_InitMemory, Rf_initEmbeddedR	rust-shaped	Session bootstrap owns interpreter state and enables multiple independent instances.
 crates/r-core/src/roots.rs	r-source/src/main/memory.c	PROTECT, UNPROTECT, R_PreserveObject	rust-shaped	Root tables and scoped root frames are owned by the heap/session rather than a process-global protection stack.
 crates/r-core/src/gc.rs	r-source/src/main/memory.c	R_gc_internal	known-gap	Generational mark-and-sweep traces typed heap objects directly; exact GNU collector behavior is not a compatibility contract.

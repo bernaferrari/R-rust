@@ -5,6 +5,14 @@ use crate::id::ValueId;
 use crate::intern::SymbolInterner;
 use crate::object::{RObject, Slot};
 
+mod alloc;
+mod intrinsic;
+mod pressure;
+mod roots;
+
+pub use alloc::payload_estimate;
+pub use roots::OpaquePrimitiveGuard;
+
 /// The evaluation context frame exactly as GNU's RCNTXT data — the
 /// heap-owned call-stack record eval pushes per closure invocation.
 #[derive(Clone, Copy, Debug)]
@@ -61,23 +69,6 @@ pub type PrimitiveDispatcher =
 /// S4 class registry shape — name → (ordered slots with types, contains
 /// parent) exactly as GNU's class table.
 pub type S4ClassTable = std::collections::HashMap<String, (Vec<(String, String)>, Option<String>, Option<crate::id::ValueId>)>;
-
-/// RAII guard for one opaque primitive activation — while it is alive the
-/// loop-safepoint collector vetoes every mid-evaluation round because the
-/// activation's Rust-local temporaries are invisible to the tracer. The
-/// count decrements exactly once when the guard drops, however evaluation
-/// exits the primitive.
-#[must_use = "the veto lasts exactly as long as the guard is held"]
-pub struct OpaquePrimitiveGuard {
-    depth: std::rc::Rc<std::cell::Cell<usize>>,
-}
-
-impl Drop for OpaquePrimitiveGuard {
-    fn drop(&mut self) {
-        debug_assert!(self.depth.get() > 0, "opaque primitive depth underflow");
-        self.depth.set(self.depth.get().saturating_sub(1));
-    }
-}
 
 #[derive(Debug, Default)]
 pub struct Heap {
@@ -222,6 +213,10 @@ pub struct Heap {
     pub sink_file: Option<std::fs::File>,
     /// Sink depth counter backing sink.number().
     pub sink_depth: i32,
+    /// GNU's integer-indexed user-connection table. Entries hold the
+    /// connection-identity external object; indexes 0 through 2 are the
+    /// standard terminal connections and never appear here.
+    pub connection_table: Vec<Option<crate::id::ValueId>>,
     /// The session's global environment identity — serialization
     /// maps it to the T_GLOBALENV pseudo-reference exactly as GNU
     /// writes globalenv, since the environment graph itself never
@@ -393,53 +388,6 @@ impl Heap {
         self.output.push_str(text);
     }
 
-    pub fn alloc(&mut self, body: RObject) -> ValueId {
-        self.allocations_since_gc += 1;
-        self.payload_bytes += payload_estimate(&body);
-        self.peak_payload_bytes = self.peak_payload_bytes.max(self.payload_bytes);
-        // Admission accounting — the cap crossing sticks because the
-        // allocation genuinely happened over budget; boundary collection
-        // can reclaim the object afterward without erasing that fact.
-        if let Some(cap) = self.memory_cap_bytes
-            && self.payload_bytes > cap {
-                self.memory_cap_tripped = true;
-            }
-        if let Some(cap) = self.node_cap
-            && self.live_count + 1 > cap {
-                self.node_cap_tripped = true;
-            }
-        match self.free_head {
-            Some(free_index) => {
-                let slot_entry = &mut self.slots[free_index as usize];
-                let (generation, next_free) = match slot_entry {
-                    SlotState::Free {
-                        generation,
-                        next_free,
-                    } => (*generation, *next_free),
-                    SlotState::Occupied(_) => unreachable!("free list points at occupied slot"),
-                };
-                // Reuse with a bumped generation so prior handles to this
-                // slot are invalidated.
-                let generation = generation.wrapping_add(1).max(1);
-                *slot_entry = SlotState::Occupied(Slot::new(generation, body));
-                self.free_head = next_free;
-                self.live_count += 1;
-                self.peak_live_count = self.peak_live_count.max(self.live_count);
-                ValueId::new(free_index, generation)
-            }
-            None => {
-                debug_assert!(self.slots.len() < u32::MAX as usize);
-                let slot_index = self.slots.len() as u32;
-                let generation = 1;
-                self.slots
-                    .push(SlotState::Occupied(Slot::new(generation, body)));
-                self.live_count += 1;
-                self.peak_live_count = self.peak_live_count.max(self.live_count);
-                ValueId::new(slot_index, generation)
-            }
-        }
-    }
-
     /// Generation-checked immutable access. Returns `None` for stale or
     /// sentinel handles.
     pub fn get(&self, id: ValueId) -> Option<&Slot> {
@@ -469,196 +417,10 @@ impl Heap {
         self.get_mut(id).map(|slot| &mut slot.body)
     }
 
-    /// True when the handle currently addresses a live object.
-    /// Live object count for stats reporting exactly as gc() surfaces.
-    pub fn live_object_count(&self) -> usize {
-        self.live_count
-    }
-
     pub fn is_live(&self, id: ValueId) -> bool {
         if id.is_sentinel() {
             return true;
         }
         self.get(id).is_some()
-    }
-
-    pub fn live_count(&self) -> usize {
-        self.live_count
-    }
-
-    /// High-water mark of simultaneously live slots since the last reset.
-    pub fn peak_live_count(&self) -> usize {
-        self.peak_live_count
-    }
-
-    /// Restart the occupancy high-water measurement at the current live
-    /// count — probe harnesses prime the session, reset, then measure one
-    /// evaluation without bootstrap occupancy drowning the signal.
-    pub fn reset_peak_live_count(&mut self) {
-        self.peak_live_count = self.live_count;
-    }
-
-    /// Sweep-side accounting — a freed object's payload leaves the
-    /// occupancy measure exactly as its allocation entered it.
-    pub fn dec_payload(&mut self, bytes: usize) {
-        self.payload_bytes = self.payload_bytes.saturating_sub(bytes);
-    }
-
-    pub fn payload_bytes(&self) -> usize {
-        self.payload_bytes
-    }
-
-    /// High-water mark of live payload bytes since the last reset.
-    pub fn peak_payload_bytes(&self) -> usize {
-        self.peak_payload_bytes
-    }
-
-    /// Restart the payload high-water measurement at the current live
-    /// payload — the byte analogue of [`Heap::reset_peak_live_count`].
-    pub fn reset_peak_payload_bytes(&mut self) {
-        self.peak_payload_bytes = self.payload_bytes;
-    }
-
-    /// Append every heap-owned runtime edge the mark phase must preserve
-    /// while evaluation is in flight. Statement-boundary collection sees
-    /// most of these stacks empty; mid-evaluation collection is precisely
-    /// when context frames, condition handlers, restart objects, in-flight
-    /// primitive calls, and option values become structurally reachable
-    /// only through the heap's runtime state rather than the workspace.
-    pub(crate) fn extend_intrinsic_roots(&self, out: &mut Vec<ValueId>) {
-        for context in &self.contexts {
-            out.push(context.frame);
-            out.push(context.call);
-            out.push(context.closure);
-            out.push(context.callenv);
-            out.push(context.supplied);
-        }
-        for (frame, handlers) in &self.exit_handlers {
-            out.push(*frame);
-            out.extend(handlers.iter().copied());
-        }
-        out.extend(self.s3_dispatch.iter().map(|(_, object, _)| *object));
-        out.extend(self.s4_classes.values().filter_map(|(_, _, validity)| *validity));
-        out.extend(self.debugged.iter().copied());
-        if let Some(id) = self.global_env_id {
-            out.push(id);
-        }
-        if let Some(id) = self.base_env_id {
-            out.push(id);
-        }
-        out.extend(self.package_registry.values().copied());
-        out.push(self.error_call);
-        out.push(self.primitive_call);
-        out.push(self.warning_call_override);
-        for entry in &self.restart_stack {
-            out.push(entry.handler);
-            out.push(entry.object);
-        }
-        out.extend(self.calling_handlers.iter().map(|entry| entry.handler));
-        out.extend(self.exiting_warning_handlers.iter().map(|(_, handler, _)| *handler));
-        out.extend(self.options.iter().map(|(_, value)| *value));
-        if let Some(id) = self.options_width_fallback {
-            out.push(id);
-        }
-    }
-
-    /// Whether allocation pressure suggests a collection. The collector
-    /// itself decides; this is the cheap admission probe. Two independent
-    /// measures trip it: object churn (the count backstop, which catches
-    /// small-object allocation storms the payload measure underweights)
-    /// and live payload bytes (the memory measure, which catches exactly
-    /// the wide-vector loop garbage mid-evaluation collection exists for).
-    pub fn gc_pressure(&self) -> bool {
-        self.allocations_since_gc >= self.next_gc_threshold
-            || self.payload_bytes >= self.next_gc_byte_threshold
-    }
-
-    /// Enter a primitive activation whose Rust-local temporaries are not
-    /// individually visible to the evaluator's root frames. The returned
-    /// RAII guard owns the exit: dropping it on any path — normal return,
-    /// signal propagation, or panic unwinding — restores the depth, so the
-    /// veto can never leak open and silently disable loop collection for
-    /// the rest of the session.
-    pub fn enter_opaque_primitive(&mut self) -> OpaquePrimitiveGuard {
-        self.opaque_primitive_depth.set(self.opaque_primitive_depth.get() + 1);
-        OpaquePrimitiveGuard {
-            depth: std::rc::Rc::clone(&self.opaque_primitive_depth),
-        }
-    }
-
-    /// True while any opaque primitive activation is on the Rust stack.
-    pub fn opaque_primitive_active(&self) -> bool {
-        self.opaque_primitive_depth.get() > 0
-    }
-
-    pub fn note_collection(&mut self, surviving: usize) {
-        self.allocations_since_gc = 0;
-        self.collection_count += 1;
-        // Grow the threshold geometrically relative to the surviving set so
-        // collection frequency stays proportional to live data. The byte
-        // threshold keys off the surviving payload measured after the sweep
-        // — collection is due when occupancy doubles again, the classic
-        // heap-size-proportional trigger, with the floor keeping tiny heaps
-        // from collecting every few allocations.
-        self.next_gc_threshold = (surviving.max(256) * 2).max(1024);
-        self.next_gc_byte_threshold = self
-            .payload_bytes
-            .saturating_mul(2)
-            .max(256 * 1024);
-    }
-
-    pub fn collection_count(&self) -> usize {
-        self.collection_count
-    }
-
-    pub fn note_mid_eval_collection(&mut self) {
-        self.mid_eval_collection_count += 1;
-    }
-
-    pub fn mid_eval_collection_count(&self) -> usize {
-        self.mid_eval_collection_count
-    }
-
-    pub fn allocations_since_gc(&self) -> usize {
-        self.allocations_since_gc
-    }
-
-    pub fn dec_live(&mut self) {
-        self.live_count = self.live_count.saturating_sub(1);
-    }
-}
-
-pub fn payload_estimate(body: &RObject) -> usize {
-    match body {
-        RObject::Logical(v) | RObject::Integer(v) => v.len() * 4,
-        RObject::Real(v) => v.len() * 8,
-        RObject::Complex(v) => v.len() * 16,
-        RObject::Raw(v) => v.len(),
-        RObject::String(v) => v.len() * 8,
-        RObject::List(v) | RObject::Expression(v) => v.len() * 8,
-        _ => 0,
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn alloc_get_roundtrip() {
-        let mut heap = Heap::new();
-        let id = heap.alloc(RObject::Real(vec![1.0, 2.0, 3.0]));
-        assert!(heap.is_live(id));
-        match heap.object(id) {
-            Some(RObject::Real(v)) => assert_eq!(v, &[1.0, 2.0, 3.0]),
-            other => panic!("unexpected {other:?}"),
-        }
-    }
-
-    #[test]
-    fn sentinel_handles_are_not_heap_objects() {
-        let heap = Heap::new();
-        assert!(heap.object(ValueId::NIL).is_none());
-        assert!(heap.is_live(ValueId::NIL));
     }
 }
