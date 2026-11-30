@@ -110,7 +110,7 @@ fn conformance_sweep_cross_world() {
                     .push(name.clone());
             }
         }
-        if case_counter % 100 == 0 {
+        if case_counter.is_multiple_of(100) {
             println!(
                 "tally@{case_counter}: pass={pass} mismatch={output_mismatch} fails={}",
                 failure_reasons.values().map(|v| v.len()).sum::<usize>()

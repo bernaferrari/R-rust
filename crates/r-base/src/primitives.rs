@@ -710,17 +710,17 @@ fn call_primitive_cold(
             }
             let na = r_core::object::NA_INTEGER;
             let result = if id.0 == ANY {
-                if values.iter().any(|v| *v == 1) {
+                if values.contains(&1) {
                     1
-                } else if values.iter().any(|v| *v == na) {
+                } else if values.contains(&na) {
                     na
                 } else {
                     0
                 }
             } else {
-                if values.iter().any(|v| *v == 0) {
+                if values.contains(&0) {
                     0
-                } else if values.iter().any(|v| *v == na) {
+                } else if values.contains(&na) {
                     na
                 } else {
                     1
@@ -862,8 +862,8 @@ fn call_primitive_cold(
                                     })
                                     .unwrap_or(7);
                                 let vals = vals.clone();
-                                for i in 0..length {
-                                    pieces.push(r_core::print::format_cat_real_d(vals[i], digits));
+                                for v in vals.iter().take(length) {
+                                    pieces.push(r_core::print::format_cat_real_d(*v, digits));
                                 }
                             }
                             RObject::Integer(_) | RObject::Logical(_) | RObject::String(_) | RObject::Complex(_) | RObject::Raw(_) => {
@@ -1034,12 +1034,11 @@ fn call_primitive_cold(
                 let evaluated = eval(heap, interner, car, caller_env)?;
                 let v = force_if_promise(heap, interner, evaluated)?;
                 let mut ok = 0i32;
-                if let (Some(n), Some(val)) = (name, string_operand(heap, interner, v)) {
-                    if !n.is_empty() && !n.contains('=') {
+                if let (Some(n), Some(val)) = (name, string_operand(heap, interner, v))
+                    && !n.is_empty() && !n.contains('=') {
                         heap.env_vars.insert(n, Some(val));
                         ok = 1;
                     }
-                }
                 results.push(ok);
                 if cdr == ValueId::NIL {
                     break;
@@ -2518,11 +2517,10 @@ fn call_primitive_cold(
                 // rounding family preserves the input's attributes —
                 // structure(z, foo) rounding with foo intact.
                 let attrib = heap.get(operands[0]).map(|slot| slot.attrib).unwrap_or(ValueId::NIL);
-                if attrib != ValueId::NIL {
-                    if let Some(slot) = heap.get_mut(result) {
+                if attrib != ValueId::NIL
+                    && let Some(slot) = heap.get_mut(result) {
                         slot.attrib = attrib;
                     }
-                }
                 return Ok(result);
             }
             let values = reals_of_value(heap, operands[0]).map_err(RSignal::from)?;
@@ -2549,11 +2547,10 @@ fn call_primitive_cold(
             // GNU's attribute discipline exactly as the complex path —
             // the rounding family preserves input attributes.
             let attrib = heap.get(operands[0]).map(|slot| slot.attrib).unwrap_or(ValueId::NIL);
-            if attrib != ValueId::NIL {
-                if let Some(slot) = heap.get_mut(result) {
+            if attrib != ValueId::NIL
+                && let Some(slot) = heap.get_mut(result) {
                     slot.attrib = attrib;
                 }
-            }
             Ok(result)
         }
         ANYNA => {
@@ -2605,12 +2602,11 @@ fn call_primitive_cold(
                                 name.len() < f.len() && f.starts_with(name.as_str())
                             }
                         });
-                        if let Some(fi) = hit {
-                            if slots[fi].is_none() {
+                        if let Some(fi) = hit
+                            && slots[fi].is_none() {
                                 slots[fi] = Some(i);
                                 used[i] = true;
                             }
-                        }
                     }
                 }
             }
@@ -2640,11 +2636,10 @@ fn call_primitive_cold(
             // an empty matched argument reports its 1-based call position
             // exactly as the forcing order arranges.
             for (fi, slot) in slots.iter().enumerate() {
-                if let Some(pi) = slot {
-                    if parts[*pi].1 == ValueId::MISSING {
+                if let Some(pi) = slot
+                    && parts[*pi].1 == ValueId::MISSING {
                         return Err(EvalError::Condition(format!("argument {} is empty", pi + 1)).into());
                     }
-                }
                 let _ = fi;
             }
             let x_expr = parts[slots[0].unwrap()].1;
@@ -3568,8 +3563,7 @@ fn call_primitive_cold(
             // internal contract arranges — .Internal passes them
             // positionally, direct calls may tag them.
             let mut cursor = args;
-            let mut position = 0usize;
-            for _ in 0..1000 {
+            for position in 0..1000 {
                 if cursor == ValueId::NIL {
                     break;
                 }
@@ -3585,7 +3579,7 @@ fn call_primitive_cold(
                     "k" => Some(2usize),
                     "upper.tri" => Some(3),
                     "transpose" => Some(4),
-                    _ if tname.is_empty() && position >= 2 && position <= 4 => Some(position),
+                    _ if tname.is_empty() && (2..=4).contains(&position) => Some(position),
                     _ => None,
                 };
                 if let Some(s) = slot {
@@ -3596,7 +3590,6 @@ fn call_primitive_cold(
                         _ => transpose = logical_scalar(heap, v),
                     }
                 }
-                position += 1;
                 cursor = next;
             }
             let eff = k.min(n);
@@ -4625,9 +4618,9 @@ fn call_primitive_cold(
                 let xs = reals_of_value(heap, xv).map_err(RSignal::from)?;
                 let ys = reals_of_value(heap, yv).map_err(RSignal::from)?;
                 let mut vals: Vec<f64> = Vec::with_capacity(xlen * ylen);
-                for j in 0..ylen {
-                    for i in 0..xlen {
-                        vals.push(xs[i] * ys[j]);
+                for y in ys.iter().take(ylen) {
+                    for x in xs.iter().take(xlen) {
+                        vals.push(*x * *y);
                     }
                 }
                 heap.alloc(RObject::Real(vals))
@@ -4727,15 +4720,14 @@ fn call_primitive_cold(
             // exactly as GNU: vector names read as the single margin's
             // dimnames entry, either side absent padding NULL.
             let names_or_dimnames = |heap: &Heap, interner: &SymbolInterner, v: ValueId, ndim: usize| -> Option<Vec<ValueId>> {
-                if let Some(dn) = get_attrib(heap, interner, v, "dimnames") {
-                    if let Some(RObject::List(parts)) = heap.object(dn).cloned() {
+                if let Some(dn) = get_attrib(heap, interner, v, "dimnames")
+                    && let Some(RObject::List(parts)) = heap.object(dn).cloned() {
                         let mut out = parts;
                         while out.len() < ndim {
                             out.push(ValueId::NIL);
                         }
                         return Some(out);
                     }
-                }
                 if ndim == 1 {
                     if let Some(nm) = get_attrib(heap, interner, v, "names") {
                         return Some(vec![nm]);
@@ -5078,8 +5070,7 @@ fn call_primitive_cold(
                     let na_bits = r_core::object::NA_REAL_BITS;
                     let real_width = |v: f64| -> i32 {
                         if v.to_bits() == na_bits { 2 }
-                        else if v.is_nan() { 3 }
-                        else if v == f64::INFINITY { 3 }
+                        else if v.is_nan() || v == f64::INFINITY { 3 }
                         else if v == f64::NEG_INFINITY { 4 }
                         else if v.fract() == 0.0 && v.abs() < 1e15 { (v as i64).to_string().len() as i32 }
                         else { format!("{}", v).len() as i32 }
@@ -6184,10 +6175,10 @@ fn call_primitive_cold(
                     let positions: Vec<f64> = (0..m).map(|i| (1 + i * (nr + 1)) as f64).collect();
                     let index = heap.alloc(RObject::Real(positions));
                     let mut y = subset_impl(heap, interner, x, index)?;
-                    if names_flag {
-                        if let Some(dn) = get_attrib(heap, interner, x, "dimnames") {
-                            if let Some(RObject::List(parts)) = heap.object(dn).cloned() {
-                                if parts.len() >= 2 {
+                    if names_flag
+                        && let Some(dn) = get_attrib(heap, interner, x, "dimnames")
+                            && let Some(RObject::List(parts)) = heap.object(dn).cloned()
+                                && parts.len() >= 2 {
                                     let margin_names = |part: ValueId| -> Option<Vec<String>> {
                                         match heap.object(part) {
                                             Some(RObject::String(ss)) if ss.len() >= m => {
@@ -6196,17 +6187,13 @@ fn call_primitive_cold(
                                             _ => None,
                                         }
                                     };
-                                    if let (Some(rows), Some(cols)) = (margin_names(parts[0]), margin_names(parts[1])) {
-                                        if rows == cols {
+                                    if let (Some(rows), Some(cols)) = (margin_names(parts[0]), margin_names(parts[1]))
+                                        && rows == cols {
                                             let interned: Vec<_> = rows.iter().map(|s| interner.intern_string(s)).collect();
                                             let nm = heap.alloc(RObject::String(interned));
                                             y = copy_with_attrib(heap, interner, y, "names", nm).map_err(RSignal::from)?;
                                         }
-                                    }
                                 }
-                            }
-                        }
-                    }
                     return Ok(y);
                 }
                 if dims.len() > 2 {
@@ -6261,10 +6248,7 @@ fn call_primitive_cold(
             }
             let xid = match x_id {
                 Some(v) => v,
-                None => {
-                    let one = heap.alloc(RObject::Real(vec![x_val]));
-                    one
-                }
+                None => heap.alloc(RObject::Real(vec![x_val])),
             };
             let xlen = vector_length(heap, xid).unwrap_or(0).max(1);
             let total = nr * nc;
@@ -6625,27 +6609,22 @@ fn call_primitive_cold(
                 let mut out: Vec<ValueId> = Vec::new();
                 let mut fnames: Vec<String> = Vec::new();
                 let mut cursor = formals;
-                loop {
-                    match heap.object(cursor) {
-                        Some(RObject::Pairlist { car, cdr, tag }) => {
-                            let (car, cdr, tag) = (*car, *cdr, *tag);
-                            let entry = if car == ValueId::MISSING {
-                                let empty = interner.intern_symbol("");
-                                heap.alloc(RObject::Symbol { name: empty, value: ValueId::UNBOUND, internal: ValueId::NIL })
-                            } else {
-                                car
-                            };
-                            out.push(entry);
-                            if let Some(RObject::Symbol { name, .. }) = heap.object(tag) {
-                                fnames.push(interner.symbol_name(*name).to_string());
-                            } else {
-                                fnames.push(String::new());
-                            }
-                            if cdr == ValueId::NIL { break; }
-                            cursor = cdr;
-                        }
-                        _ => break,
+                while let Some(RObject::Pairlist { car, cdr, tag }) = heap.object(cursor) {
+                    let (car, cdr, tag) = (*car, *cdr, *tag);
+                    let entry = if car == ValueId::MISSING {
+                        let empty = interner.intern_symbol("");
+                        heap.alloc(RObject::Symbol { name: empty, value: ValueId::UNBOUND, internal: ValueId::NIL })
+                    } else {
+                        car
+                    };
+                    out.push(entry);
+                    if let Some(RObject::Symbol { name, .. }) = heap.object(tag) {
+                        fnames.push(interner.symbol_name(*name).to_string());
+                    } else {
+                        fnames.push(String::new());
                     }
+                    if cdr == ValueId::NIL { break; }
+                    cursor = cdr;
                 }
                 out.push(body);
                 fnames.push(String::new());
@@ -7886,11 +7865,10 @@ fn call_primitive_cold(
                     Some(RObject::String(vals)) => vals.iter().map(|v| interner.string_text(*v).to_string()).collect(),
                     _ => Vec::new(),
                 };
-                if let Some(si) = comp_names.iter().position(|n| n == "sec") {
-                    if let Some(elem_names) = get_attrib(heap, interner, fields[si], "names") {
+                if let Some(si) = comp_names.iter().position(|n| n == "sec")
+                    && let Some(elem_names) = get_attrib(heap, interner, fields[si], "names") {
                         value = copy_with_attrib(heap, interner, value, "names", elem_names).map_err(RSignal::from)?;
                     }
-                }
             } else if let Some(elem_names) = get_attrib(heap, interner, operands[0], "names") {
                 value = copy_with_attrib(heap, interner, value, "names", elem_names).map_err(RSignal::from)?;
             }
@@ -8980,7 +8958,7 @@ fn call_primitive_cold(
                                     tag: ValueId::NIL,
                                 });
                                 let result = eval(heap, interner, call, caller_env)?;
-                                return force_if_promise(heap, interner, result).map_err(|e| e.into());
+                                return force_if_promise(heap, interner, result);
                             }
                         }
                     }
@@ -9112,23 +9090,20 @@ fn call_primitive_cold(
                             let v = force_if_promise(heap, interner, evaluated)?;
                             match tag_name.as_deref() {
                                 Some("justify") => {
-                                    if let Some(RObject::String(jv)) = heap.object(v) {
-                                        if let Some(&j) = jv.first() {
+                                    if let Some(RObject::String(jv)) = heap.object(v)
+                                        && let Some(&j) = jv.first() {
                                             justify = interner.string_text(j).to_string();
                                         }
-                                    }
                                 }
                                 Some("width") => {
-                                    if let Some(RObject::Real(wv)) = heap.object(v) {
-                                        if let Some(&w) = wv.first() {
+                                    if let Some(RObject::Real(wv)) = heap.object(v)
+                                        && let Some(&w) = wv.first() {
                                             width_arg = Some((w as usize).min(500));
                                         }
-                                    }
-                                    if let Some(RObject::Integer(wv)) = heap.object(v) {
-                                        if let Some(&w) = wv.first() {
+                                    if let Some(RObject::Integer(wv)) = heap.object(v)
+                                        && let Some(&w) = wv.first() {
                                             width_arg = Some((w as usize).min(500));
                                         }
-                                    }
                                 }
                                 _ => {}
                             }
@@ -9249,102 +9224,88 @@ fn call_primitive_cold(
                             match tag_name.as_deref() {
                                 Some("scientific") => {
                                     scientific_arg = match heap.object(v) {
-                                        Some(RObject::Logical(vals)) => vals.first().map(|&x| {
+                                        Some(RObject::Logical(vals)) => vals.first().and_then(|&x| {
                                             if x == r_core::object::NA_INTEGER { None } else { Some(x != 0) }
-                                        }).flatten(),
+                                        }),
                                         _ => None,
                                     };
                                 }
                                 Some("digits") => {
-                                    if let Some(RObject::Real(vals)) = heap.object(v) {
-                                        if let Some(&d) = vals.first() {
+                                    if let Some(RObject::Real(vals)) = heap.object(v)
+                                        && let Some(&d) = vals.first() {
                                             digits = (d as usize).clamp(1, 22);
                                         }
-                                    }
-                                    if let Some(RObject::Integer(vals)) = heap.object(v) {
-                                        if let Some(&d) = vals.first() {
+                                    if let Some(RObject::Integer(vals)) = heap.object(v)
+                                        && let Some(&d) = vals.first() {
                                             digits = (d as usize).clamp(1, 22);
                                         }
-                                    }
                                 }
                                 Some("nsmall") => {
-                                    if let Some(RObject::Real(vals)) = heap.object(v) {
-                                        if let Some(&d) = vals.first() {
+                                    if let Some(RObject::Real(vals)) = heap.object(v)
+                                        && let Some(&d) = vals.first() {
                                             nsmall = (d as usize).min(20);
                                         }
-                                    }
-                                    if let Some(RObject::Integer(vals)) = heap.object(v) {
-                                        if let Some(&d) = vals.first() {
+                                    if let Some(RObject::Integer(vals)) = heap.object(v)
+                                        && let Some(&d) = vals.first() {
                                             nsmall = (d as usize).min(20);
                                         }
-                                    }
                                 }
                                 Some("trim") => {
                                     trim_flag = logical_scalar(heap, v);
                                 }
                                 Some("width") => {
-                                    if let Some(RObject::Real(vals)) = heap.object(v) {
-                                        if let Some(&d) = vals.first() {
+                                    if let Some(RObject::Real(vals)) = heap.object(v)
+                                        && let Some(&d) = vals.first() {
                                             width_arg = Some((d as usize).min(500));
                                         }
-                                    }
-                                    if let Some(RObject::Integer(vals)) = heap.object(v) {
-                                        if let Some(&d) = vals.first() {
+                                    if let Some(RObject::Integer(vals)) = heap.object(v)
+                                        && let Some(&d) = vals.first() {
                                             width_arg = Some((d as usize).min(500));
                                         }
-                                    }
                                 }
                                 Some("big.mark") => {
-                                    if let Some(RObject::String(mv)) = heap.object(v) {
-                                        if let Some(&m) = mv.first() {
+                                    if let Some(RObject::String(mv)) = heap.object(v)
+                                        && let Some(&m) = mv.first() {
                                             big_mark = interner.string_text(m).to_string();
                                         }
-                                    }
                                 }
                                 Some("small.mark") => {
-                                    if let Some(RObject::String(mv)) = heap.object(v) {
-                                        if let Some(&m) = mv.first() {
+                                    if let Some(RObject::String(mv)) = heap.object(v)
+                                        && let Some(&m) = mv.first() {
                                             small_mark = interner.string_text(m).to_string();
                                         }
-                                    }
                                 }
                                 Some("big.interval") => {
-                                    if let Some(RObject::Real(mv)) = heap.object(v) {
-                                        if let Some(&m) = mv.first() {
+                                    if let Some(RObject::Real(mv)) = heap.object(v)
+                                        && let Some(&m) = mv.first() {
                                             big_interval = (m as usize).max(1);
                                         }
-                                    }
-                                    if let Some(RObject::Integer(mv)) = heap.object(v) {
-                                        if let Some(&m) = mv.first() {
+                                    if let Some(RObject::Integer(mv)) = heap.object(v)
+                                        && let Some(&m) = mv.first() {
                                             big_interval = (m as usize).max(1);
                                         }
-                                    }
                                 }
                                 Some("small.interval") => {
-                                    if let Some(RObject::Real(mv)) = heap.object(v) {
-                                        if let Some(&m) = mv.first() {
+                                    if let Some(RObject::Real(mv)) = heap.object(v)
+                                        && let Some(&m) = mv.first() {
                                             small_interval = (m as usize).max(1);
                                         }
-                                    }
-                                    if let Some(RObject::Integer(mv)) = heap.object(v) {
-                                        if let Some(&m) = mv.first() {
+                                    if let Some(RObject::Integer(mv)) = heap.object(v)
+                                        && let Some(&m) = mv.first() {
                                             small_interval = (m as usize).max(1);
                                         }
-                                    }
                                 }
                                 Some("decimal.mark") => {
-                                    if let Some(RObject::String(mv)) = heap.object(v) {
-                                        if let Some(&m) = mv.first() {
+                                    if let Some(RObject::String(mv)) = heap.object(v)
+                                        && let Some(&m) = mv.first() {
                                             decimal_mark = interner.string_text(m).to_string();
                                         }
-                                    }
                                 }
                                 Some("zero.print") => {
-                                    if let Some(RObject::String(mv)) = heap.object(v) {
-                                        if let Some(&m) = mv.first() {
+                                    if let Some(RObject::String(mv)) = heap.object(v)
+                                        && let Some(&m) = mv.first() {
                                             zero_print = Some(interner.string_text(m).to_string());
                                         }
-                                    }
                                 }
                                 Some("drop0trailing") => {
                                     if let Some(RObject::Logical(mv)) = heap.object(v) {
@@ -9432,7 +9393,7 @@ fn call_primitive_cold(
                             };
                             // Exponent parts never mark — splitting the
                             // mantissa arrangement exactly as GNU arranges.
-                            let (mantissa, exponent) = match digits_body.find(|c| c == 'e' || c == 'E') {
+                            let (mantissa, exponent) = match digits_body.find(['e', 'E']) {
                                 Some(pos) => (&digits_body[..pos], &digits_body[pos..]),
                                 None => (digits_body, ""),
                             };
@@ -10039,14 +10000,13 @@ pub fn arithmetic(
                 }
                 let call = heap.alloc(RObject::Language { car: sym_obj, cdr: arg_head, tag: ValueId::NIL });
                 let method_sym = interner.intern_symbol(method);
-                if let Some((_, binding)) = r_core::env::lookup(heap, caller_env, method_sym) {
-                    if let Some(RObject::Closure { env: clos_env, .. }) = heap.object(binding.value).cloned() {
+                if let Some((_, binding)) = r_core::env::lookup(heap, caller_env, method_sym)
+                    && let Some(RObject::Closure { env: clos_env, .. }) = heap.object(binding.value).cloned() {
                         let generic_sym = interner.intern_symbol(".Generic");
                         let text = interner.intern_string(ops_generic_name(op));
                         let val = heap.alloc(RObject::String(vec![text]));
                         let _ = r_core::env::define(heap, clos_env, generic_sym, val);
                     }
-                }
                 if let Ok(routed) = eval(heap, interner, call, caller_env) {
                     return Ok(routed);
                 }
@@ -10113,9 +10073,10 @@ pub fn arithmetic(
     // instants through the ct conversion exactly as the method arranges,
     // the arithmetic proceeding over POSIXct-classed numerics.
     let mut operands = operands;
-    for side in 0..2 {
-        if is_posixlt_classed(heap, interner, operands[side]) {
-            if let Some(epochs) = posixlt_to_epochs(heap, interner, operands[side]) {
+    for operand in &mut operands {
+        let original = *operand;
+        if is_posixlt_classed(heap, interner, original)
+            && let Some(epochs) = posixlt_to_epochs(heap, interner, original) {
                 // Names ride the conversion exactly as the attribute
                 // lattice arranges — the sec component's names carrying
                 // onto the instant vector.
@@ -10125,21 +10086,19 @@ pub fn arithmetic(
                     interner.intern_string("POSIXt"),
                 ]));
                 ct = copy_with_attrib(heap, interner, ct, "class", class).map_err(RSignal::from)?;
-                if let Some(RObject::List(fields)) = heap.object(operands[side]).cloned() {
-                    let names_attr = get_attrib(heap, interner, operands[side], "names").unwrap_or(ValueId::NIL);
+                if let Some(RObject::List(fields)) = heap.object(original).cloned() {
+                    let names_attr = get_attrib(heap, interner, original, "names").unwrap_or(ValueId::NIL);
                     let comp_names: Vec<String> = match heap.object(names_attr) {
                         Some(RObject::String(vals)) => vals.iter().map(|v| interner.string_text(*v).to_string()).collect(),
                         _ => Vec::new(),
                     };
-                    if let Some(si) = comp_names.iter().position(|n| n == "sec") {
-                        if let Some(elem_names) = get_attrib(heap, interner, fields[si], "names") {
+                    if let Some(si) = comp_names.iter().position(|n| n == "sec")
+                        && let Some(elem_names) = get_attrib(heap, interner, fields[si], "names") {
                             ct = copy_with_attrib(heap, interner, ct, "names", elem_names).map_err(RSignal::from)?;
                         }
-                    }
                 }
-                operands[side] = ct;
+                *operand = ct;
             }
-        }
     }
     // The datetime operand lattice: difftime operands rescale into the
     // target unit of the operation — seconds against POSIXct, days
@@ -10174,14 +10133,13 @@ pub fn arithmetic(
             // the .Generic lattice exactly — the binding rides the method
             // closure's own environment exactly as the frame chain arranges
             let method_sym = interner.intern_symbol(method);
-            if let Some((_, binding)) = r_core::env::lookup(heap, caller_env, method_sym) {
-                if let Some(RObject::Closure { env: clos_env, .. }) = heap.object(binding.value).cloned() {
+            if let Some((_, binding)) = r_core::env::lookup(heap, caller_env, method_sym)
+                && let Some(RObject::Closure { env: clos_env, .. }) = heap.object(binding.value).cloned() {
                     let generic_sym = interner.intern_symbol(".Generic");
                     let text = interner.intern_string(ops_generic_name(op));
                     let val = heap.alloc(RObject::String(vec![text]));
                     let _ = r_core::env::define(heap, clos_env, generic_sym, val);
                 }
-            }
             if let Ok(routed) = eval(heap, interner, call, caller_env) {
                 return Ok(routed);
             }
@@ -10900,14 +10858,13 @@ fn comparison_inner(
             // the .Generic lattice exactly — the binding rides the method
             // closure's own environment exactly as the frame chain arranges
             let method_sym = interner.intern_symbol(method);
-            if let Some((_, binding)) = r_core::env::lookup(heap, caller_env, method_sym) {
-                if let Some(RObject::Closure { env: clos_env, .. }) = heap.object(binding.value).cloned() {
+            if let Some((_, binding)) = r_core::env::lookup(heap, caller_env, method_sym)
+                && let Some(RObject::Closure { env: clos_env, .. }) = heap.object(binding.value).cloned() {
                     let generic_sym = interner.intern_symbol(".Generic");
                     let text = interner.intern_string(ops_generic_name(op));
                     let val = heap.alloc(RObject::String(vec![text]));
                     let _ = r_core::env::define(heap, clos_env, generic_sym, val);
                 }
-            }
             if let Ok(routed) = eval(heap, interner, call, caller_env) {
                 return Ok(routed);
             }
@@ -12804,11 +12761,10 @@ pub fn subset_primitive(
     // `[.class` method through the caller lattice exactly as UseMethod
     // arranges, the default extraction applying only while no method
     // resolves.
-    if raw.len() >= 2 {
-        if let Some(dispatched) = extract_s3_dispatch(heap, interner, prepared_source, args, caller_env, "[.")? {
+    if raw.len() >= 2
+        && let Some(dispatched) = extract_s3_dispatch(heap, interner, prepared_source, args, caller_env, "[.")? {
             return Ok(dispatched);
         }
-    }
     // GNU's control-argument discipline exactly: a `drop`-tagged argument
     // is never a subscript — `x[i, drop = NA]` on a dimensionless vector
     // subsets through the vector path with the control silently tolerated.
@@ -12841,11 +12797,10 @@ pub fn subset_primitive(
         {
             let mut drop_levels = false;
             for extra in raw.iter().skip(2) {
-                if let Some(RObject::Logical(v)) = heap.object(*extra) {
-                    if v.first().copied().unwrap_or(0) != 0 {
+                if let Some(RObject::Logical(v)) = heap.object(*extra)
+                    && v.first().copied().unwrap_or(0) != 0 {
                         drop_levels = true;
                     }
-                }
             }
             let first = non_drop[1];
             if first == ValueId::MISSING {
@@ -12881,7 +12836,7 @@ pub fn subset_primitive(
         }
         let index = eval(heap, interner, non_drop[1], caller_env)?;
         let index = force_if_promise(heap, interner, index)?;
-        return subset_impl(heap, interner, object, index).map_err(Into::into);
+        return subset_impl(heap, interner, object, index);
     }
     let operands = eval_args(heap, interner, args, caller_env, 2)?;
     let source = operands[0];
@@ -12893,18 +12848,16 @@ pub fn subset_primitive(
     // GNU's discipline exactly: attributes survive subsetting only while the
     // object carries a class — unclass strips it and the payload recedes.
     if result != ValueId::NIL && get_attrib(heap, interner, source, "class").is_some() {
-        if let Some(levels) = get_attrib(heap, interner, source, "levels") {
-            if get_attrib(heap, interner, result, "levels").is_none() {
+        if let Some(levels) = get_attrib(heap, interner, source, "levels")
+            && get_attrib(heap, interner, result, "levels").is_none() {
                 result = copy_with_attrib(heap, interner, result, "levels", levels)
                     .map_err(RSignal::from)?;
             }
-        }
-        if let Some(cls) = get_attrib(heap, interner, source, "class") {
-            if get_attrib(heap, interner, result, "class").is_none() {
+        if let Some(cls) = get_attrib(heap, interner, source, "class")
+            && get_attrib(heap, interner, result, "class").is_none() {
                 result = copy_with_attrib(heap, interner, result, "class", cls)
                     .map_err(RSignal::from)?;
             }
-        }
     }
     Ok(result)
 }
@@ -13170,11 +13123,10 @@ pub fn matrix_subset(
         // [.factor arranges.
         let mut drop_levels = false;
         for extra in raw.iter().skip(2) {
-            if let Some(RObject::Logical(v)) = heap.object(*extra) {
-                if v.first().copied().unwrap_or(0) != 0 {
+            if let Some(RObject::Logical(v)) = heap.object(*extra)
+                && v.first().copied().unwrap_or(0) != 0 {
                     drop_levels = true;
                 }
-            }
         }
         let first = raw.get(1).copied().unwrap_or(ValueId::MISSING);
         if first == ValueId::MISSING {
@@ -14367,7 +14319,6 @@ pub fn extract_primitive(
         let rawv = raw_args(heap, args);
         if rawv.len() >= 2 {
             let mut drop_flag = false;
-            let mut has_missing_index = false;
             let mut index_slots = 0usize;
             {
                 let mut cursor = args;
@@ -14393,9 +14344,6 @@ pub fn extract_primitive(
                                 drop_flag = matches!(heap.object(evaluated), Some(RObject::Logical(v)) if v.first().copied().unwrap_or(0) != 0);
                             } else if position == 2 {
                                 index_slots += 1;
-                                if car == ValueId::MISSING {
-                                    has_missing_index = true;
-                                }
                             }
                             cursor = cdr;
                         }
@@ -14408,12 +14356,7 @@ pub fn extract_primitive(
                 let object = force_if_promise(heap, interner, object)?;
                 let is_factor = class_contains(heap, interner, object, "factor");
                 if is_factor {
-                    let extracted = if has_missing_index {
-                        object
-                    } else {
-                        object
-                    };
-                    return droplevels_impl(heap, interner, extracted);
+                    return droplevels_impl(heap, interner, object);
                 }
             }
         }
@@ -14909,8 +14852,7 @@ pub fn nchar_primitive(
     }
     let counts: Vec<i32> = strings
         .iter()
-        .enumerate()
-        .map(|(_ei, s)| {
+        .map(|s| {
             let text = interner.string_text(*s);
             // GNU: nchar of NA is NA in the character counts exactly as
             // the sentinel marks it, width answering the printed width
@@ -15349,7 +15291,7 @@ pub fn assign_replacement(
         let replaced = force_if_promise(heap, interner, replaced)?;
         replacement_writeback(heap, interner, obj_expr, sym, replaced, caller_env)?;
         let value = eval(heap, interner, rhs, caller_env)?;
-        return force_if_promise(heap, interner, value);
+        force_if_promise(heap, interner, value)
     }
 }
 
@@ -16048,32 +15990,29 @@ fn subset_replace_core(
     replace_typed!(Complex, r_core::object::RComplex { r: f64::from_bits(r_core::object::NA_REAL_BITS), i: f64::from_bits(r_core::object::NA_REAL_BITS) });
     // String replacement: the NA sentinel interned per position exactly
     // as the object model represents NA_character_.
-    match (heap.object(object), heap.object(value)) {
-        (Some(RObject::String(target)), Some(RObject::String(replacements))) => {
-            if replacements.is_empty() {
-                return Err(EvalError::TypeError("replacement has length zero").into());
-            }
-            let mut out = target.clone();
-            let replacements = replacements.clone();
-            let required = positions.iter().max().map(|m| m + 1).unwrap_or(0);
-            while out.len() < required {
-                out.push(interner.intern_string("\0NA"));
-            }
-            for (n, pos) in positions.iter().enumerate() {
-                out[*pos] = replacements[n % replacements.len()];
-            }
-            let result = heap.alloc(RObject::String(out));
-            if let Some(entries) = &source_name_entries {
-                let mut name_texts: Vec<r_core::intern::InternedStr> = entries.clone();
-                while name_texts.len() < required {
-                    name_texts.push(interner.intern_string(""));
-                }
-                let names_vec = heap.alloc(RObject::String(name_texts));
-                return copy_with_attrib(heap, interner, result, "names", names_vec).map_err(|_e| EvalError::TypeError("names attach"));
-            }
-            return Ok(result);
+    if let (Some(RObject::String(target)), Some(RObject::String(replacements))) = (heap.object(object), heap.object(value)) {
+        if replacements.is_empty() {
+            return Err(EvalError::TypeError("replacement has length zero"));
         }
-        _ => {}
+        let mut out = target.clone();
+        let replacements = replacements.clone();
+        let required = positions.iter().max().map(|m| m + 1).unwrap_or(0);
+        while out.len() < required {
+            out.push(interner.intern_string("\0NA"));
+        }
+        for (n, pos) in positions.iter().enumerate() {
+            out[*pos] = replacements[n % replacements.len()];
+        }
+        let result = heap.alloc(RObject::String(out));
+        if let Some(entries) = &source_name_entries {
+            let mut name_texts: Vec<r_core::intern::InternedStr> = entries.clone();
+            while name_texts.len() < required {
+                name_texts.push(interner.intern_string(""));
+            }
+            let names_vec = heap.alloc(RObject::String(name_texts));
+            return copy_with_attrib(heap, interner, result, "names", names_vec).map_err(|_e| EvalError::TypeError("names attach"));
+        }
+        return Ok(result);
     }
     // Language replacement exactly as GNU's pairlist writing arranges —
     // the object decomposes, the replacement flows through the list
@@ -16258,15 +16197,12 @@ pub fn names_primitive(
                 },
                 None => false,
             };
-            if one_dim {
-                if let Some(dn) = get_attrib(heap, interner, operands[0], "dimnames") {
-                    if let Some(RObject::List(items)) = heap.object(dn) {
-                        if let Some(first) = items.first() {
+            if one_dim
+                && let Some(dn) = get_attrib(heap, interner, operands[0], "dimnames")
+                    && let Some(RObject::List(items)) = heap.object(dn)
+                        && let Some(first) = items.first() {
                             return Ok(*first);
                         }
-                    }
-                }
-            }
             Ok(ValueId::NIL)
         }
     }
@@ -16283,8 +16219,8 @@ pub fn names_assign_core(
     // GNU's language-object names exactly: the call's argument tags carry
     // the names — assignment rewrites the pairlist tags in place, the
     // leading function position never taking one.
-    if value != ValueId::NIL {
-        if let Some(RObject::Language { car, cdr, tag }) = heap.object(obj).cloned() {
+    if value != ValueId::NIL
+        && let Some(RObject::Language { car, cdr, tag }) = heap.object(obj).cloned() {
             let names_vec: Vec<String> = match heap.object(value) {
                 Some(RObject::String(vals)) => vals.iter().map(|v| interner.string_text(*v).to_string()).collect(),
                 _ => Vec::new(),
@@ -16323,7 +16259,6 @@ pub fn names_assign_core(
                 return Ok(rebuilt);
             }
         }
-    }
     // GNU's coercion exactly: names are always character — numeric or
     // logical values coerce through as.character before attaching, NIL
     // stripping the attribute as ever.
@@ -17455,8 +17390,8 @@ pub fn stat_primitive(
             Some(RObject::Integer(d)) if d.len() == 2 => Some((d[0] as usize, d[1] as usize)),
             _ => None,
         });
-        if let Some((rows, cols)) = dim {
-            if rows > 1 && cols > 0 {
+        if let Some((rows, cols)) = dim
+            && rows > 1 && cols > 0 {
                 let flat = numerics_of(heap, input).map_err(RSignal::from)?;
                 if flat.len() == rows * cols {
                     // Column-major exactly as R matrices store.
@@ -17471,8 +17406,8 @@ pub fn stat_primitive(
                     for a in 0..cols {
                         for b in 0..cols {
                             let mut acc = 0.0f64;
-                            for i in 0..rows {
-                                acc += (cols_data[a][i] - means[a]) * (cols_data[b][i] - means[b]);
+                            for (&xa, &xb) in cols_data[a].iter().zip(&cols_data[b]) {
+                                acc += (xa - means[a]) * (xb - means[b]);
                             }
                             entries[a + b * cols] = acc / (rows as f64 - 1.0);
                         }
@@ -17482,13 +17417,12 @@ pub fn stat_primitive(
                     return copy_with_attrib(heap, interner, result, "dim", dim_vec).map_err(RSignal::from);
                 }
             }
-        }
     }
     // GNU's complex mean exactly: the components average independently —
     // the center of the complex cloud precisely as the arithmetic mean
     // arranges. var/sd/median stay the errors GNU raises.
-    if op == MEAN {
-        if let Some(RObject::Complex(vals)) = heap.object(input) {
+    if op == MEAN
+        && let Some(RObject::Complex(vals)) = heap.object(input) {
             let vals = vals.clone();
             if vals.is_empty() {
                 return Ok(heap.alloc(RObject::Complex(Vec::new())));
@@ -17508,7 +17442,6 @@ pub fn stat_primitive(
             let im = kept.iter().map(|z| z.i).sum::<f64>() / n;
             return Ok(heap.alloc(RObject::Complex(vec![r_core::object::RComplex { r: re, i: im }])));
         }
-    }
     let mut xs = numerics_of(heap, input).map_err(RSignal::from)?;
     let na_real = f64::from_bits(r_core::object::NA_REAL_BITS);
     let any_na = xs.iter().any(|v| v.is_nan());
@@ -17644,11 +17577,10 @@ pub fn ordering_primitive(
                         Some(RObject::Symbol { name, .. }) => Some(interner.symbol_name(*name).to_string()),
                         _ => None,
                     };
-                    if let Some(aname) = aname {
-                        if !matches!(aname.as_str(), "names" | "dim" | "dimnames") {
+                    if let Some(aname) = aname
+                        && !matches!(aname.as_str(), "names" | "dim" | "dimnames") {
                             result = copy_with_attrib(heap, interner, result, &aname, car).unwrap_or(result);
                         }
-                    }
                     acursor = cdr;
                 }
                 None => break,
@@ -18253,7 +18185,7 @@ pub fn ls_primitive(
     }
     // GNU: pattern filters with the same regex semantics grep uses.
     if let Some(pat) = pattern {
-        regex_workspace_guard(&pat)?;
+        regex_workspace_guard(pat)?;
         names.retain(|n| r_core::regex::regex_search(pat, n).is_some());
     }
     names.sort();
@@ -18264,11 +18196,6 @@ pub fn ls_primitive(
     Ok(heap.alloc(RObject::String(interned)))
 }
 
-/// `$<-(x, name, value)` — GNU's split discipline: environments are
-/// reference semantics, the binding defines in place and the same object
-/// returns; lists are copy-on-write value semantics exactly like vector
-/// replacement — the element replaces or appends with the names attribute
-/// extended.
 /// GNU's `$<-.data.frame` row-count discipline exactly — exact lengths
 /// ride unchanged, divisor lengths recycle through the shared extraction,
 /// everything else rejecting with GNU's row-count error.
@@ -18303,7 +18230,7 @@ fn prepare_df_column(
     } else {
         vector_length(heap, value).unwrap_or(0)
     };
-    if n > nr || (n < nr && (n == 0 || nr % n != 0 || ndim > 1)) {
+    if n > nr || (n < nr && (n == 0 || !nr.is_multiple_of(n) || ndim > 1)) {
         let rows = if n == 1 { "row" } else { "rows" };
         return Err(EvalError::Condition(format!("replacement has {n} {rows}, data has {nr}")).into());
     }
@@ -18318,11 +18245,10 @@ fn prepare_df_column(
         // extraction arranges — factor levels and class surviving recycling.
         if get_attrib(heap, interner, value, "class").is_some() {
             for key in ["levels", "class"] {
-                if let Some(av) = get_attrib(heap, interner, value, key) {
-                    if get_attrib(heap, interner, result, key).is_none() {
+                if let Some(av) = get_attrib(heap, interner, value, key)
+                    && get_attrib(heap, interner, result, key).is_none() {
                         result = copy_with_attrib(heap, interner, result, key, av).map_err(RSignal::from)?;
                     }
-                }
             }
         }
     }
@@ -18336,12 +18262,6 @@ fn prepare_df_column(
     }
     Ok(result)
 }
-
-/// `$<-(x, name, value)` — GNU's split discipline: environments are
-/// reference semantics, the binding defines in place and the same object
-/// returns; lists are copy-on-write value semantics exactly like vector
-/// replacement — the element replaces or appends with the names attribute
-/// extended.
 
 /// Pairlist cells in order exactly as the chain arranges — (car, tag,
 /// keep) triples, the keep flag letting the language replacement lattice
@@ -18368,6 +18288,11 @@ fn name_sym_obj(heap: &mut Heap, _interner: &mut SymbolInterner, sym: r_core::in
     heap.alloc(RObject::Symbol { name: sym, value: ValueId::UNBOUND, internal: ValueId::NIL })
 }
 
+/// `$<-(x, name, value)` — GNU's split discipline: environments are
+/// reference semantics, the binding defines in place and the same object
+/// returns; lists are copy-on-write value semantics exactly like vector
+/// replacement — the element replaces or appends with the names attribute
+/// extended.
 pub fn dollar_assign_primitive(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
@@ -18536,11 +18461,11 @@ pub fn dollar_assign_primitive(
                 newcdr = heap.alloc(RObject::Pairlist { car: *cval, cdr: newcdr, tag: *ctag });
             }
             let result = heap.alloc(RObject::Language { car, cdr: newcdr, tag: ValueId::NIL });
-            return Ok(result);
+            Ok(result)
         }
         // GNU's NULL promotion exactly: assigning into the null object
         // materializes a fresh list carrying the single named element.
-        _ if object == ValueId::NIL || matches!(heap.object(object), None) => {
+        _ if object == ValueId::NIL || heap.object(object).is_none() => {
             let result = heap.alloc(RObject::List(vec![value]));
             let names_vec = heap.alloc(RObject::String(vec![interner.intern_string(&name)]));
             copy_with_attrib(heap, interner, result, "names", names_vec).map_err(RSignal::from)
@@ -19171,7 +19096,7 @@ pub fn trycatch_primitive(
                     let call = heap.alloc(RObject::Language { car: handler, cdr: arg_node, tag: ValueId::NIL });
                     eval(heap, interner, call, caller_env)
                 }
-                _ => return Err(EvalError::TypeError("tryCatch handler must be a function").into()),
+                _ => Err(EvalError::TypeError("tryCatch handler must be a function").into()),
             }
         }
         // Control flow is not a condition — break/next/return propagate.
@@ -19334,8 +19259,8 @@ pub fn get_primitive(
             let value = force_if_promise(heap, interner, binding.value)?;
             // GNU's mode lattice exactly — "function" matching closures
             // and builtins exactly as mode() arranges, "any" passing all.
-            if let Some(mode) = mode_filter.as_deref() {
-                if mode != "any" {
+            if let Some(mode) = mode_filter.as_deref()
+                && mode != "any" {
                     let actual = match heap.object(value) {
                         Some(RObject::Closure { .. }) | Some(RObject::Primitive(_)) => "function",
                         Some(RObject::String(_)) => "character",
@@ -19353,7 +19278,6 @@ pub fn get_primitive(
                         return Err(EvalError::UnboundVariable(name).into());
                     }
                 }
-            }
             Ok(value)
         }
         None => Err(EvalError::UnboundVariable(name).into()),
@@ -19558,8 +19482,7 @@ pub fn tempfile_primitive(
     let mut fileext = String::new();
     {
         let mut cursor = args;
-        let mut position = 0usize;
-        for _ in 0..100_000 {
+        for position in 0..100_000 {
             if cursor == ValueId::NIL {
                 break;
             }
@@ -19584,7 +19507,6 @@ pub fn tempfile_primitive(
                     }
                 }
             }
-            position += 1;
             cursor = next;
         }
     }
@@ -19946,10 +19868,12 @@ pub fn file_copy_primitive(
                     let dp = dst_dir.join(entry.file_name());
                     if sp.is_dir() {
                         stack.push((sp, dp));
-                    } else if dp.exists() && !overwrite {
-                        all_ok = false;
-                    } else if std::fs::copy(&sp, &dp).is_err() {
-                        all_ok = false;
+                    } else {
+                        let skip_existing = dp.exists() && !overwrite;
+                        let copy_failed = !skip_existing && std::fs::copy(&sp, &dp).is_err();
+                        if skip_existing || copy_failed {
+                            all_ok = false;
+                        }
                     }
                 }
             }
@@ -20555,8 +20479,8 @@ pub fn aggregate_primitive(
                                 .collect();
                             let lhs_positions: Vec<ValueId> = Vec::new();
                             let _ = lhs_positions;
-                            let filtered_lhs = extract_positions(heap, interner, lhs_col, &keep).map_err(RSignal::from)?;
-                            let filtered_rhs = extract_positions(heap, interner, rhs_col, &keep).map_err(RSignal::from)?;
+                            let filtered_lhs = extract_positions(heap, interner, lhs_col, &keep)?;
+                            let filtered_rhs = extract_positions(heap, interner, rhs_col, &keep)?;
                             // The factor lattice rides the filtered grouper
                             // exactly as the column extraction arranges.
                             let mut filtered_rhs = filtered_rhs;
@@ -20730,8 +20654,7 @@ pub fn aggregate_primitive(
     // column names "x" exactly as GNU's default.
     let mut columns: Vec<ValueId> = Vec::new();
     let mut col_names: Vec<String> = Vec::new();
-    let ngroupers = group_cols.len();
-    for j in 0..ngroupers {
+    for (j, &group_col) in group_cols.iter().enumerate() {
         let parts: Vec<String> = unique_keys
             .iter()
             .map(|k| k.split('\x01').nth(j).unwrap_or("").to_string())
@@ -20760,8 +20683,8 @@ pub fn aggregate_primitive(
             let class_vec = heap.alloc(RObject::String(vec![interner.intern_string("factor")]));
             col = copy_with_attrib(heap, interner, col, "class", class_vec).map_err(RSignal::from)?;
             columns.push(col);
-        } else if matches!(heap.object(group_cols[j]), Some(RObject::String(_)))
-            && get_attrib(heap, interner, group_cols[j], "class").is_none() {
+        } else if matches!(heap.object(group_col), Some(RObject::String(_)))
+            && get_attrib(heap, interner, group_col, "class").is_none() {
             let interned: Vec<r_core::intern::InternedStr> = parts
                 .iter()
                 .map(|s| interner.intern_string(s))
@@ -20777,10 +20700,10 @@ pub fn aggregate_primitive(
                 .iter()
                 .map(|pos| pos.first().copied().unwrap_or(0))
                 .collect();
-            let extracted = extract_positions(heap, interner, group_cols[j], &first_positions)?;
+            let extracted = extract_positions(heap, interner, group_col, &first_positions)?;
             let mut col = extracted;
             for aname in ["class", "tzone"] {
-                if let Some(avalue) = get_attrib(heap, interner, group_cols[j], aname) {
+                if let Some(avalue) = get_attrib(heap, interner, group_col, aname) {
                     col = copy_with_attrib(heap, interner, col, aname, avalue).map_err(RSignal::from)?;
                 }
             }
@@ -20939,21 +20862,16 @@ pub fn apply_fun_to_extra(
         });
         // append at the end of the chain
         let mut cursor = arg_node;
-        loop {
-            let cdr = match heap.object(cursor) {
-                Some(RObject::Pairlist { cdr, .. }) => *cdr,
-                _ => break,
-            };
+        while let Some(RObject::Pairlist { cdr, .. }) = heap.object(cursor) {
+            let cdr = *cdr;
             if cdr == ValueId::NIL {
                 break;
             }
             cursor = cdr;
         }
-        heap.object_mut(cursor).map(|obj| {
-            if let RObject::Pairlist { cdr, .. } = obj {
-                *cdr = node;
-            }
-        });
+        if let Some(RObject::Pairlist { cdr, .. }) = heap.object_mut(cursor) {
+            *cdr = node;
+        }
         let _ = arg_node;
     }
     match heap.object(fun).cloned() {
@@ -21957,6 +21875,9 @@ pub fn grep_primitive(
     Ok(heap.alloc(RObject::Integer(out)))
 }
 
+type CaptureSpans = Vec<Option<(usize, usize)>>;
+type RegexMatchSpans = (usize, usize, CaptureSpans);
+
 /// `regexpr(pattern, x)` — match positions and lengths exactly as GNU:
 /// 1-based start positions with -1 for no match, carrying the match.length
 /// attribute.
@@ -22008,7 +21929,7 @@ pub fn regexpr_primitive(
             }
             continue;
         }
-        let found: Option<(usize, usize, Vec<Option<(usize, usize)>>)> = if fixed {
+        let found: Option<RegexMatchSpans> = if fixed {
             text.find(&pattern).map(|pos| (pos, pos + pattern.len(), Vec::new()))
         } else if let Some(re) = &compiled {
             re.captures(text).ok().flatten().map(|caps| {
@@ -22176,8 +22097,7 @@ pub fn try_method_dispatch(
                     });
                     let result = eval(heap, interner, call, caller_env)?;
                     return force_if_promise(heap, interner, result)
-                        .map(Some)
-                        .map_err(|e| e.into());
+                        .map(Some);
                 }
             }
         }
@@ -22207,6 +22127,9 @@ fn format_scientific_params(x: f64, digits: usize) -> (bool, i32, usize, bool) {
     // half rounding to even exactly as the IEEE arrangement arranges.
     let alpha_floor = r_prec.floor();
     let frac = r_prec - alpha_floor;
+    // GNU format.c keeps the below-half and exact-even-tie arms separate;
+    // the duplicated result is part of the reference shape.
+    #[allow(clippy::if_same_then_else)]
     let mut alpha = if frac > 0.5 {
         alpha_floor + 1.0
     } else if frac < 0.5 {
@@ -23228,18 +23151,13 @@ pub fn structural_identical(
             let items = items.clone();
             let mut chain_elements: Vec<(ValueId, String)> = Vec::new();
             let mut cursor = pairlist_side;
-            loop {
-                match heap.object(cursor) {
-                    Some(RObject::Pairlist { car, cdr, tag }) => {
-                        let tag_text = match heap.object(*tag) {
-                            Some(RObject::Symbol { name, .. }) => interner.symbol_name(*name).to_string(),
-                            _ => String::new(),
-                        };
-                        chain_elements.push((*car, tag_text));
-                        cursor = *cdr;
-                    }
-                    _ => break,
-                }
+            while let Some(RObject::Pairlist { car, cdr, tag }) = heap.object(cursor) {
+                let tag_text = match heap.object(*tag) {
+                    Some(RObject::Symbol { name, .. }) => interner.symbol_name(*name).to_string(),
+                    _ => String::new(),
+                };
+                chain_elements.push((*car, tag_text));
+                cursor = *cdr;
             }
             if chain_elements.len() != items.len() {
                 return false;
@@ -24545,11 +24463,10 @@ pub fn posixlt_carry_names(heap: &mut Heap, interner: &mut SymbolInterner, lt: V
         // semantics arrange.
         let mut out = body;
         for key in ["names", "class", "tzone"] {
-            if let Some(val) = get_attrib(heap, interner, lt, key) {
-                if let Ok(v) = copy_with_attrib(heap, interner, out, key, val) {
+            if let Some(val) = get_attrib(heap, interner, lt, key)
+                && let Ok(v) = copy_with_attrib(heap, interner, out, key, val) {
                     out = v;
                 }
-            }
         }
         out
     } else {
@@ -24600,19 +24517,18 @@ pub fn as_posixlt_primitive(
             let inputs = string_vec(heap, interner, operands[0]);
             // GNU's format detection exactly as the character method arranges:
             // datetime first, date-only second.
-            let mut rows = crate::strptime::strptime_rows(&inputs, &vec!["%Y-%m-%d %H:%M:%S".to_string()], &zone);
+            let mut rows = crate::strptime::strptime_rows(&inputs, &["%Y-%m-%d %H:%M:%S".to_string()], &zone);
             let mut any = rows.iter().any(|r| r.valid);
             if !any {
-                rows = crate::strptime::strptime_rows(&inputs, &vec!["%Y-%m-%d".to_string()], &zone);
+                rows = crate::strptime::strptime_rows(&inputs, &["%Y-%m-%d".to_string()], &zone);
                 any = rows.iter().any(|r| r.valid);
             }
             if !any {
-                rows = crate::strptime::strptime_rows(&inputs, &vec!["%Y/%m/%d %H:%M:%S".to_string()], &zone);
+                rows = crate::strptime::strptime_rows(&inputs, &["%Y/%m/%d %H:%M:%S".to_string()], &zone);
             }
             // The non-finite literals parse verbatim exactly as the
             // round-trip lattice arranges — Inf, -Inf and NaN reading
             // their bit patterns through the seconds component.
-            let mut rows = rows;
             for (row, input) in rows.iter_mut().zip(inputs.iter()) {
                 let bits = match input.as_str() {
                     "Inf" => Some(f64::INFINITY),
@@ -24678,19 +24594,17 @@ pub fn as_posixlt_primitive(
                     _ => Vec::new(),
                 };
                 let mut fields = fields;
-                if let Some(zi) = names.iter().position(|n| n == "zone") {
-                    if let Some(RObject::String(zvals)) = heap.object(fields[zi]).cloned() {
+                if let Some(zi) = names.iter().position(|n| n == "zone")
+                    && let Some(RObject::String(zvals)) = heap.object(fields[zi]).cloned() {
                         let zid = interner.intern_string(&zone);
                         let updated: Vec<_> = zvals.iter().map(|_| zid).collect();
                         fields[zi] = heap.alloc(RObject::String(updated));
                     }
-                }
-                if let Some(gi) = names.iter().position(|n| n == "gmtoff") {
-                    if let Some(RObject::Real(gvals)) = heap.object(fields[gi]).cloned() {
+                if let Some(gi) = names.iter().position(|n| n == "gmtoff")
+                    && let Some(RObject::Real(gvals)) = heap.object(fields[gi]).cloned() {
                         let updated: Vec<f64> = gvals.iter().map(|&v| if v.is_nan() { v } else { offset }).collect();
                         fields[gi] = heap.alloc(RObject::Real(updated));
                     }
-                }
                 let mut relabeled = heap.alloc(RObject::List(fields));
                 // The attribute chain copies over exactly as the relabel
                 // arranges — names, class and tzone riding the fresh list.
@@ -24927,11 +24841,10 @@ pub fn asnamespace_primitive(
 ) -> EvalResult {
     let operands = eval_args(heap, interner, args, caller_env, 1)?;
     let name = string_operand(heap, interner, operands[0]).unwrap_or_default();
-    if name == "base" {
-        if let Some(base) = heap.base_env_id {
+    if name == "base"
+        && let Some(base) = heap.base_env_id {
             return Ok(base);
         }
-    }
     match heap.package_registry.get(&name).copied() {
         Some(namespace) => Ok(namespace),
         None => Err(EvalError::Condition(format!(
@@ -25178,11 +25091,10 @@ pub fn read_fwf_primitive(
     // the parsed form of GNU's internal invocation installs ahead of the
     // raise exactly as the error_call attachment contract arranges.
     if widths.is_empty() {
-        if let Ok(exprs) = r_core::parser::parse_native_expressions("rep_len(sep, length(first) - 1L)", heap, interner) {
-            if let Some(call_expr) = exprs.first() {
+        if let Ok(exprs) = r_core::parser::parse_native_expressions("rep_len(sep, length(first) - 1L)", heap, interner)
+            && let Some(call_expr) = exprs.first() {
                 heap.error_call = *call_expr;
             }
-        }
         return Err(RSignal::Error(EvalError::Condition("invalid 'length.out' value".to_string())));
     }
     let content = r_core::vfile::read_file(heap, &path)
@@ -25664,11 +25576,10 @@ pub fn subset_positions(
                     Some(RObject::Symbol { name, .. }) => Some(interner.symbol_name(*name).to_string()),
                     _ => None,
                 };
-                if let Some(aname) = aname {
-                    if !matches!(aname.as_str(), "names" | "dim" | "dimnames") {
+                if let Some(aname) = aname
+                    && !matches!(aname.as_str(), "names" | "dim" | "dimnames") {
                         result = copy_with_attrib(heap, interner, result, &aname, car)?;
                     }
-                }
                 acursor = cdr;
             }
             None => break,
@@ -25887,11 +25798,10 @@ pub fn startsendswith_primitive(
     // translate into the comparison, the per-element CHARSXP marks
     // reading straight from the interner.
     for operand in operands.iter().take(2) {
-        if let Some(RObject::String(ids)) = heap.object(*operand) {
-            if ids.iter().any(|id| interner.enc_mark(*id) == r_core::intern::EncMark::Bytes) {
+        if let Some(RObject::String(ids)) = heap.object(*operand)
+            && ids.iter().any(|id| interner.enc_mark(*id) == r_core::intern::EncMark::Bytes) {
                 return Err(EvalError::Condition("translating strings with \"bytes\" encoding is not allowed".to_string()).into());
             }
-        }
     }
     let xs = strings_of_value(heap, interner, operands[0]).map_err(RSignal::from)?;
     let probes: Vec<String> = match heap.object(operands[1]) {
@@ -26224,11 +26134,10 @@ pub fn source_primitive(
     // original working directory restoring afterward even through errors.
     let previous_wd = if chdir {
         let prior = std::env::current_dir().ok();
-        if let Some(parent) = std::path::Path::new(&path).parent() {
-            if !parent.as_os_str().is_empty() {
+        if let Some(parent) = std::path::Path::new(&path).parent()
+            && !parent.as_os_str().is_empty() {
                 let _ = std::env::set_current_dir(parent);
             }
-        }
         prior
     } else {
         None
@@ -26404,7 +26313,7 @@ pub fn scan_primitive(
     let mut owned_tokens: Vec<String> = if sep_text.is_empty() {
         capped_content.split_whitespace().map(|t| t.to_string()).collect()
     } else {
-        capped_content.split(&sep_text).map(|t| t.trim().to_string()).filter(|t| !t.is_empty() || sep_text == "").collect()
+        capped_content.split(&sep_text).map(|t| t.trim().to_string()).filter(|t| !t.is_empty() || sep_text.is_empty()).collect()
     };
     // GNU's nmax lattice exactly — the item cap exactly as the
     // arrangement arranges.
@@ -27023,8 +26932,6 @@ pub fn pcre_config_primitive(heap: &mut Heap, interner: &mut SymbolInterner) -> 
     copy_with_attrib(heap, interner, vals, "names", names_obj).map_err(RSignal::from)
 }
 
-/// rawToChar — raw bytes reinterpreted as a single character string.
-
 /// rawToChar — raw bytes reinterpreted as character strings exactly as
 /// GNU's lattice: the single form strips trailing NULs, byte content
 /// otherwise verbatim.
@@ -27077,7 +26984,7 @@ pub fn rawtochar_primitive(
                 rendered.push_str(&format!("\\{:03o}", b));
             }
         }
-        return Err(RSignal::Error(EvalError::Condition(format!("embedded nul in string: '{}'", rendered)).into()));
+        return Err(RSignal::Error(EvalError::Condition(format!("embedded nul in string: '{}'", rendered))));
     }
     let interned = interner.intern_bytes_marked(&bytes[..end], r_core::intern::EncMark::Unknown);
     Ok(heap.alloc(RObject::String(vec![interned])))
@@ -27565,7 +27472,7 @@ pub fn usemethod_primitive(
     // quoted string, or the c() arrangement with single-quoted elements
     // for multiple inheritance exactly as the implicit class arranges.
     let effective: Vec<String> = if classes.is_empty() {
-        let base = match heap.object(object) {
+        match heap.object(object) {
             _ if object == ValueId::NIL || object == ValueId::MISSING => vec!["NULL".to_string()],
             Some(RObject::Real(_)) => vec!["double".to_string(), "numeric".to_string()],
             Some(RObject::Integer(_)) => vec!["integer".to_string(), "numeric".to_string()],
@@ -27573,8 +27480,7 @@ pub fn usemethod_primitive(
             Some(RObject::String(_)) => vec!["character".to_string()],
             Some(RObject::List(_)) => vec!["list".to_string()],
             _ => vec!["unknown".to_string()],
-        };
-        base
+        }
     } else {
         classes.clone()
     };
@@ -27784,7 +27690,7 @@ pub fn stopifnot_primitive(
     caller_env: ValueId,
 ) -> EvalResult {
     let raw = raw_args(heap, args);
-    for (_index, expr) in raw.iter().enumerate() {
+    for expr in raw.iter() {
         let v = eval(heap, interner, *expr, caller_env)?;
         let v = force_if_promise(heap, interner, v)?;
         let all_true = match heap.object(v) {
@@ -28769,6 +28675,8 @@ pub fn concat_columns(heap: &mut Heap, interner: &mut SymbolInterner, template: 
     }
 }
 
+type StripPredicate = Box<dyn Fn(&[char], usize) -> bool>;
+
 /// abbreviate(names, minlength) — GNU's exact stripping order: spaces
 /// and punctuation first, then lowercase vowels, then lowercase
 /// consonants, always scanning right-to-left and never touching the
@@ -28823,18 +28731,18 @@ pub fn abbreviate_primitive(
                     i -= 1;
                 }
             }
-            let first_char = |chars: &Vec<char>, i: usize| i > 0 && is_space(chars[i - 1]);
-            let last_char = |chars: &Vec<char>, i: usize| {
+            let first_char = move |chars: &[char], i: usize| i > 0 && is_space(chars[i - 1]);
+            let last_char = move |chars: &[char], i: usize| {
                 !(i > 0 && is_space(chars[i - 1]))
                     && (i + 1 >= chars.len() || is_space(chars[i + 1]))
             };
             if chars.len().saturating_sub(nspace) > minlen {
-                let passes: Vec<Box<dyn Fn(&Vec<char>, usize) -> bool>> = vec![
-                    Box::new(|c: &Vec<char>, i: usize| lc_vowel(c[i]) && last_char(c, i)),
-                    Box::new(|c: &Vec<char>, i: usize| lc_vowel(c[i]) && !first_char(c, i)),
-                    Box::new(|c: &Vec<char>, i: usize| c[i].is_ascii_lowercase() && last_char(c, i)),
-                    Box::new(|c: &Vec<char>, i: usize| c[i].is_ascii_lowercase() && !first_char(c, i)),
-                    Box::new(|c: &Vec<char>, i: usize| !first_char(c, i) && !is_space(c[i])),
+                let passes: Vec<StripPredicate> = vec![
+                    Box::new(move |c: &[char], i: usize| lc_vowel(c[i]) && last_char(c, i)),
+                    Box::new(move |c: &[char], i: usize| lc_vowel(c[i]) && !first_char(c, i)),
+                    Box::new(move |c: &[char], i: usize| c[i].is_ascii_lowercase() && last_char(c, i)),
+                    Box::new(move |c: &[char], i: usize| c[i].is_ascii_lowercase() && !first_char(c, i)),
+                    Box::new(move |c: &[char], i: usize| !first_char(c, i) && !is_space(c[i])),
                 ];
                 for pred in &passes {
                     if chars.len().saturating_sub(nspace) <= minlen {
@@ -28888,7 +28796,9 @@ pub fn abbreviate_primitive(
     }
     let mut work_minlen = minlength;
     let mut stripped: Vec<String> = seen.iter().map(|n| stripchars(n, work_minlen)).collect();
-    // uniqueness expansion exactly as GNU's repeat arrangement arranges
+    // uniqueness expansion exactly as GNU's repeat arrangement arranges;
+    // work_minlen is the algorithmic width parameter, not a bare counter.
+    #[allow(clippy::explicit_counter_loop)]
     for _ in 0..64 {
         let mut counts: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
         for st in stripped.iter() {
@@ -28915,7 +28825,7 @@ pub fn abbreviate_primitive(
     {
         let names_interned: Vec<r_core::intern::InternedStr> = names.iter().map(|n| interner.intern_string(n)).collect();
         let names_obj = heap.alloc(RObject::String(names_interned));
-        return copy_with_attrib(heap, interner, result, "names", names_obj).map_err(RSignal::from);
+        copy_with_attrib(heap, interner, result, "names", names_obj).map_err(RSignal::from)
     }
 }
 
@@ -29006,8 +28916,8 @@ pub fn formatc_primitive(
                     if body.len() < min_width {
                         let pad = min_width - body.len();
                         if flag.contains('0') {
-                            if body.starts_with('-') {
-                                format!("-{}{}", "0".repeat(pad), &body[1..])
+                            if let Some(stripped) = body.strip_prefix('-') {
+                                format!("-{}{}", "0".repeat(pad), stripped)
                             } else {
                                 format!("{}{}", "0".repeat(pad), body)
                             }
@@ -29611,9 +29521,9 @@ pub fn solve_primitive(
         // exactly as dgetrs; lu_solve_transpose runs U-transpose
         // forward, L-transpose backward, and the inverse pivot order.
         let lu_solve = |x: &mut [f64]| {
-            for j in 0..n {
-                if pivots[j] != j {
-                    x.swap(j, pivots[j]);
+            for (j, &pivot) in pivots.iter().enumerate().take(n) {
+                if pivot != j {
+                    x.swap(j, pivot);
                 }
             }
             for j in 0..n {
@@ -29704,7 +29614,7 @@ pub fn solve_primitive(
             // 1e-4, trailing zeros stripped.
             let abs = rcond.abs();
             let exp = if abs == 0.0 { 0 } else { abs.log10().floor() as i32 };
-            let text = if exp < -4 || exp >= 6 {
+            let text = if !(-4..6).contains(&exp) {
                 let raw = format!("{:.5e}", rcond);
                 match raw.split_once('e') {
                     Some((mant, ex)) => {
@@ -29727,7 +29637,6 @@ pub fn solve_primitive(
     // The right-hand side: matrix or vector exactly as GNU, the inverse
     // form solving against the identity when b is missing.
     let (b_vals, ncols, b_was_matrix) = if let Some(b_val) = slots[1] {
-        let b_val = b_val;
         let b_is_matrix = get_attrib(heap, interner, b_val, "dim").is_some();
         let b_dims: Vec<usize> = match get_attrib(heap, interner, b_val, "dim") {
             Some(d) => match heap.object(d) {
@@ -29798,7 +29707,7 @@ pub fn solve_primitive(
             })
         } else {
             a_dn.and_then(|dn| match heap.object(dn) {
-                Some(RObject::List(items)) => items.get(0).copied(),
+                Some(RObject::List(items)) => items.first().copied(),
                 _ => None,
             })
         };
@@ -29884,7 +29793,7 @@ pub fn regexec_primitive(
         }
         // char index for a byte offset — the inverse direction.
         let byte_to_char = |boff: usize| -> usize {
-            byte_prefix.iter().position(|b| *b >= boff).map(|p| if byte_prefix[p] == boff { p } else { p }).unwrap_or(chars.len())
+            byte_prefix.iter().position(|b| *b >= boff).unwrap_or(chars.len())
         };
         let caps = compiled.as_ref().and_then(|re| re.captures(text).ok().flatten());
         let group_count = caps.as_ref().map(|c| c.len().saturating_sub(1)).unwrap_or(0);
@@ -30781,12 +30690,11 @@ pub fn new_s4_primitive(
     // the slot machinery yielding to the payload when both exist.
     if s4_inherits(heap, &class_name, "list") {
         let payload = supplied.iter().find(|(n, _)| n == ".Data").map(|(_, v)| *v).or(data_positional);
-        if let Some(payload_id) = payload {
-            if let Some(RObject::List(elements)) = heap.object(payload_id) {
+        if let Some(payload_id) = payload
+            && let Some(RObject::List(elements)) = heap.object(payload_id) {
                 items = elements.clone();
                 names = Vec::new();
             }
-        }
     }
     let mut result = heap.alloc(RObject::List(items));
     let names_obj = heap.alloc(RObject::String(names.iter().map(|n| interner.intern_string(n)).collect()));
@@ -32389,7 +32297,7 @@ pub fn strsplit_primitive(
                     break;
                 }
                 let rest: String = all_chars[pos..].iter().collect();
-                regex_workspace_guard(&split)?;
+                regex_workspace_guard(split)?;
                 match r_core::regex::regex_search(split, &rest) {
                     Some((start, end)) if end > start => {
                         let match_start = pos + start;
@@ -33723,12 +33631,8 @@ fn complex_ctor(
 
 
 
-/// `parse(text=, file=)` — source text parses through the legacy parser
-/// inside a thread-local session, each top-level expression importing
-/// into the new heap exactly as the sweep harness's upfront import does.
-/// The dependency on the legacy parser is a migration bridge: the parse
-/// tree crosses into ValueId form immediately, so evaluation stays
-/// entirely in the new world.
+type NlmCacheEntry = (Vec<f64>, f64, Vec<f64>, Vec<f64>);
+
 /// GNU's nlm optimizer bridge exactly as optimize.c arranges — the
 /// closure invoked through a synthetic call, the last five evaluations
 /// cached, derivative attributes arming the analytic lattice.
@@ -33739,7 +33643,7 @@ struct NlmObjective<'x> {
     closure: ValueId,
     have_gradient: bool,
     have_hessian: bool,
-    ft: Vec<(Vec<f64>, f64, Vec<f64>, Vec<f64>)>,
+    ft: Vec<NlmCacheEntry>,
 }
 
 impl<'x> NlmObjective<'x> {
@@ -33864,7 +33768,7 @@ impl<'x> r_stats::nlm::Objective for NlmObjective<'x> {
         // integer square root exactly as the n*n arrangement arranges — no
         // floating point in the dimension recovery
         let mut n = 0usize;
-        while n.checked_mul(n).map_or(false, |v| v < dst.len()) {
+        while n.checked_mul(n).is_some_and(|v| v < dst.len()) {
             n += 1;
         }
         let stored = self.ft[i].3.clone();
@@ -34012,7 +33916,6 @@ fn nlm_fit_primitive(
         msg -= 2;
     }
 
-    let code_out;
     let outcome = {
         let mut obj = NlmObjective {
             heap, interner, env: caller_env, closure, have_gradient, have_hessian, ft: Vec::new(),
@@ -34022,7 +33925,7 @@ fn nlm_fit_primitive(
             gradtol, stepmax, steptol, want_hessian,
         )?
     };
-    code_out = outcome.code;
+    let code_out = outcome.code;
 
     if outcome.msg < 0 {
         let text = match outcome.msg {
@@ -34088,7 +33991,7 @@ fn nlm_fit_primitive(
     };
     let ids: Vec<_> = all_names.iter().map(|s| interner.intern_string(s)).collect();
     let names_vec = heap.alloc(RObject::String(ids));
-    copy_with_attrib(heap, interner, list, "names", names_vec).map_err(|e| RSignal::from(e))
+    copy_with_attrib(heap, interner, list, "names", names_vec).map_err(RSignal::from)
 }
 
 /// `.spline_fit` exactly as qsbart's rbart entry arranges — logical
@@ -34285,6 +34188,12 @@ fn spline_eval_primitive(
     Ok(heap.alloc(RObject::Real(out)))
 }
 
+/// `parse(text=, file=)` — source text parses through the legacy parser
+/// inside a thread-local session, each top-level expression importing
+/// into the new heap exactly as the sweep harness's upfront import does.
+/// The dependency on the legacy parser is a migration bridge: the parse
+/// tree crosses into ValueId form immediately, so evaluation stays
+/// entirely in the new world.
 pub fn parse_primitive(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
@@ -34608,14 +34517,13 @@ pub fn inherits_any_class(
     value: ValueId,
     classes: &[&str],
 ) -> bool {
-    if let Some(class_attr) = get_attrib(heap, interner, value, "class") {
-        if let Some(RObject::String(vals)) = heap.object(class_attr) {
+    if let Some(class_attr) = get_attrib(heap, interner, value, "class")
+        && let Some(RObject::String(vals)) = heap.object(class_attr) {
             return vals.iter().any(|v| {
                 let text = interner.string_text(*v);
-                classes.iter().any(|c| *c == text)
+                classes.contains(&text)
             });
         }
-    }
     false
 }
 
@@ -34917,15 +34825,12 @@ pub fn args_has_false_tag(
             Some(RObject::Symbol { name, .. }) => Some(interner.symbol_name(*name).to_string()),
             _ => None,
         };
-        if tag_name.as_deref() == Some(want) {
-            if let Ok(v) = eval(heap, interner, car, caller_env) {
-                if let Some(RObject::Logical(vals)) = heap.object(v) {
-                    if !vals.is_empty() && vals[0] == 0 {
+        if tag_name.as_deref() == Some(want)
+            && let Ok(v) = eval(heap, interner, car, caller_env)
+                && let Some(RObject::Logical(vals)) = heap.object(v)
+                    && !vals.is_empty() && vals[0] == 0 {
                         return true;
                     }
-                }
-            }
-        }
         if next == ValueId::NIL {
             break;
         }
@@ -35151,7 +35056,7 @@ pub fn bind_primitive(
                 recycled.push(*col);
                 continue;
             }
-            if len == 0 || nrows % len != 0 {
+            if len == 0 || !nrows.is_multiple_of(len) {
                 recycled.push(*col);
                 continue;
             }
@@ -35238,7 +35143,7 @@ pub fn bind_primitive(
                 }
                 continue;
             }
-            let rows_here = if len % ncol.max(1) == 0 { len / ncol.max(1) } else { 1 };
+            let rows_here = if len.is_multiple_of(ncol.max(1)) { len / ncol.max(1) } else { 1 };
             for row in 0..rows_here.max(1) {
                 for (j, entry) in column_entries.iter_mut().enumerate() {
                     let flat = row * ncol + j;
@@ -36165,22 +36070,20 @@ pub fn matrix_ops_primitive(
             } else {
                 da.1 == db.1
             };
-            if !conform(da, db) {
-                if raw_dims(heap, interner, pair[0]).is_none() {
+            if !conform(da, db)
+                && raw_dims(heap, interner, pair[0]).is_none() {
                     let alt = (1, n1);
                     if conform(alt, db) {
                         da = alt;
                     }
                 }
-            }
-            if !conform(da, db) {
-                if raw_dims(heap, interner, pair[1]).is_none() {
+            if !conform(da, db)
+                && raw_dims(heap, interner, pair[1]).is_none() {
                     let alt = (1, n2);
                     if conform(da, alt) {
                         db = alt;
                     }
                 }
-            }
             let (ar, ac) = da;
             let (br, bc) = db;
             // crossprod: inner index rows of x vs rows of y — ar == br.
@@ -36423,7 +36326,7 @@ pub fn round_half_even(v: f64, digits: i32) -> f64 {
     if v == 0.0 || !v.is_finite() {
         return v;
     }
-    if digits >= 0 && digits <= 30 {
+    if (0..=30).contains(&digits) {
         let negative = v < 0.0;
         let av = v.abs();
         // seventeen significant digits, correctly rounded, in scientific form
@@ -37195,13 +37098,12 @@ pub fn margin_summary_impl(
     // labels as names exactly as colSums of a matrix arranges.
     if kept_dims.len() == 1 {
         if let Some(dn) = get_attrib(heap, interner, x, "dimnames")
-            && let Some(RObject::List(entries)) = heap.object(dn).cloned() {
-                if let Some(&first_kept) = kept_indices.first()
+            && let Some(RObject::List(entries)) = heap.object(dn).cloned()
+                && let Some(&first_kept) = kept_indices.first()
                     && let Some(&labels) = entries.get(first_kept)
                         && labels != ValueId::NIL {
                             return copy_with_attrib(heap, interner, result, "names", labels).map_err(RSignal::from);
                         }
-            }
         return Ok(result);
     }
     let dim_obj = heap.alloc(RObject::Integer(kept_dims.iter().map(|d| *d as i32).collect()));
@@ -37814,6 +37716,9 @@ pub fn coordinate_positions(
 /// iterations scaled by 6 times the median absolute residual. The C
 /// implementation indexes 1-based through pointer arithmetic; the port
 /// prepends an unused sentinel element so the arithmetic reads identically.
+// The argument list and index loops mirror lowess.c statement-for-statement;
+// factoring them away would make the numeric transliteration harder to audit.
+#[allow(clippy::too_many_arguments, clippy::needless_range_loop)]
 fn lowess_lowest(
     x: &[f64], y: &[f64], n: usize, xs: f64,
     nleft: usize, nright: usize,
@@ -37884,6 +37789,8 @@ fn lowess_lowest(
     Some(ys)
 }
 
+// Index-first loops mirror the reference lowess.c residual walk verbatim.
+#[allow(clippy::needless_range_loop)]
 fn clowess(x: &[f64], y: &[f64], n: usize, f: f64, nsteps: i32, delta: f64, ys: &mut [f64]) {
     if n < 2 {
         ys[1] = y[1];
@@ -37978,7 +37885,7 @@ fn clowess(x: &[f64], y: &[f64], n: usize, f: f64, nsteps: i32, delta: f64, ys: 
         let mut sorted = absres.clone();
         sorted.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
         let m1 = n / 2;
-        let cmad = if n % 2 == 0 {
+        let cmad = if n.is_multiple_of(2) {
             let m2 = n - m1 - 1;
             3.0 * (sorted[m1] + sorted[m2])
         } else {

@@ -6,19 +6,19 @@ use r_runtime::value::gc::{collect, RootSet};
 use r_runtime::value::object::RObject;
 use r_runtime::value::{Heap, RootStack, RootTable, ValueId};
 
-fn empty_fixture() -> (RootStack, RootTable, Vec<ValueId>) {
-    (RootStack::new(), RootTable::new(), Vec::new())
+fn empty_fixture() -> (RootStack, RootTable) {
+    (RootStack::new(), RootTable::new())
 }
 
 #[test]
 fn gc_stress_allocations_reuse_slots_without_stale_access() {
     let mut heap = Heap::new();
-    let (stack, table, extra) = empty_fixture();
+    let (stack, table) = empty_fixture();
     let mut generational_reuse = 0;
     for round in 0..50 {
         let mut ids = Vec::new();
         for i in 0..100 {
-            ids.push(heap.alloc(RObject::Integer(vec![i, round as i32])));
+            ids.push(heap.alloc(RObject::Integer(vec![i, round])));
         }
         // Keep only every tenth object rooted this round.
         let survivor = ids[0];
@@ -47,7 +47,7 @@ fn attributes_are_traced_as_edges() {
     let attrib_target = heap.alloc(RObject::Real(vec![42.0]));
     let host = heap.alloc(RObject::Integer(vec![1]));
     heap.get_mut(host).unwrap().attrib = attrib_target;
-    let (stack, table, extra) = empty_fixture();
+    let (stack, table) = empty_fixture();
     let outcome = collect(
         &mut heap,
         &RootSet {
@@ -71,7 +71,7 @@ fn weakref_dead_key_queues_finalizer() {
         finalizer,
         on_exit: false,
     });
-    let (stack, table, extra) = empty_fixture();
+    let (stack, table) = empty_fixture();
     let outcome = collect(
         &mut heap,
         &RootSet {
@@ -103,7 +103,7 @@ fn weakref_live_key_keeps_value_strong() {
         finalizer: ValueId::NIL,
         on_exit: false,
     });
-    let (stack, table, extra) = empty_fixture();
+    let (stack, table) = empty_fixture();
     let outcome = collect(
         &mut heap,
         &RootSet {
@@ -139,7 +139,7 @@ fn altrep_provider_edges_are_traced() {
     let mut heap = Heap::new();
     let backing = heap.alloc(RObject::Real(vec![1.0, 2.0]));
     let altrep = heap.alloc(RObject::Altrep(Box::new(LazySeq { backing })));
-    let (stack, table, extra) = empty_fixture();
+    let (stack, table) = empty_fixture();
     collect(
         &mut heap,
         &RootSet {
@@ -178,7 +178,7 @@ fn environment_frames_trace_bindings_and_enclosure() {
     if let Some(RObject::Environment { frame, .. }) = heap.object_mut(env) {
         frame.insert(sym, bound);
     }
-    let (stack, table, extra) = empty_fixture();
+    let (stack, table) = empty_fixture();
     collect(
         &mut heap,
         &RootSet {

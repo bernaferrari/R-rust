@@ -54,6 +54,8 @@ pub(crate) enum Uplo {
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
+// Variant names mirror LAPACK's TRANS='N'/'T'/'C' operation letters.
+#[allow(clippy::enum_variant_names)]
 pub(crate) enum Trans {
     None,
     Trans,
@@ -161,7 +163,7 @@ pub(crate) fn dlantr(norm: char, uplo: Uplo, diag: Diag, m: usize, n: usize, a: 
             }
             for j in 0..n {
                 for i in (j + 1)..m {
-                    if i >= j + 1 {
+                    if i > j {
                         work[i] += a[idx(i, j, lda)].abs();
                     }
                 }
@@ -1531,8 +1533,8 @@ pub(crate) fn zlatrs(
     }
 
     let mut xmax = 0.0f64;
-    for j in 0..n {
-        xmax = xmax.max(x[j].cabs2());
+    for xj in x.iter().take(n) {
+        xmax = xmax.max(xj.cabs2());
     }
     let mut xbnd = xmax;
 

@@ -201,15 +201,15 @@ impl PureSession {
         // The display truncation pass exactly as the facade's result
         // budget — the transcript itself fits the embedder's budget or
         // it ends at the boundary with the truncation marker.
-        if let Some(limit) = self.result_limit {
-            if display.len() > limit {
-                let mut boundary = limit;
-                while !display.is_char_boundary(boundary) {
-                    boundary -= 1;
-                }
-                display.truncate(boundary);
-                display.push_str("\n[result output truncated by runtime limit]");
+        if let Some(limit) = self.result_limit
+            && display.len() > limit
+        {
+            let mut boundary = limit;
+            while !display.is_char_boundary(boundary) {
+                boundary -= 1;
             }
+            display.truncate(boundary);
+            display.push_str("\n[result output truncated by runtime limit]");
         }
         RResult {
             value,
@@ -782,16 +782,15 @@ impl PureSession {
     }
 
     pub fn package_info(&self, package: &str) -> Option<super::packages::RPackageInfo> {
-        if valid_package_name(package) {
-            if let Some(dir) = self.find_package_dir(package) {
-                if let Some(info) = super::packages::package_info_from_path(
-                    package,
-                    &dir,
-                    &self.runtime_paths.library_paths(),
-                ) {
-                    return Some(info);
-                }
-            }
+        if valid_package_name(package)
+            && let Some(dir) = self.find_package_dir(package)
+            && let Some(info) = super::packages::package_info_from_path(
+                package,
+                &dir,
+                &self.runtime_paths.library_paths(),
+            )
+        {
+            return Some(info);
         }
         baked_package_info(package)
     }
@@ -1981,7 +1980,7 @@ cat(grconvertX(0:1, "user", "device"), grconvertY(0:1, "user", "device"), "\n")
                 DrawOperation::Path(path) => Some(path.stroke.width),
                 _ => None,
             })
-            .last()
+            .next_back()
             .unwrap();
         assert_eq!(width, 3.0, "lwd scales the stroke width");
         // par(lty='dashed') produces the 4,4 dash in width units.
@@ -2000,7 +1999,7 @@ cat(grconvertX(0:1, "user", "device"), grconvertY(0:1, "user", "device"), "\n")
                 DrawOperation::Path(path) => path.stroke.dash_pattern.clone(),
                 _ => None,
             })
-            .last()
+            .next_back()
             .expect("dashed stroke carries a dash pattern");
         assert_eq!(dashed.intervals, vec![4.0, 4.0], "GNU dashed intervals");
         // solid is the default — no dash pattern.
