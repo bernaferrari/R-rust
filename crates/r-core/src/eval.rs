@@ -599,67 +599,117 @@ fn apply_closure(
         None => (formal_list.clone(), Vec::new()),
     };
 
-    // Exact-name matching across all non-dots formals first.
-    let mut used_args = vec![false; arg_list.len()];
-    let mut bindings: Vec<(SymId, ValueId)> = Vec::new();
-    let mut pre_unmatched: Vec<(usize, SymId, ValueId)> = Vec::new();
-    let mut remaining: Vec<(usize, SymId, ValueId)> = Vec::new();
+    // GNU match.c's three passes exactly: exact tags first across every
+    // non-dots formal, partial prefix matching over unmatched pre-dots
+    // formals only, positional filling last. No evaluation happens during
+    // matching — a malformed invocation errors before any promise runs.
+    // used_args: 0 unused, 1 partial/positional, 2 exact.
+    let mut used_args = vec![0u8; arg_list.len()];
+    let mut matched: Vec<Option<usize>> = vec![None; formal_list.len()];
+
+    // Pass 1 — exact tags. A second exact actual for the same formal is
+    // the multiple-actual error even when dots would otherwise absorb it.
+    let mut nondots: Vec<(usize, SymId)> = pre_formals
+        .iter()
+        .enumerate()
+        .map(|(i, (sym, _))| (i, *sym))
+        .collect();
+    for (ppos, (sym, _)) in post_formals.iter().enumerate() {
+        nondots.push((pre_formals.len() + 1 + ppos, *sym));
+    }
+    for (fpos, sym) in &nondots {
+        let mut found: Option<usize> = None;
+        for (ai, (name, _)) in arg_list.iter().enumerate() {
+            if name == &Some(*sym) {
+                if found.is_some() {
+                    return Err(RSignal::Error(EvalError::Condition(format!(
+                        "formal argument \"{}\" matched by multiple actual arguments",
+                        interner.symbol_name(*sym)
+                    ))));
+                }
+                found = Some(ai);
+            }
+        }
+        if let Some(ai) = found {
+            used_args[ai] = 2;
+            matched[*fpos] = Some(ai);
+        }
+    }
+
+    // Pass 2 — partial prefix matching, unmatched pre-dots formals only:
+    // formals after dots are exact-only exactly as match.c arranges.
+    for (fpos, (sym, _)) in pre_formals.iter().enumerate() {
+        if matched[fpos].is_some() {
+            continue;
+        }
+        let formal_name = interner.symbol_name(*sym).to_string();
+        let mut found: Option<usize> = None;
+        for (ai, (name, _)) in arg_list.iter().enumerate() {
+            if used_args[ai] == 2 {
+                continue;
+            }
+            let Some(tag_sym) = name else { continue };
+            let tag = interner.symbol_name(*tag_sym);
+            if tag.is_empty() || !formal_name.starts_with(tag) {
+                continue;
+            }
+            if used_args[ai] == 1 {
+                return Err(RSignal::Error(EvalError::Condition(format!(
+                    "argument {} matches multiple formal arguments",
+                    ai + 1
+                ))));
+            }
+            if found.is_some() {
+                return Err(RSignal::Error(EvalError::Condition(format!(
+                    "formal argument \"{}\" matched by multiple actual arguments",
+                    interner.symbol_name(*sym)
+                ))));
+            }
+            found = Some(ai);
+        }
+        if let Some(ai) = found {
+            used_args[ai] = 1;
+            matched[fpos] = Some(ai);
+        }
+    }
+
+    // Pass 3 — positional filling over unmatched pre-dots formals with
+    // the untagged unused actuals in supplied order.
+    let mut positional = arg_list
+        .iter()
+        .enumerate()
+        .filter(|(index, (name, _))| used_args[*index] == 0 && name.is_none())
+        .map(|(index, _)| index)
+        .collect::<Vec<_>>()
+        .into_iter();
+    for (fpos, (_, _)) in pre_formals.iter().enumerate() {
+        if matched[fpos].is_some() {
+            continue;
+        }
+        if let Some(ai) = positional.next() {
+            used_args[ai] = 1;
+            matched[fpos] = Some(ai);
+        }
+    }
 
     // GNU's frame arrangement binds every formal in declaration order
     // regardless of how it was matched — the order key follows the
     // formal position so UseMethod's first-formal read answers correctly.
     let mut ordered: Vec<(usize, SymId, ValueId, Option<usize>)> = Vec::new();
-    for (fpos, (sym, default)) in pre_formals.iter().enumerate() {
-        let named = arg_list
-            .iter()
-            .enumerate()
-            .find(|(index, (name, _))| !used_args[*index] && name == &Some(*sym))
-            .map(|(index, (_, expr))| (index, expr));
-        if let Some((index, expr)) = named {
-            used_args[index] = true;
-            ordered.push((fpos, *sym, *expr, Some(index)));
-        } else {
-            pre_unmatched.push((fpos, *sym, *default));
+    let mut remaining: Vec<(usize, SymId, ValueId)> = Vec::new();
+    for (fpos, (sym, default)) in formal_list.iter().enumerate() {
+        if *sym == dots_sym {
+            continue;
+        }
+        match matched[fpos] {
+            Some(ai) => ordered.push((fpos, *sym, arg_list[ai].1, Some(ai))),
+            None => remaining.push((fpos, *sym, *default)),
         }
     }
-    for (ppos, (sym, default)) in post_formals.iter().enumerate() {
-        let fpos = pre_formals.len() + 1 + ppos;
-        let named = arg_list
-            .iter()
-            .enumerate()
-            .find(|(index, (name, _))| !used_args[*index] && name == &Some(*sym))
-            .map(|(index, (_, expr))| (index, expr));
-        if let Some((index, expr)) = named {
-            used_args[index] = true;
-            ordered.push((fpos, *sym, *expr, Some(index)));
-        } else {
-            remaining.push((fpos, *sym, *default));
-        }
-    }
-
-    // Positional distribution over unmatched pre-dots formals only.
-    let positional: Vec<(usize, ValueId)> = arg_list
-        .iter()
-        .enumerate()
-        .filter(|(index, (name, _))| !used_args[*index] && name.is_none())
-        .map(|(index, (_, expr))| (index, *expr))
-        .collect();
-    let mut positional = positional.into_iter();
-    for (fpos, sym, default) in pre_unmatched {
-        if let Some((index, expr)) = positional.next() {
-            used_args[index] = true;
-            ordered.push((fpos, sym, expr, Some(index)));
-        } else {
-            remaining.push((fpos, sym, default));
-        }
-    }
-    // merge supplied and defaulted formals in declaration order exactly
-    // as GNU's frame arranges
     for (fpos, sym, default) in &remaining {
         ordered.push((*fpos, *sym, *default, None));
     }
     ordered.sort_by_key(|(fpos, _, _, _)| *fpos);
-    let _ = bindings;
 
     // GNU's unused-argument lattice exactly as match.c — with no dots
     // formal consuming leftovers, every unconsumed argument errors at
@@ -670,7 +720,7 @@ fn apply_closure(
         let leftover: Vec<String> = arg_list
             .iter()
             .enumerate()
-            .filter(|(index, _)| !used_args[*index])
+            .filter(|(index, _)| used_args[*index] == 0)
             .map(|(_, (name, expr))| {
                 // Forwarded promises deparse through their underlying
                 // syntax exactly as GNU's error rendering arranges.
@@ -756,7 +806,7 @@ fn apply_closure(
         let cells: Vec<(usize, Option<SymId>, ValueId)> = arg_list
             .iter()
             .enumerate()
-            .filter(|(index, _)| !used_args[*index])
+            .filter(|(index, _)| used_args[*index] == 0)
             .map(|(index, (name, expr))| (index, *name, *expr))
             .collect();
         for (index, name, _) in cells.iter().rev() {

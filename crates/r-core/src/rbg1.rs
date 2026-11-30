@@ -184,38 +184,87 @@ fn parse_node(cursor: &mut Cursor<'_>) -> Option<Parsed> {
     })
 }
 
+/// The framing header shared by every frame consumer — magic, format
+/// version, compression method, declared lengths and the whole-frame end
+/// offset. Parsing validates the fixed fields and the available length
+/// only; nothing here trusts the declared payload lengths enough to
+/// allocate from them.
+struct FrameHeader {
+    method: u8,
+    plain_len: usize,
+    end: usize,
+}
+
+impl FrameHeader {
+    fn parse(src: &[u8]) -> Option<Self> {
+        if src.len() < HEADER_LEN || src[..4] != *MAGIC {
+            return None;
+        }
+        let version = u32::from_le_bytes(src[4..8].try_into().ok()?);
+        if version != FORMAT_VERSION {
+            return None;
+        }
+        let method = src[8];
+        if method != COMPRESS_NONE && method != COMPRESS_GZIP {
+            return None;
+        }
+        let plain_len64 = u64::from_le_bytes(src[9..17].try_into().ok()?);
+        let stored_len64 = u64::from_le_bytes(src[17..25].try_into().ok()?);
+        let plain_len = usize::try_from(plain_len64).ok()?;
+        let stored_len = usize::try_from(stored_len64).ok()?;
+        if plain_len > (1 << 31) {
+            return None;
+        }
+        let end = HEADER_LEN.checked_add(stored_len)?;
+        if src.len() < end {
+            return None;
+        }
+        // Uncompressed frames store the payload verbatim — the declared
+        // lengths must agree exactly or the header is lying.
+        if method == COMPRESS_NONE && plain_len != stored_len {
+            return None;
+        }
+        Some(FrameHeader {
+            method,
+            plain_len,
+            end,
+        })
+    }
+}
+
+/// The length of the first whole frame at the head of `bytes` — header and
+/// stored payload together — answering None when the bytes are truncated,
+/// malformed or carry foreign magic. Trailing bytes past the first frame
+/// are not an error: streams concatenate frames exactly as GNU's
+/// serialization stream arranges.
+pub fn frame_len(bytes: &[u8]) -> Option<usize> {
+    FrameHeader::parse(bytes).map(|h| h.end)
+}
+
 /// Decode the framing header, answering the inflated payload. Compression
 /// is the container layer's job exactly as the canonical format arranges;
 /// gzip frames inflate here since baked containers store frames whole.
-fn decode_frame_payload(bytes: &[u8]) -> Option<Vec<u8>> {
-    if bytes.len() < HEADER_LEN || bytes[..4] != *MAGIC {
-        return None;
-    }
-    let version = u32::from_le_bytes(bytes[4..8].try_into().ok()?);
-    if version != FORMAT_VERSION {
-        return None;
-    }
-    let method = bytes[8];
-    let uncompressed_len = u64::from_le_bytes(bytes[9..17].try_into().ok()?) as usize;
-    let compressed_len = u64::from_le_bytes(bytes[17..25].try_into().ok()?) as usize;
-    if uncompressed_len > (1 << 31) {
-        return None;
-    }
-    let frame_end = HEADER_LEN.checked_add(compressed_len)?;
-    if bytes.len() < frame_end {
-        return None;
-    }
-    match method {
-        COMPRESS_NONE => Some(bytes[HEADER_LEN..frame_end].to_vec()),
+/// Inflation streams through a hard cap one past the declared plain length
+/// — the declared length sizes nothing by itself, the exact-length check
+/// validates the content, and reading the stream to its end validates the
+/// gzip CRC exactly as flate2 arranges.
+fn decode_frame_payload(bytes: &[u8]) -> Option<std::borrow::Cow<'_, [u8]>> {
+    let header = FrameHeader::parse(bytes)?;
+    let stored = &bytes[HEADER_LEN..header.end];
+    match header.method {
+        // Uncompressed payloads borrow straight from the frame — no copy
+        // for the common case exactly as the zero-copy reader arranges.
+        COMPRESS_NONE => Some(std::borrow::Cow::Borrowed(stored)),
         COMPRESS_GZIP => {
             use std::io::Read;
-            let mut decoder = flate2::read::GzDecoder::new(&bytes[HEADER_LEN..frame_end]);
-            let mut out = Vec::with_capacity(uncompressed_len);
+            let mut decoder =
+                flate2::read::GzDecoder::new(stored).take(header.plain_len as u64 + 1);
+            let mut out = Vec::with_capacity(header.plain_len.min(1 << 22));
             decoder.read_to_end(&mut out).ok()?;
-            if out.len() != uncompressed_len {
+            if out.len() != header.plain_len {
                 return None;
             }
-            Some(out)
+            Some(std::borrow::Cow::Owned(out))
         }
         _ => None,
     }
@@ -246,6 +295,13 @@ pub fn decode_payload(
     let mut cursor = Cursor { payload, pos: 0 };
     let node_count = cursor.u32()? as usize;
     if node_count == 0 || node_count > (1 << 28) {
+        return None;
+    }
+    // Every record costs at least its tag and meta — a count denser than
+    // the remaining bytes admit is a lying header, so nothing reserves
+    // against it.
+    let remaining = payload.len() - cursor.pos;
+    if node_count - 1 > remaining / 5 {
         return None;
     }
     // Pass 1: parse every record.
@@ -1016,4 +1072,132 @@ pub fn scan_char_meta_details(bytes: &[u8]) -> Option<Vec<(u32, u32, Vec<u8>)>> 
         }
     }
     Some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn bare_heap() -> (Heap, SymbolInterner) {
+        (Heap::new(), SymbolInterner::new())
+    }
+
+    fn frame_for_one() -> (Vec<u8>, Vec<u8>) {
+        // A frame encoding integer 1 — small and stable.
+        let (mut heap, mut interner) = bare_heap();
+        let value = heap.alloc(RObject::Integer(vec![1]));
+        let bytes = encode_rds(&heap, &interner, value);
+        let payload = decode_frame_payload(&bytes).expect("self frame decodes").into_owned();
+        (bytes, payload)
+    }
+
+    #[test]
+    fn frame_len_reports_first_frame_with_trailing_bytes() {
+        let (bytes, _) = frame_for_one();
+        assert_eq!(frame_len(&bytes), Some(bytes.len()));
+        // Concatenated stream: the first frame length ignores the second.
+        let mut stream = bytes.clone();
+        stream.extend_from_slice(&bytes);
+        assert_eq!(frame_len(&stream), Some(bytes.len()));
+    }
+
+    #[test]
+    fn frame_len_rejects_truncated_and_lying_headers() {
+        let (bytes, _) = frame_for_one();
+        // Truncated header.
+        assert_eq!(frame_len(&bytes[..HEADER_LEN - 1]), None);
+        // Truncated payload.
+        assert_eq!(frame_len(&bytes[..bytes.len() - 1]), None);
+        // Foreign magic.
+        let mut bad = bytes.clone();
+        bad[0] = b'X';
+        assert_eq!(frame_len(&bad), None);
+        // Wrong format version.
+        let mut bad = bytes.clone();
+        bad[4] = 99;
+        assert_eq!(frame_len(&bad), None);
+        // Unknown compression method.
+        let mut bad = bytes.clone();
+        bad[8] = 77;
+        assert_eq!(frame_len(&bad), None);
+        // Uncompressed frame whose declared lengths disagree.
+        let mut bad = bytes.clone();
+        let lying = (12345u64).to_le_bytes();
+        bad[9..17].copy_from_slice(&lying);
+        assert_eq!(frame_len(&bad), None);
+        // Declared stored length overflowing the header addition.
+        let mut bad = bytes.clone();
+        let huge = u64::MAX.to_le_bytes();
+        bad[17..25].copy_from_slice(&huge);
+        bad[9..17].copy_from_slice(&huge);
+        assert_eq!(frame_len(&bad), None);
+        // Empty input.
+        assert_eq!(frame_len(&[]), None);
+    }
+
+    #[test]
+    fn decode_payload_rejects_dense_lying_node_count() {
+        // node_count far beyond what the byte budget admits — the reserve
+        // guard rejects before allocating against the lie.
+        let mut payload = Vec::new();
+        payload.extend_from_slice(&1000u32.to_le_bytes());
+        assert_eq!(payload.len(), 4);
+        let (mut heap, mut interner) = bare_heap();
+        assert!(decode_payload(&mut heap, &mut interner, &payload, ValueId::NIL).is_none());
+    }
+
+    #[test]
+    fn gzip_frame_roundtrips_and_validates() {
+        use std::io::Write;
+        let (plain_bytes, payload) = frame_for_one();
+        // Build a gzip-compressed frame by hand around the same payload.
+        let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        encoder.write_all(&payload).unwrap();
+        let compressed = encoder.finish().unwrap();
+        let mut frame = Vec::new();
+        frame.extend_from_slice(MAGIC);
+        frame.extend_from_slice(&FORMAT_VERSION.to_le_bytes());
+        frame.push(COMPRESS_GZIP);
+        frame.extend_from_slice(&(payload.len() as u64).to_le_bytes());
+        frame.extend_from_slice(&(compressed.len() as u64).to_le_bytes());
+        frame.extend_from_slice(&compressed);
+        assert_eq!(frame_len(&frame), Some(frame.len()));
+        assert_eq!(decode_frame_payload(&frame).as_deref(), Some(payload.as_slice()));
+        // A gzip frame concatenated behind an uncompressed one reads
+        // frame-by-frame.
+        let mut stream = plain_bytes.clone();
+        stream.extend_from_slice(&frame);
+        assert_eq!(frame_len(&stream), Some(plain_bytes.len()));
+        assert_eq!(frame_len(&stream[plain_bytes.len()..]), Some(frame.len()));
+        // Corrupted compressed content fails inflation or the length check.
+        let mut bad = frame.clone();
+        let n = bad.len();
+        bad[n - 5] ^= 0xFF;
+        assert!(decode_frame_payload(&bad).is_none());
+        // A declared plain length disagreeing with the actual inflation
+        // fails the exact-length validation.
+        let mut bad = frame.clone();
+        let lying = ((payload.len() as u64) + 7).to_le_bytes();
+        bad[9..17].copy_from_slice(&lying);
+        assert!(decode_frame_payload(&bad).is_none());
+    }
+
+    #[test]
+    fn concatenated_frames_decode_independently() {
+        let (bytes, _) = frame_for_one();
+        let (mut heap, mut interner) = bare_heap();
+        let first = decode_rds(&mut heap, &mut interner, &bytes, ValueId::NIL)
+            .expect("first frame decodes");
+        // The same bytes with a second frame appended still decode the
+        // first object exactly — the stream reader consumes per frame.
+        let mut stream = bytes.clone();
+        stream.extend_from_slice(&bytes);
+        let again = decode_rds(&mut heap, &mut interner, &stream, ValueId::NIL)
+            .expect("concatenated first frame decodes");
+        let items = |id: ValueId| match heap.object(id) {
+            Some(RObject::Integer(vals)) => Some(vals.clone()),
+            _ => None,
+        };
+        assert_eq!(items(first), items(again));
+    }
 }

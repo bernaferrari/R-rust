@@ -129,6 +129,18 @@ Replace `mainutils/serialize/` (`10.8k LOC`), `saveload.rs` (`1k LOC`), and `xdr
 - **Dependencies**: Drop `lzma-rs`, `lzma-rust2`, and `bzip2` from core serialization (keep only `flate2` pure Rust, or add `bzip2`/`lzma-rust2` only if explicitly needed by `connections` — never both `lzma-rs` and `lzma-rust2`!).
 - **Bundled assets**: Convert `library/datasets/assets/*` and `library/portable_package/assets/*` via a one-time conversion script into `RBG1` blobs and retire the GNU `.rds`/`.rdx` readers.
 
+**Public stream contract** (implemented): `serialize`/`unserialize` are R
+closures over private `.rbg_serialize`/`.rbg_unserialize` entrypoints. The
+stream is RBG1-only: `xdr` and `version = 2L/3L` are accepted as binary
+compatibility hints without selecting a different encoding, other versions
+are refused (`version 1 not supported`), and ASCII serialization or
+reference hooks are hard errors rather than silently ignored options.
+Writers return the raw vector for a NULL connection and `invisible(NULL)`
+for a live connection; readers consume exactly one frame per call from a
+connection cursor, advancing only after a successful decode, so
+concatenated frames round-trip in sequence and malformed input never
+partially drains the stream.
+
 ### 2.6 Single Portable Graphics Stack
 
 Retire the C-ported graphics/device duplication (`library/grdevices/{devps,stubs,...}`, `mainutils/graphics_ffi.rs`, `mainutils/engine.rs`, `unix/x11.rs`) and route all R `graphics` and `grid` primitives directly to `r-graphics-engine`'s `DrawTarget` trait (`#![forbid(unsafe_code)]`), keeping PDF/PNG/headless/GPU backends plugged into that one trait.

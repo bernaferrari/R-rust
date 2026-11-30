@@ -991,6 +991,171 @@ stopifnot(identical(Encoding(m), c('unknown', 'unknown', 'unknown', 'unknown')))
         session.eval_script(script).expect("encoding marks regression");
     }
 
+    /// The RBG1 public stream contract exactly as the format decision
+    /// arranges — closures over the private entrypoints so argument
+    /// matching behaves normally, binary round trips for the version/xdr
+    /// compatibility hints, explicit diagnosis of ASCII/refhook/invalid
+    /// targets, one frame per connection read, and in-memory raw writer
+    /// state feeding rawConnectionValue.
+    #[test]
+    fn rbg1_stream_contract_regression() {
+        let mut session = Session::new();
+        let script = r#"
+obj <- list(a = 1:3)
+s <- serialize(connection = NULL, object = obj)
+stopifnot(identical(rawToChar(s[1:4]), 'RBG1'))
+stopifnot(identical(unserialize(s), obj))
+# reversed named args dispatch through the closure normally
+stopifnot(identical(serialize(connection = NULL, object = obj), s))
+# partial tags match exactly as GNU's three-pass argument matching
+stopifnot(identical(serialize(con = NULL, obj = obj, ver = 3L), s))
+# version 2/3 ride as binary compatibility hints — both round trip
+v2 <- serialize(obj, NULL, version = 2L)
+v3 <- serialize(obj, NULL, version = 3L)
+stopifnot(identical(unserialize(v2), obj), identical(unserialize(v3), obj))
+# xdr hints accepted either way, still binary
+stopifnot(identical(unserialize(serialize(obj, NULL, xdr = TRUE)), obj))
+stopifnot(identical(unserialize(serialize(obj, NULL, xdr = FALSE)), obj))
+# a side-effecting object increments exactly once
+n <- 0
+se <- function() { n <<- n + 1; 42L }
+s42 <- serialize(se(), NULL)
+stopifnot(n == 1, identical(unserialize(s42), 42L))
+# invalid options fail before writing anything to the connection
+w <- rawConnection(raw(), 'wb')
+err <- tryCatch(serialize(1L, w, ascii = TRUE), error = function(e) conditionMessage(e))
+stopifnot(err == 'RBG1 does not support ASCII serialization')
+stopifnot(length(rawConnectionValue(w)) == 0)
+# and before the object expression is forced — no misplaced side effects
+n <- 0
+err <- tryCatch(serialize(se(), NULL, ascii = TRUE), error = function(e) conditionMessage(e))
+stopifnot(n == 0)
+# the validation messages exactly
+err <- tryCatch(serialize(1), error = function(e) conditionMessage(e))
+stopifnot(err == 'argument \"connection\" is missing, with no default')
+err <- tryCatch(serialize(1, raw()), error = function(e) conditionMessage(e))
+stopifnot(err == "'connection' must be a connection")
+err <- tryCatch(serialize(obj, NULL, version = 1), error = function(e) conditionMessage(e))
+stopifnot(err == 'version 1 not supported')
+err <- tryCatch(serialize(obj, NULL, refhook = function(x) x), error = function(e) conditionMessage(e))
+stopifnot(err == 'RBG1 does not support reference hooks')
+err <- tryCatch(unserialize(s, refhook = 1), error = function(e) conditionMessage(e))
+stopifnot(err == 'RBG1 does not support reference hooks')
+# sequential frames through raw writer/reader connections
+serialize(7L, w)
+serialize(9L, w)
+b <- rawConnectionValue(w)
+close(w)
+r <- rawConnection(b, 'rb')
+stopifnot(identical(unserialize(r), 7L))
+stopifnot(identical(unserialize(r), 9L))
+stopifnot(inherits(try(unserialize(r), silent = TRUE), 'try-error'))
+close(r)
+# closed and write-only connections error explicitly
+wr <- rawConnection(raw(), 'wb')
+err <- tryCatch(unserialize(wr), error = function(e) conditionMessage(e))
+stopifnot(err == 'cannot read from a write-mode connection')
+close(wr)
+rr <- rawConnection(serialize(1L, NULL), 'rb')
+close(rr)
+err <- tryCatch(unserialize(rr), error = function(e) conditionMessage(e))
+stopifnot(err == 'invalid connection')
+# EOF inside a truncated frame never partially advances — the malformed
+# tail errors while the first frame already decoded intact
+good <- serialize(42L, NULL)
+r2 <- rawConnection(c(good, as.raw(c(82, 66, 71, 49, 1, 0, 0))), 'rb')
+stopifnot(identical(unserialize(r2), 42L))
+err <- tryCatch(unserialize(r2), error = function(e) conditionMessage(e))
+stopifnot(err == 'malformed RBG1 stream')
+# the malformed frame never advances the cursor — the same error repeats
+err2 <- tryCatch(unserialize(r2), error = function(e) conditionMessage(e))
+stopifnot(err2 == 'malformed RBG1 stream')
+close(r2)
+# raw writer semantics exactly as GNU: writes overwrite at the cursor
+# extending only past the buffer end, appends start from the object's end
+con <- rawConnection(as.raw(1:4), 'wb')
+writeBin(as.raw(9), con)
+stopifnot(identical(rawConnectionValue(con), as.raw(c(9, 2, 3, 4))))
+close(con)
+con <- rawConnection(as.raw(1:4), 'ab')
+writeBin(as.raw(9), con)
+stopifnot(identical(rawConnectionValue(con), as.raw(c(1, 2, 3, 4, 9))))
+close(con)
+con <- rawConnection(as.raw(1:4), 'wb')
+writeBin(as.raw(rep(9, 6)), con)
+stopifnot(identical(rawConnectionValue(con), as.raw(rep(9, 6))))
+close(con)
+# the open argument defaults to read, non-raw objects and bogus modes refuse
+rd <- rawConnection(as.raw(1:4))
+stopifnot(identical(readBin(rd, raw(1), 4), as.raw(1:4)))
+close(rd)
+stopifnot(inherits(try(rawConnection(NULL), silent = TRUE), 'try-error'))
+stopifnot(inherits(try(rawConnection(1:3), silent = TRUE), 'try-error'))
+stopifnot(inherits(try(rawConnection(raw(), 'bogus'), silent = TRUE), 'try-error'))
+stopifnot(inherits(try(rawConnection(raw(), 'r+'), silent = TRUE), 'try-error'))
+err <- tryCatch(rawConnectionValue(rd <- rawConnection(raw(2), 'rb')), error = function(e) conditionMessage(e))
+stopifnot(err == "'con' is not an output rawConnection")
+# caller-visible invisibility: invisible for connections, visible raw for NULL
+w3 <- rawConnection(raw(), 'wb')
+stopifnot(!withVisible(serialize(1L, w3))$visible)
+close(w3)
+stopifnot(withVisible(serialize(1L, NULL))$visible)
+# the pre-existing native graph round trips independently of wire shape
+x <- list(a = 1:3, b = c('x', NA), d = list(e = pi))
+stopifnot(identical(unserialize(serialize(x, NULL)), x))
+cx <- complex(3, 1, 2)
+stopifnot(identical(unserialize(serialize(cx, NULL)), cx))
+rx <- as.raw(c(0, 127, 255))
+stopifnot(identical(unserialize(serialize(rx, NULL)), rx))
+"#;
+        session.eval_script(script).expect("rbg1 stream contract regression");
+    }
+
+    /// GNU match.c's three-pass argument matching exactly — exact tags
+    /// first, partial prefixes over pre-dots formals only, positional
+    /// filling last, every malformed invocation erroring before any
+    /// promise is forced.
+    #[test]
+    fn closure_argument_matching_regression() {
+        let mut session = Session::new();
+        let script = r#"
+f <- function(alpha, alpine, ...) list(alpha, alpine, ...)
+r <- f(al = 1, alpha = 2)
+stopifnot(identical(r[[1]], 2), identical(r[[2]], 1))
+# ambiguous partial errors before the value expression is forced
+err <- tryCatch(f(al = stop('not forced')), error = function(e) conditionMessage(e))
+stopifnot(err == 'argument 1 matches multiple formal arguments')
+# duplicate exact tags error even with dots present
+err <- tryCatch(f(alpha = 1, alpha = 2), error = function(e) conditionMessage(e))
+stopifnot(err == 'formal argument \"alpha\" matched by multiple actual arguments')
+err <- tryCatch(f(alp = 1, al = 2, alpine = 3), error = function(e) conditionMessage(e))
+stopifnot(err == 'formal argument \"alpha\" matched by multiple actual arguments')
+# formals after dots are exact-only — partial tags land in the dots
+g <- function(..., version = 9) list(version, list(...))
+r2 <- g(ver = 3)
+stopifnot(identical(r2[[1]], 9), identical(names(r2[[2]]), 'ver'))
+r3 <- g(version = 4)
+stopifnot(identical(r3[[1]], 4), length(r3[[2]]) == 0)
+# a tag exactly matching one formal is not partial for its longer sibling
+h <- function(alpha, alpine) list(alpha, alpine)
+r4 <- h(alpine = 1, alpha = 2)
+stopifnot(identical(r4[[1]], 2), identical(r4[[2]], 1))
+# exact matching wins over partial ordering regardless of position
+r5 <- h(al = 1, alpha = 2)
+stopifnot(identical(r5[[1]], 2), identical(r5[[2]], 1))
+# positional filling still follows the unmatched formals in order
+p <- function(x, y) list(x, y)
+r6 <- p(1, 2)
+stopifnot(identical(r6[[1]], 1), identical(r6[[2]], 2))
+r7 <- p(y = 2, 1)
+stopifnot(identical(r7[[1]], 1), identical(r7[[2]], 2))
+# unused tagged arguments still error without dots
+err <- tryCatch(p(bogus = 1), error = function(e) conditionMessage(e))
+stopifnot(startsWith(err, 'unused argument'))
+"#;
+        session.eval_script(script).expect("closure argument matching regression");
+    }
+
     /// GNU's model-selection lattice exactly — step genuinely selects
     /// changed models in both directions over supplied data frames,
     /// the AIC path and final formula matching the oracle rather than

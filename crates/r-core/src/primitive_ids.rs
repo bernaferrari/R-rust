@@ -773,4 +773,6 @@ pub const ENCODING_ASSIGN: u32 = 742;
 pub const SYS_PARENT: u32 = 743;
 pub const LBFGSB_FIT: u32 = 744;
 pub const ARIMA0_EVAL: u32 = 745;
+/// rawConnectionValue(con) — snapshot of an open writable raw connection.
+pub const RAWCONNECTION_VALUE: u32 = 746;
     pub const ALIST: u32 = 695;
