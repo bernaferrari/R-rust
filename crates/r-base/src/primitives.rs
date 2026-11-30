@@ -31,6 +31,11 @@ use r_core::object::RObject;
 pub use r_core::primitive_ids;
 
 use r_core::object::BuiltinId;
+
+/// GNU's internal-only islistfactor entry — reachable through .Internal's
+/// table exactly as apply.c arranges, never bound as a baseenv primitive.
+const ISLISTFACTOR: u32 = 747;
+
 use primitive_ids::{ABS, ADD, AND, ASSIGN, BRACE, BREAK, COLON, CONCAT, DIV, EQ, EXP, EXTRACT, FOR, FUNCTION, GE, GT, IF, LE, LENGTH, LIST, LOG, LT, MAX, MIN, MUL, MOD, NCHAR, NE, NEXT, NOT, OR, PAREN, PASTE, PASTE0, POW, PRINT, PROD, REPEAT, RETURN, SHORT_AND, SHORT_OR, SQRT, SUB, SUBSET, SUBSET_ASSIGN, SUM, SUPERASSIGN, NUMERIC, INTEGER_CTOR, LOGICAL_CTOR, NAMES, NAMES_ASSIGN, DOLLAR, LAPPLY, SAPPLY, UNLIST, SEQ, SEQ_LEN, REP, MEAN, VAR, SD, MEDIAN, IS_NA, SORT, REV, UNIQUE, WHICH, ANY, ALL, IFELSE, STOP, IN, MATCH, NEW_ENV, EXISTS, LS, DOLLAR_ASSIGN, CAT, INVISIBLE, MATRIX, DIM, NROW, NCOL, TRYCATCH, CONDITION_MESSAGE, TYPEOF, STRUCTURE, ASSIGN_FN, GET, CHARACTER_CTOR, TEMPFILE, WRITELINES, READLINES, FILE_EXISTS, FILE_REMOVE, FILE_COPY, FILE_RENAME, SUPPRESS_WARNINGS, AS_LOGICAL, ATTR, ATTR_ASSIGN, ATTRIBUTES, ATTRIBUTES_ASSIGN, IS_NULL, LENGTH_ASSIGN, FILE_PATH, DATA_FRAME, AGGREGATE, FACTOR, LEVELS, LEVELS_ASSIGN, UNCLASS, TEMPDIR, SPRINTF, SYS_SETENV, SYS_GETENV, SYS_UNSETENV, UNLINK, INTERNAL, PRIMITIVE_FN, WARNING, GETTEXT, NGETTEXT, BINDTEXTDOMAIN, GETERRMESSAGE, SETERRMESSAGE, INTERRUPTS_SUSPENDED, IS_PRIMITIVE, IS_TRUE, SAVE, LOAD, RM, AS_VECTOR, AS_CHARACTER, TSP, TSP_ASSIGN, SETNAMES, IDENTICAL, GLOBALENV, BASEENV, ENVIRONMENT_NAME, ENVIRONMENT, R_VERSION_FN, GET_RVERSION, IS_LIST, ARRAY, IS_ARRAY, AS_DATE, WEEKDAYS, MONTHS, QUARTERS, FORMAT, IS_UNSORTED, TOSTRING, CAPTURE_OUTPUT, ROW_NAMES, ROW_NAMES_SET, TAPPLY, VAPPLY, AS_POSIXCT, PROC_TIME, QUOTE, TILDE, IS_CALL, IS_ENVIRONMENT, XTABS, SIN, COS, SINH, COSH, TANH_F, COMPLEX_CTOR, AS_COMPLEX, RE_C, IM_C, MOD_C, ARG_C, CONJ_C, IS_COMPLEX, AS_RAW, IS_RAW, MODE_FN, STORAGE_MODE, EXPRESSION_FN, RAW_CTOR, VECTOR_FN, IDENTITY_FN, PARSE_FN, EVAL_FN, DEPARSE1, DPUT, DGET, INHERITS, DIRNAME, GREGEXPR, GSUB, SUB_FN, FORMALS, OPTIONS_FN, GET_OPTION, CBIND, RBIND, IS_NUMERIC_FN, IS_INTEGER_FN, IS_DOUBLE_FN, IS_LOGICAL_FN, IS_CHARACTER_FN, SUBSTITUTE_FN, PRINT_DEFERRED_WARNINGS, DIR_CREATE, LIST_DIRS, BASENAME, GREPL, GREP, REGEXPR, DIMNAMES, DIMNAMES_ASSIGN, CLASS, CLASS_ASSIGN, ROWNAMES, ROWNAMES_ASSIGN, COLNAMES, COLNAMES_ASSIGN, WHILE, DNORM, PNORM, QNORM, DPOIS, PPOIS, DBINOM, PBINOM, MESSAGE_FN, MISSING_FN, PARENT_ENV, ORDER_FN, RANK_FN, ORDERED_FN, IS_ORDERED, IS_FACTOR, NA_OMIT, NA_EXCLUDE, PBETA, DBETA, QBETA, FIND_FN, USEMETHOD, NEXTMETHOD, GETS3METHOD, EMPTYENV, AS_INTEGER, AS_NUMERIC, STOPIFNOT, SEQUENCE, REP_INT, REP_LEN, DT, PT, QT, SAMPLE, SAMPLE_INT, BUILTINS, REGEXEC, DF, PF, QF, SUBSTR, FILE_FN, ISOPEN, CLOSE_FN, FLUSH_FN, WRITECHAR, READCHAR, UNION, INTERSECT, SETDIFF, SETEQUAL, TABLE, SETCLASS, NEW_S4, IS_S4, SLOT, SLOTNAMES, UNNAME, WHICH_MIN, WHICH_MAX, WITHVISIBLE, SYSTEM, WRITEBIN, READBIN, URL_FN, DIM_ASSIGN, STORAGE_MODE_ASSIGN, AS_LIST, BODY_FN, SUMMARY_FN, MATRIX_MULT, CROSSPROD, TCROSSPROD, MAXCOL, IDIV, NROW_FN, NCOL_FN, SYS_GETPID, OLSONNAMES, IQR_FN, SYS_CHMOD, FILE_INFO, SYS_GETLOCALE, SYS_SETLOCALE, NZCHAR, AT_OP, AT_ASSIGN, SYS_INFO, SYS_TIME, SYS_DATE, SYS_WHICH, FLOOR, CEILING, TRUNC, ROUND, SIGNIF, EXPM1, LOG1P, ACOSH, ASINH, ATANH, COSPI, SINPI, TANPI, ANYNA, SYS_LOCALECONV, AGREP, AGREPL, APPLY, AS_ENVIRONMENT, AS_CALL, ENC2NATIVE, ENC2UTF8, SEARCH_FN, AS_FACTOR, AS_ORDERED, ADDNA, APERM, ADDMARGINS, DOT_SUBSET, DOT_SUBSET2, ASPLIT, ATTACH, DETACH, POS_TO_ENV, DOT_CLASS2, GC_TIME, AVE, BACKSOLVE, BQUOTE, CALL_FN, CHAR_TO_RAW, CHARMATCH, CUMSUM, CUMPROD, CUMMIN, CUMMAX, COMMENT_FN, COMMENT_ASSIGN, COMPLETE_CASES, COLSUMS, ROWSUMS, COLMEANS, ROWMEANS, DCAUCHY, DCHISQ, DEXP, CUT, DATE_FN, CAPABILITIES, BY_FN, BROWSER_FN, DGAMMA, DGEOM, DNBINOM, DIFF, DIAG, DO_CALL, DWEIBULL, DROP_FN, DROPLEVELS, DUPLICATED, ANYDUPLICATED, DIR_EXISTS, FILE_CREATE, FILE_ACCESS, ENVIRONMENT_ASSIGN, FORCEANDCALL, DECLARE, PRIMTRACE, PRIMUNTRACE, STANDARDGENERIC, DMULTINOM, DOTS_LENGTH, DOTS_NAMES, DOTS_ELT, IS_DATA_FRAME, FILE_APPEND, FILE_LINK, FILE_SYMLINK, SYS_READLINK, FILE_SIZE, FILE_MTIME, GL, HEAD_FN, TAIL_FN, INTERACTION, GCINFO, GCTORTURE, GCTORTURE2, IS_FINITE, IS_INFINITE, IS_NAN, IS_VECTOR, IS_LOADED, L10N_INFO, CSTACK_INFO, EXTSOFTVERSION, LIST_FILES, MEMORY_PROFILE, ENV_IS_LOCKED, LOCK_BINDING, BINDING_IS_LOCKED, UNLOCK_BINDING, LOCK_ENVIRONMENT, MAKE_ACTIVE_BINDING, BINDING_IS_ACTIVE, SYS_UMASK, NORMALIZE_PATH, OLDCLASS, OLDCLASS_ASSIGN, IS_OBJECT, PAIRLIST_CTOR, AS_PAIRLIST, OUTER, ON_EXIT, IS_S4_TEST, NARGS, SYS_NFRAME, SYS_CALL, SYS_FRAME, SYS_FUNCTION, PARENT_FRAME, IS_FUNCTION, METHODS, PAR, LAYOUT, FORMAT_DF, LIB_PATHS, FIND_PACKAGE, SYSTEM_FILE, FORMAT_INFO, PCAUCHY, QCAUCHY, PCHISQ, QCHISQ, PEXP, QEXP, PGAMMA, QGAMMA, PGEOM, QGEOM, PNBINOM, QNBINOM, PWEIBULL, QWEIBULL, RANGE_FN, PMIN, PMAX, PMATCH, PROP_TABLE, ROW_FN, COL_FN, RELEVEL, SEARCHPATHS, PATH_EXPAND, PCRE_CONFIG, RAWTOCHAR, QHYPER, PTUKEY, QPOIS, QBINOM, DUNIF, PUNIF, QUNIF, SIGN, SEQ_ALONG, SEQ_INT, SCAN, SINGLE, SINK, SINK_NUMBER, SORT_LIST, SOURCE, SYS_SOURCE, SPLIT, SWITCH, SUPPRESS_MESSAGES, STRWRAP, XTFRM, CACHE_CLASS, STARTSWITH, ENDSWITH, TOUPPER, TOLOWER, CHARTR, TRIMWS, TABULATE, SYSTEM2, WITH, LENGTHS, WRITE_TABLE, WRITE_CSV2, READ_FWF, SAVE_RDS, READ_RDS, WITH_RESTARTS, INVOKE_RESTART, TRY_INVOKE_RESTART, FIND_RESTART, COMPUTE_RESTARTS, IS_RESTART, RESTART_DESCRIPTION, WITH_CALLING_HANDLERS, NS_GET, NS_GET3, LIBRARY, REQUIRE, DATA_FN, PLOT_NEW, PLOT_WINDOW, LINES_FN, RECT_FN, POINTS_FN, TEXT_FN, PRETTY_FN, GRCONVERTX, GRCONVERTY, AXIS_FN, BOX_FN, PLOT_FN, TITLE_FN, SEGMENTS_FN, ABLINE_FN, POLYGON_FN, LOG10, LOG2, TAN, ASIN, ACOS, ATAN, ATAN2, GAMMAFN, LGAMMAFN, DIGAMMA, TRIGAMMA, FACTORIAL, LFACTORIAL, BETA, LBETA, CHOOSE, LCHOOSE, STRSPLIT, TRANSPOSE, IS_MATRIX, AS_MATRIX, SET_SEED, RUNIF, RNORM, FILTER_FN, REDUCE_FN, MAPPLY, VAR_COV, COR_FN, QUANTILE, MAD, WEIGHTED_MEAN, MAP_FN, NEGATE, EXPAND_GRID, FINDINTERVAL, MAKE_NAMES, MAKE_UNIQUE, RBINOM, RPOIS, RGAMMA, REXP, RBETA, RCHISQ, RT, RF_DIST, RLNORM, RLOGIS, RCAUCHY, RGEOM, RWEIBULL, RNBINOM, RHYPER, SUBSET_DF, TRANSFORM, WITHIN, AS_DATA_FRAME, MERGE_DF, ABBREVIATE, FORMATC, RGB_FN, MTEXT, HSV_FN, RAINBOW, HEAT_COLORS, TERRAIN_COLORS, TOPO_COLORS, CM_COLORS, GRAY_FN, GREY_FN, COLORS_FN, COLOURS_FN, COL2RGB, PALETTE_FN, HCL_FN, ADJUSTCOLOR, ARROWS_FN, RGB2HSV, HIST, STEM, BARPLOT, FIVENUM, BOXPLOT_STATS, BOXPLOT, CURVE_FN, MATPLOT, SVG_FN, DEV_OFF, DEV_CUR, PIE_FN, STRIPCHART, DOTCHART, PRETTYNUM, SYSTEM_TIME, DENSITY_FN, GRID_FN, RUG_FN, PNG_FN, LOCAL_FN, CONDITION_CALL, EXTERNAL_GRAPHICS, IS_GENERIC, PUSH_BACK_LENGTH, SUBSET2_ASSIGN, RNGKIND, SOLVE_FN, LOESS_FN, PREDICT_FN, PSIGAMMA, GC_FN, SERIALIZE, UNSERIALIZE, RAWCONNECTION, ASNAMESPACE, ALIST, FFT, POLYROOT, MATCHARG, CHAREXPAND, DATAMATRIX, LOWESS, PHYPER, DHYPER, LIST2ENV, PDF_FN, MATCHCALL, AS_NAME, VALIDOBJECT, STRPTIME, SUPSMU, AS_POSIXLT, D_DERIV, DERIV3, DERIV, PANSARI, ARIMA_LIKE, GETQ0, KALMAN_LIKE, KALMAN_FORE, KALMAN_SMOOTH, STL_FIT, FFT_C, RSMIRNOV, GETWD, SETWD, C_PKG_DEP_SCAN, DOT_CALL, R2DTABLE, EIGEN_GENERAL, QR_FACTOR, QR_APPLY, SVD_FACTOR, PARENT_ENV_SET, LOGLIN_FIT, NLM_FIT, SPLINE_FIT, SPLINE_EVAL, BESSEL_J, VALIDUTF8, VALIDENC, ENCODING_FN, ENCODING_ASSIGN, SYS_PARENT, LBFGSB_FIT, ARIMA0_EVAL, RAWCONNECTION_VALUE};
 
 /// Invoke a primitive with an unevaluated argument pairlist in the caller's
@@ -589,41 +594,8 @@ fn call_primitive_cold(
         NAMES_ASSIGN => names_assign_primitive(heap, interner, args, caller_env),
         DOLLAR => dollar_primitive(heap, interner, args, caller_env),
         LAPPLY | SAPPLY => apply_family(heap, interner, id.0, args, caller_env),
-        UNLIST => {
-            let mut xval = ValueId::NIL;
-            let mut recursive = true;
-            let mut use_names = true;
-            let mut cursor = args;
-            for _ in 0..100_000 {
-                if cursor == ValueId::NIL {
-                    break;
-                }
-                let (car, tag, next) = match heap.object(cursor) {
-                    Some(RObject::Pairlist { car, tag, cdr, .. }) => (*car, *tag, *cdr),
-                    _ => break,
-                };
-                let value = eval(heap, interner, car, caller_env)?;
-                let tag_name = if tag == ValueId::NIL {
-                    None
-                } else {
-                    match heap.object(tag) {
-                        Some(RObject::Symbol { name, .. }) => Some(interner.symbol_name(*name).to_string()),
-                        _ => None,
-                    }
-                };
-                match tag_name.as_deref() {
-                    Some("recursive") => recursive = logical_scalar(heap, value),
-                    Some("use.names") => use_names = logical_scalar(heap, value),
-                    _ => {
-                        if xval == ValueId::NIL {
-                            xval = value;
-                        }
-                    }
-                }
-                cursor = next;
-            }
-            unlist_primitive(heap, interner, xval, recursive, use_names)
-        }
+        UNLIST => unlist_internal_primitive(heap, interner, args, caller_env),
+        ISLISTFACTOR => islistfactor_primitive(heap, interner, args, caller_env),
         SEQ_LEN => {
             let operands = eval_args(heap, interner, args, caller_env, 1)?;
             let n = first_real(heap, operands[0])? as i64;
@@ -11902,6 +11874,7 @@ pub fn primitive_id_for_name(name: &str) -> Option<u32> {
         "lapply" => Some(LAPPLY),
         "sapply" => Some(SAPPLY),
         "unlist" => Some(UNLIST),
+        "islistfactor" => Some(ISLISTFACTOR),
         "seq" => Some(SEQ),
         "seq_len" => Some(SEQ_LEN),
         "rep" => Some(REP),
@@ -16898,6 +16871,134 @@ pub fn simplify_sapply(heap: &mut Heap, interner: &mut SymbolInterner, results: 
             Ok(heap.alloc(RObject::Real(out)))
         }
     }
+}
+
+/// GNU's asBool2 scalar coercion exactly as the internal arguments use it:
+/// logical, integer, real, complex, raw, and GNU's spelled logical strings
+/// answer their truth value; every missing, NA, NaN, zero-length, or
+/// otherwise invalid input is the boolean-coercion error, while length
+/// greater than one carries the coercion-to-scalar error verbatim.
+fn gnu_boolean_scalar(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> Result<bool, EvalError> {
+    let len = vector_length(heap, value).unwrap_or(0);
+    if len > 1 {
+        return Err(EvalError::Condition(format!(
+            "'length = {len}' in coercion to 'logical(1)'"
+        )));
+    }
+    let invalid = || EvalError::Condition("NA in coercion to boolean".to_string());
+    if len != 1 {
+        return Err(invalid());
+    }
+    match heap.object(value) {
+        Some(RObject::Logical(vals)) | Some(RObject::Integer(vals)) => {
+            let v = vals[0];
+            if v == r_core::object::NA_INTEGER {
+                Err(invalid())
+            } else {
+                Ok(v != 0)
+            }
+        }
+        Some(RObject::Real(vals)) => {
+            let v = vals[0];
+            if v.is_nan() {
+                Err(invalid())
+            } else {
+                Ok(v != 0.0)
+            }
+        }
+        Some(RObject::Complex(vals)) => {
+            let z = vals[0];
+            if z.r.is_nan() || z.i.is_nan() {
+                Err(invalid())
+            } else {
+                Ok(z.r != 0.0 || z.i != 0.0)
+            }
+        }
+        Some(RObject::Raw(vals)) => Ok(vals[0] != 0),
+        Some(RObject::String(vals)) => {
+            let text = interner.string_text(vals[0]);
+            if text == "\0NA" {
+                return Err(invalid());
+            }
+            match text.to_ascii_lowercase().as_str() {
+                "true" | "t" => Ok(true),
+                "false" | "f" => Ok(false),
+                _ => Err(invalid()),
+            }
+        }
+        _ => Err(invalid()),
+    }
+}
+
+/// GNU's do_unlist contract — unlist(x, recursive, use.names) positional.
+/// The closure layer owns defaults, length validation, and coercion; the
+/// internal arm evaluates the three slots in order, applies asBool2's
+/// scalar discipline to the controls, and enters the same core flattening
+/// arrangement. unlist is an internal generic exactly as GNU's
+/// .internalGenerics table arranges.
+pub fn unlist_internal_primitive(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    if let Some(result) = try_method_dispatch(heap, interner, "unlist", args, caller_env)? {
+        return Ok(result);
+    }
+    let operands = eval_args(heap, interner, args, caller_env, 3)?;
+    let recursive = gnu_boolean_scalar(heap, interner, operands[1]).map_err(RSignal::from)?;
+    let use_names = gnu_boolean_scalar(heap, interner, operands[2]).map_err(RSignal::from)?;
+    unlist_primitive(heap, interner, operands[0], recursive, use_names)
+}
+
+/// GNU's do_islistfactor exactly — islistfactor(x, recursive) positional,
+/// internal-only. recursive=FALSE demands every top-level element be a
+/// factor; recursive=TRUE walks list and expression trees, treating empty
+/// branches as neutral exactly as apply.c's NA lattice arranges, so a tree
+/// answers true only when every leaf is a factor and at least one factor
+/// leaf exists.
+pub fn islistfactor_primitive(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    fn tree(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> i32 {
+        match heap.object(value) {
+            Some(RObject::List(items)) | Some(RObject::Expression(items)) => {
+                let mut answer = r_core::object::NA_INTEGER;
+                for item in items {
+                    let leaf = tree(heap, interner, *item);
+                    if leaf == 0 {
+                        return 0;
+                    }
+                    if leaf == 1 {
+                        answer = 1;
+                    }
+                }
+                answer
+            }
+            _ => i32::from(is_factor(heap, interner, value)),
+        }
+    }
+    let operands = eval_args(heap, interner, args, caller_env, 2)?;
+    let x = operands[0];
+    let recursive = gnu_boolean_scalar(heap, interner, operands[1]).map_err(RSignal::from)?;
+    let is_list = matches!(heap.object(x), Some(RObject::List(_)) | Some(RObject::Expression(_)));
+    if vector_length(heap, x).unwrap_or(0) == 0 || !is_list {
+        return Ok(heap.alloc(RObject::Logical(vec![0])));
+    }
+    let answer = if recursive {
+        tree(heap, interner, x) == 1
+    } else {
+        match heap.object(x) {
+            Some(RObject::List(items)) | Some(RObject::Expression(items)) => items
+                .iter()
+                .all(|item| is_factor(heap, interner, *item)),
+            _ => false,
+        }
+    };
+    Ok(heap.alloc(RObject::Logical(vec![answer as i32])))
 }
 
 /// `unlist(x)` — recursive flattening to the common atomic type, GNU's

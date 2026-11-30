@@ -104,3 +104,24 @@ list2env <- function(x, envir = NULL, parent = parent.frame(),
     if (is.null(envir)) envir <- new.env(hash=hash, parent=parent, size=size)
     .Internal(list2env(x, envir))
 }
+
+## GNU verbatim from src/library/base/R/unlist.R — the closure owns the
+## recursive-control validation and the factor-collapsing lattice.
+unlist <- function(x, recursive=TRUE, use.names=TRUE)
+{
+    ## for better error messages (islistfactor is not viisble)
+    if(is.function(recursive) || length(recursive) != 1L)
+        stop("'recursive' must be a length-1 vector")
+    if(is.na(recursive)) stop("'recursive' is NA")
+    if(.Internal(islistfactor(x, recursive))) {
+        URapply <-
+            if(recursive) # use rapply()
+                 function(x, Fn) .Internal(unlist(rapply(x, Fn, how="list"), recursive, FALSE))
+            else function(x, Fn) .Internal(unlist(lapply(x, Fn),             recursive, FALSE))
+        lv <- unique(URapply(x, levels))
+        nm <- if(use.names) names(.Internal(unlist(x, recursive, use.names)))
+        res <- match(URapply(x, as.character), lv)
+        ## we cannot make this ordered as level set may have been changed
+        structure(res, levels=lv, names=nm, class="factor")
+    } else .Internal(unlist(x, recursive, use.names))
+}
