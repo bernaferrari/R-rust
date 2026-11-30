@@ -75,7 +75,7 @@ crates/r-base/src/primitives.rs	r-source/src/main/source.c	R_ParseEvalFile	rust-
 crates/r-base/src/primitives.rs	r-source/src/main/dcf.c	read.dcf support	faithful	DESCRIPTION parsing for pure-R packages.
 crates/r-base/src/primitives.rs	r-source/src/main/registration.c	R_registerRoutines	policy	Native foreign registration is outside the pure-Rust embedding surface; bundled routines use typed Rust dispatch.
 crates/r-base/src/primitives.rs	r-source/src/main/Rdynload.c	dyn.load, useDynLib	policy	Foreign dynamic loading is intentionally rejected; bundled native routines use typed Rust dispatch.
-crates/r-base/src/assets/rlevel/base.R	r-source/src/appl/integrate.c	Rdqags, Rdqagi	faithful	R-level numerical integration surface; the adaptive implementation is deliberately Rust-shaped.
+crates/r-base/src/assets/rlevel/base/integrate.R	r-source/src/appl/integrate.c	Rdqags, Rdqagi	faithful	R-level numerical integration surface; the adaptive implementation is deliberately Rust-shaped.
 crates/r-stats/src/spline.rs	r-source/src/appl/interv.c	findInterval	faithful	Interval search semantics.
 crates/r-stats/src/lbfgsb/mod.rs	r-source/src/appl/lbfgsb.c	lbfgsb	faithful	L-BFGS-B/uncmin optimization routine translation.
 crates/r-base/src/primitives.rs	r-source/src/appl/maxcol.c	maxcol	faithful	max.col matrix helper in the base primitive registry.
