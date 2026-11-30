@@ -63,3 +63,44 @@ encodeString <- function(x, width = 0, quote = "", na.encode = TRUE,
     out
 }
 
+## GNU verbatim from src/library/base/R/New-Internal.R — thin .Internal
+## wrappers whose closures carry GNU's exact argument matching.
+atan2 <- function(y, x) .Internal(atan2(y, x))
+
+do.call <- function(what, args, quote = FALSE, envir = parent.frame())
+{
+    if (!is.list(args))
+	stop("second argument must be a list")
+    if (quote)
+	args <- lapply(args, enquote)
+    .Internal(do.call(what, args, envir))
+}
+
+format.info <- function(x, digits = NULL, nsmall = 0L)
+    .Internal(format.info(x, digits, nsmall))
+
+gc <- function(verbose = getOption("verbose"),	reset=FALSE, full=TRUE)
+{
+    res <- .Internal(gc(verbose, reset, full))
+    res <- matrix(res, 2L, 7L,
+		  dimnames = list(c("Ncells","Vcells"),
+		  c("used", "(Mb)", "gc trigger", "(Mb)",
+		    "limit (Mb)", "max used", "(Mb)")))
+    if(all(is.na(res[, 5L]))) res[, -5L] else res
+}
+
+
+lengths <- function(x, use.names=TRUE) .Internal(lengths(x, use.names))
+
+assign <-
+    function (x, value, pos = -1, envir = as.environment(pos),
+              inherits = FALSE, immediate = TRUE)
+    .Internal(assign(x, value, envir, inherits))
+
+## do_list2env in ../../../main/envir.c
+list2env <- function(x, envir = NULL, parent = parent.frame(),
+		     hash = (length(x) > 100), size = max(29L, length(x)))
+{
+    if (is.null(envir)) envir <- new.env(hash=hash, parent=parent, size=size)
+    .Internal(list2env(x, envir))
+}
