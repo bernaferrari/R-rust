@@ -20,6 +20,10 @@ pub struct PrettyResult {
     pub up: f64,
     pub ndiv: i32,
     pub unit: f64,
+    /// GNU's internal multipliers exactly as pretty.c's ns/nu — the
+    /// bounds=FALSE lattice reads the unbounded endpoints from these.
+    pub ns: f64,
+    pub nu: f64,
 }
 
 /// GNU's R_pretty exactly: compute "nice" tick coverage of [lo, up]
@@ -215,5 +219,7 @@ pub fn r_pretty(
         up,
         ndiv: new_ndiv,
         unit,
+        ns,
+        nu,
     }
 }

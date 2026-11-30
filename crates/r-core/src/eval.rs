@@ -434,12 +434,20 @@ fn call(
     let result = match heap.object(callee) {
         Some(RObject::Primitive(id)) => {
             let id = *id;
-            match heap.primitive_dispatcher {
+            // The actual call rides the heap for the dispatch exactly as
+            // GNU's Rf_printcall discipline — mathlib warning attribution
+            // deparses the user's own invocation, alias head included.
+            // Replace/restore keeps nested primitive dispatches exact.
+            let saved_call = heap.primitive_call;
+            heap.primitive_call = call_expr;
+            let dispatched = match heap.primitive_dispatcher {
                 Some(dispatch) => dispatch(heap, interner, id, args, caller_env),
                 None => Err(RSignal::Error(EvalError::TypeError(
                     "primitive dispatcher not installed",
                 ))),
-            }
+            };
+            heap.primitive_call = saved_call;
+            dispatched
         }
         Some(RObject::Closure { formals, body, env }) => {
             let (formals, body, closure_env) = (*formals, *body, *env);

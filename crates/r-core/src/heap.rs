@@ -214,6 +214,18 @@ pub struct Heap {
     /// error unwinds outward, cleared when the condition is handled or
     /// reaches the top level. NIL means no error in flight.
     pub error_call: crate::id::ValueId,
+    /// The actual call expression of the primitive currently dispatching
+    /// — replace/restore across the dispatch exactly as GNU's Rf_printcall
+    /// discipline arranges: mathlib warning attribution deparses the
+    /// user's own invocation (alias head included), never a synthesized
+    /// canonical reconstruction. Transient mid-evaluation state exactly
+    /// as error_call — always restored before expression boundaries, so
+    /// the collector never observes it.
+    pub primitive_call: crate::id::ValueId,
+    /// The explicit warning-attribution override while a mathlib warning
+    /// signals — NIL outside the mathlib drain exactly as the ordinary
+    /// path's context-scanning attribution arranges.
+    pub warning_call_override: crate::id::ValueId,
     /// Cumulative bytes emitted this evaluation — the cap measures the
     /// eval's total output, not the drained buffer's momentary length,
     /// exactly as the facade's per-eval limit contract needs. The session

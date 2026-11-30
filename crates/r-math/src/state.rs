@@ -25,4 +25,8 @@ pub struct MathState {
     pub gamma_state: crate::dist::gamma::GammaState,
     /// Beta sampler cache.
     pub beta_state: crate::dist::beta::BetaState,
+    /// GNU's binom.kind session state — false is the corrected BTPE
+    /// (the default since R 4.6), true PR#19049's pre-fix lattice kept
+    /// so old streams replay exactly.
+    pub btpe_buggy: bool,
 }

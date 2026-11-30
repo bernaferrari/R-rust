@@ -70,6 +70,14 @@ pub fn drain_warnings() -> Vec<String> {
     Vec::new()
 }
 
+/// A plain runtime warning riding the same deferred channel exactly as
+/// the mathlib lattice — primitive-level warnings (RNG kind notices and
+/// friends) queue here so the drain re-signals them through R's
+/// condition machinery with the primitive call attribution.
+pub fn warn_message(message: &str) {
+    emit_warning(message);
+}
+
 /// `MATHLIB_WARNING(_("non-integer %s = %f"), which, value)` — dpq.h's
 /// `R_D_nonint_check` warns `x`; pbinom.c warns `n`.
 pub fn ml_warn_nonint(which: &str, value: f64) {
@@ -80,6 +88,13 @@ pub fn ml_warn_nonint(which: &str, value: f64) {
         // The public API accepts an arbitrary caller-supplied name.
         emit_warning(&format!("non-integer {which} = {value:.6}"));
     }
+}
+
+/// The wrapper-level NaN aggregate exactly as the dpq/bessel wrappers
+/// arrange: produced NaNs from non-NaN input emit once after the
+/// per-element mathlib warnings queue.
+pub fn warn_nans_produced() {
+    emit_warning("NaNs produced");
 }
 
 /// A mathlib warning whose text is the whole message, not a code template.

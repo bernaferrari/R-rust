@@ -430,6 +430,65 @@ pub fn dpq_primitive(
             }
         })
         .collect();
+    // GNU's wrapper aggregate exactly — a produced NaN over input that
+    // carried none raises the single "NaNs produced" after the per-element
+    // mathlib warnings have queued; incoming NA/NaN never warns.
+    let produced = out.iter().enumerate().any(|(idx, v)| {
+        v.is_nan() && !xs.get(idx % xs.len().max(1)).copied().unwrap_or(f64::NAN).is_nan()
+    });
+    if produced {
+        r_math::error::warn_nans_produced();
+    }
+    Ok(heap.alloc(RObject::Real(out)))
+}
+
+/// besselJ(x, nu) — GNU's vector-recycled wrapper exactly: inputs recycle
+/// against the longer extent, incoming NA/NaN propagating silently, empty
+/// input answering empty. Domain failures surface through the mathlib
+/// queue per element with the produced-NaN aggregate emitted once after.
+pub fn bessel_j_primitive(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let bound = bind_formals(heap, interner, args, caller_env, &["x", "nu"])?;
+    let vec_of = |v: Option<&ValueId>| -> Vec<f64> {
+        match v {
+            Some(id) => match heap.object(*id) {
+                Some(RObject::Real(vals)) => vals.clone(),
+                Some(RObject::Integer(vals)) | Some(RObject::Logical(vals)) => {
+                    vals.iter().map(|&e| if e == i32::MIN { f64::NAN } else { e as f64 }).collect()
+                }
+                _ => Vec::new(),
+            },
+            None => Vec::new(),
+        }
+    };
+    let xs = vec_of(bound[0].as_ref());
+    let nus = vec_of(bound[1].as_ref());
+    if xs.is_empty() || nus.is_empty() {
+        return Ok(heap.alloc(RObject::Real(Vec::new())));
+    }
+    let n = xs.len().max(nus.len());
+    let mut out = Vec::with_capacity(n);
+    for i in 0..n {
+        let x = xs[i % xs.len()];
+        let nu = nus[i % nus.len()];
+        if x.is_nan() || nu.is_nan() {
+            out.push(f64::NAN);
+        } else {
+            out.push(r_math::special::bessel_j::bessel_j(x, nu));
+        }
+    }
+    let produced = out.iter().enumerate().any(|(i, v)| {
+        v.is_nan()
+            && !xs[i % xs.len()].is_nan()
+            && !nus[i % nus.len()].is_nan()
+    });
+    if produced {
+        r_math::error::warn_nans_produced();
+    }
     Ok(heap.alloc(RObject::Real(out)))
 }
 
@@ -1401,106 +1460,300 @@ pub fn predict_primitive(
         }
 }
 
-/// GNU's RNGkind: query and set the generator, normal and sample kinds.
-/// The pure world carries the Mersenne-Twister/Inversion pair as its only
-/// generator exactly as the golden streams pin it; kind and normal.kind
-/// accept their supported values or NULL exactly as GNU's no-change form,
-/// anything else is GNU's unimplemented-generator error. sample.kind
-/// switches the walker branch between Rounding and Rejection exactly as
-/// random.c. Returns the PRIOR triple invisibly exactly as GNU.
+fn rng_kind_text(heap: &Heap, interner: &SymbolInterner, v: Option<ValueId>) -> Option<String> {
+    let v = v?;
+    if v == ValueId::NIL {
+        return None;
+    }
+    match heap.object(v) {
+        Some(RObject::String(entries)) if !entries.is_empty() => {
+            Some(interner.string_text(entries[0]).to_string())
+        }
+        _ => None,
+    }
+}
+
+/// GNU's RNGkind: query and set the generator, normal, sample and
+/// binomial kinds exactly as trunk RNG.c. Explicit kind arguments
+/// validate against the supported table — anything else is an error,
+/// never silent acceptance. Supplying the uniform kind reseeds through
+/// one uniform of the outgoing stream exactly as upstream, even when the
+/// kind is unchanged. Returns the PRIOR quadruple invisibly exactly as GNU.
+/// GNU's RNG tables exactly as base RNG.R — the pmatch lattice these
+/// close over is the user-facing contract.
+const RNG_KINDS: [&str; 9] = ["Wichmann-Hill", "Marsaglia-Multicarry", "Super-Duper",
+    "Mersenne-Twister", "Knuth-TAOCP", "user-supplied", "Knuth-TAOCP-2002", "L'Ecuyer-CMRG", "default"];
+const RNG_NKINDS: [&str; 7] = ["Buggy Kinderman-Ramage", "Ahrens-Dieter", "Box-Muller",
+    "user-supplied", "Inversion", "Kinderman-Ramage", "default"];
+const RNG_SKINDS: [&str; 3] = ["Rounding", "Rejection", "default"];
+const RNG_BKINDS: [&str; 3] = ["Buggy BTPE", "BTPE", "default"];
+
+/// pmatch exactly as GNU: exact matches win outright, otherwise the
+/// unique prefix expansion — ambiguity and absence both answer NA.
+fn pmatch_unique(text: &str, table: &[&str]) -> Option<usize> {
+    for (i, entry) in table.iter().enumerate() {
+        if *entry == text {
+            return Some(i);
+        }
+    }
+    let partial: Vec<usize> = table.iter().enumerate()
+        .filter(|(_, entry)| entry.starts_with(text))
+        .map(|(i, _)| i)
+        .collect();
+    if partial.len() == 1 { Some(partial[0]) } else { None }
+}
+
+/// The kind-argument triage exactly as GNU's wrappers arrange: absent
+/// or NULL skips, character(0) skips for the leading kind only,
+/// non-character or overlong errors before any matching runs.
+enum KindArg {
+    Absent,
+    Value(String),
+}
+
+fn kind_arg(
+    heap: &Heap,
+    interner: &SymbolInterner,
+    slot: Option<ValueId>,
+    name: &str,
+    leading: bool,
+) -> Result<KindArg, RSignal> {
+    let Some(v) = slot else {
+        return Ok(KindArg::Absent);
+    };
+    if v == ValueId::NIL {
+        return Ok(KindArg::Absent);
+    }
+    match heap.object(v) {
+        Some(RObject::String(entries)) => {
+            if entries.is_empty() {
+                if leading {
+                    return Ok(KindArg::Absent);
+                }
+                return Err(RSignal::Error(EvalError::Condition(format!(
+                    "'{name}' must be a character string"
+                ))));
+            }
+            if entries.len() > 1 {
+                let message = if leading {
+                    "'kind' must be a character string (RNG to be used).".to_string()
+                } else {
+                    format!("'{name}' must be a character string")
+                };
+                return Err(RSignal::Error(EvalError::Condition(message)));
+            }
+            Ok(KindArg::Value(interner.string_text(entries[0]).to_string()))
+        }
+        _ => {
+            let message = if leading {
+                "'kind' must be a character string (RNG to be used).".to_string()
+            } else {
+                format!("'{name}' must be a character string")
+            };
+            Err(RSignal::Error(EvalError::Condition(message)))
+        }
+    }
+}
+
+/// The shared kind-matching pass exactly as the wrappers arrange —
+/// the match ordinal or GNU's error. `table` carries the user-facing
+/// names; the trailing "default" maps to -1 exactly as the wrappers
+/// translate before the internal call.
+fn match_kind(text: &str, table: &[&str], name: &str, leading: bool) -> Result<i32, RSignal> {
+    match pmatch_unique(text, table) {
+        Some(i) => {
+            if i == table.len() - 1 {
+                Ok(-1)
+            } else {
+                Ok(i as i32)
+            }
+        }
+        None => {
+            let message = if leading {
+                format!("'{text}' is not a valid abbreviation of an RNG")
+            } else {
+                format!("'NA' is not valid for '{name}'")
+            };
+            Err(RSignal::Error(EvalError::Condition(message)))
+        }
+    }
+}
+
+/// The setter lattice shared by RNGkind and set.seed exactly as GNU's
+/// wrappers arrange — validation, the buggy-choice warnings, and the
+/// flag updates. Returns whether any kind argument was supplied. The
+/// kind itself applies through `apply_kind` since RNGkind reseeds
+/// while set.seed initializes directly.
+#[allow(clippy::too_many_arguments)]
+fn apply_kind_args(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    kind: &KindArg,
+    normal: &KindArg,
+    sample: &KindArg,
+    binom: &KindArg,
+    warnings: &mut Vec<String>,
+) -> Result<Option<i32>, RSignal> {
+    let kind_ord = match kind {
+        KindArg::Absent => None,
+        KindArg::Value(text) => {
+            let ord = match_kind(text, &RNG_KINDS, "kind", true)?;
+            // Only Wichmann-Hill and Mersenne-Twister carry pure-world
+            // implementations — the remaining valid abbreviations error
+            // honestly rather than silently misgenerating.
+            let resolved = if ord == -1 { 3 } else { ord };
+            if resolved != 0 && resolved != 3 {
+                return Err(RSignal::Error(EvalError::Condition(format!(
+                    "'{text}' is not a valid RNG kind in this build"
+                ))));
+            }
+            Some(ord)
+        }
+    };
+    if let KindArg::Value(text) = normal {
+        let ord = match_kind(text, &RNG_NKINDS, "normal.kind", false)?;
+        let resolved = if ord == -1 { 4 } else { ord };
+        if ord == 0 {
+            warnings.push("buggy version of Kinderman-Ramage generator used".to_string());
+        }
+        if resolved != 4 {
+            return Err(RSignal::Error(EvalError::Condition(format!(
+                "'{text}' is not a valid normal kind in this build"
+            ))));
+        }
+    }
+    if let KindArg::Value(text) = sample {
+        let ord = match_kind(text, &RNG_SKINDS, "sample.kind", false)?;
+        let resolved = if ord == -1 { 1 } else { ord };
+        if resolved == 0 {
+            warnings.push("non-uniform 'Rounding' sampler used".to_string());
+            heap.sample_kind_rounding = true;
+        } else {
+            heap.sample_kind_rounding = false;
+        }
+    }
+    if let KindArg::Value(text) = binom {
+        let ord = match_kind(text, &RNG_BKINDS, "binom.kind", false)?;
+        let resolved = if ord == -1 { 1 } else { ord };
+        if resolved == 0 {
+            warnings.push("Buggy BTPE algorithm used for rbinom()".to_string());
+            heap.math.btpe_buggy = true;
+        } else {
+            heap.math.btpe_buggy = false;
+        }
+    }
+    Ok(kind_ord)
+}
+
+fn binom_kind_name(heap: &Heap) -> &'static str {
+    if heap.math.btpe_buggy { "Buggy BTPE" } else { "BTPE" }
+}
+
 pub fn rngkind_primitive(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    use r_core::eval::eval;
-    let prior_kind = "Mersenne-Twister";
-    let prior_normal = "Inversion";
-    let prior_sample = if heap.sample_kind_rounding { "Rounding" } else { "Rejection" };
-    // Walk the argument pairlist exactly as GNU's dotted-pair matching:
-    // tagged arguments route by name, untagged fill positions in order.
-    let mut values: [Option<ValueId>; 3] = [None, None, None];
-    let mut position = 0usize;
-    let mut cursor = args;
-    while let Some((car, cdr, tag)) = pairlist_parts(heap, cursor) {
-        let tag_name = match heap.object(tag) {
-            Some(RObject::Symbol { name, .. }) => Some(interner.symbol_name(*name).to_string()),
-            _ => None,
-        };
-        let slot = match tag_name.as_deref() {
-            Some("kind") => Some(0),
-            Some("normal.kind") => Some(1),
-            Some("sample.kind") => Some(2),
-            Some(_) => None,
-            None => {
-                while position < 3 && values[position].is_some() {
-                    position += 1;
-                }
-                if position < 3 { Some(position) } else { None }
-            }
-        };
-        if let Some(slot) = slot
-            && values[slot].is_none() {
-                values[slot] = Some(car);
-            }
-        if cdr == ValueId::NIL {
-            break;
-        }
-        cursor = cdr;
+    use r_core::rng::RngKind;
+    let slots = eval_matched_args(
+        heap, interner, args, caller_env,
+        &["kind", "normal.kind", "sample.kind", "binom.kind"],
+    )?;
+    // GetRNGstate first exactly as the internal — a user-assigned seed
+    // lattice governs the reported kinds.
+    import_random_seed(heap, interner, caller_env)?;
+    let prior = [
+        heap.rng.kind.name(),
+        "Inversion",
+        if heap.sample_kind_rounding { "Rounding" } else { "Rejection" },
+        binom_kind_name(heap),
+    ];
+    let kind = kind_arg(heap, interner, slots[0], "kind", true)?;
+    let normal = kind_arg(heap, interner, slots[1], "normal.kind", false)?;
+    let sample = kind_arg(heap, interner, slots[2], "sample.kind", false)?;
+    let binom = kind_arg(heap, interner, slots[3], "binom.kind", false)?;
+    let any_setter = matches!(kind, KindArg::Value(_))
+        || matches!(normal, KindArg::Value(_))
+        || matches!(sample, KindArg::Value(_))
+        || matches!(binom, KindArg::Value(_));
+    let mut warnings: Vec<String> = Vec::new();
+    let kind_ord = apply_kind_args(heap, interner, &kind, &normal, &sample, &binom, &mut warnings)?;
+    if let Some(ord) = kind_ord {
+        // The reseed draws one uniform from the outgoing stream and
+        // scrambles it into the incoming kind exactly as RNG.c's
+        // RNGkind — "default" resolving to the Mersenne-Twister — even
+        // when the kind itself is unchanged.
+        let new_kind = if ord == -1 { RngKind::MersenneTwister } else if ord == 0 { RngKind::WichmannHill } else { RngKind::MersenneTwister };
+        let u = heap.rng.unif();
+        heap.rng.kind = new_kind;
+        heap.rng.set_seed((u * 4294967295.0) as i64);
     }
-    for (slot, value) in values.iter().enumerate() {
-        let Some(raw) = value else { continue };
-        let raw = *raw;
-        if raw == ValueId::NIL {
-            continue;
-        }
-        let resolved = match eval(heap, interner, raw, caller_env) {
-            Ok(v) => force_if_promise(heap, interner, v)?,
-            Err(_) => raw,
-        };
-        let text = match heap.object(resolved) {
-            Some(RObject::String(entries)) if !entries.is_empty() => {
-                interner.string_text(entries[0]).to_string()
-            }
-            _ => continue,
-        };
-        match slot {
-            0 => {
-                if text != "Mersenne-Twister" {
-                    return Err(RSignal::Error(EvalError::Condition(
-                        format!("'{text}' is not a valid RNG kind in this build"),
-                    )));
-                }
-            }
-            1 => {
-                if text != "Inversion" {
-                    return Err(RSignal::Error(EvalError::Condition(
-                        format!("'{text}' is not a valid normal kind in this build"),
-                    )));
-                }
-            }
-            _ => {
-                match text.as_str() {
-                    "Rounding" => heap.sample_kind_rounding = true,
-                    "Rejection" => heap.sample_kind_rounding = false,
-                    _ => {
-                        return Err(RSignal::Error(EvalError::Condition(
-                            format!("'{text}' is not a valid sample kind"),
-                        )));
-                    }
-                }
-            }
-        }
+    if any_setter {
+        sync_random_seed(heap, interner, caller_env);
     }
-    // GNU's fourth component exactly — the binomial algorithm reporting
-    // BTPE exactly as the arrangement arranges.
-    let interned = [prior_kind, prior_normal, prior_sample, "BTPE"]
-        .iter()
-        .map(|t| interner.intern_string(t))
-        .collect();
+    // The wrapper's warnings fire after the internal exactly as GNU's
+    // sequencing — the state change is visible to condition handlers.
+    for text in warnings {
+        r_math::error::warn_message(&text);
+    }
+    heap.visible = !any_setter;
+    let interned = prior.iter().map(|t| interner.intern_string(t)).collect();
     Ok(heap.alloc(RObject::String(interned)))
 }
+
+pub fn set_seed_primitive(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    use r_core::rng::RngKind;
+    let slots = eval_matched_args(
+        heap, interner, args, caller_env,
+        &["seed", "kind", "normal.kind", "sample.kind", "binom.kind"],
+    )?;
+    let kind = kind_arg(heap, interner, slots[1], "kind", true)?;
+    let normal = kind_arg(heap, interner, slots[2], "normal.kind", false)?;
+    let sample = kind_arg(heap, interner, slots[3], "sample.kind", false)?;
+    let binom = kind_arg(heap, interner, slots[4], "binom.kind", false)?;
+    let mut warnings: Vec<String> = Vec::new();
+    let kind_ord = apply_kind_args(heap, interner, &kind, &normal, &sample, &binom, &mut warnings)?;
+    if let Some(ord) = kind_ord {
+        heap.rng.kind = if ord == -1 { RngKind::MersenneTwister } else if ord == 0 { RngKind::WichmannHill } else { RngKind::MersenneTwister };
+    }
+    // GNU's asInteger validation exactly — the coercion's NA, nonfinite
+    // and out-of-range outcomes all error identically.
+    let seed_valid: Option<i64> = slots[0].and_then(|v| match heap.object(v) {
+        Some(RObject::Real(vals)) => vals.first().copied().and_then(|x| {
+            if x.is_finite() && x.abs() <= 2147483647.0 && x.fract() == x.fract() {
+                Some(x as i64)
+            } else {
+                None
+            }
+        }),
+        Some(RObject::Integer(vals)) => vals.first().copied().and_then(|x| {
+            if x == i32::MIN { None } else { Some(x as i64) }
+        }),
+        Some(RObject::Logical(vals)) => vals.first().copied().and_then(|x| {
+            if x == i32::MIN { None } else { Some(x as i64) }
+        }),
+        _ => None,
+    });
+    let Some(seed) = seed_valid else {
+        return Err(RSignal::Error(EvalError::Condition(
+            "supplied seed is not a valid integer".to_string(),
+        )));
+    };
+    heap.rng.set_seed(seed);
+    sync_random_seed(heap, interner, caller_env);
+    for text in warnings {
+        r_math::error::warn_message(&text);
+    }
+    heap.visible = false;
+    Ok(ValueId::NIL)
+}
+
 
 /// walker_ProbSampleReplace exactly as random.c: the alias tables build
 /// over q = n*p with the H/L cursors, the draw consuming one rejection
@@ -1582,6 +1835,7 @@ pub fn sample_primitive(
     if positional.is_empty() {
         return Ok(heap.alloc(RObject::Integer(Vec::new())));
     }
+    import_random_seed(heap, interner, caller_env)?;
     // sample.int(n, size, replace): the population is 1:n.
     let (population, _pop_names): (Vec<i64>, Vec<String>) = if int_form {
         let n = match heap.object(positional[0]) {
@@ -1634,6 +1888,7 @@ pub fn sample_primitive(
                 )));
             }
             let indices = weighted_sample_indices_pure(heap, probs.as_slice(), k, replace)?;
+            sync_random_seed(heap, interner, caller_env);
             return Ok(heap.alloc(RObject::Integer(
                 indices.iter().map(|i| population[*i] as i32).collect(),
             )));
@@ -1641,20 +1896,21 @@ pub fn sample_primitive(
         let mut chosen: Vec<i64> = Vec::with_capacity(k);
         if replace || k < 2 {
             for _ in 0..k {
-                let draw = heap.rng.unif_index_rejection(n as f64) as usize;
+                let draw = r_core::rng::unif_index(heap, n as f64) as usize;
                 chosen.push(population[draw.min(n - 1)]);
             }
         } else {
             let mut pool: Vec<usize> = (0..n).collect();
             let mut remaining = n;
             for _ in 0..k {
-                let j = heap.rng.unif_index_rejection(remaining as f64) as usize;
+                let j = r_core::rng::unif_index(heap, remaining as f64) as usize;
                 let j = j.min(remaining - 1);
                 chosen.push(population[pool[j]]);
                 remaining -= 1;
                 pool[j] = pool[remaining];
             }
         }
+        sync_random_seed(heap, interner, caller_env);
         return Ok(heap.alloc(RObject::Integer(chosen.into_iter().map(|v| v as i32).collect())));
     }
 
@@ -1681,14 +1937,14 @@ pub fn sample_primitive(
         chosen_idx = weighted_sample_indices_pure(heap, probs.as_slice(), k, replace)?;
     } else if replace || k < 2 {
         for _ in 0..k {
-            let draw = heap.rng.unif_index_rejection(len as f64) as usize;
+            let draw = r_core::rng::unif_index(heap, len as f64) as usize;
             chosen_idx.push(draw.min(len - 1));
         }
     } else {
         let mut pool: Vec<usize> = (0..len).collect();
         let mut remaining = len;
         for _ in 0..k {
-            let j = heap.rng.unif_index_rejection(remaining as f64) as usize;
+            let j = r_core::rng::unif_index(heap, remaining as f64) as usize;
             let j = j.min(remaining - 1);
             chosen_idx.push(pool[j]);
             remaining -= 1;
@@ -1707,6 +1963,7 @@ pub fn sample_primitive(
         Some(RObject::String(vals)) => heap.alloc(RObject::String(chosen_idx.iter().filter_map(|i| vals.get(*i).copied()).collect())),
         _ => heap.alloc(RObject::Integer(Vec::new())),
     };
+    sync_random_seed(heap, interner, caller_env);
     if !out_names.is_empty() {
         let names_obj = heap.alloc(RObject::String(out_names.iter().map(|n| interner.intern_string(n)).collect()));
         return copy_with_attrib(heap, interner, result, "names", names_obj).map_err(RSignal::from);
@@ -1714,47 +1971,21 @@ pub fn sample_primitive(
     Ok(result)
 }
 
-/// set.seed(x) — GNU's seeding entry exactly: integer truncation of
-/// the supplied value seeds the Mersenne stream; the return is NULL
-/// invisibly exactly as RNGkind's documented shape.
-/// GNU's `.Random.seed` materialization exactly — the workspace binding
-/// carrying the kind encoding, twist index and state words exactly as
-/// RNG.c arranges, updating after every stream consumption.
-pub fn sync_random_seed(heap: &mut Heap, interner: &mut SymbolInterner, caller_env: ValueId) {
-    let (mti, words) = heap.rng.export_state();
-    let mut values: Vec<i32> = Vec::with_capacity(626);
-    values.push(10403);
-    values.push(mti as i32);
-    for w in words.iter() {
-        values.push(*w as i32);
-    }
-    let vec = heap.alloc(RObject::Integer(values));
-    let sym = interner.intern_symbol(".Random.seed");
-    let global = {
-        let marker = interner.intern_symbol(".GlobalEnv");
-        match r_core::env::lookup(heap, caller_env, marker) {
-            Some((_, binding)) => binding.value,
-            None => caller_env,
-        }
-    };
-    let _ = r_core::env::define(heap, global, sym, vec);
+/// GNU's PutRNGstate exactly — the shared r-core lattice owning the
+/// true global frame; the caller environment rides the signature for
+/// the legacy call sites only.
+pub fn sync_random_seed(heap: &mut Heap, interner: &mut SymbolInterner, _caller_env: ValueId) {
+    r_core::rng::sync_random_seed(heap, interner);
 }
 
-pub fn set_seed_primitive(
-    heap: &mut Heap,
-    interner: &mut SymbolInterner,
-    args: ValueId,
-    caller_env: ValueId,
-) -> EvalResult {
-    let slots = eval_matched_args(heap, interner, args, caller_env, &["x"])?;
-    let seed = slots[0]
-        .and_then(|v| reals_of_value(heap, v).ok())
-        .and_then(|v| v.first().copied())
-        .unwrap_or(0.0);
-    heap.rng.set_seed(seed as i64);
-    sync_random_seed(heap, interner, caller_env);
-    heap.visible = false;
-    Ok(ValueId::NIL)
+/// GNU's GetRNGstate exactly — the shared r-core import validating the
+/// full kinds word before any state mutation.
+pub fn import_random_seed(heap: &mut Heap, interner: &mut SymbolInterner, _caller_env: ValueId) -> Result<(), RSignal> {
+    r_core::rng::import_random_seed(heap, interner)
+}
+
+fn rng_kinds_word(heap: &Heap) -> i32 {
+    r_core::rng::kinds_word(heap)
 }
 
 /// runif(n, min, max) — n draws scaled onto [min, max] exactly as
@@ -1780,6 +2011,7 @@ pub fn runif_primitive(
         .and_then(|v| v.first().copied())
         .unwrap_or(1.0);
     let span = hi - lo;
+    import_random_seed(heap, interner, caller_env)?;
     let mut out = Vec::with_capacity(n.min(10_000_000));
     for _ in 0..n.min(10_000_000) {
         let u = heap.rng.unif();
@@ -1810,6 +2042,7 @@ pub fn rnorm_primitive(
         .and_then(|v| reals_of_value(heap, v).ok())
         .and_then(|v| v.first().copied())
         .unwrap_or(1.0);
+    import_random_seed(heap, interner, caller_env)?;
     let mut out = Vec::with_capacity(n.min(10_000_000));
     for _ in 0..n.min(10_000_000) {
         let z = heap.rng.norm();
@@ -2062,6 +2295,7 @@ pub fn r_zoo(
             .unwrap_or_else(|| vec![defaults[index]]);
         params.push(values);
     }
+    import_random_seed(heap, interner, caller_env)?;
     let mut out = Vec::with_capacity(n.min(10_000_000));
     {
         let rng = &mut heap.rng;
@@ -2071,6 +2305,7 @@ pub fn r_zoo(
             out.push(draw(&mut unif, &mut heap.math, &draw_params));
         }
     }
+    sync_random_seed(heap, interner, caller_env);
     Ok(heap.alloc(RObject::Real(out)))
 }
 
@@ -2111,6 +2346,7 @@ pub fn rt_primitive(
         .filter(|v| !v.is_empty())
         .unwrap_or_else(|| vec![1.0]);
     let ncps = slots[2].and_then(|v| reals_of_value(heap, v).ok()).filter(|v| !v.is_empty());
+    import_random_seed(heap, interner, caller_env)?;
     let mut out = Vec::with_capacity(n.min(10_000_000));
     {
         let rng = &mut heap.rng;
@@ -2132,6 +2368,7 @@ pub fn rt_primitive(
             out.push(draw);
         }
     }
+    sync_random_seed(heap, interner, caller_env);
     Ok(heap.alloc(RObject::Real(out)))
 }
 
@@ -2284,6 +2521,7 @@ pub fn rsmirnov_primitive(
     let total = (nx + ny) as usize;
     let nrowt: Vec<i32> = vec![1; total];
     let ncolt: Vec<i32> = vec![c0, c1];
+    import_random_seed(heap, interner, caller_env)?;
     let mut out = Vec::with_capacity(n.min(10_000_000));
     {
         let rng = &mut heap.rng;
@@ -2315,6 +2553,7 @@ pub fn rsmirnov_primitive(
             out.push(stat);
         }
     }
+    sync_random_seed(heap, interner, caller_env);
     Ok(heap.alloc(RObject::Real(out)))
 }
 
@@ -2362,6 +2601,7 @@ pub fn r2dtable_primitive(
     if n == 0 {
         return Ok(heap.alloc(RObject::List(vec![])));
     }
+    import_random_seed(heap, interner, caller_env)?;
     let nrow_i32 = i32::try_from(r.len())
         .map_err(|_| EvalError::Condition("allocation is too large".to_string()))?;
     let ncol_i32 = i32::try_from(c.len())
@@ -2412,6 +2652,7 @@ pub fn r2dtable_primitive(
         heap.get_mut(id).expect("fresh matrix").attrib = attr;
         out.push(id);
     }
+    sync_random_seed(heap, interner, caller_env);
     Ok(heap.alloc(RObject::List(out)))
 }
 
@@ -2604,6 +2845,7 @@ pub fn rnbinom_primitive(
         .unwrap_or_else(|| vec![1.0]);
     let probs = slots[2].and_then(|v| reals_of_value(heap, v).ok()).filter(|v| !v.is_empty());
     let mus = slots[3].and_then(|v| reals_of_value(heap, v).ok()).filter(|v| !v.is_empty());
+    import_random_seed(heap, interner, caller_env)?;
     let mut out = Vec::with_capacity(n.min(10_000_000));
     {
         let rng = &mut heap.rng;
@@ -2626,6 +2868,7 @@ pub fn rnbinom_primitive(
             out.push(r_math::dist::nbinom::rnbinom(&mut unif, &mut heap.math, size, p));
         }
     }
+    sync_random_seed(heap, interner, caller_env);
     Ok(heap.alloc(RObject::Real(out)))
 }
 
@@ -2652,6 +2895,7 @@ pub fn rgamma_primitive(
         .filter(|v| !v.is_empty())
         .unwrap_or_else(|| vec![1.0]);
     let scales = slots[3].and_then(|v| reals_of_value(heap, v).ok()).filter(|v| !v.is_empty());
+    import_random_seed(heap, interner, caller_env)?;
     let mut out = Vec::with_capacity(n.min(10_000_000));
     {
         let rng = &mut heap.rng;
@@ -2665,6 +2909,7 @@ pub fn rgamma_primitive(
             out.push(r_math::dist::gamma::rgamma(&mut unif, &mut heap.math, shape, scale));
         }
     }
+    sync_random_seed(heap, interner, caller_env);
     Ok(heap.alloc(RObject::Real(out)))
 }
 
@@ -2698,6 +2943,7 @@ pub fn rhyper_primitive(
     let ms = slots[1].and_then(|v| reals_of_value(heap, v).ok()).filter(|v| !v.is_empty()).unwrap_or_else(|| vec![1.0]);
     let ns = slots[2].and_then(|v| reals_of_value(heap, v).ok()).filter(|v| !v.is_empty()).unwrap_or_else(|| vec![1.0]);
     let ks = slots[3].and_then(|v| reals_of_value(heap, v).ok()).filter(|v| !v.is_empty()).unwrap_or_else(|| vec![1.0]);
+    import_random_seed(heap, interner, caller_env)?;
     let mut out = Vec::with_capacity(nn.min(10_000_000));
     {
         let rng = &mut heap.rng;
@@ -2712,5 +2958,6 @@ pub fn rhyper_primitive(
             ));
         }
     }
+    sync_random_seed(heap, interner, caller_env);
     Ok(heap.alloc(RObject::Real(out)))
 }

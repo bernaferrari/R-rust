@@ -502,7 +502,7 @@ pub fn rbinom_inner(rng: &mut dyn FnMut() -> f64, ms: &mut crate::state::MathSta
                 } else {
                     // 21 <= k <= npq/2 - 2 : ==> 21 <= npq/2 - 2 <==> npq >= 46
                     // squeezing using upper and lower bounds on log(f(x))
-                    let one_6th = if true {
+                    let one_6th = if !ms.btpe_buggy {
                         0.16666666666666666
                     } else {
                         0.1666666666666
@@ -525,7 +525,7 @@ pub fn rbinom_inner(rng: &mut dyn FnMut() -> f64, ms: &mut crate::state::MathSta
                         let x2 = x1 * x1;
                         let f2 = f1 * f1;
                         let w2 = w * w;
-                        if true {
+                        if !ms.btpe_buggy {
                             if alv
                                 <= st.xm * log(f1 / x1)
                                     + ((n - st.m) as f64 + 0.5) * log(z / w)
