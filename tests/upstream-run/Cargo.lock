@@ -924,27 +924,11 @@ dependencies = [
 name = "r-runtime"
 version = "0.1.0"
 dependencies = [
- "allocator-api2",
- "bzip2",
- "faer",
- "fancy-regex",
  "flate2",
- "getrandom",
- "hashbrown 0.17.1",
- "js-sys",
- "libc",
- "libm",
- "lzma-rust2",
- "md-5",
- "num",
  "r-base",
  "r-core",
  "r-graphics-engine",
  "r-math",
- "regex-syntax",
- "serde",
- "serde_json",
- "sha2",
  "web-time",
 ]
 

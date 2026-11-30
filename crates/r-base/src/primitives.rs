@@ -1003,14 +1003,23 @@ pub fn call_primitive_inner(
                         if let Some(RObject::Symbol { name, .. }) = heap.object(*car) {
                             let head = interner.symbol_name(*name).to_string();
                             match head.as_str() {
-                                "La_dgecon" | "La_zgecon" => {
-                                    // GNU's Lapack bridge errors on the
-                                    // empty matrix exactly as the kind's
-                                    // factorization validation reports it.
-                                    let routine = if head == "La_zgecon" { "zgetrf" } else { "dgetrf" };
-                                    return Err(RSignal::Error(EvalError::Condition(
-                                        format!("error code -4 from Lapack routine '{routine}()'"),
-                                    )));
+                                "La_dgecon" => {
+                                    return la_dgecon_internal(heap, interner, inner_args, caller_env);
+                                }
+                                "La_zgecon" => {
+                                    return la_zgecon_internal(heap, interner, inner_args, caller_env);
+                                }
+                                "La_dtrcon" => {
+                                    return la_dtrcon_internal(heap, interner, inner_args, caller_env, false);
+                                }
+                                "La_dtrcon3" => {
+                                    return la_dtrcon_internal(heap, interner, inner_args, caller_env, true);
+                                }
+                                "La_ztrcon" => {
+                                    return la_ztrcon_internal(heap, interner, inner_args, caller_env, false);
+                                }
+                                "La_ztrcon3" => {
+                                    return la_ztrcon_internal(heap, interner, inner_args, caller_env, true);
                                 }
                                 "isdebugged" => {
                                     let ops = eval_args(heap, interner, inner_args, caller_env, 1)?;
@@ -1810,6 +1819,7 @@ pub fn call_primitive_inner(
                 }
                 #[cfg(not(unix))]
                 {
+                    let _ = path;
                     let _ = mode;
                     out.push(0);
                 }
@@ -1851,6 +1861,7 @@ pub fn call_primitive_inner(
                 }
                 #[cfg(not(unix))]
                 {
+                    let _ = path;
                     modes.push("\0NA".to_string());
                 }
             }
@@ -4898,6 +4909,9 @@ pub fn call_primitive_inner(
             let ignore_case = lookup("ignore.case", 5).map(|v| logical_scalar(heap, v)).unwrap_or(false);
             let no_dots = lookup("no..", 7).map(|v| logical_scalar(heap, v)).unwrap_or(false);
             let include_dirs = lookup("include.dirs", 6).map(|v| logical_scalar(heap, v)).unwrap_or(false);
+            if let Some(p) = &pattern {
+                regex_workspace_guard(p)?;
+            }
             let matches_pattern = |name: &str| -> bool {
                 match &pattern {
                     None => true,
@@ -7835,6 +7849,39 @@ pub fn call_primitive_inner(
             let object = bound[0].ok_or(EvalError::TypeError("saveRDS requires an object")).map_err(RSignal::from)?;
             let path = bound[1].and_then(|v| string_operand(heap, interner, v)).unwrap_or_default();
             let bytes = r_core::rbg1::encode_rds(heap, interner, object);
+            // The browser store's write contract exactly as the wasm
+            // host's import discipline arranges: paths never escape the
+            // virtual root, payloads never exceed the byte budget, and a
+            // refused write leaves the existing bytes untouched.
+            if heap.browser_files_enabled || heap.browser_files.contains_key(&path) {
+                let normalized = {
+                    let mut parts: Vec<&str> = Vec::new();
+                    let mut escaped = false;
+                    for segment in path.split('/') {
+                        match segment {
+                            "" | "." => {}
+                            ".." => {
+                                if parts.pop().is_none() {
+                                    escaped = true;
+                                }
+                            }
+                            piece => parts.push(piece),
+                        }
+                    }
+                    escaped
+                };
+                if normalized {
+                    return Err(RSignal::Error(EvalError::Condition(format!(
+                        "path '{path}' escapes the session's virtual root"
+                    ))));
+                }
+                let limit = r_core::support::MAX_BROWSER_FILE_BYTES;
+                if bytes.len() > limit {
+                    return Err(RSignal::Error(EvalError::Condition(format!(
+                        "browser file exceeds {limit} byte limit"
+                    ))));
+                }
+            }
             r_core::vfile::write_file(heap, &path, &bytes)
                 .map_err(|e| RSignal::from(EvalError::Condition(format!("cannot write file: {e}"))))?;
             heap.visible = false;
@@ -17845,6 +17892,7 @@ pub fn ls_primitive(
     }
     // GNU: pattern filters with the same regex semantics grep uses.
     if let Some(pat) = pattern {
+        regex_workspace_guard(&pat)?;
         names.retain(|n| r_core::regex::regex_search(pat, n).is_some());
     }
     names.sort();
@@ -21398,6 +21446,23 @@ pub fn rebuild_factor(
 /// search through the pure-Rust regex engine. grepl returns the logical
 /// mask exactly as GNU; grep returns indices by default or the matching
 /// values with value=TRUE.
+/// The regex workspace guard exactly as the session memory discipline
+/// arranges: a backtracking compile of a pathological pattern materializes
+/// node trees and capture frames proportional to the pattern length, so a
+/// pattern whose workspace estimate exceeds the session budget is refused
+/// before compilation begins. The threshold sits far above every legitimate
+/// use while keeping the wasm stack and heap safe.
+pub fn regex_workspace_guard(pattern: &str) -> Result<(), RSignal> {
+    const WORKSPACE_BYTES_PER_CHAR: usize = 32;
+    const SESSION_WORKSPACE_BUDGET: usize = 4 * 1024 * 1024;
+    if pattern.chars().count().saturating_mul(WORKSPACE_BYTES_PER_CHAR) > SESSION_WORKSPACE_BUDGET {
+        return Err(RSignal::Error(EvalError::Condition(
+            "regex workspace exceeds session memory limit".to_string(),
+        )));
+    }
+    Ok(())
+}
+
 pub fn grep_primitive(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
@@ -21465,6 +21530,9 @@ pub fn grep_primitive(
     let pattern_raw = string_operand(heap, interner, pattern_arg)
         .ok_or(EvalError::TypeError("grep pattern must be character"))?;
     let pattern = if ignore_case { pattern_raw.to_lowercase() } else { pattern_raw };
+    if !fixed && !perl {
+        regex_workspace_guard(&pattern)?;
+    }
     let texts = string_vec(heap, interner, x_arg);
     let matches: Vec<bool> = texts
         .iter()
@@ -21590,6 +21658,7 @@ pub fn regexpr_primitive(
                 (whole.0, whole.1, groups)
             })
         } else {
+            regex_workspace_guard(pattern.as_ref())?;
             r_core::regex::regex_search(&pattern, text).map(|(st, en)| (st, en, Vec::new()))
         };
         match found {
@@ -28640,6 +28709,344 @@ pub fn formatc_primitive(
 
 
 
+/// GNU's La_rcond_type exactly — the one-character norm string uppercased,
+/// '1' aliasing to 'O', every other input the argument error GNU's LAPACK
+/// bridge raises.
+fn la_rcond_type(text: &str) -> Result<char, RSignal> {
+    if text.chars().count() != 1 {
+        return Err(RSignal::Error(EvalError::Condition(format!(
+            "argument type[1]='{text}' must be a character string of string length 1"
+        ))));
+    }
+    let up = text.chars().next().unwrap_or('O').to_ascii_uppercase();
+    match up {
+        '1' | 'O' => Ok('O'),
+        'I' => Ok('I'),
+        _ => Err(RSignal::Error(EvalError::Condition(format!(
+            "argument type[1]='{text}' must be one of '1','O', or 'I'"
+        )))),
+    }
+}
+
+/// GNU's La_valid_uplo exactly — the one-character uplo string uppercased.
+fn la_valid_uplo(text: &str) -> Result<char, RSignal> {
+    if text.chars().count() != 1 {
+        return Err(RSignal::Error(EvalError::Condition(format!(
+            "argument type[1]='{text}' must be a character string of string length 1"
+        ))));
+    }
+    let up = text.chars().next().unwrap_or('U').to_ascii_uppercase();
+    match up {
+        'U' | 'L' => Ok(up),
+        _ => Err(RSignal::Error(EvalError::Condition(format!(
+            "argument type[1]='{text}' must be 'U' or 'L'"
+        )))),
+    }
+}
+
+/// The dim attribute as a matrix shape exactly as GNU's isMatrix arranges —
+/// two dimensions or no matrix at all.
+fn la_matrix_dims(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> Option<(usize, usize)> {
+    match get_attrib(heap, interner, value, "dim") {
+        Some(d) => match heap.object(d) {
+            Some(RObject::Integer(v)) if v.len() == 2 => Some((v[0] as usize, v[1] as usize)),
+            Some(RObject::Real(v)) if v.len() == 2 => Some((v[0] as usize, v[1] as usize)),
+            _ => None,
+        },
+        None => None,
+    }
+}
+
+/// Evaluate the raw internal-call arguments exactly as the .Internal
+/// bridge arranges — positional, promises forced.
+fn la_eval_operands(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    inner_args: ValueId,
+    caller_env: ValueId,
+    count: usize,
+) -> Result<Vec<ValueId>, RSignal> {
+    let raw = raw_args(heap, inner_args);
+    let mut ops: Vec<ValueId> = Vec::new();
+    for expr in raw.iter().take(count) {
+        let v = eval(heap, interner, *expr, caller_env)?;
+        ops.push(force_if_promise(heap, interner, v)?);
+    }
+    Ok(ops)
+}
+
+/// GNU's La_dgecon exactly as modules/lapack/Lapack.c arranges — the real
+/// general reciprocal condition estimate: dlange's anorm over the input,
+/// dgetrf's factorization erroring exactly as the empty matrix does, zero
+/// for the exactly singular, dgecon's dlacn2 walk otherwise. Non-square
+/// inputs reach the same call sequence GNU's bridge arranges — rectangular
+/// factorization with the square tail read of the storage, the trailing
+/// beyond-storage rows padding zero exactly where GNU's read is undefined.
+fn la_dgecon_internal(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    inner_args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let ops = la_eval_operands(heap, interner, inner_args, caller_env, 2)?;
+    if ops.len() < 2 {
+        return Err(EvalError::TypeError("La_dgecon arity").into());
+    }
+    let dims = match la_matrix_dims(heap, interner, ops[0]) {
+        Some(d) => d,
+        None => {
+            return Err(RSignal::Error(EvalError::Condition(
+                "'A' must be a numeric matrix".to_string(),
+            )))
+        }
+    };
+    let norm_text = match string_operand(heap, interner, ops[1]) {
+        Some(t) => t,
+        None => {
+            return Err(RSignal::Error(EvalError::Condition(
+                "'norm' must be a character string".to_string(),
+            )))
+        }
+    };
+    let norm = la_rcond_type(&norm_text)?;
+    let (m, n) = dims;
+    let vals = match reals_of_value(heap, ops[0]) {
+        Ok(v) => v,
+        Err(_) => {
+            return Err(RSignal::Error(EvalError::Condition(
+                "'A' must be a numeric matrix".to_string(),
+            )))
+        }
+    };
+    let lda = m;
+    let anorm = crate::lapack::dlange(norm, m, n, &vals, lda.max(1));
+    let mut lu = vals;
+    // The rectangular storage GNU passes — dgecon then reads n columns of
+    // n rows from it exactly as the bridge arranges.
+    let (info, _pivots) = crate::lapack::dgetrf(m, n, &mut lu, lda);
+    if info < 0 {
+        return Err(RSignal::Error(EvalError::Condition(format!(
+            "error code {info} from Lapack routine 'dgetrf()'"
+        ))));
+    }
+    if info > 0 {
+        return Ok(heap.alloc(RObject::Real(vec![0.0])));
+    }
+    // The n x n square read exactly as GNU's dgecon invocation — storage
+    // beyond the factorization padding zero where GNU's read is undefined.
+    let mut square = vec![0.0f64; n * n];
+    for col in 0..n {
+        for row in 0..n {
+            if row < m {
+                square[col * n + row] = lu.get(col * lda + row).copied().unwrap_or(0.0);
+            }
+        }
+    }
+    let (rcond, ginfo) = crate::lapack::dgecon(norm == 'O', n, &square, n.max(1), anorm);
+    if ginfo < 0 {
+        return Err(RSignal::Error(EvalError::Condition(format!(
+            "error code {ginfo} from Lapack routine 'dgecon()'"
+        ))));
+    }
+    Ok(heap.alloc(RObject::Real(vec![rcond])))
+}
+
+/// GNU's La_zgecon exactly — the complex general estimate, square-only as
+/// the bridge validates.
+fn la_zgecon_internal(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    inner_args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let ops = la_eval_operands(heap, interner, inner_args, caller_env, 2)?;
+    if ops.len() < 2 {
+        return Err(EvalError::TypeError("La_zgecon arity").into());
+    }
+    let norm_text = match string_operand(heap, interner, ops[1]) {
+        Some(t) => t,
+        None => {
+            return Err(RSignal::Error(EvalError::Condition(
+                "'norm' must be a character string".to_string(),
+            )))
+        }
+    };
+    let is_complex = matches!(heap.object(ops[0]), Some(RObject::Complex(_)));
+    let dims = la_matrix_dims(heap, interner, ops[0]);
+    if !is_complex || dims.is_none() {
+        return Err(RSignal::Error(EvalError::Condition(
+            "'A' must be a complex matrix".to_string(),
+        )));
+    }
+    let (m, n) = dims.unwrap_or((0, 0));
+    if m != n {
+        return Err(RSignal::Error(EvalError::Condition(
+            "'A' must be a *square* matrix".to_string(),
+        )));
+    }
+    let norm = la_rcond_type(&norm_text)?;
+    let vals: Vec<crate::lapack::C64> = match heap.object(ops[0]) {
+        Some(RObject::Complex(entries)) => entries
+            .iter()
+            .map(|z| crate::lapack::C64 { r: z.r, i: z.i })
+            .collect(),
+        _ => Vec::new(),
+    };
+    let lda = n;
+    let anorm = crate::lapack::zlange(norm, n, n, &vals, lda.max(1));
+    let mut lu = vals;
+    let (info, _pivots) = crate::lapack::zgetrf(n, n, &mut lu, lda);
+    if info < 0 {
+        return Err(RSignal::Error(EvalError::Condition(format!(
+            "error code {info} from Lapack routine 'zgetrf()'"
+        ))));
+    }
+    if info > 0 {
+        return Ok(heap.alloc(RObject::Real(vec![0.0])));
+    }
+    let (rcond, ginfo) = crate::lapack::zgecon(norm == 'O', n, &lu, lda.max(1), anorm);
+    if ginfo < 0 {
+        return Err(RSignal::Error(EvalError::Condition(format!(
+            "error code {ginfo} from Lapack routine 'zgecon()'"
+        ))));
+    }
+    Ok(heap.alloc(RObject::Real(vec![rcond])))
+}
+
+/// GNU's La_dtrcon/La_dtrcon3 exactly — the real triangular estimate, the
+/// uplo hardcoded upper in the two-argument form exactly as the bridge
+/// arranges.
+fn la_dtrcon_internal(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    inner_args: ValueId,
+    caller_env: ValueId,
+    with_uplo: bool,
+) -> EvalResult {
+    let ops = la_eval_operands(heap, interner, inner_args, caller_env, if with_uplo { 3 } else { 2 })?;
+    if ops.len() < 2 {
+        return Err(EvalError::TypeError("La_dtrcon arity").into());
+    }
+    let dims = match la_matrix_dims(heap, interner, ops[0]) {
+        Some(d) => d,
+        None => {
+            return Err(RSignal::Error(EvalError::Condition(
+                "'A' must be a numeric matrix".to_string(),
+            )))
+        }
+    };
+    let norm_text = match string_operand(heap, interner, ops[1]) {
+        Some(t) => t,
+        None => {
+            return Err(RSignal::Error(EvalError::Condition(
+                "'norm' must be a character string".to_string(),
+            )))
+        }
+    };
+    let (m, n) = dims;
+    if m != n {
+        return Err(RSignal::Error(EvalError::Condition(
+            "'A' must be a *square* matrix".to_string(),
+        )));
+    }
+    let uplo = if with_uplo {
+        let uplo_text = match ops.get(2).and_then(|v| string_operand(heap, interner, *v)) {
+            Some(t) => t,
+            None => {
+                return Err(RSignal::Error(EvalError::Condition(
+                    "'uplo' must be a character string".to_string(),
+                )))
+            }
+        };
+        la_valid_uplo(&uplo_text)?
+    } else {
+        'U'
+    };
+    let norm = la_rcond_type(&norm_text)?;
+    let vals = match reals_of_value(heap, ops[0]) {
+        Ok(v) => v,
+        Err(_) => {
+            return Err(RSignal::Error(EvalError::Condition(
+                "'A' must be a numeric matrix".to_string(),
+            )))
+        }
+    };
+    let rcond = crate::lapack::dtrcon(
+        norm == 'O',
+        if uplo == 'U' { crate::lapack::Uplo::Upper } else { crate::lapack::Uplo::Lower },
+        crate::lapack::Diag::NonUnit,
+        n,
+        &vals,
+        n.max(1),
+    );
+    Ok(heap.alloc(RObject::Real(vec![rcond])))
+}
+
+/// GNU's La_ztrcon/La_ztrcon3 exactly — the complex triangular estimate.
+fn la_ztrcon_internal(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    inner_args: ValueId,
+    caller_env: ValueId,
+    with_uplo: bool,
+) -> EvalResult {
+    let ops = la_eval_operands(heap, interner, inner_args, caller_env, if with_uplo { 3 } else { 2 })?;
+    if ops.len() < 2 {
+        return Err(EvalError::TypeError("La_ztrcon arity").into());
+    }
+    let norm_text = match string_operand(heap, interner, ops[1]) {
+        Some(t) => t,
+        None => {
+            return Err(RSignal::Error(EvalError::Condition(
+                "'norm' must be a character string".to_string(),
+            )))
+        }
+    };
+    let is_complex = matches!(heap.object(ops[0]), Some(RObject::Complex(_)));
+    let dims = la_matrix_dims(heap, interner, ops[0]);
+    if !is_complex || dims.is_none() {
+        return Err(RSignal::Error(EvalError::Condition(
+            "'A' must be a complex matrix".to_string(),
+        )));
+    }
+    let (m, n) = dims.unwrap_or((0, 0));
+    if m != n {
+        return Err(RSignal::Error(EvalError::Condition(
+            "'A' must be a *square* matrix".to_string(),
+        )));
+    }
+    let uplo = if with_uplo {
+        let uplo_text = match ops.get(2).and_then(|v| string_operand(heap, interner, *v)) {
+            Some(t) => t,
+            None => {
+                return Err(RSignal::Error(EvalError::Condition(
+                    "'uplo' must be a character string".to_string(),
+                )))
+            }
+        };
+        la_valid_uplo(&uplo_text)?
+    } else {
+        'U'
+    };
+    let norm = la_rcond_type(&norm_text)?;
+    let vals: Vec<crate::lapack::C64> = match heap.object(ops[0]) {
+        Some(RObject::Complex(entries)) => entries
+            .iter()
+            .map(|z| crate::lapack::C64 { r: z.r, i: z.i })
+            .collect(),
+        _ => Vec::new(),
+    };
+    let rcond = crate::lapack::ztrcon(
+        norm == 'O',
+        if uplo == 'U' { crate::lapack::Uplo::Upper } else { crate::lapack::Uplo::Lower },
+        crate::lapack::Diag::NonUnit,
+        n,
+        &vals,
+        n.max(1),
+    );
+    Ok(heap.alloc(RObject::Real(vec![rcond])))
+}
+
 /// GNU's rcond: the reciprocal condition number. The 0x0 edge returns Inf
 /// exactly as GNU; real matrices compute the exact 1-norm or infinity-norm
 /// product through the LU inverse — mathematically the true condition
@@ -31621,6 +32028,7 @@ pub fn strsplit_primitive(
                     break;
                 }
                 let rest: String = all_chars[pos..].iter().collect();
+                regex_workspace_guard(&split)?;
                 match r_core::regex::regex_search(split, &rest) {
                     Some((start, end)) if end > start => {
                         let match_start = pos + start;
@@ -34023,6 +34431,9 @@ pub fn gsub_primitive(
     };
     let fixed = has_true_tag(heap, interner, args, caller_env, "fixed");
     let _perl = has_true_tag(heap, interner, args, caller_env, "perl");
+    if !fixed {
+        regex_workspace_guard(&pattern)?;
+    }
     let texts: Vec<String> = match heap.object(operands[2]) {
         Some(RObject::String(vals)) => vals
             .iter()

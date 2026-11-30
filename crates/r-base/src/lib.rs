@@ -15,6 +15,7 @@ pub mod arima;
 pub mod stl;
 pub mod fftc;
 mod supsmu;
+pub mod lapack;
 pub mod primitives;
 
 pub use primitives::{call_primitive, primitive_id_for_name, primitive_ids, primitive_names};
