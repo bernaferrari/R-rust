@@ -11,8 +11,9 @@
 //   (n \\ k ) == (n \\ n-k)  is preserved for non-negative integer n.
 
 use crate::constants::*;
-use crate::special::gamma::lgammafn;
-use crate::special::lbeta::lbeta;
+use crate::error::{with_stderr_warnings, WarningSink};
+use crate::special::gamma::lgammafn_with_warnings;
+use crate::special::lbeta::lbeta_with_warnings;
 use crate::utils::*;
 use libm::{exp, fabs, floor, log};
 
@@ -26,15 +27,17 @@ fn r_is_int(x: f64) -> bool {
     !r_nonint(x)
 }
 
-fn lfastchoose(n: f64, k: f64) -> f64 {
-    -log(n + 1.0) - lbeta(n - k + 1.0, k + 1.0)
+fn lfastchoose(n: f64, k: f64, warnings: &mut WarningSink) -> f64 {
+    -log(n + 1.0) - lbeta_with_warnings(n - k + 1.0, k + 1.0, warnings)
 }
 
 /// mathematically the same as lfastchoose:
 /// less stable typically, but useful if n-k+1 < 0.
 /// Returns (log_value, sign).
-fn lfastchoose2(n: f64, k: f64) -> (f64, i32) {
-    let r = lgammafn(n + 1.0) - lgammafn(k + 1.0) - lgammafn(n - k + 1.0);
+fn lfastchoose2(n: f64, k: f64, warnings: &mut WarningSink) -> (f64, i32) {
+    let r = lgammafn_with_warnings(n + 1.0, warnings)
+        - lgammafn_with_warnings(k + 1.0, warnings)
+        - lgammafn_with_warnings(n - k + 1.0, warnings);
     // Determine sign of gamma(n-k+1) via reflection formula.
     let s = gamma_sign(n - k + 1.0);
     (r, s)
@@ -53,7 +56,7 @@ fn gamma_sign(x: f64) -> i32 {
 mod imp {
     use super::*;
 
-    pub fn lchoose(n: f64, k: f64) -> f64 {
+    pub fn lchoose(n: f64, k: f64, warnings: &mut WarningSink) -> f64 {
         let _k0 = k;
         let k = r_forceint(k);
 
@@ -75,7 +78,7 @@ mod imp {
         // else: k >= 2
 
         if n < 0.0 {
-            return lchoose(-n + k - 1.0, k);
+            return lchoose(-n + k - 1.0, k, warnings);
         } else if r_is_int(n) {
             let n = r_forceint(n);
             if n < k {
@@ -83,20 +86,20 @@ mod imp {
             }
             // k <= n
             if n - k < 2.0 {
-                return lchoose(n, n - k); // <- Symmetry
+                return lchoose(n, n - k, warnings); // <- Symmetry
             }
             // else: n >= k+2
-            return lfastchoose(n, k);
+            return lfastchoose(n, k, warnings);
         }
         // else non-integer n >= 0
         if n < k - 1.0 {
-            let (r, _s) = lfastchoose2(n, k);
+            let (r, _s) = lfastchoose2(n, k, warnings);
             return r;
         }
-        lfastchoose(n, k)
+        lfastchoose(n, k, warnings)
     }
 
-    pub fn choose(n: f64, k: f64) -> f64 {
+    pub fn choose(n: f64, k: f64, warnings: &mut WarningSink) -> f64 {
         let _k0 = k;
         let k = r_forceint(k);
 
@@ -130,7 +133,7 @@ mod imp {
         // else: k >= k_small_max
 
         if n < 0.0 {
-            let r = choose(-n + k - 1.0, k);
+            let r = choose(-n + k - 1.0, k, warnings);
             if odd(k) { -r } else { r }
         } else if r_is_int(n) {
             let n = r_forceint(n);
@@ -138,16 +141,16 @@ mod imp {
                 return 0.0;
             }
             if n - k < K_SMALL_MAX as f64 {
-                return choose(n, n - k); // <- Symmetry
+                return choose(n, n - k, warnings); // <- Symmetry
             }
-            r_forceint(exp(lfastchoose(n, k)))
+            r_forceint(exp(lfastchoose(n, k, warnings)))
         }
         // else non-integer n >= 0
         else if n < k - 1.0 {
-            let (r, s) = lfastchoose2(n, k);
+            let (r, s) = lfastchoose2(n, k, warnings);
             s as f64 * exp(r)
         } else {
-            exp(lfastchoose(n, k))
+            exp(lfastchoose(n, k, warnings))
         }
     }
 }
@@ -159,12 +162,22 @@ mod imp {
 /// Log of the absolute value of the binomial coefficient.
 /// lchoose(n, k) := log(|choose(n, k)|)
 pub fn lchoose(n: f64, k: f64) -> f64 {
-    imp::lchoose(n, k)
+    with_stderr_warnings(|warnings| lchoose_with_warnings(n, k, warnings))
+}
+
+/// Explicit-sink form of [`lchoose`].
+pub fn lchoose_with_warnings(n: f64, k: f64, warnings: &mut WarningSink) -> f64 {
+    imp::lchoose(n, k, warnings)
 }
 
 /// Binomial coefficient C(n, k).
 pub fn choose(n: f64, k: f64) -> f64 {
-    imp::choose(n, k)
+    with_stderr_warnings(|warnings| choose_with_warnings(n, k, warnings))
+}
+
+/// Explicit-sink form of [`choose`].
+pub fn choose_with_warnings(n: f64, k: f64, warnings: &mut WarningSink) -> f64 {
+    imp::choose(n, k, warnings)
 }
 
 // =====================================================================
@@ -172,23 +185,23 @@ pub fn choose(n: f64, k: f64) -> f64 {
 // =====================================================================
 
 pub fn Rf_choose(n: f64, k: f64) -> f64 {
-    imp::choose(n, k)
+    choose(n, k)
 }
 
 pub fn choose_c(n: f64, k: f64) -> f64 {
-    imp::choose(n, k)
+    choose(n, k)
 }
 
 pub fn Rf_lchoose(n: f64, k: f64) -> f64 {
-    imp::lchoose(n, k)
+    lchoose(n, k)
 }
 
 pub fn lchoose_c(n: f64, k: f64) -> f64 {
-    imp::lchoose(n, k)
+    lchoose(n, k)
 }
 
 /// Rf_lfastchoose: fast version of lchoose(n, k) for integer k.
 /// Returns log|choose(n,k)|. The sign argument is for compatibility only.
 pub fn Rf_lfastchoose(n: f64, k: f64, _sgn: *mut std::os::raw::c_int) -> f64 {
-    imp::lchoose(n, k)
+    lchoose(n, k)
 }

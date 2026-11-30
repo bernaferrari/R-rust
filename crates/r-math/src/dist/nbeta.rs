@@ -111,7 +111,7 @@ fn dpois_raw(x: f64, lambda: f64, give_log: bool) -> f64 {
 
 /// pnbeta_raw: internal computation of the noncentral beta CDF
 /// Ported from pnbeta.c -- pnbeta_raw
-fn pnbeta_raw(x: f64, o_x: f64, a: f64, b: f64, ncp: f64) -> f64 {
+fn pnbeta_raw(x: f64, o_x: f64, a: f64, b: f64, ncp: f64, warnings: &mut WarningSink) -> f64 {
     let errmax = 1.0e-9;
     let itrmax = 10000_i32;
 
@@ -171,10 +171,10 @@ fn pnbeta_raw(x: f64, o_x: f64, a: f64, b: f64, ncp: f64) -> f64 {
     }
 
     if errbd > errmax {
-        ml_warning(ME_PRECISION, "pnbeta");
+        ml_warning_to(ME_PRECISION, "pnbeta", warnings);
     }
     if j >= (itrmax as f64) + x0 {
-        ml_warning(ME_NOCONV, "pnbeta");
+        ml_warning_to(ME_NOCONV, "pnbeta", warnings);
     }
 
     ans
@@ -191,7 +191,23 @@ pub(crate) fn pnbeta2(
     lower_tail: bool,
     log_p: bool,
 ) -> f64 {
-    let ans = pnbeta_raw(x, o_x, a, b, ncp);
+    with_stderr_warnings(|warnings| {
+        pnbeta2_with_warnings(x, o_x, a, b, ncp, lower_tail, log_p, warnings)
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn pnbeta2_with_warnings(
+    x: f64,
+    o_x: f64,
+    a: f64,
+    b: f64,
+    ncp: f64,
+    lower_tail: bool,
+    log_p: bool,
+    warnings: &mut WarningSink,
+) -> f64 {
+    let ans = pnbeta_raw(x, o_x, a, b, ncp, warnings);
 
     if lower_tail {
         if log_p {
@@ -201,7 +217,7 @@ pub(crate) fn pnbeta2(
         }
     } else {
         if ans > 1.0 - 1e-10 {
-            ml_warning(ME_PRECISION, "pnbeta");
+            ml_warning_to(ME_PRECISION, "pnbeta", warnings);
         }
         if ans > 1.0 {
             return if log_p { r_d_lexp(0.0, true) } else { 0.0 };
@@ -212,6 +228,11 @@ pub(crate) fn pnbeta2(
 
 #[must_use]
 pub fn pnbeta_inner(x: f64, a: f64, b: f64, ncp: f64, lower_tail: bool, log_p: bool) -> f64 {
+    with_stderr_warnings(|warnings| pnbeta_inner_with_warnings(x, a, b, ncp, lower_tail, log_p, warnings))
+}
+
+/// Explicit-sink form of [`pnbeta_inner`].
+pub fn pnbeta_inner_with_warnings(x: f64, a: f64, b: f64, ncp: f64, lower_tail: bool, log_p: bool, warnings: &mut WarningSink) -> f64 {
     // IEEE_754
     if isnan(x) || isnan(a) || isnan(b) || isnan(ncp) {
         return x + a + b + ncp;
@@ -231,7 +252,7 @@ pub fn pnbeta_inner(x: f64, a: f64, b: f64, ncp: f64, lower_tail: bool, log_p: b
         return r_dt_1(lower_tail, log_p);
     }
 
-    pnbeta2(x, 1.0 - x, a, b, ncp, lower_tail, log_p)
+    pnbeta2_with_warnings(x, 1.0 - x, a, b, ncp, lower_tail, log_p, warnings)
 }
 
 // =====================================================================

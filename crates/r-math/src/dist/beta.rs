@@ -207,7 +207,7 @@ pub fn dbeta_inner(x: f64, a: f64, b: f64, give_log: bool) -> f64 {
 
 /// pbeta_raw: incomplete beta ratio I_x(a,b) via TOMS 708 `bratio`
 /// (matches R's `pbeta.c` → `toms708.c`).
-fn pbeta_raw(x: f64, a: f64, b: f64, lower_tail: bool, log_p: bool) -> f64 {
+fn pbeta_raw(x: f64, a: f64, b: f64, lower_tail: bool, log_p: bool, warnings: &mut WarningSink) -> f64 {
     if x >= 1.0 {
         return r_dt_1(lower_tail, log_p);
     }
@@ -236,7 +236,7 @@ fn pbeta_raw(x: f64, a: f64, b: f64, lower_tail: bool, log_p: bool) -> f64 {
     // Now: 0 < a < Inf; 0 < b < Inf and 0 < x < 1
     // Accurate complement: x1 = 0.5 - x + 0.5 (R's pbeta.c)
     let x1 = 0.5 - x + 0.5;
-    let (w, wc, ierr) = crate::special::toms708::bratio(a, b, x, x1, log_p);
+    let (w, wc, ierr) = crate::special::toms708::bratio_with_warnings(a, b, x, x1, log_p, warnings);
     // ierr in {10,14} <==> bgrat() error codes; R only warns for other codes.
     let _ = ierr;
     if lower_tail { w } else { wc }
@@ -245,6 +245,11 @@ fn pbeta_raw(x: f64, a: f64, b: f64, lower_tail: bool, log_p: bool) -> f64 {
 /// Incomplete beta ratio I_x(a,b) (and complement via `lower_tail` / `log_p`).
 #[must_use]
 pub fn pbeta_inner(x: f64, a: f64, b: f64, lower_tail: bool, log_p: bool) -> f64 {
+    with_stderr_warnings(|warnings| pbeta_inner_with_warnings(x, a, b, lower_tail, log_p, warnings))
+}
+
+/// Explicit-sink form of [`pbeta_inner`].
+pub fn pbeta_inner_with_warnings(x: f64, a: f64, b: f64, lower_tail: bool, log_p: bool, warnings: &mut WarningSink) -> f64 {
     // IEEE_754
     if isnan(x) || isnan(a) || isnan(b) {
         return x + a + b;
@@ -255,7 +260,7 @@ pub fn pbeta_inner(x: f64, a: f64, b: f64, lower_tail: bool, log_p: bool) -> f64
     }
     // allowing a==0 and b==0 <==> treat as one- or two-point mass
 
-    pbeta_raw(x, a, b, lower_tail, log_p)
+    pbeta_raw(x, a, b, lower_tail, log_p, warnings)
 }
 
 // =====================================================================
@@ -305,6 +310,7 @@ fn fmt_g5(x: f64) -> String {
     }
 }
 
+#[allow(clippy::too_many_arguments)] // parameter list mirrors the reference C routine plus its explicit diagnostic sink
 fn qbeta_raw(
     alpha: f64,
     p: f64,
@@ -313,6 +319,7 @@ fn qbeta_raw(
     log_p: bool,
     log_q_cut: f64,
     n_n: usize,
+    warnings: &mut WarningSink,
 ) -> [f64; 2] {
     // qb[0:1] = { qbeta(), 1 - qbeta() }
     let mut qb = [ML_NAN, ML_NAN];
@@ -345,7 +352,7 @@ fn qbeta_raw(
 
     // check alpha before transformation
     if (log_p && alpha > 0.0) || (!log_p && (alpha < 0.0 || alpha > 1.0)) {
-        ml_warning(ME_DOMAIN, "");
+        ml_warning_to(ME_DOMAIN, "", warnings);
         qb[0] = ML_NAN;
         qb[1] = ML_NAN;
         return qb;
@@ -574,7 +581,7 @@ fn qbeta_raw(
 
             if bad_u || u < log_q_cut {
                 // try "left border" quickly, i.e., at smallest positive number:
-                let w = pbeta_raw(DBL_VERY_MIN, pp, qq, true, log_p);
+                let w = pbeta_raw(DBL_VERY_MIN, pp, qq, true, log_p, warnings);
                 if w > (if log_p { la } else { a }) {
                     // quantile is left of DBL_very_MIN: boundary "convergence"
                     if log_p || fabs(w - a) < fabs(0.0 - a) {
@@ -592,7 +599,7 @@ fn qbeta_raw(
                     // C: goto L_return
                     return qbeta_L_return(
                         tx, u_n, xinbta, swap_tail, give_log_q, use_log_x, add_n_step, pp, qq, a,
-                        la, logbeta, log_p,
+                        la, logbeta, log_p, warnings,
                     );
                 } else if u < DBL_LOG_V_MIN {
                     u = DBL_LOG_V_MIN; // = log(DBL_very_MIN)
@@ -643,7 +650,7 @@ fn qbeta_raw(
             // using log_p == TRUE unconditionally here
             let mut converged = false;
             'log_newton: for i_pb in 0..1000usize {
-                y = pbeta_raw(xinbta, pp, qq, /*lower_tail = */ true, true);
+                y = pbeta_raw(xinbta, pp, qq, /*lower_tail = */ true, true, warnings);
 
                 // w := Newton step size for L(u) = log F(e^u) -!= 0;  u := log(x)
                 let w = if y == ML_NEGINF {
@@ -704,7 +711,7 @@ fn qbeta_raw(
             // "normal scale" Newton
             let mut converged = false;
             'norm_newton: for i_pb in 0..1000usize {
-                y = pbeta_raw(xinbta, pp, qq, /*lower_tail = */ true, log_p);
+                y = pbeta_raw(xinbta, pp, qq, /*lower_tail = */ true, log_p, warnings);
 
                 // w := Newton step size (F(.) - a) / F'(.)
                 let w = if log_p {
@@ -772,7 +779,7 @@ fn qbeta_raw(
         match outcome {
             NewtonOutcome::MaybeSwap => continue 'maybe_swap,
             NewtonOutcome::GiveUp => {
-                ml_warning(ME_DOMAIN, "");
+                ml_warning_to(ME_DOMAIN, "", warnings);
                 qb[0] = ML_NAN;
                 qb[1] = ML_NAN;
                 return qb;
@@ -782,14 +789,14 @@ fn qbeta_raw(
         if matches!(outcome, NewtonOutcome::NotConverged) {
             // NOT converged: iteration count
             warned = true;
-            ml_warning(ME_PRECISION, "qbeta");
+            ml_warning_to(ME_PRECISION, "qbeta", warnings);
         }
 
         // L_converged:
         log_ = log_p || use_log_x;
         if (log_ && y == ML_NEGINF) || (!log_ && y == 0.0) {
             // stuck at left, try if smallest positive number is "better"
-            let w = pbeta_raw(DBL_VERY_MIN, pp, qq, true, log_);
+            let w = pbeta_raw(DBL_VERY_MIN, pp, qq, true, log_, warnings);
             if log_ || fabs(w - a) <= fabs(y - a) {
                 tx = DBL_VERY_MIN;
                 u_n = DBL_LOG_V_MIN; // = log(DBL_very_MIN)
@@ -801,20 +808,24 @@ fn qbeta_raw(
             } else {
                 fabs(y - a) > 1e-4
             })
-            && !(log_ && y == ML_NEGINF && pbeta_raw(DBL_1__EPS, pp, qq, true, true) > la + 2.0)
+            && !(log_ && y == ML_NEGINF && pbeta_raw(DBL_1__EPS, pp, qq, true, true, warnings) > la + 2.0)
         {
             // MATHLIB_WARNING2: low accuracy for more platform independent output
-            ml_warn_message(&format!(
-                "qbeta(a, *) =: x0 with |pbeta(x0,*{}) - alpha| = {} is not accurate",
-                if log_ { ", log_" } else { "" },
-                fmt_g5(fabs(if log_ { y - la } else { y - a }))
-            ));
+            ml_warn_message_to(
+                &format!(
+                    "qbeta(a, *) =: x0 with |pbeta(x0,*{}) - alpha| = {} is not accurate",
+                    if log_ { ", log_" } else { "" },
+                    fmt_g5(fabs(if log_ { y - la } else { y - a }))
+                ),
+                warnings,
+            );
         }
 
         // L_return:
         return qbeta_L_return(
             tx, u_n, xinbta, swap_tail, give_log_q, use_log_x, add_n_step, pp, qq, a, la, logbeta,
             log_p,
+            warnings,
         );
     }
 }
@@ -835,6 +846,7 @@ fn qbeta_L_return(
     la: f64,
     logbeta: f64,
     log_p: bool,
+    warnings: &mut WarningSink,
 ) -> [f64; 2] {
     let mut qb = [0.0, 0.0];
     let r = 1.0 - pp;
@@ -842,8 +854,9 @@ fn qbeta_L_return(
 
     if give_log_q {
         if !use_log_x {
-            ml_warn_message(
+            ml_warn_message_to(
                 "qbeta() L_return, u_n=<u_n>; give_log_q=TRUE but use_log_x=FALSE -- please report!",
+                warnings,
             );
         }
         let r_log = r_log1_exp(u_n);
@@ -865,7 +878,7 @@ fn qbeta_L_return(
                     // u_n has been computed above
                     xinbta = exp(u_n);
                 }
-                let y = pbeta_raw(xinbta, pp, qq, /*lower_tail = */ true, log_p);
+                let y = pbeta_raw(xinbta, pp, qq, /*lower_tail = */ true, log_p, warnings);
                 let w = if log_p {
                     (y - la) * exp(y + logbeta + r * log(xinbta) + t * log1p(-xinbta))
                 } else {
@@ -901,6 +914,11 @@ fn qbeta_L_return(
 
 #[must_use]
 pub fn qbeta_inner(alpha: f64, p: f64, q: f64, lower_tail: bool, log_p: bool) -> f64 {
+    with_stderr_warnings(|warnings| qbeta_inner_with_warnings(alpha, p, q, lower_tail, log_p, warnings))
+}
+
+/// Explicit-sink form of [`qbeta_inner`].
+pub fn qbeta_inner_with_warnings(alpha: f64, p: f64, q: f64, lower_tail: bool, log_p: bool, warnings: &mut WarningSink) -> f64 {
     // test for admissibility of parameters
     // IEEE_754
     if isnan(p) || isnan(q) || isnan(alpha) {
@@ -918,6 +936,7 @@ pub fn qbeta_inner(alpha: f64, p: f64, q: f64, lower_tail: bool, log_p: bool) ->
         log_p,
         USE_LOG_X_CUTOFF,
         N_NEWTON_FREE,
+        warnings,
     );
     qbet[0]
 }

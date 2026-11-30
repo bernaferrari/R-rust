@@ -108,6 +108,11 @@ pub(crate) fn dbinom_raw(x: f64, n: f64, p: f64, q: f64, give_log: bool) -> f64 
 
 #[must_use]
 pub fn dbinom_inner(x: f64, n: f64, p: f64, give_log: bool) -> f64 {
+    with_stderr_warnings(|warnings| dbinom_inner_with_warnings(x, n, p, give_log, warnings))
+}
+
+/// Explicit-sink form of [`dbinom_inner`].
+pub fn dbinom_inner_with_warnings(x: f64, n: f64, p: f64, give_log: bool, warnings: &mut WarningSink) -> f64 {
     // IEEE_754
     if isnan(x) || isnan(n) || isnan(p) {
         return x + n + p;
@@ -118,7 +123,7 @@ pub fn dbinom_inner(x: f64, n: f64, p: f64, give_log: bool) -> f64 {
     }
     // R_D_nonint_check(x):
     if r_nonint(x) {
-        ml_warn_nonint("x", x);
+        ml_warn_nonint_to("x", x, warnings);
         return r_d__0(give_log);
     }
     if x < 0.0 || !r_finite(x) {
@@ -135,6 +140,11 @@ pub fn dbinom_inner(x: f64, n: f64, p: f64, give_log: bool) -> f64 {
 
 #[must_use]
 pub fn pbinom_inner(x: f64, n: f64, p: f64, lower_tail: bool, log_p: bool) -> f64 {
+    with_stderr_warnings(|warnings| pbinom_inner_with_warnings(x, n, p, lower_tail, log_p, warnings))
+}
+
+/// Explicit-sink form of [`pbinom_inner`].
+pub fn pbinom_inner_with_warnings(x: f64, n: f64, p: f64, lower_tail: bool, log_p: bool, warnings: &mut WarningSink) -> f64 {
     // IEEE_754
     if isnan(x) || isnan(n) || isnan(p) {
         return x + n + p;
@@ -144,7 +154,7 @@ pub fn pbinom_inner(x: f64, n: f64, p: f64, lower_tail: bool, log_p: bool) -> f6
     }
 
     if r_nonint(n) {
-        ml_warn_nonint("n", n);
+        ml_warn_nonint_to("n", n, warnings);
         return ml_warn_return_nan();
     }
     let n = r_forceint(n);
@@ -160,7 +170,7 @@ pub fn pbinom_inner(x: f64, n: f64, p: f64, lower_tail: bool, log_p: bool) -> f6
         return r_dt_1(lower_tail, log_p);
     }
 
-    crate::dist::beta::pbeta_inner(p, x + 1.0, n - x, !lower_tail, log_p)
+    crate::dist::beta::pbeta_inner_with_warnings(p, x + 1.0, n - x, !lower_tail, log_p, warnings)
 }
 
 // ---- qbinom ----
@@ -175,6 +185,7 @@ fn do_search_binom(
     incr: f64,
     lower_tail: bool,
     log_p: bool,
+    warnings: &mut WarningSink,
 ) -> f64 {
     let max_y = n;
     let left = if lower_tail { *z >= p } else { *z < p };
@@ -183,7 +194,7 @@ fn do_search_binom(
         loop {
             let mut newz = -1.0;
             if y > 0.0 {
-                newz = pbinom_inner(y - incr, n, pr, lower_tail, log_p);
+                newz = pbinom_inner_with_warnings(y - incr, n, pr, lower_tail, log_p, warnings);
             } else if y < 0.0 {
                 y = 0.0;
             }
@@ -199,7 +210,7 @@ fn do_search_binom(
             let mut newz = -1.0;
             y += incr;
             if y < max_y {
-                newz = pbinom_inner(y, n, pr, lower_tail, log_p);
+                newz = pbinom_inner_with_warnings(y, n, pr, lower_tail, log_p, warnings);
             } else if y > max_y {
                 y = max_y;
             }
@@ -217,6 +228,11 @@ fn do_search_binom(
 
 #[must_use]
 pub fn qbinom_inner(p: f64, n: f64, pr: f64, lower_tail: bool, log_p: bool) -> f64 {
+    with_stderr_warnings(|warnings| qbinom_inner_with_warnings(p, n, pr, lower_tail, log_p, warnings))
+}
+
+/// Explicit-sink form of [`qbinom_inner`].
+pub fn qbinom_inner_with_warnings(p: f64, n: f64, pr: f64, lower_tail: bool, log_p: bool, warnings: &mut WarningSink) -> f64 {
     // IEEE_754
     if isnan(p) || isnan(n) || isnan(pr) {
         return p + n + pr;
@@ -279,7 +295,7 @@ pub fn qbinom_inner(p: f64, n: f64, pr: f64, lower_tail: bool, log_p: bool) -> f
         y = 0.0;
     }
 
-    let mut z = pbinom_inner(y, n, pr, lower_tail, log_p);
+    let mut z = pbinom_inner_with_warnings(y, n, pr, lower_tail, log_p, warnings);
 
     let pf_n = 8.0;
     let pf_l = 2.0;
@@ -307,14 +323,14 @@ pub fn qbinom_inner(p: f64, n: f64, pr: f64, lower_tail: bool, log_p: bool) -> f
     }
 
     if y < y_large {
-        return do_search_binom(y, &mut z, p_adj, n, pr, 1.0, lower_tail, log_p);
+        return do_search_binom(y, &mut z, p_adj, n, pr, 1.0, lower_tail, log_p, warnings);
     }
 
     let mut oldincr;
     let mut incr = floor(y * inc_f);
     loop {
         oldincr = incr;
-        y = do_search_binom(y, &mut z, p_adj, n, pr, incr, lower_tail, log_p);
+        y = do_search_binom(y, &mut z, p_adj, n, pr, incr, lower_tail, log_p, warnings);
         incr = fmax2(1.0, floor(incr / i_shrink));
         if !(oldincr > 1.0 && incr > y * rel_tol) {
             break;
@@ -397,7 +413,7 @@ pub fn rbinom_inner(rng: &mut dyn FnMut() -> f64, ms: &mut crate::state::MathSta
     }
 
     if r >= int_max {
-        return qbinom_inner(rng(), r, pp, false, false);
+        return qbinom_inner_with_warnings(rng(), r, pp, false, false, &mut ms.warnings);
     }
 
     let n = r as i32;

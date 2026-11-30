@@ -8,15 +8,9 @@ use std::cell::RefCell;
 use crate::constants::*;
 use crate::diagnostics::Text;
 
-/// Host-supplied sink for mathlib warnings.
-///
-/// Mirrors nmath.h's two `MATHLIB_WARNING` regimes: integrated mode maps it
-/// to R's `warning(fmt, x)` so warnings become catchable, deferred R
-/// conditions, and the runtime installs a hook bridging to `Rf_warning1`
-/// at session creation; standalone mode maps it to `printf`, so the
-/// fallback writes the message to stderr.
-/// Hooks may allocate, collect, and reenter the host. Supplied text must stay
-/// valid for the whole hook call, as required by its Rust shared borrow.
+/// Test-only capture hook retained while legacy warning tests migrate to
+/// the explicit sink API. Production builds have no hook or ambient state.
+#[cfg(test)]
 pub type WarningHook = fn(message: &str);
 
 #[cfg(test)]
@@ -24,19 +18,13 @@ thread_local! {
     static WARNING_HOOK: RefCell<Option<WarningHook>> = const { RefCell::new(None) };
 }
 
-/// Install (or clear, with `None`) this thread's mathlib warning hook.
-///
-/// Test-only capture seam: production builds have no hook consumers, so
-/// warnings write to stderr exactly as standalone libRmath does.
 #[cfg(test)]
 pub fn set_warning_hook(hook: Option<WarningHook>) {
     WARNING_HOOK.with(|slot| *slot.borrow_mut() = hook);
 }
 
-/// Deliver a formatted mathlib warning through the installed host hook,
-/// falling back to stderr in standalone mode.
 #[cfg(test)]
-fn emit_warning(message: &str) {
+fn write_fallback(message: &str) {
     let hook = WARNING_HOOK.with(|slot| *slot.borrow());
     match hook {
         Some(hook) => hook(message),
@@ -45,61 +33,137 @@ fn emit_warning(message: &str) {
 }
 
 #[cfg(not(test))]
-thread_local! {
-    static WARNING_QUEUE: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+fn write_fallback(message: &str) {
+    eprint!("{message}");
 }
 
-#[cfg(not(test))]
-fn emit_warning(message: &str) {
-    WARNING_QUEUE.with(|queue| queue.borrow_mut().push(message.to_string()));
-}
-
-/// Drain this thread's queued mathlib warnings, leaving the queue empty.
+/// Explicit collector for mathlib warnings.
 ///
-/// The host runtime drains after each primitive evaluation and re-signals
-/// every message through R's condition machinery, so mathlib warnings
-/// become catchable, deferred R warnings exactly as integrated libRmath.
-#[cfg(not(test))]
-pub fn drain_warnings() -> Vec<String> {
-    WARNING_QUEUE.with(|queue| std::mem::take(&mut *queue.borrow_mut()))
+/// Mirrors nmath.h's integrated `MATHLIB_WARNING` regime without ambient
+/// state: numerical routines append their diagnostics here and the host
+/// drains the collection at the primitive boundary, re-signalling every
+/// message through R's condition machinery. Keeping the sink as plain
+/// caller-owned data preserves GNU's deferred-warning order while avoiding
+/// a thread-local queue shared between sessions.
+#[derive(Debug, Default)]
+pub struct WarningSink {
+    messages: Vec<String>,
 }
 
-/// Test builds never queue: the capture hook or stderr observes warnings.
-#[cfg(test)]
+impl WarningSink {
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub(crate) fn push(&mut self, message: &str) {
+        self.messages.push(message.to_owned());
+    }
+
+    /// Drain every queued warning in emission order, leaving the sink empty.
+    pub fn drain(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.messages)
+    }
+
+    /// Write the queued warnings to stderr in emission order.
+    ///
+    /// Compatibility entry points without a sink use this as standalone
+    /// libRmath does when its `MATHLIB_WARNING` macro maps to `printf`.
+    pub fn drain_to_stderr(&mut self) {
+        for message in self.drain() {
+            write_fallback(&message);
+        }
+    }
+}
+
+fn emit_warning(message: &str, warnings: &mut WarningSink) {
+    warnings.push(message);
+}
+
+/// Run a numerical routine against a temporary sink, then apply standalone
+/// libRmath's stderr fallback to the collected messages.
+pub(crate) fn with_stderr_warnings<T>(f: impl FnOnce(&mut WarningSink) -> T) -> T {
+    let mut warnings = WarningSink::new();
+    let value = f(&mut warnings);
+    warnings.drain_to_stderr();
+    value
+}
+
+/// Legacy zero-argument drain retained while the primitive dispatcher moves
+/// to the explicit sink embedded in `MathState`.
+///
+/// There is deliberately no hidden queue behind this shim, so it always
+/// answers empty. Runtime integration must drain the caller-owned sink
+/// instead; removing this adapter is part of the remaining crate-boundary
+/// migration.
 pub fn drain_warnings() -> Vec<String> {
     Vec::new()
 }
 
 /// A plain runtime warning riding the same deferred channel exactly as
 /// the mathlib lattice — primitive-level warnings (RNG kind notices and
-/// friends) queue here so the drain re-signals them through R's
+/// friends) collect here so the drain re-signals them through R's
 /// condition machinery with the primitive call attribution.
+///
+/// This compatibility form follows standalone libRmath and writes to
+/// stderr. New host integration uses [`warn_message_to`].
 pub fn warn_message(message: &str) {
-    emit_warning(message);
+    write_fallback(message);
+}
+
+/// Explicit-sink form of [`warn_message`].
+pub fn warn_message_to(message: &str, warnings: &mut WarningSink) {
+    emit_warning(message, warnings);
 }
 
 /// `MATHLIB_WARNING(_("non-integer %s = %f"), which, value)` — dpq.h's
 /// `R_D_nonint_check` warns `x`; pbinom.c warns `n`.
+///
+/// This compatibility form follows standalone libRmath and writes to
+/// stderr. New host integration uses [`ml_warn_nonint_to`].
 pub fn ml_warn_nonint(which: &str, value: f64) {
+    let mut warnings = WarningSink::new();
+    ml_warn_nonint_to(which, value, &mut warnings);
+    warnings.drain_to_stderr();
+}
+
+/// Explicit-sink form of [`ml_warn_nonint`].
+pub fn ml_warn_nonint_to(which: &str, value: f64, warnings: &mut WarningSink) {
     let mut message = Text::<512>::new();
     if write!(&mut message, "non-integer {which} = {value:.6}").is_ok() {
-        emit_warning(message.text());
+        emit_warning(message.text(), warnings);
     } else {
         // The public API accepts an arbitrary caller-supplied name.
-        emit_warning(&format!("non-integer {which} = {value:.6}"));
+        emit_warning(&format!("non-integer {which} = {value:.6}"), warnings);
     }
 }
 
 /// The wrapper-level NaN aggregate exactly as the dpq/bessel wrappers
 /// arrange: produced NaNs from non-NaN input emit once after the
 /// per-element mathlib warnings queue.
+///
+/// This compatibility form follows standalone libRmath and writes to
+/// stderr. New host integration uses [`warn_nans_produced_to`].
 pub fn warn_nans_produced() {
-    emit_warning("NaNs produced");
+    write_fallback("NaNs produced");
+}
+
+/// Explicit-sink form of [`warn_nans_produced`].
+pub fn warn_nans_produced_to(warnings: &mut WarningSink) {
+    emit_warning("NaNs produced", warnings);
 }
 
 /// A mathlib warning whose text is the whole message, not a code template.
+///
+/// This compatibility form follows standalone libRmath and writes to
+/// stderr. New host integration uses [`ml_warn_message_to`].
 pub fn ml_warn_message(message: &str) {
-    emit_warning(message);
+    write_fallback(message);
+}
+
+/// Explicit-sink form of [`ml_warn_message`].
+pub fn ml_warn_message_to(message: &str, warnings: &mut WarningSink) {
+    emit_warning(message, warnings);
 }
 
 /// Print a mathlib warning.
@@ -107,8 +171,19 @@ pub fn ml_warn_message(message: &str) {
 /// Translates nmath.h's `ML_WARNING`: `ME_DOMAIN` is deliberately silent
 /// upstream — "We don't report ME_DOMAIN errors as the callers collect
 /// ML_NANs into a single warning."
+///
+/// This compatibility form follows standalone libRmath and writes to
+/// stderr. New host integration uses [`ml_warning_to`].
 #[inline]
 pub fn ml_warning(err_code: u32, func_name: &str) {
+    let mut warnings = WarningSink::new();
+    ml_warning_to(err_code, func_name, &mut warnings);
+    warnings.drain_to_stderr();
+}
+
+/// Explicit-sink form of [`ml_warning`].
+#[inline]
+pub fn ml_warning_to(err_code: u32, func_name: &str, warnings: &mut WarningSink) {
     if err_code <= ME_DOMAIN {
         return;
     }
@@ -121,10 +196,10 @@ pub fn ml_warning(err_code: u32, func_name: &str) {
     };
     let mut message = Text::<256>::new();
     if writeln!(&mut message, "{prefix}{func_name}'").is_ok() {
-        emit_warning(message.text());
+        emit_warning(message.text(), warnings);
     } else {
         // Preserve unbounded public names rather than truncating diagnostics.
-        emit_warning(&format!("{prefix}{func_name}'\n"));
+        emit_warning(&format!("{prefix}{func_name}'\n"), warnings);
     }
 }
 
@@ -140,38 +215,10 @@ pub fn ml_warn_return_nan() -> f64 {
 mod warning_tests {
     use super::*;
 
-    thread_local! {
-        static MESSAGES: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
-    }
-
-    fn record(message: &str) {
-        MESSAGES.with(|messages| messages.borrow_mut().push(message.to_owned()));
-    }
-
-    fn reenter(message: &str) {
-        record(message);
-        if message.contains("outer") {
-            ml_warning(ME_RANGE, "inner");
-        }
-    }
-
-    fn stop(_: &str) {
-        panic!("warning promoted to error");
-    }
-
-    struct Reset;
-    impl Drop for Reset {
-        fn drop(&mut self) {
-            set_warning_hook(None);
-        }
-    }
-
     #[test]
     fn warning_templates_keep_text_for_utf8_and_long_names() {
-        MESSAGES.with(|messages| messages.borrow_mut().clear());
-        set_warning_hook(Some(record));
-        let _reset = Reset;
-        ml_warning(ME_DOMAIN, "silent");
+        let mut warnings = WarningSink::new();
+        ml_warning_to(ME_DOMAIN, "silent", &mut warnings);
         for (code, expected) in [
             (ME_RANGE, "value out of range in 'Rλ%s'\n"),
             (ME_NOCONV, "convergence failed in 'Rλ%s'\n"),
@@ -182,45 +229,30 @@ mod warning_tests {
             (ME_UNDERFLOW, "underflow occurred in 'Rλ%s'\n"),
             (u32::MAX, "unknown error in 'Rλ%s'\n"),
         ] {
-            ml_warning(code, "Rλ%s");
-            MESSAGES.with(|messages| assert_eq!(messages.borrow_mut().remove(0), expected));
+            ml_warning_to(code, "Rλ%s", &mut warnings);
+            assert_eq!(warnings.drain(), [expected]);
         }
         let name = "λ".repeat(300);
-        ml_warning(ME_RANGE, &name);
-        ml_warn_nonint(&name, -0.25);
-        ml_warn_nonint("x", f64::MAX);
-        MESSAGES.with(|messages| {
-            let messages = messages.borrow();
-            assert_eq!(messages[0], format!("value out of range in '{name}'\n"));
-            assert_eq!(messages[1], format!("non-integer {name} = -0.250000"));
-            assert_eq!(messages[2], format!("non-integer x = {:.6}", f64::MAX));
-        });
+        ml_warning_to(ME_RANGE, &name, &mut warnings);
+        ml_warn_nonint_to(&name, -0.25, &mut warnings);
+        ml_warn_nonint_to("x", f64::MAX, &mut warnings);
+        assert_eq!(
+            warnings.drain(),
+            [
+                format!("value out of range in '{name}'\n"),
+                format!("non-integer {name} = -0.250000"),
+                format!("non-integer x = {:.6}", f64::MAX),
+            ]
+        );
     }
 
     #[test]
-    fn warning_hooks_can_reenter_and_unwind() {
-        MESSAGES.with(|messages| messages.borrow_mut().clear());
-        set_warning_hook(Some(reenter));
-        let _reset = Reset;
-        ml_warning(ME_PRECISION, "outer");
-        MESSAGES.with(|messages| {
-            assert_eq!(
-                &*messages.borrow(),
-                &[
-                    "full precision may not have been achieved in 'outer'\n",
-                    "value out of range in 'inner'\n",
-                ]
-            );
-        });
-        set_warning_hook(Some(stop));
-        assert!(std::panic::catch_unwind(|| ml_warn_nonint("x", 1.5)).is_err());
-        set_warning_hook(Some(record));
-        ml_warn_nonint("x", 1.5);
-        MESSAGES.with(|messages| {
-            assert_eq!(
-                messages.borrow().last().unwrap(),
-                "non-integer x = 1.500000"
-            )
-        });
+    fn sink_collects_warnings_in_order_and_drains_atomically() {
+        let mut warnings = WarningSink::new();
+        warn_message_to("first", &mut warnings);
+        warn_nans_produced_to(&mut warnings);
+        ml_warn_message_to("third", &mut warnings);
+        assert_eq!(warnings.drain(), ["first", "NaNs produced", "third"]);
+        assert!(warnings.drain().is_empty());
     }
 }

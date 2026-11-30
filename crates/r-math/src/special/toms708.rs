@@ -71,6 +71,18 @@ fn logspace_add(logx: f64, logy: f64) -> f64 {
 /// - w1 = 1 - I_x(a,b)  (or log(1-I_x(a,b)) when log_p is true)
 /// - ierr: 0 = success, nonzero = error code
 pub fn bratio(a: f64, b: f64, x: f64, y: f64, log_p: bool) -> (f64, f64, i32) {
+    crate::error::with_stderr_warnings(|warnings| bratio_with_warnings(a, b, x, y, log_p, warnings))
+}
+
+/// Explicit-sink form of [`bratio`].
+pub fn bratio_with_warnings(
+    a: f64,
+    b: f64,
+    x: f64,
+    y: f64,
+    log_p: bool,
+    warnings: &mut crate::error::WarningSink,
+) -> (f64, f64, i32) {
     let mut ierr: i32;
     let mut ierr1: i32 = 0;
     let mut w: f64;
@@ -231,7 +243,7 @@ pub fn bratio(a: f64, b: f64, x: f64, y: f64, log_p: bool) -> (f64, f64, i32) {
             // L20: min(a,b) <= 1 < max(a,b)
             if b0 <= 1.0 {
                 // L_w_bpser:
-                w = bpser(a0, b0, x0, eps, log_p);
+                w = bpser(a0, b0, x0, eps, log_p, warnings);
                 w1 = if log_p { r_log1_exp(w) } else { 0.5 - w + 0.5 };
                 // L_end:
                 if do_swap {
@@ -242,7 +254,7 @@ pub fn bratio(a: f64, b: f64, x: f64, y: f64, log_p: bool) -> (f64, f64, i32) {
 
             if x0 >= 0.29 {
                 // L_w1_bpser:
-                w1 = bpser(b0, a0, y0, eps, log_p);
+                w1 = bpser(b0, a0, y0, eps, log_p, warnings);
                 w = if log_p {
                     r_log1_exp(w1)
                 } else {
@@ -257,7 +269,7 @@ pub fn bratio(a: f64, b: f64, x: f64, y: f64, log_p: bool) -> (f64, f64, i32) {
 
             if x0 < 0.1 && pow(x0 * b0, a0) <= 0.7 {
                 // L_w_bpser:
-                w = bpser(a0, b0, x0, eps, log_p);
+                w = bpser(a0, b0, x0, eps, log_p, warnings);
                 w1 = if log_p { r_log1_exp(w) } else { 0.5 - w + 0.5 };
                 // L_end:
                 if do_swap {
@@ -278,7 +290,7 @@ pub fn bratio(a: f64, b: f64, x: f64, y: f64, log_p: bool) -> (f64, f64, i32) {
                 did_bup = true;
                 b0 += n as f64;
                 // L131:
-                bgrat(b0, a0, y0, x0, &mut w1, 15.0 * eps, &mut ierr1, false);
+                bgrat(b0, a0, y0, x0, &mut w1, 15.0 * eps, &mut ierr1, false, warnings);
                 if w1 == 0.0 || (0.0 < w1 && w1 < DBL_MIN) {
                     // denormalized or underflow (?) -> retrying
                     if did_bup {
@@ -286,7 +298,7 @@ pub fn bratio(a: f64, b: f64, x: f64, y: f64, log_p: bool) -> (f64, f64, i32) {
                     } else {
                         w1 = ML_NEGINF;
                     }
-                    bgrat(b0, a0, y0, x0, &mut w1, 15.0 * eps, &mut ierr1, true);
+                    bgrat(b0, a0, y0, x0, &mut w1, 15.0 * eps, &mut ierr1, true, warnings);
                     if ierr1 != 0 {
                         ierr = 10 + ierr1;
                     }
@@ -323,7 +335,7 @@ pub fn bratio(a: f64, b: f64, x: f64, y: f64, log_p: bool) -> (f64, f64, i32) {
             // a, b <= 1
             if a0 >= 0.2_f64.min(b0) {
                 // L_w_bpser:
-                w = bpser(a0, b0, x0, eps, log_p);
+                w = bpser(a0, b0, x0, eps, log_p, warnings);
                 w1 = if log_p { r_log1_exp(w) } else { 0.5 - w + 0.5 };
                 // L_end:
                 if do_swap {
@@ -334,7 +346,7 @@ pub fn bratio(a: f64, b: f64, x: f64, y: f64, log_p: bool) -> (f64, f64, i32) {
 
             if pow(x0, a0) <= 0.9 {
                 // L_w_bpser:
-                w = bpser(a0, b0, x0, eps, log_p);
+                w = bpser(a0, b0, x0, eps, log_p, warnings);
                 w1 = if log_p { r_log1_exp(w) } else { 0.5 - w + 0.5 };
                 // L_end:
                 if do_swap {
@@ -345,7 +357,7 @@ pub fn bratio(a: f64, b: f64, x: f64, y: f64, log_p: bool) -> (f64, f64, i32) {
 
             if x0 >= 0.3 {
                 // L_w1_bpser:
-                w1 = bpser(b0, a0, y0, eps, log_p);
+                w1 = bpser(b0, a0, y0, eps, log_p, warnings);
                 w = if log_p {
                     r_log1_exp(w1)
                 } else {
@@ -365,7 +377,7 @@ pub fn bratio(a: f64, b: f64, x: f64, y: f64, log_p: bool) -> (f64, f64, i32) {
         }
 
         // L131:
-        bgrat(b0, a0, y0, x0, &mut w1, 15.0 * eps, &mut ierr1, false);
+        bgrat(b0, a0, y0, x0, &mut w1, 15.0 * eps, &mut ierr1, false, warnings);
         if w1 == 0.0 || (0.0 < w1 && w1 < DBL_MIN) {
             // denormalized or underflow (?) -> retrying
             if did_bup {
@@ -373,7 +385,7 @@ pub fn bratio(a: f64, b: f64, x: f64, y: f64, log_p: bool) -> (f64, f64, i32) {
             } else {
                 w1 = ML_NEGINF;
             }
-            bgrat(b0, a0, y0, x0, &mut w1, 15.0 * eps, &mut ierr1, true);
+            bgrat(b0, a0, y0, x0, &mut w1, 15.0 * eps, &mut ierr1, true, warnings);
             if ierr1 != 0 {
                 ierr = 10 + ierr1;
             }
@@ -437,7 +449,7 @@ pub fn bratio(a: f64, b: f64, x: f64, y: f64, log_p: bool) -> (f64, f64, i32) {
         if b0 < 40.0 {
             if b0 * x0 <= 0.7 || (log_p && lambda > 650.0) {
                 // L_w_bpser:
-                w = bpser(a0, b0, x0, eps, log_p);
+                w = bpser(a0, b0, x0, eps, log_p, warnings);
                 w1 = if log_p { r_log1_exp(w) } else { 0.5 - w + 0.5 };
             } else {
                 // L140:
@@ -455,11 +467,11 @@ pub fn bratio(a: f64, b: f64, x: f64, y: f64, log_p: bool) -> (f64, f64, i32) {
                     b0 += n as f64;
                     // which is only valid if b0 <= 1 || b0*x0 <= 0.7
                     // L_w_bpser:
-                    w = bpser(a0, b0, x0, eps, log_p);
+                    w = bpser(a0, b0, x0, eps, log_p, warnings);
                     w1 = if log_p { r_log1_exp(w) } else { 0.5 - w + 0.5 };
                 } else {
                     if x0 <= 0.7 {
-                        w += bpser(a0, b0, x0, eps, false);
+                        w += bpser(a0, b0, x0, eps, false, warnings);
                         // L_end_from_w:
                         if log_p {
                             w1 = log1p(-w);
@@ -474,7 +486,7 @@ pub fn bratio(a: f64, b: f64, x: f64, y: f64, log_p: bool) -> (f64, f64, i32) {
                             w += bup(a0, b0, x0, y0, n, eps, false);
                             a0 += n as f64;
                         }
-                        bgrat(a0, b0, x0, y0, &mut w, 15.0 * eps, &mut ierr1, false);
+                        bgrat(a0, b0, x0, y0, &mut w, 15.0 * eps, &mut ierr1, false, warnings);
                         if ierr1 != 0 {
                             ierr = 10 + ierr1;
                         }
@@ -607,7 +619,7 @@ fn apser(a: f64, b: f64, x: f64, eps: f64) -> f64 {
     -a * (c + s)
 }
 
-fn bpser(a: f64, b: f64, x: f64, eps: f64, log_p: bool) -> f64 {
+fn bpser(a: f64, b: f64, x: f64, eps: f64, log_p: bool, warnings: &mut crate::error::WarningSink) -> f64 {
     if x == 0.0 {
         return if log_p { ML_NEGINF } else { 0.0 };
     }
@@ -717,7 +729,7 @@ fn bpser(a: f64, b: f64, x: f64, eps: f64, log_p: bool) -> f64 {
             ans += log1p(a * sum);
         } else {
             if ans > ML_NEGINF {
-                crate::error::ml_warn_message("pbeta(*, log.p=TRUE) -> bpser() underflow to -Inf");
+                crate::error::ml_warn_message_to("pbeta(*, log.p=TRUE) -> bpser() underflow to -Inf", warnings);
             }
             ans = ML_NEGINF;
         }
@@ -1152,8 +1164,8 @@ fn brcmp1(mu: i32, a: f64, b: f64, x: f64, y: f64, give_log: bool) -> f64 {
     }
 }
 
-#[allow(clippy::too_many_arguments)] // parameter list mirrors the reference C/Fortran routine's signature
-fn bgrat(a: f64, b: f64, x: f64, y: f64, w: &mut f64, eps: f64, ierr: &mut i32, log_w: bool) {
+#[allow(clippy::too_many_arguments)] // parameter list mirrors the reference C/Fortran routine plus its explicit diagnostic sink
+fn bgrat(a: f64, b: f64, x: f64, y: f64, w: &mut f64, eps: f64, ierr: &mut i32, log_w: bool, warnings: &mut crate::error::WarningSink) {
     let n_terms_bgrat = 30usize;
     let mut c = [0.0_f64; 30];
     let mut d = [0.0_f64; 30];
@@ -1175,7 +1187,7 @@ fn bgrat(a: f64, b: f64, x: f64, y: f64, w: &mut f64, eps: f64, ierr: &mut i32, 
             General(z),
         )
         .expect("bounded bgrat underflow diagnostic");
-        crate::error::ml_warn_message(message.text());
+        crate::error::ml_warn_message_to(message.text(), warnings);
         *ierr = 1;
         return;
     }

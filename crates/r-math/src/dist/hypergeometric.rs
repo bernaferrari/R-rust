@@ -30,6 +30,11 @@ fn lfastchoose(n: f64, k: f64) -> f64 {
 
 #[must_use]
 pub fn dhyper_inner(x: f64, r: f64, b: f64, n: f64, give_log: bool) -> f64 {
+    with_stderr_warnings(|warnings| dhyper_inner_with_warnings(x, r, b, n, give_log, warnings))
+}
+
+/// Explicit-sink form of [`dhyper_inner`].
+pub fn dhyper_inner_with_warnings(x: f64, r: f64, b: f64, n: f64, give_log: bool, warnings: &mut WarningSink) -> f64 {
     // IEEE_754
     if isnan(x) || isnan(r) || isnan(b) || isnan(n) {
         return x + r + b + n;
@@ -44,7 +49,7 @@ pub fn dhyper_inner(x: f64, r: f64, b: f64, n: f64, give_log: bool) -> f64 {
     }
     // R_D_nonint_check(x):
     if r_nonint(x) {
-        ml_warn_nonint("x", x);
+        ml_warn_nonint_to("x", x, warnings);
         return r_d__0(give_log);
     }
 
@@ -94,6 +99,11 @@ fn pdhyper(mut x: f64, nr: f64, nb: f64, n: f64, log_p: bool) -> f64 {
 
 #[must_use]
 pub fn phyper_inner(x: f64, nr: f64, nb: f64, n: f64, lower_tail: bool, log_p: bool) -> f64 {
+    with_stderr_warnings(|warnings| phyper_inner_with_warnings(x, nr, nb, n, lower_tail, log_p, warnings))
+}
+
+/// Explicit-sink form of [`phyper_inner`].
+pub fn phyper_inner_with_warnings(x: f64, nr: f64, nb: f64, n: f64, lower_tail: bool, log_p: bool, warnings: &mut WarningSink) -> f64 {
     // Sample of n balls from NR red and NB black ones; x are red
 
     // IEEE_754
@@ -115,7 +125,7 @@ pub fn phyper_inner(x: f64, nr: f64, nb: f64, n: f64, lower_tail: bool, log_p: b
         std::mem::swap(&mut nb, &mut nr);
         x = n - x - 1.0;
         // lower_tail = !lower_tail; -- handled below
-        return phyper_inner(x, nr, nb, n, !lower_tail, log_p);
+        return phyper_inner_with_warnings(x, nr, nb, n, !lower_tail, log_p, warnings);
     }
 
     if x < 0.0 || x < n - nb {
@@ -125,7 +135,7 @@ pub fn phyper_inner(x: f64, nr: f64, nb: f64, n: f64, lower_tail: bool, log_p: b
         return r_dt_1(lower_tail, log_p);
     }
 
-    let d = dhyper_inner(x, nr, nb, n, log_p);
+    let d = dhyper_inner_with_warnings(x, nr, nb, n, log_p, warnings);
 
     // dhyper(.., log_p=FALSE) > 0 mathematically, but not always numerically
     if (!log_p && d == 0.0) || (log_p && d == ML_NEGINF) {
@@ -145,6 +155,11 @@ pub fn phyper_inner(x: f64, nr: f64, nb: f64, n: f64, lower_tail: bool, log_p: b
 
 #[must_use]
 pub fn qhyper_inner(p: f64, nr: f64, nb: f64, n: f64, lower_tail: bool, log_p: bool) -> f64 {
+    with_stderr_warnings(|warnings| qhyper_inner_with_warnings(p, nr, nb, n, lower_tail, log_p, warnings))
+}
+
+/// Explicit-sink form of [`qhyper_inner`].
+pub fn qhyper_inner_with_warnings(p: f64, nr: f64, nb: f64, n: f64, lower_tail: bool, log_p: bool, _warnings: &mut WarningSink) -> f64 {
     // IEEE_754
     if isnan(p) || isnan(nr) || isnan(nb) || isnan(n) {
         return p + nr + nb + n;
@@ -327,7 +342,7 @@ pub fn rhyper_inner(rng: &mut dyn FnMut() -> f64, ms: &mut crate::state::MathSta
         if kkin == 1.0 {
             return crate::dist::binomial::rbinom_inner(rng, ms, kkin, nn1in / (nn1in + nn2in));
         }
-        return qhyper_inner(rng(), nn1in, nn2in, kkin, false, false);
+        return qhyper_inner_with_warnings(rng(), nn1in, nn2in, kkin, false, false, &mut ms.warnings);
     }
 
     let nn1 = nn1in as i32;
@@ -384,7 +399,7 @@ pub fn rhyper_inner(rng: &mut dyn FnMut() -> f64, ms: &mut crate::state::MathSta
             }
 
             if st.w <= 0.0 {
-                ml_warning(ME_UNDERFLOW, "");
+                ml_warning_to(ME_UNDERFLOW, "", &mut ms.warnings);
             }
 
             loop {

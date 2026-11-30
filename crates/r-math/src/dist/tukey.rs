@@ -147,6 +147,21 @@ pub fn ptukey_inner(
     lower_tail: bool,
     log_p: bool,
 ) -> f64 {
+    with_stderr_warnings(|warnings| {
+        ptukey_inner_with_warnings(q, nranges, nmeans, df, lower_tail, log_p, warnings)
+    })
+}
+
+/// Explicit-sink form of [`ptukey_inner`].
+pub fn ptukey_inner_with_warnings(
+    q: f64,
+    nranges: f64,
+    nmeans: f64,
+    df: f64,
+    lower_tail: bool,
+    log_p: bool,
+    warnings: &mut WarningSink,
+) -> f64 {
     // Legendre quadrature constants
     const NLEGQ: usize = 16;
     const IHALFQ: usize = 8;
@@ -275,7 +290,7 @@ pub fn ptukey_inner(
     // intervals whose final sum still exceeds EPS2 warns.
     if otsum > EPS2 {
         // not converged
-        ml_warning(ME_PRECISION, "ptukey");
+        ml_warning_to(ME_PRECISION, "ptukey", warnings);
     }
     if ans > 1.0 {
         ans = 1.0;
@@ -332,6 +347,21 @@ pub fn qtukey_inner(
     lower_tail: bool,
     log_p: bool,
 ) -> f64 {
+    with_stderr_warnings(|warnings| {
+        qtukey_inner_with_warnings(p, nranges, nmeans, df, lower_tail, log_p, warnings)
+    })
+}
+
+/// Explicit-sink form of [`qtukey_inner`].
+pub fn qtukey_inner_with_warnings(
+    p: f64,
+    nranges: f64,
+    nmeans: f64,
+    df: f64,
+    lower_tail: bool,
+    log_p: bool,
+    warnings: &mut WarningSink,
+) -> f64 {
     const EPS: f64 = 0.0001;
     const MAXITER: i32 = 50;
 
@@ -374,7 +404,7 @@ pub fn qtukey_inner(
     let x0 = qinv(p, nmeans, df);
 
     // Find prob(value < x0)
-    let valx0 = ptukey_inner(x0, nranges, nmeans, df, true, false) - p;
+    let valx0 = ptukey_inner_with_warnings(x0, nranges, nmeans, df, true, false, warnings) - p;
 
     // Find the second iterate and prob(value < x1).
     // If the first iterate has probability value exceeding p
@@ -385,7 +415,7 @@ pub fn qtukey_inner(
     } else {
         x0 + 1.0
     };
-    let mut valx1 = ptukey_inner(x1, nranges, nmeans, df, true, false) - p;
+    let mut valx1 = ptukey_inner_with_warnings(x1, nranges, nmeans, df, true, false, warnings) - p;
 
     // Find new iterate
     let mut x0 = x0;
@@ -404,7 +434,7 @@ pub fn qtukey_inner(
         }
 
         // Find prob(value < new iterate)
-        valx1 = ptukey_inner(ans, nranges, nmeans, df, true, false) - p;
+        valx1 = ptukey_inner_with_warnings(ans, nranges, nmeans, df, true, false, warnings) - p;
         x1 = ans;
 
         // If the difference between two successive iterates is less than eps, stop
@@ -415,7 +445,7 @@ pub fn qtukey_inner(
     }
 
     // The process did not converge in 'maxiter' iterations
-    ml_warning(ME_NOCONV, "qtukey");
+    ml_warning_to(ME_NOCONV, "qtukey", warnings);
     ans
 }
 

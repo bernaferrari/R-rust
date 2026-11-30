@@ -9,7 +9,7 @@
 //     Non-Uniform Random Variate Generation. New York:Springer-Verlag. Pages 488 and 543.
 
 use crate::constants::*;
-use crate::dist::beta::pbeta_inner;
+use crate::dist::beta::pbeta_inner_with_warnings;
 use crate::dist::binomial::dbinom_raw;
 use crate::dist::gamma::rgamma_inner;
 use crate::dist::normal::qnorm5_inner;
@@ -28,6 +28,11 @@ const DBL_EPSILON: f64 = 2.220446049250313e-16;
 
 #[must_use]
 pub fn dnbinom_inner(x: f64, size: f64, prob: f64, log_p: bool) -> f64 {
+    with_stderr_warnings(|warnings| dnbinom_inner_with_warnings(x, size, prob, log_p, warnings))
+}
+
+/// Explicit-sink form of [`dnbinom_inner`].
+pub fn dnbinom_inner_with_warnings(x: f64, size: f64, prob: f64, log_p: bool, warnings: &mut WarningSink) -> f64 {
     // IEEE_754
     if isnan(x) || isnan(size) || isnan(prob) {
         return x + size + prob;
@@ -38,7 +43,7 @@ pub fn dnbinom_inner(x: f64, size: f64, prob: f64, log_p: bool) -> f64 {
     }
     // R_D_nonint_check(x)
     if r_nonint(x) {
-        ml_warn_nonint("x", x);
+        ml_warn_nonint_to("x", x, warnings);
         return r_d__0(log_p);
     }
     if x < 0.0 || !r_finite(x) {
@@ -91,6 +96,11 @@ pub fn dnbinom_inner(x: f64, size: f64, prob: f64, log_p: bool) -> f64 {
 
 #[must_use]
 pub fn dnbinom_mu_inner(x: f64, size: f64, mu: f64, log_p: bool) -> f64 {
+    with_stderr_warnings(|warnings| dnbinom_mu_inner_with_warnings(x, size, mu, log_p, warnings))
+}
+
+/// Explicit-sink form of [`dnbinom_mu_inner`].
+pub fn dnbinom_mu_inner_with_warnings(x: f64, size: f64, mu: f64, log_p: bool, warnings: &mut WarningSink) -> f64 {
     // IEEE_754
     if isnan(x) || isnan(size) || isnan(mu) {
         return x + size + mu;
@@ -101,7 +111,7 @@ pub fn dnbinom_mu_inner(x: f64, size: f64, mu: f64, log_p: bool) -> f64 {
     }
     // R_D_nonint_check(x)
     if r_nonint(x) {
-        ml_warn_nonint("x", x);
+        ml_warn_nonint_to("x", x, warnings);
         return r_d__0(log_p);
     }
     if x < 0.0 || !r_finite(x) {
@@ -165,6 +175,11 @@ pub fn dnbinom_mu_inner(x: f64, size: f64, mu: f64, log_p: bool) -> f64 {
 
 #[must_use]
 pub fn pnbinom_inner(x: f64, size: f64, prob: f64, lower_tail: bool, log_p: bool) -> f64 {
+    with_stderr_warnings(|warnings| pnbinom_inner_with_warnings(x, size, prob, lower_tail, log_p, warnings))
+}
+
+/// Explicit-sink form of [`pnbinom_inner`].
+pub fn pnbinom_inner_with_warnings(x: f64, size: f64, prob: f64, lower_tail: bool, log_p: bool, warnings: &mut WarningSink) -> f64 {
     // IEEE_754
     if isnan(x) || isnan(size) || isnan(prob) {
         return x + size + prob;
@@ -192,13 +207,18 @@ pub fn pnbinom_inner(x: f64, size: f64, prob: f64, lower_tail: bool, log_p: bool
         return r_dt_1(lower_tail, log_p);
     }
     let x = floor(x + 1e-7);
-    pbeta_inner(prob, size, x + 1.0, lower_tail, log_p)
+    pbeta_inner_with_warnings(prob, size, x + 1.0, lower_tail, log_p, warnings)
 }
 
 // ---- pnbinom_mu ----
 
 #[must_use]
 pub fn pnbinom_mu_inner(x: f64, size: f64, mu: f64, lower_tail: bool, log_p: bool) -> f64 {
+    with_stderr_warnings(|warnings| pnbinom_mu_inner_with_warnings(x, size, mu, lower_tail, log_p, warnings))
+}
+
+/// Explicit-sink form of [`pnbinom_mu_inner`].
+pub fn pnbinom_mu_inner_with_warnings(x: f64, size: f64, mu: f64, lower_tail: bool, log_p: bool, warnings: &mut WarningSink) -> f64 {
     // IEEE_754
     if isnan(x) || isnan(size) || isnan(mu) {
         return x + size + mu;
@@ -234,7 +254,7 @@ pub fn pnbinom_mu_inner(x: f64, size: f64, mu: f64, lower_tail: bool, log_p: boo
     // GNU passes mu/(size+mu) separately: size/(size+mu) is 1 for huge size,
     // and 1 - pr would be 0.
     let (w, wc, _ierr) =
-        crate::special::toms708::bratio(size, x + 1.0, size / (size + mu), mu / (size + mu), log_p);
+        crate::special::toms708::bratio_with_warnings(size, x + 1.0, size / (size + mu), mu / (size + mu), log_p, warnings);
     if lower_tail { w } else { wc }
 }
 

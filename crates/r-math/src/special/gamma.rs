@@ -162,8 +162,13 @@ pub(crate) fn log1pmx(x: f64) -> f64 {
 
 /// Compute log(gamma(a+1)) accurately also for small a (0 < a < 0.5).
 pub fn lgammafn1p(a: f64) -> f64 {
+    with_stderr_warnings(|warnings| lgammafn1p_with_warnings(a, warnings))
+}
+
+/// Explicit-sink form of [`lgammafn1p`].
+pub fn lgammafn1p_with_warnings(a: f64, warnings: &mut WarningSink) -> f64 {
     if fabs(a) >= 0.5 {
-        return lgammafn(a + 1.0);
+        return lgammafn_with_warnings(a + 1.0, warnings);
     }
 
     const EULERS_CONST: f64 = 0.5772156649015328606065120900824024;
@@ -247,6 +252,11 @@ pub fn lgammafn1p(a: f64) -> f64 {
 ///
 /// MM specialized the case of n! for n < 50 - for even better precision
 pub fn gammafn(x: f64) -> f64 {
+    with_stderr_warnings(|warnings| gammafn_with_warnings(x, warnings))
+}
+
+/// Explicit-sink form of [`gammafn`].
+pub fn gammafn_with_warnings(x: f64, warnings: &mut WarningSink) -> f64 {
     if isnan(x) {
         return x;
     }
@@ -254,7 +264,7 @@ pub fn gammafn(x: f64) -> f64 {
     // If the argument is exactly zero or a negative integer
     // then return NaN.
     if x == 0.0 || (x < 0.0 && x == round(x)) {
-        ml_warning(ME_DOMAIN, "gammafn");
+        ml_warning_to(ME_DOMAIN, "gammafn", warnings);
         return ML_NAN;
     }
 
@@ -283,12 +293,12 @@ pub fn gammafn(x: f64) -> f64 {
             // The answer is less than half precision
             // because x too near a negative integer.
             if x < -0.5 && fabs(x - ((x - 0.5) as i32) as f64 / x) < DXREL {
-                ml_warning(ME_PRECISION, "gammafn");
+                ml_warning_to(ME_PRECISION, "gammafn", warnings);
             }
 
             // The argument is so close to 0 that the result would overflow.
             if y_loc < XSML {
-                ml_warning(ME_RANGE, "gammafn");
+                ml_warning_to(ME_RANGE, "gammafn", warnings);
                 if x > 0.0 {
                     return ML_POSINF;
                 } else {
@@ -348,13 +358,13 @@ pub fn gammafn(x: f64) -> f64 {
         if fabs((x - ((x - 0.5) as i32) as f64) / x) < DXREL {
             // The answer is less than half precision because
             // the argument is too near a negative integer.
-            ml_warning(ME_PRECISION, "gammafn");
+            ml_warning_to(ME_PRECISION, "gammafn", warnings);
         }
 
         let sinpiy = sinpi(y);
         if sinpiy == 0.0 {
             // Negative integer arg - overflow
-            ml_warning(ME_RANGE, "gammafn");
+            ml_warning_to(ME_RANGE, "gammafn", warnings);
             return ML_POSINF;
         }
 
@@ -385,6 +395,11 @@ const M_LN_SQRT_PId2: f64 = 0.225791352644727432363097614947; // log(sqrt(pi/2))
 
 /// Compute log|gamma(x)|.
 pub fn lgammafn(x: f64) -> f64 {
+    with_stderr_warnings(|warnings| lgammafn_with_warnings(x, warnings))
+}
+
+/// Explicit-sink form of [`lgammafn`].
+pub fn lgammafn_with_warnings(x: f64, warnings: &mut WarningSink) -> f64 {
     if isnan(x) {
         return x;
     }
@@ -401,7 +416,7 @@ pub fn lgammafn(x: f64) -> f64 {
         return -log(y); // denormalized range, R change
     }
     if y <= 10.0 {
-        return log(fabs(gammafn(x)));
+        return log(fabs(gammafn_with_warnings(x, warnings)));
     }
     // ELSE y = |x| > 10
 
@@ -433,7 +448,7 @@ pub fn lgammafn(x: f64) -> f64 {
     if fabs((x - trunc(x - 0.5)) * ans / x) < LG_DXREL {
         // The answer is less than half precision because
         // the argument is too near a negative integer
-        ml_warning(ME_PRECISION, "lgamma");
+        ml_warning_to(ME_PRECISION, "lgamma", warnings);
     }
 
     ans
@@ -450,6 +465,11 @@ pub fn lgammafn_c(x: f64) -> f64 {
 /// If `sgn` is non-null, stores the sign of gamma(x) there.
 /// Returns log|gamma(x)|.
 pub fn lgammafn_sign(x: f64, sgn: Option<&mut i32>) -> f64 {
+    with_stderr_warnings(|warnings| lgammafn_sign_with_warnings(x, sgn, warnings))
+}
+
+/// Explicit-sink form of [`lgammafn_sign`].
+pub fn lgammafn_sign_with_warnings(x: f64, sgn: Option<&mut i32>, warnings: &mut WarningSink) -> f64 {
     if isnan(x) {
         return x;
     }
@@ -465,7 +485,7 @@ pub fn lgammafn_sign(x: f64, sgn: Option<&mut i32>) -> f64 {
         return ML_POSINF;
     }
 
-    lgammafn(x)
+    lgammafn_with_warnings(x, warnings)
 }
 
 // =====================================================================

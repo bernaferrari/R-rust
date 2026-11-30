@@ -20,6 +20,11 @@ use libm::*;
 
 #[must_use]
 pub fn dgeom_inner(x: f64, p: f64, give_log: bool) -> f64 {
+    with_stderr_warnings(|warnings| dgeom_inner_with_warnings(x, p, give_log, warnings))
+}
+
+/// Explicit-sink form of [`dgeom_inner`].
+pub fn dgeom_inner_with_warnings(x: f64, p: f64, give_log: bool, warnings: &mut WarningSink) -> f64 {
     // IEEE_754
     if isnan(x) || isnan(p) {
         return x + p;
@@ -31,7 +36,7 @@ pub fn dgeom_inner(x: f64, p: f64, give_log: bool) -> f64 {
 
     // R_D_nonint_check(x):
     if r_nonint(x) {
-        ml_warn_nonint("x", x);
+        ml_warn_nonint_to("x", x, warnings);
         return r_d__0(give_log);
     }
     if x < 0.0 || !r_finite(x) || p == 0.0 {

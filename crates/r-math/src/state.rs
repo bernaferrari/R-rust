@@ -29,4 +29,8 @@ pub struct MathState {
     /// (the default since R 4.6), true PR#19049's pre-fix lattice kept
     /// so old streams replay exactly.
     pub btpe_buggy: bool,
+    /// Deferred mathlib warnings collected during this session's numerical
+    /// evaluation. Hosts drain the sink at the primitive boundary and
+    /// re-signal the messages through R's condition machinery.
+    pub warnings: crate::error::WarningSink,
 }

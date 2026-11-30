@@ -11,7 +11,7 @@ use crate::constants::*;
 use crate::diagnostics::{General, Text};
 use crate::error::*;
 use crate::special::bessel::BesselWorkspace;
-use crate::special::bessel_k::{bessel_k, bessel_k_ex};
+use crate::special::bessel_k::{bessel_k_ex_with_warnings, bessel_k_with_warnings};
 use crate::special::cospi::sinpi;
 use crate::special::gamma::gammafn;
 use crate::special::mlutils::R_pow_di;
@@ -33,7 +33,7 @@ const XLRG_BESS_IJ: f64 = 1e5;
 /// `M_bessel_ik_max_alpha` from Rmath.h. Orders above this must not allocate.
 pub const MAX_ALPHA_I: f64 = 1e9;
 
-fn warn_incomplete(x: f64, fraction: f64, count: i32, ncalc: i32) {
+fn warn_incomplete(x: f64, fraction: f64, count: i32, ncalc: i32, warnings: &mut WarningSink) {
     let mut message = Text::<256>::new();
     if ncalc < 0 {
         writeln!(
@@ -51,7 +51,7 @@ fn warn_incomplete(x: f64, fraction: f64, count: i32, ncalc: i32) {
         )
     }
     .expect("bounded Bessel I diagnostic");
-    ml_warn_message(message.text());
+    ml_warn_message_to(message.text(), warnings);
 }
 
 /// Minimum of two ints
@@ -404,12 +404,17 @@ fn i_bessel<W: BesselWorkspace + ?Sized>(x: f64, alpha: f64, nb: i32, ize: i32, 
 /// # Returns
 /// I_alpha(x) or exp(-x)*I_alpha(x) depending on expo
 pub fn bessel_i(x: f64, alpha: f64, expo: f64) -> f64 {
+    with_stderr_warnings(|warnings| bessel_i_with_warnings(x, alpha, expo, warnings))
+}
+
+/// Explicit-sink form of [`bessel_i`].
+pub fn bessel_i_with_warnings(x: f64, alpha: f64, expo: f64, warnings: &mut WarningSink) -> f64 {
     // NaNs propagated correctly
     if isnan(x) || isnan(alpha) {
         return x + alpha;
     }
     if x < 0.0 {
-        ml_warning(ME_RANGE, "bessel_i");
+        ml_warning_to(ME_RANGE, "bessel_i", warnings);
         return ML_NAN;
     }
 
@@ -417,20 +422,20 @@ pub fn bessel_i(x: f64, alpha: f64, expo: f64) -> f64 {
     let na = floor(alpha);
     if alpha < 0.0 {
         // Using Abramowitz & Stegun 9.6.2 & 9.6.6
-        return bessel_i(x, -alpha, expo)
+        return bessel_i_with_warnings(x, -alpha, expo, warnings)
             + if alpha == na {
                 0.0 // sin(pi * alpha) = 0
             } else {
-                bessel_k(x, -alpha, expo) * if ize == 1 { 2.0 } else { 2.0 * exp(-2.0 * x) }
+                bessel_k_with_warnings(x, -alpha, expo, warnings) * if ize == 1 { 2.0 } else { 2.0 * exp(-2.0 * x) }
                     / std::f64::consts::PI
                     * sinpi(-alpha)
             };
     } else if alpha > MAX_ALPHA_I {
         // Same bound as the math_3B work-array clamp. A larger nu used to
         // allocate before the algorithm could reject it.
-        ml_warn_message(&format!(
+        ml_warn_message_to(&format!(
             "besselI(x, nu): nu={alpha} > max_alpha_i (= {MAX_ALPHA_I}): too large for bessel_i() algorithm"
-        ));
+        ), warnings);
         return ML_NAN;
     }
 
@@ -440,7 +445,7 @@ pub fn bessel_i(x: f64, alpha: f64, expo: f64) -> f64 {
     let mut bi = vec![0.0; nb as usize];
     let ncalc = i_bessel(x, alpha_mod, nb, ize, &mut bi[..]);
     if ncalc != nb {
-        warn_incomplete(x, alpha_mod, nb, ncalc);
+        warn_incomplete(x, alpha_mod, nb, ncalc, warnings);
     }
     bi[(nb - 1) as usize]
 }
@@ -457,12 +462,17 @@ pub fn bessel_i_c(x: f64, alpha: f64, expo: f64) -> f64 {
 /// Modified version of bessel_i(), accepting a work array instead of allocating one.
 /// The work array remains exclusively borrowed throughout warning callbacks.
 pub fn bessel_i_ex(x: f64, alpha: f64, expo: f64, bi: &mut [f64]) -> f64 {
+    with_stderr_warnings(|warnings| bessel_i_ex_with_warnings(x, alpha, expo, bi, warnings))
+}
+
+/// Explicit-sink form of [`bessel_i_ex`].
+pub fn bessel_i_ex_with_warnings(x: f64, alpha: f64, expo: f64, bi: &mut [f64], warnings: &mut WarningSink) -> f64 {
     // NaNs propagated correctly
     if isnan(x) || isnan(alpha) {
         return x + alpha;
     }
     if x < 0.0 {
-        ml_warning(ME_RANGE, "bessel_i");
+        ml_warning_to(ME_RANGE, "bessel_i", warnings);
         return ML_NAN;
     }
 
@@ -470,18 +480,18 @@ pub fn bessel_i_ex(x: f64, alpha: f64, expo: f64, bi: &mut [f64]) -> f64 {
     let na = floor(alpha);
     if alpha < 0.0 {
         // Using Abramowitz & Stegun 9.6.2 & 9.6.6
-        return bessel_i_ex(x, -alpha, expo, bi)
+        return bessel_i_ex_with_warnings(x, -alpha, expo, bi, warnings)
             + if alpha == na {
                 0.0
             } else {
-                bessel_k_ex(x, -alpha, expo, bi) * if ize == 1 { 2.0 } else { 2.0 * exp(-2.0 * x) }
+                bessel_k_ex_with_warnings(x, -alpha, expo, bi, warnings) * if ize == 1 { 2.0 } else { 2.0 * exp(-2.0 * x) }
                     / std::f64::consts::PI
                     * sinpi(-alpha)
             };
     } else if alpha > MAX_ALPHA_I {
-        ml_warn_message(&format!(
+        ml_warn_message_to(&format!(
             "besselI(x, nu): nu={alpha} > max_alpha_i (= {MAX_ALPHA_I}): too large for bessel_i() algorithm"
-        ));
+        ), warnings);
         return ML_NAN;
     }
 
@@ -490,7 +500,7 @@ pub fn bessel_i_ex(x: f64, alpha: f64, expo: f64, bi: &mut [f64]) -> f64 {
 
     let ncalc = i_bessel(x, alpha_mod, nb, ize, bi);
     if ncalc != nb {
-        warn_incomplete(x, alpha_mod, nb, ncalc);
+        warn_incomplete(x, alpha_mod, nb, ncalc, warnings);
     }
     bi[(nb - 1) as usize]
 }

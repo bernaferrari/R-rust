@@ -24,7 +24,7 @@ const M_SQRT_2dPI: f64 = 0.79788456080286535587989211986876; // sqrt(2/pi)
 /// `M_bessel_ik_max_alpha` from Rmath.h.
 pub const MAX_ALPHA_K: f64 = 1e9;
 
-fn warn_incomplete(x: f64, fraction: f64, count: i32, ncalc: i32) {
+fn warn_incomplete(x: f64, fraction: f64, count: i32, ncalc: i32, warnings: &mut WarningSink) {
     let mut message = Text::<256>::new();
     if ncalc < 0 {
         writeln!(
@@ -42,7 +42,7 @@ fn warn_incomplete(x: f64, fraction: f64, count: i32, ncalc: i32) {
         )
     }
     .expect("bounded Bessel K diagnostic");
-    ml_warn_message(message.text());
+    ml_warn_message_to(message.text(), warnings);
 }
 
 // Mathematical constants
@@ -119,12 +119,17 @@ fn max0(x: i32, y: i32) -> i32 {
 /// * `alpha` - Order (non-negative, can be fractional)
 /// * `expo` - Scaling type: 1.0 for unscaled K, 2.0 for exponentially scaled K*exp(x)
 pub fn bessel_k(x: f64, alpha: f64, expo: f64) -> f64 {
+    with_stderr_warnings(|warnings| bessel_k_with_warnings(x, alpha, expo, warnings))
+}
+
+/// Explicit-sink form of [`bessel_k`].
+pub fn bessel_k_with_warnings(x: f64, alpha: f64, expo: f64, warnings: &mut WarningSink) -> f64 {
     /* NaNs propagated correctly */
     if isnan(x) || isnan(alpha) {
         return x + alpha;
     }
     if x < 0.0 {
-        ml_warning(ME_RANGE, "bessel_k");
+        ml_warning_to(ME_RANGE, "bessel_k", warnings);
         return ML_NAN;
     }
     let ize = expo as i32;
@@ -132,9 +137,9 @@ pub fn bessel_k(x: f64, alpha: f64, expo: f64) -> f64 {
     // array from |nu|, so a negative order uses the same limit.
     let mut alpha = if alpha < 0.0 { -alpha } else { alpha };
     if alpha > MAX_ALPHA_K {
-        ml_warn_message(&format!(
+        ml_warn_message_to(&format!(
             "besselK(x, nu): nu={alpha} > max_alpha_k (= {MAX_ALPHA_K}): too large for bessel_k() algorithm"
-        ));
+        ), warnings);
         return ML_NAN;
     }
     let nb = 1 + floor(alpha) as i32; /* nb-1 <= |alpha| < nb */
@@ -142,10 +147,10 @@ pub fn bessel_k(x: f64, alpha: f64, expo: f64) -> f64 {
 
     let mut bk = vec![0.0; nb as usize];
     let mut ncalc: i32 = 0;
-    k_bessel(x, alpha, nb, ize, &mut bk[..], &mut ncalc);
+    k_bessel(x, alpha, nb, ize, &mut bk[..], &mut ncalc, warnings);
 
     if ncalc != nb {
-        warn_incomplete(x, alpha, nb, ncalc);
+        warn_incomplete(x, alpha, nb, ncalc, warnings);
     }
     bk[(nb - 1) as usize]
 }
@@ -162,30 +167,35 @@ pub fn bessel_k(x: f64, alpha: f64, expo: f64) -> f64 {
 /// * `bk` - Work array of sufficient length (at least `1 + floor(|alpha|)`
 ///   elements), exclusively borrowed throughout the call and warning hooks.
 pub fn bessel_k_ex(x: f64, alpha: f64, expo: f64, bk: &mut [f64]) -> f64 {
+    with_stderr_warnings(|warnings| bessel_k_ex_with_warnings(x, alpha, expo, bk, warnings))
+}
+
+/// Explicit-sink form of [`bessel_k_ex`].
+pub fn bessel_k_ex_with_warnings(x: f64, alpha: f64, expo: f64, bk: &mut [f64], warnings: &mut WarningSink) -> f64 {
     /* NaNs propagated correctly */
     if isnan(x) || isnan(alpha) {
         return x + alpha;
     }
     if x < 0.0 {
-        ml_warning(ME_RANGE, "bessel_k");
+        ml_warning_to(ME_RANGE, "bessel_k", warnings);
         return ML_NAN;
     }
     let ize = expo as i32;
     let mut alpha = if alpha < 0.0 { -alpha } else { alpha };
     if alpha > MAX_ALPHA_K {
-        ml_warn_message(&format!(
+        ml_warn_message_to(&format!(
             "besselK(x, nu): nu={alpha} > max_alpha_k (= {MAX_ALPHA_K}): too large for bessel_k() algorithm"
-        ));
+        ), warnings);
         return ML_NAN;
     }
     let nb = 1 + floor(alpha) as i32; /* nb-1 <= |alpha| < nb */
     alpha -= (nb - 1) as f64;
 
     let mut ncalc: i32 = 0;
-    k_bessel(x, alpha, nb, ize, bk, &mut ncalc);
+    k_bessel(x, alpha, nb, ize, bk, &mut ncalc, warnings);
 
     if ncalc != nb {
-        warn_incomplete(x, alpha, nb, ncalc);
+        warn_incomplete(x, alpha, nb, ncalc, warnings);
     }
     bk[(nb - 1) as usize]
 }
@@ -224,7 +234,8 @@ pub fn bessel_k_positive_status_with_workspace<W: BesselWorkspace + ?Sized>(
     }
     let fraction = order - f64::from(count - 1);
     let mut ncalc = 0;
-    k_bessel(x, fraction, count, expo as i32, work, &mut ncalc);
+    let mut discarded = WarningSink::new();
+    k_bessel(x, fraction, count, expo as i32, work, &mut ncalc, &mut discarded);
     Some(BesselKCalculation {
         value: work[count as usize - 1],
         ncalc,
@@ -246,6 +257,7 @@ fn k_bessel<W: BesselWorkspace + ?Sized>(
     ize: i32,
     bk: &mut W,
     ncalc: &mut i32,
+    warnings: &mut WarningSink,
 ) {
     let ex = x;
     let mut nu = alpha;
@@ -258,7 +270,7 @@ fn k_bessel<W: BesselWorkspace + ?Sized>(
     if ex <= 0.0 || (ize == 1 && ex > XMAX_BESS_K) {
         if ex <= 0.0 {
             if ex < 0.0 {
-                ml_warning(ME_RANGE, "K_bessel");
+                ml_warning_to(ME_RANGE, "K_bessel", warnings);
             }
             for i in 0..(nb as usize) {
                 bk[i] = ML_POSINF;

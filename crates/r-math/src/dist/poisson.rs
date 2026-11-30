@@ -85,6 +85,11 @@ pub(crate) fn dpois_raw(x: f64, lambda: f64, give_log: bool) -> f64 {
 
 #[must_use]
 pub fn dpois_inner(x: f64, lambda: f64, give_log: bool) -> f64 {
+    with_stderr_warnings(|warnings| dpois_inner_with_warnings(x, lambda, give_log, warnings))
+}
+
+/// Explicit-sink form of [`dpois_inner`].
+pub fn dpois_inner_with_warnings(x: f64, lambda: f64, give_log: bool, warnings: &mut WarningSink) -> f64 {
     if isnan(x) || isnan(lambda) {
         return x + lambda;
     }
@@ -92,7 +97,7 @@ pub fn dpois_inner(x: f64, lambda: f64, give_log: bool) -> f64 {
         return ml_warn_return_nan();
     }
     if r_nonint(x) {
-        ml_warn_nonint("x", x);
+        ml_warn_nonint_to("x", x, warnings);
         return r_d__0(give_log);
     }
     if x < 0.0 || !r_finite(x) {
@@ -106,6 +111,11 @@ pub fn dpois_inner(x: f64, lambda: f64, give_log: bool) -> f64 {
 
 #[must_use]
 pub fn ppois_inner(x: f64, lambda: f64, lower_tail: bool, log_p: bool) -> f64 {
+    with_stderr_warnings(|warnings| ppois_inner_with_warnings(x, lambda, lower_tail, log_p, warnings))
+}
+
+/// Explicit-sink form of [`ppois_inner`].
+pub fn ppois_inner_with_warnings(x: f64, lambda: f64, lower_tail: bool, log_p: bool, _warnings: &mut WarningSink) -> f64 {
     if isnan(x) || isnan(lambda) {
         return x + lambda;
     }
@@ -127,6 +137,7 @@ pub fn ppois_inner(x: f64, lambda: f64, lower_tail: bool, log_p: bool) -> f64 {
 
 // ---- qpois ----
 
+#[allow(clippy::too_many_arguments)] // mirrors the reference search routine plus its explicit diagnostic sink
 fn do_search_pois(
     mut y: f64,
     z: &mut f64,
@@ -135,13 +146,14 @@ fn do_search_pois(
     incr: f64,
     lower_tail: bool,
     log_p: bool,
+    warnings: &mut WarningSink,
 ) -> f64 {
     let left = if lower_tail { *z >= p } else { *z < p };
     if left {
         loop {
             let mut newz = -1.0;
             if y > 0.0 {
-                newz = ppois_inner(y - incr, lambda, lower_tail, log_p);
+                newz = ppois_inner_with_warnings(y - incr, lambda, lower_tail, log_p, warnings);
             } else if y < 0.0 {
                 y = 0.0;
             }
@@ -155,7 +167,7 @@ fn do_search_pois(
         loop {
             let prevy = y;
             y += incr;
-            let newz = ppois_inner(y, lambda, lower_tail, log_p);
+            let newz = ppois_inner_with_warnings(y, lambda, lower_tail, log_p, warnings);
             if isnan(newz) || (lower_tail && newz >= p) || (!lower_tail && newz < p) {
                 if incr <= 1.0 {
                     *z = newz;
@@ -170,6 +182,11 @@ fn do_search_pois(
 
 #[must_use]
 pub fn qpois_inner(p: f64, lambda: f64, lower_tail: bool, log_p: bool) -> f64 {
+    with_stderr_warnings(|warnings| qpois_inner_with_warnings(p, lambda, lower_tail, log_p, warnings))
+}
+
+/// Explicit-sink form of [`qpois_inner`].
+pub fn qpois_inner_with_warnings(p: f64, lambda: f64, lower_tail: bool, log_p: bool, warnings: &mut WarningSink) -> f64 {
     if isnan(p) || isnan(lambda) {
         return p + lambda;
     }
@@ -231,7 +248,7 @@ pub fn qpois_inner(p: f64, lambda: f64, lower_tail: bool, log_p: bool) -> f64 {
         y = 0.0;
     }
 
-    let mut z = ppois_inner(y, lambda, lower_tail, log_p);
+    let mut z = ppois_inner_with_warnings(y, lambda, lower_tail, log_p, warnings);
 
     let pf_n = 8.0;
     let pf_l = 2.0;
@@ -259,14 +276,14 @@ pub fn qpois_inner(p: f64, lambda: f64, lower_tail: bool, log_p: bool) -> f64 {
     }
 
     if y < y_large {
-        return do_search_pois(y, &mut z, p_adj, lambda, 1.0, lower_tail, log_p);
+        return do_search_pois(y, &mut z, p_adj, lambda, 1.0, lower_tail, log_p, warnings);
     }
 
     let mut oldincr;
     let mut incr = floor(y * inc_f);
     loop {
         oldincr = incr;
-        y = do_search_pois(y, &mut z, p_adj, lambda, incr, lower_tail, log_p);
+        y = do_search_pois(y, &mut z, p_adj, lambda, incr, lower_tail, log_p, warnings);
         incr = fmax2(1.0, floor(incr / i_shrink));
         if !(oldincr > 1.0 && incr > y * rel_tol) {
             break;

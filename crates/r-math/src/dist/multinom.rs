@@ -18,11 +18,11 @@ pub fn rmultinom_inner(rng: &mut dyn FnMut() -> f64, ms: &mut crate::state::Math
     let k = prob.len();
 
     if k < 1 {
-        ml_warning(ME_DOMAIN, "rmultinom");
+        ml_warning_to(ME_DOMAIN, "rmultinom", &mut ms.warnings);
         return;
     }
     if n < 0 {
-        ml_warning(ME_DOMAIN, "rmultinom");
+        ml_warning_to(ME_DOMAIN, "rmultinom", &mut ms.warnings);
         if !rn.is_empty() {
             rn[0] = -1.0;
         }
@@ -36,7 +36,7 @@ pub fn rmultinom_inner(rng: &mut dyn FnMut() -> f64, ms: &mut crate::state::Math
     for i in 0..k {
         let pp = prob[i];
         if !r_finite(pp) || pp < 0.0 || pp > 1.0 {
-            ml_warning(ME_DOMAIN, "rmultinom");
+            ml_warning_to(ME_DOMAIN, "rmultinom", &mut ms.warnings);
             if i < rn.len() {
                 rn[i] = -1.0;
             }
@@ -54,7 +54,7 @@ pub fn rmultinom_inner(rng: &mut dyn FnMut() -> f64, ms: &mut crate::state::Math
     // Check probability sum (with tolerance)
     if fabs(p_tot - 1.0) > 1e-7 {
         // In R this calls MATHLIB_ERROR, here we just warn
-        ml_warning(ME_DOMAIN, "rmultinom");
+        ml_warning_to(ME_DOMAIN, "rmultinom", &mut ms.warnings);
     }
 
     if n == 0 {

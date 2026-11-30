@@ -10,6 +10,8 @@
 use crate::constants::*;
 use crate::diagnostics::{General, Text};
 use crate::error::*;
+use crate::special::bessel_y::{bessel_y_ex_with_warnings, bessel_y_with_warnings};
+#[cfg(test)]
 use crate::special::bessel_y::{bessel_y, bessel_y_ex};
 use crate::special::cospi::{cospi, sinpi};
 use crate::special::gamma_cody::Rf_gamma_cody;
@@ -24,7 +26,7 @@ use std::fmt::Write;
 /// GNU R's shared scalar and workspace order limit.
 pub const MAX_ALPHA_J: f64 = 1e7;
 
-fn warn_order_cap(alpha: f64, workspace: bool) {
+fn warn_order_cap(alpha: f64, workspace: bool, warnings: &mut WarningSink) {
     let mut message = Text::<256>::new();
     if workspace {
         write!(
@@ -40,10 +42,10 @@ fn warn_order_cap(alpha: f64, workspace: bool) {
         )
     }
     .expect("bounded Bessel order diagnostic");
-    ml_warn_message(message.text());
+    ml_warn_message_to(message.text(), warnings);
 }
 
-fn warn_incomplete(x: f64, fraction: f64, count: i32, ncalc: i32) {
+fn warn_incomplete(x: f64, fraction: f64, count: i32, ncalc: i32, warnings: &mut WarningSink) {
     let mut message = Text::<256>::new();
     if ncalc < 0 {
         writeln!(
@@ -61,7 +63,7 @@ fn warn_incomplete(x: f64, fraction: f64, count: i32, ncalc: i32) {
         )
     }
     .expect("bounded Bessel calculation diagnostic");
-    ml_warn_message(message.text());
+    ml_warn_message_to(message.text(), warnings);
 }
 
 const ENSIG_BESS: f64 = 1e16;
@@ -97,7 +99,7 @@ fn min0(x: i32, y: i32) -> i32 {
 ///
 /// # Returns
 /// - `ncalc`: Number of orders successfully calculated
-fn j_bessel(x: f64, alpha: f64, nb: i32, b: &mut [f64]) -> i32 {
+fn j_bessel(x: f64, alpha: f64, nb: i32, b: &mut [f64], warnings: &mut WarningSink) -> i32 {
     // Mathematical constants
     let pi2: f64 = 0.636619772367581343075535; // 2 / pi
 
@@ -130,7 +132,7 @@ fn j_bessel(x: f64, alpha: f64, nb: i32, b: &mut [f64]) -> i32 {
         // x past 1e24 is the limit 0. Smaller large x uses the asymptotic
         // series so the cutoff is not applied orders of magnitude too early.
         if x > XLARGE_J_BESSEL {
-            ml_warning(ME_RANGE, "J_bessel");
+            ml_warning_to(ME_RANGE, "J_bessel", warnings);
             return ncalc;
         }
 
@@ -565,12 +567,17 @@ fn j_bessel(x: f64, alpha: f64, nb: i32, b: &mut [f64]) -> i32 {
 /// # Returns
 /// J_alpha(x)
 pub fn bessel_j(x: f64, alpha: f64) -> f64 {
+    with_stderr_warnings(|warnings| bessel_j_with_warnings(x, alpha, warnings))
+}
+
+/// Explicit-sink form of [`bessel_j`].
+pub fn bessel_j_with_warnings(x: f64, alpha: f64, warnings: &mut WarningSink) -> f64 {
     // NaNs propagated correctly
     if isnan(x) || isnan(alpha) {
         return x + alpha;
     }
     if x < 0.0 {
-        ml_warning(ME_RANGE, "bessel_j");
+        ml_warning_to(ME_RANGE, "bessel_j", warnings);
         return ML_NAN;
     }
     // ==> x >= 0 from now on
@@ -581,27 +588,27 @@ pub fn bessel_j(x: f64, alpha: f64) -> f64 {
         let part1: f64 = if alpha - na == 0.5 {
             0.0
         } else {
-            bessel_j(x, -alpha) * cospi(alpha)
+            bessel_j_with_warnings(x, -alpha, warnings) * cospi(alpha)
         };
         let part2: f64 = if alpha == na {
             0.0
         } else {
             /* bessel_y is in a separate module; call it via a free function
              * that will be available once bessel_y.rs is ported. */
-            bessel_y(x, -alpha) * sinpi(alpha)
+            bessel_y_with_warnings(x, -alpha, warnings) * sinpi(alpha)
         };
         return part1 + part2;
     } else if alpha > MAX_ALPHA_J {
-        warn_order_cap(alpha, false);
+        warn_order_cap(alpha, false, warnings);
         return ML_NAN;
     }
     let nb = 1 + (na as i32); /* nb-1 <= alpha < nb */
     let alpha_mod = alpha - ((nb - 1) as f64); // ==> alpha' in [0, 1)
 
     let mut b = vec![0.0; nb as usize];
-    let ncalc = j_bessel(x, alpha_mod, nb, &mut b);
+    let ncalc = j_bessel(x, alpha_mod, nb, &mut b, warnings);
     if ncalc != nb {
-        warn_incomplete(x, alpha_mod, nb, ncalc);
+        warn_incomplete(x, alpha_mod, nb, ncalc, warnings);
     }
     let mut result = b[(nb - 1) as usize];
     if ncalc >= 0 && ncalc != nb && !result.is_finite() {
@@ -631,12 +638,17 @@ pub fn bessel_j_c(x: f64, alpha: f64) -> f64 {
 /// # Returns
 /// J_alpha(x)
 pub fn bessel_j_ex(x: f64, alpha: f64, bj: &mut [f64]) -> f64 {
+    with_stderr_warnings(|warnings| bessel_j_ex_with_warnings(x, alpha, bj, warnings))
+}
+
+/// Explicit-sink form of [`bessel_j_ex`].
+pub fn bessel_j_ex_with_warnings(x: f64, alpha: f64, bj: &mut [f64], warnings: &mut WarningSink) -> f64 {
     // NaNs propagated correctly
     if isnan(x) || isnan(alpha) {
         return x + alpha;
     }
     if x < 0.0 {
-        ml_warning(ME_RANGE, "bessel_j");
+        ml_warning_to(ME_RANGE, "bessel_j", warnings);
         return ML_NAN;
     }
     // ==> x >= 0 from now on
@@ -646,24 +658,24 @@ pub fn bessel_j_ex(x: f64, alpha: f64, bj: &mut [f64]) -> f64 {
         let part1: f64 = if alpha - na == 0.5 {
             0.0
         } else {
-            bessel_j_ex(x, -alpha, bj) * cospi(alpha)
+            bessel_j_ex_with_warnings(x, -alpha, bj, warnings) * cospi(alpha)
         };
         let part2: f64 = if alpha == na {
             0.0
         } else {
-            bessel_y_ex(x, -alpha, bj) * sinpi(alpha)
+            bessel_y_ex_with_warnings(x, -alpha, bj, warnings) * sinpi(alpha)
         };
         return part1 + part2;
     } else if alpha > MAX_ALPHA_J {
-        warn_order_cap(alpha, true);
+        warn_order_cap(alpha, true, warnings);
         return ML_NAN;
     }
     let nb: i32 = 1 + (na as i32); /* nb-1 <= alpha < nb */
     let alpha_mod = alpha - ((nb - 1) as f64); // ==> alpha' in [0, 1)
 
-    let ncalc = j_bessel(x, alpha_mod, nb, bj);
+    let ncalc = j_bessel(x, alpha_mod, nb, bj, warnings);
     if ncalc != nb {
-        warn_incomplete(x, alpha_mod, nb, ncalc);
+        warn_incomplete(x, alpha_mod, nb, ncalc, warnings);
     }
     let mut result = bj[(nb - 1) as usize];
     if ncalc >= 0 && ncalc != nb && !result.is_finite() {
@@ -702,7 +714,7 @@ pub fn bessel_j_positive_status(
         work[..count as usize].fill(0.0);
         count
     } else {
-        j_bessel(x, fraction, count, work)
+        j_bessel(x, fraction, count, work, &mut WarningSink::new())
     };
     let mut value = work[count as usize - 1];
     if ncalc >= 0 && ncalc != count && !value.is_finite() {

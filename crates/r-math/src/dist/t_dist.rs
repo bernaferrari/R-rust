@@ -78,6 +78,11 @@ pub fn dt_inner(x: f64, n: f64, give_log: bool) -> f64 {
 
 #[must_use]
 pub fn pt_inner(x: f64, n: f64, lower_tail: bool, log_p: bool) -> f64 {
+    with_stderr_warnings(|warnings| pt_inner_with_warnings(x, n, lower_tail, log_p, warnings))
+}
+
+/// Explicit-sink form of [`pt_inner`].
+pub fn pt_inner_with_warnings(x: f64, n: f64, lower_tail: bool, log_p: bool, warnings: &mut WarningSink) -> f64 {
     let mut lower_tail = lower_tail;
 
     // IEEE_754
@@ -112,20 +117,22 @@ pub fn pt_inner(x: f64, n: f64, lower_tail: bool, log_p: bool) -> f64 {
         let lval = -0.5 * n * (2.0 * log(fabs(x)) - log(n)) - lbeta_val - log(0.5 * n);
         if log_p { lval } else { exp(lval) }
     } else if n > x * x {
-        crate::dist::beta::pbeta_inner(
+        crate::dist::beta::pbeta_inner_with_warnings(
             x * x / (n + x * x),
             0.5,
             n / 2.0,
             false, /* lower_tail = 0 */
             log_p,
+            warnings,
         )
     } else {
-        crate::dist::beta::pbeta_inner(
+        crate::dist::beta::pbeta_inner_with_warnings(
             1.0 / nx,
             n / 2.0,
             0.5,
             true, /* lower_tail = 1 */
             log_p,
+            warnings,
         )
     };
 
@@ -150,6 +157,11 @@ pub fn pt_inner(x: f64, n: f64, lower_tail: bool, log_p: bool) -> f64 {
 
 #[must_use]
 pub fn qt_inner(p: f64, ndf: f64, lower_tail: bool, log_p: bool) -> f64 {
+    with_stderr_warnings(|warnings| qt_inner_with_warnings(p, ndf, lower_tail, log_p, warnings))
+}
+
+/// Explicit-sink form of [`qt_inner`].
+pub fn qt_inner_with_warnings(p: f64, ndf: f64, lower_tail: bool, log_p: bool, warnings: &mut WarningSink) -> f64 {
     let eps: f64 = 1.0e-12;
 
     // IEEE_754
@@ -236,7 +248,7 @@ pub fn qt_inner(p: f64, ndf: f64, lower_tail: bool, log_p: bool) -> f64 {
         }
 
         if iter >= 1000 {
-            crate::error::ml_warning(ME_PRECISION, "qt");
+            crate::error::ml_warning_to(ME_PRECISION, "qt", warnings);
         }
 
         return 0.5 * (lx + ux);

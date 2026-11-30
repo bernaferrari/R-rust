@@ -7,7 +7,7 @@
 
 use crate::constants::*;
 use crate::error::*;
-use crate::special::gamma::{gammafn, lgammafn};
+use crate::special::gamma::{gammafn_with_warnings, lgammafn_with_warnings};
 use crate::special::lgammacor::lgammacor;
 use libm::{fma, log, log1p};
 
@@ -16,7 +16,7 @@ const M_LN_SQRT_2PI: f64 = 0.918938533204672741780329736406; // log(sqrt(2*pi))
 mod imp {
     use super::*;
 
-    pub fn lbeta(a: f64, b: f64) -> f64 {
+    pub fn lbeta(a: f64, b: f64, warnings: &mut WarningSink) -> f64 {
         // NaNs propagated correctly
         if isnan(a) || isnan(b) {
             return a + b;
@@ -53,16 +53,16 @@ mod imp {
         } else if q >= 10.0 {
             // p is small, but q is big.
             let corr = lgammacor(q) - lgammacor(p + q);
-            let s = lgammafn(p) + corr + p;
+            let s = lgammafn_with_warnings(p, warnings) + corr + p;
             let s = fma(-p, log(p + q), s);
             fma(q - 0.5, log1p(-p / (p + q)), s)
         } else {
             // p and q are small: p <= q < 10.
             // R change for very small args
             if p < 1e-306 {
-                lgammafn(p) + (lgammafn(q) - lgammafn(p + q))
+                lgammafn_with_warnings(p, warnings) + (lgammafn_with_warnings(q, warnings) - lgammafn_with_warnings(p + q, warnings))
             } else {
-                log(gammafn(p) * (gammafn(q) / gammafn(p + q)))
+                log(gammafn_with_warnings(p, warnings) * (gammafn_with_warnings(q, warnings) / gammafn_with_warnings(p + q, warnings)))
             }
         }
     }
@@ -70,7 +70,12 @@ mod imp {
 
 /// Compute the log of the beta function: log B(a, b).
 pub fn lbeta(a: f64, b: f64) -> f64 {
-    imp::lbeta(a, b)
+    with_stderr_warnings(|warnings| lbeta_with_warnings(a, b, warnings))
+}
+
+/// Explicit-sink form of [`lbeta`].
+pub fn lbeta_with_warnings(a: f64, b: f64, warnings: &mut WarningSink) -> f64 {
+    imp::lbeta(a, b, warnings)
 }
 
 // =====================================================================
@@ -78,9 +83,9 @@ pub fn lbeta(a: f64, b: f64) -> f64 {
 // =====================================================================
 
 pub fn Rf_lbeta(a: f64, b: f64) -> f64 {
-    imp::lbeta(a, b)
+    lbeta(a, b)
 }
 
 pub fn lbeta_c(a: f64, b: f64) -> f64 {
-    imp::lbeta(a, b)
+    lbeta(a, b)
 }

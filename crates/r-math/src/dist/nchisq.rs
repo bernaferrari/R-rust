@@ -291,6 +291,11 @@ pub fn dnchisq_inner(x: f64, df: f64, ncp: f64, log_p: bool) -> f64 {
 
 #[must_use]
 pub fn pnchisq_inner(x: f64, df: f64, ncp: f64, lower_tail: bool, log_p: bool) -> f64 {
+    crate::error::with_stderr_warnings(|warnings| pnchisq_inner_with_warnings(x, df, ncp, lower_tail, log_p, warnings))
+}
+
+/// Explicit-sink form of [`pnchisq_inner`].
+pub fn pnchisq_inner_with_warnings(x: f64, df: f64, ncp: f64, lower_tail: bool, log_p: bool, warnings: &mut crate::error::WarningSink) -> f64 {
     // IEEE_754
     if isnan(x) || isnan(df) || isnan(ncp) {
         return x + df + ncp;
@@ -323,7 +328,7 @@ pub fn pnchisq_inner(x: f64, df: f64, ncp: f64, lower_tail: bool, log_p: bool) -
             ans = fmin2(ans, r_d__1(log_p));
         } else {
             if ans < (if log_p { -23.025850929940457 } else { 1e-10 }) {
-                crate::error::ml_warning(crate::constants::ME_PRECISION, "pnchisq");
+                crate::error::ml_warning_to(crate::constants::ME_PRECISION, "pnchisq", warnings);
             }
             if !log_p && ans < 0.0 {
                 ans = 0.0;
@@ -351,6 +356,11 @@ pub fn pnchisq_inner(x: f64, df: f64, ncp: f64, lower_tail: bool, log_p: bool) -
 
 #[must_use]
 pub fn qnchisq_inner(p: f64, df: f64, ncp: f64, lower_tail: bool, log_p: bool) -> f64 {
+    crate::error::with_stderr_warnings(|warnings| qnchisq_inner_with_warnings(p, df, ncp, lower_tail, log_p, warnings))
+}
+
+/// Explicit-sink form of [`qnchisq_inner`].
+pub fn qnchisq_inner_with_warnings(p: f64, df: f64, ncp: f64, lower_tail: bool, log_p: bool, warnings: &mut crate::error::WarningSink) -> f64 {
     let accu: f64 = 1e-13;
     let racc: f64 = 4.0 * DBL_EPSILON;
     let eps: f64 = 1e-11;
@@ -409,7 +419,7 @@ pub fn qnchisq_inner(p: f64, df: f64, ncp: f64, lower_tail: bool, log_p: bool) -
 
     if !lower_tail && ncp >= 80.0 {
         if pp < 1e-10 {
-            crate::error::ml_warning(crate::constants::ME_PRECISION, "qnchisq");
+            crate::error::ml_warning_to(crate::constants::ME_PRECISION, "qnchisq", warnings);
         }
         p = if log_p { -expm1(p) } else { 0.5 - p + 0.5 };
         lower_tail = true;
