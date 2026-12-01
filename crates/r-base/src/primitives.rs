@@ -4175,41 +4175,141 @@ fn call_primitive_cold(
             Ok(out)
         }
         INTERACTION => {
-            // Cross-combination factor: levels ordered with the first
-            // factor varying fastest exactly as GNU's expand.grid ordering.
-            let operands = eval_args(heap, interner, args, caller_env, 2)?;
-            let a_texts = string_vec(heap, interner, operands[0]);
-            let b_texts = string_vec(heap, interner, operands[1]);
-            let mut a_levels: Vec<String> = a_texts.clone();
-            a_levels.retain(|s| s != "\0NA");
-            a_levels.sort();
-            a_levels.dedup();
-            let mut b_levels: Vec<String> = b_texts.clone();
-            b_levels.retain(|s| s != "\0NA");
-            b_levels.sort();
-            b_levels.dedup();
-            let mut levels: Vec<String> = Vec::new();
-            for b in &b_levels {
-                for a in &a_levels {
-                    levels.push(format!("{}.{}", a, b));
+            // GNU interaction(): variadic factors combine with the first
+            // factor varying fastest unless lex.order requests lexical
+            // factor-major ordering. A lone list argument expands as the
+            // factor list exactly as the R-level wrapper arranges.
+            let mut inputs: Vec<ValueId> = Vec::new();
+            let mut drop = false;
+            let mut lex_order = false;
+            let mut sep = ".".to_string();
+            let mut cursor = args;
+            while let Some((car, cdr, tag)) = pairlist_parts(heap, cursor) {
+                let tag_name = match heap.object(tag) {
+                    Some(RObject::Symbol { name, .. }) => interner.symbol_name(*name).to_string(),
+                    _ => String::new(),
+                };
+                let value = eval(heap, interner, car, caller_env)?;
+                let value = force_if_promise(heap, interner, value)?;
+                match tag_name.as_str() {
+                    "drop" => drop = logical_scalar(heap, value),
+                    "sep" => sep = string_operand(heap, interner, value).unwrap_or_else(|| ".".to_string()),
+                    "lex.order" => lex_order = logical_scalar(heap, value),
+                    "" => inputs.push(value),
+                    _ => inputs.push(value),
+                }
+                cursor = cdr;
+            }
+            if inputs.len() == 1 && matches!(heap.object(inputs[0]), Some(RObject::List(_))) {
+                inputs = match heap.object(inputs[0]) {
+                    Some(RObject::List(items)) => items.clone(),
+                    _ => inputs,
+                };
+            }
+            if inputs.is_empty() {
+                return Err(EvalError::Condition("No factors specified".to_string()).into());
+            }
+            let mut factor_codes: Vec<Vec<i32>> = Vec::new();
+            let mut factor_levels: Vec<Vec<String>> = Vec::new();
+            for input in inputs {
+                let factored = if is_factor(heap, interner, input) {
+                    if drop { refactor_dropping_unused(heap, interner, input)? } else { input }
+                } else {
+                    let fargs = heap.alloc(RObject::Pairlist { car: input, cdr: ValueId::NIL, tag: ValueId::NIL });
+                    factor_primitive(heap, interner, fargs, caller_env)?
+                };
+                let codes: Vec<i32> = match heap.object(factored) {
+                    Some(RObject::Integer(v)) => v.clone(),
+                    _ => Vec::new(),
+                };
+                let levels: Vec<String> = match get_attrib(heap, interner, factored, "levels") {
+                    Some(l) => string_vec(heap, interner, l),
+                    None => Vec::new(),
+                };
+                factor_codes.push(codes);
+                factor_levels.push(levels);
+            }
+            let n = factor_codes.iter().map(Vec::len).max().unwrap_or(0);
+            let mut strides = vec![1usize; factor_levels.len()];
+            if lex_order {
+                // Lexical order makes the first factor outermost, so the
+                // last factor carries unit stride.
+                for i in (0..factor_levels.len().saturating_sub(1)).rev() {
+                    strides[i] = strides[i + 1] * factor_levels[i + 1].len().max(1);
+                }
+            } else {
+                for i in 1..factor_levels.len() {
+                    strides[i] = strides[i - 1] * factor_levels[i - 1].len().max(1);
                 }
             }
-            let n = a_texts.len().max(b_texts.len());
-            let codes: Vec<i32> = (0..n)
-                .map(|i| {
-                    let a = &a_texts[i % a_texts.len().max(1)];
-                    let b = &b_texts[i % b_texts.len().max(1)];
-                    if a == "\0NA" || b == "\0NA" {
-                        return r_core::object::NA_INTEGER;
+            let total: usize = factor_levels.iter().map(|l| l.len().max(1)).product();
+            let mut all_levels: Vec<String> = Vec::new();
+            let mut all_tuples: Vec<Vec<usize>> = Vec::new();
+            for flat in 0..total {
+                let mut tuple = Vec::new();
+                let mut pieces = Vec::new();
+                let mut empty = false;
+                for i in 0..factor_levels.len() {
+                    if factor_levels[i].is_empty() {
+                        empty = true;
+                        break;
                     }
-                    let combo = format!("{}.{}", a, b);
-                    match levels.iter().position(|l| l == &combo) {
-                        Some(pos) => (pos + 1) as i32,
-                        None => r_core::object::NA_INTEGER,
+                    let idx = (flat / strides[i]) % factor_levels[i].len();
+                    tuple.push(idx);
+                    pieces.push(factor_levels[i][idx].clone());
+                }
+                if empty {
+                    break;
+                }
+                all_tuples.push(tuple);
+                all_levels.push(pieces.join(&sep));
+            }
+            let mut observed = vec![false; all_levels.len()];
+            let mut row_codes: Vec<i32> = Vec::new();
+            for row in 0..n {
+                let mut tuple = Vec::new();
+                let mut missing = false;
+                for codes in &factor_codes {
+                    let len = codes.len();
+                    if len == 0 {
+                        missing = true;
+                        break;
                     }
-                })
-                .collect();
-            let result = heap.alloc(RObject::Integer(codes));
+                    let code = codes[row % len];
+                    if code == r_core::object::NA_INTEGER || code < 1 {
+                        missing = true;
+                        break;
+                    }
+                    tuple.push((code - 1) as usize);
+                }
+                if missing {
+                    row_codes.push(r_core::object::NA_INTEGER);
+                    continue;
+                }
+                match all_tuples.iter().position(|t| *t == tuple) {
+                    Some(pos) => {
+                        observed[pos] = true;
+                        row_codes.push((pos + 1) as i32);
+                    }
+                    None => row_codes.push(r_core::object::NA_INTEGER),
+                }
+            }
+            let levels: Vec<String> = if drop {
+                let remap: Vec<usize> = (0..all_levels.len()).filter(|&i| observed[i]).collect();
+                let mut remap_codes = vec![0i32; all_levels.len() + 1];
+                for (newpos, oldpos) in remap.iter().enumerate() {
+                    remap_codes[*oldpos + 1] = (newpos + 1) as i32;
+                }
+                for code in row_codes.iter_mut() {
+                    if *code != r_core::object::NA_INTEGER {
+                        *code = remap_codes[*code as usize];
+                    }
+                }
+                remap.iter().map(|&i| all_levels[i].clone()).collect()
+            } else {
+                all_levels
+            };
+            let result = heap.alloc(RObject::Integer(row_codes));
             let interned: Vec<_> = levels.iter().map(|s| interner.intern_string(s)).collect();
             let levels_obj = heap.alloc(RObject::String(interned));
             let result = copy_with_attrib(heap, interner, result, "levels", levels_obj).map_err(RSignal::from)?;
@@ -6768,9 +6868,14 @@ fn call_primitive_cold(
             // storage.mode<- coerces the payload while the attribute chain
             // survives untouched exactly as GNU's in-place mode mutation —
             // dim, names, and custom attributes all ride through.
-            // Factors reject mode changes outright; defunct and unknown
-            // modes raise GNU's exact errors.
+            // Factors already store integer codes. GNU permits the
+            // mode-reaffirming assignment used by split.default while
+            // rejecting every genuine payload mode change; defunct and
+            // unknown modes raise GNU's exact errors.
             if is_factor(heap, interner, operands[0]) {
+                if target_type == "integer" {
+                    return Ok(operands[0]);
+                }
                 return Err(EvalError::Condition("invalid to change the storage mode of a factor".to_string()).into());
             }
             if target_type == "real" {
@@ -13720,9 +13825,10 @@ pub fn data_frame_matrix_subset(
                     if *v == r_core::object::NA_INTEGER {
                         usize::MAX
                     } else if *v < 0 {
-                        // Negative indexes exclude — handled by the caller's
-                        // complement pass exactly as GNU.
-                        (*v) as isize as usize
+                        // Negative indexes carry a tag disjoint from the NA
+                        // sentinel so all-NA selection remains positive-style
+                        // insertion rather than collapsing into index -1.
+                        NEGATIVE_SUBSCRIPT_TAG | ((-*v - 1) as usize)
                     } else {
                         (*v - 1) as usize
                     }
@@ -13734,7 +13840,8 @@ pub fn data_frame_matrix_subset(
                     if v.is_nan() {
                         usize::MAX
                     } else if *v < 0.0 {
-                        (*v as i32) as isize as usize
+                        let iv = *v as i32;
+                        NEGATIVE_SUBSCRIPT_TAG | ((-iv - 1) as usize)
                     } else {
                         (*v as i32 - 1) as usize
                     }
@@ -13762,14 +13869,17 @@ pub fn data_frame_matrix_subset(
             _ => Err(EvalError::TypeError("unsupported subscript type").into()),
         }
     };
-    // Negative-index complement exactly as GNU: all-negative selections
-    // invert to their complement over the extent.
+    // Negative-index complement exactly as GNU: tagged negative selections
+    // invert to their complement over the extent. usize::MAX remains the
+    // missing-position sentinel rather than reading as negative one.
+    const NEGATIVE_SUBSCRIPT_TAG: usize = 1usize << (usize::BITS - 1);
+    let is_negative_subscript = |v: usize| v != usize::MAX && (v & NEGATIVE_SUBSCRIPT_TAG) != 0;
     let complement = |positions: Vec<usize>, extent: usize| -> Vec<usize> {
-        if positions.iter().any(|v| (*v as isize) < 0) {
+        if positions.iter().any(|v| is_negative_subscript(*v)) {
             let excluded: std::collections::HashSet<usize> = positions
                 .iter()
-                .filter(|v| (**v as isize) < 0)
-                .map(|v| (-(*v as isize) - 1) as usize)
+                .filter(|v| is_negative_subscript(**v))
+                .map(|v| *v & !NEGATIVE_SUBSCRIPT_TAG)
                 .collect();
             (0..extent).filter(|i| !excluded.contains(i)).collect()
         } else {
@@ -13886,21 +13996,58 @@ pub fn data_frame_matrix_subset(
     // forward by the selected positions, fresh numbering only when the
     // source lacked explicit names.
     if let Some(source_rn) = get_attrib(heap, interner, object, "row.names") {
-        let source_names = string_vec(heap, interner, source_rn);
-        if !source_names.is_empty() {
-            let selected: Vec<r_core::intern::InternedStr> = rows
-                .iter()
-                .map(|r| {
-                    let text = if *r == usize::MAX {
-                        "NA".to_string()
-                    } else {
-                        source_names.get(*r).cloned().unwrap_or_else(|| (r + 1).to_string())
-                    };
-                    interner.intern_string(&text)
-                })
-                .collect();
-            let rn_obj = heap.alloc(RObject::String(selected));
-            return copy_with_attrib(heap, interner, frame, "row.names", rn_obj).map_err(RSignal::from);
+        match heap.object(source_rn) {
+            // GNU's automatic integer row names subset as integer labels:
+            // selecting rows 1 and 3 carries row.names 1 and 3 forward
+            // rather than renumbering the extraction 1 and 2. A missing
+            // row forces the character lattice with the literal label
+            // "NA" exactly as GNU's row-name materialization arranges.
+            Some(RObject::Integer(entries)) if !entries.is_empty() => {
+                let selected: Vec<i32> = rows
+                    .iter()
+                    .map(|r| {
+                        if *r == usize::MAX {
+                            r_core::object::NA_INTEGER
+                        } else {
+                            entries.get(*r).copied().unwrap_or(r_core::object::NA_INTEGER)
+                        }
+                    })
+                    .collect();
+                let rn_obj = if selected.contains(&r_core::object::NA_INTEGER) {
+                    let texts: Vec<_> = selected
+                        .iter()
+                        .map(|v| {
+                            if *v == r_core::object::NA_INTEGER {
+                                interner.intern_string("NA")
+                            } else {
+                                interner.intern_string(&v.to_string())
+                            }
+                        })
+                        .collect();
+                    heap.alloc(RObject::String(texts))
+                } else {
+                    heap.alloc(RObject::Integer(selected))
+                };
+                return copy_with_attrib(heap, interner, frame, "row.names", rn_obj).map_err(RSignal::from);
+            }
+            _ => {
+                let source_names = string_vec(heap, interner, source_rn);
+                if !source_names.is_empty() {
+                    let selected: Vec<r_core::intern::InternedStr> = rows
+                        .iter()
+                        .map(|r| {
+                            let text = if *r == usize::MAX {
+                                "\0NA".to_string()
+                            } else {
+                                source_names.get(*r).cloned().unwrap_or_else(|| (r + 1).to_string())
+                            };
+                            interner.intern_string(&text)
+                        })
+                        .collect();
+                    let rn_obj = heap.alloc(RObject::String(selected));
+                    return copy_with_attrib(heap, interner, frame, "row.names", rn_obj).map_err(RSignal::from);
+                }
+            }
         }
     }
     Ok(frame)
@@ -21293,7 +21440,36 @@ pub fn rowcolnames(
             // getter reads it directly exactly as GNU.
             if rows
                 && let Some(v) = get_attrib(heap, interner, operands[0], "row.names") {
-                    return Ok(v);
+                    // rownames() exposes character labels even though the
+                    // data.frame attribute itself may carry GNU's integer
+                    // automatic row-name vector.
+                    match heap.object(v) {
+                        Some(RObject::Integer(entries)) => {
+                            // The compact c(NA, -n) encoding materializes
+                            // the sequence; explicit NA labels read as the
+                            // literal text "NA" exactly as GNU.
+                            let values: Vec<String> = if entries.len() == 2
+                                && entries[0] == r_core::object::NA_INTEGER
+                                && entries[1] < 0
+                            {
+                                (1..=(-entries[1])).map(|i| i.to_string()).collect()
+                            } else {
+                                entries
+                                    .iter()
+                                    .map(|entry| {
+                                        if *entry == r_core::object::NA_INTEGER {
+                                            "NA".to_string()
+                                        } else {
+                                            entry.to_string()
+                                        }
+                                    })
+                                    .collect()
+                            };
+                            let interned: Vec<_> = values.iter().map(|text| interner.intern_string(text)).collect();
+                            return Ok(heap.alloc(RObject::String(interned)));
+                        }
+                        _ => return Ok(v),
+                    }
                 }
             return Ok(ValueId::NIL);
         }
@@ -21322,6 +21498,17 @@ pub fn rowcolnames_assign(
     rows: bool,
 ) -> EvalResult {
     let operands = eval_args(heap, interner, args, caller_env, 2)?;
+    // rownames<- on a data.frame writes the row.names attribute rather
+    // than manufacturing dimnames; GNU stores character labels here.
+    if rows && data_frame_shape(heap, interner, operands[0]).is_some() {
+        let value = if matches!(heap.object(operands[1]), Some(RObject::String(_)) | Some(RObject::Nil)) {
+            operands[1]
+        } else {
+            let texts = strings_of_value(heap, interner, operands[1]).map_err(RSignal::from)?;
+            heap.alloc(RObject::String(texts))
+        };
+        return copy_with_attrib(heap, interner, operands[0], "row.names", value).map_err(RSignal::from);
+    }
     let index = if rows { 0 } else { 1 };
     let existing = get_attrib(heap, interner, operands[0], "dimnames");
     let mut elements: Vec<ValueId> = match existing {
@@ -23357,12 +23544,73 @@ pub fn factor_primitive(
     let mut levels: Vec<String> = match tagged_levels {
         Some(ls) => ls.into_iter().filter(|s| s != "\0NA" && !exclude_set.contains(s)).collect(),
         None => {
-            let mut ls: Vec<String> = texts
-                .iter()
-                .filter(|s| *s != "\0NA" && !exclude_set.contains(*s))
-                .cloned()
-                .collect();
-            ls.sort();
+            // GNU orders the unique input before character coercion. In
+            // particular integer and real grouping levels order
+            // numerically (2 before 10), logicals FALSE before TRUE, and
+            // only character payloads order byte-wise. Factor/classed
+            // input has already passed through its label lattice and keeps
+            // the character ordering path here.
+            let unclassed_atomic = get_attrib(heap, interner, operands[0], "class").is_none();
+            let mut ls: Vec<String> = if unclassed_atomic {
+                match heap.object(operands[0]) {
+                    Some(RObject::Integer(values)) => {
+                        let mut raw: Vec<i32> = values
+                            .iter()
+                            .copied()
+                            .filter(|v| *v != r_core::object::NA_INTEGER)
+                            .collect();
+                        raw.sort_unstable();
+                        raw.dedup();
+                        raw.iter().map(|v| v.to_string()).collect()
+                    }
+                    Some(RObject::Real(values)) => {
+                        let mut raw: Vec<f64> = values.iter().copied().filter(|v| !v.is_nan()).collect();
+                        raw.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+                        raw.dedup();
+                        raw.iter()
+                            .map(|v| {
+                                if v.fract() == 0.0 && v.abs() < 1e15 {
+                                    format!("{}", *v as i64)
+                                } else {
+                                    format!("{}", v)
+                                }
+                            })
+                            .collect()
+                    }
+                    Some(RObject::Logical(values)) => {
+                        let mut raw: Vec<i32> = values
+                            .iter()
+                            .copied()
+                            .filter(|v| *v != r_core::object::NA_INTEGER)
+                            .collect();
+                        raw.sort_unstable();
+                        raw.dedup();
+                        raw.iter()
+                            .map(|v| if *v != 0 { "TRUE".to_string() } else { "FALSE".to_string() })
+                            .collect()
+                    }
+                    _ => {
+                        let mut ls: Vec<String> = texts
+                            .iter()
+                            .filter(|s| *s != "\0NA")
+                            .cloned()
+                            .collect();
+                        ls.sort();
+                        ls.dedup();
+                        ls
+                    }
+                }
+            } else {
+                let mut ls: Vec<String> = texts
+                    .iter()
+                    .filter(|s| *s != "\0NA")
+                    .cloned()
+                    .collect();
+                ls.sort();
+                ls.dedup();
+                ls
+            };
+            ls.retain(|s| !exclude_set.contains(s));
             ls.dedup();
             ls
         }
@@ -28199,6 +28447,15 @@ pub fn split_primitive(
         interned.iter().map(|s| interner.string_text(*s).to_string()).collect()
     };
     let xlen = vector_length(heap, x).unwrap_or(0);
+    let nfac = vector_length(heap, f).unwrap_or(0);
+    // do_split's extent contract exactly: empty grouping cannot observe a
+    // nonempty payload, and nonmultiple recycling warns while continuing.
+    if nfac == 0 && xlen > 0 {
+        return Err(EvalError::Condition("group length is 0 but data length > 0".to_string()).into());
+    }
+    if nfac > 0 && !xlen.is_multiple_of(nfac) {
+        signal_warning(heap, interner, "data length is not a multiple of split variable", caller_env)?;
+    }
     // GNU recycles the group vector to the data length exactly as vector
     // arithmetic does — short groups repeat over the data extent.
     let group_strings: Vec<String> = if raw_groups.is_empty() {
@@ -30088,17 +30345,43 @@ fn s3_apply_args(
     arg_node: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
+    s3_apply_args_named(heap, interner, method, arg_node, caller_env, None)
+}
+
+/// Invoke an S3 method, optionally rewriting the dispatched call head to
+/// the concrete method name exactly as GNU's UseMethod context arranges.
+/// The argument lattice and calling environments remain the generic's —
+/// only attribution-sensitive call metadata changes.
+fn s3_apply_args_named(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    method: ValueId,
+    arg_node: ValueId,
+    caller_env: ValueId,
+    method_name: Option<r_core::intern::SymId>,
+) -> EvalResult {
     match heap.object(method).cloned() {
         Some(RObject::Closure { formals, body, env }) => {
             // GNU's dispatch lattice exactly — the method's context
-            // carries the calling frame's original call, so match.call
-            // and sys.call inside the method read the invocation exactly
-            // as if the method had been called in the generic's place.
+            // carries the calling frame's original argument call with the
+            // concrete method head, so sys.call, match.call, and deferred
+            // warnings read g.default(...) rather than g(...).
             // The calling environment reads the generic's own caller —
             // parent.frame() inside the method resolving exactly where
             // the user invoked the generic, argument promises still
             // forcing in the generic's frame exactly as GNU arranges.
-            let dispatch_call = heap.contexts.last().map(|ctx| ctx.call).unwrap_or(ValueId::NIL);
+            let original_call = heap.contexts.last().map(|ctx| ctx.call).unwrap_or(ValueId::NIL);
+            let dispatch_call = match (method_name, heap.object(original_call).cloned()) {
+                (Some(name), Some(RObject::Language { cdr, tag, .. })) => {
+                    let head = heap.alloc(RObject::Symbol {
+                        name,
+                        value: ValueId::UNBOUND,
+                        internal: ValueId::NIL,
+                    });
+                    heap.alloc(RObject::Language { car: head, cdr, tag })
+                }
+                _ => original_call,
+            };
             let generic_callenv = heap.contexts
                 .iter()
                 .rev()
@@ -30260,7 +30543,7 @@ pub fn usemethod_primitive(
             // supplied lattice arranges.
             let supplied = heap.contexts.iter().rev().find(|ctx| ctx.frame == caller_env).map(|ctx| ctx.supplied);
             let result = match supplied {
-                Some(arg_node) => s3_apply_args(heap, interner, method, arg_node, caller_env),
+                Some(arg_node) => s3_apply_args_named(heap, interner, method, arg_node, caller_env, Some(sym)),
                 None => s3_apply(heap, interner, method, object, caller_env),
             };
             heap.s3_dispatch.pop();
