@@ -273,9 +273,8 @@ pub fn par_primitive(
             }
             let old_obj = par_query_obj(heap, interner, name);
             prior.push((name.clone(), old_obj));
-            let value = parvalue_of(heap, interner, *v).ok_or({
-                RSignal::Error(EvalError::TypeError("invalid par value"))
-            })?;
+            let value = parvalue_of(heap, interner, *v)
+                .ok_or(RSignal::Error(EvalError::TypeError("invalid par value")))?;
             heap.graphics.apply(name, &value).map_err(|message| {
                 RSignal::Error(EvalError::Condition(message))
             })?;

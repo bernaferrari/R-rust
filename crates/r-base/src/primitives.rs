@@ -23569,7 +23569,7 @@ impl r_stats::optimsann::SannCallback for OptimBfgsEnv<'_> {
             }
         } else {
             for i in 0..p.len() {
-                out[i] = p[i] + scale * self.heap.rng.norm();
+                out[i] = scale.mul_add(self.heap.rng.norm(), p[i]);
             }
         }
         Ok(())

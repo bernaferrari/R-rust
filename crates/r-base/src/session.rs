@@ -1827,6 +1827,27 @@ stopifnot(identical(format(sa$par, digits = 17),
 stopifnot(identical(format(sa$value, digits = 17), "19.952415999999992"))
 stopifnot(identical(as.integer(sa$counts), c(50L, NA_integer_)), identical(sa$convergence, 0L))
 stopifnot(identical(format(runif(1), digits = 17), "0.59414202044717968"))
+## The default normal candidate generator now rides a bit-exact qnorm/rnorm
+## inversion stream, so the richer stochastic SANN oracle is exact as well.
+set.seed(123)
+sad <- optim(c(-1.2, 1), fr, method = "SANN",
+             control = list(maxit = 200, temp = 10, tmax = 10))
+stopifnot(identical(format(sad$par, digits = 17),
+                    c("-1.1080277926925179", " 1.2581308947870831")))
+stopifnot(identical(format(sad$value, digits = 17), "4.536229434459643"))
+stopifnot(identical(as.integer(sad$counts), c(200L, NA_integer_)), identical(sad$convergence, 0L))
+stopifnot(identical(format(runif(1), digits = 17), "0.45787679706700146"))
+## qnorm's AS241 central and tail rational ladders use GNU floating
+## contraction exactly, making the inversion stream bit-exact.
+stopifnot(identical(format(qnorm(c(.2, .5, .8, .999999999999, 1e-10, 1e-5)), digits = 17),
+                    c("-0.84162123357291418", " 0.00000000000000000", " 0.84162123357291441",
+                      " 7.03448691004783555", "-6.36134090240405659", "-4.26489079392282466")))
+set.seed(123)
+stopifnot(identical(format(rnorm(10), digits = 17),
+                    c("-0.560475646552212603", "-0.230177489483279984", " 1.558708314149124030",
+                      " 0.070508391424575989", " 0.129287735160946243", " 1.715064986883281239",
+                      " 0.460916205989202410", "-1.265061234606533747", "-0.686852851893525962",
+                      "-0.445661970099958116")))
 ## GNU's mean correction pass is observable for ordinary decimal series.
 ymeancheck <- c(1.2,2.1,1.7,2.8,3.2,2.6,3.4,2.9,3.8,3.1)
 stopifnot(identical(mean(ymeancheck), 2.6799999999999997))
