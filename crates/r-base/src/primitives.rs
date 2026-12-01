@@ -46,6 +46,9 @@ const BINCODE: u32 = 9003;
 /// them through .Internal exactly as unique.c arranges.
 const ROWSUM_MATRIX: u32 = 9004;
 const ROWSUM_DF: u32 = 9005;
+/// GNU's internal-only print.default entry exactly as print.c arranges —
+/// the closure passes x, the argument pairlist, and the missingness vector.
+const PRINT_DEFAULT_INTERNAL: u32 = 9006;
 
 use primitive_ids::{ABS, ADD, AND, ASSIGN, BRACE, BREAK, COLON, CONCAT, DIV, EQ, EXP, EXTRACT, FOR, FUNCTION, GE, GT, IF, LE, LENGTH, LIST, LOG, LT, MAX, MIN, MUL, MOD, NCHAR, NE, NEXT, NOT, OR, PAREN, PASTE, PASTE0, POW, PRINT, PROD, REPEAT, RETURN, SHORT_AND, SHORT_OR, SQRT, SUB, SUBSET, SUBSET_ASSIGN, SUM, SUPERASSIGN, NUMERIC, INTEGER_CTOR, LOGICAL_CTOR, NAMES, NAMES_ASSIGN, DOLLAR, LAPPLY, SAPPLY, UNLIST, SEQ, SEQ_LEN, REP, MEAN, VAR, SD, MEDIAN, IS_NA, SORT, REV, UNIQUE, WHICH, ANY, ALL, IFELSE, STOP, IN, MATCH, NEW_ENV, EXISTS, LS, DOLLAR_ASSIGN, CAT, INVISIBLE, MATRIX, DIM, NROW, NCOL, TRYCATCH, CONDITION_MESSAGE, TYPEOF, STRUCTURE, ASSIGN_FN, GET, CHARACTER_CTOR, TEMPFILE, WRITELINES, READLINES, FILE_EXISTS, FILE_REMOVE, FILE_COPY, FILE_RENAME, SUPPRESS_WARNINGS, AS_LOGICAL, ATTR, ATTR_ASSIGN, ATTRIBUTES, ATTRIBUTES_ASSIGN, IS_NULL, LENGTH_ASSIGN, FILE_PATH, DATA_FRAME, AGGREGATE, FACTOR, LEVELS, LEVELS_ASSIGN, UNCLASS, TEMPDIR, SPRINTF, SYS_SETENV, SYS_GETENV, SYS_UNSETENV, UNLINK, INTERNAL, PRIMITIVE_FN, WARNING, GETTEXT, NGETTEXT, BINDTEXTDOMAIN, GETERRMESSAGE, SETERRMESSAGE, INTERRUPTS_SUSPENDED, IS_PRIMITIVE, IS_TRUE, SAVE, LOAD, RM, AS_VECTOR, AS_CHARACTER, TSP, TSP_ASSIGN, SETNAMES, IDENTICAL, GLOBALENV, BASEENV, ENVIRONMENT_NAME, ENVIRONMENT, R_VERSION_FN, GET_RVERSION, IS_LIST, ARRAY, IS_ARRAY, AS_DATE, WEEKDAYS, MONTHS, QUARTERS, FORMAT, IS_UNSORTED, TOSTRING, CAPTURE_OUTPUT, ROW_NAMES, ROW_NAMES_SET, TAPPLY, VAPPLY, AS_POSIXCT, PROC_TIME, QUOTE, TILDE, IS_CALL, IS_ENVIRONMENT, XTABS, SIN, COS, SINH, COSH, TANH_F, COMPLEX_CTOR, AS_COMPLEX, RE_C, IM_C, MOD_C, ARG_C, CONJ_C, IS_COMPLEX, AS_RAW, IS_RAW, MODE_FN, STORAGE_MODE, EXPRESSION_FN, RAW_CTOR, VECTOR_FN, IDENTITY_FN, PARSE_FN, EVAL_FN, DEPARSE1, DPUT, DGET, INHERITS, DIRNAME, GREGEXPR, GSUB, SUB_FN, FORMALS, OPTIONS_FN, GET_OPTION, CBIND, RBIND, IS_NUMERIC_FN, IS_INTEGER_FN, IS_DOUBLE_FN, IS_LOGICAL_FN, IS_CHARACTER_FN, SUBSTITUTE_FN, PRINT_DEFERRED_WARNINGS, DIR_CREATE, LIST_DIRS, BASENAME, GREPL, GREP, REGEXPR, DIMNAMES, DIMNAMES_ASSIGN, CLASS, CLASS_ASSIGN, ROWNAMES, ROWNAMES_ASSIGN, COLNAMES, COLNAMES_ASSIGN, WHILE, DNORM, PNORM, QNORM, DPOIS, PPOIS, DBINOM, PBINOM, MESSAGE_FN, MISSING_FN, PARENT_ENV, ORDER_FN, RANK_FN, ORDERED_FN, IS_ORDERED, IS_FACTOR, NA_OMIT, NA_EXCLUDE, PBETA, DBETA, QBETA, FIND_FN, USEMETHOD, NEXTMETHOD, GETS3METHOD, EMPTYENV, AS_INTEGER, AS_NUMERIC, STOPIFNOT, SEQUENCE, REP_INT, REP_LEN, DT, PT, QT, SAMPLE, SAMPLE_INT, BUILTINS, REGEXEC, DF, PF, QF, SUBSTR, FILE_FN, ISOPEN, CLOSE_FN, FLUSH_FN, WRITECHAR, READCHAR, UNION, INTERSECT, SETDIFF, SETEQUAL, TABLE, SETCLASS, NEW_S4, IS_S4, SLOT, SLOTNAMES, UNNAME, WHICH_MIN, WHICH_MAX, WITHVISIBLE, SYSTEM, WRITEBIN, READBIN, URL_FN, DIM_ASSIGN, STORAGE_MODE_ASSIGN, AS_LIST, BODY_FN, SUMMARY_FN, MATRIX_MULT, CROSSPROD, TCROSSPROD, MAXCOL, IDIV, NROW_FN, NCOL_FN, SYS_GETPID, OLSONNAMES, IQR_FN, SYS_CHMOD, FILE_INFO, SYS_GETLOCALE, SYS_SETLOCALE, NZCHAR, AT_OP, AT_ASSIGN, SYS_INFO, SYS_TIME, SYS_DATE, SYS_WHICH, FLOOR, CEILING, TRUNC, ROUND, SIGNIF, EXPM1, LOG1P, ACOSH, ASINH, ATANH, COSPI, SINPI, TANPI, ANYNA, SYS_LOCALECONV, AGREP, AGREPL, APPLY, AS_ENVIRONMENT, AS_CALL, ENC2NATIVE, ENC2UTF8, SEARCH_FN, AS_FACTOR, AS_ORDERED, ADDNA, APERM, ADDMARGINS, DOT_SUBSET, DOT_SUBSET2, ASPLIT, ATTACH, DETACH, POS_TO_ENV, DOT_CLASS2, GC_TIME, AVE, BACKSOLVE, BQUOTE, CALL_FN, CHAR_TO_RAW, CHARMATCH, CUMSUM, CUMPROD, CUMMIN, CUMMAX, COMMENT_FN, COMMENT_ASSIGN, COMPLETE_CASES, COLSUMS, ROWSUMS, COLMEANS, ROWMEANS, DCAUCHY, DCHISQ, DEXP, CUT, DATE_FN, CAPABILITIES, BY_FN, BROWSER_FN, DGAMMA, DGEOM, DNBINOM, DIFF, DIAG, DO_CALL, DWEIBULL, DROP_FN, DROPLEVELS, DUPLICATED, ANYDUPLICATED, DIR_EXISTS, FILE_CREATE, FILE_ACCESS, ENVIRONMENT_ASSIGN, FORCEANDCALL, DECLARE, PRIMTRACE, PRIMUNTRACE, STANDARDGENERIC, DMULTINOM, DOTS_LENGTH, DOTS_NAMES, DOTS_ELT, IS_DATA_FRAME, FILE_APPEND, FILE_LINK, FILE_SYMLINK, SYS_READLINK, FILE_SIZE, FILE_MTIME, GL, HEAD_FN, TAIL_FN, INTERACTION, GCINFO, GCTORTURE, GCTORTURE2, IS_FINITE, IS_INFINITE, IS_NAN, IS_VECTOR, IS_LOADED, L10N_INFO, CSTACK_INFO, EXTSOFTVERSION, LIST_FILES, MEMORY_PROFILE, ENV_IS_LOCKED, LOCK_BINDING, BINDING_IS_LOCKED, UNLOCK_BINDING, LOCK_ENVIRONMENT, MAKE_ACTIVE_BINDING, BINDING_IS_ACTIVE, SYS_UMASK, NORMALIZE_PATH, OLDCLASS, OLDCLASS_ASSIGN, IS_OBJECT, PAIRLIST_CTOR, AS_PAIRLIST, OUTER, ON_EXIT, IS_S4_TEST, NARGS, SYS_NFRAME, SYS_CALL, SYS_FRAME, SYS_FUNCTION, PARENT_FRAME, IS_FUNCTION, METHODS, PAR, LAYOUT, FORMAT_DF, LIB_PATHS, FIND_PACKAGE, SYSTEM_FILE, FORMAT_INFO, PCAUCHY, QCAUCHY, PCHISQ, QCHISQ, PEXP, QEXP, PGAMMA, QGAMMA, PGEOM, QGEOM, PNBINOM, QNBINOM, PWEIBULL, QWEIBULL, RANGE_FN, PMIN, PMAX, PMATCH, PROP_TABLE, ROW_FN, COL_FN, RELEVEL, SEARCHPATHS, PATH_EXPAND, PCRE_CONFIG, RAWTOCHAR, QHYPER, PTUKEY, QPOIS, QBINOM, DUNIF, PUNIF, QUNIF, SIGN, SEQ_ALONG, SEQ_INT, SCAN, SINGLE, SINK, SINK_NUMBER, SORT_LIST, SOURCE, SYS_SOURCE, SPLIT, SWITCH, SUPPRESS_MESSAGES, STRWRAP, XTFRM, CACHE_CLASS, STARTSWITH, ENDSWITH, TOUPPER, TOLOWER, CHARTR, TRIMWS, TABULATE, SYSTEM2, WITH, LENGTHS, WRITE_TABLE, WRITE_CSV2, READ_FWF, SAVE_RDS, READ_RDS, WITH_RESTARTS, INVOKE_RESTART, TRY_INVOKE_RESTART, FIND_RESTART, COMPUTE_RESTARTS, IS_RESTART, RESTART_DESCRIPTION, WITH_CALLING_HANDLERS, NS_GET, NS_GET3, LIBRARY, REQUIRE, DATA_FN, PLOT_NEW, PLOT_WINDOW, LINES_FN, RECT_FN, POINTS_FN, TEXT_FN, PRETTY_FN, GRCONVERTX, GRCONVERTY, AXIS_FN, BOX_FN, PLOT_FN, TITLE_FN, SEGMENTS_FN, ABLINE_FN, POLYGON_FN, LOG10, LOG2, TAN, ASIN, ACOS, ATAN, ATAN2, GAMMAFN, LGAMMAFN, DIGAMMA, TRIGAMMA, FACTORIAL, LFACTORIAL, BETA, LBETA, CHOOSE, LCHOOSE, STRSPLIT, TRANSPOSE, IS_MATRIX, AS_MATRIX, SET_SEED, RUNIF, RNORM, FILTER_FN, REDUCE_FN, MAPPLY, VAR_COV, COR_FN, QUANTILE, MAD, WEIGHTED_MEAN, MAP_FN, NEGATE, EXPAND_GRID, FINDINTERVAL, MAKE_NAMES, MAKE_UNIQUE, RBINOM, RPOIS, RGAMMA, REXP, RBETA, RCHISQ, RT, RF_DIST, RLNORM, RLOGIS, RCAUCHY, RGEOM, RWEIBULL, RNBINOM, RHYPER, SUBSET_DF, TRANSFORM, WITHIN, AS_DATA_FRAME, MERGE_DF, ABBREVIATE, FORMATC, RGB_FN, MTEXT, HSV_FN, RAINBOW, HEAT_COLORS, TERRAIN_COLORS, TOPO_COLORS, CM_COLORS, GRAY_FN, GREY_FN, COLORS_FN, COLOURS_FN, COL2RGB, PALETTE_FN, HCL_FN, ADJUSTCOLOR, ARROWS_FN, RGB2HSV, HIST, STEM, BARPLOT, FIVENUM, BOXPLOT_STATS, BOXPLOT, CURVE_FN, MATPLOT, SVG_FN, DEV_OFF, DEV_CUR, PIE_FN, STRIPCHART, DOTCHART, PRETTYNUM, SYSTEM_TIME, DENSITY_FN, GRID_FN, RUG_FN, PNG_FN, LOCAL_FN, CONDITION_CALL, EXTERNAL_GRAPHICS, IS_GENERIC, PUSH_BACK_LENGTH, SUBSET2_ASSIGN, RNGKIND, SOLVE_FN, LOESS_FN, PREDICT_FN, PSIGAMMA, GC_FN, SERIALIZE, UNSERIALIZE, RAWCONNECTION, ASNAMESPACE, ALIST, FFT, POLYROOT, MATCHARG, CHAREXPAND, DATAMATRIX, LOWESS, PHYPER, DHYPER, LIST2ENV, PDF_FN, MATCHCALL, AS_NAME, VALIDOBJECT, STRPTIME, SUPSMU, AS_POSIXLT, D_DERIV, DERIV3, DERIV, PANSARI, ARIMA_LIKE, GETQ0, KALMAN_LIKE, KALMAN_FORE, KALMAN_SMOOTH, STL_FIT, FFT_C, RSMIRNOV, GETWD, SETWD, C_PKG_DEP_SCAN, DOT_CALL, R2DTABLE, EIGEN_GENERAL, QR_FACTOR, QR_APPLY, SVD_FACTOR, PARENT_ENV_SET, LOGLIN_FIT, NLM_FIT, SPLINE_FIT, SPLINE_EVAL, BESSEL_J, VALIDUTF8, VALIDENC, ENCODING_FN, ENCODING_ASSIGN, SYS_PARENT, LBFGSB_FIT, ARIMA0_EVAL, RAWCONNECTION_VALUE, STDIN_CONN, STDOUT_CONN, STDERR_CONN, PIPE_FN, IS_SYMBOL, IS_EXPRESSION, IS_LANGUAGE, IS_PAIRLIST, IS_SINGLE, INTERACTIVE, IS_ATOMIC, IS_RECURSIVE, DOT_C, DOT_FORTRAN, DOT_EXTERNAL, DOT_EXTERNAL2, TRACEMEM, RETRACEMEM, UNTRACEMEM, SORTED_FPASS, QSORT, PSORT, RADIXSORT, WRAP_META};
 
@@ -194,6 +197,7 @@ pub fn call_primitive(
         heap.visible = !matches!(
             id.0,
             ASSIGN | SUPERASSIGN | PRINT | CAT | INVISIBLE | WHILE | REPEAT | FOR
+                | PRINT_DEFAULT_INTERNAL
                 | WRITELINES | ASSIGN_FN | FILE_REMOVE | FILE_COPY | FILE_RENAME
                 | SYS_SETENV | SYS_UNSETENV | UNLINK | DIR_CREATE | SAVE | RM | DPUT
                 | WARNING | MESSAGE_FN | CLOSE_FN | FLUSH_FN | WRITECHAR | SETCLASS | STOPIFNOT
@@ -1625,6 +1629,7 @@ fn call_primitive_cold(
         BINCODE => bincode_primitive(heap, interner, args, caller_env),
         ROWSUM_MATRIX => rowsum_matrix_primitive(heap, interner, args, caller_env),
         ROWSUM_DF => rowsum_df_primitive(heap, interner, args, caller_env),
+        PRINT_DEFAULT_INTERNAL => print_default_internal_primitive(heap, interner, args, caller_env),
         SUBSTR => {
             let raw = raw_args(heap, args);
             if raw.len() < 2 || raw.len() > 3 {
@@ -10008,73 +10013,7 @@ fn call_primitive_cold(
                 }
             }
 
-            // Explicit digits are an argument of print.default rather than
-            // a session-option mutation. The shared vector lattice reads
-            // the option store, so install the override only for this one
-            // formatting call and restore the prior entry exactly after.
-            let old_digits = heap
-                .options
-                .iter()
-                .position(|(name, _)| name == "digits")
-                .map(|idx| (idx, heap.options[idx].1));
-            if let Some(digits) = digits_override {
-                let value = heap.alloc(RObject::Real(vec![digits as f64]));
-                if let Some((idx, _)) = old_digits {
-                    heap.options[idx].1 = value;
-                } else {
-                    heap.options.push(("digits".to_string(), value));
-                }
-            }
-            let old_print_gap = heap
-                .options
-                .iter()
-                .position(|(name, _)| name == "print.gap")
-                .map(|idx| (idx, heap.options[idx].1));
-            let gap_value = heap.alloc(RObject::Real(vec![print_gap as f64]));
-            if let Some((idx, _)) = old_print_gap {
-                heap.options[idx].1 = gap_value;
-            } else {
-                heap.options.push(("print.gap".to_string(), gap_value));
-            }
-            let old_print_quote = heap
-                .options
-                .iter()
-                .position(|(name, _)| name == "print.quote")
-                .map(|idx| (idx, heap.options[idx].1));
-            let quote_value = heap.alloc(RObject::Logical(vec![if quote { 1 } else { 0 }]));
-            if let Some((idx, _)) = old_print_quote {
-                heap.options[idx].1 = quote_value;
-            } else {
-                heap.options.push(("print.quote".to_string(), quote_value));
-            }
-            let text = r_core::print::format_value_with_array_options(
-                heap,
-                interner,
-                source,
-                quote,
-                right,
-                print_gap,
-            );
-            if let Some((idx, old)) = old_print_quote {
-                heap.options[idx].1 = old;
-            } else if let Some(idx) = heap.options.iter().rposition(|(name, _)| name == "print.quote") {
-                heap.options.remove(idx);
-            }
-            if let Some((idx, old)) = old_print_gap {
-                heap.options[idx].1 = old;
-            } else if let Some(idx) = heap.options.iter().rposition(|(name, _)| name == "print.gap") {
-                heap.options.remove(idx);
-            }
-            if let Some(digits) = digits_override {
-                let _ = digits;
-                if let Some((idx, old)) = old_digits {
-                    heap.options[idx].1 = old;
-                } else if let Some(idx) = heap.options.iter().rposition(|(name, _)| name == "digits") {
-                    heap.options.remove(idx);
-                }
-            }
-            heap.emit(&text);
-            heap.emit("\n");
+            print_default_render(heap, interner, source, digits_override, quote, right, print_gap);
             // GNU: print returns its argument invisibly.
             Ok(source)
         }
@@ -12481,6 +12420,7 @@ pub fn primitive_id_for_name(name: &str) -> Option<u32> {
         "bincode" => Some(BINCODE),
         "rowsum_matrix" => Some(ROWSUM_MATRIX),
         "rowsum_df" => Some(ROWSUM_DF),
+        "print.default" => Some(PRINT_DEFAULT_INTERNAL),
         "file" => Some(FILE_FN),
         "stdin" => Some(STDIN_CONN),
         "stdout" => Some(STDOUT_CONN),
@@ -17895,6 +17835,254 @@ pub fn simplify_sapply(heap: &mut Heap, interner: &mut SymbolInterner, results: 
 /// replacement overwrites at most stop-start+1 characters rather than
 /// splicing: a shorter value leaves the remaining original characters in
 /// place and a longer one truncates, exactly as substrset arranges.
+/// The print default-path renderer shared by the user-facing print
+/// primitive and the print.default internal exactly as GNU's single
+/// PrintValueRec arrangement: explicit digits/gap/quote thread through the
+/// option store because the shared vector lattice reads it, installed only
+/// for this one formatting call and restored exactly after.
+pub fn print_default_render(
+    heap: &mut Heap,
+    interner: &SymbolInterner,
+    source: ValueId,
+    digits_override: Option<i32>,
+    quote: bool,
+    right: bool,
+    print_gap: usize,
+) {
+    let old_digits = heap
+        .options
+        .iter()
+        .position(|(name, _)| name == "digits")
+        .map(|idx| (idx, heap.options[idx].1));
+    if let Some(digits) = digits_override {
+        let value = heap.alloc(RObject::Real(vec![digits as f64]));
+        if let Some((idx, _)) = old_digits {
+            heap.options[idx].1 = value;
+        } else {
+            heap.options.push(("digits".to_string(), value));
+        }
+    }
+    let old_print_gap = heap
+        .options
+        .iter()
+        .position(|(name, _)| name == "print.gap")
+        .map(|idx| (idx, heap.options[idx].1));
+    let gap_value = heap.alloc(RObject::Real(vec![print_gap as f64]));
+    if let Some((idx, _)) = old_print_gap {
+        heap.options[idx].1 = gap_value;
+    } else {
+        heap.options.push(("print.gap".to_string(), gap_value));
+    }
+    let old_print_quote = heap
+        .options
+        .iter()
+        .position(|(name, _)| name == "print.quote")
+        .map(|idx| (idx, heap.options[idx].1));
+    let quote_value = heap.alloc(RObject::Logical(vec![if quote { 1 } else { 0 }]));
+    if let Some((idx, _)) = old_print_quote {
+        heap.options[idx].1 = quote_value;
+    } else {
+        heap.options.push(("print.quote".to_string(), quote_value));
+    }
+    let text = r_core::print::format_value_with_array_options(
+        heap,
+        interner,
+        source,
+        quote,
+        right,
+        print_gap,
+    );
+    if let Some((idx, old)) = old_print_quote {
+        heap.options[idx].1 = old;
+    } else if let Some(idx) = heap.options.iter().rposition(|(name, _)| name == "print.quote") {
+        heap.options.remove(idx);
+    }
+    if let Some((idx, old)) = old_print_gap {
+        heap.options[idx].1 = old;
+    } else if let Some(idx) = heap.options.iter().rposition(|(name, _)| name == "print.gap") {
+        heap.options.remove(idx);
+    }
+    if digits_override.is_some() {
+        if let Some((idx, old)) = old_digits {
+            heap.options[idx].1 = old;
+        } else if let Some(idx) = heap.options.iter().rposition(|(name, _)| name == "digits") {
+            heap.options.remove(idx);
+        }
+    }
+    heap.emit(&text);
+    heap.emit("\n");
+}
+
+/// Whether a print-control pairlist entry carries a real value exactly as
+/// do_printdefault's isNull lattice arranges: absent, NULL, and the missing
+/// sentinel all count as no-entry, everything else validates.
+fn print_entry_present(heap: &Heap, value: ValueId) -> bool {
+    value != ValueId::NIL
+        && value != ValueId::MISSING
+        && !matches!(heap.object(value), Some(RObject::Nil))
+}
+
+/// Logical coercion of a print-control operand exactly as do_printdefault's
+/// asLogical lattice: NA answers the invalid-argument error naming the
+/// control, everything else the scalar truth value with the documented
+/// default when the entry is absent or NULL.
+fn print_control_logical(heap: &Heap, entry: Option<ValueId>, default: bool, control: &str) -> Result<Option<bool>, RSignal> {
+    let Some(value) = entry else { return Ok(None) };
+    if !print_entry_present(heap, value) {
+        return Ok(None);
+    }
+    let logical = match heap.object(value) {
+        Some(RObject::Logical(vals)) | Some(RObject::Integer(vals)) => vals.first().copied(),
+        Some(RObject::Real(vals)) => vals.first().map(|x| if x.is_nan() { r_core::object::NA_INTEGER } else { *x as i32 }),
+        _ => None,
+    };
+    match logical {
+        None => Ok(Some(default)),
+        Some(r_core::object::NA_INTEGER) => Err(EvalError::Condition(format!("invalid '{control}' argument")).into()),
+        Some(v) => Ok(Some(v != 0)),
+    }
+}
+
+/// GNU's internal print.default exactly as do_printdefault arranges:
+/// .Internal(print.default(x, args, missings)) — args the pairlist the
+/// closure built in order (digits, quote, na.print, print.gap, right, max,
+/// width, useSource, then any dots extras), missings the logical
+/// missingness vector. The validation lattice is exact; formatting shares
+/// the print primitive's default-path renderer. na.print substitution,
+/// max truncation, and width line-breaking are validated exactly but remain
+/// inert in the renderer pending the foreign r-core engine surface — the
+/// same behavior the print primitive already exhibits.
+pub fn print_default_internal_primitive(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let operands = eval_args(heap, interner, args, caller_env, 3)?;
+    let source = operands[0];
+    let control_pairlist = operands[1];
+    // Read the control entries in pairlist order exactly as GNU relies on.
+    let mut entries: Vec<ValueId> = Vec::new();
+    let mut cursor = control_pairlist;
+    while let Some((car, cdr, _tag)) = pairlist_parts(heap, cursor) {
+        entries.push(car);
+        if cdr == ValueId::NIL {
+            break;
+        }
+        cursor = cdr;
+    }
+    let entry = |index: usize| -> Option<ValueId> { entries.get(index).copied() };
+
+    // digits: FixupDigits exactly — non-NULL entries coerce to integer,
+    // NA or outside 1..=22 erroring with the coerced value printed.
+    let mut digits_override: Option<i32> = None;
+    if let Some(dval) = entry(0)
+        && dval != ValueId::NIL
+        && print_entry_present(heap, dval)
+    {
+        // GNU's character coercion signals the NAs-introduced warning
+        // before the error exactly as asInteger arranges.
+        let is_character = matches!(heap.object(dval), Some(RObject::String(_)));
+        if is_character {
+            signal_warning(heap, interner, "NAs introduced by coercion", caller_env)?;
+        }
+        let as_int = match heap.object(dval) {
+            Some(RObject::Integer(vals)) => vals.first().copied().unwrap_or(r_core::object::NA_INTEGER),
+            Some(RObject::Real(vals)) => vals.first().map(|x| if x.is_nan() { r_core::object::NA_INTEGER } else { *x as i32 }).unwrap_or(r_core::object::NA_INTEGER),
+            Some(RObject::Logical(vals)) => vals.first().copied().unwrap_or(r_core::object::NA_INTEGER),
+            _ => r_core::object::NA_INTEGER,
+        };
+        if as_int == r_core::object::NA_INTEGER || !(1..=22).contains(&as_int) {
+            return Err(EvalError::Condition(format!("invalid printing digits {as_int}")).into());
+        }
+        digits_override = Some(as_int);
+    }
+
+    let quote = print_control_logical(heap, entry(1), true, "quote")?.unwrap_or(true);
+
+    // na.print: validated exactly — non-NULL entries must be a nonempty
+    // character vector. Substitution itself is renderer-pending.
+    if let Some(nv) = entry(2)
+        && nv != ValueId::NIL
+        && print_entry_present(heap, nv)
+    {
+        let valid = match heap.object(nv) {
+            Some(RObject::String(vals)) => !vals.is_empty(),
+            _ => false,
+        };
+        if !valid {
+            return Err(EvalError::Condition("invalid 'na.print' specification".to_string()).into());
+        }
+    }
+
+    // print.gap: non-negative integer below 1024 exactly.
+    let mut print_gap = 1usize;
+    if let Some(gv) = entry(3)
+        && gv != ValueId::NIL
+        && print_entry_present(heap, gv)
+    {
+        let gap_int = match heap.object(gv) {
+            Some(RObject::Integer(vals)) => vals.first().copied().unwrap_or(r_core::object::NA_INTEGER),
+            Some(RObject::Real(vals)) => vals.first().map(|x| if x.is_nan() { r_core::object::NA_INTEGER } else { *x as i32 }).unwrap_or(r_core::object::NA_INTEGER),
+            Some(RObject::Logical(vals)) => vals.first().copied().unwrap_or(r_core::object::NA_INTEGER),
+            _ => r_core::object::NA_INTEGER,
+        };
+        if gap_int == r_core::object::NA_INTEGER || gap_int < 0 {
+            return Err(EvalError::Condition("'gap' must be non-negative integer".to_string()).into());
+        }
+        if gap_int > 1024 {
+            return Err(EvalError::Condition("'print.gap' must be less than 1024".to_string()).into());
+        }
+        print_gap = gap_int as usize;
+    }
+
+    let right = print_control_logical(heap, entry(4), false, "right")?.unwrap_or(false);
+
+    // max: validated exactly — NA or negative error. Truncation itself is
+    // renderer-pending.
+    if let Some(mv) = entry(5)
+        && mv != ValueId::NIL
+        && print_entry_present(heap, mv)
+    {
+        let max_int = match heap.object(mv) {
+            Some(RObject::Integer(vals)) => vals.first().copied().unwrap_or(r_core::object::NA_INTEGER),
+            Some(RObject::Real(vals)) => vals.first().map(|x| if x.is_nan() { r_core::object::NA_INTEGER } else { *x as i32 }).unwrap_or(r_core::object::NA_INTEGER),
+            Some(RObject::Logical(vals)) => vals.first().copied().unwrap_or(r_core::object::NA_INTEGER),
+            _ => r_core::object::NA_INTEGER,
+        };
+        if max_int == r_core::object::NA_INTEGER || max_int < 0 {
+            return Err(EvalError::Condition("invalid 'max' argument".to_string()).into());
+        }
+    }
+
+    // width: FixupWidth exactly — NA, below one, or above ten thousand
+    // error. Line-breaking itself is renderer-pending.
+    if let Some(wv) = entry(6)
+        && wv != ValueId::NIL
+        && print_entry_present(heap, wv)
+    {
+        let is_character = matches!(heap.object(wv), Some(RObject::String(_)));
+        if is_character {
+            signal_warning(heap, interner, "NAs introduced by coercion", caller_env)?;
+        }
+        let width_int = match heap.object(wv) {
+            Some(RObject::Integer(vals)) => vals.first().copied().unwrap_or(r_core::object::NA_INTEGER),
+            Some(RObject::Real(vals)) => vals.first().map(|x| if x.is_nan() { r_core::object::NA_INTEGER } else { *x as i32 }).unwrap_or(r_core::object::NA_INTEGER),
+            Some(RObject::Logical(vals)) => vals.first().copied().unwrap_or(r_core::object::NA_INTEGER),
+            _ => r_core::object::NA_INTEGER,
+        };
+        if width_int == r_core::object::NA_INTEGER || !(1..=10000).contains(&width_int) {
+            return Err(EvalError::Condition("invalid printing width".to_string()).into());
+        }
+    }
+
+    let _use_source = print_control_logical(heap, entry(7), true, "useSource")?.unwrap_or(true);
+
+    print_default_render(heap, interner, source, digits_override, quote, right, print_gap);
+    heap.visible = false;
+    Ok(source)
+}
+
 /// Compare one grouping element in the exact scalar lattice rowsum's
 /// hashed lookup observes. Factor groupings reach here as their integer
 /// codes; character interning already canonicalizes equal strings.
