@@ -7,7 +7,6 @@ import { test, expect } from "@playwright/test"
 // serialized from natively compiled closures (compiler::cmpfun) in the RBG1
 // format.
 
-
 test("match.call preserves S3 source expressions and matches formal arguments", async ({
   page,
 }) => {

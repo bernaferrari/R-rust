@@ -17,7 +17,10 @@ test("original package and compiled method contracts survive a public runtime re
   const contracts = names.map((name) => ({
     name,
     source: readFileSync(
-      new URL(`../../crates/r-runtime/tests/fixtures/${name}.R`, import.meta.url),
+      new URL(
+        `../../crates/r-runtime/tests/fixtures/${name}.R`,
+        import.meta.url
+      ),
       "utf8"
     ),
     expected: readFileSync(

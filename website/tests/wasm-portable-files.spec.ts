@@ -1,11 +1,9 @@
 import { test, expect } from "@playwright/test"
 import { readFileSync } from "node:fs"
+import { gunzipSync } from "node:zlib"
 
 const anonymousContract = readFileSync(
-  new URL(
-    "./fixtures/anonymous-contract.R",
-    import.meta.url
-  ),
+  new URL("./fixtures/anonymous-contract.R", import.meta.url),
   "utf8"
 )
 
@@ -58,7 +56,8 @@ test("RDS filenames use isolated session files with portable compression", async
       ).output.trim()
       return {
         values,
-        header: bytes.slice(0, 10),
+        compressed: bytes,
+        plain: Array.from(await runtime.exportFile("plain.rds")),
         imported,
         files: await independent.listFiles(),
       }
@@ -68,7 +67,11 @@ test("RDS filenames use isolated session files with portable compression", async
     }
   })
   expect(result.values).toEqual(Array(2).fill("[1] TRUE"))
-  expect(result.header.slice(0, 4)).toEqual([82, 66, 71, 49])
+  expect(gunzipSync(Buffer.from(result.compressed))).toEqual(
+    Buffer.from(result.plain)
+  )
+  // GNU XDR ("X\n"), followed by the big-endian stream version.
+  expect(result.plain.slice(0, 6)).toEqual([0x58, 0x0a, 0, 0, 0, 3])
   expect(result.imported).toBe("[1] TRUE")
   expect(result.files).toEqual(["imported.rds"])
 })

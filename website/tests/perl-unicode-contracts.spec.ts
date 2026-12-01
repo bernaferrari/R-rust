@@ -12,7 +12,10 @@ const contracts = [
     "utf8"
   ),
   expected: readFileSync(
-    new URL(`../../crates/r-runtime/tests/fixtures/${name}.out`, import.meta.url),
+    new URL(
+      `../../crates/r-runtime/tests/fixtures/${name}.out`,
+      import.meta.url
+    ),
     "utf8"
   ),
 }))
