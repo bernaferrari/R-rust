@@ -8446,6 +8446,17 @@ fn call_primitive_cold(
             }
             let first = eval(heap, interner, raw[0], caller_env)?;
             let first = force_if_promise(heap, interner, first)?;
+            if let Some(registration) = native_registration_of(heap, first) {
+                let mut values: Vec<ValueId> = Vec::new();
+                for expr in &raw[1..] {
+                    let v = eval(heap, interner, *expr, caller_env)?;
+                    values.push(force_if_promise(heap, interner, v)?);
+                }
+                return match (registration.package, registration.symbol) {
+                    ("stats", "pacf1") => pacf1_native_adapter(heap, interner, &values),
+                    _ => Err(EvalError::TypeError("registered native routine is not wired").into()),
+                };
+            }
             let routine_id = match heap.object(first) {
                 Some(RObject::Primitive(b)) => Some(b.0),
                 Some(RObject::String(vals)) if !vals.is_empty() => {
@@ -10518,6 +10529,57 @@ pub fn is_posixlt_classed(heap: &Heap, interner: &SymbolInterner, value: ValueId
         Some(cls) => string_vec(heap, interner, cls).iter().any(|c| c == "POSIXlt"),
         None => false,
     }
+}
+
+fn native_registration_of(heap: &Heap, value: ValueId) -> Option<crate::packages::NativeRoutineRegistration> {
+    let items = match heap.object(value) {
+        Some(RObject::List(items)) if items.len() >= 2 => items.clone(),
+        _ => return None,
+    };
+    match heap.object(items[1]) {
+        Some(RObject::External(any)) => any.downcast_ref::<crate::packages::NativeRoutineRegistration>().cloned(),
+        _ => None,
+    }
+}
+
+fn pacf1_native_adapter(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    values: &[ValueId],
+) -> EvalResult {
+    if values.len() != 2 {
+        return Err(EvalError::TypeError("pacf1 expects 2 arguments").into());
+    }
+    let cor = reals_of_value(heap, values[0]).unwrap_or_default();
+    let lagmax = reals_of_value(heap, values[1])
+        .ok()
+        .and_then(|v| v.first().copied())
+        .unwrap_or(0.0f64)
+        .max(0.0f64) as usize;
+    let mut p = vec![f64::NAN; lagmax];
+    if lagmax > 0 && cor.len() > 1 {
+        let mut w = vec![0.0; lagmax];
+        w[0] = cor[1];
+        p[0] = cor[1];
+        for ll in 1..lagmax {
+            let mut a = cor.get(ll + 1).copied().unwrap_or(f64::NAN);
+            let mut b = 1.0;
+            for (i, wi) in w.iter().enumerate().take(ll) {
+                a -= *wi * cor.get(ll - i).copied().unwrap_or(f64::NAN);
+                b -= *wi * cor.get(i + 1).copied().unwrap_or(f64::NAN);
+            }
+            let c = a / b;
+            p[ll] = c;
+            if ll + 1 == lagmax { break }
+            w[ll] = c;
+            let mut v = vec![0.0; ll];
+            for i in 0..ll { v[ll - i - 1] = w[i]; }
+            for i in 0..ll { w[i] -= c * v[i]; }
+        }
+    }
+    let out = heap.alloc(RObject::Real(p));
+    let dim = heap.alloc(RObject::Integer(vec![lagmax as i32, 1, 1]));
+    copy_with_attrib(heap, interner, out, "dim", dim).map_err(RSignal::from)
 }
 
 pub fn arithmetic(

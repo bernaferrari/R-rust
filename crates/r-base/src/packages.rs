@@ -86,6 +86,84 @@ pub const PACKAGE_ASSETS: &[PackageAsset] = &[
     },
 ];
 
+
+/// One registration-table entry mirrored into the baked runtime. This is
+/// deliberately inventory-first: the object records the GNU interface,
+/// arity, and package even before every backing adapter is wired.
+#[derive(Debug, Clone)]
+pub struct NativeRoutineRegistration {
+    pub package: &'static str,
+    pub binding: &'static str,
+    pub symbol: &'static str,
+    pub interface: &'static str,
+    pub arity: i32,
+}
+
+pub const STATS_NATIVE_REGISTRATIONS: &[NativeRoutineRegistration] = &[
+    NativeRoutineRegistration {
+        package: "stats",
+        binding: "C_pacf1",
+        symbol: "pacf1",
+        interface: "Call",
+        arity: 2,
+    },
+];
+
+fn small_string(heap: &mut Heap, interner: &mut SymbolInterner, text: &str) -> ValueId {
+    heap.alloc(RObject::String(vec![interner.intern_string(text)]))
+}
+
+fn native_dll_info(heap: &mut Heap, interner: &mut SymbolInterner, package: &str) -> ValueId {
+    let name = small_string(heap, interner, package);
+    let path = small_string(heap, interner, &format!("baked:{package}"));
+    let dynamic = heap.alloc(RObject::Logical(vec![0]));
+    let force = heap.alloc(RObject::Logical(vec![1]));
+    let marker = std::rc::Rc::new(package.to_string());
+    let handle = heap.alloc(RObject::External(marker.clone()));
+    let info = heap.alloc(RObject::External(marker));
+    let dll = heap.alloc(RObject::List(vec![name, path, dynamic, handle, info, force]));
+    let names = heap.alloc(RObject::String(vec![
+        interner.intern_string("name"), interner.intern_string("path"),
+        interner.intern_string("dynamicLookup"), interner.intern_string("handle"),
+        interner.intern_string("info"), interner.intern_string("forceSymbols"),
+    ]));
+    let dll = r_core::prim::copy_with_attrib(heap, interner, dll, "names", names).unwrap_or(dll);
+    let class = heap.alloc(RObject::String(vec![interner.intern_string("DLLInfo")]));
+    r_core::prim::copy_with_attrib(heap, interner, dll, "class", class).unwrap_or(dll)
+}
+
+fn make_native_symbol_object(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    registration: &NativeRoutineRegistration,
+) -> ValueId {
+    let name = small_string(heap, interner, registration.symbol);
+    let address = heap.alloc(RObject::External(std::rc::Rc::new(registration.clone())));
+    let dll = native_dll_info(heap, interner, registration.package);
+    let arity = heap.alloc(RObject::Integer(vec![registration.arity]));
+    let object = heap.alloc(RObject::List(vec![name, address, dll, arity]));
+    let names = heap.alloc(RObject::String(vec![
+        interner.intern_string("name"), interner.intern_string("address"),
+        interner.intern_string("dll"), interner.intern_string("numParameters"),
+    ]));
+    let object = r_core::prim::copy_with_attrib(heap, interner, object, "names", names).unwrap_or(object);
+    let interface = format!("{}Routine", registration.interface);
+    let class = heap.alloc(RObject::String(vec![
+        interner.intern_string(&interface),
+        interner.intern_string("NativeSymbolInfo"),
+    ]));
+    r_core::prim::copy_with_attrib(heap, interner, object, "class", class).unwrap_or(object)
+}
+
+fn install_registered_native_symbols(heap: &mut Heap, interner: &mut SymbolInterner) {
+    for registration in STATS_NATIVE_REGISTRATIONS {
+        let Some(namespace) = heap.package_registry.get(registration.package).copied() else { continue };
+        let symbol = make_native_symbol_object(heap, interner, registration);
+        let binding = interner.intern_symbol(registration.binding);
+        let _ = r_core::env::define(heap, namespace, binding, symbol);
+    }
+}
+
 pub fn asset_for_package(name: &str) -> Option<&'static PackageAsset> {
     PACKAGE_ASSETS.iter().find(|asset| asset.name == name)
 }
@@ -1163,6 +1241,7 @@ pub fn initialize_baked_package_namespaces(
         populate_s3_methods(heap, interner, asset.name, asset, base);
         let _ = build_attached_package_environment(heap, interner, asset.name, base);
     }
+    install_registered_native_symbols(heap, interner);
 }
 
 #[cfg(test)]
