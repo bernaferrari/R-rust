@@ -38249,7 +38249,7 @@ pub fn source_primitive(
             }
         }
     }
-    let content = std::fs::read_to_string(&path)
+    let content = r_core::vfile::read_to_string(heap, &path)
         .map_err(|e| RSignal::from(EvalError::Condition(format!("cannot open file: {e}"))))?;
     let target_env = if let Some(env) = local_env {
         env
@@ -38461,7 +38461,7 @@ pub fn scan_primitive(
             .ok_or(EvalError::TypeError("scan requires a file"))
             .map_err(RSignal::from)?;
         let path = string_operand(heap, interner, file_val).unwrap_or_default();
-        std::fs::read_to_string(&path)
+        r_core::vfile::read_to_string(heap, &path)
             .map_err(|e| RSignal::from(EvalError::Condition(format!("cannot open file: {e}"))))?
     };
     let what = bound[1].unwrap_or(ValueId::NIL);
@@ -49068,11 +49068,7 @@ pub fn parse_primitive(
         if path.is_empty() {
             return Err(EvalError::Condition("cannot open file ''".to_string()).into());
         }
-        let host = r_core::path_policy::resolve_host_path(heap.path_policy.as_ref(), &path)
-            .ok_or_else(|| {
-                RSignal::from(EvalError::Condition(format!("cannot open file '{path}'")))
-            })?;
-        let content = std::fs::read_to_string(&host).map_err(|_| {
+        let content = r_core::vfile::read_to_string(heap, &path).map_err(|_| {
             RSignal::from(EvalError::Condition(format!("cannot open file '{path}'")))
         })?;
         (content, path, true)

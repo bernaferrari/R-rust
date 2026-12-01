@@ -87,11 +87,25 @@ impl WasmInteractiveOutput {
 
 const WASM_OUTPUT_LIMIT_BYTES: usize = 1024 * 1024;
 
+fn validate_upload_path(path: &str) -> Result<(), JsError> {
+    if path.len() > r_runtime::embed::MAX_BROWSER_FILE_PATH_BYTES
+        || path.contains(['\\', ':'])
+        || path.bytes().any(|byte| byte < 0x20)
+        || path.split('/').any(|part| matches!(part, "" | "." | ".."))
+    {
+        return Err(JsError::new(
+            "browser file paths must be non-empty relative paths",
+        ));
+    }
+    Ok(())
+}
+
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen)]
 impl WasmRSession {
     #[cfg(not(target_arch = "wasm32"))]
     pub fn import_file(&mut self, path: String, bytes: Vec<u8>) -> Result<(), JsError> {
         self.with_session(|s| {
+            validate_upload_path(&path)?;
             s.import_file(&path, &bytes);
             Ok(())
         })
@@ -121,6 +135,7 @@ impl WasmRSession {
             let path = path
                 .as_string()
                 .ok_or_else(|| JsError::new("browser file path must be a string"))?;
+            validate_upload_path(&path)?;
             // A view with an explicit length keeps this copy bounded if the
             // source view tracks the length of a growable shared buffer.
             let view = js_sys::Uint8Array::new_with_byte_offset_and_length(

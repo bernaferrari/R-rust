@@ -32,6 +32,12 @@ pub fn read_file(heap: &Heap, path: &str) -> io::Result<Vec<u8>> {
     }
 }
 
+/// Read UTF-8 text through the same session filesystem as binary data.
+pub fn read_to_string(heap: &Heap, path: &str) -> io::Result<String> {
+    String::from_utf8(read_file(heap, path)?)
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
+}
+
 /// Write one path exactly as the facade's contract: the virtual store
 /// whenever it holds the path or is enabled wholesale, the gated host
 /// filesystem otherwise.
