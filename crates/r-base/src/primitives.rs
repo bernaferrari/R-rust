@@ -9008,6 +9008,34 @@ fn call_primitive_cold(
         }
         SUBSTITUTE_FN => substitute_primitive(heap, interner, args, caller_env),
         IS_NUMERIC_FN | IS_INTEGER_FN | IS_DOUBLE_FN | IS_LOGICAL_FN | IS_CHARACTER_FN => {
+            // GNU's internal generic exactly as do_is arranges: classed
+            // input dispatches is.numeric.<class> through the calling
+            // environment chain — is.numeric.difftime/Date/POSIXt answering
+            // FALSE through their base methods, user overrides answering
+            // their own values — the primitive default answering only when
+            // no method exists. Unclassed input never dispatches exactly
+            // as the isObject gate arranges. The first argument pre-forces
+            // into a memoized promise cell exactly as the extraction
+            // generics arrange, so dispatch inspection, method application,
+            // and the primitive fallback share one evaluation — never the
+            // double side effects a raw re-read would produce.
+            let args = if id.0 == IS_NUMERIC_FN {
+                match pairlist_parts(heap, args) {
+                    Some((expr, cdr, tag)) => {
+                        let v = eval(heap, interner, expr, caller_env)?;
+                        let source = force_if_promise(heap, interner, v)?;
+                        let forced = heap.alloc(RObject::Promise { expr, env: caller_env, value: source });
+                        heap.alloc(RObject::Pairlist { car: forced, cdr, tag })
+                    }
+                    None => args,
+                }
+            } else {
+                args
+            };
+            if id.0 == IS_NUMERIC_FN
+                && let Some(result) = try_method_dispatch(heap, interner, "is.numeric", args, caller_env)? {
+                    return Ok(result);
+                }
             let operands = eval_args(heap, interner, args, caller_env, 1)?;
             let yes = match id.0 {
                 // GNU's exact arrangement — integer and double answer
@@ -9016,11 +9044,7 @@ fn call_primitive_cold(
                 IS_NUMERIC_FN => matches!(
                     heap.object(operands[0]),
                     Some(RObject::Real(_)) | Some(RObject::Integer(_))
-                ) && !is_factor(heap, interner, operands[0])
-                    // GNU's class lattice exactly — Date and POSIXt
-                    // classing answering FALSE exactly as the arrangement,
-                    // arbitrary classes never suppressing numericity.
-                    && !inherits_any_class(heap, interner, operands[0], &["Date", "POSIXt", "POSIXct", "POSIXlt"]),
+                ) && !is_factor(heap, interner, operands[0]),
                 IS_INTEGER_FN => matches!(heap.object(operands[0]), Some(RObject::Integer(_))),
                 IS_DOUBLE_FN => matches!(heap.object(operands[0]), Some(RObject::Real(_))),
                 IS_LOGICAL_FN => matches!(heap.object(operands[0]), Some(RObject::Logical(_))),
@@ -25546,6 +25570,49 @@ pub fn try_method_dispatch(
                     return force_if_promise(heap, interner, result)
                         .map(Some);
                 }
+            }
+        }
+        // GNU's DispatchOrEval default-method fallback exactly: the class
+        // vector exhausted, <generic>.default answers when the calling
+        // environment chain carries it — never an error exactly as the
+        // primitive-default fallthrough arranges.
+        let default_name = format!("{generic}.default");
+        let default_sym = interner.intern_symbol(&default_name);
+        if let Some((_, binding)) = r_core::env::lookup(heap, caller_env, default_sym) {
+            let method = binding.value;
+            if matches!(heap.object(method), Some(RObject::Closure { .. })) {
+                let mut tagged: Vec<(ValueId, ValueId)> = Vec::new();
+                let mut cursor = args;
+                let mut first = true;
+                while let Some((car, cdr, tag)) = pairlist_parts(heap, cursor) {
+                    if first {
+                        tagged.push((source, ValueId::NIL));
+                        first = false;
+                    } else {
+                        let v = eval(heap, interner, car, caller_env)?;
+                        tagged.push((force_if_promise(heap, interner, v)?, tag));
+                    }
+                    if cdr == ValueId::NIL {
+                        break;
+                    }
+                    cursor = cdr;
+                }
+                let mut node = ValueId::NIL;
+                for (operand, tag) in tagged.iter().rev() {
+                    node = heap.alloc(RObject::Pairlist {
+                        car: *operand,
+                        cdr: node,
+                        tag: *tag,
+                    });
+                }
+                let call = heap.alloc(RObject::Language {
+                    car: method,
+                    cdr: node,
+                    tag: ValueId::NIL,
+                });
+                let result = eval(heap, interner, call, caller_env)?;
+                return force_if_promise(heap, interner, result)
+                    .map(Some);
             }
         }
     }
