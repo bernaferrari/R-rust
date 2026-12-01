@@ -8468,6 +8468,12 @@ fn call_primitive_cold(
                     ("stats", "KalmanLike") => kalman_like_native_adapter(heap, interner, &values),
                     ("stats", "KalmanFore") => kalman_fore_native_adapter(heap, interner, &values),
                     ("stats", "KalmanSmooth") => kalman_smooth_native_adapter(heap, interner, &values),
+                    ("stats", "ARIMA_undoPars") => arima_undo_pars_native_adapter(heap, interner, &values),
+                    ("stats", "ARIMA_transPars") => arima_trans_pars_native_adapter(heap, interner, &values),
+                    ("stats", "ARIMA_Invtrans") => arima_invtrans_native_adapter(heap, interner, &values),
+                    ("stats", "ARIMA_Gradtrans") => arima_gradtrans_native_adapter(heap, interner, &values),
+                    ("stats", "ARIMA_CSS") => arima_css_native_adapter(heap, interner, &values),
+                    ("stats", "TSconv") => tsconv_native_adapter(heap, interner, &values),
                     ("tools", "package_dependencies_scan") if values.len() == 1 => {
                         package_dependencies_scan_result(heap, interner, values[0])
                     }
@@ -10679,6 +10685,13 @@ fn strict_real_vector(heap: &Heap, value: ValueId) -> Option<Vec<f64>> {
     }
 }
 
+fn strict_integer_vector(heap: &Heap, value: ValueId) -> Option<Vec<i32>> {
+    match heap.object(value) {
+        Some(RObject::Integer(values)) => Some(values.clone()),
+        _ => None,
+    }
+}
+
 fn scalar_numeric_value(heap: &Heap, value: ValueId) -> f64 {
     match heap.object(value) {
         Some(RObject::Real(values)) => values.first().copied().unwrap_or(f64::NAN),
@@ -10933,6 +10946,109 @@ fn kalman_smooth_native_adapter(
     let smooth_obj = copy_with_attrib(heap, interner, smooth_obj, "dim", dim).map_err(RSignal::from)?;
     let var_obj = heap.alloc(RObject::Real(var));
     named_list(heap, interner, vec![("smooth", smooth_obj), ("var", var_obj)])
+}
+
+fn strict_arima_operands(
+    heap: &Heap,
+    values: &[ValueId],
+) -> Result<(Vec<f64>, Vec<i32>), RSignal> {
+    let input = strict_real_vector(heap, values[0]).ok_or_else(invalid_state_argument)?;
+    let arma = strict_integer_vector(heap, values[1]).ok_or_else(invalid_state_argument)?;
+    if arma.len() < 7 {
+        return Err(invalid_state_argument());
+    }
+    Ok((input, arma))
+}
+
+fn arima_undo_pars_native_adapter(
+    heap: &mut Heap,
+    _interner: &mut SymbolInterner,
+    values: &[ValueId],
+) -> EvalResult {
+    if values.len() != 2 {
+        return Err(EvalError::TypeError("ARIMA_undoPars expects 2 arguments").into());
+    }
+    let (input, arma) = strict_arima_operands(heap, values)?;
+    Ok(heap.alloc(RObject::Real(crate::arima::arima_undo_pars(&input, &arma))))
+}
+
+fn arima_invtrans_native_adapter(
+    heap: &mut Heap,
+    _interner: &mut SymbolInterner,
+    values: &[ValueId],
+) -> EvalResult {
+    if values.len() != 2 {
+        return Err(EvalError::TypeError("ARIMA_Invtrans expects 2 arguments").into());
+    }
+    let (input, arma) = strict_arima_operands(heap, values)?;
+    Ok(heap.alloc(RObject::Real(crate::arima::arima_invtrans(&input, &arma))))
+}
+
+fn arima_trans_pars_native_adapter(
+    heap: &mut Heap,
+    _interner: &mut SymbolInterner,
+    values: &[ValueId],
+) -> EvalResult {
+    if values.len() != 3 {
+        return Err(EvalError::TypeError("ARIMA_transPars expects 3 arguments").into());
+    }
+    let (input, arma) = strict_arima_operands(heap, values)?;
+    let trans = scalar_logical_value(heap, values[2]);
+    let (phi, theta) = crate::arima::arima_trans_pars(&input, &arma, trans);
+    let phi = heap.alloc(RObject::Real(phi));
+    let theta = heap.alloc(RObject::Real(theta));
+    Ok(heap.alloc(RObject::List(vec![phi, theta])))
+}
+
+fn arima_gradtrans_native_adapter(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    values: &[ValueId],
+) -> EvalResult {
+    if values.len() != 2 {
+        return Err(EvalError::TypeError("ARIMA_Gradtrans expects 2 arguments").into());
+    }
+    let (input, arma) = strict_arima_operands(heap, values)?;
+    let n = input.len();
+    let out = heap.alloc(RObject::Real(crate::arima::arima_gradtrans(&input, &arma)));
+    let dim = heap.alloc(RObject::Integer(vec![n as i32, n as i32]));
+    copy_with_attrib(heap, interner, out, "dim", dim).map_err(RSignal::from)
+}
+
+fn arima_css_native_adapter(
+    heap: &mut Heap,
+    _interner: &mut SymbolInterner,
+    values: &[ValueId],
+) -> EvalResult {
+    if values.len() != 6 {
+        return Err(EvalError::TypeError("ARIMA_CSS expects 6 arguments").into());
+    }
+    let y = strict_real_vector(heap, values[0]).ok_or_else(invalid_state_argument)?;
+    let arma = strict_integer_vector(heap, values[1]).ok_or_else(invalid_state_argument)?;
+    let phi = strict_real_vector(heap, values[2]).ok_or_else(invalid_state_argument)?;
+    let theta = strict_real_vector(heap, values[3]).ok_or_else(invalid_state_argument)?;
+    let ncond = scalar_integer_value(heap, values[4]).max(0) as usize;
+    let give_resid = scalar_logical_value(heap, values[5]);
+    let (ssq, resid) = crate::arima::arima_css(&y, &arma, &phi, &theta, ncond);
+    let ssq_obj = heap.alloc(RObject::Real(vec![ssq]));
+    if !give_resid {
+        return Ok(ssq_obj);
+    }
+    let resid_obj = heap.alloc(RObject::Real(resid));
+    Ok(heap.alloc(RObject::List(vec![ssq_obj, resid_obj])))
+}
+
+fn tsconv_native_adapter(
+    heap: &mut Heap,
+    _interner: &mut SymbolInterner,
+    values: &[ValueId],
+) -> EvalResult {
+    if values.len() != 2 {
+        return Err(EvalError::TypeError("TSconv expects 2 arguments").into());
+    }
+    let a = reals_of_value(heap, values[0]).map_err(RSignal::from)?;
+    let b = reals_of_value(heap, values[1]).map_err(RSignal::from)?;
+    Ok(heap.alloc(RObject::Real(crate::arima::tsconv(&a, &b))))
 }
 
 fn getq0_native_adapter(

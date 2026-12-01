@@ -1707,6 +1707,32 @@ stopifnot(max(abs(as.numeric(pr$pred) - c(2.3542147828390227, 2.2586645663480982
     }
 
     #[test]
+    fn arima_transform_css_native_registration_oracle_regression() {
+        let mut session = Session::new();
+        let script = r#"
+numeq <- function(x, y) length(x) == length(y) && max(abs(x - y)) < 1e-12
+arma <- as.integer(c(2,1,1,1,4,1,1))
+x <- c(.3,-.2,.4,.15,.25,.1)
+stopifnot(numeq(.Call(stats:::C_ARIMA_undoPars,x,arma), c(.34881053261977701,-.19737532022490401,.4,.14888503362331798,.25,.1)))
+tr <- .Call(stats:::C_ARIMA_transPars,x,arma,TRUE)
+stopifnot(is.list(tr), length(tr) == 2L, is.null(attributes(tr)))
+stopifnot(numeq(tr[[1L]], c(.348810532619777014,-.197375320224904005,0,.148885033623317981,-.051932667877262952,.029386231188097987)))
+stopifnot(numeq(tr[[2L]], c(.4,0,0,.25,.1)))
+g <- .Call(stats:::C_ARIMA_Gradtrans,x,arma)
+stopifnot(identical(dim(g), c(6L,6L)), numeq(diag(g), c(1.09544293122709746,.96123238610534845,1,.97768735785205840,1,1)))
+y <- c(1.2,2.1,1.7,2.8,3.2,2.6,3.4,2.9)
+css <- .Call(stats:::C_ARIMA_CSS,y,arma,tr[[1L]],tr[[2L]],6L,TRUE)
+stopifnot(is.list(css), length(css) == 2L, is.null(attributes(css)))
+stopifnot(numeq(css[[1L]], 6.3955475939998605), numeq(css[[2L]][7:8], c(1.6363454798628885,-3.1801680236320871)))
+stopifnot(identical(.Call(stats:::C_ARIMA_CSS,y,arma,tr[[1L]],tr[[2L]],6L,FALSE), css[[1L]]))
+stopifnot(identical(.Call(stats:::C_TSconv,c(1,-1),c(1,0,0,-1)), c(1,-1,0,-1,1)))
+"#;
+        session
+            .eval_script(script)
+            .expect("ARIMA transform/CSS native registration oracle regression");
+    }
+
+    #[test]
     fn stats_optimizer_arima_oracle_regression() {
         let mut session = Session::new();
         let script = r#"

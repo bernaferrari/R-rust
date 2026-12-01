@@ -190,39 +190,205 @@ pub fn get_q0(phi: &[f64], theta: &[f64]) -> Vec<f64> {
     out
 }
 
-/// GNU's partrans exactly — the forward partial-autocorrelation transform
-/// mapping the unconstrained parameters into AR coefficients.
+/// GNU's partrans exactly — the tanh partial-autocorrelation transform
+/// followed by the Durbin-Levinson recursion.
 pub fn partrans(p: usize, raw: &[f64]) -> Vec<f64> {
+    assert!(p <= 100, "can only transform 100 pars in arima0");
     let mut new = vec![0.0f64; p];
     let mut work = vec![0.0f64; p];
-    work[..p].copy_from_slice(&raw[..p]);
-    new[..p].copy_from_slice(&raw[..p]);
+    for j in 0..p {
+        work[j] = raw[j].tanh();
+        new[j] = work[j];
+    }
     for j in 1..p {
+        let a = new[j];
         for k in 0..j {
-            work[k] -= new[j] * new[j - 1 - k];
+            work[k] = (-a).mul_add(new[j - k - 1], work[k]);
         }
         new[..j].copy_from_slice(&work[..j]);
     }
     new
 }
 
-/// GNU's invpartrans exactly — the inverse transform recovering the
-/// unconstrained parameters from AR coefficients.
+/// GNU's invpartrans exactly — the inverse Durbin-Levinson recursion and
+/// final atanh mapping back to the unconstrained scale.
 pub fn invpartrans(p: usize, phi: &[f64]) -> Vec<f64> {
-    let mut new = phi.to_vec();
-    let mut work = phi.to_vec();
+    assert!(p <= 100, "can only transform 100 pars in arima0");
+    let mut new = phi[..p].to_vec();
+    let mut work = new.clone();
     for j in (1..p).rev() {
         let a = new[j];
         for k in 0..j {
-            work[k] = (new[k] + a * new[j - 1 - k]) / (1.0 - a * a);
+            work[k] = (new[k] + a * new[j - k - 1]) / (1.0 - a * a);
         }
         new[..j].copy_from_slice(&work[..j]);
-        new[j] = new[j].atanh().tanh();
     }
-    // GNU's final form: the parameters are the atanh of the pacf lattice
-    let mut out = new.clone();
-    for j in 0..p {
-        out[j] = new[j].atanh();
+    for value in &mut new {
+        *value = value.atanh();
+    }
+    new
+}
+
+/// GNU's ARIMA_undoPars exactly — forward transformation of the ordinary
+/// and seasonal AR blocks, all other coefficients passed through.
+pub fn arima_undo_pars(input: &[f64], arma: &[i32]) -> Vec<f64> {
+    let mut out = input.to_vec();
+    let mp = arma[0] as usize;
+    let mq = arma[1] as usize;
+    let msp = arma[2] as usize;
+    if mp > 0 {
+        out[..mp].copy_from_slice(&partrans(mp, input));
+    }
+    let v = mp + mq;
+    if msp > 0 {
+        let transformed = partrans(msp, &input[v..]);
+        out[v..v + msp].copy_from_slice(&transformed);
+    }
+    out
+}
+
+/// GNU's ARIMA_Invtrans exactly — inverse transformation of the ordinary
+/// and seasonal AR blocks.
+pub fn arima_invtrans(input: &[f64], arma: &[i32]) -> Vec<f64> {
+    let mut out = input.to_vec();
+    let mp = arma[0] as usize;
+    let mq = arma[1] as usize;
+    let msp = arma[2] as usize;
+    if mp > 0 {
+        out[..mp].copy_from_slice(&invpartrans(mp, input));
+    }
+    let v = mp + mq;
+    if msp > 0 {
+        let transformed = invpartrans(msp, &input[v..]);
+        out[v..v + msp].copy_from_slice(&transformed);
+    }
+    out
+}
+
+/// GNU's ARIMA_transPars exactly — optional forward AR transformation and
+/// seasonal multiplicative expansion into the phi/theta coefficient lattice.
+pub fn arima_trans_pars(input: &[f64], arma: &[i32], trans: bool) -> (Vec<f64>, Vec<f64>) {
+    let mp = arma[0] as usize;
+    let mq = arma[1] as usize;
+    let msp = arma[2] as usize;
+    let msq = arma[3] as usize;
+    let ns = arma[4] as usize;
+    let p = mp + ns * msp;
+    let q = mq + ns * msq;
+    let params = if trans { arima_undo_pars(input, arma) } else { input.to_vec() };
+    let mut phi = vec![0.0f64; p];
+    let mut theta = vec![0.0f64; q];
+    phi[..mp].copy_from_slice(&params[..mp]);
+    theta[..mq].copy_from_slice(&params[mp..mp + mq]);
+    if ns > 0 {
+        for j in 0..msp {
+            phi[(j + 1) * ns - 1] += params[j + mp + mq];
+            for i in 0..mp {
+                phi[(j + 1) * ns + i] = (-params[i]).mul_add(params[j + mp + mq], phi[(j + 1) * ns + i]);
+            }
+        }
+        for j in 0..msq {
+            theta[(j + 1) * ns - 1] += params[j + mp + mq + msp];
+            for i in 0..mq {
+                theta[(j + 1) * ns + i] = params[i + mp].mul_add(params[j + mp + mq + msp], theta[(j + 1) * ns + i]);
+            }
+        }
+    }
+    (phi, theta)
+}
+
+/// GNU's finite-difference ARIMA_Gradtrans exactly, including the fixed
+/// 1e-3 perturbation and the n×n identity outside the transformed blocks.
+pub fn arima_gradtrans(input: &[f64], arma: &[i32]) -> Vec<f64> {
+    const EPS: f64 = 1e-3;
+    let mp = arma[0] as usize;
+    let mq = arma[1] as usize;
+    let msp = arma[2] as usize;
+    let n = input.len();
+    let mut out = vec![0.0f64; n * n];
+    for i in 0..n {
+        out[i + i * n] = 1.0;
+    }
+    if mp > 0 {
+        let mut w1 = input[..mp].to_vec();
+        let w2 = partrans(mp, &w1);
+        for i in 0..mp {
+            w1[i] += EPS;
+            let w3 = partrans(mp, &w1);
+            for j in 0..mp {
+                out[i + j * n] = (w3[j] - w2[j]) / EPS;
+            }
+            w1[i] -= EPS;
+        }
+    }
+    if msp > 0 {
+        let v = mp + mq;
+        let mut w1 = input[v..v + msp].to_vec();
+        let w2 = partrans(msp, &w1);
+        for i in 0..msp {
+            w1[i] += EPS;
+            let w3 = partrans(msp, &w1);
+            for j in 0..msp {
+                out[i + v + (j + v) * n] = (w3[j] - w2[j]) / EPS;
+            }
+            w1[i] -= EPS;
+        }
+    }
+    out
+}
+
+/// GNU's ARIMA_CSS exactly — ordinary then seasonal differencing followed
+/// by the conditional sum-of-squares recursion. Returns (ssq/nu, resid).
+pub fn arima_css(
+    y: &[f64],
+    arma: &[i32],
+    phi: &[f64],
+    theta: &[f64],
+    ncond: usize,
+) -> (f64, Vec<f64>) {
+    let n = y.len();
+    let p = phi.len();
+    let q = theta.len();
+    let mut w = y.to_vec();
+    for _ in 0..arma[5] {
+        for l in (1..n).rev() {
+            w[l] -= w[l - 1];
+        }
+    }
+    let ns = arma[4] as usize;
+    for _ in 0..arma[6] {
+        for l in (ns..n).rev() {
+            w[l] -= w[l - ns];
+        }
+    }
+    let mut resid = vec![0.0f64; n];
+    let mut ssq = 0.0;
+    let mut nu = 0.0;
+    for l in ncond..n {
+        let mut tmp = w[l];
+        for j in 0..p.min(l) {
+            tmp = (-phi[j]).mul_add(w[l - j - 1], tmp);
+        }
+        let upper = (l - ncond).min(q);
+        for j in 0..upper {
+            tmp = (-theta[j]).mul_add(resid[l - j - 1], tmp);
+        }
+        resid[l] = tmp;
+        if !tmp.is_nan() {
+            nu += 1.0;
+            ssq += tmp * tmp;
+        }
+    }
+    (ssq / nu, resid)
+}
+
+/// GNU's TSconv exactly — polynomial convolution in coefficient order.
+pub fn tsconv(a: &[f64], b: &[f64]) -> Vec<f64> {
+    let mut out = vec![0.0f64; a.len() + b.len() - 1];
+    for (i, av) in a.iter().enumerate() {
+        for (j, bv) in b.iter().enumerate() {
+            out[i + j] = av.mul_add(*bv, out[i + j]);
+        }
     }
     out
 }

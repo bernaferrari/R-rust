@@ -308,7 +308,7 @@ arima <- function(x, order = c(0, 0, 0), seasonal = list(order = c(0, 0, 0), per
     n <- length(x)
     # Delta lattice exactly as the convolution arranges
     Delta <- 1
-    `%+%` <- .arima_tsconv
+    `%+%` <- function(a, b) .Call(C_TSconv, a, b)
     for (i in seq_len(order[2])) Delta <- Delta %+% c(1, -1)
     for (i in seq_len(seasonal$order[2])) Delta <- Delta %+% c(1, rep.int(0, seasonal$period - 1), -1)
     Delta <- -Delta[-1]
@@ -377,11 +377,11 @@ arima <- function(x, order = c(0, 0, 0), seasonal = list(order = c(0, 0, 0), per
         armaCSS <- function(pp) {
             par <- as.double(fixed)
             par[mask] <- pp
-            trarma <- .arima_transpars(par, arma, FALSE)
+            trarma <- .Call(C_ARIMA_transPars, par, arma, FALSE)
             xx <- x
             if (ncxreg > 0) xx <- xx - as.numeric(xreg %*% par[narma + 1:ncxreg])
-            res <- .arima_css(xx, arma, trarma[[1]], trarma[[2]], ncond)
-            0.5 * log(res[[1]])
+            res <- .Call(C_ARIMA_CSS, xx, arma, trarma[[1L]], trarma[[2L]], ncond, FALSE)
+            0.5 * log(res)
         }
         res <- if (no.optim) {
             list(convergence = 0, par = numeric(0), value = armaCSS(numeric(0)))
@@ -389,17 +389,17 @@ arima <- function(x, order = c(0, 0, 0), seasonal = list(order = c(0, 0, 0), per
             optim(init[mask], armaCSS, method = optim.method, control = optim.control)
         }
         coef[mask] <- res$par
-        trarma <- .arima_transpars(coef, arma, FALSE)
+        trarma <- .Call(C_ARIMA_transPars, coef, arma, FALSE)
         # GNU's prediction lattice exactly — the state-space model assembles
         # over the final coefficients exactly as the ML branch arranges.
         mod <- makeARIMA(trarma[[1]], trarma[[2]], Delta, kappa)
         xx <- x
         if (ncxreg > 0) xx <- xx - as.numeric(xreg %*% coef[narma + 1:ncxreg])
         .Call(C_ARIMA_Like, xx, mod, 0L, TRUE)
-        val <- .arima_css(xx, arma, trarma[[1]], trarma[[2]], ncond)
-        sigma2 <- val[[1]]
+        val <- .Call(C_ARIMA_CSS, xx, arma, trarma[[1L]], trarma[[2L]], ncond, TRUE)
+        sigma2 <- val[[1L]]
         var <- matrix(0, 0, 0)
-        resid <- val[[2]]
+        resid <- val[[2L]]
         value <- 2 * n.used * res$value + n.used + n.used * log(2 * pi)
         aic <- NA
     } else {
@@ -409,7 +409,7 @@ arima <- function(x, order = c(0, 0, 0), seasonal = list(order = c(0, 0, 0), per
             armaCSSinit <- function(pp) {
                 par <- as.double(fixed)
                 par[mask] <- pp
-                trarma <- .arima_transpars(par, arma, FALSE)
+                trarma <- .Call(C_ARIMA_transPars, par, arma, FALSE)
                 xx <- x
                 if (ncxreg > 0) xx <- xx - as.numeric(xreg %*% par[narma + 1:ncxreg])
                 res <- .arima_css(xx, arma, trarma[[1]], trarma[[2]], ncond)
@@ -424,26 +424,23 @@ arima <- function(x, order = c(0, 0, 0), seasonal = list(order = c(0, 0, 0), per
             ncond <- 0
         }
         if (transform.pars) {
-            if (arma[1] > 0) init[1:arma[1]] <- .arima_invpartrans(init[1:arma[1]])
+            init <- .Call(C_ARIMA_Invtrans, init, arma)
+            ## enforce invertibility
             if (arma[2] > 0) {
                 ind <- arma[1] + 1:arma[2]
                 init[ind] <- .arima_ma_invert(init[ind])
-            }
-            if (arma[3] > 0) {
-                v0 <- arma[1] + arma[2]
-                init[(v0 + 1):(v0 + arma[3])] <- .arima_invpartrans(init[(v0 + 1):(v0 + arma[3])])
             }
             if (arma[4] > 0) {
                 ind <- sum(arma[1:3]) + 1:arma[4]
                 init[ind] <- .arima_ma_invert(init[ind])
             }
         }
-        trarma <- .arima_transpars(init, arma, transform.pars)
+        trarma <- .Call(C_ARIMA_transPars, init, arma, transform.pars)
         mod <- makeARIMA(trarma[[1]], trarma[[2]], Delta, kappa)
         armafn <- function(pp) {
             par <- coef
             par[mask] <- pp
-            trarma <- .arima_transpars(par, arma, transform.pars)
+            trarma <- .Call(C_ARIMA_transPars, par, arma, transform.pars)
             # upARIMA exactly — the covariance lattice recomputed through
             # getQ0 for the updated parameters
             phi <- trarma[[1]]
@@ -487,9 +484,9 @@ arima <- function(x, order = c(0, 0, 0), seasonal = list(order = c(0, 0, 0), per
             }
             # the coefficients revert to natural space exactly as GNU's
             # undoPars arranges — the forward partrans over the AR blocks
-            coef <- .arima_undopars(coef, arma)
+            coef <- .Call(C_ARIMA_undoPars, coef, arma)
         }
-        trarma <- .arima_transpars(coef, arma, FALSE)
+        trarma <- .Call(C_ARIMA_transPars, coef, arma, FALSE)
         mod <- makeARIMA(trarma[[1]], trarma[[2]], Delta, kappa)
         xx <- x
         if (ncxreg > 0) xx <- xx - as.numeric(xreg %*% coef[narma + 1:ncxreg])
