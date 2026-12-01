@@ -31888,11 +31888,12 @@ pub fn read_fwf_primitive(
         Some(RObject::Real(v)) => v.iter().map(|x| *x as i32).collect(),
         _ => return Err(EvalError::TypeError("widths must be numeric").into()),
     };
-    // Empty widths fail inside GNU's R-level implementation exactly as the
+    let column_count = widths.iter().filter(|w| **w >= 0).count();
+    // Zero retained columns fail inside GNU's R-level implementation exactly as the
     // rep_len call there reports — the error carries that frame's call, so
     // the parsed form of GNU's internal invocation installs ahead of the
     // raise exactly as the error_call attachment contract arranges.
-    if widths.is_empty() {
+    if column_count == 0 {
         if let Ok(exprs) = r_core::parser::parse_native_expressions("rep_len(sep, length(first) - 1L)", heap, interner)
             && let Some(call_expr) = exprs.first() {
                 heap.error_call = *call_expr;
@@ -31905,7 +31906,6 @@ pub fn read_fwf_primitive(
         .ok_or_else(|| RSignal::from(EvalError::Condition("cannot open file: No such file or directory (os error 2)".to_string())))?;
     let lines: Vec<&str> = content.lines().filter(|l| !l.is_empty()).collect();
     // Column extraction per line — negative widths skip, zero reads nothing.
-    let column_count = widths.iter().filter(|w| **w >= 0).count();
     let mut columns: Vec<Vec<String>> = vec![Vec::new(); column_count];
     let mut zero_width_flags: Vec<bool> = Vec::new();
     for w in widths.iter().filter(|w| **w >= 0) {
@@ -31966,23 +31966,8 @@ pub fn read_fwf_primitive(
             column_objects.push(heap.alloc(RObject::String(interned)));
         }
     }
-    // Assemble the data-frame shape: column list with names, row.names,
-    // and the class attribute exactly as data.frame() produces.
-    let result = heap.alloc(RObject::List(column_objects));
-    let names: Vec<_> = (0..column_count)
-        .map(|i| interner.intern_string(&format!("V{}", i + 1)))
-        .collect();
-    let names_obj = heap.alloc(RObject::String(names));
-    let with_names = copy_with_attrib(heap, interner, result, "names", names_obj).map_err(RSignal::from)?;
-    // Character row names exactly as data.frame()'s own construction —
-    // identical() against user-built frames compares the same shape.
-    let rownames: Vec<_> = (1..=lines.len())
-        .map(|i| interner.intern_string(&i.to_string()))
-        .collect();
-    let rownames_obj = heap.alloc(RObject::String(rownames));
-    let with_rows = copy_with_attrib(heap, interner, with_names, "row.names", rownames_obj).map_err(RSignal::from)?;
-    let class_obj = heap.alloc(RObject::String(vec![interner.intern_string("data.frame")]));
-    copy_with_attrib(heap, interner, with_rows, "class", class_obj).map_err(RSignal::from)
+    let names = (1..=column_count).map(|i| format!("V{i}")).collect();
+    build_data_frame(heap, interner, column_objects, names)
 }
 
 /// NA-aware string coercion for the transform family: logical and integer
@@ -39003,14 +38988,8 @@ fn gnu_wire_format(ascii: Option<bool>, xdr: bool) -> WireFormatChoice {
 
 use r_core::gnuser::WireFormat as WireFormatChoice;
 
-/// serialize(object, connection, ascii, xdr, version, refhook) — the
-/// private RBG1 entrypoint behind the public closure, which passes every
-/// argument positionally. Forcing order is the contract: connection
-/// first, then every option validated, then the object exactly once —
-/// invalid options or targets therefore fail before any byte is written
-/// and before the object expression runs. ASCII serialization and
-/// reference hooks are diagnosed as unsupported rather than silently
-/// ignored; xdr and versions 2/3 are binary compatibility hints only.
+/// Encode a GNU stream. Validate the destination and options before
+/// forcing the object, so a rejected call cannot write a partial frame.
 pub fn serialize_primitive(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
@@ -39028,7 +39007,7 @@ pub fn serialize_primitive(
     let connection = force_arg(heap, interner, con_expr, caller_env)?;
     let null_connection = connection == ValueId::NIL;
     if !null_connection {
-        if !is_connection(heap, connection) {
+        if !class_contains(heap, interner, connection, "connection") {
             return Err(EvalError::TypeError("'connection' must be a connection").into());
         }
         let writable = with_conn(heap, connection, |state| {
@@ -39107,7 +39086,7 @@ pub fn serialize_primitive(
     Ok(ValueId::NIL)
 }
 
-/// unserialize(connection, refhook) — the private RBG1 decode entrypoint.
+/// Decode one GNU serialization frame from raw bytes or a connection.
 /// A raw vector decodes its first frame; a live connection consumes
 /// exactly one frame from its cursor, advancing only after a successful
 /// decode — malformed input never partially drains the stream.
@@ -39139,13 +39118,10 @@ pub fn unserialize_primitive(
             .map(|(value, _consumed)| value)
             .ok_or(EvalError::TypeError("malformed serialization stream").into());
     }
-    if is_connection(heap, connection) {
-        return read_frame_from_connection(heap, interner, connection, caller_env);
+    if !class_contains(heap, interner, connection, "connection") {
+        return Err(EvalError::TypeError("'connection' must be a connection").into());
     }
-    if connection_index(heap, connection).is_some() {
-        return Err(EvalError::TypeError("invalid connection").into());
-    }
-    Err(EvalError::TypeError("'connection' must be a connection").into())
+    read_frame_from_connection(heap, interner, connection, caller_env)
 }
 
 /// rawConnectionValue(con) — snapshot the in-memory buffer of an open

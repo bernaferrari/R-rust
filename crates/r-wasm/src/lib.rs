@@ -546,12 +546,8 @@ mod tests {
         }
     }
 
-    /// rep_len/rep.int/read.fwf/compiler conformance oracle — the fixture
-    /// pins GNU behavior across a surface far beyond the wasm consumer
-    /// contract: read.fwf through file connections in browser mode,
-    /// formals/body identity of base internals, compiler::cmpfun,
-    /// sys.call/sys.nframe introspection. Tracked in the conformance
-    /// epics; un-ignore as the pure world reaches parity.
+    /// Exercise repetition, fixed-width file input and compiled calls
+    /// through the browser session against the pinned GNU output.
     #[test]
     fn rep_len_admission_contract_matches_gnu() {
         let mut session = WasmRSession::new().unwrap();
@@ -566,9 +562,7 @@ mod tests {
         session.close();
     }
 
-    /// Serialize/unserialize/rawConnection conformance — GNU's connection
-    /// semantics over the pure-world RBG1 format exactly as the contract
-    /// arranges: typed errors, deparsed calls, three round-trip forms.
+    /// Check connection diagnostics and raw, memory and file round trips.
     #[test]
     fn unserialize_connection_contract_matches_gnu() {
         let mut session = WasmRSession::new().unwrap();
