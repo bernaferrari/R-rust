@@ -3014,11 +3014,14 @@ fn call_primitive_cold(
             copy_with_attrib(heap, interner, result, "class", class_obj).map_err(RSignal::from)
         }
         APERM => {
-            // Generalized transpose exactly as GNU: output dimension i
-            // draws input dimension perm[i]; resize=FALSE computes the
-            // same element permutation but keeps the input dim vector.
-            let operands = eval_args(heap, interner, args, caller_env, 2)?;
-            let dims: Vec<usize> = match get_attrib(heap, interner, operands[0], "dim") {
+            // GNU's internal aperm contract exactly: the closure supplies
+            // (a, perm, resize) positionally. perm=NULL reverses the
+            // dimensions, numeric permutations coerce to integer, and
+            // character permutations match names(dimnames(a)).
+            let operands = eval_args(heap, interner, args, caller_env, 3)?;
+            let input = operands[0];
+            let dim_attr = get_attrib(heap, interner, input, "dim");
+            let dims: Vec<usize> = match dim_attr {
                 Some(d) => match heap.object(d) {
                     Some(RObject::Integer(v)) => v.iter().map(|x| *x as usize).collect(),
                     Some(RObject::Real(v)) => v.iter().map(|x| *x as usize).collect(),
@@ -3026,32 +3029,97 @@ fn call_primitive_cold(
                 },
                 None => Vec::new(),
             };
-            let perm: Vec<usize> = match heap.object(operands[1]) {
-                Some(RObject::Integer(v)) => v.iter().map(|x| *x as usize).collect(),
-                Some(RObject::Real(v)) => v.iter().map(|x| *x as usize).collect(),
-                _ => (1..=dims.len()).collect(),
-            };
-            let resize = {
-                let mut r = true;
-                let mut cursor = args;
-                for _ in 0..1000 {
-                    if cursor == ValueId::NIL {
-                        break;
-                    }
-                    let (car, tag, next) = match heap.object(cursor) {
-                        Some(RObject::Pairlist { car, tag, cdr, .. }) => (*car, *tag, *cdr),
-                        _ => break,
-                    };
-                    if let Some(RObject::Symbol { name, .. }) = heap.object(tag)
-                        && interner.symbol_name(*name) == "resize" {
-                            let v = eval(heap, interner, car, caller_env)?;
-                            r = logical_scalar(heap, v);
-                        }
-                    cursor = next;
+            let n = dims.len();
+            if n == 0 {
+                return Err(EvalError::Condition(
+                    "invalid first argument, must be an array".to_string(),
+                ).into());
+            }
+            let perm_value = operands[1];
+            let perm_len = vector_length(heap, perm_value).unwrap_or(0);
+            let mut perm: Vec<usize> = Vec::with_capacity(n);
+            if perm_len == 0 {
+                perm.extend((1..=n).rev());
+            } else {
+                if perm_len != n {
+                    return Err(EvalError::Condition(format!(
+                        "'perm' is of wrong length {} (!= {})",
+                        perm_len, n
+                    )).into());
                 }
-                r
+                if matches!(heap.object(perm_value), Some(RObject::String(_))) {
+                    let Some(dn) = get_attrib(heap, interner, input, "dimnames") else {
+                        return Err(EvalError::Condition(
+                            "'a' does not have named dimnames".to_string(),
+                        ).into());
+                    };
+                    let Some(dn_names) = get_attrib(heap, interner, dn, "names") else {
+                        return Err(EvalError::Condition(
+                            "'a' does not have named dimnames".to_string(),
+                        ).into());
+                    };
+                    let dim_names = string_vec(heap, interner, dn_names);
+                    if dim_names.len() < n {
+                        return Err(EvalError::Condition(
+                            "'a' does not have named dimnames".to_string(),
+                        ).into());
+                    }
+                    let wanted = string_vec(heap, interner, perm_value);
+                    for (i, name) in wanted.iter().take(n).enumerate() {
+                        match dim_names.iter().take(n).position(|d| d == name) {
+                            Some(pos) => perm.push(pos + 1),
+                            None => {
+                                return Err(EvalError::Condition(format!(
+                                    "'perm[{}]' does not match a dimension name",
+                                    i + 1
+                                )).into());
+                            }
+                        }
+                    }
+                } else {
+                    let raw: Vec<i32> = match heap.object(perm_value) {
+                        Some(RObject::Integer(v)) => v.clone(),
+                        Some(RObject::Logical(v)) => v.clone(),
+                        Some(RObject::Real(v)) => v
+                            .iter()
+                            .map(|x| if x.is_nan() { r_core::object::NA_INTEGER } else { *x as i32 })
+                            .collect(),
+                        _ => vec![r_core::object::NA_INTEGER; n],
+                    };
+                    for v in raw.iter().take(n) {
+                        if *v == r_core::object::NA_INTEGER || *v < 1 || *v as usize > n {
+                            return Err(EvalError::Condition("value out of range in 'perm'".to_string()).into());
+                        }
+                        perm.push(*v as usize);
+                    }
+                }
+            }
+            let mut seen = vec![0usize; n];
+            for p in &perm {
+                seen[*p - 1] += 1;
+            }
+            if seen.contains(&0) {
+                return Err(EvalError::Condition("invalid 'perm' argument".to_string()).into());
+            }
+            let resize = match heap.object(operands[2]) {
+                Some(RObject::Logical(v)) => match v.first() {
+                    Some(1) => true,
+                    Some(0) => false,
+                    _ => return Err(EvalError::Condition("'resize' must be TRUE or FALSE".to_string()).into()),
+                },
+                Some(RObject::Integer(v)) => match v.first() {
+                    Some(0) => false,
+                    Some(x) if *x != r_core::object::NA_INTEGER => true,
+                    _ => return Err(EvalError::Condition("'resize' must be TRUE or FALSE".to_string()).into()),
+                },
+                Some(RObject::Real(v)) => match v.first() {
+                    Some(x) if x.is_nan() => return Err(EvalError::Condition("'resize' must be TRUE or FALSE".to_string()).into()),
+                    Some(x) => *x != 0.0,
+                    _ => return Err(EvalError::Condition("'resize' must be TRUE or FALSE".to_string()).into()),
+                },
+                _ => return Err(EvalError::Condition("'resize' must be TRUE or FALSE".to_string()).into()),
             };
-            aperm_impl(heap, interner, operands[0], &dims, &perm, resize)
+            aperm_impl(heap, interner, input, &dims, &perm, resize)
         }
         ADDMARGINS => {
             // Sum margins appended exactly as GNU's default — one extra
@@ -35740,7 +35808,14 @@ pub fn dim_assign_primitive(
     if !dimnames_compat {
         result = copy_with_attrib(heap, interner, result, "dimnames", ValueId::NIL).map_err(RSignal::from)?;
     }
-    let dim_obj = heap.alloc(RObject::Integer(dims.iter().map(|d| *d as i32).collect()));
+    let mut dim_obj = heap.alloc(RObject::Integer(dims.iter().map(|d| *d as i32).collect()));
+    // GNU stores the dimension as a vector object rather than stripping
+    // its metadata: names(dim(x)) therefore survives dim<- and aperm can
+    // permute those names later. Coercion still rebuilds the integer
+    // payload, so carry the names attribute explicitly.
+    if let Some(dim_names) = get_attrib(heap, interner, value, "names") {
+        dim_obj = copy_with_attrib(heap, interner, dim_obj, "names", dim_names).map_err(RSignal::from)?;
+    }
     copy_with_attrib(heap, interner, result, "dim", dim_obj).map_err(RSignal::from)
 }
 
@@ -41341,11 +41416,56 @@ pub fn aperm_impl(
         Some(RObject::Logical(v)) => permute!(v, Logical),
         Some(RObject::String(v)) => permute!(v, String),
         Some(RObject::Complex(v)) => permute!(v, Complex),
+        Some(RObject::Raw(v)) => permute!(v, Raw),
+        Some(RObject::List(v)) => permute!(v, List),
         _ => return Err(EvalError::TypeError("aperm requires a vector").into()),
     };
-    let final_dims: Vec<usize> = if resize { out_dims } else { dims.to_vec() };
-    let dim_obj = heap.alloc(RObject::Integer(final_dims.iter().map(|d| *d as i32).collect()));
-    copy_with_attrib(heap, interner, result, "dim", dim_obj).map_err(RSignal::from)
+    if !resize {
+        // GNU attaches the original dimension object unchanged when
+        // resize=FALSE; dimnames and every other attribute stay behind.
+        if let Some(dim_id) = get_attrib(heap, interner, value, "dim") {
+            return copy_with_attrib(heap, interner, result, "dim", dim_id).map_err(RSignal::from);
+        }
+        return Ok(result);
+    }
+    let mut dim_obj = heap.alloc(RObject::Integer(out_dims.iter().map(|d| *d as i32).collect()));
+    // names(dim(a)) permute together with the dimensions exactly as GNU's
+    // dimsr names arrangement.
+    if let Some(old_dim) = get_attrib(heap, interner, value, "dim")
+        && let Some(old_names) = get_attrib(heap, interner, old_dim, "names")
+        && let Some(RObject::String(names)) = heap.object(old_names).cloned()
+    {
+        let permuted: Vec<_> = perm
+            .iter()
+            .map(|p| names.get(*p - 1).copied().unwrap_or_else(|| interner.intern_string("")))
+            .collect();
+        let names_obj = heap.alloc(RObject::String(permuted));
+        dim_obj = copy_with_attrib(heap, interner, dim_obj, "names", names_obj).map_err(RSignal::from)?;
+    }
+    let mut result = copy_with_attrib(heap, interner, result, "dim", dim_obj).map_err(RSignal::from)?;
+    // dimnames permute elementwise; names(dimnames(a)) permute in the
+    // same coordinate system exactly as GNU.
+    if let Some(old_dn) = get_attrib(heap, interner, value, "dimnames")
+        && let Some(RObject::List(items)) = heap.object(old_dn).cloned()
+    {
+        let permuted_items: Vec<ValueId> = perm
+            .iter()
+            .map(|p| items.get(*p - 1).copied().unwrap_or(ValueId::NIL))
+            .collect();
+        let mut dn_obj = heap.alloc(RObject::List(permuted_items));
+        if let Some(old_dn_names) = get_attrib(heap, interner, old_dn, "names")
+            && let Some(RObject::String(names)) = heap.object(old_dn_names).cloned()
+        {
+            let permuted: Vec<_> = perm
+                .iter()
+                .map(|p| names.get(*p - 1).copied().unwrap_or_else(|| interner.intern_string("")))
+                .collect();
+            let names_obj = heap.alloc(RObject::String(permuted));
+            dn_obj = copy_with_attrib(heap, interner, dn_obj, "names", names_obj).map_err(RSignal::from)?;
+        }
+        result = copy_with_attrib(heap, interner, result, "dimnames", dn_obj).map_err(RSignal::from)?;
+    }
+    Ok(result)
 }
 
 /// The asplit mechanics: result positions walk the margin subspace
