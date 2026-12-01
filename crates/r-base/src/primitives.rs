@@ -24179,12 +24179,17 @@ pub fn factor_primitive(
             Some(RObject::Real(v)) if !v.is_empty() && direct.len() < v.len() => v
                 .iter()
                 .map(|x| {
-                    if x.is_nan() {
+                    // GNU coerces through as.character exactly — the pinned
+                    // DBL_DIG rendering StringFromReal arranges, never the
+                    // shortest round-trip text. NA alone is the missing
+                    // sentinel; every other NaN payload is the genuine
+                    // "NaN" level text exactly as factor(c(NaN, 1))
+                    // arranges, Inf rendering capitalised exactly as
+                    // EncodeReal0.
+                    if x.to_bits() == r_core::object::NA_REAL_BITS {
                         "\0NA".to_string()
-                    } else if x.fract() == 0.0 && x.abs() < 1e15 {
-                        format!("{}", *x as i64)
                     } else {
-                        format!("{}", x)
+                        r_core::print::format_real_scalar_d(*x, 15)
                     }
                 })
                 .collect(),
@@ -24278,12 +24283,16 @@ pub fn factor_primitive(
                     Some(RObject::Real(vals)) => vals
                         .iter()
                         .map(|x| {
-                            if x.is_nan() {
+                            // Numeric exclusion matches through the same
+                            // as.character text lattice the level set
+                            // arranges — NA denoting the missing-value
+                            // sentinel while NaN excludes only the genuine
+                            // "NaN" level exactly as factor's
+                            // match(levels, exclude) arranges.
+                            if x.to_bits() == r_core::object::NA_REAL_BITS {
                                 "\0NA".to_string()
-                            } else if x.fract() == 0.0 && x.abs() < 1e15 {
-                                format!("{}", *x as i64)
                             } else {
-                                format!("{}", x)
+                                r_core::print::format_real_scalar_d(*x, 15)
                             }
                         })
                         .collect(),
@@ -24335,18 +24344,33 @@ pub fn factor_primitive(
                         raw.iter().map(|v| v.to_string()).collect()
                     }
                     Some(RObject::Real(values)) => {
+                        // GNU's derivation exactly — unique() then order()
+                        // then unique(as.character(...)): finite and
+                        // infinite values sort numerically, NaN trailing
+                        // them as a genuine level exactly as order()
+                        // arranges, and the character conversion
+                        // deduplicating textually so distinct doubles
+                        // sharing their 15-digit rendering (0.1+0.2
+                        // against 0.3) collapse into one level exactly as
+                        // unique(as.character(y)[ind]) arranges.
                         let mut raw: Vec<f64> = values.iter().copied().filter(|v| !v.is_nan()).collect();
                         raw.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
                         raw.dedup();
-                        raw.iter()
-                            .map(|v| {
-                                if v.fract() == 0.0 && v.abs() < 1e15 {
-                                    format!("{}", *v as i64)
-                                } else {
-                                    format!("{}", v)
-                                }
-                            })
-                            .collect()
+                        let nan_present = values
+                            .iter()
+                            .any(|v| v.is_nan() && v.to_bits() != r_core::object::NA_REAL_BITS);
+                        let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+                        let mut derived: Vec<String> = Vec::new();
+                        for value in raw {
+                            let text = r_core::print::format_real_scalar_d(value, 15);
+                            if seen.insert(text.clone()) {
+                                derived.push(text);
+                            }
+                        }
+                        if nan_present {
+                            derived.push("NaN".to_string());
+                        }
+                        derived
                     }
                     Some(RObject::Logical(values)) => {
                         let mut raw: Vec<i32> = values
