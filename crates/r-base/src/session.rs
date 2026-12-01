@@ -2091,6 +2091,66 @@ stopifnot(identical(sprintf("%.17e", sh$y[1:5]),
     }
 
     #[test]
+    fn stats_approx_native_oracle_regression() {
+        let mut session = Session::new();
+        let script = r#"
+ca <- get("C_Approx", asNamespace("stats"))
+ct <- get("C_ApproxTest", asNamespace("stats"))
+x <- c(0, .2, .7, 1.4, 2.1, 3.0, 4.3)
+y <- sin(x) + x^2 * .1
+v <- c(-1, 0, .1, .2, .5, .7, 2.0, 4.3, 5, NA)
+lin <- .Call(ca, x, y, v, 1L, -9, 8, 0, TRUE)
+stopifnot(identical(sprintf("%.17e", lin[1:8]),
+    c("-9.00000000000000000e+00", "0.00000000000000000e+00",
+      "1.01334665397530610e-01", "2.02669330795061220e-01",
+      "4.96998344660639191e-01", "6.93217687237691060e-01",
+      "1.28667227569738607e+00", "9.32834063250545076e-01")))
+stopifnot(is.na(lin[10]))
+con <- .Call(ca, x, y, v, 2L, -9, 8, .25, TRUE)
+stopifnot(identical(sprintf("%.17e", con[3:8]),
+    c("5.06673326987653050e-02", "2.02669330795061220e-01",
+      "3.25306419905718680e-01", "6.93217687237691060e-01",
+      "1.21213963915356349e+00", "9.32834063250545076e-01")))
+stopifnot(is.null(.Call(ct, x, y, 1L, 0, TRUE)))
+stopifnot(identical(conditionMessage(tryCatch(.Call(ct, x, y, 3L, 0, TRUE), error=function(e)e)),
+    "approx(): invalid interpolation method"))
+stopifnot(identical(conditionMessage(tryCatch(.Call(ct, x, y, 2L, 1.2, TRUE), error=function(e)e)),
+    "approx(): invalid f value"))
+stopifnot(identical(conditionMessage(tryCatch(.Call(ct, c(1, NA), c(1, 2), 1L, 0, FALSE), error=function(e)e)),
+    "approx(x,y, .., na.rm=FALSE): NA values in x are not allowed"))
+## Consuming public lattice: approx and approxfun share the registered kernel
+## exactly, including rule expansion, NA boundary defaults, constant f and ties.
+a2 <- approx(x, y, xout = v, rule = 2)
+stopifnot(identical(sprintf("%.17e", a2$y[1:4]),
+    c("0.00000000000000000e+00", "0.00000000000000000e+00",
+      "1.01334665397530610e-01", "2.02669330795061220e-01")))
+af <- approxfun(x, y, rule = 2)
+stopifnot(identical(af(v), a2$y))
+r21 <- approx(x, y, xout = v, rule = c(2, 1))
+stopifnot(r21$y[1] == 0, is.na(r21$y[9]))
+ac <- approx(x, y, xout = v, method = "constant", rule = 2, f = .25)
+stopifnot(identical(ac$y[2:8], con[2:8]))
+afc <- approxfun(x, y, method = "constant", rule = 2, f = .25)
+stopifnot(identical(afc(v), ac$y))
+xu <- c(3, 1, 2, 2, 4); yu <- c(30, 10, 20, 22, 40)
+at <- approx(xu, yu, xout = c(1, 1.5, 2, 3, 4), ties = mean)
+stopifnot(identical(sprintf("%.17e", at$y),
+    c("1.00000000000000000e+01", "1.55000000000000000e+01",
+      "2.10000000000000000e+01", "3.00000000000000000e+01",
+      "4.00000000000000000e+01")))
+ad <- approx(x, y, n = 7, rule = 2)
+stopifnot(identical(sprintf("%.17e", ad$y),
+    c("0.00000000000000000e+00", "7.04842259684137940e-01",
+      "1.18729542697228929e+00", "1.28959329117170673e+00",
+      "1.08009620933231276e+00", "9.92530161030043212e-01",
+      "9.32834063250545076e-01")))
+"#;
+        session
+            .eval_script(script)
+            .expect("stats approx native oracle regression");
+    }
+
+    #[test]
     fn stats_fft_filter_native_oracle_regression() {
         let mut session = Session::new();
         let script = r#"

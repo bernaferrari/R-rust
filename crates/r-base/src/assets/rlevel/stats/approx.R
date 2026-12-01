@@ -1,45 +1,80 @@
-# GNU's approxfun exactly — the linear interpolation closure over the
-# knots, constant extrapolation arrangement via the end values.
-approxfun <- function(x, y = NULL, method = "linear", yleft = NULL, yright = NULL, rule = 1) {
-    if (is.null(y)) {
-        y <- x$y
-        x <- x$x
+# GNU's approx/approxfun exactly — regularized knots, rule/yleft/yright
+# lattice, registered ApproxTest validation once, and the registered vector
+# interpolation kernel for both direct and closure evaluation.
+approx <- function(x, y = NULL, xout, method = "linear", n = 50,
+                   yleft, yright, rule = 1, f = 0, ties = mean, na.rm = TRUE)
+{
+    method <- pmatch(method, c("linear", "constant"))
+    if (is.na(method)) stop("invalid interpolation method")
+    stopifnot(is.numeric(rule), (lenR <- length(rule)) >= 1L, lenR <= 2L)
+    if(lenR == 1) rule <- rule[c(1,1)]
+    r <- regularize.values(x, y, ties, missing(ties), na.rm=na.rm)
+    y <- r$y
+    x <- r$x
+    noNA <- na.rm || !r$keptNA
+    nx <- if(noNA)
+              length(x)
+          else
+              sum(r$notNA)
+    if (is.na(nx)) stop("invalid length(x)")
+    if (nx <= 1) {
+        if(method == 1)
+            stop("need at least two non-NA values to interpolate")
+        if(nx == 0) stop("zero non-NA points")
     }
-    force(x)
-    force(y)
-    n <- length(x)
-    if (is.null(yleft)) yleft <- if (rule == 1) y[1] else NA_real_
-    if (is.null(yright)) yright <- if (rule == 1) y[n] else NA_real_
-    function(v) {
-        out <- numeric(length(v))
-        for (i in seq_along(v)) {
-            vi <- v[i]
-            if (vi < x[1]) {
-                out[i] <- if (rule == 2) y[1] else yleft
-            } else if (vi > x[n]) {
-                out[i] <- if (rule == 2) y[n] else yright
-            } else {
-                j <- max(which(x <= vi))
-                if (j >= n) {
-                    out[i] <- y[n]
-                } else if (x[j] == vi) {
-                    out[i] <- y[j]
-                } else {
-                    t <- (vi - x[j]) / (x[j + 1] - x[j])
-                    out[i] <- y[j] + t * (y[j + 1] - y[j])
-                }
+
+    if (missing(yleft))
+        yleft <- if (rule[1L] == 1) NA else y[1L]
+    if (missing(yright))
+        yright <- if (rule[2L] == 1) NA else y[length(y)]
+    stopifnot(length(yleft) == 1L, length(yright) == 1L, length(f) == 1L)
+    if (missing(xout)) {
+        if (n <= 0) stop("'approx' requires n >= 1")
+        xout <-
+            if(noNA)
+                seq.int(x[1L], x[nx], length.out = n)
+            else {
+                xout <- x[r$notNA]
+                seq.int(xout[1L], xout[length(xout)], length.out = n)
             }
-        }
-        out
     }
+    x <- as.double(x); y <- as.double(y)
+    .Call(C_ApproxTest, x, y, method, f, na.rm)
+    yout <- .Call(C_Approx, x, y, xout, method, yleft, yright, f, na.rm)
+    list(x = xout, y = yout)
 }
-# GNU's approx exactly — the interpolation evaluated at xout points.
-approx <- function(x, y = NULL, xout, method = "linear", n = 50, rule = 1) {
-    if (is.null(y)) {
-        y <- x$y
-        x <- x$x
+
+approxfun <- function(x, y = NULL, method = "linear",
+                   yleft, yright, rule = 1, f = 0, ties = mean, na.rm = TRUE)
+{
+    method <- pmatch(method, c("linear", "constant"))
+    if (is.na(method)) stop("invalid interpolation method")
+    stopifnot(is.numeric(rule), (lenR <- length(rule)) >= 1L, lenR <= 2L)
+    if(lenR == 1) rule <- rule[c(1,1)]
+    x <- regularize.values(x, y, ties, missing(ties), na.rm=na.rm)
+    nx <- if(na.rm || !x$keptNA)
+              length(x$x)
+          else
+              sum(x$notNA)
+    if (is.na(nx)) stop("invalid length(x)")
+    if (nx <= 1) {
+        if(method == 1)
+            stop("need at least two non-NA values to interpolate")
+        if(nx == 0) stop("zero non-NA points")
     }
-    if (missing(xout)) xout <- seq(min(x), max(x), length.out = n)
-    f <- approxfun(x, y, method = method, rule = rule)
-    list(x = xout, y = f(xout))
+    y <- x$y
+    if (missing(yleft))
+        yleft <- if (rule[1L] == 1) NA else y[1L]
+    if (missing(yright))
+        yright <- if (rule[2L] == 1) NA else y[length(y)]
+    stopifnot(length(yleft) == 1L, length(yright) == 1L, length(f) == 1L)
+    rm(rule, ties, lenR, nx)
+
+    x <- as.double(x$x); y <- as.double(y)
+    .Call(C_ApproxTest, x, y, method, f, na.rm)
+
+    function(v) .approxfun(x, y, v, method, yleft, yright, f, na.rm)
 }
+
+.approxfun <- function(x, y, v, method, yleft, yright, f, na.rm=TRUE)
+    .Call(C_Approx, x, y, v, method, yleft, yright, f, na.rm)

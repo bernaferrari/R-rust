@@ -8495,6 +8495,8 @@ fn call_primitive_cold(
                     ("stats", "SplineCoef") if values.len() == 3 => spline_coef_native_adapter(heap, interner, &values),
                     ("stats", "SplineEval") if values.len() == 2 => spline_eval_native_adapter(heap, interner, &values),
                     ("stats", "monoFC_m") if values.len() == 2 => mono_fc_native_adapter(heap, interner, &values),
+                    ("stats", "ApproxTest") if values.len() == 5 => approx_test_native_adapter(heap, interner, &values),
+                    ("stats", "Approx") if values.len() == 8 => approx_native_adapter(heap, interner, &values),
                     ("stats", "cfilter") if values.len() == 4 => cfilter_native_adapter(heap, interner, &values),
                     ("stats", "rfilter") if values.len() == 3 => rfilter_native_adapter(heap, interner, &values),
                     ("stats", "Cdqrls") => cdqrls_native_adapter(heap, interner, &values),
@@ -10889,6 +10891,137 @@ fn spline_coef_native_adapter(heap: &mut Heap, interner: &mut SymbolInterner, va
             ("d", d_obj),
         ],
     )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn approx1_gnu(v: f64, x: &[f64], y: &[f64], method: i32, ylow: f64, yhigh: f64, f1: f64, f2: f64) -> f64 {
+    if x.is_empty() {
+        return f64::NAN;
+    }
+    let mut i = 0usize;
+    let mut j = x.len() - 1;
+    if v < x[i] {
+        return ylow;
+    }
+    if v > x[j] {
+        return yhigh;
+    }
+    while i + 1 < j {
+        let ij = (i + j) / 2;
+        if v < x[ij] {
+            j = ij;
+        } else {
+            i = ij;
+        }
+    }
+    if v == x[j] {
+        return y[j];
+    }
+    if v == x[i] {
+        return y[i];
+    }
+    if method == 1 {
+        // GNU's hardware arithmetic propagates the NA_real payload through
+        // the interpolation lattice. Rust/LLVM is free to canonicalize NaNs
+        // in fused arithmetic, so retain the payload explicitly when either
+        // endpoint carries GNU's NA rather than an ordinary NaN.
+        if y[i].to_bits() == r_core::object::NA_REAL_BITS
+            || y[j].to_bits() == r_core::object::NA_REAL_BITS
+        {
+            return f64::from_bits(r_core::object::NA_REAL_BITS);
+        }
+        let ratio = (v - x[i]) / (x[j] - x[i]);
+        (y[j] - y[i]).mul_add(ratio, y[i])
+    } else {
+        let left_na = f1 != 0.0 && y[i].to_bits() == r_core::object::NA_REAL_BITS;
+        let right_na = f2 != 0.0 && y[j].to_bits() == r_core::object::NA_REAL_BITS;
+        if left_na || right_na {
+            return f64::from_bits(r_core::object::NA_REAL_BITS);
+        }
+        (if f1 != 0.0 { y[i] * f1 } else { 0.0 })
+            + (if f2 != 0.0 { y[j] * f2 } else { 0.0 })
+    }
+}
+
+fn approx_test_gnu(x: &[f64], y: &[f64], method: i32, f: f64, na_rm: bool) -> Result<(), RSignal> {
+    match method {
+        1 => {}
+        2 => {
+            if !f.is_finite() || !(0.0..=1.0).contains(&f) {
+                return Err(EvalError::TypeError("approx(): invalid f value").into());
+            }
+        }
+        _ => return Err(EvalError::TypeError("approx(): invalid interpolation method").into()),
+    }
+    if na_rm {
+        for i in 0..x.len().min(y.len()) {
+            if x[i].is_nan() || y[i].is_nan() {
+                return Err(EvalError::TypeError("approx(): attempted to interpolate NA values").into());
+            }
+        }
+    } else {
+        for &xv in x {
+            if xv.is_nan() {
+                return Err(EvalError::TypeError("approx(x,y, .., na.rm=FALSE): NA values in x are not allowed").into());
+            }
+        }
+    }
+    Ok(())
+}
+
+fn scalar_real_coerce(heap: &Heap, value: ValueId) -> f64 {
+    match heap.object(value) {
+        Some(RObject::Real(values)) => values.first().copied().unwrap_or(f64::NAN),
+        Some(RObject::Integer(values)) | Some(RObject::Logical(values)) => values
+            .first()
+            .map(|&v| {
+                if v == r_core::object::NA_INTEGER {
+                    f64::from_bits(r_core::object::NA_REAL_BITS)
+                } else {
+                    v as f64
+                }
+            })
+            .unwrap_or(f64::NAN),
+        _ => f64::NAN,
+    }
+}
+
+fn approx_test_native_adapter(heap: &mut Heap, _interner: &mut SymbolInterner, values: &[ValueId]) -> EvalResult {
+    if values.len() != 5 {
+        return Err(EvalError::TypeError("ApproxTest expects 5 arguments").into());
+    }
+    let x = strict_real_vector(heap, values[0]).ok_or_else(invalid_state_argument)?;
+    let y = strict_real_vector(heap, values[1]).ok_or_else(invalid_state_argument)?;
+    let method = first_as_integer(heap, values[2]);
+    let f = scalar_real_coerce(heap, values[3]);
+    let na_rm = first_as_logical(heap, values[4]).is_some_and(|v| v != 0);
+    approx_test_gnu(&x, &y, method, f, na_rm)?;
+    Ok(ValueId::NIL)
+}
+
+fn approx_native_adapter(heap: &mut Heap, _interner: &mut SymbolInterner, values: &[ValueId]) -> EvalResult {
+    if values.len() != 8 {
+        return Err(EvalError::TypeError("Approx expects 8 arguments").into());
+    }
+    let x = strict_real_vector(heap, values[0]).ok_or_else(invalid_state_argument)?;
+    let y = strict_real_vector(heap, values[1]).ok_or_else(invalid_state_argument)?;
+    let xout = reals_of_value(heap, values[2]).map_err(RSignal::from)?;
+    let method = first_as_integer(heap, values[3]);
+    let yleft = scalar_real_coerce(heap, values[4]);
+    let yright = scalar_real_coerce(heap, values[5]);
+    let f = scalar_real_coerce(heap, values[6]);
+    let na_rm = first_as_logical(heap, values[7]).is_some_and(|v| v != 0);
+    let _ = na_rm;
+    let f2 = f;
+    let f1 = 1.0 - f;
+    let out: Vec<f64> = xout.iter().map(|&v| {
+        if v.is_nan() {
+            v
+        } else {
+            approx1_gnu(v, &x, &y, method, yleft, yright, f1, f2)
+        }
+    }).collect();
+    Ok(heap.alloc(RObject::Real(out)))
 }
 
 fn mono_fc_native_adapter(heap: &mut Heap, _interner: &mut SymbolInterner, values: &[ValueId]) -> EvalResult {
