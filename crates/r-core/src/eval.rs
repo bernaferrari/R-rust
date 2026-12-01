@@ -1296,9 +1296,45 @@ fn finish_closure_activation(
             handler_roots.protect(*handler);
         }
         protect_eval_result_payload(&handler_roots, &result);
+
+        // GNU's endcontext snapshots R_Visible across the handler chain and
+        // restores it afterwards: the handlers evaluate for side effects
+        // only, so the visibility the closure result carries is the body's
+        // own — an invisible() or cat() inside a handler must never leak
+        // into it. The one exception exactly as GNU's jump machinery: a
+        // return() raised inside a handler replaces the outcome outright —
+        // even an in-flight error — and then the result carries the
+        // visibility the jump itself carried, saved at the moment the
+        // return fired and preserved across the remaining handlers.
+        let body_visible = heap.visible;
+        let mut outcome = result;
+        // Visibility captured at the in-flight handler return — Some only
+        // while the winning outcome is a handler-raised return, reset the
+        // moment any later non-return signal supersedes it.
+        let mut handler_return_visible: Option<bool> = None;
         for handler in handlers {
-            let _ = eval(heap, interner, handler, frame);
+            if let Err(signal) = eval(heap, interner, handler, frame) {
+                // Any signal a handler raises supersedes the in-flight
+                // outcome exactly as GNU's retargeting jumps: a later
+                // return masks a body error, a later error masks an
+                // earlier return, and the remaining handlers still run to
+                // completion before the final outcome unwinds — endcontext
+                // re-entering around each intermediate jump. The new
+                // payload joins the rooted set before the next handler can
+                // trigger a collection.
+                handler_return_visible = match &signal {
+                    RSignal::Return(_) => Some(heap.visible),
+                    _ => None,
+                };
+                outcome = Err(signal);
+                protect_eval_result_payload(&handler_roots, &outcome);
+            }
         }
+        heap.visible = handler_return_visible.unwrap_or(body_visible);
+        return match outcome {
+            Err(RSignal::Return(value)) => Ok(value),
+            other => other,
+        };
     }
     match result {
         Err(RSignal::Return(value)) => Ok(value),
