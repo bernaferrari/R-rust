@@ -1,7 +1,7 @@
 //! GNU's stl seasonal-trend decomposition transliterated statement-for-
 //! statement from src/library/stats/src/stl.c — the exact loop order and
-//! weight discipline of the loess core preserved throughout. The psort
-//! partial sort collapses to a full sort: the median is path-independent.
+//! weight discipline of the loess core preserved throughout, including the
+//! historical partial-sort selection behavior used by the robust weights.
 
 // The transliteration keeps the C loop shapes deliberately: index loops
 // mirror the original for-loops including their boundary arithmetic, and
@@ -62,24 +62,24 @@ fn stlest(
     if h > 0.0 && ideg > 0 {
         let mut am = 0.0;
         for j in (nleft - 1)..nright {
-            am += w[j] * (j + 1) as f64;
+            am = w[j].mul_add((j + 1) as f64, am);
         }
         let mut b = xs - am;
         let mut c = 0.0;
         for j in (nleft - 1)..nright {
             let d = (j + 1) as f64 - am;
-            c += w[j] * (d * d);
+            c = w[j].mul_add(d * d, c);
         }
         if c.sqrt() > range * 0.001 {
             b /= c;
             for j in (nleft - 1)..nright {
-                w[j] *= b * ((j + 1) as f64 - am) + 1.0;
+                w[j] *= b.mul_add((j + 1) as f64 - am, 1.0);
             }
         }
     }
     let mut ys = 0.0;
     for j in (nleft - 1)..nright {
-        ys += w[j] * y[j];
+        ys = w[j].mul_add(y[j], ys);
     }
     Some(ys)
 }
@@ -160,7 +160,7 @@ fn stless(
             let delta = (ys[i + newnj] - ys[i]) / newnj as f64;
             let mut j = i + 1;
             while j <= i + newnj - 1 {
-                ys[j] = ys[i] + delta * (j - i) as f64;
+                ys[j] = delta.mul_add((j - i) as f64, ys[i]);
                 j += 1;
             }
             i += newnj;
@@ -176,7 +176,7 @@ fn stless(
                 let delta = (ys[n - 1] - ys[k]) / (n - 1 - k) as f64;
                 let mut j = k + 1;
                 while j < n - 1 {
-                    ys[j] = ys[k] + delta * (j - k) as f64;
+                    ys[j] = delta.mul_add((j - k) as f64, ys[k]);
                     j += 1;
                 }
             }
@@ -328,17 +328,199 @@ fn stlstp(
     }
 }
 
-/// stlrwt — the biweight robustness computation. GNU's psort collapses
-/// to a full sort: the median is path-independent.
+/// GNU's partial-sort selection exactly as the Fortran-derived control
+/// flow arranges it. This is deliberately not a mathematically correct
+/// full sort or quickselect: the historical routine's stack and insertion
+/// discipline determine which values occupy the requested order positions,
+/// and STL's robust weights depend on that exact behavior.
+fn psort_mid(values: &[f64], n: usize, mid: &[i32]) -> Vec<f64> {
+    if n < 2 || mid.is_empty() {
+        return Vec::new();
+    }
+    // The original uses Fortran indexing after pointer adjustment. Keep a
+    // dummy zeroth element so every index below is the same integer index
+    // as the C/Fortran control flow.
+    let mut a = vec![f64::NEG_INFINITY; n + 2];
+    a[1..=n].copy_from_slice(&values[..n]);
+    let ni = mid.len();
+    let mut ind = vec![0i32; ni + 1];
+    ind[1..=ni].copy_from_slice(mid);
+
+    let mut il = [0i32; 16];
+    let mut iu = [0i32; 16];
+    let mut indl = [0i32; 16];
+    let mut indu = [0i32; 16];
+    let mut jl = 1i32;
+    let mut ju = ni as i32;
+    let mut i = 1i32;
+    let mut j = n as i32;
+    let mut m = 0i32;
+    indl[0] = 1;
+    indu[0] = ni as i32;
+
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum State {
+        Outer,
+        Pop,
+        Check,
+        Partition,
+        Insertion,
+    }
+    let mut state = State::Outer;
+    loop {
+        match state {
+            State::Outer => {
+                if i < j {
+                    state = State::Partition;
+                } else {
+                    state = State::Pop;
+                }
+            }
+            State::Pop => {
+                loop {
+                    m -= 1;
+                    if m < 0 {
+                        return mid.iter().map(|index| a[*index as usize]).collect();
+                    }
+                    let mi = m as usize;
+                    i = il[mi];
+                    j = iu[mi];
+                    jl = indl[mi];
+                    ju = indu[mi];
+                    if jl <= ju {
+                        break;
+                    }
+                }
+                state = State::Check;
+            }
+            State::Check => {
+                if j - i > 10 {
+                    state = State::Partition;
+                } else {
+                    state = State::Insertion;
+                }
+            }
+            State::Partition => {
+                let mut k = i;
+                let mut l = j;
+                let ij = (i + j) / 2;
+                let ij_us = ij as usize;
+                let mut t = a[ij_us];
+                let ii = i as usize;
+                let jj = j as usize;
+                if a[ii] > t {
+                    a[ij_us] = a[ii];
+                    a[ii] = t;
+                    t = a[ij_us];
+                }
+                if a[jj] < t {
+                    a[ij_us] = a[jj];
+                    a[jj] = t;
+                    t = a[ij_us];
+                    if a[ii] > t {
+                        a[ij_us] = a[ii];
+                        a[ii] = t;
+                        t = a[ij_us];
+                    }
+                }
+                loop {
+                    l -= 1;
+                    if a[l as usize] <= t {
+                        let tt = a[l as usize];
+                        loop {
+                            k += 1;
+                            if a[k as usize].partial_cmp(&t) != Some(std::cmp::Ordering::Less) {
+                                break;
+                            }
+                        }
+                        if k > l {
+                            break;
+                        }
+                        a[l as usize] = a[k as usize];
+                        a[k as usize] = tt;
+                    }
+                }
+
+                let mi = m as usize;
+                indl[mi] = jl;
+                indu[mi] = ju;
+                let p1 = m as usize;
+                m += 1;
+                let mut goto_pop = false;
+                if l - i <= j - k {
+                    il[p1] = k;
+                    iu[p1] = j;
+                    j = l;
+                    loop {
+                        if jl > ju {
+                            goto_pop = true;
+                            break;
+                        }
+                        if ind[ju as usize] > j {
+                            ju -= 1;
+                        } else {
+                            break;
+                        }
+                    }
+                    indl[p1] = ju + 1;
+                } else {
+                    il[p1] = i;
+                    iu[p1] = l;
+                    i = k;
+                    loop {
+                        if jl > ju {
+                            goto_pop = true;
+                            break;
+                        }
+                        if ind[jl as usize] < i {
+                            jl += 1;
+                        } else {
+                            break;
+                        }
+                    }
+                    indu[p1] = jl - 1;
+                }
+                state = if goto_pop { State::Pop } else { State::Check };
+            }
+            State::Insertion => {
+                if i != 1 {
+                    i -= 1;
+                    loop {
+                        i += 1;
+                        if i == j {
+                            state = State::Pop;
+                            break;
+                        }
+                        let t = a[(i + 1) as usize];
+                        if a[i as usize] > t {
+                            let mut k = i;
+                            loop {
+                                a[(k + 1) as usize] = a[k as usize];
+                                k -= 1;
+                                if t >= a[k as usize] {
+                                    break;
+                                }
+                            }
+                            a[(k + 1) as usize] = t;
+                        }
+                    }
+                } else {
+                    state = State::Outer;
+                }
+            }
+        }
+    }
+}
+
+/// stlrwt — the biweight robustness computation exactly as GNU arranges it.
 fn stlrwt(y: &[f64], n: usize, fit: &[f64], rw: &mut [f64]) {
     for i in 0..n {
         rw[i] = (y[i] - fit[i]).abs();
     }
-    let mut sorted = rw[..n].to_vec();
-    sorted.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
     let mid0 = n / 2 + 1;
     let mid1 = n - mid0 + 1;
-    let cmad = (sorted[mid0 - 1] + sorted[mid1 - 1]) * 3.0;
+    let selected = psort_mid(rw, n, &[mid0 as i32, mid1 as i32]);
+    let cmad = (selected[0] + selected[1]) * 3.0;
     let c9 = cmad * 0.999;
     let c1 = cmad * 0.001;
     for i in 0..n {
@@ -347,7 +529,9 @@ fn stlrwt(y: &[f64], n: usize, fit: &[f64], rw: &mut [f64]) {
             rw[i] = 1.0;
         } else if r <= c9 {
             let d2 = r / cmad;
-            let id2 = 1.0 - d2 * d2;
+            // AArch64 clang contracts GNU's `1. - d2 * d2` into a fused
+            // negative multiply-subtract; keep the single-rounded lattice.
+            let id2 = (-d2).mul_add(d2, 1.0);
             rw[i] = id2 * id2;
         } else {
             rw[i] = 0.0;

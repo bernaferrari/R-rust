@@ -24472,6 +24472,70 @@ fn value_pairlist(heap: &mut Heap, values: &[ValueId]) -> ValueId {
     out
 }
 
+
+fn raw_args_tagged(heap: &Heap, mut args: ValueId) -> Vec<(ValueId, ValueId)> {
+    let mut out = Vec::new();
+    for _ in 0..100_000 {
+        match heap.object(args) {
+            Some(RObject::Pairlist { car, cdr, tag }) => {
+                out.push((*car, *tag));
+                if *cdr == ValueId::NIL {
+                    break;
+                }
+                args = *cdr;
+            }
+            _ => break,
+        }
+    }
+    out
+}
+
+fn pairlist_tag_text(heap: &Heap, interner: &SymbolInterner, tag: ValueId) -> String {
+    match heap.object(tag) {
+        Some(RObject::Symbol { name, .. }) => interner.symbol_name(*name).to_string(),
+        Some(RObject::String(values)) => values.first().map(|v| interner.string_text(*v).to_string()).unwrap_or_default(),
+        _ => String::new(),
+    }
+}
+
+fn stl_fortran_native_adapter(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    tagged: &[(ValueId, ValueId)],
+    values: &[ValueId],
+) -> EvalResult {
+    if values.len() != 17 {
+        return Err(EvalError::TypeError("stl expects 17 arguments").into());
+    }
+    let x = strict_real_vector(heap, values[0]).ok_or_else(invalid_state_argument)?;
+    let scalar = |index: usize| first_as_integer(heap, values[index]);
+    let np = scalar(2).max(0) as usize;
+    let ns = scalar(3).max(0) as usize;
+    let nt = scalar(4).max(0) as usize;
+    let nl = scalar(5).max(0) as usize;
+    let isdeg = scalar(6);
+    let itdeg = scalar(7);
+    let ildeg = scalar(8);
+    let nsjump = scalar(9).max(0) as usize;
+    let ntjump = scalar(10).max(0) as usize;
+    let nljump = scalar(11).max(0) as usize;
+    let ni = scalar(12).max(0) as usize;
+    let no = scalar(13).max(0) as usize;
+    let (weights, seasonal, trend) = crate::stl::stl(
+        &x, np, ns, nt, nl, isdeg, itdeg, ildeg, nsjump, ntjump, nljump, ni, no,
+    );
+    let mut result: Vec<ValueId> = values.to_vec();
+    result[14] = heap.alloc(RObject::Real(weights));
+    result[15] = heap.alloc(RObject::Real(seasonal));
+    result[16] = heap.alloc(RObject::Real(trend));
+    let names: Vec<_> = tagged.iter().map(|(_, tag)| interner.intern_string(&pairlist_tag_text(heap, interner, *tag))).collect();
+    let list = heap.alloc(RObject::List(result));
+    let names_id = heap.alloc(RObject::String(names));
+    let list = copy_with_attrib(heap, interner, list, "names", names_id).map_err(RSignal::from)?;
+    heap.visible = false;
+    Ok(list)
+}
+
 pub fn foreign_interface_stub(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
@@ -24528,6 +24592,24 @@ pub fn foreign_interface_stub(
                 }
                 _ => Err(EvalError::TypeError("registered native routine is not wired").into()),
             };
+        }
+    }
+    if primitive == DOT_FORTRAN {
+        let raw_tagged = raw_args_tagged(heap, args);
+        if !raw_tagged.is_empty() {
+            let first_value = eval(heap, interner, raw_tagged[0].0, caller_env)?;
+            let first = force_if_promise(heap, interner, first_value)?;
+            if let Some(registration) = native_registration_of(heap, first)
+                && registration.package == "stats"
+                && registration.symbol == "stl"
+            {
+                let mut values = Vec::new();
+                for (expr, _) in &raw_tagged[1..] {
+                    let value = eval(heap, interner, *expr, caller_env)?;
+                    values.push(force_if_promise(heap, interner, value)?);
+                }
+                return stl_fortran_native_adapter(heap, interner, &raw_tagged[1..], &values);
+            }
         }
     }
     let operands = eval_args_up_to(heap, interner, args, caller_env, 1)?;
