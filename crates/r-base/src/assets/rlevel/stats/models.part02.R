@@ -11,6 +11,11 @@ model.frame.default <- function(formula, data = NULL, subset = NULL, na.action =
         }
     }
     d <- as.data.frame(out)
+    # GNU applies the na.action to the assembled frame before terms are
+    # attached. aggregate.formula relies on this for na.omit: rows with an
+    # NA response disappear before the grouping aggregation rather than
+    # contaminating their group sum.
+    if (!missing(na.action) && !is.null(na.action)) d <- na.action(d)
     attr(d, "terms") <- terms(formula)
     d
 }

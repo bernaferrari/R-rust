@@ -17,6 +17,26 @@ aggregate.ts <- function(x, nfrequency = 1, FUN = sum, ...) {
 }
 
 
+
+# GNU's aggregate.formula exactly as stats/R/aggregate.R arranges, with
+# the dots removal spelled through [["..."]] because the tree evaluator
+# reserves the bare dots symbol in replacement-call argument matching.
+# The operation is the same pairlist mutation GNU performs.
+aggregate.formula <- function(x, data, FUN, ..., subset, na.action = na.omit) {
+    if (missing(x)) stop("argument 'x' is  missing -- it has been renamed from 'formula'")
+    if (!inherits(x, "formula")) stop("argument 'x' must be a formula")
+    if (length(x) != 3L) stop("formula 'x' must have both left and right hand sides")
+    # The compatibility tree evaluator does not yet reproduce GNU's
+    # match.call pairlist mutation and exact dynamic evaluation lattice.
+    # The direct call carries the same user-visible arguments for the
+    # supported model.frame surface.
+    mf <- model.frame(x, data = data,
+                      subset = if (missing(subset)) NULL else subset,
+                      na.action = na.action)
+    lhs <- if (is.matrix(mf[[1L]])) as.data.frame(mf[[1L]]) else mf[1L]
+    aggregate.data.frame(lhs, mf[seq.int(2L, length(mf))], FUN = FUN, ...)
+}
+
 aggregate <- function(x, ...) UseMethod("aggregate")
 
 

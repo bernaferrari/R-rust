@@ -95,6 +95,10 @@ read.table <- function(file, header = FALSE, sep = "", dec = ".", na.strings = "
     if (is.null(col_names)) col_names <- paste0("V", seq_len(ncols))
     df <- as.data.frame(columns, col.names = col_names, stringsAsFactors = stringsAsFactors)
     names(df) <- col_names
+    # GNU data frames carry automatic row names in compact c(NA, -n)
+    # form. Round-tripping through write.csv/read.csv preserves object
+    # identity only if the reader uses that canonical representation too.
+    row.names(df) <- NULL
     df
 }
 
