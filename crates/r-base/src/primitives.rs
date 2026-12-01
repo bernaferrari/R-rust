@@ -616,6 +616,39 @@ pub fn call_primitive_inner(
 }
 
 #[inline(never)]
+fn package_dependencies_scan_result(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    value: ValueId,
+) -> EvalResult {
+    if !matches!(heap.object(value), Some(RObject::String(_))) {
+        return Err(EvalError::TypeError("non-character argument").into());
+    }
+    let mut out = Vec::new();
+    if let Some(RObject::String(vals)) = heap.object(value) {
+        let vals = vals.clone();
+        for v in vals {
+            let text = interner.string_text(v).to_string();
+            if text == "\0NA" {
+                continue;
+            }
+            for piece in text.split(',') {
+                let trimmed = piece.trim();
+                // Versions drop exactly as the scan arrangement — everything
+                // from the opening parenthesis recedes.
+                let name = match trimmed.find('(') {
+                    Some(pos) => trimmed[..pos].trim(),
+                    None => trimmed,
+                };
+                if !name.is_empty() && name != "R" {
+                    out.push(interner.intern_string(name));
+                }
+            }
+        }
+    }
+    Ok(heap.alloc(RObject::String(out)))
+}
+
 fn call_primitive_cold(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
@@ -8408,32 +8441,7 @@ fn call_primitive_cold(
         C_PKG_DEP_SCAN => {
             let operands = eval_args(heap, interner, args, caller_env, 1)?;
             let x = force_if_promise(heap, interner, operands[0])?;
-            if !matches!(heap.object(x), Some(RObject::String(_))) {
-                return Err(EvalError::TypeError("non-character argument").into());
-            }
-            let mut out = Vec::new();
-            if let Some(RObject::String(vals)) = heap.object(x) {
-                let vals = vals.clone();
-                for v in vals {
-                    let text = interner.string_text(v).to_string();
-                    if text == "\0NA" {
-                        continue;
-                    }
-                    for piece in text.split(',') {
-                        let trimmed = piece.trim();
-                        // Versions drop exactly as the scan arrangement —
-                        // everything from the opening parenthesis recedes.
-                        let name = match trimmed.find('(') {
-                            Some(pos) => trimmed[..pos].trim(),
-                            None => trimmed,
-                        };
-                        if !name.is_empty() && name != "R" {
-                            out.push(interner.intern_string(name));
-                        }
-                    }
-                }
-            }
-            Ok(heap.alloc(RObject::String(out)))
+            package_dependencies_scan_result(heap, interner, x)
         }
         DOT_CALL => {
             // GNU's native-routine dispatch minimally — the first operand
@@ -8454,6 +8462,10 @@ fn call_primitive_cold(
                 }
                 return match (registration.package, registration.symbol) {
                     ("stats", "pacf1") => pacf1_native_adapter(heap, interner, &values),
+                    ("stats", "Cdqrls") => cdqrls_native_adapter(heap, interner, &values),
+                    ("tools", "package_dependencies_scan") if values.len() == 1 => {
+                        package_dependencies_scan_result(heap, interner, values[0])
+                    }
                     _ => Err(EvalError::TypeError("registered native routine is not wired").into()),
                 };
             }
@@ -10529,6 +10541,104 @@ pub fn is_posixlt_classed(heap: &Heap, interner: &SymbolInterner, value: ValueId
         Some(cls) => string_vec(heap, interner, cls).iter().any(|c| c == "POSIXlt"),
         None => false,
     }
+}
+
+fn copy_shallow_attributes(heap: &mut Heap, source: ValueId, target: ValueId) {
+    let attrib = heap.get(source).map(|slot| slot.attrib).unwrap_or(ValueId::NIL);
+    if let Some(slot) = heap.get_mut(target) {
+        slot.attrib = attrib;
+    }
+}
+
+fn scalar_logical_value(heap: &Heap, value: ValueId) -> bool {
+    match heap.object(value) {
+        Some(RObject::Logical(values)) => values.first().copied().unwrap_or(0) != 0,
+        Some(RObject::Integer(values)) => values.first().copied().unwrap_or(0) != 0,
+        Some(RObject::Real(values)) => values.first().copied().unwrap_or(0.0) != 0.0,
+        _ => false,
+    }
+}
+
+fn matrix_rows_cols(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> Option<(usize, usize)> {
+    let dim = get_attrib(heap, interner, value, "dim")?;
+    match heap.object(dim) {
+        Some(RObject::Integer(values)) if values.len() == 2 => Some((values[0].max(0) as usize, values[1].max(0) as usize)),
+        Some(RObject::Real(values)) if values.len() == 2 => Some((values[0].max(0.0) as usize, values[1].max(0.0) as usize)),
+        _ => None,
+    }
+}
+
+/// Typed adapter for stats' registered Cdqrls .Call symbol. The numerical
+/// core is the LINPACK dqrls lattice in r-stats; this layer owns only the
+/// GNU object/attribute contract and finite-input diagnostics.
+fn cdqrls_native_adapter(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    values: &[ValueId],
+) -> EvalResult {
+    if values.len() != 4 {
+        return Err(EvalError::TypeError("Cdqrls expects 4 arguments").into());
+    }
+    let check = scalar_logical_value(heap, values[3]);
+    let Some((n, p)) = matrix_rows_cols(heap, interner, values[0]) else {
+        if check {
+            return Err(EvalError::TypeError("'x' is not a matrix").into());
+        }
+        return Err(EvalError::TypeError("'x' is not a matrix").into());
+    };
+    let x = reals_of_value(heap, values[0]).map_err(RSignal::from)?;
+    let y = reals_of_value(heap, values[1]).map_err(RSignal::from)?;
+    let ny = y.len() / n;
+    if n * ny != y.len() {
+        return Err(EvalError::Condition(format!(
+            "dimensions of 'x' ({n},{p}) and 'y' ({}) do not match",
+            y.len()
+        )).into());
+    }
+    if x.iter().any(|value| !value.is_finite()) {
+        return Err(EvalError::TypeError("NA/NaN/Inf in 'x'").into());
+    }
+    if y.iter().any(|value| !value.is_finite()) {
+        return Err(EvalError::TypeError("NA/NaN/Inf in 'y'").into());
+    }
+    let tol = reals_of_value(heap, values[2])
+        .ok()
+        .and_then(|items| items.first().copied())
+        .unwrap_or(f64::NAN);
+    let fit = r_stats::qr::cdqrls_data(&x, n, p, &y, ny, tol);
+
+    let qr = heap.alloc(RObject::Real(fit.qr));
+    copy_shallow_attributes(heap, values[0], qr);
+    let coefficients = heap.alloc(RObject::Real(fit.coefficients));
+    let coefficients = if ny > 1 {
+        let dim = heap.alloc(RObject::Integer(vec![p as i32, ny as i32]));
+        copy_with_attrib(heap, interner, coefficients, "dim", dim).map_err(RSignal::from)?
+    } else {
+        coefficients
+    };
+    let residuals = heap.alloc(RObject::Real(fit.residuals));
+    copy_shallow_attributes(heap, values[1], residuals);
+    let effects = heap.alloc(RObject::Real(fit.effects));
+    copy_shallow_attributes(heap, values[1], effects);
+    let rank = heap.alloc(RObject::Integer(vec![fit.rank]));
+    let pivot = heap.alloc(RObject::Integer(fit.pivot));
+    let qraux = heap.alloc(RObject::Real(fit.qraux));
+    let pivoted = heap.alloc(RObject::Logical(vec![fit.pivoted as i32]));
+    named_list(
+        heap,
+        interner,
+        vec![
+            ("qr", qr),
+            ("coefficients", coefficients),
+            ("residuals", residuals),
+            ("effects", effects),
+            ("rank", rank),
+            ("pivot", pivot),
+            ("qraux", qraux),
+            ("tol", values[2]),
+            ("pivoted", pivoted),
+        ],
+    )
 }
 
 fn native_registration_of(heap: &Heap, value: ValueId) -> Option<crate::packages::NativeRoutineRegistration> {

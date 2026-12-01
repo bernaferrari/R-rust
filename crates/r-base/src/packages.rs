@@ -14,6 +14,8 @@ use r_core::intern::SymbolInterner;
 use r_core::object::RObject;
 use std::io::Read;
 
+pub use crate::native_inventory::NativeRoutineRegistration;
+
 /// One baked package database and its registration metadata.
 pub struct PackageAsset {
     pub name: &'static str,
@@ -87,28 +89,6 @@ pub const PACKAGE_ASSETS: &[PackageAsset] = &[
 ];
 
 
-/// One registration-table entry mirrored into the baked runtime. This is
-/// deliberately inventory-first: the object records the GNU interface,
-/// arity, and package even before every backing adapter is wired.
-#[derive(Debug, Clone)]
-pub struct NativeRoutineRegistration {
-    pub package: &'static str,
-    pub binding: &'static str,
-    pub symbol: &'static str,
-    pub interface: &'static str,
-    pub arity: i32,
-}
-
-pub const STATS_NATIVE_REGISTRATIONS: &[NativeRoutineRegistration] = &[
-    NativeRoutineRegistration {
-        package: "stats",
-        binding: "C_pacf1",
-        symbol: "pacf1",
-        interface: "Call",
-        arity: 2,
-    },
-];
-
 fn small_string(heap: &mut Heap, interner: &mut SymbolInterner, text: &str) -> ValueId {
     heap.alloc(RObject::String(vec![interner.intern_string(text)]))
 }
@@ -155,8 +135,8 @@ fn make_native_symbol_object(
     r_core::prim::copy_with_attrib(heap, interner, object, "class", class).unwrap_or(object)
 }
 
-fn install_registered_native_symbols(heap: &mut Heap, interner: &mut SymbolInterner) {
-    for registration in STATS_NATIVE_REGISTRATIONS {
+pub fn install_registered_native_symbols(heap: &mut Heap, interner: &mut SymbolInterner) {
+    for registration in crate::native_inventory::baked_native_inventory() {
         let Some(namespace) = heap.package_registry.get(registration.package).copied() else { continue };
         let symbol = make_native_symbol_object(heap, interner, registration);
         let binding = interner.intern_symbol(registration.binding);
@@ -1241,12 +1221,34 @@ pub fn initialize_baked_package_namespaces(
         populate_s3_methods(heap, interner, asset.name, asset, base);
         let _ = build_attached_package_environment(heap, interner, asset.name, base);
     }
-    install_registered_native_symbols(heap, interner);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn generated_inventory_matches_gnu_registration_counts() {
+        let expected = [
+            ("stats", 11, 184, 14, 15),
+            ("utils", 0, 15, 0, 25),
+            ("graphics", 0, 4, 0, 33),
+            ("grDevices", 0, 20, 0, 32),
+            ("methods", 0, 26, 0, 0),
+            ("tools", 1, 19, 0, 2),
+        ];
+        for (package, c, call, fortran, external) in expected {
+            let entries = crate::native_inventory::native_inventory_for_package(package);
+            let count = |interface| entries.iter().filter(|entry| entry.interface == interface).count();
+            assert_eq!((count("C"), count("Call"), count("Fortran"), count("External")), (c, call, fortran, external), "{package}");
+        }
+        assert!(crate::native_inventory::native_inventory_for_package("stats")
+            .iter()
+            .any(|entry| entry.binding == "C_pacf1" && entry.symbol == "pacf1" && entry.arity == 2));
+        assert!(crate::native_inventory::native_inventory_for_package("stats")
+            .iter()
+            .any(|entry| entry.binding == "C_stl" && entry.symbol == "stl" && entry.interface == "Fortran" && entry.arity == 17));
+    }
 
     #[test]
     fn stats_index_inventory_and_first_record_decode_container() {

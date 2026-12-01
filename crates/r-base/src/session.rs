@@ -724,6 +724,7 @@ pub fn bootstrap_env(heap: &mut Heap, interner: &mut SymbolInterner) -> ValueId 
     crate::packages::refresh_s3_method_tables(heap, interner, base);
     crate::packages::refresh_attached_package_environments(heap, interner, base);
     crate::packages::remove_rehomed_primitive_base_bindings(heap, interner, base);
+    crate::packages::install_registered_native_symbols(heap, interner);
 
     // GNU starts with the default package namespaces loaded, but stats4 and
     // tools are dormant until loadNamespace/::/library asks for them. Their
@@ -1621,6 +1622,30 @@ stopifnot(!identical(iv1, iv2))
     /// analytic gradient, Rosenbrock through BFGS honouring gr, and the
     /// arima0 CSS/ML/differencing/MA/xreg/fixed/seasonal lattice, every
     /// value checked against GNU R output rather than internal consistency.
+    #[test]
+    fn cdqrls_lm_oracle_regression() {
+        let mut session = Session::new();
+        let script = r#"
+x <- matrix(c(0,0,0,1,2,3),3,2)
+colnames(x) <- c("a", "b")
+z <- .Call(stats:::C_Cdqrls, x, c(1,2,3), 1e-7, FALSE)
+stopifnot(z$rank == 1L, identical(z$pivot, c(2L, 1L)), z$pivoted)
+stopifnot(abs(z$coefficients[1] - 1.0000000000000002) < 1e-15)
+stopifnot(z$coefficients[2] == 0)
+stopifnot(max(abs(z$residuals - c(5.1438645666656156e-16, -7.9136377948701767e-17, -1.1870456692305265e-16))) < 1e-18)
+fit <- lm.fit(x, c(1,2,3))
+stopifnot(is.na(fit$coefficients[1]), abs(fit$coefficients[2] - 1.0000000000000002) < 1e-15)
+stopifnot(identical(colnames(fit$qr$qr), c("b", "a")))
+xm <- matrix(c(1,1,1,1,2,3,2,4,6,1,0,1),4,3)
+colnames(xm) <- c("a", "b", "c")
+mf <- lm.fit(xm, matrix(c(1,2,3,4,2,4,6,8),4,2))
+stopifnot(max(abs(as.vector(mf$coefficients) - c(1.40776699029126284, .60194174757281538, -.28155339805825252, 2.81553398058252569, 1.20388349514563076, -.56310679611650505))) < 1e-14)
+wf <- lm.wfit(xm, c(1,2,3,4), c(1,1,0,2))
+stopifnot(max(abs(wf$coefficients - c(-4.19999999999999929, 2, .20000000000000012))) < 1e-14)
+"#;
+        session.eval_script(script).expect("Cdqrls lm oracle regression");
+    }
+
     #[test]
     fn stats_optimizer_arima_oracle_regression() {
         let mut session = Session::new();

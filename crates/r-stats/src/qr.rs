@@ -510,6 +510,79 @@ pub(crate) fn linpack_backsolve(packed: &[f64], n: usize, k: usize, b: &mut [f64
     Ok(())
 }
 
+/// Vector-valued result of GNU's registered `Cdqrls` routine. Layouts are
+/// column-major exactly as the Fortran dqrls lattice arranges; coefficients
+/// remain in pivoted order here because lm.fit performs the user-facing
+/// inverse permutation at R level.
+#[derive(Debug, Clone)]
+pub struct CdqrlsData {
+    pub qr: Vec<f64>,
+    pub coefficients: Vec<f64>,
+    pub residuals: Vec<f64>,
+    pub effects: Vec<f64>,
+    pub rank: i32,
+    pub pivot: Vec<i32>,
+    pub qraux: Vec<f64>,
+    pub pivoted: bool,
+}
+
+/// LINPACK dqrls over the already validated real payload. `x` is n×p and
+/// every right-hand side occupies one n-row column of `y`; both use
+/// column-major storage. This is the numerical core of stats' registered
+/// Cdqrls symbol, not merely a nearby QR decomposition: rank truncation,
+/// pivot order, residuals, and Q'y effects all follow dqrls(job=1110).
+pub fn cdqrls_data(x: &[f64], n: usize, p: usize, y: &[f64], ny: usize, tol: f64) -> CdqrlsData {
+    let mut qr = x.to_vec();
+    let mut qraux = vec![0.0; p];
+    let mut pivot: Vec<i32> = (1..=p as i32).collect();
+    let mut work = vec![0.0; 2 * p];
+    let mut rank = 0i32;
+    dqrdc2_impl(&mut qr, n, n, p, tol, &mut rank, &mut qraux, &mut pivot, &mut work);
+    let k = rank.max(0) as usize;
+
+    let mut coefficients = vec![0.0; p * ny];
+    let mut residuals = y.to_vec();
+    let mut effects = y.to_vec();
+    if k > 0 {
+        for col in 0..ny {
+            let ycol = &y[col * n..(col + 1) * n];
+            // qty = Q'y, ascending reflectors exactly as dqrsl's cqty path.
+            let mut qty = ycol.to_vec();
+            linpack_apply(&qr, n, &qraux, k, &mut qty, true);
+            effects[col * n..(col + 1) * n].copy_from_slice(&qty);
+
+            // b solves the triangular system over the leading rank rows of
+            // qty. Rows beyond rank stay zero exactly as dqrls's tail loop.
+            let mut b = qty[..k].to_vec();
+            let _ = linpack_backsolve(&qr, n, k, &mut b);
+            for (row, value) in b.iter().enumerate() {
+                coefficients[row + col * p] = *value;
+            }
+
+            // rsd begins as zero in the fitted rows and the tail of qty in
+            // the residual rows; reverse reflector application then forms
+            // the orthogonal residual vector exactly as dqrsl(job=1110).
+            let mut rsd = vec![0.0; n];
+            if k < n {
+                rsd[k..n].copy_from_slice(&qty[k..n]);
+            }
+            linpack_apply(&qr, n, &qraux, k, &mut rsd, false);
+            residuals[col * n..(col + 1) * n].copy_from_slice(&rsd);
+        }
+    }
+    let pivoted = pivot.iter().enumerate().any(|(index, value)| *value != index as i32 + 1);
+    CdqrlsData {
+        qr,
+        coefficients,
+        residuals,
+        effects,
+        rank,
+        pivot,
+        qraux,
+        pivoted,
+    }
+}
+
 fn lapack_backsolve(packed: &[c64], m: usize, k: usize, b: &mut [c64]) -> Result<(), ()> {
     for jj in 0..k {
         let j = k - 1 - jj;

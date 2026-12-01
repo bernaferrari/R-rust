@@ -114,9 +114,8 @@ assertWarning <- function(expr, classes = "warning", verbose = FALSE) {
 # the golden streams arrange.
 .scan_dependency_names <- function(x) {
     if (length(x) == 0L) return(character())
-    C_package_dependencies_scan(x)
+    .Call(C_package_dependencies_scan, x)
 }
-C_package_dependencies_scan <- .Primitive("C_package_dependencies_scan")
 
 .expand_dependency_types <- function(which) {
     strong <- c("Depends", "Imports", "LinkingTo")
