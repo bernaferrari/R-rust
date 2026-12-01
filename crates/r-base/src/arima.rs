@@ -8,6 +8,8 @@
 // index arithmetic and parameter lists mirror the reference exactly.
 #![allow(clippy::needless_range_loop, clippy::too_many_arguments)]
 
+use r_core::object::NA_REAL_BITS;
+
 /// GNU's inclu2 exactly — the Givens-rotation update absorbing one row
 /// into the triangular factorization.
 fn inclu2(np: usize, xnext: &[f64], xrow: &mut [f64], ynext: &mut f64, d: &mut [f64], rbar: &mut [f64], thetab: &mut [f64]) {
@@ -130,7 +132,7 @@ pub fn get_q0(phi: &[f64], theta: &[f64]) -> Vec<f64> {
             let mut bi = thetab[im as usize];
             let mut jm = np as i64 - 1;
             for _j in 0..i {
-                bi -= rbar[ithisr as usize] * p_vec[jm as usize];
+                bi = (-rbar[ithisr as usize]).mul_add(p_vec[jm as usize], bi);
                 ithisr -= 1;
                 jm -= 1;
             }
@@ -241,7 +243,7 @@ pub fn arima_like(
     a0: &[f64],
     p_init: &[f64],
     pn_init: &[f64],
-    up: usize,
+    up: i64,
 ) -> ArimaLikeResult {
     let n = y.len();
     let rd = a0.len();
@@ -261,13 +263,13 @@ pub fn arima_like(
     let mut sumlog = 0.0;
     let mut ssq = 0.0;
     let mut nu = 0.0;
-    let mut resid_out = vec![f64::NAN; n];
+    let mut resid_out = vec![f64::from_bits(NA_REAL_BITS); n];
     for l in 0..n {
         // state prediction exactly as the specialized transition arranges
         for i in 0..r {
             let mut tmp = if i < r - 1 { a[i + 1] } else { 0.0 };
             if i < p {
-                tmp += phi[i] * a[0];
+                tmp = phi[i].mul_add(a[0], tmp);
             }
             anew[i] = tmp;
         }
@@ -275,11 +277,11 @@ pub fn arima_like(
             anew[(r + 1)..rd].copy_from_slice(&a[(r + 1 - 1)..(rd - 1)]);
             let mut tmp = a[0];
             for i in 0..d {
-                tmp += delta[i] * a[r + i];
+                tmp = delta[i].mul_add(a[r + i], tmp);
             }
             anew[r] = tmp;
         }
-        if l > up {
+        if l as i64 > up {
             if d == 0 {
                 for i in 0..r {
                     let vi = if i == 0 {
@@ -297,16 +299,16 @@ pub fn arima_like(
                             tmp = vi * theta[j - 1];
                         }
                         if i < p && j < p {
-                            tmp += phi[i] * phi[j] * pcov[0];
+                            tmp = (phi[i] * phi[j]).mul_add(pcov[0], tmp);
                         }
                         if i < r - 1 && j < r - 1 {
                             tmp += pcov[i + 1 + r * (j + 1)];
                         }
                         if i < p && j < r - 1 {
-                            tmp += phi[i] * pcov[j + 1];
+                            tmp = phi[i].mul_add(pcov[j + 1], tmp);
                         }
                         if j < p && i < r - 1 {
-                            tmp += phi[j] * pcov[i + 1];
+                            tmp = phi[j].mul_add(pcov[i + 1], tmp);
                         }
                         pnew[i + r * j] = tmp;
                     }
@@ -316,7 +318,7 @@ pub fn arima_like(
                     for j in 0..rd {
                         let mut tmp = 0.0;
                         if i < p {
-                            tmp += phi[i] * pcov[rd * j];
+                            tmp = phi[i].mul_add(pcov[rd * j], tmp);
                         }
                         if i < r - 1 {
                             tmp += pcov[i + 1 + rd * j];
@@ -327,7 +329,7 @@ pub fn arima_like(
                 for j in 0..rd {
                     let mut tmp = pcov[rd * j];
                     for k in 0..d {
-                        tmp += delta[k] * pcov[r + k + rd * j];
+                        tmp = delta[k].mul_add(pcov[r + k + rd * j], tmp);
                     }
                     mm[r + rd * j] = tmp;
                 }
@@ -340,7 +342,7 @@ pub fn arima_like(
                     for j in 0..rd {
                         let mut tmp = 0.0;
                         if i < p {
-                            tmp += phi[i] * mm[j];
+                            tmp = phi[i].mul_add(mm[j], tmp);
                         }
                         if i < r - 1 {
                             tmp += mm[rd * (i + 1) + j];
@@ -351,7 +353,7 @@ pub fn arima_like(
                 for j in 0..rd {
                     let mut tmp = mm[j];
                     for k in 0..d {
-                        tmp += delta[k] * mm[rd * (r + k) + j];
+                        tmp = delta[k].mul_add(mm[rd * (r + k) + j], tmp);
                     }
                     pnew[rd * r + j] = tmp;
                 }
@@ -364,7 +366,7 @@ pub fn arima_like(
                     let vi = if i == 0 { 1.0 } else { theta[i - 1] };
                     for j in 0..=q {
                         let wj = if j == 0 { 1.0 } else { theta[j - 1] };
-                        pnew[i + rd * j] += vi * wj;
+                        pnew[i + rd * j] = vi.mul_add(wj, pnew[i + rd * j]);
                     }
                 }
             }
@@ -372,18 +374,18 @@ pub fn arima_like(
         if !y[l].is_nan() {
             let mut resid = y[l] - anew[0];
             for i in 0..d {
-                resid -= delta[i] * anew[r + i];
+                resid = (-delta[i]).mul_add(anew[r + i], resid);
             }
             for i in 0..rd {
                 let mut tmp = pnew[i];
                 for j in 0..d {
-                    tmp += pnew[i + (r + j) * rd] * delta[j];
+                    tmp = pnew[i + (r + j) * rd].mul_add(delta[j], tmp);
                 }
                 m_vec[i] = tmp;
             }
             let mut gain = m_vec[0];
             for j in 0..d {
-                gain += delta[j] * m_vec[r + j];
+                gain = delta[j].mul_add(m_vec[r + j], gain);
             }
             if gain < 1e4 {
                 nu += 1.0;
@@ -410,6 +412,10 @@ pub fn arima_like(
     (ssq, sumlog, nu, resid_out, a, pcov, pnew)
 }
 
+/// GNU's generic Kalman filter result lattice: divided likelihood pair,
+/// residual/state outputs, and the final mutable a/P/Pn model payload.
+pub type KalmanLikeResult = (f64, f64, Vec<f64>, Vec<f64>, Vec<f64>, Vec<f64>, Vec<f64>);
+
 /// GNU's generic KalmanLike/KalmanRun exactly — the matrix-recursion
 /// filter transliterated statement-for-statement. All matrices are
 /// column-major flattened exactly as R arranges. Returns
@@ -425,7 +431,7 @@ pub fn kalman_like(
     h: f64,
     pn_init: &[f64],
     up: i64,
-) -> (f64, f64, Vec<f64>, Vec<f64>) {
+) -> KalmanLikeResult {
     let n = y.len();
     let p = a0.len();
     let mut a = a0.to_vec();
@@ -437,13 +443,13 @@ pub fn kalman_like(
     let mut sumlog = 0.0;
     let mut ssq = 0.0;
     let mut nu = 0.0f64;
-    let mut resid_out = vec![f64::NAN; n];
+    let mut resid_out = vec![f64::from_bits(NA_REAL_BITS); n];
     let mut states = vec![0.0f64; n * p];
     for l in 0..n {
         for i in 0..p {
             let mut tmp = 0.0;
             for k in 0..p {
-                tmp += t_mat[i + p * k] * a[k];
+                tmp = t_mat[i + p * k].mul_add(a[k], tmp);
             }
             anew[i] = tmp;
         }
@@ -452,7 +458,7 @@ pub fn kalman_like(
                 for j in 0..p {
                     let mut tmp = 0.0;
                     for k in 0..p {
-                        tmp += t_mat[i + p * k] * pcov[k + p * j];
+                        tmp = t_mat[i + p * k].mul_add(pcov[k + p * j], tmp);
                     }
                     mm[i + p * j] = tmp;
                 }
@@ -461,7 +467,7 @@ pub fn kalman_like(
                 for j in 0..p {
                     let mut tmp = v_mat[i + p * j];
                     for k in 0..p {
-                        tmp += mm[i + p * k] * t_mat[j + p * k];
+                        tmp = mm[i + p * k].mul_add(t_mat[j + p * k], tmp);
                     }
                     pnew[i + p * j] = tmp;
                 }
@@ -471,16 +477,16 @@ pub fn kalman_like(
             nu += 1.0;
             let mut resid0 = y[l];
             for i in 0..p {
-                resid0 -= z[i] * anew[i];
+                resid0 = (-z[i]).mul_add(anew[i], resid0);
             }
             let mut gain = h;
             for i in 0..p {
                 let mut tmp = 0.0;
                 for j in 0..p {
-                    tmp += pnew[i + j * p] * z[j];
+                    tmp = pnew[i + j * p].mul_add(z[j], tmp);
                 }
                 m_vec[i] = tmp;
-                gain += z[i] * tmp;
+                gain = z[i].mul_add(tmp, gain);
             }
             ssq += resid0 * resid0 / gain;
             resid_out[l] = resid0 / gain.sqrt();
@@ -501,7 +507,7 @@ pub fn kalman_like(
             states[l + n * j] = a[j];
         }
     }
-    (ssq / nu, sumlog / nu, resid_out, states)
+    (ssq / nu, sumlog / nu, resid_out, states, a, pcov, pnew)
 }
 
 /// GNU's KalmanFore exactly — the forward prediction recursion.
@@ -513,7 +519,7 @@ pub fn kalman_fore(
     t_mat: &[f64],
     v_mat: &[f64],
     h: f64,
-) -> (Vec<f64>, Vec<f64>) {
+) -> (Vec<f64>, Vec<f64>, Vec<f64>, Vec<f64>) {
     let p = a0.len();
     let mut a = a0.to_vec();
     let mut pcov = p_init.to_vec();
@@ -527,10 +533,10 @@ pub fn kalman_fore(
         for i in 0..p {
             let mut tmp = 0.0;
             for k in 0..p {
-                tmp += t_mat[i + p * k] * a[k];
+                tmp = t_mat[i + p * k].mul_add(a[k], tmp);
             }
             anew[i] = tmp;
-            fc += tmp * z[i];
+            fc = tmp.mul_add(z[i], fc);
         }
         a[..p].copy_from_slice(&anew[..p]);
         forecasts[l] = fc;
@@ -538,7 +544,7 @@ pub fn kalman_fore(
             for j in 0..p {
                 let mut tmp = 0.0;
                 for k in 0..p {
-                    tmp += t_mat[i + p * k] * pcov[k + p * j];
+                    tmp = t_mat[i + p * k].mul_add(pcov[k + p * j], tmp);
                 }
                 mm[i + p * j] = tmp;
             }
@@ -547,7 +553,7 @@ pub fn kalman_fore(
             for j in 0..p {
                 let mut tmp = v_mat[i + p * j];
                 for k in 0..p {
-                    tmp += mm[i + p * k] * t_mat[j + p * k];
+                    tmp = mm[i + p * k].mul_add(t_mat[j + p * k], tmp);
                 }
                 pnew[i + p * j] = tmp;
             }
@@ -555,13 +561,13 @@ pub fn kalman_fore(
         let mut tmp = h;
         for i in 0..p {
             for j in 0..p {
-                tmp += z[i] * z[j] * pnew[i + p * j];
+                tmp = (z[i] * z[j]).mul_add(pnew[i + p * j], tmp);
             }
         }
         se[l] = tmp;
         pcov[..(p * p)].copy_from_slice(&pnew[..(p * p)]);
     }
-    (forecasts, se)
+    (forecasts, se, a, pcov)
 }
 
 /// GNU's KalmanSmooth exactly — the forward filter storing the gain/M/Pt
@@ -597,7 +603,7 @@ pub fn kalman_smooth(
         for i in 0..p {
             let mut tmp = 0.0;
             for k in 0..p {
-                tmp += t_mat[i + p * k] * a[k];
+                tmp = t_mat[i + p * k].mul_add(a[k], tmp);
             }
             anew[i] = tmp;
         }
@@ -606,7 +612,7 @@ pub fn kalman_smooth(
                 for j in 0..p {
                     let mut tmp = 0.0;
                     for k in 0..p {
-                        tmp += t_mat[i + p * k] * pcov[k + p * j];
+                        tmp = t_mat[i + p * k].mul_add(pcov[k + p * j], tmp);
                     }
                     mm[i + p * j] = tmp;
                 }
@@ -615,7 +621,7 @@ pub fn kalman_smooth(
                 for j in 0..p {
                     let mut tmp = v_mat[i + p * j];
                     for k in 0..p {
-                        tmp += mm[i + p * k] * t_mat[j + p * k];
+                        tmp = mm[i + p * k].mul_add(t_mat[j + p * k], tmp);
                     }
                     pnew[i + p * j] = tmp;
                 }
@@ -630,17 +636,17 @@ pub fn kalman_smooth(
         if !y[l].is_nan() {
             let mut resid0 = y[l];
             for i in 0..p {
-                resid0 -= z[i] * anew[i];
+                resid0 = (-z[i]).mul_add(anew[i], resid0);
             }
             let mut gain = h;
             for i in 0..p {
                 let mut tmp = 0.0;
                 for j in 0..p {
-                    tmp += pnew[i + j * p] * z[j];
+                    tmp = pnew[i + j * p].mul_add(z[j], tmp);
                 }
                 mt[l + n * i] = tmp;
                 m_vec[i] = tmp;
-                gain += z[i] * tmp;
+                gain = z[i].mul_add(tmp, gain);
             }
             gains[l] = gain;
             resids[l] = resid0;
@@ -684,14 +690,15 @@ pub fn kalman_smooth(
         if l < n - 1 {
             for i in 0..p {
                 for j in 0..p {
-                    mm[i + p * j] = (if i == j { 1.0 } else { 0.0 }) - mt[l + n * i] * z[j] * gn;
+                    let base = if i == j { 1.0 } else { 0.0 };
+                    mm[i + p * j] = (-(mt[l + n * i] * z[j])).mul_add(gn, base);
                 }
             }
             for i in 0..p {
                 for j in 0..p {
                     let mut tmp = 0.0;
                     for k in 0..p {
-                        tmp += t_mat[i + p * k] * mm[k + p * j];
+                        tmp = t_mat[i + p * k].mul_add(mm[k + p * j], tmp);
                     }
                     l_mat[i + p * j] = tmp;
                 }
@@ -699,7 +706,7 @@ pub fn kalman_smooth(
             for i in 0..p {
                 let mut tmp = 0.0;
                 for j in 0..p {
-                    tmp += l_mat[j + p * i] * rt[l + 1 + n * j];
+                    tmp = l_mat[j + p * i].mul_add(rt[l + 1 + n * j], tmp);
                 }
                 rt[l + n * i] += tmp;
             }
@@ -707,7 +714,7 @@ pub fn kalman_smooth(
                 for j in 0..p {
                     let mut tmp = 0.0;
                     for k in 0..p {
-                        tmp += l_mat[k + p * i] * nt[l + 1 + n * k + n * p * j];
+                        tmp = l_mat[k + p * i].mul_add(nt[l + 1 + n * k + n * p * j], tmp);
                     }
                     mm[i + p * j] = tmp;
                 }
@@ -716,7 +723,7 @@ pub fn kalman_smooth(
                 for j in 0..p {
                     let mut tmp = 0.0;
                     for k in 0..p {
-                        tmp += mm[i + p * k] * l_mat[k + p * j];
+                        tmp = mm[i + p * k].mul_add(l_mat[k + p * j], tmp);
                     }
                     nt[l + n * i + n * p * j] += tmp;
                 }
@@ -725,7 +732,7 @@ pub fn kalman_smooth(
         for i in 0..p {
             let mut tmp = 0.0;
             for j in 0..p {
-                tmp += pt[l + n * i + n * p * j] * rt[l + n * j];
+                tmp = pt[l + n * i + n * p * j].mul_add(rt[l + n * j], tmp);
             }
             at[l + n * i] += tmp;
         }
@@ -736,7 +743,7 @@ pub fn kalman_smooth(
             for j in 0..p {
                 let mut tmp = 0.0;
                 for k in 0..p {
-                    tmp += pt[l + n * i + n * p * k] * nt[l + n * k + n * p * j];
+                    tmp = pt[l + n * i + n * p * k].mul_add(nt[l + n * k + n * p * j], tmp);
                 }
                 mm[i + p * j] = tmp;
             }
@@ -745,7 +752,7 @@ pub fn kalman_smooth(
             for j in 0..p {
                 let mut tmp = pt[l + n * i + n * p * j];
                 for k in 0..p {
-                    tmp -= mm[i + p * k] * pt[l + n * k + n * p * j];
+                    tmp = (-mm[i + p * k]).mul_add(pt[l + n * k + n * p * j], tmp);
                 }
                 nt[l + n * i + n * p * j] = tmp;
             }

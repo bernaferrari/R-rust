@@ -49,6 +49,7 @@ StructTS <- function(x, type = c("level", "trend", "BSM"), init = NULL, fixed = 
         match.arg(type, c("level", "trend", "BSM"))
     }
     dim(x) <- NULL
+    storage.mode(x) <- "double"
     xtsp <- attr(x, "tsp")
     nf <- frequency(x)
     Z <- switch(type,
@@ -70,9 +71,8 @@ StructTS <- function(x, type = c("level", "trend", "BSM"), init = NULL, fixed = 
         if (all(pp == 0)) return(1000)
         for (i in 1:np) Z$V[i, i] <- pp[i] * vx
         Z$h <- pp[np + 1L] * vx
-        zz <- .kalman_like(y, Z$Z, Z$a, as.numeric(Z$P), Z$T, Z$V,
-                           Z$h, as.numeric(Z$Pn), -1)
-        0.5 * sum(zz[[1]])
+        zz <- .Call(C_KalmanLike, y, Z, -1L, FALSE, FALSE)
+        0.5 * sum(zz)
     }
     res <- optim(init[mask], getLike, method = "L-BFGS-B",
                  lower = rep(0, np + 1L), upper = rep(Inf, np + 1L),

@@ -1650,6 +1650,63 @@ stopifnot(max(abs(as.vector(q0) - c(1.653333333333333321, .200000000000000011, .
     }
 
     #[test]
+    fn state_space_native_registration_oracle_regression() {
+        let mut session = Session::new();
+        let script = r#"
+y <- c(1.2, 2.1, 1.7, 2.8, 3.2, 2.6)
+numeq <- function(x, y) length(x) == length(y) && all(is.na(x) == is.na(y)) && max(abs(x[!is.na(x)] - y[!is.na(y)])) < 1e-12
+mod0 <- stats:::makeARIMA(phi=c(.4), theta=c(.2), Delta=c(1), kappa=1e6)
+r0 <- .Call(stats:::C_ARIMA_Like, y, mod0, 0L, FALSE)
+stopifnot(numeq(r0, c(3.99057263402991014, .36909700376440058, 5)))
+stopifnot(is.null(attributes(r0)))
+stopifnot(numeq(mod0$a, c(-.59999999999999987, -.13892479500958810, 3.20000000000000018)))
+stopifnot(numeq(as.numeric(mod0$P), c(2.2204460492503131e-16, 2.7755575615628914e-17, -9.2725821021801355e-17, 2.7755575615628914e-17, 3.0340712588172725e-08, -2.9435313662032466e-17, -9.6136426153444138e-17, -2.9435313662032466e-17, 9.2725821021801392e-17)))
+stopifnot(numeq(as.numeric(mod0$Pn), c(1.0000007585183899, .20000000000000001, 5.4450858924494586e-17, .20000000000000001, .040000000000000008, 0, 5.1040253792851803e-17, 0, 9.2725821021801417e-17)))
+mod1 <- stats:::makeARIMA(phi=c(.4), theta=c(.2), Delta=c(1), kappa=1e6)
+r1 <- .Call(stats:::C_ARIMA_Like, y, mod1, 0L, TRUE)
+stopifnot(is.list(r1), length(r1) == 3L, is.null(names(r1)), is.null(attributes(r1)), is.null(r1[[3L]]))
+stopifnot(numeq(r1[[1L]], c(3.99057263402991014, .36909700376440058, 5)))
+stopifnot(numeq(r1[[2L]], c(.0011999991428580613, .7529934062104260972, -.8807312989507344314, 1.4347585827191569052, -.3268805896614273565, -.6946242384904200984)))
+
+km0 <- list(Z=as.numeric(c(1,0)), a=as.numeric(c(0,0)), P=matrix(as.numeric(c(1,0,0,1)),2), T=matrix(as.numeric(c(1,1,0,1)),2), V=matrix(as.numeric(c(.2,0,0,.1)),2), h=as.numeric(.3), Pn=matrix(as.numeric(c(1,0,0,1)),2))
+ky <- as.numeric(c(1,1.4,.8,NA,1.8))
+k <- .Call(stats:::C_KalmanLike, ky, km0, 0L, TRUE, TRUE)
+stopifnot(identical(names(k), c("values", "resid", "states")))
+stopifnot(identical(names(attributes(k)), c("names", "mod")))
+stopifnot(numeq(k$values, c(.57913901345291485, -.14607319391196577)))
+stopifnot(numeq(k$resid, c(.87705801930702920, .73787088389198985, -.41455076517549411, NA_real_, .91160271301579388)))
+stopifnot(identical(dim(k$states), c(5L, 2L)))
+stopifnot(numeq(as.numeric(k$states), c(.76923076923076916, 1.14105263157894732, .95116640746500769, .95116640746500769, 1.50629596412556044, 0, .96842105263157885, 1.97262830482115059, 2.92379471228615806, 4.51565919282511175)))
+stopifnot(numeq(attr(k, "mod")$a, c(1.5062959641255604, 4.5156591928251117)))
+stopifnot(numeq(as.numeric(attr(k, "mod")$P), c(.19619730941704033, .22643946188340813, .22643946188340813, 2.67088789237668189)))
+stopifnot(numeq(as.numeric(attr(k, "mod")$Pn), c(.56702954898911351, .65443234836702957, .65443234836702957, 3.16485225505443246)))
+stopifnot(identical(km0$a, c(0, 0)), identical(as.numeric(km0$P), c(1,0,0,1)), identical(as.numeric(km0$Pn), c(1,0,0,1)))
+f <- .Call(stats:::C_KalmanFore, 3L, km0, TRUE)
+stopifnot(identical(names(f), c("pred", "var")), identical(names(attributes(f)), c("names", "mod")))
+stopifnot(numeq(f$pred, c(0,0,0)), numeq(f$var, c(1.5,1.7,1.8999999999999999)))
+stopifnot(numeq(as.numeric(attr(f, "mod")$P), c(1.5999999999999999, 3.6000000000000001, 3.6000000000000001, 11.3000000000000007)))
+sm <- .Call(stats:::C_KalmanSmooth, ky, km0, 0L)
+stopifnot(identical(names(sm), c("smooth", "var")), identical(dim(sm$smooth), c(5L, 2L)), is.null(dim(sm$var)))
+stopifnot(numeq(as.numeric(sm$smooth), c(.9617937219730941, 1.1286816143497758, 1.1146905829596412, 1.3104932735426009, 1.5062959641255604, 0, .9617937219730941, 2.0904753363228696, 3.2051659192825106, 4.5156591928251117)))
+stopifnot(numeq(sm$var, c(.142600896860986537, .123551569506726480, .134852017937219709, .211659192825112141, .196197309417040389, 0, .066188340807174895, .097183856502242136, .165739910313901340, .226439461883408133, 0, .066188340807174909, .097183856502242150, .165739910313901367, .226439461883408105, 1, 1.242600896860986737, 1.598529147982063137, 2.027748878923766984, 2.670887892376681894)))
+
+kl <- stats:::KalmanLike(ky, km0)
+kr <- stats:::KalmanRun(ky, km0)
+kf <- stats:::KalmanForecast(3L, km0)
+ks <- stats:::KalmanSmooth(ky, km0)
+stopifnot(identical(names(kl), c("Lik", "s2")), identical(names(kr), c("values", "resid", "states")))
+stopifnot(identical(names(kf), c("pred", "var")), identical(dim(ks$var), c(5L, 2L, 2L)))
+fit <- stats::arima(y, order=c(1,0,1), method="ML")
+stopifnot(max(abs(fit$coef - c(.389083750156703212, .021363653894105685, 2.197810011292294696))) < 2e-5)
+pr <- predict(fit, 2)
+stopifnot(max(abs(as.numeric(pr$pred) - c(2.3542147828390227, 2.2586645663480982))) < 2e-5)
+"#;
+        session
+            .eval_script(script)
+            .expect("state-space native registration oracle regression");
+    }
+
+    #[test]
     fn stats_optimizer_arima_oracle_regression() {
         let mut session = Session::new();
         let script = r#"

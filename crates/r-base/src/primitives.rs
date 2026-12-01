@@ -8464,6 +8464,10 @@ fn call_primitive_cold(
                     ("stats", "pacf1") => pacf1_native_adapter(heap, interner, &values),
                     ("stats", "Cdqrls") => cdqrls_native_adapter(heap, interner, &values),
                     ("stats", "getQ0") => getq0_native_adapter(heap, interner, &values),
+                    ("stats", "ARIMA_Like") => arima_like_native_adapter(heap, interner, &values),
+                    ("stats", "KalmanLike") => kalman_like_native_adapter(heap, interner, &values),
+                    ("stats", "KalmanFore") => kalman_fore_native_adapter(heap, interner, &values),
+                    ("stats", "KalmanSmooth") => kalman_smooth_native_adapter(heap, interner, &values),
                     ("tools", "package_dependencies_scan") if values.len() == 1 => {
                         package_dependencies_scan_result(heap, interner, values[0])
                     }
@@ -10651,6 +10655,284 @@ fn native_registration_of(heap: &Heap, value: ValueId) -> Option<crate::packages
         Some(RObject::External(any)) => any.downcast_ref::<crate::packages::NativeRoutineRegistration>().cloned(),
         _ => None,
     }
+}
+
+fn named_list_element(
+    heap: &Heap,
+    interner: &SymbolInterner,
+    value: ValueId,
+    name: &str,
+) -> Option<ValueId> {
+    let items = match heap.object(value) {
+        Some(RObject::List(items)) => items.clone(),
+        _ => return None,
+    };
+    let names_value = get_attrib(heap, interner, value, "names")?;
+    let names = string_vec(heap, interner, names_value);
+    names.iter().position(|candidate| candidate == name).and_then(|index| items.get(index).copied())
+}
+
+fn strict_real_vector(heap: &Heap, value: ValueId) -> Option<Vec<f64>> {
+    match heap.object(value) {
+        Some(RObject::Real(values)) => Some(values.clone()),
+        _ => None,
+    }
+}
+
+fn scalar_numeric_value(heap: &Heap, value: ValueId) -> f64 {
+    match heap.object(value) {
+        Some(RObject::Real(values)) => values.first().copied().unwrap_or(f64::NAN),
+        Some(RObject::Integer(values)) => values.first().copied().unwrap_or(0) as f64,
+        Some(RObject::Logical(values)) => values.first().copied().unwrap_or(0) as f64,
+        _ => f64::NAN,
+    }
+}
+
+fn scalar_integer_value(heap: &Heap, value: ValueId) -> i64 {
+    match heap.object(value) {
+        Some(RObject::Integer(values)) => values.first().copied().unwrap_or(0) as i64,
+        Some(RObject::Real(values)) => values.first().copied().unwrap_or(0.0) as i64,
+        Some(RObject::Logical(values)) => values.first().copied().unwrap_or(0) as i64,
+        _ => 0,
+    }
+}
+
+fn overwrite_real_vector(heap: &mut Heap, target: ValueId, data: &[f64]) -> Result<(), RSignal> {
+    match heap.object_mut(target) {
+        Some(RObject::Real(values)) if values.len() == data.len() => {
+            values.copy_from_slice(data);
+            Ok(())
+        }
+        _ => Err(EvalError::TypeError("invalid argument type").into()),
+    }
+}
+
+fn real_copy_with_data(heap: &mut Heap, source: ValueId, data: Vec<f64>) -> ValueId {
+    let out = heap.alloc(RObject::Real(data));
+    copy_shallow_attributes(heap, source, out);
+    out
+}
+
+fn copy_list_with_updates(
+    heap: &mut Heap,
+    interner: &SymbolInterner,
+    source: ValueId,
+    updates: &[(&str, ValueId)],
+) -> Result<ValueId, RSignal> {
+    let mut items = match heap.object(source) {
+        Some(RObject::List(items)) => items.clone(),
+        _ => return Err(EvalError::TypeError("invalid argument type").into()),
+    };
+    let names = get_attrib(heap, interner, source, "names")
+        .map(|value| string_vec(heap, interner, value))
+        .unwrap_or_default();
+    for (name, value) in updates {
+        if let Some(index) = names.iter().position(|candidate| candidate == name)
+            && index < items.len() {
+                items[index] = *value;
+            }
+    }
+    let out = heap.alloc(RObject::List(items));
+    copy_shallow_attributes(heap, source, out);
+    Ok(out)
+}
+
+fn invalid_state_argument() -> RSignal {
+    EvalError::TypeError("invalid argument type").into()
+}
+
+fn state_model_field(
+    heap: &Heap,
+    interner: &SymbolInterner,
+    model: ValueId,
+    name: &str,
+) -> Result<(ValueId, Vec<f64>), RSignal> {
+    let value = named_list_element(heap, interner, model, name).ok_or_else(invalid_state_argument)?;
+    let data = strict_real_vector(heap, value).ok_or_else(invalid_state_argument)?;
+    Ok((value, data))
+}
+
+/// GNU's registered ARIMA_Like adapter. Unlike the hidden flat primitive,
+/// this is the genuine stateful surface: the specialized recursion writes
+/// the final a, P and Pn lattice back into the caller's model components,
+/// exactly as arimaSS and predict.Arima rely on.
+fn arima_like_native_adapter(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    values: &[ValueId],
+) -> EvalResult {
+    if values.len() != 4 {
+        return Err(EvalError::TypeError("ARIMA_Like expects 4 arguments").into());
+    }
+    let y = strict_real_vector(heap, values[0]).ok_or(
+        RSignal::Error(EvalError::TypeError("REAL() can only be applied to a 'numeric', not a 'integer'")),
+    )?;
+    let model = values[1];
+    let (_phi_v, phi) = state_model_field(heap, interner, model, "phi")?;
+    let (_theta_v, theta) = state_model_field(heap, interner, model, "theta")?;
+    let (_delta_v, delta) = state_model_field(heap, interner, model, "Delta")?;
+    let (a_v, a) = state_model_field(heap, interner, model, "a")?;
+    let (p_v, pcov) = state_model_field(heap, interner, model, "P")?;
+    let (pn_v, pn) = state_model_field(heap, interner, model, "Pn")?;
+    let up = scalar_integer_value(heap, values[2]);
+    let use_resid = scalar_logical_value(heap, values[3]);
+    let (ssq, sumlog, nu, resid, a_fin, p_fin, pn_fin) =
+        crate::arima::arima_like(&y, &phi, &theta, &delta, &a, &pcov, &pn, up);
+    overwrite_real_vector(heap, a_v, &a_fin)?;
+    overwrite_real_vector(heap, p_v, &p_fin)?;
+    overwrite_real_vector(heap, pn_v, &pn_fin)?;
+    let nres = heap.alloc(RObject::Real(vec![ssq, sumlog, nu]));
+    if !use_resid {
+        return Ok(nres);
+    }
+    let resid = heap.alloc(RObject::Real(resid));
+    // GNU allocates a three-element VECSXP and never initializes the third
+    // cell; at R level it is a bare NULL element and the list itself has no
+    // names attribute.
+    Ok(heap.alloc(RObject::List(vec![nres, resid, ValueId::NIL])))
+}
+
+fn updated_state_model(
+    heap: &mut Heap,
+    interner: &SymbolInterner,
+    model: ValueId,
+    a_update: (ValueId, Vec<f64>),
+    p_update: (ValueId, Vec<f64>),
+    pn_update: Option<(ValueId, Vec<f64>)>,
+) -> Result<ValueId, RSignal> {
+    let a_obj = real_copy_with_data(heap, a_update.0, a_update.1);
+    let p_obj = real_copy_with_data(heap, p_update.0, p_update.1);
+    let mut updates = vec![("a", a_obj), ("P", p_obj)];
+    if let Some((pn_source, pn_fin)) = pn_update {
+        let pn_obj = real_copy_with_data(heap, pn_source, pn_fin);
+        updates.push(("Pn", pn_obj));
+    }
+    copy_list_with_updates(heap, interner, model, &updates)
+}
+
+fn attach_updated_model(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    result: ValueId,
+    update: bool,
+    model: ValueId,
+) -> EvalResult {
+    if update {
+        copy_with_attrib(heap, interner, result, "mod", model).map_err(RSignal::from)
+    } else {
+        Ok(result)
+    }
+}
+
+/// GNU's registered KalmanLike/KalmanRun adapter. The native routine works
+/// on a duplicated whole model and exposes that mutated duplicate through
+/// the result's `mod` attribute when update=TRUE; the caller's model stays
+/// intact, unlike ARIMA_Like's deliberately in-place surface.
+fn kalman_like_native_adapter(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    values: &[ValueId],
+) -> EvalResult {
+    if values.len() != 5 {
+        return Err(EvalError::TypeError("KalmanLike expects 5 arguments").into());
+    }
+    let y = strict_real_vector(heap, values[0]).ok_or_else(invalid_state_argument)?;
+    let model = values[1];
+    let (_z_v, z) = state_model_field(heap, interner, model, "Z")?;
+    let (a_v, a) = state_model_field(heap, interner, model, "a")?;
+    let (p_v, pcov) = state_model_field(heap, interner, model, "P")?;
+    let (_t_v, t_mat) = state_model_field(heap, interner, model, "T")?;
+    let (_v_v, v_mat) = state_model_field(heap, interner, model, "V")?;
+    let (pn_v, pn) = state_model_field(heap, interner, model, "Pn")?;
+    let h = named_list_element(heap, interner, model, "h")
+        .map(|value| scalar_numeric_value(heap, value))
+        .unwrap_or(f64::NAN);
+    let up = scalar_integer_value(heap, values[2]);
+    let op = scalar_logical_value(heap, values[3]);
+    let update = scalar_logical_value(heap, values[4]);
+    let (s2, sl, resid, states, a_fin, p_fin, pn_fin) =
+        crate::arima::kalman_like(&y, &z, &a, &pcov, &t_mat, &v_mat, h, &pn, up);
+    let updated_model = updated_state_model(
+        heap, interner, model, (a_v, a_fin), (p_v, p_fin), Some((pn_v, pn_fin)),
+    )?;
+    let vals = heap.alloc(RObject::Real(vec![s2, sl]));
+    let result = if op {
+        let resid_obj = heap.alloc(RObject::Real(resid));
+        let states_obj = heap.alloc(RObject::Real(states));
+        let dim = heap.alloc(RObject::Integer(vec![y.len() as i32, a.len() as i32]));
+        let states_obj = copy_with_attrib(heap, interner, states_obj, "dim", dim).map_err(RSignal::from)?;
+        named_list(
+            heap,
+            interner,
+            vec![("values", vals), ("resid", resid_obj), ("states", states_obj)],
+        )?
+    } else {
+        vals
+    };
+    attach_updated_model(heap, interner, result, update, updated_model)
+}
+
+/// GNU's registered KalmanFore adapter — whole-model input, named pred/var
+/// result, and the updated duplicated model attached exactly when requested.
+fn kalman_fore_native_adapter(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    values: &[ValueId],
+) -> EvalResult {
+    if values.len() != 3 {
+        return Err(EvalError::TypeError("KalmanFore expects 3 arguments").into());
+    }
+    let n_ahead = scalar_integer_value(heap, values[0]).max(0) as usize;
+    let model = values[1];
+    let (_z_v, z) = state_model_field(heap, interner, model, "Z")?;
+    let (a_v, a) = state_model_field(heap, interner, model, "a")?;
+    let (p_v, pcov) = state_model_field(heap, interner, model, "P")?;
+    let (_t_v, t_mat) = state_model_field(heap, interner, model, "T")?;
+    let (_v_v, v_mat) = state_model_field(heap, interner, model, "V")?;
+    let h = named_list_element(heap, interner, model, "h")
+        .map(|value| scalar_numeric_value(heap, value))
+        .unwrap_or(f64::NAN);
+    let update = scalar_logical_value(heap, values[2]);
+    let (pred, var, a_fin, p_fin) =
+        crate::arima::kalman_fore(n_ahead, &z, &a, &pcov, &t_mat, &v_mat, h);
+    let updated_model = updated_state_model(
+        heap, interner, model, (a_v, a_fin), (p_v, p_fin), None,
+    )?;
+    let pred_obj = heap.alloc(RObject::Real(pred));
+    let var_obj = heap.alloc(RObject::Real(var));
+    let result = named_list(heap, interner, vec![("pred", pred_obj), ("var", var_obj)])?;
+    attach_updated_model(heap, interner, result, update, updated_model)
+}
+
+/// GNU's registered KalmanSmooth adapter. The smoother does not mutate or
+/// return the model; its variance payload is the flat n·p·p vector that the
+/// R wrapper reshapes.
+fn kalman_smooth_native_adapter(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    values: &[ValueId],
+) -> EvalResult {
+    if values.len() != 3 {
+        return Err(EvalError::TypeError("KalmanSmooth expects 3 arguments").into());
+    }
+    let y = strict_real_vector(heap, values[0]).ok_or_else(invalid_state_argument)?;
+    let model = values[1];
+    let (_z_v, z) = state_model_field(heap, interner, model, "Z")?;
+    let (_a_v, a) = state_model_field(heap, interner, model, "a")?;
+    let (_p_v, pcov) = state_model_field(heap, interner, model, "P")?;
+    let (_t_v, t_mat) = state_model_field(heap, interner, model, "T")?;
+    let (_v_v, v_mat) = state_model_field(heap, interner, model, "V")?;
+    let (_pn_v, pn) = state_model_field(heap, interner, model, "Pn")?;
+    let h = named_list_element(heap, interner, model, "h")
+        .map(|value| scalar_numeric_value(heap, value))
+        .unwrap_or(f64::NAN);
+    let up = scalar_integer_value(heap, values[2]);
+    let (smooth, var) = crate::arima::kalman_smooth(&y, &z, &a, &pcov, &t_mat, &v_mat, h, &pn, up);
+    let smooth_obj = heap.alloc(RObject::Real(smooth));
+    let dim = heap.alloc(RObject::Integer(vec![y.len() as i32, a.len() as i32]));
+    let smooth_obj = copy_with_attrib(heap, interner, smooth_obj, "dim", dim).map_err(RSignal::from)?;
+    let var_obj = heap.alloc(RObject::Real(var));
+    named_list(heap, interner, vec![("smooth", smooth_obj), ("var", var_obj)])
 }
 
 fn getq0_native_adapter(
@@ -44288,7 +44570,7 @@ pub fn arima_like_primitive(
     let a = get_reals(heap, operands[4]);
     let pcov = get_reals(heap, operands[5]);
     let pn = get_reals(heap, operands[6]);
-    let up = get_reals(heap, operands[7]).first().copied().unwrap_or(0.0) as usize;
+    let up = get_reals(heap, operands[7]).first().copied().unwrap_or(0.0) as i64;
     let (ssq, sumlog, nu, resid, a_fin, p_fin, pn_fin) = crate::arima::arima_like(&y, &phi, &theta, &delta, &a, &pcov, &pn, up);
     let ssq_o = heap.alloc(RObject::Real(vec![ssq]));
     let sumlog_o = heap.alloc(RObject::Real(vec![sumlog]));
@@ -44349,7 +44631,7 @@ pub fn kalman_like_primitive(
     let h = get_reals(heap, operands[6]).first().copied().unwrap_or(0.0);
     let pn = get_reals(heap, operands[7]);
     let up = get_reals(heap, operands[8]).first().copied().unwrap_or(0.0) as i64;
-    let (s2, sl, resid, states) = crate::arima::kalman_like(&y, &z, &a, &pcov, &t_mat, &v_mat, h, &pn, up);
+    let (s2, sl, resid, states, _a_fin, _p_fin, _pn_fin) = crate::arima::kalman_like(&y, &z, &a, &pcov, &t_mat, &v_mat, h, &pn, up);
     let vals = heap.alloc(RObject::Real(vec![s2, sl]));
     let resid_o = heap.alloc(RObject::Real(resid));
     let states_o = heap.alloc(RObject::Real(states));
@@ -44378,7 +44660,7 @@ pub fn kalman_fore_primitive(
     let t_mat = get_reals(heap, operands[4]);
     let v_mat = get_reals(heap, operands[5]);
     let h = get_reals(heap, operands[6]).first().copied().unwrap_or(0.0);
-    let (pred, var) = crate::arima::kalman_fore(n, &z, &a, &pcov, &t_mat, &v_mat, h);
+    let (pred, var, _a_fin, _p_fin) = crate::arima::kalman_fore(n, &z, &a, &pcov, &t_mat, &v_mat, h);
     let pred_o = heap.alloc(RObject::Real(pred));
     let var_o = heap.alloc(RObject::Real(var));
     Ok(heap.alloc(RObject::List(vec![pred_o, var_o])))

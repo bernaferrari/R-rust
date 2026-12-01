@@ -395,6 +395,7 @@ arima <- function(x, order = c(0, 0, 0), seasonal = list(order = c(0, 0, 0), per
         mod <- makeARIMA(trarma[[1]], trarma[[2]], Delta, kappa)
         xx <- x
         if (ncxreg > 0) xx <- xx - as.numeric(xreg %*% coef[narma + 1:ncxreg])
+        .Call(C_ARIMA_Like, xx, mod, 0L, TRUE)
         val <- .arima_css(xx, arma, trarma[[1]], trarma[[2]], ncond)
         sigma2 <- val[[1]]
         var <- matrix(0, 0, 0)
@@ -450,6 +451,7 @@ arima <- function(x, order = c(0, 0, 0), seasonal = list(order = c(0, 0, 0), per
             r <- max(length(phi), length(theta) + 1)
             mod$phi <- phi
             mod$theta <- theta
+            mod$a[] <- 0
             if (r > 1) {
                 q0 <- .Call(C_getQ0, phi, theta)
                 Pn <- matrix(0, length(mod$a), length(mod$a))
@@ -464,13 +466,9 @@ arima <- function(x, order = c(0, 0, 0), seasonal = list(order = c(0, 0, 0), per
             }
             xx <- x
             if (ncxreg > 0) xx <- xx - as.numeric(xreg %*% par[narma + 1:ncxreg])
-            res <- .arima_like(xx, mod$phi, mod$theta, mod$Delta, mod$a,
-                               as.numeric(mod$P), as.numeric(mod$Pn), 0)
-            ssq <- res[[1]][1]
-            sumlog <- res[[2]][1]
-            nu <- res[[3]][1]
-            s2 <- ssq / nu
-            0.5 * (log(s2) + sumlog / nu)
+            res <- .Call(C_ARIMA_Like, xx, mod, 0L, FALSE)
+            s2 <- res[1L]/res[3L]
+            0.5 * (log(s2) + res[2L]/res[3L])
         }
         res <- if (no.optim) {
             list(convergence = 0, par = numeric(0), value = armafn(numeric(0)))
@@ -495,23 +493,13 @@ arima <- function(x, order = c(0, 0, 0), seasonal = list(order = c(0, 0, 0), per
         mod <- makeARIMA(trarma[[1]], trarma[[2]], Delta, kappa)
         xx <- x
         if (ncxreg > 0) xx <- xx - as.numeric(xreg %*% coef[narma + 1:ncxreg])
-        val <- .arima_like(xx, mod$phi, mod$theta, mod$Delta, mod$a,
-                           as.numeric(mod$P), as.numeric(mod$Pn), 0)
-        sigma2 <- val[[1]][1] / n.used
+        val <- .Call(C_ARIMA_Like, xx, mod, 0L, TRUE)
+        sigma2 <- val[[1L]][1L] / n.used
         var <- matrix(0, 0, 0)
-        resid <- val[[4]]
+        resid <- val[[2L]]
         value <- 2 * n.used * res$value + n.used + n.used * log(2 * pi)
         aic <- if (method != "CSS") value + 2 * sum(mask) + 2 else NA
     }
-    # GNU's arimaSS arrangement exactly — the final filtering pass advances
-    # the state lattice to the series end exactly as the C mutation stamps
-    # the model for the prediction lattice.
-    ss <- .arima_like(xx, mod$phi, mod$theta, mod$Delta, mod$a,
-                      as.numeric(mod$P), as.numeric(mod$Pn), 0)
-    rd <- length(ss[[5]])
-    mod$a <- ss[[5]]
-    mod$P <- matrix(ss[[6]], rd, rd)
-    mod$Pn <- matrix(ss[[7]], rd, rd)
     nm <- NULL
     if (arma[1] > 0) nm <- c(nm, paste0("ar", 1:arma[1]))
     if (arma[2] > 0) nm <- c(nm, paste0("ma", 1:arma[2]))
@@ -576,27 +564,53 @@ arima <- function(x, order = c(0, 0, 0), seasonal = list(order = c(0, 0, 0), per
 # GNU's predict.Arima arrangement exactly — the Kalman forecast lattice over
 # the fitted state-space model, the prediction series reading the residual
 # lattice's own time axis exactly as the ts lattice composes it.
-predict.Arima <- function(object, n.ahead = 1L, newxreg = NULL, se.fit = TRUE, ...) {
+predict.Arima <-
+    function (object, n.ahead = 1L, newxreg = NULL, se.fit = TRUE, ...)
+{
     myNCOL <- function(x) if (is.null(x)) 0 else NCOL(x)
     rsd <- object$residuals
+    xr <- object$call$xreg
+    xreg <- if (!is.null(xr)) eval.parent(xr) else NULL
+    ncxreg <- myNCOL(xreg)
+    if (myNCOL(newxreg) != ncxreg)
+        stop("'xreg' and 'newxreg' have different numbers of columns")
     xtsp <- tsp(rsd)
     n <- length(rsd)
     arma <- object$arma
     coefs <- object$coef
-    narma <- sum(arma[1:4])
-    xm <- 0
+    narma <- sum(arma[1L:4L])
+    if (length(coefs) > narma) {
+        if (names(coefs)[narma + 1L] == "intercept") {
+            newxreg <- cbind(intercept = rep(1, n.ahead), newxreg)
+            ncxreg <- ncxreg + 1L
+        }
+        xm <- if(narma == 0) drop(as.matrix(newxreg) %*% coefs)
+        else drop(as.matrix(newxreg) %*% coefs[-(1L:narma)])
+    }
+    else xm <- 0
+    if (arma[2L] > 0L) {
+        ma <- coefs[arma[1L] + 1L:arma[2L]]
+        if (any(Mod(polyroot(c(1, ma))) < 1))
+            warning("MA part of model is not invertible")
+    }
+    if (arma[4L] > 0L) {
+        ma <- coefs[sum(arma[1L:3L]) + 1L:arma[4L]]
+        if (any(Mod(polyroot(c(1, ma))) < 1))
+            warning("seasonal MA part of model is not invertible")
+    }
     z <- KalmanForecast(n.ahead, object$model)
-    dt <- 1 / xtsp[3]
-    pred <- z[[1]] + xm
-    attr(pred, "tsp") <- c(xtsp[2] + dt, xtsp[2] + n.ahead * dt, xtsp[3])
-    class(pred) <- "ts"
+    pred <- ts(z[[1L]] + xm, start = xtsp[2L] + deltat(rsd),
+               frequency = xtsp[3L])
     if (se.fit) {
-        se <- sqrt(z[[2]] * object$sigma2)
-        attr(se, "tsp") <- c(xtsp[2] + dt, xtsp[2] + n.ahead * dt, xtsp[3])
-        class(se) <- "ts"
-        list(pred = pred, se = se)
-    } else pred
+        se <- ts(sqrt(z[[2L]] * object$sigma2),
+                 start = xtsp[2L] + deltat(rsd),
+                 frequency = xtsp[3L])
+        list(pred=pred, se=se)
+    }
+    else pred
 }
+
+
 
 makeARIMA <- function(phi, theta, Delta, kappa = 1e6, SSinit = "Gardner1980", tol = .Machine$double.eps) {
     p <- length(phi)
