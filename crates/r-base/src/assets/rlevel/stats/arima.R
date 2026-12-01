@@ -331,8 +331,17 @@ arima <- function(x, order = c(0, 0, 0), seasonal = list(order = c(0, 0, 0), per
         ncond <- ncond + if (!missing(n.cond)) max(n.cond, ncond1) else ncond1
     } else ncond <- 0
     if (is.null(fixed)) fixed <- rep(NA_real_, narma + ncxreg)
+    else if (length(fixed) != narma + ncxreg) stop("wrong length for 'fixed'")
     mask <- is.na(fixed)
     no.optim <- !any(mask)
+    if (no.optim) transform.pars <- FALSE
+    if (transform.pars) {
+        ind <- arma[1L] + arma[2L] + seq_len(arma[3L])
+        if (any(!mask[seq_len(arma[1L])]) || any(!mask[ind])) {
+            warning("some AR parameters were fixed: setting transform.pars = FALSE")
+            transform.pars <- FALSE
+        }
+    }
     init0 <- rep.int(0, narma)
     parscale <- rep(1, narma)
     if (ncxreg) {
@@ -439,10 +448,10 @@ arima <- function(x, order = c(0, 0, 0), seasonal = list(order = c(0, 0, 0), per
         }
         trarma <- .Call(C_ARIMA_transPars, init, arma, transform.pars)
         mod <- makeARIMA(trarma[[1L]], trarma[[2L]], Delta, kappa, SSinit)
-        armafn <- function(pp) {
+        armafn <- function(pp, trans) {
             par <- coef
             par[mask] <- pp
-            trarma <- .Call(C_ARIMA_transPars, par, arma, transform.pars)
+            trarma <- .Call(C_ARIMA_transPars, par, arma, trans)
             # upARIMA exactly — transition coefficients and stationary
             # covariance refresh through the selected SSinit covariance.
             phi <- trarma[[1L]]
@@ -464,23 +473,38 @@ arima <- function(x, order = c(0, 0, 0), seasonal = list(order = c(0, 0, 0), per
             0.5 * (log(s2) + res[2L]/res[3L])
         }
         res <- if (no.optim) {
-            list(convergence = 0, par = numeric(0), value = armafn(numeric(0)))
+            list(convergence = 0L, par = numeric(0L), value = armafn(numeric(0L), as.logical(transform.pars)))
         } else {
-            optim(init[mask], armafn, method = optim.method)
+            optim(init[mask], armafn, method = optim.method, hessian = TRUE, control = optim.control, trans = as.logical(transform.pars))
         }
         coef[mask] <- res$par
         if (transform.pars) {
-            if (arma[2] > 0) {
-                ind <- arma[1] + 1:arma[2]
+            ## enforce invertibility
+            if (arma[2L] > 0L) {
+                ind <- arma[1L] + 1L:arma[2L]
                 if (all(mask[ind])) coef[ind] <- .arima_ma_invert(coef[ind])
             }
-            if (arma[4] > 0) {
-                ind <- sum(arma[1:3]) + 1:arma[4]
+            if (arma[4L] > 0L) {
+                ind <- sum(arma[1L:3L]) + 1L:arma[4L]
                 if (all(mask[ind])) coef[ind] <- .arima_ma_invert(coef[ind])
             }
-            # the coefficients revert to natural space exactly as GNU's
-            # undoPars arranges — the forward partrans over the AR blocks
+            if (any(coef[mask] != res$par)) {
+                oldcode <- res$convergence
+                res <- optim(coef[mask], armafn, method = optim.method,
+                             hessian = TRUE,
+                             control = list(maxit = 0L,
+                                            parscale = optim.control$parscale),
+                             trans = TRUE)
+                res$convergence <- oldcode
+                coef[mask] <- res$par
+            }
+            ## ensure the Hessian was computed inside the stationarity region
+            A <- .Call(C_ARIMA_Gradtrans, as.double(coef), arma)
+            A <- A[mask, mask]
+            var <- crossprod(A, solve(res$hessian * n.used, A))
             coef <- .Call(C_ARIMA_undoPars, coef, arma)
+        } else {
+            var <- if (no.optim) numeric(0L) else solve(res$hessian * n.used)
         }
         trarma <- .Call(C_ARIMA_transPars, coef, arma, FALSE)
         mod <- makeARIMA(trarma[[1L]], trarma[[2L]], Delta, kappa, SSinit)
@@ -488,7 +512,6 @@ arima <- function(x, order = c(0, 0, 0), seasonal = list(order = c(0, 0, 0), per
         if (ncxreg > 0) xx <- xx - as.numeric(xreg %*% coef[narma + 1:ncxreg])
         val <- .Call(C_ARIMA_Like, xx, mod, 0L, TRUE)
         sigma2 <- val[[1L]][1L] / n.used
-        var <- matrix(0, 0, 0)
         resid <- val[[2L]]
         value <- 2 * n.used * res$value + n.used + n.used * log(2 * pi)
         aic <- if (method != "CSS") value + 2 * sum(mask) + 2 else NA
@@ -542,14 +565,9 @@ arima <- function(x, order = c(0, 0, 0), seasonal = list(order = c(0, 0, 0), per
     if (all(!ind)) return(ma)
     if (q0 == 1) return(c(1 / ma[1], rep.int(0, q - q0)))
     roots[ind] <- 1 / roots[ind]
-    # reconstruct the polynomial coefficients from the inverted roots
-    cf <- 1
-    for (rt in roots) cf <- .arima_tsconv(cf, c(1, -1 / rt))
-    # scale exactly as GNU arranges — the leading coefficient normalized
-    out <- Re(cf[-1])
-    len <- length(out)
-    if (len < q) out <- c(out, rep(0, q - len))
-    out[1:q]
+    x <- 1
+    for (r in roots) x <- c(x, 0) - c(0, x) / r
+    c(Re(x[-1L]), rep.int(0, q - q0))
 }
 
 # GNU's makeARIMA exactly — the state-space assembly with the Delta

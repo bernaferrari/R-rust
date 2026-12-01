@@ -197,7 +197,7 @@ pub fn partrans(p: usize, raw: &[f64]) -> Vec<f64> {
     let mut new = vec![0.0f64; p];
     let mut work = vec![0.0f64; p];
     for j in 0..p {
-        work[j] = raw[j].tanh();
+        work[j] = r_system_math::host_tanh(raw[j]);
         new[j] = work[j];
     }
     for j in 1..p {
@@ -219,12 +219,14 @@ pub fn invpartrans(p: usize, phi: &[f64]) -> Vec<f64> {
     for j in (1..p).rev() {
         let a = new[j];
         for k in 0..j {
-            work[k] = (new[k] + a * new[j - k - 1]) / (1.0 - a * a);
+            let numerator = a.mul_add(new[j - k - 1], new[k]);
+            let denominator = (-a).mul_add(a, 1.0);
+            work[k] = numerator / denominator;
         }
         new[..j].copy_from_slice(&work[..j]);
     }
     for value in &mut new {
-        *value = value.atanh();
+        *value = r_system_math::host_atanh(*value);
     }
     new
 }

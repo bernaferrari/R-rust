@@ -19977,6 +19977,66 @@ pub fn numerics_of(heap: &Heap, value: ValueId) -> Result<Vec<f64>, EvalError> {
 /// `mean`/`var`/`sd`/`median` with GNU's na.rm handling: absent or FALSE,
 /// any NA poisons the result to NA; TRUE drops NA positions first. The
 /// na.rm argument resolves tagged or positional.
+/// GNU real_mean exactly on platforms where long double is double (the
+/// reference macOS/Linux aarch64 lattice): first-pass mean, overflow
+/// rescaling, then the mean-centered correction pass.
+fn gnu_real_mean_exact(xs: &[f64]) -> f64 {
+    let n = xs.len() as f64;
+    let mut total = 0.0f64;
+    for x in xs {
+        total += *x;
+    }
+    let finite_total = total.is_finite();
+    let mut mean = if finite_total {
+        total / n
+    } else {
+        let mut scaled = 0.0f64;
+        for x in xs {
+            scaled += *x / n;
+        }
+        scaled
+    };
+    if finite_total && mean.is_finite() {
+        let mut correction = 0.0f64;
+        for x in xs {
+            correction += *x - mean;
+        }
+        mean += correction / n;
+    } else if mean.is_finite() {
+        let mut correction = 0.0f64;
+        for x in xs {
+            correction += (*x - mean) / n;
+        }
+        mean += correction;
+    }
+    mean
+}
+
+/// GNU complex_mean exactly: independent component means followed by the
+/// finite-component correction pass.
+fn gnu_complex_mean_exact(vals: &[r_core::object::RComplex]) -> r_core::object::RComplex {
+    let n = vals.len() as f64;
+    let mut re = 0.0f64;
+    let mut im = 0.0f64;
+    for z in vals {
+        re += z.r;
+        im += z.i;
+    }
+    re /= n;
+    im /= n;
+    if re.is_finite() && im.is_finite() {
+        let mut re_correction = 0.0f64;
+        let mut im_correction = 0.0f64;
+        for z in vals {
+            re_correction += z.r - re;
+            im_correction += z.i - im;
+        }
+        re += re_correction / n;
+        im += im_correction / n;
+    }
+    r_core::object::RComplex { r: re, i: im }
+}
+
 pub fn stat_primitive(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
@@ -20005,6 +20065,7 @@ pub fn stat_primitive(
         .first()
         .copied()
         .ok_or(EvalError::TypeError("statistic requires input"))?;
+    let input_is_real = matches!(heap.object(input), Some(RObject::Real(_)));
     let na_rm = match named
         .iter()
         .find(|(n, _)| n == "na.rm")
@@ -20073,10 +20134,8 @@ pub fn stat_primitive(
                 let na = f64::from_bits(r_core::object::NA_REAL_BITS);
                 return Ok(heap.alloc(RObject::Complex(vec![r_core::object::RComplex { r: na, i: na }])));
             }
-            let n = kept.len() as f64;
-            let re = kept.iter().map(|z| z.r).sum::<f64>() / n;
-            let im = kept.iter().map(|z| z.i).sum::<f64>() / n;
-            return Ok(heap.alloc(RObject::Complex(vec![r_core::object::RComplex { r: re, i: im }])));
+            let kept_vals: Vec<_> = kept.iter().map(|z| **z).collect();
+            return Ok(heap.alloc(RObject::Complex(vec![gnu_complex_mean_exact(&kept_vals)])));
         }
     let mut xs = numerics_of(heap, input).map_err(RSignal::from)?;
     let na_real = f64::from_bits(r_core::object::NA_REAL_BITS);
@@ -20089,7 +20148,15 @@ pub fn stat_primitive(
         return Ok(heap.alloc(RObject::Real(vec![na_real])));
     }
     let result = match op {
-        MEAN => xs.iter().sum::<f64>() / xs.len() as f64,
+        MEAN => {
+            if input_is_real {
+                gnu_real_mean_exact(&xs)
+            } else {
+                // GNU's logical and integer means are the direct sum/n
+                // lattice without real_mean's correction pass.
+                xs.iter().sum::<f64>() / xs.len() as f64
+            }
+        }
         VAR => {
             // GNU's sample variance with the mean-centered two-pass form.
             let mean = xs.iter().sum::<f64>() / xs.len() as f64;
@@ -23180,6 +23247,284 @@ pub fn interactive_primitive(
 
 /// Foreign-interface entries diagnose the absent native routine exactly as
 /// GNU's registration lookup does in a session with no loaded DLL symbol.
+struct OptimBfgsEnv<'x> {
+    heap: &'x mut Heap,
+    interner: &'x mut SymbolInterner,
+    env: ValueId,
+    f_closure: ValueId,
+    g_closure: ValueId,
+    names: Option<ValueId>,
+    parscale: Vec<f64>,
+    fnscale: f64,
+    ndeps: Vec<f64>,
+}
+
+impl<'x> OptimBfgsEnv<'x> {
+    fn call_closure(&mut self, closure: ValueId, user_pars: &[f64]) -> Result<ValueId, RSignal> {
+        for &xi in user_pars {
+            if !xi.is_finite() {
+                return Err(EvalError::Condition("non-finite value supplied by optim".to_string()).into());
+            }
+        }
+        let xv = self.heap.alloc(RObject::Real(user_pars.to_vec()));
+        let xv = if let Some(names) = self.names {
+            copy_with_attrib(self.heap, self.interner, xv, "names", names).unwrap_or(xv)
+        } else {
+            xv
+        };
+        let cell = self.heap.alloc(RObject::Pairlist { car: xv, cdr: ValueId::NIL, tag: ValueId::NIL });
+        let call = self.heap.alloc(RObject::Language { car: closure, cdr: cell, tag: ValueId::NIL });
+        eval(self.heap, self.interner, call, self.env)
+    }
+
+    fn objective_user(&mut self, user_pars: &[f64]) -> Result<f64, RSignal> {
+        let result = self.call_closure(self.f_closure, user_pars)?;
+        let vals = reals_of_value(self.heap, result)?;
+        if vals.len() != 1 {
+            return Err(EvalError::Condition(format!(
+                "objective function in optim evaluates to length {} not 1",
+                vals.len()
+            )).into());
+        }
+        Ok(vals[0] / self.fnscale)
+    }
+}
+
+impl<'x> r_stats::optimbfgs::BfgsCallback for OptimBfgsEnv<'x> {
+    type Error = RSignal;
+
+    fn fn_value(&mut self, p: &[f64]) -> Result<f64, RSignal> {
+        let user: Vec<f64> = p.iter().zip(&self.parscale).map(|(x, scale)| x * scale).collect();
+        self.objective_user(&user)
+    }
+
+    fn gr_value(&mut self, p: &[f64], out: &mut [f64]) -> Result<(), RSignal> {
+        if self.g_closure != ValueId::NIL {
+            let user: Vec<f64> = p.iter().zip(&self.parscale).map(|(x, scale)| x * scale).collect();
+            let result = self.call_closure(self.g_closure, &user)?;
+            let vals = reals_of_value(self.heap, result)?;
+            if vals.len() != p.len() {
+                return Err(EvalError::Condition(format!(
+                    "gradient in optim evaluated to length {} not {}",
+                    vals.len(),
+                    p.len()
+                )).into());
+            }
+            for i in 0..p.len() {
+                out[i] = vals[i] * self.parscale[i] / self.fnscale;
+            }
+            return Ok(());
+        }
+        for i in 0..p.len() {
+            let eps = self.ndeps[i];
+            let mut xp = p.to_vec();
+            let mut xm = p.to_vec();
+            xp[i] += eps;
+            xm[i] -= eps;
+            let val1 = self.fn_value(&xp)?;
+            let val2 = self.fn_value(&xm)?;
+            out[i] = (val1 - val2) / (2.0 * eps);
+            if !out[i].is_finite() {
+                return Err(EvalError::Condition(format!("non-finite finite-difference value [{}]", i + 1)).into());
+            }
+        }
+        Ok(())
+    }
+}
+
+fn optim_control_real(heap: &Heap, interner: &SymbolInterner, control: ValueId, name: &str, default: f64) -> Result<f64, RSignal> {
+    match named_list_element(heap, interner, control, name) {
+        Some(value) => Ok(first_real(heap, value)?),
+        None => Ok(default),
+    }
+}
+
+fn optim_control_int(heap: &Heap, interner: &SymbolInterner, control: ValueId, name: &str, default: i32) -> Result<i32, RSignal> {
+    match named_list_element(heap, interner, control, name) {
+        Some(value) => Ok(first_real(heap, value)? as i32),
+        None => Ok(default),
+    }
+}
+
+fn optim_control_vector(heap: &Heap, interner: &SymbolInterner, control: ValueId, name: &str, n: usize, default: f64) -> Result<Vec<f64>, RSignal> {
+    match named_list_element(heap, interner, control, name) {
+        Some(value) => reals_of_value(heap, value).map_err(RSignal::from),
+        None => Ok(vec![default; n]),
+    }
+}
+
+/// The BFGS branch of GNU stats' registered C_optim external exactly:
+/// scaled parameters enter vmmin, callbacks receive unscaled parameters,
+/// and the public answer multiplies the internal value back by fnscale.
+fn optim_bfgs_native_adapter(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    values: &[ValueId],
+    env: ValueId,
+) -> EvalResult {
+    let user_par = reals_of_value(heap, values[0]).map_err(RSignal::from)?;
+    let n = user_par.len();
+    let f_closure = values[1];
+    if !matches!(heap.object(f_closure), Some(RObject::Closure { .. }) | Some(RObject::Primitive(_))) {
+        return Err(EvalError::Condition("'fn' is not a function".to_string()).into());
+    }
+    let g_closure = values[2];
+    if g_closure != ValueId::NIL
+        && !matches!(heap.object(g_closure), Some(RObject::Closure { .. }) | Some(RObject::Primitive(_)))
+    {
+        return Err(EvalError::Condition("'gr' is not a function".to_string()).into());
+    }
+    let control = values[4];
+    let fnscale = optim_control_real(heap, interner, control, "fnscale", 1.0)?;
+    let parscale = optim_control_vector(heap, interner, control, "parscale", n, 1.0)?;
+    if parscale.len() != n {
+        return Err(EvalError::Condition("'parscale' is of the wrong length".to_string()).into());
+    }
+    let ndeps = optim_control_vector(heap, interner, control, "ndeps", n, 1e-3)?;
+    if ndeps.len() != n {
+        return Err(EvalError::Condition("'ndeps' is of the wrong length".to_string()).into());
+    }
+    let abstol = optim_control_real(heap, interner, control, "abstol", f64::NEG_INFINITY)?;
+    let reltol = optim_control_real(heap, interner, control, "reltol", f64::EPSILON.sqrt())?;
+    let maxit = optim_control_int(heap, interner, control, "maxit", 100)?;
+    let trace = optim_control_int(heap, interner, control, "trace", 0)? != 0;
+    let nreport = optim_control_int(heap, interner, control, "REPORT", 10)?;
+    let names = get_attrib(heap, interner, values[0], "names");
+    let mut scaled: Vec<f64> = user_par.iter().zip(&parscale).map(|(x, scale)| x / scale).collect();
+    let mask = vec![true; n];
+    let outcome = {
+        let mut callback = OptimBfgsEnv {
+            heap,
+            interner,
+            env,
+            f_closure,
+            g_closure,
+            names,
+            parscale: parscale.clone(),
+            fnscale,
+            ndeps,
+        };
+        match r_stats::optimbfgs::vmmin(
+            n,
+            &mut scaled,
+            &mut callback,
+            maxit,
+            trace,
+            &mask,
+            abstol,
+            reltol,
+            nreport,
+        ) {
+            Ok(outcome) => outcome,
+            Err(r_stats::optimbfgs::BfgsError::Config(message)) => {
+                return Err(EvalError::Condition(message).into());
+            }
+            Err(r_stats::optimbfgs::BfgsError::Callback(signal)) => return Err(signal),
+        }
+    };
+    let final_user: Vec<f64> = outcome.scaled_par.iter().zip(&parscale).map(|(x, scale)| x * scale).collect();
+    let par_id = heap.alloc(RObject::Real(final_user));
+    let par_id = if let Some(nm) = names {
+        copy_with_attrib(heap, interner, par_id, "names", nm).unwrap_or(par_id)
+    } else {
+        par_id
+    };
+    let value_id = heap.alloc(RObject::Real(vec![outcome.scaled_value * fnscale]));
+    let counts_id = heap.alloc(RObject::Integer(vec![outcome.fncount, outcome.grcount]));
+    let count_names: Vec<_> = ["function", "gradient"].iter().map(|s| interner.intern_string(s)).collect();
+    let count_names_id = heap.alloc(RObject::String(count_names));
+    let counts_id = copy_with_attrib(heap, interner, counts_id, "names", count_names_id).unwrap_or(counts_id);
+    let conv_id = heap.alloc(RObject::Integer(vec![outcome.convergence]));
+    named_list(
+        heap,
+        interner,
+        vec![
+            ("par", par_id),
+            ("value", value_id),
+            ("counts", counts_id),
+            ("convergence", conv_id),
+            ("message", ValueId::NIL),
+        ],
+    )
+}
+
+/// GNU's registered C_optimhess exactly — central differences of the
+/// scaled gradient lattice, fnscale/parscale unscaling, and final symmetry.
+fn optimhess_native_adapter(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    values: &[ValueId],
+    env: ValueId,
+) -> EvalResult {
+    let user_par = reals_of_value(heap, values[0]).map_err(RSignal::from)?;
+    let n = user_par.len();
+    let f_closure = values[1];
+    let g_closure = values[2];
+    let control = values[3];
+    let fnscale = optim_control_real(heap, interner, control, "fnscale", 1.0)?;
+    let parscale = optim_control_vector(heap, interner, control, "parscale", n, 1.0)?;
+    if parscale.len() != n {
+        return Err(EvalError::Condition("'parscale' is of the wrong length".to_string()).into());
+    }
+    let ndeps = optim_control_vector(heap, interner, control, "ndeps", n, 1e-3)?;
+    if ndeps.len() != n {
+        return Err(EvalError::Condition("'ndeps' is of the wrong length".to_string()).into());
+    }
+    let names = get_attrib(heap, interner, values[0], "names");
+    let mut dpar: Vec<f64> = user_par.iter().zip(&parscale).map(|(x, scale)| x / scale).collect();
+    let mut ans = vec![0.0f64; n * n];
+    {
+        let mut callback = OptimBfgsEnv {
+            heap,
+            interner,
+            env,
+            f_closure,
+            g_closure,
+            names,
+            parscale: parscale.clone(),
+            fnscale,
+            ndeps: ndeps.clone(),
+        };
+        let mut df1 = vec![0.0f64; n];
+        let mut df2 = vec![0.0f64; n];
+        for i in 0..n {
+            let eps = ndeps[i] / parscale[i];
+            dpar[i] += eps;
+            r_stats::optimbfgs::BfgsCallback::gr_value(&mut callback, &dpar, &mut df1)?;
+            dpar[i] -= 2.0 * eps;
+            r_stats::optimbfgs::BfgsCallback::gr_value(&mut callback, &dpar, &mut df2)?;
+            for j in 0..n {
+                ans[i * n + j] = fnscale * (df1[j] - df2[j]) / (2.0 * eps * parscale[i] * parscale[j]);
+            }
+            dpar[i] += eps;
+        }
+    }
+    for i in 0..n {
+        for j in 0..i {
+            let tmp = 0.5 * (ans[i * n + j] + ans[j * n + i]);
+            ans[i * n + j] = tmp;
+            ans[j * n + i] = tmp;
+        }
+    }
+    let out = heap.alloc(RObject::Real(ans));
+    let dim = heap.alloc(RObject::Integer(vec![n as i32, n as i32]));
+    let out = copy_with_attrib(heap, interner, out, "dim", dim).map_err(RSignal::from)?;
+    if let Some(nm) = names {
+        let dimnames = heap.alloc(RObject::List(vec![nm, nm]));
+        copy_with_attrib(heap, interner, out, "dimnames", dimnames).map_err(RSignal::from)
+    } else {
+        Ok(out)
+    }
+}
+
+fn value_pairlist(heap: &mut Heap, values: &[ValueId]) -> ValueId {
+    let mut out = ValueId::NIL;
+    for value in values.iter().rev() {
+        out = heap.alloc(RObject::Pairlist { car: *value, cdr: out, tag: ValueId::NIL });
+    }
+    out
+}
+
 pub fn foreign_interface_stub(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
@@ -23187,6 +23532,48 @@ pub fn foreign_interface_stub(
     caller_env: ValueId,
     primitive: u32,
 ) -> EvalResult {
+    if primitive == DOT_EXTERNAL2 {
+        let raw = raw_args(heap, args);
+        if raw.is_empty() {
+            return Err(EvalError::TypeError(".External2 requires a routine").into());
+        }
+        let first_value = eval(heap, interner, raw[0], caller_env)?;
+        let first = force_if_promise(heap, interner, first_value)?;
+        if let Some(registration) = native_registration_of(heap, first) {
+            let mut values = Vec::new();
+            for expr in &raw[1..] {
+                let value = eval(heap, interner, *expr, caller_env)?;
+                values.push(force_if_promise(heap, interner, value)?);
+            }
+            return match (registration.package, registration.symbol) {
+                ("stats", "nlm") if values.len() == 11 => {
+                    let call_args = value_pairlist(heap, &values);
+                    nlm_fit_primitive(heap, interner, call_args, caller_env)
+                }
+                ("stats", "optimhess") if values.len() == 4 => {
+                    return optimhess_native_adapter(heap, interner, &values, caller_env);
+                }
+                ("stats", "optim") if values.len() == 7 => {
+                    let method = match heap.object(values[3]) {
+                        Some(RObject::String(names)) if !names.is_empty() => interner.string_text(names[0]).to_string(),
+                        _ => String::new(),
+                    };
+                    if method == "BFGS" {
+                        return optim_bfgs_native_adapter(heap, interner, &values, caller_env);
+                    }
+                    if method != "L-BFGS-B" {
+                        return Err(EvalError::TypeError("registered native routine is not wired for this optim method").into());
+                    }
+                    // GNU's external argument order is par/fn/gr/method/con/lower/upper;
+                    // the L-BFGS-B driver consumes par/fn/gr/lower/upper/con.
+                    let reordered = [values[0], values[1], values[2], values[5], values[6], values[4]];
+                    let call_args = value_pairlist(heap, &reordered);
+                    r_stats::optimlbfgsb::primitive(heap, interner, call_args, caller_env)
+                }
+                _ => Err(EvalError::TypeError("registered native routine is not wired").into()),
+            };
+        }
+    }
     let operands = eval_args_up_to(heap, interner, args, caller_env, 1)?;
     let name = operands
         .first()

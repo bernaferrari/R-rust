@@ -1790,9 +1790,24 @@ grr <- function(p) c(-400 * p[1] * (p[2] - p[1]^2) - 2 * (1 - p[1]), 200 * (p[2]
 rb <- optim(c(-1.2, 1), fr, grr, method = "BFGS")
 stopifnot(rb$convergence == 0)
 stopifnot(abs(rb$par[1] - 1) < 1e-4, abs(rb$par[2] - 1) < 1e-4)
+## The registered vmmin lattice is GNU bit-exact on the Rosenbrock oracle.
+## Compare the 17-digit renderings because the decimal spellings of several
+## adjacent doubles are not themselves round-trippable literals.
+stopifnot(identical(format(rb$par, digits = 17),
+                    c("0.99999999690491426", "0.99999999379741933")))
+stopifnot(identical(format(rb$value, digits = 17), "9.5949545448136196e-18"))
+stopifnot(identical(as.integer(rb$counts), c(110L, 43L)))
 ## optimHess matches the numerical lattice at the optimum.
 hh <- optimHess(c(1, 1), fr, grr)
 stopifnot(abs(hh[1, 1] - 802) < 1, abs(hh[2, 2] - 200) < 1, abs(hh[1, 2] + 400) < 1)
+hh05 <- optimHess(c(.5, .7), fr, grr)
+stopifnot(identical(format(as.numeric(hh05), digits = 17),
+                    c("  22.000399999988929", "-199.999999999995737",
+                      "-199.999999999995737", " 199.999999999995737")))
+## GNU's mean correction pass is observable for ordinary decimal series.
+ymeancheck <- c(1.2,2.1,1.7,2.8,3.2,2.6,3.4,2.9,3.8,3.1)
+stopifnot(identical(mean(ymeancheck), 2.6799999999999997))
+stopifnot(identical(sum(ymeancheck)/10, 2.6800000000000002))
 ## arima0 oracle data exactly (GNU R, tol 1e-5).
 xx <- c(2,1,3,1,4,5,8,4,6,4,7,1,3,5,4,7,6,3,8,4,3,1)
 a.css <- arima0(xx, order = c(1, 0, 0), method = "CSS")

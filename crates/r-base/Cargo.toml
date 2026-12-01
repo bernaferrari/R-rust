@@ -17,6 +17,7 @@ renderplot-device = ["r-graphics/renderplot-device"]
 [dependencies]
 r-graphics = { path = "../r-graphics" }
 r-stats = { path = "../r-stats" }
+r-system-math = { path = "../r-system-math" }
 r-core = { path = "../r-core" }
 r-math = { path = "../r-math" }
 r-graphics-engine = { path = "../r-graphics-engine" }

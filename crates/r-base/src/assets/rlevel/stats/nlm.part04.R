@@ -10,7 +10,7 @@ nlm <- function(f, p, ..., hessian=FALSE, typsize=rep(1,length(p)),
     ## msg is collection of bits, i.e., sum of 2^k (k = 0,..,4):
     msg <- (1 + c(8,0,16))[1+print.level]
     if(!check.analyticals) msg <- msg + (2 + 4)
-    .nlm_fit(function(x) f(x, ...), p, hessian, typsize, fscale,
+    .External2(C_nlm, function(x) f(x, ...), p, hessian, typsize, fscale,
                msg, ndigit, gradtol, stepmax, steptol, iterlim)
 }
 

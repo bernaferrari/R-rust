@@ -1,0 +1,9 @@
+[package]
+name = "r-system-math"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Audited host libm adapters for GNU bit-compatibile transcendentals"
+
+[dependencies]

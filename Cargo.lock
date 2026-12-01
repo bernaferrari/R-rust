@@ -1676,6 +1676,7 @@ dependencies = [
  "r-graphics-engine",
  "r-math",
  "r-stats",
+ "r-system-math",
  "sha2",
  "web-time",
 ]
@@ -1778,6 +1779,10 @@ dependencies = [
  "r-core",
  "r-math",
 ]
+
+[[package]]
+name = "r-system-math"
+version = "0.1.0"
 
 [[package]]
 name = "r-uniffi"

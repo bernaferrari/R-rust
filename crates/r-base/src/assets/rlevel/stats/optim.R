@@ -213,24 +213,16 @@ optim <- function(par, fn, gr = NULL, ...,
         c(res, list(counts = c(`function` = NA, gradient = NA),
                     convergence = 0L, message = NULL))
     } else if (method == "L-BFGS-B") {
-        .lbfgsb_fit(par, fn1, gr1, lower, upper,
-                    list(parscale = con$parscale, fnscale = con$fnscale,
-                         ndeps = con$ndeps, maxit = con$maxit,
-                         factr = con$factr, pgtol = con$pgtol, lmm = con$lmm))
+        .External2(C_optim, par, fn1, gr1, method, con, lower, upper)
     } else if (method == "BFGS") {
-        r <- .optim_bfgs(par, fn1, gr = gr1, maxit = con$maxit, abstol = con$abstol,
-                         reltol = con$reltol, parscale = con$parscale,
-                         ndeps = con$ndeps, fnscale = con$fnscale)
-        r$counts <- c(`function` = r$counts[1], gradient = r$counts[2])
-        r$message <- NULL
-        r
+        .External2(C_optim, par, fn1, gr1, method, con, lower, upper)
     } else if (method == "Nelder-Mead") {
         .optim_nm(par, fn1, lower = lower, upper = upper, maxit = con$maxit)
     } else {
         stop(sprintf('method "%s" is not available in this build', method))
     }
     if (hessian)
-        res$hessian <- optimHess(res$par, fn, gr, ..., control = con)
+        res$hessian <- .External2(C_optimhess, res$par, fn1, gr1, con)
     res
 }
 
@@ -245,53 +237,7 @@ optimHess <- function(par, fn, gr = NULL, ..., control = list())
     con <- list(fnscale = 1, parscale = rep.int(1, npar),
                 ndeps = rep.int(1e-3, npar))
     con[(names(control))] <- control
-    fnscale <- con$fnscale
-    parscale <- con$parscale
-    ndeps <- con$ndeps
-    ## fmingr exactly as the C arranges — analytic gradients scaled by
-    ## parscale/fnscale, central differences of the objective otherwise,
-    ## the internal lattice divided by parscale.
-    fmingr <- function(dp) {
-        if (!is.null(gr1)) {
-            gr1(dp * parscale) * parscale / fnscale
-        } else {
-            df <- numeric(npar)
-            xp <- dp * parscale
-            xm <- dp * parscale
-            for (i in 1:npar) {
-                eps <- ndeps[i]
-                xp[i] <- (dp[i] + eps) * parscale[i]
-                xm[i] <- (dp[i] - eps) * parscale[i]
-                val1 <- fn1(xp) / fnscale
-                val2 <- fn1(xm) / fnscale
-                df[i] <- (val1 - val2) / (2 * eps)
-                xp[i] <- dp[i] * parscale[i]
-                xm[i] <- dp[i] * parscale[i]
-            }
-            df
-        }
-    }
-    dpar <- par / parscale
-    ans <- matrix(0, npar, npar)
-    for (i in 1:npar) {
-        eps <- ndeps[i] / parscale[i]
-        dpar[i] <- dpar[i] + eps
-        df1 <- fmingr(dpar)
-        dpar[i] <- dpar[i] - 2 * eps
-        df2 <- fmingr(dpar)
-        for (j in 1:npar)
-            ans[i, j] <- fnscale * (df1[j] - df2[j]) / (2 * eps * parscale[i] * parscale[j])
-        dpar[i] <- dpar[i] + eps
-    }
-    for (i in 1:npar) {
-        for (j in seq_len(i - 1)) {
-            if (j < 1) next
-            tmp <- 0.5 * (ans[i, j] + ans[j, i])
-            ans[i, j] <- tmp
-            ans[j, i] <- tmp
-        }
-    }
-    ans
+    .External2(C_optimhess, par, fn1, gr1, con)
 }
 
 ## The Nelder-Mead simplex engine exactly as the runtime's transliterated

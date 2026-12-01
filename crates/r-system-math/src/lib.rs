@@ -1,0 +1,32 @@
+//! Host libm entry points used where GNU's C source delegates rounding to
+//! the platform math library. Rust's intrinsics are correctly rounded for
+//! many inputs but are not bit-identical to the host libm for tanh/atanh.
+//! This is the workspace's single audited FFI adapter for those routines.
+//! Non-hosted targets retain the intrinsic fallback so the portable wasm
+//! build keeps compiling; GNU bit-exactness is a hosted-platform contract.
+
+#[cfg(not(any(target_arch = "wasm32", target_os = "windows")))]
+unsafe extern "C" {
+    fn tanh(x: f64) -> f64;
+    fn atanh(x: f64) -> f64;
+}
+
+#[cfg(not(any(target_arch = "wasm32", target_os = "windows")))]
+pub fn host_tanh(x: f64) -> f64 {
+    unsafe { tanh(x) }
+}
+
+#[cfg(not(any(target_arch = "wasm32", target_os = "windows")))]
+pub fn host_atanh(x: f64) -> f64 {
+    unsafe { atanh(x) }
+}
+
+#[cfg(any(target_arch = "wasm32", target_os = "windows"))]
+pub fn host_tanh(x: f64) -> f64 {
+    x.tanh()
+}
+
+#[cfg(any(target_arch = "wasm32", target_os = "windows"))]
+pub fn host_atanh(x: f64) -> f64 {
+    x.atanh()
+}

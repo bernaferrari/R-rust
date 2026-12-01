@@ -9,6 +9,7 @@ members = [
   "crates/r-wasm",
   "crates/r-uniffi",
   "crates/r-math",
+  "crates/r-system-math",
   "crates/r-core",
   "crates/r-base",
   "crates/r-runtime",

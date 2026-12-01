@@ -14,6 +14,7 @@
 /// vectorized over the first argument exactly as GNU's DPQ dispatch.
 pub mod lbfgsb;
 pub mod arima0eval;
+pub mod optimbfgs;
 pub mod optimlbfgsb;
 pub mod starma;
 pub mod linpack;
