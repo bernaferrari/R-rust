@@ -7124,10 +7124,28 @@ fn call_primitive_cold(
             let generic = string_operand(heap, interner, operands[0]).unwrap_or_default();
             let class = string_operand(heap, interner, operands[1]).unwrap_or_default();
             let sym = interner.intern_symbol(&format!("{generic}.{class}"));
-            match r_core::env::lookup(heap, caller_env, sym) {
-                Some((_, binding)) => Ok(force_if_promise(heap, interner, binding.value)?),
-                None => Err(EvalError::Condition(format!("S3 method '{generic}.{class}' not found")).into()),
+            if let Some((_, binding)) = r_core::env::lookup(heap, caller_env, sym) {
+                return force_if_promise(heap, interner, binding.value);
             }
+            // GNU's namespace-era lookup consults the generic-home package's
+            // registered S3 methods table as well as the ordinary lexical
+            // search path. Registered methods are commonly non-exported, so
+            // they are correctly absent from package:<pkg> while remaining
+            // available through getS3method. The baked namespace initializer
+            // populates these tables before fragments overwrite them and the
+            // post-bootstrap refresh copies the rehomed implementation.
+            let table_sym = interner.intern_symbol(".__S3MethodsTable__.");
+            let namespaces: Vec<ValueId> = heap.package_registry.values().copied().collect();
+            for namespace in namespaces {
+                let Some(table_binding) = r_core::env::lookup_in_frame(heap, namespace, table_sym) else {
+                    continue;
+                };
+                let table = force_if_promise(heap, interner, table_binding.value)?;
+                if let Some(binding) = r_core::env::lookup_in_frame(heap, table, sym) {
+                    return force_if_promise(heap, interner, binding.value);
+                }
+            }
+            Err(EvalError::Condition(format!("S3 method '{generic}.{class}' not found")).into())
         }
         ORDER_FN => order_internal_primitive(heap, interner, args, caller_env),
         SORTED_FPASS => sorted_fpass_primitive(heap, interner, args, caller_env),
