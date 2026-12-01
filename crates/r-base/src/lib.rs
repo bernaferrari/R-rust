@@ -7,6 +7,7 @@
 pub mod assets;
 pub mod cpoly;
 pub mod datasets;
+pub mod packages;
 pub mod session;
 pub mod deriv;
 pub mod strptime;

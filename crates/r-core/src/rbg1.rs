@@ -58,6 +58,13 @@ const T_PERSIST_NS: u8 = 50;
 // Decode
 // ---------------------------------------------------------------------------
 
+/// Lazy-database persistent-reference resolution callback. Implementations
+/// are deliberately read-only with respect to the heap: environment
+/// placeholders are allocated before decoding, so the callback only maps a
+/// persistent key to its preallocated object identity.
+pub type PersistentResolver<'a> = dyn Fn(&str) -> Option<ValueId> + 'a;
+
+
 struct Parsed {
     tag: u8,
     meta: u32,
@@ -304,8 +311,28 @@ pub fn decode_rds(
     bytes: &[u8],
     default_env: ValueId,
 ) -> Option<ValueId> {
+    decode_rds_with_persistent_resolver(heap, interner, bytes, default_env, None)
+}
+
+/// Materialize one framed object graph with lazy-database persistent
+/// references resolved by the caller. The resolver is read-only exactly as
+/// the payload form arranges: callers preallocate environment placeholders
+/// before decoding so reference resolution never reenters the heap.
+pub fn decode_rds_with_persistent_resolver(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    bytes: &[u8],
+    default_env: ValueId,
+    persistent_resolver: Option<&PersistentResolver<'_>>,
+) -> Option<ValueId> {
     let payload = decode_frame_payload(bytes)?;
-    decode_payload(heap, interner, &payload, default_env)
+    decode_payload_with_persistent_resolver(
+        heap,
+        interner,
+        &payload,
+        default_env,
+        persistent_resolver,
+    )
 }
 
 /// Materialize a payload graph — the framing-stripped form the lazy-load
@@ -328,7 +355,7 @@ pub fn decode_payload_with_persistent_resolver(
     interner: &mut SymbolInterner,
     payload: &[u8],
     default_env: ValueId,
-    persistent_resolver: Option<&dyn Fn(&str) -> Option<ValueId>>,
+    persistent_resolver: Option<&PersistentResolver<'_>>,
 ) -> Option<ValueId> {
     let mut cursor = Cursor { payload, pos: 0 };
     let node_count = cursor.u32()? as usize;
@@ -1021,6 +1048,30 @@ impl<'h, 'i> GraphWriter<'h, 'i> {
                         self.push_meta(out);
                         out.extend_from_slice(&0u32.to_le_bytes());
                         self.push_ref(out, attrib_idx);
+                    }
+                    RObject::Environment { .. } => {
+                        if let Some(package) = self
+                            .heap
+                            .package_registry
+                            .iter()
+                            .find_map(|(name, env)| (*env == value).then(|| name.clone()))
+                        {
+                            // Package namespaces are session identities.
+                            // They cross the document by name exactly as
+                            // GNU's namespace-reference mechanism arranges,
+                            // so a decoded closure lands in the very same
+                            // namespace environment rather than a hollow copy.
+                            out.push(T_NAMESPACE);
+                            self.push_meta(out);
+                            out.extend_from_slice(&(package.len() as u32).to_le_bytes());
+                            out.extend_from_slice(package.as_bytes());
+                        } else {
+                            out.push(T_LIST);
+                            self.push_meta(out);
+                            for _ in 0..4 {
+                                self.push_ref(out, 0);
+                            }
+                        }
                     }
                     _ => {
                         // Environments, bytecode, altrep, external pointers

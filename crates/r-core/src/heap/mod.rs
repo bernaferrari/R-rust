@@ -75,6 +75,11 @@ pub struct NamespaceRuntime {
     pub variables: std::collections::HashMap<String, (u32, u32)>,
     pub references: std::collections::HashMap<String, (u32, u32)>,
     pub reference_envs: std::collections::HashMap<String, ValueId>,
+    /// Reference keys whose record has already been decoded into the
+    /// placeholder. Insertion happens before recursive materialization so
+    /// environment cycles converge exactly as the lazy loader's envenv
+    /// placeholder cache arranges.
+    pub materialized_references: std::collections::HashSet<String>,
     pub references_materialized: bool,
 }
 

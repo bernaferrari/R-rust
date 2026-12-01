@@ -694,6 +694,7 @@ pub fn bootstrap_env(heap: &mut Heap, interner: &mut SymbolInterner) -> ValueId 
     attach_default_packages(heap, interner, base, user);
     populate_rlevel_namespaces(heap, interner);
     install_internal_wrappers(heap, interner);
+    crate::packages::refresh_attached_package_environments(heap, interner, base);
     user
 }
 
@@ -793,49 +794,13 @@ fn populate_rlevel_namespaces(heap: &mut Heap, interner: &mut SymbolInterner) {
 /// the primitive lands, exactly mirroring GNU's undefined-export error
 /// surface at use time rather than at attach time.
 fn register_baked_packages(heap: &mut Heap, interner: &mut SymbolInterner, base: ValueId) {
-    use std::io::Read;
-    for &(package, gzipped) in crate::assets::PACKAGE_EXPORTS {
-        let namespace = env::new_environment(heap, base);
-        // The attached-package name exactly as GNU's search() reports —
-        // library() splices this very environment into the chain.
-        {
-            let name_sym = interner.intern_symbol("name");
-            let name_val = heap.alloc(RObject::String(vec![
-                interner.intern_string(&format!("package:{package}")),
-            ]));
-            let tag_obj = heap.alloc(RObject::Symbol {
-                name: name_sym,
-                value: ValueId::UNBOUND,
-                internal: ValueId::NIL,
-            });
-            let chain = heap.alloc(RObject::Pairlist {
-                car: name_val,
-                cdr: ValueId::NIL,
-                tag: tag_obj,
-            });
-            if let Some(slot) = heap.get_mut(namespace) {
-                slot.attrib = chain;
-            }
-        }
-        let mut plain = Vec::new();
-        if flate2::read::GzDecoder::new(gzipped).read_to_end(&mut plain).is_ok()
-            && let Some(manifest) = r_core::rbg1::decode_rds(heap, interner, &plain, base) {
-                let names: Vec<String> = match heap.object(manifest) {
-                    Some(RObject::String(entries)) => entries
-                        .iter()
-                        .map(|entry| interner.string_text(*entry).to_string())
-                        .collect(),
-                    _ => Vec::new(),
-                };
-                for export in names {
-                    let sym = interner.intern_symbol(&export);
-                    if let Some(binding) = env::lookup_in_frame(heap, base, sym) {
-                        let _ = env::define(heap, namespace, sym, binding.value);
-                    }
-                }
-            }
-        heap.package_registry.insert(package.to_string(), namespace);
-    }
+    // Baked packages with conversion lazy databases install their real
+    // namespace object lattice here. The lazy promises are deliberately in
+    // place before the legacy R-level fragment pass below: those fragments
+    // still overwrite the same names exactly as the current flat bootstrap
+    // arrangement requires, while every otherwise missing GNU binding now
+    // has its database-backed definition.
+    crate::packages::initialize_baked_package_namespaces(heap, interner, base);
     // base resolves through itself — every primitive is already there —
     // and datasets carries its contents through data() rather than
     // exports, so an empty namespace satisfies library(datasets).
@@ -889,7 +854,12 @@ fn attach_default_packages(heap: &mut Heap, interner: &mut SymbolInterner, base:
     // down the chain exactly as GNU's attach ordering arranges.
     let mut chain_envs: Vec<ValueId> = Vec::new();
     for package in order {
-        if let Some(ns) = heap.package_registry.get(package).copied() {
+        let attached = heap
+            .namespace_runtime
+            .get(package)
+            .and_then(|runtime| runtime.attached_env)
+            .or_else(|| heap.package_registry.get(package).copied());
+        if let Some(ns) = attached {
             chain_envs.push(ns);
         }
     }
@@ -1414,6 +1384,34 @@ stopifnot(startsWith(err, 'unused argument'))
     /// changed models in both directions over supplied data frames,
     /// the AIC path and final formula matching the oracle rather than
     /// returning the input untouched.
+
+    #[test]
+    fn baked_namespace_lazy_force_shape_and_serialization_identity() {
+        let mut session = Session::new();
+        let script = r#"
+ns <- asNamespace('stats')
+stopifnot(identical(environmentName(ns), 'stats'))
+stopifnot(identical(environmentName(parent.env(ns)), 'imports:stats'))
+stopifnot(identical(environmentName(parent.env(parent.env(ns))), 'base'))
+md <- get('.__NAMESPACE__.', ns, inherits=FALSE)
+stopifnot(is.environment(md), all(c('spec','imports','exports','lazydata','S3methods') %in% ls(md, all.names=TRUE)))
+stopifnot(exists('.__S3MethodsTable__.', ns, inherits=FALSE))
+acf.fn <- stats::acf
+stopifnot(is.function(acf.fn), identical(environment(acf.fn), ns))
+roundtrip <- .rbg_unserialize(.rbg_serialize(acf.fn, NULL, FALSE, TRUE, NULL, NULL), NULL)
+stopifnot(is.function(roundtrip), identical(environment(roundtrip), ns))
+stopifnot(identical(names(formals(roundtrip)), names(formals(acf.fn))))
+fit <- acf(1:10, plot=FALSE)
+stopifnot(inherits(fit, 'acf'), abs(fit$acf[2] - 0.7) < 1e-8)
+tab <- get('.__S3MethodsTable__.', ns, inherits=FALSE)
+stopifnot(exists('add1.default', tab, inherits=FALSE), exists('AIC.default', tab, inherits=FALSE))
+method <- get('add1.default', tab, inherits=FALSE)
+stopifnot(is.function(method), identical(environment(method), ns))
+stopifnot(!identical(as.environment(2), ns))
+"#;
+        session.eval_script(script).expect("baked namespace lazy/serialization regression");
+    }
+
     #[test]
     fn model_selection_changed_model_regression() {
         let mut session = Session::new();
