@@ -5,19 +5,24 @@ is.grob <- function(x) inherits(x, "grob")
 is.gpar <- function(x) inherits(x, "gpar")
 gpar <- function(...) structure(list(...), class = "gpar")
 
-.unitNames <- c("npc", "cm", "inches", "lines", "native", "null", "snpc",
-                "mm", "points", "picas", "bigpts", "dida", "cicero", "scaledpts")
+.unitCodes <- c(npc=0L, cm=1L, inches=2L, lines=3L, native=4L, null=5L, snpc=6L,
+                mm=7L, points=8L, picas=9L, bigpts=10L, dida=11L, cicero=12L, scaledpts=13L,
+                centimetre=1L, centimetres=1L, centimeter=1L, centimeters=1L,
+                "in"=2L, inch=2L, line=3L, millimetre=7L, millimetres=7L,
+                millimeter=7L, millimeters=7L, point=8L, pt=8L)
 unit <- function(x, units, data = NULL) {
     if (is.unit(x)) return(x)
     if (!length(x) || !length(units)) stop("'x' and 'units' must have length > 0")
     if (!is.null(data)) stop("data-dependent grid units are unsupported")
-    codes <- match(as.character(units), .unitNames) - 1L
+    codes <- unname(.unitCodes[match(as.character(units), names(.unitCodes))])
     if (anyNA(codes)) stop("invalid unit")
     values <- as.numeric(x)
-    if (length(unique(codes)) == 1L)
+    if (length(codes) == 1L)
         return(structure(values, unit = codes[1L], class = c("simpleUnit", "unit", "unit_v2")))
-    items <- lapply(seq_along(values), function(i)
-        list(values[i], NULL, codes[1L + ((i - 1L) %% length(codes))]))
+    n <- max(length(values), length(codes))
+    items <- lapply(seq_len(n), function(i)
+        list(values[1L + ((i - 1L) %% length(values))], NULL,
+             codes[1L + ((i - 1L) %% length(codes))]))
     structure(items, class = c("unit", "unit_v2"))
 }
 

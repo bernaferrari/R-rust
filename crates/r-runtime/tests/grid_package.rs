@@ -9,7 +9,7 @@ fn grid_draws_recycled_root_units_on_the_current_device() {
         .record_scene(
             "library(grid)
          grid.newpage()
-         grid.rect(x=unit(c(0.25,1), c('npc','inches')), y=0.75,
+         grid.rect(x=unit(0.25, c('npc','inch')), y=0.75,
                    width=unit(10,'bigpts'), height=unit(0.5,'inches'),
                    just=c('left','top'), gp=gpar(fill=c('red','blue'), col=NA))
          grid.text(c('left','right'), x=c(.25,.75), y=.5)",
@@ -29,7 +29,7 @@ fn grid_draws_recycled_root_units_on_the_current_device() {
     };
     assert_eq!(left.commands[0], PathCommand::MoveTo(50., 30.));
     assert_eq!(left.commands[2], PathCommand::LineTo(60., 66.));
-    assert_eq!(right.commands[0], PathCommand::MoveTo(72., 30.));
+    assert_eq!(right.commands[0], PathCommand::MoveTo(18., 30.));
     assert_eq!(left.fill, Color::RED);
     assert_eq!(right.fill, Color::BLUE);
     assert_eq!((a.as_str(), b.as_str()), ("left", "right"));
@@ -67,4 +67,26 @@ fn correlation_keeps_matrix_axes_and_computes_each_column_pair() {
         )
         .unwrap();
     assert_eq!(values.trim(), "TRUE TRUE 1 -0.5 -0.5 1");
+}
+
+#[test]
+fn interpreted_callers_can_edit_custom_grobs_and_preserve_quoted_arguments() {
+    let mut session = PureSession::new();
+    let result = session
+        .eval_output(
+            "jit <- compiler::enableJIT(0)
+         library(grid)
+         result <- local({
+             editDetails.custom <- function(x, specs) x$field + specs$field
+             g <- grob(field=1, cl='custom')
+             editGrob(g, field=3)
+         })
+         e <- new.env()
+         e$x <- 42
+         quoted <- do.call(identity, list(quote(x)), quote=TRUE, envir=e)
+         cat(jit, compiler::enableJIT(-1), result, identical(quoted, quote(x)))",
+        )
+        .unwrap();
+    assert_eq!(result.trim(), "0 0 6 TRUE");
+    assert!(session.eval_output("compiler::enableJIT(1)").is_err());
 }
