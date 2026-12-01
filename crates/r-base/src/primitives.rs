@@ -30789,16 +30789,16 @@ pub fn coerce_real(
         Some(RObject::Real(values)) => values.clone(),
         Some(RObject::Integer(values)) | Some(RObject::Logical(values)) => values
             .iter()
-            .map(|v| if *v == r_core::object::NA_INTEGER { f64::NAN } else { *v as f64 })
+            .map(|v| if *v == r_core::object::NA_INTEGER { f64::from_bits(r_core::object::NA_REAL_BITS) } else { *v as f64 })
             .collect(),
         Some(RObject::String(values)) => values
             .iter()
             .map(|v| {
                 let text = interner.string_text(*v);
                 if text == "\0NA" {
-                    f64::NAN
+                    f64::from_bits(r_core::object::NA_REAL_BITS)
                 } else {
-                    parse_gnu_double(text).unwrap_or(f64::NAN)
+                    parse_gnu_double(text).unwrap_or_else(|| f64::from_bits(r_core::object::NA_REAL_BITS))
                 }
             })
             .collect(),
@@ -31964,7 +31964,7 @@ pub fn concat_columns(heap: &mut Heap, interner: &mut SymbolInterner, template: 
             for piece in pieces {
                 if let Some(RObject::Real(values)) = heap.object(*piece) { out.extend(values.iter()); }
                 else if let Some(RObject::Integer(values)) = heap.object(*piece) {
-                    out.extend(values.iter().map(|&v| if v == r_core::object::NA_INTEGER { f64::NAN } else { v as f64 }));
+                    out.extend(values.iter().map(|&v| if v == r_core::object::NA_INTEGER { f64::from_bits(r_core::object::NA_REAL_BITS) } else { v as f64 }));
                 }
             }
             heap.alloc(RObject::Real(out))
@@ -36489,7 +36489,7 @@ pub fn as_matrix_primitive(
                 .map(|c| match heap.object(*c) {
                     Some(RObject::Real(v)) => Some(v.clone()),
                     Some(RObject::Integer(v)) => Some(v.iter().map(|&e| e as f64).collect()),
-                    Some(RObject::Logical(v)) => Some(v.iter().map(|&e| if e == 0 { 0.0 } else if e == i32::MIN { f64::NAN } else { 1.0 }).collect()),
+                    Some(RObject::Logical(v)) => Some(v.iter().map(|&e| if e == 0 { 0.0 } else if e == i32::MIN { f64::from_bits(r_core::object::NA_REAL_BITS) } else { 1.0 }).collect()),
                     _ => None,
                 })
                 .collect::<Option<Vec<_>>>()
