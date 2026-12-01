@@ -27,6 +27,7 @@ pub mod loglin;
 pub mod nlm;
 pub mod spline;
 pub mod loessf;
+pub mod loess_native;
 
 mod contingency;
 mod dpq;

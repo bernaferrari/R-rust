@@ -716,9 +716,24 @@ pub fn loess_fit_exact(
     degree: usize,
     cell: f64,
 ) -> LoessState {
-    let n = xs.len();
-    let d = 1usize;
-    let vc = 2usize;
+    loess_fit_exact_multi(xs, xs.len(), 1, ys, weights, span, degree, cell)
+}
+
+/// The multivariate interpolate/exact fit. x is the Fortran n×d column-major
+/// predictor layout; the one-dimensional wrapper above is the identical
+/// special case and remains the bitwise reference path.
+#[allow(clippy::too_many_arguments)]
+pub fn loess_fit_exact_multi(
+    xcm_input: &[f64],
+    n: usize,
+    d: usize,
+    ys: &[f64],
+    weights: &[f64],
+    span: f64,
+    degree: usize,
+    cell: f64,
+) -> LoessState {
+    let vc = 1usize << d;
     let nf = n.min((n as f64 * span + 1e-5).floor() as usize);
     let k = match degree {
         0 => 1,
@@ -726,7 +741,7 @@ pub fn loess_fit_exact(
         _ => ((d + 2) * (d + 1)) / 2,
     };
     // x in column-major n×d for the worker functions.
-    let xcm: Vec<f64> = xs.to_vec();
+    let xcm: Vec<f64> = xcm_input[..n * d].to_vec();
     let mut tess = Tess::new(d, n);
     // ehg126 bounding box exactly.
     let nvmax = tess.nvmax;
@@ -767,7 +782,7 @@ pub fn loess_fit_exact(
     // rounding even when the same neighborhood is selected.
     let mut psi: Vec<usize> = (0..=n).collect();
     for l in 1..=nv {
-        let q = vec![tess.vv(l, 1)];
+        let q: Vec<f64> = (1..=d).map(|j| tess.vv(l, j)).collect();
         let fit = ehg127(
             &q,
             n,
@@ -835,7 +850,7 @@ pub fn loess_fit_exact(
         for i in 1..=nf {
             phi[fit.psi[i]] = i;
         }
-        let z = vec![tess.vv(l, 1)];
+        let z: Vec<f64> = (1..=d).map(|j| tess.vv(l, j)).collect();
         let leaves = ehg137(&z, &tess);
         let mut vval2_diag = vec![0.0f64; (d + 1) * tess.nvmax];
         for leaf in leaves {
@@ -872,7 +887,7 @@ pub fn loess_fit_exact(
                         };
                         vval2_diag[(j - 1) + (l - 1) * (d + 1)] = val;
                     }
-                    let zi = vec![xs[point - 1]];
+                    let zi: Vec<f64> = (1..=d).map(|j| xcm[(point - 1) + (j - 1) * n]).collect();
                     let term = ehg128(&zi, d, &tess, &vval2_diag);
                     diagonal[point] += term;
                     for i1 in 0..=d {
@@ -905,7 +920,7 @@ pub fn loess_fit_exact(
         }
         // l(i,j) = ehg128(x_i) over the influence surface exactly.
         for i in 1..=n {
-            let zi = vec![xs[i - 1]];
+            let zi: Vec<f64> = (1..=d).map(|j| xcm[(i - 1) + (j - 1) * n]).collect();
             let lv = ehg128(&zi, d, &tess, &vval2);
             lmat[(i - 1) + (j - 1) * n] = lv;
         }
@@ -915,7 +930,7 @@ pub fn loess_fit_exact(
     // lowese — the fitted surface at the data points exactly.
     let mut fitted = vec![0.0f64; n];
     for i in 0..n {
-        let zi = vec![xs[i]];
+        let zi: Vec<f64> = (1..=d).map(|j| xcm[i + (j - 1) * n]).collect();
         fitted[i] = ehg128(&zi, d, &tess, &vval);
     }
     LoessState {
@@ -1147,6 +1162,121 @@ pub fn direct_fit(
             }
             row[fit.psi[i6] - 1] =
                 crate::linpack::ddot_indexed(k, &fit.e_mat, 0, 15, &dgamma, 1, 1);
+        }
+        rows.push(row);
+    }
+    (fits, rows)
+}
+
+/// Rebuild a tessellation from loess_prune's portable representation exactly
+/// as ehg169 arranges: regenerate the bounding cube corners, then replay the
+/// recorded split dimensions and split values through ehg125. The result is
+/// the connectivity needed by lowese/ehg128 after a loess_ifit grow.
+pub fn rebuild_tess(parameter: &[i32], a: &[i32], xi: &[f64], vert: &[f64]) -> Tess {
+    let d = parameter[0].max(1) as usize;
+    let n = parameter[1].max(1) as usize;
+    let vc = parameter[2].max(1) as usize;
+    let nc = parameter[3].max(1) as usize;
+    let nv = parameter[4].max(1) as usize;
+    let mut tess = Tess::new(d, n);
+    // Endpoint vertices exactly as bbox: vertex 1 lower in every coordinate,
+    // vertex vc upper in every coordinate.
+    for k in 1..=d {
+        tess.set_vv(1, k, vert[k - 1]);
+        tess.set_vv(vc, k, vert[(k - 1) + d]);
+    }
+    // Interior cube vertices use the same bit-reversal copy as ehg126.
+    for i in 2..vc {
+        let mut j = i - 1;
+        for k in 1..=d {
+            let src = 1 + (j % 2) * (vc - 1);
+            let val = tess.vv(src, k);
+            tess.set_vv(i, k, val);
+            j = ifloor(j as f64 / 2.0) as usize;
+        }
+    }
+    tess.nv = vc;
+    tess.nc = nc;
+    for j in 1..=vc {
+        tess.set_cc(j, 1, j as i64);
+    }
+    let mut mc = 1usize;
+    for p in 1..=nc {
+        let ap = a.get(p - 1).copied().unwrap_or(0);
+        tess.a[p] = ap as i64;
+        tess.xi[p] = xi.get(p - 1).copied().unwrap_or(0.0);
+        if ap != 0 {
+            let k = ap as usize;
+            mc += 1;
+            let lo_child = mc;
+            tess.lo[p] = lo_child as i64;
+            mc += 1;
+            let hi_child = mc;
+            tess.hi[p] = hi_child as i64;
+            let r = 1usize << (k - 1);
+            let ss = 1usize << (d - k);
+            let split = tess.xi[p];
+            ehg125(&mut tess, p, k, split, r, ss);
+        }
+    }
+    debug_assert_eq!(mc, nc);
+    debug_assert_eq!(tess.nv, nv);
+    tess
+}
+
+/// ehg136 direct evaluation with the full leverage rows exactly as the
+/// Fortran arranges them. x and each evaluation point use the column-major
+/// n×d/m×d layout at the call boundary; this lower-level form accepts each
+/// query as one coordinate vector. psi is initialized once and carried over
+/// the evaluation loop, exactly as ehg136's tie-ordering state arranges.
+#[allow(clippy::too_many_arguments)]
+pub fn direct_fit_rows_multi(
+    xcm: &[f64],
+    n: usize,
+    d: usize,
+    ys: &[f64],
+    rw: &[f64],
+    span: f64,
+    degree: usize,
+    queries: &[Vec<f64>],
+) -> (Vec<f64>, Vec<Vec<f64>>) {
+    let nf = n.min((n as f64 * span + 1e-5).floor() as usize);
+    let k = match degree {
+        0 => 1,
+        1 => d + 1,
+        _ => ((d + 2) * (d + 1)) / 2,
+    };
+    let cdeg = vec![degree as i64; d];
+    let mut ycm = vec![0.0f64; n + 1];
+    ycm[1..n + 1].copy_from_slice(&ys[..n]);
+    let mut rwcm = vec![0.0f64; n + 1];
+    rwcm[1..n + 1].copy_from_slice(&rw[..n]);
+    let mut psi: Vec<usize> = (0..=n).collect();
+    let mut fits = Vec::with_capacity(queries.len());
+    let mut rows = Vec::with_capacity(queries.len());
+    for q in queries {
+        let fit = ehg127(q, n, d, nf, span, xcm, &mut psi, &ycm, &rwcm, k, d, degree as i64, &cdeg);
+        fits.push(fit.value);
+        let mut row = vec![0.0f64; n];
+        let tol = fit.sigma[0] * (100.0 * f64::EPSILON);
+        for j in 1..=k {
+            // In ehg136 the U factor is named e and the V factor g. Seed
+            // eta with U(:,j), transform by Q, scale by sigma⁺w, and then
+            // scatter V(1,j)×eta into the original observation ordering.
+            let mut eta = vec![0.0f64; nf];
+            for i1 in 1..=k {
+                eta[i1 - 1] = fit.u_mat[(i1 - 1) + (j - 1) * 15];
+            }
+            crate::linpack::dqrsl_qy(&fit.b, nf, nf, k, &fit.qraux, &mut eta);
+            let scale = if tol < fit.sigma[j - 1] { 1.0 / fit.sigma[j - 1] } else { 0.0 };
+            for i1 in 1..=nf {
+                eta[i1 - 1] *= scale * fit.w[i1];
+            }
+            let gv = fit.e_mat[(j - 1) * 15];
+            for i in 1..=nf {
+                let pos = fit.psi[i] - 1;
+                row[pos] = gv.mul_add(eta[i - 1], row[pos]);
+            }
         }
         rows.push(row);
     }
