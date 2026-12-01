@@ -695,29 +695,30 @@ pub fn format_value(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> S
             // GNU's printNamedVector: one uniform width across every name
             // and value, each cell right-justified and followed by a
             // trailing space — line ends keep the final blank exactly as
-            // printvector.c emits it.
+            // printvector.c emits it. The names measure and print through
+            // the noquote encoding exactly as formatStringS(names, …, 0) —
+            // a missing name is the four-wide `<NA>`, never the raw
+            // missing-string bytes.
+            let encoded_names: Vec<String> = names
+                .iter()
+                .map(|name| escape_print_string(name, false))
+                .collect();
             let uniform = elements
                 .iter()
-                .chain(names.iter())
+                .chain(encoded_names.iter())
                 .map(|s| s.len())
                 .max()
                 .unwrap_or(0);
-            for name in names.iter() {
+            for name in encoded_names.iter() {
                 out.push_str(&" ".repeat(uniform - name.len()));
                 out.push_str(name);
                 out.push_str(&" ".repeat(print_gap));
-            }
-            while out.ends_with(' ') {
-                out.pop();
             }
             out.push('\n');
             for element in elements.iter() {
                 out.push_str(&" ".repeat(uniform - element.len()));
                 out.push_str(element);
                 out.push_str(&" ".repeat(print_gap));
-            }
-            while out.ends_with(' ') {
-                out.pop();
             }
         }
         None => {
@@ -767,16 +768,15 @@ pub fn format_value(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> S
                 let label = format!("[{}]", idx + 1);
                 out.push_str(&" ".repeat(index_width.saturating_sub(label.len())));
                 out.push_str(&label);
-                for (offset, element) in elements[idx..end].iter().enumerate() {
+                for element in elements[idx..end].iter() {
                     out.push_str(&" ".repeat(print_gap));
                     if is_string {
                         // GNU character vectors column-align LEFT-justified —
-                        // the padding interior exactly, never inflating the
-                        // line end.
+                        // EncodeString pads every element to the full cell
+                        // width, the line end included: printvector.c emits
+                        // the trailing padding exactly as the interior.
                         out.push_str(element);
-                        if idx + offset + 1 < end {
-                            out.push_str(&" ".repeat(cell.saturating_sub(element.len())));
-                        }
+                        out.push_str(&" ".repeat(cell.saturating_sub(element.len())));
                     } else {
                         out.push_str(&" ".repeat(cell.saturating_sub(element.len())));
                         out.push_str(element);
@@ -1224,8 +1224,12 @@ fn format_named_vector_gnu(
             value_width = (0..n).map(|i| format_element(heap, interner, object, i).len()).max().unwrap_or(0);
         }
     }
+    // GNU's formatStringS(names, …, quote = 0) exactly: a missing name
+    // measures na_width_noquote — the printed `<NA>` width of four — never
+    // the quoted NA width, and escape_print_string answers precisely that
+    // encoding for every name, missing or present.
     let name_width = names.map(|ns| {
-        ns.iter().map(|name| if string_is_na(name) { 2 } else { escape_print_string(name, false).len() }).max().unwrap_or(0)
+        ns.iter().map(|name| escape_print_string(name, false).len()).max().unwrap_or(0)
     }).unwrap_or(0);
     let width = value_width.max(name_width);
     let width_total = width + options.gap;
