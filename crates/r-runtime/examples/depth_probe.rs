@@ -71,20 +71,19 @@ fn main() {
         .stack_size(stack_bytes)
         .spawn(move || {
             let mut session = PureSession::new();
-            if let Ok(budget) = std::env::var("RPORT_PROBE_BUDGET") {
-                if let Ok(bytes) = budget.parse::<usize>() {
-                    session.set_eval_stack_budget(Some(bytes));
-                }
+            if let Ok(budget) = std::env::var("RPORT_PROBE_BUDGET")
+                && let Ok(bytes) = budget.parse::<usize>()
+            {
+                session.set_eval_stack_budget(Some(bytes));
             }
-            if let Ok(maxdepth) = std::env::var("RPORT_PROBE_MAXDEPTH") {
-                if let Ok(depth) = maxdepth.parse::<u64>() {
-                    let mut limits = r_runtime::host::RResourceLimits::default();
-                    limits.max_eval_depth = depth;
-                    limits.max_alloc_bytes = 0;
-                    limits.max_arena_nodes = 0;
-                    limits.max_execution_time_ms = 0;
-                    session.set_resource_limits(limits);
-                }
+            if let Ok(maxdepth) = std::env::var("RPORT_PROBE_MAXDEPTH")
+                && let Ok(depth) = maxdepth.parse::<u64>()
+            {
+                let limits = r_runtime::host::RResourceLimits {
+                    max_eval_depth: depth,
+                    ..r_runtime::host::RResourceLimits::default()
+                };
+                session.set_resource_limits(limits);
             }
             let result = session.eval_output(&source);
             let water = session.inner().heap.eval_stack_high_water;
