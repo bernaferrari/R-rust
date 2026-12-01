@@ -39,6 +39,9 @@ const ISLISTFACTOR: u32 = 9001;
 /// GNU's internal-only substr replacement entry — the replacement form is
 /// reachable through .Internal exactly as character.c arranges.
 const SUBSTR_ASSIGN: u32 = 9002;
+/// GNU's internal-only bincode entry — cut's .bincode closure reaches it
+/// through .Internal exactly as util.c arranges.
+const BINCODE: u32 = 9003;
 
 use primitive_ids::{ABS, ADD, AND, ASSIGN, BRACE, BREAK, COLON, CONCAT, DIV, EQ, EXP, EXTRACT, FOR, FUNCTION, GE, GT, IF, LE, LENGTH, LIST, LOG, LT, MAX, MIN, MUL, MOD, NCHAR, NE, NEXT, NOT, OR, PAREN, PASTE, PASTE0, POW, PRINT, PROD, REPEAT, RETURN, SHORT_AND, SHORT_OR, SQRT, SUB, SUBSET, SUBSET_ASSIGN, SUM, SUPERASSIGN, NUMERIC, INTEGER_CTOR, LOGICAL_CTOR, NAMES, NAMES_ASSIGN, DOLLAR, LAPPLY, SAPPLY, UNLIST, SEQ, SEQ_LEN, REP, MEAN, VAR, SD, MEDIAN, IS_NA, SORT, REV, UNIQUE, WHICH, ANY, ALL, IFELSE, STOP, IN, MATCH, NEW_ENV, EXISTS, LS, DOLLAR_ASSIGN, CAT, INVISIBLE, MATRIX, DIM, NROW, NCOL, TRYCATCH, CONDITION_MESSAGE, TYPEOF, STRUCTURE, ASSIGN_FN, GET, CHARACTER_CTOR, TEMPFILE, WRITELINES, READLINES, FILE_EXISTS, FILE_REMOVE, FILE_COPY, FILE_RENAME, SUPPRESS_WARNINGS, AS_LOGICAL, ATTR, ATTR_ASSIGN, ATTRIBUTES, ATTRIBUTES_ASSIGN, IS_NULL, LENGTH_ASSIGN, FILE_PATH, DATA_FRAME, AGGREGATE, FACTOR, LEVELS, LEVELS_ASSIGN, UNCLASS, TEMPDIR, SPRINTF, SYS_SETENV, SYS_GETENV, SYS_UNSETENV, UNLINK, INTERNAL, PRIMITIVE_FN, WARNING, GETTEXT, NGETTEXT, BINDTEXTDOMAIN, GETERRMESSAGE, SETERRMESSAGE, INTERRUPTS_SUSPENDED, IS_PRIMITIVE, IS_TRUE, SAVE, LOAD, RM, AS_VECTOR, AS_CHARACTER, TSP, TSP_ASSIGN, SETNAMES, IDENTICAL, GLOBALENV, BASEENV, ENVIRONMENT_NAME, ENVIRONMENT, R_VERSION_FN, GET_RVERSION, IS_LIST, ARRAY, IS_ARRAY, AS_DATE, WEEKDAYS, MONTHS, QUARTERS, FORMAT, IS_UNSORTED, TOSTRING, CAPTURE_OUTPUT, ROW_NAMES, ROW_NAMES_SET, TAPPLY, VAPPLY, AS_POSIXCT, PROC_TIME, QUOTE, TILDE, IS_CALL, IS_ENVIRONMENT, XTABS, SIN, COS, SINH, COSH, TANH_F, COMPLEX_CTOR, AS_COMPLEX, RE_C, IM_C, MOD_C, ARG_C, CONJ_C, IS_COMPLEX, AS_RAW, IS_RAW, MODE_FN, STORAGE_MODE, EXPRESSION_FN, RAW_CTOR, VECTOR_FN, IDENTITY_FN, PARSE_FN, EVAL_FN, DEPARSE1, DPUT, DGET, INHERITS, DIRNAME, GREGEXPR, GSUB, SUB_FN, FORMALS, OPTIONS_FN, GET_OPTION, CBIND, RBIND, IS_NUMERIC_FN, IS_INTEGER_FN, IS_DOUBLE_FN, IS_LOGICAL_FN, IS_CHARACTER_FN, SUBSTITUTE_FN, PRINT_DEFERRED_WARNINGS, DIR_CREATE, LIST_DIRS, BASENAME, GREPL, GREP, REGEXPR, DIMNAMES, DIMNAMES_ASSIGN, CLASS, CLASS_ASSIGN, ROWNAMES, ROWNAMES_ASSIGN, COLNAMES, COLNAMES_ASSIGN, WHILE, DNORM, PNORM, QNORM, DPOIS, PPOIS, DBINOM, PBINOM, MESSAGE_FN, MISSING_FN, PARENT_ENV, ORDER_FN, RANK_FN, ORDERED_FN, IS_ORDERED, IS_FACTOR, NA_OMIT, NA_EXCLUDE, PBETA, DBETA, QBETA, FIND_FN, USEMETHOD, NEXTMETHOD, GETS3METHOD, EMPTYENV, AS_INTEGER, AS_NUMERIC, STOPIFNOT, SEQUENCE, REP_INT, REP_LEN, DT, PT, QT, SAMPLE, SAMPLE_INT, BUILTINS, REGEXEC, DF, PF, QF, SUBSTR, FILE_FN, ISOPEN, CLOSE_FN, FLUSH_FN, WRITECHAR, READCHAR, UNION, INTERSECT, SETDIFF, SETEQUAL, TABLE, SETCLASS, NEW_S4, IS_S4, SLOT, SLOTNAMES, UNNAME, WHICH_MIN, WHICH_MAX, WITHVISIBLE, SYSTEM, WRITEBIN, READBIN, URL_FN, DIM_ASSIGN, STORAGE_MODE_ASSIGN, AS_LIST, BODY_FN, SUMMARY_FN, MATRIX_MULT, CROSSPROD, TCROSSPROD, MAXCOL, IDIV, NROW_FN, NCOL_FN, SYS_GETPID, OLSONNAMES, IQR_FN, SYS_CHMOD, FILE_INFO, SYS_GETLOCALE, SYS_SETLOCALE, NZCHAR, AT_OP, AT_ASSIGN, SYS_INFO, SYS_TIME, SYS_DATE, SYS_WHICH, FLOOR, CEILING, TRUNC, ROUND, SIGNIF, EXPM1, LOG1P, ACOSH, ASINH, ATANH, COSPI, SINPI, TANPI, ANYNA, SYS_LOCALECONV, AGREP, AGREPL, APPLY, AS_ENVIRONMENT, AS_CALL, ENC2NATIVE, ENC2UTF8, SEARCH_FN, AS_FACTOR, AS_ORDERED, ADDNA, APERM, ADDMARGINS, DOT_SUBSET, DOT_SUBSET2, ASPLIT, ATTACH, DETACH, POS_TO_ENV, DOT_CLASS2, GC_TIME, AVE, BACKSOLVE, BQUOTE, CALL_FN, CHAR_TO_RAW, CHARMATCH, CUMSUM, CUMPROD, CUMMIN, CUMMAX, COMMENT_FN, COMMENT_ASSIGN, COMPLETE_CASES, COLSUMS, ROWSUMS, COLMEANS, ROWMEANS, DCAUCHY, DCHISQ, DEXP, CUT, DATE_FN, CAPABILITIES, BY_FN, BROWSER_FN, DGAMMA, DGEOM, DNBINOM, DIFF, DIAG, DO_CALL, DWEIBULL, DROP_FN, DROPLEVELS, DUPLICATED, ANYDUPLICATED, DIR_EXISTS, FILE_CREATE, FILE_ACCESS, ENVIRONMENT_ASSIGN, FORCEANDCALL, DECLARE, PRIMTRACE, PRIMUNTRACE, STANDARDGENERIC, DMULTINOM, DOTS_LENGTH, DOTS_NAMES, DOTS_ELT, IS_DATA_FRAME, FILE_APPEND, FILE_LINK, FILE_SYMLINK, SYS_READLINK, FILE_SIZE, FILE_MTIME, GL, HEAD_FN, TAIL_FN, INTERACTION, GCINFO, GCTORTURE, GCTORTURE2, IS_FINITE, IS_INFINITE, IS_NAN, IS_VECTOR, IS_LOADED, L10N_INFO, CSTACK_INFO, EXTSOFTVERSION, LIST_FILES, MEMORY_PROFILE, ENV_IS_LOCKED, LOCK_BINDING, BINDING_IS_LOCKED, UNLOCK_BINDING, LOCK_ENVIRONMENT, MAKE_ACTIVE_BINDING, BINDING_IS_ACTIVE, SYS_UMASK, NORMALIZE_PATH, OLDCLASS, OLDCLASS_ASSIGN, IS_OBJECT, PAIRLIST_CTOR, AS_PAIRLIST, OUTER, ON_EXIT, IS_S4_TEST, NARGS, SYS_NFRAME, SYS_CALL, SYS_FRAME, SYS_FUNCTION, PARENT_FRAME, IS_FUNCTION, METHODS, PAR, LAYOUT, FORMAT_DF, LIB_PATHS, FIND_PACKAGE, SYSTEM_FILE, FORMAT_INFO, PCAUCHY, QCAUCHY, PCHISQ, QCHISQ, PEXP, QEXP, PGAMMA, QGAMMA, PGEOM, QGEOM, PNBINOM, QNBINOM, PWEIBULL, QWEIBULL, RANGE_FN, PMIN, PMAX, PMATCH, PROP_TABLE, ROW_FN, COL_FN, RELEVEL, SEARCHPATHS, PATH_EXPAND, PCRE_CONFIG, RAWTOCHAR, QHYPER, PTUKEY, QPOIS, QBINOM, DUNIF, PUNIF, QUNIF, SIGN, SEQ_ALONG, SEQ_INT, SCAN, SINGLE, SINK, SINK_NUMBER, SORT_LIST, SOURCE, SYS_SOURCE, SPLIT, SWITCH, SUPPRESS_MESSAGES, STRWRAP, XTFRM, CACHE_CLASS, STARTSWITH, ENDSWITH, TOUPPER, TOLOWER, CHARTR, TRIMWS, TABULATE, SYSTEM2, WITH, LENGTHS, WRITE_TABLE, WRITE_CSV2, READ_FWF, SAVE_RDS, READ_RDS, WITH_RESTARTS, INVOKE_RESTART, TRY_INVOKE_RESTART, FIND_RESTART, COMPUTE_RESTARTS, IS_RESTART, RESTART_DESCRIPTION, WITH_CALLING_HANDLERS, NS_GET, NS_GET3, LIBRARY, REQUIRE, DATA_FN, PLOT_NEW, PLOT_WINDOW, LINES_FN, RECT_FN, POINTS_FN, TEXT_FN, PRETTY_FN, GRCONVERTX, GRCONVERTY, AXIS_FN, BOX_FN, PLOT_FN, TITLE_FN, SEGMENTS_FN, ABLINE_FN, POLYGON_FN, LOG10, LOG2, TAN, ASIN, ACOS, ATAN, ATAN2, GAMMAFN, LGAMMAFN, DIGAMMA, TRIGAMMA, FACTORIAL, LFACTORIAL, BETA, LBETA, CHOOSE, LCHOOSE, STRSPLIT, TRANSPOSE, IS_MATRIX, AS_MATRIX, SET_SEED, RUNIF, RNORM, FILTER_FN, REDUCE_FN, MAPPLY, VAR_COV, COR_FN, QUANTILE, MAD, WEIGHTED_MEAN, MAP_FN, NEGATE, EXPAND_GRID, FINDINTERVAL, MAKE_NAMES, MAKE_UNIQUE, RBINOM, RPOIS, RGAMMA, REXP, RBETA, RCHISQ, RT, RF_DIST, RLNORM, RLOGIS, RCAUCHY, RGEOM, RWEIBULL, RNBINOM, RHYPER, SUBSET_DF, TRANSFORM, WITHIN, AS_DATA_FRAME, MERGE_DF, ABBREVIATE, FORMATC, RGB_FN, MTEXT, HSV_FN, RAINBOW, HEAT_COLORS, TERRAIN_COLORS, TOPO_COLORS, CM_COLORS, GRAY_FN, GREY_FN, COLORS_FN, COLOURS_FN, COL2RGB, PALETTE_FN, HCL_FN, ADJUSTCOLOR, ARROWS_FN, RGB2HSV, HIST, STEM, BARPLOT, FIVENUM, BOXPLOT_STATS, BOXPLOT, CURVE_FN, MATPLOT, SVG_FN, DEV_OFF, DEV_CUR, PIE_FN, STRIPCHART, DOTCHART, PRETTYNUM, SYSTEM_TIME, DENSITY_FN, GRID_FN, RUG_FN, PNG_FN, LOCAL_FN, CONDITION_CALL, EXTERNAL_GRAPHICS, IS_GENERIC, PUSH_BACK_LENGTH, SUBSET2_ASSIGN, RNGKIND, SOLVE_FN, LOESS_FN, PREDICT_FN, PSIGAMMA, GC_FN, SERIALIZE, UNSERIALIZE, RAWCONNECTION, ASNAMESPACE, ALIST, FFT, POLYROOT, MATCHARG, CHAREXPAND, DATAMATRIX, LOWESS, PHYPER, DHYPER, LIST2ENV, PDF_FN, MATCHCALL, AS_NAME, VALIDOBJECT, STRPTIME, SUPSMU, AS_POSIXLT, D_DERIV, DERIV3, DERIV, PANSARI, ARIMA_LIKE, GETQ0, KALMAN_LIKE, KALMAN_FORE, KALMAN_SMOOTH, STL_FIT, FFT_C, RSMIRNOV, GETWD, SETWD, C_PKG_DEP_SCAN, DOT_CALL, R2DTABLE, EIGEN_GENERAL, QR_FACTOR, QR_APPLY, SVD_FACTOR, PARENT_ENV_SET, LOGLIN_FIT, NLM_FIT, SPLINE_FIT, SPLINE_EVAL, BESSEL_J, VALIDUTF8, VALIDENC, ENCODING_FN, ENCODING_ASSIGN, SYS_PARENT, LBFGSB_FIT, ARIMA0_EVAL, RAWCONNECTION_VALUE, STDIN_CONN, STDOUT_CONN, STDERR_CONN, PIPE_FN, IS_SYMBOL, IS_EXPRESSION, IS_LANGUAGE, IS_PAIRLIST, IS_SINGLE, INTERACTIVE, IS_ATOMIC, IS_RECURSIVE, DOT_C, DOT_FORTRAN, DOT_EXTERNAL, DOT_EXTERNAL2, TRACEMEM, RETRACEMEM, UNTRACEMEM, SORTED_FPASS, QSORT, PSORT, RADIXSORT, WRAP_META};
 
@@ -1588,6 +1591,7 @@ fn call_primitive_cold(
         BUILTINS => builtins_primitive(heap, interner, args, caller_env),
         REGEXEC => regexec_primitive(heap, interner, args, caller_env),
         SUBSTR_ASSIGN => substr_assign_primitive(heap, interner, args, caller_env),
+        BINCODE => bincode_primitive(heap, interner, args, caller_env),
         SUBSTR => {
             let raw = raw_args(heap, args);
             if raw.len() < 2 || raw.len() > 3 {
@@ -12349,6 +12353,7 @@ pub fn primitive_id_for_name(name: &str) -> Option<u32> {
         "qf" => Some(QF),
         "substr" => Some(SUBSTR),
         "substr<-" => Some(SUBSTR_ASSIGN),
+        "bincode" => Some(BINCODE),
         "file" => Some(FILE_FN),
         "stdin" => Some(STDIN_CONN),
         "stdout" => Some(STDOUT_CONN),
@@ -16121,12 +16126,22 @@ pub fn assign_replacement(
             env: caller_env,
             value,
         });
+        // GNU injects the replacement payload as the formal named `value`,
+        // not as an untagged final positional. This distinction matters for
+        // replacement functions whose value formal follows optional
+        // arguments — substring<- being the canonical lattice.
+        let value_tag_sym = interner.intern_symbol("value");
+        let value_tag = heap.alloc(RObject::Symbol {
+            name: value_tag_sym,
+            value: ValueId::UNBOUND,
+            internal: ValueId::NIL,
+        });
         // Build the argument chain: object expression, any extra target
         // arguments, the pre-evaluated value last.
         let mut chain = heap.alloc(RObject::Pairlist {
             car: protected,
             cdr: ValueId::NIL,
-            tag: ValueId::NIL,
+            tag: value_tag,
         });
         for extra in call_args[1..].iter().rev() {
             chain = heap.alloc(RObject::Pairlist {
@@ -17753,6 +17768,87 @@ pub fn simplify_sapply(heap: &mut Heap, interner: &mut SymbolInterner, results: 
 /// replacement overwrites at most stop-start+1 characters rather than
 /// splicing: a shorter value leaves the remaining original characters in
 /// place and a longer one truncates, exactly as substrset arranges.
+/// GNU's internal bincode exactly as util.c: x and breaks coerce to
+/// double, breaks must already be sorted, and the result is the integer
+/// interval code or NA for missing/out-of-range values. Boundary ownership
+/// follows right/include.lowest exactly; the binary search deliberately
+/// mirrors the C implementation rather than re-expressing the intervals.
+pub fn bincode_primitive(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let operands = eval_args(heap, interner, args, caller_env, 4)?;
+    let x_obj = coerce_real(heap, interner, operands[0])?;
+    let breaks_obj = coerce_real(heap, interner, operands[1])?;
+    let xs = match heap.object(x_obj) {
+        Some(RObject::Real(vals)) => vals.clone(),
+        _ => Vec::new(),
+    };
+    let breaks = match heap.object(breaks_obj) {
+        Some(RObject::Real(vals)) => vals.clone(),
+        _ => Vec::new(),
+    };
+    if breaks.len() < 2 {
+        return Err(EvalError::Condition("invalid 'breaks' argument".to_string()).into());
+    }
+    let logical_arg = |value: ValueId, name: &str| -> Result<bool, EvalError> {
+        let invalid = || EvalError::Condition(format!("invalid '{}' argument", name));
+        match heap.object(value) {
+            Some(RObject::Logical(vals)) => match vals.first() {
+                Some(1) => Ok(true),
+                Some(0) => Ok(false),
+                _ => Err(invalid()),
+            },
+            Some(RObject::Integer(vals)) => match vals.first() {
+                Some(v) if *v == 0 => Ok(false),
+                Some(v) if *v != r_core::object::NA_INTEGER => Ok(true),
+                _ => Err(invalid()),
+            },
+            Some(RObject::Real(vals)) => match vals.first() {
+                Some(v) if v.is_nan() => Err(invalid()),
+                Some(v) => Ok(*v != 0.0),
+                _ => Err(invalid()),
+            },
+            _ => Err(invalid()),
+        }
+    };
+    let right = logical_arg(operands[2], "right")?;
+    let include_lowest = logical_arg(operands[3], "include.lowest")?;
+    for i in 1..breaks.len() {
+        if breaks[i - 1] > breaks[i] {
+            return Err(EvalError::Condition("'breaks' is not sorted".to_string()).into());
+        }
+    }
+    let nb1 = breaks.len() - 1;
+    let lft = !right;
+    let mut codes = vec![r_core::object::NA_INTEGER; xs.len()];
+    for (i, x) in xs.iter().enumerate() {
+        if x.is_nan() {
+            continue;
+        }
+        let mut lo = 0usize;
+        let mut hi = nb1;
+        let outside = *x < breaks[lo]
+            || breaks[hi] < *x
+            || ((*x == breaks[if lft { hi } else { lo }]) && !include_lowest);
+        if outside {
+            continue;
+        }
+        while hi - lo >= 2 {
+            let new = (hi + lo) / 2;
+            if *x > breaks[new] || (lft && *x == breaks[new]) {
+                lo = new;
+            } else {
+                hi = new;
+            }
+        }
+        codes[i] = lo as i32 + 1;
+    }
+    Ok(heap.alloc(RObject::Integer(codes)))
+}
+
 pub fn substr_assign_primitive(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
@@ -23490,22 +23586,57 @@ pub fn factor_primitive(
     // empties included — exactly as GNU; otherwise levels derive sorted
     // from the data.
     let mut tagged_levels: Option<Vec<String>> = None;
+    let mut labels_arg: Option<Vec<String>> = None;
+    let mut ordered = false;
     // GNU's exclude semantics exactly: the tagged argument lists values
     // removed from the level set, NA excluded by default. exclude absent
     // NA — the empty string, NULL — and missing values materialize as an
     // explicit NA level printing <NA>.
     let mut exclude: Option<Vec<String>> = None;
     let mut cursor = args;
+    let mut positional = 0usize;
     while let Some((car, cdr, tag)) = pairlist_parts(heap, cursor) {
         let tag_name = match heap.object(tag) {
             Some(RObject::Symbol { name, .. }) => Some(interner.symbol_name(*name).to_string()),
             _ => None,
         };
-        if tag_name.as_deref() == Some("levels") {
-            let v = eval(heap, interner, car, caller_env)?;
-            tagged_levels = Some(string_vec(heap, interner, v));
+        if tag_name.is_none() {
+            positional += 1;
         }
-        if tag_name.as_deref() == Some("exclude") {
+        if (tag_name.as_deref() == Some("levels")) || (tag_name.is_none() && positional == 2) {
+            let v = eval(heap, interner, car, caller_env)?;
+            let v = force_if_promise(heap, interner, v)?;
+            tagged_levels = if v != ValueId::NIL && !matches!(heap.object(v), Some(RObject::Nil)) {
+                Some(
+                    strings_of_value(heap, interner, v)
+                        .map_err(RSignal::from)?
+                        .iter()
+                        .map(|id| interner.string_text(*id).to_string())
+                        .collect(),
+                )
+            } else {
+                None
+            };
+        }
+        if (tag_name.as_deref() == Some("labels")) || (tag_name.is_none() && positional == 3) {
+            let v = eval(heap, interner, car, caller_env)?;
+            let v = force_if_promise(heap, interner, v)?;
+            if v != ValueId::NIL && !matches!(heap.object(v), Some(RObject::Nil)) {
+                labels_arg = Some(
+                    strings_of_value(heap, interner, v)
+                        .map_err(RSignal::from)?
+                        .iter()
+                        .map(|id| interner.string_text(*id).to_string())
+                        .collect(),
+                );
+            }
+        }
+        if (tag_name.as_deref() == Some("ordered")) || (tag_name.is_none() && positional == 5) {
+            let v = eval(heap, interner, car, caller_env)?;
+            let v = force_if_promise(heap, interner, v)?;
+            ordered = logical_scalar(heap, v);
+        }
+        if (tag_name.as_deref() == Some("exclude")) || (tag_name.is_none() && positional == 4) {
             let v = eval(heap, interner, car, caller_env)?;
             let v = force_if_promise(heap, interner, v)?;
             if v != ValueId::NIL && !matches!(heap.object(v), Some(RObject::Nil)) {
@@ -23643,14 +23774,40 @@ pub fn factor_primitive(
             levels.iter().position(|l| l == s).map(|p| p as i32 + 1).unwrap_or(r_core::object::NA_INTEGER)
         })
         .collect();
+    // GNU's labels lattice exactly: one label is a stem suffixed by the
+    // level index; otherwise the width must equal the level width. Codes
+    // still reference the original level positions while the levels
+    // attribute carries the labels.
+    let output_levels = if let Some(labels) = labels_arg {
+        if labels.len() == levels.len() {
+            labels
+        } else if labels.len() == 1 {
+            (1..=levels.len())
+                .map(|i| format!("{}{}", labels[0], i))
+                .collect()
+        } else {
+            return Err(EvalError::Condition(format!(
+                "invalid 'labels'; length {} should be 1 or {}",
+                labels.len(),
+                levels.len()
+            )).into());
+        }
+    } else {
+        levels
+    };
     let obj = heap.alloc(RObject::Integer(codes));
-    let interned: Vec<r_core::intern::InternedStr> = levels
+    let interned: Vec<r_core::intern::InternedStr> = output_levels
         .iter()
         .map(|l| interner.intern_string(l))
         .collect();
     let levels_obj = heap.alloc(RObject::String(interned));
     let obj = copy_with_attrib(heap, interner, obj, "levels", levels_obj).map_err(RSignal::from)?;
-    let class_obj = heap.alloc(RObject::String(vec![interner.intern_string("factor")]));
+    let class_names: Vec<r_core::intern::InternedStr> = if ordered {
+        vec![interner.intern_string("ordered"), interner.intern_string("factor")]
+    } else {
+        vec![interner.intern_string("factor")]
+    };
+    let class_obj = heap.alloc(RObject::String(class_names));
     copy_with_attrib(heap, interner, obj, "class", class_obj).map_err(RSignal::from)
 }
 
@@ -32228,8 +32385,8 @@ pub fn formatc_primitive(
     let width = positional.get(2).copied().flatten()
         .and_then(|v| reals_of_value(heap, v).ok()).and_then(|r| r.first().copied()).unwrap_or(0.0) as usize;
     let format = positional.get(3).copied().flatten()
-        .map(|v| string_vec(heap, interner, v).first().cloned().unwrap_or_else(|| "f".to_string()))
-        .unwrap_or_else(|| "f".to_string());
+        .map(|v| string_vec(heap, interner, v).first().cloned().unwrap_or_else(|| "g".to_string()))
+        .unwrap_or_else(|| "g".to_string());
     let flag = positional.get(4).copied().flatten()
         .map(|v| string_vec(heap, interner, v).first().cloned().unwrap_or_default())
         .unwrap_or_default();
@@ -32256,7 +32413,14 @@ pub fn formatc_primitive(
                     // branch preserving the sign bit exactly as IEEE
                     // signed zero requires.
                     if v == 0.0 {
-                        let body = format!("{:.*}", digits.saturating_sub(1), 0.0f64);
+                        // R's formatC %g lattice drops trailing zeroes even
+                        // at exact zero unless the alternate-form flag is
+                        // explicitly present — unlike libc printf %g.
+                        let body = if flag.contains('#') {
+                            format!("{:.*}", digits.saturating_sub(1), 0.0f64)
+                        } else {
+                            "0".to_string()
+                        };
                         if v.is_sign_negative() {
                             format!("-{}", body)
                         } else {
