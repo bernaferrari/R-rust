@@ -921,6 +921,25 @@ pub fn refresh_s3_method_tables(heap: &mut Heap, interner: &mut SymbolInterner, 
     }
 }
 
+
+/// Remove package-owned primitive backing bindings from the flat base frame
+/// after every namespace, fragment, wrapper, S3 table, and attachment copy
+/// has been initialized. The object identities remain live in their owning
+/// namespaces and in the primitive registry; only the incorrect baseenv
+/// ownership disappears, matching GNU's package lattice.
+pub fn remove_rehomed_primitive_base_bindings(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    base: ValueId,
+) {
+    for (_, names) in crate::primitive_rehoming::OWNERS {
+        for name in *names {
+            let sym = interner.intern_symbol(name);
+            let _ = env::remove(heap, base, sym);
+        }
+    }
+}
+
 /// Initialize every baked package namespace from its lazy database. This
 /// preserves the existing registry surface while replacing hollow export
 /// shells with GNU's namespace object lattice: namespace → imports → base,

@@ -696,6 +696,7 @@ pub fn bootstrap_env(heap: &mut Heap, interner: &mut SymbolInterner) -> ValueId 
     install_internal_wrappers(heap, interner);
     crate::packages::refresh_s3_method_tables(heap, interner, base);
     crate::packages::refresh_attached_package_environments(heap, interner, base);
+    crate::packages::remove_rehomed_primitive_base_bindings(heap, interner, base);
     user
 }
 
