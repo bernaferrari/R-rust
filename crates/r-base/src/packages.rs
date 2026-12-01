@@ -1317,6 +1317,75 @@ pub fn initialize_baked_package_namespaces(
     }
 }
 
+/// Load the bundled grid closures on first use. Publish the namespace only
+/// after every binding has been installed, so a failed load is retryable.
+pub(crate) fn load_grid_namespace(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+) -> r_core::eval::EvalResult {
+    use r_core::eval::{EvalError, eval};
+    let base = heap.base_namespace_id.unwrap_or(ValueId::BASE_ENV);
+    let roots = heap.eval_roots.frame();
+    let ns = roots.protect(env::new_environment(heap, base));
+    name_environment(heap, interner, ns, "grid");
+    for source in [
+        include_str!("assets/grid/grid.R"),
+        include_str!("assets/grid/just.R"),
+        include_str!("assets/grid/shapes.R"),
+        include_str!("assets/grid/trees.R"),
+    ] {
+        let expressions = r_core::parser::parse_native_expressions(source, heap, interner)
+            .map_err(|err| EvalError::Condition(format!("parsing grid: {err}")))?;
+        for &expr in &expressions {
+            roots.protect(expr);
+        }
+        for expr in expressions {
+            eval(heap, interner, expr, ns)?;
+        }
+    }
+    let exports = roots.protect(env::new_environment(heap, ValueId::EMPTY_ENV));
+    for name in [
+        "unit",
+        "is.unit",
+        "gpar",
+        "is.gpar",
+        "grob",
+        "is.grob",
+        "grid.newpage",
+        "grid.draw",
+        "rectGrob",
+        "textGrob",
+        "grid.rect",
+        "grid.text",
+        "gList",
+        "gTree",
+        "grobTree",
+        "gPath",
+        "getGrob",
+        "editGrob",
+        "editDetails",
+    ] {
+        let sym = interner.intern_symbol(name);
+        if env::lookup_in_frame(heap, ns, sym).is_none() {
+            return Err(EvalError::Condition(format!("missing grid export '{name}'")).into());
+        }
+        let target = heap.alloc(RObject::String(vec![interner.intern_string(name)]));
+        env::define(heap, exports, sym, target)
+            .map_err(|err| EvalError::Condition(format!("loading grid namespace: {err:?}")))?;
+    }
+    for frame in [exports, ns] {
+        env::lock_all_bindings(heap, frame)
+            .map_err(|err| EvalError::Condition(format!("loading grid namespace: {err:?}")))?;
+        env::lock_environment(heap, frame)
+            .map_err(|err| EvalError::Condition(format!("loading grid namespace: {err:?}")))?;
+    }
+    let runtime = heap.namespace_runtime.entry("grid".to_owned()).or_default();
+    runtime.namespace_env = Some(ns);
+    runtime.exports_env = Some(exports);
+    heap.register_loaded_namespace("grid", ns);
+    Ok(ns)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

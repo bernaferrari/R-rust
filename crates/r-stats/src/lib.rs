@@ -10,6 +10,7 @@
 // standard real-part compositions GNU's complex trig derives from.
 
 pub mod arima0eval;
+pub mod correlation;
 /// Density/distribution family over nmath's pure-Rust cores — GNU's exact
 /// positional+named argument resolution with scalar parameter defaults,
 /// vectorized over the first argument exactly as GNU's DPQ dispatch.

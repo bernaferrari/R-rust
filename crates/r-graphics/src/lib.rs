@@ -7,6 +7,7 @@
 mod colors;
 mod devices;
 mod drawing;
+mod grid;
 mod par;
 mod plots;
 mod pretty;
@@ -14,6 +15,7 @@ mod pretty;
 pub use colors::*;
 pub use devices::*;
 pub use drawing::*;
+pub use grid::grid_device;
 pub use par::*;
 pub use plots::*;
 pub use pretty::*;

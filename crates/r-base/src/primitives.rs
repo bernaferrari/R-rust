@@ -1642,6 +1642,11 @@ fn call_primitive_cold(
                         if let Some(RObject::Symbol { name, .. }) = heap.object(*car) {
                             let head = interner.symbol_name(*name).to_string();
                             match head.as_str() {
+                                "rportGrid" => {
+                                    return r_graphics::grid_device(
+                                        heap, interner, inner_args, caller_env,
+                                    );
+                                }
                                 "La_dgecon" => {
                                     return la_dgecon_internal(
                                         heap, interner, inner_args, caller_env,
@@ -8382,11 +8387,23 @@ fn call_primitive_cold(
         USEMETHOD => usemethod_primitive(heap, interner, args, caller_env),
         NEXTMETHOD => nextmethod_primitive(heap, interner, caller_env),
         GETS3METHOD => {
-            let operands = eval_args(heap, interner, args, caller_env, 2)?;
-            let generic = string_operand(heap, interner, operands[0]).unwrap_or_default();
-            let class = string_operand(heap, interner, operands[1]).unwrap_or_default();
+            let slots = bind_formals(
+                heap,
+                interner,
+                args,
+                caller_env,
+                &["f", "class", "optional", "envir"],
+            )?;
+            let generic = slots[0]
+                .and_then(|v| string_operand(heap, interner, v))
+                .ok_or(EvalError::TypeError("invalid generic name"))?;
+            let class = slots[1]
+                .and_then(|v| string_operand(heap, interner, v))
+                .ok_or(EvalError::TypeError("invalid class name"))?;
             let sym = interner.intern_symbol(&format!("{generic}.{class}"));
-            if let Some((_, binding)) = r_core::env::lookup(heap, caller_env, sym) {
+            if let Some((_, binding)) =
+                r_core::env::lookup(heap, slots[3].unwrap_or(caller_env), sym)
+            {
                 return force_if_promise(heap, interner, binding.value);
             }
             // GNU's namespace-era lookup consults the generic-home package's
@@ -8407,6 +8424,9 @@ fn call_primitive_cold(
                 if let Some(binding) = r_core::env::lookup_in_frame(heap, table, sym) {
                     return force_if_promise(heap, interner, binding.value);
                 }
+            }
+            if slots[2].is_some_and(|v| logical_scalar(heap, v)) {
+                return Ok(ValueId::NIL);
             }
             Err(EvalError::Condition(format!("S3 method '{generic}.{class}' not found")).into())
         }
@@ -9881,6 +9901,25 @@ fn call_primitive_cold(
                             signal_warning(heap, interner, "NAs produced", caller_env)?;
                         }
                         Ok(result)
+                    }
+                    ("stats", "cor" | "cov") => {
+                        let (value, zero_sd) = r_stats::correlation::native(
+                            heap,
+                            interner,
+                            &values,
+                            registration.symbol == "cor",
+                        )?;
+                        if zero_sd {
+                            let roots = heap.eval_roots.frame();
+                            roots.protect(value);
+                            signal_warning(
+                                heap,
+                                interner,
+                                "the standard deviation is zero",
+                                caller_env,
+                            )?;
+                        }
+                        Ok(value)
                     }
                     ("stats", "pacf1") => pacf1_native_adapter(heap, interner, &values),
                     ("stats", "fft") if values.len() == 2 => {
@@ -36461,6 +36500,9 @@ pub fn load_namespace_impl(
     {
         heap.register_loaded_namespace(pkg_name, namespace);
         return Ok(namespace);
+    }
+    if pkg_name == "grid" {
+        return crate::packages::load_grid_namespace(heap, interner);
     }
     if let Some(namespace) = load_source_package(heap, interner, pkg_name) {
         return Ok(namespace);
