@@ -17778,6 +17778,10 @@ pub fn substr_assign_primitive(
     }
     let texts = string_vec(heap, interner, x);
     let values = string_vec(heap, interner, operands[3]);
+    let target_ids: Vec<r_core::intern::InternedStr> = match heap.object(x) {
+        Some(RObject::String(ids)) => ids.clone(),
+        _ => Vec::new(),
+    };
     let value_ids: Vec<r_core::intern::InternedStr> = match heap.object(operands[3]) {
         Some(RObject::String(ids)) => ids.clone(),
         _ => Vec::new(),
@@ -17792,15 +17796,39 @@ pub fn substr_assign_primitive(
             out.push(na_str);
             continue;
         }
-        let byte_mode = value_ids
-            .get(i % values.len())
-            .map(|id| interner.enc_mark(*id) == r_core::intern::EncMark::Bytes)
+        let target_id = target_ids.get(i).copied();
+        let value_id = value_ids.get(i % values.len()).copied();
+        let target_bytes = target_id
+            .map(|id| interner.enc_mark(id) == r_core::intern::EncMark::Bytes)
             .unwrap_or(false);
-        if byte_mode {
-            // Bytes-encoded replacement is rare in the pinned corpus; use
-            // the same positional overwrite discipline over raw bytes.
-            let mut bytes = text.as_bytes().to_vec();
-            let vbytes = value.as_bytes();
+        let replacement_bytes = value_id
+            .map(|id| interner.enc_mark(id) == r_core::intern::EncMark::Bytes)
+            .unwrap_or(false);
+        let replacement_nonascii = value_id
+            .map(|id| interner.string_bytes(id).iter().any(|b| *b >= 128))
+            .unwrap_or_else(|| !value.is_ascii());
+        // GNU's translation lattice exactly: a bytes-encoded target cannot
+        // accept a non-ASCII native string, and a native target cannot
+        // accept non-ASCII bytes-encoded text. ASCII payloads are
+        // representable in both coordinate systems and pass through.
+        if (target_bytes && !replacement_bytes && replacement_nonascii)
+            || (!target_bytes && replacement_bytes && replacement_nonascii)
+        {
+            return Err(EvalError::Condition(
+                "translating strings with \"bytes\" encoding is not allowed".to_string(),
+            )
+            .into());
+        }
+        if target_bytes {
+            // Byte positions are selected by the target string's encoding,
+            // never by the replacement's. Replacement bytes overwrite the
+            // target slice directly without changing its length.
+            let mut bytes = target_id
+                .map(|id| interner.string_bytes(id).to_vec())
+                .unwrap_or_else(|| text.as_bytes().to_vec());
+            let vbytes: Vec<u8> = value_id
+                .map(|id| interner.string_bytes(id).to_vec())
+                .unwrap_or_else(|| value.as_bytes().to_vec());
             let lo = (start as isize).max(1) as usize;
             if lo <= bytes.len() {
                 let width = (stop as isize - lo as isize + 1).max(0) as usize;
