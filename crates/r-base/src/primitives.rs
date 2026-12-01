@@ -24809,13 +24809,32 @@ pub fn regexpr_primitive(
             }
             continue;
         }
+        // Canonicalize matcher spans in character coordinates before the
+        // output-coordinate conversion. Rust regex matches report byte
+        // offsets while the local POSIX matcher already reports character
+        // offsets; GNU's useBytes lattice applies only after that input
+        // coordinate distinction is removed.
+        let byte_pos_to_char = |bpos: usize| -> usize {
+            text.char_indices()
+                .position(|(idx, _)| idx >= bpos)
+                .unwrap_or_else(|| text.chars().count())
+        };
         let found: Option<RegexMatchSpans> = if fixed {
-            text.find(&pattern).map(|pos| (pos, pos + pattern.len(), Vec::new()))
+            text.find(&pattern).map(|pos| {
+                let end = pos + pattern.len();
+                (byte_pos_to_char(pos), byte_pos_to_char(end), Vec::new())
+            })
         } else if let Some(re) = &compiled {
             re.captures(text).ok().flatten().map(|caps| {
-                let whole = caps.get(0).map(|m| (m.start(), m.end())).unwrap_or((0, 0));
+                let whole = caps
+                    .get(0)
+                    .map(|m| (byte_pos_to_char(m.start()), byte_pos_to_char(m.end())))
+                    .unwrap_or((0, 0));
                 let groups: Vec<Option<(usize, usize)>> = (1..=group_count)
-                    .map(|g| caps.get(g).map(|m| (m.start(), m.end())))
+                    .map(|g| {
+                        caps.get(g)
+                            .map(|m| (byte_pos_to_char(m.start()), byte_pos_to_char(m.end())))
+                    })
                     .collect();
                 (whole.0, whole.1, groups)
             })
@@ -24826,15 +24845,21 @@ pub fn regexpr_primitive(
         match found {
             Some((start, end, groups)) => {
                 // GNU's useBytes arrangement exactly — positions answer in
-                // the byte coordinate system, converting from the matcher's
-                // character coordinates element by element.
+                // the byte coordinate system, converting whole and capture
+                // spans alike from the canonical character coordinates.
+                let mut char_offsets: Vec<usize> = vec![0usize];
+                for ch in text.chars() {
+                    char_offsets.push(char_offsets.last().unwrap() + ch.len_utf8());
+                }
+                let byte_at = |pos: usize| -> usize {
+                    char_offsets
+                        .get(pos)
+                        .copied()
+                        .unwrap_or_else(|| *char_offsets.last().unwrap_or(&0))
+                };
                 if use_bytes_flag {
-                    let mut char_offsets: Vec<usize> = vec![0usize];
-                    for ch in text.chars() {
-                        char_offsets.push(char_offsets.last().unwrap() + ch.len_utf8());
-                    }
-                    let bs = *char_offsets.get(start).unwrap_or(&0);
-                    let be = *char_offsets.get(end).unwrap_or(&bs);
+                    let bs = byte_at(start);
+                    let be = byte_at(end);
                     positions.push(bs as i32 + 1);
                     lengths.push((be - bs) as i32);
                 } else {
@@ -24844,8 +24869,13 @@ pub fn regexpr_primitive(
                 for (g, range) in groups.iter().enumerate() {
                     match range {
                         Some((gs, ge)) => {
-                            cap_start[g * texts.len() + row] = (gs + 1) as i32;
-                            cap_len[g * texts.len() + row] = (ge - gs) as i32;
+                            let (out_start, out_end) = if use_bytes_flag {
+                                (byte_at(*gs), byte_at(*ge))
+                            } else {
+                                (*gs, *ge)
+                            };
+                            cap_start[g * texts.len() + row] = (out_start + 1) as i32;
+                            cap_len[g * texts.len() + row] = out_end.saturating_sub(out_start) as i32;
                         }
                         None => {
                             cap_start[g * texts.len() + row] = 0;
