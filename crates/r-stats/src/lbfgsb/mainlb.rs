@@ -20,12 +20,12 @@ pub(crate) fn daxpy(n: i32, da: f64, dx: &[f64], incx: i32, dy: &mut [f64], incy
         }
         if incx == 1 && incy == 1 {
             for i in 0..n as usize {
-                dy[i] += da * dx[i];
+                dy[i] = da.mul_add(dx[i], dy[i]);
             }
         } else {
             let (mut ix, mut iy) = (0usize, 0usize);
             for _ in 0..n {
-                dy[iy] += da * dx[ix];
+                dy[iy] = da.mul_add(dx[ix], dy[iy]);
                 ix += incx as usize;
                 iy += incy as usize;
             }
@@ -78,12 +78,12 @@ pub(crate) fn ddot(n: i32, dx: &[f64], incx: i32, dy: &[f64], incy: i32) -> f64 
         let mut s = 0.0_f64;
         if incx == 1 && incy == 1 {
             for i in 0..n as usize {
-                s += dx[i] * dy[i];
+                s = dx[i].mul_add(dy[i], s);
             }
         } else {
             let (mut ix, mut iy) = (0usize, 0usize);
             for _ in 0..n {
-                s += dx[ix] * dy[iy];
+                s = dx[ix].mul_add(dy[iy], s);
                 ix += incx as usize;
                 iy += incy as usize;
             }
@@ -166,7 +166,7 @@ pub(crate) fn dtrsl(a: &[f64], lda: i32, n: i32, x: &mut [f64], job: i32) -> i32
                 for j in (0..n_u).rev() {
                     let mut dot = 0.0_f64;
                     for r in (j + 1)..n_u {
-                        dot += a[r + j * lda_u] * x[r];
+                        dot = a[r + j * lda_u].mul_add(x[r], dot);
                     }
                     let ajj = a[j + j * lda_u];
                     x[j] = (x[j] - dot) / ajj;
@@ -178,7 +178,7 @@ pub(crate) fn dtrsl(a: &[f64], lda: i32, n: i32, x: &mut [f64], job: i32) -> i32
                 for j in 0..n_u {
                     let mut dot = 0.0_f64;
                     for r in 0..j {
-                        dot += a[r + j * lda_u] * x[r];
+                        dot = a[r + j * lda_u].mul_add(x[r], dot);
                     }
                     let ajj = a[j + j * lda_u];
                     x[j] = (x[j] - dot) / ajj;
@@ -197,7 +197,7 @@ pub(crate) fn dpofa(a: &mut [f64], lda: i32, n: i32) -> i32 {
             let mut s = 0.0_f64;
             for i in 0..j {
                 let aij = a[j * lda as usize + i];
-                s += aij * aij;
+                s = aij.mul_add(aij, s);
             }
             let ajj = a[j * lda as usize + j] - s;
             // R's vendored dpofa.f fails when s <= eps*|a(j,j)| (eps = 1e-14),
@@ -210,7 +210,7 @@ pub(crate) fn dpofa(a: &mut [f64], lda: i32, n: i32) -> i32 {
             for i in (j + 1)..n as usize {
                 let mut s2 = 0.0_f64;
                 for k in 0..j {
-                    s2 += a[j * lda as usize + k] * a[i * lda as usize + k];
+                    s2 = a[j * lda as usize + k].mul_add(a[i * lda as usize + k], s2);
                 }
                 a[i * lda as usize + j] = (a[i * lda as usize + j] - s2) / ajj;
             }
