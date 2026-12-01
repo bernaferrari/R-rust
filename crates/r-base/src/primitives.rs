@@ -121,6 +121,22 @@ pub fn call_primitive(
     // Mathlib warnings collect in the session-owned MathState during
     // evaluation; drain and re-signal each through GNU's warning machinery
     // while the dynamic extent still holds the caller's condition handlers.
+    // The drain's handler invocations are user-code windows exactly as the
+    // core's protect_eval_result_payload arranges: the dispatch outcome
+    // rides a scoped frame across them so a safepoint inside a calling
+    // handler can never sweep the value the primitive already produced.
+    let drain_roots = heap.eval_roots.frame();
+    match &result {
+        Ok(value) | Err(RSignal::Return(value)) => {
+            drain_roots.protect(*value);
+        }
+        Err(RSignal::RestartInvoke { args, .. }) => {
+            for value in args {
+                drain_roots.protect(*value);
+            }
+        }
+        Err(RSignal::Break | RSignal::Next | RSignal::Error(_)) => {}
+    }
     let drained = heap.math.warnings.drain();
     if !drained.is_empty() {
         // GNU's warning-call attribution exactly as findCall answers it:
@@ -1483,6 +1499,13 @@ fn call_primitive_cold(
             // paste0-style — vectors contribute every element, empties
             // nothing — buffer the text, and return NULL invisibly. The
             // harness drains the buffer into `Warning message:` blocks.
+            // Transparent-extent rooting exactly as the core forms arrange:
+            // dots splicing can rebuild the operand pairlist into nodes no
+            // rooted expression reaches, and argument evaluation plus the
+            // signaling extent are user-code windows.
+            let warning_roots = heap.eval_roots.frame();
+            warning_roots.protect(args);
+            warning_roots.protect(caller_env);
             let raw = raw_args(heap, args);
             let mut message = String::new();
             for expr in &raw {
@@ -1510,6 +1533,10 @@ fn call_primitive_cold(
             // message(...) concatenates paste0-style and writes one line to
             // the message stream immediately — the harness merges streams
             // in order, so direct output exactly matches GNU's interleave.
+            // Transparent-extent rooting exactly as warning's arm arranges.
+            let message_roots = heap.eval_roots.frame();
+            message_roots.protect(args);
+            message_roots.protect(caller_env);
             let raw = raw_args(heap, args);
             let mut text = String::new();
             for expr in &raw {
@@ -28137,6 +28164,13 @@ fn invoke_condition_handler(
     condition: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
+    // Transparent-extent rooting exactly as the calling-handler firing
+    // arranges: forcing and application are user-code windows, so the
+    // condition rides a scoped frame across them.
+    let invocation_roots = heap.eval_roots.frame();
+    invocation_roots.protect(condition);
+    invocation_roots.protect(handler);
+    invocation_roots.protect(caller_env);
     let handler = force_if_promise(heap, interner, handler)?;
     let (formals, body, closure_env) = match heap.object(handler) {
         Some(RObject::Closure { formals, body, env }) => (*formals, *body, *env),
@@ -28266,6 +28300,15 @@ pub fn fire_calling_handlers_classes_nl(
         .collect();
     let class_obj = heap.alloc(RObject::String(classes_vec));
     let condition = copy_with_attrib(heap, interner, condition, "class", class_obj)?;
+    // The evaluator-transparent rooting discipline exactly as the core's
+    // condition forms arrange: the condition object is this extent's only
+    // heap temporary held across the handler applications — user code whose
+    // loop safepoints can collect once the opaque veto lifts. The handlers
+    // themselves ride the heap's intrinsic calling-handler root table for
+    // the whole firing window, so the scoped frame covers exactly the
+    // record every application must still answer afterwards.
+    let firing_roots = heap.eval_roots.frame();
+    firing_roots.protect(condition);
     for handler in matching {
         apply_closure_value(heap, interner, handler, &[condition], caller_env)?;
     }
