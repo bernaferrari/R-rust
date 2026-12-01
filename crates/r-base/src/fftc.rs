@@ -47,7 +47,7 @@ fn fft_rec(re: &mut [f64], im: &mut [f64], sign: f64) {
             let mut sr = 0.0;
             let mut si = 0.0;
             for t in 0..n {
-                let ang = sign * 2.0 * std::f64::consts::PI * (k * t) as f64 / n as f64;
+                let ang = sign * 2.0 * std::f64::consts::PI * ((k * t) % n) as f64 / n as f64;
                 let c = ang.cos();
                 let s = ang.sin();
                 sr += re[t] * c - im[t] * s;
@@ -84,7 +84,7 @@ fn fft_rec(re: &mut [f64], im: &mut [f64], sign: f64) {
         let mut accr = 0.0;
         let mut acci = 0.0;
         for j in 0..p {
-            let ang = sign * 2.0 * std::f64::consts::PI * (j * k) as f64 / n as f64;
+            let ang = sign * 2.0 * std::f64::consts::PI * ((j * k) % n) as f64 / n as f64;
             let c = ang.cos();
             let s = ang.sin();
             let er = subr[j][k % m];
