@@ -37,8 +37,13 @@ pub fn dnt_inner(x: f64, df: f64, ncp: f64, log_p: bool) -> f64 {
 }
 
 /// Explicit-sink form of [`dnt_inner`].
-pub fn dnt_inner_with_warnings(x: f64, df: f64, ncp: f64, log_p: bool, warnings: &mut WarningSink) -> f64 {
-
+pub fn dnt_inner_with_warnings(
+    x: f64,
+    df: f64,
+    ncp: f64,
+    log_p: bool,
+    warnings: &mut WarningSink,
+) -> f64 {
     // IEEE_754
     if isnan(x) || isnan(df) {
         return x + df;
@@ -73,8 +78,14 @@ pub fn dnt_inner_with_warnings(x: f64, df: f64, ncp: f64, log_p: bool, warnings:
         // |x| > eps * sqrt(df)
         log(df) - log(fabs(x))
             + log(fabs(
-                pnt_inner_with_warnings(x * sqrt((df + 2.0) / df), df + 2.0, ncp, true, false, warnings)
-                    - pnt_inner_with_warnings(x, df, ncp, true, false, warnings),
+                pnt_inner_with_warnings(
+                    x * sqrt((df + 2.0) / df),
+                    df + 2.0,
+                    ncp,
+                    true,
+                    false,
+                    warnings,
+                ) - pnt_inner_with_warnings(x, df, ncp, true, false, warnings),
             ))
         /* Numerical note: the expression above still suffers from some cancellation. */
     } else {
@@ -91,11 +102,20 @@ pub fn dnt_inner_with_warnings(x: f64, df: f64, ncp: f64, log_p: bool, warnings:
 
 #[must_use]
 pub fn pnt_inner(t: f64, df: f64, ncp: f64, lower_tail: bool, log_p: bool) -> f64 {
-    with_stderr_warnings(|warnings| pnt_inner_with_warnings(t, df, ncp, lower_tail, log_p, warnings))
+    with_stderr_warnings(|warnings| {
+        pnt_inner_with_warnings(t, df, ncp, lower_tail, log_p, warnings)
+    })
 }
 
 /// Explicit-sink form of [`pnt_inner`].
-pub fn pnt_inner_with_warnings(t: f64, df: f64, ncp: f64, lower_tail: bool, log_p: bool, warnings: &mut WarningSink) -> f64 {
+pub fn pnt_inner_with_warnings(
+    t: f64,
+    df: f64,
+    ncp: f64,
+    lower_tail: bool,
+    log_p: bool,
+    warnings: &mut WarningSink,
+) -> f64 {
     pnt_with_limit::<1000>(t, df, ncp, lower_tail, log_p, warnings)
 }
 
@@ -201,7 +221,8 @@ fn pnt_with_limit<const ITRMAX: i32>(
         /* rxb = (1 - x) ^ b   [ ~= 1 - b*x for tiny x --> see 'xeven' below]
          *       where '(1 - x)' =: rxb {accurately!} above */
         rxb = pow(rxb, b);
-        albeta = M_LN_SQRT_PI + lgammafn_with_warnings(b, warnings) - lgammafn_with_warnings(0.5 + b, warnings);
+        albeta = M_LN_SQRT_PI + lgammafn_with_warnings(b, warnings)
+            - lgammafn_with_warnings(0.5 + b, warnings);
         xodd = pbeta_inner_with_warnings(x, a, b, true, false, warnings); /* lower=TRUE, log_p=FALSE */
         godd = 2.0 * rxb * exp(a * log(x) - albeta);
         let tnc_val = b * x;
@@ -264,11 +285,20 @@ fn pnt_with_limit<const ITRMAX: i32>(
 
 #[must_use]
 pub fn qnt_inner(p: f64, df: f64, ncp: f64, lower_tail: bool, log_p: bool) -> f64 {
-    with_stderr_warnings(|warnings| qnt_inner_with_warnings(p, df, ncp, lower_tail, log_p, warnings))
+    with_stderr_warnings(|warnings| {
+        qnt_inner_with_warnings(p, df, ncp, lower_tail, log_p, warnings)
+    })
 }
 
 /// Explicit-sink form of [`qnt_inner`].
-pub fn qnt_inner_with_warnings(p: f64, df: f64, ncp: f64, lower_tail: bool, log_p: bool, warnings: &mut WarningSink) -> f64 {
+pub fn qnt_inner_with_warnings(
+    p: f64,
+    df: f64,
+    ncp: f64,
+    lower_tail: bool,
+    log_p: bool,
+    warnings: &mut WarningSink,
+) -> f64 {
     let accu: f64 = 1e-13;
     let eps: f64 = 1e-11; /* must be > accu */
 
@@ -356,13 +386,18 @@ pub fn qnt_inner_with_warnings(p: f64, df: f64, ncp: f64, lower_tail: bool, log_
 //   (rnchisq(1, ncp^2) + norm_rand(rng, )) / sqrt(rchisq(rng, ms, df) / df)
 
 #[must_use]
-pub fn rnt_inner(rng: &mut dyn FnMut() -> f64, ms: &mut crate::state::MathState, df: f64, ncp: f64) -> f64 {
+pub fn rnt_inner(
+    rng: &mut dyn FnMut() -> f64,
+    ms: &mut crate::state::MathState,
+    df: f64,
+    ncp: f64,
+) -> f64 {
     if isnan(df) || isnan(ncp) || df <= 0.0 {
         return ml_warn_return_nan();
     }
     // R's implementation:
     // rnt = (rnchisq(1, ncp^2) + norm_rand(rng, )) / sqrt(rchisq(rng, ms, df) / df)
-    let num = rnchisq_inner(rng, ms, 1.0, ncp * ncp) + norm_rand(rng, );
+    let num = rnchisq_inner(rng, ms, 1.0, ncp * ncp) + norm_rand(rng);
     num / sqrt(rchisq_inner(rng, ms, df) / df)
 }
 
@@ -402,7 +437,12 @@ pub fn qnt(p: c_double, df: c_double, ncp: c_double, lower_tail: c_int, log_p: c
 }
 
 #[must_use]
-pub fn rnt(rng: &mut dyn FnMut() -> f64, ms: &mut crate::state::MathState, df: c_double, ncp: c_double) -> c_double {
+pub fn rnt(
+    rng: &mut dyn FnMut() -> f64,
+    ms: &mut crate::state::MathState,
+    df: c_double,
+    ncp: c_double,
+) -> c_double {
     rnt_inner(rng, ms, df, ncp)
 }
 
@@ -478,7 +518,10 @@ mod warning_tests {
         assert!((value - 0.14907506573616536).abs() < 1e-14, "{value}");
         assert_eq!(warnings.drain(), ["convergence failed in 'pnt'\n"]);
         assert!(
-            (pnt_with_limit::<1>(0.0, 10.0, 2.0, true, false, &mut warnings) - 0.022750131948179212).abs() < 1e-14
+            (pnt_with_limit::<1>(0.0, 10.0, 2.0, true, false, &mut warnings)
+                - 0.022750131948179212)
+                .abs()
+                < 1e-14
         );
         assert!(warnings.drain().is_empty());
     }

@@ -46,8 +46,6 @@ pub(crate) fn logspace_add(logx: f64, logy: f64) -> f64 {
     fmax2(logx, logy) + log1p(exp(-fabs(logx - logy)))
 }
 
-
-
 /// dpois_wrap(x_plus_1, lambda, give_log) := dpois(x_plus_1 - 1, lambda);
 /// where dpois(k, L) := exp(-L) L^k / gamma(k+1) {the usual Poisson probabilities}
 /// and dpois*(.., give_log = TRUE) := log(dpois*(..))
@@ -786,8 +784,7 @@ pub fn qgamma_inner(p: f64, alpha: f64, scale: f64, lower_tail: bool, log_p: boo
 // =====================================================================
 
 /// Per-session state for the rgamma GD algorithm.
-#[derive(Clone, Copy)]
-#[derive(Debug)]
+#[derive(Clone, Copy, Debug)]
 pub struct GammaState {
     aa: f64,
     aaa: f64,
@@ -817,7 +814,12 @@ impl Default for GammaState {
 }
 
 #[must_use]
-pub fn rgamma_inner(rng: &mut dyn FnMut() -> f64, ms: &mut crate::state::MathState, a: f64, scale: f64) -> f64 {
+pub fn rgamma_inner(
+    rng: &mut dyn FnMut() -> f64,
+    ms: &mut crate::state::MathState,
+    a: f64,
+    scale: f64,
+) -> f64 {
     // Constants
     const SQRT32: f64 = 5.656854;
     const EXP_M1: f64 = 0.36787944117144232159; // exp(-1) = 1/e
@@ -860,13 +862,13 @@ pub fn rgamma_inner(rng: &mut dyn FnMut() -> f64, ms: &mut crate::state::MathSta
             let p = e * rng();
             if p >= 1.0 {
                 let x = -log((e - p) / a);
-                if exp_rand(rng, ) >= (1.0 - a) * log(x) {
+                if exp_rand(rng) >= (1.0 - a) * log(x) {
                     return scale * x;
                 }
             } else {
                 // p < 1 <==> log(p) < 0
                 let x = exp(log(p) / a);
-                if exp_rand(rng, ) >= x {
+                if exp_rand(rng) >= x {
                     return scale * x;
                 }
             }
@@ -876,7 +878,8 @@ pub fn rgamma_inner(rng: &mut dyn FnMut() -> f64, ms: &mut crate::state::MathSta
     // --- a >= 1 : GD algorithm ---
 
     // Step 1: Recalculations of s2, s, d if a has changed
-    { let state = &mut ms.gamma_state;
+    {
+        let state = &mut ms.gamma_state;
         if a != state.aa {
             state.aa = a;
             state.s2 = a - 0.5;
@@ -888,7 +891,7 @@ pub fn rgamma_inner(rng: &mut dyn FnMut() -> f64, ms: &mut crate::state::MathSta
     // Step 2: t = standard normal deviate,
     //         x = (s,1/2) -normal deviate.
     // immediate acceptance (i)
-    let t = norm_rand(rng, );
+    let t = norm_rand(rng);
     let state = ms.gamma_state;
     let mut x = state.s + 0.5 * t;
     let ret_val = x * x;
@@ -903,7 +906,8 @@ pub fn rgamma_inner(rng: &mut dyn FnMut() -> f64, ms: &mut crate::state::MathSta
     }
 
     // Step 4: recalculations of q0, b, si, c if necessary
-    { let state = &mut ms.gamma_state;
+    {
+        let state = &mut ms.gamma_state;
         if a != state.aaa {
             state.aaa = a;
             let r = 1.0 / a;
@@ -963,7 +967,7 @@ pub fn rgamma_inner(rng: &mut dyn FnMut() -> f64, ms: &mut crate::state::MathSta
         // Step 8: e = standard exponential deviate
         //         u = 0,1 - uniform deviate
         //         t = (b,si)-double exponential (laplace) sample
-        let e = exp_rand(rng, );
+        let e = exp_rand(rng);
         let mut u = rng();
         u = u + u - 1.0;
         let t = if u < 0.0 {
@@ -1016,7 +1020,12 @@ pub fn qgamma(p: f64, shape: f64, scale: f64, lower_tail: i32, log_p: i32) -> f6
 }
 
 #[must_use]
-pub fn rgamma(rng: &mut dyn FnMut() -> f64, ms: &mut crate::state::MathState, shape: f64, scale: f64) -> f64 {
+pub fn rgamma(
+    rng: &mut dyn FnMut() -> f64,
+    ms: &mut crate::state::MathState,
+    shape: f64,
+    scale: f64,
+) -> f64 {
     rgamma_inner(rng, ms, shape, scale)
 }
 
@@ -1024,10 +1033,9 @@ pub fn rgamma(rng: &mut dyn FnMut() -> f64, ms: &mut crate::state::MathState, sh
 mod tests {
     use super::*;
 
-
     #[test]
     fn dgamma_subnormal_x_keeps_the_poisson_term() {
-                {
+        {
             // d-p-q-r-tst-2.R: shape/x overflows, but log(shape) - log(x)
             let d = dgamma_inner(6.953355807835004e-310, 0.99, 1.0, true);
             assert!((d - 7.1127667376).abs() < 1e-9, "dgamma = {d}");

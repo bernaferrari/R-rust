@@ -15,9 +15,8 @@ fn gnu_scientific_d(x: f64, digits: i32) -> (bool, i32, i32, bool) {
     let r = x.abs();
     let DIGITS: i32 = digits;
     const TBL: [f64; 23] = [
-        1e00, 1e01, 1e02, 1e03, 1e04, 1e05, 1e06, 1e07, 1e08, 1e09,
-        1e10, 1e11, 1e12, 1e13, 1e14, 1e15, 1e16, 1e17, 1e18, 1e19,
-        1e20, 1e21, 1e22,
+        1e00, 1e01, 1e02, 1e03, 1e04, 1e05, 1e06, 1e07, 1e08, 1e09, 1e10, 1e11, 1e12, 1e13, 1e14,
+        1e15, 1e16, 1e17, 1e18, 1e19, 1e20, 1e21, 1e22,
     ];
     if DIGITS >= 16 {
         // GNU's format_via_sprintf exactly as format.c: beyond DBL_DIG the
@@ -199,7 +198,11 @@ pub fn encode_real(x: f64, w: usize, d: usize, e: i32) -> String {
             "NaN".to_string()
         }
     } else if x.is_infinite() {
-        if x > 0.0 { "Inf".to_string() } else { "-Inf".to_string() }
+        if x > 0.0 {
+            "Inf".to_string()
+        } else {
+            "-Inf".to_string()
+        }
     } else if e != 0 {
         // C's %#w.de shape: mantissa with exactly d decimals — zeros
         // kept — then e, the sign, and at least two exponent digits.
@@ -210,7 +213,12 @@ pub fn encode_real(x: f64, w: usize, d: usize, e: i32) -> String {
         let raw = format!("{:.*e}", d, x);
         let (mantissa_part, exp_part) = raw.split_once('e').unwrap_or((raw.as_str(), "0"));
         let exp_value: i32 = exp_part.parse().unwrap_or(0);
-        format!("{}e{}{:02}", mantissa_part, if exp_value < 0 { "-" } else { "+" }, exp_value.abs())
+        format!(
+            "{}e{}{:02}",
+            mantissa_part,
+            if exp_value < 0 { "-" } else { "+" },
+            exp_value.abs()
+        )
     } else {
         let x = if x == 0.0 { 0.0 } else { x };
         format!("{:.*}", d, x)
@@ -235,7 +243,11 @@ pub fn format_real_scalar_d(v: f64, digits: i32) -> String {
         };
     }
     if v.is_infinite() {
-        return if v > 0.0 { "Inf".to_string() } else { "-Inf".to_string() };
+        return if v > 0.0 {
+            "Inf".to_string()
+        } else {
+            "-Inf".to_string()
+        };
     }
     let (w, d, e) = format_real_params_d(&[v], digits);
     encode_real(v, w, d, e).trim_start().to_string()
@@ -262,9 +274,7 @@ fn scientific_parts(v: f64) -> (i32, i32, i32) {
     // 999999999999 rounding into 1e12 demonstrates.
     let abs = v.abs();
     let rough_exp = abs.log10().floor() as i32;
-    let rounded: f64 = format!("{:.*e}", 6, abs)
-        .parse()
-        .unwrap_or(abs);
+    let rounded: f64 = format!("{:.*e}", 6, abs).parse().unwrap_or(abs);
     let _ = rough_exp;
     let s = format!("{:e}", rounded);
     let (mantissa, exponent) = s.split_once('e').unwrap_or((s.as_str(), "0"));
@@ -278,13 +288,22 @@ fn scientific_parts(v: f64) -> (i32, i32, i32) {
 /// sign, magnitude, trailing i exactly as GNU's complex printing; an NA
 /// in either part renders the whole element NA.
 pub fn format_complex(z: crate::object::RComplex) -> String {
-    if z.r.to_bits() == crate::object::NA_REAL_BITS
-        || z.i.to_bits() == crate::object::NA_REAL_BITS
+    if z.r.to_bits() == crate::object::NA_REAL_BITS || z.i.to_bits() == crate::object::NA_REAL_BITS
     {
         return "NA".to_string();
     }
-    let sign = if z.i.is_sign_negative() && !z.i.is_nan() { "-" } else { "+" };
-    format!("{}{}{}{}", format_real(z.r), sign, format_real(z.i.abs()), "i")
+    let sign = if z.i.is_sign_negative() && !z.i.is_nan() {
+        "-"
+    } else {
+        "+"
+    };
+    format!(
+        "{}{}{}{}",
+        format_real(z.r),
+        sign,
+        format_real(z.i.abs()),
+        "i"
+    )
 }
 
 /// GNU's fixed-vs-scientific decision exactly as formatReal: fixed
@@ -339,11 +358,36 @@ mod tests {
     /// are byte-copied from Rscript 4.6.2 output.
     const SUBNORMAL_CASES: &[(u64, &str, &str, &str)] = &[
         // (bits, format_real digits=7, scalar digits=15, scalar digits=7)
-        (0x0000000000000001, "4.940656e-324", "4.94065645841247e-324", "4.940656e-324"),
-        (0x0000000000000002, "9.881313e-324", "9.88131291682493e-324", "9.881313e-324"),
-        (0x00000075d04938f4, "2.5e-312", "2.49999999999863e-312", "2.5e-312"),
-        (0x000012688b70e62b, "1e-310", "9.99999999999997e-311", "1e-310"),
-        (0x000730d67819e8d1, "1e-308", "9.99999999999999e-309", "1e-308"),
+        (
+            0x0000000000000001,
+            "4.940656e-324",
+            "4.94065645841247e-324",
+            "4.940656e-324",
+        ),
+        (
+            0x0000000000000002,
+            "9.881313e-324",
+            "9.88131291682493e-324",
+            "9.881313e-324",
+        ),
+        (
+            0x00000075d04938f4,
+            "2.5e-312",
+            "2.49999999999863e-312",
+            "2.5e-312",
+        ),
+        (
+            0x000012688b70e62b,
+            "1e-310",
+            "9.99999999999997e-311",
+            "1e-310",
+        ),
+        (
+            0x000730d67819e8d1,
+            "1e-308",
+            "9.99999999999999e-309",
+            "1e-308",
+        ),
         (0x000fd1d7d505cd00, "2.2e-308", "2.2e-308", "2.2e-308"),
     ];
 
@@ -352,10 +396,22 @@ mod tests {
         for &(bits, d7, d15, scalar7) in SUBNORMAL_CASES {
             let v = f64::from_bits(bits);
             assert_eq!(format_real(v), d7, "format_real bits={bits:#x}");
-            assert_eq!(format_real_scalar_d(v, 15), d15, "scalar_d15 bits={bits:#x}");
-            assert_eq!(format_real_scalar_d(v, 7), scalar7, "scalar_d7 bits={bits:#x}");
+            assert_eq!(
+                format_real_scalar_d(v, 15),
+                d15,
+                "scalar_d15 bits={bits:#x}"
+            );
+            assert_eq!(
+                format_real_scalar_d(v, 7),
+                scalar7,
+                "scalar_d7 bits={bits:#x}"
+            );
             let neg = -v;
-            assert_eq!(format_real(neg), format!("-{d7}"), "neg format_real bits={bits:#x}");
+            assert_eq!(
+                format_real(neg),
+                format!("-{d7}"),
+                "neg format_real bits={bits:#x}"
+            );
         }
     }
 
@@ -381,9 +437,15 @@ mod tests {
         assert_eq!(format_real(1e300), "1e+300");
         assert_eq!(format_real(1e-300), "1e-300");
         assert_eq!(format_real(-0.0), "0");
-        assert_eq!(format_real_scalar_d(std::f64::consts::PI, 15), "3.14159265358979");
+        assert_eq!(
+            format_real_scalar_d(std::f64::consts::PI, 15),
+            "3.14159265358979"
+        );
         assert_eq!(format_real_scalar_d(1.0 / 3.0, 15), "0.333333333333333");
-        assert_eq!(format_real_scalar_d(std::f64::consts::PI, 22), "3.141592653589793115998");
+        assert_eq!(
+            format_real_scalar_d(std::f64::consts::PI, 22),
+            "3.141592653589793115998"
+        );
     }
 
     #[test]

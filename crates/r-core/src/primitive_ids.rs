@@ -713,24 +713,24 @@ pub const PRINT: u32 = 63;
 pub const EXP: u32 = 55;
 pub const LOG: u32 = 56;
 pub const ABS: u32 = 57;
-    /// serialize(object, connection) — RBG1 binary graph encoding exactly
-    /// as the pure-world format arranges.
-    pub const SERIALIZE: u32 = 690;
-    /// unserialize(connection) — RBG1 decode with GNU's connection typing.
-    pub const UNSERIALIZE: u32 = 691;
-    /// gc() — trigger collection, invisible stats exactly as GNU.
-    pub const GC_FN: u32 = 693;
-    /// rawConnection(object, open) — raw-vector-backed connection.
-    pub const RAWCONNECTION: u32 = 692;
-    pub const ASNAMESPACE: u32 = 694;
-    pub const FFT: u32 = 696;
-    pub const POLYROOT: u32 = 697;
-    pub const MATCHARG: u32 = 698;
-    pub const CHAREXPAND: u32 = 699;
-    pub const DATAMATRIX: u32 = 700;
-    pub const LOWESS: u32 = 701;
-    pub const PHYPER: u32 = 702;
-    pub const DHYPER: u32 = 703;
+/// serialize(object, connection) — RBG1 binary graph encoding exactly
+/// as the pure-world format arranges.
+pub const SERIALIZE: u32 = 690;
+/// unserialize(connection) — RBG1 decode with GNU's connection typing.
+pub const UNSERIALIZE: u32 = 691;
+/// gc() — trigger collection, invisible stats exactly as GNU.
+pub const GC_FN: u32 = 693;
+/// rawConnection(object, open) — raw-vector-backed connection.
+pub const RAWCONNECTION: u32 = 692;
+pub const ASNAMESPACE: u32 = 694;
+pub const FFT: u32 = 696;
+pub const POLYROOT: u32 = 697;
+pub const MATCHARG: u32 = 698;
+pub const CHAREXPAND: u32 = 699;
+pub const DATAMATRIX: u32 = 700;
+pub const LOWESS: u32 = 701;
+pub const PHYPER: u32 = 702;
+pub const DHYPER: u32 = 703;
 pub const LIST2ENV: u32 = 704;
 pub const PDF_FN: u32 = 705;
 pub const MATCHCALL: u32 = 706;
@@ -813,4 +813,4 @@ pub const RPORT_LOADNAMESPACE: u32 = 771;
 pub const RPORT_ATTACHNAMESPACE: u32 = 772;
 pub const RPORT_LOADEDNAMESPACES: u32 = 773;
 pub const RPORT_ISNAMESPACELOADED: u32 = 774;
-    pub const ALIST: u32 = 695;
+pub const ALIST: u32 = 695;

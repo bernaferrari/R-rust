@@ -52,10 +52,14 @@ pub fn rcont2(
                 // The conditional expected value of the cell exactly as
                 // AS 159's arrangement.
                 let mut nlm = (ia as f64 * (id as f64 / ie as f64) + 0.5) as i32;
-                let x0 = (fact[ia as usize] + fact[ib as usize] + fact[ic as usize] + fact[id as usize]
-                    - fact[ie as usize] - fact[nlm as usize]
-                    - fact[(id - nlm) as usize] - fact[(ia - nlm) as usize] - fact[(ii + nlm) as usize])
-                    .exp();
+                let x0 =
+                    (fact[ia as usize] + fact[ib as usize] + fact[ic as usize] + fact[id as usize]
+                        - fact[ie as usize]
+                        - fact[nlm as usize]
+                        - fact[(id - nlm) as usize]
+                        - fact[(ia - nlm) as usize]
+                        - fact[(ii + nlm) as usize])
+                        .exp();
                 if x0 >= u {
                     break 'outer nlm;
                 }
@@ -125,7 +129,13 @@ pub fn rsmirnov_primitive(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    let slots = eval_matched_args(heap, interner, args, caller_env, &["n", "sizes", "z", "alternative"])?;
+    let slots = eval_matched_args(
+        heap,
+        interner,
+        args,
+        caller_env,
+        &["n", "sizes", "z", "alternative"],
+    )?;
     let n = slots[0]
         .and_then(|v| reals_of_value(heap, v).ok())
         .and_then(|v| v.first().copied())
@@ -140,7 +150,9 @@ pub fn rsmirnov_primitive(
     }
     let alternative = slots[3]
         .and_then(|v| match heap.object(v) {
-            Some(RObject::String(vals)) if !vals.is_empty() => Some(interner.string_text(vals[0]).to_string()),
+            Some(RObject::String(vals)) if !vals.is_empty() => {
+                Some(interner.string_text(vals[0]).to_string())
+            }
             _ => None,
         })
         .unwrap_or_else(|| "two.sided".to_string());
@@ -148,7 +160,11 @@ pub fn rsmirnov_primitive(
     let nx = sizes[0].floor() as i32;
     let ny = sizes[1].floor() as i32;
     // GNU's less arrangement exactly — the sample sizes swap.
-    let (c0, c1) = if alternative == "less" { (ny, nx) } else { (nx, ny) };
+    let (c0, c1) = if alternative == "less" {
+        (ny, nx)
+    } else {
+        (nx, ny)
+    };
     let total = (nx + ny) as usize;
     let nrowt: Vec<i32> = vec![1; total];
     let ncolt: Vec<i32> = vec![c0, c1];
@@ -166,7 +182,17 @@ pub fn rsmirnov_primitive(
         let mut observed = vec![0i32; total * 2];
         for draw in 0..n.min(10_000_000) {
             let _ = draw;
-            rcont2(&mut unif, total, 2, &nrowt, &ncolt, total as i32, &fact, &mut jwork, &mut observed);
+            rcont2(
+                &mut unif,
+                total,
+                2,
+                &nrowt,
+                &ncolt,
+                total as i32,
+                &fact,
+                &mut jwork,
+                &mut observed,
+            );
             let mut stat = 0.0f64;
             let mut cs0 = 0i64;
             let mut cs1 = 0i64;
@@ -204,16 +230,13 @@ pub fn r2dtable_primitive(
             _ => None,
         }
     };
-    let n_vals = integer_vec(heap, v[0])
-        .ok_or(EvalError::TypeError("invalid argument 'n'"))?;
+    let n_vals = integer_vec(heap, v[0]).ok_or(EvalError::TypeError("invalid argument 'n'"))?;
     if n_vals.len() != 1 || n_vals[0] < 0 {
         return Err(EvalError::TypeError("invalid argument 'n'").into());
     }
     let n = n_vals[0] as usize;
-    let r = integer_vec(heap, v[1])
-        .ok_or(EvalError::TypeError("invalid argument 'r'"))?;
-    let c = integer_vec(heap, v[2])
-        .ok_or(EvalError::TypeError("invalid argument 'c'"))?;
+    let r = integer_vec(heap, v[1]).ok_or(EvalError::TypeError("invalid argument 'r'"))?;
+    let c = integer_vec(heap, v[2]).ok_or(EvalError::TypeError("invalid argument 'c'"))?;
     if r.len() < 2 || r.iter().any(|&x| x < 0) {
         return Err(EvalError::TypeError("invalid argument 'r'").into());
     }
@@ -237,15 +260,25 @@ pub fn r2dtable_primitive(
         .map_err(|_| EvalError::Condition("allocation is too large".to_string()))?;
     let ncol_i32 = i32::try_from(c.len())
         .map_err(|_| EvalError::Condition("allocation is too large".to_string()))?;
-    let cells = r.len().checked_mul(c.len())
+    let cells = r
+        .len()
+        .checked_mul(c.len())
         .ok_or(EvalError::Condition("allocation is too large".to_string()))?;
     // Pre-allocation admission exactly as the vector lattice arranges —
     // factorials, the per-draw matrices, the handles and the dim lattice
     // projected against the host's memory cap before committing.
-    let bytes = (total as usize).checked_add(1)
+    let bytes = (total as usize)
+        .checked_add(1)
         .and_then(|b| b.checked_mul(8))
-        .and_then(|b| n.checked_mul(cells).and_then(|m| m.checked_mul(4)).and_then(|m| b.checked_add(m)))
-        .and_then(|b| n.checked_mul(std::mem::size_of::<ValueId>()).and_then(|m| b.checked_add(m)))
+        .and_then(|b| {
+            n.checked_mul(cells)
+                .and_then(|m| m.checked_mul(4))
+                .and_then(|m| b.checked_add(m))
+        })
+        .and_then(|b| {
+            n.checked_mul(std::mem::size_of::<ValueId>())
+                .and_then(|m| b.checked_add(m))
+        })
         .and_then(|b| c.len().checked_mul(4).and_then(|m| b.checked_add(m)))
         .and_then(|b| b.checked_add(8))
         .ok_or(EvalError::Condition("allocation is too large".to_string()))?;
@@ -258,16 +291,23 @@ pub fn r2dtable_primitive(
     let mut fact: Vec<f64> = Vec::new();
     fact.try_reserve_exact(total as usize + 1)
         .map_err(|_| EvalError::Condition("allocation is too large".to_string()))?;
-    fact.extend((0..=total).map(|i| r_math::special::gamma::lgammafn_with_warnings(i as f64 + 1.0, &mut heap.math.warnings)));
+    fact.extend((0..=total).map(|i| {
+        r_math::special::gamma::lgammafn_with_warnings(i as f64 + 1.0, &mut heap.math.warnings)
+    }));
     let dims = heap.alloc(RObject::Integer(vec![nrow_i32, ncol_i32]));
     let tag = heap.alloc(RObject::Symbol {
         name: interner.intern_symbol("dim"),
         value: ValueId::UNBOUND,
         internal: ValueId::NIL,
     });
-    let attr = heap.alloc(RObject::Pairlist { car: dims, cdr: ValueId::NIL, tag });
+    let attr = heap.alloc(RObject::Pairlist {
+        car: dims,
+        cdr: ValueId::NIL,
+        tag,
+    });
     let mut jwork: Vec<i32> = Vec::new();
-    jwork.try_reserve_exact(c.len())
+    jwork
+        .try_reserve_exact(c.len())
         .map_err(|_| EvalError::Condition("allocation is too large".to_string()))?;
     jwork.resize(c.len(), 0);
     let mut out: Vec<ValueId> = Vec::new();
@@ -275,10 +315,21 @@ pub fn r2dtable_primitive(
         .map_err(|_| EvalError::Condition("allocation is too large".to_string()))?;
     for _ in 0..n {
         let mut matrix: Vec<i32> = Vec::new();
-        matrix.try_reserve_exact(cells)
+        matrix
+            .try_reserve_exact(cells)
             .map_err(|_| EvalError::Condition("allocation is too large".to_string()))?;
         matrix.resize(cells, 0);
-        rcont2(&mut || heap.rng.unif(), r.len(), c.len(), &r, &c, total, &fact, &mut jwork, &mut matrix);
+        rcont2(
+            &mut || heap.rng.unif(),
+            r.len(),
+            c.len(),
+            &r,
+            &c,
+            total,
+            &fact,
+            &mut jwork,
+            &mut matrix,
+        );
         let id = heap.alloc(RObject::Integer(matrix));
         heap.get_mut(id).expect("fresh matrix").attrib = attr;
         out.push(id);

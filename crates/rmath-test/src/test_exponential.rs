@@ -82,8 +82,12 @@ pub fn run_tests() -> Result<(), String> {
     let mut rng_state = r_runtime::nmath::rng::RngState(42, 24);
     let r3 = rexp_inner(&mut || rng_state.unif(), 2.0);
     let mut rng_state = r_runtime::nmath::rng::RngState(42, 24);
-    let er1 = exp_rand(&mut || rng_state.unif(), );
-    assert_equiv(r3, 2.0 * er1, "rexp(2) = 2*exp_rand(&mut || rng_state.unif(), )");
+    let er1 = exp_rand(&mut || rng_state.unif());
+    assert_equiv(
+        r3,
+        2.0 * er1,
+        "rexp(2) = 2*exp_rand(&mut || rng_state.unif(), )",
+    );
 
     // Edge cases
     assert_equiv(rexp_inner(&mut || rng_state.unif(), 0.0), 0.0, "rexp(0)");

@@ -155,9 +155,18 @@ pub fn run_tests() -> Result<(), String> {
     assert_equiv(r5, expected, "runif(10,20) scaling");
 
     // runif edge cases
-    assert_nan(runif_inner(&mut || rng_state.unif(), f64::NAN, 1.0), "runif(NaN,1)");
-    assert_nan(runif_inner(&mut || rng_state.unif(), 1.0, f64::NAN), "runif(1,NaN)");
-    assert_nan(runif_inner(&mut || rng_state.unif(), 1.0, 0.0), "runif(1,0) b<a");
+    assert_nan(
+        runif_inner(&mut || rng_state.unif(), f64::NAN, 1.0),
+        "runif(NaN,1)",
+    );
+    assert_nan(
+        runif_inner(&mut || rng_state.unif(), 1.0, f64::NAN),
+        "runif(1,NaN)",
+    );
+    assert_nan(
+        runif_inner(&mut || rng_state.unif(), 1.0, 0.0),
+        "runif(1,0) b<a",
+    );
 
     Ok(())
 }

@@ -89,7 +89,12 @@ pub fn dpois_inner(x: f64, lambda: f64, give_log: bool) -> f64 {
 }
 
 /// Explicit-sink form of [`dpois_inner`].
-pub fn dpois_inner_with_warnings(x: f64, lambda: f64, give_log: bool, warnings: &mut WarningSink) -> f64 {
+pub fn dpois_inner_with_warnings(
+    x: f64,
+    lambda: f64,
+    give_log: bool,
+    warnings: &mut WarningSink,
+) -> f64 {
     if isnan(x) || isnan(lambda) {
         return x + lambda;
     }
@@ -111,11 +116,19 @@ pub fn dpois_inner_with_warnings(x: f64, lambda: f64, give_log: bool, warnings: 
 
 #[must_use]
 pub fn ppois_inner(x: f64, lambda: f64, lower_tail: bool, log_p: bool) -> f64 {
-    with_stderr_warnings(|warnings| ppois_inner_with_warnings(x, lambda, lower_tail, log_p, warnings))
+    with_stderr_warnings(|warnings| {
+        ppois_inner_with_warnings(x, lambda, lower_tail, log_p, warnings)
+    })
 }
 
 /// Explicit-sink form of [`ppois_inner`].
-pub fn ppois_inner_with_warnings(x: f64, lambda: f64, lower_tail: bool, log_p: bool, _warnings: &mut WarningSink) -> f64 {
+pub fn ppois_inner_with_warnings(
+    x: f64,
+    lambda: f64,
+    lower_tail: bool,
+    log_p: bool,
+    _warnings: &mut WarningSink,
+) -> f64 {
     if isnan(x) || isnan(lambda) {
         return x + lambda;
     }
@@ -182,11 +195,19 @@ fn do_search_pois(
 
 #[must_use]
 pub fn qpois_inner(p: f64, lambda: f64, lower_tail: bool, log_p: bool) -> f64 {
-    with_stderr_warnings(|warnings| qpois_inner_with_warnings(p, lambda, lower_tail, log_p, warnings))
+    with_stderr_warnings(|warnings| {
+        qpois_inner_with_warnings(p, lambda, lower_tail, log_p, warnings)
+    })
 }
 
 /// Explicit-sink form of [`qpois_inner`].
-pub fn qpois_inner_with_warnings(p: f64, lambda: f64, lower_tail: bool, log_p: bool, warnings: &mut WarningSink) -> f64 {
+pub fn qpois_inner_with_warnings(
+    p: f64,
+    lambda: f64,
+    lower_tail: bool,
+    log_p: bool,
+    warnings: &mut WarningSink,
+) -> f64 {
     if isnan(p) || isnan(lambda) {
         return p + lambda;
     }
@@ -363,7 +384,8 @@ pub fn rpois_inner(rng: &mut dyn FnMut() -> f64, ms: &mut crate::state::MathStat
 
     let big_mu = mu >= 10.0;
 
-    { let st = &mut ms.pois_state;
+    {
+        let st = &mut ms.pois_state;
         let mut new_big_mu = false;
 
         if !(big_mu && mu == st.muprev) {
@@ -429,7 +451,7 @@ pub fn rpois_inner(rng: &mut dyn FnMut() -> f64, ms: &mut crate::state::MathStat
         // mu >= 10 path:
 
         // Step N. normal sample
-        let g = mu + st.s * norm_rand(rng, );
+        let g = mu + st.s * norm_rand(rng);
 
         let (pois, fk, difmuk, u_sq, g_pos);
 
@@ -519,7 +541,7 @@ pub fn rpois_inner(rng: &mut dyn FnMut() -> f64, ms: &mut crate::state::MathStat
         }
 
         loop {
-            let e = exp_rand(rng, );
+            let e = exp_rand(rng);
             let u = 2.0 * rng() - 1.0;
             let t = 1.8 + fsign(e, u);
             if t > -0.6744 {
@@ -560,10 +582,9 @@ pub fn rpois(rng: &mut dyn FnMut() -> f64, ms: &mut crate::state::MathState, mu:
 mod tests {
     use super::*;
 
-
     #[test]
     fn qpois_lambda_zero_is_zero_including_p_one() {
-                {
+        {
             for &p in &[0.0, 0.125, 0.5, 0.875, 1.0] {
                 assert_eq!(qpois_inner(p, 0.0, true, false), 0.0, "qpois({p}, 0)");
                 assert_eq!(

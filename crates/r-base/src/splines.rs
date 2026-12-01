@@ -248,11 +248,7 @@ pub fn spline_coef(method: i32, x_in: &[f64], y_in: &[f64]) -> (Vec<f64>, Vec<f6
         3 => fmm_spline(n, &x, &y, &mut b, &mut c, &mut d),
         _ => {}
     }
-    (
-        b[1..=n].to_vec(),
-        c[1..=n].to_vec(),
-        d[1..=n].to_vec(),
-    )
+    (b[1..=n].to_vec(), c[1..=n].to_vec(), d[1..=n].to_vec())
 }
 
 /// Evaluate the registered spline object lattice exactly as `SplineEval`.
@@ -325,10 +321,7 @@ pub fn mono_fc_mod(m: &mut [f64], slopes: &[f64]) {
             let beta = m[k1] / sk;
             let a2b3 = 2.0f64.mul_add(alpha, beta) - 3.0;
             let ab23 = 2.0f64.mul_add(beta, alpha) - 3.0;
-            if a2b3 > 0.0
-                && ab23 > 0.0
-                && alpha * (a2b3 + ab23) < a2b3 * a2b3
-            {
+            if a2b3 > 0.0 && ab23 > 0.0 && alpha * (a2b3 + ab23) < a2b3 * a2b3 {
                 let norm = alpha.mul_add(alpha, beta * beta).sqrt();
                 let tau_s = (3.0 * sk) / norm;
                 m[k] = tau_s * alpha;

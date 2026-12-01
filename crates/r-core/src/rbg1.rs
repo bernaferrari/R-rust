@@ -64,7 +64,6 @@ const T_PERSIST_NS: u8 = 50;
 /// persistent key to its preallocated object identity.
 pub type PersistentResolver<'a> = dyn Fn(&str) -> Option<ValueId> + 'a;
 
-
 struct Parsed {
     tag: u8,
     meta: u32,
@@ -412,9 +411,14 @@ pub fn decode_payload_with_persistent_resolver(
                     // lossy text.
                     match node.meta & 0b11 {
                         1 => interner.intern_bytes_marked(&node.data, crate::intern::EncMark::Utf8),
-                        2 => interner.intern_bytes_marked(&node.data, crate::intern::EncMark::Latin1),
-                        3 => interner.intern_bytes_marked(&node.data, crate::intern::EncMark::Bytes),
-                        _ => interner.intern_bytes_marked(&node.data, crate::intern::EncMark::Unknown),
+                        2 => {
+                            interner.intern_bytes_marked(&node.data, crate::intern::EncMark::Latin1)
+                        }
+                        3 => {
+                            interner.intern_bytes_marked(&node.data, crate::intern::EncMark::Bytes)
+                        }
+                        _ => interner
+                            .intern_bytes_marked(&node.data, crate::intern::EncMark::Unknown),
                     }
                 };
                 chars[idx] = Some(interned);
@@ -470,10 +474,12 @@ pub fn decode_payload_with_persistent_resolver(
             T_RAW => heap.alloc(RObject::Raw(node.data.clone())),
             T_VEC => heap.alloc(RObject::List(vec![ValueId::NIL; node.len as usize])),
             T_EXPR => heap.alloc(RObject::Expression(vec![ValueId::NIL; node.len as usize])),
-            T_BCODE => heap.alloc(RObject::Bytecode(std::rc::Rc::new(crate::object::BytecodeChunk {
-                code: Vec::new(),
-                constants: vec![ValueId::NIL; node.len as usize],
-            }))),
+            T_BCODE => heap.alloc(RObject::Bytecode(std::rc::Rc::new(
+                crate::object::BytecodeChunk {
+                    code: Vec::new(),
+                    constants: vec![ValueId::NIL; node.len as usize],
+                },
+            ))),
             T_LIST | T_DOTS => heap.alloc(RObject::Pairlist {
                 car: ValueId::NIL,
                 cdr: ValueId::NIL,
@@ -521,13 +527,19 @@ pub fn decode_payload_with_persistent_resolver(
         let id = ids[idx];
         match node.tag {
             T_LGL | T_INT | T_REAL | T_CPLX | T_RAW => {
-                let attrib = ids.get(node.refs[0] as usize).copied().unwrap_or(ValueId::NIL);
+                let attrib = ids
+                    .get(node.refs[0] as usize)
+                    .copied()
+                    .unwrap_or(ValueId::NIL);
                 if let Some(slot) = heap.get_mut(id) {
                     slot.attrib = attrib;
                 }
             }
             T_STR => {
-                let attrib = ids.get(node.refs[0] as usize).copied().unwrap_or(ValueId::NIL);
+                let attrib = ids
+                    .get(node.refs[0] as usize)
+                    .copied()
+                    .unwrap_or(ValueId::NIL);
                 let elements: Vec<InternedStr> = node.refs[1..]
                     .iter()
                     .filter_map(|r| chars.get(*r as usize).copied().flatten())
@@ -540,7 +552,10 @@ pub fn decode_payload_with_persistent_resolver(
                 }
             }
             T_VEC | T_EXPR | T_BCODE => {
-                let attrib = ids.get(node.refs[0] as usize).copied().unwrap_or(ValueId::NIL);
+                let attrib = ids
+                    .get(node.refs[0] as usize)
+                    .copied()
+                    .unwrap_or(ValueId::NIL);
                 let elements: Vec<ValueId> = node.refs[1..]
                     .iter()
                     .map(|r| ids.get(*r as usize).copied().unwrap_or(ValueId::NIL))
@@ -561,21 +576,44 @@ pub fn decode_payload_with_persistent_resolver(
                 }
             }
             T_S4 => {
-                let attrib = ids.get(node.refs[0] as usize).copied().unwrap_or(ValueId::NIL);
+                let attrib = ids
+                    .get(node.refs[0] as usize)
+                    .copied()
+                    .unwrap_or(ValueId::NIL);
                 if let Some(slot) = heap.get_mut(id) {
                     slot.attrib = attrib;
                 }
             }
             T_LIST | T_DOTS | T_LANG => {
-                let car = ids.get(node.refs[0] as usize).copied().unwrap_or(ValueId::NIL);
-                let cdr = ids.get(node.refs[1] as usize).copied().unwrap_or(ValueId::NIL);
-                let tagv = ids.get(node.refs[2] as usize).copied().unwrap_or(ValueId::NIL);
-                let attrib = ids.get(node.refs[3] as usize).copied().unwrap_or(ValueId::NIL);
+                let car = ids
+                    .get(node.refs[0] as usize)
+                    .copied()
+                    .unwrap_or(ValueId::NIL);
+                let cdr = ids
+                    .get(node.refs[1] as usize)
+                    .copied()
+                    .unwrap_or(ValueId::NIL);
+                let tagv = ids
+                    .get(node.refs[2] as usize)
+                    .copied()
+                    .unwrap_or(ValueId::NIL);
+                let attrib = ids
+                    .get(node.refs[3] as usize)
+                    .copied()
+                    .unwrap_or(ValueId::NIL);
                 if let Some(slot) = heap.get_mut(id) {
                     slot.attrib = attrib;
                     match &mut slot.body {
-                        RObject::Pairlist { car: c, cdr: d, tag: t }
-                        | RObject::Language { car: c, cdr: d, tag: t } => {
+                        RObject::Pairlist {
+                            car: c,
+                            cdr: d,
+                            tag: t,
+                        }
+                        | RObject::Language {
+                            car: c,
+                            cdr: d,
+                            tag: t,
+                        } => {
                             *c = car;
                             *d = cdr;
                             *t = tagv;
@@ -585,10 +623,22 @@ pub fn decode_payload_with_persistent_resolver(
                 }
             }
             T_CLOS => {
-                let env = ids.get(node.refs[0] as usize).copied().unwrap_or(default_env);
-                let formals = ids.get(node.refs[1] as usize).copied().unwrap_or(ValueId::NIL);
-                let body = ids.get(node.refs[2] as usize).copied().unwrap_or(ValueId::NIL);
-                let attrib = ids.get(node.refs[3] as usize).copied().unwrap_or(ValueId::NIL);
+                let env = ids
+                    .get(node.refs[0] as usize)
+                    .copied()
+                    .unwrap_or(default_env);
+                let formals = ids
+                    .get(node.refs[1] as usize)
+                    .copied()
+                    .unwrap_or(ValueId::NIL);
+                let body = ids
+                    .get(node.refs[2] as usize)
+                    .copied()
+                    .unwrap_or(ValueId::NIL);
+                let attrib = ids
+                    .get(node.refs[3] as usize)
+                    .copied()
+                    .unwrap_or(ValueId::NIL);
                 if let Some(slot) = heap.get_mut(id) {
                     slot.attrib = attrib;
                     if let RObject::Closure {
@@ -608,8 +658,14 @@ pub fn decode_payload_with_persistent_resolver(
                 // once every pairlist cell is fully linked, exactly as the
                 // canonical reader arranges. The wire order is enclos,
                 // frame, attrib.
-                let enclos = ids.get(node.refs[0] as usize).copied().unwrap_or(ValueId::EMPTY_ENV);
-                let attrib = ids.get(node.refs[2] as usize).copied().unwrap_or(ValueId::NIL);
+                let enclos = ids
+                    .get(node.refs[0] as usize)
+                    .copied()
+                    .unwrap_or(ValueId::EMPTY_ENV);
+                let attrib = ids
+                    .get(node.refs[2] as usize)
+                    .copied()
+                    .unwrap_or(ValueId::NIL);
                 if let Some(slot) = heap.get_mut(id) {
                     slot.attrib = attrib;
                     if let RObject::Environment { enclos: e, .. } = &mut slot.body {
@@ -622,10 +678,22 @@ pub fn decode_payload_with_persistent_resolver(
                 // expression, value, attrib. Baked lazy databases force
                 // before encoding, so materialized promises carry their
                 // already-forced value exactly as the canonical reader's.
-                let env = ids.get(node.refs[0] as usize).copied().unwrap_or(default_env);
-                let expr = ids.get(node.refs[1] as usize).copied().unwrap_or(ValueId::NIL);
-                let value = ids.get(node.refs[2] as usize).copied().unwrap_or(ValueId::NIL);
-                let attrib = ids.get(node.refs[3] as usize).copied().unwrap_or(ValueId::NIL);
+                let env = ids
+                    .get(node.refs[0] as usize)
+                    .copied()
+                    .unwrap_or(default_env);
+                let expr = ids
+                    .get(node.refs[1] as usize)
+                    .copied()
+                    .unwrap_or(ValueId::NIL);
+                let value = ids
+                    .get(node.refs[2] as usize)
+                    .copied()
+                    .unwrap_or(ValueId::NIL);
+                let attrib = ids
+                    .get(node.refs[3] as usize)
+                    .copied()
+                    .unwrap_or(ValueId::NIL);
                 if let Some(slot) = heap.get_mut(id) {
                     slot.attrib = attrib;
                     if let RObject::Promise {
@@ -652,7 +720,10 @@ pub fn decode_payload_with_persistent_resolver(
             continue;
         }
         let id = ids[idx];
-        let mut cursor = ids.get(node.refs[1] as usize).copied().unwrap_or(ValueId::NIL);
+        let mut cursor = ids
+            .get(node.refs[1] as usize)
+            .copied()
+            .unwrap_or(ValueId::NIL);
         for _ in 0..(1 << 20) {
             if cursor == ValueId::NIL || cursor.is_sentinel() {
                 break;
@@ -666,9 +737,10 @@ pub fn decode_payload_with_persistent_resolver(
                 _ => break,
             };
             if let Some(slot) = heap.get_mut(id)
-                && let RObject::Environment { frame, .. } = &mut slot.body {
-                    frame.insert(sym, car);
-                }
+                && let RObject::Environment { frame, .. } = &mut slot.body
+            {
+                frame.insert(sym, car);
+            }
             cursor = cdr;
         }
     }
@@ -780,10 +852,7 @@ impl<'h, 'i> GraphWriter<'h, 'i> {
         if value.is_sentinel() {
             return None;
         }
-        if matches!(
-            self.heap.object(value),
-            Some(RObject::Environment { .. })
-        ) {
+        if matches!(self.heap.object(value), Some(RObject::Environment { .. })) {
             if self.heap.global_env_id == Some(value) {
                 return Some(Key::Sentinel(T_GLOBALENV));
             }
@@ -835,7 +904,11 @@ impl<'h, 'i> GraphWriter<'h, 'i> {
                     self.intern(*formals);
                     self.intern(*body);
                 }
-                RObject::Promise { expr, env, value: v } => {
+                RObject::Promise {
+                    expr,
+                    env,
+                    value: v,
+                } => {
                     self.intern(*env);
                     self.intern(*expr);
                     self.intern(*v);
@@ -1035,7 +1108,11 @@ impl<'h, 'i> GraphWriter<'h, 'i> {
                         self.push_ref(out, self.object_index(*body));
                         self.push_ref(out, attrib_idx);
                     }
-                    RObject::Promise { expr, env, value: v } => {
+                    RObject::Promise {
+                        expr,
+                        env,
+                        value: v,
+                    } => {
                         out.push(T_PROM);
                         self.push_meta(out);
                         self.push_ref(out, self.object_index(*env));
@@ -1156,7 +1233,10 @@ pub fn scan_nonzero_char_meta(bytes: &[u8]) -> Option<Vec<(u32, u32)>> {
     if payload.len() < 4 {
         return None;
     }
-    let mut cursor = Cursor { payload: &payload, pos: 0 };
+    let mut cursor = Cursor {
+        payload: &payload,
+        pos: 0,
+    };
     let node_count = cursor.u32()? as usize;
     if node_count == 0 || node_count > (1 << 28) {
         return None;
@@ -1179,7 +1259,10 @@ pub fn scan_char_meta_details(bytes: &[u8]) -> Option<Vec<(u32, u32, Vec<u8>)>> 
     if payload.len() < 4 {
         return None;
     }
-    let mut cursor = Cursor { payload: &payload, pos: 0 };
+    let mut cursor = Cursor {
+        payload: &payload,
+        pos: 0,
+    };
     let node_count = cursor.u32()? as usize;
     if node_count == 0 || node_count > (1 << 28) {
         return None;
@@ -1207,7 +1290,9 @@ mod tests {
         let (mut heap, interner) = bare_heap();
         let value = heap.alloc(RObject::Integer(vec![1]));
         let bytes = encode_rds(&heap, &interner, value);
-        let payload = decode_frame_payload(&bytes).expect("self frame decodes").into_owned();
+        let payload = decode_frame_payload(&bytes)
+            .expect("self frame decodes")
+            .into_owned();
         (bytes, payload)
     }
 
@@ -1282,7 +1367,10 @@ mod tests {
         frame.extend_from_slice(&(compressed.len() as u64).to_le_bytes());
         frame.extend_from_slice(&compressed);
         assert_eq!(frame_len(&frame), Some(frame.len()));
-        assert_eq!(decode_frame_payload(&frame).as_deref(), Some(payload.as_slice()));
+        assert_eq!(
+            decode_frame_payload(&frame).as_deref(),
+            Some(payload.as_slice())
+        );
         // A gzip frame concatenated behind an uncompressed one reads
         // frame-by-frame.
         let mut stream = plain_bytes.clone();
@@ -1339,5 +1427,4 @@ mod tests {
             matches!(heap.object(decoded), Some(RObject::Integer(values)) if values == &[2, 3, 4, 5])
         );
     }
-
 }

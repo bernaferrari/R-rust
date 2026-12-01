@@ -34,8 +34,12 @@ pub fn lines_primitive(
         caller_env,
         &["x", "y", "col", "lty", "lwd"],
     )?;
-    let xs = slots[0].and_then(|v| reals_of_value(heap, v).ok()).unwrap_or_default();
-    let ys = slots[1].and_then(|v| reals_of_value(heap, v).ok()).unwrap_or_default();
+    let xs = slots[0]
+        .and_then(|v| reals_of_value(heap, v).ok())
+        .unwrap_or_default();
+    let ys = slots[1]
+        .and_then(|v| reals_of_value(heap, v).ok())
+        .unwrap_or_default();
     let count = xs.len().max(ys.len());
     if count == 0 || xs.is_empty() || ys.is_empty() {
         return Ok(ValueId::NIL);
@@ -127,7 +131,12 @@ fn stroke_with_line_style(
     lty_override: Option<String>,
 ) -> r_graphics_engine::Stroke {
     use r_graphics_engine::{Color, DashPattern, Stroke};
-    const TRANSPARENT: Color = Color { r: 0, g: 0, b: 0, a: 0 };
+    const TRANSPARENT: Color = Color {
+        r: 0,
+        g: 0,
+        b: 0,
+        a: 0,
+    };
     let lwd = lwd_override.unwrap_or_else(|| match heap.graphics.query("lwd") {
         Some(r_core::graphics::layout::ParValue::Real(v)) if v.len() == 1 => v[0],
         Some(r_core::graphics::layout::ParValue::Integer(v)) if v.len() == 1 => v[0] as f64,
@@ -153,12 +162,20 @@ fn stroke_with_line_style(
         "blank" => None,
         _ => None,
     };
-    let color = if lty_name == "blank" { TRANSPARENT } else { color };
+    let color = if lty_name == "blank" {
+        TRANSPARENT
+    } else {
+        color
+    };
     let mut stroke = Stroke::new(width.max(0.5), color);
-    if lty_name != "solid" && lty_name != "blank"
+    if lty_name != "solid"
+        && lty_name != "blank"
         && let Some(iv) = intervals
     {
-        stroke.dash_pattern = Some(DashPattern { intervals: iv, offset: 0.0 });
+        stroke.dash_pattern = Some(DashPattern {
+            intervals: iv,
+            offset: 0.0,
+        });
     }
     stroke
 }
@@ -183,13 +200,48 @@ pub fn resolve_rcolor(
     /// the six hues, then gray62.
     const PALETTE: [Color; 8] = [
         Color::BLACK,
-        Color { r: 0xDF, g: 0x53, b: 0x6B, a: 255 },
-        Color { r: 0x61, g: 0xD0, b: 0x4F, a: 255 },
-        Color { r: 0x22, g: 0x97, b: 0xE6, a: 255 },
-        Color { r: 0x28, g: 0xE2, b: 0xE5, a: 255 },
-        Color { r: 0xCD, g: 0x0B, b: 0xBC, a: 255 },
-        Color { r: 0xF5, g: 0xC7, b: 0x10, a: 255 },
-        Color { r: 0x9E, g: 0x9E, b: 0x9E, a: 255 },
+        Color {
+            r: 0xDF,
+            g: 0x53,
+            b: 0x6B,
+            a: 255,
+        },
+        Color {
+            r: 0x61,
+            g: 0xD0,
+            b: 0x4F,
+            a: 255,
+        },
+        Color {
+            r: 0x22,
+            g: 0x97,
+            b: 0xE6,
+            a: 255,
+        },
+        Color {
+            r: 0x28,
+            g: 0xE2,
+            b: 0xE5,
+            a: 255,
+        },
+        Color {
+            r: 0xCD,
+            g: 0x0B,
+            b: 0xBC,
+            a: 255,
+        },
+        Color {
+            r: 0xF5,
+            g: 0xC7,
+            b: 0x10,
+            a: 255,
+        },
+        Color {
+            r: 0x9E,
+            g: 0x9E,
+            b: 0x9E,
+            a: 255,
+        },
     ];
     match heap.object(value) {
         Some(RObject::String(values)) => {
@@ -199,22 +251,72 @@ pub fn resolve_rcolor(
                 "white" => Color::WHITE,
                 "red" => Color::RED,
                 "blue" => Color::BLUE,
-                "green" => Color { r: 0, g: 255, b: 0, a: 255 },
-                "yellow" => Color { r: 255, g: 255, b: 0, a: 255 },
-                "cyan" => Color { r: 0, g: 255, b: 255, a: 255 },
-                "magenta" => Color { r: 255, g: 0, b: 255, a: 255 },
-                "gray" | "grey" => Color { r: 190, g: 190, b: 190, a: 255 },
-                "orange" => Color { r: 255, g: 165, b: 0, a: 255 },
-                "purple" => Color { r: 160, g: 32, b: 240, a: 255 },
-                "brown" => Color { r: 165, g: 42, b: 42, a: 255 },
-                "pink" => Color { r: 255, g: 192, b: 203, a: 255 },
+                "green" => Color {
+                    r: 0,
+                    g: 255,
+                    b: 0,
+                    a: 255,
+                },
+                "yellow" => Color {
+                    r: 255,
+                    g: 255,
+                    b: 0,
+                    a: 255,
+                },
+                "cyan" => Color {
+                    r: 0,
+                    g: 255,
+                    b: 255,
+                    a: 255,
+                },
+                "magenta" => Color {
+                    r: 255,
+                    g: 0,
+                    b: 255,
+                    a: 255,
+                },
+                "gray" | "grey" => Color {
+                    r: 190,
+                    g: 190,
+                    b: 190,
+                    a: 255,
+                },
+                "orange" => Color {
+                    r: 255,
+                    g: 165,
+                    b: 0,
+                    a: 255,
+                },
+                "purple" => Color {
+                    r: 160,
+                    g: 32,
+                    b: 240,
+                    a: 255,
+                },
+                "brown" => Color {
+                    r: 165,
+                    g: 42,
+                    b: 42,
+                    a: 255,
+                },
+                "pink" => Color {
+                    r: 255,
+                    g: 192,
+                    b: 203,
+                    a: 255,
+                },
                 "transparent" | "NA" => return None,
                 other => {
                     // The full 657-entry database with hex parsing
                     // exactly as col2rgb — every GNU color name
                     // resolves in drawing primitives.
                     if let Some((r, g, b, a)) = resolve_named_color(other) {
-                        return Some(Color { r: r as u8, g: g as u8, b: b as u8, a: a as u8 });
+                        return Some(Color {
+                            r: r as u8,
+                            g: g as u8,
+                            b: b as u8,
+                            a: a as u8,
+                        });
                     }
                     return None;
                 }
@@ -263,7 +365,9 @@ pub fn rect_primitive(
         interner,
         args,
         caller_env,
-        &["xleft", "ybottom", "xright", "ytop", "col", "border", "lty", "lwd"],
+        &[
+            "xleft", "ybottom", "xright", "ytop", "col", "border", "lty", "lwd",
+        ],
     )?;
     let coord = |slot: usize| -> Vec<f64> {
         slots[slot]
@@ -299,10 +403,19 @@ pub fn rect_primitive(
         }
         let fill = slots[4]
             .and_then(|v| resolve_rcolor(heap, interner, v, i))
-            .unwrap_or(Color { r: 0, g: 0, b: 0, a: 0 });
+            .unwrap_or(Color {
+                r: 0,
+                g: 0,
+                b: 0,
+                a: 0,
+            });
         let border = match slots[5] {
-            Some(v) => resolve_rcolor(heap, interner, v, i)
-                .unwrap_or(Color { r: 0, g: 0, b: 0, a: 0 }),
+            Some(v) => resolve_rcolor(heap, interner, v, i).unwrap_or(Color {
+                r: 0,
+                g: 0,
+                b: 0,
+                a: 0,
+            }),
             None => Color::BLACK,
         };
         let path = Path {
@@ -327,9 +440,19 @@ pub fn points_primitive(
     caller_env: ValueId,
 ) -> EvalResult {
     use r_graphics_engine::{Color, DrawOperation, Path, PathCommand, Stroke};
-    let (slots, _dots) = eval_matched_args_dots(heap, interner, args, caller_env, &["x", "y", "pch", "col", "cex"])?;
-    let xs = slots[0].and_then(|v| reals_of_value(heap, v).ok()).unwrap_or_default();
-    let ys = slots[1].and_then(|v| reals_of_value(heap, v).ok()).unwrap_or_default();
+    let (slots, _dots) = eval_matched_args_dots(
+        heap,
+        interner,
+        args,
+        caller_env,
+        &["x", "y", "pch", "col", "cex"],
+    )?;
+    let xs = slots[0]
+        .and_then(|v| reals_of_value(heap, v).ok())
+        .unwrap_or_default();
+    let ys = slots[1]
+        .and_then(|v| reals_of_value(heap, v).ok())
+        .unwrap_or_default();
     let count = xs.len().max(ys.len());
     if count == 0 || xs.is_empty() || ys.is_empty() {
         return Ok(ValueId::NIL);
@@ -392,7 +515,12 @@ pub fn points_primitive(
                 // 1 and the fallback: open circle — transparent fill,
                 // stroked rim exactly as GNU's default symbol.
                 let mut circle = Path::circle(dx, dy, radius);
-                circle.fill = Color { r: 0, g: 0, b: 0, a: 0 };
+                circle.fill = Color {
+                    r: 0,
+                    g: 0,
+                    b: 0,
+                    a: 0,
+                };
                 circle.stroke = Stroke::new(1.0, color);
                 circle
             }
@@ -420,18 +548,20 @@ pub fn text_primitive(
         caller_env,
         &["x", "y", "labels", "col", "cex"],
     )?;
-    let xs = slots[0].and_then(|v| reals_of_value(heap, v).ok()).unwrap_or_default();
-    let ys = slots[1].and_then(|v| reals_of_value(heap, v).ok()).unwrap_or_default();
-    let labels: Vec<String> = match slots[2].and_then(|v| {
-        match heap.object(v) {
-            Some(RObject::String(values)) => Some(
-                values
-                    .iter()
-                    .map(|s| interner.string_text(*s).to_string())
-                    .collect(),
-            ),
-            _ => None,
-        }
+    let xs = slots[0]
+        .and_then(|v| reals_of_value(heap, v).ok())
+        .unwrap_or_default();
+    let ys = slots[1]
+        .and_then(|v| reals_of_value(heap, v).ok())
+        .unwrap_or_default();
+    let labels: Vec<String> = match slots[2].and_then(|v| match heap.object(v) {
+        Some(RObject::String(values)) => Some(
+            values
+                .iter()
+                .map(|s| interner.string_text(*s).to_string())
+                .collect(),
+        ),
+        _ => None,
     }) {
         Some(values) => values,
         None => return Ok(ValueId::NIL),
@@ -504,8 +634,11 @@ pub fn axis_primitive(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    use r_graphics_engine::{Color, DrawOperation, Path, PathCommand, PlotParameters, Point, TextAnchor};
-    let (slots, _dots) = eval_matched_args_dots(heap, interner, args, caller_env, &["side", "at", "labels"])?;
+    use r_graphics_engine::{
+        Color, DrawOperation, Path, PathCommand, PlotParameters, Point, TextAnchor,
+    };
+    let (slots, _dots) =
+        eval_matched_args_dots(heap, interner, args, caller_env, &["side", "at", "labels"])?;
     let side = slots[0]
         .and_then(|v| reals_of_value(heap, v).ok())
         .and_then(|v| v.first().copied())
@@ -572,10 +705,8 @@ pub fn axis_primitive(
     }
     // GNU's GAxis records tick coverage into xaxp/yaxp exactly — grid
     // and axTicks reconstruct positions from first/last/count-1.
-    heap.graphics.set_axp(
-        horizontal,
-        [at[0], at[at.len() - 1], (at.len() - 1) as f64],
-    );
+    heap.graphics
+        .set_axp(horizontal, [at[0], at[at.len() - 1], (at.len() - 1) as f64]);
     let _plot = heap.graphics.layout.regions().plot;
     // One margin line in raster units exactly as the 0.2in portable
     // contract; tcl -0.5 is GNU's outward default.
@@ -616,10 +747,7 @@ pub fn axis_primitive(
         let (x1, y1) = heap.graphics.user_to_device(u, usr[3]);
         (x0, y0, x1, y1)
     };
-    let mut line_commands = vec![
-        PathCommand::MoveTo(ax0, ay0),
-        PathCommand::LineTo(ax1, ay1),
-    ];
+    let mut line_commands = vec![PathCommand::MoveTo(ax0, ay0), PathCommand::LineTo(ax1, ay1)];
     line_commands.extend(commands);
     let parstroke_4 = par_stroke(heap, Color::BLACK);
     heap.graphics.scene_mut().push(DrawOperation::Path(Path {
@@ -682,7 +810,13 @@ pub fn title_primitive(
     caller_env: ValueId,
 ) -> EvalResult {
     use r_graphics_engine::{Color, DrawOperation, PlotParameters, Point, TextAnchor};
-    let (slots, _dots) = eval_matched_args_dots(heap, interner, args, caller_env, &["main", "sub", "xlab", "ylab"])?;
+    let (slots, _dots) = eval_matched_args_dots(
+        heap,
+        interner,
+        args,
+        caller_env,
+        &["main", "sub", "xlab", "ylab"],
+    )?;
     // Extract every label upfront exactly as the other primitives
     // precompute — the emission loop holds no borrow across scene
     // mutation.
@@ -723,21 +857,49 @@ pub fn title_primitive(
     // as mgp's axis-title line approximates; ylab mirrors beside the
     // left margin; main sits in the top margin.
     if let Some(xlab) = text_of(2)
-        && !xlab.is_empty() {
-            emit(heap, xlab, center_x, plot[3] as f32 + 2.5 * line, TextAnchor::Middle);
-        }
+        && !xlab.is_empty()
+    {
+        emit(
+            heap,
+            xlab,
+            center_x,
+            plot[3] as f32 + 2.5 * line,
+            TextAnchor::Middle,
+        );
+    }
     if let Some(ylab) = text_of(3)
-        && !ylab.is_empty() {
-            emit(heap, ylab, plot[0] as f32 - 2.5 * line, center_y, TextAnchor::Middle);
-        }
+        && !ylab.is_empty()
+    {
+        emit(
+            heap,
+            ylab,
+            plot[0] as f32 - 2.5 * line,
+            center_y,
+            TextAnchor::Middle,
+        );
+    }
     if let Some(main) = text_of(0)
-        && !main.is_empty() {
-            emit(heap, main, center_x, plot[1] as f32 - 1.0 * line, TextAnchor::Middle);
-        }
+        && !main.is_empty()
+    {
+        emit(
+            heap,
+            main,
+            center_x,
+            plot[1] as f32 - 1.0 * line,
+            TextAnchor::Middle,
+        );
+    }
     if let Some(sub) = text_of(1)
-        && !sub.is_empty() {
-            emit(heap, sub, center_x, plot[3] as f32 + 3.5 * line, TextAnchor::Middle);
-        }
+        && !sub.is_empty()
+    {
+        emit(
+            heap,
+            sub,
+            center_x,
+            plot[3] as f32 + 3.5 * line,
+            TextAnchor::Middle,
+        );
+    }
     Ok(ValueId::NIL)
 }
 
@@ -752,19 +914,37 @@ pub fn mtext_primitive(
     caller_env: ValueId,
 ) -> EvalResult {
     use r_graphics_engine::{Color, DrawOperation, PlotParameters, Point, TextAnchor};
-    let (slots, _dots) = eval_matched_args_dots(heap, interner, args, caller_env,
-        &["text", "side", "line", "at", "adj", "padj", "cex", "col", "font"])?;
+    let (slots, _dots) = eval_matched_args_dots(
+        heap,
+        interner,
+        args,
+        caller_env,
+        &[
+            "text", "side", "line", "at", "adj", "padj", "cex", "col", "font",
+        ],
+    )?;
     let text = slots[0].and_then(|v| match heap.object(v) {
-        Some(RObject::String(values)) => values.first().map(|s| interner.string_text(*s).to_string()),
+        Some(RObject::String(values)) => {
+            values.first().map(|s| interner.string_text(*s).to_string())
+        }
         _ => None,
     });
     let text = match text {
         Some(t) if !t.is_empty() => t,
         _ => return Ok(ValueId::NIL),
     };
-    let side = slots[1].and_then(|v| reals_of_value(heap, v).ok()).and_then(|r| r.first().copied()).unwrap_or(3.0) as i32;
-    let line = slots[2].and_then(|v| reals_of_value(heap, v).ok()).and_then(|r| r.first().copied()).unwrap_or(0.0) as f32;
-    let cex = slots[6].and_then(|v| reals_of_value(heap, v).ok()).and_then(|r| r.first().copied()).unwrap_or(1.0);
+    let side = slots[1]
+        .and_then(|v| reals_of_value(heap, v).ok())
+        .and_then(|r| r.first().copied())
+        .unwrap_or(3.0) as i32;
+    let line = slots[2]
+        .and_then(|v| reals_of_value(heap, v).ok())
+        .and_then(|r| r.first().copied())
+        .unwrap_or(0.0) as f32;
+    let cex = slots[6]
+        .and_then(|v| reals_of_value(heap, v).ok())
+        .and_then(|r| r.first().copied())
+        .unwrap_or(1.0);
     let base_cex = match heap.graphics.query("cex") {
         Some(r_core::graphics::layout::ParValue::Real(v)) if v.len() == 1 => v[0],
         _ => 1.0,
@@ -809,10 +989,19 @@ pub fn arrows_primitive(
     caller_env: ValueId,
 ) -> EvalResult {
     use r_graphics_engine::{DrawOperation, PathCommand};
-    let (slots, _dots) = eval_matched_args_dots(heap, interner, args, caller_env,
-        &["x0", "y0", "x1", "y1", "length", "angle", "code", "col", "lty", "lwd"])?;
+    let (slots, _dots) = eval_matched_args_dots(
+        heap,
+        interner,
+        args,
+        caller_env,
+        &[
+            "x0", "y0", "x1", "y1", "length", "angle", "code", "col", "lty", "lwd",
+        ],
+    )?;
     let reals_at = |index: usize| -> Vec<f64> {
-        slots[index].and_then(|v| reals_of_value(heap, v).ok()).unwrap_or_default()
+        slots[index]
+            .and_then(|v| reals_of_value(heap, v).ok())
+            .unwrap_or_default()
     };
     let x0s = reals_at(0);
     let y0s = reals_at(1);
@@ -856,15 +1045,14 @@ pub fn arrows_primitive(
     let lwd = slots[9].and_then(|v| first_numeric(heap, v));
     let lty = slots[8].and_then(|v| lty_of_value(heap, interner, v));
     for (x0, y0, x1, y1) in segments {
-        let col = slots[7].and_then(|v| resolve_rcolor(heap, interner, v, 0)).unwrap_or(Color::BLACK);
+        let col = slots[7]
+            .and_then(|v| resolve_rcolor(heap, interner, v, 0))
+            .unwrap_or(Color::BLACK);
         let stroke = stroke_with_line_style(heap, col, lwd, lty.clone());
         let (dx0, dy0) = heap.graphics.user_to_device(x0, y0);
         let (dx1, dy1) = heap.graphics.user_to_device(x1, y1);
         heap.graphics.scene_mut().push(DrawOperation::Path(Path {
-            commands: vec![
-                PathCommand::MoveTo(dx0, dy0),
-                PathCommand::LineTo(dx1, dy1),
-            ],
+            commands: vec![PathCommand::MoveTo(dx0, dy0), PathCommand::LineTo(dx1, dy1)],
             stroke,
             anti_alias: true,
             ..Default::default()
@@ -882,11 +1070,25 @@ pub fn segments_primitive(
     caller_env: ValueId,
 ) -> EvalResult {
     use r_graphics_engine::{Color, DrawOperation, Path, PathCommand};
-    let (slots, _dots) = eval_matched_args_dots(heap, interner, args, caller_env, &["x0", "y0", "x1", "y1", "col", "lty", "lwd"])?;
-    let x0 = slots[0].and_then(|v| reals_of_value(heap, v).ok()).unwrap_or_default();
-    let y0 = slots[1].and_then(|v| reals_of_value(heap, v).ok()).unwrap_or_default();
-    let x1 = slots[2].and_then(|v| reals_of_value(heap, v).ok()).unwrap_or_default();
-    let y1 = slots[3].and_then(|v| reals_of_value(heap, v).ok()).unwrap_or_default();
+    let (slots, _dots) = eval_matched_args_dots(
+        heap,
+        interner,
+        args,
+        caller_env,
+        &["x0", "y0", "x1", "y1", "col", "lty", "lwd"],
+    )?;
+    let x0 = slots[0]
+        .and_then(|v| reals_of_value(heap, v).ok())
+        .unwrap_or_default();
+    let y0 = slots[1]
+        .and_then(|v| reals_of_value(heap, v).ok())
+        .unwrap_or_default();
+    let x1 = slots[2]
+        .and_then(|v| reals_of_value(heap, v).ok())
+        .unwrap_or_default();
+    let y1 = slots[3]
+        .and_then(|v| reals_of_value(heap, v).ok())
+        .unwrap_or_default();
     let n = x0.len().max(y0.len()).max(x1.len()).max(y1.len());
     if n == 0 {
         return Ok(ValueId::NIL);
@@ -910,10 +1112,7 @@ pub fn segments_primitive(
             .unwrap_or(Color::BLACK);
         let stroke = stroke_with_line_style(heap, col, lwd, lty.clone());
         heap.graphics.scene_mut().push(DrawOperation::Path(Path {
-            commands: vec![
-                PathCommand::MoveTo(dx0, dy0),
-                PathCommand::LineTo(dx1, dy1),
-            ],
+            commands: vec![PathCommand::MoveTo(dx0, dy0), PathCommand::LineTo(dx1, dy1)],
             stroke,
             anti_alias: true,
             ..Default::default()
@@ -932,7 +1131,13 @@ pub fn abline_primitive(
     caller_env: ValueId,
 ) -> EvalResult {
     use r_graphics_engine::{Color, DrawOperation, Path, PathCommand};
-    let (slots, _dots) = eval_matched_args_dots(heap, interner, args, caller_env, &["a", "b", "h", "v", "col", "lty", "lwd"])?;
+    let (slots, _dots) = eval_matched_args_dots(
+        heap,
+        interner,
+        args,
+        caller_env,
+        &["a", "b", "h", "v", "col", "lty", "lwd"],
+    )?;
     let usr = match heap.graphics.query("usr") {
         Some(r_core::graphics::layout::ParValue::Real(u)) if u.len() == 4 => u,
         _ => vec![0.0, 1.0, 0.0, 1.0],
@@ -979,10 +1184,7 @@ pub fn abline_primitive(
             .unwrap_or(Color::BLACK);
         let stroke = stroke_with_line_style(heap, col, lwd, lty.clone());
         heap.graphics.scene_mut().push(DrawOperation::Path(Path {
-            commands: vec![
-                PathCommand::MoveTo(dx0, dy0),
-                PathCommand::LineTo(dx1, dy1),
-            ],
+            commands: vec![PathCommand::MoveTo(dx0, dy0), PathCommand::LineTo(dx1, dy1)],
             stroke,
             anti_alias: true,
             ..Default::default()
@@ -1001,14 +1203,29 @@ pub fn polygon_primitive(
     caller_env: ValueId,
 ) -> EvalResult {
     use r_graphics_engine::{Color, DrawOperation, Path, PathCommand};
-    let (slots, _dots) = eval_matched_args_dots(heap, interner, args, caller_env, &["x", "y", "col", "border", "lty", "lwd"])?;
-    let xs = slots[0].and_then(|v| reals_of_value(heap, v).ok()).unwrap_or_default();
-    let ys = slots[1].and_then(|v| reals_of_value(heap, v).ok()).unwrap_or_default();
+    let (slots, _dots) = eval_matched_args_dots(
+        heap,
+        interner,
+        args,
+        caller_env,
+        &["x", "y", "col", "border", "lty", "lwd"],
+    )?;
+    let xs = slots[0]
+        .and_then(|v| reals_of_value(heap, v).ok())
+        .unwrap_or_default();
+    let ys = slots[1]
+        .and_then(|v| reals_of_value(heap, v).ok())
+        .unwrap_or_default();
     let n = xs.len().min(ys.len());
     if n == 0 {
         return Ok(ValueId::NIL);
     }
-    const TRANSPARENT: Color = Color { r: 0, g: 0, b: 0, a: 0 };
+    const TRANSPARENT: Color = Color {
+        r: 0,
+        g: 0,
+        b: 0,
+        a: 0,
+    };
     let fill = slots[2]
         .and_then(|v| resolve_rcolor(heap, interner, v, 0))
         .unwrap_or(TRANSPARENT);

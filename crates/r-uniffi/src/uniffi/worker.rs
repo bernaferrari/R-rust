@@ -261,7 +261,8 @@ pub(crate) enum SessionCommand {
 // ---------------------------------------------------------------------------
 
 /// Factory for the worker's interpreter session; injectable for tests.
-pub(crate) type WorkerInit = Box<dyn FnOnce() -> Result<r_runtime::embed::PureSession, String> + Send>;
+pub(crate) type WorkerInit =
+    Box<dyn FnOnce() -> Result<r_runtime::embed::PureSession, String> + Send>;
 
 pub(crate) fn default_init() -> WorkerInit {
     Box::new(|| Ok(r_runtime::embed::PureSession::new()))

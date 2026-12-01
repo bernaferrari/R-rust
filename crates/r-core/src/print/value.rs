@@ -14,7 +14,12 @@ use super::number::{
 };
 
 /// One element's display text — the per-type shapes GNU's print uses.
-fn format_element(_heap: &Heap, interner: &SymbolInterner, value: &RObject, index: usize) -> String {
+fn format_element(
+    _heap: &Heap,
+    interner: &SymbolInterner,
+    value: &RObject,
+    index: usize,
+) -> String {
     let Some(object_read) = crate::altrep::read_object(value) else {
         return "?".to_string();
     };
@@ -64,7 +69,10 @@ fn format_element(_heap: &Heap, interner: &SymbolInterner, value: &RObject, inde
 /// Render the attribute chain as GNU's attr(,"name") blocks — insertion
 /// order, each value formatted inline exactly as print.default does.
 fn format_attributes(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> String {
-    let attrib = heap.get(value).map(|slot| slot.attrib).unwrap_or(crate::id::ValueId::NIL);
+    let attrib = heap
+        .get(value)
+        .map(|slot| slot.attrib)
+        .unwrap_or(crate::id::ValueId::NIL);
     let mut out = String::new();
     let mut cursor = attrib;
     for _ in 0..1000 {
@@ -88,7 +96,6 @@ fn format_attributes(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> 
     }
     out.trim_end().to_string()
 }
-
 
 /// GNU's recursive list-print lattice exactly — nested list elements
 /// print their components under the combined header path, `$name` for
@@ -120,8 +127,9 @@ fn format_list_items(
         // Nested plain lists recurse into the combined-header lattice
         // exactly as GNU; classed lists print through their own surface.
         let nested_plain = match heap.object(*item) {
-            Some(RObject::List(inner)) if !inner.is_empty()
-                && crate::attrib::get_attrib(heap, interner, *item, "class").is_none() =>
+            Some(RObject::List(inner))
+                if !inner.is_empty()
+                    && crate::attrib::get_attrib(heap, interner, *item, "class").is_none() =>
             {
                 Some(inner.clone())
             }
@@ -132,7 +140,10 @@ fn format_list_items(
                 let inner_names = crate::attrib::get_attrib(heap, interner, *item, "names")
                     .and_then(|id| match heap.object(id) {
                         Some(RObject::String(values)) => Some(
-                            values.iter().map(|v| interner.string_text(*v).to_string()).collect::<Vec<String>>(),
+                            values
+                                .iter()
+                                .map(|v| interner.string_text(*v).to_string())
+                                .collect::<Vec<String>>(),
                         ),
                         _ => None,
                     });
@@ -210,12 +221,17 @@ pub fn format_value(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> S
                 })
                 .unwrap_or_default();
             let call_clause = match field("call") {
-                Some(id) if id != ValueId::NIL && !matches!(heap.object(id), Some(RObject::Nil)) => {
+                Some(id)
+                    if id != ValueId::NIL && !matches!(heap.object(id), Some(RObject::Nil)) =>
+                {
                     format!(" in {}", deparse(heap, interner, id))
                 }
                 _ => String::new(),
             };
-            let class = classes.first().cloned().unwrap_or_else(|| "condition".to_string());
+            let class = classes
+                .first()
+                .cloned()
+                .unwrap_or_else(|| "condition".to_string());
             return format!("<{}{}: {}>", class, call_clause, message);
         }
     }
@@ -223,7 +239,10 @@ pub fn format_value(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> S
     // the header row, formatted values below, every column right-justified
     // to a uniform table-wide width with single-space separators.
     if !class_blind
-        && matches!(object, RObject::Real(_) | RObject::Integer(_) | RObject::String(_))
+        && matches!(
+            object,
+            RObject::Real(_) | RObject::Integer(_) | RObject::String(_)
+        )
         && is_summary_default(heap, interner, value)
     {
         let headers: Vec<String> = match crate::attrib::get_attrib(heap, interner, value, "names") {
@@ -267,14 +286,22 @@ pub fn format_value(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> S
                                 "NaN".to_string()
                             }
                         } else if v.is_infinite() {
-                            if *v > 0.0 { "Inf".to_string() } else { "-Inf".to_string() }
+                            if *v > 0.0 {
+                                "Inf".to_string()
+                            } else {
+                                "-Inf".to_string()
+                            }
                         } else {
                             format!("{:.*}", max_decimals, v)
                         }
                     })
                     .collect();
                 for v in &vals[stat_len.min(vals.len())..] {
-                    out.push(if v.is_nan() { "NA".to_string() } else { format!("{}", *v as i64) });
+                    out.push(if v.is_nan() {
+                        "NA".to_string()
+                    } else {
+                        format!("{}", *v as i64)
+                    });
                 }
                 out
             }
@@ -288,7 +315,10 @@ pub fn format_value(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> S
                     }
                 })
                 .collect(),
-            RObject::String(vals) => vals.iter().map(|v| interner.string_text(*v).to_string()).collect(),
+            RObject::String(vals) => vals
+                .iter()
+                .map(|v| interner.string_text(*v).to_string())
+                .collect(),
             _ => Vec::new(),
         };
         let width = headers
@@ -297,8 +327,14 @@ pub fn format_value(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> S
             .map(|s| s.len())
             .max()
             .unwrap_or(0);
-        let header_row: Vec<String> = headers.iter().map(|h| format!("{:>width$}", h, width = width)).collect();
-        let value_row: Vec<String> = cells.iter().map(|c| format!("{:>width$}", c, width = width)).collect();
+        let header_row: Vec<String> = headers
+            .iter()
+            .map(|h| format!("{:>width$}", h, width = width))
+            .collect();
+        let value_row: Vec<String> = cells
+            .iter()
+            .map(|c| format!("{:>width$}", c, width = width))
+            .collect();
         return format!("{}\n{}", header_row.join(" "), value_row.join(" "));
     }
     // POSIXct printing: classed epoch seconds display as quoted datetimes
@@ -409,7 +445,10 @@ pub fn format_value(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> S
     }
     // difftime printing: the unclassed numeric prints inside the "Time
     // difference of N units" phrasing exactly as print.difftime.
-    if !class_blind && matches!(object, RObject::Real(_) | RObject::Integer(_)) && is_difftime(heap, interner, value) {
+    if !class_blind
+        && matches!(object, RObject::Real(_) | RObject::Integer(_))
+        && is_difftime(heap, interner, value)
+    {
         let nums: Vec<f64> = match object {
             RObject::Real(vals) => vals.clone(),
             RObject::Integer(vals) => vals.iter().map(|&v| v as f64).collect(),
@@ -477,7 +516,6 @@ pub fn format_value(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> S
             }
             out.push_str(&format_attribute_blocks(heap, interner, value));
             return out;
-
         }
         RObject::Pairlist { .. } => {
             // GNU's printList recursion: tagged entries take `$name` headers,
@@ -517,8 +555,10 @@ pub fn format_value(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> S
             // Named environments print their name exactly as GNU's
             // <environment: R_GlobalEnv> — the name rides the attribute
             // chain in the new world.
-            let name = crate::attrib::get_attrib(heap, interner, value, "name")
-                .and_then(|id| match heap.object(id) {
+            let name =
+                crate::attrib::get_attrib(heap, interner, value, "name").and_then(|id| match heap
+                    .object(id)
+                {
                     Some(RObject::String(values)) if !values.is_empty() => {
                         Some(interner.string_text(values[0]).to_string())
                     }
@@ -537,7 +577,9 @@ pub fn format_value(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> S
     // the table-specific empty case lives here as well.
     let is_table = match crate::attrib::get_attrib(heap, interner, value, "class") {
         Some(id) => match heap.object(id) {
-            Some(RObject::String(values)) => values.iter().any(|v| interner.string_text(*v) == "table"),
+            Some(RObject::String(values)) => {
+                values.iter().any(|v| interner.string_text(*v) == "table")
+            }
             _ => false,
         },
         None => false,
@@ -713,7 +755,10 @@ pub fn format_value(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> S
             let printed = &values[..n_print.min(values.len())];
             let finite: Vec<&crate::object::RComplex> = printed
                 .iter()
-                .filter(|z| z.r.to_bits() != crate::object::NA_REAL_BITS && z.i.to_bits() != crate::object::NA_REAL_BITS)
+                .filter(|z| {
+                    z.r.to_bits() != crate::object::NA_REAL_BITS
+                        && z.i.to_bits() != crate::object::NA_REAL_BITS
+                })
                 .collect();
             let re_parts: Vec<f64> = finite.iter().map(|z| z.r).collect();
             let im_parts: Vec<f64> = finite.iter().map(|z| z.i.abs()).collect();
@@ -722,7 +767,9 @@ pub fn format_value(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> S
             printed
                 .iter()
                 .map(|z| {
-                    if z.r.to_bits() == crate::object::NA_REAL_BITS || z.i.to_bits() == crate::object::NA_REAL_BITS {
+                    if z.r.to_bits() == crate::object::NA_REAL_BITS
+                        || z.i.to_bits() == crate::object::NA_REAL_BITS
+                    {
                         na_text.to_string()
                     } else {
                         let re_text = encode_real(z.r, wr, dr, er);
@@ -753,7 +800,11 @@ pub fn format_value(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> S
                     match object {
                         RObject::Integer(values) => {
                             let v = values[i];
-                            if v == NA_INTEGER { na_text.to_string() } else { v.to_string() }
+                            if v == NA_INTEGER {
+                                na_text.to_string()
+                            } else {
+                                v.to_string()
+                            }
                         }
                         RObject::Logical(values) => {
                             let v = values[i];
@@ -888,7 +939,10 @@ pub fn format_value(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> S
 /// order, skipping the attributes the value layout consumes structurally
 /// (names/dim/dimnames, and class/levels on factors).
 fn format_attribute_blocks(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> String {
-    let chain = heap.get(value).map(|slot| slot.attrib).unwrap_or(ValueId::NIL);
+    let chain = heap
+        .get(value)
+        .map(|slot| slot.attrib)
+        .unwrap_or(ValueId::NIL);
     if chain == ValueId::NIL {
         return String::new();
     }
@@ -929,7 +983,12 @@ pub struct ArrayPrintOptions {
 
 impl Default for ArrayPrintOptions {
     fn default() -> Self {
-        Self { digits: 7, quote: true, right: false, gap: 1 }
+        Self {
+            digits: 7,
+            quote: true,
+            right: false,
+            gap: 1,
+        }
     }
 }
 
@@ -960,7 +1019,9 @@ fn logical_option(heap: &Heap, name: &str) -> bool {
         .iter()
         .find(|(key, _)| key == name)
         .and_then(|(_, id)| match heap.object(*id) {
-            Some(RObject::Logical(values)) | Some(RObject::Integer(values)) => values.first().copied(),
+            Some(RObject::Logical(values)) | Some(RObject::Integer(values)) => {
+                values.first().copied()
+            }
             _ => None,
         })
         .map(|v| v != 0 && v != NA_INTEGER)
@@ -1092,7 +1153,11 @@ fn column_widths_and_params(
                 let mut w = 1usize;
                 for i in 0..nrow {
                     let v = values.get(base + i).copied().unwrap_or(NA_INTEGER);
-                    w = w.max(if v == NA_INTEGER { 2 } else { v.to_string().len() });
+                    w = w.max(if v == NA_INTEGER {
+                        2
+                    } else {
+                        v.to_string().len()
+                    });
                 }
                 (w, 0, 0)
             }
@@ -1100,7 +1165,13 @@ fn column_widths_and_params(
                 let mut w = 1usize;
                 for i in 0..nrow {
                     let v = values.get(base + i).copied().unwrap_or(NA_INTEGER);
-                    w = w.max(if v == NA_INTEGER { 2 } else if v != 0 { 4 } else { 5 });
+                    w = w.max(if v == NA_INTEGER {
+                        2
+                    } else if v != 0 {
+                        4
+                    } else {
+                        5
+                    });
                 }
                 (w, 0, 0)
             }
@@ -1273,7 +1344,12 @@ fn format_gnu_matrix(
                         .unwrap_or("\0NA"),
                     _ => "\0NA",
                 };
-                out.push_str(&encode_string(text, widths[j], options.quote, options.right));
+                out.push_str(&encode_string(
+                    text,
+                    widths[j],
+                    options.quote,
+                    options.right,
+                ));
             } else {
                 let cell = match object {
                     RObject::Real(values) => {
@@ -1283,17 +1359,39 @@ fn format_gnu_matrix(
                     }
                     RObject::Integer(values) => {
                         let v = values.get(idx).copied().unwrap_or(NA_INTEGER);
-                        let body = if v == NA_INTEGER { "NA".to_string() } else { v.to_string() };
-                        format!("{}{}", " ".repeat(widths[j].saturating_sub(body.len())), body)
+                        let body = if v == NA_INTEGER {
+                            "NA".to_string()
+                        } else {
+                            v.to_string()
+                        };
+                        format!(
+                            "{}{}",
+                            " ".repeat(widths[j].saturating_sub(body.len())),
+                            body
+                        )
                     }
                     RObject::Logical(values) => {
                         let v = values.get(idx).copied().unwrap_or(NA_INTEGER);
-                        let body = if v == NA_INTEGER { "NA" } else if v != 0 { "TRUE" } else { "FALSE" };
-                        format!("{}{}", " ".repeat(widths[j].saturating_sub(body.len())), body)
+                        let body = if v == NA_INTEGER {
+                            "NA"
+                        } else if v != 0 {
+                            "TRUE"
+                        } else {
+                            "FALSE"
+                        };
+                        format!(
+                            "{}{}",
+                            " ".repeat(widths[j].saturating_sub(body.len())),
+                            body
+                        )
                     }
                     _ => {
                         let body = format_element(heap, interner, object, idx);
-                        format!("{}{}", " ".repeat(widths[j].saturating_sub(body.len())), body)
+                        format!(
+                            "{}{}",
+                            " ".repeat(widths[j].saturating_sub(body.len())),
+                            body
+                        )
                     }
                 };
                 out.push_str(&cell);
@@ -1335,28 +1433,66 @@ fn format_named_vector_gnu(
             real_e = e;
         }
         RObject::Integer(values) => {
-            value_width = values.iter().map(|v| if *v == NA_INTEGER { 2 } else { v.to_string().len() }).max().unwrap_or(0);
+            value_width = values
+                .iter()
+                .map(|v| {
+                    if *v == NA_INTEGER {
+                        2
+                    } else {
+                        v.to_string().len()
+                    }
+                })
+                .max()
+                .unwrap_or(0);
         }
         RObject::Logical(values) => {
-            value_width = values.iter().map(|v| if *v == NA_INTEGER { 2 } else if *v != 0 { 4 } else { 5 }).max().unwrap_or(0);
+            value_width = values
+                .iter()
+                .map(|v| {
+                    if *v == NA_INTEGER {
+                        2
+                    } else if *v != 0 {
+                        4
+                    } else {
+                        5
+                    }
+                })
+                .max()
+                .unwrap_or(0);
         }
         RObject::String(values) => {
-            value_width = values.iter().map(|v| {
-                let text = interner.string_text(*v);
-                if string_is_na(text) && !options.quote { 4 } else { escape_print_string(text, options.quote).len() }
-            }).max().unwrap_or(0);
+            value_width = values
+                .iter()
+                .map(|v| {
+                    let text = interner.string_text(*v);
+                    if string_is_na(text) && !options.quote {
+                        4
+                    } else {
+                        escape_print_string(text, options.quote).len()
+                    }
+                })
+                .max()
+                .unwrap_or(0);
         }
         _ => {
-            value_width = (0..n).map(|i| format_element(heap, interner, object, i).len()).max().unwrap_or(0);
+            value_width = (0..n)
+                .map(|i| format_element(heap, interner, object, i).len())
+                .max()
+                .unwrap_or(0);
         }
     }
     // GNU's formatStringS(names, …, quote = 0) exactly: a missing name
     // measures na_width_noquote — the printed `<NA>` width of four — never
     // the quoted NA width, and escape_print_string answers precisely that
     // encoding for every name, missing or present.
-    let name_width = names.map(|ns| {
-        ns.iter().map(|name| escape_print_string(name, false).len()).max().unwrap_or(0)
-    }).unwrap_or(0);
+    let name_width = names
+        .map(|ns| {
+            ns.iter()
+                .map(|name| escape_print_string(name, false).len())
+                .max()
+                .unwrap_or(0)
+        })
+        .unwrap_or(0);
     let width = value_width.max(name_width);
     let width_total = width + options.gap;
     let print_width = 80usize;
@@ -1382,19 +1518,37 @@ fn format_named_vector_gnu(
         out.push('\n');
         for i in pos..end {
             let body = match object {
-                RObject::Real(values) => encode_real(values.get(i).copied().unwrap_or(f64::NAN), width, real_d, real_e),
+                RObject::Real(values) => encode_real(
+                    values.get(i).copied().unwrap_or(f64::NAN),
+                    width,
+                    real_d,
+                    real_e,
+                ),
                 RObject::Integer(values) => {
                     let v = values.get(i).copied().unwrap_or(NA_INTEGER);
-                    let b = if v == NA_INTEGER { "NA".to_string() } else { v.to_string() };
+                    let b = if v == NA_INTEGER {
+                        "NA".to_string()
+                    } else {
+                        v.to_string()
+                    };
                     format!("{}{}", " ".repeat(width.saturating_sub(b.len())), b)
                 }
                 RObject::Logical(values) => {
                     let v = values.get(i).copied().unwrap_or(NA_INTEGER);
-                    let b = if v == NA_INTEGER { "NA" } else if v != 0 { "TRUE" } else { "FALSE" };
+                    let b = if v == NA_INTEGER {
+                        "NA"
+                    } else if v != 0 {
+                        "TRUE"
+                    } else {
+                        "FALSE"
+                    };
                     format!("{}{}", " ".repeat(width.saturating_sub(b.len())), b)
                 }
                 RObject::String(values) => {
-                    let text = values.get(i).map(|v| interner.string_text(*v)).unwrap_or(" NA");
+                    let text = values
+                        .get(i)
+                        .map(|v| interner.string_text(*v))
+                        .unwrap_or(" NA");
                     let b = if string_is_na(text) && !options.quote {
                         "<NA>".to_string()
                     } else {
@@ -1496,7 +1650,11 @@ pub fn format_array_value(
             out.push_str(", ");
             let mut stride = 1usize;
             for (axis, &extent) in dims_usize.iter().enumerate().skip(2) {
-                let index = if extent == 0 { 0 } else { (slice / stride) % extent };
+                let index = if extent == 0 {
+                    0
+                } else {
+                    (slice / stride) % extent
+                };
                 stride *= extent.max(1);
                 if let Some(names) = labels.get(axis).and_then(|v| v.as_ref()) {
                     let label = names.get(index).map(String::as_str).unwrap_or("");
@@ -1513,7 +1671,11 @@ pub fn format_array_value(
         } else {
             out.push_str(&format!(
                 "<{} array>\n",
-                dims_usize.iter().map(|d| d.to_string()).collect::<Vec<_>>().join(" x ")
+                dims_usize
+                    .iter()
+                    .map(|d| d.to_string())
+                    .collect::<Vec<_>>()
+                    .join(" x ")
             ));
         }
         out.push_str(&format_gnu_matrix(
@@ -1549,7 +1711,6 @@ fn dim_attribute(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> Opti
         _ => None,
     }
 }
-
 
 /// format_value with explicit print.default controls. The array/matrix
 /// branches honor quote and right directly; all other values share the
@@ -1628,23 +1789,32 @@ fn format_cell(heap: &Heap, interner: &SymbolInterner, column: &RObject, index: 
 /// their labels, and real columns share the vector-wide formatReal triple
 /// exactly as print.data.frame's format() pass — the common trailing-zero
 /// lattice is what makes c(0.5, 0.25) render 0.50/0.25.
-fn format_column_cells(heap: &Heap, interner: &SymbolInterner, column_id: ValueId, nrow: usize) -> Vec<String> {
-    let Some(column) = heap.object(column_id).and_then(crate::altrep::read_object_copy) else {
+fn format_column_cells(
+    heap: &Heap,
+    interner: &SymbolInterner,
+    column_id: ValueId,
+    nrow: usize,
+) -> Vec<String> {
+    let Some(column) = heap
+        .object(column_id)
+        .and_then(crate::altrep::read_object_copy)
+    else {
         return vec!["?".to_string(); nrow];
     };
     if is_factor(heap, interner, column_id)
         && let RObject::Integer(codes) = &column
     {
-        let levels: Vec<String> = match crate::attrib::get_attrib(heap, interner, column_id, "levels") {
-            Some(id) => match heap.object(id) {
-                Some(RObject::String(values)) => values
-                    .iter()
-                    .map(|v| interner.string_text(*v).to_string())
-                    .collect(),
-                _ => Vec::new(),
-            },
-            None => Vec::new(),
-        };
+        let levels: Vec<String> =
+            match crate::attrib::get_attrib(heap, interner, column_id, "levels") {
+                Some(id) => match heap.object(id) {
+                    Some(RObject::String(values)) => values
+                        .iter()
+                        .map(|v| interner.string_text(*v).to_string())
+                        .collect(),
+                    _ => Vec::new(),
+                },
+                None => Vec::new(),
+            };
         return (0..nrow)
             .map(|i| {
                 let code = codes.get(i).copied().unwrap_or(NA_INTEGER);
@@ -1673,7 +1843,11 @@ fn format_column_cells(heap: &Heap, interner: &SymbolInterner, column_id: ValueI
             .map(|i| {
                 values
                     .get(i)
-                    .map(|v| encode_real(*v, width, decimals, scientific).trim_start().to_string())
+                    .map(|v| {
+                        encode_real(*v, width, decimals, scientific)
+                            .trim_start()
+                            .to_string()
+                    })
                     .unwrap_or_else(|| "NA".to_string())
             })
             .collect();
@@ -1700,7 +1874,8 @@ fn format_data_frame(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> 
         },
         None => Vec::new(),
     };
-    let row_names: Vec<String> = match crate::attrib::get_attrib(heap, interner, value, "row.names") {
+    let row_names: Vec<String> = match crate::attrib::get_attrib(heap, interner, value, "row.names")
+    {
         Some(id) => match heap.object(id) {
             Some(RObject::String(values)) => values
                 .iter()
@@ -1741,7 +1916,10 @@ fn format_data_frame(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> 
     }
     for i in 0..nrow {
         out.push('\n');
-        let label = row_names.get(i).cloned().unwrap_or_else(|| (i + 1).to_string());
+        let label = row_names
+            .get(i)
+            .cloned()
+            .unwrap_or_else(|| (i + 1).to_string());
         out.push_str(&label);
         out.push_str(&" ".repeat(label_width - label.len() + 1));
         for (j, cells) in column_cells.iter().enumerate() {
@@ -1756,7 +1934,12 @@ fn format_data_frame(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> 
     out
 }
 
-pub fn format_cat_element(_heap: &Heap, interner: &SymbolInterner, value: &RObject, index: usize) -> String {
+pub fn format_cat_element(
+    _heap: &Heap,
+    interner: &SymbolInterner,
+    value: &RObject,
+    index: usize,
+) -> String {
     let Some(object_read) = crate::altrep::read_object(value) else {
         return "?".to_string();
     };
@@ -1813,7 +1996,9 @@ pub fn format_cat_real_d(v: f64, digits: i32) -> String {
 fn is_difftime(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> bool {
     crate::attrib::get_attrib(heap, interner, value, "class")
         .and_then(|id| match heap.object(id) {
-            Some(RObject::String(vals)) => Some(vals.iter().any(|v| interner.string_text(*v) == "difftime")),
+            Some(RObject::String(vals)) => {
+                Some(vals.iter().any(|v| interner.string_text(*v) == "difftime"))
+            }
             _ => None,
         })
         .unwrap_or(false)
@@ -1822,7 +2007,10 @@ fn is_difftime(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> bool {
 fn is_summary_default(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> bool {
     crate::attrib::get_attrib(heap, interner, value, "class")
         .and_then(|id| match heap.object(id) {
-            Some(RObject::String(vals)) => Some(vals.iter().any(|v| interner.string_text(*v) == "summaryDefault")),
+            Some(RObject::String(vals)) => Some(
+                vals.iter()
+                    .any(|v| interner.string_text(*v) == "summaryDefault"),
+            ),
             _ => None,
         })
         .unwrap_or(false)
@@ -1831,9 +2019,9 @@ fn is_summary_default(heap: &Heap, interner: &SymbolInterner, value: ValueId) ->
 fn is_factor(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> bool {
     match crate::attrib::get_attrib(heap, interner, value, "class") {
         Some(id) => match heap.object(id) {
-            Some(RObject::String(values)) => values
-                .iter()
-                .any(|v| interner.string_text(*v) == "factor"),
+            Some(RObject::String(values)) => {
+                values.iter().any(|v| interner.string_text(*v) == "factor")
+            }
             _ => false,
         },
         None => false,
@@ -1931,7 +2119,11 @@ fn format_factor(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> Stri
     };
     let ordered = classes.iter().any(|c| c == "ordered");
     if codes.is_empty() {
-        return if ordered { "ordered()".to_string() } else { "factor()".to_string() };
+        return if ordered {
+            "ordered()".to_string()
+        } else {
+            "factor()".to_string()
+        };
     }
     // print.factor converts the codes to a character vector and prints it
     // with quote=FALSE. Missing codes therefore take the noquote missing
@@ -1939,7 +2131,13 @@ fn format_factor(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> Stri
     // left-justified inside the uniform character-cell width.
     let na_override = string_option(heap, interner, "na.print");
     let missing = na_override.as_deref().unwrap_or("<NA>");
-    let render_level = |l: &String| if l == "\0NA" { missing.to_string() } else { l.clone() };
+    let render_level = |l: &String| {
+        if l == "\0NA" {
+            missing.to_string()
+        } else {
+            l.clone()
+        }
+    };
     let labels: Vec<String> = codes
         .iter()
         .map(|c| {
@@ -1958,7 +2156,11 @@ fn format_factor(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> Stri
         .map(|v| v as usize)
         .unwrap_or(99999);
     let length = labels.len();
-    let n_print = if length <= max_print.saturating_add(1) { length } else { max_print };
+    let n_print = if length <= max_print.saturating_add(1) {
+        length
+    } else {
+        max_print
+    };
     let print_gap = numeric_option(heap, "print.gap")
         .filter(|v| v.is_finite() && *v >= 0.0)
         .map(|v| v as usize)
@@ -1967,7 +2169,12 @@ fn format_factor(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> Stri
         .filter(|v| v.is_finite() && *v >= 1.0)
         .map(|v| v as usize)
         .unwrap_or(80);
-    let cell = labels.iter().take(n_print).map(|l| l.len()).max().unwrap_or(0);
+    let cell = labels
+        .iter()
+        .take(n_print)
+        .map(|l| l.len())
+        .max()
+        .unwrap_or(0);
     let labwidth = index_width(n_print.max(1)) + 2;
     let mut line_width = labwidth;
     let mut out = String::new();
@@ -2038,8 +2245,6 @@ fn format_factor(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> Stri
     }
     out
 }
-
-
 
 #[cfg(test)]
 mod tests {

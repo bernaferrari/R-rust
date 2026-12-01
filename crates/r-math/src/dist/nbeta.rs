@@ -214,11 +214,21 @@ pub(crate) fn pnbeta2_with_warnings(
 
 #[must_use]
 pub fn pnbeta_inner(x: f64, a: f64, b: f64, ncp: f64, lower_tail: bool, log_p: bool) -> f64 {
-    with_stderr_warnings(|warnings| pnbeta_inner_with_warnings(x, a, b, ncp, lower_tail, log_p, warnings))
+    with_stderr_warnings(|warnings| {
+        pnbeta_inner_with_warnings(x, a, b, ncp, lower_tail, log_p, warnings)
+    })
 }
 
 /// Explicit-sink form of [`pnbeta_inner`].
-pub fn pnbeta_inner_with_warnings(x: f64, a: f64, b: f64, ncp: f64, lower_tail: bool, log_p: bool, warnings: &mut WarningSink) -> f64 {
+pub fn pnbeta_inner_with_warnings(
+    x: f64,
+    a: f64,
+    b: f64,
+    ncp: f64,
+    lower_tail: bool,
+    log_p: bool,
+    warnings: &mut WarningSink,
+) -> f64 {
     // IEEE_754
     if isnan(x) || isnan(a) || isnan(b) || isnan(ncp) {
         return x + a + b + ncp;
@@ -247,11 +257,21 @@ pub fn pnbeta_inner_with_warnings(x: f64, a: f64, b: f64, ncp: f64, lower_tail: 
 
 #[must_use]
 pub fn qnbeta_inner(p: f64, a: f64, b: f64, ncp: f64, lower_tail: bool, log_p: bool) -> f64 {
-    with_stderr_warnings(|warnings| qnbeta_inner_with_warnings(p, a, b, ncp, lower_tail, log_p, warnings))
+    with_stderr_warnings(|warnings| {
+        qnbeta_inner_with_warnings(p, a, b, ncp, lower_tail, log_p, warnings)
+    })
 }
 
 /// Explicit-sink form of [`qnbeta_inner`].
-pub fn qnbeta_inner_with_warnings(p: f64, a: f64, b: f64, ncp: f64, lower_tail: bool, log_p: bool, warnings: &mut WarningSink) -> f64 {
+pub fn qnbeta_inner_with_warnings(
+    p: f64,
+    a: f64,
+    b: f64,
+    ncp: f64,
+    lower_tail: bool,
+    log_p: bool,
+    warnings: &mut WarningSink,
+) -> f64 {
     let accu = 1e-15;
     let eps = 1e-14;
 
@@ -300,7 +320,9 @@ pub fn qnbeta_inner_with_warnings(p: f64, a: f64, b: f64, ncp: f64, lower_tail: 
 
     let mut pp = fmin2(1.0 - DBL_EPSILON, p * (1.0 + eps));
     let mut ux = 0.5;
-    while ux < 1.0 - DBL_EPSILON && pnbeta_inner_with_warnings(ux, a, b, ncp, true, false, warnings) < pp {
+    while ux < 1.0 - DBL_EPSILON
+        && pnbeta_inner_with_warnings(ux, a, b, ncp, true, false, warnings) < pp
+    {
         ux = 0.5 * (1.0 + ux);
     }
 

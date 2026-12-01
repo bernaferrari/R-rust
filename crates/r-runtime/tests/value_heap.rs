@@ -2,7 +2,7 @@
 //! generational safety, rooting, collection, cycles, finalizers, weakrefs,
 //! and ALTREP providers.
 
-use r_runtime::value::gc::{collect, RootSet};
+use r_runtime::value::gc::{RootSet, collect};
 use r_runtime::value::object::RObject;
 use r_runtime::value::{Heap, RootStack, RootTable, ValueId};
 
@@ -148,7 +148,10 @@ fn altrep_provider_edges_are_traced() {
             extra: &[altrep],
         },
     );
-    assert!(heap.is_live(backing), "altrep provider edges must be traced");
+    assert!(
+        heap.is_live(backing),
+        "altrep provider edges must be traced"
+    );
 
     // Element access goes through the provider.
     match heap.object(altrep) {

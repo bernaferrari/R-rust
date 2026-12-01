@@ -426,16 +426,20 @@ pub fn bessel_i_with_warnings(x: f64, alpha: f64, expo: f64, warnings: &mut Warn
             + if alpha == na {
                 0.0 // sin(pi * alpha) = 0
             } else {
-                bessel_k_with_warnings(x, -alpha, expo, warnings) * if ize == 1 { 2.0 } else { 2.0 * exp(-2.0 * x) }
+                bessel_k_with_warnings(x, -alpha, expo, warnings)
+                    * if ize == 1 { 2.0 } else { 2.0 * exp(-2.0 * x) }
                     / std::f64::consts::PI
                     * sinpi(-alpha)
             };
     } else if alpha > MAX_ALPHA_I {
         // Same bound as the math_3B work-array clamp. A larger nu used to
         // allocate before the algorithm could reject it.
-        ml_warn_message_to(&format!(
-            "besselI(x, nu): nu={alpha} > max_alpha_i (= {MAX_ALPHA_I}): too large for bessel_i() algorithm"
-        ), warnings);
+        ml_warn_message_to(
+            &format!(
+                "besselI(x, nu): nu={alpha} > max_alpha_i (= {MAX_ALPHA_I}): too large for bessel_i() algorithm"
+            ),
+            warnings,
+        );
         return ML_NAN;
     }
 
@@ -466,7 +470,13 @@ pub fn bessel_i_ex(x: f64, alpha: f64, expo: f64, bi: &mut [f64]) -> f64 {
 }
 
 /// Explicit-sink form of [`bessel_i_ex`].
-pub fn bessel_i_ex_with_warnings(x: f64, alpha: f64, expo: f64, bi: &mut [f64], warnings: &mut WarningSink) -> f64 {
+pub fn bessel_i_ex_with_warnings(
+    x: f64,
+    alpha: f64,
+    expo: f64,
+    bi: &mut [f64],
+    warnings: &mut WarningSink,
+) -> f64 {
     // NaNs propagated correctly
     if isnan(x) || isnan(alpha) {
         return x + alpha;
@@ -484,14 +494,18 @@ pub fn bessel_i_ex_with_warnings(x: f64, alpha: f64, expo: f64, bi: &mut [f64], 
             + if alpha == na {
                 0.0
             } else {
-                bessel_k_ex_with_warnings(x, -alpha, expo, bi, warnings) * if ize == 1 { 2.0 } else { 2.0 * exp(-2.0 * x) }
+                bessel_k_ex_with_warnings(x, -alpha, expo, bi, warnings)
+                    * if ize == 1 { 2.0 } else { 2.0 * exp(-2.0 * x) }
                     / std::f64::consts::PI
                     * sinpi(-alpha)
             };
     } else if alpha > MAX_ALPHA_I {
-        ml_warn_message_to(&format!(
-            "besselI(x, nu): nu={alpha} > max_alpha_i (= {MAX_ALPHA_I}): too large for bessel_i() algorithm"
-        ), warnings);
+        ml_warn_message_to(
+            &format!(
+                "besselI(x, nu): nu={alpha} > max_alpha_i (= {MAX_ALPHA_I}): too large for bessel_i() algorithm"
+            ),
+            warnings,
+        );
         return ML_NAN;
     }
 
@@ -563,7 +577,10 @@ mod shared_warning_tests {
     fn invalid_scaling_preserves_initialized_workspace() {
         let mut warnings = WarningSink::new();
         let mut work = [42.0];
-        assert_eq!(bessel_i_ex_with_warnings(1.0, 0.0, 3.0, &mut work, &mut warnings), 42.0);
+        assert_eq!(
+            bessel_i_ex_with_warnings(1.0, 0.0, 3.0, &mut work, &mut warnings),
+            42.0
+        );
         assert_eq!(
             warnings.drain(),
             ["bessel_i(1): ncalc (=-1) != nb (=1); alpha=0. Arg. out of range?\n"]
@@ -574,25 +591,40 @@ mod shared_warning_tests {
     fn shared_i_reports_gnu_precision_range_and_reflection_warnings() {
         let mut warnings = WarningSink::new();
         assert_eq!(bessel_i_with_warnings(1.0, 500.0, 1.0, &mut warnings), 0.0);
-        assert_eq!(bessel_i_ex_with_warnings(1.0, 500.0, 2.0, &mut [0.0; 501], &mut warnings), 0.0);
-        assert_eq!(bessel_i_ex_with_warnings(1.0, 0.0, 3.0, &mut [42.0], &mut warnings), 42.0);
+        assert_eq!(
+            bessel_i_ex_with_warnings(1.0, 500.0, 2.0, &mut [0.0; 501], &mut warnings),
+            0.0
+        );
+        assert_eq!(
+            bessel_i_ex_with_warnings(1.0, 0.0, 3.0, &mut [42.0], &mut warnings),
+            42.0
+        );
         let _ = bessel_i_ex_with_warnings(1e-320, -2.25, 1.0, &mut [0.0; 3], &mut warnings);
-        assert_eq!(warnings.drain(), [
-            "bessel_i(1,nu=500): precision lost in result\n",
-            "bessel_i(1,nu=500): precision lost in result\n",
-            "bessel_i(1): ncalc (=-1) != nb (=1); alpha=0. Arg. out of range?\n",
-            "bessel_i(9.99989e-321,nu=2.25): precision lost in result\n",
-            "bessel_k(9.99989e-321): ncalc (=-1) != nb (=3); alpha=0.25. Arg. out of range?\n",
-        ]);
+        assert_eq!(
+            warnings.drain(),
+            [
+                "bessel_i(1,nu=500): precision lost in result\n",
+                "bessel_i(1,nu=500): precision lost in result\n",
+                "bessel_i(1): ncalc (=-1) != nb (=1); alpha=0. Arg. out of range?\n",
+                "bessel_i(9.99989e-321,nu=2.25): precision lost in result\n",
+                "bessel_k(9.99989e-321): ncalc (=-1) != nb (=3); alpha=0.25. Arg. out of range?\n",
+            ]
+        );
     }
 
     #[test]
     fn shared_i_explicit_sink_preserves_workspace_across_calls() {
         let mut warnings = WarningSink::new();
         let mut work = [0.0; 501];
-        assert_eq!(bessel_i_ex_with_warnings(1.0, 500.0, 1.0, &mut work, &mut warnings), 0.0);
+        assert_eq!(
+            bessel_i_ex_with_warnings(1.0, 500.0, 1.0, &mut work, &mut warnings),
+            0.0
+        );
         assert_eq!(warnings.drain().len(), 1);
-        assert_eq!(bessel_i_ex_with_warnings(0.0, 0.0, 1.0, &mut work, &mut warnings), 1.0);
+        assert_eq!(
+            bessel_i_ex_with_warnings(0.0, 0.0, 1.0, &mut work, &mut warnings),
+            1.0
+        );
         assert!(warnings.drain().is_empty());
     }
 }

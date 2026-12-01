@@ -105,8 +105,14 @@ pub fn run_tests() -> Result<(), String> {
     let mut rng_state = r_runtime::nmath::rng::RngState(42, 24);
     let r2 = rnbinom_inner(&mut || rng_state.unif(), &mut ms_state, 3.0, 0.5);
     assert_equiv(r1, r2, "rnbinom reproducible");
-    assert_nan(rnbinom_inner(&mut || rng_state.unif(), &mut ms_state, f64::NAN, 0.5), "rnbinom(NaN,0.5)");
-    assert_nan(rnbinom_inner(&mut || rng_state.unif(), &mut ms_state, 3.0, 0.0), "rnbinom(3,0)");
+    assert_nan(
+        rnbinom_inner(&mut || rng_state.unif(), &mut ms_state, f64::NAN, 0.5),
+        "rnbinom(NaN,0.5)",
+    );
+    assert_nan(
+        rnbinom_inner(&mut || rng_state.unif(), &mut ms_state, 3.0, 0.0),
+        "rnbinom(3,0)",
+    );
 
     Ok(())
 }

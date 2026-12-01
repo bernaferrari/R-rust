@@ -73,7 +73,9 @@ pub fn vmmin<C: BfgsCallback>(
         });
     }
     if nreport <= 0 {
-        return Err(BfgsError::Config("REPORT must be > 0 (method = \"BFGS\")".to_string()));
+        return Err(BfgsError::Config(
+            "REPORT must be > 0 (method = \"BFGS\")".to_string(),
+        ));
     }
     let mut l = Vec::new();
     for (i, active) in mask.iter().enumerate().take(n0) {
@@ -89,7 +91,9 @@ pub fn vmmin<C: BfgsCallback>(
     let mut bm = vec![vec![0.0f64; n]; n];
     let mut f = callback.fn_value(b).map_err(BfgsError::Callback)?;
     if !f.is_finite() {
-        return Err(BfgsError::Config("initial value in 'vmmin' is not finite".to_string()));
+        return Err(BfgsError::Config(
+            "initial value in 'vmmin' is not finite".to_string(),
+        ));
     }
     let mut fmin = f;
     let mut funcount = 1i32;

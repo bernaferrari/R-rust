@@ -4,22 +4,24 @@
 //! core graphics-state cascade.
 
 use r_core::attrib::{get_attrib, string_vec};
-use r_core::eval::{eval, force_if_promise, EvalError, EvalResult, RSignal};
+use r_core::eval::{EvalError, EvalResult, RSignal, eval, force_if_promise};
 use r_core::heap::Heap;
 use r_core::id::ValueId;
 use r_core::intern::SymbolInterner;
 use r_core::object::RObject;
 use r_core::prim::{
-    copy_with_attrib, eval_args, logical_scalar, pairlist_parts, parvalue_of, raw_args,
-    reals_of_value, PAR_NAMES, PAR_READONLY,
+    PAR_NAMES, PAR_READONLY, copy_with_attrib, eval_args, logical_scalar, pairlist_parts,
+    parvalue_of, raw_args, reals_of_value,
 };
 
 pub fn par_default(name: &str) -> Vec<f64> {
     match name {
         "mar" => vec![5.1, 4.1, 4.1, 2.1],
         "mai" => vec![1.02, 0.82, 0.82, 0.42],
-        "las" | "adj" | "ann" | "ask" | "err" | "font" | "lty" | "new" | "pty" | "smo" | "xlog" | "ylog" | "xpd" => vec![0.0],
-        "cex" | "cex.axis" | "cex.lab" | "cex.main" | "cex.sub" | "crt" | "lheight" | "ljoin" | "mkh" | "ps" | "tck" => vec![1.0],
+        "las" | "adj" | "ann" | "ask" | "err" | "font" | "lty" | "new" | "pty" | "smo" | "xlog"
+        | "ylog" | "xpd" => vec![0.0],
+        "cex" | "cex.axis" | "cex.lab" | "cex.main" | "cex.sub" | "crt" | "lheight" | "ljoin"
+        | "mkh" | "ps" | "tck" => vec![1.0],
         "mex" | "font.axis" | "font.lab" | "font.main" | "font.sub" | "lwd" | "pch" => vec![1.0],
         "mfrow" | "mfcol" => vec![1.0, 1.0],
         "mfg" => vec![1.0, 1.0, 1.0, 1.0],
@@ -94,7 +96,11 @@ fn tagged_cell(
         value: ValueId::NIL,
         internal: ValueId::NIL,
     });
-    heap.alloc(RObject::Pairlist { car: value, cdr: rest, tag })
+    heap.alloc(RObject::Pairlist {
+        car: value,
+        cdr: rest,
+        tag,
+    })
 }
 
 /// Build the argument chain for one internal graphics composition:
@@ -163,7 +169,10 @@ pub(crate) fn raw_tagged_args(
 /// the forwarded promise lattice arranges — the generic's single-
 /// evaluation discipline wraps every argument, and the label reads the
 /// original expression rather than the wrapper.
-pub(crate) fn raw_plot_xy_exprs(heap: &r_core::heap::Heap, items: &[(Option<String>, ValueId)]) -> (Option<ValueId>, Option<ValueId>) {
+pub(crate) fn raw_plot_xy_exprs(
+    heap: &r_core::heap::Heap,
+    items: &[(Option<String>, ValueId)],
+) -> (Option<ValueId>, Option<ValueId>) {
     let unwrap = |mut syntax: ValueId| -> ValueId {
         while let Some(RObject::Promise { expr: inner, .. }) = heap.object(syntax) {
             syntax = *inner;
@@ -213,7 +222,10 @@ pub fn par_primitive(
             let obj = real_obj(heap, values);
             entries.push((name, obj));
         }
-        let entries_owned: Vec<(String, ValueId)> = entries.into_iter().map(|(n, v)| (n.to_string(), v)).collect();
+        let entries_owned: Vec<(String, ValueId)> = entries
+            .into_iter()
+            .map(|(n, v)| (n.to_string(), v))
+            .collect();
         return named_list_owned(heap, interner, entries_owned);
     }
     // Tagged no.readonly form.
@@ -246,7 +258,9 @@ pub fn par_primitive(
     let mut positional: Vec<ValueId> = Vec::new();
     let mut cursor = args;
     for _ in 0..1000 {
-        if cursor == ValueId::NIL { break; }
+        if cursor == ValueId::NIL {
+            break;
+        }
         let (car, tag, next) = match heap.object(cursor) {
             Some(RObject::Pairlist { car, tag, cdr, .. }) => (*car, *tag, *cdr),
             _ => break,
@@ -275,9 +289,9 @@ pub fn par_primitive(
             prior.push((name.clone(), old_obj));
             let value = parvalue_of(heap, interner, *v)
                 .ok_or(RSignal::Error(EvalError::TypeError("invalid par value")))?;
-            heap.graphics.apply(name, &value).map_err(|message| {
-                RSignal::Error(EvalError::Condition(message))
-            })?;
+            heap.graphics
+                .apply(name, &value)
+                .map_err(|message| RSignal::Error(EvalError::Condition(message)))?;
         }
         heap.visible = false;
         return named_list_owned(heap, interner, prior);
@@ -306,7 +320,10 @@ pub fn named_list_owned(
     interner: &mut SymbolInterner,
     entries: Vec<(String, ValueId)>,
 ) -> EvalResult {
-    let names: Vec<_> = entries.iter().map(|(n, _)| interner.intern_string(n)).collect();
+    let names: Vec<_> = entries
+        .iter()
+        .map(|(n, _)| interner.intern_string(n))
+        .collect();
     let items: Vec<ValueId> = entries.iter().map(|(_, v)| *v).collect();
     let result = heap.alloc(RObject::List(items));
     let names_obj = heap.alloc(RObject::String(names));
@@ -427,7 +444,10 @@ pub fn plot_window_primitive(
     let (x0, x1) = extend(xlim[0], xlim[1], &style("xaxs"));
     let (y0, y1) = extend(ylim[0], ylim[1], &style("yaxs"));
     heap.graphics
-        .apply("usr", &r_core::graphics::layout::ParValue::Real(vec![x0, x1, y0, y1]))
+        .apply(
+            "usr",
+            &r_core::graphics::layout::ParValue::Real(vec![x0, x1, y0, y1]),
+        )
         .map_err(|message| RSignal::Error(EvalError::Condition(message)))?;
     Ok(ValueId::NIL)
 }

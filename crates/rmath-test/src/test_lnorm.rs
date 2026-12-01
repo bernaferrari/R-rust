@@ -67,9 +67,19 @@ pub fn run_tests() -> Result<(), String> {
     let mut rng_state = r_runtime::nmath::rng::RngState(42, 24);
     let r2 = rlnorm_inner(&mut || rng_state.unif(), 0.0, 1.0);
     assert_equiv(r1, r2, "rlnorm reproducible");
-    assert_nan(rlnorm_inner(&mut || rng_state.unif(), f64::NAN, 1.0), "rlnorm(NaN,1)");
-    assert_equiv(rlnorm_inner(&mut || rng_state.unif(), 0.0, 0.0), 1.0, "rlnorm(0,0)");
-    assert_nan(rlnorm_inner(&mut || rng_state.unif(), 0.0, -1.0), "rlnorm(0,-1)");
+    assert_nan(
+        rlnorm_inner(&mut || rng_state.unif(), f64::NAN, 1.0),
+        "rlnorm(NaN,1)",
+    );
+    assert_equiv(
+        rlnorm_inner(&mut || rng_state.unif(), 0.0, 0.0),
+        1.0,
+        "rlnorm(0,0)",
+    );
+    assert_nan(
+        rlnorm_inner(&mut || rng_state.unif(), 0.0, -1.0),
+        "rlnorm(0,-1)",
+    );
 
     Ok(())
 }

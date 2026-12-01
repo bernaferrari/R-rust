@@ -13,9 +13,7 @@ use r_runtime::embed::PureSession;
 fn scenario_source(scenario: &str, depth: usize) -> String {
     match scenario {
         // Recursive closure descent — the methods-cacheMetaData shape.
-        "closure" => format!(
-            "h <- function(n) if (n == 0) 0 else h(n - 1); h({depth})"
-        ),
+        "closure" => format!("h <- function(n) if (n == 0) 0 else h(n - 1); h({depth})"),
         // Left-nested arithmetic: `1+1+...+1` with `depth` additions.
         "flatarith" => {
             let mut s = String::from("1");
@@ -46,9 +44,9 @@ fn scenario_source(scenario: &str, depth: usize) -> String {
         }
         // Recursive lapply pattern: each iteration applies a closure that
         // recurses through lapply again.
-        "lapply" => format!(
-            "f <- function(n) {{ if (n == 0) 0 else lapply(n - 1, f)[[1]] }}; f({depth})"
-        ),
+        "lapply" => {
+            format!("f <- function(n) {{ if (n == 0) 0 else lapply(n - 1, f)[[1]] }}; f({depth})")
+        }
         // Deep promise forcing: chain of lazy arguments each forcing the next.
         "promise" => format!(
             "f <- function(x) x; g <- function(n) if (n == 0) 0 else f(g(n - 1)); g({depth})"

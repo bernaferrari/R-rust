@@ -19,10 +19,7 @@ use crate::uniffi::worker::{OpKind, QUEUE_CAPACITY, SessionCommand, WorkerHandle
 
 #[test]
 fn constructor_propagates_worker_init_failure() {
-    let result = RSession::initialize(
-        Box::new(|| Err("boom".to_string())),
-        Duration::from_secs(5),
-    );
+    let result = RSession::initialize(Box::new(|| Err("boom".to_string())), Duration::from_secs(5));
 
     assert!(matches!(result, Err(RError::InitFailed(message)) if message.contains("boom")));
 }

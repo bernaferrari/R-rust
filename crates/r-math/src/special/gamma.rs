@@ -469,7 +469,11 @@ pub fn lgammafn_sign(x: f64, sgn: Option<&mut i32>) -> f64 {
 }
 
 /// Explicit-sink form of [`lgammafn_sign`].
-pub fn lgammafn_sign_with_warnings(x: f64, sgn: Option<&mut i32>, warnings: &mut WarningSink) -> f64 {
+pub fn lgammafn_sign_with_warnings(
+    x: f64,
+    sgn: Option<&mut i32>,
+    warnings: &mut WarningSink,
+) -> f64 {
     if isnan(x) {
         return x;
     }

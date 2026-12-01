@@ -165,10 +165,23 @@ pub fn run_tests() -> Result<(), String> {
     let r4 = rcauchy_inner(&mut || rng_state.unif(), 0.0, 1.0);
     assert_equiv(r3, 5.0 + 2.0 * r4, "rcauchy(5,2) scaling");
     // Edge cases
-    assert_nan(rcauchy_inner(&mut || rng_state.unif(), f64::NAN, 1.0), "rcauchy(NaN,1)");
-    assert_nan(rcauchy_inner(&mut || rng_state.unif(), 0.0, -1.0), "rcauchy(0,-1)");
-    assert_nan(rcauchy_inner(&mut || rng_state.unif(), 0.0, f64::INFINITY), "rcauchy(0,Inf)");
-    assert_equiv(rcauchy_inner(&mut || rng_state.unif(), 5.0, 0.0), 5.0, "rcauchy(5,0)");
+    assert_nan(
+        rcauchy_inner(&mut || rng_state.unif(), f64::NAN, 1.0),
+        "rcauchy(NaN,1)",
+    );
+    assert_nan(
+        rcauchy_inner(&mut || rng_state.unif(), 0.0, -1.0),
+        "rcauchy(0,-1)",
+    );
+    assert_nan(
+        rcauchy_inner(&mut || rng_state.unif(), 0.0, f64::INFINITY),
+        "rcauchy(0,Inf)",
+    );
+    assert_equiv(
+        rcauchy_inner(&mut || rng_state.unif(), 5.0, 0.0),
+        5.0,
+        "rcauchy(5,0)",
+    );
 
     Ok(())
 }

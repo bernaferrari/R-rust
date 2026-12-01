@@ -147,7 +147,10 @@ fn eval_result_returns_owned_value() {
 #[test]
 fn eval_result_preserves_value_metadata() {
     let value = RValue::from(r_runtime::embed::RValue::Attributed {
-        value: Box::new(r_runtime::embed::RValue::IntegerVector(vec![Some(1), Some(2)])),
+        value: Box::new(r_runtime::embed::RValue::IntegerVector(vec![
+            Some(1),
+            Some(2),
+        ])),
         metadata: r_runtime::embed::RMetadata {
             names: Some(vec![Some("a".to_string()), Some("b".to_string())]),
             class: Some(vec![Some("foo".to_string())]),

@@ -6,7 +6,12 @@
 // The transliteration keeps the C loop shapes deliberately: index loops
 // mirror the original for-loops including their boundary arithmetic, and
 // the counter variables read exactly as the reference arranges them.
-#![allow(clippy::needless_range_loop, clippy::explicit_counter_loop, clippy::int_plus_one, clippy::too_many_arguments)]
+#![allow(
+    clippy::needless_range_loop,
+    clippy::explicit_counter_loop,
+    clippy::int_plus_one,
+    clippy::too_many_arguments
+)]
 
 fn pow3(x: f64) -> f64 {
     let x3 = x * x * x;
@@ -108,7 +113,18 @@ fn stless(
         nright = n;
         let mut i = 0;
         while i < n {
-            match stlest(y, n, len, ideg, (i + 1) as f64, nleft, nright, res, use_rw, rw) {
+            match stlest(
+                y,
+                n,
+                len,
+                ideg,
+                (i + 1) as f64,
+                nleft,
+                nright,
+                res,
+                use_rw,
+                rw,
+            ) {
                 Some(v) => ys[i] = v,
                 None => ys[i] = y[i],
             }
@@ -124,7 +140,18 @@ fn stless(
                     nleft += 1;
                     nright += 1;
                 }
-                match stlest(y, n, len, ideg, (i + 1) as f64, nleft, nright, res, use_rw, rw) {
+                match stlest(
+                    y,
+                    n,
+                    len,
+                    ideg,
+                    (i + 1) as f64,
+                    nleft,
+                    nright,
+                    res,
+                    use_rw,
+                    rw,
+                ) {
                     Some(v) => ys[i] = v,
                     None => ys[i] = y[i],
                 }
@@ -142,7 +169,18 @@ fn stless(
                     nleft = i + 1 - nsh + 1;
                     nright = len + i + 1 - nsh;
                 }
-                match stlest(y, n, len, ideg, (i + 1) as f64, nleft, nright, res, use_rw, rw) {
+                match stlest(
+                    y,
+                    n,
+                    len,
+                    ideg,
+                    (i + 1) as f64,
+                    nleft,
+                    nright,
+                    res,
+                    use_rw,
+                    rw,
+                ) {
                     Some(v) => ys[i] = v,
                     None => ys[i] = y[i],
                 }
@@ -256,7 +294,17 @@ fn stlss(
         }
         // stless output written starting at work2[1]
         let mut sub = vec![0.0f64; k + 2];
-        stless(work1, k, ns, isdeg, nsjump, use_rw, work3, &mut sub[1..], work4);
+        stless(
+            work1,
+            k,
+            ns,
+            isdeg,
+            nsjump,
+            use_rw,
+            work3,
+            &mut sub[1..],
+            work4,
+        );
         work2[..sub.len()].copy_from_slice(&sub);
         let nright = ns.min(k);
         work2[0] = match stlest(work1, k, ns, isdeg, 0.0, 1, nright, work4, use_rw, work3) {
@@ -264,7 +312,18 @@ fn stlss(
             None => work2[1],
         };
         let nleft = ((k as i64 + 1 - ns as i64).max(1)) as usize;
-        work2[k + 1] = match stlest(work1, k, ns, isdeg, (k + 1) as f64, nleft, k, work4, use_rw, work3) {
+        work2[k + 1] = match stlest(
+            work1,
+            k,
+            ns,
+            isdeg,
+            (k + 1) as f64,
+            nleft,
+            k,
+            work4,
+            use_rw,
+            work3,
+        ) {
             Some(v) => v,
             None => work2[k],
         };
@@ -308,13 +367,18 @@ fn stlstp(
         // the C's positional mapping: y=work, season=work2, work1=work3,
         // work2=work4, work3=work5, work4=season — the real season array
         // serves as scratch exactly as the workspace discipline arranges
-        stlss(work, n, np, ns, isdeg, nsjump, use_rw, rw, &mut work2, &mut work3, &mut work4, &mut work5, season);
+        stlss(
+            work, n, np, ns, isdeg, nsjump, use_rw, rw, &mut work2, &mut work3, &mut work4,
+            &mut work5, season,
+        );
         stlfts(&work2, n2p, np, &mut work3, work);
         // stless over the first n entries of work3 into work, work5 workspace
         let mut seg = vec![0.0f64; n];
         seg[..n].copy_from_slice(&work3[..n]);
         let mut outl = vec![0.0f64; n];
-        stless(&seg, n, nl, ildeg, nljump, false, &work4, &mut outl, &mut work5);
+        stless(
+            &seg, n, nl, ildeg, nljump, false, &work4, &mut outl, &mut work5,
+        );
         work[..n].copy_from_slice(&outl[..n]);
         for i in 0..n {
             season[i] = work2[np + i] - work[i];
@@ -579,8 +643,24 @@ pub fn stl(
     let mut k = 0usize;
     loop {
         stlstp(
-            y, n, nperiod, newns, newnt, newnl, isdeg, itdeg, ildeg, nsjump, ntjump, nljump, ni,
-            use_rw, &rw, &mut season, &mut trend, &mut work,
+            y,
+            n,
+            nperiod,
+            newns,
+            newnt,
+            newnl,
+            isdeg,
+            itdeg,
+            ildeg,
+            nsjump,
+            ntjump,
+            nljump,
+            ni,
+            use_rw,
+            &rw,
+            &mut season,
+            &mut trend,
+            &mut work,
         );
         k += 1;
         if k > no {

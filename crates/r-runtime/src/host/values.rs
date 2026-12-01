@@ -19,7 +19,6 @@ pub struct RResult {
     pub stderr: String,
 }
 
-
 /// Runtime state needed by Android hosts to wire package libraries and temp files.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RRuntimeInfo {
@@ -72,8 +71,6 @@ impl Default for RResourceLimits {
         }
     }
 }
-
-
 
 /// Owned representation of evaluated R values suitable for FFI boundaries.
 #[derive(Debug, Clone, PartialEq)]

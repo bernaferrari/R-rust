@@ -47,8 +47,15 @@ pub fn run_tests() -> Result<(), String> {
     let mut rng_state = r_runtime::nmath::rng::RngState(42, 24);
     let r2 = rlogis_inner(&mut || rng_state.unif(), 0.0, 1.0);
     assert_equiv(r1, r2, "rlogis reproducible");
-    assert_nan(rlogis_inner(&mut || rng_state.unif(), f64::NAN, 1.0), "rlogis(NaN,1)");
-    assert_equiv(rlogis_inner(&mut || rng_state.unif(), 0.0, 0.0), 0.0, "rlogis(0,0)");
+    assert_nan(
+        rlogis_inner(&mut || rng_state.unif(), f64::NAN, 1.0),
+        "rlogis(NaN,1)",
+    );
+    assert_equiv(
+        rlogis_inner(&mut || rng_state.unif(), 0.0, 0.0),
+        0.0,
+        "rlogis(0,0)",
+    );
 
     Ok(())
 }

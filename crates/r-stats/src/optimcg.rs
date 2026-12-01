@@ -68,7 +68,9 @@ pub fn cgmin<C: CgCallback>(
         });
     }
     if !(1..=3).contains(&cg_type) {
-        return Err(CgError::Config("unknown type in \"CG\" method of 'optim'".to_string()));
+        return Err(CgError::Config(
+            "unknown type in \"CG\" method of 'optim'".to_string(),
+        ));
     }
 
     let mut c = vec![0.0f64; n];
@@ -80,7 +82,9 @@ pub fn cgmin<C: CgCallback>(
     let tol = intol * n as f64 * intol.sqrt();
     let mut f = callback.fn_value(bvec).map_err(CgError::Callback)?;
     if !f.is_finite() {
-        return Err(CgError::Config("function cannot be evaluated at initial parameters".to_string()));
+        return Err(CgError::Config(
+            "function cannot be evaluated at initial parameters".to_string(),
+        ));
     }
     let mut fmin = f;
     let mut funcount = 1i32;

@@ -12,7 +12,15 @@ use r_core::object::NA_REAL_BITS;
 
 /// GNU's inclu2 exactly — the Givens-rotation update absorbing one row
 /// into the triangular factorization.
-fn inclu2(np: usize, xnext: &[f64], xrow: &mut [f64], ynext: &mut f64, d: &mut [f64], rbar: &mut [f64], thetab: &mut [f64]) {
+fn inclu2(
+    np: usize,
+    xnext: &[f64],
+    xrow: &mut [f64],
+    ynext: &mut f64,
+    d: &mut [f64],
+    rbar: &mut [f64],
+    thetab: &mut [f64],
+) {
     xrow[..np].copy_from_slice(&xnext[..np]);
     let mut ithisr = 0usize;
     for i in 0..np {
@@ -79,7 +87,11 @@ pub fn get_q0(phi: &[f64], theta: &[f64]) -> Vec<f64> {
     let mut p_vec = vec![0.0f64; np];
     if r == 1 {
         let mut out = vec![0.0f64];
-        out[0] = if p == 0 { 1.0 } else { 1.0 / (1.0 - phi[0] * phi[0]) };
+        out[0] = if p == 0 {
+            1.0
+        } else {
+            1.0 / (1.0 - phi[0] * phi[0])
+        };
         return out;
     }
     if p > 0 {
@@ -116,7 +128,15 @@ pub fn get_q0(phi: &[f64], theta: &[f64]) -> Vec<f64> {
                     ind2 = 0;
                 }
                 xnext[ind2 as usize] += 1.0;
-                inclu2(np, &xnext.clone(), &mut xrow, &mut ynext, &mut p_vec, &mut rbar, &mut thetab);
+                inclu2(
+                    np,
+                    &xnext.clone(),
+                    &mut xrow,
+                    &mut ynext,
+                    &mut p_vec,
+                    &mut rbar,
+                    &mut thetab,
+                );
                 xnext[ind2 as usize] = 0.0;
                 if i != r - 1 {
                     xnext[indi] = 0.0;
@@ -277,7 +297,11 @@ pub fn arima_trans_pars(input: &[f64], arma: &[i32], trans: bool) -> (Vec<f64>, 
     let ns = arma[4] as usize;
     let p = mp + ns * msp;
     let q = mq + ns * msq;
-    let params = if trans { arima_undo_pars(input, arma) } else { input.to_vec() };
+    let params = if trans {
+        arima_undo_pars(input, arma)
+    } else {
+        input.to_vec()
+    };
     let mut phi = vec![0.0f64; p];
     let mut theta = vec![0.0f64; q];
     phi[..mp].copy_from_slice(&params[..mp]);
@@ -286,13 +310,15 @@ pub fn arima_trans_pars(input: &[f64], arma: &[i32], trans: bool) -> (Vec<f64>, 
         for j in 0..msp {
             phi[(j + 1) * ns - 1] += params[j + mp + mq];
             for i in 0..mp {
-                phi[(j + 1) * ns + i] = (-params[i]).mul_add(params[j + mp + mq], phi[(j + 1) * ns + i]);
+                phi[(j + 1) * ns + i] =
+                    (-params[i]).mul_add(params[j + mp + mq], phi[(j + 1) * ns + i]);
             }
         }
         for j in 0..msq {
             theta[(j + 1) * ns - 1] += params[j + mp + mq + msp];
             for i in 0..mq {
-                theta[(j + 1) * ns + i] = params[i + mp].mul_add(params[j + mp + mq + msp], theta[(j + 1) * ns + i]);
+                theta[(j + 1) * ns + i] =
+                    params[i + mp].mul_add(params[j + mp + mq + msp], theta[(j + 1) * ns + i]);
             }
         }
     }
@@ -497,10 +523,8 @@ pub fn getq0bis(phi: &[f64], theta: &[f64]) -> Option<Vec<f64>> {
                         while j + m < p {
                             let mut n = m;
                             while n - m < q + 1 {
-                                let product = phi[i + k]
-                                    * phi[j + m]
-                                    * ttheta[l - k]
-                                    * ttheta[n - m];
+                                let product =
+                                    phi[i + k] * phi[j + m] * ttheta[l - k] * ttheta[n - m];
                                 out[r * i + j] = product.mul_add(u[l.abs_diff(n)], out[r * i + j]);
                                 n += 1;
                             }

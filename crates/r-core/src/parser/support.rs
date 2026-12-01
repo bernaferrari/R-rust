@@ -104,9 +104,10 @@ impl<'h, 'i> Parser<'h, 'i> {
                 _ => continue,
             };
             if let Some(RObject::Symbol { name, .. }) = self.heap.object(car)
-                && self.interner.symbol_name(*name) == "=>" {
-                    return true;
-                }
+                && self.interner.symbol_name(*name) == "=>"
+            {
+                return true;
+            }
             stack.push(car);
             // Walk the argument chain: each Pairlist cell's car recurses.
             let mut cur = cdr;

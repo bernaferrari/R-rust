@@ -140,7 +140,7 @@ pub fn rexp_inner(rng: &mut dyn FnMut() -> f64, scale: f64) -> f64 {
         }
         return ml_warn_return_nan();
     }
-    scale * exp_rand(rng, )
+    scale * exp_rand(rng)
 }
 
 // ---- FFI shims ----
@@ -164,4 +164,3 @@ pub fn qexp(p: f64, scale: f64, lower_tail: i32, log_p: i32) -> f64 {
 pub fn rexp(rng: &mut dyn FnMut() -> f64, scale: f64) -> f64 {
     rexp_inner(rng, scale)
 }
-

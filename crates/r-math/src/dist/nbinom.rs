@@ -13,7 +13,9 @@ use crate::dist::beta::pbeta_inner_with_warnings;
 use crate::dist::binomial::dbinom_raw;
 use crate::dist::gamma::rgamma_inner;
 use crate::dist::normal::qnorm5_inner;
-use crate::dist::poisson::{dpois_raw, ppois_inner_with_warnings, qpois_inner_with_warnings, rpois_inner};
+use crate::dist::poisson::{
+    dpois_raw, ppois_inner_with_warnings, qpois_inner_with_warnings, rpois_inner,
+};
 use crate::dpq::*;
 use crate::error::*;
 use crate::special::gamma::lgammafn1p_with_warnings;
@@ -32,7 +34,13 @@ pub fn dnbinom_inner(x: f64, size: f64, prob: f64, log_p: bool) -> f64 {
 }
 
 /// Explicit-sink form of [`dnbinom_inner`].
-pub fn dnbinom_inner_with_warnings(x: f64, size: f64, prob: f64, log_p: bool, warnings: &mut WarningSink) -> f64 {
+pub fn dnbinom_inner_with_warnings(
+    x: f64,
+    size: f64,
+    prob: f64,
+    log_p: bool,
+    warnings: &mut WarningSink,
+) -> f64 {
     // IEEE_754
     if isnan(x) || isnan(size) || isnan(prob) {
         return x + size + prob;
@@ -72,7 +80,9 @@ pub fn dnbinom_inner_with_warnings(x: f64, size: f64, prob: f64, log_p: bool, wa
             if x < sqrt(DBL_MAX) { ldexp(x * (x - 1.0), -1) / size }
             else { x * (ldexp(x, -1) / size) };
         r_d_exp(
-            size * log(prob) + x * (log(size) + log1p(-prob)) - lgammafn1p_with_warnings(x, warnings) + log1p(xx2s),
+            size * log(prob) + x * (log(size) + log1p(-prob))
+                - lgammafn1p_with_warnings(x, warnings)
+                + log1p(xx2s),
             log_p,
         )
     } else {
@@ -100,7 +110,13 @@ pub fn dnbinom_mu_inner(x: f64, size: f64, mu: f64, log_p: bool) -> f64 {
 }
 
 /// Explicit-sink form of [`dnbinom_mu_inner`].
-pub fn dnbinom_mu_inner_with_warnings(x: f64, size: f64, mu: f64, log_p: bool, warnings: &mut WarningSink) -> f64 {
+pub fn dnbinom_mu_inner_with_warnings(
+    x: f64,
+    size: f64,
+    mu: f64,
+    log_p: bool,
+    warnings: &mut WarningSink,
+) -> f64 {
     // IEEE_754
     if isnan(x) || isnan(size) || isnan(mu) {
         return x + size + mu;
@@ -153,7 +169,10 @@ pub fn dnbinom_mu_inner_with_warnings(x: f64, size: f64, mu: f64, log_p: bool, w
         let xx2s = /* x(x-1)/(2*size) robustly */
             if x < sqrt(DBL_MAX) { ldexp(x * (x - 1.0), -1) / size }
             else { x * (ldexp(x, -1) / size) };
-        r_d_exp(x * p - mu - lgammafn1p_with_warnings(x, warnings) + log1p(xx2s), log_p)
+        r_d_exp(
+            x * p - mu - lgammafn1p_with_warnings(x, warnings) + log1p(xx2s),
+            log_p,
+        )
     } else {
         // log( size/(size+x) ) is much less accurate than log1p(- x/(size+x))
         // for |x| << size (and actually when x < size):
@@ -175,11 +194,20 @@ pub fn dnbinom_mu_inner_with_warnings(x: f64, size: f64, mu: f64, log_p: bool, w
 
 #[must_use]
 pub fn pnbinom_inner(x: f64, size: f64, prob: f64, lower_tail: bool, log_p: bool) -> f64 {
-    with_stderr_warnings(|warnings| pnbinom_inner_with_warnings(x, size, prob, lower_tail, log_p, warnings))
+    with_stderr_warnings(|warnings| {
+        pnbinom_inner_with_warnings(x, size, prob, lower_tail, log_p, warnings)
+    })
 }
 
 /// Explicit-sink form of [`pnbinom_inner`].
-pub fn pnbinom_inner_with_warnings(x: f64, size: f64, prob: f64, lower_tail: bool, log_p: bool, warnings: &mut WarningSink) -> f64 {
+pub fn pnbinom_inner_with_warnings(
+    x: f64,
+    size: f64,
+    prob: f64,
+    lower_tail: bool,
+    log_p: bool,
+    warnings: &mut WarningSink,
+) -> f64 {
     // IEEE_754
     if isnan(x) || isnan(size) || isnan(prob) {
         return x + size + prob;
@@ -214,11 +242,20 @@ pub fn pnbinom_inner_with_warnings(x: f64, size: f64, prob: f64, lower_tail: boo
 
 #[must_use]
 pub fn pnbinom_mu_inner(x: f64, size: f64, mu: f64, lower_tail: bool, log_p: bool) -> f64 {
-    with_stderr_warnings(|warnings| pnbinom_mu_inner_with_warnings(x, size, mu, lower_tail, log_p, warnings))
+    with_stderr_warnings(|warnings| {
+        pnbinom_mu_inner_with_warnings(x, size, mu, lower_tail, log_p, warnings)
+    })
 }
 
 /// Explicit-sink form of [`pnbinom_mu_inner`].
-pub fn pnbinom_mu_inner_with_warnings(x: f64, size: f64, mu: f64, lower_tail: bool, log_p: bool, warnings: &mut WarningSink) -> f64 {
+pub fn pnbinom_mu_inner_with_warnings(
+    x: f64,
+    size: f64,
+    mu: f64,
+    lower_tail: bool,
+    log_p: bool,
+    warnings: &mut WarningSink,
+) -> f64 {
     // IEEE_754
     if isnan(x) || isnan(size) || isnan(mu) {
         return x + size + mu;
@@ -253,8 +290,14 @@ pub fn pnbinom_mu_inner_with_warnings(x: f64, size: f64, mu: f64, lower_tail: bo
     let x = floor(x + 1e-7);
     // GNU passes mu/(size+mu) separately: size/(size+mu) is 1 for huge size,
     // and 1 - pr would be 0.
-    let (w, wc, _ierr) =
-        crate::special::toms708::bratio_with_warnings(size, x + 1.0, size / (size + mu), mu / (size + mu), log_p, warnings);
+    let (w, wc, _ierr) = crate::special::toms708::bratio_with_warnings(
+        size,
+        x + 1.0,
+        size / (size + mu),
+        mu / (size + mu),
+        log_p,
+        warnings,
+    );
     if lower_tail { w } else { wc }
 }
 
@@ -277,7 +320,8 @@ fn do_search_nbinom(
         loop {
             let mut newz = -1.0;
             if y > 0.0 {
-                newz = pnbinom_inner_with_warnings(y - incr, size, prob, lower_tail, log_p, warnings);
+                newz =
+                    pnbinom_inner_with_warnings(y - incr, size, prob, lower_tail, log_p, warnings);
             } else if y < 0.0 {
                 y = 0.0;
             }
@@ -306,11 +350,20 @@ fn do_search_nbinom(
 
 #[must_use]
 pub fn qnbinom_inner(p: f64, size: f64, prob: f64, lower_tail: bool, log_p: bool) -> f64 {
-    with_stderr_warnings(|warnings| qnbinom_inner_with_warnings(p, size, prob, lower_tail, log_p, warnings))
+    with_stderr_warnings(|warnings| {
+        qnbinom_inner_with_warnings(p, size, prob, lower_tail, log_p, warnings)
+    })
 }
 
 /// Explicit-sink form of [`qnbinom_inner`].
-pub fn qnbinom_inner_with_warnings(p: f64, size: f64, prob: f64, lower_tail: bool, log_p: bool, warnings: &mut WarningSink) -> f64 {
+pub fn qnbinom_inner_with_warnings(
+    p: f64,
+    size: f64,
+    prob: f64,
+    lower_tail: bool,
+    log_p: bool,
+    warnings: &mut WarningSink,
+) -> f64 {
     // IEEE_754
     if isnan(p) || isnan(size) || isnan(prob) {
         return p + size + prob;
@@ -392,14 +445,18 @@ pub fn qnbinom_inner_with_warnings(p: f64, size: f64, prob: f64, lower_tail: boo
     }
 
     if y < y_large {
-        return do_search_nbinom(y, &mut z, p_adj, size, prob, 1.0, lower_tail, log_p, warnings);
+        return do_search_nbinom(
+            y, &mut z, p_adj, size, prob, 1.0, lower_tail, log_p, warnings,
+        );
     }
 
     let mut oldincr;
     let mut incr = floor(y * inc_f);
     loop {
         oldincr = incr;
-        y = do_search_nbinom(y, &mut z, p_adj, size, prob, incr, lower_tail, log_p, warnings);
+        y = do_search_nbinom(
+            y, &mut z, p_adj, size, prob, incr, lower_tail, log_p, warnings,
+        );
         incr = fmax2(1.0, floor(incr / i_shrink));
         if !(oldincr > 1.0 && incr > y * rel_tol) {
             break;
@@ -425,7 +482,8 @@ fn do_search_nbinom_mu(
         loop {
             let mut newz = -1.0;
             if y > 0.0 {
-                newz = pnbinom_mu_inner_with_warnings(y - incr, size, mu, lower_tail, log_p, warnings);
+                newz =
+                    pnbinom_mu_inner_with_warnings(y - incr, size, mu, lower_tail, log_p, warnings);
             } else if y < 0.0 {
                 y = 0.0;
             }
@@ -454,11 +512,20 @@ fn do_search_nbinom_mu(
 
 #[must_use]
 pub fn qnbinom_mu_inner(p: f64, size: f64, mu: f64, lower_tail: bool, log_p: bool) -> f64 {
-    with_stderr_warnings(|warnings| qnbinom_mu_inner_with_warnings(p, size, mu, lower_tail, log_p, warnings))
+    with_stderr_warnings(|warnings| {
+        qnbinom_mu_inner_with_warnings(p, size, mu, lower_tail, log_p, warnings)
+    })
 }
 
 /// Explicit-sink form of [`qnbinom_mu_inner`].
-pub fn qnbinom_mu_inner_with_warnings(p: f64, size: f64, mu: f64, lower_tail: bool, log_p: bool, warnings: &mut WarningSink) -> f64 {
+pub fn qnbinom_mu_inner_with_warnings(
+    p: f64,
+    size: f64,
+    mu: f64,
+    lower_tail: bool,
+    log_p: bool,
+    warnings: &mut WarningSink,
+) -> f64 {
     if size == ML_POSINF {
         // limit case: Poisson
         return qpois_inner_with_warnings(p, mu, lower_tail, log_p, warnings);
@@ -547,7 +614,9 @@ pub fn qnbinom_mu_inner_with_warnings(p: f64, size: f64, mu: f64, lower_tail: bo
     let mut incr = floor(y * inc_f);
     loop {
         oldincr = incr;
-        y = do_search_nbinom_mu(y, &mut z, p_adj, size, mu, incr, lower_tail, log_p, warnings);
+        y = do_search_nbinom_mu(
+            y, &mut z, p_adj, size, mu, incr, lower_tail, log_p, warnings,
+        );
         incr = fmax2(1.0, floor(incr / i_shrink));
         if !(oldincr > 1.0 && incr > y * rel_tol) {
             break;
@@ -559,7 +628,12 @@ pub fn qnbinom_mu_inner_with_warnings(p: f64, size: f64, mu: f64, lower_tail: bo
 // ---- rnbinom ----
 
 #[must_use]
-pub fn rnbinom_inner(rng: &mut dyn FnMut() -> f64, ms: &mut crate::state::MathState, size: f64, prob: f64) -> f64 {
+pub fn rnbinom_inner(
+    rng: &mut dyn FnMut() -> f64,
+    ms: &mut crate::state::MathState,
+    size: f64,
+    prob: f64,
+) -> f64 {
     if !r_finite(prob) || isnan(size) || size <= 0.0 || prob <= 0.0 || prob > 1.0 {
         // prob = 1 is ok, PR#1218
         return ml_warn_return_nan();
@@ -576,7 +650,12 @@ pub fn rnbinom_inner(rng: &mut dyn FnMut() -> f64, ms: &mut crate::state::MathSt
 // ---- rnbinom_mu ----
 
 #[must_use]
-pub fn rnbinom_mu_inner(rng: &mut dyn FnMut() -> f64, ms: &mut crate::state::MathState, size: f64, mu: f64) -> f64 {
+pub fn rnbinom_mu_inner(
+    rng: &mut dyn FnMut() -> f64,
+    ms: &mut crate::state::MathState,
+    size: f64,
+    mu: f64,
+) -> f64 {
     if !r_finite(mu) || isnan(size) || size <= 0.0 || mu < 0.0 {
         return ml_warn_return_nan();
     }
@@ -689,11 +768,21 @@ pub fn qnbinom_mu(
 }
 
 #[must_use]
-pub fn rnbinom(rng: &mut dyn FnMut() -> f64, ms: &mut crate::state::MathState, size: c_double, prob: c_double) -> c_double {
+pub fn rnbinom(
+    rng: &mut dyn FnMut() -> f64,
+    ms: &mut crate::state::MathState,
+    size: c_double,
+    prob: c_double,
+) -> c_double {
     rnbinom_inner(rng, ms, size, prob)
 }
 
 #[must_use]
-pub fn rnbinom_mu(rng: &mut dyn FnMut() -> f64, ms: &mut crate::state::MathState, size: c_double, mu: c_double) -> c_double {
+pub fn rnbinom_mu(
+    rng: &mut dyn FnMut() -> f64,
+    ms: &mut crate::state::MathState,
+    size: c_double,
+    mu: c_double,
+) -> c_double {
     rnbinom_mu_inner(rng, ms, size, mu)
 }

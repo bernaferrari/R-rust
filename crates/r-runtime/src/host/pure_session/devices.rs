@@ -129,9 +129,12 @@ impl PureSession {
         // first and the device restored before either return.
         let outcome = match full.error {
             Some(message) => Err(super::facade::RSessionError::EvalError(message)),
-            None => render_scene_to_png(self.session.heap.graphics.host_surface_scene()).ok_or_else(|| {
-                super::facade::RSessionError::RenderError("scene rasterization failed".to_string())
-            }),
+            None => render_scene_to_png(self.session.heap.graphics.host_surface_scene())
+                .ok_or_else(|| {
+                    super::facade::RSessionError::RenderError(
+                        "scene rasterization failed".to_string(),
+                    )
+                }),
         };
         reconcile_host_file_device(&mut self.session.heap, suspended);
         outcome
@@ -219,8 +222,9 @@ fn flush_file_device(
 ) -> Result<(), String> {
     let bytes = match kind {
         DeviceKind::Svg => r_graphics_engine::scene_to_svg(scene).into_bytes(),
-        DeviceKind::Png => render_scene_to_png(scene)
-            .ok_or_else(|| "png rasterization failed".to_string())?,
+        DeviceKind::Png => {
+            render_scene_to_png(scene).ok_or_else(|| "png rasterization failed".to_string())?
+        }
         DeviceKind::Pdf => {
             let mut bytes = Vec::new();
             r_graphics_engine::write_pdf(std::slice::from_ref(scene), &mut bytes)
@@ -228,6 +232,5 @@ fn flush_file_device(
             bytes
         }
     };
-    r_core::vfile::write_file(heap, file, &bytes)
-        .map_err(|_| "cannot open device file".to_string())
+    r_core::vfile::write_file(heap, file, &bytes).map_err(|_| "cannot open device file".to_string())
 }

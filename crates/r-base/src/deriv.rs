@@ -12,22 +12,52 @@ use r_core::object::RObject;
 
 fn sym(heap: &mut Heap, interner: &mut SymbolInterner, text: &str) -> ValueId {
     let id = interner.intern_symbol(text);
-    heap.alloc(RObject::Symbol { name: id, value: ValueId::NIL, internal: ValueId::NIL })
+    heap.alloc(RObject::Symbol {
+        name: id,
+        value: ValueId::NIL,
+        internal: ValueId::NIL,
+    })
 }
 
 /// lang2/lang3 exactly as the C constructors arrange: the operator symbol
 /// in the car, the arguments chained through the cdr pairlist.
 fn lang2(heap: &mut Heap, interner: &mut SymbolInterner, fun: &str, a1: ValueId) -> ValueId {
     let f = sym(heap, interner, fun);
-    let tail = heap.alloc(RObject::Pairlist { car: a1, cdr: ValueId::NIL, tag: ValueId::NIL });
-    heap.alloc(RObject::Language { car: f, cdr: tail, tag: ValueId::NIL })
+    let tail = heap.alloc(RObject::Pairlist {
+        car: a1,
+        cdr: ValueId::NIL,
+        tag: ValueId::NIL,
+    });
+    heap.alloc(RObject::Language {
+        car: f,
+        cdr: tail,
+        tag: ValueId::NIL,
+    })
 }
 
-fn lang3(heap: &mut Heap, interner: &mut SymbolInterner, fun: &str, a1: ValueId, a2: ValueId) -> ValueId {
+fn lang3(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    fun: &str,
+    a1: ValueId,
+    a2: ValueId,
+) -> ValueId {
     let f = sym(heap, interner, fun);
-    let tail2 = heap.alloc(RObject::Pairlist { car: a2, cdr: ValueId::NIL, tag: ValueId::NIL });
-    let tail1 = heap.alloc(RObject::Pairlist { car: a1, cdr: tail2, tag: ValueId::NIL });
-    heap.alloc(RObject::Language { car: f, cdr: tail1, tag: ValueId::NIL })
+    let tail2 = heap.alloc(RObject::Pairlist {
+        car: a2,
+        cdr: ValueId::NIL,
+        tag: ValueId::NIL,
+    });
+    let tail1 = heap.alloc(RObject::Pairlist {
+        car: a1,
+        cdr: tail2,
+        tag: ValueId::NIL,
+    });
+    heap.alloc(RObject::Language {
+        car: f,
+        cdr: tail1,
+        tag: ValueId::NIL,
+    })
 }
 
 fn constant(heap: &mut Heap, v: f64) -> ValueId {
@@ -63,7 +93,10 @@ fn is_uminus(heap: &Heap, interner: &SymbolInterner, v: ValueId) -> bool {
         // count the arguments
         let mut n = 0;
         let mut cursor = *cdr;
-        while let Some(RObject::Pairlist { car: _, cdr: next, .. }) = heap.object(cursor) {
+        while let Some(RObject::Pairlist {
+            car: _, cdr: next, ..
+        }) = heap.object(cursor)
+        {
             n += 1;
             if *next == ValueId::NIL {
                 break;
@@ -134,7 +167,13 @@ const MISSING: ValueId = ValueId::MISSING;
 
 /// simplify exactly as the C implementation arranges — constant folding,
 /// identity elimination, and unary-minus normalization per operator.
-pub fn simplify(heap: &mut Heap, interner: &mut SymbolInterner, fun: &str, arg1: ValueId, arg2: ValueId) -> ValueId {
+pub fn simplify(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    fun: &str,
+    arg1: ValueId,
+    arg2: ValueId,
+) -> ValueId {
     match fun {
         "+" => {
             if is_zero(heap, arg1) {
@@ -212,10 +251,10 @@ pub fn simplify(heap: &mut Heap, interner: &mut SymbolInterner, fun: &str, arg1:
         }
         // The elementary functions pass through unsimplified exactly as the
         // C table arranges — unary forms lang2, psi binary forms lang3.
-        "exp" | "log" | "cos" | "sin" | "tan" | "cosh" | "sinh" | "tanh" | "sqrt"
-        | "pnorm" | "dnorm" | "asin" | "acos" | "atan" | "gamma" | "lgamma"
-        | "digamma" | "trigamma" | "expm1" | "log1p" | "log2" | "log10"
-        | "sinpi" | "cospi" | "tanpi" | "factorial" | "lfactorial" => {
+        "exp" | "log" | "cos" | "sin" | "tan" | "cosh" | "sinh" | "tanh" | "sqrt" | "pnorm"
+        | "dnorm" | "asin" | "acos" | "atan" | "gamma" | "lgamma" | "digamma" | "trigamma"
+        | "expm1" | "log1p" | "log2" | "log10" | "sinpi" | "cospi" | "tanpi" | "factorial"
+        | "lfactorial" => {
             if arg2 == MISSING {
                 lang2(heap, interner, fun, arg1)
             } else {
@@ -241,11 +280,17 @@ pub fn simplify(heap: &mut Heap, interner: &mut SymbolInterner, fun: &str, arg1:
 
 /// D exactly as the recursive table arranges — the chain rule threading
 /// through every elementary function entry.
-pub fn d_expr(heap: &mut Heap, interner: &mut SymbolInterner, expr: ValueId, var_name: &str) -> Result<ValueId, String> {
+pub fn d_expr(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    expr: ValueId,
+    var_name: &str,
+) -> Result<ValueId, String> {
     match heap.object(expr).cloned() {
-        Some(RObject::Logical(_)) | Some(RObject::Integer(_)) | Some(RObject::Real(_)) | Some(RObject::Complex(_)) => {
-            Ok(constant(heap, 0.0))
-        }
+        Some(RObject::Logical(_))
+        | Some(RObject::Integer(_))
+        | Some(RObject::Real(_))
+        | Some(RObject::Complex(_)) => Ok(constant(heap, 0.0)),
         Some(RObject::Symbol { name, .. }) => {
             let text = interner.symbol_name(name).to_string();
             if text == var_name {
@@ -489,7 +534,6 @@ pub fn d_primitive(
     d_expr(heap, interner, expr_value, var_text).map_err(EvalError::Condition)
 }
 
-
 /// deriv3 exactly as GNU's arrangement composes: first and second
 /// derivatives thread through the D table, then the evaluating brace block
 /// assembles — .value carrying the model, .grad/.hessian the arrays with
@@ -541,11 +585,18 @@ pub fn deriv3_primitive(
         second.push(row);
     }
     let n = names.len();
-    let names_c = names.iter().map(|x| format!("\"{}\"", x)).collect::<Vec<_>>().join(", ");
+    let names_c = names
+        .iter()
+        .map(|x| format!("\"{}\"", x))
+        .collect::<Vec<_>>()
+        .join(", ");
     let mut block = String::new();
     block.push_str("{\n");
     block.push_str(&format!(".value <- ({})\n", expr_text));
-    block.push_str(&format!(".grad <- array(0, c(length(.value), {}), list(NULL, c({})))\n", n, names_c));
+    block.push_str(&format!(
+        ".grad <- array(0, c(length(.value), {}), list(NULL, c({})))\n",
+        n, names_c
+    ));
     // The hessian assembles in one array construction exactly as
     // the column-major filling arranges — the mixed second
     // derivatives concatenating in (j, k) order with j fastest.
@@ -559,7 +610,14 @@ pub fn deriv3_primitive(
             hess_entries.push(format!("({})", second[j][k]));
         }
     }
-    block.push_str(&format!(".hessian <- array(c({}), c(length(.value), {}, {}), list(NULL, c({}), c({})))\n", hess_entries.join(", "), n, n, names_c, names_c));
+    block.push_str(&format!(
+        ".hessian <- array(c({}), c(length(.value), {}, {}), list(NULL, c({}), c({})))\n",
+        hess_entries.join(", "),
+        n,
+        n,
+        names_c,
+        names_c
+    ));
     for (i, name) in names.iter().enumerate() {
         block.push_str(&format!(".grad[, \"{}\"] <- ({})\n", name, first[i]));
     }
@@ -567,9 +625,12 @@ pub fn deriv3_primitive(
     block.push_str("attr(.value, \"hessian\") <- .hessian\n");
     block.push_str(".value\n}");
     // parse the block into the evaluating expression
-    let mut parsed = r_core::parser::parse_native_expressions(&block, heap, interner).map_err(|_| EvalError::Condition("deriv3 construction failed".to_string()))?;
+    let mut parsed = r_core::parser::parse_native_expressions(&block, heap, interner)
+        .map_err(|_| EvalError::Condition("deriv3 construction failed".to_string()))?;
     if parsed.is_empty() {
-        return Err(EvalError::Condition("deriv3 construction failed".to_string()));
+        return Err(EvalError::Condition(
+            "deriv3 construction failed".to_string(),
+        ));
     }
     Ok(parsed.remove(0))
 }

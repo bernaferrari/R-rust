@@ -19,7 +19,9 @@ pub fn scene_to_svg(scene: &Scene) -> String {
             DrawOperation::Clear(c) => {
                 out.push_str(&format!(
                     "<rect x=\"0\" y=\"0\" width=\"{}\" height=\"{}\" fill=\"{}\"/>\n",
-                    w, h, color_hex(c)
+                    w,
+                    h,
+                    color_hex(c)
                 ));
             }
             DrawOperation::Path(path) => {
@@ -28,24 +30,41 @@ pub fn scene_to_svg(scene: &Scene) -> String {
                     match cmd {
                         PathCommand::MoveTo(x, y) => d.push_str(&format!("M {:.2} {:.2} ", x, y)),
                         PathCommand::LineTo(x, y) => d.push_str(&format!("L {:.2} {:.2} ", x, y)),
-                        PathCommand::QuadTo(cx, cy, x, y) => d.push_str(&format!("Q {:.2} {:.2} {:.2} {:.2} ", cx, cy, x, y)),
+                        PathCommand::QuadTo(cx, cy, x, y) => {
+                            d.push_str(&format!("Q {:.2} {:.2} {:.2} {:.2} ", cx, cy, x, y))
+                        }
                         PathCommand::CubicTo(c1x, c1y, c2x, c2y, x, y) => d.push_str(&format!(
-                            "C {:.2} {:.2} {:.2} {:.2} {:.2} {:.2} ", c1x, c1y, c2x, c2y, x, y
+                            "C {:.2} {:.2} {:.2} {:.2} {:.2} {:.2} ",
+                            c1x, c1y, c2x, c2y, x, y
                         )),
-                        PathCommand::ArcTo { x, y, .. } => d.push_str(&format!("L {:.2} {:.2} ", x, y)),
+                        PathCommand::ArcTo { x, y, .. } => {
+                            d.push_str(&format!("L {:.2} {:.2} ", x, y))
+                        }
                         PathCommand::Close => d.push('Z'),
                     }
                 }
-                let fill = if path.fill.a == 0 { "none".to_string() } else { color_hex(&path.fill) };
-                let dash = path.stroke.dash_pattern.as_ref().map(|dash| {
-                    let intervals = dash
-                        .intervals
-                        .iter()
-                        .map(|interval| format!("{:.2}", interval))
-                        .collect::<Vec<_>>()
-                        .join(",");
-                    format!(" stroke-dasharray=\"{}\" stroke-dashoffset=\"{:.2}\"", intervals, dash.offset)
-                }).unwrap_or_default();
+                let fill = if path.fill.a == 0 {
+                    "none".to_string()
+                } else {
+                    color_hex(&path.fill)
+                };
+                let dash = path
+                    .stroke
+                    .dash_pattern
+                    .as_ref()
+                    .map(|dash| {
+                        let intervals = dash
+                            .intervals
+                            .iter()
+                            .map(|interval| format!("{:.2}", interval))
+                            .collect::<Vec<_>>()
+                            .join(",");
+                        format!(
+                            " stroke-dasharray=\"{}\" stroke-dashoffset=\"{:.2}\"",
+                            intervals, dash.offset
+                        )
+                    })
+                    .unwrap_or_default();
                 out.push_str(&format!(
                     "<path d=\"{}\" fill=\"{}\" stroke=\"{}\" stroke-width=\"{:.2}\"{}/>\n",
                     d.trim(),
@@ -56,7 +75,10 @@ pub fn scene_to_svg(scene: &Scene) -> String {
                 ));
             }
             DrawOperation::Text { text, position, .. } => {
-                let escaped = text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
+                let escaped = text
+                    .replace('&', "&amp;")
+                    .replace('<', "&lt;")
+                    .replace('>', "&gt;");
                 out.push_str(&format!(
                     "<text x=\"{:.2}\" y=\"{:.2}\" font-size=\"12\" fill=\"black\">{}</text>\n",
                     position.x, position.y, escaped
@@ -72,7 +94,7 @@ pub fn scene_to_svg(scene: &Scene) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Color, Path, Point, PlotParameters, Stroke};
+    use crate::{Color, Path, PlotParameters, Point, Stroke};
 
     #[test]
     fn clear_and_path_serialize_as_vector_elements() {
@@ -86,7 +108,9 @@ mod tests {
         let svg = scene_to_svg(&scene);
         assert!(svg.starts_with("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<svg"));
         assert!(svg.contains("width=\"100\" height=\"80\""));
-        assert!(svg.contains("<rect x=\"0\" y=\"0\" width=\"100\" height=\"80\" fill=\"#FFFFFF\"/>"));
+        assert!(
+            svg.contains("<rect x=\"0\" y=\"0\" width=\"100\" height=\"80\" fill=\"#FFFFFF\"/>")
+        );
         assert!(svg.contains("fill=\"#0000FF\""));
         assert!(svg.contains("stroke=\"#000000\" stroke-width=\"2.00\""));
         assert!(svg.ends_with("</svg>\n"));

@@ -211,7 +211,14 @@ pub fn dbeta_inner(x: f64, a: f64, b: f64, give_log: bool) -> f64 {
 
 /// pbeta_raw: incomplete beta ratio I_x(a,b) via TOMS 708 `bratio`
 /// (matches R's `pbeta.c` → `toms708.c`).
-fn pbeta_raw(x: f64, a: f64, b: f64, lower_tail: bool, log_p: bool, warnings: &mut WarningSink) -> f64 {
+fn pbeta_raw(
+    x: f64,
+    a: f64,
+    b: f64,
+    lower_tail: bool,
+    log_p: bool,
+    warnings: &mut WarningSink,
+) -> f64 {
     if x >= 1.0 {
         return r_dt_1(lower_tail, log_p);
     }
@@ -253,7 +260,14 @@ pub fn pbeta_inner(x: f64, a: f64, b: f64, lower_tail: bool, log_p: bool) -> f64
 }
 
 /// Explicit-sink form of [`pbeta_inner`].
-pub fn pbeta_inner_with_warnings(x: f64, a: f64, b: f64, lower_tail: bool, log_p: bool, warnings: &mut WarningSink) -> f64 {
+pub fn pbeta_inner_with_warnings(
+    x: f64,
+    a: f64,
+    b: f64,
+    lower_tail: bool,
+    log_p: bool,
+    warnings: &mut WarningSink,
+) -> f64 {
     // IEEE_754
     if isnan(x) || isnan(a) || isnan(b) {
         return x + a + b;
@@ -812,7 +826,9 @@ fn qbeta_raw(
             } else {
                 fabs(y - a) > 1e-4
             })
-            && !(log_ && y == ML_NEGINF && pbeta_raw(DBL_1__EPS, pp, qq, true, true, warnings) > la + 2.0)
+            && !(log_
+                && y == ML_NEGINF
+                && pbeta_raw(DBL_1__EPS, pp, qq, true, true, warnings) > la + 2.0)
         {
             // MATHLIB_WARNING2: low accuracy for more platform independent output
             ml_warn_message_to(
@@ -828,8 +844,7 @@ fn qbeta_raw(
         // L_return:
         return qbeta_L_return(
             tx, u_n, xinbta, swap_tail, give_log_q, use_log_x, add_n_step, pp, qq, a, la, logbeta,
-            log_p,
-            warnings,
+            log_p, warnings,
         );
     }
 }
@@ -918,11 +933,20 @@ fn qbeta_L_return(
 
 #[must_use]
 pub fn qbeta_inner(alpha: f64, p: f64, q: f64, lower_tail: bool, log_p: bool) -> f64 {
-    with_stderr_warnings(|warnings| qbeta_inner_with_warnings(alpha, p, q, lower_tail, log_p, warnings))
+    with_stderr_warnings(|warnings| {
+        qbeta_inner_with_warnings(alpha, p, q, lower_tail, log_p, warnings)
+    })
 }
 
 /// Explicit-sink form of [`qbeta_inner`].
-pub fn qbeta_inner_with_warnings(alpha: f64, p: f64, q: f64, lower_tail: bool, log_p: bool, warnings: &mut WarningSink) -> f64 {
+pub fn qbeta_inner_with_warnings(
+    alpha: f64,
+    p: f64,
+    q: f64,
+    lower_tail: bool,
+    log_p: bool,
+    warnings: &mut WarningSink,
+) -> f64 {
     // test for admissibility of parameters
     // IEEE_754
     if isnan(p) || isnan(q) || isnan(alpha) {
@@ -949,8 +973,7 @@ pub fn qbeta_inner_with_warnings(alpha: f64, p: f64, q: f64, lower_tail: bool, l
 // rbeta
 // =====================================================================
 
-#[derive(Clone, Copy)]
-#[derive(Debug)]
+#[derive(Clone, Copy, Debug)]
 pub struct BetaState {
     olda: f64,
     oldb: f64,
@@ -989,8 +1012,12 @@ fn v_w_from_u1_bet(beta: f64, u1: f64, aa_val: f64) -> (f64, f64) {
 }
 
 #[must_use]
-pub fn rbeta_inner(rng: &mut dyn FnMut() -> f64, ms: &mut crate::state::MathState, aa: f64, bb: f64) -> f64 {
-
+pub fn rbeta_inner(
+    rng: &mut dyn FnMut() -> f64,
+    ms: &mut crate::state::MathState,
+    aa: f64,
+    bb: f64,
+) -> f64 {
     if isnan(aa) || isnan(bb) || aa < 0.0 || bb < 0.0 {
         return ml_warn_return_nan();
     }
@@ -1010,7 +1037,8 @@ pub fn rbeta_inner(rng: &mut dyn FnMut() -> f64, ms: &mut crate::state::MathStat
 
     let (a, b): (f64, f64);
 
-    let qsame = { let state = &mut ms.beta_state;
+    let qsame = {
+        let state = &mut ms.beta_state;
         let same = (state.olda == aa) && (state.oldb == bb);
         if !same {
             state.olda = aa;
@@ -1023,13 +1051,13 @@ pub fn rbeta_inner(rng: &mut dyn FnMut() -> f64, ms: &mut crate::state::MathStat
     b = fmax2(aa, bb); // a <= b
     let alpha: f64 = a + b;
 
-
     if a <= 1.0 {
         // --- Algorithm BC ---
         if !qsame {
             // fma() matches the contraction clang applies to these
             // a*b+-c subexpressions when compiling stock R's rbeta.c.
-            { let state = &mut ms.beta_state;
+            {
+                let state = &mut ms.beta_state;
                 state.beta = 1.0 / a;
                 state.delta = 1.0 + b - a;
                 state.k1 = state.delta * 0.0416667_f64.mul_add(a, 0.0138889)
@@ -1069,7 +1097,8 @@ pub fn rbeta_inner(rng: &mut dyn FnMut() -> f64, ms: &mut crate::state::MathStat
     } else {
         // Algorithm BB
         if !qsame {
-            { let state = &mut ms.beta_state;
+            {
+                let state = &mut ms.beta_state;
                 state.beta = sqrt((alpha - 2.0) / (2.0 * a).mul_add(b, -alpha));
                 state.gamma = a + 1.0 / state.beta;
             };
@@ -1126,7 +1155,12 @@ pub fn qbeta(p: f64, a: f64, b: f64, lower_tail: i32, log_p: i32) -> f64 {
 }
 
 #[must_use]
-pub fn rbeta(rng: &mut dyn FnMut() -> f64, ms: &mut crate::state::MathState, a: f64, b: f64) -> f64 {
+pub fn rbeta(
+    rng: &mut dyn FnMut() -> f64,
+    ms: &mut crate::state::MathState,
+    a: f64,
+    b: f64,
+) -> f64 {
     rbeta_inner(rng, ms, a, b)
 }
 
@@ -1136,7 +1170,6 @@ mod tests {
     /// (name, aa, bb, scripted uniforms, consumed count, expected draw bits)
     type ConsumptionCase = (&'static str, f64, f64, &'static [f64], usize, u64);
     use std::collections::VecDeque;
-
 
     /// Golden values captured from stock R 4.6.1 (Rscript, rbeta.c Cheng
     /// BB/BC) driven with the same Marsaglia-MultiCarry stream: after
@@ -1165,8 +1198,17 @@ mod tests {
             }
         }
 
-                {
-            let draws = |st: &mut crate::rng::RngState, ms: &mut crate::state::MathState, n, a, b| -> Vec<f64> { (0..n).map(|_| rbeta_inner(&mut || st.unif(), ms, a, b)).collect() };
+        {
+            let draws = |st: &mut crate::rng::RngState,
+                         ms: &mut crate::state::MathState,
+                         n,
+                         a,
+                         b|
+             -> Vec<f64> {
+                (0..n)
+                    .map(|_| rbeta_inner(&mut || st.unif(), ms, a, b))
+                    .collect()
+            };
 
             // --- Algorithm BC (a <= 1) ---
             let mut rng_state = crate::rng::RngState(1234, 5678);
@@ -1371,13 +1413,20 @@ mod tests {
             // point mass 1/2 at each of {0, 1}: one uniform per draw,
             // exact integers.
             let mut rng_state = crate::rng::RngState(1234, 5678);
-            let got: Vec<f64> = (0..10).map(|_| rbeta_inner(&mut || rng_state.unif(), &mut ms_state, 0.0, 0.0)).collect();
+            let got: Vec<f64> = (0..10)
+                .map(|_| rbeta_inner(&mut || rng_state.unif(), &mut ms_state, 0.0, 0.0))
+                .collect();
             assert_eq!(got, [0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 1.0]);
 
             // alternating parameters on one stream: re-init (qsame) each call
             let mut rng_state = crate::rng::RngState(1234, 5678);
             let alt: Vec<f64> = (0..10)
-                .flat_map(|_| [rbeta_inner(&mut || rng_state.unif(), &mut ms_state, 0.4, 6.0), rbeta_inner(&mut || rng_state.unif(), &mut ms_state, 2.5, 2.5)])
+                .flat_map(|_| {
+                    [
+                        rbeta_inner(&mut || rng_state.unif(), &mut ms_state, 0.4, 6.0),
+                        rbeta_inner(&mut || rng_state.unif(), &mut ms_state, 2.5, 2.5),
+                    ]
+                })
                 .collect();
             assert_close(
                 &alt,
@@ -1420,7 +1469,12 @@ mod tests {
     #[test]
     fn rbeta_consumption_order_matches_c_reference() {
         let mut ms_state = crate::state::MathState::default();
-        fn rbeta_scripted(ms_state: &mut crate::state::MathState, aa: f64, bb: f64, script: &[f64]) -> (f64, usize) {
+        fn rbeta_scripted(
+            ms_state: &mut crate::state::MathState,
+            aa: f64,
+            bb: f64,
+            script: &[f64],
+        ) -> (f64, usize) {
             ms_state.beta_state = BetaState::default();
             let mut queue: VecDeque<f64> = script.iter().copied().collect();
             let mut drawn = 0usize;
@@ -1523,7 +1577,7 @@ mod tests {
             ),
         ];
 
-                {
+        {
             for (name, aa, bb, script, want_used, want_bits) in cases {
                 let (x, used) = rbeta_scripted(&mut ms_state, *aa, *bb, script);
                 assert_eq!(used, *want_used, "{name}: uniforms consumed");
@@ -1534,7 +1588,7 @@ mod tests {
 
     #[test]
     fn qbeta_small_a_huge_b_matches_inverse() {
-                {
+        {
             let a = 2f64.powi(-8);
             for e in 200..206 {
                 let b = 2f64.powi(e);
@@ -1551,7 +1605,7 @@ mod tests {
 
     #[test]
     fn qbeta_tiny_equal_shapes_is_one() {
-                {
+        {
             let q = qbeta_inner(0.95, 1e-307, 1e-307, true, false);
             assert_eq!(q, 1.0, "qbeta(0.95, 1e-307, 1e-307) = {q}");
         }

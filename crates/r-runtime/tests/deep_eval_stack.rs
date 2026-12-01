@@ -122,15 +122,29 @@ fn run_child(stack: usize, scenario: &str, depth: usize, budget: usize) {
 
 /// Run one scenario in a subprocess; return the marker line. A crash of
 /// the child process surfaces as a missing marker with the exit status.
-fn run_scenario_subprocess(test_name: &str, stack: usize, scenario: &str, depth: usize) -> Result<String, String> {
+fn run_scenario_subprocess(
+    test_name: &str,
+    stack: usize,
+    scenario: &str,
+    depth: usize,
+) -> Result<String, String> {
     run_scenario_subprocess_budget(test_name, stack, scenario, depth, 0)
 }
 
-fn run_scenario_subprocess_budget(test_name: &str, stack: usize, scenario: &str, depth: usize, budget: usize) -> Result<String, String> {
+fn run_scenario_subprocess_budget(
+    test_name: &str,
+    stack: usize,
+    scenario: &str,
+    depth: usize,
+    budget: usize,
+) -> Result<String, String> {
     let exe = std::env::current_exe().expect("test binary path");
     let output = Command::new(exe)
         .args([test_name, "--exact", "--nocapture", "--test-threads=1"])
-        .env("RPORT_DEPTH_CHILD", format!("{stack}:{scenario}:{depth}:{budget}"))
+        .env(
+            "RPORT_DEPTH_CHILD",
+            format!("{stack}:{scenario}:{depth}:{budget}"),
+        )
         .output()
         .expect("spawn probe child");
     let stdout = String::from_utf8_lossy(&output.stdout);
@@ -194,8 +208,9 @@ fn deep_recursion_never_crashes_embedder_threads() {
             // eval_output renders errors as Rscript does — the text must
             // carry one of GNU's two exact depth messages.
             assert!(
-                message.contains("evaluation nested too deeply: infinite recursion / options(expressions=)?")
-                    || message.contains("node stack overflow"),
+                message.contains(
+                    "evaluation nested too deeply: infinite recursion / options(expressions=)?"
+                ) || message.contains("node stack overflow"),
                 "{scenario} on {stack}-byte thread: error must be GNU-exact, got {message}"
             );
         }
@@ -243,9 +258,8 @@ fn depth_errors_are_catchable_gnu_exact_conditions() {
     // Infinite recursion at the default expressions ceiling — GNU's exact
     // text, catchable exactly as GNU, and the session lives on.
     let mut session = PureSession::new();
-    let caught = session.eval_output(
-        "f <- function() f(); tryCatch(f(), error = function(e) conditionMessage(e))",
-    );
+    let caught = session
+        .eval_output("f <- function() f(); tryCatch(f(), error = function(e) conditionMessage(e))");
     let text = caught.unwrap_or_else(|e| panic!("tryCatch must return the message: {e}"));
     assert!(
         text.contains("evaluation nested too deeply: infinite recursion / options(expressions=)?")
@@ -290,7 +304,10 @@ fn node_stack_overflow_is_catchable_and_exact() {
         "small-budget recursion must hit the measured ceiling: {text}"
     );
     let after = session.eval("2 + 2");
-    assert_eq!(after.value, 4.0, "session evaluates after the node-stack condition");
+    assert_eq!(
+        after.value, 4.0,
+        "session evaluates after the node-stack condition"
+    );
 }
 
 #[test]

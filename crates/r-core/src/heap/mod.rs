@@ -33,14 +33,16 @@ pub struct ContextFrame {
     pub supplied: ValueId,
 }
 
-
 /// Slot occupancy: either a live object or a free-list link. Free slots
 /// retain their generation counter so reuse bumps it and stale handles fail
 /// the generation check.
 #[derive(Debug)]
 pub enum SlotState {
     Occupied(Slot),
-    Free { generation: u32, next_free: Option<u32> },
+    Free {
+        generation: u32,
+        next_free: Option<u32>,
+    },
 }
 
 /// One withRestarts frame entry — the handler closure and its public
@@ -58,7 +60,6 @@ pub struct CallingHandlerEntry {
     pub class_name: crate::intern::InternedStr,
     pub handler: crate::id::ValueId,
 }
-
 
 /// Runtime state for one baked/loaded package namespace. The registry
 /// value is the namespace environment itself; this side table carries
@@ -94,12 +95,24 @@ pub struct NamespaceRuntime {
 /// (in this crate) applies primitive implementations owned by the crates
 /// above without a static reference — the upper crate installs its
 /// dispatch function at session construction.
-pub type PrimitiveDispatcher =
-    fn(&mut Heap, &mut crate::intern::SymbolInterner, crate::object::BuiltinId, ValueId, ValueId) -> crate::eval::EvalResult;
+pub type PrimitiveDispatcher = fn(
+    &mut Heap,
+    &mut crate::intern::SymbolInterner,
+    crate::object::BuiltinId,
+    ValueId,
+    ValueId,
+) -> crate::eval::EvalResult;
 
 /// S4 class registry shape — name → (ordered slots with types, contains
 /// parent) exactly as GNU's class table.
-pub type S4ClassTable = std::collections::HashMap<String, (Vec<(String, String)>, Option<String>, Option<crate::id::ValueId>)>;
+pub type S4ClassTable = std::collections::HashMap<
+    String,
+    (
+        Vec<(String, String)>,
+        Option<String>,
+        Option<crate::id::ValueId>,
+    ),
+>;
 
 #[derive(Debug, Default)]
 pub struct Heap {
@@ -354,7 +367,7 @@ pub struct Heap {
     /// The host-configured memory ceiling in payload bytes, polled
     /// alongside cancellation and the deadline — allocation pressure
     /// past the cap unwinds evaluation exactly as the facade's arena
-        /// limit does.
+    /// limit does.
     pub memory_cap_bytes: Option<usize>,
     /// Sticky admission flags — set in `alloc` when a cap is genuinely
     /// crossed, read and cleared at evaluation boundaries. Collection
@@ -435,7 +448,11 @@ impl Heap {
     /// Register one loaded namespace exactly once, preserving the
     /// user-visible load order independently of hash-table iteration.
     pub fn register_loaded_namespace(&mut self, name: &str, namespace: crate::id::ValueId) {
-        if self.package_registry.insert(name.to_string(), namespace).is_none() {
+        if self
+            .package_registry
+            .insert(name.to_string(), namespace)
+            .is_none()
+        {
             self.loaded_namespace_order.push(name.to_string());
         } else {
             self.package_registry.insert(name.to_string(), namespace);

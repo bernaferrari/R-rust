@@ -837,7 +837,15 @@ mod tests {
                 },
             );
             let pixels = gpu.render_rgba(&scene).await.unwrap();
-            assert!(pixels.as_chunks::<4>().0.iter().filter(|p| p[3] > 0).count() > 40);
+            assert!(
+                pixels
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .filter(|p| p[3] > 0)
+                    .count()
+                    > 40
+            );
             assert_eq!(&pixels[..4], &[0, 0, 0, 0]);
         });
     }

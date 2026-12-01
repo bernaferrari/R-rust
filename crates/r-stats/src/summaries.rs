@@ -28,7 +28,9 @@ pub fn cov_primitive(
     caller_env: ValueId,
 ) -> EvalResult {
     let slots = eval_matched_args(heap, interner, args, caller_env, &["x", "y"])?;
-    let xs = slots[0].and_then(|v| reals_of_value(heap, v).ok()).unwrap_or_default();
+    let xs = slots[0]
+        .and_then(|v| reals_of_value(heap, v).ok())
+        .unwrap_or_default();
     let ys = match slots[1].and_then(|v| reals_of_value(heap, v).ok()) {
         Some(v) => v,
         None => xs.clone(),
@@ -56,7 +58,9 @@ pub fn cor_primitive(
     caller_env: ValueId,
 ) -> EvalResult {
     let slots = eval_matched_args(heap, interner, args, caller_env, &["x", "y"])?;
-    let xs = slots[0].and_then(|v| reals_of_value(heap, v).ok()).unwrap_or_default();
+    let xs = slots[0]
+        .and_then(|v| reals_of_value(heap, v).ok())
+        .unwrap_or_default();
     let ys = match slots[1].and_then(|v| reals_of_value(heap, v).ok()) {
         Some(v) => v,
         None => xs.clone(),
@@ -72,7 +76,11 @@ pub fn cor_primitive(
     let vx: f64 = pairs.iter().map(|p| (p.0 - mx) * (p.0 - mx)).sum();
     let vy: f64 = pairs.iter().map(|p| (p.1 - my) * (p.1 - my)).sum();
     let denom = (vx * vy).sqrt();
-    let answer = if denom == 0.0 { f64::NAN } else { cross / denom };
+    let answer = if denom == 0.0 {
+        f64::NAN
+    } else {
+        cross / denom
+    };
     Ok(heap.alloc(RObject::Real(vec![answer])))
 }
 
@@ -85,7 +93,13 @@ pub fn quantile_primitive(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    let slots = eval_matched_args(heap, interner, args, caller_env, &["x", "probs", "na.rm", "names"])?;
+    let slots = eval_matched_args(
+        heap,
+        interner,
+        args,
+        caller_env,
+        &["x", "probs", "na.rm", "names"],
+    )?;
     let mut xs: Vec<f64> = slots[0]
         .and_then(|v| reals_of_value(heap, v).ok())
         .unwrap_or_default()
@@ -159,7 +173,13 @@ pub fn mad_primitive(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    let slots = eval_matched_args(heap, interner, args, caller_env, &["x", "center", "constant"])?;
+    let slots = eval_matched_args(
+        heap,
+        interner,
+        args,
+        caller_env,
+        &["x", "center", "constant"],
+    )?;
     let xs: Vec<f64> = slots[0]
         .and_then(|v| reals_of_value(heap, v).ok())
         .unwrap_or_default()
@@ -200,7 +220,9 @@ pub fn weighted_mean_primitive(
     caller_env: ValueId,
 ) -> EvalResult {
     let slots = eval_matched_args(heap, interner, args, caller_env, &["x", "w"])?;
-    let xs = slots[0].and_then(|v| reals_of_value(heap, v).ok()).unwrap_or_default();
+    let xs = slots[0]
+        .and_then(|v| reals_of_value(heap, v).ok())
+        .unwrap_or_default();
     if xs.is_empty() {
         return Ok(heap.alloc(RObject::Real(vec![f64::NAN])));
     }
@@ -217,6 +239,10 @@ pub fn weighted_mean_primitive(
             weight += w;
         }
     }
-    let answer = if weight == 0.0 { f64::NAN } else { total / weight };
+    let answer = if weight == 0.0 {
+        f64::NAN
+    } else {
+        total / weight
+    };
     Ok(heap.alloc(RObject::Real(vec![answer])))
 }

@@ -23,7 +23,7 @@
 use crate::heap::Heap;
 use crate::id::ValueId;
 use crate::intern::{EncMark, InternedStr, SymbolInterner};
-use crate::object::{EnvFrame, RObject, NA_REAL_BITS};
+use crate::object::{EnvFrame, NA_REAL_BITS, RObject};
 
 // Type numbers exactly as GNU's SEXPTYPE enumeration.
 const SYMSXP: u32 = 1;
@@ -206,7 +206,9 @@ fn parse_hex_float(text: &str) -> Option<f64> {
     } else {
         (false, text)
     };
-    let body = body.strip_prefix("0x").or_else(|| body.strip_prefix("0X"))?;
+    let body = body
+        .strip_prefix("0x")
+        .or_else(|| body.strip_prefix("0X"))?;
     let (mantissa_part, exp_part) = match body.find(['p', 'P']) {
         Some(idx) => (&body[..idx], &body[idx + 1..]),
         None => (body, "0"),
@@ -543,8 +545,7 @@ impl<'h, 'i> Writer<'h, 'i> {
                     // Resolved above — unreachable here.
                     return;
                 }
-                RObject::Pairlist { car, cdr, tag }
-                | RObject::Language { car, cdr, tag } => {
+                RObject::Pairlist { car, cdr, tag } | RObject::Language { car, cdr, tag } => {
                     let type_num = if matches!(body, RObject::Language { .. }) {
                         LANGSXP
                     } else {
@@ -592,7 +593,11 @@ impl<'h, 'i> Writer<'h, 'i> {
                     self.write_item(formals);
                     step = ChainStep::Cdr(bodyv);
                 }
-                RObject::Promise { expr, env, value: v } => {
+                RObject::Promise {
+                    expr,
+                    env,
+                    value: v,
+                } => {
                     // The promise layout exactly as GNU's cons abuse:
                     // the tag slot carries the environment, car the
                     // value, cdr the expression.
@@ -862,7 +867,11 @@ impl<'h, 'i> Writer<'h, 'i> {
         }
         self.out_int(NILVALUE_SXP as i32);
         self.out_int(NILVALUE_SXP as i32); // HASHTAB
-        let attrib = self.heap.get(value).map(|s| s.attrib).unwrap_or(ValueId::NIL);
+        let attrib = self
+            .heap
+            .get(value)
+            .map(|s| s.attrib)
+            .unwrap_or(ValueId::NIL);
         self.write_item(attrib);
     }
 }
@@ -910,7 +919,11 @@ pub fn encode_rds(
     }
     writer.out_int(version as i32);
     writer.out_int(WRITER_VERSION as i32);
-    writer.out_int(if version == 2 { MIN_READER_V2 } else { MIN_READER_V3 } as i32);
+    writer.out_int(if version == 2 {
+        MIN_READER_V2
+    } else {
+        MIN_READER_V3
+    } as i32);
     if version == 3 {
         writer.out_int(NATIVE_ENCODING.len() as i32);
         writer.out_string(NATIVE_ENCODING.as_bytes());
@@ -1173,22 +1186,12 @@ fn read_item_with_flags(
     match type_num {
         NILVALUE_SXP => return Some(Item::Object(ValueId::NIL)),
         EMPTYENV_SXP => return Some(Item::Object(ValueId::EMPTY_ENV)),
-        BASEENV_SXP => {
-            return Some(Item::Object(
-                heap.base_env_id.unwrap_or(ValueId::BASE_ENV),
-            ))
-        }
-        GLOBALENV_SXP => {
-            return Some(Item::Object(
-                heap.global_env_id.unwrap_or(default_env),
-            ))
-        }
+        BASEENV_SXP => return Some(Item::Object(heap.base_env_id.unwrap_or(ValueId::BASE_ENV))),
+        GLOBALENV_SXP => return Some(Item::Object(heap.global_env_id.unwrap_or(default_env))),
         UNBOUNDVALUE_SXP => return Some(Item::Object(ValueId::UNBOUND)),
         MISSINGARG_SXP => return Some(Item::Object(ValueId::MISSING)),
         BASENAMESPACE_SXP => {
-            return Some(Item::Object(
-                heap.base_env_id.unwrap_or(ValueId::BASE_ENV),
-            ))
+            return Some(Item::Object(heap.base_env_id.unwrap_or(ValueId::BASE_ENV)));
         }
         REFSXP => {
             let mut index = (flags >> 8) as usize;
@@ -1242,7 +1245,11 @@ fn read_item_with_flags(
                 if let RObject::Environment { enclos: e, .. } = &mut slot.body {
                     // GNU's NULL-enclosure conversion exactly — broken
                     // legacy streams land in base.
-                    *e = if enclos == ValueId::NIL { base_fallback } else { enclos };
+                    *e = if enclos == ValueId::NIL {
+                        base_fallback
+                    } else {
+                        enclos
+                    };
                 }
             }
             // The frame pairlist installs bindings exactly as GNU's
@@ -1362,7 +1369,11 @@ fn read_item_with_flags(
             let mut items = Vec::with_capacity(len.min(1 << 22));
             for _ in 0..len {
                 items.push(read_object_item(
-                    heap, interner, reader, default_env, prim_lookup,
+                    heap,
+                    interner,
+                    reader,
+                    default_env,
+                    prim_lookup,
                 )?);
             }
             let body = if type_num == VECSXP {
@@ -1527,14 +1538,8 @@ fn read_chain(
             hasattr = next_hasattr;
             hastag = next_hastag;
         } else {
-            let tail = read_item_with_flags(
-                heap,
-                interner,
-                reader,
-                default_env,
-                prim_lookup,
-                next_flags,
-            )?;
+            let tail =
+                read_item_with_flags(heap, interner, reader, default_env, prim_lookup, next_flags)?;
             let tail_value = match tail {
                 Item::Object(value) => value,
                 Item::Char(_) => return None,

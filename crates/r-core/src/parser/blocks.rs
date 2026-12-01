@@ -74,8 +74,14 @@ impl<'h, 'i> Parser<'h, 'i> {
             let refs_id = self.heap.alloc(RObject::List(refs));
             out = crate::prim::copy_with_attrib(self.heap, self.interner, out, "srcref", refs_id)
                 .map_err(|_| ParseError("srcref attribute".to_string()))?;
-            out = crate::prim::copy_with_attrib(self.heap, self.interner, out, "srcfile", self.srcfile)
-                .map_err(|_| ParseError("srcfile attribute".to_string()))?;
+            out = crate::prim::copy_with_attrib(
+                self.heap,
+                self.interner,
+                out,
+                "srcfile",
+                self.srcfile,
+            )
+            .map_err(|_| ParseError("srcfile attribute".to_string()))?;
             crate::prim::copy_with_attrib(self.heap, self.interner, out, "wholeSrcref", whole)
                 .map_err(|_| ParseError("wholeSrcref attribute".to_string()))?
         } else {
@@ -139,8 +145,10 @@ impl<'h, 'i> Parser<'h, 'i> {
                     "NaN" => self.scalar_real(f64::NAN),
                     "NA_real_" => self.scalar_real(f64::from_bits(crate::object::NA_REAL_BITS)),
                     "NA_integer_" => self.scalar_integer(crate::object::NA_INTEGER),
-                    "NA_complex_" => self
-                        .scalar_complex_parts(f64::from_bits(crate::object::NA_REAL_BITS), f64::from_bits(crate::object::NA_REAL_BITS)),
+                    "NA_complex_" => self.scalar_complex_parts(
+                        f64::from_bits(crate::object::NA_REAL_BITS),
+                        f64::from_bits(crate::object::NA_REAL_BITS),
+                    ),
                     "NA_character_" => self.scalar_na_string(),
                     _ => Ok(self.install_symbol(&name)),
                 }

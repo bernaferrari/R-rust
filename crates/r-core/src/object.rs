@@ -29,7 +29,11 @@ impl Clone for RObject {
     fn clone(&self) -> RObject {
         match self {
             RObject::Nil => RObject::Nil,
-            RObject::Symbol { name, value, internal } => RObject::Symbol {
+            RObject::Symbol {
+                name,
+                value,
+                internal,
+            } => RObject::Symbol {
                 name: *name,
                 value: *value,
                 internal: *internal,
@@ -210,9 +214,7 @@ impl EnvFrame {
     pub fn trace_edges(&self, out: &mut Vec<ValueId>) {
         match self {
             EnvFrame::Empty => {}
-            EnvFrame::List(entries) => {
-                out.extend(entries.iter().map(|(_, binding)| binding.value))
-            }
+            EnvFrame::List(entries) => out.extend(entries.iter().map(|(_, binding)| binding.value)),
             EnvFrame::Hash(map) => out.extend(map.values().map(|binding| binding.value)),
         }
     }
@@ -359,7 +361,9 @@ impl RObject {
     pub fn trace_edges(&self, out: &mut Vec<ValueId>) {
         match self {
             RObject::Nil | RObject::Primitive(_) | RObject::S4Object => {}
-            RObject::Symbol { value, internal, .. } => {
+            RObject::Symbol {
+                value, internal, ..
+            } => {
                 out.push(*value);
                 out.push(*internal);
             }

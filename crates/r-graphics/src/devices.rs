@@ -39,13 +39,25 @@ pub fn svg_primitive(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    let slots = eval_matched_args(heap, interner, args, caller_env, &["filename", "width", "height"])?;
+    let slots = eval_matched_args(
+        heap,
+        interner,
+        args,
+        caller_env,
+        &["filename", "width", "height"],
+    )?;
     let filename = match slots[0].and_then(|v| heap.object(v).cloned()) {
         Some(RObject::String(vals)) => interner.string_text(vals[0]).to_string(),
         _ => "Rplot.svg".to_string(),
     };
-    let width_in = slots[1].and_then(|v| reals_of_value(heap, v).ok()).and_then(|r| r.first().copied()).unwrap_or(7.0);
-    let height_in = slots[2].and_then(|v| reals_of_value(heap, v).ok()).and_then(|r| r.first().copied()).unwrap_or(7.0);
+    let width_in = slots[1]
+        .and_then(|v| reals_of_value(heap, v).ok())
+        .and_then(|r| r.first().copied())
+        .unwrap_or(7.0);
+    let height_in = slots[2]
+        .and_then(|v| reals_of_value(heap, v).ok())
+        .and_then(|r| r.first().copied())
+        .unwrap_or(7.0);
     heap.graphics.open_file_device(
         filename,
         width_in * 72.0,
@@ -64,13 +76,32 @@ pub fn png_primitive(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    let slots = eval_matched_args(heap, interner, args, caller_env,
-        &["filename", "width", "height", "units", "pointsize", "bg", "res"])?;
+    let slots = eval_matched_args(
+        heap,
+        interner,
+        args,
+        caller_env,
+        &[
+            "filename",
+            "width",
+            "height",
+            "units",
+            "pointsize",
+            "bg",
+            "res",
+        ],
+    )?;
     let filename = slots[0]
         .and_then(|v| string_operand(heap, interner, v))
         .unwrap_or_else(|| "Rplot%03d.png".to_string());
-    let width = slots[1].and_then(|v| reals_of_value(heap, v).ok()).and_then(|r| r.first().copied()).unwrap_or(480.0);
-    let height = slots[2].and_then(|v| reals_of_value(heap, v).ok()).and_then(|r| r.first().copied()).unwrap_or(480.0);
+    let width = slots[1]
+        .and_then(|v| reals_of_value(heap, v).ok())
+        .and_then(|r| r.first().copied())
+        .unwrap_or(480.0);
+    let height = slots[2]
+        .and_then(|v| reals_of_value(heap, v).ok())
+        .and_then(|r| r.first().copied())
+        .unwrap_or(480.0);
     heap.graphics.open_file_device(
         filename,
         width,
@@ -89,15 +120,38 @@ pub fn pdf_primitive(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    let slots = eval_matched_args(heap, interner, args, caller_env,
-        &["file", "width", "height", "family", "title", "fonts", "pointsize", "bg", "fg"])?;
+    let slots = eval_matched_args(
+        heap,
+        interner,
+        args,
+        caller_env,
+        &[
+            "file",
+            "width",
+            "height",
+            "family",
+            "title",
+            "fonts",
+            "pointsize",
+            "bg",
+            "fg",
+        ],
+    )?;
     let filename = slots[0]
         .and_then(|v| string_operand(heap, interner, v))
         .unwrap_or_else(|| "Rplots.pdf".to_string());
     // GNU's page geometry in inches at 72 points exactly as the device
     // contract pins — the defaults are the 7x7 inch device square.
-    let width = slots[1].and_then(|v| reals_of_value(heap, v).ok()).and_then(|r| r.first().copied()).unwrap_or(7.0) * 72.0;
-    let height = slots[2].and_then(|v| reals_of_value(heap, v).ok()).and_then(|r| r.first().copied()).unwrap_or(7.0) * 72.0;
+    let width = slots[1]
+        .and_then(|v| reals_of_value(heap, v).ok())
+        .and_then(|r| r.first().copied())
+        .unwrap_or(7.0)
+        * 72.0;
+    let height = slots[2]
+        .and_then(|v| reals_of_value(heap, v).ok())
+        .and_then(|r| r.first().copied())
+        .unwrap_or(7.0)
+        * 72.0;
     heap.graphics.open_file_device(
         filename,
         width,
@@ -162,7 +216,11 @@ pub fn dev_cur_primitive(
     _args: ValueId,
     _caller_env: ValueId,
 ) -> EvalResult {
-    let number = if heap.graphics.device_file.is_some() { 2 } else { 1 };
+    let number = if heap.graphics.device_file.is_some() {
+        2
+    } else {
+        1
+    };
     heap.visible = true;
     Ok(heap.alloc(RObject::Integer(vec![number])))
 }

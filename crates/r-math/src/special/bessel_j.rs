@@ -640,7 +640,12 @@ pub fn bessel_j_ex(x: f64, alpha: f64, bj: &mut [f64]) -> f64 {
 }
 
 /// Explicit-sink form of [`bessel_j_ex`].
-pub fn bessel_j_ex_with_warnings(x: f64, alpha: f64, bj: &mut [f64], warnings: &mut WarningSink) -> f64 {
+pub fn bessel_j_ex_with_warnings(
+    x: f64,
+    alpha: f64,
+    bj: &mut [f64],
+    warnings: &mut WarningSink,
+) -> f64 {
     // NaNs propagated correctly
     if isnan(x) || isnan(alpha) {
         return x + alpha;
@@ -737,7 +742,10 @@ mod shared_diagnostic_tests {
         let mut warnings = WarningSink::new();
         let mut work = [0.0; 501];
         assert_eq!(bessel_j_with_warnings(1.0, 500.25, &mut warnings), 0.0);
-        assert_eq!(bessel_j_ex_with_warnings(1.0, 500.25, &mut work, &mut warnings), 0.0);
+        assert_eq!(
+            bessel_j_ex_with_warnings(1.0, 500.25, &mut work, &mut warnings),
+            0.0
+        );
         assert!(bessel_j_with_warnings(1.0, 10_000_001.0, &mut warnings).is_nan());
         assert!(bessel_j_ex_with_warnings(1.0, 10_000_001.0, &mut [0.0], &mut warnings).is_nan());
         assert!(bessel_j_with_warnings(1.0, f64::INFINITY, &mut warnings).is_nan());
@@ -759,10 +767,22 @@ mod shared_diagnostic_tests {
     fn reflected_j_and_y_warnings_match_gnu_order() {
         let mut warnings = WarningSink::new();
         let mut work = [0.0; 501];
-        assert_eq!(bessel_j_with_warnings(1.0, -500.25, &mut warnings), f64::INFINITY);
-        assert_eq!(bessel_y_with_warnings(1.0, -500.25, &mut warnings), f64::NEG_INFINITY);
-        assert_eq!(bessel_j_ex_with_warnings(1.0, -500.25, &mut work, &mut warnings), f64::INFINITY);
-        assert_eq!(bessel_y_ex_with_warnings(1.0, -500.25, &mut work, &mut warnings), f64::NEG_INFINITY);
+        assert_eq!(
+            bessel_j_with_warnings(1.0, -500.25, &mut warnings),
+            f64::INFINITY
+        );
+        assert_eq!(
+            bessel_y_with_warnings(1.0, -500.25, &mut warnings),
+            f64::NEG_INFINITY
+        );
+        assert_eq!(
+            bessel_j_ex_with_warnings(1.0, -500.25, &mut work, &mut warnings),
+            f64::INFINITY
+        );
+        assert_eq!(
+            bessel_y_ex_with_warnings(1.0, -500.25, &mut work, &mut warnings),
+            f64::NEG_INFINITY
+        );
         assert_eq!(
             warnings.drain(),
             [
@@ -782,9 +802,18 @@ mod shared_diagnostic_tests {
     fn explicit_sink_collection_preserves_workspace_across_calls() {
         let mut warnings = WarningSink::new();
         let mut work = [0.0; 501];
-        assert_eq!(bessel_j_ex_with_warnings(1.0, 500.0, &mut work, &mut warnings), 0.0);
-        assert_eq!(warnings.drain(), ["bessel_j(1,nu=500): precision lost in result\n"]);
-        assert_eq!(bessel_j_ex_with_warnings(1.0, 0.0, &mut work, &mut warnings), bessel_j_with_warnings(1.0, 0.0, &mut warnings));
+        assert_eq!(
+            bessel_j_ex_with_warnings(1.0, 500.0, &mut work, &mut warnings),
+            0.0
+        );
+        assert_eq!(
+            warnings.drain(),
+            ["bessel_j(1,nu=500): precision lost in result\n"]
+        );
+        assert_eq!(
+            bessel_j_ex_with_warnings(1.0, 0.0, &mut work, &mut warnings),
+            bessel_j_with_warnings(1.0, 0.0, &mut warnings)
+        );
     }
 }
 

@@ -85,9 +85,10 @@ pub fn collect(heap: &mut Heap, roots: &RootSet<'_>) -> GcOutcome {
             .filter_map(|(index, state)| {
                 if let SlotState::Occupied(slot) = state
                     && slot.gc_mark
-                        && let RObject::WeakRef { key, value, .. } = &slot.body {
-                            return Some((ValueId::new(index as u32, slot.generation), *key, *value));
-                        }
+                    && let RObject::WeakRef { key, value, .. } = &slot.body
+                {
+                    return Some((ValueId::new(index as u32, slot.generation), *key, *value));
+                }
                 None
             })
             .collect();
@@ -95,22 +96,23 @@ pub fn collect(heap: &mut Heap, roots: &RootSet<'_>) -> GcOutcome {
             let key_live = key.is_sentinel() || heap.get(key).map(|s| s.gc_mark).unwrap_or(false);
             if key_live
                 && let Some(slot) = heap.get_mut(value)
-                    && !slot.gc_mark {
-                        slot.gc_mark = true;
-                        progress = true;
-                        // Trace the newly-marked value's own edges.
-                        if let Some(slot) = heap.get(value) {
-                            scratch.clear();
-                            if slot.attrib != ValueId::NIL {
-                                scratch.push(slot.attrib);
-                            }
-                            slot.body.trace_edges(&mut scratch);
-                            worklist.extend(scratch.iter().copied());
-                            while let Some(id) = worklist.pop() {
-                                mark_deep(heap, id, &mut worklist, &mut scratch);
-                            }
-                        }
+                && !slot.gc_mark
+            {
+                slot.gc_mark = true;
+                progress = true;
+                // Trace the newly-marked value's own edges.
+                if let Some(slot) = heap.get(value) {
+                    scratch.clear();
+                    if slot.attrib != ValueId::NIL {
+                        scratch.push(slot.attrib);
                     }
+                    slot.body.trace_edges(&mut scratch);
+                    worklist.extend(scratch.iter().copied());
+                    while let Some(id) = worklist.pop() {
+                        mark_deep(heap, id, &mut worklist, &mut scratch);
+                    }
+                }
+            }
         }
         if !progress {
             break;
@@ -135,12 +137,7 @@ pub fn collect(heap: &mut Heap, roots: &RootSet<'_>) -> GcOutcome {
         if !slot.gc_mark {
             continue;
         }
-        let RObject::WeakRef {
-            key,
-            finalizer,
-            ..
-        } = &slot.body
-        else {
+        let RObject::WeakRef { key, finalizer, .. } = &slot.body else {
             continue;
         };
         if *key == ValueId::NIL {
@@ -239,7 +236,12 @@ pub fn collect(heap: &mut Heap, roots: &RootSet<'_>) -> GcOutcome {
 
 /// Iterative deep-mark helper shared by the strong pass and the weakref
 /// fixpoint; bounded by the heap size since marks are idempotent.
-fn mark_deep(heap: &mut Heap, id: ValueId, worklist: &mut Vec<ValueId>, scratch: &mut Vec<ValueId>) {
+fn mark_deep(
+    heap: &mut Heap,
+    id: ValueId,
+    worklist: &mut Vec<ValueId>,
+    scratch: &mut Vec<ValueId>,
+) {
     if id.is_sentinel() {
         return;
     }
@@ -285,11 +287,14 @@ mod tests {
         let (stack, table, extra) = fixture(&heap);
         let frame = stack.frame();
         frame.protect(rooted);
-        let outcome = collect(&mut heap, &RootSet {
-            stack: &stack,
-            table: &table,
-            extra: &extra,
-        });
+        let outcome = collect(
+            &mut heap,
+            &RootSet {
+                stack: &stack,
+                table: &table,
+                extra: &extra,
+            },
+        );
         assert_eq!(outcome.collected, 1);
         assert!(heap.is_live(rooted));
         assert!(!heap.is_live(garbage));
@@ -301,11 +306,14 @@ mod tests {
         let mut heap = Heap::new();
         let garbage = heap.alloc(RObject::Real(vec![1.0]));
         let (stack, table, extra) = fixture(&heap);
-        collect(&mut heap, &RootSet {
-            stack: &stack,
-            table: &table,
-            extra: &extra,
-        });
+        collect(
+            &mut heap,
+            &RootSet {
+                stack: &stack,
+                table: &table,
+                extra: &extra,
+            },
+        );
         assert!(!heap.is_live(garbage));
         // Reallocate — the slot is reused with a bumped generation.
         let fresh = heap.alloc(RObject::Real(vec![9.0]));
@@ -335,11 +343,14 @@ mod tests {
             *cdr = a;
         }
         let (stack, table, extra) = fixture(&heap);
-        let outcome = collect(&mut heap, &RootSet {
-            stack: &stack,
-            table: &table,
-            extra: &extra,
-        });
+        let outcome = collect(
+            &mut heap,
+            &RootSet {
+                stack: &stack,
+                table: &table,
+                extra: &extra,
+            },
+        );
         assert_eq!(outcome.collected, 2, "mark-sweep collects cycles");
     }
 
@@ -365,11 +376,14 @@ mod tests {
         let (stack, table, extra) = fixture(&heap);
         let frame = stack.frame();
         frame.protect(a);
-        let outcome = collect(&mut heap, &RootSet {
-            stack: &stack,
-            table: &table,
-            extra: &extra,
-        });
+        let outcome = collect(
+            &mut heap,
+            &RootSet {
+                stack: &stack,
+                table: &table,
+                extra: &extra,
+            },
+        );
         assert_eq!(outcome.collected, 0);
         assert!(heap.is_live(a) && heap.is_live(b));
     }
@@ -377,11 +391,14 @@ mod tests {
     fn collect_empty(heap: &mut Heap) -> GcOutcome {
         let stack = RootStack::new();
         let table = RootTable::new();
-        collect(heap, &RootSet {
-            stack: &stack,
-            table: &table,
-            extra: &[],
-        })
+        collect(
+            heap,
+            &RootSet {
+                stack: &stack,
+                table: &table,
+                extra: &[],
+            },
+        )
     }
 
     #[test]
@@ -403,11 +420,14 @@ mod tests {
         let table = RootTable::new();
         let frame = stack.frame();
         frame.protect(key);
-        let outcome = collect(&mut heap, &RootSet {
-            stack: &stack,
-            table: &table,
-            extra: &[],
-        });
+        let outcome = collect(
+            &mut heap,
+            &RootSet {
+                stack: &stack,
+                table: &table,
+                extra: &[],
+            },
+        );
         drop(frame);
         assert!(outcome.pending_finalizers.is_empty());
         assert!(heap.is_live(weakref));
@@ -429,7 +449,10 @@ mod tests {
 
         let outcome = collect_empty(&mut heap);
         assert_eq!(outcome.pending_finalizers, vec![(weakref, finalizer)]);
-        assert!(heap.is_live(key), "key must survive until the boundary drain");
+        assert!(
+            heap.is_live(key),
+            "key must survive until the boundary drain"
+        );
         assert!(heap.is_live(finalizer));
         match heap.object(weakref) {
             Some(RObject::WeakRef {
@@ -440,7 +463,11 @@ mod tests {
             }) => {
                 assert_eq!(*retained_key, key);
                 assert_eq!(*value, ValueId::NIL);
-                assert_eq!(*disarmed, ValueId::NIL, "finalizer edge disarms at discovery");
+                assert_eq!(
+                    *disarmed,
+                    ValueId::NIL,
+                    "finalizer edge disarms at discovery"
+                );
             }
             other => panic!("expected weakref, got {other:?}"),
         }

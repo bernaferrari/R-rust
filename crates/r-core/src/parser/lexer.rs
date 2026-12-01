@@ -1,4 +1,3 @@
-
 // ---------------------------------------------------------------------------
 // Tokens
 // ---------------------------------------------------------------------------
@@ -655,15 +654,17 @@ impl Lexer {
                     }
                     let mut octal = esc as u32 - '0' as u32;
                     if let Some(d) = self.peek_char()
-                        && ('0'..='7').contains(&d) {
+                        && ('0'..='7').contains(&d)
+                    {
+                        self.advance();
+                        octal = 8 * octal + d as u32 - '0' as u32;
+                        if let Some(e) = self.peek_char()
+                            && ('0'..='7').contains(&e)
+                        {
                             self.advance();
-                            octal = 8 * octal + d as u32 - '0' as u32;
-                            if let Some(e) = self.peek_char()
-                                && ('0'..='7').contains(&e) {
-                                    self.advance();
-                                    octal = 8 * octal + e as u32 - '0' as u32;
-                                }
+                            octal = 8 * octal + e as u32 - '0' as u32;
                         }
+                    }
                     if octal == 0 || octal > 0xff {
                         return self.bad_escape();
                     }

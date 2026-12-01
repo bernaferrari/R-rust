@@ -516,7 +516,11 @@ impl<'h, 'i> Parser<'h, 'i> {
     pub fn find_extractor_placeholder_cell(&self, expr: ValueId) -> Option<ValueId> {
         {
             let fun = self.car(expr);
-            if !self.sym_is(fun, "[") && !self.sym_is(fun, "[[") && !self.sym_is(fun, "$") && !self.sym_is(fun, "@") {
+            if !self.sym_is(fun, "[")
+                && !self.sym_is(fun, "[[")
+                && !self.sym_is(fun, "$")
+                && !self.sym_is(fun, "@")
+            {
                 return None;
             }
             let arg1 = self.cadr(expr);

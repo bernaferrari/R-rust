@@ -292,11 +292,20 @@ pub fn dnchisq_inner(x: f64, df: f64, ncp: f64, log_p: bool) -> f64 {
 
 #[must_use]
 pub fn pnchisq_inner(x: f64, df: f64, ncp: f64, lower_tail: bool, log_p: bool) -> f64 {
-    crate::error::with_stderr_warnings(|warnings| pnchisq_inner_with_warnings(x, df, ncp, lower_tail, log_p, warnings))
+    crate::error::with_stderr_warnings(|warnings| {
+        pnchisq_inner_with_warnings(x, df, ncp, lower_tail, log_p, warnings)
+    })
 }
 
 /// Explicit-sink form of [`pnchisq_inner`].
-pub fn pnchisq_inner_with_warnings(x: f64, df: f64, ncp: f64, lower_tail: bool, log_p: bool, warnings: &mut crate::error::WarningSink) -> f64 {
+pub fn pnchisq_inner_with_warnings(
+    x: f64,
+    df: f64,
+    ncp: f64,
+    lower_tail: bool,
+    log_p: bool,
+    warnings: &mut crate::error::WarningSink,
+) -> f64 {
     // IEEE_754
     if isnan(x) || isnan(df) || isnan(ncp) {
         return x + df + ncp;
@@ -357,11 +366,20 @@ pub fn pnchisq_inner_with_warnings(x: f64, df: f64, ncp: f64, lower_tail: bool, 
 
 #[must_use]
 pub fn qnchisq_inner(p: f64, df: f64, ncp: f64, lower_tail: bool, log_p: bool) -> f64 {
-    crate::error::with_stderr_warnings(|warnings| qnchisq_inner_with_warnings(p, df, ncp, lower_tail, log_p, warnings))
+    crate::error::with_stderr_warnings(|warnings| {
+        qnchisq_inner_with_warnings(p, df, ncp, lower_tail, log_p, warnings)
+    })
 }
 
 /// Explicit-sink form of [`qnchisq_inner`].
-pub fn qnchisq_inner_with_warnings(p: f64, df: f64, ncp: f64, lower_tail: bool, log_p: bool, warnings: &mut crate::error::WarningSink) -> f64 {
+pub fn qnchisq_inner_with_warnings(
+    p: f64,
+    df: f64,
+    ncp: f64,
+    lower_tail: bool,
+    log_p: bool,
+    warnings: &mut crate::error::WarningSink,
+) -> f64 {
     let accu: f64 = 1e-13;
     let racc: f64 = 4.0 * DBL_EPSILON;
     let eps: f64 = 1e-11;
@@ -481,7 +499,12 @@ pub fn qnchisq_inner_with_warnings(p: f64, df: f64, ncp: f64, lower_tail: bool, 
 // ---- rnchisq ----
 
 #[must_use]
-pub fn rnchisq_inner(rng: &mut dyn FnMut() -> f64, ms: &mut crate::state::MathState, df: f64, lambda: f64) -> f64 {
+pub fn rnchisq_inner(
+    rng: &mut dyn FnMut() -> f64,
+    ms: &mut crate::state::MathState,
+    df: f64,
+    lambda: f64,
+) -> f64 {
     if isnan(df) || !r_finite(lambda) || df < 0.0 || lambda < 0.0 {
         return ml_warn_return_nan();
     }
@@ -556,7 +579,12 @@ pub fn qnchisq(
 }
 
 #[must_use]
-pub fn rnchisq(rng: &mut dyn FnMut() -> f64, ms: &mut crate::state::MathState, df: c_double, ncp: c_double) -> c_double {
+pub fn rnchisq(
+    rng: &mut dyn FnMut() -> f64,
+    ms: &mut crate::state::MathState,
+    df: c_double,
+    ncp: c_double,
+) -> c_double {
     rnchisq_inner(rng, ms, df, ncp)
 }
 

@@ -70,10 +70,7 @@ impl PureSession {
     /// contracts. The value stays live across garbage collections until
     /// remove_handle releases it; R bindings never observe the root.
     pub fn define_handle(&mut self, expr: &str) -> Result<PureValueHandle, String> {
-        let value = self
-            .session
-            .eval_value(expr)
-            .map_err(|e| format!("{e}"))?;
+        let value = self.session.eval_value(expr).map_err(|e| format!("{e}"))?;
         let token = self.session.heap.retained_roots.register(value);
         Ok(PureValueHandle {
             session_id: self.session_id,
@@ -81,7 +78,10 @@ impl PureSession {
         })
     }
 
-    fn validate_handle(&self, handle: &PureValueHandle) -> Result<crate::value::roots::RootToken, String> {
+    fn validate_handle(
+        &self,
+        handle: &PureValueHandle,
+    ) -> Result<crate::value::roots::RootToken, String> {
         if handle.session_id != self.session_id {
             return Err(format!(
                 "value handle belongs to session {}, used on session {}",
@@ -101,8 +101,17 @@ impl PureSession {
     /// constrains the session afterward.
     pub fn read_handle(&mut self, handle: &PureValueHandle) -> Result<RValue, String> {
         let token = self.validate_handle(handle)?;
-        let value = self.session.heap.retained_roots.get(token).expect("validated");
-        Ok(snapshot_value(&self.session.heap, &self.session.interner, value))
+        let value = self
+            .session
+            .heap
+            .retained_roots
+            .get(token)
+            .expect("validated");
+        Ok(snapshot_value(
+            &self.session.heap,
+            &self.session.interner,
+            value,
+        ))
     }
 
     /// Replace the slot's value with the result of evaluating `expr` in
@@ -111,10 +120,7 @@ impl PureSession {
     /// survives the write.
     pub fn set_handle(&mut self, handle: &PureValueHandle, expr: &str) -> Result<(), String> {
         let token = self.validate_handle(handle)?;
-        let value = self
-            .session
-            .eval_value(expr)
-            .map_err(|e| format!("{e}"))?;
+        let value = self.session.eval_value(expr).map_err(|e| format!("{e}"))?;
         self.session.heap.retained_roots.replace(token, value);
         Ok(())
     }
@@ -125,7 +131,12 @@ impl PureSession {
     /// root; failed evaluation keeps the previous slot.
     pub fn update_handle(&mut self, handle: &PureValueHandle, expr: &str) -> Result<(), String> {
         let token = self.validate_handle(handle)?;
-        let current = self.session.heap.retained_roots.get(token).expect("validated");
+        let current = self
+            .session
+            .heap
+            .retained_roots
+            .get(token)
+            .expect("validated");
         let global_env = self.session.global_env;
         let heap = &mut self.session.heap;
         let interner = &mut self.session.interner;
@@ -143,7 +154,8 @@ impl PureSession {
         }
         let mut last = crate::value::id::ValueId::NIL;
         for expression in &expressions {
-            last = crate::value::eval::eval(heap, interner, *expression, child).map_err(|e| format!("{e:?}"))?;
+            last = crate::value::eval::eval(heap, interner, *expression, child)
+                .map_err(|e| format!("{e:?}"))?;
         }
         self.session.heap.retained_roots.replace(token, last);
         Ok(())

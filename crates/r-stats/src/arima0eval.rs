@@ -3,7 +3,7 @@
 //! transform, seasonal expansion, regression subtraction and the CSS/ML
 //! objective lattice verbatim, no external-pointer state anywhere.
 
-use crate::starma::{karma, starma, StarmaModel};
+use crate::starma::{StarmaModel, karma, starma};
 use r_core::eval::{EvalError, EvalResult};
 use r_core::heap::Heap;
 use r_core::id::ValueId;
@@ -17,7 +17,9 @@ use r_core::prim::{eval_args, first_real, logical_or_na, named_list, reals_of_va
 pub fn partrans(raw: &[f64], new: &mut [f64]) -> Result<(), EvalError> {
     let p = raw.len();
     if p > 100 {
-        return Err(EvalError::Condition("can only transform 100 pars in arima0".to_string()));
+        return Err(EvalError::Condition(
+            "can only transform 100 pars in arima0".to_string(),
+        ));
     }
     let mut work = [0.0f64; 100];
     for j in 0..p {
@@ -40,7 +42,9 @@ pub fn partrans(raw: &[f64], new: &mut [f64]) -> Result<(), EvalError> {
 pub fn invpartrans(raw: &[f64], new: &mut [f64]) -> Result<(), EvalError> {
     let p = raw.len();
     if p > 100 {
-        return Err(EvalError::Condition("can only transform 100 pars in arima0".to_string()));
+        return Err(EvalError::Condition(
+            "can only transform 100 pars in arima0".to_string(),
+        ));
     }
     let mut work = [0.0f64; 100];
     work[..p].copy_from_slice(raw);
@@ -61,7 +65,13 @@ pub fn invpartrans(raw: &[f64], new: &mut [f64]) -> Result<(), EvalError> {
 
 /// dotrans exactly — every parameter group transforming independently,
 /// regression coefficients passing through untouched.
-pub fn dotrans(orders: [usize; 4], m: usize, raw: &[f64], new: &mut [f64], trans: bool) -> Result<(), EvalError> {
+pub fn dotrans(
+    orders: [usize; 4],
+    m: usize,
+    raw: &[f64],
+    new: &mut [f64],
+    trans: bool,
+) -> Result<(), EvalError> {
     let n = orders.iter().sum::<usize>() + m;
     new[..n].copy_from_slice(&raw[..n]);
     if !trans {
@@ -88,11 +98,18 @@ fn ints_of(heap: &Heap, v: ValueId) -> Result<Vec<i32>, EvalError> {
 /// `.arima0_eval(arma, x, xreg, par, delta, transform, css, ncond)` —
 /// one full objective evaluation exactly as arma0fa arranges, answering
 /// list(value, sigma2, resid).
-pub fn primitive(heap: &mut Heap, interner: &mut SymbolInterner, args: ValueId, env: ValueId) -> EvalResult {
+pub fn primitive(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    env: ValueId,
+) -> EvalResult {
     let v = eval_args(heap, interner, args, env, 8)?;
     let arma = ints_of(heap, v[0])?;
     if arma.len() < 5 {
-        return Err(EvalError::Condition("'arma' must have at least five entries".to_string()).into());
+        return Err(
+            EvalError::Condition("'arma' must have at least five entries".to_string()).into(),
+        );
     }
     let orders5: [i32; 5] = [arma[0], arma[1], arma[2], arma[3], arma[4]];
     // Every shape validated before any narrowing cast — negative orders,
@@ -126,7 +143,8 @@ pub fn primitive(heap: &mut Heap, interner: &mut SymbolInterner, args: ValueId, 
     let trans = logical_or_na(heap, v[5]).unwrap_or(false);
     let css = logical_or_na(heap, v[6]).unwrap_or(false);
     let ncond_raw = first_real(heap, v[7])?;
-    if !ncond_raw.is_finite() || ncond_raw.fract() != 0.0 || ncond_raw < 0.0 || ncond_raw > n as f64 {
+    if !ncond_raw.is_finite() || ncond_raw.fract() != 0.0 || ncond_raw < 0.0 || ncond_raw > n as f64
+    {
         return Err(EvalError::Condition("invalid 'ncond'".to_string()).into());
     }
     let ncond = ncond_raw as i32;
@@ -158,7 +176,12 @@ pub fn primitive(heap: &mut Heap, interner: &mut SymbolInterner, args: ValueId, 
     let npar_total = narma + m;
     let mut params = vec![0.0f64; npar_total.max(1)];
     dotrans(
-        [orders5[0] as usize, orders5[1] as usize, orders5[2] as usize, orders5[3] as usize],
+        [
+            orders5[0] as usize,
+            orders5[1] as usize,
+            orders5[2] as usize,
+            orders5[3] as usize,
+        ],
         m,
         &raw,
         &mut params,
@@ -200,7 +223,8 @@ pub fn primitive(heap: &mut Heap, interner: &mut SymbolInterner, args: ValueId, 
             g.theta[idx] += g.params[(j + mp + mq + msp) as usize];
             for i in 0..mq {
                 let idx2 = ((j + 1) * ns + i) as usize;
-                g.theta[idx2] += g.params[(i + mp) as usize] * g.params[(j + mp + mq + msp) as usize];
+                g.theta[idx2] +=
+                    g.params[(i + mp) as usize] * g.params[(j + mp + mq + msp) as usize];
             }
         }
     } else {
@@ -268,5 +292,9 @@ pub fn primitive(heap: &mut Heap, interner: &mut SymbolInterner, args: ValueId, 
     let value_id = heap.alloc(RObject::Real(vec![ans]));
     let s2_id = heap.alloc(RObject::Real(vec![g.s2]));
     let resid_id = heap.alloc(RObject::Real(g.resid[..n].to_vec()));
-    named_list(heap, interner, vec![("value", value_id), ("sigma2", s2_id), ("resid", resid_id)])
+    named_list(
+        heap,
+        interner,
+        vec![("value", value_id), ("sigma2", s2_id), ("resid", resid_id)],
+    )
 }

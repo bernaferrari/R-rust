@@ -35,7 +35,8 @@ fn csignrank(ms: &mut crate::state::MathState, k: i32, n: i32) -> f64 {
         return 1.0;
     }
 
-    { let cache = &mut ms.signrank_cache;
+    {
+        let cache = &mut ms.signrank_cache;
         let entry = cache
             .entry(n)
             .or_insert_with(|| vec![0.0_f64; (c + 1) as usize]);
@@ -73,7 +74,8 @@ pub fn dsignrank_inner(ms: &mut crate::state::MathState, x: f64, n: f64, log_p: 
 }
 
 /// Evaluate with copied counts supplied by the host; no buffer loan crosses a count request.
-pub fn dsignrank_with_count(    x: f64,
+pub fn dsignrank_with_count(
+    x: f64,
     n: f64,
     log_p: bool,
     mut count: impl FnMut(i32, i32) -> f64,
@@ -105,12 +107,19 @@ pub fn dsignrank_with_count(    x: f64,
 // =====================================================================
 
 #[must_use]
-pub fn psignrank_inner(ms: &mut crate::state::MathState, x: f64, n: f64, lower_tail: bool, log_p: bool) -> f64 {
+pub fn psignrank_inner(
+    ms: &mut crate::state::MathState,
+    x: f64,
+    n: f64,
+    lower_tail: bool,
+    log_p: bool,
+) -> f64 {
     psignrank_with_count(x, n, lower_tail, log_p, |k, nn| csignrank(ms, k, nn))
 }
 
 /// Evaluate with copied counts supplied by the host; no buffer loan crosses a count request.
-pub fn psignrank_with_count(    x: f64,
+pub fn psignrank_with_count(
+    x: f64,
     n: f64,
     lower_tail: bool,
     log_p: bool,
@@ -161,12 +170,19 @@ pub fn psignrank_with_count(    x: f64,
 // =====================================================================
 
 #[must_use]
-pub fn qsignrank_inner(ms: &mut crate::state::MathState, x: f64, n: f64, lower_tail: bool, log_p: bool) -> f64 {
+pub fn qsignrank_inner(
+    ms: &mut crate::state::MathState,
+    x: f64,
+    n: f64,
+    lower_tail: bool,
+    log_p: bool,
+) -> f64 {
     qsignrank_with_count(x, n, lower_tail, log_p, |k, nn| csignrank(ms, k, nn))
 }
 
 /// Evaluate with copied counts supplied by the host; no buffer loan crosses a count request.
-pub fn qsignrank_with_count(    x: f64,
+pub fn qsignrank_with_count(
+    x: f64,
     n: f64,
     lower_tail: bool,
     log_p: bool,
@@ -279,19 +295,34 @@ pub fn rsignrank_inner(rng: &mut dyn FnMut() -> f64, n: f64) -> f64 {
 // =====================================================================
 
 #[must_use]
-pub fn dsignrank(ms: &mut crate::state::MathState, x: c_double, n: c_double, give_log: c_int) -> c_double {
+pub fn dsignrank(
+    ms: &mut crate::state::MathState,
+    x: c_double,
+    n: c_double,
+    give_log: c_int,
+) -> c_double {
     dsignrank_inner(ms, x, n, give_log != 0)
 }
 
-
 #[must_use]
-pub fn psignrank(ms: &mut crate::state::MathState, x: c_double, n: c_double, lower_tail: c_int, log_p: c_int) -> c_double {
+pub fn psignrank(
+    ms: &mut crate::state::MathState,
+    x: c_double,
+    n: c_double,
+    lower_tail: c_int,
+    log_p: c_int,
+) -> c_double {
     psignrank_inner(ms, x, n, lower_tail != 0, log_p != 0)
 }
 
-
 #[must_use]
-pub fn qsignrank(ms: &mut crate::state::MathState, p: c_double, n: c_double, lower_tail: c_int, log_p: c_int) -> c_double {
+pub fn qsignrank(
+    ms: &mut crate::state::MathState,
+    p: c_double,
+    n: c_double,
+    lower_tail: c_int,
+    log_p: c_int,
+) -> c_double {
     qsignrank_inner(ms, p, n, lower_tail != 0, log_p != 0)
 }
 

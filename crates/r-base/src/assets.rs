@@ -13,10 +13,19 @@ pub const RLEVEL_SOURCES: &[(&str, &str)] = &[
     // The rehomed byte-cut fragments and the older hand-maintained utils
     // additions both belong to the utils namespace. They remain separate
     // entries because the latter has not yet been split into byte-cut files.
-    ("utils", include_str!(concat!(env!("OUT_DIR"), "/utils-fragments.R"))),
+    (
+        "utils",
+        include_str!(concat!(env!("OUT_DIR"), "/utils-fragments.R")),
+    ),
     ("utils", include_str!("assets/rlevel/utils.R")),
-    ("grDevices", include_str!(concat!(env!("OUT_DIR"), "/grDevices.R"))),
-    ("methods", include_str!(concat!(env!("OUT_DIR"), "/methods.R"))),
+    (
+        "grDevices",
+        include_str!(concat!(env!("OUT_DIR"), "/grDevices.R")),
+    ),
+    (
+        "methods",
+        include_str!(concat!(env!("OUT_DIR"), "/methods.R")),
+    ),
     ("compiler", include_str!("assets/rlevel/compiler.R")),
     ("tools", include_str!("assets/rlevel/tools.R")),
 ];
@@ -26,9 +35,18 @@ pub const RLEVEL_SOURCES: &[(&str, &str)] = &[
 pub const PACKAGE_EXPORTS: &[(&str, &[u8])] = &[
     ("stats", include_bytes!("assets/packages/stats/exports.rds")),
     ("utils", include_bytes!("assets/packages/utils/exports.rds")),
-    ("graphics", include_bytes!("assets/packages/graphics/exports.rds")),
-    ("grDevices", include_bytes!("assets/packages/grDevices/exports.rds")),
-    ("stats4", include_bytes!("assets/packages/stats4/exports.rds")),
+    (
+        "graphics",
+        include_bytes!("assets/packages/graphics/exports.rds"),
+    ),
+    (
+        "grDevices",
+        include_bytes!("assets/packages/grDevices/exports.rds"),
+    ),
+    (
+        "stats4",
+        include_bytes!("assets/packages/stats4/exports.rds"),
+    ),
     ("tools", include_bytes!("assets/packages/tools/exports.rds")),
     ("methods", include_bytes!("assets/methods/exports.rds")),
 ];
@@ -41,8 +59,14 @@ pub const BAKED_PACKAGES: &[(&str, &str)] = &[
     ("methods", include_str!("assets/methods/DESCRIPTION")),
     ("stats", include_str!("assets/packages/stats/DESCRIPTION")),
     ("utils", include_str!("assets/packages/utils/DESCRIPTION")),
-    ("graphics", include_str!("assets/packages/graphics/DESCRIPTION")),
-    ("grDevices", include_str!("assets/packages/grDevices/DESCRIPTION")),
+    (
+        "graphics",
+        include_str!("assets/packages/graphics/DESCRIPTION"),
+    ),
+    (
+        "grDevices",
+        include_str!("assets/packages/grDevices/DESCRIPTION"),
+    ),
     ("stats4", include_str!("assets/packages/stats4/DESCRIPTION")),
     ("tools", include_str!("assets/packages/tools/DESCRIPTION")),
 ];

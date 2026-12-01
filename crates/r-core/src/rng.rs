@@ -245,7 +245,6 @@ impl PureRng {
     }
 }
 
-
 /// The Wichmann-Hill moduli exactly as RNG.c — the import reduction
 /// and the generator advance share the one table.
 pub const WH_MOD: [u32; 3] = [30269, 30307, 30323];
@@ -262,7 +261,10 @@ pub fn kinds_word(heap: &Heap) -> i32 {
 /// The `.Random.seed` workspace binding exactly as GNU resolves it —
 /// the true global environment frame, never the user-shadowable
 /// `.GlobalEnv` symbol.
-pub fn seed_binding(heap: &Heap, interner: &mut SymbolInterner) -> Option<(ValueId, crate::intern::SymId)> {
+pub fn seed_binding(
+    heap: &Heap,
+    interner: &mut SymbolInterner,
+) -> Option<(ValueId, crate::intern::SymId)> {
     let global = heap.global_env_id?;
     let sym = interner.intern_symbol(".Random.seed");
     Some((global, sym))
@@ -336,7 +338,7 @@ pub fn import_random_seed(heap: &mut Heap, interner: &mut SymbolInterner) -> Res
         _ => {
             return Err(RSignal::Error(EvalError::Condition(
                 "'.Random.seed' does not have a valid RNG kind".to_string(),
-            )))
+            )));
         }
     };
     // The full kinds word validates before the lattice reads — GNU's

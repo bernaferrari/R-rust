@@ -34,7 +34,14 @@ pub fn dhyper_inner(x: f64, r: f64, b: f64, n: f64, give_log: bool) -> f64 {
 }
 
 /// Explicit-sink form of [`dhyper_inner`].
-pub fn dhyper_inner_with_warnings(x: f64, r: f64, b: f64, n: f64, give_log: bool, warnings: &mut WarningSink) -> f64 {
+pub fn dhyper_inner_with_warnings(
+    x: f64,
+    r: f64,
+    b: f64,
+    n: f64,
+    give_log: bool,
+    warnings: &mut WarningSink,
+) -> f64 {
     // IEEE_754
     if isnan(x) || isnan(r) || isnan(b) || isnan(n) {
         return x + r + b + n;
@@ -99,11 +106,21 @@ fn pdhyper(mut x: f64, nr: f64, nb: f64, n: f64, log_p: bool) -> f64 {
 
 #[must_use]
 pub fn phyper_inner(x: f64, nr: f64, nb: f64, n: f64, lower_tail: bool, log_p: bool) -> f64 {
-    with_stderr_warnings(|warnings| phyper_inner_with_warnings(x, nr, nb, n, lower_tail, log_p, warnings))
+    with_stderr_warnings(|warnings| {
+        phyper_inner_with_warnings(x, nr, nb, n, lower_tail, log_p, warnings)
+    })
 }
 
 /// Explicit-sink form of [`phyper_inner`].
-pub fn phyper_inner_with_warnings(x: f64, nr: f64, nb: f64, n: f64, lower_tail: bool, log_p: bool, warnings: &mut WarningSink) -> f64 {
+pub fn phyper_inner_with_warnings(
+    x: f64,
+    nr: f64,
+    nb: f64,
+    n: f64,
+    lower_tail: bool,
+    log_p: bool,
+    warnings: &mut WarningSink,
+) -> f64 {
     // Sample of n balls from NR red and NB black ones; x are red
 
     // IEEE_754
@@ -155,11 +172,21 @@ pub fn phyper_inner_with_warnings(x: f64, nr: f64, nb: f64, n: f64, lower_tail: 
 
 #[must_use]
 pub fn qhyper_inner(p: f64, nr: f64, nb: f64, n: f64, lower_tail: bool, log_p: bool) -> f64 {
-    with_stderr_warnings(|warnings| qhyper_inner_with_warnings(p, nr, nb, n, lower_tail, log_p, warnings))
+    with_stderr_warnings(|warnings| {
+        qhyper_inner_with_warnings(p, nr, nb, n, lower_tail, log_p, warnings)
+    })
 }
 
 /// Explicit-sink form of [`qhyper_inner`].
-pub fn qhyper_inner_with_warnings(p: f64, nr: f64, nb: f64, n: f64, lower_tail: bool, log_p: bool, _warnings: &mut WarningSink) -> f64 {
+pub fn qhyper_inner_with_warnings(
+    p: f64,
+    nr: f64,
+    nb: f64,
+    n: f64,
+    lower_tail: bool,
+    log_p: bool,
+    _warnings: &mut WarningSink,
+) -> f64 {
     // IEEE_754
     if isnan(p) || isnan(nr) || isnan(nb) || isnan(n) {
         return p + nr + nb + n;
@@ -322,7 +349,13 @@ impl RhyperState {
 }
 
 #[must_use]
-pub fn rhyper_inner(rng: &mut dyn FnMut() -> f64, ms: &mut crate::state::MathState, nn1in: f64, nn2in: f64, kkin: f64) -> f64 {
+pub fn rhyper_inner(
+    rng: &mut dyn FnMut() -> f64,
+    ms: &mut crate::state::MathState,
+    nn1in: f64,
+    nn2in: f64,
+    kkin: f64,
+) -> f64 {
     let int_max = i32::MAX as f64;
 
     if !r_finite(nn1in) || !r_finite(nn2in) || !r_finite(kkin) {
@@ -342,14 +375,23 @@ pub fn rhyper_inner(rng: &mut dyn FnMut() -> f64, ms: &mut crate::state::MathSta
         if kkin == 1.0 {
             return crate::dist::binomial::rbinom_inner(rng, ms, kkin, nn1in / (nn1in + nn2in));
         }
-        return qhyper_inner_with_warnings(rng(), nn1in, nn2in, kkin, false, false, &mut ms.warnings);
+        return qhyper_inner_with_warnings(
+            rng(),
+            nn1in,
+            nn2in,
+            kkin,
+            false,
+            false,
+            &mut ms.warnings,
+        );
     }
 
     let nn1 = nn1in as i32;
     let nn2 = nn2in as i32;
     let kk = kkin as i32;
 
-    { let st = &mut ms.hyper_state;
+    {
+        let st = &mut ms.hyper_state;
         // Setup based on parameter changes
         let setup1 = nn1 != st.n1s || nn2 != st.n2s;
         // n1 | n2 changed => setup all; else kk changed => setup k only
@@ -607,7 +649,13 @@ pub fn qhyper(p: f64, nr: f64, nb: f64, n: f64, lower_tail: i32, log_p: i32) -> 
 }
 
 #[must_use]
-pub fn rhyper(rng: &mut dyn FnMut() -> f64, ms: &mut crate::state::MathState, nn1: f64, nn2: f64, kk: f64) -> f64 {
+pub fn rhyper(
+    rng: &mut dyn FnMut() -> f64,
+    ms: &mut crate::state::MathState,
+    nn1: f64,
+    nn2: f64,
+    kk: f64,
+) -> f64 {
     rhyper_inner(rng, ms, nn1, nn2, kk)
 }
 
@@ -615,23 +663,26 @@ pub fn rhyper(rng: &mut dyn FnMut() -> f64, ms: &mut crate::state::MathState, nn
 mod tests {
     use super::*;
 
-
     /// Goldens from trunk (bac5839) rhyper.c compiled standalone with the
     /// built-in Marsaglia-MultiCarry stream (identical to the vendored
     /// old-commit values on these sequences).
     #[test]
     fn rhyper_matches_trunk_multicarry_stream() {
         let mut ms_state = crate::state::MathState::default();
-                {
+        {
             let mut rng_state = crate::rng::RngState(1234, 5678);
             let got: Vec<i32> = (0..8)
-                .map(|_| rhyper_inner(&mut || rng_state.unif(), &mut ms_state, 30.0, 40.0, 12.0) as i32)
+                .map(|_| {
+                    rhyper_inner(&mut || rng_state.unif(), &mut ms_state, 30.0, 40.0, 12.0) as i32
+                })
                 .collect();
             assert_eq!(got, [3, 7, 5, 4, 10, 3, 5, 9]);
 
             let mut rng_state = crate::rng::RngState(1234, 5678);
             let got: Vec<i32> = (0..8)
-                .map(|_| rhyper_inner(&mut || rng_state.unif(), &mut ms_state, 100.0, 200.0, 50.0) as i32)
+                .map(|_| {
+                    rhyper_inner(&mut || rng_state.unif(), &mut ms_state, 100.0, 200.0, 50.0) as i32
+                })
                 .collect();
             assert_eq!(got, [16, 17, 17, 20, 16, 18, 16, 21]);
         }
@@ -645,7 +696,7 @@ mod tests {
     #[test]
     fn rhyper_large_total_uses_qhyper_inversion() {
         let mut ms_state = crate::state::MathState::default();
-                {
+        {
             let mut rng_state = crate::rng::RngState(1234, 5678);
             let got = rhyper_inner(&mut || rng_state.unif(), &mut ms_state, 2.0e9, 2.0e9, 100.0);
 
@@ -662,9 +713,18 @@ mod tests {
     #[test]
     fn rhyper_intmax_boundary_uses_int_path_without_uniforms() {
         let mut ms_state = crate::state::MathState::default();
-                {
+        {
             let mut rng_state = crate::rng::RngState(1234, 5678);
-            assert_eq!(rhyper_inner(&mut || rng_state.unif(), &mut ms_state, 2147483647.0, 0.0, 5.0), 5.0);
+            assert_eq!(
+                rhyper_inner(
+                    &mut || rng_state.unif(),
+                    &mut ms_state,
+                    2147483647.0,
+                    0.0,
+                    5.0
+                ),
+                5.0
+            );
             // no uniform consumed: the next draw is still the stream head
             assert_eq!(rng_state.unif(), 0.102_089_069_807_457_04);
         }

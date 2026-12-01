@@ -16,7 +16,7 @@ mod primary;
 mod support;
 
 pub use lexer::{Lexer, Token};
-pub use support::{is_special_rhs_function, pipebind_enabled, token_display, PARSE_CONTEXT_WINDOW};
+pub use support::{PARSE_CONTEXT_WINDOW, is_special_rhs_function, pipebind_enabled, token_display};
 
 use crate::heap::Heap;
 use crate::id::ValueId;
@@ -60,7 +60,8 @@ pub struct Parser<'h, 'i> {
     /// symbol" scan so inputs without `=>` skip it entirely.
     have_pipebind: bool,
     /// Per-token flag: is this token inside an unclosed `(`/`[`/`{` group?
-    #[allow(dead_code)] // parse-time depth bookkeeping retained for the exact GNU error-position surface; read side pending the clustered-error work
+    #[allow(dead_code)]
+    // parse-time depth bookkeeping retained for the exact GNU error-position surface; read side pending the clustered-error work
     inside_group: Vec<bool>,
     /// Newline before an infix operator continues only inside `(` / `[`.
     inside_nest: Vec<bool>,

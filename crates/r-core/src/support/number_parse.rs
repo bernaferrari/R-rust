@@ -284,10 +284,7 @@ mod tests {
                 f64::from_bits(u64::from_le_bytes(bytes(columns[2]).try_into().unwrap()));
             if expected.is_nan() {
                 assert!(actual.is_nan(), "{:?}", String::from_utf8_lossy(&input));
-                assert_eq!(
-                    is_na_bits(actual),
-                    is_na_bits(expected)
-                );
+                assert_eq!(is_na_bits(actual), is_na_bits(expected));
             } else {
                 assert_eq!(
                     actual.to_bits(),

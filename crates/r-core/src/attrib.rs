@@ -21,9 +21,10 @@ pub fn get_attrib(
         match heap.object(cursor) {
             Some(RObject::Pairlist { car, cdr, tag }) => {
                 if let Some(RObject::Symbol { name, .. }) = heap.object(*tag)
-                    && interner.symbol_name(*name) == attr_name {
-                        return Some(*car);
-                    }
+                    && interner.symbol_name(*name) == attr_name
+                {
+                    return Some(*car);
+                }
                 cursor = *cdr;
             }
             _ => return None,
@@ -45,7 +46,12 @@ pub fn attrib_names(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> V
 /// pairlist nodes whose tags are the attribute name symbols.
 /// Cross-module attribute access for the deparser — same reading as the
 /// internal getter.
-pub fn get_attrib_public(heap: &Heap, interner: &SymbolInterner, value: ValueId, name: &str) -> Option<ValueId> {
+pub fn get_attrib_public(
+    heap: &Heap,
+    interner: &SymbolInterner,
+    value: ValueId,
+    name: &str,
+) -> Option<ValueId> {
     get_attrib(heap, interner, value, name)
 }
 
@@ -68,7 +74,9 @@ pub fn string_vec(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> Vec
 pub fn is_date_classed(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> bool {
     get_attrib(heap, interner, value, "class")
         .and_then(|id| match heap.object(id) {
-            Some(RObject::String(vals)) => Some(vals.iter().any(|v| interner.string_text(*v) == "Date")),
+            Some(RObject::String(vals)) => {
+                Some(vals.iter().any(|v| interner.string_text(*v) == "Date"))
+            }
             _ => None,
         })
         .unwrap_or(false)
@@ -79,7 +87,9 @@ pub fn is_date_classed(heap: &Heap, interner: &SymbolInterner, value: ValueId) -
 pub fn is_posixct_classed(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> bool {
     get_attrib(heap, interner, value, "class")
         .and_then(|id| match heap.object(id) {
-            Some(RObject::String(vals)) => Some(vals.iter().any(|v| interner.string_text(*v) == "POSIXct")),
+            Some(RObject::String(vals)) => {
+                Some(vals.iter().any(|v| interner.string_text(*v) == "POSIXct"))
+            }
             _ => None,
         })
         .unwrap_or(false)

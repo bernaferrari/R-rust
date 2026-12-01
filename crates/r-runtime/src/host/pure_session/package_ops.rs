@@ -103,7 +103,9 @@ fn valid_package_name(package: &str) -> bool {
 }
 
 fn baked_package_info(package: &str) -> Option<super::packages::RPackageInfo> {
-    let (name, description) = r_base::assets::BAKED_PACKAGES.iter().find(|(n, _)| *n == package)?;
+    let (name, description) = r_base::assets::BAKED_PACKAGES
+        .iter()
+        .find(|(n, _)| *n == package)?;
     Some(super::packages::RPackageInfo {
         name: name.to_string(),
         version: description_field(description, "Version"),

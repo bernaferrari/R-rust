@@ -27,7 +27,8 @@ impl Heap {
     /// veto can never leak open and silently disable loop collection for
     /// the rest of the session.
     pub fn enter_opaque_primitive(&mut self) -> OpaquePrimitiveGuard {
-        self.opaque_primitive_depth.set(self.opaque_primitive_depth.get() + 1);
+        self.opaque_primitive_depth
+            .set(self.opaque_primitive_depth.get() + 1);
         OpaquePrimitiveGuard {
             depth: std::rc::Rc::clone(&self.opaque_primitive_depth),
         }

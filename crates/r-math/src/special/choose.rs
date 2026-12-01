@@ -11,7 +11,7 @@
 //   (n \\ k ) == (n \\ n-k)  is preserved for non-negative integer n.
 
 use crate::constants::*;
-use crate::error::{with_stderr_warnings, WarningSink};
+use crate::error::{WarningSink, with_stderr_warnings};
 use crate::special::gamma::lgammafn_with_warnings;
 use crate::special::lbeta::lbeta_with_warnings;
 use crate::utils::*;

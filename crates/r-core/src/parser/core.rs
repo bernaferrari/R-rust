@@ -2,7 +2,11 @@ use super::*;
 
 /// Shared top-level parse result — the expressions, their char spans, and
 /// the terminator end position (line, byte, col) when the parse truncated.
-type TopLevelParse = (Vec<ValueId>, Vec<(usize, usize)>, Option<(usize, usize, usize)>);
+type TopLevelParse = (
+    Vec<ValueId>,
+    Vec<(usize, usize)>,
+    Option<(usize, usize, usize)>,
+);
 
 impl<'h, 'i> Parser<'h, 'i> {
     /// Kept so callers can request file-parse mode. Newline-`else` follows
@@ -116,7 +120,8 @@ impl<'h, 'i> Parser<'h, 'i> {
             self.stack_base
         };
         let usage = base.abs_diff(watermark);
-        if usage + crate::eval::EVAL_STACK_RESERVE > crate::eval::effective_stack_budget(self.heap) {
+        if usage + crate::eval::EVAL_STACK_RESERVE > crate::eval::effective_stack_budget(self.heap)
+        {
             return Err(ParseError("node stack overflow".to_string()));
         }
         Ok(())
@@ -199,9 +204,12 @@ impl<'h, 'i> Parser<'h, 'i> {
             sl as i32, sb as i32, el as i32, eb as i32, sc as i32, ec as i32, sl as i32, el as i32,
         ];
         let id = self.heap.alloc(RObject::Integer(ints));
-        let id = crate::prim::copy_with_attrib(self.heap, self.interner, id, "srcfile", self.srcfile)
-            .map_err(|_| ParseError("srcref attribute".to_string()))?;
-        let class = self.heap.alloc(RObject::String(vec![self.interner.intern_string("srcref")]));
+        let id =
+            crate::prim::copy_with_attrib(self.heap, self.interner, id, "srcfile", self.srcfile)
+                .map_err(|_| ParseError("srcref attribute".to_string()))?;
+        let class = self
+            .heap
+            .alloc(RObject::String(vec![self.interner.intern_string("srcref")]));
         let id = crate::prim::copy_with_attrib(self.heap, self.interner, id, "class", class)
             .map_err(|_| ParseError("srcref class".to_string()))?;
         Ok(id)
@@ -228,7 +236,11 @@ impl<'h, 'i> Parser<'h, 'i> {
         } else {
             let newlines = self.source.iter().filter(|&&ch| ch == '\n').count();
             let end_line = if self.is_file_input {
-                let lines = if self.source.last() == Some(&'\n') { newlines.max(1) } else { newlines + 1 };
+                let lines = if self.source.last() == Some(&'\n') {
+                    newlines.max(1)
+                } else {
+                    newlines + 1
+                };
                 lines + 1
             } else {
                 newlines + 2
@@ -241,8 +253,9 @@ impl<'h, 'i> Parser<'h, 'i> {
         }
         let whole = self.srcref_from_ints(1, 0, end_pos.0, end_pos.1, 0, end_pos.2)?;
         let refs_id = self.heap.alloc(RObject::List(refs));
-        let mut id = crate::prim::copy_with_attrib(self.heap, self.interner, expr_id, "srcref", refs_id)
-            .map_err(|_| ParseError("srcref attribute".to_string()))?;
+        let mut id =
+            crate::prim::copy_with_attrib(self.heap, self.interner, expr_id, "srcref", refs_id)
+                .map_err(|_| ParseError("srcref attribute".to_string()))?;
         id = crate::prim::copy_with_attrib(self.heap, self.interner, id, "srcfile", self.srcfile)
             .map_err(|_| ParseError("srcfile attribute".to_string()))?;
         id = crate::prim::copy_with_attrib(self.heap, self.interner, id, "wholeSrcref", whole)
@@ -298,7 +311,12 @@ impl<'h, 'i> Parser<'h, 'i> {
         }))
     }
 
-    pub fn lang3(&mut self, car: ValueId, arg1: ValueId, arg2: ValueId) -> Result<ValueId, ParseError> {
+    pub fn lang3(
+        &mut self,
+        car: ValueId,
+        arg1: ValueId,
+        arg2: ValueId,
+    ) -> Result<ValueId, ParseError> {
         let arg2_cell = self.cons(arg2, ValueId::NIL)?;
         let arg1_cell = self.cons(arg1, arg2_cell)?;
         Ok(self.heap.alloc(RObject::Language {
@@ -313,16 +331,19 @@ impl<'h, 'i> Parser<'h, 'i> {
     /// call arguments gain their names after construction.
     pub fn set_tag(&mut self, cell: ValueId, tag: ValueId) {
         if let Some(slot @ RObject::Pairlist { .. }) = self.heap.object_mut(cell)
-            && let RObject::Pairlist { tag: slot_tag, .. } = slot {
-                *slot_tag = tag;
-            }
+            && let RObject::Pairlist { tag: slot_tag, .. } = slot
+        {
+            *slot_tag = tag;
+        }
     }
 
     /// Patch a cell's car in place — used by pipe rewriting exactly as the
     /// legacy parser's SETCAR.
     pub fn set_car(&mut self, cell: ValueId, new_car: ValueId) {
         match self.heap.object_mut(cell) {
-            Some(RObject::Pairlist { car, .. }) | Some(RObject::Language { car, .. }) => *car = new_car,
+            Some(RObject::Pairlist { car, .. }) | Some(RObject::Language { car, .. }) => {
+                *car = new_car
+            }
             _ => {}
         }
     }
@@ -402,10 +423,12 @@ impl<'h, 'i> Parser<'h, 'i> {
     }
 
     pub fn scalar_complex(&mut self, imaginary: f64) -> Result<ValueId, ParseError> {
-        Ok(self.heap.alloc(RObject::Complex(vec![crate::object::RComplex {
-            r: 0.0,
-            i: imaginary,
-        }])))
+        Ok(self
+            .heap
+            .alloc(RObject::Complex(vec![crate::object::RComplex {
+                r: 0.0,
+                i: imaginary,
+            }])))
     }
 
     pub fn scalar_complex_parts(
@@ -413,10 +436,12 @@ impl<'h, 'i> Parser<'h, 'i> {
         real: f64,
         imaginary: f64,
     ) -> Result<ValueId, ParseError> {
-        Ok(self.heap.alloc(RObject::Complex(vec![crate::object::RComplex {
-            r: real,
-            i: imaginary,
-        }])))
+        Ok(self
+            .heap
+            .alloc(RObject::Complex(vec![crate::object::RComplex {
+                r: real,
+                i: imaginary,
+            }])))
     }
 
     pub fn scalar_integer(&mut self, value: i32) -> Result<ValueId, ParseError> {
@@ -663,7 +688,10 @@ impl<'h, 'i> Parser<'h, 'i> {
                 return Err(self.pipebind_position_error("invalid use of pipe bind symbol"));
             }
             let end_char = if self.pos > 0 {
-                self.spans.get(self.pos - 1).map(|&(_, b)| b).unwrap_or(start_char)
+                self.spans
+                    .get(self.pos - 1)
+                    .map(|&(_, b)| b)
+                    .unwrap_or(start_char)
             } else {
                 start_char
             };
@@ -675,7 +703,9 @@ impl<'h, 'i> Parser<'h, 'i> {
             // warnings — the heap's pending channel flushing them after the
             // first visible result prints.
             for message in self.take_token_warnings(start, self.pos) {
-                self.heap.parse_warning_schedule.push((exprs.len() - 1, message));
+                self.heap
+                    .parse_warning_schedule
+                    .push((exprs.len() - 1, message));
             }
             if let Some(cap) = max_exprs
                 && exprs.len() >= cap

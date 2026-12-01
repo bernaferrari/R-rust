@@ -66,7 +66,10 @@ pub fn run_tests() -> Result<(), String> {
     let mut rng_state = r_runtime::nmath::rng::RngState(42, 24);
     let r2 = rnchisq_inner(&mut || rng_state.unif(), &mut ms_state, 3.0, 2.0);
     assert_equiv(r1, r2, "rnchisq reproducible");
-    assert_nan(rnchisq_inner(&mut || rng_state.unif(), &mut ms_state, f64::NAN, 2.0), "rnchisq(NaN,2)");
+    assert_nan(
+        rnchisq_inner(&mut || rng_state.unif(), &mut ms_state, f64::NAN, 2.0),
+        "rnchisq(NaN,2)",
+    );
 
     Ok(())
 }

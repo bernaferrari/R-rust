@@ -101,12 +101,7 @@ pub fn frame_symbols(heap: &Heap, env: ValueId) -> Vec<SymId> {
 /// existing bindings are silently overwritten here exactly as defineVar's
 /// low-level contract arranges — user assignment paths perform the binding
 /// lock check before calling this operation.
-pub fn define(
-    heap: &mut Heap,
-    env: ValueId,
-    sym: SymId,
-    value: ValueId,
-) -> Result<(), EnvError> {
+pub fn define(heap: &mut Heap, env: ValueId, sym: SymId, value: ValueId) -> Result<(), EnvError> {
     if env_is_locked(heap, env) && lookup_in_frame(heap, env, sym).is_none() {
         return Err(EnvError::LockedEnvironment);
     }

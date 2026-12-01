@@ -3,7 +3,7 @@
 //! kernel, the parscale/fnscale lattice and the bound-truncated central
 //! differences of stats/src/optim.c's fmingr.
 
-use crate::lbfgsb::{lbfgsb, workspace_lengths, LbfgsbState};
+use crate::lbfgsb::{LbfgsbState, lbfgsb, workspace_lengths};
 use std::os::raw::c_char;
 
 /// The callback surface exactly as optim.c's fminfn/fmingr arrange —
@@ -73,31 +73,47 @@ fn validate_inputs<E>(
         return Err(LbfgsbError::Config("no parameters to optimize".to_string()));
     }
     if user_par.iter().any(|p| !p.is_finite()) {
-        return Err(LbfgsbError::Config("non-finite value supplied by optim".to_string()));
+        return Err(LbfgsbError::Config(
+            "non-finite value supplied by optim".to_string(),
+        ));
     }
     if control.parscale.len() != n {
-        return Err(LbfgsbError::Config("'parscale' is of the wrong length".to_string()));
+        return Err(LbfgsbError::Config(
+            "'parscale' is of the wrong length".to_string(),
+        ));
     }
     if control.ndeps.len() != n {
-        return Err(LbfgsbError::Config("'ndeps' is of the wrong length".to_string()));
+        return Err(LbfgsbError::Config(
+            "'ndeps' is of the wrong length".to_string(),
+        ));
     }
     if control.lower.len() != n || control.upper.len() != n {
-        return Err(LbfgsbError::Config("conflicting parameter lengths".to_string()));
+        return Err(LbfgsbError::Config(
+            "conflicting parameter lengths".to_string(),
+        ));
     }
     if !control.fnscale.is_finite() || control.fnscale == 0.0 {
-        return Err(LbfgsbError::Config("'fnscale' must be finite and non-zero".to_string()));
+        return Err(LbfgsbError::Config(
+            "'fnscale' must be finite and non-zero".to_string(),
+        ));
     }
     if control.parscale.iter().any(|s| !s.is_finite() || *s == 0.0) {
-        return Err(LbfgsbError::Config("'parscale' must be finite and non-zero".to_string()));
+        return Err(LbfgsbError::Config(
+            "'parscale' must be finite and non-zero".to_string(),
+        ));
     }
     if control.ndeps.iter().any(|d| !d.is_finite() || *d == 0.0) {
-        return Err(LbfgsbError::Config("'ndeps' must be finite and non-zero".to_string()));
+        return Err(LbfgsbError::Config(
+            "'ndeps' must be finite and non-zero".to_string(),
+        ));
     }
     if control.lmm < 1 {
         return Err(LbfgsbError::Config("'lmm' must be positive".to_string()));
     }
     if !control.factr.is_finite() || !control.pgtol.is_finite() {
-        return Err(LbfgsbError::Config("non-finite control value in optim".to_string()));
+        return Err(LbfgsbError::Config(
+            "non-finite control value in optim".to_string(),
+        ));
     }
     let ni32 = i32::try_from(n)
         .map_err(|_| LbfgsbError::Config("dimensions too large in optim".to_string()))?;
@@ -109,7 +125,9 @@ fn validate_inputs<E>(
         .and_then(|b| b.checked_add(n.checked_mul(6)?.checked_mul(8)?))
         .ok_or_else(|| LbfgsbError::Config("dimensions too large in optim".to_string()))?;
     if total_bytes > memory_cap_bytes {
-        return Err(LbfgsbError::Config("dimensions too large in optim".to_string()));
+        return Err(LbfgsbError::Config(
+            "dimensions too large in optim".to_string(),
+        ));
     }
     Ok((real_words as usize, int_words as usize))
 }
@@ -151,8 +169,18 @@ pub fn lbfgsb_fit<C: OptimCallback>(
     // The scaled lattice exactly as optim.c arranges — internal x, l, u
     // all divided by parscale.
     let mut x: Vec<f64> = user_par.iter().zip(parscale).map(|(p, s)| p / s).collect();
-    let lower: Vec<f64> = control.lower.iter().zip(parscale).map(|(p, s)| p / s).collect();
-    let upper: Vec<f64> = control.upper.iter().zip(parscale).map(|(p, s)| p / s).collect();
+    let lower: Vec<f64> = control
+        .lower
+        .iter()
+        .zip(parscale)
+        .map(|(p, s)| p / s)
+        .collect();
+    let upper: Vec<f64> = control
+        .upper
+        .iter()
+        .zip(parscale)
+        .map(|(p, s)| p / s)
+        .collect();
     let nbd: Vec<i32> = (0..n)
         .map(|i| {
             let lf = lower[i].is_finite();
@@ -296,7 +324,7 @@ pub fn lbfgsb_fit<C: OptimCallback>(
 // =====================================================================
 
 use r_core::attrib::get_attrib;
-use r_core::eval::{eval, EvalError, EvalResult, RSignal};
+use r_core::eval::{EvalError, EvalResult, RSignal, eval};
 use r_core::heap::Heap;
 use r_core::id::ValueId;
 use r_core::intern::SymbolInterner;
@@ -316,7 +344,9 @@ impl<'x> OptimEnv<'x> {
     fn call_closure(&mut self, closure: ValueId, user_pars: &[f64]) -> Result<ValueId, RSignal> {
         for &xi in user_pars {
             if !xi.is_finite() {
-                return Err(EvalError::Condition("non-finite value supplied by optim".to_string()).into());
+                return Err(
+                    EvalError::Condition("non-finite value supplied by optim".to_string()).into(),
+                );
             }
         }
         let xv = self.heap.alloc(RObject::Real(user_pars.to_vec()));
@@ -325,8 +355,16 @@ impl<'x> OptimEnv<'x> {
         } else {
             xv
         };
-        let cell = self.heap.alloc(RObject::Pairlist { car: xv, cdr: ValueId::NIL, tag: ValueId::NIL });
-        let call = self.heap.alloc(RObject::Language { car: closure, cdr: cell, tag: ValueId::NIL });
+        let cell = self.heap.alloc(RObject::Pairlist {
+            car: xv,
+            cdr: ValueId::NIL,
+            tag: ValueId::NIL,
+        });
+        let call = self.heap.alloc(RObject::Language {
+            car: closure,
+            cdr: cell,
+            tag: ValueId::NIL,
+        });
         eval(self.heap, self.interner, call, self.env)
     }
 }
@@ -365,7 +403,12 @@ impl<'x> OptimCallback for OptimEnv<'x> {
     }
 }
 
-fn control_element(heap: &Heap, interner: &SymbolInterner, control: ValueId, name: &str) -> Option<ValueId> {
+fn control_element(
+    heap: &Heap,
+    interner: &SymbolInterner,
+    control: ValueId,
+    name: &str,
+) -> Option<ValueId> {
     let items = match heap.object(control) {
         Some(RObject::List(items)) => items.clone(),
         _ => return None,
@@ -387,7 +430,12 @@ fn control_element(heap: &Heap, interner: &SymbolInterner, control: ValueId, nam
 /// L-BFGS-B branch arranges — the control list carrying parscale, fnscale,
 /// ndeps, maxit, factr, pgtol and lmm, the answer lattice par/value/
 /// counts/convergence/message verbatim.
-pub fn primitive(heap: &mut Heap, interner: &mut SymbolInterner, args: ValueId, env: ValueId) -> EvalResult {
+pub fn primitive(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    env: ValueId,
+) -> EvalResult {
     let v = eval_args(heap, interner, args, env, 6)?;
     let user_par = reals_of_value(heap, v[0])
         .map_err(|_| RSignal::from(EvalError::Condition("'par' must be numeric".to_string())))?;
@@ -396,12 +444,18 @@ pub fn primitive(heap: &mut Heap, interner: &mut SymbolInterner, args: ValueId, 
         return Err(EvalError::Condition("non-finite value supplied by optim".to_string()).into());
     }
     let f_closure = v[1];
-    if !matches!(heap.object(f_closure), Some(RObject::Closure { .. }) | Some(RObject::Primitive(_))) {
+    if !matches!(
+        heap.object(f_closure),
+        Some(RObject::Closure { .. }) | Some(RObject::Primitive(_))
+    ) {
         return Err(EvalError::Condition("'fn' is not a function".to_string()).into());
     }
     let g_closure = v[2];
     if g_closure != ValueId::NIL
-        && !matches!(heap.object(g_closure), Some(RObject::Closure { .. }) | Some(RObject::Primitive(_)))
+        && !matches!(
+            heap.object(g_closure),
+            Some(RObject::Closure { .. }) | Some(RObject::Primitive(_))
+        )
     {
         return Err(EvalError::Condition("'gr' is not a function".to_string()).into());
     }
@@ -452,13 +506,22 @@ pub fn primitive(heap: &mut Heap, interner: &mut SymbolInterner, args: ValueId, 
     // GNU's n=0 lattice exactly — one objective evaluation at the upper
     // lattice, nothing else to do.
     if n == 0 {
-        let mut cb = OptimEnv { heap, interner, env, f_closure, g_closure, names };
+        let mut cb = OptimEnv {
+            heap,
+            interner,
+            env,
+            f_closure,
+            g_closure,
+            names,
+        };
         let value = cb.fn_value(&[])?;
         let par_id = heap.alloc(RObject::Real(vec![]));
         let value_id = heap.alloc(RObject::Real(vec![value]));
         let counts_id = heap.alloc(RObject::Integer(vec![1, 0]));
         let conv_id = heap.alloc(RObject::Integer(vec![0]));
-        let msg_id = heap.alloc(RObject::String(vec![interner.intern_string("NOTHING TO DO")]));
+        let msg_id = heap.alloc(RObject::String(vec![
+            interner.intern_string("NOTHING TO DO"),
+        ]));
         return named_list(
             heap,
             interner,
@@ -488,7 +551,14 @@ pub fn primitive(heap: &mut Heap, interner: &mut SymbolInterner, args: ValueId, 
         lmm,
     };
     let outcome = {
-        let mut cb = OptimEnv { heap, interner, env, f_closure, g_closure, names };
+        let mut cb = OptimEnv {
+            heap,
+            interner,
+            env,
+            f_closure,
+            g_closure,
+            names,
+        };
         match lbfgsb_fit(&mut cb, &user_par, &control_lattice, cap) {
             Ok(outcome) => outcome,
             Err(LbfgsbError::Config(message)) => {
@@ -507,11 +577,17 @@ pub fn primitive(heap: &mut Heap, interner: &mut SymbolInterner, args: ValueId, 
     };
     let value_id = heap.alloc(RObject::Real(vec![outcome.value]));
     let counts_id = heap.alloc(RObject::Integer(vec![outcome.fncount, outcome.grcount]));
-    let count_names: Vec<_> = ["function", "gradient"].iter().map(|s| interner.intern_string(s)).collect();
+    let count_names: Vec<_> = ["function", "gradient"]
+        .iter()
+        .map(|s| interner.intern_string(s))
+        .collect();
     let count_names_id = heap.alloc(RObject::String(count_names));
-    let counts_id = copy_with_attrib(heap, interner, counts_id, "names", count_names_id).unwrap_or(counts_id);
+    let counts_id =
+        copy_with_attrib(heap, interner, counts_id, "names", count_names_id).unwrap_or(counts_id);
     let conv_id = heap.alloc(RObject::Integer(vec![outcome.convergence]));
-    let msg_id = heap.alloc(RObject::String(vec![interner.intern_string(&outcome.message)]));
+    let msg_id = heap.alloc(RObject::String(vec![
+        interner.intern_string(&outcome.message),
+    ]));
     named_list(
         heap,
         interner,
@@ -559,7 +635,11 @@ mod tests {
         fn gr_value(&mut self, user_pars: &[f64]) -> Result<Option<Vec<f64>>, Self::Error> {
             let mut g = vec![0.0; self.gradient_len];
             for (i, v) in g.iter_mut().enumerate() {
-                *v = if i == 0 { 2.0 * (user_pars[0] - 2.0) } else { 2.0 * (user_pars[1] + 1.0) };
+                *v = if i == 0 {
+                    2.0 * (user_pars[0] - 2.0)
+                } else {
+                    2.0 * (user_pars[1] + 1.0)
+                };
             }
             Ok(Some(g))
         }
@@ -581,7 +661,12 @@ mod tests {
 
     #[test]
     fn bounded_quadratic_hits_the_boundary() {
-        let mut cb = Quadratic { calls: 0, gradient_len: 2, fail_at: None, nonfinite: false };
+        let mut cb = Quadratic {
+            calls: 0,
+            gradient_len: 2,
+            fail_at: None,
+            nonfinite: false,
+        };
         let outcome = lbfgsb_fit(&mut cb, &[0.5, 0.0], &control(), 1 << 20).expect("fit");
         assert_eq!(outcome.convergence, 0);
         assert!((outcome.par[0] - 1.0).abs() < 1e-6);
@@ -592,17 +677,30 @@ mod tests {
 
     #[test]
     fn malformed_gradient_refuses_without_panic() {
-        let mut cb = Quadratic { calls: 0, gradient_len: 3, fail_at: None, nonfinite: false };
+        let mut cb = Quadratic {
+            calls: 0,
+            gradient_len: 3,
+            fail_at: None,
+            nonfinite: false,
+        };
         let err = lbfgsb_fit(&mut cb, &[0.5, 0.0], &control(), 1 << 20).unwrap_err();
         match err {
-            LbfgsbError::Config(msg) => assert!(msg.contains("gradient in optim evaluated to length 3 not 2"), "{msg}"),
+            LbfgsbError::Config(msg) => assert!(
+                msg.contains("gradient in optim evaluated to length 3 not 2"),
+                "{msg}"
+            ),
             other => panic!("expected config error, got {other:?}"),
         }
     }
 
     #[test]
     fn nonfinite_objective_refuses_immediately() {
-        let mut cb = Quadratic { calls: 0, gradient_len: 2, fail_at: None, nonfinite: true };
+        let mut cb = Quadratic {
+            calls: 0,
+            gradient_len: 2,
+            fail_at: None,
+            nonfinite: true,
+        };
         let err = lbfgsb_fit(&mut cb, &[0.5, 0.0], &control(), 1 << 20).unwrap_err();
         match err {
             LbfgsbError::Config(msg) => assert_eq!(msg, "L-BFGS-B needs finite values of 'fn'"),
@@ -612,29 +710,51 @@ mod tests {
 
     #[test]
     fn callback_error_stops_before_further_evaluations() {
-        let mut cb = Quadratic { calls: 0, gradient_len: 2, fail_at: Some(2), nonfinite: false };
+        let mut cb = Quadratic {
+            calls: 0,
+            gradient_len: 2,
+            fail_at: Some(2),
+            nonfinite: false,
+        };
         let err = lbfgsb_fit(&mut cb, &[0.5, 0.0], &control(), 1 << 20).unwrap_err();
         match err {
             LbfgsbError::Callback(msg) => assert_eq!(msg, "user stop"),
             other => panic!("expected callback error, got {other:?}"),
         }
-        assert!(cb.calls <= 3, "evaluations continued after the callback error: {}", cb.calls);
+        assert!(
+            cb.calls <= 3,
+            "evaluations continued after the callback error: {}",
+            cb.calls
+        );
     }
 
     #[test]
     fn small_memory_budget_refuses_before_allocating() {
-        let mut cb = Quadratic { calls: 0, gradient_len: 2, fail_at: None, nonfinite: false };
+        let mut cb = Quadratic {
+            calls: 0,
+            gradient_len: 2,
+            fail_at: None,
+            nonfinite: false,
+        };
         let err = lbfgsb_fit(&mut cb, &[0.5, 0.0], &control(), 8).unwrap_err();
         match err {
             LbfgsbError::Config(msg) => assert_eq!(msg, "dimensions too large in optim"),
             other => panic!("expected config error, got {other:?}"),
         }
-        assert_eq!(cb.calls, 0, "the objective ran despite the refused admission");
+        assert_eq!(
+            cb.calls, 0,
+            "the objective ran despite the refused admission"
+        );
     }
 
     #[test]
     fn invalid_controls_refuse() {
-        let mut cb = Quadratic { calls: 0, gradient_len: 2, fail_at: None, nonfinite: false };
+        let mut cb = Quadratic {
+            calls: 0,
+            gradient_len: 2,
+            fail_at: None,
+            nonfinite: false,
+        };
         let mut bad = control();
         bad.fnscale = 0.0;
         assert!(matches!(

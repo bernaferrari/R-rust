@@ -251,7 +251,16 @@ pub fn supsmu(x: &[f64], y: &[f64], w: &[f64], iper: i32, span: f64, alpha: f64)
         }
         // Smooth the CV residuals with the midrange span, negative iper
         // suppressing their own cross-validation exactly as the Fortran.
-        smooth(x, &sc.iter().map(|r| r[6]).collect::<Vec<_>>(), w, SPANS[1], -jper, vsmlsq, &mut scratch, &mut vec![0.0; n]);
+        smooth(
+            x,
+            &sc.iter().map(|r| r[6]).collect::<Vec<_>>(),
+            w,
+            SPANS[1],
+            -jper,
+            vsmlsq,
+            &mut scratch,
+            &mut vec![0.0; n],
+        );
         for r in 0..n {
             sc[r][2 * i + 1] = scratch[r];
         }
@@ -272,7 +281,16 @@ pub fn supsmu(x: &[f64], y: &[f64], w: &[f64], iper: i32, span: f64, alpha: f64)
     // Smooth the span sequence, clamp into range, interpolate the fitted
     // values between the adjacent span smooths exactly as the Fortran.
     let spans_col: Vec<f64> = sc.iter().map(|r| r[6]).collect();
-    smooth(x, &spans_col, w, SPANS[1], -jper, vsmlsq, &mut scratch, &mut vec![0.0; n]);
+    smooth(
+        x,
+        &spans_col,
+        w,
+        SPANS[1],
+        -jper,
+        vsmlsq,
+        &mut scratch,
+        &mut vec![0.0; n],
+    );
     let mut interp_input = vec![0.0; n];
     for r in 0..n {
         let s2 = scratch[r].clamp(SPANS[0], SPANS[2]);
@@ -287,6 +305,15 @@ pub fn supsmu(x: &[f64], y: &[f64], w: &[f64], iper: i32, span: f64, alpha: f64)
         interp_input[r] = val;
     }
     let mut acvr = vec![0.0; n];
-    smooth(x, &interp_input, w, SPANS[0], -jper, vsmlsq, &mut smo, &mut acvr);
+    smooth(
+        x,
+        &interp_input,
+        w,
+        SPANS[0],
+        -jper,
+        vsmlsq,
+        &mut smo,
+        &mut acvr,
+    );
     smo
 }

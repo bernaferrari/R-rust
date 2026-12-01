@@ -56,7 +56,9 @@ fn file_device_survives_host_render_at_own_geometry() {
         .eval(format!("png('{}'); plot(1:3)", r_string(&file)))
         .expect("open png device");
 
-    let plot = session.render("plot(4:6)".to_string(), 320, 240).expect("render");
+    let plot = session
+        .render("plot(4:6)".to_string(), 320, 240)
+        .expect("render");
 
     assert_eq!(png_dimensions(&plot.png_bytes), (320, 240));
     session.eval("dev.off()".to_string()).expect("dev.off");

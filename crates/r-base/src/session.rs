@@ -8,12 +8,12 @@
 //! exactly as the REPL end-of-task discipline pins.
 
 use r_core::env;
-use r_core::eval::{eval, EvalError, RSignal};
+use r_core::eval::{EvalError, RSignal, eval};
 use r_core::heap::Heap;
 use r_core::id::ValueId;
 use r_core::intern::SymbolInterner;
 use r_core::object::{BuiltinId, RObject};
-use r_core::parser::{parse_native_expressions, ParseError};
+use r_core::parser::{ParseError, parse_native_expressions};
 
 /// A script evaluation failure — parse errors surface upstream-rendered,
 /// evaluation errors as the evaluator's structured conditions.
@@ -80,11 +80,7 @@ impl Session {
     /// then decide whether the expression answered over budget. The
     /// flags clear here so one transgression poisons exactly one
     /// expression, never the session.
-    fn boundary_maintenance(
-        &mut self,
-        value: ValueId,
-        pending: &[ValueId],
-    ) -> Result<(), String> {
+    fn boundary_maintenance(&mut self, value: ValueId, pending: &[ValueId]) -> Result<(), String> {
         // An error that reached the top level leaves no raising call
         // behind — the channel belongs to the error in flight only.
         self.heap.error_call = r_core::id::ValueId::NIL;
@@ -131,7 +127,9 @@ impl Session {
                 extra: &extra,
             };
             let outcome = r_core::gc::collect(&mut self.heap, &roots);
-            self.heap.pending_finalizers.extend(outcome.pending_finalizers);
+            self.heap
+                .pending_finalizers
+                .extend(outcome.pending_finalizers);
         }
         if memory_tripped {
             return Err("memory limit exceeded".to_string());
@@ -239,7 +237,9 @@ impl Session {
     fn drain_finalizers_into_output(&mut self) {
         let drain = self.drain_pending_finalizers();
         for error in drain.errors {
-            self.heap.output.push_str(&format!("Error in finalizer: {error}\n"));
+            self.heap
+                .output
+                .push_str(&format!("Error in finalizer: {error}\n"));
         }
         if let Some(warnings) = drain.warnings {
             self.heap.output.push_str(&warnings);
@@ -302,7 +302,9 @@ impl Session {
             };
             if let Err(text) = self.boundary_maintenance(value, expressions) {
                 self.drain_finalizers_into_output();
-                return Err(SessionError::Eval(RSignal::from(EvalError::Condition(text))));
+                return Err(SessionError::Eval(RSignal::from(EvalError::Condition(
+                    text,
+                ))));
             }
             // Primitive writes (cat/print/writeLines) and auto-printed
             // values interleave in evaluation order exactly as GNU's
@@ -333,7 +335,10 @@ impl Session {
                 if pending.len() == 1 {
                     self.heap.output.push_str("Warning message:\n");
                     match &pending[0].1 {
-                        Some(call) => self.heap.output.push_str(&format!("In {} : {}", call, pending[0].0)),
+                        Some(call) => self
+                            .heap
+                            .output
+                            .push_str(&format!("In {} : {}", call, pending[0].0)),
                         None => self.heap.output.push_str(&pending[0].0),
                     }
                     self.heap.emit("\n");
@@ -341,7 +346,12 @@ impl Session {
                     self.heap.output.push_str("Warning messages:\n");
                     for (i, (text, call)) in pending.iter().enumerate() {
                         match call {
-                            Some(c) => self.heap.output.push_str(&format!("{}: In {} : {}\n", i + 1, c, text)),
+                            Some(c) => self.heap.output.push_str(&format!(
+                                "{}: In {} : {}\n",
+                                i + 1,
+                                c,
+                                text
+                            )),
                             None => self.heap.output.push_str(&format!("{}: {}\n", i + 1, text)),
                         }
                     }
@@ -384,7 +394,9 @@ impl Session {
             };
             if let Err(text) = self.boundary_maintenance(last, &expressions) {
                 self.drain_finalizers_into_output();
-                return Err(SessionError::Eval(RSignal::from(EvalError::Condition(text))));
+                return Err(SessionError::Eval(RSignal::from(EvalError::Condition(
+                    text,
+                ))));
             }
             self.drain_finalizers_into_output();
         }
@@ -400,7 +412,8 @@ impl Session {
         self.heap.output_bytes_emitted = 0;
         self.heap.output_capture_truncated = false;
         let mut full = FullEval::default();
-        let expressions = match parse_native_expressions(source, &mut self.heap, &mut self.interner) {
+        let expressions = match parse_native_expressions(source, &mut self.heap, &mut self.interner)
+        {
             Ok(expressions) => expressions,
             Err(error) => {
                 let text = format!("{error}");
@@ -593,7 +606,9 @@ pub fn bootstrap_env(heap: &mut Heap, interner: &mut SymbolInterner) -> ValueId 
     let na_int = heap.alloc(RObject::Integer(vec![r_core::object::NA_INTEGER]));
     let sym = interner.intern_symbol("NA_integer_");
     env::define(heap, base, sym, na_int).expect("NA_integer_");
-    let na_real = heap.alloc(RObject::Real(vec![f64::from_bits(r_core::object::NA_REAL_BITS)]));
+    let na_real = heap.alloc(RObject::Real(vec![f64::from_bits(
+        r_core::object::NA_REAL_BITS,
+    )]));
     let sym = interner.intern_symbol("NA_real_");
     env::define(heap, base, sym, na_real).expect("NA_real_");
     let pi_val = heap.alloc(RObject::Real(vec![std::f64::consts::PI]));
@@ -636,7 +651,11 @@ pub fn bootstrap_env(heap: &mut Heap, interner: &mut SymbolInterner) -> ValueId 
             let id = heap.alloc(value);
             seeded.push((key.to_string(), id));
         }
-        for (key, text) in [("prompt", "> "), ("continue", "+ "), ("na.action", "na.omit")] {
+        for (key, text) in [
+            ("prompt", "> "),
+            ("continue", "+ "),
+            ("na.action", "na.omit"),
+        ] {
             let id = heap.alloc(RObject::String(vec![interner.intern_string(text)]));
             seeded.push((key.to_string(), id));
         }
@@ -682,9 +701,9 @@ pub fn bootstrap_env(heap: &mut Heap, interner: &mut SymbolInterner) -> ValueId 
         env::define(heap, base, vsym, version_list).expect("version");
         let rsym = interner.intern_symbol("R.version");
         env::define(heap, base, rsym, version_list).expect("R.version");
-        let version_string = heap.alloc(RObject::String(vec![interner.intern_string(
-            "R version 4.4.0 (rport)",
-        )]));
+        let version_string = heap.alloc(RObject::String(vec![
+            interner.intern_string("R version 4.4.0 (rport)"),
+        ]));
         let vssym = interner.intern_symbol("R.version.string");
         env::define(heap, base, vssym, version_string).expect("R.version.string");
     }
@@ -733,7 +752,16 @@ pub fn bootstrap_env(heap: &mut Heap, interner: &mut SymbolInterner) -> ValueId 
     for package in ["stats4", "tools"] {
         heap.package_registry.remove(package);
     }
-    let canonical = ["compiler", "graphics", "utils", "grDevices", "stats", "datasets", "methods", "base"];
+    let canonical = [
+        "compiler",
+        "graphics",
+        "utils",
+        "grDevices",
+        "stats",
+        "datasets",
+        "methods",
+        "base",
+    ];
     let mut order: Vec<String> = canonical
         .iter()
         .filter(|name| heap.package_registry.contains_key(**name))
@@ -755,7 +783,9 @@ pub fn bootstrap_env(heap: &mut Heap, interner: &mut SymbolInterner) -> ValueId 
 /// the same implementation objects; copying values, not environments,
 /// preserves exactly that observable identity lattice.
 fn sync_base_namespace_to_baseenv(heap: &mut Heap) {
-    let Some(base_namespace) = heap.base_namespace_id else { return };
+    let Some(base_namespace) = heap.base_namespace_id else {
+        return;
+    };
     let Some(base) = heap.base_env_id else { return };
     for sym in env::frame_symbols(heap, base_namespace) {
         if let Some(binding) = env::lookup_in_frame(heap, base_namespace, sym) {
@@ -791,8 +821,12 @@ bindingIsLocked <- function(sym, env) .Internal(bindingIsLocked(sym, env))
 makeActiveBinding <- function(sym, fun, env) .Internal(makeActiveBinding(sym, fun, env))
 bindingIsActive <- function(sym, env) .Internal(bindingIsActive(sym, env))
 ";
-    let Some(base) = heap.base_namespace_id.or(heap.base_env_id) else { return };
-    let Ok(expressions) = parse_native_expressions(WRAPPERS, heap, interner) else { return };
+    let Some(base) = heap.base_namespace_id.or(heap.base_env_id) else {
+        return;
+    };
+    let Ok(expressions) = parse_native_expressions(WRAPPERS, heap, interner) else {
+        return;
+    };
     for expr in &expressions {
         let _ = eval(heap, interner, *expr, base);
     }
@@ -814,7 +848,11 @@ bindingIsActive <- function(sym, env) .Internal(bindingIsActive(sym, env))
 
 /// Resolve a registered package's namespace frame exactly as the
 /// namespace registry arranges — absent packages answer nothing.
-fn find_namespace_frame(heap: &mut Heap, _interner: &mut SymbolInterner, name: &str) -> Option<ValueId> {
+fn find_namespace_frame(
+    heap: &mut Heap,
+    _interner: &mut SymbolInterner,
+    name: &str,
+) -> Option<ValueId> {
     heap.package_registry.get(name).copied()
 }
 
@@ -844,7 +882,9 @@ fn populate_rlevel_namespaces(heap: &mut Heap, interner: &mut SymbolInterner) {
             match heap.package_registry.get(package).copied() {
                 some @ Some(_) => some,
                 None => {
-                    let Some(base) = heap.base_env_id else { continue };
+                    let Some(base) = heap.base_env_id else {
+                        continue;
+                    };
                     let namespace = r_core::env::new_environment(heap, base);
                     heap.register_loaded_namespace(package, namespace);
                     Some(namespace)
@@ -928,8 +968,20 @@ fn name_environment(heap: &mut Heap, interner: &mut SymbolInterner, target: Valu
 /// enclosure slots in attachment order — the pure world's namespaces are
 /// the attached environments directly, since implementations live in
 /// base and attachment is a name-resolution shell either way.
-fn attach_default_packages(heap: &mut Heap, interner: &mut SymbolInterner, base: ValueId, user: ValueId) {
-    let order = ["stats", "graphics", "grDevices", "utils", "datasets", "methods"];
+fn attach_default_packages(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    base: ValueId,
+    user: ValueId,
+) {
+    let order = [
+        "stats",
+        "graphics",
+        "grDevices",
+        "utils",
+        "datasets",
+        "methods",
+    ];
     let autoloads = env::new_environment(heap, base);
     name_environment(heap, interner, autoloads, "Autoloads");
     // Link base-ward: each package's enclosure is the next environment
@@ -958,22 +1010,25 @@ fn attach_default_packages(heap: &mut Heap, interner: &mut SymbolInterner, base:
         head = env;
     }
     if let Some(first) = chain_envs.first()
-        && let Some(RObject::Environment { enclos, .. }) = heap.object_mut(user) {
-            *enclos = *first;
-        }
+        && let Some(RObject::Environment { enclos, .. }) = heap.object_mut(user)
+    {
+        *enclos = *first;
+    }
 }
 
 /// `.Options` — GNU's object form of the live options store, rebound in
 /// baseenv after every mutation exactly as do_options arranges.
 pub fn sync_dot_options(heap: &mut Heap, interner: &mut SymbolInterner) {
     let items: Vec<ValueId> = heap.options.iter().map(|(_, v)| *v).collect();
-    let names: Vec<r_core::intern::InternedStr> = heap.options
+    let names: Vec<r_core::intern::InternedStr> = heap
+        .options
         .iter()
         .map(|(n, _)| interner.intern_string(n))
         .collect();
     let result = heap.alloc(RObject::List(items));
     let names_vec = heap.alloc(RObject::String(names));
-    let named = r_core::prim::copy_with_attrib(heap, interner, result, "names", names_vec).unwrap_or(result);
+    let named = r_core::prim::copy_with_attrib(heap, interner, result, "names", names_vec)
+        .unwrap_or(result);
     if let Some(base) = heap.base_env_id {
         let sym = interner.intern_symbol(".Options");
         let _ = env::define_unlocked_internal(heap, base, sym, named);
@@ -1004,7 +1059,9 @@ stopifnot(identical(as.numeric(g(f(),k=4)),c(10,4,0)),i==1L,identical(as.numeric
 `[.foo` <- function(x,i,...) 7
 stopifnot(f()[stop('unused')] == 7, i==3L)
 "#;
-        session.eval_script(script).expect("supplied forwarding regression");
+        session
+            .eval_script(script)
+            .expect("supplied forwarding regression");
     }
 
     /// GNU's warning-condition newline discipline exactly — mathlib
@@ -1037,7 +1094,9 @@ A <- matrix(c(2,1,1,3,0,1,4,2,1),3)
 e3 <- eigen(A, symmetric=FALSE)
 stopifnot(max(abs(A %*% e3$vectors - e3$vectors %*% diag(e3$values))) < 1e-9)
 "#;
-        session.eval_script(script).expect("warning/unname/cmdscale regression");
+        session
+            .eval_script(script)
+            .expect("warning/unname/cmdscale regression");
     }
 
     #[test]
@@ -1158,7 +1217,9 @@ xy <- xy.coords(list(x=1:2, y=3:4))
 stopifnot(identical(xy$x, c(1,2)), identical(xy$y, c(3,4)))
 stopifnot(identical(strsplit("abc", NULL)[[1]], c("a","b","c")))
 "#;
-        session.eval_script(script).expect("nlm/spline/matcharg regression");
+        session
+            .eval_script(script)
+            .expect("nlm/spline/matcharg regression");
     }
     /// GNU's encoding lattice exactly — per-element CHARSXP marks immutable
     /// once assigned, rawToChar answering unknown even over valid UTF-8,
@@ -1211,7 +1272,9 @@ stopifnot(identical(v, c(TRUE, TRUE)), is.null(names(v)))
 m <- rawToChar(as.raw(c(0x61, 0xc3, 0xa9, 0x62)), multiple = TRUE)
 stopifnot(identical(Encoding(m), c('unknown', 'unknown', 'unknown', 'unknown')))
 "#;
-        session.eval_script(script).expect("encoding marks regression");
+        session
+            .eval_script(script)
+            .expect("encoding marks regression");
     }
 
     /// The GNU serialization stream contract exactly as the format
@@ -1407,25 +1470,39 @@ stopifnot(err == 'RBG1 does not support reference hooks')
 err <- tryCatch(readRDS(tf, refhook = 1), error = function(e) conditionMessage(e))
 stopifnot(err == 'RBG1 does not support reference hooks')
 "#;
-        session.eval_script(script).expect("rbg1 stream contract regression");
+        session
+            .eval_script(script)
+            .expect("rbg1 stream contract regression");
         // The byte-level container contract exactly as GNU emits it —
         // gzip frames head with the 1f 8b magic, bzip2 with the
         // BZh-block magic, xz with the stream magic, the raw frame
         // passing through uncompressed, and every wrapper sniffing back
         // to the identical frame bytes.
         let frame = b"RBG1 frame payload bytes";
-        let gzip = crate::primitives::compress_rds_bytes(frame, crate::primitives::RdsCompression::Gzip)
-            .expect("gzip wrap");
+        let gzip =
+            crate::primitives::compress_rds_bytes(frame, crate::primitives::RdsCompression::Gzip)
+                .expect("gzip wrap");
         assert_eq!(&gzip[..2], &[0x1f, 0x8b]);
-        assert_eq!(crate::primitives::sniff_decompress(&gzip).as_deref(), Some(&frame[..]));
-        let bzip = crate::primitives::compress_rds_bytes(frame, crate::primitives::RdsCompression::Bzip2)
-            .expect("bzip2 wrap");
+        assert_eq!(
+            crate::primitives::sniff_decompress(&gzip).as_deref(),
+            Some(&frame[..])
+        );
+        let bzip =
+            crate::primitives::compress_rds_bytes(frame, crate::primitives::RdsCompression::Bzip2)
+                .expect("bzip2 wrap");
         assert_eq!(&bzip[..4], b"BZh9");
-        assert_eq!(crate::primitives::sniff_decompress(&bzip).as_deref(), Some(&frame[..]));
-        let xz = crate::primitives::compress_rds_bytes(frame, crate::primitives::RdsCompression::Xz)
-            .expect("xz wrap");
+        assert_eq!(
+            crate::primitives::sniff_decompress(&bzip).as_deref(),
+            Some(&frame[..])
+        );
+        let xz =
+            crate::primitives::compress_rds_bytes(frame, crate::primitives::RdsCompression::Xz)
+                .expect("xz wrap");
         assert_eq!(&xz[..6], &[0xfd, b'7', b'z', b'X', b'Z', 0x00]);
-        assert_eq!(crate::primitives::sniff_decompress(&xz).as_deref(), Some(&frame[..]));
+        assert_eq!(
+            crate::primitives::sniff_decompress(&xz).as_deref(),
+            Some(&frame[..])
+        );
         assert!(crate::primitives::sniff_decompress(frame).is_none());
     }
 
@@ -1471,7 +1548,9 @@ stopifnot(identical(r7[[1]], 1), identical(r7[[2]], 2))
 err <- tryCatch(p(bogus = 1), error = function(e) conditionMessage(e))
 stopifnot(startsWith(err, 'unused argument'))
 "#;
-        session.eval_script(script).expect("closure argument matching regression");
+        session
+            .eval_script(script)
+            .expect("closure argument matching regression");
     }
 
     /// GNU's model-selection lattice exactly — step genuinely selects
@@ -1503,7 +1582,9 @@ method <- get('add1.default', tab, inherits=FALSE)
 stopifnot(is.function(method), identical(environment(method), ns))
 stopifnot(!identical(as.environment(2), ns))
 "#;
-        session.eval_script(script).expect("baked namespace lazy/serialization regression");
+        session
+            .eval_script(script)
+            .expect("baked namespace lazy/serialization regression");
     }
 
     #[test]
@@ -1535,7 +1616,9 @@ stopifnot(identical(deparse(formula(bwd2)), 'y ~ x + z'))
 uneval <- update(lm(y ~ x), formula. = . ~ . + z, evaluate = FALSE)
 stopifnot(is.call(uneval))
 "#;
-        session.eval_script(script).expect("model selection regression");
+        session
+            .eval_script(script)
+            .expect("model selection regression");
     }
 
     /// GNU's regression lattice for the selection-batch repairs exactly —
@@ -1614,7 +1697,9 @@ iv1 <- rawToChar(as.raw(c(0xff, 0xfe)))
 iv2 <- rawToChar(as.raw(c(0xff, 0xfd)))
 stopifnot(!identical(iv1, iv2))
 "#;
-        session.eval_script(script).expect("selection batch repairs regression");
+        session
+            .eval_script(script)
+            .expect("selection batch repairs regression");
     }
 
     /// GNU numerical oracle coverage for the genuine optimizer and arima0
@@ -1646,7 +1731,9 @@ q0 <- .Call(stats:::C_getQ0, c(.5), c(.2))
 stopifnot(identical(dim(q0), c(2L, 2L)))
 stopifnot(max(abs(as.vector(q0) - c(1.653333333333333321, .200000000000000011, .200000000000000011, .040000000000000036))) < 1e-15)
 "#;
-        session.eval_script(script).expect("Cdqrls lm oracle regression");
+        session
+            .eval_script(script)
+            .expect("Cdqrls lm oracle regression");
     }
 
     #[test]
@@ -1959,7 +2046,10 @@ stopifnot(identical(err, "caught"))
     /// key, run one collection, and append the outcome exactly as the
     /// loop/statement safepoints do. This is the Rust-level construction
     /// surface used until reg.finalizer itself lands in the primitive table.
-    fn queue_dead_key_finalizer(session: &mut Session, finalizer_name: &str) -> (r_core::ValueId, r_core::ValueId) {
+    fn queue_dead_key_finalizer(
+        session: &mut Session,
+        finalizer_name: &str,
+    ) -> (r_core::ValueId, r_core::ValueId) {
         let sym = session.interner.intern_symbol(finalizer_name);
         let finalizer = r_core::env::lookup(&session.heap, session.global_env, sym)
             .expect("finalizer binding")
@@ -1974,13 +2064,19 @@ stopifnot(identical(err, "caught"))
         });
         let stack = r_core::roots::RootStack::new();
         let table = r_core::roots::RootTable::new();
-        let outcome = r_core::gc::collect(&mut session.heap, &r_core::gc::RootSet {
-            stack: &stack,
-            table: &table,
-            extra: &[],
-        });
+        let outcome = r_core::gc::collect(
+            &mut session.heap,
+            &r_core::gc::RootSet {
+                stack: &stack,
+                table: &table,
+                extra: &[],
+            },
+        );
         assert_eq!(outcome.pending_finalizers, vec![(weakref, finalizer)]);
-        session.heap.pending_finalizers.extend(outcome.pending_finalizers);
+        session
+            .heap
+            .pending_finalizers
+            .extend(outcome.pending_finalizers);
         (weakref, key)
     }
 
@@ -1992,7 +2088,9 @@ stopifnot(identical(err, "caught"))
             .expect("finalizer definition");
         let (_weakref, key) = queue_dead_key_finalizer(&mut session, "fin");
 
-        let output = session.eval_script("cat('statement\\n')").expect("statement");
+        let output = session
+            .eval_script("cat('statement\\n')")
+            .expect("statement");
         assert_eq!(output, "statement\nfin\n");
         let seen_sym = session.interner.intern_symbol("seen");
         let seen = r_core::env::lookup(&session.heap, session.global_env, seen_sym)
@@ -2014,7 +2112,9 @@ stopifnot(identical(err, "caught"))
         queue_dead_key_finalizer(&mut session, "fin_error");
         queue_dead_key_finalizer(&mut session, "fin_ok");
 
-        let output = session.eval_script("cat('statement\\n')").expect("statement");
+        let output = session
+            .eval_script("cat('statement\\n')")
+            .expect("statement");
         assert_eq!(output, "statement\nerrfin\nok\nError in finalizer: boom\n");
     }
 
@@ -2149,7 +2249,6 @@ stopifnot(identical(sprintf("%.17e", ad$y),
             .eval_script(script)
             .expect("stats approx native oracle regression");
     }
-
 
     #[test]
     fn stats_stl_native_oracle_regression() {
@@ -2294,7 +2393,9 @@ stopifnot(identical(class(fm), c("mts", "ts")), identical(dim(fm), c(4L, 3L)))
         let finalizer_output = output.find("fin\n").expect("finalizer output");
         let finalizer_warning = output.find("wfin").expect("finalizer warning");
         assert!(
-            statement < main_warning && main_warning < finalizer_output && finalizer_output < finalizer_warning,
+            statement < main_warning
+                && main_warning < finalizer_output
+                && finalizer_output < finalizer_warning,
             "unexpected ordering: {output:?}"
         );
     }

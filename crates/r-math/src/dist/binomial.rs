@@ -112,7 +112,13 @@ pub fn dbinom_inner(x: f64, n: f64, p: f64, give_log: bool) -> f64 {
 }
 
 /// Explicit-sink form of [`dbinom_inner`].
-pub fn dbinom_inner_with_warnings(x: f64, n: f64, p: f64, give_log: bool, warnings: &mut WarningSink) -> f64 {
+pub fn dbinom_inner_with_warnings(
+    x: f64,
+    n: f64,
+    p: f64,
+    give_log: bool,
+    warnings: &mut WarningSink,
+) -> f64 {
     // IEEE_754
     if isnan(x) || isnan(n) || isnan(p) {
         return x + n + p;
@@ -140,11 +146,20 @@ pub fn dbinom_inner_with_warnings(x: f64, n: f64, p: f64, give_log: bool, warnin
 
 #[must_use]
 pub fn pbinom_inner(x: f64, n: f64, p: f64, lower_tail: bool, log_p: bool) -> f64 {
-    with_stderr_warnings(|warnings| pbinom_inner_with_warnings(x, n, p, lower_tail, log_p, warnings))
+    with_stderr_warnings(|warnings| {
+        pbinom_inner_with_warnings(x, n, p, lower_tail, log_p, warnings)
+    })
 }
 
 /// Explicit-sink form of [`pbinom_inner`].
-pub fn pbinom_inner_with_warnings(x: f64, n: f64, p: f64, lower_tail: bool, log_p: bool, warnings: &mut WarningSink) -> f64 {
+pub fn pbinom_inner_with_warnings(
+    x: f64,
+    n: f64,
+    p: f64,
+    lower_tail: bool,
+    log_p: bool,
+    warnings: &mut WarningSink,
+) -> f64 {
     // IEEE_754
     if isnan(x) || isnan(n) || isnan(p) {
         return x + n + p;
@@ -228,11 +243,20 @@ fn do_search_binom(
 
 #[must_use]
 pub fn qbinom_inner(p: f64, n: f64, pr: f64, lower_tail: bool, log_p: bool) -> f64 {
-    with_stderr_warnings(|warnings| qbinom_inner_with_warnings(p, n, pr, lower_tail, log_p, warnings))
+    with_stderr_warnings(|warnings| {
+        qbinom_inner_with_warnings(p, n, pr, lower_tail, log_p, warnings)
+    })
 }
 
 /// Explicit-sink form of [`qbinom_inner`].
-pub fn qbinom_inner_with_warnings(p: f64, n: f64, pr: f64, lower_tail: bool, log_p: bool, warnings: &mut WarningSink) -> f64 {
+pub fn qbinom_inner_with_warnings(
+    p: f64,
+    n: f64,
+    pr: f64,
+    lower_tail: bool,
+    log_p: bool,
+    warnings: &mut WarningSink,
+) -> f64 {
     // IEEE_754
     if isnan(p) || isnan(n) || isnan(pr) {
         return p + n + pr;
@@ -391,7 +415,12 @@ impl RbinomState {
 }
 
 #[must_use]
-pub fn rbinom_inner(rng: &mut dyn FnMut() -> f64, ms: &mut crate::state::MathState, nin: f64, pp: f64) -> f64 {
+pub fn rbinom_inner(
+    rng: &mut dyn FnMut() -> f64,
+    ms: &mut crate::state::MathState,
+    nin: f64,
+    pp: f64,
+) -> f64 {
     let int_max = i32::MAX as f64;
 
     if !r_finite(nin) {
@@ -424,127 +453,127 @@ pub fn rbinom_inner(rng: &mut dyn FnMut() -> f64, ms: &mut crate::state::MathSta
     let g = r_val * ((n as f64) + 1.0);
 
     let st = &mut ms.binom_state;
-        // Setup, perform only when parameters change
-        if pp != st.psave || n != st.nsave {
-            st.psave = pp;
-            st.nsave = n;
-            if np < 30.0 {
-                st.qn = /* (1-p)^n = q^n, but (1-p) may have underflown to 1 : */
+    // Setup, perform only when parameters change
+    if pp != st.psave || n != st.nsave {
+        st.psave = pp;
+        st.nsave = n;
+        if np < 30.0 {
+            st.qn = /* (1-p)^n = q^n, but (1-p) may have underflown to 1 : */
                     if p > 0.25 {
                         crate::special::mlutils::R_pow_di(q, n)
                     } else {
                         exp((n as f64) * log1p(-p))
                     };
-            } else {
-                let ffm = np + p;
-                st.m = ffm as i32;
-                st.fm = st.m as f64;
-                st.npq = np * q;
-                st.p1 = ((2.195 * sqrt(st.npq) - 4.6 * q) as i32 as f64) + 0.5;
-                st.xm = st.fm + 0.5;
-                st.xl = st.xm - st.p1;
-                st.xr = st.xm + st.p1;
-                st.c = 0.134 + 20.5 / (15.3 + st.fm);
-                let al = (ffm - st.xl) / (ffm - st.xl * p);
-                st.xll = al * (1.0 + 0.5 * al);
-                let al = (st.xr - ffm) / (st.xr * q);
-                st.xlr = al * (1.0 + 0.5 * al);
-                st.p2 = st.p1 * (1.0 + st.c + st.c);
-                st.p3 = st.p2 + st.c / st.xll;
-                st.p4 = st.p3 + st.c / st.xlr;
-            }
         } else {
-            // pp == psave && n == nsave
+            let ffm = np + p;
+            st.m = ffm as i32;
+            st.fm = st.m as f64;
+            st.npq = np * q;
+            st.p1 = ((2.195 * sqrt(st.npq) - 4.6 * q) as i32 as f64) + 0.5;
+            st.xm = st.fm + 0.5;
+            st.xl = st.xm - st.p1;
+            st.xr = st.xm + st.p1;
+            st.c = 0.134 + 20.5 / (15.3 + st.fm);
+            let al = (ffm - st.xl) / (ffm - st.xl * p);
+            st.xll = al * (1.0 + 0.5 * al);
+            let al = (st.xr - ffm) / (st.xr * q);
+            st.xlr = al * (1.0 + 0.5 * al);
+            st.p2 = st.p1 * (1.0 + st.c + st.c);
+            st.p3 = st.p2 + st.c / st.xll;
+            st.p4 = st.p3 + st.c / st.xlr;
         }
+    } else {
+        // pp == psave && n == nsave
+    }
 
-        let use_small = np < 30.0;
+    let use_small = np < 30.0;
 
-        if !use_small {
-            // BTPE algorithm (Kachitvichyanukul & Schmeiser 1988).  The
-            // triangular region accepts directly; parallelogram and tail
-            // candidates fall through to the shared accept/reject test
-            // (rbinom.c:118-182).
-            let ix = 'btpe: loop {
-                let u = rng() * st.p4;
-                let v = rng();
-                let ix: i32;
-                let vt: f64;
+    if !use_small {
+        // BTPE algorithm (Kachitvichyanukul & Schmeiser 1988).  The
+        // triangular region accepts directly; parallelogram and tail
+        // candidates fall through to the shared accept/reject test
+        // (rbinom.c:118-182).
+        let ix = 'btpe: loop {
+            let u = rng() * st.p4;
+            let v = rng();
+            let ix: i32;
+            let vt: f64;
 
-                if u <= st.p1 {
-                    // triangular region: accept without further testing
-                    break 'btpe (st.xm - st.p1 * v + u) as i32;
-                } else if u <= st.p2 {
-                    // parallelogram region
-                    let x = st.xl + (u - st.p1) / st.c;
-                    let v_par = v * st.c + 1.0 - fabs(st.xm - x) / st.p1;
-                    if v_par > 1.0 || v_par <= 0.0 {
-                        continue;
-                    }
-                    ix = x as i32;
-                    vt = v_par;
-                } else if u > st.p3 {
-                    // right tail
-                    ix = (st.xr - log(v) / st.xlr) as i32;
-                    if ix > n {
-                        continue;
-                    }
-                    vt = v * (u - st.p3) * st.xlr;
-                } else {
-                    // left tail
-                    ix = (st.xl + log(v) / st.xll) as i32;
-                    if ix < 0 {
-                        continue;
-                    }
-                    vt = v * (u - st.p2) * st.xll;
+            if u <= st.p1 {
+                // triangular region: accept without further testing
+                break 'btpe (st.xm - st.p1 * v + u) as i32;
+            } else if u <= st.p2 {
+                // parallelogram region
+                let x = st.xl + (u - st.p1) / st.c;
+                let v_par = v * st.c + 1.0 - fabs(st.xm - x) / st.p1;
+                if v_par > 1.0 || v_par <= 0.0 {
+                    continue;
                 }
+                ix = x as i32;
+                vt = v_par;
+            } else if u > st.p3 {
+                // right tail
+                ix = (st.xr - log(v) / st.xlr) as i32;
+                if ix > n {
+                    continue;
+                }
+                vt = v * (u - st.p3) * st.xlr;
+            } else {
+                // left tail
+                ix = (st.xl + log(v) / st.xll) as i32;
+                if ix < 0 {
+                    continue;
+                }
+                vt = v * (u - st.p2) * st.xll;
+            }
 
-                // determine appropriate way to perform accept/reject test
-                // (C compares int k against the double npq/2 - 1)
-                let k = (ix - st.m).abs();
-                if k as f64 <= 20.0 || k as f64 >= st.npq / 2.0 - 1.0 {
-                    // explicit evaluation
-                    let mut f = 1.0;
-                    if st.m < ix {
-                        for i in (st.m + 1)..=ix {
-                            f *= g / (i as f64) - r_val;
-                        }
-                    } else if st.m != ix {
-                        for i in (ix + 1)..=st.m {
-                            f /= g / (i as f64) - r_val;
-                        }
+            // determine appropriate way to perform accept/reject test
+            // (C compares int k against the double npq/2 - 1)
+            let k = (ix - st.m).abs();
+            if k as f64 <= 20.0 || k as f64 >= st.npq / 2.0 - 1.0 {
+                // explicit evaluation
+                let mut f = 1.0;
+                if st.m < ix {
+                    for i in (st.m + 1)..=ix {
+                        f *= g / (i as f64) - r_val;
                     }
-                    if vt <= f {
-                        break 'btpe ix;
+                } else if st.m != ix {
+                    for i in (ix + 1)..=st.m {
+                        f /= g / (i as f64) - r_val;
                     }
+                }
+                if vt <= f {
+                    break 'btpe ix;
+                }
+            } else {
+                // 21 <= k <= npq/2 - 2 : ==> 21 <= npq/2 - 2 <==> npq >= 46
+                // squeezing using upper and lower bounds on log(f(x))
+                let one_6th = if !ms.btpe_buggy {
+                    0.16666666666666666
                 } else {
-                    // 21 <= k <= npq/2 - 2 : ==> 21 <= npq/2 - 2 <==> npq >= 46
-                    // squeezing using upper and lower bounds on log(f(x))
-                    let one_6th = if !ms.btpe_buggy {
-                        0.16666666666666666
-                    } else {
-                        0.1666666666666
-                    };
-                    let amaxp = ((k as f64) / st.npq)
-                        * (((k as f64) * ((k as f64) / 3.0 + 0.625) + one_6th) / st.npq + 0.5);
-                    let ynorm = -((k as f64) * (k as f64)) / (2.0 * st.npq);
-                    let alv = log(vt);
-                    if alv < ynorm - amaxp {
-                        break 'btpe ix;
-                    }
-                    if alv <= ynorm + amaxp {
-                        // stirling's formula to machine accuracy
-                        // for the final acceptance/rejection test
-                        let x1 = (ix + 1) as f64;
-                        let f1 = st.fm + 1.0;
-                        let z = (n + 1 - st.m) as f64;
-                        let w = (n - ix + 1) as f64;
-                        let z2 = z * z;
-                        let x2 = x1 * x1;
-                        let f2 = f1 * f1;
-                        let w2 = w * w;
-                        if !ms.btpe_buggy {
-                            if alv
-                                <= st.xm * log(f1 / x1)
+                    0.1666666666666
+                };
+                let amaxp = ((k as f64) / st.npq)
+                    * (((k as f64) * ((k as f64) / 3.0 + 0.625) + one_6th) / st.npq + 0.5);
+                let ynorm = -((k as f64) * (k as f64)) / (2.0 * st.npq);
+                let alv = log(vt);
+                if alv < ynorm - amaxp {
+                    break 'btpe ix;
+                }
+                if alv <= ynorm + amaxp {
+                    // stirling's formula to machine accuracy
+                    // for the final acceptance/rejection test
+                    let x1 = (ix + 1) as f64;
+                    let f1 = st.fm + 1.0;
+                    let z = (n + 1 - st.m) as f64;
+                    let w = (n - ix + 1) as f64;
+                    let z2 = z * z;
+                    let x2 = x1 * x1;
+                    let f2 = f1 * f1;
+                    let w2 = w * w;
+                    if !ms.btpe_buggy {
+                        if alv
+                            <= st.xm * log(f1 / x1)
                                     + ((n - st.m) as f64 + 0.5) * log(z / w)
                                     + (ix - st.m) as f64 * log(w * p / (x1 * q))
                                     + ((13860.0 - (462.0 - (132.0 - (99.0 - 140.0 / f2) / f2) / f2)
@@ -564,72 +593,67 @@ pub fn rbinom_inner(rng: &mut dyn FnMut() -> f64, ms: &mut crate::state::MathSta
                                                 / w2)
                                             / w)
                                         / 166320.0
-                            {
-                                break 'btpe ix;
-                            }
-                        } else {
-                            // BUGGY_BTPE: PR#19049's pre-fix '+' signs
-                            // retained so old streams can be replayed
-                            if alv
-                                <= st.xm * log(f1 / x1)
-                                    + ((n - st.m) as f64 + 0.5) * log(z / w)
-                                    + (ix - st.m) as f64 * log(w * p / (x1 * q))
-                                    + (13860.0
-                                        - (462.0 - (132.0 - (99.0 - 140.0 / f2) / f2) / f2) / f2)
-                                        / f1
-                                        / 166320.0
-                                    + (13860.0
-                                        - (462.0 - (132.0 - (99.0 - 140.0 / z2) / z2) / z2) / z2)
-                                        / z
-                                        / 166320.0
-                                    + (13860.0
-                                        - (462.0 - (132.0 - (99.0 - 140.0 / x2) / x2) / x2) / x2)
-                                        / x1
-                                        / 166320.0
-                                    + (13860.0
-                                        - (462.0 - (132.0 - (99.0 - 140.0 / w2) / w2) / w2) / w2)
-                                        / w
-                                        / 166320.0
-                            {
-                                break 'btpe ix;
-                            }
+                        {
+                            break 'btpe ix;
+                        }
+                    } else {
+                        // BUGGY_BTPE: PR#19049's pre-fix '+' signs
+                        // retained so old streams can be replayed
+                        if alv
+                            <= st.xm * log(f1 / x1)
+                                + ((n - st.m) as f64 + 0.5) * log(z / w)
+                                + (ix - st.m) as f64 * log(w * p / (x1 * q))
+                                + (13860.0 - (462.0 - (132.0 - (99.0 - 140.0 / f2) / f2) / f2) / f2)
+                                    / f1
+                                    / 166320.0
+                                + (13860.0 - (462.0 - (132.0 - (99.0 - 140.0 / z2) / z2) / z2) / z2)
+                                    / z
+                                    / 166320.0
+                                + (13860.0 - (462.0 - (132.0 - (99.0 - 140.0 / x2) / x2) / x2) / x2)
+                                    / x1
+                                    / 166320.0
+                                + (13860.0 - (462.0 - (132.0 - (99.0 - 140.0 / w2) / w2) / w2) / w2)
+                                    / w
+                                    / 166320.0
+                        {
+                            break 'btpe ix;
                         }
                     }
                 }
-            };
+            }
+        };
 
-            // finis: C applies the p > 0.5 complement flip once, at the
-            // single exit point shared by every BTPE accept path.
-            if st.psave > 0.5 {
-                return (n - ix) as f64;
-            }
-            return ix as f64;
-        }
-
-        // L_np_small: np = n*p < 30 : inverse CDF — the Fortran
-        // restart structure never restarts: both exits return, so the
-        // outer loop collapses to straight-line evaluation exactly as
-        // the numeric semantics require.
-        let mut ix: i32 = 0;
-        let mut f = st.qn;
-        let mut u = rng();
-        loop {
-            if u < f {
-                break;
-            }
-            if ix > 110 {
-                break;
-            }
-            u -= f;
-            ix += 1;
-            f *= g / (ix as f64) - r_val;
-        }
-        let result = ix;
+        // finis: C applies the p > 0.5 complement flip once, at the
+        // single exit point shared by every BTPE accept path.
         if st.psave > 0.5 {
-            return (n - result) as f64;
+            return (n - ix) as f64;
         }
-        result as f64
+        return ix as f64;
+    }
 
+    // L_np_small: np = n*p < 30 : inverse CDF — the Fortran
+    // restart structure never restarts: both exits return, so the
+    // outer loop collapses to straight-line evaluation exactly as
+    // the numeric semantics require.
+    let mut ix: i32 = 0;
+    let mut f = st.qn;
+    let mut u = rng();
+    loop {
+        if u < f {
+            break;
+        }
+        if ix > 110 {
+            break;
+        }
+        u -= f;
+        ix += 1;
+        f *= g / (ix as f64) - r_val;
+    }
+    let result = ix;
+    if st.psave > 0.5 {
+        return (n - result) as f64;
+    }
+    result as f64
 }
 
 // ---- FFI shims ----
@@ -650,14 +674,18 @@ pub fn qbinom(p: f64, n: f64, pr: f64, lower_tail: i32, log_p: i32) -> f64 {
 }
 
 #[must_use]
-pub fn rbinom(rng: &mut dyn FnMut() -> f64, ms: &mut crate::state::MathState, n: f64, p: f64) -> f64 {
+pub fn rbinom(
+    rng: &mut dyn FnMut() -> f64,
+    ms: &mut crate::state::MathState,
+    n: f64,
+    p: f64,
+) -> f64 {
     rbinom_inner(rng, ms, n, p)
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
-
 
     #[test]
     fn rbinom_matches_stock_multicarry_stream() {
@@ -671,13 +699,17 @@ mod tests {
         // Re-verified against trunk (bac5839) rbinom.c compiled standalone
         // with this stream: PR#19049's sign fix and the qn log1p path do
         // not shift any of these sequences.
-                {
+        {
             let mut rng_state = crate::rng::RngState(1234, 5678);
-            let got: Vec<i32> = (0..10).map(|_| rbinom_inner(&mut || rng_state.unif(), &mut ms_state, 200.0, 0.4) as i32).collect();
+            let got: Vec<i32> = (0..10)
+                .map(|_| rbinom_inner(&mut || rng_state.unif(), &mut ms_state, 200.0, 0.4) as i32)
+                .collect();
             assert_eq!(got, [72, 87, 77, 77, 85, 85, 81, 87, 73, 93]);
 
             let mut rng_state = crate::rng::RngState(1234, 5678);
-            let got: Vec<i32> = (0..12).map(|_| rbinom_inner(&mut || rng_state.unif(), &mut ms_state, 2000.0, 0.5) as i32).collect();
+            let got: Vec<i32> = (0..12)
+                .map(|_| rbinom_inner(&mut || rng_state.unif(), &mut ms_state, 2000.0, 0.5) as i32)
+                .collect();
             assert_eq!(
                 got,
                 [
@@ -686,30 +718,42 @@ mod tests {
             );
 
             let mut rng_state = crate::rng::RngState(1234, 5678);
-            let got: Vec<i32> = (0..8).map(|_| rbinom_inner(&mut || rng_state.unif(), &mut ms_state, 40.0, 0.3) as i32).collect();
+            let got: Vec<i32> = (0..8)
+                .map(|_| rbinom_inner(&mut || rng_state.unif(), &mut ms_state, 40.0, 0.3) as i32)
+                .collect();
             assert_eq!(got, [8, 15, 11, 9, 21, 8, 11, 19]);
 
             let mut rng_state = crate::rng::RngState(1234, 5678);
-            let got: Vec<i32> = (0..10).map(|_| rbinom_inner(&mut || rng_state.unif(), &mut ms_state, 200.0, 0.9) as i32).collect();
+            let got: Vec<i32> = (0..10)
+                .map(|_| rbinom_inner(&mut || rng_state.unif(), &mut ms_state, 200.0, 0.9) as i32)
+                .collect();
             assert_eq!(got, [185, 176, 182, 184, 166, 186, 181, 169, 182, 172]);
 
             let mut rng_state = crate::rng::RngState(99, 424_242);
-            let got: Vec<i32> = (0..10).map(|_| rbinom_inner(&mut || rng_state.unif(), &mut ms_state, 300.0, 0.25) as i32).collect();
+            let got: Vec<i32> = (0..10)
+                .map(|_| rbinom_inner(&mut || rng_state.unif(), &mut ms_state, 300.0, 0.25) as i32)
+                .collect();
             assert_eq!(got, [86, 72, 90, 75, 93, 78, 79, 85, 93, 78]);
 
             let mut rng_state = crate::rng::RngState(777, 333);
-            let got: Vec<i32> = (0..15).map(|_| rbinom_inner(&mut || rng_state.unif(), &mut ms_state, 500.0, 0.06) as i32).collect();
+            let got: Vec<i32> = (0..15)
+                .map(|_| rbinom_inner(&mut || rng_state.unif(), &mut ms_state, 500.0, 0.06) as i32)
+                .collect();
             assert_eq!(
                 got,
                 [30, 30, 27, 28, 31, 33, 27, 26, 25, 24, 31, 32, 20, 39, 30]
             );
 
             let mut rng_state = crate::rng::RngState(1234, 5678);
-            let got: Vec<i32> = (0..10).map(|_| rbinom_inner(&mut || rng_state.unif(), &mut ms_state, 100.0, 0.31) as i32).collect();
+            let got: Vec<i32> = (0..10)
+                .map(|_| rbinom_inner(&mut || rng_state.unif(), &mut ms_state, 100.0, 0.31) as i32)
+                .collect();
             assert_eq!(got, [27, 25, 35, 25, 33, 38, 27, 32, 29, 30]);
 
             let mut rng_state = crate::rng::RngState(5, 5);
-            let got: Vec<i32> = (0..6).map(|_| rbinom_inner(&mut || rng_state.unif(), &mut ms_state, 500.0, 0.9) as i32).collect();
+            let got: Vec<i32> = (0..6)
+                .map(|_| rbinom_inner(&mut || rng_state.unif(), &mut ms_state, 500.0, 0.9) as i32)
+                .collect();
             assert_eq!(got, [440, 448, 452, 451, 450, 456]);
         }
     }
@@ -731,6 +775,8 @@ mod tests {
         let _ = rbinom_inner(&mut || rng_state.unif(), &mut ms_state, 100.0, 0.1);
         assert!((ms_state.binom_state.qn - exp(100.0 * log1p(-0.1))).abs() < 1e-15);
         let _ = rbinom_inner(&mut || rng_state.unif(), &mut ms_state, 40.0, 0.3);
-        assert!((ms_state.binom_state.qn - crate::special::mlutils::R_pow_di(0.7, 40)).abs() < 1e-15);
+        assert!(
+            (ms_state.binom_state.qn - crate::special::mlutils::R_pow_di(0.7, 40)).abs() < 1e-15
+        );
     }
 }

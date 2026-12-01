@@ -72,10 +72,7 @@ impl RootFrame {
     /// prevent.
     pub fn protect(&self, id: ValueId) -> ValueId {
         let mut frames = self.stack.frames.borrow_mut();
-        assert!(
-            frames.len() >= self.depth,
-            "frame guard outlives its frame"
-        );
+        assert!(frames.len() >= self.depth, "frame guard outlives its frame");
         frames[self.depth - 1].push(id);
         id
     }
@@ -129,8 +126,14 @@ pub struct RootTable {
 
 #[derive(Debug)]
 enum RootEntry {
-    Occupied { generation: u32, id: ValueId },
-    Free { generation: u32, next_free: Option<u32> },
+    Occupied {
+        generation: u32,
+        id: ValueId,
+    },
+    Free {
+        generation: u32,
+        next_free: Option<u32>,
+    },
 }
 
 impl RootTable {
@@ -183,7 +186,10 @@ impl RootTable {
             return false;
         };
         match entry {
-            RootEntry::Occupied { generation, id: slot } if *generation == token.generation => {
+            RootEntry::Occupied {
+                generation,
+                id: slot,
+            } if *generation == token.generation => {
                 *slot = id;
                 true
             }
@@ -197,7 +203,9 @@ impl RootTable {
             return;
         };
         let generation = match entry {
-            RootEntry::Occupied { generation, .. } if *generation == token.generation => *generation,
+            RootEntry::Occupied { generation, .. } if *generation == token.generation => {
+                *generation
+            }
             _ => return,
         };
         *entry = RootEntry::Free {
@@ -283,7 +291,6 @@ mod tests {
         // Dropping the outer first violates LIFO and must panic.
         drop(outer);
     }
-
 
     #[test]
     fn table_tokens_validate_and_invalidate() {

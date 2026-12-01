@@ -6,7 +6,7 @@
 // Some modifications for IEEE 754 compliance.
 
 use crate::constants::*;
-use crate::error::{ml_warn_return_nan, with_stderr_warnings, WarningSink};
+use crate::error::{WarningSink, ml_warn_return_nan, with_stderr_warnings};
 use crate::special::gamma::gammafn_with_warnings;
 use crate::special::lbeta::lbeta_with_warnings;
 use libm::exp;

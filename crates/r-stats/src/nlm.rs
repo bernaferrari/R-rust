@@ -13,15 +13,25 @@ pub trait Objective {
 }
 
 #[inline(always)]
-fn sqrt(x: f64) -> f64 { x.sqrt() }
+fn sqrt(x: f64) -> f64 {
+    x.sqrt()
+}
 #[inline(always)]
-fn fabs(x: f64) -> f64 { x.abs() }
+fn fabs(x: f64) -> f64 {
+    x.abs()
+}
 #[inline(always)]
-fn pow(x: f64, y: f64) -> f64 { x.powf(y) }
+fn pow(x: f64, y: f64) -> f64 {
+    x.powf(y)
+}
 #[inline(always)]
-fn fmax2(a: f64, b: f64) -> f64 { a.max(b) }
+fn fmax2(a: f64, b: f64) -> f64 {
+    a.max(b)
+}
 #[inline(always)]
-fn fmin2(a: f64, b: f64) -> f64 { a.min(b) }
+fn fmin2(a: f64, b: f64) -> f64 {
+    a.min(b)
+}
 
 #[inline(always)]
 fn ddot(n: usize, dx: &[f64], dy: &[f64]) -> f64 {
@@ -203,8 +213,12 @@ fn chlhsn(nr: usize, n: usize, a: &mut [f64], epsm: f64, sx: &[f64], udiag: &mut
     let mut diagmn = a[0];
     for i in 1..n {
         let tmp = a[i + i * nr];
-        if diagmn > tmp { diagmn = tmp; }
-        if diagmx < tmp { diagmx = tmp; }
+        if diagmn > tmp {
+            diagmn = tmp;
+        }
+        if diagmx < tmp {
+            diagmx = tmp;
+        }
     }
     let posmax = fmax2(diagmx, 0.0);
     if diagmn <= posmax * tol {
@@ -214,7 +228,9 @@ fn chlhsn(nr: usize, n: usize, a: &mut [f64], epsm: f64, sx: &[f64], udiag: &mut
             for i in 1..n {
                 for j in 0..i {
                     let tmp = fabs(a[i + j * nr]);
-                    if offmax < tmp { offmax = tmp; }
+                    if offmax < tmp {
+                        offmax = tmp;
+                    }
                 }
             }
             if offmax == 0.0 {
@@ -254,9 +270,13 @@ fn chlhsn(nr: usize, n: usize, a: &mut [f64], epsm: f64, sx: &[f64], udiag: &mut
                 offrow += fabs(a[j + i * nr]);
             }
             let tmp = a[i + i * nr] - offrow;
-            if evmin > tmp { evmin = tmp; }
+            if evmin > tmp {
+                evmin = tmp;
+            }
             let tmp = a[i + i * nr] + offrow;
-            if evmax < tmp { evmax = tmp; }
+            if evmax < tmp {
+                evmax = tmp;
+            }
         }
         let sdd = tol * (evmax - evmin) - evmin;
         let amu = fmin2(sdd, addmax);
@@ -533,11 +553,7 @@ fn opt_stop(
         0
     } else {
         *icscmx += 1;
-        if *icscmx < 5 {
-            0
-        } else {
-            5
-        }
+        if *icscmx < 5 { 0 } else { 5 }
     }
 }
 
@@ -558,9 +574,15 @@ fn optchk(
     stepmx: &mut f64,
     msg: &mut i32,
 ) {
-    if *iagflg != 1 { *iagflg = 0; }
-    if *iahflg != 1 { *iahflg = 0; }
-    if *iexp != 0 { *iexp = 1; }
+    if *iagflg != 1 {
+        *iagflg = 0;
+    }
+    if *iahflg != 1 {
+        *iahflg = 0;
+    }
+    if *iexp != 0 {
+        *iexp = 1;
+    }
     if *msg / 2 % 2 == 1 && *iagflg == 0 {
         *msg = -6;
         return;
@@ -900,13 +922,31 @@ pub fn nlm_fit<O: Objective>(
     let mut icscmx = 0;
 
     optchk(
-        n, x, &mut typsiz, &mut sx, &mut fscale, gradtl, &mut itnlim, &mut ndigit,
-        epsm, &mut dlt, &mut iexp, &mut iagflg, &mut iahflg, &mut stepmx, &mut msg,
+        n,
+        x,
+        &mut typsiz,
+        &mut sx,
+        &mut fscale,
+        gradtl,
+        &mut itnlim,
+        &mut ndigit,
+        epsm,
+        &mut dlt,
+        &mut iexp,
+        &mut iagflg,
+        &mut iahflg,
+        &mut stepmx,
+        &mut msg,
     );
     if msg < 0 {
         return Ok(NlmOutcome {
-            minimum: 0.0, estimate: x.to_vec(), gradient: vec![0.0; n],
-            hessian: None, code: 0, iterations: 0, msg,
+            minimum: 0.0,
+            estimate: x.to_vec(),
+            gradient: vec![0.0; n],
+            hessian: None,
+            code: 0,
+            iterations: 0,
+            msg,
         });
     }
 
@@ -922,11 +962,18 @@ pub fn nlm_fit<O: Objective>(
     } else {
         obj.gradient(x, &mut g)?;
         if msg / 2 % 2 == 0 {
-            grdchk(n, x, obj, f, &g, &typsiz, &sx, fscale, rnf, analtl, &mut wrk1, &mut msg)?;
+            grdchk(
+                n, x, obj, f, &g, &typsiz, &sx, fscale, rnf, analtl, &mut wrk1, &mut msg,
+            )?;
             if msg < 0 {
                 return Ok(NlmOutcome {
-                    minimum: 0.0, estimate: x.to_vec(), gradient: vec![0.0; n],
-                    hessian: None, code: 0, iterations: 0, msg,
+                    minimum: 0.0,
+                    estimate: x.to_vec(),
+                    gradient: vec![0.0; n],
+                    hessian: None,
+                    code: 0,
+                    iterations: 0,
+                    msg,
                 });
             }
         }
@@ -934,7 +981,20 @@ pub fn nlm_fit<O: Objective>(
 
     let iretcd = -1;
     itrmcd = opt_stop(
-        n, x, f, &g, &wrk1, itncnt, &mut icscmx, gradtl, steptl, &sx, fscale, itnlim, iretcd, false,
+        n,
+        x,
+        f,
+        &g,
+        &wrk1,
+        itncnt,
+        &mut icscmx,
+        gradtl,
+        steptl,
+        &sx,
+        fscale,
+        itnlim,
+        iretcd,
+        false,
     );
     if itrmcd == 0 {
         // evaluate Hessian at x exactly as the initial arrangement arranges
@@ -951,13 +1011,18 @@ pub fn nlm_fit<O: Objective>(
             obj.hessian(x, &mut a)?;
         } else {
             heschk(
-                nr, n, x, obj, f, &mut g, &mut a, &typsiz, &sx, rnf, analtl, iagflg,
-                &mut udiag, &mut wrk1, &mut wrk2, &mut msg,
+                nr, n, x, obj, f, &mut g, &mut a, &typsiz, &sx, rnf, analtl, iagflg, &mut udiag,
+                &mut wrk1, &mut wrk2, &mut msg,
             )?;
             if msg < 0 {
                 return Ok(NlmOutcome {
-                    minimum: 0.0, estimate: x.to_vec(), gradient: vec![0.0; n],
-                    hessian: None, code: 0, iterations: 0, msg,
+                    minimum: 0.0,
+                    estimate: x.to_vec(),
+                    gradient: vec![0.0; n],
+                    hessian: None,
+                    code: 0,
+                    iterations: 0,
+                    msg,
                 });
             }
         }
@@ -981,8 +1046,19 @@ pub fn nlm_fit<O: Objective>(
                 // path arranges — lnsrch answers iretcd on every entry.
                 step_iretcd = 0;
                 lnsrch(
-                    n, x, f, &g, &mut p, &mut xpls, &mut fpls, obj, &mut mxtake, &mut step_iretcd,
-                    stepmx, steptl, &sx,
+                    n,
+                    x,
+                    f,
+                    &g,
+                    &mut p,
+                    &mut xpls,
+                    &mut fpls,
+                    obj,
+                    &mut mxtake,
+                    &mut step_iretcd,
+                    stepmx,
+                    steptl,
+                    &sx,
                 )?;
                 if step_iretcd == 1 && iagflg == 0 {
                     iagflg = -1;
@@ -1010,8 +1086,20 @@ pub fn nlm_fit<O: Objective>(
             }
 
             itrmcd = opt_stop(
-                n, &xpls, fpls, &gpls, x, itncnt, &mut icscmx, gradtl, steptl, &sx, fscale,
-                itnlim, step_iretcd, mxtake,
+                n,
+                &xpls,
+                fpls,
+                &gpls,
+                x,
+                itncnt,
+                &mut icscmx,
+                gradtl,
+                steptl,
+                &sx,
+                fscale,
+                itnlim,
+                step_iretcd,
+                mxtake,
             );
             if itrmcd != 0 {
                 break;
@@ -1019,15 +1107,31 @@ pub fn nlm_fit<O: Objective>(
 
             if iexp != 0 {
                 secfac(
-                    nr, n, x, &g, &mut a, &xpls, &gpls, epsm, itncnt, rnf, iagflg, &mut noupdt,
-                    &mut wrk0, &mut wrk1, &mut wrk2, &mut wrk3,
+                    nr,
+                    n,
+                    x,
+                    &g,
+                    &mut a,
+                    &xpls,
+                    &gpls,
+                    epsm,
+                    itncnt,
+                    rnf,
+                    iagflg,
+                    &mut noupdt,
+                    &mut wrk0,
+                    &mut wrk1,
+                    &mut wrk2,
+                    &mut wrk3,
                 );
             } else if iahflg == 0 {
                 if iagflg != 0 {
                     let gcopy = gpls.to_vec();
                     fstofd_g(nr, n, &mut xpls, obj, &gcopy, &mut a, &sx, rnf, &mut wrk1)?;
                 } else {
-                    sndofd(nr, n, &mut xpls, obj, fpls, &mut a, &sx, rnf, &mut wrk1, &mut wrk2)?;
+                    sndofd(
+                        nr, n, &mut xpls, obj, fpls, &mut a, &sx, rnf, &mut wrk1, &mut wrk2,
+                    )?;
                 }
             } else {
                 obj.hessian(&xpls, &mut a)?;
@@ -1049,7 +1153,9 @@ pub fn nlm_fit<O: Objective>(
         let mut h = vec![0.0_f64; n * n];
         let mut step = vec![0.0_f64; n];
         let mut fv = vec![0.0_f64; n];
-        fdhess(n, &mut xpls, fpls, obj, &mut h, &mut step, &mut fv, ndigit, &typsiz)?;
+        fdhess(
+            n, &mut xpls, fpls, obj, &mut h, &mut step, &mut fv, ndigit, &typsiz,
+        )?;
         for i in 0..n {
             for j in 0..i {
                 h[i + j * n] = h[j + i * n];

@@ -64,7 +64,10 @@ pub enum RSignal {
     Error(EvalError),
     /// `invokeRestart` unwinding to the owning withRestarts frame — the
     /// restart identity and the already-evaluated argument values.
-    RestartInvoke { id: u64, args: Vec<crate::id::ValueId> },
+    RestartInvoke {
+        id: u64,
+        args: Vec<crate::id::ValueId>,
+    },
 }
 
 /// The single evaluation result type.
@@ -169,9 +172,7 @@ pub const EVAL_STACK_THREAD_MARGIN: usize = 8 * 1024;
 /// debug budget before this measurement existed. Where the platform
 /// cannot answer, the configured ceiling stands alone.
 pub(crate) fn effective_stack_budget(heap: &Heap) -> usize {
-    let configured = heap
-        .eval_stack_budget
-        .unwrap_or(DEFAULT_EVAL_STACK_BUDGET);
+    let configured = heap.eval_stack_budget.unwrap_or(DEFAULT_EVAL_STACK_BUDGET);
     match heap.eval_stack_thread_remaining {
         0 => configured,
         remaining => configured.min(remaining.saturating_sub(EVAL_STACK_THREAD_MARGIN)),
@@ -184,8 +185,7 @@ pub(crate) fn effective_stack_budget(heap: &Heap) -> usize {
 /// same origin the usage measurement reads. Zero means unmeasured: the
 /// platform abstains or no outermost checkpoint has run yet.
 pub(crate) fn measure_thread_stack_into(heap: &mut Heap) {
-    heap.eval_stack_thread_remaining =
-        thread_stack_remaining(stack_watermark()).unwrap_or(0);
+    heap.eval_stack_thread_remaining = thread_stack_remaining(stack_watermark()).unwrap_or(0);
 }
 
 /// The measured-stack guard exactly as GNU's CStackThreshold check: the
@@ -257,26 +257,29 @@ pub fn eval(
     // The deadline shares the cancellation poll site — one cheap check
     // pair per node against the tree walk's cost.
     if let Some(deadline) = heap.eval_deadline
-        && web_time::Instant::now() >= deadline {
-            return Err(RSignal::from(EvalError::Condition(
-                "evaluation time limit exceeded".to_string(),
-            )));
-        }
+        && web_time::Instant::now() >= deadline
+    {
+        return Err(RSignal::from(EvalError::Condition(
+            "evaluation time limit exceeded".to_string(),
+        )));
+    }
     // The memory cap rides the same poll — payload bytes are the heap's
     // pressure measure exactly as the facade's arena accounting measures
     // the old world's occupancy.
     if let Some(cap) = heap.memory_cap_bytes
-        && heap.payload_bytes() > cap {
-            return Err(RSignal::from(EvalError::Condition(
-                "memory limit exceeded".to_string(),
-            )));
-        }
+        && heap.payload_bytes() > cap
+    {
+        return Err(RSignal::from(EvalError::Condition(
+            "memory limit exceeded".to_string(),
+        )));
+    }
     if let Some(cap) = heap.node_cap
-        && heap.live_count() > cap {
-            return Err(RSignal::from(EvalError::Condition(
-                "arena node limit exceeded".to_string(),
-            )));
-        }
+        && heap.live_count() > cap
+    {
+        return Err(RSignal::from(EvalError::Condition(
+            "arena node limit exceeded".to_string(),
+        )));
+    }
     heap.eval_depth += 1;
     // Every active evaluation pair is a root exactly as GNU's RCNTXT
     // expression/environment pair is. The frame owns a clone of the heap's
@@ -301,11 +304,12 @@ fn eval_node(
     // so SIGINT unwinds long evaluation exactly as the legacy world's
     // does. The error text matches the facade's cancellation contract.
     if let Some(cell) = &heap.cancellation
-        && cell.load(std::sync::atomic::Ordering::Relaxed) {
-            return Err(RSignal::from(EvalError::Condition(
-                "operation cancelled".to_string(),
-            )));
-        }
+        && cell.load(std::sync::atomic::Ordering::Relaxed)
+    {
+        return Err(RSignal::from(EvalError::Condition(
+            "operation cancelled".to_string(),
+        )));
+    }
     if expr == ValueId::NIL {
         return Ok(ValueId::NIL);
     }
@@ -352,9 +356,7 @@ fn eval_node(
             // only appear as call structure, never as evaluable expressions.
             Ok(expr)
         }
-        RObject::WeakRef { .. } => {
-            Err(EvalError::UnsupportedForm("weakref evaluation").into())
-        }
+        RObject::WeakRef { .. } => Err(EvalError::UnsupportedForm("weakref evaluation").into()),
     }
 }
 
@@ -376,18 +378,30 @@ fn eval_symbol(
             // formal errors when forced exactly as do_usemethod's
             // argument lattice arranges; dots forwarding never reads
             // this path since the forwarded value is a fresh promise.
-            if binding.value == ValueId::MISSING
-                && heap.missing_formals.contains(&(found_env, sym)) {
+            if binding.value == ValueId::MISSING && heap.missing_formals.contains(&(found_env, sym))
+            {
                 return Err(RSignal::from(EvalError::MissingArgument(label.clone())));
             }
             if binding.active {
                 // GNU's active-binding read: the stored closure fires
                 // with zero arguments and its result is the value.
                 match heap.object(binding.value).cloned() {
-                    Some(RObject::Closure { formals, body, env: clos_env }) => {
+                    Some(RObject::Closure {
+                        formals,
+                        body,
+                        env: clos_env,
+                    }) => {
                         let applied = apply_closure(
-                            heap, interner, formals, body, clos_env, ValueId::NIL, env_id,
-                            ValueId::NIL, binding.value, None,
+                            heap,
+                            interner,
+                            formals,
+                            body,
+                            clos_env,
+                            ValueId::NIL,
+                            env_id,
+                            ValueId::NIL,
+                            binding.value,
+                            None,
                         )?;
                         force_if_promise(heap, interner, applied)
                     }
@@ -402,7 +416,8 @@ fn eval_symbol(
             // positional dots access resolved at lookup time.
             if let Some(index) = parse_dotdot_index(&label) {
                 return dots_elt(heap, interner, env_id, index)
-                    .ok_or(EvalError::UnboundVariable(label)).map_err(RSignal::from);
+                    .ok_or(EvalError::UnboundVariable(label))
+                    .map_err(RSignal::from);
             }
             Err(RSignal::from(EvalError::UnboundVariable(label)))
         }
@@ -631,7 +646,9 @@ fn if_form(
                     return Err(EvalError::TypeError("the condition has length > 1").into());
                 }
                 if values[0] == crate::object::NA_INTEGER {
-                    return Err(EvalError::TypeError("missing value where TRUE/FALSE needed").into());
+                    return Err(
+                        EvalError::TypeError("missing value where TRUE/FALSE needed").into(),
+                    );
                 }
                 values[0] != 0
             }
@@ -640,7 +657,9 @@ fn if_form(
                     return Err(EvalError::TypeError("the condition has length > 1").into());
                 }
                 if values[0] == crate::object::NA_INTEGER {
-                    return Err(EvalError::TypeError("missing value where TRUE/FALSE needed").into());
+                    return Err(
+                        EvalError::TypeError("missing value where TRUE/FALSE needed").into(),
+                    );
                 }
                 values[0] != 0
             }
@@ -649,7 +668,9 @@ fn if_form(
                     return Err(EvalError::TypeError("the condition has length > 1").into());
                 }
                 if values[0].is_nan() {
-                    return Err(EvalError::TypeError("missing value where TRUE/FALSE needed").into());
+                    return Err(
+                        EvalError::TypeError("missing value where TRUE/FALSE needed").into(),
+                    );
                 }
                 values[0] != 0.0
             }
@@ -661,11 +682,16 @@ fn if_form(
                     "TRUE" | "True" | "true" | "T" => true,
                     "FALSE" | "False" | "false" | "F" => false,
                     _ => {
-                        return Err(EvalError::TypeError("missing value where TRUE/FALSE needed").into());
+                        return Err(
+                            EvalError::TypeError("missing value where TRUE/FALSE needed").into(),
+                        );
                     }
                 }
             }
-            Some(RObject::Logical(_)) | Some(RObject::Integer(_)) | Some(RObject::Real(_)) | Some(RObject::String(_)) => {
+            Some(RObject::Logical(_))
+            | Some(RObject::Integer(_))
+            | Some(RObject::Real(_))
+            | Some(RObject::String(_)) => {
                 return Err(EvalError::TypeError("argument is of length zero").into());
             }
             _ => {
@@ -806,30 +832,18 @@ fn for_form(
 /// iteration binds. List elements pass through unboxed, exactly GNU.
 fn sequence_elements(heap: &mut Heap, seq: ValueId) -> Result<Vec<ValueId>, RSignal> {
     let elements: Vec<RObject> = match heap.object(seq) {
-        Some(RObject::Real(values)) => values
-            .iter()
-            .map(|v| RObject::Real(vec![*v]))
-            .collect(),
-        Some(RObject::Integer(values)) => values
-            .iter()
-            .map(|v| RObject::Integer(vec![*v]))
-            .collect(),
-        Some(RObject::Logical(values)) => values
-            .iter()
-            .map(|v| RObject::Logical(vec![*v]))
-            .collect(),
-        Some(RObject::String(values)) => values
-            .iter()
-            .map(|v| RObject::String(vec![*v]))
-            .collect(),
-        Some(RObject::Complex(values)) => values
-            .iter()
-            .map(|v| RObject::Complex(vec![*v]))
-            .collect(),
-        Some(RObject::Raw(values)) => values
-            .iter()
-            .map(|v| RObject::Raw(vec![*v]))
-            .collect(),
+        Some(RObject::Real(values)) => values.iter().map(|v| RObject::Real(vec![*v])).collect(),
+        Some(RObject::Integer(values)) => {
+            values.iter().map(|v| RObject::Integer(vec![*v])).collect()
+        }
+        Some(RObject::Logical(values)) => {
+            values.iter().map(|v| RObject::Logical(vec![*v])).collect()
+        }
+        Some(RObject::String(values)) => values.iter().map(|v| RObject::String(vec![*v])).collect(),
+        Some(RObject::Complex(values)) => {
+            values.iter().map(|v| RObject::Complex(vec![*v])).collect()
+        }
+        Some(RObject::Raw(values)) => values.iter().map(|v| RObject::Raw(vec![*v])).collect(),
         Some(RObject::List(elements)) => return Ok(elements.clone()),
         Some(RObject::Pairlist { .. }) => {
             let mut out = Vec::new();
@@ -868,22 +882,23 @@ fn lookup_callable(
             return Ok(None);
         }
         if let Some(binding) = env::lookup_in_frame(heap, cursor, sym)
-            && !binding.active {
-                let candidate = match heap.object(binding.value) {
-                    Some(RObject::Closure { .. }) | Some(RObject::Primitive(_)) => Some(binding.value),
-                    Some(RObject::Promise { .. }) => {
-                        let forced = force_if_promise(heap, interner, binding.value)?;
-                        match heap.object(forced) {
-                            Some(RObject::Closure { .. }) | Some(RObject::Primitive(_)) => Some(forced),
-                            _ => None,
-                        }
+            && !binding.active
+        {
+            let candidate = match heap.object(binding.value) {
+                Some(RObject::Closure { .. }) | Some(RObject::Primitive(_)) => Some(binding.value),
+                Some(RObject::Promise { .. }) => {
+                    let forced = force_if_promise(heap, interner, binding.value)?;
+                    match heap.object(forced) {
+                        Some(RObject::Closure { .. }) | Some(RObject::Primitive(_)) => Some(forced),
+                        _ => None,
                     }
-                    _ => None,
-                };
-                if let Some(value) = candidate {
-                    return Ok(Some(value));
                 }
+                _ => None,
+            };
+            if let Some(value) = candidate {
+                return Ok(Some(value));
             }
+        }
         match env::enclosure_of(heap, cursor) {
             Some(parent) => cursor = parent,
             None => return Ok(None),
@@ -940,7 +955,11 @@ fn splice_dots(
     if spliced {
         let mut rebuilt = ValueId::NIL;
         for (car, tag) in expanded.iter().rev() {
-            rebuilt = heap.alloc(RObject::Pairlist { car: *car, cdr: rebuilt, tag: *tag });
+            rebuilt = heap.alloc(RObject::Pairlist {
+                car: *car,
+                cdr: rebuilt,
+                tag: *tag,
+            });
         }
         rebuilt
     } else {
@@ -956,7 +975,8 @@ fn args_have_dots(heap: &Heap, interner: &mut SymbolInterner, args: ValueId) -> 
     for _ in 0..MAX_LIST_LENGTH {
         match heap.object(cursor) {
             Some(RObject::Pairlist { car, cdr, .. }) => {
-                if matches!(heap.object(*car), Some(RObject::Symbol { name, .. }) if *name == dots_sym) {
+                if matches!(heap.object(*car), Some(RObject::Symbol { name, .. }) if *name == dots_sym)
+                {
                     return true;
                 }
                 if *cdr == ValueId::NIL {
@@ -1040,7 +1060,9 @@ fn call(
                     crate::apply::trycatch_form(heap, interner, args, caller_env, call_expr)
                 }
                 crate::primitive_ids::WITH_CALLING_HANDLERS => {
-                    crate::apply::with_calling_handlers_form(heap, interner, args, caller_env, call_expr)
+                    crate::apply::with_calling_handlers_form(
+                        heap, interner, args, caller_env, call_expr,
+                    )
                 }
                 crate::primitive_ids::WITH_RESTARTS => {
                     crate::apply::with_restarts_form(heap, interner, args, caller_env, call_expr)
@@ -1096,7 +1118,18 @@ fn call(
         }
         Some(RObject::Closure { formals, body, env }) => {
             let (formals, body, closure_env) = (*formals, *body, *env);
-            apply_closure(heap, interner, formals, body, closure_env, args, caller_env, call_expr, callee, None)
+            apply_closure(
+                heap,
+                interner,
+                formals,
+                body,
+                closure_env,
+                args,
+                caller_env,
+                call_expr,
+                callee,
+                None,
+            )
         }
         _ => Err(EvalError::NotCallable.into()),
     };
@@ -1126,9 +1159,10 @@ fn call(
     if let Err(RSignal::Error(_)) = &result
         && heap.error_call == ValueId::NIL
         && closure_callee
-        && !internal_frame {
-            heap.error_call = call_expr;
-        }
+        && !internal_frame
+    {
+        heap.error_call = call_expr;
+    }
     result
 }
 
@@ -1152,7 +1186,18 @@ pub fn apply_closure_public(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    apply_closure(heap, interner, formals, body, closure_env, args, caller_env, ValueId::NIL, ValueId::NIL, None)
+    apply_closure(
+        heap,
+        interner,
+        formals,
+        body,
+        closure_env,
+        args,
+        caller_env,
+        ValueId::NIL,
+        ValueId::NIL,
+        None,
+    )
 }
 
 /// The same application carrying the closure's own identity into the
@@ -1169,7 +1214,18 @@ pub fn apply_closure_with_id(
     caller_env: ValueId,
     closure_id: ValueId,
 ) -> EvalResult {
-    apply_closure(heap, interner, formals, body, closure_env, args, caller_env, ValueId::NIL, closure_id, None)
+    apply_closure(
+        heap,
+        interner,
+        formals,
+        body,
+        closure_env,
+        args,
+        caller_env,
+        ValueId::NIL,
+        closure_id,
+        None,
+    )
 }
 
 /// Method-dispatch application exactly as GNU arranges — the method's
@@ -1188,7 +1244,18 @@ pub fn apply_closure_dispatched(
     closure_id: ValueId,
     call_expr: ValueId,
 ) -> EvalResult {
-    apply_closure(heap, interner, formals, body, closure_env, args, caller_env, call_expr, closure_id, None)
+    apply_closure(
+        heap,
+        interner,
+        formals,
+        body,
+        closure_env,
+        args,
+        caller_env,
+        call_expr,
+        closure_id,
+        None,
+    )
 }
 
 /// UseMethod/NextMethod dispatch exactly as GNU arranges — the method's
@@ -1209,7 +1276,18 @@ pub fn apply_closure_method_dispatch(
     call_expr: ValueId,
     context_callenv: ValueId,
 ) -> EvalResult {
-    apply_closure(heap, interner, formals, body, closure_env, args, caller_env, call_expr, closure_id, Some(context_callenv))
+    apply_closure(
+        heap,
+        interner,
+        formals,
+        body,
+        closure_env,
+        args,
+        caller_env,
+        call_expr,
+        closure_id,
+        Some(context_callenv),
+    )
 }
 
 #[allow(clippy::too_many_arguments)] // algorithm-shaped signature exactly as the GNU/Fortran port arranges
@@ -1247,7 +1325,8 @@ fn apply_closure(
     // they run in their own frame: the recursion descends through this
     // slim activation frame alone rather than through the matching
     // machinery's vectors on every level.
-    let (supplied, nargs) = bind_closure_arguments(heap, interner, formals, args, caller_env, frame)?;
+    let (supplied, nargs) =
+        bind_closure_arguments(heap, interner, formals, args, caller_env, frame)?;
 
     // The context entry GNU's sys.* family reads — pushed for the body
     // evaluation exactly as GNU's context stack, popped on every exit.
@@ -1369,10 +1448,7 @@ fn bind_closure_arguments(
     let dots_sym = interner.intern_symbol("...");
     let dots_position = formal_list.iter().position(|(sym, _)| *sym == dots_sym);
     let (pre_formals, post_formals): FormalSplit = match dots_position {
-        Some(pos) => (
-            formal_list[..pos].to_vec(),
-            formal_list[pos + 1..].to_vec(),
-        ),
+        Some(pos) => (formal_list[..pos].to_vec(), formal_list[pos + 1..].to_vec()),
         None => (formal_list.clone(), Vec::new()),
     };
 
@@ -1513,7 +1589,11 @@ fn bind_closure_arguments(
             })
             .collect();
         if !leftover.is_empty() {
-            let word = if leftover.len() == 1 { "unused argument" } else { "unused arguments" };
+            let word = if leftover.len() == 1 {
+                "unused argument"
+            } else {
+                "unused arguments"
+            };
             let message = format!("{} ({})", word, leftover.join(", "));
             return Err(RSignal::Error(EvalError::Condition(message)));
         }
@@ -1543,7 +1623,8 @@ fn bind_closure_arguments(
         if let Some(index) = supplied {
             let promise = promises[index];
             if promise != ValueId::MISSING {
-                env::define(heap, frame, sym, promise).map_err(|_| RSignal::Error(EvalError::UnsupportedForm("frame define")))?;
+                env::define(heap, frame, sym, promise)
+                    .map_err(|_| RSignal::Error(EvalError::UnsupportedForm("frame define")))?;
                 continue;
             }
             // A supplied-but-missing argument leaves the formal missing
@@ -1556,7 +1637,8 @@ fn bind_closure_arguments(
             } else {
                 new_promise(heap, default, frame)
             };
-            env::define(heap, frame, sym, binding).map_err(|_| RSignal::Error(EvalError::UnsupportedForm("frame define")))?;
+            env::define(heap, frame, sym, binding)
+                .map_err(|_| RSignal::Error(EvalError::UnsupportedForm("frame define")))?;
         } else {
             // GNU's exact distinction: only the missing sentinel marks a
             // defaultless formal — the NULL literal is a genuine default
@@ -1571,7 +1653,8 @@ fn bind_closure_arguments(
             } else {
                 new_promise(heap, expr, frame)
             };
-            env::define(heap, frame, sym, binding).map_err(|_| RSignal::Error(EvalError::UnsupportedForm("frame define")))?;
+            env::define(heap, frame, sym, binding)
+                .map_err(|_| RSignal::Error(EvalError::UnsupportedForm("frame define")))?;
         }
     }
 
@@ -1589,12 +1672,21 @@ fn bind_closure_arguments(
         for (index, name, _) in cells.iter().rev() {
             let promise = promises[*index];
             let tag = match name {
-                Some(sym) => heap.alloc(RObject::Symbol { name: *sym, value: ValueId::NIL, internal: ValueId::NIL }),
+                Some(sym) => heap.alloc(RObject::Symbol {
+                    name: *sym,
+                    value: ValueId::NIL,
+                    internal: ValueId::NIL,
+                }),
                 None => ValueId::NIL,
             };
-            dots = heap.alloc(RObject::Pairlist { car: promise, cdr: dots, tag });
+            dots = heap.alloc(RObject::Pairlist {
+                car: promise,
+                cdr: dots,
+                tag,
+            });
         }
-        env::define(heap, frame, dots_sym, dots).map_err(|_| RSignal::Error(EvalError::UnsupportedForm("dots define")))?;
+        env::define(heap, frame, dots_sym, dots)
+            .map_err(|_| RSignal::Error(EvalError::UnsupportedForm("dots define")))?;
     }
 
     // The supplied lattice exactly as GNU's rematching arrangement —
@@ -1706,7 +1798,11 @@ pub fn dots_elt(
 
 /// Read the raw dots pairlist visible from an environment — forwarding
 /// splices these cells exactly as GNU's promise-preserving expansion.
-pub fn dots_cells(heap: &Heap, interner: &mut SymbolInterner, env_id: ValueId) -> Option<Vec<(ValueId, ValueId)>> {
+pub fn dots_cells(
+    heap: &Heap,
+    interner: &mut SymbolInterner,
+    env_id: ValueId,
+) -> Option<Vec<(ValueId, ValueId)>> {
     let dots_sym = interner.intern_symbol("...");
     let (_, binding) = env::lookup(heap, env_id, dots_sym)?;
     let mut cells = Vec::new();
@@ -1724,9 +1820,7 @@ pub fn dots_cells(heap: &Heap, interner: &mut SymbolInterner, env_id: ValueId) -
         }
     }
     Some(cells)
-
 }
-
 
 #[cfg(test)]
 mod tests {
@@ -1746,7 +1840,10 @@ mod tests {
 
         assert_eq!(eval(&mut heap, &mut interner, id, ValueId::NIL), Ok(id));
 
-        assert!(heap.visible, "self-evaluating atoms are visible exactly as dense vectors");
+        assert!(
+            heap.visible,
+            "self-evaluating atoms are visible exactly as dense vectors"
+        );
         assert!(
             matches!(heap.object(id), Some(RObject::Altrep(_))),
             "evaluation returns the representation object; it must not force expansion"

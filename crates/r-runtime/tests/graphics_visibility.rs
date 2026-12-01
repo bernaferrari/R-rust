@@ -16,17 +16,23 @@ fn graphics_generics_are_invisible_but_explicit_print_null_is_visible() {
     );
 
     let printed = session.eval_output("print(NULL)").unwrap();
-    assert_eq!(printed, "NULL
-");
+    assert_eq!(
+        printed,
+        "NULL
+"
+    );
 
     let visible_method = session.eval_output(
         "x <- structure(1:3, class='visibility_probe'); plot.visibility_probe <- function(x, ...) 42; plot(x)",
     ).unwrap();
-    assert_eq!(visible_method, "[1] 42
-");
+    assert_eq!(
+        visible_method,
+        "[1] 42
+"
+    );
 
-    let invisible_method = session.eval_output(
-        "plot.visibility_probe <- function(x, ...) invisible(42); plot(x)",
-    ).unwrap();
+    let invisible_method = session
+        .eval_output("plot.visibility_probe <- function(x, ...) invisible(42); plot(x)")
+        .unwrap();
     assert!(invisible_method.is_empty());
 }

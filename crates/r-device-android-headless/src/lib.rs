@@ -217,7 +217,9 @@ impl RenderPlot for VelloRenderer {
         use vello_cpu::peniko::{ImageQuality, ImageSampler};
         let pixels = image
             .pixels()
-            .as_chunks::<4>().0.iter()
+            .as_chunks::<4>()
+            .0
+            .iter()
             .map(|p| {
                 let premultiply = |v: u8| ((u16::from(v) * u16::from(p[3]) + 127) / 255) as u8;
                 PremulRgba8 {

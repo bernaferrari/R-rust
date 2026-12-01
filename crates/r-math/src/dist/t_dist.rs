@@ -82,7 +82,13 @@ pub fn pt_inner(x: f64, n: f64, lower_tail: bool, log_p: bool) -> f64 {
 }
 
 /// Explicit-sink form of [`pt_inner`].
-pub fn pt_inner_with_warnings(x: f64, n: f64, lower_tail: bool, log_p: bool, warnings: &mut WarningSink) -> f64 {
+pub fn pt_inner_with_warnings(
+    x: f64,
+    n: f64,
+    lower_tail: bool,
+    log_p: bool,
+    warnings: &mut WarningSink,
+) -> f64 {
     let mut lower_tail = lower_tail;
 
     // IEEE_754
@@ -161,7 +167,13 @@ pub fn qt_inner(p: f64, ndf: f64, lower_tail: bool, log_p: bool) -> f64 {
 }
 
 /// Explicit-sink form of [`qt_inner`].
-pub fn qt_inner_with_warnings(p: f64, ndf: f64, lower_tail: bool, log_p: bool, warnings: &mut WarningSink) -> f64 {
+pub fn qt_inner_with_warnings(
+    p: f64,
+    ndf: f64,
+    lower_tail: bool,
+    log_p: bool,
+    warnings: &mut WarningSink,
+) -> f64 {
     let eps: f64 = 1.0e-12;
 
     // IEEE_754
@@ -408,7 +420,8 @@ pub fn qt_inner_with_warnings(p: f64, ndf: f64, lower_tail: bool, log_p: bool, w
                 if y_val <= 0.0 {
                     break;
                 }
-                let x_val = (pt_inner_with_warnings(q, ndf, false, false, warnings) - P / 2.0) / y_val;
+                let x_val =
+                    (pt_inner_with_warnings(q, ndf, false, false, warnings) - P / 2.0) / y_val;
                 if !r_finite(x_val) || fabs(x_val) <= 1e-14 * fabs(q) {
                     break;
                 }
@@ -441,9 +454,9 @@ pub fn rt_inner(rng: &mut dyn FnMut() -> f64, ms: &mut crate::state::MathState, 
     }
 
     if !r_finite(df) {
-        crate::dist::normal::norm_rand(rng, )
+        crate::dist::normal::norm_rand(rng)
     } else {
-        let num = crate::dist::normal::norm_rand(rng, );
+        let num = crate::dist::normal::norm_rand(rng);
         num / sqrt(crate::dist::chisq::rchisq_inner(rng, ms, df) / df)
     }
 }

@@ -52,7 +52,12 @@ pub struct StarmaDims {
     pub total_bytes: usize,
 }
 
-pub fn compute_dims(orders: [i32; 5], n: i32, m: i32, ncond: i32) -> Result<StarmaDims, ForecastError> {
+pub fn compute_dims(
+    orders: [i32; 5],
+    n: i32,
+    m: i32,
+    ncond: i32,
+) -> Result<StarmaDims, ForecastError> {
     let [mp, mq, msp, msq, ns] = orders;
     if orders.into_iter().any(|order| order < 0) || n < 0 || m < 0 || ncond < 0 || ncond > n {
         return Err(ForecastError::Dimensions);
@@ -473,13 +478,7 @@ pub fn starma(G: &mut StarmaModel, ifault: &mut c_int) {
 }
 
 /// Update Kalman filter by inclusion of data values w(1) to w(n).
-pub fn karma(
-    G: &mut StarmaModel,
-    sumlog: &mut f64,
-    ssq: &mut f64,
-    iupd: c_int,
-    nit: &mut c_int,
-) {
+pub fn karma(G: &mut StarmaModel, sumlog: &mut f64, ssq: &mut f64, iupd: c_int, nit: &mut c_int) {
     let p = G.p;
     let q = G.q;
     let r = G.r;
@@ -882,7 +881,8 @@ pub fn forkal(
             }
             P[jkl as usize] = P[0];
             for i in 0..d {
-                P[jkl as usize] += delta[i as usize] * (store[i as usize] + 2.0 * P[(r + i) as usize]);
+                P[jkl as usize] +=
+                    delta[i as usize] * (store[i as usize] + 2.0 * P[(r + i) as usize]);
             }
             for i in 0..d {
                 store[i as usize] = P[(r + i) as usize];

@@ -290,7 +290,17 @@ pub fn bratio_with_warnings(
                 did_bup = true;
                 b0 += n as f64;
                 // L131:
-                bgrat(b0, a0, y0, x0, &mut w1, 15.0 * eps, &mut ierr1, false, warnings);
+                bgrat(
+                    b0,
+                    a0,
+                    y0,
+                    x0,
+                    &mut w1,
+                    15.0 * eps,
+                    &mut ierr1,
+                    false,
+                    warnings,
+                );
                 if w1 == 0.0 || (0.0 < w1 && w1 < DBL_MIN) {
                     // denormalized or underflow (?) -> retrying
                     if did_bup {
@@ -298,7 +308,17 @@ pub fn bratio_with_warnings(
                     } else {
                         w1 = ML_NEGINF;
                     }
-                    bgrat(b0, a0, y0, x0, &mut w1, 15.0 * eps, &mut ierr1, true, warnings);
+                    bgrat(
+                        b0,
+                        a0,
+                        y0,
+                        x0,
+                        &mut w1,
+                        15.0 * eps,
+                        &mut ierr1,
+                        true,
+                        warnings,
+                    );
                     if ierr1 != 0 {
                         ierr = 10 + ierr1;
                     }
@@ -377,7 +397,17 @@ pub fn bratio_with_warnings(
         }
 
         // L131:
-        bgrat(b0, a0, y0, x0, &mut w1, 15.0 * eps, &mut ierr1, false, warnings);
+        bgrat(
+            b0,
+            a0,
+            y0,
+            x0,
+            &mut w1,
+            15.0 * eps,
+            &mut ierr1,
+            false,
+            warnings,
+        );
         if w1 == 0.0 || (0.0 < w1 && w1 < DBL_MIN) {
             // denormalized or underflow (?) -> retrying
             if did_bup {
@@ -385,7 +415,17 @@ pub fn bratio_with_warnings(
             } else {
                 w1 = ML_NEGINF;
             }
-            bgrat(b0, a0, y0, x0, &mut w1, 15.0 * eps, &mut ierr1, true, warnings);
+            bgrat(
+                b0,
+                a0,
+                y0,
+                x0,
+                &mut w1,
+                15.0 * eps,
+                &mut ierr1,
+                true,
+                warnings,
+            );
             if ierr1 != 0 {
                 ierr = 10 + ierr1;
             }
@@ -486,7 +526,17 @@ pub fn bratio_with_warnings(
                             w += bup(a0, b0, x0, y0, n, eps, false);
                             a0 += n as f64;
                         }
-                        bgrat(a0, b0, x0, y0, &mut w, 15.0 * eps, &mut ierr1, false, warnings);
+                        bgrat(
+                            a0,
+                            b0,
+                            x0,
+                            y0,
+                            &mut w,
+                            15.0 * eps,
+                            &mut ierr1,
+                            false,
+                            warnings,
+                        );
                         if ierr1 != 0 {
                             ierr = 10 + ierr1;
                         }
@@ -619,7 +669,14 @@ fn apser(a: f64, b: f64, x: f64, eps: f64) -> f64 {
     -a * (c + s)
 }
 
-fn bpser(a: f64, b: f64, x: f64, eps: f64, log_p: bool, warnings: &mut crate::error::WarningSink) -> f64 {
+fn bpser(
+    a: f64,
+    b: f64,
+    x: f64,
+    eps: f64,
+    log_p: bool,
+    warnings: &mut crate::error::WarningSink,
+) -> f64 {
     if x == 0.0 {
         return if log_p { ML_NEGINF } else { 0.0 };
     }
@@ -729,7 +786,10 @@ fn bpser(a: f64, b: f64, x: f64, eps: f64, log_p: bool, warnings: &mut crate::er
             ans += log1p(a * sum);
         } else {
             if ans > ML_NEGINF {
-                crate::error::ml_warn_message_to("pbeta(*, log.p=TRUE) -> bpser() underflow to -Inf", warnings);
+                crate::error::ml_warn_message_to(
+                    "pbeta(*, log.p=TRUE) -> bpser() underflow to -Inf",
+                    warnings,
+                );
             }
             ans = ML_NEGINF;
         }
@@ -1165,7 +1225,17 @@ fn brcmp1(mu: i32, a: f64, b: f64, x: f64, y: f64, give_log: bool) -> f64 {
 }
 
 #[allow(clippy::too_many_arguments)] // parameter list mirrors the reference C/Fortran routine plus its explicit diagnostic sink
-fn bgrat(a: f64, b: f64, x: f64, y: f64, w: &mut f64, eps: f64, ierr: &mut i32, log_w: bool, warnings: &mut crate::error::WarningSink) {
+fn bgrat(
+    a: f64,
+    b: f64,
+    x: f64,
+    y: f64,
+    w: &mut f64,
+    eps: f64,
+    ierr: &mut i32,
+    log_w: bool,
+    warnings: &mut crate::error::WarningSink,
+) {
     let n_terms_bgrat = 30usize;
     let mut c = [0.0_f64; 30];
     let mut d = [0.0_f64; 30];
@@ -1270,11 +1340,7 @@ fn grat_r(a: f64, x: f64, log_r: f64, eps: f64) -> f64 {
     // It is assumed that a <= 1.  eps is the tolerance to be used.
 
     if a * x == 0.0 {
-        if x <= a {
-            exp(-log_r)
-        } else {
-            0.0
-        }
+        if x <= a { exp(-log_r) } else { 0.0 }
     } else if a == 0.5 {
         // e.g. when called from pt()
         if x < 0.25 {
@@ -1311,11 +1377,7 @@ fn grat_r(a: f64, x: f64, log_r: f64, eps: f64) -> f64 {
             // L40:
             let l = rexpm1(z);
             let q = ((l + 0.5 + 0.5) * j - l) * g - h;
-            if q <= 0.0 {
-                0.0
-            } else {
-                q * exp(-log_r)
-            }
+            if q <= 0.0 { 0.0 } else { q * exp(-log_r) }
         } else {
             let p = exp(z) * g * (0.5 - j + 0.5);
             (0.5 - p + 0.5) * exp(-log_r)

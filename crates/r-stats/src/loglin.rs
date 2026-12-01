@@ -17,7 +17,10 @@ struct Margin {
 
 impl Margin {
     fn cell(&self, i: usize) -> usize {
-        self.axes.iter().map(|&(stride, n, dest)| (i / stride % n) * dest).sum()
+        self.axes
+            .iter()
+            .map(|&(stride, n, dest)| (i / stride % n) * dest)
+            .sum()
     }
 }
 
@@ -44,8 +47,15 @@ fn fit(
         strides.push(size);
         size = size.checked_mul(n).ok_or(BAD_INPUT)?;
     }
-    if size == 0 || size != observed.len() || size != cells.len() || iter == 0
-        || !eps.is_finite() || observed.iter().chain(&cells).any(|&x| !x.is_finite() || x < 0.)
+    if size == 0
+        || size != observed.len()
+        || size != cells.len()
+        || iter == 0
+        || !eps.is_finite()
+        || observed
+            .iter()
+            .chain(&cells)
+            .any(|&x| !x.is_finite() || x < 0.)
     {
         return Err(BAD_INPUT);
     }
@@ -69,7 +79,10 @@ fn fit(
             axes.push((strides[axis], dims[axis], n));
             n *= dims[axis]; // Distinct axes of a checked table extent.
         }
-        let mut margin = Margin { axes, observed: vec![0.; n] };
+        let mut margin = Margin {
+            axes,
+            observed: vec![0.; n],
+        };
         for (i, &v) in observed.iter().enumerate() {
             let j = margin.cell(i);
             margin.observed[j] += v;
@@ -96,7 +109,11 @@ fn fit(
                 }
                 for (i, x) in cells.iter_mut().enumerate() {
                     let j = m.cell(i);
-                    *x = if totals[j] == 0. { 0. } else { *x * m.observed[j] / totals[j] };
+                    *x = if totals[j] == 0. {
+                        0.
+                    } else {
+                        *x * m.observed[j] / totals[j]
+                    };
                 }
             }
             deviations.push(maxdev);
@@ -106,15 +123,27 @@ fn fit(
             }
         }
     }
-    Ok(Fit { cells, deviations, converged })
+    Ok(Fit {
+        cells,
+        deviations,
+        converged,
+    })
 }
 
 /// Input axes are one-based. The R wrapper handles margin names and result attributes.
-pub fn primitive(heap: &mut Heap, interner: &mut SymbolInterner, args: ValueId, env: ValueId) -> EvalResult {
+pub fn primitive(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    env: ValueId,
+) -> EvalResult {
     let v = eval_args(heap, interner, args, env, 6)?;
     let dims = match heap.object(v[0]) {
-        Some(RObject::Integer(d)) => d.iter().map(|&n| usize::try_from(n))
-            .collect::<Result<Vec<_>, _>>().map_err(|_| EvalError::TypeError(BAD_INPUT))?,
+        Some(RObject::Integer(d)) => d
+            .iter()
+            .map(|&n| usize::try_from(n))
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|_| EvalError::TypeError(BAD_INPUT))?,
         _ => return Err(EvalError::TypeError(BAD_INPUT).into()),
     };
     let Some(RObject::List(items)) = heap.object(v[1]) else {
@@ -139,12 +168,22 @@ pub fn primitive(heap: &mut Heap, interner: &mut SymbolInterner, args: ValueId, 
     if !iter.is_finite() || iter < 1. || iter > i32::MAX as f64 {
         return Err(EvalError::TypeError(BAD_INPUT).into());
     }
-    let result = fit(&dims, &margins, &obs, start, eps, iter as usize).map_err(EvalError::TypeError)?;
+    let result =
+        fit(&dims, &margins, &obs, start, eps, iter as usize).map_err(EvalError::TypeError)?;
     let nlast = heap.alloc(RObject::Integer(vec![result.deviations.len() as i32]));
     let dev = heap.alloc(RObject::Real(result.deviations));
     let cells = heap.alloc(RObject::Real(result.cells));
     let ok = heap.alloc(RObject::Logical(vec![i32::from(result.converged)]));
-    named_list(heap, interner, vec![("fit", cells), ("dev", dev), ("nlast", nlast), ("converged", ok)])
+    named_list(
+        heap,
+        interner,
+        vec![
+            ("fit", cells),
+            ("dev", dev),
+            ("nlast", nlast),
+            ("converged", ok),
+        ],
+    )
 }
 
 #[cfg(test)]
@@ -154,8 +193,16 @@ mod tests {
     #[test]
     fn overlapping_margins_follow_column_major_axes() {
         let obs = [2., 0., 1., 4., 3., 7., 8., 5.];
-        let fit = fit(&[2, 2, 2], &[vec![1, 0], vec![1, 2]], &obs, vec![1.; 8], 0.1, 20).unwrap();
-        let expected = [5./6., 7./6., 2.5, 2.5, 25./6., 35./6., 6.5, 6.5];
+        let fit = fit(
+            &[2, 2, 2],
+            &[vec![1, 0], vec![1, 2]],
+            &obs,
+            vec![1.; 8],
+            0.1,
+            20,
+        )
+        .unwrap();
+        let expected = [5. / 6., 7. / 6., 2.5, 2.5, 25. / 6., 35. / 6., 6.5, 6.5];
         assert!(fit.converged);
         for (x, y) in fit.cells.iter().zip(expected) {
             assert!((x - y).abs() < 1e-12);

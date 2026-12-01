@@ -68,8 +68,8 @@ pub(crate) enum Diag {
     NonUnit,
 }
 
-mod real;
 mod complex;
+mod real;
 
-pub(crate) use real::*;
 pub(crate) use complex::*;
+pub(crate) use real::*;

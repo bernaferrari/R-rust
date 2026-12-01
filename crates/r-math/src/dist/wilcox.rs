@@ -66,7 +66,8 @@ fn cwilcox(ms: &mut crate::state::MathState, k: i32, m: i32, n: i32) -> f64 {
     };
 
     // Store in cache
-    { let cache = &mut ms.wilcox_cache;
+    {
+        let cache = &mut ms.wilcox_cache;
         let entry = cache
             .entry((i, j))
             .or_insert_with(|| vec![-1.0_f64; (c + 1) as usize]);
@@ -120,7 +121,14 @@ pub fn dwilcox_inner(ms: &mut crate::state::MathState, x: f64, m: f64, n: f64, l
 // =====================================================================
 
 #[must_use]
-pub fn pwilcox_inner(ms: &mut crate::state::MathState, q: f64, m: f64, n: f64, lower_tail: bool, log_p: bool) -> f64 {
+pub fn pwilcox_inner(
+    ms: &mut crate::state::MathState,
+    q: f64,
+    m: f64,
+    n: f64,
+    lower_tail: bool,
+    log_p: bool,
+) -> f64 {
     // IEEE_754
     if isnan(q) || isnan(m) || isnan(n) {
         return q + m + n;
@@ -172,7 +180,14 @@ pub fn pwilcox_inner(ms: &mut crate::state::MathState, q: f64, m: f64, n: f64, l
 // =====================================================================
 
 #[must_use]
-pub fn qwilcox_inner(ms: &mut crate::state::MathState, x: f64, m: f64, n: f64, lower_tail: bool, log_p: bool) -> f64 {
+pub fn qwilcox_inner(
+    ms: &mut crate::state::MathState,
+    x: f64,
+    m: f64,
+    n: f64,
+    lower_tail: bool,
+    log_p: bool,
+) -> f64 {
     // IEEE_754
     if isnan(x) || isnan(m) || isnan(n) {
         return x + m + n;
@@ -313,17 +328,35 @@ pub fn rwilcox_inner(rng: &mut dyn FnMut() -> f64, m: f64, n: f64) -> f64 {
 // =====================================================================
 
 #[must_use]
-pub fn dwilcox(ms: &mut crate::state::MathState, x: c_double, m: c_double, n: c_double, give_log: c_int) -> c_double {
+pub fn dwilcox(
+    ms: &mut crate::state::MathState,
+    x: c_double,
+    m: c_double,
+    n: c_double,
+    give_log: c_int,
+) -> c_double {
     dwilcox_inner(ms, x, m, n, give_log != 0)
 }
 
-
-pub fn pwilcox(ms: &mut crate::state::MathState, q: c_double, m: c_double, n: c_double, lower_tail: c_int, log_p: c_int) -> c_double {
+pub fn pwilcox(
+    ms: &mut crate::state::MathState,
+    q: c_double,
+    m: c_double,
+    n: c_double,
+    lower_tail: c_int,
+    log_p: c_int,
+) -> c_double {
     pwilcox_inner(ms, q, m, n, lower_tail != 0, log_p != 0)
 }
 
-
-pub fn qwilcox(ms: &mut crate::state::MathState, p: c_double, m: c_double, n: c_double, lower_tail: c_int, log_p: c_int) -> c_double {
+pub fn qwilcox(
+    ms: &mut crate::state::MathState,
+    p: c_double,
+    m: c_double,
+    n: c_double,
+    lower_tail: c_int,
+    log_p: c_int,
+) -> c_double {
     qwilcox_inner(ms, p, m, n, lower_tail != 0, log_p != 0)
 }
 
@@ -336,11 +369,10 @@ pub fn rwilcox(rng: &mut dyn FnMut() -> f64, m: c_double, n: c_double) -> c_doub
 mod tests {
     use super::*;
 
-
     #[test]
     fn dwilcox_is_bit_identical_when_m_and_n_swap() {
         let mut ms_state = crate::state::MathState::default();
-                {
+        {
             for &(m, n) in &[(2.0, 3.0), (7.0, 9.0), (6.0, 10.0), (5.0, 10.0)] {
                 let max = (m * n) as i32 + 1;
                 for x in -1..=max {
@@ -359,11 +391,17 @@ mod tests {
     #[test]
     fn qwilcox_log_one_uses_finite_support_after_size_validation() {
         let mut ms_state = crate::state::MathState::default();
-                {
+        {
             for lower in [false, true] {
                 let expected = if lower { 12.0 } else { 0.0 };
-                assert_eq!(qwilcox_inner(&mut ms_state, 0.0, 3.0, 4.0, lower, true), expected);
-                assert_eq!(qwilcox_inner(&mut ms_state, -0.0, 3.0, 4.0, lower, true), expected);
+                assert_eq!(
+                    qwilcox_inner(&mut ms_state, 0.0, 3.0, 4.0, lower, true),
+                    expected
+                );
+                assert_eq!(
+                    qwilcox_inner(&mut ms_state, -0.0, 3.0, 4.0, lower, true),
+                    expected
+                );
                 assert_eq!(
                     qwilcox_inner(&mut ms_state, 0.0, 0.51, 4.0, lower, true),
                     if lower { 4.0 } else { 0.0 }
@@ -371,7 +409,9 @@ mod tests {
                 for m in [0.0, -1.0, 0.49] {
                     assert!(qwilcox_inner(&mut ms_state, 0.0, m, 4.0, lower, true).is_nan());
                 }
-                assert!(qwilcox_inner(&mut ms_state, f64::NEG_INFINITY, 3.0, 4.0, lower, true).is_nan());
+                assert!(
+                    qwilcox_inner(&mut ms_state, f64::NEG_INFINITY, 3.0, 4.0, lower, true).is_nan()
+                );
             }
             // Boundary and invalid-size paths must not allocate count caches.
             assert!(ms_state.wilcox_cache.is_empty());
@@ -380,9 +420,12 @@ mod tests {
     #[test]
     fn qwilcox_finite_probability_neighbors_stay_unchanged() {
         let mut ms_state = crate::state::MathState::default();
-                {
+        {
             for lower in [false, true] {
-                assert_eq!(qwilcox_inner(&mut ms_state, 0.5_f64.ln(), 3.0, 4.0, lower, true), 6.0);
+                assert_eq!(
+                    qwilcox_inner(&mut ms_state, 0.5_f64.ln(), 3.0, 4.0, lower, true),
+                    6.0
+                );
                 assert_eq!(
                     qwilcox_inner(&mut ms_state, 0.99_f64.ln(), 3.0, 4.0, lower, true),
                     if lower { 12.0 } else { 0.0 }

@@ -73,12 +73,19 @@ enum ElementPlan {
     /// index, exactly the registry's clone of the element vector.
     ListPass(ValueId),
     /// Pairlist chains iterate their node cars in order.
-    Pairlist { cursor: ValueId, remaining: usize },
+    Pairlist {
+        cursor: ValueId,
+        remaining: usize,
+    },
     /// Closure inputs iterate c(formals(x), list(body(x))) exactly as
     /// GNU's as.list coercion arranges — formals cars in order with the
     /// missing-default sentinel materializing as the empty-name symbol,
     /// then the body as the final element.
-    ClosureFormals { cursor: ValueId, remaining: usize, body: ValueId },
+    ClosureFormals {
+        cursor: ValueId,
+        remaining: usize,
+        body: ValueId,
+    },
 }
 
 impl ElementPlan {
@@ -109,7 +116,11 @@ impl ElementPlan {
             // The body rides as the final element exactly as the eager
             // lattice's terminal push arranges.
             return Ok((
-                ElementPlan::ClosureFormals { cursor: formals, remaining: count, body },
+                ElementPlan::ClosureFormals {
+                    cursor: formals,
+                    remaining: count,
+                    body,
+                },
                 count + 1,
             ));
         }
@@ -139,7 +150,13 @@ impl ElementPlan {
                         _ => break,
                     }
                 }
-                Ok((ElementPlan::Pairlist { cursor: x, remaining: count }, count))
+                Ok((
+                    ElementPlan::Pairlist {
+                        cursor: x,
+                        remaining: count,
+                    },
+                    count,
+                ))
             }
             // GNU's NULL arrangement exactly — a NULL sequence iterates
             // zero times rather than erroring.
@@ -151,12 +168,7 @@ impl ElementPlan {
     /// Extract the element at zero-based `index` — the exact value the
     /// eager lattice would have produced for that position. Walk-driven
     /// plans advance their cursor, so callers must extract in index order.
-    fn extract(
-        &mut self,
-        heap: &mut Heap,
-        interner: &mut SymbolInterner,
-        index: usize,
-    ) -> ValueId {
+    fn extract(&mut self, heap: &mut Heap, interner: &mut SymbolInterner, index: usize) -> ValueId {
         match self {
             ElementPlan::Empty => ValueId::NIL,
             ElementPlan::PrimitiveBody => heap.alloc(RObject::Nil),
@@ -169,14 +181,20 @@ impl ElementPlan {
             }
             ElementPlan::AtomicInteger(source) => {
                 let scalar = match heap.object(*source) {
-                    Some(RObject::Integer(values)) => values.get(index).copied().unwrap_or(crate::object::NA_INTEGER),
+                    Some(RObject::Integer(values)) => values
+                        .get(index)
+                        .copied()
+                        .unwrap_or(crate::object::NA_INTEGER),
                     _ => crate::object::NA_INTEGER,
                 };
                 heap.alloc(RObject::Integer(vec![scalar]))
             }
             ElementPlan::AtomicLogical(source) => {
                 let scalar = match heap.object(*source) {
-                    Some(RObject::Logical(values)) => values.get(index).copied().unwrap_or(crate::object::NA_INTEGER),
+                    Some(RObject::Logical(values)) => values
+                        .get(index)
+                        .copied()
+                        .unwrap_or(crate::object::NA_INTEGER),
                     _ => crate::object::NA_INTEGER,
                 };
                 heap.alloc(RObject::Logical(vec![scalar]))
@@ -194,7 +212,9 @@ impl ElementPlan {
             ElementPlan::AtomicComplex(source) => {
                 let fallback = crate::object::RComplex { r: 0.0, i: 0.0 };
                 let scalar = match heap.object(*source) {
-                    Some(RObject::Complex(values)) => values.get(index).copied().unwrap_or(fallback),
+                    Some(RObject::Complex(values)) => {
+                        values.get(index).copied().unwrap_or(fallback)
+                    }
                     _ => fallback,
                 };
                 heap.alloc(RObject::Complex(vec![scalar]))
@@ -207,7 +227,9 @@ impl ElementPlan {
                 heap.alloc(RObject::Raw(vec![scalar]))
             }
             ElementPlan::ListPass(source) => match heap.object(*source) {
-                Some(RObject::List(elements)) => elements.get(index).copied().unwrap_or(ValueId::NIL),
+                Some(RObject::List(elements)) => {
+                    elements.get(index).copied().unwrap_or(ValueId::NIL)
+                }
                 _ => ValueId::NIL,
             },
             ElementPlan::Pairlist { cursor, remaining } => {
@@ -222,7 +244,11 @@ impl ElementPlan {
                 *remaining -= 1;
                 car
             }
-            ElementPlan::ClosureFormals { cursor, remaining, body } => {
+            ElementPlan::ClosureFormals {
+                cursor,
+                remaining,
+                body,
+            } => {
                 if *remaining == 0 {
                     // Formals exhausted — the final element is the body
                     // exactly as the eager lattice's terminal push arranges.
@@ -240,7 +266,11 @@ impl ElementPlan {
                 // as.list.function arranges.
                 if car == ValueId::MISSING {
                     let empty_name = interner.intern_symbol("");
-                    heap.alloc(RObject::Symbol { name: empty_name, value: ValueId::NIL, internal: ValueId::NIL })
+                    heap.alloc(RObject::Symbol {
+                        name: empty_name,
+                        value: ValueId::NIL,
+                        internal: ValueId::NIL,
+                    })
                 } else {
                     car
                 }
@@ -254,7 +284,12 @@ impl ElementPlan {
 /// cells), vector inputs contribute their names attribute, and character
 /// inputs contribute their own values only when the use_char_values rule
 /// applies — which lapply's never does (that arrangement is sapply's).
-fn iteration_names_impl(heap: &Heap, interner: &SymbolInterner, x: ValueId, use_char_values: bool) -> Vec<String> {
+fn iteration_names_impl(
+    heap: &Heap,
+    interner: &SymbolInterner,
+    x: ValueId,
+    use_char_values: bool,
+) -> Vec<String> {
     if matches!(heap.object(x), Some(RObject::Pairlist { .. })) {
         let mut out = Vec::new();
         let mut cursor = x;
@@ -279,9 +314,10 @@ fn iteration_names_impl(heap: &Heap, interner: &SymbolInterner, x: ValueId, use_
     match crate::attrib::get_attrib(heap, interner, x, "names") {
         Some(n) => crate::attrib::string_vec(heap, interner, n),
         None => match heap.object(x) {
-            Some(RObject::String(vals)) if use_char_values => {
-                vals.iter().map(|v| interner.string_text(*v).to_string()).collect()
-            }
+            Some(RObject::String(vals)) if use_char_values => vals
+                .iter()
+                .map(|v| interner.string_text(*v).to_string())
+                .collect(),
             _ => Vec::new(),
         },
     }
@@ -349,9 +385,8 @@ fn apply_fun_to_extra(
     }
     match heap.object(fun).cloned() {
         Some(RObject::Closure { formals, body, env }) => {
-            let applied = apply_closure_public(
-                heap, interner, formals, body, env, arg_node, caller_env,
-            )?;
+            let applied =
+                apply_closure_public(heap, interner, formals, body, env, arg_node, caller_env)?;
             force_if_promise(heap, interner, applied)
         }
         Some(RObject::Primitive(builtin)) => {
@@ -506,7 +541,13 @@ fn lapply_extent(
                 tag: ValueId::NIL,
             });
             let applied = apply_closure_public(
-                heap, interner, formals, body, closure_env, arg_node, caller_env,
+                heap,
+                interner,
+                formals,
+                body,
+                closure_env,
+                arg_node,
+                caller_env,
             )?;
             force_if_promise(heap, interner, applied)?
         } else {
@@ -518,9 +559,10 @@ fn lapply_extent(
         // unrooted payload — the outcome argument protects nothing the list
         // does not already hold, mirroring the loop forms' discipline.
         if let Some(RObject::List(items)) = heap.object_mut(results_list)
-            && index < items.len() {
-                items[index] = applied;
-            }
+            && index < items.len()
+        {
+            items[index] = applied;
+        }
         crate::eval::maybe_collect_at_iteration_boundary(heap, &Ok(applied));
     }
     // Iteration names ride the output exactly as GNU's apply family —
@@ -528,7 +570,10 @@ fn lapply_extent(
     // attribute; lapply never names by character values.
     let iter_names = iteration_names_impl(heap, interner, x, false);
     let result = if !iter_names.is_empty() {
-        let interned: Vec<_> = iter_names.iter().map(|n| interner.intern_string(n)).collect();
+        let interned: Vec<_> = iter_names
+            .iter()
+            .map(|n| interner.intern_string(n))
+            .collect();
         let names_obj = heap.alloc(RObject::String(interned));
         crate::prim::copy_with_attrib(heap, interner, results_list, "names", names_obj)
             .map_err(RSignal::from)?
@@ -622,15 +667,29 @@ fn build_restart_object(
     let name_obj = heap.alloc(RObject::String(vec![interner.intern_string(name)]));
     let desc_obj = heap.alloc(RObject::String(vec![interner.intern_string("")]));
     let false_obj = heap.alloc(RObject::Logical(vec![0]));
-    let fields = vec![name_obj, ValueId::NIL, handler, desc_obj, false_obj, false_obj];
+    let fields = vec![
+        name_obj,
+        ValueId::NIL,
+        handler,
+        desc_obj,
+        false_obj,
+        false_obj,
+    ];
     let object = heap.alloc(RObject::List(fields));
-    let names: Vec<_> = ["name", "exit", "handler", "description", "test", "interactive"]
-        .iter()
-        .map(|n| interner.intern_string(n))
-        .collect();
+    let names: Vec<_> = [
+        "name",
+        "exit",
+        "handler",
+        "description",
+        "test",
+        "interactive",
+    ]
+    .iter()
+    .map(|n| interner.intern_string(n))
+    .collect();
     let names_obj = heap.alloc(RObject::String(names));
-    let with_names = crate::prim::copy_with_attrib(heap, interner, object, "names", names_obj)
-        .unwrap_or(object);
+    let with_names =
+        crate::prim::copy_with_attrib(heap, interner, object, "names", names_obj).unwrap_or(object);
     let class_obj = heap.alloc(RObject::String(vec![interner.intern_string("restart")]));
     crate::prim::copy_with_attrib(heap, interner, with_names, "class", class_obj)
         .unwrap_or(with_names)
@@ -807,15 +866,17 @@ fn trycatch_extent(
                 interner.intern_string("message"),
                 interner.intern_string("call"),
             ]));
-            let condition = crate::prim::copy_with_attrib(heap, interner, condition, "names", names_vec)
-                .map_err(RSignal::from)?;
+            let condition =
+                crate::prim::copy_with_attrib(heap, interner, condition, "names", names_vec)
+                    .map_err(RSignal::from)?;
             let class_vec = heap.alloc(RObject::String(vec![
                 interner.intern_string("simpleError"),
                 interner.intern_string("error"),
                 interner.intern_string("condition"),
             ]));
-            let condition = crate::prim::copy_with_attrib(heap, interner, condition, "class", class_vec)
-                .map_err(RSignal::from)?;
+            let condition =
+                crate::prim::copy_with_attrib(heap, interner, condition, "class", class_vec)
+                    .map_err(RSignal::from)?;
             // The handler expression is user code and can collect long
             // before the condition is passed to the handler. Until that
             // application the condition exists only in this Rust local —
@@ -835,7 +896,13 @@ fn trycatch_extent(
                         tag: ValueId::NIL,
                     });
                     apply_closure_public(
-                        heap, interner, formals, body, closure_env, arg_node, caller_env,
+                        heap,
+                        interner,
+                        formals,
+                        body,
+                        closure_env,
+                        arg_node,
+                        caller_env,
                     )
                 }
                 Some(RObject::Primitive(_)) => {
@@ -902,10 +969,11 @@ fn with_calling_handlers_extent(
         let handler_evaluated = eval(heap, interner, *car, caller_env)?;
         let handler = force_if_promise(heap, interner, handler_evaluated)?;
         frame.protect(handler);
-        heap.calling_handlers.push(crate::heap::CallingHandlerEntry {
-            class_name: interner.intern_string(class),
-            handler,
-        });
+        heap.calling_handlers
+            .push(crate::heap::CallingHandlerEntry {
+                class_name: interner.intern_string(class),
+                handler,
+            });
     }
     let result = eval(heap, interner, expr, caller_env);
     heap.calling_handlers.truncate(depth_before);
@@ -964,7 +1032,11 @@ fn with_restarts_extent(
         frame.protect(object);
         let id = heap.next_restart_id.max(1);
         heap.next_restart_id = id + 1;
-        heap.restart_stack.push(crate::heap::RestartEntry { id, handler, object });
+        heap.restart_stack.push(crate::heap::RestartEntry {
+            id,
+            handler,
+            object,
+        });
         registered_ids.push(id);
     }
     let result = eval(heap, interner, expr, caller_env);
@@ -1140,7 +1212,11 @@ fn substitute_extent(
             Some(RObject::Symbol { name, .. }) => Some(interner.symbol_name(*name).to_string()),
             _ => None,
         };
-        actuals.push(Actual { car, tag: tag_name, index: i });
+        actuals.push(Actual {
+            car,
+            tag: tag_name,
+            index: i,
+        });
         cursor = next;
     }
     let formals = ["expr", "env"];
@@ -1267,7 +1343,9 @@ fn substitute_in_tree(
         if matches!(heap.object(env), Some(RObject::Environment { .. })) {
             let sym = interner.intern_symbol(&text);
             if let Some(binding) = crate::env::lookup_in_frame(heap, env, sym)
-                && let Some(RObject::Promise { expr: promise_expr, .. }) = heap.object(binding.value)
+                && let Some(RObject::Promise {
+                    expr: promise_expr, ..
+                }) = heap.object(binding.value)
                 && *promise_expr != ValueId::MISSING
             {
                 return *promise_expr;
@@ -1298,9 +1376,9 @@ fn substitute_in_tree(
             let mut expanded: Vec<(ValueId, ValueId)> = Vec::new();
             for (dot_car, dot_tag) in cells {
                 let substituted = match heap.object(dot_car) {
-                    Some(RObject::Promise { expr: promise_expr, .. })
-                        if *promise_expr != ValueId::MISSING =>
-                    {
+                    Some(RObject::Promise {
+                        expr: promise_expr, ..
+                    }) if *promise_expr != ValueId::MISSING => {
                         substitute_in_tree(heap, interner, *promise_expr, env)
                     }
                     _ => substitute_in_tree(heap, interner, dot_car, env),
@@ -1392,15 +1470,15 @@ pub fn assign_form(
         let found = if super_assign {
             crate::env::lookup(heap, caller_env, sym)
         } else {
-            crate::env::lookup_in_frame(heap, caller_env, sym)
-                .map(|b| (caller_env, b))
+            crate::env::lookup_in_frame(heap, caller_env, sym).map(|b| (caller_env, b))
         };
         if let Some((_, binding)) = found {
             if binding.locked {
                 return Err(EvalError::Condition(format!(
                     "cannot change value of locked binding for '{}'",
                     interner.symbol_name(sym)
-                )).into());
+                ))
+                .into());
             }
             if binding.active {
                 invoke_active_write(heap, interner, binding.value, value, caller_env)?;
@@ -1434,7 +1512,9 @@ pub fn assign_form(
                             let mut cursor = caller_env;
                             for _ in 0..1000 {
                                 match crate::env::enclosure_of(heap, cursor) {
-                                    Some(next) if next != cursor && !next.is_sentinel() => cursor = next,
+                                    Some(next) if next != cursor && !next.is_sentinel() => {
+                                        cursor = next
+                                    }
                                     _ => break,
                                 }
                             }
@@ -1443,26 +1523,34 @@ pub fn assign_form(
                     }
                 };
                 crate::env::define(heap, global, sym, value).map_err(|error| match error {
-                    crate::env::EnvError::LockedEnvironment => RSignal::Error(EvalError::Condition(
-                        "cannot add bindings to a locked environment".to_string(),
-                    )),
-                    crate::env::EnvError::LockedBinding => RSignal::Error(EvalError::Condition(format!(
-                        "cannot change value of locked binding for '{}'",
-                        interner.symbol_name(sym)
-                    ))),
-                    crate::env::EnvError::NotAnEnvironment => RSignal::Error(EvalError::TypeError(
-                        "invalid assignment environment",
-                    )),
+                    crate::env::EnvError::LockedEnvironment => {
+                        RSignal::Error(EvalError::Condition(
+                            "cannot add bindings to a locked environment".to_string(),
+                        ))
+                    }
+                    crate::env::EnvError::LockedBinding => {
+                        RSignal::Error(EvalError::Condition(format!(
+                            "cannot change value of locked binding for '{}'",
+                            interner.symbol_name(sym)
+                        )))
+                    }
+                    crate::env::EnvError::NotAnEnvironment => {
+                        RSignal::Error(EvalError::TypeError("invalid assignment environment"))
+                    }
                 })?;
             }
             Err(crate::env::EnvError::LockedEnvironment) => {
-                return Err(EvalError::Condition("cannot add bindings to a locked environment".to_string()).into());
+                return Err(EvalError::Condition(
+                    "cannot add bindings to a locked environment".to_string(),
+                )
+                .into());
             }
             Err(crate::env::EnvError::LockedBinding) => {
                 return Err(EvalError::Condition(format!(
                     "cannot change value of locked binding for '{}'",
                     interner.symbol_name(sym)
-                )).into());
+                ))
+                .into());
             }
             Err(crate::env::EnvError::NotAnEnvironment) => {
                 return Err(EvalError::TypeError("invalid assignment environment").into());
@@ -1477,9 +1565,9 @@ pub fn assign_form(
                 "cannot change value of locked binding for '{}'",
                 interner.symbol_name(sym)
             ))),
-            crate::env::EnvError::NotAnEnvironment => RSignal::Error(EvalError::TypeError(
-                "invalid assignment environment",
-            )),
+            crate::env::EnvError::NotAnEnvironment => {
+                RSignal::Error(EvalError::TypeError("invalid assignment environment"))
+            }
         })?;
     }
     // GNU's invisibility exactly as the registry's central discipline
@@ -1498,8 +1586,16 @@ fn invoke_active_write(
     value: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    let forced = heap.alloc(RObject::Promise { expr: value, env: caller_env, value });
-    let arg_node = heap.alloc(RObject::Pairlist { car: forced, cdr: ValueId::NIL, tag: ValueId::NIL });
+    let forced = heap.alloc(RObject::Promise {
+        expr: value,
+        env: caller_env,
+        value,
+    });
+    let arg_node = heap.alloc(RObject::Pairlist {
+        car: forced,
+        cdr: ValueId::NIL,
+        tag: ValueId::NIL,
+    });
     match heap.object(fun).cloned() {
         Some(RObject::Closure { formals, body, env }) => {
             apply_closure_public(heap, interner, formals, body, env, arg_node, caller_env)

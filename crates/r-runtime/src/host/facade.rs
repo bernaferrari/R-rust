@@ -8,8 +8,6 @@
 
 use super::RValue;
 
-
-
 /// Errors that can occur during R session operations.
 #[derive(Debug)]
 pub enum RSessionError {
@@ -136,13 +134,13 @@ impl HostCancellationToken {
     }
 
     pub fn reset(&self) {
-        self.inner.store(false, std::sync::atomic::Ordering::Relaxed);
+        self.inner
+            .store(false, std::sync::atomic::Ordering::Relaxed);
     }
 
     pub fn is_cancelled(&self) -> bool {
         self.inner.load(std::sync::atomic::Ordering::Relaxed)
     }
-
 }
 
 impl Default for HostCancellationToken {

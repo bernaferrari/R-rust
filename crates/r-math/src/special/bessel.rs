@@ -82,17 +82,7 @@ pub fn bessel_y(x: f64, alpha: f64) -> f64 {
 // Rust functions above (Rust does not allow overloading by ABI).
 // =====================================================================
 
-mod ffi {
-    
-
-
-
-
-
-
-
-
-}
+mod ffi {}
 
 #[cfg(test)]
 mod tests {

@@ -1,6 +1,5 @@
 use super::{
-    idamax, idx, Diag, Trans, Uplo, DLAMCH_EPS, DLAMCH_OVERFLOW, DLAMCH_PREC,
-    DLAMCH_SAFE_MIN,
+    DLAMCH_EPS, DLAMCH_OVERFLOW, DLAMCH_PREC, DLAMCH_SAFE_MIN, Diag, Trans, Uplo, idamax, idx,
 };
 
 // ---------------------------------------------------------------------------
@@ -22,11 +21,17 @@ impl C64 {
 
     #[inline]
     pub(crate) fn add(self, o: C64) -> C64 {
-        C64 { r: self.r + o.r, i: self.i + o.i }
+        C64 {
+            r: self.r + o.r,
+            i: self.i + o.i,
+        }
     }
     #[inline]
     pub(crate) fn sub(self, o: C64) -> C64 {
-        C64 { r: self.r - o.r, i: self.i - o.i }
+        C64 {
+            r: self.r - o.r,
+            i: self.i - o.i,
+        }
     }
     #[inline]
     pub(crate) fn mul(self, o: C64) -> C64 {
@@ -37,11 +42,17 @@ impl C64 {
     }
     #[inline]
     pub(crate) fn scale(self, s: f64) -> C64 {
-        C64 { r: self.r * s, i: self.i * s }
+        C64 {
+            r: self.r * s,
+            i: self.i * s,
+        }
     }
     #[inline]
     pub(crate) fn conj(self) -> C64 {
-        C64 { r: self.r, i: -self.i }
+        C64 {
+            r: self.r,
+            i: -self.i,
+        }
     }
     /// The Fortran complex magnitude — hypot exactly as the runtime's
     /// cabs arranges.
@@ -247,7 +258,15 @@ pub(crate) fn zlange(norm: char, m: usize, n: usize, a: &[C64], lda: usize) -> f
 
 /// zlantr exactly as the reference — the triangular complex norm over the
 /// uplo half in true modulus.
-pub(crate) fn zlantr(norm: char, uplo: Uplo, diag: Diag, m: usize, n: usize, a: &[C64], lda: usize) -> f64 {
+pub(crate) fn zlantr(
+    norm: char,
+    uplo: Uplo,
+    diag: Diag,
+    m: usize,
+    n: usize,
+    a: &[C64],
+    lda: usize,
+) -> f64 {
     // The real kernel's walk structure applies verbatim with the complex
     // magnitude — reimplemented directly so the indexing matches.
     if m.min(n) == 0 {
@@ -394,7 +413,15 @@ pub(crate) fn zgetrf(m: usize, n: usize, a: &mut [C64], lda: usize) -> (i32, Vec
 
 /// ztrsv exactly as the reference BLAS — incx=1, the transpose forms sharing
 /// the dot-product walk with conjugation exactly where NOCONJ arranges.
-pub(crate) fn ztrsv(uplo: Uplo, trans: Trans, diag: Diag, n: usize, a: &[C64], lda: usize, x: &mut [C64]) {
+pub(crate) fn ztrsv(
+    uplo: Uplo,
+    trans: Trans,
+    diag: Diag,
+    n: usize,
+    a: &[C64],
+    lda: usize,
+    x: &mut [C64],
+) {
     let upper = uplo == Uplo::Upper;
     let nounit = diag == Diag::NonUnit;
     if n == 0 {
@@ -534,13 +561,17 @@ pub(crate) fn zlatrs(
         if upper {
             for j in 1..n {
                 for i in 0..j {
-                    tmax = tmax.max(a[idx(i, j, lda)].r.abs()).max(a[idx(i, j, lda)].i.abs());
+                    tmax = tmax
+                        .max(a[idx(i, j, lda)].r.abs())
+                        .max(a[idx(i, j, lda)].i.abs());
                 }
             }
         } else {
             for j in 0..n.saturating_sub(1) {
                 for i in (j + 1)..n {
-                    tmax = tmax.max(a[idx(i, j, lda)].r.abs()).max(a[idx(i, j, lda)].i.abs());
+                    tmax = tmax
+                        .max(a[idx(i, j, lda)].r.abs())
+                        .max(a[idx(i, j, lda)].i.abs());
                 }
             }
         }
@@ -903,7 +934,10 @@ impl Zlacn2 {
         let safmin = DLAMCH_SAFE_MIN;
         if self.kase == 0 && !self.finished && self.isave[0] == 0 {
             for xi in self.x.iter_mut() {
-                *xi = C64 { r: 1.0 / n as f64, i: 0.0 };
+                *xi = C64 {
+                    r: 1.0 / n as f64,
+                    i: 0.0,
+                };
             }
             self.kase = 1;
             self.isave[0] = 1;
@@ -964,7 +998,8 @@ impl Zlacn2 {
             4 => {
                 let jlast = self.isave[1] as usize;
                 self.isave[1] = izmax1(&self.x) as i32;
-                if self.x[jlast].abs() != self.x[self.isave[1] as usize].abs() && self.isave[2] < 5 {
+                if self.x[jlast].abs() != self.x[self.isave[1] as usize].abs() && self.isave[2] < 5
+                {
                     self.isave[2] += 1;
                     return self.unit_column_step();
                 }
@@ -1044,11 +1079,51 @@ pub(crate) fn zgecon(one_norm: bool, n: usize, a: &[C64], lda: usize, anorm: f64
         }
         let (sl, su);
         if kase == kase1 {
-            sl = zlatrs(Uplo::Lower, Trans::None, Diag::Unit, normin_cached, n, a, lda, &mut state.x, &mut cnorm_l);
-            su = zlatrs(Uplo::Upper, Trans::None, Diag::NonUnit, normin_cached, n, a, lda, &mut state.x, &mut cnorm_u);
+            sl = zlatrs(
+                Uplo::Lower,
+                Trans::None,
+                Diag::Unit,
+                normin_cached,
+                n,
+                a,
+                lda,
+                &mut state.x,
+                &mut cnorm_l,
+            );
+            su = zlatrs(
+                Uplo::Upper,
+                Trans::None,
+                Diag::NonUnit,
+                normin_cached,
+                n,
+                a,
+                lda,
+                &mut state.x,
+                &mut cnorm_u,
+            );
         } else {
-            su = zlatrs(Uplo::Upper, Trans::ConjTrans, Diag::NonUnit, normin_cached, n, a, lda, &mut state.x, &mut cnorm_u);
-            sl = zlatrs(Uplo::Lower, Trans::ConjTrans, Diag::Unit, normin_cached, n, a, lda, &mut state.x, &mut cnorm_l);
+            su = zlatrs(
+                Uplo::Upper,
+                Trans::ConjTrans,
+                Diag::NonUnit,
+                normin_cached,
+                n,
+                a,
+                lda,
+                &mut state.x,
+                &mut cnorm_u,
+            );
+            sl = zlatrs(
+                Uplo::Lower,
+                Trans::ConjTrans,
+                Diag::Unit,
+                normin_cached,
+                n,
+                a,
+                lda,
+                &mut state.x,
+                &mut cnorm_l,
+            );
         }
         let scale = sl * su;
         normin_cached = true;
@@ -1073,7 +1148,14 @@ pub(crate) fn zgecon(one_norm: bool, n: usize, a: &[C64], lda: usize, anorm: f64
 
 /// ztrcon exactly as the reference — the complex triangular reciprocal
 /// condition estimate.
-pub(crate) fn ztrcon(one_norm: bool, uplo: Uplo, diag: Diag, n: usize, a: &[C64], lda: usize) -> f64 {
+pub(crate) fn ztrcon(
+    one_norm: bool,
+    uplo: Uplo,
+    diag: Diag,
+    n: usize,
+    a: &[C64],
+    lda: usize,
+) -> f64 {
     if n == 0 {
         return 1.0;
     }
@@ -1091,9 +1173,29 @@ pub(crate) fn ztrcon(one_norm: bool, uplo: Uplo, diag: Diag, n: usize, a: &[C64]
                 break;
             }
             let scale = if kase == kase1 {
-                zlatrs(uplo, Trans::None, diag, normin_cached, n, a, lda, &mut state.x, &mut cnorm)
+                zlatrs(
+                    uplo,
+                    Trans::None,
+                    diag,
+                    normin_cached,
+                    n,
+                    a,
+                    lda,
+                    &mut state.x,
+                    &mut cnorm,
+                )
             } else {
-                zlatrs(uplo, Trans::ConjTrans, diag, normin_cached, n, a, lda, &mut state.x, &mut cnorm)
+                zlatrs(
+                    uplo,
+                    Trans::ConjTrans,
+                    diag,
+                    normin_cached,
+                    n,
+                    a,
+                    lda,
+                    &mut state.x,
+                    &mut cnorm,
+                )
             };
             normin_cached = true;
             if scale != 1.0 {

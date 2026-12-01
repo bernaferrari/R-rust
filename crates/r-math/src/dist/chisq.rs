@@ -28,7 +28,11 @@ pub fn qchisq_inner(p: f64, df: f64, lower_tail: bool, log_p: bool) -> f64 {
 // ---- rchisq ----
 
 #[must_use]
-pub fn rchisq_inner(rng: &mut dyn FnMut() -> f64, ms: &mut crate::state::MathState, df: f64) -> f64 {
+pub fn rchisq_inner(
+    rng: &mut dyn FnMut() -> f64,
+    ms: &mut crate::state::MathState,
+    df: f64,
+) -> f64 {
     if !r_finite(df) || df < 0.0 {
         return ml_warn_return_nan();
     }

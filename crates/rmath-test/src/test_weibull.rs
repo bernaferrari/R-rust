@@ -96,8 +96,15 @@ pub fn run_tests() -> Result<(), String> {
     let mut rng_state = r_runtime::nmath::rng::RngState(1234, 5678);
     let shape_zero = rweibull_inner(&mut || rng_state.unif(), 0.0, 1.0);
     assert_posinf(shape_zero, "rweibull(0,1)");
-    assert_nan(rweibull_inner(&mut || rng_state.unif(), -1.0, 1.0), "rweibull(-1,1)");
-    assert_equiv(rweibull_inner(&mut || rng_state.unif(), 1.0, 0.0), 0.0, "rweibull(1,0)");
+    assert_nan(
+        rweibull_inner(&mut || rng_state.unif(), -1.0, 1.0),
+        "rweibull(-1,1)",
+    );
+    assert_equiv(
+        rweibull_inner(&mut || rng_state.unif(), 1.0, 0.0),
+        0.0,
+        "rweibull(1,0)",
+    );
 
     Ok(())
 }

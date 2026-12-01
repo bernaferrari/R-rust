@@ -4,22 +4,22 @@
 //! (rport-c2v5f.15) — the domain separation into r-stats/r-graphics
 //! follows as the next internal wave.
 
+pub mod ansari;
+pub mod arima;
 pub mod assets;
 pub mod cpoly;
 pub mod datasets;
+pub mod deriv;
+pub mod fftc;
+pub mod lapack;
 pub mod native_inventory;
 pub mod packages;
-pub mod session;
-pub mod deriv;
-pub mod strptime;
-pub mod ansari;
-pub mod arima;
-pub mod stl;
-pub mod fftc;
-pub mod splines;
-mod supsmu;
-pub mod lapack;
 pub mod primitive_rehoming;
 pub mod primitives;
+pub mod session;
+pub mod splines;
+pub mod stl;
+pub mod strptime;
+mod supsmu;
 
 pub use primitives::{call_primitive, primitive_id_for_name, primitive_ids, primitive_names};

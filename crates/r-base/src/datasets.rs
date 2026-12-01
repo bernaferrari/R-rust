@@ -161,7 +161,11 @@ fn inflate_record(slice: &[u8]) -> Option<Vec<u8>> {
         }
         input = &input[result.bytes_consumed..];
         if result.status == lzma_rust2::Status::StreamEnd {
-            return if out.len() == expected { Some(out) } else { None };
+            return if out.len() == expected {
+                Some(out)
+            } else {
+                None
+            };
         }
         if result.bytes_consumed == 0 && result.bytes_produced == 0 {
             return None;
@@ -221,8 +225,7 @@ mod tests {
     #[test]
     fn iris_materializes_as_data_frame() {
         let (mut heap, mut interner, env) = test_session();
-        let value = load_dataset(&mut heap, &mut interner, "iris", env)
-            .expect("iris decodes");
+        let value = load_dataset(&mut heap, &mut interner, "iris", env).expect("iris decodes");
         // The data frame shape: a list of five columns with names, class
         // and row.names attributes riding the slot chain.
         match heap.object(value) {
@@ -280,7 +283,10 @@ mod tests {
                         .map(|(idx, m, _)| (*idx, *m))
                         .collect();
                     if !bad.is_empty() {
-                        violations.push(format!("{name}: {} non-ASCII metas with mark bits set", bad.len()));
+                        violations.push(format!(
+                            "{name}: {} non-ASCII metas with mark bits set",
+                            bad.len()
+                        ));
                     }
                 }
                 None => violations.push(format!("{name}: scan failed")),

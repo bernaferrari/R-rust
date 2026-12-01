@@ -9,7 +9,11 @@
 enum Node {
     Char(char),
     Any,
-    Class { negate: bool, ranges: Vec<(char, char)>, chars: Vec<char> },
+    Class {
+        negate: bool,
+        ranges: Vec<(char, char)>,
+        chars: Vec<char>,
+    },
     // greedy flag retained: POSIX ERE is uniformly greedy exactly as GNU
     // compiles it; the flag exists for the GNU extension surface the
     // engine does not yet implement.
@@ -130,7 +134,11 @@ fn parse_atom(chars: &[char], pos: &mut usize) -> Node {
             if *pos < chars.len() {
                 *pos += 1; // closing ]
             }
-            Node::Class { negate, ranges, chars: class_chars }
+            Node::Class {
+                negate,
+                ranges,
+                chars: class_chars,
+            }
         }
         '.' => {
             *pos += 1;
@@ -237,9 +245,7 @@ pub fn regex_search(pattern: &str, text: &str) -> Option<(usize, usize)> {
 /// of the longest match starting exactly at `start`.
 fn match_at(node: &Node, chars: &[char], start: usize) -> Option<usize> {
     match node {
-        Node::Concat(nodes) => {
-            match_concat(nodes, chars, start)
-        }
+        Node::Concat(nodes) => match_concat(nodes, chars, start),
         _ => match_at(&Node::Concat(vec![node.clone()]), chars, start),
     }
 }
@@ -292,9 +298,10 @@ fn match_concat(nodes: &[Node], chars: &[char], pos: usize) -> Option<usize> {
         }
         Node::Opt(inner) => {
             if let Some(next) = match_single(inner, chars, pos)
-                && let Some(end) = match_concat(&nodes[1..], chars, next) {
-                    return Some(end);
-                }
+                && let Some(end) = match_concat(&nodes[1..], chars, next)
+            {
+                return Some(end);
+            }
             match_concat(&nodes[1..], chars, pos)
         }
         other => {
@@ -337,13 +344,17 @@ fn match_single_node(node: &Node, chars: &[char], pos: usize) -> Option<usize> {
                 None
             }
         }
-        Node::Class { negate, ranges, chars: class_chars } => {
+        Node::Class {
+            negate,
+            ranges,
+            chars: class_chars,
+        } => {
             if pos >= chars.len() {
                 return None;
             }
             let c = chars[pos];
-            let inside = class_chars.contains(&c)
-                || ranges.iter().any(|(lo, hi)| c >= *lo && c <= *hi);
+            let inside =
+                class_chars.contains(&c) || ranges.iter().any(|(lo, hi)| c >= *lo && c <= *hi);
             if inside != *negate {
                 Some(pos + 1)
             } else {
@@ -396,12 +407,10 @@ fn match_single_node(node: &Node, chars: &[char], pos: usize) -> Option<usize> {
             }
             Some(current)
         }
-        Node::Opt(inner) => {
-            match match_single(inner, chars, pos) {
-                Some(next) => Some(next),
-                None => Some(pos),
-            }
-        }
+        Node::Opt(inner) => match match_single(inner, chars, pos) {
+            Some(next) => Some(next),
+            None => Some(pos),
+        },
     }
 }
 

@@ -22,7 +22,10 @@ fn admit_rvalue(value: &RValue, limit: usize) -> Result<(), String> {
             RValue::LogicalVector(items) => (items.len().max(1), Vec::new()),
             RValue::RawVector(items) => (items.len().max(1), Vec::new()),
             RValue::ComplexVector(items) => (items.len().max(1), Vec::new()),
-            RValue::Attributed { value: base, metadata } => {
+            RValue::Attributed {
+                value: base,
+                metadata,
+            } => {
                 let mut children: Vec<&RValue> =
                     metadata.attributes.iter().map(|attr| &attr.value).collect();
                 children.push(base);
@@ -65,11 +68,8 @@ impl PureSession {
         let host_temp = "/tmp".to_owned();
         #[cfg(not(target_arch = "wasm32"))]
         let host_temp = std::env::temp_dir().to_string_lossy().into_owned();
-        let runtime_paths = super::facade::RuntimePaths::new(
-            host_temp.clone(),
-            host_temp,
-            None::<String>,
-        );
+        let runtime_paths =
+            super::facade::RuntimePaths::new(host_temp.clone(), host_temp, None::<String>);
         let mut session = Session::new();
         session.heap.lib_paths = runtime_paths.library_paths();
         PureSession {

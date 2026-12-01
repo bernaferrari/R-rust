@@ -1083,7 +1083,6 @@ fn butterflies(data: &mut [f64], ntot: i64, n: i64, nspan: i64, isn: i64, factor
     }
 }
 
-
 /// Compatibility entry point for the historical `.fft_c` primitive: input and output are
 /// `(real, imaginary)` pairs, while the transform lattice itself remains the interleaved
 /// GNU lattice above.

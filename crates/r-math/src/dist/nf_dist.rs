@@ -17,7 +17,12 @@ use super::poisson::rpois_inner;
 
 /// Random variates from noncentral chi-squared distribution
 /// Ported from rnchisq.c
-fn rnchisq(rng: &mut dyn FnMut() -> f64, ms: &mut crate::state::MathState, df: f64, lambda: f64) -> f64 {
+fn rnchisq(
+    rng: &mut dyn FnMut() -> f64,
+    ms: &mut crate::state::MathState,
+    df: f64,
+    lambda: f64,
+) -> f64 {
     if isnan(df) || !r_finite(lambda) || df < 0.0 || lambda < 0.0 {
         return ml_warn_return_nan();
     }
@@ -50,7 +55,14 @@ pub fn dnf_inner(x: f64, df1: f64, df2: f64, ncp: f64, log_p: bool) -> f64 {
 }
 
 /// Explicit-sink form of [`dnf_inner`].
-pub fn dnf_inner_with_warnings(x: f64, df1: f64, df2: f64, ncp: f64, log_p: bool, _warnings: &mut WarningSink) -> f64 {
+pub fn dnf_inner_with_warnings(
+    x: f64,
+    df1: f64,
+    df2: f64,
+    ncp: f64,
+    log_p: bool,
+    _warnings: &mut WarningSink,
+) -> f64 {
     // IEEE_754
     if isnan(x) || isnan(df1) || isnan(df2) || isnan(ncp) {
         return x + df2 + df1 + ncp;
@@ -103,11 +115,21 @@ pub fn dnf_inner_with_warnings(x: f64, df1: f64, df2: f64, ncp: f64, log_p: bool
 
 #[must_use]
 pub fn pnf_inner(x: f64, df1: f64, df2: f64, ncp: f64, lower_tail: bool, log_p: bool) -> f64 {
-    with_stderr_warnings(|warnings| pnf_inner_with_warnings(x, df1, df2, ncp, lower_tail, log_p, warnings))
+    with_stderr_warnings(|warnings| {
+        pnf_inner_with_warnings(x, df1, df2, ncp, lower_tail, log_p, warnings)
+    })
 }
 
 /// Explicit-sink form of [`pnf_inner`].
-pub fn pnf_inner_with_warnings(x: f64, df1: f64, df2: f64, ncp: f64, lower_tail: bool, log_p: bool, warnings: &mut WarningSink) -> f64 {
+pub fn pnf_inner_with_warnings(
+    x: f64,
+    df1: f64,
+    df2: f64,
+    ncp: f64,
+    lower_tail: bool,
+    log_p: bool,
+    warnings: &mut WarningSink,
+) -> f64 {
     // IEEE_754
     if isnan(x) || isnan(df1) || isnan(df2) || isnan(ncp) {
         return x + df2 + df1 + ncp;
@@ -134,7 +156,14 @@ pub fn pnf_inner_with_warnings(x: f64, df1: f64, df2: f64, ncp: f64, lower_tail:
     }
 
     if df2 > 1e8 {
-        return super::nchisq::pnchisq_inner_with_warnings(x * df1, df1, ncp, lower_tail, log_p, warnings);
+        return super::nchisq::pnchisq_inner_with_warnings(
+            x * df1,
+            df1,
+            ncp,
+            lower_tail,
+            log_p,
+            warnings,
+        );
     }
 
     let y = (df1 / df2) * x;
@@ -156,11 +185,21 @@ pub fn pnf_inner_with_warnings(x: f64, df1: f64, df2: f64, ncp: f64, lower_tail:
 
 #[must_use]
 pub fn qnf_inner(p: f64, df1: f64, df2: f64, ncp: f64, lower_tail: bool, log_p: bool) -> f64 {
-    with_stderr_warnings(|warnings| qnf_inner_with_warnings(p, df1, df2, ncp, lower_tail, log_p, warnings))
+    with_stderr_warnings(|warnings| {
+        qnf_inner_with_warnings(p, df1, df2, ncp, lower_tail, log_p, warnings)
+    })
 }
 
 /// Explicit-sink form of [`qnf_inner`].
-pub fn qnf_inner_with_warnings(p: f64, df1: f64, df2: f64, ncp: f64, lower_tail: bool, log_p: bool, warnings: &mut WarningSink) -> f64 {
+pub fn qnf_inner_with_warnings(
+    p: f64,
+    df1: f64,
+    df2: f64,
+    ncp: f64,
+    lower_tail: bool,
+    log_p: bool,
+    warnings: &mut WarningSink,
+) -> f64 {
     // IEEE_754
     if isnan(p) || isnan(df1) || isnan(df2) || isnan(ncp) {
         return p + df1 + df2 + ncp;
@@ -199,10 +238,20 @@ pub fn qnf_inner_with_warnings(p: f64, df1: f64, df2: f64, ncp: f64, lower_tail:
     }
 
     if df2 > 1e8 {
-        return super::nchisq::qnchisq_inner_with_warnings(p, df1, ncp, lower_tail, log_p, warnings) / df1;
+        return super::nchisq::qnchisq_inner_with_warnings(
+            p, df1, ncp, lower_tail, log_p, warnings,
+        ) / df1;
     }
 
-    let y = super::nbeta::qnbeta_inner_with_warnings(p, df1 / 2.0, df2 / 2.0, ncp, lower_tail, log_p, warnings);
+    let y = super::nbeta::qnbeta_inner_with_warnings(
+        p,
+        df1 / 2.0,
+        df2 / 2.0,
+        ncp,
+        lower_tail,
+        log_p,
+        warnings,
+    );
     y / (1.0 - y) * (df2 / df1)
 }
 
@@ -211,7 +260,13 @@ pub fn qnf_inner_with_warnings(p: f64, df1: f64, df2: f64, ncp: f64, lower_tail:
 // =====================================================================
 
 #[must_use]
-pub fn rnf_inner(rng: &mut dyn FnMut() -> f64, ms: &mut crate::state::MathState, df1: f64, df2: f64, ncp: f64) -> f64 {
+pub fn rnf_inner(
+    rng: &mut dyn FnMut() -> f64,
+    ms: &mut crate::state::MathState,
+    df1: f64,
+    df2: f64,
+    ncp: f64,
+) -> f64 {
     if isnan(df1) || isnan(df2) || isnan(ncp) {
         return ml_warn_return_nan();
     }
@@ -254,7 +309,13 @@ pub fn qnf(p: f64, df1: f64, df2: f64, ncp: f64, lower_tail: i32, log_p: i32) ->
 }
 
 #[must_use]
-pub fn rnf(rng: &mut dyn FnMut() -> f64, ms: &mut crate::state::MathState, df1: f64, df2: f64, ncp: f64) -> f64 {
+pub fn rnf(
+    rng: &mut dyn FnMut() -> f64,
+    ms: &mut crate::state::MathState,
+    df1: f64,
+    df2: f64,
+    ncp: f64,
+) -> f64 {
     rnf_inner(rng, ms, df1, df2, ncp)
 }
 

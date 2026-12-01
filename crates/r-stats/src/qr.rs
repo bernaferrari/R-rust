@@ -5,12 +5,12 @@
 
 use faer::c64;
 use r_core::attrib::get_attrib;
-use r_core::eval::{force_if_promise, EvalError, EvalResult, RSignal};
-use r_core::prim::eval_args;
+use r_core::eval::{EvalError, EvalResult, RSignal, force_if_promise};
 use r_core::heap::Heap;
 use r_core::id::ValueId;
 use r_core::intern::SymbolInterner;
 use r_core::object::{RComplex, RObject};
+use r_core::prim::eval_args;
 use r_core::prim::{copy_with_attrib, logical_or_na, named_list, string_operand, vector_length};
 
 fn c(z: RComplex) -> c64 {
@@ -134,7 +134,10 @@ pub(crate) fn dqrdc2_impl(
                 } else {
                     nrmxl
                 };
-                dscal(1.0 / signed_norm, &mut x[l + l * ldx..l + l * ldx + (n - l)]);
+                dscal(
+                    1.0 / signed_norm,
+                    &mut x[l + l * ldx..l + l * ldx + (n - l)],
+                );
                 x[l + l * ldx] += 1.0;
 
                 if p > l {
@@ -144,14 +147,19 @@ pub(crate) fn dqrdc2_impl(
                             &x[l + j * ldx..l + j * ldx + (n - l)],
                         ) / x[l + l * ldx];
                         let (head, tail) = x.split_at_mut(l + j * ldx);
-                        daxpy(t, &head[l + l * ldx..l + l * ldx + (n - l)], &mut tail[..(n - l)]);
+                        daxpy(
+                            t,
+                            &head[l + l * ldx..l + l * ldx + (n - l)],
+                            &mut tail[..(n - l)],
+                        );
                         if qraux[j] != 0.0 {
                             let tt = 1.0 - (x[l + j * ldx] / qraux[j]).powi(2);
                             let tt = tt.max(0.0);
                             if tt.abs() >= 1e-6 {
                                 qraux[j] *= tt.sqrt();
                             } else {
-                                qraux[j] = dnrm2(&x[l + 1 + j * ldx..l + 1 + j * ldx + (n - l - 1)]);
+                                qraux[j] =
+                                    dnrm2(&x[l + 1 + j * ldx..l + 1 + j * ldx + (n - l - 1)]);
                                 work[j] = qraux[j];
                             }
                         }
@@ -269,7 +277,11 @@ fn geqp3(a: &mut [c64], m: usize, p: usize) -> (Vec<c64>, Vec<i32>) {
 
 // --- attribute helpers ---
 
-pub(crate) fn dims_of(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> Option<Vec<usize>> {
+pub(crate) fn dims_of(
+    heap: &Heap,
+    interner: &SymbolInterner,
+    value: ValueId,
+) -> Option<Vec<usize>> {
     get_attrib(heap, interner, value, "dim").and_then(|d| match heap.object(d) {
         Some(RObject::Integer(v)) => Some(v.iter().map(|e| (*e).max(0) as usize).collect()),
         Some(RObject::Real(v)) => Some(v.iter().map(|e| (*e).max(0.0) as usize).collect()),
@@ -277,7 +289,13 @@ pub(crate) fn dims_of(heap: &Heap, interner: &SymbolInterner, value: ValueId) ->
     })
 }
 
-pub(crate) fn stamp_dim(heap: &mut Heap, interner: &mut SymbolInterner, id: ValueId, r: usize, c2: usize) -> Result<ValueId, RSignal> {
+pub(crate) fn stamp_dim(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    id: ValueId,
+    r: usize,
+    c2: usize,
+) -> Result<ValueId, RSignal> {
     let dim_id = heap.alloc(RObject::Integer(vec![r as i32, c2 as i32]));
     copy_with_attrib(heap, interner, id, "dim", dim_id).map_err(RSignal::from)
 }
@@ -294,7 +312,9 @@ pub(crate) fn admit_alloc(heap: &Heap, elems: usize, elem_bytes: usize) -> Resul
         return Err(EvalError::Condition("allocation is too large".to_string()).into());
     }
     if let Some(cap) = heap.memory_cap_bytes {
-        let projected = heap.payload_bytes().saturating_add(elems.saturating_mul(elem_bytes));
+        let projected = heap
+            .payload_bytes()
+            .saturating_add(elems.saturating_mul(elem_bytes));
         if projected > cap {
             return Err(EvalError::Condition("memory limit exceeded".to_string()).into());
         }
@@ -309,7 +329,11 @@ fn matrix_arg_err() -> RSignal {
 /// Validated two-dimensional shape exactly as GNU's foreign-call argument
 /// checking arranges — the dim attribute must be a consistent pair whose
 /// product is the vector length and whose extents fit nonnegative i32.
-fn matrix_shape(heap: &Heap, interner: &SymbolInterner, x: ValueId) -> Result<(usize, usize), RSignal> {
+fn matrix_shape(
+    heap: &Heap,
+    interner: &SymbolInterner,
+    x: ValueId,
+) -> Result<(usize, usize), RSignal> {
     let dims = dims_of(heap, interner, x).unwrap_or_default();
     if dims.len() != 2 {
         return Err(matrix_arg_err());
@@ -367,7 +391,9 @@ pub fn qr_factor_primitive(
         // The zero-row lattice leaves the packed matrix empty exactly as
         // the Fortran never entering its reflector loop arranges.
         if p > 0 && n > 0 {
-            dqrdc2_impl(&mut data, n, n, p, tol, &mut rank, &mut qraux, &mut jpvt, &mut work);
+            dqrdc2_impl(
+                &mut data, n, n, p, tol, &mut rank, &mut qraux, &mut jpvt, &mut work,
+            );
         }
         let qr_id = heap.alloc(RObject::Real(data));
         let qr_id = stamp_dim(heap, interner, qr_id, n, p)?;
@@ -377,7 +403,12 @@ pub fn qr_factor_primitive(
         return named_list(
             heap,
             interner,
-            vec![("qr", qr_id), ("rank", rank_id), ("qraux", aux_id), ("pivot", pivot_id)],
+            vec![
+                ("qr", qr_id),
+                ("rank", rank_id),
+                ("qraux", aux_id),
+                ("pivot", pivot_id),
+            ],
         );
     }
     // LAPACK / complex path through the shared complex GEQP3 lattice.
@@ -414,7 +445,12 @@ pub fn qr_factor_primitive(
     named_list(
         heap,
         interner,
-        vec![("qr", qr_id), ("rank", rank_id), ("qraux", aux_id), ("pivot", pivot_id)],
+        vec![
+            ("qr", qr_id),
+            ("rank", rank_id),
+            ("qraux", aux_id),
+            ("pivot", pivot_id),
+        ],
     )
 }
 
@@ -422,11 +458,22 @@ pub fn qr_factor_primitive(
 
 /// LINPACK reflector application exactly as dqrsl arranges — trans=false
 /// applies Q in reverse reflector order, trans=true applies Q' ascending.
-pub(crate) fn linpack_apply(packed: &[f64], n: usize, aux: &[f64], k: usize, b: &mut [f64], trans: bool) {
+pub(crate) fn linpack_apply(
+    packed: &[f64],
+    n: usize,
+    aux: &[f64],
+    k: usize,
+    b: &mut [f64],
+    trans: bool,
+) {
     if n == 0 {
         return;
     }
-    let ju = if k < n.saturating_sub(1) { k } else { n.saturating_sub(1) };
+    let ju = if k < n.saturating_sub(1) {
+        k
+    } else {
+        n.saturating_sub(1)
+    };
     if ju == 0 {
         return;
     }
@@ -491,7 +538,12 @@ fn lapack_apply(packed: &[c64], m: usize, aux: &[c64], b: &mut [c64], trans: boo
 
 /// Upper-triangular backsolve over the packed R exactly as dqrcf's solve
 /// arranges — real LINPACK lattice, b holding qty on entry.
-pub(crate) fn linpack_backsolve(packed: &[f64], n: usize, k: usize, b: &mut [f64]) -> Result<(), ()> {
+pub(crate) fn linpack_backsolve(
+    packed: &[f64],
+    n: usize,
+    k: usize,
+    b: &mut [f64],
+) -> Result<(), ()> {
     let ldx = n;
     for jj in 0..k {
         let j = k - 1 - jj;
@@ -537,7 +589,9 @@ pub fn cdqrls_data(x: &[f64], n: usize, p: usize, y: &[f64], ny: usize, tol: f64
     let mut pivot: Vec<i32> = (1..=p as i32).collect();
     let mut work = vec![0.0; 2 * p];
     let mut rank = 0i32;
-    dqrdc2_impl(&mut qr, n, n, p, tol, &mut rank, &mut qraux, &mut pivot, &mut work);
+    dqrdc2_impl(
+        &mut qr, n, n, p, tol, &mut rank, &mut qraux, &mut pivot, &mut work,
+    );
     let k = rank.max(0) as usize;
 
     let mut coefficients = vec![0.0; p * ny];
@@ -570,7 +624,10 @@ pub fn cdqrls_data(x: &[f64], n: usize, p: usize, y: &[f64], ny: usize, tol: f64
             residuals[col * n..(col + 1) * n].copy_from_slice(&rsd);
         }
     }
-    let pivoted = pivot.iter().enumerate().any(|(index, value)| *value != index as i32 + 1);
+    let pivoted = pivot
+        .iter()
+        .enumerate()
+        .any(|(index, value)| *value != index as i32 + 1);
     CdqrlsData {
         qr,
         coefficients,
@@ -627,12 +684,18 @@ pub fn qr_apply_primitive(
     let lapack = logical_or_na(heap, operands[5]).unwrap_or(false);
     let (m, p) = matrix_shape(heap, interner, packed_v)?;
     if k > m.min(p) {
-        return Err(EvalError::Condition("rank exceeds the factorization's dimensions".to_string()).into());
+        return Err(EvalError::Condition(
+            "rank exceeds the factorization's dimensions".to_string(),
+        )
+        .into());
     }
     let packed_complex = matches!(heap.object(packed_v), Some(RObject::Complex(_)));
     let packed_numeric = matches!(
         heap.object(packed_v),
-        Some(RObject::Real(_)) | Some(RObject::Integer(_)) | Some(RObject::Logical(_)) | Some(RObject::Complex(_))
+        Some(RObject::Real(_))
+            | Some(RObject::Integer(_))
+            | Some(RObject::Logical(_))
+            | Some(RObject::Complex(_))
     );
     if !packed_numeric {
         return Err(matrix_arg_err());
@@ -640,17 +703,30 @@ pub fn qr_apply_primitive(
     let aux_len = vector_length(heap, aux_v).unwrap_or(0);
     let aux_numeric = matches!(
         heap.object(aux_v),
-        Some(RObject::Real(_)) | Some(RObject::Integer(_)) | Some(RObject::Logical(_)) | Some(RObject::Complex(_))
+        Some(RObject::Real(_))
+            | Some(RObject::Integer(_))
+            | Some(RObject::Logical(_))
+            | Some(RObject::Complex(_))
     );
-    let want_aux = if lapack || packed_complex { m.min(p) } else { p };
+    let want_aux = if lapack || packed_complex {
+        m.min(p)
+    } else {
+        p
+    };
     if !aux_numeric || aux_len != want_aux {
-        return Err(EvalError::Condition("qraux length inconsistent with the factorization".to_string()).into());
+        return Err(EvalError::Condition(
+            "qraux length inconsistent with the factorization".to_string(),
+        )
+        .into());
     }
     // RHS shape: vector or matrix with m rows, itself numeric exactly as
     // GNU's argument validation arranges.
     let y_numeric = matches!(
         heap.object(y),
-        Some(RObject::Real(_)) | Some(RObject::Integer(_)) | Some(RObject::Logical(_)) | Some(RObject::Complex(_))
+        Some(RObject::Real(_))
+            | Some(RObject::Integer(_))
+            | Some(RObject::Logical(_))
+            | Some(RObject::Complex(_))
     );
     if !y_numeric {
         return Err(EvalError::Condition("'y' must be numeric".to_string()).into());
@@ -659,7 +735,10 @@ pub fn qr_apply_primitive(
     let (ny, is_matrix) = match &ydims {
         Some(d) if d.len() == 2 => {
             if d[0] != m {
-                return Err(EvalError::Condition("'qr' and 'y' must have the same number of rows".to_string()).into());
+                return Err(EvalError::Condition(
+                    "'qr' and 'y' must have the same number of rows".to_string(),
+                )
+                .into());
             }
             if d[0].checked_mul(d[1]) != vector_length(heap, y) {
                 return Err(matrix_arg_err());
@@ -669,7 +748,10 @@ pub fn qr_apply_primitive(
         _ => (1, false),
     };
     if !is_matrix && vector_length(heap, y).unwrap_or(0) != m {
-        return Err(EvalError::Condition("'qr' and 'y' must have the same number of rows".to_string()).into());
+        return Err(EvalError::Condition(
+            "'qr' and 'y' must have the same number of rows".to_string(),
+        )
+        .into());
     }
     let y_complex = matches!(heap.object(y), Some(RObject::Complex(_)));
     if packed_complex && !y_complex {
@@ -685,8 +767,12 @@ pub fn qr_apply_primitive(
         match heap.object(obj) {
             Some(RObject::Complex(v)) => (0..m).map(|i| c(v[i + col * m])).collect(),
             Some(RObject::Real(v)) => (0..m).map(|i| c64::new(v[i + col * m], 0.0)).collect(),
-            Some(RObject::Integer(v)) => (0..m).map(|i| c64::new(v[i + col * m] as f64, 0.0)).collect(),
-            Some(RObject::Logical(v)) => (0..m).map(|i| c64::new(v[i + col * m] as f64, 0.0)).collect(),
+            Some(RObject::Integer(v)) => (0..m)
+                .map(|i| c64::new(v[i + col * m] as f64, 0.0))
+                .collect(),
+            Some(RObject::Logical(v)) => (0..m)
+                .map(|i| c64::new(v[i + col * m] as f64, 0.0))
+                .collect(),
             _ => vec![c64::new(0.0, 0.0); m],
         }
     };
@@ -700,7 +786,12 @@ pub fn qr_apply_primitive(
         let aux: Vec<f64> = match heap.object(aux_v) {
             Some(RObject::Real(v)) => v.clone(),
             Some(RObject::Integer(v)) => v.iter().map(|e| *e as f64).collect(),
-            _ => return Err(EvalError::Condition("qraux length inconsistent with the factorization".to_string()).into()),
+            _ => {
+                return Err(EvalError::Condition(
+                    "qraux length inconsistent with the factorization".to_string(),
+                )
+                .into());
+            }
         };
         let mut out: Vec<f64> = vec![f64::from_bits(r_core::object::NA_REAL_BITS); out_cols * ny];
         for col in 0..ny {
@@ -711,7 +802,9 @@ pub fn qr_apply_primitive(
             if mode == "coef" {
                 let mut coefb = b[..k.min(m)].to_vec();
                 if linpack_backsolve(&packed, m, k.min(m), &mut coefb).is_err() {
-                    return Err(EvalError::Condition("exact singularity in 'qr.coef'".to_string()).into());
+                    return Err(
+                        EvalError::Condition("exact singularity in 'qr.coef'".to_string()).into(),
+                    );
                 }
                 for j in 0..k.min(out_cols) {
                     out[j + col * out_cols] = coefb[j];
@@ -739,7 +832,12 @@ pub fn qr_apply_primitive(
         Some(RObject::Complex(v)) => v.iter().map(|z| c(*z)).collect(),
         Some(RObject::Real(v)) => v.iter().map(|e| c64::new(*e, 0.0)).collect(),
         Some(RObject::Integer(v)) => v.iter().map(|e| c64::new(*e as f64, 0.0)).collect(),
-        _ => return Err(EvalError::Condition("qraux length inconsistent with the factorization".to_string()).into()),
+        _ => {
+            return Err(EvalError::Condition(
+                "qraux length inconsistent with the factorization".to_string(),
+            )
+            .into());
+        }
     };
     let nan = c64::new(f64::from_bits(r_core::object::NA_REAL_BITS), 0.0);
     let mut out: Vec<c64> = vec![nan; out_cols * ny];
@@ -751,7 +849,9 @@ pub fn qr_apply_primitive(
             let kuse = k.min(m).min(p);
             let mut coefb = b[..kuse].to_vec();
             if lapack_backsolve(&packed, m, kuse, &mut coefb).is_err() {
-                return Err(EvalError::Condition("exact singularity in 'qr.coef'".to_string()).into());
+                return Err(
+                    EvalError::Condition("exact singularity in 'qr.coef'".to_string()).into(),
+                );
             }
             for j in 0..kuse.min(out_cols) {
                 out[j + col * out_cols] = coefb[j];
@@ -862,12 +962,18 @@ pub fn svd_primitive(
             _ => return Err(matrix_arg_err()),
         };
         if data.iter().any(|z| !z.re.is_finite() || !z.im.is_finite()) {
-            return Err(EvalError::Condition("infinite or missing values in 'x'".to_string()).into());
+            return Err(
+                EvalError::Condition("infinite or missing values in 'x'".to_string()).into(),
+            );
         }
         let a = faer::Mat::<c64>::from_fn(m, p, |i, j| data[i + j * m]);
         if nu == 0 && nv == 0 {
             let d = a.singular_values().map_err(|_| err())?;
-            SvdOut { d, u: None, v: None }
+            SvdOut {
+                d,
+                u: None,
+                v: None,
+            }
         } else if use_thin {
             let sv = a.thin_svd().map_err(|_| err())?;
             let (u, v) = extract_uv_cmplx(&sv, m, p, nu, nv);
@@ -888,12 +994,18 @@ pub fn svd_primitive(
             _ => return Err(EvalError::Condition("matrix argument expected".to_string()).into()),
         };
         if data.iter().any(|v| !v.is_finite()) {
-            return Err(EvalError::Condition("infinite or missing values in 'x'".to_string()).into());
+            return Err(
+                EvalError::Condition("infinite or missing values in 'x'".to_string()).into(),
+            );
         }
         let a = faer::Mat::<f64>::from_fn(m, p, |i, j| data[i + j * m]);
         if nu == 0 && nv == 0 {
             let d = a.singular_values().map_err(|_| err())?;
-            SvdOut { d, u: None, v: None }
+            SvdOut {
+                d,
+                u: None,
+                v: None,
+            }
         } else if use_thin {
             let sv = a.thin_svd().map_err(|_| err())?;
             let (u, v) = extract_uv_real(&sv, m, p, nu, nv);
@@ -1025,14 +1137,18 @@ mod tests {
         let mut jpvt: Vec<i32> = (1..=p as i32).collect();
         let mut work = vec![0.0; 2 * p];
         let mut rank = 0i32;
-        dqrdc2_impl(&mut data, n, n, p, 1e-7, &mut rank, &mut qraux, &mut jpvt, &mut work);
+        dqrdc2_impl(
+            &mut data, n, n, p, 1e-7, &mut rank, &mut qraux, &mut jpvt, &mut work,
+        );
         assert_eq!(rank, 2);
         // Reconstruct: Q*R approximates X[, pivot] through the reflector
         // application lattice.
         let mut e = vec![0.0; n];
         for col in 0..2 {
             // R column
-            let rcol: Vec<f64> = (0..n).map(|i| if i <= col { data[i + col * n] } else { 0.0 }).collect();
+            let rcol: Vec<f64> = (0..n)
+                .map(|i| if i <= col { data[i + col * n] } else { 0.0 })
+                .collect();
             // Apply Q to R column: Qr = Q * rcol — reverse reflector order.
             let mut b = rcol.clone();
             linpack_apply(&data, n, &qraux, rank as usize, &mut b, false);
@@ -1040,15 +1156,21 @@ mod tests {
             let orig_col = jpvt[col] as usize - 1;
             for i in 0..n {
                 let expect = x[i + orig_col * n];
-                assert!((e[i] - expect).abs() < 1e-9, "col {col} row {i}: {} vs {expect}", e[i]);
+                assert!(
+                    (e[i] - expect).abs() < 1e-9,
+                    "col {col} row {i}: {} vs {expect}",
+                    e[i]
+                );
             }
         }
         // Complex GEQP3: rotation-like matrix reconstructs exactly.
         let m = 2usize;
         let pp = 2usize;
         let mut a = vec![
-            c64::new(1.0, 1.0), c64::new(3.0, 2.0), // col 1 (rows)
-            c64::new(2.0, 1.0), c64::new(4.0, 2.0), // col 2
+            c64::new(1.0, 1.0),
+            c64::new(3.0, 2.0), // col 1 (rows)
+            c64::new(2.0, 1.0),
+            c64::new(4.0, 2.0), // col 2
         ];
         let orig = a.clone();
         let (taus, pivot) = geqp3(&mut a, m, pp);

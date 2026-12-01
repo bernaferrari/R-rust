@@ -253,7 +253,10 @@ fn scalar(session: &mut PureSession, expr: &str) -> f64 {
         RValue::Real(Some(value)) => value,
         RValue::Integer(Some(value)) => f64::from(value),
         RValue::Logical(Some(value)) => f64::from(value as u8),
-        other => panic!("scalar extraction failed for `{expr}`: {other:?} stderr {:?}", result.stderr),
+        other => panic!(
+            "scalar extraction failed for `{expr}`: {other:?} stderr {:?}",
+            result.stderr
+        ),
     }
 }
 
@@ -261,7 +264,10 @@ fn scalar(session: &mut PureSession, expr: &str) -> f64 {
 fn setup(session: &mut PureSession, script: &str) {
     let result = session.eval(script);
     if let RValue::Error(message) = result.typed {
-        panic!("setup script errored: {message}\nstderr: {:?}", result.stderr);
+        panic!(
+            "setup script errored: {message}\nstderr: {:?}",
+            result.stderr
+        );
     }
 }
 
@@ -283,7 +289,11 @@ fn bfgs_rosenbrock_satisfies_portable_convergence_contract() {
     setup(&mut session, ROSENBROCK_SETUP);
 
     // Convergence code: 0 = success, exactly as the C vmmin reported it.
-    assert_eq!(scalar(&mut session, "rb$convergence"), 0.0, "BFGS reported failure on Rosenbrock");
+    assert_eq!(
+        scalar(&mut session, "rb$convergence"),
+        0.0,
+        "BFGS reported failure on Rosenbrock"
+    );
     // Objective decrease from the (finite) start: rosenbrock(-1.2, 1) = 24.2.
     let fmin = scalar(&mut session, "rb$value");
     assert!(fmin < 24.2, "no decrease: f0=24.2 fmin={fmin}");
@@ -389,7 +399,10 @@ rr <- qr.R(qrx)
     let qtq_err = scalar(&mut session, "max(abs(t(qq) %*% qq - diag(3)))");
     assert!(qtq_err <= 1e-12, "Q orthonormality broken: {qtq_err}");
     // R is upper triangular: nothing below the diagonal.
-    let sub_tri = scalar(&mut session, "max(abs(rr[2, 1]), abs(rr[3, 1]), abs(rr[3, 2]))");
+    let sub_tri = scalar(
+        &mut session,
+        "max(abs(rr[2, 1]), abs(rr[3, 1]), abs(rr[3, 2]))",
+    );
     assert!(sub_tri <= 1e-14, "R not upper triangular: {sub_tri}");
     // Q %*% R reproduces the input columns in pivot order — the
     // decomposition contract the reflector lattice exists to satisfy.
@@ -420,7 +433,11 @@ xb <- fitted(fit)
     // to the scale of the computation.
     let r_scale = scalar(&mut session, "sqrt(sum(r^2))");
     assert!(r_scale > 1e-6, "residuals vacuously zero: {r_scale}");
-    for (col, expr) in [("ones", "abs(sum(r))"), ("x1", "abs(sum(r * x1))"), ("x2", "abs(sum(r * x2))")] {
+    for (col, expr) in [
+        ("ones", "abs(sum(r))"),
+        ("x1", "abs(sum(r * x1))"),
+        ("x2", "abs(sum(r * x2))"),
+    ] {
         let xtr = scalar(&mut session, expr);
         assert!(
             xtr <= 1e-10 * r_scale * 40.0,
@@ -429,10 +446,7 @@ xb <- fitted(fit)
     }
     // Fitted values decompose y exactly: xb + rsd == y.
     let decomp = scalar(&mut session, "max(abs(xb + r - y))");
-    assert!(
-        decomp <= 1e-12,
-        "y decomposition broken: {decomp}"
-    );
+    assert!(decomp <= 1e-12, "y decomposition broken: {decomp}");
 }
 
 #[test]

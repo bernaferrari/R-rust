@@ -82,7 +82,11 @@ impl SymbolInterner {
         self.string_index.insert(rc, id);
         // The default mark exactly as GNU arranges — non-ASCII valid
         // input reads UTF-8, plain ASCII native.
-        let mark = if text.is_ascii() { EncMark::Unknown } else { EncMark::Utf8 };
+        let mark = if text.is_ascii() {
+            EncMark::Unknown
+        } else {
+            EncMark::Utf8
+        };
         self.enc_marks.push(mark);
         id
     }
@@ -126,7 +130,10 @@ impl SymbolInterner {
     }
 
     pub fn enc_mark(&self, id: InternedStr) -> EncMark {
-        self.enc_marks.get(id.0 as usize).copied().unwrap_or_default()
+        self.enc_marks
+            .get(id.0 as usize)
+            .copied()
+            .unwrap_or_default()
     }
 
     /// The marked variant exactly as Encoding<- arranges — the answer is
@@ -138,7 +145,11 @@ impl SymbolInterner {
     /// never change — the metadata never leaks across unrelated values
     /// sharing text.
     pub fn intern_bytes_marked(&mut self, bytes: &[u8], mark: EncMark) -> InternedStr {
-        let mark = if bytes.iter().all(|b| *b < 0x80) { EncMark::Unknown } else { mark };
+        let mark = if bytes.iter().all(|b| *b < 0x80) {
+            EncMark::Unknown
+        } else {
+            mark
+        };
         let canonical = self.intern_bytes(bytes);
         if self.enc_mark(canonical) == mark {
             return canonical;

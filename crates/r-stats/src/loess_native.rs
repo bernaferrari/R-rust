@@ -6,7 +6,11 @@
 //! distinction between outputs a GNU entry point writes and outputs it leaves
 //! untouched.
 
-#![allow(clippy::needless_range_loop, clippy::type_complexity, clippy::excessive_precision)]
+#![allow(
+    clippy::needless_range_loop,
+    clippy::type_complexity,
+    clippy::excessive_precision
+)]
 // GNU oracle literals deliberately record the exact printed decimal form; the
 // Fortran-shaped workspace layout likewise remains explicit.
 use crate::loessf::{self, LoessState};
@@ -33,7 +37,12 @@ fn coefficient_count(d: usize, degree: usize) -> usize {
     }
 }
 
-fn prune(state: &LoessState, _span: f64, _degree: usize, _setlf: bool) -> (Vec<i32>, Vec<i32>, Vec<f64>, Vec<f64>, Vec<f64>) {
+fn prune(
+    state: &LoessState,
+    _span: f64,
+    _degree: usize,
+    _setlf: bool,
+) -> (Vec<i32>, Vec<i32>, Vec<f64>, Vec<f64>, Vec<f64>) {
     let d = state.d;
     let nc = state.tess.nc;
     let nv = state.tess.nv;
@@ -45,7 +54,15 @@ fn prune(state: &LoessState, _span: f64, _degree: usize, _setlf: bool) -> (Vec<i
     let nvmax = 200usize.max(state.n);
     let liv_offset = 50 + (vc + 3) * nvmax - 1;
     let lv_offset = 50 + (2 * d + 2) * nvmax - 1;
-    let parameter = vec![d as i32, state.n as i32, vc as i32, nc as i32, nv as i32, liv_offset as i32, lv_offset as i32];
+    let parameter = vec![
+        d as i32,
+        state.n as i32,
+        vc as i32,
+        nc as i32,
+        nv as i32,
+        liv_offset as i32,
+        lv_offset as i32,
+    ];
     let a = state.tess.a[1..=nc].iter().map(|v| *v as i32).collect();
     let xi = state.tess.xi[1..=nc].to_vec();
     let mut vert = vec![0.0; 2 * d];
@@ -114,7 +131,11 @@ pub fn raw(
     };
     let tau = coefficient_count(d, degree);
     if interpolate {
-        let rw = if statistics == "none" { robust } else { weights };
+        let rw = if statistics == "none" {
+            robust
+        } else {
+            weights
+        };
         let state = loessf::loess_fit_exact_multi(x, n, d, y, &rw, span, degree, cell);
         out.fitted = Some(state.fitted.clone());
         match statistics {
@@ -153,7 +174,11 @@ pub fn raw(
     // Direct surfaces evaluate at the data order itself. statistics=none uses
     // the robustness-weight vector; statistics paths use case weights exactly
     // as loess_raw dispatches them.
-    let rw = if statistics == "none" { robust } else { weights };
+    let rw = if statistics == "none" {
+        robust
+    } else {
+        weights
+    };
     let queries: Vec<Vec<f64>> = (0..n)
         .map(|i| (1..=d).map(|j| x[i + (j - 1) * n]).collect())
         .collect();
@@ -215,7 +240,17 @@ fn queries_from_column_major(xeval: &[f64], m: usize, d: usize) -> Vec<Vec<f64>>
 }
 
 #[allow(clippy::too_many_arguments)]
-pub fn dfit(y: &[f64], x: &[f64], xeval: &[f64], weights_in: &[f64], span: f64, degree: usize, d: usize, n: usize, m: usize) -> Vec<f64> {
+pub fn dfit(
+    y: &[f64],
+    x: &[f64],
+    xeval: &[f64],
+    weights_in: &[f64],
+    span: f64,
+    degree: usize,
+    d: usize,
+    n: usize,
+    m: usize,
+) -> Vec<f64> {
     let weights = expand(weights_in, n);
     let queries = queries_from_column_major(xeval, m, d);
     loessf::direct_fit_rows_multi(x, n, d, y, &weights, span, degree, &queries).0
@@ -249,22 +284,47 @@ pub fn dfitse(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub fn ifit(parameter: &[i32], a: &[i32], xi: &[f64], vert: &[f64], vval: &[f64], xeval: &[f64], m: usize) -> Vec<f64> {
+pub fn ifit(
+    parameter: &[i32],
+    a: &[i32],
+    xi: &[f64],
+    vert: &[f64],
+    vval: &[f64],
+    xeval: &[f64],
+    m: usize,
+) -> Vec<f64> {
     let d = parameter[0].max(1) as usize;
     let nv = parameter[4].max(1) as usize;
     let tess = loessf::rebuild_tess(parameter, a, xi, vert);
     let queries = queries_from_column_major(xeval, m, d);
     let mut full_vval = vec![0.0; (d + 1) * tess.nvmax];
     full_vval[..(d + 1) * nv].copy_from_slice(&vval[..(d + 1) * nv]);
-    queries.iter().map(|q| loessf::ehg128(q, d, &tess, &full_vval)).collect()
+    queries
+        .iter()
+        .map(|q| loessf::ehg128(q, d, &tess, &full_vval))
+        .collect()
 }
 
 #[allow(clippy::too_many_arguments)]
-pub fn ise(y: &[f64], x: &[f64], xeval: &[f64], weights_in: &[f64], span: f64, degree: usize, cell: f64, d: usize, n: usize, m: usize) -> Vec<f64> {
+pub fn ise(
+    y: &[f64],
+    x: &[f64],
+    xeval: &[f64],
+    weights_in: &[f64],
+    span: f64,
+    degree: usize,
+    cell: f64,
+    d: usize,
+    n: usize,
+    m: usize,
+) -> Vec<f64> {
     let weights = expand(weights_in, n);
     let state = loessf::loess_fit_exact_multi(x, n, d, y, &weights, span, degree, cell);
     let queries = queries_from_column_major(xeval, m, d);
-    let rows: Vec<Vec<f64>> = queries.iter().map(|q| loessf::hat_row_at(&state, q, n)).collect();
+    let rows: Vec<Vec<f64>> = queries
+        .iter()
+        .map(|q| loessf::hat_row_at(&state, q, n))
+        .collect();
     flatten_rows(&rows, n)
 }
 
@@ -303,7 +363,16 @@ mod tests {
             1.3571428571428572,
             1.5,
         ];
-        let robust = vec![0.4, 0.4857142857142857, 0.5714285714285714, 0.6571428571428571, 0.7428571428571429, 0.8285714285714286, 0.9142857142857143, 1.0];
+        let robust = vec![
+            0.4,
+            0.4857142857142857,
+            0.5714285714285714,
+            0.6571428571428571,
+            0.7428571428571429,
+            0.8285714285714286,
+            0.9142857142857143,
+            1.0,
+        ];
         (x, y, weights, robust)
     }
 
@@ -315,12 +384,22 @@ mod tests {
         let (fit, l) = dfitse(&y, &x, &xeval, &wr, &robust, 1, 0.9, 1, 1, 8, 2);
         let fit_oracle = [0.80197486350203462, 0.90064541162139999];
         let l_oracle = [
-            0.054277811057605957, 0.0, 0.18883439225255325, 0.0,
-            0.26667492149161476, 0.034386223729423702,
-            0.27023087795165024, 0.13946077917200467,
-            0.18278685532361227, 0.21915427204200466,
-            0.037195141922963644, 0.24254631291839296,
-            0.0, 0.22767032270206192, 0.0, 0.13678208943611198,
+            0.054277811057605957,
+            0.0,
+            0.18883439225255325,
+            0.0,
+            0.26667492149161476,
+            0.034386223729423702,
+            0.27023087795165024,
+            0.13946077917200467,
+            0.18278685532361227,
+            0.21915427204200466,
+            0.037195141922963644,
+            0.24254631291839296,
+            0.0,
+            0.22767032270206192,
+            0.0,
+            0.13678208943611198,
         ];
         assert_eq!(fit, fit_oracle);
         assert_eq!(l, l_oracle);
@@ -330,7 +409,19 @@ mod tests {
     fn raw_interpolate_exact_matches_gnu_native_oracle() {
         let (x, y, weights, _) = oracle_inputs();
         let ones = vec![1.0; 8];
-        let out = raw(&y, &x, &ones, &ones, 1, 8, 0.9, 1, 0.2, "interpolate/exact", true);
+        let out = raw(
+            &y,
+            &x,
+            &ones,
+            &ones,
+            1,
+            8,
+            0.9,
+            1,
+            0.2,
+            "interpolate/exact",
+            true,
+        );
         let fit_oracle = [
             0.35687637612254547,
             0.54002203689544437,
@@ -353,7 +444,19 @@ mod tests {
     fn ifit_and_ise_match_gnu_native_oracles() {
         let (x, y, _, _) = oracle_inputs();
         let ones = vec![1.0; 8];
-        let out = raw(&y, &x, &ones, &ones, 1, 8, 0.9, 1, 0.2, "interpolate/exact", true);
+        let out = raw(
+            &y,
+            &x,
+            &ones,
+            &ones,
+            1,
+            8,
+            0.9,
+            1,
+            0.2,
+            "interpolate/exact",
+            true,
+        );
         let xeval = vec![-0.3, 0.4];
         let fit = ifit(
             &out.parameter.unwrap(),
@@ -369,13 +472,22 @@ mod tests {
         assert_eq!(
             leverage,
             vec![
-                0.07693982990365511, 0.0, 0.17559457551064298,
-                6.3139021690147788e-49, 0.25930492966452462,
-                0.040874960904824613, 0.25122535395380602,
-                0.14562039799957435, 0.18255705153796606,
-                0.21255871051364214, 0.054378259429405114,
-                0.22848717560749549, 0.0, 0.2184931207216608,
-                0.0, 0.15396563425280221,
+                0.07693982990365511,
+                0.0,
+                0.17559457551064298,
+                6.3139021690147788e-49,
+                0.25930492966452462,
+                0.040874960904824613,
+                0.25122535395380602,
+                0.14562039799957435,
+                0.18255705153796606,
+                0.21255871051364214,
+                0.054378259429405114,
+                0.22848717560749549,
+                0.0,
+                0.2184931207216608,
+                0.0,
+                0.15396563425280221,
             ]
         );
     }

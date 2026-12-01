@@ -175,9 +175,7 @@ impl WasmRSession {
             max_alloc_bytes: 64 * 1024 * 1024,
             max_arena_nodes: 500_000,
         });
-        Ok(WasmRSession {
-            inner: Some(inner),
-        })
+        Ok(WasmRSession { inner: Some(inner) })
     }
 
     /// Evaluate R code and return its display output.
@@ -201,7 +199,9 @@ impl WasmRSession {
         self.with_session(|session| {
             let result = session.eval(code);
             match result.typed {
-                r_runtime::embed::RValue::Error(message) => Err(JsError::new(&format!("Error: {message}"))),
+                r_runtime::embed::RValue::Error(message) => {
+                    Err(JsError::new(&format!("Error: {message}")))
+                }
                 _ => Ok(result.output),
             }
         })
@@ -320,7 +320,7 @@ impl WasmRSession {
             .inner
             .as_mut()
             .ok_or_else(|| JsError::new("Session closed"))?;
-f(session)
+        f(session)
     }
 }
 
@@ -527,7 +527,6 @@ impl WasmGpuRenderer {
     }
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -634,8 +633,14 @@ mod tests {
                 let limits = inner.resource_limits();
                 assert_eq!(limits.max_alloc_bytes, Some(64 * 1024 * 1024));
                 assert_eq!(limits.max_arena_nodes, Some(500_000));
-                assert!(Some(stats.retained_bytes) < limits.max_alloc_bytes, "{stats:?}");
-                assert!(Some(stats.active_nodes) < limits.max_arena_nodes, "{stats:?}");
+                assert!(
+                    Some(stats.retained_bytes) < limits.max_alloc_bytes,
+                    "{stats:?}"
+                );
+                assert!(
+                    Some(stats.active_nodes) < limits.max_arena_nodes,
+                    "{stats:?}"
+                );
                 Ok(())
             })
             .unwrap();

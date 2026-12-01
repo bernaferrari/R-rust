@@ -12,8 +12,8 @@
 //! 3. garbage produced by a loop is reclaimed at collection boundaries —
 //!    memory is bounded by live data, not by iteration count.
 
-use r_runtime::host::pure_session::PureSession;
 use r_runtime::host::RValue;
+use r_runtime::host::pure_session::PureSession;
 
 /// The exact workload of the original arena-world test: a long-running
 /// accumulation loop whose per-iteration scalars are pure garbage.

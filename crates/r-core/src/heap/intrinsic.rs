@@ -23,7 +23,11 @@ impl Heap {
             out.extend(handlers.iter().copied());
         }
         out.extend(self.s3_dispatch.iter().map(|(_, object, _)| *object));
-        out.extend(self.s4_classes.values().filter_map(|(_, _, validity)| *validity));
+        out.extend(
+            self.s4_classes
+                .values()
+                .filter_map(|(_, _, validity)| *validity),
+        );
         out.extend(self.debugged.iter().copied());
         if let Some(id) = self.global_env_id {
             out.push(id);
@@ -66,7 +70,11 @@ impl Heap {
             out.push(entry.object);
         }
         out.extend(self.calling_handlers.iter().map(|entry| entry.handler));
-        out.extend(self.exiting_warning_handlers.iter().map(|(_, handler, _)| *handler));
+        out.extend(
+            self.exiting_warning_handlers
+                .iter()
+                .map(|(_, handler, _)| *handler),
+        );
         out.extend(self.options.iter().map(|(_, value)| *value));
         if let Some(id) = self.options_width_fallback {
             out.push(id);

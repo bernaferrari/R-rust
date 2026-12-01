@@ -3,14 +3,14 @@
 /// primitive registry (the evaluator itself is in r-core).
 #[cfg(test)]
 mod eval_integration_tests {
-use r_core::eval::*;
     use crate::value::env;
     use crate::value::heap::Heap;
-    use crate::value::intern::SymbolInterner;
     use crate::value::id::ValueId;
-    use crate::value::object::RObject;
+    use crate::value::intern::SymbolInterner;
     use crate::value::object::BuiltinId;
+    use crate::value::object::RObject;
     use crate::value::primitives::primitive_ids;
+    use r_core::eval::*;
 
     fn fixture() -> (Heap, SymbolInterner) {
         let mut heap = Heap::new();
@@ -40,11 +40,7 @@ use r_core::eval::*;
         cursor
     }
 
-    fn tagged_symbol(
-        heap: &mut Heap,
-        interner: &mut SymbolInterner,
-        name: &str,
-    ) -> ValueId {
+    fn tagged_symbol(heap: &mut Heap, interner: &mut SymbolInterner, name: &str) -> ValueId {
         symbol(heap, interner, name)
     }
 
@@ -303,7 +299,10 @@ use r_core::eval::*;
         let args = pairlist(&mut heap, &[(x, ValueId::NIL), (five, ValueId::NIL)]);
         let call = call_expr(&mut heap, assign, args);
         let result = eval(&mut heap, &mut interner, call, env_id).expect("assignment");
-        assert_eq!(result, five, "assignment expression value is the assigned value");
+        assert_eq!(
+            result, five,
+            "assignment expression value is the assigned value"
+        );
         // and the binding now resolves
         let x_sym = interner.intern_symbol("x");
         let binding = env::lookup_in_frame(&heap, env_id, x_sym).expect("binding exists");
@@ -324,7 +323,10 @@ use r_core::eval::*;
         let ret_args = pairlist(&mut heap, &[(ninety_nine, ValueId::NIL)]);
         let ret_call = call_expr(&mut heap, ret, ret_args);
         let poison = symbol(&mut heap, &mut interner, "tail_never_evaluated");
-        let block_args = pairlist(&mut heap, &[(ret_call, ValueId::NIL), (poison, ValueId::NIL)]);
+        let block_args = pairlist(
+            &mut heap,
+            &[(ret_call, ValueId::NIL), (poison, ValueId::NIL)],
+        );
         let body = call_expr(&mut heap, brace, block_args);
         let closure = heap.alloc(RObject::Closure {
             formals,
@@ -431,7 +433,10 @@ use r_core::eval::*;
         let one = real(&mut heap, &[1.0]);
         let add_args = pairlist(&mut heap, &[(x_ref2, ValueId::NIL), (one, ValueId::NIL)]);
         let add_call = call_expr(&mut heap, add, add_args);
-        let assign_args = pairlist(&mut heap, &[(x_ref1, ValueId::NIL), (add_call, ValueId::NIL)]);
+        let assign_args = pairlist(
+            &mut heap,
+            &[(x_ref1, ValueId::NIL), (add_call, ValueId::NIL)],
+        );
         let assign_call = call_expr(&mut heap, assign, assign_args);
         // if (x >= 3) break
         let x_ref3 = symbol(&mut heap, &mut interner, "x");
@@ -457,7 +462,9 @@ use r_core::eval::*;
         eval(&mut heap, &mut interner, while_call, env_id).expect("loop with break");
         let binding = env::lookup_in_frame(&heap, env_id, x).expect("x binding");
         match heap.object(binding.value) {
-            Some(RObject::Real(values)) => assert_eq!(values.as_slice(), &[3.0], "x incremented exactly to 3"),
+            Some(RObject::Real(values)) => {
+                assert_eq!(values.as_slice(), &[3.0], "x incremented exactly to 3")
+            }
             other => panic!("expected x=3, got {other:?}"),
         }
     }
@@ -478,4 +485,3 @@ use r_core::eval::*;
         }
     }
 }
-

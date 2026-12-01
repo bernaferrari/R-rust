@@ -24,7 +24,12 @@ pub fn dgeom_inner(x: f64, p: f64, give_log: bool) -> f64 {
 }
 
 /// Explicit-sink form of [`dgeom_inner`].
-pub fn dgeom_inner_with_warnings(x: f64, p: f64, give_log: bool, warnings: &mut WarningSink) -> f64 {
+pub fn dgeom_inner_with_warnings(
+    x: f64,
+    p: f64,
+    give_log: bool,
+    warnings: &mut WarningSink,
+) -> f64 {
     // IEEE_754
     if isnan(x) || isnan(p) {
         return x + p;

@@ -463,36 +463,8 @@ pub fn lbfgsb(
         let (indx, rest) = iwa.split_at_mut(n as usize);
         let (iwhere, indx2) = rest.split_at_mut(n as usize);
         mainlb(
-            n,
-            m,
-            x,
-            l,
-            u,
-            nbd,
-            f,
-            g,
-            factr,
-            pgtol,
-            ws,
-            wy,
-            sy,
-            ss,
-            wt,
-            wn,
-            snd,
-            z,
-            r,
-            d,
-            t,
-            wa,
-            indx,
-            iwhere,
-            indx2,
-            task,
-            iprint,
-            &mut csave,
-            isave,
-            st,
+            n, m, x, l, u, nbd, f, g, factr, pgtol, ws, wy, sy, ss, wt, wn, snd, z, r, d, t, wa,
+            indx, iwhere, indx2, task, iprint, &mut csave, isave, st,
         );
         // GNU mainlb saves nfgv into isave at every exit (isave[12]
         // of the rearranged size-21 layout); our caller reads the
@@ -590,24 +562,8 @@ fn mainlb(
             errclb(n, m, factr, l, u, nbd, task, &mut st.info, &mut k);
             if cstrncmp(task, b"ERROR", 5) {
                 prn3lb(
-                    n,
-                    x,
-                    f,
-                    task,
-                    iprint,
-                    st.info,
-                    st.iter,
-                    st.nfgv,
-                    st.nintol,
-                    st.nskip,
-                    st.nact,
-                    st.sbgnrm,
-                    st.nint,
-                    &st.word,
-                    st.iback,
-                    st.stp,
-                    st.xstep,
-                    k,
+                    n, x, f, task, iprint, st.info, st.iter, st.nfgv, st.nintol, st.nskip, st.nact,
+                    st.sbgnrm, st.nint, &st.word, st.iback, st.stp, st.xstep, k,
                 );
                 return;
             }
@@ -631,22 +587,7 @@ fn mainlb(
         // Dispatch on re-entry task
         if cstrncmp(task, b"FG_LN", 5) {
             // L666: re-enter line search
-            lnsrlb(
-                n,
-                l,
-                u,
-                nbd,
-                x,
-                f,
-                g,
-                d,
-                r,
-                t,
-                z,
-                task,
-                csave,
-                st,
-            );
+            lnsrlb(n, l, u, nbd, x, f, g, d, r, t, z, task, csave, st);
             if st.info != 0 || st.iback >= 20 {
                 dcopy(n, t, 1, x, 1);
                 dcopy(n, r, 1, g, 1);
@@ -661,24 +602,8 @@ fn mainlb(
                     cstrcpy(task, b"ERROR: ABNORMAL_TERMINATION_IN_LNSRCH");
                     st.iter += 1;
                     prn3lb(
-                        n,
-                        x,
-                        f,
-                        task,
-                        iprint,
-                        st.info,
-                        st.iter,
-                        st.nfgv,
-                        st.nintol,
-                        st.nskip,
-                        st.nact,
-                        st.sbgnrm,
-                        st.nint,
-                        &st.word,
-                        st.iback,
-                        st.stp,
-                        st.xstep,
-                        0,
+                        n, x, f, task, iprint, st.info, st.iter, st.nfgv, st.nintol, st.nskip,
+                        st.nact, st.sbgnrm, st.nint, &st.word, st.iback, st.stp, st.xstep, 0,
                     );
                     return;
                 } else {
@@ -708,21 +633,8 @@ fn mainlb(
                 st.iter += 1;
                 projgr(n, l, u, nbd, x, g, &mut st.sbgnrm);
                 prn2lb(
-                    n,
-                    x,
-                    f,
-                    g,
-                    iprint,
-                    st.iter,
-                    st.nfgv,
-                    st.nact,
-                    st.sbgnrm,
-                    st.nint,
-                    &st.word,
-                    st.iword,
-                    st.iback,
-                    st.stp,
-                    st.xstep,
+                    n, x, f, g, iprint, st.iter, st.nfgv, st.nact, st.sbgnrm, st.nint, &st.word,
+                    st.iword, st.iback, st.stp, st.xstep,
                 );
                 return;
             }
@@ -733,24 +645,8 @@ fn mainlb(
             if st.sbgnrm <= *pgtol {
                 cstrcpy(task, b"CONVERGENCE: NORM OF PROJECTED GRADIENT <= PGTOL");
                 prn3lb(
-                    n,
-                    x,
-                    f,
-                    task,
-                    iprint,
-                    st.info,
-                    st.iter,
-                    st.nfgv,
-                    st.nintol,
-                    st.nskip,
-                    st.nact,
-                    st.sbgnrm,
-                    st.nint,
-                    &st.word,
-                    st.iback,
-                    st.stp,
-                    st.xstep,
-                    0,
+                    n, x, f, task, iprint, st.info, st.iter, st.nfgv, st.nintol, st.nskip, st.nact,
+                    st.sbgnrm, st.nint, &st.word, st.iback, st.stp, st.xstep, 0,
                 );
                 return;
             }
@@ -761,24 +657,8 @@ fn mainlb(
                     st.info = -5;
                 }
                 prn3lb(
-                    n,
-                    x,
-                    f,
-                    task,
-                    iprint,
-                    st.info,
-                    st.iter,
-                    st.nfgv,
-                    st.nintol,
-                    st.nskip,
-                    st.nact,
-                    st.sbgnrm,
-                    st.nint,
-                    &st.word,
-                    st.iback,
-                    st.stp,
-                    st.xstep,
-                    0,
+                    n, x, f, task, iprint, st.info, st.iter, st.nfgv, st.nintol, st.nskip, st.nact,
+                    st.sbgnrm, st.nint, &st.word, st.iback, st.stp, st.xstep, 0,
                 );
                 return;
             }
@@ -857,24 +737,8 @@ fn mainlb(
             if st.sbgnrm <= *pgtol {
                 cstrcpy(task, b"CONVERGENCE: NORM OF PROJECTED GRADIENT <= PGTOL");
                 prn3lb(
-                    n,
-                    x,
-                    f,
-                    task,
-                    iprint,
-                    st.info,
-                    st.iter,
-                    st.nfgv,
-                    st.nintol,
-                    st.nskip,
-                    st.nact,
-                    st.sbgnrm,
-                    st.nint,
-                    &st.word,
-                    st.iback,
-                    st.stp,
-                    st.xstep,
-                    0,
+                    n, x, f, task, iprint, st.info, st.iter, st.nfgv, st.nintol, st.nskip, st.nact,
+                    st.sbgnrm, st.nint, &st.word, st.iback, st.stp, st.xstep, 0,
                 );
                 return;
             }
@@ -888,24 +752,8 @@ fn mainlb(
                 *f = st.fold;
             }
             prn3lb(
-                n,
-                x,
-                f,
-                task,
-                iprint,
-                st.info,
-                st.iter,
-                st.nfgv,
-                st.nintol,
-                st.nskip,
-                st.nact,
-                st.sbgnrm,
-                st.nint,
-                &st.word,
-                st.iback,
-                st.stp,
-                st.xstep,
-                0,
+                n, x, f, task, iprint, st.info, st.iter, st.nfgv, st.nintol, st.nskip, st.nact,
+                st.sbgnrm, st.nint, &st.word, st.iback, st.stp, st.xstep, 0,
             );
             return;
         }
@@ -1104,22 +952,7 @@ fn mainlb(
             }
 
             // L666
-            lnsrlb(
-                n,
-                l,
-                u,
-                nbd,
-                x,
-                f,
-                g,
-                d,
-                r,
-                t,
-                z,
-                task,
-                csave,
-                st,
-            );
+            lnsrlb(n, l, u, nbd, x, f, g, d, r, t, z, task, csave, st);
 
             if st.info != 0 || st.iback >= 20 {
                 dcopy(n, t, 1, x, 1);
@@ -1135,24 +968,8 @@ fn mainlb(
                     cstrcpy(task, b"ERROR: ABNORMAL_TERMINATION_IN_LNSRCH");
                     st.iter += 1;
                     prn3lb(
-                        n,
-                        x,
-                        f,
-                        task,
-                        iprint,
-                        st.info,
-                        st.iter,
-                        st.nfgv,
-                        st.nintol,
-                        st.nskip,
-                        st.nact,
-                        st.sbgnrm,
-                        st.nint,
-                        &st.word,
-                        st.iback,
-                        st.stp,
-                        st.xstep,
-                        0,
+                        n, x, f, task, iprint, st.info, st.iter, st.nfgv, st.nintol, st.nskip,
+                        st.nact, st.sbgnrm, st.nint, &st.word, st.iback, st.stp, st.xstep, 0,
                     );
                     return;
                 } else {
@@ -1181,21 +998,8 @@ fn mainlb(
                 st.iter += 1;
                 projgr(n, l, u, nbd, x, g, &mut st.sbgnrm);
                 prn2lb(
-                    n,
-                    x,
-                    f,
-                    g,
-                    iprint,
-                    st.iter,
-                    st.nfgv,
-                    st.nact,
-                    st.sbgnrm,
-                    st.nint,
-                    &st.word,
-                    st.iword,
-                    st.iback,
-                    st.stp,
-                    st.xstep,
+                    n, x, f, g, iprint, st.iter, st.nfgv, st.nact, st.sbgnrm, st.nint, &st.word,
+                    st.iword, st.iback, st.stp, st.xstep,
                 );
                 return;
             }

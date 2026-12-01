@@ -11,7 +11,7 @@
 use crate::value::heap::Heap;
 use crate::value::id::ValueId;
 use crate::value::intern::SymbolInterner;
-use crate::value::object::{RObject, NA_INTEGER, NA_REAL_BITS};
+use crate::value::object::{NA_INTEGER, NA_REAL_BITS, RObject};
 use crate::value::primitives::get_attrib_public;
 
 use super::values::{RAttribute, RComplexValue, RMetadata, RValue};
@@ -195,10 +195,7 @@ fn attach_metadata(
                 metadata.names = string_vector_parts(heap, interner, attr_id);
             }
             "dim" => {
-                if let Some(values) = heap
-                    .object(attr_id)
-                    .and_then(r_core::altrep::int_elements)
-                {
+                if let Some(values) = heap.object(attr_id).and_then(r_core::altrep::int_elements) {
                     metadata.dim = Some(values);
                 }
             }
@@ -290,9 +287,7 @@ mod tests {
     /// Evaluate a one-expression script and snapshot its final value.
     fn eval_snapshot(source: &str) -> RValue {
         let mut session = Session::new();
-        let value = session
-            .eval_value(source)
-            .expect("evaluation succeeds");
+        let value = session.eval_value(source).expect("evaluation succeeds");
         snapshot_value(&session.heap, &session.interner, value)
     }
 
@@ -300,10 +295,9 @@ mod tests {
     fn compact_altrep_snapshots_as_its_dense_logical_vector_without_heap_mutation() {
         let mut heap = Heap::new();
         let interner = SymbolInterner::new();
-        let provider: std::rc::Rc<dyn crate::value::object::AltrepProvider> =
-            std::rc::Rc::new(
-                r_core::altrep::CompactSeq::int_range(1, 3).expect("valid test sequence"),
-            );
+        let provider: std::rc::Rc<dyn crate::value::object::AltrepProvider> = std::rc::Rc::new(
+            r_core::altrep::CompactSeq::int_range(1, 3).expect("valid test sequence"),
+        );
         let id = heap.alloc(RObject::Altrep(provider));
 
         assert_eq!(

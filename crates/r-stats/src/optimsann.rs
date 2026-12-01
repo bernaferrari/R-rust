@@ -54,7 +54,10 @@ pub fn samin<C: SannCallback>(
 
     if n == 0 {
         let value = callback.fn_value(pb).map_err(SannError::Callback)?;
-        return Ok(SannOutcome { scaled_par: pb.to_vec(), scaled_value: value });
+        return Ok(SannOutcome {
+            scaled_par: pb.to_vec(),
+            scaled_value: value,
+        });
     }
     let mut p = vec![0.0f64; n];
     let mut ptry = vec![0.0f64; n];
@@ -70,7 +73,9 @@ pub fn samin<C: SannCallback>(
         let t = temp / r_system_math::host_log(its as f64 + E1);
         let mut k = 1i32;
         while k <= tmax && its < maxit {
-            callback.candidate(&p, scale * t, &mut ptry).map_err(SannError::Callback)?;
+            callback
+                .candidate(&p, scale * t, &mut ptry)
+                .map_err(SannError::Callback)?;
             let mut ytry = callback.fn_value(&ptry).map_err(SannError::Callback)?;
             if !ytry.is_finite() {
                 ytry = BIG;
@@ -88,5 +93,8 @@ pub fn samin<C: SannCallback>(
             k += 1;
         }
     }
-    Ok(SannOutcome { scaled_par: pb.to_vec(), scaled_value: yb })
+    Ok(SannOutcome {
+        scaled_par: pb.to_vec(),
+        scaled_value: yb,
+    })
 }

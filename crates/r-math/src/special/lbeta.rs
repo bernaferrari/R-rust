@@ -60,9 +60,12 @@ mod imp {
             // p and q are small: p <= q < 10.
             // R change for very small args
             if p < 1e-306 {
-                lgammafn_with_warnings(p, warnings) + (lgammafn_with_warnings(q, warnings) - lgammafn_with_warnings(p + q, warnings))
+                lgammafn_with_warnings(p, warnings)
+                    + (lgammafn_with_warnings(q, warnings)
+                        - lgammafn_with_warnings(p + q, warnings))
             } else {
-                log(gammafn_with_warnings(p, warnings) * (gammafn_with_warnings(q, warnings) / gammafn_with_warnings(p + q, warnings)))
+                log(gammafn_with_warnings(p, warnings)
+                    * (gammafn_with_warnings(q, warnings) / gammafn_with_warnings(p + q, warnings)))
             }
         }
     }

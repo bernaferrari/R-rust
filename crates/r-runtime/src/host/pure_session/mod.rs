@@ -30,4 +30,6 @@ mod session;
 mod tests;
 mod types;
 
-pub use types::{PureArenaStats, PureResourceLimits, PureRuntimeInfo, PureSession, PureValueHandle};
+pub use types::{
+    PureArenaStats, PureResourceLimits, PureRuntimeInfo, PureSession, PureValueHandle,
+};

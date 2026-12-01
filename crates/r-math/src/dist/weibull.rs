@@ -110,11 +110,7 @@ pub fn rweibull_inner(rng: &mut dyn FnMut() -> f64, shape: f64, scale: f64) -> f
     }
 
     if shape == 0.0 {
-        return if -log(rng()) <= 1.0 {
-            0.0
-        } else {
-            ML_POSINF
-        };
+        return if -log(rng()) <= 1.0 { 0.0 } else { ML_POSINF };
     }
 
     scale * pow(-log(rng()), 1.0 / shape)
@@ -211,10 +207,16 @@ mod tests {
     #[test]
     fn weibull_shape_zero_random_is_degenerate() {
         let mut rng_state = crate::rng::RngState(1234, 5678);
-        let got: Vec<f64> = (0..12).map(|_| rweibull_inner(&mut || rng_state.unif(), 0.0, 1.0)).collect();
+        let got: Vec<f64> = (0..12)
+            .map(|_| rweibull_inner(&mut || rng_state.unif(), 0.0, 1.0))
+            .collect();
         let inf = f64::INFINITY;
         let want = [inf, 0.0, 0.0, inf, 0.0, inf, 0.0, 0.0, 0.0, 0.0, 0.0, inf];
-        assert_eq!(got, want.to_vec(), "rweibull(&mut || rng_state.unif(), shape=0) stream changed");
+        assert_eq!(
+            got,
+            want.to_vec(),
+            "rweibull(&mut || rng_state.unif(), shape=0) stream changed"
+        );
         // scale == 0 short-circuits to 0 for any shape.
         assert_eq!(rweibull_inner(&mut || rng_state.unif(), 2.0, 0.0), 0.0);
     }

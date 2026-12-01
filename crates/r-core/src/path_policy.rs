@@ -108,10 +108,7 @@ pub fn resolve_host_path(policy: Option<&PathPolicy>, path: &str) -> Option<Stri
 /// The heap-facing gate: permissive when no policy is configured exactly
 /// as the native default, enforcing otherwise. Returns the path the host
 /// operation may use.
-pub fn gate_host_path(
-    policy: Option<&PathPolicy>,
-    path: &str,
-) -> std::io::Result<String> {
+pub fn gate_host_path(policy: Option<&PathPolicy>, path: &str) -> std::io::Result<String> {
     match policy {
         None => Ok(path.to_string()),
         Some(policy) => policy

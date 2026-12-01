@@ -37,7 +37,8 @@ fn classify_error(error: &crate::value::session::SessionError) -> String {
 #[test]
 #[ignore = "conformance sweep — run explicitly with --ignored --nocapture"]
 fn conformance_sweep_cross_world() {
-    let cases_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/conformance/cases");
+    let cases_dir =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/conformance/cases");
     let corpus = cases_dir.parent().expect("conformance corpus");
     let mut files: Vec<_> = std::fs::read_dir(&cases_dir)
         .expect("conformance cases directory")
@@ -54,7 +55,12 @@ fn conformance_sweep_cross_world() {
             .unwrap_or(499);
         files.retain(|path| {
             path.file_name()
-                .and_then(|n| n.to_string_lossy().split('_').next().and_then(|s| s.parse::<u32>().ok()))
+                .and_then(|n| {
+                    n.to_string_lossy()
+                        .split('_')
+                        .next()
+                        .and_then(|s| s.parse::<u32>().ok())
+                })
                 .map(|n| n <= upper)
                 .unwrap_or(true)
         });
@@ -87,7 +93,8 @@ fn conformance_sweep_cross_world() {
             }
             Err(error) => panic!("cannot read golden for {name}: {error}"),
         };
-        let source = std::fs::read_to_string(path).unwrap_or_else(|error| panic!("cannot read {name}: {error}"));
+        let source = std::fs::read_to_string(path)
+            .unwrap_or_else(|error| panic!("cannot read {name}: {error}"));
         let mut session = crate::value::session::Session::new();
         match session.eval_script(&source) {
             Ok(output) => {
@@ -120,18 +127,45 @@ fn conformance_sweep_cross_world() {
         }
     }
     println!("=== conformance sweep (golden comparison) ===");
-    println!("pass: {pass}  output-mismatch: {output_mismatch}  no-golden: {no_golden}  parse-skip: {parse_errors}  eval-error: {eval_errors}");
+    println!(
+        "pass: {pass}  output-mismatch: {output_mismatch}  no-golden: {no_golden}  parse-skip: {parse_errors}  eval-error: {eval_errors}"
+    );
     println!("failure reasons by frequency:");
     let mut reasons: Vec<_> = failure_reasons.iter().collect();
     reasons.sort_by_key(|(_, cases)| std::cmp::Reverse(cases.len()));
     for (reason, cases) in reasons.iter().take(18) {
         let examples: Vec<_> = cases.iter().take(3).cloned().collect();
-        println!("  {:>4} {}  e.g. {}", cases.len(), reason, examples.join(", "));
+        println!(
+            "  {:>4} {}  e.g. {}",
+            cases.len(),
+            reason,
+            examples.join(", ")
+        );
     }
-    println!("pass cases: {}", pass_cases.iter().take(40).cloned().collect::<Vec<_>>().join(", "));
-    println!("mismatch cases: {}", mismatch_cases.iter().take(40).cloned().collect::<Vec<_>>().join(", "));
+    println!(
+        "pass cases: {}",
+        pass_cases
+            .iter()
+            .take(40)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
+    println!(
+        "mismatch cases: {}",
+        mismatch_cases
+            .iter()
+            .take(40)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
     assert!(!files.is_empty(), "no conformance cases selected");
-    assert_eq!(pass, files.len(), "every selected case must match its GNU golden");
+    assert_eq!(
+        pass,
+        files.len(),
+        "every selected case must match its GNU golden"
+    );
 }
 
 /// Diagnostic probe: RPORT_SWEEP_CASE=027_list_print.R prints the golden
@@ -139,9 +173,12 @@ fn conformance_sweep_cross_world() {
 #[test]
 #[ignore = "diagnostic probe — run explicitly with RPORT_SWEEP_CASE"]
 fn sweep_case_diff_probe() {
-    let Ok(name) = std::env::var("RPORT_SWEEP_CASE") else { return };
+    let Ok(name) = std::env::var("RPORT_SWEEP_CASE") else {
+        return;
+    };
     let stem = name.trim_end_matches(".R");
-    let cases_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/conformance/cases");
+    let cases_dir =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/conformance/cases");
     let source = std::fs::read_to_string(cases_dir.join(&name)).expect("case source");
     let golden = read_golden(cases_dir.parent().unwrap(), stem).expect("golden");
     let mut session = crate::value::session::Session::new();

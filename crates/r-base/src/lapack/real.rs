@@ -1,6 +1,4 @@
-use super::{
-    dasum, idamax, idx, Diag, Trans, Uplo, DLAMCH_OVERFLOW, DLAMCH_PREC, DLAMCH_SAFE_MIN,
-};
+use super::{DLAMCH_OVERFLOW, DLAMCH_PREC, DLAMCH_SAFE_MIN, Diag, Trans, Uplo, dasum, idamax, idx};
 
 // ---------------------------------------------------------------------------
 // Real kernels
@@ -60,7 +58,15 @@ pub(crate) fn dlange(norm: char, m: usize, n: usize, a: &[f64], lda: usize) -> f
 
 /// dlantr exactly as the reference — the triangular matrix norm over the
 /// uplo half, unit diagonals reading as one without touching storage.
-pub(crate) fn dlantr(norm: char, uplo: Uplo, diag: Diag, m: usize, n: usize, a: &[f64], lda: usize) -> f64 {
+pub(crate) fn dlantr(
+    norm: char,
+    uplo: Uplo,
+    diag: Diag,
+    m: usize,
+    n: usize,
+    a: &[f64],
+    lda: usize,
+) -> f64 {
     if m.min(n) == 0 {
         return 0.0;
     }
@@ -227,7 +233,15 @@ pub(crate) fn dgetrf(m: usize, n: usize, a: &mut [f64], lda: usize) -> (i32, Vec
 /// dtrsv exactly as the reference BLAS — incx=1 paths only. The no-transpose
 /// walks update columns axpy-style skipping exact zeros; the transpose walks
 /// accumulate the dot product in ascending order.
-pub(crate) fn dtrsv(uplo: Uplo, trans: Trans, diag: Diag, n: usize, a: &[f64], lda: usize, x: &mut [f64]) {
+pub(crate) fn dtrsv(
+    uplo: Uplo,
+    trans: Trans,
+    diag: Diag,
+    n: usize,
+    a: &[f64],
+    lda: usize,
+    x: &mut [f64],
+) {
     let upper = uplo == Uplo::Upper;
     let nounit = diag == Diag::NonUnit;
     if n == 0 {
@@ -488,7 +502,11 @@ pub(crate) fn dlatrs(
             // 100 — tscal one skips the division phase entirely.
             let skip_division = !nounit && tscal == 1.0;
             if !skip_division {
-                let tjjs = if nounit { a[idx(j, j, lda)] * tscal } else { tscal };
+                let tjjs = if nounit {
+                    a[idx(j, j, lda)] * tscal
+                } else {
+                    tscal
+                };
                 let tjj = tjjs.abs();
                 if tjj > smlnum {
                     if tjj < 1.0 && xj > tjj * bignum {
@@ -566,7 +584,11 @@ pub(crate) fn dlatrs(
             let mut rec = 1.0 / xmax.max(1.0);
             if cnorm[j] > (bignum - xj_initial) * rec {
                 rec *= 0.5;
-                tjjs = if nounit { a[idx(j, j, lda)] * tscal } else { tscal };
+                tjjs = if nounit {
+                    a[idx(j, j, lda)] * tscal
+                } else {
+                    tscal
+                };
                 let tjj = tjjs.abs();
                 if tjj > 1.0 {
                     rec = 1.0f64.min(rec * tjj);
@@ -605,7 +627,11 @@ pub(crate) fn dlatrs(
                 let xj = x[j].abs();
                 let skip_division = !nounit && tscal == 1.0;
                 if !skip_division {
-                    let tjjs = if nounit { a[idx(j, j, lda)] * tscal } else { tscal };
+                    let tjjs = if nounit {
+                        a[idx(j, j, lda)] * tscal
+                    } else {
+                        tscal
+                    };
                     let tjj = tjjs.abs();
                     if tjj > smlnum {
                         if tjj < 1.0 && xj > tjj * bignum {
@@ -831,11 +857,51 @@ pub(crate) fn dgecon(one_norm: bool, n: usize, a: &[f64], lda: usize, anorm: f64
         }
         let (sl, su);
         if kase == kase1 {
-            sl = dlatrs(Uplo::Lower, Trans::None, Diag::Unit, normin_cached, n, a, lda, &mut state.x, &mut cnorm_l);
-            su = dlatrs(Uplo::Upper, Trans::None, Diag::NonUnit, normin_cached, n, a, lda, &mut state.x, &mut cnorm_u);
+            sl = dlatrs(
+                Uplo::Lower,
+                Trans::None,
+                Diag::Unit,
+                normin_cached,
+                n,
+                a,
+                lda,
+                &mut state.x,
+                &mut cnorm_l,
+            );
+            su = dlatrs(
+                Uplo::Upper,
+                Trans::None,
+                Diag::NonUnit,
+                normin_cached,
+                n,
+                a,
+                lda,
+                &mut state.x,
+                &mut cnorm_u,
+            );
         } else {
-            su = dlatrs(Uplo::Upper, Trans::Trans, Diag::NonUnit, normin_cached, n, a, lda, &mut state.x, &mut cnorm_u);
-            sl = dlatrs(Uplo::Lower, Trans::Trans, Diag::Unit, normin_cached, n, a, lda, &mut state.x, &mut cnorm_l);
+            su = dlatrs(
+                Uplo::Upper,
+                Trans::Trans,
+                Diag::NonUnit,
+                normin_cached,
+                n,
+                a,
+                lda,
+                &mut state.x,
+                &mut cnorm_u,
+            );
+            sl = dlatrs(
+                Uplo::Lower,
+                Trans::Trans,
+                Diag::Unit,
+                normin_cached,
+                n,
+                a,
+                lda,
+                &mut state.x,
+                &mut cnorm_l,
+            );
         }
         let scale = sl * su;
         normin_cached = true;
@@ -860,7 +926,14 @@ pub(crate) fn dgecon(one_norm: bool, n: usize, a: &[f64], lda: usize, anorm: f64
 
 /// dtrcon exactly as the reference — the triangular reciprocal condition
 /// estimate.
-pub(crate) fn dtrcon(one_norm: bool, uplo: Uplo, diag: Diag, n: usize, a: &[f64], lda: usize) -> f64 {
+pub(crate) fn dtrcon(
+    one_norm: bool,
+    uplo: Uplo,
+    diag: Diag,
+    n: usize,
+    a: &[f64],
+    lda: usize,
+) -> f64 {
     if n == 0 {
         return 1.0;
     }
@@ -878,9 +951,29 @@ pub(crate) fn dtrcon(one_norm: bool, uplo: Uplo, diag: Diag, n: usize, a: &[f64]
                 break;
             }
             let scale = if kase == kase1 {
-                dlatrs(uplo, Trans::None, diag, normin_cached, n, a, lda, &mut state.x, &mut cnorm)
+                dlatrs(
+                    uplo,
+                    Trans::None,
+                    diag,
+                    normin_cached,
+                    n,
+                    a,
+                    lda,
+                    &mut state.x,
+                    &mut cnorm,
+                )
             } else {
-                dlatrs(uplo, Trans::Trans, diag, normin_cached, n, a, lda, &mut state.x, &mut cnorm)
+                dlatrs(
+                    uplo,
+                    Trans::Trans,
+                    diag,
+                    normin_cached,
+                    n,
+                    a,
+                    lda,
+                    &mut state.x,
+                    &mut cnorm,
+                )
             };
             normin_cached = true;
             if scale != 1.0 {

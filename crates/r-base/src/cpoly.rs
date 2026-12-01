@@ -194,11 +194,7 @@ fn cpoly_scale(n: usize, pot: &[f64], eps: f64, big: f64, small: f64, base: f64)
         let sc = if x <= 1.0 {
             1.0 / (max_.sqrt() * min_.sqrt())
         } else {
-            if big / x > max_ {
-                1.0
-            } else {
-                x
-            }
+            if big / x > max_ { 1.0 } else { x }
         };
         let ell = (sc.ln() / base.ln() + 0.5) as i32;
         pow_di(base, ell)
@@ -286,7 +282,9 @@ impl Cpoly {
         }
 
         for _jj in 1..=l1 {
-            if hypot(self.hr[n - 1], self.hi[n - 1]) <= ETA * 10.0 * hypot(self.pr[n - 1], self.pi[n - 1]) {
+            if hypot(self.hr[n - 1], self.hi[n - 1])
+                <= ETA * 10.0 * hypot(self.pr[n - 1], self.pi[n - 1])
+            {
                 // constant term essentially zero — shift h coefficients.
                 for i in 1..=nm1 {
                     let j = self.nn - i;
@@ -296,7 +294,12 @@ impl Cpoly {
                 self.hr[0] = 0.0;
                 self.hi[0] = 0.0;
             } else {
-                let (tr, ti) = cdivid(-self.pr[self.nn - 1], -self.pi[self.nn - 1], self.hr[n - 1], self.hi[n - 1]);
+                let (tr, ti) = cdivid(
+                    -self.pr[self.nn - 1],
+                    -self.pi[self.nn - 1],
+                    self.hr[n - 1],
+                    self.hi[n - 1],
+                );
                 self.tr = tr;
                 self.ti = ti;
                 for i in 1..=nm1 {
@@ -409,7 +412,18 @@ impl Cpoly {
 
             let mp = hypot(pvr, pvi);
             let ms = hypot(self.sr, self.si);
-            if mp <= 20.0 * errev(self.nn, &self.qpr.clone(), &self.qpi.clone(), ms, mp, ETA, MRE) {
+            if mp
+                <= 20.0
+                    * errev(
+                        self.nn,
+                        &self.qpr.clone(),
+                        &self.qpi.clone(),
+                        ms,
+                        mp,
+                        ETA,
+                        MRE,
+                    )
+            {
                 // converged
                 return Some((self.sr, self.si));
             }

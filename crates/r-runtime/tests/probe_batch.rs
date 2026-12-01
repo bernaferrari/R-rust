@@ -23,7 +23,8 @@ fn probe_batch() {
                 continue;
             }
         };
-        let golden = oracle::read_golden(&root, case).unwrap_or_else(|e| panic!("golden for {case}: {e}"));
+        let golden =
+            oracle::read_golden(&root, case).unwrap_or_else(|e| panic!("golden for {case}: {e}"));
         let source2 = source.clone();
         let golden2 = golden.clone();
         let outcome = std::panic::catch_unwind(move || {
@@ -31,7 +32,13 @@ fn probe_batch() {
             session.eval_script(&source2).map(|o| (o, golden2))
         });
         let verdict = match outcome {
-            Ok(Ok((output, want))) => if oracle::normalize(&output) == oracle::normalize(&want) { "MATCH" } else { "DIFF" },
+            Ok(Ok((output, want))) => {
+                if oracle::normalize(&output) == oracle::normalize(&want) {
+                    "MATCH"
+                } else {
+                    "DIFF"
+                }
+            }
             Ok(Err(_)) => "ERROR",
             Err(_) => "PANIC",
         };

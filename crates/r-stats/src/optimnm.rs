@@ -70,7 +70,9 @@ pub fn nmmin<C: NmCallback>(
     let mut fail = 0i32;
     let mut f = callback.fn_value(bvec).map_err(NmError::Callback)?;
     if !f.is_finite() {
-        return Err(NmError::Config("function cannot be evaluated at initial parameters".to_string()));
+        return Err(NmError::Config(
+            "function cannot be evaluated at initial parameters".to_string(),
+        ));
     }
     let mut funcount = 1i32;
     let convtol = intol * (f.abs() + intol);

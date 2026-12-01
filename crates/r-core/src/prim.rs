@@ -6,7 +6,7 @@
 //! builtins, so domain crates (r-stats, r-graphics) depend only on
 //! r-core and r-math.
 
-use crate::eval::{eval, force_if_promise, EvalError, EvalResult, RSignal};
+use crate::eval::{EvalError, EvalResult, RSignal, eval, force_if_promise};
 use crate::heap::Heap;
 use crate::id::ValueId;
 use crate::intern::SymbolInterner;
@@ -41,9 +41,8 @@ pub fn raw_args(heap: &Heap, mut args: ValueId) -> Vec<ValueId> {
 /// discipline arranges.
 pub fn materialize_operand(heap: &mut Heap, value: ValueId) -> Result<ValueId, RSignal> {
     if matches!(heap.object(value), Some(RObject::Altrep(_))) {
-        heap.materialize_altrep(value).map_err(|_| {
-            RSignal::from(EvalError::TypeError("invalid ALTREP representation"))
-        })?;
+        heap.materialize_altrep(value)
+            .map_err(|_| RSignal::from(EvalError::TypeError("invalid ALTREP representation")))?;
     }
     Ok(value)
 }
@@ -66,11 +65,9 @@ pub fn eval_args(
         // Empty actual arguments error with their 1-based call position
         // exactly as GNU's argument forcing reports them.
         if car == ValueId::MISSING {
-            return Err(EvalError::Condition(format!(
-                "argument {} is empty",
-                operands.len() + 1
-            ))
-            .into());
+            return Err(
+                EvalError::Condition(format!("argument {} is empty", operands.len() + 1)).into(),
+            );
         }
         let evaluated = eval(heap, interner, car, caller_env)?;
         let forced = force_if_promise(heap, interner, evaluated)?;
@@ -112,11 +109,9 @@ pub fn eval_args_rooted(
             _ => break,
         };
         if car == ValueId::MISSING {
-            return Err(EvalError::Condition(format!(
-                "argument {} is empty",
-                operands.len() + 1
-            ))
-            .into());
+            return Err(
+                EvalError::Condition(format!("argument {} is empty", operands.len() + 1)).into(),
+            );
         }
         let evaluated = eval(heap, interner, car, caller_env)?;
         let forced = force_if_promise(heap, interner, evaluated)?;
@@ -229,7 +224,9 @@ pub fn copy_with_attrib(
         return if attr_value == ValueId::NIL {
             Ok(ValueId::NIL)
         } else {
-            Err(EvalError::Condition("attempt to set an attribute on NULL".to_string()))
+            Err(EvalError::Condition(
+                "attempt to set an attribute on NULL".to_string(),
+            ))
         };
     }
     let body = heap
@@ -243,7 +240,10 @@ pub fn copy_with_attrib(
         internal: ValueId::UNBOUND,
     });
     // Walk the original chain, rebuilding nodes; substitute the matching tag.
-    let original_chain = heap.get(obj).map(|slot| slot.attrib).unwrap_or(ValueId::NIL);
+    let original_chain = heap
+        .get(obj)
+        .map(|slot| slot.attrib)
+        .unwrap_or(ValueId::NIL);
     let mut entries: Vec<(ValueId, ValueId)> = Vec::new();
     let mut found = false;
     let mut cursor = original_chain;
@@ -254,9 +254,7 @@ pub fn copy_with_attrib(
         match heap.object(cursor) {
             Some(RObject::Pairlist { car, cdr, tag }) => {
                 let matches = match heap.object(*tag) {
-                    Some(RObject::Symbol { name, .. }) => {
-                        interner.symbol_name(*name) == attr_name
-                    }
+                    Some(RObject::Symbol { name, .. }) => interner.symbol_name(*name) == attr_name,
                     _ => false,
                 };
                 if matches {
@@ -302,22 +300,90 @@ pub fn copy_with_attrib(
 /// The 72 graphics parameters GNU's par() knows — the readonly device
 /// six (cin cra csi cxy din page) excluded by no.readonly exactly.
 pub const PAR_NAMES: &[&str] = &[
-    "adj", "ann", "ask", "bg", "bty", "cex", "cex.axis", "cex.lab", "cex.main", "cex.sub",
-    "cin", "col", "col.axis", "col.lab", "col.main", "col.sub", "cra", "crt", "csi", "cxy",
-    "din", "err", "family", "fg", "fig", "fin", "font", "font.axis", "font.lab", "font.main",
-    "font.sub", "lab", "las", "lend", "lheight", "ljoin", "lmitre", "lty", "lwd", "mai",
-    "mar", "mex", "mfcol", "mfg", "mfrow", "mgp", "mkh", "new", "oma", "omd",
-    "omi", "page", "pch", "pin", "plt", "ps", "pty", "smo", "srt", "tck",
-    "tcl", "usr", "xaxp", "xaxs", "xaxt", "xlog", "xpd", "yaxp", "yaxs", "yaxt",
-    "ylog", "ylbias",
+    "adj",
+    "ann",
+    "ask",
+    "bg",
+    "bty",
+    "cex",
+    "cex.axis",
+    "cex.lab",
+    "cex.main",
+    "cex.sub",
+    "cin",
+    "col",
+    "col.axis",
+    "col.lab",
+    "col.main",
+    "col.sub",
+    "cra",
+    "crt",
+    "csi",
+    "cxy",
+    "din",
+    "err",
+    "family",
+    "fg",
+    "fig",
+    "fin",
+    "font",
+    "font.axis",
+    "font.lab",
+    "font.main",
+    "font.sub",
+    "lab",
+    "las",
+    "lend",
+    "lheight",
+    "ljoin",
+    "lmitre",
+    "lty",
+    "lwd",
+    "mai",
+    "mar",
+    "mex",
+    "mfcol",
+    "mfg",
+    "mfrow",
+    "mgp",
+    "mkh",
+    "new",
+    "oma",
+    "omd",
+    "omi",
+    "page",
+    "pch",
+    "pin",
+    "plt",
+    "ps",
+    "pty",
+    "smo",
+    "srt",
+    "tck",
+    "tcl",
+    "usr",
+    "xaxp",
+    "xaxs",
+    "xaxt",
+    "xlog",
+    "xpd",
+    "yaxp",
+    "yaxs",
+    "yaxt",
+    "ylog",
+    "ylbias",
 ];
 
 pub const PAR_READONLY: &[&str] = &["cin", "cra", "csi", "cxy", "din", "page"];
 
 /// Convert an evaluated argument into the cascade's value shape —
-    /// GNU's elementwise coercion exactly, strings passing through for
-    /// the character-valued parameters.
-pub fn parvalue_of(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> Option<crate::graphics::layout::ParValue> {
+/// GNU's elementwise coercion exactly, strings passing through for
+/// the character-valued parameters.
+pub fn parvalue_of(
+    heap: &Heap,
+    interner: &SymbolInterner,
+    value: ValueId,
+) -> Option<crate::graphics::layout::ParValue> {
     use crate::graphics::layout::ParValue;
     let object = heap.object(value)?;
     let object = crate::altrep::read_object(object)?;
@@ -325,9 +391,9 @@ pub fn parvalue_of(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> Op
         RObject::Real(values) => Some(ParValue::Real(values.clone())),
         RObject::Integer(values) => Some(ParValue::Integer(values.clone())),
         RObject::Logical(values) => Some(ParValue::Logical(values.clone())),
-        RObject::String(values) if values.len() == 1 => {
-            Some(ParValue::String(interner.string_text(values[0]).to_string()))
-        }
+        RObject::String(values) if values.len() == 1 => Some(ParValue::String(
+            interner.string_text(values[0]).to_string(),
+        )),
         _ => None,
     }
 }
@@ -428,7 +494,9 @@ pub fn eval_matched_args(
         if used[i] {
             continue;
         }
-        let Some(prefix) = tag.as_deref() else { continue };
+        let Some(prefix) = tag.as_deref() else {
+            continue;
+        };
         if prefix.is_empty() {
             continue;
         }
@@ -489,7 +557,11 @@ pub fn eval_matched_args(
                 }
             })
             .collect();
-        let label = if parts.len() == 1 { "unused argument" } else { "unused arguments" };
+        let label = if parts.len() == 1 {
+            "unused argument"
+        } else {
+            "unused arguments"
+        };
         let joined = if parts.len() == 1 {
             parts[0].clone()
         } else {
@@ -564,7 +636,9 @@ pub fn eval_matched_args_dots(
         if used[i] {
             continue;
         }
-        let Some(prefix) = tag.as_deref() else { continue };
+        let Some(prefix) = tag.as_deref() else {
+            continue;
+        };
         if prefix.is_empty() {
             continue;
         }
@@ -674,7 +748,10 @@ pub fn bind_formals(
     let mut unmatched_tagged: Vec<(String, ValueId)> = Vec::new();
     let mut positional: Vec<ValueId> = Vec::new();
     for (tag, value) in pending {
-        match tag.as_deref().and_then(|n| formals.iter().position(|f| *f == n)) {
+        match tag
+            .as_deref()
+            .and_then(|n| formals.iter().position(|f| *f == n))
+        {
             Some(slot) if slots[slot].is_none() => slots[slot] = Some(value),
             Some(_) => {}
             None => match tag {
@@ -697,9 +774,10 @@ pub fn bind_formals(
     let mut iter = positional.into_iter();
     for slot in slots.iter_mut() {
         if slot.is_none()
-            && let Some(v) = iter.next() {
-                *slot = Some(v);
-            }
+            && let Some(v) = iter.next()
+        {
+            *slot = Some(v);
+        }
     }
     Ok(slots)
 }
@@ -757,7 +835,10 @@ pub fn named_list(
     interner: &mut SymbolInterner,
     entries: Vec<(&str, ValueId)>,
 ) -> EvalResult {
-    let names: Vec<_> = entries.iter().map(|(n, _)| interner.intern_string(n)).collect();
+    let names: Vec<_> = entries
+        .iter()
+        .map(|(n, _)| interner.intern_string(n))
+        .collect();
     let items: Vec<ValueId> = entries.iter().map(|(_, v)| *v).collect();
     let result = heap.alloc(RObject::List(items));
     let names_obj = heap.alloc(RObject::String(names));
@@ -767,7 +848,10 @@ pub fn named_list(
 /// Destructure a pairlist node's triple exactly as the cdr-walking idiom
 /// needs — owned copies end the heap borrow at the read, so the loop body
 /// may mutate freely.
-pub fn pairlist_parts(heap: &Heap, value: crate::id::ValueId) -> Option<(crate::id::ValueId, crate::id::ValueId, crate::id::ValueId)> {
+pub fn pairlist_parts(
+    heap: &Heap,
+    value: crate::id::ValueId,
+) -> Option<(crate::id::ValueId, crate::id::ValueId, crate::id::ValueId)> {
     match heap.object(value) {
         Some(crate::object::RObject::Pairlist { car, cdr, tag }) => Some((*car, *cdr, *tag)),
         _ => None,
@@ -775,13 +859,15 @@ pub fn pairlist_parts(heap: &Heap, value: crate::id::ValueId) -> Option<(crate::
 }
 /// The (car, cdr) half of the pairlist-walking idiom exactly as
 /// pairlist_parts shapes the triple — owned copies end the borrow.
-pub fn pairlist_car_cdr(heap: &Heap, value: crate::id::ValueId) -> Option<(crate::id::ValueId, crate::id::ValueId)> {
+pub fn pairlist_car_cdr(
+    heap: &Heap,
+    value: crate::id::ValueId,
+) -> Option<(crate::id::ValueId, crate::id::ValueId)> {
     match heap.object(value) {
         Some(crate::object::RObject::Pairlist { car, cdr, .. }) => Some((*car, *cdr)),
         _ => None,
     }
 }
-
 
 #[cfg(test)]
 mod tests {

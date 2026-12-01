@@ -71,10 +71,7 @@ impl Heap {
         // heap-size-proportional trigger, with the floor keeping tiny heaps
         // from collecting every few allocations.
         self.next_gc_threshold = (surviving.max(256) * 2).max(1024);
-        self.next_gc_byte_threshold = self
-            .payload_bytes
-            .saturating_mul(2)
-            .max(256 * 1024);
+        self.next_gc_byte_threshold = self.payload_bytes.saturating_mul(2).max(256 * 1024);
     }
 
     pub fn collection_count(&self) -> usize {

@@ -13,19 +13,19 @@ use crate::drawing::{
     polygon_primitive, rect_primitive, segments_primitive, title_primitive,
 };
 use crate::par::{
-    dots_value, graphics_call_args, plot_new_primitive, plot_window_primitive,
-    raw_plot_xy_exprs, raw_tagged_args,
+    dots_value, graphics_call_args, plot_new_primitive, plot_window_primitive, raw_plot_xy_exprs,
+    raw_tagged_args,
 };
 use crate::pretty::fivenum_values;
 use r_core::attrib::{get_attrib, string_vec};
-use r_core::eval::{eval, force_if_promise, EvalError, EvalResult, RSignal};
+use r_core::eval::{EvalError, EvalResult, RSignal, eval, force_if_promise};
 use r_core::heap::Heap;
 use r_core::id::ValueId;
 use r_core::intern::SymbolInterner;
 use r_core::object::RObject;
 use r_core::prim::{
-    copy_with_attrib, eval_matched_args, eval_matched_args_dots, logical_scalar,
-    pairlist_parts, reals_of_value,
+    copy_with_attrib, eval_matched_args, eval_matched_args_dots, logical_scalar, pairlist_parts,
+    reals_of_value,
 };
 
 /// hist(x, breaks, freq, probability, include.lowest, right, fuzz, plot)
@@ -44,9 +44,34 @@ pub fn hist_primitive(
         Some(RObject::Pairlist { car, .. }) => *car,
         _ => ValueId::NIL,
     };
-    let (slots, _dots) = eval_matched_args_dots(heap, interner, args, caller_env,
-        &["x", "breaks", "freq", "probability", "include.lowest", "right", "fuzz", "density",
-          "angle", "col", "border", "main", "xlim", "ylim", "xlab", "ylab", "axes", "plot", "labels", "nclass"])?;
+    let (slots, _dots) = eval_matched_args_dots(
+        heap,
+        interner,
+        args,
+        caller_env,
+        &[
+            "x",
+            "breaks",
+            "freq",
+            "probability",
+            "include.lowest",
+            "right",
+            "fuzz",
+            "density",
+            "angle",
+            "col",
+            "border",
+            "main",
+            "xlim",
+            "ylim",
+            "xlab",
+            "ylab",
+            "axes",
+            "plot",
+            "labels",
+            "nclass",
+        ],
+    )?;
     let xname = if raw_first != ValueId::NIL {
         r_core::print::deparse(heap, interner, raw_first)
     } else {
@@ -76,58 +101,91 @@ pub fn hist_primitive(
     // invalid answers error, never fall back.
     let mut function_breaks: Option<Vec<f64>> = None;
     if let Some(b) = slots[1]
-        && matches!(heap.object(b), Some(RObject::Closure { .. })) {
-            let xvec = heap.alloc(RObject::Real(xs.clone()));
-            let node = heap.alloc(RObject::Pairlist { car: xvec, cdr: ValueId::NIL, tag: ValueId::NIL });
-            let applied = match heap.object(b).cloned() {
-                Some(RObject::Closure { formals, body, env, .. }) => {
-                    r_core::eval::apply_closure_public(heap, interner, formals, body, env, node, caller_env)?
-                }
-                _ => return Err(EvalError::Condition("invalid 'breaks' specification".to_string()).into()),
-            };
-            let applied = force_if_promise(heap, interner, applied)?;
-            let mut vals = reals_of_value(heap, applied).map_err(RSignal::from)?;
-            vals.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-            function_breaks = Some(vals);
-        }
+        && matches!(heap.object(b), Some(RObject::Closure { .. }))
+    {
+        let xvec = heap.alloc(RObject::Real(xs.clone()));
+        let node = heap.alloc(RObject::Pairlist {
+            car: xvec,
+            cdr: ValueId::NIL,
+            tag: ValueId::NIL,
+        });
+        let applied = match heap.object(b).cloned() {
+            Some(RObject::Closure {
+                formals, body, env, ..
+            }) => r_core::eval::apply_closure_public(
+                heap, interner, formals, body, env, node, caller_env,
+            )?,
+            _ => {
+                return Err(
+                    EvalError::Condition("invalid 'breaks' specification".to_string()).into(),
+                );
+            }
+        };
+        let applied = force_if_promise(heap, interner, applied)?;
+        let mut vals = reals_of_value(heap, applied).map_err(RSignal::from)?;
+        vals.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        function_breaks = Some(vals);
+    }
     let mut breaks: Vec<f64> = if let Some(vals) = function_breaks {
         use_br = true;
         vals
-    } else { match slots[1] {
-        Some(b) => {
-            let spec = reals_of_value(heap, b).unwrap_or_default();
-            if spec.len() > 1 {
-                use_br = true;
-                let mut sorted = spec;
-                sorted.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-                sorted
-            } else if spec.len() == 1 {
-                let count = spec[0] as i32;
-                let result = r_core::graphics::pretty::r_pretty(
-                    xlo, xhi, count, 1, 0.75, 1.5, 0.5 + 1.5 * 1.5, 2f64.powi(-20), 0,
-                );
-                let ndiv = result.ndiv;
-                (0..=ndiv.max(0) as usize).map(|i| {
-                    let t = i as f64 / ndiv.max(1) as f64;
-                    result.lo * (1.0 - t) + result.up * t
-                }).collect()
-            } else {
-                Vec::new()
+    } else {
+        match slots[1] {
+            Some(b) => {
+                let spec = reals_of_value(heap, b).unwrap_or_default();
+                if spec.len() > 1 {
+                    use_br = true;
+                    let mut sorted = spec;
+                    sorted.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+                    sorted
+                } else if spec.len() == 1 {
+                    let count = spec[0] as i32;
+                    let result = r_core::graphics::pretty::r_pretty(
+                        xlo,
+                        xhi,
+                        count,
+                        1,
+                        0.75,
+                        1.5,
+                        0.5 + 1.5 * 1.5,
+                        2f64.powi(-20),
+                        0,
+                    );
+                    let ndiv = result.ndiv;
+                    (0..=ndiv.max(0) as usize)
+                        .map(|i| {
+                            let t = i as f64 / ndiv.max(1) as f64;
+                            result.lo * (1.0 - t) + result.up * t
+                        })
+                        .collect()
+                } else {
+                    Vec::new()
+                }
             }
+            None => Vec::new(),
         }
-        None => Vec::new(),
-    } };
+    };
     if breaks.is_empty() {
         // Sturges exactly as nclass.Sturges — ceiling(log2(n) + 1).
         let sturges = ((n as f64).log2() + 1.0).ceil() as i32;
         let result = r_core::graphics::pretty::r_pretty(
-            xlo, xhi, sturges, 1, 0.75, 1.5, 0.5 + 1.5 * 1.5, 2f64.powi(-20), 0,
+            xlo,
+            xhi,
+            sturges,
+            1,
+            0.75,
+            1.5,
+            0.5 + 1.5 * 1.5,
+            2f64.powi(-20),
+            0,
         );
         let ndiv = result.ndiv;
-        breaks = (0..=ndiv.max(0) as usize).map(|i| {
-            let t = i as f64 / ndiv.max(1) as f64;
-            result.lo * (1.0 - t) + result.up * t
-        }).collect();
+        breaks = (0..=ndiv.max(0) as usize)
+            .map(|i| {
+                let t = i as f64 / ndiv.max(1) as f64;
+                result.lo * (1.0 - t) + result.up * t
+            })
+            .collect();
     }
     let nb = breaks.len() as i32;
     if nb <= 1 {
@@ -141,9 +199,13 @@ pub fn hist_primitive(
     // freq resolution exactly as GNU: default follows equidist unless
     // probability overrides.
     let freq1 = match slots[2] {
-        Some(f) => matches!(heap.object(f), Some(RObject::Logical(vals)) if vals.first().copied().unwrap_or(0) != 0),
+        Some(f) => {
+            matches!(heap.object(f), Some(RObject::Logical(vals)) if vals.first().copied().unwrap_or(0) != 0)
+        }
         None => match slots[3] {
-            Some(prob) => !matches!(heap.object(prob), Some(RObject::Logical(vals)) if vals.first().copied().unwrap_or(0) != 0),
+            Some(prob) => {
+                !matches!(heap.object(prob), Some(RObject::Logical(vals)) if vals.first().copied().unwrap_or(0) != 0)
+            }
             None => equidist,
         },
     };
@@ -153,7 +215,10 @@ pub fn hist_primitive(
     let right = slots[5]
         .map(|v| matches!(heap.object(v), Some(RObject::Logical(vals)) if vals.first().copied().unwrap_or(0) != 0))
         .unwrap_or(true);
-    let fuzz_arg = slots[6].and_then(|v| reals_of_value(heap, v).ok()).and_then(|r| r.first().copied()).unwrap_or(1e-7);
+    let fuzz_arg = slots[6]
+        .and_then(|v| reals_of_value(heap, v).ok())
+        .and_then(|r| r.first().copied())
+        .unwrap_or(1e-7);
     // The diddle exactly as GNU: median width for many bins, range
     // for few, smallest positive otherwise.
     let mut sorted_h = h.clone();
@@ -168,7 +233,10 @@ pub fn hist_primitive(
     } else if nb <= 3 {
         xhi - xlo
     } else {
-        h.iter().copied().filter(|&w| w > 0.0).fold(f64::INFINITY, f64::min)
+        h.iter()
+            .copied()
+            .filter(|&w| w > 0.0)
+            .fold(f64::INFINITY, f64::min)
     };
     let diddle = fuzz_arg * diddle_base;
     // Fuzz directions exactly as GNU's include.lowest interplay.
@@ -217,8 +285,14 @@ pub fn hist_primitive(
             }
         }
     }
-    let density: Vec<f64> = counts.iter().enumerate().map(|(i, &c)| c as f64 / (n as f64 * h[i])).collect();
-    let mids: Vec<f64> = (0..bin_count).map(|i| 0.5 * (breaks[i] + breaks[i + 1])).collect();
+    let density: Vec<f64> = counts
+        .iter()
+        .enumerate()
+        .map(|(i, &c)| c as f64 / (n as f64 * h[i]))
+        .collect();
+    let mids: Vec<f64> = (0..bin_count)
+        .map(|i| 0.5 * (breaks[i] + breaks[i + 1]))
+        .collect();
     // The histogram object exactly as GNU's structure(): named list,
     // class attribute.
     let heights: Vec<f64> = if freq1 {
@@ -238,7 +312,11 @@ pub fn hist_primitive(
         let xlim = heap.alloc(RObject::Real(vec![breaks[0], breaks[breaks.len() - 1]]));
         let ylim = heap.alloc(RObject::Real(vec![0.0, ymax]));
         let cell = |v: ValueId, rest: ValueId, heap: &mut Heap| {
-            heap.alloc(RObject::Pairlist { car: v, cdr: rest, tag: ValueId::NIL })
+            heap.alloc(RObject::Pairlist {
+                car: v,
+                cdr: rest,
+                tag: ValueId::NIL,
+            })
         };
         plot_new_primitive(heap, interner, ValueId::NIL, caller_env)?;
         let win_args = {
@@ -285,11 +363,22 @@ pub fn hist_primitive(
     let mids_obj = heap.alloc(RObject::Real(mids));
     let xname_obj = heap.alloc(RObject::String(vec![interner.intern_string(&xname)]));
     let equidist_obj = heap.alloc(RObject::Logical(vec![if equidist { 1 } else { 0 }]));
-    let list = heap.alloc(RObject::List(vec![breaks_obj, counts_obj, density_obj, mids_obj, xname_obj, equidist_obj]));
-    let names_vec: Vec<r_core::intern::InternedStr> = ["breaks", "counts", "density", "mids", "xname", "equidist"]
-        .iter().map(|n| interner.intern_string(n)).collect();
+    let list = heap.alloc(RObject::List(vec![
+        breaks_obj,
+        counts_obj,
+        density_obj,
+        mids_obj,
+        xname_obj,
+        equidist_obj,
+    ]));
+    let names_vec: Vec<r_core::intern::InternedStr> =
+        ["breaks", "counts", "density", "mids", "xname", "equidist"]
+            .iter()
+            .map(|n| interner.intern_string(n))
+            .collect();
     let names_obj = heap.alloc(RObject::String(names_vec));
-    let mut result = copy_with_attrib(heap, interner, list, "names", names_obj).map_err(RSignal::from)?;
+    let mut result =
+        copy_with_attrib(heap, interner, list, "names", names_obj).map_err(RSignal::from)?;
     let class_obj = heap.alloc(RObject::String(vec![interner.intern_string("histogram")]));
     result = copy_with_attrib(heap, interner, result, "class", class_obj).map_err(RSignal::from)?;
     heap.visible = !do_plot;
@@ -332,7 +421,9 @@ pub fn boxplot_primitive(
         }
     }
     let tagged_real = |tagged: &[(String, ValueId)], name: &str| -> Option<f64> {
-        tagged.iter().find(|(n, _)| n == name)
+        tagged
+            .iter()
+            .find(|(n, _)| n == name)
             .and_then(|(_, v)| reals_of_value(heap, *v).ok())
             .and_then(|r| r.first().copied())
     };
@@ -346,8 +437,11 @@ pub fn boxplot_primitive(
     // groups exactly as the ... lattice arranges. NA drops while the
     // infinities ride exactly as boxplot.stats' !is.na filter arranges.
     let finite_na = |heap: &Heap, v: ValueId| -> Result<Vec<f64>, RSignal> {
-        Ok(reals_of_value(heap, v).map_err(RSignal::from)?
-            .into_iter().filter(|x| !x.is_nan()).collect())
+        Ok(reals_of_value(heap, v)
+            .map_err(RSignal::from)?
+            .into_iter()
+            .filter(|x| !x.is_nan())
+            .collect())
     };
     let mut group_names: Vec<String> = Vec::new();
     let mut groups: Vec<Vec<f64>> = Vec::new();
@@ -365,9 +459,13 @@ pub fn boxplot_primitive(
         }
     }
     if let Some((_, names_v)) = tagged.iter().find(|(n, _)| n == "names")
-        && let Some(RObject::String(vals)) = heap.object(*names_v).cloned() {
-            group_names = vals.iter().map(|s| interner.string_text(*s).to_string()).collect();
-        }
+        && let Some(RObject::String(vals)) = heap.object(*names_v).cloned()
+    {
+        group_names = vals
+            .iter()
+            .map(|s| interner.string_text(*s).to_string())
+            .collect();
+    }
     let ngroups = groups.len();
     // Per-group stats exactly as boxplot.stats.
     let mut all_stats: Vec<Vec<f64>> = Vec::new();
@@ -411,7 +509,11 @@ pub fn boxplot_primitive(
     let do_plot = tagged_logical(&tagged, "plot").unwrap_or(true);
     if do_plot {
         let cell = |v: ValueId, rest: ValueId, heap: &mut Heap| {
-            heap.alloc(RObject::Pairlist { car: v, cdr: rest, tag: ValueId::NIL })
+            heap.alloc(RObject::Pairlist {
+                car: v,
+                cdr: rest,
+                tag: ValueId::NIL,
+            })
         };
         // ylim spans everything plotted exactly as GNU's range over
         // stats and outliers; xlim the group positions with margins.
@@ -451,16 +553,38 @@ pub fn boxplot_primitive(
                 cell(xleft, yb, heap)
             };
             rect_primitive(heap, interner, rect_args, caller_env)?;
-            let seg = |x0: f64, y0: f64, x1: f64, y1: f64, heap: &mut Heap, interner: &mut SymbolInterner| -> Result<(), RSignal> {
+            let seg = |x0: f64,
+                       y0: f64,
+                       x1: f64,
+                       y1: f64,
+                       heap: &mut Heap,
+                       interner: &mut SymbolInterner|
+             -> Result<(), RSignal> {
                 let x0o = heap.alloc(RObject::Real(vec![x0]));
                 let y0o = heap.alloc(RObject::Real(vec![y0]));
                 let x1o = heap.alloc(RObject::Real(vec![x1]));
                 let y1o = heap.alloc(RObject::Real(vec![y1]));
                 let sa = {
-                    let y1c = heap.alloc(RObject::Pairlist { car: y1o, cdr: ValueId::NIL, tag: ValueId::NIL });
-                    let x1c = heap.alloc(RObject::Pairlist { car: x1o, cdr: y1c, tag: ValueId::NIL });
-                    let y0c = heap.alloc(RObject::Pairlist { car: y0o, cdr: x1c, tag: ValueId::NIL });
-                    heap.alloc(RObject::Pairlist { car: x0o, cdr: y0c, tag: ValueId::NIL })
+                    let y1c = heap.alloc(RObject::Pairlist {
+                        car: y1o,
+                        cdr: ValueId::NIL,
+                        tag: ValueId::NIL,
+                    });
+                    let x1c = heap.alloc(RObject::Pairlist {
+                        car: x1o,
+                        cdr: y1c,
+                        tag: ValueId::NIL,
+                    });
+                    let y0c = heap.alloc(RObject::Pairlist {
+                        car: y0o,
+                        cdr: x1c,
+                        tag: ValueId::NIL,
+                    });
+                    heap.alloc(RObject::Pairlist {
+                        car: x0o,
+                        cdr: y0c,
+                        tag: ValueId::NIL,
+                    })
                 };
                 segments_primitive(heap, interner, sa, caller_env)?;
                 Ok(())
@@ -470,8 +594,22 @@ pub fn boxplot_primitive(
             // Whiskers: box edge to whisker end, staples at half width.
             seg(x, stats[1], x, stats[0], heap, interner)?;
             seg(x, stats[3], x, stats[4], heap, interner)?;
-            seg(x - wid / 2.0, stats[0], x + wid / 2.0, stats[0], heap, interner)?;
-            seg(x - wid / 2.0, stats[4], x + wid / 2.0, stats[4], heap, interner)?;
+            seg(
+                x - wid / 2.0,
+                stats[0],
+                x + wid / 2.0,
+                stats[0],
+                heap,
+                interner,
+            )?;
+            seg(
+                x - wid / 2.0,
+                stats[4],
+                x + wid / 2.0,
+                stats[4],
+                heap,
+                interner,
+            )?;
         }
         // Outlier points.
         if !all_out.is_empty() {
@@ -501,13 +639,24 @@ pub fn boxplot_primitive(
     let out_obj = heap.alloc(RObject::Real(all_out));
     let group_obj = heap.alloc(RObject::Real(all_group));
     let group_names_obj = heap.alloc(RObject::String(
-        group_names.iter().map(|n| interner.intern_string(n)).collect()
+        group_names
+            .iter()
+            .map(|n| interner.intern_string(n))
+            .collect(),
     ));
-    let list = heap.alloc(RObject::List(vec![stats_matrix, n_obj, conf_obj, out_obj, group_obj, group_names_obj]));
-    let names_vec: Vec<r_core::intern::InternedStr> = ["stats", "n", "conf", "out", "group", "names"]
-        .iter()
-        .map(|s| interner.intern_string(s))
-        .collect();
+    let list = heap.alloc(RObject::List(vec![
+        stats_matrix,
+        n_obj,
+        conf_obj,
+        out_obj,
+        group_obj,
+        group_names_obj,
+    ]));
+    let names_vec: Vec<r_core::intern::InternedStr> =
+        ["stats", "n", "conf", "out", "group", "names"]
+            .iter()
+            .map(|s| interner.intern_string(s))
+            .collect();
     let names_obj = heap.alloc(RObject::String(names_vec));
     let with_names = copy_with_attrib(heap, interner, list, "names", names_obj)?;
     heap.visible = false;
@@ -542,7 +691,9 @@ pub fn curve_primitive(
         interner,
         tail_args,
         caller_env,
-        &["from", "to", "n", "add", "type", "xname", "xlab", "ylab", "log", "xlim"],
+        &[
+            "from", "to", "n", "add", "type", "xname", "xlab", "ylab", "log", "xlim",
+        ],
     )?;
     let from_v = curve_slots[0];
     let to_v = curve_slots[1];
@@ -555,9 +706,7 @@ pub fn curve_primitive(
     let adding = match add_v {
         None => false,
         Some(v) => match heap.object(v) {
-            Some(RObject::Logical(vals)) => {
-                !(vals.len() == 1 && vals[0] == 0)
-            }
+            Some(RObject::Logical(vals)) => !(vals.len() == 1 && vals[0] == 0),
             _ => true,
         },
     };
@@ -569,11 +718,26 @@ pub fn curve_primitive(
         }
         _ => None,
     };
-    let from = from_v.and_then(|v| reals_of_value(heap, v).ok()).and_then(|r| r.first().copied())
-        .unwrap_or(if adding { usr_now.map(|u| u.0).unwrap_or(0.0) } else { 0.0 });
-    let to = to_v.and_then(|v| reals_of_value(heap, v).ok()).and_then(|r| r.first().copied())
-        .unwrap_or(if adding { usr_now.map(|u| u.1).unwrap_or(1.0) } else { 1.0 });
-    let n = n_v.and_then(|v| reals_of_value(heap, v).ok()).and_then(|r| r.first().copied()).unwrap_or(101.0) as usize;
+    let from = from_v
+        .and_then(|v| reals_of_value(heap, v).ok())
+        .and_then(|r| r.first().copied())
+        .unwrap_or(if adding {
+            usr_now.map(|u| u.0).unwrap_or(0.0)
+        } else {
+            0.0
+        });
+    let to = to_v
+        .and_then(|v| reals_of_value(heap, v).ok())
+        .and_then(|r| r.first().copied())
+        .unwrap_or(if adding {
+            usr_now.map(|u| u.1).unwrap_or(1.0)
+        } else {
+            1.0
+        });
+    let n = n_v
+        .and_then(|v| reals_of_value(heap, v).ok())
+        .and_then(|r| r.first().copied())
+        .unwrap_or(101.0) as usize;
     let xname = match xname_v.and_then(|v| heap.object(v).cloned()) {
         Some(RObject::String(vals)) => interner.string_text(vals[0]).to_string(),
         _ => "x".to_string(),
@@ -584,7 +748,9 @@ pub fn curve_primitive(
     } else {
         // GNU seq.int arithmetic exactly: multiply before divide —
         // the fp ordering is observable in the endpoint ulps.
-        (0..n).map(|i| from + (to - from) * i as f64 / (n - 1) as f64).collect()
+        (0..n)
+            .map(|i| from + (to - from) * i as f64 / (n - 1) as f64)
+            .collect()
     };
     // GNU's name-to-call rewriting exactly: a bare function name
     // becomes the call `fn(x)` over the xname symbol — curve(sin)
@@ -620,17 +786,31 @@ pub fn curve_primitive(
     let y_value = force_if_promise(heap, interner, y_value)?;
     let ys = reals_of_value(heap, y_value).map_err(RSignal::from)?;
     if ys.len() != xs.len() {
-        return Err(EvalError::TypeError("'expr' did not evaluate to an object of length 'n'").into());
+        return Err(
+            EvalError::TypeError("'expr' did not evaluate to an object of length 'n'").into(),
+        );
     }
     // Rendering: adding mode draws lines over the existing window
     // exactly as GNU — plot.new and plot.window never run, so usr
     // and the axis state survive untouched.
     if !adding {
         let cell = |v: ValueId, rest: ValueId, heap: &mut Heap| {
-            heap.alloc(RObject::Pairlist { car: v, cdr: rest, tag: ValueId::NIL })
+            heap.alloc(RObject::Pairlist {
+                car: v,
+                cdr: rest,
+                tag: ValueId::NIL,
+            })
         };
-        let ymin = ys.iter().copied().filter(|y| y.is_finite()).fold(f64::INFINITY, f64::min);
-        let ymax = ys.iter().copied().filter(|y| y.is_finite()).fold(f64::NEG_INFINITY, f64::max);
+        let ymin = ys
+            .iter()
+            .copied()
+            .filter(|y| y.is_finite())
+            .fold(f64::INFINITY, f64::min);
+        let ymax = ys
+            .iter()
+            .copied()
+            .filter(|y| y.is_finite())
+            .fold(f64::NEG_INFINITY, f64::max);
         plot_new_primitive(heap, interner, ValueId::NIL, caller_env)?;
         let xlim_obj = heap.alloc(RObject::Real(vec![from, to]));
         let ylim_obj = heap.alloc(RObject::Real(vec![ymin, ymax]));
@@ -679,7 +859,8 @@ pub fn matplot_primitive(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    let (slots, _dots) = eval_matched_args_dots(heap, interner, args, caller_env, &["x", "y", "type", "col"])?;
+    let (slots, _dots) =
+        eval_matched_args_dots(heap, interner, args, caller_env, &["x", "y", "type", "col"])?;
     let input = slots[0].unwrap_or(ValueId::NIL);
     // Columns spread from the dim attribute exactly as GNU's matrix
     // handling; a bare vector is one column.
@@ -705,11 +886,23 @@ pub fn matplot_primitive(
     };
     let xs: Vec<f64> = (1..=nrow).map(|i| i as f64).collect();
     let cell = |v: ValueId, rest: ValueId, heap: &mut Heap| {
-        heap.alloc(RObject::Pairlist { car: v, cdr: rest, tag: ValueId::NIL })
+        heap.alloc(RObject::Pairlist {
+            car: v,
+            cdr: rest,
+            tag: ValueId::NIL,
+        })
     };
     // Frame over the full ranges exactly as matplot's internal plot.
-    let ymin = vals.iter().copied().filter(|y| y.is_finite()).fold(f64::INFINITY, f64::min);
-    let ymax = vals.iter().copied().filter(|y| y.is_finite()).fold(f64::NEG_INFINITY, f64::max);
+    let ymin = vals
+        .iter()
+        .copied()
+        .filter(|y| y.is_finite())
+        .fold(f64::INFINITY, f64::min);
+    let ymax = vals
+        .iter()
+        .copied()
+        .filter(|y| y.is_finite())
+        .fold(f64::NEG_INFINITY, f64::max);
     plot_new_primitive(heap, interner, ValueId::NIL, caller_env)?;
     let xlim_obj = heap.alloc(RObject::Real(vec![1.0, nrow as f64]));
     let ylim_obj = heap.alloc(RObject::Real(vec![ymin, ymax]));
@@ -750,26 +943,63 @@ pub fn pie_primitive(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    let (slots, _dots) = eval_matched_args_dots(heap, interner, args, caller_env,
-        &["x", "labels", "edges", "radius", "clockwise", "init.angle", "density", "angle", "col", "border", "lty", "main"])?;
+    let (slots, _dots) = eval_matched_args_dots(
+        heap,
+        interner,
+        args,
+        caller_env,
+        &[
+            "x",
+            "labels",
+            "edges",
+            "radius",
+            "clockwise",
+            "init.angle",
+            "density",
+            "angle",
+            "col",
+            "border",
+            "lty",
+            "main",
+        ],
+    )?;
     let xs = reals_of_value(heap, slots[0].unwrap_or(ValueId::NIL)).map_err(RSignal::from)?;
     if xs.iter().any(|x| x.is_nan() || *x < 0.0) {
         return Err(EvalError::TypeError("'x' values must be positive.").into());
     }
     let _labels: Vec<String> = match slots[1].and_then(|v| heap.object(v).cloned()) {
-        Some(RObject::String(vals)) => vals.iter().map(|s| interner.string_text(*s).to_string()).collect(),
+        Some(RObject::String(vals)) => vals
+            .iter()
+            .map(|s| interner.string_text(*s).to_string())
+            .collect(),
         _ => (1..=xs.len()).map(|i| i.to_string()).collect(),
     };
-    let edges = slots[2].and_then(|v| reals_of_value(heap, v).ok()).and_then(|r| r.first().copied()).unwrap_or(200.0);
-    let radius = slots[3].and_then(|v| reals_of_value(heap, v).ok()).and_then(|r| r.first().copied()).unwrap_or(0.8);
+    let edges = slots[2]
+        .and_then(|v| reals_of_value(heap, v).ok())
+        .and_then(|r| r.first().copied())
+        .unwrap_or(200.0);
+    let radius = slots[3]
+        .and_then(|v| reals_of_value(heap, v).ok())
+        .and_then(|r| r.first().copied())
+        .unwrap_or(0.8);
     let clockwise = slots[4]
         .map(|v| matches!(heap.object(v), Some(RObject::Logical(vals)) if vals.first().copied().unwrap_or(0) != 0))
         .unwrap_or(false);
     let init_angle = if clockwise { 90.0 } else { 0.0 };
     // GNU's default pastel cycle exactly.
-    let default_cols = ["white", "lightblue", "mistyrose", "lightcyan", "lavender", "cornsilk"];
+    let default_cols = [
+        "white",
+        "lightblue",
+        "mistyrose",
+        "lightcyan",
+        "lavender",
+        "cornsilk",
+    ];
     let cols: Vec<String> = match slots[8].and_then(|v| heap.object(v).cloned()) {
-        Some(RObject::String(vals)) => vals.iter().map(|s| interner.string_text(*s).to_string()).collect(),
+        Some(RObject::String(vals)) => vals
+            .iter()
+            .map(|s| interner.string_text(*s).to_string())
+            .collect(),
         _ => default_cols.iter().map(|s| s.to_string()).collect(),
     };
     // Cumulative fractions exactly as c(0, cumsum(x)/sum(x)).
@@ -781,13 +1011,21 @@ pub fn pie_primitive(
         cum.push(acc);
     }
     let nx = xs.len();
-    let twopi = if clockwise { -2.0 * std::f64::consts::PI } else { 2.0 * std::f64::consts::PI };
+    let twopi = if clockwise {
+        -2.0 * std::f64::consts::PI
+    } else {
+        2.0 * std::f64::consts::PI
+    };
     let t2xy = |t: f64| -> (f64, f64) {
         let t2p = twopi * t + init_angle * std::f64::consts::PI / 180.0;
         (radius * t2p.cos(), radius * t2p.sin())
     };
     let cell = |v: ValueId, rest: ValueId, heap: &mut Heap| {
-        heap.alloc(RObject::Pairlist { car: v, cdr: rest, tag: ValueId::NIL })
+        heap.alloc(RObject::Pairlist {
+            car: v,
+            cdr: rest,
+            tag: ValueId::NIL,
+        })
     };
     plot_new_primitive(heap, interner, ValueId::NIL, caller_env)?;
     let lim = heap.alloc(RObject::Real(vec![-1.0, 1.0]));
@@ -804,7 +1042,11 @@ pub fn pie_primitive(
         let mut px: Vec<f64> = Vec::new();
         let mut py: Vec<f64> = Vec::new();
         for k in 0..n.max(2) {
-            let t = if n > 1 { cum[i] + dx * k as f64 / (n - 1) as f64 } else { cum[i] };
+            let t = if n > 1 {
+                cum[i] + dx * k as f64 / (n - 1) as f64
+            } else {
+                cum[i]
+            };
             let (x, y) = t2xy(t);
             px.push(x);
             py.push(y);
@@ -836,11 +1078,26 @@ pub fn stripchart_primitive(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    let (slots, _dots) = eval_matched_args_dots(heap, interner, args, caller_env,
-        &["x", "method", "jitter", "offset", "vertical", "group.names", "add", "at"])?;
+    let (slots, _dots) = eval_matched_args_dots(
+        heap,
+        interner,
+        args,
+        caller_env,
+        &[
+            "x",
+            "method",
+            "jitter",
+            "offset",
+            "vertical",
+            "group.names",
+            "add",
+            "at",
+        ],
+    )?;
     let input = slots[0].unwrap_or(ValueId::NIL);
     let groups: Vec<Vec<f64>> = match heap.object(input).cloned() {
-        Some(RObject::List(items)) => items.iter()
+        Some(RObject::List(items)) => items
+            .iter()
             .map(|item| reals_of_value(heap, *item).unwrap_or_default())
             .collect(),
         _ => vec![reals_of_value(heap, input).map_err(RSignal::from)?],
@@ -849,14 +1106,25 @@ pub fn stripchart_primitive(
         Some(RObject::String(vals)) => interner.string_text(vals[0]).to_string(),
         _ => "overplot".to_string(),
     };
-    let jitter_amount = slots[2].and_then(|v| reals_of_value(heap, v).ok()).and_then(|r| r.first().copied()).unwrap_or(0.1);
+    let jitter_amount = slots[2]
+        .and_then(|v| reals_of_value(heap, v).ok())
+        .and_then(|r| r.first().copied())
+        .unwrap_or(0.1);
     let n = groups.len();
     // Plot frame over data range by group positions exactly as GNU.
-    let all: Vec<f64> = groups.iter().flat_map(|g| g.iter().copied()).filter(|x| x.is_finite()).collect();
+    let all: Vec<f64> = groups
+        .iter()
+        .flat_map(|g| g.iter().copied())
+        .filter(|x| x.is_finite())
+        .collect();
     let dmin = all.iter().copied().fold(f64::INFINITY, f64::min);
     let dmax = all.iter().copied().fold(f64::NEG_INFINITY, f64::max);
     let cell = |v: ValueId, rest: ValueId, heap: &mut Heap| {
-        heap.alloc(RObject::Pairlist { car: v, cdr: rest, tag: ValueId::NIL })
+        heap.alloc(RObject::Pairlist {
+            car: v,
+            cdr: rest,
+            tag: ValueId::NIL,
+        })
     };
     plot_new_primitive(heap, interner, ValueId::NIL, caller_env)?;
     let xlim_obj = heap.alloc(RObject::Real(vec![dmin, dmax]));
@@ -932,13 +1200,31 @@ pub fn dotchart_primitive(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    let (slots, _dots) = eval_matched_args_dots(heap, interner, args, caller_env, &["x", "labels", "groups", "gcolor", "cex", "pch", "col"])?;
+    let (slots, _dots) = eval_matched_args_dots(
+        heap,
+        interner,
+        args,
+        caller_env,
+        &["x", "labels", "groups", "gcolor", "cex", "pch", "col"],
+    )?;
     let xs = reals_of_value(heap, slots[0].unwrap_or(ValueId::NIL)).map_err(RSignal::from)?;
     let n = xs.len();
-    let xmin = xs.iter().copied().filter(|x| x.is_finite()).fold(0.0f64, f64::min);
-    let xmax = xs.iter().copied().filter(|x| x.is_finite()).fold(f64::NEG_INFINITY, f64::max);
+    let xmin = xs
+        .iter()
+        .copied()
+        .filter(|x| x.is_finite())
+        .fold(0.0f64, f64::min);
+    let xmax = xs
+        .iter()
+        .copied()
+        .filter(|x| x.is_finite())
+        .fold(f64::NEG_INFINITY, f64::max);
     let cell = |v: ValueId, rest: ValueId, heap: &mut Heap| {
-        heap.alloc(RObject::Pairlist { car: v, cdr: rest, tag: ValueId::NIL })
+        heap.alloc(RObject::Pairlist {
+            car: v,
+            cdr: rest,
+            tag: ValueId::NIL,
+        })
     };
     plot_new_primitive(heap, interner, ValueId::NIL, caller_env)?;
     // GNU orders rows bottom-up: row 1 at the bottom exactly.
@@ -973,18 +1259,51 @@ pub fn density_primitive(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    let slots = eval_matched_args(heap, interner, args, caller_env,
-        &["x", "bw", "adjust", "kernel", "weights", "window", "width", "give.Rkern", "subdensity", "warnWbw", "n", "from", "to", "cut", "ext"])?;
+    let slots = eval_matched_args(
+        heap,
+        interner,
+        args,
+        caller_env,
+        &[
+            "x",
+            "bw",
+            "adjust",
+            "kernel",
+            "weights",
+            "window",
+            "width",
+            "give.Rkern",
+            "subdensity",
+            "warnWbw",
+            "n",
+            "from",
+            "to",
+            "cut",
+            "ext",
+        ],
+    )?;
     let xs_all = reals_of_value(heap, slots[0].unwrap_or(ValueId::NIL)).map_err(RSignal::from)?;
     let xs: Vec<f64> = xs_all.iter().copied().filter(|x| x.is_finite()).collect();
     let nx = xs.len();
     let n_big = xs_all.len().max(1);
     if nx < 2 {
-        return Err(EvalError::TypeError("need at least 2 points to select a bandwidth automatically").into());
+        return Err(EvalError::TypeError(
+            "need at least 2 points to select a bandwidth automatically",
+        )
+        .into());
     }
-    let adjust = slots[2].and_then(|v| reals_of_value(heap, v).ok()).and_then(|r| r.first().copied()).unwrap_or(1.0);
-    let cut = slots[13].and_then(|v| reals_of_value(heap, v).ok()).and_then(|r| r.first().copied()).unwrap_or(3.0);
-    let ext = slots[14].and_then(|v| reals_of_value(heap, v).ok()).and_then(|r| r.first().copied()).unwrap_or(4.0);
+    let adjust = slots[2]
+        .and_then(|v| reals_of_value(heap, v).ok())
+        .and_then(|r| r.first().copied())
+        .unwrap_or(1.0);
+    let cut = slots[13]
+        .and_then(|v| reals_of_value(heap, v).ok())
+        .and_then(|r| r.first().copied())
+        .unwrap_or(3.0);
+    let ext = slots[14]
+        .and_then(|v| reals_of_value(heap, v).ok())
+        .and_then(|r| r.first().copied())
+        .unwrap_or(4.0);
     // bw.nrd0 exactly as GNU: 0.9 * min(sd, iqr/1.34) * nx^(-1/5),
     // with the zero-floor fallback to sd then to 1.
     let mean = xs.iter().sum::<f64>() / nx as f64;
@@ -1001,20 +1320,38 @@ pub fn density_primitive(
     };
     let iqr = quantile7(0.75) - quantile7(0.25);
     let lo_bw = sd.min(iqr / 1.34);
-    let base_bw = if lo_bw > 0.0 { lo_bw } else if sd > 0.0 { sd } else { 1.0 };
-    let bw = match slots[1].and_then(|v| reals_of_value(heap, v).ok()).and_then(|r| r.first().copied()) {
+    let base_bw = if lo_bw > 0.0 {
+        lo_bw
+    } else if sd > 0.0 {
+        sd
+    } else {
+        1.0
+    };
+    let bw = match slots[1]
+        .and_then(|v| reals_of_value(heap, v).ok())
+        .and_then(|r| r.first().copied())
+    {
         Some(explicit) if explicit.is_finite() && explicit > 0.0 => adjust * explicit,
         _ => adjust * 0.9 * base_bw * (nx as f64).powf(-0.2),
     };
     // Grid exactly as GNU: from/to then the extended lo/up.
     let xmin = xs.iter().copied().fold(f64::INFINITY, f64::min);
     let xmax = xs.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-    let from = slots[11].and_then(|v| reals_of_value(heap, v).ok()).and_then(|r| r.first().copied()).unwrap_or(xmin - cut * bw);
-    let to = slots[12].and_then(|v| reals_of_value(heap, v).ok()).and_then(|r| r.first().copied()).unwrap_or(xmax + cut * bw);
+    let from = slots[11]
+        .and_then(|v| reals_of_value(heap, v).ok())
+        .and_then(|r| r.first().copied())
+        .unwrap_or(xmin - cut * bw);
+    let to = slots[12]
+        .and_then(|v| reals_of_value(heap, v).ok())
+        .and_then(|r| r.first().copied())
+        .unwrap_or(xmax + cut * bw);
     let lo = from - ext * bw;
     let up = to + ext * bw;
     // n forced up to 512 then to a power of two exactly as GNU.
-    let n_user = slots[10].and_then(|v| reals_of_value(heap, v).ok()).and_then(|r| r.first().copied()).unwrap_or(512.0) as usize;
+    let n_user = slots[10]
+        .and_then(|v| reals_of_value(heap, v).ok())
+        .and_then(|r| r.first().copied())
+        .unwrap_or(512.0) as usize;
     let mut n = n_user.max(512);
     if n > 512 {
         n = 1usize << ((n as f64).log2().ceil() as usize);
@@ -1081,28 +1418,35 @@ pub fn density_primitive(
     }
     // xords and linear interpolation onto the user grid exactly as
     // approx(xords, kords, x).
-    let xords: Vec<f64> = (0..n).map(|i| lo + (up - lo) * i as f64 / (n - 1) as f64).collect();
-    let x_out: Vec<f64> = (0..n_user).map(|i| {
-        if n_user > 1 {
-            from + (to - from) * i as f64 / (n_user - 1) as f64
-        } else {
-            from
-        }
-    }).collect();
-    let y_out: Vec<f64> = x_out.iter().map(|&xq| {
-        // Linear interpolation exactly as GNU's approx.
-        if xq <= xords[0] {
-            return conv[0];
-        }
-        if xq >= xords[n - 1] {
-            return conv[n - 1];
-        }
-        let pos = (xq - lo) / xdelta;
-        let i0 = pos.floor() as usize;
-        let i1 = (i0 + 1).min(n - 1);
-        let frac = pos - i0 as f64;
-        conv[i0] + frac * (conv[i1] - conv[i0])
-    }).collect();
+    let xords: Vec<f64> = (0..n)
+        .map(|i| lo + (up - lo) * i as f64 / (n - 1) as f64)
+        .collect();
+    let x_out: Vec<f64> = (0..n_user)
+        .map(|i| {
+            if n_user > 1 {
+                from + (to - from) * i as f64 / (n_user - 1) as f64
+            } else {
+                from
+            }
+        })
+        .collect();
+    let y_out: Vec<f64> = x_out
+        .iter()
+        .map(|&xq| {
+            // Linear interpolation exactly as GNU's approx.
+            if xq <= xords[0] {
+                return conv[0];
+            }
+            if xq >= xords[n - 1] {
+                return conv[n - 1];
+            }
+            let pos = (xq - lo) / xdelta;
+            let i0 = pos.floor() as usize;
+            let i1 = (i0 + 1).min(n - 1);
+            let frac = pos - i0 as f64;
+            conv[i0] + frac * (conv[i1] - conv[i0])
+        })
+        .collect();
     // The density object exactly as GNU's named structure.
     let x_obj = heap.alloc(RObject::Real(x_out));
     let y_obj = heap.alloc(RObject::Real(y_out));
@@ -1130,7 +1474,13 @@ pub fn grid_primitive(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    let _slots = eval_matched_args(heap, interner, args, caller_env, &["nx", "ny", "col", "lty", "lwd", "equilogs"])?;
+    let _slots = eval_matched_args(
+        heap,
+        interner,
+        args,
+        caller_env,
+        &["nx", "ny", "col", "lty", "lwd", "equilogs"],
+    )?;
     // Tick positions recomputed over the usr window exactly as the
     // axis cascade does — the lightgray dotted reference lines.
     let usr = match heap.graphics.query("usr") {
@@ -1158,7 +1508,11 @@ pub fn grid_primitive(
     let yat = axp_ticks("yaxp", usr[2], usr[3]);
     // abline(v = atx, h = aty) exactly as GNU's composition.
     let cell = |v: ValueId, rest: ValueId, heap: &mut Heap| {
-        heap.alloc(RObject::Pairlist { car: v, cdr: rest, tag: ValueId::NIL })
+        heap.alloc(RObject::Pairlist {
+            car: v,
+            cdr: rest,
+            tag: ValueId::NIL,
+        })
     };
     let col_obj = heap.alloc(RObject::String(vec![interner.intern_string("lightgray")]));
     let v_obj = heap.alloc(RObject::Real(xat.clone()));
@@ -1194,7 +1548,13 @@ pub fn rug_primitive(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    let (slots, _dots) = eval_matched_args_dots(heap, interner, args, caller_env, &["x", "ticksize", "side", "lwd", "col"])?;
+    let (slots, _dots) = eval_matched_args_dots(
+        heap,
+        interner,
+        args,
+        caller_env,
+        &["x", "ticksize", "side", "lwd", "col"],
+    )?;
     let xs: Vec<f64> = reals_of_value(heap, slots[0].unwrap_or(ValueId::NIL))
         .map_err(RSignal::from)?
         .into_iter()
@@ -1206,8 +1566,14 @@ pub fn rug_primitive(
     };
     // Tick size in user units exactly as GNU's fraction of the axis
     // span — negative direction (outward) as GNU's tck.
-    let ticksize = slots[1].and_then(|v| reals_of_value(heap, v).ok()).and_then(|r| r.first().copied()).unwrap_or(0.03);
-    let side = slots[2].and_then(|v| reals_of_value(heap, v).ok()).and_then(|r| r.first().copied()).unwrap_or(1.0) as i32;
+    let ticksize = slots[1]
+        .and_then(|v| reals_of_value(heap, v).ok())
+        .and_then(|r| r.first().copied())
+        .unwrap_or(0.03);
+    let side = slots[2]
+        .and_then(|v| reals_of_value(heap, v).ok())
+        .and_then(|r| r.first().copied())
+        .unwrap_or(1.0) as i32;
     let yspan = usr[3] - usr[2];
     let xspan = usr[1] - usr[0];
     for &x in &xs {
@@ -1221,7 +1587,11 @@ pub fn rug_primitive(
             (usr[1], x, usr[1] - ticksize * xspan, x)
         };
         let cell = |v: ValueId, rest: ValueId, heap: &mut Heap| {
-            heap.alloc(RObject::Pairlist { car: v, cdr: rest, tag: ValueId::NIL })
+            heap.alloc(RObject::Pairlist {
+                car: v,
+                cdr: rest,
+                tag: ValueId::NIL,
+            })
         };
         let x0o = heap.alloc(RObject::Real(vec![x0]));
         let y0o = heap.alloc(RObject::Real(vec![y0]));
@@ -1248,7 +1618,13 @@ pub fn stem_primitive(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    let slots = eval_matched_args(heap, interner, args, caller_env, &["x", "scale", "width", "atom"])?;
+    let slots = eval_matched_args(
+        heap,
+        interner,
+        args,
+        caller_env,
+        &["x", "scale", "width", "atom"],
+    )?;
     let input = slots[0].unwrap_or(ValueId::NIL);
     let mut xs: Vec<f64> = reals_of_value(heap, input)
         .map_err(RSignal::from)?
@@ -1259,9 +1635,18 @@ pub fn stem_primitive(
     if n == 0 {
         return Err(EvalError::TypeError("no finite and non-missing values").into());
     }
-    let scale = slots[1].and_then(|v| reals_of_value(heap, v).ok()).and_then(|r| r.first().copied()).unwrap_or(1.0);
-    let width = slots[2].and_then(|v| reals_of_value(heap, v).ok()).and_then(|r| r.first().copied()).unwrap_or(80.0) as i64;
-    let atom = slots[3].and_then(|v| reals_of_value(heap, v).ok()).and_then(|r| r.first().copied()).unwrap_or(1e-8);
+    let scale = slots[1]
+        .and_then(|v| reals_of_value(heap, v).ok())
+        .and_then(|r| r.first().copied())
+        .unwrap_or(1.0);
+    let width = slots[2]
+        .and_then(|v| reals_of_value(heap, v).ok())
+        .and_then(|r| r.first().copied())
+        .unwrap_or(80.0) as i64;
+    let atom = slots[3]
+        .and_then(|v| reals_of_value(heap, v).ok())
+        .and_then(|r| r.first().copied())
+        .unwrap_or(1e-8);
     if scale <= 0.0 {
         return Err(EvalError::TypeError("'scale' must be positive").into());
     }
@@ -1297,15 +1682,21 @@ pub fn stem_primitive(
     }
     // rnd — GNU's exact truncating arithmetic: the +-0.5 shift with
     // truncation toward zero at the integer casts.
-    let rnd = |u: f64, c: f64| -> f64 {
-        if u < 0.0 { u * c - 0.5 } else { u * c + 0.5 }
-    };
+    let rnd = |u: f64, c: f64| -> f64 { if u < 0.0 { u * c - 0.5 } else { u * c + 0.5 } };
     let xlow = rnd(xs[0], c);
     let xhigh = rnd(xs[n - 1], c);
     let lo_nd = (xlow / mu).floor() * mu;
     let hi_nd = (xhigh / mu).floor() * mu;
-    let ldigits = if lo_nd < 0.0 { (-lo_nd).log10().floor() as i64 + 1 } else { 0 };
-    let hdigits = if hi_nd > 0.0 { hi_nd.log10().floor() as i64 } else { 0 };
+    let ldigits = if lo_nd < 0.0 {
+        (-lo_nd).log10().floor() as i64 + 1
+    } else {
+        0
+    };
+    let hdigits = if hi_nd > 0.0 {
+        hi_nd.log10().floor() as i64
+    } else {
+        0
+    };
     let ndigits = ldigits.max(hdigits);
     // Starting cell exactly as GNU's alignment.
     let mut lo = (xs[0] * c / mu).floor() * mu;
@@ -1332,7 +1723,11 @@ pub fn stem_primitive(
         if close / 10 == 0 && dist < 0 {
             out.push_str(&format!("  {:>width$} | ", "-0", width = ndigits as usize));
         } else {
-            out.push_str(&format!("  {:>width$} | ", close / 10, width = ndigits as usize));
+            out.push_str(&format!(
+                "  {:>width$} | ",
+                close / 10,
+                width = ndigits as usize
+            ));
         }
     };
     let mut i = 0usize;
@@ -1386,8 +1781,28 @@ pub fn barplot_primitive(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    let (slots, _dots) = eval_matched_args_dots(heap, interner, args, caller_env,
-        &["height", "width", "space", "names.arg", "legend.text", "beside", "horiz", "col", "border", "main", "xlab", "ylab", "plot", "offset"])?;
+    let (slots, _dots) = eval_matched_args_dots(
+        heap,
+        interner,
+        args,
+        caller_env,
+        &[
+            "height",
+            "width",
+            "space",
+            "names.arg",
+            "legend.text",
+            "beside",
+            "horiz",
+            "col",
+            "border",
+            "main",
+            "xlab",
+            "ylab",
+            "plot",
+            "offset",
+        ],
+    )?;
     let input = slots[0].unwrap_or(ValueId::NIL);
     // Shape detection: matrix spreads rows as series, vectors become
     // the one-column beside form exactly as GNU.
@@ -1397,18 +1812,19 @@ pub fn barplot_primitive(
     let mut vector_input = false;
     if let Some(dim_id) = get_attrib(heap, interner, input, "dim")
         && let Some(RObject::Integer(dims)) = heap.object(dim_id).cloned()
-            && dims.len() == 2 {
-                nrow = dims[0] as usize;
-                ncol = dims[1] as usize;
-                let vals = reals_of_value(heap, input).map_err(RSignal::from)?;
-                for r in 0..nrow {
-                    let mut series = Vec::new();
-                    for c in 0..ncol {
-                        series.push(vals.get(c * nrow + r).copied().unwrap_or(0.0));
-                    }
-                    heights.push(series);
-                }
+        && dims.len() == 2
+    {
+        nrow = dims[0] as usize;
+        ncol = dims[1] as usize;
+        let vals = reals_of_value(heap, input).map_err(RSignal::from)?;
+        for r in 0..nrow {
+            let mut series = Vec::new();
+            for c in 0..ncol {
+                series.push(vals.get(c * nrow + r).copied().unwrap_or(0.0));
             }
+            heights.push(series);
+        }
+    }
     if heights.is_empty() {
         // GNU's cbind exactly — vector input reads as the one-column
         // matrix, the length spreading across rows.
@@ -1429,12 +1845,19 @@ pub fn barplot_primitive(
     // GNU's barplot.R ordering exactly: space defaults c(0,1) for beside
     // matrices and 0.2 elsewhere, then scales by mean(width) BEFORE the
     // width recycling — the mean reading the user-supplied width vector.
-    let raw_width: Vec<f64> = slots[1].and_then(|v| reals_of_value(heap, v).ok()).filter(|w| !w.is_empty()).unwrap_or_else(|| vec![1.0]);
+    let raw_width: Vec<f64> = slots[1]
+        .and_then(|v| reals_of_value(heap, v).ok())
+        .filter(|w| !w.is_empty())
+        .unwrap_or_else(|| vec![1.0]);
     let mean_width = raw_width.iter().sum::<f64>() / raw_width.len() as f64;
     let mut space: Vec<f64> = match slots[2] {
         Some(s) => reals_of_value(heap, s).unwrap_or_default(),
         None => {
-            if !vector_input && beside { vec![0.0, 1.0] } else { vec![0.2] }
+            if !vector_input && beside {
+                vec![0.0, 1.0]
+            } else {
+                vec![0.2]
+            }
         }
     };
     for x in space.iter_mut() {
@@ -1460,7 +1883,9 @@ pub fn barplot_primitive(
     // GNU's offset exactly — recycled against the width lattice, applied
     // to the rendered baseline without touching the midpoint answer.
     let offset: Vec<f64> = {
-        let spec = slots[13].and_then(|v| reals_of_value(heap, v).ok()).unwrap_or_else(|| vec![0.0]);
+        let spec = slots[13]
+            .and_then(|v| reals_of_value(heap, v).ok())
+            .unwrap_or_else(|| vec![0.0]);
         (0..width.len()).map(|i| spec[i % spec.len()]).collect()
     };
     // Positions exactly as GNU: delta width/2, w.r the running cumsum of
@@ -1473,19 +1898,38 @@ pub fn barplot_primitive(
         acc += space[i % space.len()] + width[i % width.len()];
         wr.push(acc);
     }
-    let wm: Vec<f64> = wr.iter().enumerate().map(|(i, &r)| r - width[i % width.len()] / 2.0).collect();
-    let wl: Vec<f64> = wr.iter().enumerate().map(|(i, &r)| r - width[i % width.len()]).collect();
+    let wm: Vec<f64> = wr
+        .iter()
+        .enumerate()
+        .map(|(i, &r)| r - width[i % width.len()] / 2.0)
+        .collect();
+    let wl: Vec<f64> = wr
+        .iter()
+        .enumerate()
+        .map(|(i, &r)| r - width[i % width.len()])
+        .collect();
     // Limits exactly as GNU: x spans the bar positions, y the stacked
     // heights with zero.
-    let stacked: Vec<f64> = (0..ncol).map(|c| {
-        heights.iter().map(|series| series.get(c).copied().unwrap_or(0.0)).sum()
-    }).collect();
+    let stacked: Vec<f64> = (0..ncol)
+        .map(|c| {
+            heights
+                .iter()
+                .map(|series| series.get(c).copied().unwrap_or(0.0))
+                .sum()
+        })
+        .collect();
     let ymax = if beside {
-        heights.iter().flat_map(|s| s.iter().copied()).fold(0.0f64, f64::max)
+        heights
+            .iter()
+            .flat_map(|s| s.iter().copied())
+            .fold(0.0f64, f64::max)
     } else {
         stacked.iter().copied().fold(0.0f64, f64::max)
     };
-    let ymin = heights.iter().flat_map(|s| s.iter().copied()).fold(0.0f64, f64::min);
+    let ymin = heights
+        .iter()
+        .flat_map(|s| s.iter().copied())
+        .fold(0.0f64, f64::min);
     let xlim = (wl[0], wr[wr.len() - 1]);
     let ylim = (ymin.min(0.0), ymax);
     let do_plot = slots[12]
@@ -1493,7 +1937,11 @@ pub fn barplot_primitive(
         .unwrap_or(true);
     if do_plot {
         let cell = |v: ValueId, rest: ValueId, heap: &mut Heap| {
-            heap.alloc(RObject::Pairlist { car: v, cdr: rest, tag: ValueId::NIL })
+            heap.alloc(RObject::Pairlist {
+                car: v,
+                cdr: rest,
+                tag: ValueId::NIL,
+            })
         };
         plot_new_primitive(heap, interner, ValueId::NIL, caller_env)?;
         // yaxs="i" exactly as GNU's opar — exact axis, no extension.
@@ -1512,21 +1960,26 @@ pub fn barplot_primitive(
         for r in 0..nrow {
             let mut base = vec![0.0f64; ncol];
             if r > 0 && !beside {
-                #[allow(clippy::needless_range_loop)] // multi-array index arithmetic is the algorithm
+                #[allow(clippy::needless_range_loop)]
+                // multi-array index arithmetic is the algorithm
                 for c in 0..ncol {
-                    base[c] = (0..r).map(|rr| heights[rr].get(c).copied().unwrap_or(0.0)).sum();
+                    base[c] = (0..r)
+                        .map(|rr| heights[rr].get(c).copied().unwrap_or(0.0))
+                        .sum();
                 }
             }
             #[allow(clippy::needless_range_loop)] // multi-array index arithmetic is the algorithm
             for c in 0..ncol {
                 let h = heights[r].get(c).copied().unwrap_or(0.0);
                 let pos_index = if beside { c * nrow + r } else { c };
-                let bottom = (if beside { 0.0 } else { base[c] }) + offset[pos_index % offset.len()];
+                let bottom =
+                    (if beside { 0.0 } else { base[c] }) + offset[pos_index % offset.len()];
                 let xleft = heap.alloc(RObject::Real(vec![wl[pos_index]]));
                 let ybot = heap.alloc(RObject::Real(vec![bottom]));
                 let xright = heap.alloc(RObject::Real(vec![wr[pos_index]]));
                 let ytop = heap.alloc(RObject::Real(vec![bottom + h]));
-                let col_obj = heap.alloc(RObject::String(vec![interner.intern_string(col_default)]));
+                let col_obj =
+                    heap.alloc(RObject::String(vec![interner.intern_string(col_default)]));
                 let rect_args = {
                     let col_cell = cell(col_obj, ValueId::NIL, heap);
                     let ytop_cell = cell(ytop, col_cell, heap);
@@ -1568,15 +2021,37 @@ pub fn plot_primitive(
         args,
         caller_env,
         &[
-            "x", "y", "type", "xlim", "ylim", "log", "lim2", "main", "sub",
-            "xlab", "ylab", "ann", "axes", "frame.plot", "panel.first", "panel.last",
-            "asp", "xgap.axis", "ygap.axis",
+            "x",
+            "y",
+            "type",
+            "xlim",
+            "ylim",
+            "log",
+            "lim2",
+            "main",
+            "sub",
+            "xlab",
+            "ylab",
+            "ann",
+            "axes",
+            "frame.plot",
+            "panel.first",
+            "panel.last",
+            "asp",
+            "xgap.axis",
+            "ygap.axis",
         ],
     )?;
-    let mut xs = slots[0].and_then(|v| reals_of_value(heap, v).ok()).unwrap_or_default();
-    let mut ys = slots[1].and_then(|v| reals_of_value(heap, v).ok()).unwrap_or_default();
+    let mut xs = slots[0]
+        .and_then(|v| reals_of_value(heap, v).ok())
+        .unwrap_or_default();
+    let mut ys = slots[1]
+        .and_then(|v| reals_of_value(heap, v).ok())
+        .unwrap_or_default();
     let plot_type = match slots[2].and_then(|v| match heap.object(v) {
-        Some(RObject::String(values)) => values.first().map(|s| interner.string_text(*s).to_string()),
+        Some(RObject::String(values)) => {
+            values.first().map(|s| interner.string_text(*s).to_string())
+        }
         _ => None,
     }) {
         Some(text) => text,
@@ -1604,8 +2079,12 @@ pub fn plot_primitive(
     let yhi = pairs.iter().map(|p| p.1).fold(f64::NEG_INFINITY, f64::max);
     // Explicit xlim/ylim override the data ranges exactly as they feed
     // plot.window; malformed or NULL limits fall back to the data range.
-    let xlim_values = slots[3].and_then(|v| reals_of_value(heap, v).ok()).unwrap_or_default();
-    let ylim_values = slots[4].and_then(|v| reals_of_value(heap, v).ok()).unwrap_or_default();
+    let xlim_values = slots[3]
+        .and_then(|v| reals_of_value(heap, v).ok())
+        .unwrap_or_default();
+    let ylim_values = slots[4]
+        .and_then(|v| reals_of_value(heap, v).ok())
+        .unwrap_or_default();
     let (xlo, xhi) = if xlim_values.len() >= 2 {
         (xlim_values[0], xlim_values[1])
     } else {
@@ -1710,7 +2189,8 @@ pub fn plot_primitive(
                 heap.alloc(RObject::String(vec![text]))
             }
         };
-        let mut title_named: Vec<(&str, ValueId)> = vec![("xlab", xlab_value), ("ylab", ylab_value)];
+        let mut title_named: Vec<(&str, ValueId)> =
+            vec![("xlab", xlab_value), ("ylab", ylab_value)];
         if let Some(main) = slots[7]
             && main != ValueId::NIL
         {

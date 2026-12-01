@@ -552,7 +552,12 @@ pub fn bessel_y_ex(x: f64, alpha: f64, by: &mut [f64]) -> f64 {
 }
 
 /// Explicit-sink form of [`bessel_y_ex`].
-pub fn bessel_y_ex_with_warnings(x: f64, alpha: f64, by: &mut [f64], warnings: &mut WarningSink) -> f64 {
+pub fn bessel_y_ex_with_warnings(
+    x: f64,
+    alpha: f64,
+    by: &mut [f64],
+    warnings: &mut WarningSink,
+) -> f64 {
     /* NaNs propagated correctly */
     if isnan(x) || isnan(alpha) {
         return x + alpha;
@@ -636,8 +641,14 @@ mod shared_warning_tests {
     #[test]
     fn shared_y_gnu_warnings_collect_in_order() {
         let mut warnings = WarningSink::new();
-        assert_eq!(bessel_y_with_warnings(1.0, 500.25, &mut warnings), f64::NEG_INFINITY);
-        assert_eq!(bessel_y_ex_with_warnings(1.0, 500.25, &mut [0.0; 501], &mut warnings), f64::NEG_INFINITY);
+        assert_eq!(
+            bessel_y_with_warnings(1.0, 500.25, &mut warnings),
+            f64::NEG_INFINITY
+        );
+        assert_eq!(
+            bessel_y_ex_with_warnings(1.0, 500.25, &mut [0.0; 501], &mut warnings),
+            f64::NEG_INFINITY
+        );
         assert!(bessel_y_with_warnings(1.0, 10_000_001.0, &mut warnings).is_nan());
         assert!(bessel_y_ex_with_warnings(1.0, 10_000_001.0, &mut [0.0], &mut warnings).is_nan());
         assert!(bessel_y_with_warnings(1.0, f64::INFINITY, &mut warnings).is_nan());

@@ -1,7 +1,7 @@
 //! Non-symmetric real eigendecomposition through the pure-Rust Schur lattice.
 
 use r_core::attrib::get_attrib;
-use r_core::eval::{force_if_promise, EvalError, EvalResult, RSignal};
+use r_core::eval::{EvalError, EvalResult, RSignal, force_if_promise};
 use r_core::heap::Heap;
 use r_core::id::ValueId;
 use r_core::intern::SymbolInterner;
@@ -22,16 +22,20 @@ pub fn eigen_general_primitive(
     let x = force_if_promise(heap, interner, operands[0])?;
     let only_values = logical_or_na(heap, operands[1]).unwrap_or(false);
     if matches!(heap.object(x), Some(RObject::Complex(_))) {
-        return Err(EvalError::Condition("complex input is not supported in .eigen_general".to_string()).into());
+        return Err(EvalError::Condition(
+            "complex input is not supported in .eigen_general".to_string(),
+        )
+        .into());
     }
-    let dims: Vec<usize> = match get_attrib(heap, interner, x, "dim").and_then(|d| match heap.object(d) {
-        Some(RObject::Integer(v)) => Some(v.iter().map(|e| (*e).max(0) as usize).collect()),
-        Some(RObject::Real(v)) => Some(v.iter().map(|e| (*e).max(0.0) as usize).collect()),
-        _ => None,
-    }) {
-        Some(v) => v,
-        None => return Err(EvalError::Condition("matrix argument expected".to_string()).into()),
-    };
+    let dims: Vec<usize> =
+        match get_attrib(heap, interner, x, "dim").and_then(|d| match heap.object(d) {
+            Some(RObject::Integer(v)) => Some(v.iter().map(|e| (*e).max(0) as usize).collect()),
+            Some(RObject::Real(v)) => Some(v.iter().map(|e| (*e).max(0.0) as usize).collect()),
+            _ => None,
+        }) {
+            Some(v) => v,
+            None => return Err(EvalError::Condition("matrix argument expected".to_string()).into()),
+        };
     if dims.len() != 2 || dims[0] != dims[1] {
         return Err(EvalError::Condition("non-square matrix in 'eigen'".to_string()).into());
     }
@@ -50,9 +54,13 @@ pub fn eigen_general_primitive(
     let evd_err = || EvalError::Condition("eigen decomposition failed".to_string());
     let mut values: Vec<(f64, f64)> = Vec::new();
     let mut vectors: Vec<Vec<(f64, f64)>> = Vec::new();
-    values.try_reserve_exact(n).map_err(|_| EvalError::Condition("allocation is too large".to_string()))?;
+    values
+        .try_reserve_exact(n)
+        .map_err(|_| EvalError::Condition("allocation is too large".to_string()))?;
     if only_values {
-        let vals = a.eigenvalues().map_err(|_| -> RSignal { evd_err().into() })?;
+        let vals = a
+            .eigenvalues()
+            .map_err(|_| -> RSignal { evd_err().into() })?;
         for z in &vals {
             values.push((z.re, z.im));
         }
@@ -60,7 +68,9 @@ pub fn eigen_general_primitive(
         let ed = a.eigen().map_err(|_| -> RSignal { evd_err().into() })?;
         let s = ed.S();
         let u = ed.U();
-        vectors.try_reserve_exact(n).map_err(|_| -> RSignal { EvalError::Condition("allocation is too large".to_string()).into() })?;
+        vectors.try_reserve_exact(n).map_err(|_| -> RSignal {
+            EvalError::Condition("allocation is too large".to_string()).into()
+        })?;
         for j in 0..n {
             values.push((s[j].re, s[j].im));
             // Unit-length normalization exactly as GNU's eigenvector
@@ -102,7 +112,9 @@ pub fn eigen_general_primitive(
     };
     // GNU's complex lattice exactly — one escaping imaginary part makes
     // the whole answer complex.
-    let is_complex = sorted_values.iter().any(|&(re, im)| im.abs() > 10.0 * f64::EPSILON * re.abs());
+    let is_complex = sorted_values
+        .iter()
+        .any(|&(re, im)| im.abs() > 10.0 * f64::EPSILON * re.abs());
     let values_id = if is_complex {
         let vals: Vec<r_core::object::RComplex> = sorted_values
             .iter()
@@ -166,5 +178,9 @@ pub fn eigen_general_primitive(
         let dim_id = heap.alloc(RObject::Integer(vec![n as i32, n as i32]));
         copy_with_attrib(heap, interner, matrix_id, "dim", dim_id).map_err(RSignal::from)?
     };
-    named_list(heap, interner, vec![("values", values_id), ("vectors", vectors_id)])
+    named_list(
+        heap,
+        interner,
+        vec![("values", values_id), ("vectors", vectors_id)],
+    )
 }

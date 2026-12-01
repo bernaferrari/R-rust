@@ -20,9 +20,10 @@ impl Heap {
         // allocation genuinely happened over budget; boundary collection
         // can reclaim the object afterward without erasing that fact.
         if let Some(cap) = self.node_cap
-            && self.live_count + 1 > cap {
-                self.node_cap_tripped = true;
-            }
+            && self.live_count + 1 > cap
+        {
+            self.node_cap_tripped = true;
+        }
         let id = match self.free_head {
             Some(free_index) => {
                 let slot_entry = &mut self.slots[free_index as usize];

@@ -28,10 +28,14 @@ pub fn weighted_sample_indices_pure(
     let mut npos = 0usize;
     for value in p.iter() {
         if !value.is_finite() {
-            return Err(RSignal::Error(EvalError::Condition("NA in probability vector".to_string())));
+            return Err(RSignal::Error(EvalError::Condition(
+                "NA in probability vector".to_string(),
+            )));
         }
         if *value < 0.0 {
-            return Err(RSignal::Error(EvalError::Condition("negative probability".to_string())));
+            return Err(RSignal::Error(EvalError::Condition(
+                "negative probability".to_string(),
+            )));
         }
         if *value > 0.0 {
             npos += 1;
@@ -39,7 +43,9 @@ pub fn weighted_sample_indices_pure(
         }
     }
     if npos == 0 || (!replace && size > npos) {
-        return Err(RSignal::Error(EvalError::Condition("too few positive probabilities".to_string())));
+        return Err(RSignal::Error(EvalError::Condition(
+            "too few positive probabilities".to_string(),
+        )));
     }
     for value in p.iter_mut() {
         *value /= sum;
@@ -61,7 +67,8 @@ pub fn weighted_sample_indices_pure(
             for _ in 0..size {
                 let r_u = heap.rng.unif();
                 let mut j = nm1;
-                #[allow(clippy::needless_range_loop)] // multi-array index arithmetic is the algorithm
+                #[allow(clippy::needless_range_loop)]
+                // multi-array index arithmetic is the algorithm
                 for jj in 0..nm1 {
                     if r_u <= p[jj] {
                         j = jj;
@@ -111,10 +118,26 @@ pub fn weighted_sample_indices_pure(
 /// kind is unchanged. Returns the PRIOR quadruple invisibly exactly as GNU.
 /// GNU's RNG tables exactly as base RNG.R — the pmatch lattice these
 /// close over is the user-facing contract.
-const RNG_KINDS: [&str; 9] = ["Wichmann-Hill", "Marsaglia-Multicarry", "Super-Duper",
-    "Mersenne-Twister", "Knuth-TAOCP", "user-supplied", "Knuth-TAOCP-2002", "L'Ecuyer-CMRG", "default"];
-const RNG_NKINDS: [&str; 7] = ["Buggy Kinderman-Ramage", "Ahrens-Dieter", "Box-Muller",
-    "user-supplied", "Inversion", "Kinderman-Ramage", "default"];
+const RNG_KINDS: [&str; 9] = [
+    "Wichmann-Hill",
+    "Marsaglia-Multicarry",
+    "Super-Duper",
+    "Mersenne-Twister",
+    "Knuth-TAOCP",
+    "user-supplied",
+    "Knuth-TAOCP-2002",
+    "L'Ecuyer-CMRG",
+    "default",
+];
+const RNG_NKINDS: [&str; 7] = [
+    "Buggy Kinderman-Ramage",
+    "Ahrens-Dieter",
+    "Box-Muller",
+    "user-supplied",
+    "Inversion",
+    "Kinderman-Ramage",
+    "default",
+];
 const RNG_SKINDS: [&str; 3] = ["Rounding", "Rejection", "default"];
 const RNG_BKINDS: [&str; 3] = ["Buggy BTPE", "BTPE", "default"];
 
@@ -126,11 +149,17 @@ fn pmatch_unique(text: &str, table: &[&str]) -> Option<usize> {
             return Some(i);
         }
     }
-    let partial: Vec<usize> = table.iter().enumerate()
+    let partial: Vec<usize> = table
+        .iter()
+        .enumerate()
         .filter(|(_, entry)| entry.starts_with(text))
         .map(|(i, _)| i)
         .collect();
-    if partial.len() == 1 { Some(partial[0]) } else { None }
+    if partial.len() == 1 {
+        Some(partial[0])
+    } else {
+        None
+    }
 }
 
 /// The kind-argument triage exactly as GNU's wrappers arrange: absent
@@ -278,7 +307,11 @@ fn apply_kind_args(
 }
 
 fn binom_kind_name(heap: &Heap) -> &'static str {
-    if heap.math.btpe_buggy { "Buggy BTPE" } else { "BTPE" }
+    if heap.math.btpe_buggy {
+        "Buggy BTPE"
+    } else {
+        "BTPE"
+    }
 }
 
 pub fn rngkind_primitive(
@@ -289,7 +322,10 @@ pub fn rngkind_primitive(
 ) -> EvalResult {
     use r_core::rng::RngKind;
     let slots = eval_matched_args(
-        heap, interner, args, caller_env,
+        heap,
+        interner,
+        args,
+        caller_env,
         &["kind", "normal.kind", "sample.kind", "binom.kind"],
     )?;
     // GetRNGstate first exactly as the internal — a user-assigned seed
@@ -298,7 +334,11 @@ pub fn rngkind_primitive(
     let prior = [
         heap.rng.kind.name(),
         "Inversion",
-        if heap.sample_kind_rounding { "Rounding" } else { "Rejection" },
+        if heap.sample_kind_rounding {
+            "Rounding"
+        } else {
+            "Rejection"
+        },
         binom_kind_name(heap),
     ];
     let kind = kind_arg(heap, interner, slots[0], "kind", true)?;
@@ -310,13 +350,27 @@ pub fn rngkind_primitive(
         || matches!(sample, KindArg::Value(_))
         || matches!(binom, KindArg::Value(_));
     let mut warnings: Vec<String> = Vec::new();
-    let kind_ord = apply_kind_args(heap, interner, &kind, &normal, &sample, &binom, &mut warnings)?;
+    let kind_ord = apply_kind_args(
+        heap,
+        interner,
+        &kind,
+        &normal,
+        &sample,
+        &binom,
+        &mut warnings,
+    )?;
     if let Some(ord) = kind_ord {
         // The reseed draws one uniform from the outgoing stream and
         // scrambles it into the incoming kind exactly as RNG.c's
         // RNGkind — "default" resolving to the Mersenne-Twister — even
         // when the kind itself is unchanged.
-        let new_kind = if ord == -1 { RngKind::MersenneTwister } else if ord == 0 { RngKind::WichmannHill } else { RngKind::MersenneTwister };
+        let new_kind = if ord == -1 {
+            RngKind::MersenneTwister
+        } else if ord == 0 {
+            RngKind::WichmannHill
+        } else {
+            RngKind::MersenneTwister
+        };
         let u = heap.rng.unif();
         heap.rng.kind = new_kind;
         heap.rng.set_seed((u * 4294967295.0) as i64);
@@ -342,7 +396,10 @@ pub fn set_seed_primitive(
 ) -> EvalResult {
     use r_core::rng::RngKind;
     let slots = eval_matched_args(
-        heap, interner, args, caller_env,
+        heap,
+        interner,
+        args,
+        caller_env,
         &["seed", "kind", "normal.kind", "sample.kind", "binom.kind"],
     )?;
     let kind = kind_arg(heap, interner, slots[1], "kind", true)?;
@@ -350,9 +407,23 @@ pub fn set_seed_primitive(
     let sample = kind_arg(heap, interner, slots[3], "sample.kind", false)?;
     let binom = kind_arg(heap, interner, slots[4], "binom.kind", false)?;
     let mut warnings: Vec<String> = Vec::new();
-    let kind_ord = apply_kind_args(heap, interner, &kind, &normal, &sample, &binom, &mut warnings)?;
+    let kind_ord = apply_kind_args(
+        heap,
+        interner,
+        &kind,
+        &normal,
+        &sample,
+        &binom,
+        &mut warnings,
+    )?;
     if let Some(ord) = kind_ord {
-        heap.rng.kind = if ord == -1 { RngKind::MersenneTwister } else if ord == 0 { RngKind::WichmannHill } else { RngKind::MersenneTwister };
+        heap.rng.kind = if ord == -1 {
+            RngKind::MersenneTwister
+        } else if ord == 0 {
+            RngKind::WichmannHill
+        } else {
+            RngKind::MersenneTwister
+        };
     }
     // GNU's asInteger validation exactly — the coercion's NA, nonfinite
     // and out-of-range outcomes all error identically.
@@ -364,12 +435,14 @@ pub fn set_seed_primitive(
                 None
             }
         }),
-        Some(RObject::Integer(vals)) => vals.first().copied().and_then(|x| {
-            if x == i32::MIN { None } else { Some(x as i64) }
-        }),
-        Some(RObject::Logical(vals)) => vals.first().copied().and_then(|x| {
-            if x == i32::MIN { None } else { Some(x as i64) }
-        }),
+        Some(RObject::Integer(vals)) => vals
+            .first()
+            .copied()
+            .and_then(|x| if x == i32::MIN { None } else { Some(x as i64) }),
+        Some(RObject::Logical(vals)) => vals
+            .first()
+            .copied()
+            .and_then(|x| if x == i32::MIN { None } else { Some(x as i64) }),
         _ => None,
     });
     let Some(seed) = seed_valid else {
@@ -470,7 +543,9 @@ pub fn sample_primitive(
     // sample.int(n, size, replace): the population is 1:n.
     let (population, _pop_names): (Vec<i64>, Vec<String>) = if int_form {
         let n = match heap.object(positional[0]) {
-            Some(RObject::Integer(vals)) | Some(RObject::Logical(vals)) => vals.first().copied().unwrap_or(0) as i64,
+            Some(RObject::Integer(vals)) | Some(RObject::Logical(vals)) => {
+                vals.first().copied().unwrap_or(0) as i64
+            }
             Some(RObject::Real(vals)) => vals.first().copied().unwrap_or(0.0) as i64,
             _ => 0,
         };
@@ -489,16 +564,22 @@ pub fn sample_primitive(
         }
     };
     let size = slots[1].and_then(|v| match heap.object(v) {
-        Some(RObject::Integer(vals)) | Some(RObject::Logical(vals)) => vals.first().copied().map(|x| x as usize),
+        Some(RObject::Integer(vals)) | Some(RObject::Logical(vals)) => {
+            vals.first().copied().map(|x| x as usize)
+        }
         Some(RObject::Real(vals)) => vals.first().copied().map(|x| x as usize),
         _ => None,
     });
     let replace = slots[2].map(|v| matches!(heap.object(v), Some(RObject::Logical(vals)) if vals.first().copied().unwrap_or(0) == 1)).unwrap_or(false);
-    let probs: Vec<f64> = slots[3].and_then(|v| match heap.object(v) {
-        Some(RObject::Real(vals)) => Some(vals.clone()),
-        Some(RObject::Integer(vals)) | Some(RObject::Logical(vals)) => Some(vals.iter().map(|x| *x as f64).collect()),
-        _ => None,
-    }).unwrap_or_default();
+    let probs: Vec<f64> = slots[3]
+        .and_then(|v| match heap.object(v) {
+            Some(RObject::Real(vals)) => Some(vals.clone()),
+            Some(RObject::Integer(vals)) | Some(RObject::Logical(vals)) => {
+                Some(vals.iter().map(|x| *x as f64).collect())
+            }
+            _ => None,
+        })
+        .unwrap_or_default();
 
     if !population.is_empty() {
         // Integer population path — sample.int and the numeric shortcut.
@@ -506,7 +587,8 @@ pub fn sample_primitive(
         let k = size.unwrap_or(n);
         if !replace && k > n {
             return Err(RSignal::Error(EvalError::Condition(
-                "cannot take a sample larger than the population when 'replace = FALSE'".to_string(),
+                "cannot take a sample larger than the population when 'replace = FALSE'"
+                    .to_string(),
             )));
         }
         // GNU's uniform branch exactly as random.c do_sample: independent
@@ -542,7 +624,9 @@ pub fn sample_primitive(
             }
         }
         sync_random_seed(heap, interner, caller_env);
-        return Ok(heap.alloc(RObject::Integer(chosen.into_iter().map(|v| v as i32).collect())));
+        return Ok(heap.alloc(RObject::Integer(
+            chosen.into_iter().map(|v| v as i32).collect(),
+        )));
     }
 
     // General vector population — preserve type and names exactly.
@@ -585,18 +669,46 @@ pub fn sample_primitive(
     let out_names: Vec<String> = if names.is_empty() {
         Vec::new()
     } else {
-        chosen_idx.iter().map(|i| names.get(*i).cloned().unwrap_or_default()).collect()
+        chosen_idx
+            .iter()
+            .map(|i| names.get(*i).cloned().unwrap_or_default())
+            .collect()
     };
     let result = match heap.object(source).cloned() {
-        Some(RObject::Real(vals)) => heap.alloc(RObject::Real(chosen_idx.iter().filter_map(|i| vals.get(*i).copied()).collect())),
-        Some(RObject::Integer(vals)) => heap.alloc(RObject::Integer(chosen_idx.iter().filter_map(|i| vals.get(*i).copied()).collect())),
-        Some(RObject::Logical(vals)) => heap.alloc(RObject::Logical(chosen_idx.iter().filter_map(|i| vals.get(*i).copied()).collect())),
-        Some(RObject::String(vals)) => heap.alloc(RObject::String(chosen_idx.iter().filter_map(|i| vals.get(*i).copied()).collect())),
+        Some(RObject::Real(vals)) => heap.alloc(RObject::Real(
+            chosen_idx
+                .iter()
+                .filter_map(|i| vals.get(*i).copied())
+                .collect(),
+        )),
+        Some(RObject::Integer(vals)) => heap.alloc(RObject::Integer(
+            chosen_idx
+                .iter()
+                .filter_map(|i| vals.get(*i).copied())
+                .collect(),
+        )),
+        Some(RObject::Logical(vals)) => heap.alloc(RObject::Logical(
+            chosen_idx
+                .iter()
+                .filter_map(|i| vals.get(*i).copied())
+                .collect(),
+        )),
+        Some(RObject::String(vals)) => heap.alloc(RObject::String(
+            chosen_idx
+                .iter()
+                .filter_map(|i| vals.get(*i).copied())
+                .collect(),
+        )),
         _ => heap.alloc(RObject::Integer(Vec::new())),
     };
     sync_random_seed(heap, interner, caller_env);
     if !out_names.is_empty() {
-        let names_obj = heap.alloc(RObject::String(out_names.iter().map(|n| interner.intern_string(n)).collect()));
+        let names_obj = heap.alloc(RObject::String(
+            out_names
+                .iter()
+                .map(|n| interner.intern_string(n))
+                .collect(),
+        ));
         return copy_with_attrib(heap, interner, result, "names", names_obj).map_err(RSignal::from);
     }
     Ok(result)
@@ -611,7 +723,11 @@ pub fn sync_random_seed(heap: &mut Heap, interner: &mut SymbolInterner, _caller_
 
 /// GNU's GetRNGstate exactly — the shared r-core import validating the
 /// full kinds word before any state mutation.
-pub fn import_random_seed(heap: &mut Heap, interner: &mut SymbolInterner, _caller_env: ValueId) -> Result<(), RSignal> {
+pub fn import_random_seed(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    _caller_env: ValueId,
+) -> Result<(), RSignal> {
     r_core::rng::import_random_seed(heap, interner)
 }
 
@@ -736,10 +852,38 @@ macro_rules! zoo_primitive {
     };
 }
 
-zoo_primitive!(rbinom_primitive, ["size", "prob"], [1.0, 0.5], |rng: &mut dyn FnMut() -> f64, ms: &mut r_math::state::MathState, ps: &[f64]| r_math::dist::binomial::rbinom(rng, ms, ps[0], ps[1]));
-zoo_primitive!(rpois_primitive, ["lambda"], [1.0], |rng: &mut dyn FnMut() -> f64, ms: &mut r_math::state::MathState, ps: &[f64]| r_math::dist::poisson::rpois(rng, ms, ps[0]));
-zoo_primitive!(rbeta_primitive, ["shape1", "shape2"], [1.0, 1.0], |rng: &mut dyn FnMut() -> f64, ms: &mut r_math::state::MathState, ps: &[f64]| r_math::dist::beta::rbeta(rng, ms, ps[0], ps[1]));
-zoo_primitive!(rchisq_primitive, ["df"], [1.0], |rng: &mut dyn FnMut() -> f64, ms: &mut r_math::state::MathState, ps: &[f64]| r_math::dist::chisq::rchisq(rng, ms, ps[0]));
+zoo_primitive!(
+    rbinom_primitive,
+    ["size", "prob"],
+    [1.0, 0.5],
+    |rng: &mut dyn FnMut() -> f64, ms: &mut r_math::state::MathState, ps: &[f64]| {
+        r_math::dist::binomial::rbinom(rng, ms, ps[0], ps[1])
+    }
+);
+zoo_primitive!(
+    rpois_primitive,
+    ["lambda"],
+    [1.0],
+    |rng: &mut dyn FnMut() -> f64, ms: &mut r_math::state::MathState, ps: &[f64]| {
+        r_math::dist::poisson::rpois(rng, ms, ps[0])
+    }
+);
+zoo_primitive!(
+    rbeta_primitive,
+    ["shape1", "shape2"],
+    [1.0, 1.0],
+    |rng: &mut dyn FnMut() -> f64, ms: &mut r_math::state::MathState, ps: &[f64]| {
+        r_math::dist::beta::rbeta(rng, ms, ps[0], ps[1])
+    }
+);
+zoo_primitive!(
+    rchisq_primitive,
+    ["df"],
+    [1.0],
+    |rng: &mut dyn FnMut() -> f64, ms: &mut r_math::state::MathState, ps: &[f64]| {
+        r_math::dist::chisq::rchisq(rng, ms, ps[0])
+    }
+);
 /// rt(n, df, ncp) — GNU's noncentral arrangement exactly: the numerator
 /// normal shifted by ncp, central when ncp is absent or zero. The
 /// stream order normal-then-chisquare is unchanged either way.
@@ -759,7 +903,9 @@ pub fn rt_primitive(
         .and_then(|v| reals_of_value(heap, v).ok())
         .filter(|v| !v.is_empty())
         .unwrap_or_else(|| vec![1.0]);
-    let ncps = slots[2].and_then(|v| reals_of_value(heap, v).ok()).filter(|v| !v.is_empty());
+    let ncps = slots[2]
+        .and_then(|v| reals_of_value(heap, v).ok())
+        .filter(|v| !v.is_empty());
     import_random_seed(heap, interner, caller_env)?;
     let mut out = Vec::with_capacity(n.min(10_000_000));
     {
@@ -774,7 +920,9 @@ pub fn rt_primitive(
                         r_math::dist::t_dist::rt(&mut unif, &mut heap.math, df)
                     } else {
                         let num = r_math::dist::normal::norm_rand(&mut unif) + ncp;
-                        num / (r_math::dist::chisq::rchisq_inner(&mut unif, &mut heap.math, df) / df).sqrt()
+                        num / (r_math::dist::chisq::rchisq_inner(&mut unif, &mut heap.math, df)
+                            / df)
+                            .sqrt()
                     }
                 }
                 None => r_math::dist::t_dist::rt(&mut unif, &mut heap.math, df),
@@ -790,12 +938,54 @@ fn isnan_rt(x: f64) -> bool {
     x.is_nan()
 }
 
-zoo_primitive!(rf_primitive, ["df1", "df2"], [1.0, 1.0], |rng: &mut dyn FnMut() -> f64, ms: &mut r_math::state::MathState, ps: &[f64]| r_math::dist::f_dist::rf(rng, ms, ps[0], ps[1]));
-zoo_primitive!(rlnorm_primitive, ["meanlog", "sdlog"], [0.0, 1.0], |rng: &mut dyn FnMut() -> f64, _ms: &mut r_math::state::MathState, ps: &[f64]| r_math::dist::lnorm::rlnorm(rng, ps[0], ps[1]));
-zoo_primitive!(rlogis_primitive, ["location", "scale"], [0.0, 1.0], |rng: &mut dyn FnMut() -> f64, _ms: &mut r_math::state::MathState, ps: &[f64]| r_math::dist::logistic::rlogis(rng, ps[0], ps[1]));
-zoo_primitive!(rcauchy_primitive, ["location", "scale"], [0.0, 1.0], |rng: &mut dyn FnMut() -> f64, _ms: &mut r_math::state::MathState, ps: &[f64]| r_math::dist::cauchy::rcauchy(rng, ps[0], ps[1]));
-zoo_primitive!(rgeom_primitive, ["prob"], [0.5], |rng: &mut dyn FnMut() -> f64, ms: &mut r_math::state::MathState, ps: &[f64]| r_math::dist::geometric::rgeom(rng, ms, ps[0]));
-zoo_primitive!(rweibull_primitive, ["shape", "scale"], [1.0, 1.0], |rng: &mut dyn FnMut() -> f64, _ms: &mut r_math::state::MathState, ps: &[f64]| r_math::dist::weibull::rweibull(rng, ps[0], ps[1]));
+zoo_primitive!(
+    rf_primitive,
+    ["df1", "df2"],
+    [1.0, 1.0],
+    |rng: &mut dyn FnMut() -> f64, ms: &mut r_math::state::MathState, ps: &[f64]| {
+        r_math::dist::f_dist::rf(rng, ms, ps[0], ps[1])
+    }
+);
+zoo_primitive!(
+    rlnorm_primitive,
+    ["meanlog", "sdlog"],
+    [0.0, 1.0],
+    |rng: &mut dyn FnMut() -> f64, _ms: &mut r_math::state::MathState, ps: &[f64]| {
+        r_math::dist::lnorm::rlnorm(rng, ps[0], ps[1])
+    }
+);
+zoo_primitive!(
+    rlogis_primitive,
+    ["location", "scale"],
+    [0.0, 1.0],
+    |rng: &mut dyn FnMut() -> f64, _ms: &mut r_math::state::MathState, ps: &[f64]| {
+        r_math::dist::logistic::rlogis(rng, ps[0], ps[1])
+    }
+);
+zoo_primitive!(
+    rcauchy_primitive,
+    ["location", "scale"],
+    [0.0, 1.0],
+    |rng: &mut dyn FnMut() -> f64, _ms: &mut r_math::state::MathState, ps: &[f64]| {
+        r_math::dist::cauchy::rcauchy(rng, ps[0], ps[1])
+    }
+);
+zoo_primitive!(
+    rgeom_primitive,
+    ["prob"],
+    [0.5],
+    |rng: &mut dyn FnMut() -> f64, ms: &mut r_math::state::MathState, ps: &[f64]| {
+        r_math::dist::geometric::rgeom(rng, ms, ps[0])
+    }
+);
+zoo_primitive!(
+    rweibull_primitive,
+    ["shape", "scale"],
+    [1.0, 1.0],
+    |rng: &mut dyn FnMut() -> f64, _ms: &mut r_math::state::MathState, ps: &[f64]| {
+        r_math::dist::weibull::rweibull(rng, ps[0], ps[1])
+    }
+);
 /// rnbinom(n, size, prob, mu) — GNU's alternative parameterization
 /// exactly: mu substitutes for prob through size/(size+mu), the
 /// prob-parameterized draw arrangement unchanged otherwise.
@@ -805,7 +995,13 @@ pub fn rnbinom_primitive(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    let slots = eval_matched_args(heap, interner, args, caller_env, &["n", "size", "prob", "mu"])?;
+    let slots = eval_matched_args(
+        heap,
+        interner,
+        args,
+        caller_env,
+        &["n", "size", "prob", "mu"],
+    )?;
     let n = slots[0]
         .and_then(|v| reals_of_value(heap, v).ok())
         .and_then(|v| v.first().copied())
@@ -815,8 +1011,12 @@ pub fn rnbinom_primitive(
         .and_then(|v| reals_of_value(heap, v).ok())
         .filter(|v| !v.is_empty())
         .unwrap_or_else(|| vec![1.0]);
-    let probs = slots[2].and_then(|v| reals_of_value(heap, v).ok()).filter(|v| !v.is_empty());
-    let mus = slots[3].and_then(|v| reals_of_value(heap, v).ok()).filter(|v| !v.is_empty());
+    let probs = slots[2]
+        .and_then(|v| reals_of_value(heap, v).ok())
+        .filter(|v| !v.is_empty());
+    let mus = slots[3]
+        .and_then(|v| reals_of_value(heap, v).ok())
+        .filter(|v| !v.is_empty());
     import_random_seed(heap, interner, caller_env)?;
     let mut out = Vec::with_capacity(n.min(10_000_000));
     {
@@ -828,7 +1028,11 @@ pub fn rnbinom_primitive(
                 (Some(pv), _) => Some(pv[i % pv.len()]),
                 (None, Some(mv)) => {
                     let mu = mv[i % mv.len()];
-                    if size + mu > 0.0 { Some(size / (size + mu)) } else { Some(f64::NAN) }
+                    if size + mu > 0.0 {
+                        Some(size / (size + mu))
+                    } else {
+                        Some(f64::NAN)
+                    }
                 }
                 (None, None) => None,
             };
@@ -837,7 +1041,12 @@ pub fn rnbinom_primitive(
             // required-argument error upstream; the draw consumes the
             // stream identically either way.
             let p = prob.unwrap_or(f64::NAN);
-            out.push(r_math::dist::nbinom::rnbinom(&mut unif, &mut heap.math, size, p));
+            out.push(r_math::dist::nbinom::rnbinom(
+                &mut unif,
+                &mut heap.math,
+                size,
+                p,
+            ));
         }
     }
     sync_random_seed(heap, interner, caller_env);
@@ -852,7 +1061,13 @@ pub fn rgamma_primitive(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    let slots = eval_matched_args(heap, interner, args, caller_env, &["n", "shape", "rate", "scale"])?;
+    let slots = eval_matched_args(
+        heap,
+        interner,
+        args,
+        caller_env,
+        &["n", "shape", "rate", "scale"],
+    )?;
     let n = slots[0]
         .and_then(|v| reals_of_value(heap, v).ok())
         .and_then(|v| v.first().copied())
@@ -866,7 +1081,9 @@ pub fn rgamma_primitive(
         .and_then(|v| reals_of_value(heap, v).ok())
         .filter(|v| !v.is_empty())
         .unwrap_or_else(|| vec![1.0]);
-    let scales = slots[3].and_then(|v| reals_of_value(heap, v).ok()).filter(|v| !v.is_empty());
+    let scales = slots[3]
+        .and_then(|v| reals_of_value(heap, v).ok())
+        .filter(|v| !v.is_empty());
     import_random_seed(heap, interner, caller_env)?;
     let mut out = Vec::with_capacity(n.min(10_000_000));
     {
@@ -878,7 +1095,12 @@ pub fn rgamma_primitive(
                 Some(values) => values[i % values.len()],
                 None => 1.0 / rates[i % rates.len()],
             };
-            out.push(r_math::dist::gamma::rgamma(&mut unif, &mut heap.math, shape, scale));
+            out.push(r_math::dist::gamma::rgamma(
+                &mut unif,
+                &mut heap.math,
+                shape,
+                scale,
+            ));
         }
     }
     sync_random_seed(heap, interner, caller_env);
@@ -893,9 +1115,17 @@ pub fn rexp_primitive(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    r_zoo(heap, interner, args, caller_env, &["rate"], &[1.0], |rng: &mut dyn FnMut() -> f64, _ms: &mut r_math::state::MathState, ps: &[f64]| {
-        r_math::dist::exponential::rexp(rng, 1.0 / ps[0])
-    })
+    r_zoo(
+        heap,
+        interner,
+        args,
+        caller_env,
+        &["rate"],
+        &[1.0],
+        |rng: &mut dyn FnMut() -> f64, _ms: &mut r_math::state::MathState, ps: &[f64]| {
+            r_math::dist::exponential::rexp(rng, 1.0 / ps[0])
+        },
+    )
 }
 
 /// rhyper(nn, m, n, k) — GNU's urn parameterization exactly: m white
@@ -912,9 +1142,18 @@ pub fn rhyper_primitive(
         .and_then(|v| v.first().copied())
         .unwrap_or(1.0)
         .max(0.0) as usize;
-    let ms = slots[1].and_then(|v| reals_of_value(heap, v).ok()).filter(|v| !v.is_empty()).unwrap_or_else(|| vec![1.0]);
-    let ns = slots[2].and_then(|v| reals_of_value(heap, v).ok()).filter(|v| !v.is_empty()).unwrap_or_else(|| vec![1.0]);
-    let ks = slots[3].and_then(|v| reals_of_value(heap, v).ok()).filter(|v| !v.is_empty()).unwrap_or_else(|| vec![1.0]);
+    let ms = slots[1]
+        .and_then(|v| reals_of_value(heap, v).ok())
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| vec![1.0]);
+    let ns = slots[2]
+        .and_then(|v| reals_of_value(heap, v).ok())
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| vec![1.0]);
+    let ks = slots[3]
+        .and_then(|v| reals_of_value(heap, v).ok())
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| vec![1.0]);
     import_random_seed(heap, interner, caller_env)?;
     let mut out = Vec::with_capacity(nn.min(10_000_000));
     {

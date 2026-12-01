@@ -1257,7 +1257,21 @@ pub fn direct_fit_rows_multi(
     let mut fits = Vec::with_capacity(queries.len());
     let mut rows = Vec::with_capacity(queries.len());
     for q in queries {
-        let fit = ehg127(q, n, d, nf, span, xcm, &mut psi, &ycm, &rwcm, k, d, degree as i64, &cdeg);
+        let fit = ehg127(
+            q,
+            n,
+            d,
+            nf,
+            span,
+            xcm,
+            &mut psi,
+            &ycm,
+            &rwcm,
+            k,
+            d,
+            degree as i64,
+            &cdeg,
+        );
         fits.push(fit.value);
         let mut row = vec![0.0f64; n];
         let tol = fit.sigma[0] * (100.0 * f64::EPSILON);
@@ -1270,7 +1284,11 @@ pub fn direct_fit_rows_multi(
                 eta[i1 - 1] = fit.u_mat[(i1 - 1) + (j - 1) * 15];
             }
             crate::linpack::dqrsl_qy(&fit.b, nf, nf, k, &fit.qraux, &mut eta);
-            let scale = if tol < fit.sigma[j - 1] { 1.0 / fit.sigma[j - 1] } else { 0.0 };
+            let scale = if tol < fit.sigma[j - 1] {
+                1.0 / fit.sigma[j - 1]
+            } else {
+                0.0
+            };
             for i1 in 1..=nf {
                 eta[i1 - 1] *= scale * fit.w[i1];
             }

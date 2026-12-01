@@ -91,16 +91,8 @@ pub(crate) fn cauchy(
             neggi = -g[i];
             let iw = iwhere[i];
             if iw != 3 && iw != -1 {
-                let tl = if nbd[i] <= 2 {
-                    x[i] - l[i]
-                } else {
-                    0.0
-                };
-                let tu = if nbd[i] >= 2 {
-                    u[i] - x[i]
-                } else {
-                    0.0
-                };
+                let tl = if nbd[i] <= 2 { x[i] - l[i] } else { 0.0 };
+                let tu = if nbd[i] >= 2 { u[i] - x[i] } else { 0.0 };
                 let xlower = nbd[i] <= 2 && tl <= 0.0;
                 let xupper = nbd[i] >= 2 && tu <= 0.0;
                 iwhere[i] = 0;
@@ -257,8 +249,7 @@ pub(crate) fn cauchy(
                     let mut pointr = (*head - 1) as usize;
                     for j in 0..*col as usize {
                         wbp[j] = wy[(ibp - 1) as usize + pointr * n_i];
-                        wbp[*col as usize + j] =
-                            *theta * ws[(ibp - 1) as usize + pointr * n_i];
+                        wbp[*col as usize + j] = *theta * ws[(ibp - 1) as usize + pointr * n_i];
                         pointr = (pointr + 1) % m_i;
                     }
                     bmv(m, sy, wt, col, wbp, v, info);
@@ -458,7 +449,14 @@ pub(crate) fn formk(
                     let cnt = m - 1 - jy as i32;
                     dcopy_within(cnt, wn1, (jy + 1) + (jy + 1) * m2i, 1, jy + jy * m2i, 1);
                     dcopy_within(cnt, wn1, (js + 1) + (js + 1) * m2i, 1, js + js * m2i, 1);
-                    dcopy_within(m - 1, wn1, (m as usize + 1) + (jy + 1) * m2i, 1, mi + jy * m2i, 1);
+                    dcopy_within(
+                        m - 1,
+                        wn1,
+                        (m as usize + 1) + (jy + 1) * m2i,
+                        1,
+                        mi + jy * m2i,
+                        1,
+                    );
                 }
             }
             let pbegin = 0;
@@ -872,7 +870,9 @@ pub(crate) fn lnsrlb(
         // dcsrch keeps its own state in the dcsrch_* fields; gd and stp are
         // passed by reference exactly as the C statics were.
         let (mut gd, mut stp) = (st.gd, st.stp);
-        dcsrch(f, &mut gd, &mut stp, FTOL, GTOL, XTOL, STPMIN, st.stpmx, csave, st);
+        dcsrch(
+            f, &mut gd, &mut stp, FTOL, GTOL, XTOL, STPMIN, st.stpmx, csave, st,
+        );
         (st.gd, st.stp) = (gd, stp);
         st.xstep = st.stp * st.dnorm;
         if !cstrncmp(csave, b"CONV", 4) && !cstrncmp(csave, b"WARN", 4) {
@@ -1069,8 +1069,7 @@ pub(crate) fn subsm(
             let js = *col as usize + jy;
             for i in 0..ns as usize {
                 let k = (ind[i] - 1) as usize;
-                d[i] += wy[k + pointr * ni] * wv[jy] / *theta
-                    + ws[k + pointr * ni] * wv[js];
+                d[i] += wy[k + pointr * ni] * wv[jy] / *theta + ws[k + pointr * ni] * wv[js];
             }
             pointr = (pointr + 1) % mi;
         }
@@ -1457,15 +1456,7 @@ fn pvector(title: &[u8], x: &[f64], n: i32) {
     }
 }
 
-pub(crate) fn prn1lb(
-    n: i32,
-    m: i32,
-    l: &[f64],
-    u: &[f64],
-    x: &[f64],
-    iprint: i32,
-    epsmch: f64,
-) {
+pub(crate) fn prn1lb(n: i32, m: i32, l: &[f64], u: &[f64], x: &[f64], iprint: i32, epsmch: f64) {
     {
         if iprint >= 0 {
             eprintln!("N = {}, M = {} machine precision = {}", n, m, epsmch);

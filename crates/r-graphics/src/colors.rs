@@ -41,8 +41,12 @@ pub fn hex_rgb(r: u32, g: u32, b: u32) -> String {
 /// GNU's seq.int(from, to, length.out) — integer index times by,
 /// exactly as the C sequence generator's fp order.
 pub fn gnu_seq(from: f64, to: f64, n: usize) -> Vec<f64> {
-    if n == 0 { return Vec::new(); }
-    if n == 1 { return vec![from]; }
+    if n == 0 {
+        return Vec::new();
+    }
+    if n == 1 {
+        return vec![from];
+    }
     let by = (to - from) / (n as f64 - 1.0);
     (0..n).map(|i| from + i as f64 * by).collect()
 }
@@ -68,10 +72,12 @@ pub fn hsv_primitive(
     if n == 0 {
         return Ok(heap.alloc(RObject::String(Vec::new())));
     }
-    let out: Vec<r_core::intern::InternedStr> = (0..n).map(|i| {
-        let (r, g, b) = gnu_hsv2rgb(hs[i % hs.len()], ss[i % ss.len()], vs[i % vs.len()]);
-        interner.intern_string(&hex_rgb(r, g, b))
-    }).collect();
+    let out: Vec<r_core::intern::InternedStr> = (0..n)
+        .map(|i| {
+            let (r, g, b) = gnu_hsv2rgb(hs[i % hs.len()], ss[i % ss.len()], vs[i % vs.len()]);
+            interner.intern_string(&hex_rgb(r, g, b))
+        })
+        .collect();
     Ok(heap.alloc(RObject::String(out)))
 }
 
@@ -87,10 +93,13 @@ pub fn gray_primitive(
         Some(v) => reals_of_value(heap, v).map_err(RSignal::from)?,
         None => Vec::new(),
     };
-    let out: Vec<r_core::intern::InternedStr> = levels.iter().map(|&lv| {
-        let scaled = (255.0 * lv + 0.5) as u32;
-        interner.intern_string(&hex_rgb(scaled, scaled, scaled))
-    }).collect();
+    let out: Vec<r_core::intern::InternedStr> = levels
+        .iter()
+        .map(|&lv| {
+            let scaled = (255.0 * lv + 0.5) as u32;
+            interner.intern_string(&hex_rgb(scaled, scaled, scaled))
+        })
+        .collect();
     Ok(heap.alloc(RObject::String(out)))
 }
 
@@ -103,25 +112,51 @@ pub fn color_ramp_primitive(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    let slots = eval_matched_args(heap, interner, args, caller_env, &["n", "s", "v", "start", "end", "alpha", "rev"])?;
-    let n = slots[0].and_then(|v| reals_of_value(heap, v).ok()).and_then(|r| r.first().copied()).unwrap_or(0.0) as usize;
+    let slots = eval_matched_args(
+        heap,
+        interner,
+        args,
+        caller_env,
+        &["n", "s", "v", "start", "end", "alpha", "rev"],
+    )?;
+    let n = slots[0]
+        .and_then(|v| reals_of_value(heap, v).ok())
+        .and_then(|r| r.first().copied())
+        .unwrap_or(0.0) as usize;
     if n == 0 {
         return Ok(heap.alloc(RObject::String(Vec::new())));
     }
-    let emit = |_heap: &mut Heap, interner: &mut SymbolInterner, triples: &[(f64, f64, f64)]| -> Vec<r_core::intern::InternedStr> {
-        triples.iter().map(|&(h, s, v)| {
-            let (r, g, b) = gnu_hsv2rgb(h, s, v);
-            interner.intern_string(&hex_rgb(r, g, b))
-        }).collect()
+    let emit = |_heap: &mut Heap,
+                interner: &mut SymbolInterner,
+                triples: &[(f64, f64, f64)]|
+     -> Vec<r_core::intern::InternedStr> {
+        triples
+            .iter()
+            .map(|&(h, s, v)| {
+                let (r, g, b) = gnu_hsv2rgb(h, s, v);
+                interner.intern_string(&hex_rgb(r, g, b))
+            })
+            .collect()
     };
     let _ = heap;
     let mut colors: Vec<(f64, f64, f64)> = Vec::new();
     match op {
         RAINBOW => {
-            let s = slots[1].and_then(|v| reals_of_value(heap, v).ok()).and_then(|r| r.first().copied()).unwrap_or(1.0);
-            let v = slots[2].and_then(|v| reals_of_value(heap, v).ok()).and_then(|r| r.first().copied()).unwrap_or(1.0);
-            let start = slots[3].and_then(|v| reals_of_value(heap, v).ok()).and_then(|r| r.first().copied()).unwrap_or(0.0);
-            let end = slots[4].and_then(|v| reals_of_value(heap, v).ok()).and_then(|r| r.first().copied())
+            let s = slots[1]
+                .and_then(|v| reals_of_value(heap, v).ok())
+                .and_then(|r| r.first().copied())
+                .unwrap_or(1.0);
+            let v = slots[2]
+                .and_then(|v| reals_of_value(heap, v).ok())
+                .and_then(|r| r.first().copied())
+                .unwrap_or(1.0);
+            let start = slots[3]
+                .and_then(|v| reals_of_value(heap, v).ok())
+                .and_then(|r| r.first().copied())
+                .unwrap_or(0.0);
+            let end = slots[4]
+                .and_then(|v| reals_of_value(heap, v).ok())
+                .and_then(|r| r.first().copied())
                 .unwrap_or((n.max(1) as f64 - 1.0) / n as f64);
             // seq.int(start, (start > end)*1 + end) %% 1 exactly as GNU.
             let target = if start > end { 1.0 + end } else { end };
@@ -235,7 +270,12 @@ pub fn resolve_named_color(name: &str) -> Option<(u32, u32, u32, u32)> {
             .trim_end_matches('\0');
         if entry_name == lowered {
             let code = entry.code;
-            return Some((code & 0xff, (code >> 8) & 0xff, (code >> 16) & 0xff, (code >> 24) & 0xff));
+            return Some((
+                code & 0xff,
+                (code >> 8) & 0xff,
+                (code >> 16) & 0xff,
+                (code >> 24) & 0xff,
+            ));
         }
     }
     None
@@ -249,10 +289,15 @@ pub fn colors_primitive(
     _caller_env: ValueId,
 ) -> EvalResult {
     use r_core::support::colors::COLOR_DATA;
-    let out: Vec<r_core::intern::InternedStr> = COLOR_DATA.iter().map(|entry| {
-        let name = std::str::from_utf8(entry.name).unwrap_or("").trim_end_matches('\0');
-        interner.intern_string(name)
-    }).collect();
+    let out: Vec<r_core::intern::InternedStr> = COLOR_DATA
+        .iter()
+        .map(|entry| {
+            let name = std::str::from_utf8(entry.name)
+                .unwrap_or("")
+                .trim_end_matches('\0');
+            interner.intern_string(name)
+        })
+        .collect();
     Ok(heap.alloc(RObject::String(out)))
 }
 
@@ -299,10 +344,14 @@ pub fn col2rgb_primitive(
     } else {
         vec!["red", "green", "blue"]
     };
-    let row_ids: Vec<r_core::intern::InternedStr> = row_label_names.iter().map(|n| interner.intern_string(n)).collect();
+    let row_ids: Vec<r_core::intern::InternedStr> = row_label_names
+        .iter()
+        .map(|n| interner.intern_string(n))
+        .collect();
     let row_names_obj = heap.alloc(RObject::String(row_ids));
     let dimnames_list = heap.alloc(RObject::List(vec![row_names_obj, ValueId::NIL]));
-    result = copy_with_attrib(heap, interner, result, "dimnames", dimnames_list).map_err(RSignal::from)?;
+    result = copy_with_attrib(heap, interner, result, "dimnames", dimnames_list)
+        .map_err(RSignal::from)?;
     Ok(result)
 }
 
@@ -317,13 +366,18 @@ pub fn palette_primitive(
 ) -> EvalResult {
     let slots = eval_matched_args(heap, interner, args, caller_env, &["value"])?;
     let current: Vec<String> = if heap.palette.is_empty() {
-        ["black", "#DF536B", "#61D04F", "#2297E6", "#28E2E5", "#CD0BBC", "#F5C710", "gray62"]
-            .iter().map(|s| s.to_string()).collect()
+        [
+            "black", "#DF536B", "#61D04F", "#2297E6", "#28E2E5", "#CD0BBC", "#F5C710", "gray62",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect()
     } else {
         heap.palette.clone()
     };
     let render = |heap: &mut Heap, interner: &mut SymbolInterner, names: &[String]| -> ValueId {
-        let ids: Vec<r_core::intern::InternedStr> = names.iter().map(|n| interner.intern_string(n)).collect();
+        let ids: Vec<r_core::intern::InternedStr> =
+            names.iter().map(|n| interner.intern_string(n)).collect();
         heap.alloc(RObject::String(ids))
     };
     match slots[0] {
@@ -354,7 +408,11 @@ pub fn gnu_hcl2rgb(h: f64, c: f64, l: f64) -> (f64, f64, f64) {
     const WHITE_V: f64 = 0.4683363;
     const GAMMA: f64 = 2.4;
     let gtrans = |u: f64| -> f64 {
-        if u > 0.00304 { 1.055 * u.powf(1.0 / GAMMA) - 0.055 } else { 12.92 * u }
+        if u > 0.00304 {
+            1.055 * u.powf(1.0 / GAMMA) - 0.055
+        } else {
+            12.92 * u
+        }
     };
     if l <= 0.0 {
         return (0.0, 0.0, 0.0);
@@ -362,7 +420,12 @@ pub fn gnu_hcl2rgb(h: f64, c: f64, l: f64) -> (f64, f64, f64) {
     let rad = std::f64::consts::PI / 180.0 * h;
     let uu = c * rad.cos();
     let vv = c * rad.sin();
-    let y = WHITE_Y * if l > 7.999592 { ((l + 16.0) / 116.0).powi(3) } else { l / 903.3 };
+    let y = WHITE_Y
+        * if l > 7.999592 {
+            ((l + 16.0) / 116.0).powi(3)
+        } else {
+            l / 903.3
+        };
     let u2 = uu / (13.0 * l) + WHITE_U;
     let v2 = vv / (13.0 * l) + WHITE_V;
     let x = 9.0 * y * u2 / (4.0 * v2);
@@ -382,7 +445,13 @@ pub fn hcl_primitive(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    let slots = eval_matched_args(heap, interner, args, caller_env, &["h", "c", "l", "alpha", "fixup"])?;
+    let slots = eval_matched_args(
+        heap,
+        interner,
+        args,
+        caller_env,
+        &["h", "c", "l", "alpha", "fixup"],
+    )?;
     let channel = |index: usize, default: f64| -> Vec<f64> {
         match slots[index] {
             Some(v) => reals_of_value(heap, v).unwrap_or_default(),
@@ -400,10 +469,12 @@ pub fn hcl_primitive(
         let scaled = (255.0 * x + 0.5) as i64;
         scaled.clamp(0, 255) as u32
     };
-    let out: Vec<r_core::intern::InternedStr> = (0..n).map(|i| {
-        let (r, g, b) = gnu_hcl2rgb(hs[i % hs.len()], cs[i % cs.len()], ls[i % ls.len()]);
-        interner.intern_string(&hex_rgb(scale(r), scale(g), scale(b)))
-    }).collect();
+    let out: Vec<r_core::intern::InternedStr> = (0..n)
+        .map(|i| {
+            let (r, g, b) = gnu_hcl2rgb(hs[i % hs.len()], cs[i % cs.len()], ls[i % ls.len()]);
+            interner.intern_string(&hex_rgb(scale(r), scale(g), scale(b)))
+        })
+        .collect();
     Ok(heap.alloc(RObject::String(out)))
 }
 
@@ -417,12 +488,28 @@ pub fn adjustcolor_primitive(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    let slots = eval_matched_args(heap, interner, args, caller_env,
-        &["col", "alpha.f", "red.f", "green.f", "blue.f", "offset", "transform"])?;
+    let slots = eval_matched_args(
+        heap,
+        interner,
+        args,
+        caller_env,
+        &[
+            "col",
+            "alpha.f",
+            "red.f",
+            "green.f",
+            "blue.f",
+            "offset",
+            "transform",
+        ],
+    )?;
     let input = slots[0].unwrap_or(ValueId::NIL);
     let names = string_vec(heap, interner, input);
     let factor = |index: usize| -> f64 {
-        slots[index].and_then(|v| reals_of_value(heap, v).ok()).and_then(|r| r.first().copied()).unwrap_or(1.0)
+        slots[index]
+            .and_then(|v| reals_of_value(heap, v).ok())
+            .and_then(|r| r.first().copied())
+            .unwrap_or(1.0)
     };
     let alpha_f = factor(1);
     let red_f = factor(2);
@@ -434,18 +521,25 @@ pub fn adjustcolor_primitive(
     let offset_at = |i: usize| -> f64 { offsets.get(i).copied().unwrap_or(0.0) };
     let clamp01 = |x: f64| -> f64 { x.clamp(0.0, 1.0) };
     let quant = |x: f64| -> u32 { (255.0 * x + 0.5) as u32 };
-    let out: Vec<r_core::intern::InternedStr> = names.iter().map(|name| {
-        match resolve_named_color(name) {
+    let out: Vec<r_core::intern::InternedStr> = names
+        .iter()
+        .map(|name| match resolve_named_color(name) {
             Some((r, g, b, a)) => {
                 let rn = clamp01(r as f64 / 255.0 * red_f + offset_at(0));
                 let gn = clamp01(g as f64 / 255.0 * green_f + offset_at(1));
                 let bn = clamp01(b as f64 / 255.0 * blue_f + offset_at(2));
                 let an = clamp01(a as f64 / 255.0 * alpha_f + offset_at(3));
-                interner.intern_string(&format!("#{:02X}{:02X}{:02X}{:02X}", quant(rn), quant(gn), quant(bn), quant(an)))
+                interner.intern_string(&format!(
+                    "#{:02X}{:02X}{:02X}{:02X}",
+                    quant(rn),
+                    quant(gn),
+                    quant(bn),
+                    quant(an)
+                ))
             }
             None => interner.intern_string(""),
-        }
-    }).collect();
+        })
+        .collect();
     Ok(heap.alloc(RObject::String(out)))
 }
 
@@ -506,8 +600,17 @@ pub fn rgb2hsv_primitive(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    let slots = eval_matched_args(heap, interner, args, caller_env, &["r", "g", "b", "maxColorValue"])?;
-    let max_value = slots[3].and_then(|v| reals_of_value(heap, v).ok()).and_then(|r| r.first().copied()).unwrap_or(255.0);
+    let slots = eval_matched_args(
+        heap,
+        interner,
+        args,
+        caller_env,
+        &["r", "g", "b", "maxColorValue"],
+    )?;
+    let max_value = slots[3]
+        .and_then(|v| reals_of_value(heap, v).ok())
+        .and_then(|r| r.first().copied())
+        .unwrap_or(255.0);
     let input = slots[0].unwrap_or(ValueId::NIL);
     // The matrix form carries rows exactly as GNU's rbind composition;
     // separate vectors take the single-channel path.
@@ -515,20 +618,26 @@ pub fn rgb2hsv_primitive(
     let matrix_dim = get_attrib(heap, interner, input, "dim");
     if let Some(dim_id) = matrix_dim
         && let Some(RObject::Integer(dims)) = heap.object(dim_id).cloned()
-            && dims.len() == 2 && dims[0] == 3 {
-                let cols = dims[1] as usize;
-                let vals = reals_of_value(heap, input).map_err(RSignal::from)?;
-                for c in 0..cols {
-                    let r = vals.get(c * 3).copied().unwrap_or(0.0);
-                    let g = vals.get(c * 3 + 1).copied().unwrap_or(0.0);
-                    let b = vals.get(c * 3 + 2).copied().unwrap_or(0.0);
-                    triples.push((r / max_value, g / max_value, b / max_value));
-                }
-            }
+        && dims.len() == 2
+        && dims[0] == 3
+    {
+        let cols = dims[1] as usize;
+        let vals = reals_of_value(heap, input).map_err(RSignal::from)?;
+        for c in 0..cols {
+            let r = vals.get(c * 3).copied().unwrap_or(0.0);
+            let g = vals.get(c * 3 + 1).copied().unwrap_or(0.0);
+            let b = vals.get(c * 3 + 2).copied().unwrap_or(0.0);
+            triples.push((r / max_value, g / max_value, b / max_value));
+        }
+    }
     if triples.is_empty() {
         let rs = reals_of_value(heap, input).unwrap_or_default();
-        let gs = slots[1].and_then(|v| reals_of_value(heap, v).ok()).unwrap_or_default();
-        let bs = slots[2].and_then(|v| reals_of_value(heap, v).ok()).unwrap_or_default();
+        let gs = slots[1]
+            .and_then(|v| reals_of_value(heap, v).ok())
+            .unwrap_or_default();
+        let bs = slots[2]
+            .and_then(|v| reals_of_value(heap, v).ok())
+            .unwrap_or_default();
         #[allow(clippy::needless_range_loop)] // multi-array index arithmetic is the algorithm
         for i in 0..rs.len() {
             let r = rs[i];
@@ -547,10 +656,14 @@ pub fn rgb2hsv_primitive(
     let matrix = heap.alloc(RObject::Real(cells));
     let dim = heap.alloc(RObject::Integer(vec![3, triples.len() as i32]));
     let mut result = copy_with_attrib(heap, interner, matrix, "dim", dim).map_err(RSignal::from)?;
-    let row_ids: Vec<r_core::intern::InternedStr> = ["h", "s", "v"].iter().map(|n| interner.intern_string(n)).collect();
+    let row_ids: Vec<r_core::intern::InternedStr> = ["h", "s", "v"]
+        .iter()
+        .map(|n| interner.intern_string(n))
+        .collect();
     let row_names_obj = heap.alloc(RObject::String(row_ids));
     let dimnames_list = heap.alloc(RObject::List(vec![row_names_obj, ValueId::NIL]));
-    result = copy_with_attrib(heap, interner, result, "dimnames", dimnames_list).map_err(RSignal::from)?;
+    result = copy_with_attrib(heap, interner, result, "dimnames", dimnames_list)
+        .map_err(RSignal::from)?;
     Ok(result)
 }
 
@@ -563,12 +676,25 @@ pub fn rgb_primitive(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    let positional = eval_matched_args(heap, interner, args, caller_env,
-        &["red", "green", "blue", "alpha", "maxColorValue", "names"])?;
-    let max_value = positional.get(4).copied().flatten()
-        .and_then(|v| reals_of_value(heap, v).ok()).and_then(|r| r.first().copied()).unwrap_or(1.0);
+    let positional = eval_matched_args(
+        heap,
+        interner,
+        args,
+        caller_env,
+        &["red", "green", "blue", "alpha", "maxColorValue", "names"],
+    )?;
+    let max_value = positional
+        .get(4)
+        .copied()
+        .flatten()
+        .and_then(|v| reals_of_value(heap, v).ok())
+        .and_then(|r| r.first().copied())
+        .unwrap_or(1.0);
     let channel = |index: usize| -> Vec<f64> {
-        positional.get(index).copied().flatten()
+        positional
+            .get(index)
+            .copied()
+            .flatten()
             .and_then(|v| reals_of_value(heap, v).ok())
             .unwrap_or_default()
     };
@@ -583,11 +709,13 @@ pub fn rgb_primitive(
         let scaled = (v / max_value * 255.0).round();
         scaled.clamp(0.0, 255.0) as u32
     };
-    let out: Vec<r_core::intern::InternedStr> = (0..n).map(|i| {
-        let r = quant(reds[i % reds.len().max(1)]);
-        let g = quant(greens[i % greens.len().max(1)]);
-        let b = quant(blues[i % blues.len().max(1)]);
-        interner.intern_string(&format!("#{:02X}{:02X}{:02X}", r, g, b))
-    }).collect();
+    let out: Vec<r_core::intern::InternedStr> = (0..n)
+        .map(|i| {
+            let r = quant(reds[i % reds.len().max(1)]);
+            let g = quant(greens[i % greens.len().max(1)]);
+            let b = quant(blues[i % blues.len().max(1)]);
+            interner.intern_string(&format!("#{:02X}{:02X}{:02X}", r, g, b))
+        })
+        .collect();
     Ok(heap.alloc(RObject::String(out)))
 }

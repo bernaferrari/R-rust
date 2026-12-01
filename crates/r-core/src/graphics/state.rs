@@ -5,8 +5,8 @@
 
 use super::layout::{LayoutResult, LayoutState, ParValue, Regions};
 use crate::heap::Heap;
-use std::collections::BTreeMap;
 use r_graphics_engine::{Color, DrawOperation, Scene};
+use std::collections::BTreeMap;
 
 /// GNU's default logical values — the small set the fixtures read.
 fn default_logical(name: &str) -> Option<bool> {
@@ -350,7 +350,10 @@ impl GraphicsParState {
         self.device_height = height;
         self.layout.set_device_size(width, height);
         self.layout.refresh(self.cexbase(), self.mex(), 1.0);
-        self.scene = Scene::new(width.round().max(1.0) as u32, height.round().max(1.0) as u32);
+        self.scene = Scene::new(
+            width.round().max(1.0) as u32,
+            height.round().max(1.0) as u32,
+        );
     }
 
     pub fn frame_started(&self) -> bool {
@@ -403,7 +406,9 @@ impl GraphicsParState {
     pub fn query(&self, name: &str) -> Option<ParValue> {
         match name {
             "page" => Some(ParValue::Logical(vec![i32::from(self.starts_new_page())])),
-            "new" => Some(ParValue::Logical(vec![i32::from(self.logical_override("new"))])),
+            "new" => Some(ParValue::Logical(vec![i32::from(
+                self.logical_override("new"),
+            )])),
             "cex" => Some(ParValue::Real(vec![self.cexbase()])),
             "mex" => Some(ParValue::Real(vec![self.mex()])),
             "lwd" => Some(ParValue::Real(vec![self.real_override("lwd", 1.0)])),
@@ -452,32 +457,35 @@ impl GraphicsParState {
             "mfrow" | "mfcol" => {
                 let (nrow, ncol) = self.layout.set_mfrow(value, name == "mfcol")?;
                 let cex = LayoutState::split_cex(nrow, ncol);
-                self.overrides.insert("cex".into(), ParValue::Real(vec![cex]));
-                self.overrides.insert("mex".into(), ParValue::Real(vec![1.0]));
+                self.overrides
+                    .insert("cex".into(), ParValue::Real(vec![cex]));
+                self.overrides
+                    .insert("mex".into(), ParValue::Real(vec![1.0]));
             }
             "mfg" => {
                 warnings = self.layout.set_mfg(value, cexbase, mex, 1.0)?;
-                self.overrides.insert("new".into(), ParValue::Logical(vec![1]));
+                self.overrides
+                    .insert("new".into(), ParValue::Logical(vec![1]));
                 self.pending_mfg_before_first_plot = !self.frame_started;
             }
             "mex" => {
                 let new_mex = self.layout.check_mex(value)?;
-                self.overrides.insert("mex".into(), ParValue::Real(vec![new_mex]));
+                self.overrides
+                    .insert("mex".into(), ParValue::Real(vec![new_mex]));
                 self.layout.refresh(cexbase, new_mex, 1.0);
             }
             "cex" => {
                 let values = match value {
                     ParValue::Real(v) if v.len() == 1 => v[0],
-                    ParValue::Integer(v) | ParValue::Logical(v) if v.len() == 1 => {
-                        f64::from(v[0])
-                    }
+                    ParValue::Integer(v) | ParValue::Logical(v) if v.len() == 1 => f64::from(v[0]),
                     _ => {
                         return Err(
                             "invalid value specified for graphical parameter \"cex\"".into()
-                        )
+                        );
                     }
                 };
-                self.overrides.insert("cex".into(), ParValue::Real(vec![values]));
+                self.overrides
+                    .insert("cex".into(), ParValue::Real(vec![values]));
                 self.layout.refresh(values, mex, 1.0);
             }
             "new" => {
@@ -485,7 +493,11 @@ impl GraphicsParState {
                     ParValue::Logical(values) | ParValue::Integer(values) => {
                         values.first().is_some_and(|v| *v != 0)
                     }
-                    _ => return Err("invalid value specified for graphical parameter \"new\"".into()),
+                    _ => {
+                        return Err(
+                            "invalid value specified for graphical parameter \"new\"".into()
+                        );
+                    }
                 };
                 // GNU keeps the implicit `new=TRUE` established by
                 // par(mfg=) on an unused device; the first GNewPlot

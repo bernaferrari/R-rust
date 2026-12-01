@@ -473,7 +473,6 @@ impl LayoutState {
         self.current_figure >= self.last_figure
     }
 
-
     /// Refresh a detached layout snapshot from already-captured dimensions.
     /// This performs no device callbacks and does not mutate live par state.
     /// Install the device geometry the session's device reports —
@@ -785,11 +784,7 @@ impl LayoutState {
 
     /// par(mfrow=) / par(mfcol=): validates and installs the grid,
     /// returning (nrow, ncol).
-    pub fn set_mfrow(
-        &mut self,
-        value: &ParValue,
-        column_first: bool,
-    ) -> LayoutResult<(i32, i32)> {
+    pub fn set_mfrow(&mut self, value: &ParValue, column_first: bool) -> LayoutResult<(i32, i32)> {
         let name = if column_first { "mfcol" } else { "mfrow" };
         let values = real_values(value, name, 2)?;
         let mut dimensions = [0; 2];
@@ -804,9 +799,7 @@ impl LayoutState {
             *dimension = truncated as i32;
         }
         let (nrow, ncol) = (dimensions[0], dimensions[1]);
-        let figure_count = nrow
-            .checked_mul(ncol)
-            .ok_or_else(|| invalid(name))?;
+        let figure_count = nrow.checked_mul(ncol).ok_or_else(|| invalid(name))?;
         self.numrows = nrow;
         self.numcols = ncol;
         self.current_figure = figure_count;
@@ -861,9 +854,7 @@ impl LayoutState {
                 warnings.push("value of 'nc' in \"mfg\" is wrong and will be ignored".to_owned());
             }
         }
-        self.last_figure = nrow
-            .checked_mul(ncol)
-            .ok_or_else(|| invalid("mfg"))?;
+        self.last_figure = nrow.checked_mul(ncol).ok_or_else(|| invalid("mfg"))?;
         let figure_index = if self.mfind {
             (col - 1)
                 .checked_mul(nrow)
@@ -930,7 +921,6 @@ impl LayoutState {
         self.reset(cexbase, mex, font_scale);
         true
     }
-
 
     /// Y-down raster rectangles for the drawing layer.
     pub fn regions(&self) -> Regions {
@@ -1013,6 +1003,3 @@ impl LayoutState {
         ])
     }
 }
-
-
-

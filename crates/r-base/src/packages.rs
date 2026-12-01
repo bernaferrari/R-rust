@@ -88,7 +88,6 @@ pub const PACKAGE_ASSETS: &[PackageAsset] = &[
     },
 ];
 
-
 fn small_string(heap: &mut Heap, interner: &mut SymbolInterner, text: &str) -> ValueId {
     heap.alloc(RObject::String(vec![interner.intern_string(text)]))
 }
@@ -101,11 +100,16 @@ fn native_dll_info(heap: &mut Heap, interner: &mut SymbolInterner, package: &str
     let marker = std::rc::Rc::new(package.to_string());
     let handle = heap.alloc(RObject::External(marker.clone()));
     let info = heap.alloc(RObject::External(marker));
-    let dll = heap.alloc(RObject::List(vec![name, path, dynamic, handle, info, force]));
+    let dll = heap.alloc(RObject::List(vec![
+        name, path, dynamic, handle, info, force,
+    ]));
     let names = heap.alloc(RObject::String(vec![
-        interner.intern_string("name"), interner.intern_string("path"),
-        interner.intern_string("dynamicLookup"), interner.intern_string("handle"),
-        interner.intern_string("info"), interner.intern_string("forceSymbols"),
+        interner.intern_string("name"),
+        interner.intern_string("path"),
+        interner.intern_string("dynamicLookup"),
+        interner.intern_string("handle"),
+        interner.intern_string("info"),
+        interner.intern_string("forceSymbols"),
     ]));
     let dll = r_core::prim::copy_with_attrib(heap, interner, dll, "names", names).unwrap_or(dll);
     let class = heap.alloc(RObject::String(vec![interner.intern_string("DLLInfo")]));
@@ -123,10 +127,13 @@ fn make_native_symbol_object(
     let arity = heap.alloc(RObject::Integer(vec![registration.arity]));
     let object = heap.alloc(RObject::List(vec![name, address, dll, arity]));
     let names = heap.alloc(RObject::String(vec![
-        interner.intern_string("name"), interner.intern_string("address"),
-        interner.intern_string("dll"), interner.intern_string("numParameters"),
+        interner.intern_string("name"),
+        interner.intern_string("address"),
+        interner.intern_string("dll"),
+        interner.intern_string("numParameters"),
     ]));
-    let object = r_core::prim::copy_with_attrib(heap, interner, object, "names", names).unwrap_or(object);
+    let object =
+        r_core::prim::copy_with_attrib(heap, interner, object, "names", names).unwrap_or(object);
     let interface = format!("{}Routine", registration.interface);
     let class = heap.alloc(RObject::String(vec![
         interner.intern_string(&interface),
@@ -137,7 +144,9 @@ fn make_native_symbol_object(
 
 pub fn install_registered_native_symbols(heap: &mut Heap, interner: &mut SymbolInterner) {
     for registration in crate::native_inventory::baked_native_inventory() {
-        let Some(namespace) = heap.package_registry.get(registration.package).copied() else { continue };
+        let Some(namespace) = heap.package_registry.get(registration.package).copied() else {
+            continue;
+        };
         let symbol = make_native_symbol_object(heap, interner, registration);
         let binding = interner.intern_symbol(registration.binding);
         let _ = r_core::env::define(heap, namespace, binding, symbol);
@@ -153,8 +162,14 @@ pub fn asset_for_package(name: &str) -> Option<&'static PackageAsset> {
 /// byte is independent of this transport wrapper.
 pub fn inflate_outer_gzip(bytes: &[u8]) -> Option<Vec<u8>> {
     let mut out = Vec::new();
-    flate2::read::GzDecoder::new(bytes).read_to_end(&mut out).ok()?;
-    if out.starts_with(b"RBG1") { Some(out) } else { None }
+    flate2::read::GzDecoder::new(bytes)
+        .read_to_end(&mut out)
+        .ok()?;
+    if out.starts_with(b"RBG1") {
+        Some(out)
+    } else {
+        None
+    }
 }
 
 /// Slice and inflate one concatenated lazy-database record. The size in
@@ -168,7 +183,9 @@ pub fn inflate_package_record(database: &[u8], offset: u32, size: u32) -> Option
     let expected = u32::from_be_bytes(slice.get(..4)?.try_into().ok()?) as usize;
     let compressed = slice.get(4..)?;
     let mut out = Vec::with_capacity(expected);
-    flate2::read::ZlibDecoder::new(compressed).read_to_end(&mut out).ok()?;
+    flate2::read::ZlibDecoder::new(compressed)
+        .read_to_end(&mut out)
+        .ok()?;
     if out.len() == expected && out.starts_with(b"RBG1") {
         Some(out)
     } else {
@@ -250,7 +267,6 @@ pub fn decode_index_inventory(
     };
     Some((variables, references, compressed))
 }
-
 
 // ---------------------------------------------------------------------------
 // Namespace construction and lazy record materialization
@@ -375,7 +391,10 @@ pub fn rewrite_bytecode_bodies(heap: &mut Heap, root: ValueId) {
         if value.is_sentinel() || !seen.insert(value) {
             return;
         }
-        let attrib = heap.get(value).map(|slot| slot.attrib).unwrap_or(ValueId::NIL);
+        let attrib = heap
+            .get(value)
+            .map(|slot| slot.attrib)
+            .unwrap_or(ValueId::NIL);
         let body = heap.object(value).cloned();
         match body {
             Some(RObject::Closure { formals, body, .. }) => {
@@ -388,7 +407,8 @@ pub fn rewrite_bytecode_bodies(heap: &mut Heap, root: ValueId) {
                 visit(heap, formals, seen);
                 visit(heap, source, seen);
             }
-            Some(RObject::Pairlist { car, cdr, tag }) | Some(RObject::Language { car, cdr, tag }) => {
+            Some(RObject::Pairlist { car, cdr, tag })
+            | Some(RObject::Language { car, cdr, tag }) => {
                 visit(heap, car, seen);
                 visit(heap, cdr, seen);
                 visit(heap, tag, seen);
@@ -438,7 +458,11 @@ fn install_reference_record(
     let locked = fields[4];
 
     if let Some(RObject::Environment { enclos, .. }) = heap.object_mut(environment) {
-        *enclos = if enclosure == ValueId::NIL { ValueId::EMPTY_ENV } else { enclosure };
+        *enclos = if enclosure == ValueId::NIL {
+            ValueId::EMPTY_ENV
+        } else {
+            enclosure
+        };
     } else {
         return None;
     }
@@ -493,15 +517,13 @@ pub fn ensure_reference_materialized(
             let environment = *runtime.reference_envs.get(&current)?;
             (pair.0, pair.1, environment)
         };
-        let namespace = heap.package_registry.get(package).copied().unwrap_or(ValueId::EMPTY_ENV);
-        let (record, encountered) = decode_record_with_references(
-            heap,
-            interner,
-            package,
-            offset,
-            size,
-            namespace,
-        )?;
+        let namespace = heap
+            .package_registry
+            .get(package)
+            .copied()
+            .unwrap_or(ValueId::EMPTY_ENV);
+        let (record, encountered) =
+            decode_record_with_references(heap, interner, package, offset, size, namespace)?;
         rewrite_bytecode_bodies(heap, record);
         install_reference_record(heap, interner, environment, record)?;
         for dependency in encountered {
@@ -529,15 +551,13 @@ pub fn load_package_variable(
         .namespace_runtime
         .get(package)
         .and_then(|runtime| runtime.variables.get(name).copied())?;
-    let namespace = heap.package_registry.get(package).copied().unwrap_or(ValueId::EMPTY_ENV);
-    let (value, encountered) = decode_record_with_references(
-        heap,
-        interner,
-        package,
-        offset,
-        size,
-        namespace,
-    )?;
+    let namespace = heap
+        .package_registry
+        .get(package)
+        .copied()
+        .unwrap_or(ValueId::EMPTY_ENV);
+    let (value, encountered) =
+        decode_record_with_references(heap, interner, package, offset, size, namespace)?;
     rewrite_bytecode_bodies(heap, value);
     for key in encountered {
         let _ = ensure_reference_materialized(heap, interner, package, &key);
@@ -604,7 +624,11 @@ fn decode_export_names(
         .unwrap_or_default()
 }
 
-fn named_list_parts(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> Vec<(String, ValueId)> {
+fn named_list_parts(
+    heap: &Heap,
+    interner: &SymbolInterner,
+    value: ValueId,
+) -> Vec<(String, ValueId)> {
     let items = vector_elements(heap, value);
     let names = r_core::attrib::get_attrib(heap, interner, value, "names")
         .map(|id| string_elements(heap, interner, id))
@@ -628,7 +652,9 @@ fn populate_exports_environment(
     asset: &PackageAsset,
 ) {
     let Some((exports_env, namespace)) = heap.namespace_runtime.get(package).and_then(|runtime| {
-        runtime.exports_env.zip(heap.package_registry.get(package).copied())
+        runtime
+            .exports_env
+            .zip(heap.package_registry.get(package).copied())
     }) else {
         return;
     };
@@ -673,7 +699,9 @@ fn resolve_imported_binding(
 /// the base namespace is the imports frame's enclosure.
 fn populate_imports_environment(heap: &mut Heap, interner: &mut SymbolInterner, package: &str) {
     let Some((imports_env, namespace)) = heap.namespace_runtime.get(package).and_then(|runtime| {
-        runtime.imports_env.zip(heap.package_registry.get(package).copied())
+        runtime
+            .imports_env
+            .zip(heap.package_registry.get(package).copied())
     }) else {
         return;
     };
@@ -728,13 +756,9 @@ fn populate_imports_environment(heap: &mut Heap, interner: &mut SymbolInterner, 
             .filter(|names| names.len() == targets.len())
             .unwrap_or_else(|| targets.clone());
         for (alias, target) in aliases.into_iter().zip(targets) {
-            if let Some(provider_binding) = resolve_imported_binding(
-                heap,
-                interner,
-                provider_ns,
-                provider_exports,
-                &target,
-            ) {
+            if let Some(provider_binding) =
+                resolve_imported_binding(heap, interner, provider_ns, provider_exports, &target)
+            {
                 let alias_sym = interner.intern_symbol(&alias);
                 let _ = env::define(heap, imports_env, alias_sym, provider_binding.value);
             }
@@ -746,18 +770,57 @@ fn populate_imports_environment(heap: &mut Heap, interner: &mut SymbolInterner, 
 /// walking the imports chain, exactly as GNU's namespace loader does.
 fn known_s3_generic_home(generic: &str) -> Option<&'static str> {
     const BASE: &[&str] = &[
-        "Math", "Ops", "Summary", "Complex", "matrixOps", "as.character",
-        "as.data.frame", "as.environment", "as.matrix", "as.vector", "cbind",
-        "labels", "print", "rbind", "rep", "seq", "seq.int", "plot", "sequence",
-        "solve", "summary", "t",
+        "Math",
+        "Ops",
+        "Summary",
+        "Complex",
+        "matrixOps",
+        "as.character",
+        "as.data.frame",
+        "as.environment",
+        "as.matrix",
+        "as.vector",
+        "cbind",
+        "labels",
+        "print",
+        "rbind",
+        "rep",
+        "seq",
+        "seq.int",
+        "plot",
+        "sequence",
+        "solve",
+        "summary",
+        "t",
     ];
     const UTILS: &[&str] = &["edit", "str"];
-    const GRAPHICS: &[&str] = &["contour", "hist", "identify", "image", "lines", "pairs", "points", "text"];
+    const GRAPHICS: &[&str] = &[
+        "contour", "hist", "identify", "image", "lines", "pairs", "points", "text",
+    ];
     const STATS: &[&str] = &[
-        "add1", "AIC", "anova", "biplot", "coef", "confint", "deviance",
-        "df.residual", "drop1", "extractAIC", "fitted", "formula", "logLik",
-        "model.frame", "model.matrix", "predict", "profile", "qqnorm", "residuals",
-        "se.contrast", "terms", "update", "vcov",
+        "add1",
+        "AIC",
+        "anova",
+        "biplot",
+        "coef",
+        "confint",
+        "deviance",
+        "df.residual",
+        "drop1",
+        "extractAIC",
+        "fitted",
+        "formula",
+        "logLik",
+        "model.frame",
+        "model.matrix",
+        "predict",
+        "profile",
+        "qqnorm",
+        "residuals",
+        "se.contrast",
+        "terms",
+        "update",
+        "vcov",
     ];
     if BASE.contains(&generic) {
         Some("base")
@@ -775,7 +838,10 @@ fn known_s3_generic_home(generic: &str) -> Option<&'static str> {
 fn ensure_base_s3_table(heap: &mut Heap, interner: &mut SymbolInterner, base: ValueId) -> ValueId {
     let sym = interner.intern_symbol(".__S3MethodsTable__.");
     if let Some(binding) = env::lookup_in_frame(heap, base, sym)
-        && matches!(heap.object(binding.value), Some(RObject::Environment { .. }))
+        && matches!(
+            heap.object(binding.value),
+            Some(RObject::Environment { .. })
+        )
     {
         return binding.value;
     }
@@ -790,11 +856,14 @@ fn character_matrix_rows(
     matrix: ValueId,
 ) -> Vec<Vec<String>> {
     let values = string_elements(heap, interner, matrix);
-    let dims = r_core::attrib::get_attrib(heap, interner, matrix, "dim")
-        .and_then(|id| match heap.object(id) {
-            Some(RObject::Integer(items)) if items.len() >= 2 => Some((items[0] as usize, items[1] as usize)),
-            _ => None,
-        });
+    let dims = r_core::attrib::get_attrib(heap, interner, matrix, "dim").and_then(|id| match heap
+        .object(id)
+    {
+        Some(RObject::Integer(items)) if items.len() >= 2 => {
+            Some((items[0] as usize, items[1] as usize))
+        }
+        _ => None,
+    });
     let Some((rows, cols)) = dims else {
         return Vec::new();
     };
@@ -802,7 +871,11 @@ fn character_matrix_rows(
         return Vec::new();
     }
     (0..rows)
-        .map(|row| (0..cols).map(|col| values[col * rows + row].clone()).collect())
+        .map(|row| {
+            (0..cols)
+                .map(|col| values[col * rows + row].clone())
+                .collect()
+        })
         .collect()
 }
 
@@ -861,27 +934,34 @@ fn populate_s3_methods(
         // Registration is delayed when column four names a package. The
         // baked set does not need inter-package delayed registration yet;
         // those rows belong to a later namespace-loader wave.
-        if row.get(3).is_some_and(|pkg| pkg != "\0NA" && !pkg.is_empty()) {
+        if row
+            .get(3)
+            .is_some_and(|pkg| pkg != "\0NA" && !pkg.is_empty())
+        {
             continue;
         }
-        let home = known_s3_generic_home(&generic).map(str::to_string).unwrap_or_else(|| {
-            let generic_sym = interner.intern_symbol(&generic);
-            if env::lookup_in_frame(heap, namespace, generic_sym).is_some() {
-                package.to_string()
-            } else if let Some((owner, _)) = env::lookup(heap, namespace, generic_sym) {
-                // The owner environment already encodes the import provider;
-                // use it directly rather than forcing the generic during
-                // registration. Preserving call-by-need here is semantically
-                // important: bootstrap must not materialize arbitrary package
-                // bytecode graphs merely to build S3 tables.
-                heap.namespace_runtime
-                    .iter()
-                    .find_map(|(name, runtime)| (runtime.imports_env == Some(owner)).then(|| name.clone()))
-                    .unwrap_or_else(|| "base".to_string())
-            } else {
-                "base".to_string()
-            }
-        });
+        let home = known_s3_generic_home(&generic)
+            .map(str::to_string)
+            .unwrap_or_else(|| {
+                let generic_sym = interner.intern_symbol(&generic);
+                if env::lookup_in_frame(heap, namespace, generic_sym).is_some() {
+                    package.to_string()
+                } else if let Some((owner, _)) = env::lookup(heap, namespace, generic_sym) {
+                    // The owner environment already encodes the import provider;
+                    // use it directly rather than forcing the generic during
+                    // registration. Preserving call-by-need here is semantically
+                    // important: bootstrap must not materialize arbitrary package
+                    // bytecode graphs merely to build S3 tables.
+                    heap.namespace_runtime
+                        .iter()
+                        .find_map(|(name, runtime)| {
+                            (runtime.imports_env == Some(owner)).then(|| name.clone())
+                        })
+                        .unwrap_or_else(|| "base".to_string())
+                } else {
+                    "base".to_string()
+                }
+            });
         let Some(table) = namespace_s3_table(heap, interner, &home, base) else {
             continue;
         };
@@ -906,7 +986,10 @@ fn build_attached_package_environment(
 ) -> Option<ValueId> {
     let (namespace, exports_env) = {
         let runtime = heap.namespace_runtime.get(package)?;
-        (heap.package_registry.get(package).copied()?, runtime.exports_env?)
+        (
+            heap.package_registry.get(package).copied()?,
+            runtime.exports_env?,
+        )
     };
     let attached = env::new_environment(heap, base);
     name_environment(heap, interner, attached, &format!("package:{package}"));
@@ -965,17 +1048,20 @@ pub fn refresh_attached_package_environments(
     _base: ValueId,
 ) {
     for asset in PACKAGE_ASSETS {
-        let Some((namespace, exports_env, attached)) = heap.namespace_runtime.get(asset.name).and_then(|runtime| {
-            Some((
-                heap.package_registry.get(asset.name).copied()?,
-                runtime.exports_env?,
-                runtime.attached_env?,
-            ))
-        }) else {
+        let Some((namespace, exports_env, attached)) =
+            heap.namespace_runtime.get(asset.name).and_then(|runtime| {
+                Some((
+                    heap.package_registry.get(asset.name).copied()?,
+                    runtime.exports_env?,
+                    runtime.attached_env?,
+                ))
+            })
+        else {
             continue;
         };
         for alias_sym in env::frame_symbols(heap, exports_env) {
-            let Some(indirection_binding) = env::lookup_in_frame(heap, exports_env, alias_sym) else {
+            let Some(indirection_binding) = env::lookup_in_frame(heap, exports_env, alias_sym)
+            else {
                 continue;
             };
             let alias = interner.symbol_name(alias_sym).to_string();
@@ -1010,14 +1096,17 @@ pub fn refresh_attached_package_environments(
     }
 }
 
-
 /// Link already implemented primitive backing objects into the package
 /// namespaces whose lazy inventories own those names. The primitive registry
 /// and base bindings remain intact in this transitional step; the important
 /// namespace consequence is that package-internal lookup finds the working
 /// implementation before the baked lazy placeholder for native-backed
 /// entry points such as complete.cases.
-pub fn link_primitive_namespace_bindings(heap: &mut Heap, interner: &mut SymbolInterner, base: ValueId) {
+pub fn link_primitive_namespace_bindings(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    base: ValueId,
+) {
     for (package, names) in crate::primitive_rehoming::OWNERS
         .iter()
         .chain(crate::primitive_rehoming::NATIVE_INTERNAL_OWNERS.iter())
@@ -1042,7 +1131,6 @@ pub fn link_primitive_namespace_bindings(heap: &mut Heap, interner: &mut SymbolI
     }
 }
 
-
 /// Re-resolve package imports after compatibility fragments and primitive
 /// backing objects have replaced the initial lazy bindings. Namespace
 /// initialization copies imports early by design so cyclic references can
@@ -1064,7 +1152,6 @@ pub fn refresh_s3_method_tables(heap: &mut Heap, interner: &mut SymbolInterner, 
         populate_s3_methods(heap, interner, asset.name, asset, base);
     }
 }
-
 
 /// Remove package-owned primitive backing bindings from the flat base frame
 /// after every namespace, fragment, wrapper, S3 table, and attachment copy
@@ -1114,12 +1201,9 @@ pub fn initialize_baked_package_namespaces(
         let namespace = env::new_environment(heap, imports);
         name_environment(heap, interner, namespace, asset.name);
         heap.register_loaded_namespace(asset.name, namespace);
-        let Some((variables, references, _compressed)) = decode_index_inventory(
-            heap,
-            interner,
-            asset.index,
-            namespace,
-        ) else {
+        let Some((variables, references, _compressed)) =
+            decode_index_inventory(heap, interner, asset.index, namespace)
+        else {
             continue;
         };
         heap.namespace_runtime.insert(
@@ -1140,9 +1224,12 @@ pub fn initialize_baked_package_namespaces(
     let reference_keys: Vec<(String, Vec<String>)> = PACKAGE_ASSETS
         .iter()
         .filter_map(|asset| {
-            heap.namespace_runtime
-                .get(asset.name)
-                .map(|runtime| (asset.name.to_string(), runtime.references.keys().cloned().collect()))
+            heap.namespace_runtime.get(asset.name).map(|runtime| {
+                (
+                    asset.name.to_string(),
+                    runtime.references.keys().cloned().collect(),
+                )
+            })
         })
         .collect();
     for (package, keys) in reference_keys {
@@ -1200,7 +1287,8 @@ pub fn initialize_baked_package_namespaces(
         }
         // The methods-table variable is a tiny persistent-reference record;
         // loading it now identifies the table without forcing package code.
-        if let Some(table) = load_package_variable(heap, interner, asset.name, ".__S3MethodsTable__.")
+        if let Some(table) =
+            load_package_variable(heap, interner, asset.name, ".__S3MethodsTable__.")
             && matches!(heap.object(table), Some(RObject::Environment { .. }))
         {
             let sym = interner.intern_symbol(".__S3MethodsTable__.");
@@ -1247,15 +1335,38 @@ mod tests {
         ];
         for (package, c, call, fortran, external) in expected {
             let entries = crate::native_inventory::native_inventory_for_package(package);
-            let count = |interface| entries.iter().filter(|entry| entry.interface == interface).count();
-            assert_eq!((count("C"), count("Call"), count("Fortran"), count("External")), (c, call, fortran, external), "{package}");
+            let count = |interface| {
+                entries
+                    .iter()
+                    .filter(|entry| entry.interface == interface)
+                    .count()
+            };
+            assert_eq!(
+                (
+                    count("C"),
+                    count("Call"),
+                    count("Fortran"),
+                    count("External")
+                ),
+                (c, call, fortran, external),
+                "{package}"
+            );
         }
-        assert!(crate::native_inventory::native_inventory_for_package("stats")
-            .iter()
-            .any(|entry| entry.binding == "C_pacf1" && entry.symbol == "pacf1" && entry.arity == 2));
-        assert!(crate::native_inventory::native_inventory_for_package("stats")
-            .iter()
-            .any(|entry| entry.binding == "C_stl" && entry.symbol == "stl" && entry.interface == "Fortran" && entry.arity == 17));
+        assert!(
+            crate::native_inventory::native_inventory_for_package("stats")
+                .iter()
+                .any(|entry| entry.binding == "C_pacf1"
+                    && entry.symbol == "pacf1"
+                    && entry.arity == 2)
+        );
+        assert!(
+            crate::native_inventory::native_inventory_for_package("stats")
+                .iter()
+                .any(|entry| entry.binding == "C_stl"
+                    && entry.symbol == "stl"
+                    && entry.interface == "Fortran"
+                    && entry.arity == 17)
+        );
     }
 
     #[test]
@@ -1263,13 +1374,9 @@ mod tests {
         let mut heap = Heap::new();
         let mut interner = SymbolInterner::new();
         let asset = asset_for_package("stats").expect("stats asset");
-        let (variables, references, compressed) = decode_index_inventory(
-            &mut heap,
-            &mut interner,
-            asset.index,
-            ValueId::NIL,
-        )
-        .expect("stats index decodes");
+        let (variables, references, compressed) =
+            decode_index_inventory(&mut heap, &mut interner, asset.index, ValueId::NIL)
+                .expect("stats index decodes");
         assert_eq!(variables.len(), 1002);
         assert_eq!(references.len(), 4);
         assert!(compressed);
@@ -1282,8 +1389,6 @@ mod tests {
         assert!(record.starts_with(b"RBG1"));
     }
 
-
-
     #[test]
     fn stats_bindings_begin_lazy_and_metadata_is_persistent_identity() {
         let mut heap = Heap::new();
@@ -1292,7 +1397,10 @@ mod tests {
         let ns = heap.package_registry["stats"];
         let acf = interner.intern_symbol("acf");
         let binding = env::lookup_in_frame(&heap, ns, acf).expect("acf binding");
-        assert!(matches!(heap.object(binding.value), Some(RObject::Promise { .. })));
+        assert!(matches!(
+            heap.object(binding.value),
+            Some(RObject::Promise { .. })
+        ));
         let metadata_sym = interner.intern_symbol(".__NAMESPACE__.");
         let metadata = env::lookup_in_frame(&heap, ns, metadata_sym)
             .expect("metadata binding")
@@ -1319,13 +1427,26 @@ mod tests {
             .map(|sym| interner.symbol_name(sym).to_string())
             .collect::<std::collections::HashSet<_>>();
         assert_eq!(imported.len(), 107);
-        for required in ["plot", ".checkHT", "box", "dev.cur", "head", "tail", "modifyList"] {
-            assert!(imported.contains(required), "missing stats import {required}");
+        for required in [
+            "plot",
+            ".checkHT",
+            "box",
+            "dev.cur",
+            "head",
+            "tail",
+            "modifyList",
+        ] {
+            assert!(
+                imported.contains(required),
+                "missing stats import {required}"
+            );
         }
         let graphics = heap.package_registry["graphics"];
         let graphics_imports = env::enclosure_of(&heap, graphics).expect("graphics imports parent");
         assert_eq!(env::frame_symbols(&heap, graphics_imports).len(), 137);
-        let stats4 = heap.namespace_runtime["stats4"].namespace_env.expect("dormant stats4 namespace");
+        let stats4 = heap.namespace_runtime["stats4"]
+            .namespace_env
+            .expect("dormant stats4 namespace");
         let stats4_imports = env::enclosure_of(&heap, stats4).expect("stats4 imports parent");
         assert_eq!(env::frame_symbols(&heap, stats4_imports).len(), 30);
 
@@ -1339,9 +1460,13 @@ mod tests {
         assert!(env::binding_is_locked(&heap, ns, median));
         let plot = interner.intern_symbol("plot");
         assert!(env::binding_is_locked(&heap, stats_imports, plot));
-        let exports = heap.namespace_runtime["stats"].exports_env.expect("stats exports");
+        let exports = heap.namespace_runtime["stats"]
+            .exports_env
+            .expect("stats exports");
         assert!(!env::is_locked(&heap, exports));
-        let s3 = heap.namespace_runtime["stats"].s3methods_env.expect("stats s3 table");
+        let s3 = heap.namespace_runtime["stats"]
+            .s3methods_env
+            .expect("stats s3 table");
         assert!(!env::is_locked(&heap, s3));
     }
 
@@ -1351,8 +1476,14 @@ mod tests {
         let mut interner = SymbolInterner::new();
         let _global = crate::session::bootstrap_env(&mut heap, &mut interner);
         let ns = heap.package_registry["methods"];
-        let runtime = heap.namespace_runtime.get("methods").expect("methods runtime");
-        eprintln!("attached {:?} ns {:?} exports {:?} len runtime", runtime.attached_env, ns, runtime.exports_env);
+        let runtime = heap
+            .namespace_runtime
+            .get("methods")
+            .expect("methods runtime");
+        eprintln!(
+            "attached {:?} ns {:?} exports {:?} len runtime",
+            runtime.attached_env, ns, runtime.exports_env
+        );
         assert!(runtime.attached_env.is_some());
         assert_ne!(runtime.attached_env, Some(ns));
     }
@@ -1362,13 +1493,9 @@ mod tests {
         let mut heap = Heap::new();
         let mut interner = SymbolInterner::new();
         for asset in PACKAGE_ASSETS {
-            let (variables, references, _) = decode_index_inventory(
-                &mut heap,
-                &mut interner,
-                asset.index,
-                ValueId::NIL,
-            )
-            .unwrap_or_else(|| panic!("{} index decodes", asset.name));
+            let (variables, references, _) =
+                decode_index_inventory(&mut heap, &mut interner, asset.index, ValueId::NIL)
+                    .unwrap_or_else(|| panic!("{} index decodes", asset.name));
             assert!(!variables.is_empty(), "{} variables", asset.name);
             for (kind, inventory) in [("variable", &variables), ("reference", &references)] {
                 for (name, (offset, size)) in inventory {

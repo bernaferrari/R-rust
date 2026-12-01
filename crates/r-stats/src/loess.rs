@@ -2,7 +2,7 @@
 //! predict integration that consumes its stored fit state.
 
 use r_core::attrib::get_attrib;
-use r_core::eval::{eval, force_if_promise, EvalError, EvalResult, RSignal};
+use r_core::eval::{EvalError, EvalResult, RSignal, eval, force_if_promise};
 use r_core::heap::Heap;
 use r_core::id::ValueId;
 use r_core::intern::SymbolInterner;
@@ -16,7 +16,14 @@ use r_core::prim::{copy_with_attrib, first_real, logical_scalar, raw_args, reals
 /// vertex value/slope pairs for evaluation. Univariate slice of the
 /// full algorithm — the smoke oracle matches at 3e-9.
 pub fn loess_core_fit(xs: &[f64], ys: &[f64], span: f64, degree: usize) -> Vec<f64> {
-    fn vertex_fit(xs: &[f64], ys: &[f64], q: f64, nf: usize, span: f64, degree: usize) -> (f64, f64) {
+    fn vertex_fit(
+        xs: &[f64],
+        ys: &[f64],
+        q: f64,
+        nf: usize,
+        span: f64,
+        degree: usize,
+    ) -> (f64, f64) {
         let n = xs.len();
         let dist: Vec<f64> = xs.iter().map(|&x| (x - q) * (x - q)).collect();
         let mut idx: Vec<usize> = (0..n).collect();
@@ -67,7 +74,8 @@ pub fn loess_core_fit(xs: &[f64], ys: &[f64], span: f64, degree: usize) -> Vec<f
             }
             for r in (col + 1)..p {
                 let factor = a[r][col] / d;
-                #[allow(clippy::needless_range_loop)] // multi-array index arithmetic is the algorithm
+                #[allow(clippy::needless_range_loop)]
+                // multi-array index arithmetic is the algorithm
                 for c in col..p {
                     a[r][c] -= factor * a[col][c];
                 }
@@ -80,7 +88,11 @@ pub fn loess_core_fit(xs: &[f64], ys: &[f64], span: f64, degree: usize) -> Vec<f
             for col in (row + 1)..p {
                 acc -= a[row][col] * coef[col];
             }
-            coef[row] = if a[row][row].abs() < 1e-300 { 0.0 } else { acc / a[row][row] };
+            coef[row] = if a[row][row].abs() < 1e-300 {
+                0.0
+            } else {
+                acc / a[row][row]
+            };
         }
         (coef[0], if coef.len() > 1 { coef[1] } else { 0.0 })
     }
@@ -89,7 +101,10 @@ pub fn loess_core_fit(xs: &[f64], ys: &[f64], span: f64, degree: usize) -> Vec<f
     if n == 0 {
         return Vec::new();
     }
-    let nf = ((n as f64) * span + 1e-5).floor().max((degree + 1) as f64).min(n as f64) as usize;
+    let nf = ((n as f64) * span + 1e-5)
+        .floor()
+        .max((degree + 1) as f64)
+        .min(n as f64) as usize;
     // The bounding box expanded exactly as ehg126: mu per side.
     let lo = xs.iter().cloned().fold(f64::INFINITY, f64::min);
     let hi = xs.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
@@ -103,7 +118,14 @@ pub fn loess_core_fit(xs: &[f64], ys: &[f64], span: f64, degree: usize) -> Vec<f
     /// point count drops to ntol; split value is the data value at the
     /// median position floor((count-1)/2) in zero-based slices, the left
     /// son owning the median point itself.
-    fn split(sx: &[f64], xlo: f64, xhi: f64, ntol: usize, vertices: &mut Vec<f64>, leaves: &mut Vec<(f64, f64)>) {
+    fn split(
+        sx: &[f64],
+        xlo: f64,
+        xhi: f64,
+        ntol: usize,
+        vertices: &mut Vec<f64>,
+        leaves: &mut Vec<(f64, f64)>,
+    ) {
         let count = sx.len();
         if count <= ntol || count == 0 {
             leaves.push((xlo, xhi));
@@ -124,7 +146,10 @@ pub fn loess_core_fit(xs: &[f64], ys: &[f64], span: f64, degree: usize) -> Vec<f
     }
     vertices.sort_by(|a, b| a.partial_cmp(b).unwrap());
     vertices.dedup();
-    let fits: Vec<(f64, f64)> = vertices.iter().map(|&q| vertex_fit(xs, ys, q, nf, span, degree)).collect();
+    let fits: Vec<(f64, f64)> = vertices
+        .iter()
+        .map(|&q| vertex_fit(xs, ys, q, nf, span, degree))
+        .collect();
     // Cubic Hermite blending exactly as ehg128: value and slope pairs at
     // the leaf's corner vertices, the derivative terms scaled by the
     // cell width.
@@ -139,9 +164,19 @@ pub fn loess_core_fit(xs: &[f64], ys: &[f64], span: f64, degree: usize) -> Vec<f
             }
         }
         let (llo, lhi) = leaf;
-        let h = if lhi > llo { (z - llo) / (lhi - llo) } else { 0.0 };
-        let vi_lo = vertices.iter().position(|&v| (v - llo).abs() < 1e-9).unwrap_or(0);
-        let vi_hi = vertices.iter().position(|&v| (v - lhi).abs() < 1e-9).unwrap_or(vertices.len() - 1);
+        let h = if lhi > llo {
+            (z - llo) / (lhi - llo)
+        } else {
+            0.0
+        };
+        let vi_lo = vertices
+            .iter()
+            .position(|&v| (v - llo).abs() < 1e-9)
+            .unwrap_or(0);
+        let vi_hi = vertices
+            .iter()
+            .position(|&v| (v - lhi).abs() < 1e-9)
+            .unwrap_or(vertices.len() - 1);
         let (v0, s0) = fits[vi_lo];
         let (v1, s1) = fits[vi_hi];
         let width = lhi - llo;
@@ -176,7 +211,10 @@ pub fn loess_primitive(
     let (mut response, mut predictor) = (ValueId::NIL, ValueId::NIL);
     if let Some(RObject::Language { car: _, cdr, .. }) = heap.object(formula) {
         let mut cursor = *cdr;
-        if let Some(RObject::Pairlist { car: c1, cdr: d1, .. }) = heap.object(cursor) {
+        if let Some(RObject::Pairlist {
+            car: c1, cdr: d1, ..
+        }) = heap.object(cursor)
+        {
             response = *c1;
             cursor = *d1;
             if let Some(RObject::Pairlist { car: c2, .. }) = heap.object(cursor) {
@@ -195,7 +233,10 @@ pub fn loess_primitive(
     let xs = reals_of_value(heap, xs_val).map_err(RSignal::from)?;
     let (mut xs, mut ys) = (xs, ys);
     if xs.len() != ys.len() || xs.is_empty() {
-        return Err(EvalError::Condition("loess requires equal-length numeric x and y".to_string()).into());
+        return Err(EvalError::Condition(
+            "loess requires equal-length numeric x and y".to_string(),
+        )
+        .into());
     }
     // span and degree exactly as GNU's defaults; tagged overrides read
     // through the argument tags.
@@ -330,7 +371,11 @@ pub fn loess_primitive(
             if tname == "na.action" {
                 if let Some(RObject::Symbol { name: an, .. }) = heap.object(car) {
                     let aname = interner.symbol_name(*an).to_string();
-                    na_class = if aname == "na.exclude" { "exclude".to_string() } else { "omit".to_string() };
+                    na_class = if aname == "na.exclude" {
+                        "exclude".to_string()
+                    } else {
+                        "omit".to_string()
+                    };
                 } else {
                     na_class = "omit".to_string();
                 }
@@ -397,17 +442,52 @@ pub fn loess_primitive(
         let nx = xs.clone();
         let ny = ys.clone();
         let nw = weights.clone();
-        xs = idx.iter().filter_map(|&i| if i >= 1 && i <= nx.len() { Some(nx[i - 1]) } else { None }).collect();
-        ys = idx.iter().filter_map(|&i| if i >= 1 && i <= ny.len() { Some(ny[i - 1]) } else { None }).collect();
-        weights = idx.iter().filter_map(|&i| if i >= 1 && i <= nw.len() { Some(nw[i - 1]) } else { None }).collect();
+        xs = idx
+            .iter()
+            .filter_map(|&i| {
+                if i >= 1 && i <= nx.len() {
+                    Some(nx[i - 1])
+                } else {
+                    None
+                }
+            })
+            .collect();
+        ys = idx
+            .iter()
+            .filter_map(|&i| {
+                if i >= 1 && i <= ny.len() {
+                    Some(ny[i - 1])
+                } else {
+                    None
+                }
+            })
+            .collect();
+        weights = idx
+            .iter()
+            .filter_map(|&i| {
+                if i >= 1 && i <= nw.len() {
+                    Some(nw[i - 1])
+                } else {
+                    None
+                }
+            })
+            .collect();
     }
-    let iterations = if family == "gaussian" { 1 } else { iterations_ctl.max(1) };
+    let iterations = if family == "gaussian" {
+        1
+    } else {
+        iterations_ctl.max(1)
+    };
     let direct = surface == "direct";
     // The exact fit chain exactly as simpleLoess arranges: the first
     // iteration computes the statistics, robustness iterations reweight
     // through lowesw's bisquare and refit with statistics none.
     let mut robust = vec![1.0f64; xs.len()];
-    let effw: Vec<f64> = weights.iter().zip(robust.iter()).map(|(a, b)| a * b).collect();
+    let effw: Vec<f64> = weights
+        .iter()
+        .zip(robust.iter())
+        .map(|(a, b)| a * b)
+        .collect();
     let mut state = crate::loessf::loess_fit_exact(&xs, &ys, &effw, span, degree, span * cell);
     let mut fitted = if direct {
         crate::loessf::direct_fit(&xs, &ys, &effw, span, degree, &xs).0
@@ -418,10 +498,18 @@ pub fn loess_primitive(
     // interpolate/exact path reads the hat matrix; direct/approximate reads
     // the own-point leverages through the coefficient-table approximation.
     let (trl, delta1, delta2) = if direct {
-        let effw2: Vec<f64> = weights.iter().zip(robust.iter()).map(|(a, b)| a * b).collect();
+        let effw2: Vec<f64> = weights
+            .iter()
+            .zip(robust.iter())
+            .map(|(a, b)| a * b)
+            .collect();
         let (_, rows) = crate::loessf::direct_fit(&xs, &ys, &effw2, span, degree, &xs);
         let trl_v: f64 = rows.iter().enumerate().map(|(i, r)| r[i]).sum();
-        let tau = match degree { 0 => 1, 1 => 2, _ => 3 };
+        let tau = match degree {
+            0 => 1,
+            1 => 2,
+            _ => 3,
+        };
         let (d1, d2) = crate::loessf::lowesa(trl_v, xs.len(), 1, tau, 0);
         (trl_v, d1, d2)
     } else {
@@ -433,7 +521,11 @@ pub fn loess_primitive(
         // (1-(r/cmad)²)² inside, zero outside.
         let resid: Vec<f64> = ys.iter().zip(fitted.iter()).map(|(y, f)| y - f).collect();
         robust = crate::loessf::lowesw(&resid);
-        let eff: Vec<f64> = weights.iter().zip(robust.iter()).map(|(a, b)| a * b).collect();
+        let eff: Vec<f64> = weights
+            .iter()
+            .zip(robust.iter())
+            .map(|(a, b)| a * b)
+            .collect();
         state = crate::loessf::loess_fit_exact(&xs, &ys, &eff, span, degree, span * cell);
         fitted = if direct {
             crate::loessf::direct_fit(&xs, &ys, &eff, span, degree, &xs).0
@@ -445,7 +537,11 @@ pub fn loess_primitive(
     // The scale exactly as simpleLoess arranges: the symmetric family reads
     // the pseudovalue residuals through lowesp's adjustment exactly.
     let sum_squares: f64 = if family == "gaussian" {
-        weights.iter().zip(residuals.iter()).map(|(w, r)| w * r * r).sum()
+        weights
+            .iter()
+            .zip(residuals.iter())
+            .map(|(w, r)| w * r * r)
+            .sum()
     } else {
         let pseudo = crate::loessf::lowesp(&ys, &fitted, &weights, &robust);
         let zz = if direct {
@@ -453,10 +549,14 @@ pub fn loess_primitive(
         } else {
             crate::loessf::loess_fit_exact(&xs, &pseudo, &weights, span, degree, span * cell).fitted
         };
-        weights.iter().zip(pseudo.iter().zip(zz.iter())).map(|(w, (p, z))| {
-            let r = p - z;
-            w * r * r
-        }).sum()
+        weights
+            .iter()
+            .zip(pseudo.iter().zip(zz.iter()))
+            .map(|(w, (p, z))| {
+                let r = p - z;
+                w * r * r
+            })
+            .sum()
     };
     let s_val = (sum_squares / delta1).sqrt();
     let _ = statistics;
@@ -492,7 +592,13 @@ pub fn loess_primitive(
     let ys_id = heap.alloc(RObject::Real(ys.clone()));
     let ws_id = heap.alloc(RObject::Real(weights.clone()));
     let rb_id = heap.alloc(RObject::Real(robust.clone()));
-    let pars_id = heap.alloc(RObject::Real(vec![span, degree as f64, cell, if family == "gaussian" { 0.0 } else { 1.0 }, if direct { 1.0 } else { 0.0 }]));
+    let pars_id = heap.alloc(RObject::Real(vec![
+        span,
+        degree as f64,
+        cell,
+        if family == "gaussian" { 0.0 } else { 1.0 },
+        if direct { 1.0 } else { 0.0 },
+    ]));
     // na.action — the classed exclusion positions exactly as GNU arranges.
     let na_id = if !excluded.is_empty() {
         let positions: Vec<i32> = excluded.iter().map(|&p| p as i32).collect();
@@ -506,7 +612,8 @@ pub fn loess_primitive(
     // the dim attribute answering matrix subscripts.
     let xmat_id = heap.alloc(RObject::Real(xs.clone()));
     let dim_id = heap.alloc(RObject::Integer(vec![xs.len() as i32, 1]));
-    let xmat_id = copy_with_attrib(heap, interner, xmat_id, "dim", dim_id).map_err(RSignal::from)?;
+    let xmat_id =
+        copy_with_attrib(heap, interner, xmat_id, "dim", dim_id).map_err(RSignal::from)?;
     let (components, names): (Vec<ValueId>, Vec<&str>) = if want_model {
         // model — the model frame approximated as the x matrix exactly as the
         // single-predictor arrangement consumes it.
@@ -514,13 +621,75 @@ pub fn loess_primitive(
         let mdim_id = heap.alloc(RObject::Integer(vec![xs.len() as i32, 1]));
         let m_id = copy_with_attrib(heap, interner, m_id, "dim", mdim_id).map_err(RSignal::from)?;
         (
-            vec![n_id, fitted_id, residuals_id, trl_id, d1_id, d2_id, s_id, xs_id, ys_id, ws_id, rb_id, pars_id, xmat_id, m_id, na_id],
-            vec!["n", "fitted", "residuals", "trace.hat", "one.delta", "two.delta", "s", ".x", ".y", ".weights", ".robust", ".pars", "x", "model", "na.action"],
+            vec![
+                n_id,
+                fitted_id,
+                residuals_id,
+                trl_id,
+                d1_id,
+                d2_id,
+                s_id,
+                xs_id,
+                ys_id,
+                ws_id,
+                rb_id,
+                pars_id,
+                xmat_id,
+                m_id,
+                na_id,
+            ],
+            vec![
+                "n",
+                "fitted",
+                "residuals",
+                "trace.hat",
+                "one.delta",
+                "two.delta",
+                "s",
+                ".x",
+                ".y",
+                ".weights",
+                ".robust",
+                ".pars",
+                "x",
+                "model",
+                "na.action",
+            ],
         )
     } else {
         (
-            vec![n_id, fitted_id, residuals_id, trl_id, d1_id, d2_id, s_id, xs_id, ys_id, ws_id, rb_id, pars_id, xmat_id, na_id],
-            vec!["n", "fitted", "residuals", "trace.hat", "one.delta", "two.delta", "s", ".x", ".y", ".weights", ".robust", ".pars", "x", "na.action"],
+            vec![
+                n_id,
+                fitted_id,
+                residuals_id,
+                trl_id,
+                d1_id,
+                d2_id,
+                s_id,
+                xs_id,
+                ys_id,
+                ws_id,
+                rb_id,
+                pars_id,
+                xmat_id,
+                na_id,
+            ],
+            vec![
+                "n",
+                "fitted",
+                "residuals",
+                "trace.hat",
+                "one.delta",
+                "two.delta",
+                "s",
+                ".x",
+                ".y",
+                ".weights",
+                ".robust",
+                ".pars",
+                "x",
+                "na.action",
+            ],
         )
     };
     let result = heap.alloc(RObject::List(components));
@@ -529,7 +698,8 @@ pub fn loess_primitive(
         .map(|t| interner.intern_string(t))
         .collect::<Vec<_>>();
     let names_id = heap.alloc(RObject::String(names));
-    let result = copy_with_attrib(heap, interner, result, "names", names_id).map_err(RSignal::from)?;
+    let result =
+        copy_with_attrib(heap, interner, result, "names", names_id).map_err(RSignal::from)?;
     let class_id = heap.alloc(RObject::String(vec![interner.intern_string("loess")]));
     copy_with_attrib(heap, interner, result, "class", class_id).map_err(RSignal::from)
 }
@@ -554,11 +724,19 @@ fn predict_no_method_error(heap: &Heap, object: ValueId) -> RSignal {
     let class_text = if effective.len() == 1 {
         effective[0].clone()
     } else {
-        format!("c({})", effective.iter().map(|c| format!("'{c}'")).collect::<Vec<_>>().join(", "))
+        format!(
+            "c({})",
+            effective
+                .iter()
+                .map(|c| format!("'{c}'"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        )
     };
     EvalError::Condition(format!(
         "no applicable method for 'predict' applied to an object of class \"{class_text}\"",
-    )).into()
+    ))
+    .into()
 }
 
 /// The stored prediction state is user-visible list data once a loess object
@@ -585,14 +763,13 @@ pub fn predict_primitive(
     }
     let object = eval(heap, interner, operands_raw[0], caller_env)?;
     let object = force_if_promise(heap, interner, object)?;
-    let class: Option<String> = get_attrib(heap, interner, object, "class").and_then(|id| {
-        match heap.object(id) {
+    let class: Option<String> =
+        get_attrib(heap, interner, object, "class").and_then(|id| match heap.object(id) {
             Some(RObject::String(entries)) if !entries.is_empty() => {
                 Some(interner.string_text(entries[0]).to_string())
             }
             _ => None,
-        }
-    });
+        });
     if let Some(cls) = &class {
         let method_name = format!("predict.{}", cls);
         let sym = interner.intern_symbol(&method_name);
@@ -611,61 +788,47 @@ pub fn predict_primitive(
         }
     }
     if class.as_deref() == Some("loess")
-        && let Some(RObject::List(items)) = heap.object(object) {
-            let items = items.clone();
-            let names: Vec<String> = get_attrib(heap, interner, object, "names").and_then(|id| {
-                match heap.object(id) {
-                    Some(RObject::String(entries)) => Some(entries.iter().map(|e| interner.string_text(*e).to_string()).collect()),
-                    _ => None,
-                }
-            }).unwrap_or_default();
-            let component = |key: &str| -> Option<ValueId> {
-                names.iter().position(|n| n == key).and_then(|pos| items.get(pos).copied())
+        && let Some(RObject::List(items)) = heap.object(object)
+    {
+        let items = items.clone();
+        let names: Vec<String> = get_attrib(heap, interner, object, "names")
+            .and_then(|id| match heap.object(id) {
+                Some(RObject::String(entries)) => Some(
+                    entries
+                        .iter()
+                        .map(|e| interner.string_text(*e).to_string())
+                        .collect(),
+                ),
+                _ => None,
+            })
+            .unwrap_or_default();
+        let component = |key: &str| -> Option<ValueId> {
+            names
+                .iter()
+                .position(|n| n == key)
+                .and_then(|pos| items.get(pos).copied())
+        };
+        // Read the tagged arguments: newdata and se exactly as the method
+        // contract arranges.
+        let mut newdata: Option<Vec<f64>> = None;
+        let mut want_se = false;
+        let mut cursor = args;
+        for (position, _) in (0..16).enumerate() {
+            let (car, cdr, tag) = match heap.object(cursor) {
+                Some(RObject::Pairlist { car, cdr, tag }) => (*car, *cdr, *tag),
+                _ => break,
             };
-            // Read the tagged arguments: newdata and se exactly as the method
-            // contract arranges.
-            let mut newdata: Option<Vec<f64>> = None;
-            let mut want_se = false;
-            let mut cursor = args;
-            for (position, _) in (0..16).enumerate() {
-                let (car, cdr, tag) = match heap.object(cursor) {
-                    Some(RObject::Pairlist { car, cdr, tag }) => (*car, *cdr, *tag),
-                    _ => break,
-                };
-                let mut matched = false;
-                if let Some(RObject::Symbol { name, .. }) = heap.object(tag) {
-                    let tname = interner.symbol_name(*name).to_string();
-                    let v = eval(heap, interner, car, caller_env)?;
-                    let v = force_if_promise(heap, interner, v)?;
-                    match tname.as_str() {
-                        "newdata" => {
-                            matched = true;
-                            // data.frame extraction exactly as the method's
-                            // as.matrix arrangement: the single-predictor
-                            // column reads directly.
-                            if let Ok(rs) = reals_of_value(heap, v) {
-                                newdata = Some(rs);
-                            } else if let Some(RObject::List(cols)) = heap.object(v)
-                                && let Some(first) = cols.first()
-                                && let Ok(rs) = reals_of_value(heap, *first)
-                            {
-                                newdata = Some(rs);
-                            }
-                        }
-                        "se" => {
-                            matched = true;
-                            want_se = logical_scalar(heap, v);
-                        }
-                        _ => {}
-                    }
-                }
-                if !matched {
-                    // positional filling exactly as the formals order
-                    // arranges: the object occupies position zero, newdata
-                    // the first untagged position after it.
-                    if position > 0 && newdata.is_none() {
-                        let v = eval(heap, interner, car, caller_env)?;
-                        let v = force_if_promise(heap, interner, v)?;
+            let mut matched = false;
+            if let Some(RObject::Symbol { name, .. }) = heap.object(tag) {
+                let tname = interner.symbol_name(*name).to_string();
+                let v = eval(heap, interner, car, caller_env)?;
+                let v = force_if_promise(heap, interner, v)?;
+                match tname.as_str() {
+                    "newdata" => {
+                        matched = true;
+                        // data.frame extraction exactly as the method's
+                        // as.matrix arrangement: the single-predictor
+                        // column reads directly.
                         if let Ok(rs) = reals_of_value(heap, v) {
                             newdata = Some(rs);
                         } else if let Some(RObject::List(cols)) = heap.object(v)
@@ -675,122 +838,170 @@ pub fn predict_primitive(
                             newdata = Some(rs);
                         }
                     }
+                    "se" => {
+                        matched = true;
+                        want_se = logical_scalar(heap, v);
+                    }
+                    _ => {}
                 }
-                if cdr == ValueId::NIL {
-                    break;
-                }
-                cursor = cdr;
             }
-            let fitted = component("fitted");
-            if newdata.is_none() && !want_se
-                && let Some(f) = fitted
-            {
-                return Ok(f);
-            }
-            // Recompute the exact fit exactly as the deterministic surface
-            // arranges — the object carries every input.
-            let xs = component(".x").and_then(|v| reals_of_value(heap, v).ok()).unwrap_or_default();
-            let ys = component(".y").and_then(|v| reals_of_value(heap, v).ok()).unwrap_or_default();
-            let ws = component(".weights").and_then(|v| reals_of_value(heap, v).ok()).unwrap_or_default();
-            let rb = component(".robust").and_then(|v| reals_of_value(heap, v).ok()).unwrap_or_default();
-            let pars = component(".pars").and_then(|v| reals_of_value(heap, v).ok()).unwrap_or_default();
-            let s_val = component("s").and_then(|v| first_real(heap, v).ok());
-            let d1 = component("one.delta").and_then(|v| first_real(heap, v).ok());
-            let d2 = component("two.delta").and_then(|v| first_real(heap, v).ok());
-            let n = xs.len();
-            if n == 0
-                || ys.len() != n
-                || ws.len() != n
-                || rb.len() != n
-                || pars.len() < 4
-            {
-                return Err(corrupted_loess_error());
-            }
-            let (span, degree_raw, cell) = (pars[0], pars[1], pars[2]);
-            if !span.is_finite()
-                || span <= 0.0
-                || !degree_raw.is_finite()
-                || degree_raw < 0.0
-                || degree_raw > 2.0
-                || degree_raw.fract() != 0.0
-                || !cell.is_finite()
-                || cell < 0.0
-            {
-                return Err(corrupted_loess_error());
-            }
-            let degree = degree_raw as usize;
-            let d = 1usize;
-            let nf = n.min((n as f64 * span + 1e-5).floor() as usize);
-            let k = match degree {
-                0 => 1,
-                1 => d + 1,
-                _ => ((d + 2) * (d + 1)) / 2,
-            };
-            if nf < k {
-                return Err(corrupted_loess_error());
-            }
-            let (Some(s_val), Some(d1), Some(d2)) = (s_val, d1, d2) else {
-                return Err(corrupted_loess_error());
-            };
-            let direct_surface = pars.len() > 4 && pars[4] != 0.0;
-            let state = crate::loessf::loess_fit_exact_weighted(&xs, &ys, &ws, &rb, span, degree, span * cell);
-            let eval_points: Vec<f64> = match &newdata {
-                Some(nd) => nd.clone(),
-                None => xs.clone(),
-            };
-            let eff: Vec<f64> = ws.iter().zip(rb.iter()).map(|(a, b)| a * b).collect();
-            // The inside test exactly as predLoess arranges: finite points
-            // within the data range evaluate; everything else answers NA.
-            let xlo = xs.iter().cloned().fold(f64::INFINITY, f64::min);
-            let xhi = xs.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
-            let inside: Vec<bool> = eval_points.iter().map(|&z| z.is_finite() && z >= xlo && z <= xhi).collect();
-            let valid_points: Vec<f64> = eval_points.iter().zip(inside.iter()).filter(|(_, ins)| **ins).map(|(z, _)| *z).collect();
-            let (valid_fits, valid_rows): (Vec<f64>, Vec<Vec<f64>>) = if direct_surface {
-                crate::loessf::direct_fit(&xs, &ys, &eff, span, degree, &valid_points)
-            } else {
-                (
-                    valid_points.iter().map(|&z| crate::loessf::predict_at(&state, &[z])).collect(),
-                    valid_points.iter().map(|&z| crate::loessf::hat_row_at(&state, &[z], xs.len())).collect(),
-                )
-            };
-            let na_r = f64::from_bits(r_core::object::NA_REAL_BITS);
-            let mut fits = vec![na_r; eval_points.len()];
-            let mut hat_rows: Vec<Vec<f64>> = vec![vec![na_r; xs.len()]; eval_points.len()];
-            {
-                let mut vi = 0usize;
-                for (pos, &ins) in inside.iter().enumerate() {
-                    if ins {
-                        fits[pos] = valid_fits[vi];
-                        hat_rows[pos] = valid_rows[vi].clone();
-                        vi += 1;
+            if !matched {
+                // positional filling exactly as the formals order
+                // arranges: the object occupies position zero, newdata
+                // the first untagged position after it.
+                if position > 0 && newdata.is_none() {
+                    let v = eval(heap, interner, car, caller_env)?;
+                    let v = force_if_promise(heap, interner, v)?;
+                    if let Ok(rs) = reals_of_value(heap, v) {
+                        newdata = Some(rs);
+                    } else if let Some(RObject::List(cols)) = heap.object(v)
+                        && let Some(first) = cols.first()
+                        && let Ok(rs) = reals_of_value(heap, *first)
+                    {
+                        newdata = Some(rs);
                     }
                 }
             }
-            if !want_se {
-                let fit_id = heap.alloc(RObject::Real(fits));
-                return Ok(fit_id);
+            if cdr == ValueId::NIL {
+                break;
             }
-            // se.fit = s × sqrt(sum_j L(z,j)² / weights_j) exactly as predLoess.
-            let ses: Vec<f64> = hat_rows.iter().zip(inside.iter()).map(|(row, &ins)| {
+            cursor = cdr;
+        }
+        let fitted = component("fitted");
+        if newdata.is_none()
+            && !want_se
+            && let Some(f) = fitted
+        {
+            return Ok(f);
+        }
+        // Recompute the exact fit exactly as the deterministic surface
+        // arranges — the object carries every input.
+        let xs = component(".x")
+            .and_then(|v| reals_of_value(heap, v).ok())
+            .unwrap_or_default();
+        let ys = component(".y")
+            .and_then(|v| reals_of_value(heap, v).ok())
+            .unwrap_or_default();
+        let ws = component(".weights")
+            .and_then(|v| reals_of_value(heap, v).ok())
+            .unwrap_or_default();
+        let rb = component(".robust")
+            .and_then(|v| reals_of_value(heap, v).ok())
+            .unwrap_or_default();
+        let pars = component(".pars")
+            .and_then(|v| reals_of_value(heap, v).ok())
+            .unwrap_or_default();
+        let s_val = component("s").and_then(|v| first_real(heap, v).ok());
+        let d1 = component("one.delta").and_then(|v| first_real(heap, v).ok());
+        let d2 = component("two.delta").and_then(|v| first_real(heap, v).ok());
+        let n = xs.len();
+        if n == 0 || ys.len() != n || ws.len() != n || rb.len() != n || pars.len() < 4 {
+            return Err(corrupted_loess_error());
+        }
+        let (span, degree_raw, cell) = (pars[0], pars[1], pars[2]);
+        if !span.is_finite()
+            || span <= 0.0
+            || !degree_raw.is_finite()
+            || degree_raw < 0.0
+            || degree_raw > 2.0
+            || degree_raw.fract() != 0.0
+            || !cell.is_finite()
+            || cell < 0.0
+        {
+            return Err(corrupted_loess_error());
+        }
+        let degree = degree_raw as usize;
+        let d = 1usize;
+        let nf = n.min((n as f64 * span + 1e-5).floor() as usize);
+        let k = match degree {
+            0 => 1,
+            1 => d + 1,
+            _ => ((d + 2) * (d + 1)) / 2,
+        };
+        if nf < k {
+            return Err(corrupted_loess_error());
+        }
+        let (Some(s_val), Some(d1), Some(d2)) = (s_val, d1, d2) else {
+            return Err(corrupted_loess_error());
+        };
+        let direct_surface = pars.len() > 4 && pars[4] != 0.0;
+        let state =
+            crate::loessf::loess_fit_exact_weighted(&xs, &ys, &ws, &rb, span, degree, span * cell);
+        let eval_points: Vec<f64> = match &newdata {
+            Some(nd) => nd.clone(),
+            None => xs.clone(),
+        };
+        let eff: Vec<f64> = ws.iter().zip(rb.iter()).map(|(a, b)| a * b).collect();
+        // The inside test exactly as predLoess arranges: finite points
+        // within the data range evaluate; everything else answers NA.
+        let xlo = xs.iter().cloned().fold(f64::INFINITY, f64::min);
+        let xhi = xs.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
+        let inside: Vec<bool> = eval_points
+            .iter()
+            .map(|&z| z.is_finite() && z >= xlo && z <= xhi)
+            .collect();
+        let valid_points: Vec<f64> = eval_points
+            .iter()
+            .zip(inside.iter())
+            .filter(|(_, ins)| **ins)
+            .map(|(z, _)| *z)
+            .collect();
+        let (valid_fits, valid_rows): (Vec<f64>, Vec<Vec<f64>>) = if direct_surface {
+            crate::loessf::direct_fit(&xs, &ys, &eff, span, degree, &valid_points)
+        } else {
+            (
+                valid_points
+                    .iter()
+                    .map(|&z| crate::loessf::predict_at(&state, &[z]))
+                    .collect(),
+                valid_points
+                    .iter()
+                    .map(|&z| crate::loessf::hat_row_at(&state, &[z], xs.len()))
+                    .collect(),
+            )
+        };
+        let na_r = f64::from_bits(r_core::object::NA_REAL_BITS);
+        let mut fits = vec![na_r; eval_points.len()];
+        let mut hat_rows: Vec<Vec<f64>> = vec![vec![na_r; xs.len()]; eval_points.len()];
+        {
+            let mut vi = 0usize;
+            for (pos, &ins) in inside.iter().enumerate() {
+                if ins {
+                    fits[pos] = valid_fits[vi];
+                    hat_rows[pos] = valid_rows[vi].clone();
+                    vi += 1;
+                }
+            }
+        }
+        if !want_se {
+            let fit_id = heap.alloc(RObject::Real(fits));
+            return Ok(fit_id);
+        }
+        // se.fit = s × sqrt(sum_j L(z,j)² / weights_j) exactly as predLoess.
+        let ses: Vec<f64> = hat_rows
+            .iter()
+            .zip(inside.iter())
+            .map(|(row, &ins)| {
                 if !ins {
                     na_r
                 } else {
                     let acc: f64 = row.iter().zip(ws.iter()).map(|(l, w)| l * l / w).sum();
                     s_val * acc.sqrt()
                 }
-            }).collect();
-            let fit_id = heap.alloc(RObject::Real(fits));
-            let se_id = heap.alloc(RObject::Real(ses));
-            let df_id = heap.alloc(RObject::Real(vec![d1 * d1 / d2]));
-            let rs_id = heap.alloc(RObject::Real(vec![s_val]));
-            let out = heap.alloc(RObject::List(vec![fit_id, se_id, rs_id, df_id]));
-            let nm = ["fit", "se.fit", "residual.scale", "df"]
-                .iter()
-                .map(|t| interner.intern_string(t))
-                .collect::<Vec<_>>();
-            let nm_id = heap.alloc(RObject::String(nm));
-            copy_with_attrib(heap, interner, out, "names", nm_id).map_err(RSignal::from)
-        } else {
-            Err(predict_no_method_error(heap, object))
-        }
+            })
+            .collect();
+        let fit_id = heap.alloc(RObject::Real(fits));
+        let se_id = heap.alloc(RObject::Real(ses));
+        let df_id = heap.alloc(RObject::Real(vec![d1 * d1 / d2]));
+        let rs_id = heap.alloc(RObject::Real(vec![s_val]));
+        let out = heap.alloc(RObject::List(vec![fit_id, se_id, rs_id, df_id]));
+        let nm = ["fit", "se.fit", "residual.scale", "df"]
+            .iter()
+            .map(|t| interner.intern_string(t))
+            .collect::<Vec<_>>();
+        let nm_id = heap.alloc(RObject::String(nm));
+        copy_with_attrib(heap, interner, out, "names", nm_id).map_err(RSignal::from)
+    } else {
+        Err(predict_no_method_error(heap, object))
+    }
 }

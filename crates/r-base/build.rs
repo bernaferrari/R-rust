@@ -10,20 +10,14 @@ use std::path::{Path, PathBuf};
 /// bootstrap dependencies interleave pieces of one GNU source unit, the
 /// largest contiguous piece keeps the unit's exact file name and the other
 /// pieces carry `.partNN` suffixes in original encounter order.
-fn concatenate_package(
-    fragment_dir: &Path,
-    output_dir: &Path,
-    package: &str,
-    output_name: &str,
-) {
+fn concatenate_package(fragment_dir: &Path, output_dir: &Path, package: &str, output_name: &str) {
     // Directory watching catches a newly added fragment that is not yet in
     // the manifest; the per-file entries below catch ordinary content edits.
     println!("cargo:rerun-if-changed={}", fragment_dir.display());
     let manifest_path = fragment_dir.join("manifest.txt");
     println!("cargo:rerun-if-changed={}", manifest_path.display());
-    let manifest = fs::read_to_string(&manifest_path).unwrap_or_else(|error| {
-        panic!("failed to read {}: {error}", manifest_path.display())
-    });
+    let manifest = fs::read_to_string(&manifest_path)
+        .unwrap_or_else(|error| panic!("failed to read {}: {error}", manifest_path.display()));
 
     let mut concatenated = Vec::new();
     let mut listed_files = BTreeSet::new();
@@ -65,9 +59,9 @@ fn concatenate_package(
     // accidentally orphaned edit that would otherwise silently change future
     // manual concatenations but not the compiled bootstrap source.
     let mut disk_files = BTreeSet::new();
-    for entry in fs::read_dir(fragment_dir).unwrap_or_else(|error| {
-        panic!("failed to list {}: {error}", fragment_dir.display())
-    }) {
+    for entry in fs::read_dir(fragment_dir)
+        .unwrap_or_else(|error| panic!("failed to list {}: {error}", fragment_dir.display()))
+    {
         let entry = entry.unwrap_or_else(|error| {
             panic!("failed to read a {package} fragment directory entry: {error}")
         });

@@ -26,7 +26,17 @@ pub fn pretty_primitive(
         interner,
         args,
         caller_env,
-        &["x", "n", "min.n", "shrink.sml", "high.u.bias", "u5.bias", "eps.correct", "f.min", "bounds"],
+        &[
+            "x",
+            "n",
+            "min.n",
+            "shrink.sml",
+            "high.u.bias",
+            "u5.bias",
+            "eps.correct",
+            "f.min",
+            "bounds",
+        ],
     )?;
     let xs: Vec<f64> = slots[0]
         .and_then(|v| reals_of_value(heap, v).ok())
@@ -113,10 +123,14 @@ pub fn grconvert_primitive(
     x_axis: bool,
 ) -> EvalResult {
     let slots = eval_matched_args(heap, interner, args, caller_env, &["x", "from", "to"])?;
-    let values = slots[0].and_then(|v| reals_of_value(heap, v).ok()).unwrap_or_default();
+    let values = slots[0]
+        .and_then(|v| reals_of_value(heap, v).ok())
+        .unwrap_or_default();
     let unit_name = |slot: usize| -> String {
         match slots[slot].and_then(|v| match heap.object(v) {
-            Some(RObject::String(values)) => values.first().map(|s| interner.string_text(*s).to_string()),
+            Some(RObject::String(values)) => {
+                values.first().map(|s| interner.string_text(*s).to_string())
+            }
             _ => None,
         }) {
             Some(text) => text,
@@ -176,13 +190,28 @@ pub fn prettynum_primitive(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    let slots = eval_matched_args(heap, interner, args, caller_env,
-        &["x", "big.mark", "big.interval", "small.mark", "small.interval", "decimal.mark"])?;
+    let slots = eval_matched_args(
+        heap,
+        interner,
+        args,
+        caller_env,
+        &[
+            "x",
+            "big.mark",
+            "big.interval",
+            "small.mark",
+            "small.interval",
+            "decimal.mark",
+        ],
+    )?;
     let big_mark = match slots[1].and_then(|v| heap.object(v).cloned()) {
         Some(RObject::String(vals)) => interner.string_text(vals[0]).to_string(),
         _ => String::new(),
     };
-    let interval = slots[2].and_then(|v| reals_of_value(heap, v).ok()).and_then(|r| r.first().copied()).unwrap_or(3.0) as usize;
+    let interval = slots[2]
+        .and_then(|v| reals_of_value(heap, v).ok())
+        .and_then(|r| r.first().copied())
+        .unwrap_or(3.0) as usize;
     let decimal_mark = match slots[5].and_then(|v| heap.object(v).cloned()) {
         Some(RObject::String(vals)) => interner.string_text(vals[0]).to_string(),
         _ => ".".to_string(),
@@ -191,7 +220,10 @@ pub fn prettynum_primitive(
     // Character input passes through the mark insertion exactly as
     // GNU; numeric input formats first.
     let raw: Vec<String> = match heap.object(input).cloned() {
-        Some(RObject::String(vals)) => vals.iter().map(|s| interner.string_text(*s).to_string()).collect(),
+        Some(RObject::String(vals)) => vals
+            .iter()
+            .map(|s| interner.string_text(*s).to_string())
+            .collect(),
         _ => {
             let xs = reals_of_value(heap, input).map_err(RSignal::from)?;
             xs.iter().map(|x| r_core::print::format_real(*x)).collect()
@@ -300,12 +332,21 @@ pub fn boxplot_stats_primitive(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    let slots = eval_matched_args(heap, interner, args, caller_env, &["x", "coef", "do.conf", "do.out"])?;
+    let slots = eval_matched_args(
+        heap,
+        interner,
+        args,
+        caller_env,
+        &["x", "coef", "do.conf", "do.out"],
+    )?;
     let input = slots[0].unwrap_or(ValueId::NIL);
     let xs: Vec<f64> = reals_of_value(heap, input).map_err(RSignal::from)?;
     let finite: Vec<f64> = xs.iter().copied().filter(|x| x.is_finite()).collect();
     let n = finite.len();
-    let coef = slots[1].and_then(|v| reals_of_value(heap, v).ok()).and_then(|r| r.first().copied()).unwrap_or(1.5);
+    let coef = slots[1]
+        .and_then(|v| reals_of_value(heap, v).ok())
+        .and_then(|r| r.first().copied())
+        .unwrap_or(1.5);
     let mut stats = fivenum_values(&finite);
     let iqr = stats[3] - stats[1];
     let mut out: Vec<f64> = Vec::new();

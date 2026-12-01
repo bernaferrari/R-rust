@@ -137,9 +137,12 @@ pub fn bessel_k_with_warnings(x: f64, alpha: f64, expo: f64, warnings: &mut Warn
     // array from |nu|, so a negative order uses the same limit.
     let mut alpha = if alpha < 0.0 { -alpha } else { alpha };
     if alpha > MAX_ALPHA_K {
-        ml_warn_message_to(&format!(
-            "besselK(x, nu): nu={alpha} > max_alpha_k (= {MAX_ALPHA_K}): too large for bessel_k() algorithm"
-        ), warnings);
+        ml_warn_message_to(
+            &format!(
+                "besselK(x, nu): nu={alpha} > max_alpha_k (= {MAX_ALPHA_K}): too large for bessel_k() algorithm"
+            ),
+            warnings,
+        );
         return ML_NAN;
     }
     let nb = 1 + floor(alpha) as i32; /* nb-1 <= |alpha| < nb */
@@ -171,7 +174,13 @@ pub fn bessel_k_ex(x: f64, alpha: f64, expo: f64, bk: &mut [f64]) -> f64 {
 }
 
 /// Explicit-sink form of [`bessel_k_ex`].
-pub fn bessel_k_ex_with_warnings(x: f64, alpha: f64, expo: f64, bk: &mut [f64], warnings: &mut WarningSink) -> f64 {
+pub fn bessel_k_ex_with_warnings(
+    x: f64,
+    alpha: f64,
+    expo: f64,
+    bk: &mut [f64],
+    warnings: &mut WarningSink,
+) -> f64 {
     /* NaNs propagated correctly */
     if isnan(x) || isnan(alpha) {
         return x + alpha;
@@ -183,9 +192,12 @@ pub fn bessel_k_ex_with_warnings(x: f64, alpha: f64, expo: f64, bk: &mut [f64], 
     let ize = expo as i32;
     let mut alpha = if alpha < 0.0 { -alpha } else { alpha };
     if alpha > MAX_ALPHA_K {
-        ml_warn_message_to(&format!(
-            "besselK(x, nu): nu={alpha} > max_alpha_k (= {MAX_ALPHA_K}): too large for bessel_k() algorithm"
-        ), warnings);
+        ml_warn_message_to(
+            &format!(
+                "besselK(x, nu): nu={alpha} > max_alpha_k (= {MAX_ALPHA_K}): too large for bessel_k() algorithm"
+            ),
+            warnings,
+        );
         return ML_NAN;
     }
     let nb = 1 + floor(alpha) as i32; /* nb-1 <= |alpha| < nb */
@@ -235,7 +247,15 @@ pub fn bessel_k_positive_status_with_workspace<W: BesselWorkspace + ?Sized>(
     let fraction = order - f64::from(count - 1);
     let mut ncalc = 0;
     let mut discarded = WarningSink::new();
-    k_bessel(x, fraction, count, expo as i32, work, &mut ncalc, &mut discarded);
+    k_bessel(
+        x,
+        fraction,
+        count,
+        expo as i32,
+        work,
+        &mut ncalc,
+        &mut discarded,
+    );
     Some(BesselKCalculation {
         value: work[count as usize - 1],
         ncalc,
@@ -664,9 +684,7 @@ fn k_bessel_forward<W: BesselWorkspace + ?Sized>(
 }
 
 // C FFI shims
-mod imp {
-
-}
+mod imp {}
 
 #[cfg(test)]
 mod shared_warning_tests {
@@ -677,15 +695,27 @@ mod shared_warning_tests {
     fn shared_k_reports_subnormal_and_reflected_i_warnings() {
         let mut warnings = WarningSink::new();
         assert_eq!(bessel_k_with_warnings(1e-320, 1.0, 1.0, &mut warnings), 0.0);
-        assert_eq!(bessel_k_ex_with_warnings(1e-320, 2.25, 2.0, &mut [42.0; 3], &mut warnings), 42.0);
+        assert_eq!(
+            bessel_k_ex_with_warnings(1e-320, 2.25, 2.0, &mut [42.0; 3], &mut warnings),
+            42.0
+        );
         let mut work = [0.0; 3];
-        let _ = crate::special::bessel_i::bessel_i_ex_with_warnings(1e-320, -2.25, 1.0, &mut work, &mut warnings);
-        assert_eq!(warnings.drain(), [
-            "bessel_k(9.99989e-321): ncalc (=-1) != nb (=2); alpha=0. Arg. out of range?\n",
-            "bessel_k(9.99989e-321): ncalc (=-1) != nb (=3); alpha=0.25. Arg. out of range?\n",
-            "bessel_i(9.99989e-321,nu=2.25): precision lost in result\n",
-            "bessel_k(9.99989e-321): ncalc (=-1) != nb (=3); alpha=0.25. Arg. out of range?\n",
-        ]);
+        let _ = crate::special::bessel_i::bessel_i_ex_with_warnings(
+            1e-320,
+            -2.25,
+            1.0,
+            &mut work,
+            &mut warnings,
+        );
+        assert_eq!(
+            warnings.drain(),
+            [
+                "bessel_k(9.99989e-321): ncalc (=-1) != nb (=2); alpha=0. Arg. out of range?\n",
+                "bessel_k(9.99989e-321): ncalc (=-1) != nb (=3); alpha=0.25. Arg. out of range?\n",
+                "bessel_i(9.99989e-321,nu=2.25): precision lost in result\n",
+                "bessel_k(9.99989e-321): ncalc (=-1) != nb (=3); alpha=0.25. Arg. out of range?\n",
+            ]
+        );
     }
 
     #[test]
