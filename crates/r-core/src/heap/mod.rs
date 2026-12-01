@@ -6,12 +6,14 @@ use crate::intern::SymbolInterner;
 use crate::object::{RObject, Slot};
 
 mod alloc;
+mod altrep;
 mod finalizers;
 mod intrinsic;
 mod pressure;
 mod roots;
 
 pub use alloc::payload_estimate;
+pub use altrep::AltrepMaterializeError;
 pub use roots::OpaquePrimitiveGuard;
 
 /// The evaluation context frame exactly as GNU's RCNTXT data — the

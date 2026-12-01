@@ -7,8 +7,7 @@ use crate::object::{RObject, Slot};
 impl Heap {
     pub fn alloc(&mut self, body: RObject) -> ValueId {
         self.allocations_since_gc += 1;
-        self.payload_bytes += payload_estimate(&body);
-        self.peak_payload_bytes = self.peak_payload_bytes.max(self.payload_bytes);
+        self.admit_payload(payload_estimate(&body));
         // Weakref allocation is registration exactly as GNU's NewWeakRef:
         // a live key enters the heap-owned ordering table before the object
         // can be exposed to user code. NIL-key references are unregistered
@@ -20,10 +19,6 @@ impl Heap {
         // Admission accounting — the cap crossing sticks because the
         // allocation genuinely happened over budget; boundary collection
         // can reclaim the object afterward without erasing that fact.
-        if let Some(cap) = self.memory_cap_bytes
-            && self.payload_bytes > cap {
-                self.memory_cap_tripped = true;
-            }
         if let Some(cap) = self.node_cap
             && self.live_count + 1 > cap {
                 self.node_cap_tripped = true;

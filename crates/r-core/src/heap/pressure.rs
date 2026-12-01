@@ -15,6 +15,20 @@ impl Heap {
         self.peak_live_count = self.live_count;
     }
 
+    /// Admission-side payload accounting shared by slot allocation and
+    /// in-place ALTREP expansion. The peak measures honest live occupancy at
+    /// its highest point; a host byte-cap crossing is sticky even when later
+    /// collection reclaims the object.
+    pub(crate) fn admit_payload(&mut self, bytes: usize) {
+        self.payload_bytes += bytes;
+        self.peak_payload_bytes = self.peak_payload_bytes.max(self.payload_bytes);
+        if let Some(cap) = self.memory_cap_bytes
+            && self.payload_bytes > cap
+        {
+            self.memory_cap_tripped = true;
+        }
+    }
+
     /// Sweep-side accounting — a freed object's payload leaves the
     /// occupancy measure exactly as its allocation entered it.
     pub fn dec_payload(&mut self, bytes: usize) {

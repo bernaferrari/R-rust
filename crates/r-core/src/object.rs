@@ -218,10 +218,28 @@ impl EnvFrame {
     }
 }
 
+/// The vector element type an ALTREP provider logically represents.
+///
+/// GNU implements alternative representations for several vector types. The
+/// migration slice names the three scalar shapes the core machinery can read
+/// honestly today; logical and integer vectors intentionally share the i32
+/// element accessor because that is exactly how both dense payloads are laid
+/// out. `Unknown` is the conservative default for providers outside that
+/// surface: the heap must not guess a dense representation for them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AltrepLogicalType {
+    Logical,
+    Integer,
+    Real,
+    Unknown,
+}
+
 /// Provider trait for ALTREP-style lazy/alternative vector representations.
 ///
 /// Implementations supply materialized element access without the vector ever
-/// necessarily existing as contiguous plain data.
+/// necessarily existing as contiguous plain data. All element indexes are
+/// zero-based exactly as Rust slices are; returning `None` means either an
+/// out-of-range index or an element type the provider cannot honestly answer.
 pub trait AltrepProvider: std::fmt::Debug {
     /// Vector length in elements.
     fn len(&self) -> usize;
@@ -229,11 +247,51 @@ pub trait AltrepProvider: std::fmt::Debug {
     fn is_empty(&self) -> bool {
         self.len() == 0
     }
-    /// Materialize element `index` as a plain value. The exact typed accessors
-    /// grow with the migration; this probe is enough for heap/GC correctness.
+    /// The vector type this provider presents to R consumers. The default is
+    /// deliberately useless rather than permissive: a provider that does not
+    /// declare its type cannot be materialized or read through accidentally.
+    fn logical_type(&self) -> AltrepLogicalType {
+        AltrepLogicalType::Unknown
+    }
+    /// Read one i32 element. Integer providers implement this directly;
+    /// logical providers use the same accessor because LGLSXP and INTSXP share
+    /// GNU's element width and NA sentinel.
+    fn elt_int(&self, index: usize) -> Option<i32> {
+        let _ = index;
+        None
+    }
+    /// Read one f64 element of a real-valued provider.
     fn elt_real(&self, index: usize) -> Option<f64> {
         let _ = index;
         None
+    }
+    /// Produce a dense plain-vector snapshot of this representation. This is
+    /// a pure read of the provider — heap expansion is the heap's separate
+    /// in-place operation — so immutable consumers such as printing and
+    /// serialization can use the same honest representation without mutating
+    /// the object graph.
+    ///
+    /// The default implementation is the canonical slow path: iterate the
+    /// typed element accessors. Providers with a bulk representation may
+    /// override it, but the result must agree with `len` and `logical_type`;
+    /// the heap validates both before accepting expansion.
+    fn materialize(&self) -> Option<RObject> {
+        let len = self.len();
+        match self.logical_type() {
+            AltrepLogicalType::Logical => (0..len)
+                .map(|index| self.elt_int(index))
+                .collect::<Option<Vec<i32>>>()
+                .map(RObject::Logical),
+            AltrepLogicalType::Integer => (0..len)
+                .map(|index| self.elt_int(index))
+                .collect::<Option<Vec<i32>>>()
+                .map(RObject::Integer),
+            AltrepLogicalType::Real => (0..len)
+                .map(|index| self.elt_real(index))
+                .collect::<Option<Vec<f64>>>()
+                .map(RObject::Real),
+            AltrepLogicalType::Unknown => None,
+        }
     }
     /// Providers may hold edges to other heap objects (e.g. closure-backed
     /// lazy sequences); the GC traces them through this hook.
