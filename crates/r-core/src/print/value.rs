@@ -157,6 +157,10 @@ pub fn format_value(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> S
         return "<object>".to_string();
     };
     let object = object_read.as_object();
+    // print.default is structurally class-blind exactly as PrintValueRec:
+    // the method-shaped renderings below belong to print()'s dispatch
+    // surface, never to the default renderer's atomic storage walk.
+    let class_blind = logical_option(heap, "print.class_blind");
     // Language objects and bare symbols print deparsed — the source
     // reconstruction exactly as GNU's print.language, no [1] prefix.
     if matches!(object, RObject::Language { .. } | RObject::Symbol { .. }) {
@@ -176,13 +180,13 @@ pub fn format_value(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> S
     }
     // factor printing: classed integer codes display as their level labels
     // unquoted, with the Levels line trailing exactly as print.factor.
-    if matches!(object, RObject::Integer(_)) && is_factor(heap, interner, value) {
+    if !class_blind && matches!(object, RObject::Integer(_)) && is_factor(heap, interner, value) {
         return format_factor(heap, interner, value);
     }
     // Condition printing exactly as print.condition: the angle-bracket
     // rendering `<class in <call>: message>` — the call clause dropping
     // when NULL exactly as GNU — the class answering the first class.
-    if let RObject::List(_) = object {
+    if !class_blind && let RObject::List(_) = object {
         let classes: Vec<String> = match crate::attrib::get_attrib(heap, interner, value, "class") {
             Some(id) => crate::attrib::string_vec_pub(heap, interner, id),
             None => Vec::new(),
@@ -218,7 +222,8 @@ pub fn format_value(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> S
     // summaryDefault printing: GNU's two-row table — statistic names as
     // the header row, formatted values below, every column right-justified
     // to a uniform table-wide width with single-space separators.
-    if matches!(object, RObject::Real(_) | RObject::Integer(_) | RObject::String(_))
+    if !class_blind
+        && matches!(object, RObject::Real(_) | RObject::Integer(_) | RObject::String(_))
         && is_summary_default(heap, interner, value)
     {
         let headers: Vec<String> = match crate::attrib::get_attrib(heap, interner, value, "names") {
@@ -298,7 +303,8 @@ pub fn format_value(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> S
     }
     // POSIXct printing: classed epoch seconds display as quoted datetimes
     // carrying the tzone suffix exactly as print.POSIXct.
-    if matches!(object, RObject::Real(_) | RObject::Integer(_))
+    if !class_blind
+        && matches!(object, RObject::Real(_) | RObject::Integer(_))
         && crate::attrib::is_posixct_classed(heap, interner, value)
     {
         let secs: Vec<f64> = match object {
@@ -361,7 +367,8 @@ pub fn format_value(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> S
     // Date printing: classed day counts display as quoted ISO strings
     // exactly as print.Date — a character-vector rendering of the civil
     // dates.
-    if matches!(object, RObject::Real(_) | RObject::Integer(_))
+    if !class_blind
+        && matches!(object, RObject::Real(_) | RObject::Integer(_))
         && crate::attrib::is_date_classed(heap, interner, value)
     {
         let days: Vec<f64> = match object {
@@ -402,7 +409,7 @@ pub fn format_value(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> S
     }
     // difftime printing: the unclassed numeric prints inside the "Time
     // difference of N units" phrasing exactly as print.difftime.
-    if matches!(object, RObject::Real(_) | RObject::Integer(_)) && is_difftime(heap, interner, value) {
+    if !class_blind && matches!(object, RObject::Real(_) | RObject::Integer(_)) && is_difftime(heap, interner, value) {
         let nums: Vec<f64> = match object {
             RObject::Real(vals) => vals.clone(),
             RObject::Integer(vals) => vals.iter().map(|&v| v as f64).collect(),
@@ -427,7 +434,7 @@ pub fn format_value(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> S
     // data.frame printing: classed lists lay out as tables — column names
     // right-justified over per-column widths, row names on the left,
     // character cells unquoted exactly as print.data.frame.
-    if matches!(object, RObject::List(_)) && is_data_frame(heap, interner, value) {
+    if !class_blind && matches!(object, RObject::List(_)) && is_data_frame(heap, interner, value) {
         return format_data_frame(heap, interner, value);
     }
     let length = match object {
@@ -617,20 +624,56 @@ pub fn format_value(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> S
             _ => None,
         })
         .unwrap_or(true);
+    // GNU's max.print lattice exactly: vectors print at most max entries,
+    // except that length max+1 still prints in full — the omission message
+    // exists only when at least two entries would disappear.
+    let max_print = numeric_option(heap, "max.print")
+        .filter(|v| v.is_finite() && *v >= 0.0)
+        .map(|v| v as usize)
+        .unwrap_or(99999);
+    let n_print = if length <= max_print.saturating_add(1) {
+        length
+    } else {
+        max_print
+    };
+    let na_override = string_option(heap, interner, "na.print");
+    let na_text = na_override.as_deref().unwrap_or("NA");
+    let encode_character = |text: &str| -> String {
+        if string_is_na(text) {
+            if let Some(custom) = &na_override {
+                custom.clone()
+            } else {
+                escape_print_string(text, print_quote)
+            }
+        } else {
+            escape_print_string(text, print_quote)
+        }
+    };
     let elements: Vec<String> = match object {
         // GNU's printvector discipline exactly: real vectors format
         // through one uniform (width, decimals, scientific) triple
-        // computed across the whole vector — fixed notation keeping its
+        // computed across the printed vector — fixed notation keeping its
         // trailing zeros, the width comparison deciding scientific.
         RObject::Real(values) => {
-            let (w, d, e) = format_real_params_d(values, print_digits);
-            values.iter().map(|&v| encode_real(v, w, d, e).trim_start().to_string()).collect()
+            let printed = &values[..n_print.min(values.len())];
+            let (w, d, e) = format_real_params_d(printed, print_digits);
+            printed
+                .iter()
+                .map(|&v| {
+                    if v.to_bits() == crate::object::NA_REAL_BITS {
+                        na_text.to_string()
+                    } else {
+                        encode_real(v, w, d, e).trim_start().to_string()
+                    }
+                })
+                .collect()
         }
         // GNU's formatComplex exactly: two independent formatReal passes —
         // the real parts as one vector, the imaginary magnitudes as
         // another — the sign printing explicitly between them.
         RObject::Complex(values) => {
-            let finite: Vec<&crate::object::RComplex> = values
+            let printed = &values[..n_print.min(values.len())];
+            let finite: Vec<&crate::object::RComplex> = printed
                 .iter()
                 .filter(|z| z.r.to_bits() != crate::object::NA_REAL_BITS && z.i.to_bits() != crate::object::NA_REAL_BITS)
                 .collect();
@@ -638,18 +681,14 @@ pub fn format_value(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> S
             let im_parts: Vec<f64> = finite.iter().map(|z| z.i.abs()).collect();
             let (wr, dr, er) = format_real_params_d(&re_parts, print_digits);
             let (wi, di, ei) = format_real_params_d(&im_parts, print_digits);
-            values
+            printed
                 .iter()
                 .map(|z| {
                     if z.r.to_bits() == crate::object::NA_REAL_BITS || z.i.to_bits() == crate::object::NA_REAL_BITS {
-                        "NA".to_string()
+                        na_text.to_string()
                     } else {
                         let re_text = encode_real(z.r, wr, dr, er);
                         let im_text = encode_real(z.i.abs(), wi, di, ei);
-                        // GNU's sign decision exactly as printvector.c:
-                        // tmp.i >= 0 in IEEE — negative zero taking the
-                        // plus exactly as EncodeReal0's zero normalization
-                        // arranges.
                         let sign = if z.i < 0.0 { "-" } else { "+" };
                         format!("{}{}{}i", re_text, sign, im_text)
                     }
@@ -658,19 +697,38 @@ pub fn format_value(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> S
         }
         RObject::String(values) => values
             .iter()
-            .map(|v| escape_print_string(interner.string_text(*v), print_quote))
+            .take(n_print)
+            .map(|v| encode_character(interner.string_text(*v)))
             .collect(),
-        _ => (0..length)
+        _ => (0..n_print)
             .map(|i| {
                 if let (Some(dec), RObject::Real(values)) = (uniform_decimals, object) {
                     let v = values[i];
-                    if v.is_nan() || v.is_infinite() {
+                    if v.to_bits() == crate::object::NA_REAL_BITS {
+                        na_text.to_string()
+                    } else if v.is_nan() || v.is_infinite() {
                         format_real(v)
                     } else {
                         fixed_exact(v, dec)
                     }
                 } else {
-                    format_element(heap, interner, object, i)
+                    match object {
+                        RObject::Integer(values) => {
+                            let v = values[i];
+                            if v == NA_INTEGER { na_text.to_string() } else { v.to_string() }
+                        }
+                        RObject::Logical(values) => {
+                            let v = values[i];
+                            if v == NA_INTEGER {
+                                na_text.to_string()
+                            } else if v != 0 {
+                                "TRUE".to_string()
+                            } else {
+                                "FALSE".to_string()
+                            }
+                        }
+                        _ => format_element(heap, interner, object, i),
+                    }
                 }
             })
             .collect(),
@@ -694,18 +752,18 @@ pub fn format_value(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> S
         ),
         _ => None,
     });
+    let width_opt = numeric_option(heap, "width")
+        .filter(|v| v.is_finite() && *v >= 1.0)
+        .map(|v| v as usize)
+        .unwrap_or(80);
     let mut out = String::new();
     match names_vec {
         Some(names) => {
             // GNU's printNamedVector: one uniform width across every name
-            // and value, each cell right-justified and followed by a
-            // trailing space — line ends keep the final blank exactly as
-            // printvector.c emits it. The names measure and print through
-            // the noquote encoding exactly as formatStringS(names, …, 0) —
-            // a missing name is the four-wide `<NA>`, never the raw
-            // missing-string bytes.
+            // and value, each cell right-justified and followed by print.gap.
             let encoded_names: Vec<String> = names
                 .iter()
+                .take(n_print)
                 .map(|name| escape_print_string(name, false))
                 .collect();
             let uniform = elements
@@ -714,16 +772,27 @@ pub fn format_value(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> S
                 .map(|s| s.len())
                 .max()
                 .unwrap_or(0);
-            for name in encoded_names.iter() {
-                out.push_str(&" ".repeat(uniform - name.len()));
-                out.push_str(name);
-                out.push_str(&" ".repeat(print_gap));
-            }
-            out.push('\n');
-            for element in elements.iter() {
-                out.push_str(&" ".repeat(uniform - element.len()));
-                out.push_str(element);
-                out.push_str(&" ".repeat(print_gap));
+            let nperline = (width_opt / (uniform + print_gap).max(1)).max(1);
+            let mut pos = 0usize;
+            let mut first_band = true;
+            while pos < n_print {
+                if !first_band {
+                    out.push('\n');
+                }
+                first_band = false;
+                let end = (pos + nperline).min(n_print);
+                for name in &encoded_names[pos..end] {
+                    out.push_str(&" ".repeat(uniform.saturating_sub(name.len())));
+                    out.push_str(name);
+                    out.push_str(&" ".repeat(print_gap));
+                }
+                out.push('\n');
+                for element in &elements[pos..end] {
+                    out.push_str(&" ".repeat(uniform.saturating_sub(element.len())));
+                    out.push_str(element);
+                    out.push_str(&" ".repeat(print_gap));
+                }
+                pos = end;
             }
         }
         None => {
@@ -733,66 +802,43 @@ pub fn format_value(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> S
             } else {
                 width
             };
-            // GNU's printvector width lattice exactly: the session width
-            // divides the cell width into a fixed per-line count, every
-            // continuation line answering its first element's position.
-            let width_opt = heap
-                .options
-                .iter()
-                .find(|(name, _)| name == "width")
-                .and_then(|(_, id)| match heap.object(*id) {
-                    Some(RObject::Real(vals)) => vals.first().copied(),
-                    Some(RObject::Integer(vals)) => vals.first().map(|v| *v as f64),
-                    _ => None,
-                })
-                .map(|v| v as usize)
-                .unwrap_or(80);
-            // GNU's index-width arrangement exactly as print.c: the line-start
-            // labels right-justify in digits(length) + 2 columns, and the
-            // per-line capacity deducts that width from the terminal exactly
-            // as the wrap lattice arranges.
-            let digits = if length == 0 {
-                1
-            } else {
-                let mut d = 0usize;
-                let mut nn = length;
-                while nn > 0 {
-                    d += 1;
-                    nn /= 10;
-                }
-                d
-            };
-            let index_width = digits + 2;
-            let nperline = ((width_opt.saturating_sub(index_width)) / (cell + print_gap)).max(1);
-            if elements.is_empty() {
-                out.push_str("[1]");
-            }
-            let mut idx = 0;
-            while idx < elements.len() {
-                let end = (idx + nperline).min(elements.len());
-                let label = format!("[{}]", idx + 1);
-                out.push_str(&" ".repeat(index_width.saturating_sub(label.len())));
-                out.push_str(&label);
-                for element in elements[idx..end].iter() {
-                    out.push_str(&" ".repeat(print_gap));
-                    if is_string {
-                        // GNU character vectors column-align LEFT-justified —
-                        // EncodeString pads every element to the full cell
-                        // width, the line end included: printvector.c emits
-                        // the trailing padding exactly as the interior.
-                        out.push_str(element);
-                        out.push_str(&" ".repeat(cell.saturating_sub(element.len())));
-                    } else {
-                        out.push_str(&" ".repeat(cell.saturating_sub(element.len())));
-                        out.push_str(element);
-                    }
-                }
-                idx = end;
-                if idx < elements.len() {
+            // GNU's printvector width lattice exactly: line width is
+            // measured as printing proceeds rather than pre-divided, the
+            // line-start label occupying IndexWidth(n)+2 columns.
+            let labwidth = index_width(n_print.max(1)) + 2;
+            let mut line_width = labwidth;
+            let label = format!("[{}]", 1);
+            out.push_str(&" ".repeat(labwidth.saturating_sub(label.len())));
+            out.push_str(&label);
+            for (i, element) in elements.iter().enumerate() {
+                let increment = cell + print_gap;
+                let breaks = i > 0 && line_width + increment > width_opt;
+                if breaks {
                     out.push('\n');
+                    let label = format!("[{}]", i + 1);
+                    out.push_str(&" ".repeat(labwidth.saturating_sub(label.len())));
+                    out.push_str(&label);
+                    line_width = labwidth;
                 }
+                out.push_str(&" ".repeat(print_gap));
+                if is_string {
+                    // Character vectors print left-adjusted by default, the
+                    // terminal padding contributing to the measured width.
+                    out.push_str(element);
+                    out.push_str(&" ".repeat(cell.saturating_sub(element.len())));
+                } else {
+                    out.push_str(&" ".repeat(cell.saturating_sub(element.len())));
+                    out.push_str(element);
+                }
+                line_width += increment;
             }
         }
+    }
+    if n_print < length {
+        out.push_str(&format!(
+            "\n [ reached 'max' / getOption(\"max.print\") -- omitted {} entries ]",
+            length - n_print
+        ));
     }
     // GNU attribute blocks: every attribute the layout itself did not
     // consume prints as attr(,"name") followed by its own formatted body.
@@ -855,6 +901,43 @@ fn index_width(n: usize) -> usize {
 
 fn string_is_na(text: &str) -> bool {
     text == "\0NA"
+}
+
+/// One string option's first element — the temporary print controls share
+/// the session option store exactly as GNU's R_PrintData initialization
+/// and print.default override lattice arrange.
+fn string_option(heap: &Heap, interner: &SymbolInterner, name: &str) -> Option<String> {
+    heap.options
+        .iter()
+        .find(|(key, _)| key == name)
+        .and_then(|(_, id)| match heap.object(*id) {
+            Some(RObject::String(values)) => values.first().copied(),
+            _ => None,
+        })
+        .map(|v| interner.string_text(v).to_string())
+}
+
+fn logical_option(heap: &Heap, name: &str) -> bool {
+    heap.options
+        .iter()
+        .find(|(key, _)| key == name)
+        .and_then(|(_, id)| match heap.object(*id) {
+            Some(RObject::Logical(values)) | Some(RObject::Integer(values)) => values.first().copied(),
+            _ => None,
+        })
+        .map(|v| v != 0 && v != NA_INTEGER)
+        .unwrap_or(false)
+}
+
+fn numeric_option(heap: &Heap, name: &str) -> Option<f64> {
+    heap.options
+        .iter()
+        .find(|(key, _)| key == name)
+        .and_then(|(_, id)| match heap.object(*id) {
+            Some(RObject::Real(values)) => values.first().copied(),
+            Some(RObject::Integer(values)) => values.first().map(|v| *v as f64),
+            _ => None,
+        })
 }
 
 fn escape_print_string(text: &str, quote: bool) -> String {
@@ -1734,34 +1817,116 @@ fn format_factor(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> Stri
         },
         None => Vec::new(),
     };
-    // GNU's NA-level rendering exactly: a level that IS the missing
-    // marker — materialized when exclude omits NA — prints <NA> both in
-    // the values and the levels line, distinct from missing codes' NA.
-    let render_level = |l: &String| if l == "\0NA" { "<NA>".to_string() } else { l.clone() };
+    let classes: Vec<String> = match crate::attrib::get_attrib(heap, interner, value, "class") {
+        Some(id) => crate::attrib::string_vec_pub(heap, interner, id),
+        None => Vec::new(),
+    };
+    let ordered = classes.iter().any(|c| c == "ordered");
+    if codes.is_empty() {
+        return if ordered { "ordered()".to_string() } else { "factor()".to_string() };
+    }
+    // print.factor converts the codes to a character vector and prints it
+    // with quote=FALSE. Missing codes therefore take the noquote missing
+    // string (<NA> by default, na.print when supplied), and every label is
+    // left-justified inside the uniform character-cell width.
+    let na_override = string_option(heap, interner, "na.print");
+    let missing = na_override.as_deref().unwrap_or("<NA>");
+    let render_level = |l: &String| if l == "\0NA" { missing.to_string() } else { l.clone() };
     let labels: Vec<String> = codes
         .iter()
         .map(|c| {
             if *c == crate::object::NA_INTEGER {
-                "NA".to_string()
+                missing.to_string()
             } else {
                 levels
                     .get((*c - 1) as usize)
                     .map(render_level)
-                    .unwrap_or_else(|| "NA".to_string())
+                    .unwrap_or_else(|| missing.to_string())
             }
         })
         .collect();
-    let width = labels.iter().map(|l| l.len()).max().unwrap_or(0);
-    let mut out = String::from("[1]");
-    for label in &labels {
-        out.push(' ');
-        out.push_str(&" ".repeat(width - label.len()));
+    let max_print = numeric_option(heap, "max.print")
+        .filter(|v| v.is_finite() && *v >= 0.0)
+        .map(|v| v as usize)
+        .unwrap_or(99999);
+    let length = labels.len();
+    let n_print = if length <= max_print.saturating_add(1) { length } else { max_print };
+    let print_gap = numeric_option(heap, "print.gap")
+        .filter(|v| v.is_finite() && *v >= 0.0)
+        .map(|v| v as usize)
+        .unwrap_or(1);
+    let width_opt = numeric_option(heap, "width")
+        .filter(|v| v.is_finite() && *v >= 1.0)
+        .map(|v| v as usize)
+        .unwrap_or(80);
+    let cell = labels.iter().take(n_print).map(|l| l.len()).max().unwrap_or(0);
+    let labwidth = index_width(n_print.max(1)) + 2;
+    let mut line_width = labwidth;
+    let mut out = String::new();
+    out.push_str(&" ".repeat(labwidth.saturating_sub(3)));
+    out.push_str("[1]");
+    for (i, label) in labels.iter().take(n_print).enumerate() {
+        let increment = cell + print_gap;
+        if i > 0 && line_width + increment > width_opt {
+            out.push('\n');
+            let label_text = format!("[{}]", i + 1);
+            out.push_str(&" ".repeat(labwidth.saturating_sub(label_text.len())));
+            out.push_str(&label_text);
+            line_width = labwidth;
+        }
+        out.push_str(&" ".repeat(print_gap));
         out.push_str(label);
+        out.push_str(&" ".repeat(cell.saturating_sub(label.len())));
+        line_width += increment;
     }
-    out.push_str("\nLevels:");
-    for level in &levels {
-        out.push(' ');
-        out.push_str(&render_level(level));
+    if n_print < length {
+        out.push_str(&format!(
+            "\n [ reached 'max' / getOption(\"max.print\") -- omitted {} entries ]",
+            length - n_print
+        ));
+    }
+    // Attributes surviving the levels/class stripping print before the
+    // Levels line exactly as print.factor's character-vector delegation.
+    out.push_str(&format_attribute_blocks(heap, interner, value));
+
+    // GNU's smart Levels truncation exactly as print.factor: reserve the
+    // prefix, ellipsis, count, and separator slack, then keep as many
+    // complete levels as the width admits.
+    let encoded: Vec<String> = levels.iter().map(render_level).collect();
+    let colsep = if ordered { " < " } else { " " };
+    let n = encoded.len();
+    if n > 0 {
+        let reserved = "Levels: ".len() + 3 + 1 + 3;
+        let available = width_opt.saturating_sub(reserved);
+        let mut cumulative = 0usize;
+        let mut fits = n;
+        for (i, level) in encoded.iter().enumerate() {
+            cumulative += level.len() + colsep.len();
+            if cumulative > available && n > 1 {
+                fits = i;
+                break;
+            }
+        }
+        let maxl = if n <= 1 || fits == n { n } else { fits.max(1) };
+        if n > maxl {
+            out.push_str(&format!("\n{n} Levels:"));
+            let keep = (maxl - 1).max(1).min(n);
+            let mut parts: Vec<String> = encoded[..keep].to_vec();
+            parts.push("...".to_string());
+            if maxl > 1 {
+                parts.push(encoded[n - 1].clone());
+            }
+            out.push(' ');
+            out.push_str(&parts.join(colsep));
+        } else {
+            out.push_str("\nLevels:");
+            if !encoded.is_empty() {
+                out.push(' ');
+                out.push_str(&encoded.join(colsep));
+            }
+        }
+    } else {
+        out.push_str("\nLevels:");
     }
     out
 }

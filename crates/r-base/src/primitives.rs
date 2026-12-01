@@ -9962,6 +9962,9 @@ fn call_primitive_cold(
             let mut quote = true;
             let mut right = false;
             let mut print_gap = 1usize;
+            let mut na_print: Option<String> = None;
+            let mut max_print: Option<usize> = None;
+            let mut width_override: Option<usize> = None;
             let mut positional = 0usize;
             let mut cursor = args;
             while let Some((car, cdr, tag)) = pairlist_parts(heap, cursor) {
@@ -9992,6 +9995,9 @@ fn call_primitive_cold(
                     Some("quote") => quote = logicalish(value).unwrap_or(true),
                     Some("right") => right = logicalish(value).unwrap_or(false),
                     Some("print.gap") => print_gap = numberish(value).unwrap_or(1.0).max(0.0) as usize,
+                    Some("na.print") => na_print = string_operand(heap, interner, value),
+                    Some("max") => max_print = numberish(value).filter(|v| *v >= 0.0).map(|v| v as usize),
+                    Some("width") => width_override = numberish(value).filter(|v| *v >= 1.0).map(|v| v as usize),
                     Some("x") => x_value = Some(value),
                     Some(_) => {}
                     None => {
@@ -10001,10 +10007,16 @@ fn call_primitive_cold(
                             digits_override = numberish(value).map(|v| (v as i32).clamp(1, 22));
                         } else if positional == 2 {
                             quote = logicalish(value).unwrap_or(true);
+                        } else if positional == 3 {
+                            na_print = string_operand(heap, interner, value);
                         } else if positional == 4 {
                             print_gap = numberish(value).unwrap_or(1.0).max(0.0) as usize;
                         } else if positional == 5 {
                             right = logicalish(value).unwrap_or(false);
+                        } else if positional == 6 {
+                            max_print = numberish(value).filter(|v| *v >= 0.0).map(|v| v as usize);
+                        } else if positional == 7 {
+                            width_override = numberish(value).filter(|v| *v >= 1.0).map(|v| v as usize);
                         }
                     }
                 }
@@ -10075,7 +10087,19 @@ fn call_primitive_cold(
                 }
             }
 
-            print_default_render(heap, interner, source, digits_override, quote, right, print_gap);
+            print_default_render(
+                heap,
+                interner,
+                source,
+                digits_override,
+                quote,
+                right,
+                print_gap,
+                na_print,
+                max_print,
+                width_override,
+                false,
+            );
             // GNU: print returns its argument invisibly.
             Ok(source)
         }
@@ -17912,19 +17936,51 @@ pub fn simplify_sapply(heap: &mut Heap, interner: &mut SymbolInterner, results: 
 /// replacement overwrites at most stop-start+1 characters rather than
 /// splicing: a shorter value leaves the remaining original characters in
 /// place and a longer one truncates, exactly as substrset arranges.
+/// Install one renderer control in the option store, remembering whether
+/// it replaced an existing entry. The print renderer is recursive exactly
+/// as GNU's PrintValueRec, so the control state rides the same store the
+/// session options use for the duration of one render and is restored
+/// before returning.
+fn install_print_option(heap: &mut Heap, name: &str, value: ValueId) -> Option<(usize, ValueId)> {
+    let old = heap
+        .options
+        .iter()
+        .position(|(key, _)| key == name)
+        .map(|idx| (idx, heap.options[idx].1));
+    if let Some((idx, _)) = old {
+        heap.options[idx].1 = value;
+    } else {
+        heap.options.push((name.to_string(), value));
+    }
+    old
+}
+
+fn restore_print_option(heap: &mut Heap, name: &str, old: Option<(usize, ValueId)>) {
+    if let Some((idx, value)) = old {
+        heap.options[idx].1 = value;
+    } else if let Some(idx) = heap.options.iter().rposition(|(key, _)| key == name) {
+        heap.options.remove(idx);
+    }
+}
+
 /// The print default-path renderer shared by the user-facing print
 /// primitive and the print.default internal exactly as GNU's single
 /// PrintValueRec arrangement: explicit digits/gap/quote thread through the
 /// option store because the shared vector lattice reads it, installed only
 /// for this one formatting call and restored exactly after.
+#[allow(clippy::too_many_arguments)]
 pub fn print_default_render(
     heap: &mut Heap,
-    interner: &SymbolInterner,
+    interner: &mut SymbolInterner,
     source: ValueId,
     digits_override: Option<i32>,
     quote: bool,
     right: bool,
     print_gap: usize,
+    na_print: Option<String>,
+    max_print: Option<usize>,
+    width_override: Option<usize>,
+    class_blind: bool,
 ) {
     let old_digits = heap
         .options
@@ -17933,34 +17989,32 @@ pub fn print_default_render(
         .map(|idx| (idx, heap.options[idx].1));
     if let Some(digits) = digits_override {
         let value = heap.alloc(RObject::Real(vec![digits as f64]));
-        if let Some((idx, _)) = old_digits {
-            heap.options[idx].1 = value;
-        } else {
-            heap.options.push(("digits".to_string(), value));
-        }
+        install_print_option(heap, "digits", value);
     }
-    let old_print_gap = heap
-        .options
-        .iter()
-        .position(|(name, _)| name == "print.gap")
-        .map(|idx| (idx, heap.options[idx].1));
     let gap_value = heap.alloc(RObject::Real(vec![print_gap as f64]));
-    if let Some((idx, _)) = old_print_gap {
-        heap.options[idx].1 = gap_value;
-    } else {
-        heap.options.push(("print.gap".to_string(), gap_value));
-    }
-    let old_print_quote = heap
-        .options
-        .iter()
-        .position(|(name, _)| name == "print.quote")
-        .map(|idx| (idx, heap.options[idx].1));
+    let old_print_gap = install_print_option(heap, "print.gap", gap_value);
     let quote_value = heap.alloc(RObject::Logical(vec![if quote { 1 } else { 0 }]));
-    if let Some((idx, _)) = old_print_quote {
-        heap.options[idx].1 = quote_value;
+    let old_print_quote = install_print_option(heap, "print.quote", quote_value);
+    let old_na_print = if let Some(text) = na_print {
+        let value = heap.alloc(RObject::String(vec![interner.intern_string(&text)]));
+        Some(install_print_option(heap, "na.print", value))
     } else {
-        heap.options.push(("print.quote".to_string(), quote_value));
-    }
+        None
+    };
+    let old_max_print = if let Some(maximum) = max_print {
+        let value = heap.alloc(RObject::Real(vec![maximum as f64]));
+        Some(install_print_option(heap, "max.print", value))
+    } else {
+        None
+    };
+    let old_width = if let Some(width) = width_override {
+        let value = heap.alloc(RObject::Real(vec![width as f64]));
+        Some(install_print_option(heap, "width", value))
+    } else {
+        None
+    };
+    let blind_value = heap.alloc(RObject::Logical(vec![if class_blind { 1 } else { 0 }]));
+    let old_class_blind = install_print_option(heap, "print.class_blind", blind_value);
     let text = r_core::print::format_value_with_array_options(
         heap,
         interner,
@@ -17969,22 +18023,20 @@ pub fn print_default_render(
         right,
         print_gap,
     );
-    if let Some((idx, old)) = old_print_quote {
-        heap.options[idx].1 = old;
-    } else if let Some(idx) = heap.options.iter().rposition(|(name, _)| name == "print.quote") {
-        heap.options.remove(idx);
+    restore_print_option(heap, "print.class_blind", old_class_blind);
+    if let Some(old) = old_width.flatten() {
+        restore_print_option(heap, "width", Some(old));
     }
-    if let Some((idx, old)) = old_print_gap {
-        heap.options[idx].1 = old;
-    } else if let Some(idx) = heap.options.iter().rposition(|(name, _)| name == "print.gap") {
-        heap.options.remove(idx);
+    if let Some(old) = old_max_print.flatten() {
+        restore_print_option(heap, "max.print", Some(old));
     }
+    if let Some(old) = old_na_print.flatten() {
+        restore_print_option(heap, "na.print", Some(old));
+    }
+    restore_print_option(heap, "print.quote", old_print_quote);
+    restore_print_option(heap, "print.gap", old_print_gap);
     if digits_override.is_some() {
-        if let Some((idx, old)) = old_digits {
-            heap.options[idx].1 = old;
-        } else if let Some(idx) = heap.options.iter().rposition(|(name, _)| name == "digits") {
-            heap.options.remove(idx);
-        }
+        restore_print_option(heap, "digits", old_digits);
     }
     heap.emit(&text);
     heap.emit("\n");
@@ -18078,7 +18130,9 @@ pub fn print_default_internal_primitive(
     let quote = print_control_logical(heap, entry(1), true, "quote")?.unwrap_or(true);
 
     // na.print: validated exactly — non-NULL entries must be a nonempty
-    // character vector. Substitution itself is renderer-pending.
+    // character vector, its first element substituting for every missing
+    // value in the recursive renderer exactly as R_PrintData arranges.
+    let mut na_print: Option<String> = None;
     if let Some(nv) = entry(2)
         && nv != ValueId::NIL
         && print_entry_present(heap, nv)
@@ -18090,6 +18144,7 @@ pub fn print_default_internal_primitive(
         if !valid {
             return Err(EvalError::Condition("invalid 'na.print' specification".to_string()).into());
         }
+        na_print = string_operand(heap, interner, nv);
     }
 
     // print.gap: non-negative integer below 1024 exactly.
@@ -18115,8 +18170,8 @@ pub fn print_default_internal_primitive(
 
     let right = print_control_logical(heap, entry(4), false, "right")?.unwrap_or(false);
 
-    // max: validated exactly — NA or negative error. Truncation itself is
-    // renderer-pending.
+    // max: validated exactly — NA or negative error.
+    let mut max_print: Option<usize> = None;
     if let Some(mv) = entry(5)
         && mv != ValueId::NIL
         && print_entry_present(heap, mv)
@@ -18130,10 +18185,12 @@ pub fn print_default_internal_primitive(
         if max_int == r_core::object::NA_INTEGER || max_int < 0 {
             return Err(EvalError::Condition("invalid 'max' argument".to_string()).into());
         }
+        max_print = Some(max_int as usize);
     }
 
     // width: FixupWidth exactly — NA, below one, or above ten thousand
-    // error. Line-breaking itself is renderer-pending.
+    // error.
+    let mut width_override: Option<usize> = None;
     if let Some(wv) = entry(6)
         && wv != ValueId::NIL
         && print_entry_present(heap, wv)
@@ -18148,14 +18205,27 @@ pub fn print_default_internal_primitive(
             Some(RObject::Logical(vals)) => vals.first().copied().unwrap_or(r_core::object::NA_INTEGER),
             _ => r_core::object::NA_INTEGER,
         };
-        if width_int == r_core::object::NA_INTEGER || !(1..=10000).contains(&width_int) {
+        if width_int == r_core::object::NA_INTEGER || !(10..=10000).contains(&width_int) {
             return Err(EvalError::Condition("invalid printing width".to_string()).into());
         }
+        width_override = Some(width_int as usize);
     }
 
     let _use_source = print_control_logical(heap, entry(7), true, "useSource")?.unwrap_or(true);
 
-    print_default_render(heap, interner, source, digits_override, quote, right, print_gap);
+    print_default_render(
+        heap,
+        interner,
+        source,
+        digits_override,
+        quote,
+        right,
+        print_gap,
+        na_print,
+        max_print,
+        width_override,
+        true,
+    );
     heap.visible = false;
     Ok(source)
 }
