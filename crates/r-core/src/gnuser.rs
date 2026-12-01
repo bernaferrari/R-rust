@@ -466,8 +466,9 @@ impl<'h, 'i> Writer<'h, 'i> {
         // vectors never reach the threshold in practice.
         if len > i32::MAX as usize {
             self.out_int(-1);
-            self.out_int((len / 4294967296) as i32);
-            self.out_int((len % 4294967296) as i32);
+            let len = len as u64;
+            self.out_int((len >> 32) as i32);
+            self.out_int(len as i32);
         } else {
             self.out_int(len as i32);
         }
@@ -1104,7 +1105,7 @@ fn read_length(reader: &mut Reader<'_>) -> Option<usize> {
         if upper > 65536 {
             return None;
         }
-        Some(((upper as usize) << 32) + lower as usize)
+        usize::try_from((u64::from(upper) << 32) | u64::from(lower)).ok()
     } else if len < 0 {
         None
     } else {
@@ -1694,4 +1695,38 @@ pub fn decode_rds(
         Item::Char(_) => return None,
     };
     Some((value, reader.pos))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn xdr_long_lengths_use_two_32_bit_words() {
+        let heap = Heap::new();
+        let interner = SymbolInterner::new();
+        for (high, low) in [(0u32, 0x8000_0001u32), (1, 7)] {
+            let bytes = [u32::MAX, high, low].map(u32::to_be_bytes).concat();
+            let length = usize::try_from((u64::from(high) << 32) | u64::from(low)).ok();
+            let mut reader = Reader {
+                bytes: &bytes,
+                pos: 0,
+                format: WireFormat::Xdr,
+                refs: Vec::new(),
+            };
+            assert_eq!(read_length(&mut reader), length);
+            if let Some(length) = length {
+                let mut writer = Writer {
+                    heap: &heap,
+                    interner: &interner,
+                    out: Vec::new(),
+                    format: WireFormat::Xdr,
+                    refs: Default::default(),
+                    prim_name: &|_| None,
+                };
+                writer.write_length(length);
+                assert_eq!(writer.out, bytes);
+            }
+        }
+    }
 }

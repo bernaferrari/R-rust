@@ -404,6 +404,9 @@ jobs:
           targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
 
+      - name: WASM toolchain check
+        run: bash scripts/wasm_toolchain_check.sh
+
       - uses: actions/setup-node@v4
         with:
           node-version: "24"
@@ -411,8 +414,6 @@ jobs:
         run: rustup toolchain install nightly-2026-08-25 --profile minimal --component rust-src --target wasm32-unknown-unknown
       - name: Install pinned wasm-pack
         run: cargo install wasm-pack --version 0.15.0 --locked
-      - name: WASM toolchain check
-        run: bash scripts/wasm_toolchain_check.sh
       - name: Execute Rust interpreter in Node
         run: bash scripts/wasm_m3_smoke.sh
       - name: Build optional WebGPU API with R unwind support
