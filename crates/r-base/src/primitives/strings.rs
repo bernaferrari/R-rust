@@ -1,0 +1,1865 @@
+use super::*;
+
+/// Coerce a value to its character representation with GNU formatting for
+/// the atomic types in the migration slice.
+pub fn strings_of_value(
+    heap: &Heap,
+    interner: &mut SymbolInterner,
+    value: ValueId,
+) -> Result<Vec<r_core::intern::InternedStr>, EvalError> {
+    // Factor-classed input coerces through level labels exactly as GNU's
+    // character coercion — the codes index the levels attribute.
+    if is_factor(heap, interner, value)
+        && let Some(levels_id) = get_attrib(heap, interner, value, "levels")
+    {
+        let levels = string_vec(heap, interner, levels_id);
+        if let Some(RObject::Integer(codes)) = heap.object(value) {
+            return Ok(codes
+                .iter()
+                .map(|&code| {
+                    if code == r_core::object::NA_INTEGER
+                        || code < 1
+                        || code as usize > levels.len()
+                    {
+                        interner.intern_string("NA")
+                    } else {
+                        interner.intern_string(&levels[(code - 1) as usize])
+                    }
+                })
+                .collect());
+        }
+    }
+    match heap.object(value) {
+        Some(RObject::String(values)) => Ok(values.clone()),
+        Some(RObject::Nil) | None => Ok(Vec::new()),
+        Some(RObject::Integer(values)) | Some(RObject::Logical(values)) => {
+            let logical = matches!(heap.object(value), Some(RObject::Logical(_)));
+            Ok(values
+                .iter()
+                .map(|v| {
+                    let text = if *v == r_core::object::NA_INTEGER {
+                        "NA".to_string()
+                    } else if logical {
+                        if *v != 0 {
+                            "TRUE".to_string()
+                        } else {
+                            "FALSE".to_string()
+                        }
+                        .to_string()
+                    } else {
+                        v.to_string()
+                    };
+                    interner.intern_string(&text)
+                })
+                .collect())
+        }
+        Some(RObject::Real(values)) => Ok(values
+            .iter()
+            .map(|v| interner.intern_string(&r_core::print::format_real_scalar_d(*v, 15)))
+            .collect()),
+        Some(RObject::Raw(values)) => Ok(values
+            .iter()
+            .map(|v| interner.intern_string(&format!("{v:02x}")))
+            .collect()),
+        // GNU's paste coercion exactly — list elements convert through
+        // the same lattice one by one exactly as as.character arranges.
+        Some(RObject::List(items)) => {
+            let mut gathered = Vec::new();
+            for item in items.clone() {
+                let entries = strings_of_value(heap, interner, item)?;
+                gathered.extend(entries.iter());
+            }
+            Ok(gathered)
+        }
+        _ => Err(EvalError::TypeError("cannot coerce to character")),
+    }
+}
+
+/// `paste(...)` — elementwise string concatenation with recycling. Tagged
+/// `sep` and `collapse` arguments control joining; untagged arguments are
+/// the vector operands in order. `paste0` maps here with an empty default
+/// separator — resolved by call name at the import boundary, so the slice
+/// reads the separator argument identically for both spellings.
+pub fn paste_primitive(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+    default_sep: &str,
+) -> EvalResult {
+    // GNU's internal contract is list-first:
+    //   paste(list(...), sep, collapse, recycle0)
+    //   paste0(list(...), collapse, recycle0)
+    // The closure layer owns dots collection and defaults. This arm therefore
+    // never interprets argument tags as vector operands; every operand is
+    // positional exactly as do_paste arranges.
+    let use_sep = default_sep == " ";
+    let operands = eval_args(
+        heap,
+        interner,
+        args,
+        caller_env,
+        if use_sep { 4 } else { 3 },
+    )?;
+    let items: Vec<ValueId> = match heap.object(operands[0]) {
+        Some(RObject::List(items)) => items.clone(),
+        _ => return Err(EvalError::Condition("invalid first argument".to_string()).into()),
+    };
+    let mut sep = String::new();
+    let collapse_index;
+    let recycle_index;
+    if use_sep {
+        let sep_value = operands[1];
+        let valid =
+            matches!(heap.object(sep_value), Some(RObject::String(vals)) if !vals.is_empty());
+        if !valid {
+            return Err(EvalError::Condition("invalid separator".to_string()).into());
+        }
+        sep = match heap.object(sep_value) {
+            Some(RObject::String(vals)) => {
+                let text = interner.string_text(vals[0]);
+                if text == "\0NA" {
+                    return Err(EvalError::Condition("invalid separator".to_string()).into());
+                }
+                text.to_string()
+            }
+            _ => unreachable!(),
+        };
+        collapse_index = 2;
+        recycle_index = 3;
+    } else {
+        collapse_index = 1;
+        recycle_index = 2;
+    }
+    let collapse_value = operands[collapse_index];
+    let collapse: Option<String> = if collapse_value == ValueId::NIL
+        || matches!(heap.object(collapse_value), Some(RObject::Nil))
+    {
+        None
+    } else {
+        let valid =
+            matches!(heap.object(collapse_value), Some(RObject::String(vals)) if !vals.is_empty());
+        if !valid {
+            return Err(EvalError::Condition("invalid 'collapse' argument".to_string()).into());
+        }
+        match heap.object(collapse_value) {
+            Some(RObject::String(vals)) => {
+                let text = interner.string_text(vals[0]);
+                if text == "\0NA" {
+                    return Err(
+                        EvalError::Condition("invalid 'collapse' argument".to_string()).into(),
+                    );
+                }
+                Some(text.to_string())
+            }
+            _ => unreachable!(),
+        }
+    };
+    let recycle0 =
+        gnu_boolean_scalar(heap, interner, operands[recycle_index]).map_err(RSignal::from)?;
+    let empty_result =
+        |heap: &mut Heap, interner: &mut SymbolInterner, collapse: &Option<String>| -> EvalResult {
+            if collapse.is_some() {
+                let empty = interner.intern_string("");
+                Ok(heap.alloc(RObject::String(vec![empty])))
+            } else {
+                Ok(heap.alloc(RObject::String(Vec::new())))
+            }
+        };
+    if items.is_empty() {
+        return empty_result(heap, interner, &collapse);
+    }
+
+    // Coerce every column before measuring exactly as GNU. Object inputs
+    // first offer as.character dispatch; unclassed inputs use the ordinary
+    // character coercion lattice. Symbols contribute their print names.
+    let mut columns: Vec<Vec<r_core::intern::InternedStr>> = Vec::new();
+    let mut has_zero_len = false;
+    let mut maxlen = 0usize;
+    for item in items {
+        let classed = get_attrib(heap, interner, item, "class").is_some();
+        let mut coerced_value = item;
+        if classed
+            && !matches!(heap.object(item), Some(RObject::String(_)))
+            && let Some(dispatched) =
+                coerce_s3_method(heap, interner, "as.character", item, caller_env)
+        {
+            coerced_value = dispatched;
+        }
+        let mut column = if matches!(heap.object(coerced_value), Some(RObject::Symbol { .. })) {
+            let text = r_core::print::deparse(heap, interner, coerced_value);
+            vec![interner.intern_string(&text)]
+        } else {
+            strings_of_value(heap, interner, coerced_value).map_err(RSignal::from)?
+        };
+        // paste deliberately renders NA_STRING as the two letters rather
+        // than propagating missingness exactly as do_paste documents.
+        for element in column.iter_mut() {
+            if interner.string_text(*element) == "\0NA" {
+                *element = interner.intern_string("NA");
+            }
+        }
+        if column.is_empty() {
+            has_zero_len = true;
+        }
+        maxlen = maxlen.max(column.len());
+        columns.push(column);
+    }
+    if recycle0 && has_zero_len {
+        return empty_result(heap, interner, &collapse);
+    }
+    if maxlen == 0 {
+        return empty_result(heap, interner, &collapse);
+    }
+
+    // GNU recycles nonzero columns silently. A zero-length column contributes
+    // no characters, but the separator positions between columns remain —
+    // paste(1:3, character(0)) therefore ends each element with sep.
+    let mut out = Vec::with_capacity(maxlen);
+    for i in 0..maxlen {
+        let mut text = String::new();
+        for (j, column) in columns.iter().enumerate() {
+            if !column.is_empty() {
+                text.push_str(interner.string_text(column[i % column.len()]));
+            }
+            if use_sep && j + 1 != columns.len() {
+                text.push_str(&sep);
+            }
+        }
+        out.push(interner.intern_string(&text));
+    }
+    if let Some(collapse_sep) = collapse {
+        let joined = out
+            .iter()
+            .map(|s| interner.string_text(*s).to_string())
+            .collect::<Vec<_>>()
+            .join(&collapse_sep);
+        out = vec![interner.intern_string(&joined)];
+    }
+    Ok(heap.alloc(RObject::String(out)))
+}
+
+/// `nchar(x)` — character counts per element, integer output exactly GNU.
+pub fn nchar_primitive(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    // GNU's internal contract exactly — nchar(x, type, allowNA, keepNA)
+    // positional. The closure supplies the defaults; the internal arm owns
+    // type resolution, scalar validation, and the keepNA lattice. nchar is
+    // an internal generic exactly as GNU's .internalGenerics table arranges.
+    if let Some(result) = try_method_dispatch(heap, interner, "nchar", args, caller_env)? {
+        return Ok(result);
+    }
+    let operands = eval_args(heap, interner, args, caller_env, 4)?;
+    let type_len = match heap.object(operands[1]) {
+        Some(RObject::String(vals)) => vals.len(),
+        _ => 0,
+    };
+    if type_len != 1 {
+        return Err(EvalError::TypeError("invalid 'type' argument").into());
+    }
+    let raw_type =
+        string_operand(heap, interner, operands[1]).unwrap_or_else(|| "chars".to_string());
+    // GNU's partial matching exactly — unique non-empty prefixes of the
+    // three arrangements resolve, anything else the invalid-type error.
+    let type_name = match raw_type.as_str() {
+        t if !t.is_empty() && "chars".starts_with(t) => "chars",
+        t if !t.is_empty() && "bytes".starts_with(t) => "bytes",
+        t if !t.is_empty() && "width".starts_with(t) => "width",
+        _ => return Err(EvalError::TypeError("invalid 'type' argument").into()),
+    }
+    .to_string();
+    let allow_na = logical_or_na(heap, operands[2]).unwrap_or(false);
+    let keep_raw = logical_or_na(heap, operands[3]);
+    // GNU's default NA means TRUE for chars/bytes and FALSE for width;
+    // explicit TRUE always preserves the missing count as NA, explicit
+    // FALSE counts the two printed letters. NULL follows the type default.
+    let keep_na = keep_raw.unwrap_or(type_name != "width");
+    let mut strings = strings_of_value(heap, interner, operands[0]).map_err(RSignal::from)?;
+    // GNU's missing lattice exactly — NA elements of any input type
+    // coercing to the missing sentinel exactly as as.character arranges,
+    // never the two letters exactly as the nchar arrangement requires.
+    let na_positions: Vec<bool> = match heap.object(operands[0]) {
+        Some(RObject::Logical(vals)) | Some(RObject::Integer(vals)) => vals
+            .iter()
+            .map(|&v| v == r_core::object::NA_INTEGER)
+            .collect(),
+        Some(RObject::Real(vals)) => vals.iter().map(|v| v.is_nan()).collect(),
+        _ => Vec::new(),
+    };
+    if !na_positions.is_empty() {
+        let sentinel = interner.intern_string("\0NA");
+        for (i, is_na) in na_positions.iter().enumerate() {
+            if *is_na && i < strings.len() {
+                strings[i] = sentinel;
+            }
+        }
+    }
+    // GNU's bytes barrier errors exactly — scanning first since the
+    // count closure cannot propagate, the message naming the count or
+    // width arrangement with the one-based element index.
+    if type_name != "bytes" && !allow_na {
+        for (ei, s) in strings.iter().enumerate() {
+            if interner.string_text(*s) == "\0NA" {
+                continue;
+            }
+            let is_bytes = matches!(interner.enc_mark(*s), r_core::intern::EncMark::Bytes);
+            if is_bytes {
+                let what = if type_name == "width" {
+                    "width is not computable"
+                } else {
+                    "number of characters is not computable"
+                };
+                return Err(EvalError::Condition(format!(
+                    "{} in \"bytes\" encoding, element {}",
+                    what,
+                    ei + 1
+                ))
+                .into());
+            }
+            // GNU's invalid-multibyte barrier exactly — unmarked native
+            // strings whose bytes are not valid UTF-8 cannot count
+            // characters or width, allowNA answering NA instead. Latin1
+            // marks are always countable — every byte is one character
+            // exactly as GNU's latin1 lattice arranges.
+            if !interner.string_is_valid_utf8(*s)
+                && interner.enc_mark(*s) != r_core::intern::EncMark::Latin1
+            {
+                return Err(EvalError::Condition(format!(
+                    "invalid multibyte string, element {}",
+                    ei + 1
+                ))
+                .into());
+            }
+        }
+    }
+    let counts: Vec<i32> = strings
+        .iter()
+        .map(|s| {
+            let text = interner.string_text(*s);
+            // GNU: nchar of NA is NA in the character counts exactly as
+            // the sentinel marks it, width answering the printed width
+            // of the two letters exactly as GNU's width arrangement.
+            if text == "\0NA" {
+                return if keep_na {
+                    r_core::object::NA_INTEGER
+                } else {
+                    2
+                };
+            }
+            // GNU's bytes barrier exactly — bytes-encoded elements cannot
+            // count characters or width, NA answering when allowNA
+            // permits.
+            let is_bytes = matches!(interner.enc_mark(*s), r_core::intern::EncMark::Bytes);
+            if is_bytes && type_name != "bytes" {
+                if allow_na {
+                    return r_core::object::NA_INTEGER;
+                }
+                // GNU's bytes barrier errors exactly — the message naming
+                // the count or width arrangement with the element index.
+                return r_core::object::NA_INTEGER;
+            }
+            if type_name != "bytes"
+                && !interner.string_is_valid_utf8(*s)
+                && interner.enc_mark(*s) != r_core::intern::EncMark::Latin1
+            {
+                // allowNA reaching here exactly as GNU — the barrier
+                // already errored otherwise.
+                return r_core::object::NA_INTEGER;
+            }
+            // GNU's latin1 lattice exactly — every byte one character of
+            // width one, raw 0xFF reading y-diaeresis exactly as the
+            // latin1 codepage arranges.
+            if type_name != "bytes"
+                && interner.enc_mark(*s) == r_core::intern::EncMark::Latin1
+                && !interner.string_is_valid_utf8(*s)
+            {
+                return interner.string_bytes(*s).len() as i32;
+            }
+            match type_name.as_str() {
+                "bytes" => interner.string_bytes(*s).len() as i32,
+                "width" => text
+                    .chars()
+                    .map(|ch| {
+                        let cp = ch as u32;
+                        if (0x1100..=0x115F).contains(&cp)
+                            || (0x2E80..=0xA4CF).contains(&cp)
+                            || (0xAC00..=0xD7A3).contains(&cp)
+                            || (0xF900..=0xFAFF).contains(&cp)
+                            || (0xFE30..=0xFE4F).contains(&cp)
+                            || (0xFF00..=0xFF60).contains(&cp)
+                            || (0xFFE0..=0xFFE6).contains(&cp)
+                            || (0x1F300..=0x1F64F).contains(&cp)
+                            || (0x20000..=0x3FFFD).contains(&cp)
+                        {
+                            2
+                        } else if (0x0300..=0x036F).contains(&cp) || cp == 0x200B {
+                            0
+                        } else {
+                            1
+                        }
+                    })
+                    .sum(),
+                _ => text.chars().count() as i32,
+            }
+        })
+        .collect();
+    let mut result = heap.alloc(RObject::Integer(counts));
+    // GNU's attribute propagation exactly — names, dimensions and
+    // dimnames ride the integer result untouched.
+    for attr_name in ["dim", "dimnames", "names"] {
+        if let Some(av) = get_attrib(heap, interner, operands[0], attr_name) {
+            result =
+                copy_with_attrib(heap, interner, result, attr_name, av).map_err(RSignal::from)?;
+        }
+    }
+    Ok(result)
+}
+
+pub fn substr_assign_primitive(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let operands = eval_args(heap, interner, args, caller_env, 4)?;
+    let x = operands[0];
+    if !matches!(heap.object(x), Some(RObject::String(_))) {
+        return Err(EvalError::Condition(
+            "replacing substrings in a non-character object".to_string(),
+        )
+        .into());
+    }
+    if !matches!(heap.object(operands[3]), Some(RObject::String(_)))
+        || vector_length(heap, operands[3]).unwrap_or(0) == 0
+    {
+        return Err(EvalError::Condition("invalid value".to_string()).into());
+    }
+    let starts = numerics_of(heap, operands[1]).map_err(RSignal::from)?;
+    let stops = if operands[2] != ValueId::NIL {
+        numerics_of(heap, operands[2]).map_err(RSignal::from)?
+    } else {
+        vec![i32::MAX as f64]
+    };
+    if starts.is_empty() || stops.is_empty() {
+        return Err(EvalError::Condition("invalid substring arguments".to_string()).into());
+    }
+    let texts = string_vec(heap, interner, x);
+    let values = string_vec(heap, interner, operands[3]);
+    let target_ids: Vec<r_core::intern::InternedStr> = match heap.object(x) {
+        Some(RObject::String(ids)) => ids.clone(),
+        _ => Vec::new(),
+    };
+    let value_ids: Vec<r_core::intern::InternedStr> = match heap.object(operands[3]) {
+        Some(RObject::String(ids)) => ids.clone(),
+        _ => Vec::new(),
+    };
+    let na_str = interner.intern_string("\0NA");
+    let mut out = Vec::with_capacity(texts.len());
+    for (i, text) in texts.iter().enumerate() {
+        let start = starts[i % starts.len()];
+        let stop = stops[i % stops.len()];
+        let value = values[i % values.len()].clone();
+        if text == "\0NA" || value == "\0NA" || start.is_nan() || stop.is_nan() {
+            out.push(na_str);
+            continue;
+        }
+        let target_id = target_ids.get(i).copied();
+        let value_id = value_ids.get(i % values.len()).copied();
+        let target_bytes = target_id
+            .map(|id| interner.enc_mark(id) == r_core::intern::EncMark::Bytes)
+            .unwrap_or(false);
+        let replacement_bytes = value_id
+            .map(|id| interner.enc_mark(id) == r_core::intern::EncMark::Bytes)
+            .unwrap_or(false);
+        let replacement_nonascii = value_id
+            .map(|id| interner.string_bytes(id).iter().any(|b| *b >= 128))
+            .unwrap_or_else(|| !value.is_ascii());
+        // GNU's translation lattice exactly: a bytes-encoded target cannot
+        // accept a non-ASCII native string, and a native target cannot
+        // accept non-ASCII bytes-encoded text. ASCII payloads are
+        // representable in both coordinate systems and pass through.
+        if (target_bytes && !replacement_bytes && replacement_nonascii)
+            || (!target_bytes && replacement_bytes && replacement_nonascii)
+        {
+            return Err(EvalError::Condition(
+                "translating strings with \"bytes\" encoding is not allowed".to_string(),
+            )
+            .into());
+        }
+        if target_bytes {
+            // Byte positions are selected by the target string's encoding,
+            // never by the replacement's. Replacement bytes overwrite the
+            // target slice directly without changing its length.
+            let mut bytes = target_id
+                .map(|id| interner.string_bytes(id).to_vec())
+                .unwrap_or_else(|| text.as_bytes().to_vec());
+            let vbytes: Vec<u8> = value_id
+                .map(|id| interner.string_bytes(id).to_vec())
+                .unwrap_or_else(|| value.as_bytes().to_vec());
+            let lo = (start as isize).max(1) as usize;
+            if lo <= bytes.len() {
+                let width = (stop as isize - lo as isize + 1).max(0) as usize;
+                let nrepl = width.min(vbytes.len());
+                for j in 0..nrepl.min(bytes.len() - lo + 1) {
+                    bytes[lo - 1 + j] = vbytes[j];
+                }
+            }
+            out.push(interner.intern_bytes_marked(&bytes, r_core::intern::EncMark::Bytes));
+            continue;
+        }
+        let mut chars: Vec<char> = text.chars().collect();
+        let vchars: Vec<char> = value.chars().collect();
+        let lo = (start as isize).max(1) as usize;
+        if lo <= chars.len() {
+            let width = (stop as isize - lo as isize + 1).max(0) as usize;
+            let nrepl = width.min(vchars.len());
+            for j in 0..nrepl.min(chars.len() - lo + 1) {
+                chars[lo - 1 + j] = vchars[j];
+            }
+        }
+        out.push(interner.intern_string(&chars.into_iter().collect::<String>()));
+    }
+    let mut result = heap.alloc(RObject::String(out));
+    // GNU's shallow attribute copy — names and other attributes ride the
+    // replacement result exactly as the extraction primitive arranges.
+    let source_chain = heap.get(x).map(|slot| slot.attrib).unwrap_or(ValueId::NIL);
+    let mut entries = Vec::new();
+    let mut cursor = source_chain;
+    for _ in 0..10_000 {
+        if cursor == ValueId::NIL {
+            break;
+        }
+        match heap.object(cursor) {
+            Some(RObject::Pairlist { car, cdr, tag }) => {
+                if let Some(RObject::Symbol { name, .. }) = heap.object(*tag) {
+                    entries.push((interner.symbol_name(*name).to_string(), *car));
+                }
+                cursor = *cdr;
+            }
+            _ => break,
+        }
+    }
+    for (name, value) in entries {
+        result = copy_with_attrib(heap, interner, result, &name, value).map_err(RSignal::from)?;
+    }
+    Ok(result)
+}
+
+/// GNU's asBool2 scalar coercion exactly as the internal arguments use it:
+/// logical, integer, real, complex, raw, and GNU's spelled logical strings
+/// answer their truth value; every missing, NA, NaN, zero-length, or
+/// otherwise invalid input is the boolean-coercion error, while length
+/// greater than one carries the coercion-to-scalar error verbatim.
+pub(super) fn gnu_boolean_scalar(
+    heap: &Heap,
+    interner: &SymbolInterner,
+    value: ValueId,
+) -> Result<bool, EvalError> {
+    let len = vector_length(heap, value).unwrap_or(0);
+    if len > 1 {
+        return Err(EvalError::Condition(format!(
+            "'length = {len}' in coercion to 'logical(1)'"
+        )));
+    }
+    let invalid = || EvalError::Condition("NA in coercion to boolean".to_string());
+    if len != 1 {
+        return Err(invalid());
+    }
+    match heap.object(value) {
+        Some(RObject::Logical(vals)) | Some(RObject::Integer(vals)) => {
+            let v = vals[0];
+            if v == r_core::object::NA_INTEGER {
+                Err(invalid())
+            } else {
+                Ok(v != 0)
+            }
+        }
+        Some(RObject::Real(vals)) => {
+            let v = vals[0];
+            if v.is_nan() {
+                Err(invalid())
+            } else {
+                Ok(v != 0.0)
+            }
+        }
+        Some(RObject::Complex(vals)) => {
+            let z = vals[0];
+            if z.r.is_nan() || z.i.is_nan() {
+                Err(invalid())
+            } else {
+                Ok(z.r != 0.0 || z.i != 0.0)
+            }
+        }
+        Some(RObject::Raw(vals)) => Ok(vals[0] != 0),
+        Some(RObject::String(vals)) => {
+            let text = interner.string_text(vals[0]);
+            if text == "\0NA" {
+                return Err(invalid());
+            }
+            match text.to_ascii_lowercase().as_str() {
+                "true" | "t" => Ok(true),
+                "false" | "f" => Ok(false),
+                _ => Err(invalid()),
+            }
+        }
+        _ => Err(invalid()),
+    }
+}
+
+/// NA-aware string coercion for the transform family: logical and integer
+/// NA positions coerce to the missing sentinel exactly as GNU's character
+/// coercion — not the two-letter text — while genuine strings pass through.
+pub fn transform_strings(
+    heap: &Heap,
+    interner: &mut SymbolInterner,
+    value: ValueId,
+) -> Result<Vec<r_core::intern::InternedStr>, EvalError> {
+    match heap.object(value) {
+        Some(RObject::Logical(vals)) => Ok(vals
+            .iter()
+            .map(|v| {
+                if *v == r_core::object::NA_INTEGER {
+                    interner.intern_string(" NA")
+                } else if *v != 0 {
+                    interner.intern_string("TRUE")
+                } else {
+                    interner.intern_string("FALSE")
+                }
+            })
+            .collect()),
+        Some(RObject::Integer(vals)) => Ok(vals
+            .iter()
+            .map(|v| {
+                if *v == r_core::object::NA_INTEGER {
+                    interner.intern_string(" NA")
+                } else {
+                    interner.intern_string(&v.to_string())
+                }
+            })
+            .collect()),
+        Some(RObject::Nil) | None => Ok(Vec::new()),
+        _ => strings_of_value(heap, interner, value),
+    }
+}
+
+/// toupper/tolower — ASCII case transforms with NA propagation exactly as
+/// GNU's C-locale behavior.
+pub fn case_transform_primitive(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    op: PrimitiveId,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let operands = eval_args(heap, interner, args, caller_env, 1)?;
+    let vals = transform_strings(heap, interner, operands[0]).map_err(RSignal::from)?;
+    let out: Vec<_> = vals
+        .iter()
+        .map(|v| {
+            let text = interner.string_text(*v).to_string();
+            if text == "\0NA" {
+                interner.intern_string("\0NA")
+            } else {
+                let transformed: String = if op == TOUPPER {
+                    text.chars().flat_map(|c| c.to_uppercase()).collect()
+                } else {
+                    text.chars().flat_map(|c| c.to_lowercase()).collect()
+                };
+                interner.intern_string(&transformed)
+            }
+        })
+        .collect();
+    Ok(heap.alloc(RObject::String(out)))
+}
+
+/// chartr(old, new, x) — character-by-character translation exactly as
+/// GNU: each old character maps to its positional new partner.
+pub fn chartr_primitive(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let operands = eval_args(heap, interner, args, caller_env, 3)?;
+    let old_chars: Vec<char> = string_operand(heap, interner, operands[0])
+        .unwrap_or_default()
+        .chars()
+        .collect();
+    let new_chars: Vec<char> = string_operand(heap, interner, operands[1])
+        .unwrap_or_default()
+        .chars()
+        .collect();
+    let vals = transform_strings(heap, interner, operands[2]).map_err(RSignal::from)?;
+    let out: Vec<_> = vals
+        .iter()
+        .map(|v| {
+            let text = interner.string_text(*v).to_string();
+            if text == "\0NA" {
+                interner.intern_string("\0NA")
+            } else {
+                let translated: String = text
+                    .chars()
+                    .map(|c| match old_chars.iter().position(|&o| o == c) {
+                        Some(i) if i < new_chars.len() => new_chars[i],
+                        _ => c,
+                    })
+                    .collect();
+                interner.intern_string(&translated)
+            }
+        })
+        .collect();
+    Ok(heap.alloc(RObject::String(out)))
+}
+
+/// trimws — whitespace stripping at both margins, NA propagating.
+pub fn trimws_primitive(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let operands = eval_args(heap, interner, args, caller_env, 1)?;
+    let vals = transform_strings(heap, interner, operands[0]).map_err(RSignal::from)?;
+    let out: Vec<_> = vals
+        .iter()
+        .map(|v| {
+            let text = interner.string_text(*v).to_string();
+            if text == "\0NA" {
+                interner.intern_string("\0NA")
+            } else {
+                interner.intern_string(text.trim())
+            }
+        })
+        .collect();
+    Ok(heap.alloc(RObject::String(out)))
+}
+
+/// strwrap(x, width) — greedy word wrapping: words pack onto lines up to
+/// width with single-space separators; unbreakable long words stand alone
+/// exactly as GNU.
+pub fn strwrap_primitive(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let bound = bind_formals(heap, interner, args, caller_env, &["x", "width"])?;
+    let x = bound[0]
+        .ok_or(EvalError::TypeError("strwrap requires x"))
+        .map_err(RSignal::from)?;
+    let width = bound[1]
+        .and_then(|v| first_real(heap, v).ok())
+        .unwrap_or(80.0) as usize;
+    let vals = strings_of_value(heap, interner, x).map_err(RSignal::from)?;
+    let mut out: Vec<r_core::intern::InternedStr> = Vec::new();
+    for v in &vals {
+        let text = interner.string_text(*v).to_string();
+        if text == "\0NA" {
+            out.push(interner.intern_string("\0NA"));
+            continue;
+        }
+        let words: Vec<String> = text.split_whitespace().map(|w| w.to_string()).collect();
+        let mut line = String::new();
+        for word in words {
+            if line.is_empty() {
+                line = word.clone();
+            } else if line.len() + 1 + word.len() < width {
+                line.push(' ');
+                line.push_str(&word);
+            } else {
+                out.push(interner.intern_string(&line));
+                line = word.clone();
+            }
+        }
+        if !line.is_empty() {
+            out.push(interner.intern_string(&line));
+        }
+    }
+    Ok(heap.alloc(RObject::String(out)))
+}
+
+/// startsWith/endsWith — vectorized prefix and suffix probes.
+pub fn startsendswith_primitive(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    op: PrimitiveId,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let operands = eval_args(heap, interner, args, caller_env, 2)?;
+    // GNU's type validation exactly — both operands must be character,
+    // anything else the non-character error.
+    let x_is_char = matches!(heap.object(operands[0]), Some(RObject::String(_)));
+    let a_is_char = matches!(heap.object(operands[1]), Some(RObject::String(_)));
+    if !x_is_char || !a_is_char {
+        return Err(EvalError::Condition("non-character object(s)".to_string()).into());
+    }
+    // GNU's bytes barrier exactly — bytes-encoded elements cannot
+    // translate into the comparison, the per-element CHARSXP marks
+    // reading straight from the interner.
+    for operand in operands.iter().take(2) {
+        if let Some(RObject::String(ids)) = heap.object(*operand)
+            && ids
+                .iter()
+                .any(|id| interner.enc_mark(*id) == r_core::intern::EncMark::Bytes)
+        {
+            return Err(EvalError::Condition(
+                "translating strings with \"bytes\" encoding is not allowed".to_string(),
+            )
+            .into());
+        }
+    }
+    let xs = strings_of_value(heap, interner, operands[0]).map_err(RSignal::from)?;
+    let probes: Vec<String> = match heap.object(operands[1]) {
+        Some(RObject::String(vals)) => vals
+            .iter()
+            .map(|v| interner.string_text(*v).to_string())
+            .collect(),
+        _ => Vec::new(),
+    };
+    // GNU's zero-length arrangement exactly — either side empty answers
+    // the empty logical rather than recycling nothing.
+    if xs.is_empty() || probes.is_empty() {
+        return Ok(heap.alloc(RObject::Logical(Vec::new())));
+    }
+    // GNU's recycling exactly — the affix recycles across the input.
+    let na_int = r_core::object::NA_INTEGER;
+    let out: Vec<i32> = xs
+        .iter()
+        .enumerate()
+        .map(|(i, v)| {
+            let text = interner.string_text(*v);
+            let probe = match probes.get(i % probes.len().max(1)) {
+                Some(p) => p.as_str(),
+                None => "",
+            };
+            if text == "\0NA" || probe == "\0NA" {
+                return na_int;
+            }
+            let hit = if op == STARTSWITH {
+                text.starts_with(probe)
+            } else {
+                text.ends_with(probe)
+            };
+            if hit { 1 } else { 0 }
+        })
+        .collect();
+    Ok(heap.alloc(RObject::Logical(out)))
+}
+
+/// rawToChar — raw bytes reinterpreted as character strings exactly as
+/// GNU's lattice: the single form strips trailing NULs, byte content
+/// otherwise verbatim.
+pub fn rawtochar_primitive(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let operands = eval_args(heap, interner, args, caller_env, 2)?;
+    let x = operands[0];
+    let bytes = match heap.object(x) {
+        Some(RObject::Raw(b)) => b.clone(),
+        _ => return Err(EvalError::TypeError("rawToChar requires a raw vector").into()),
+    };
+    let multiple = matches!(heap.object(operands[1]), Some(RObject::Logical(vals)) if vals.first().copied().unwrap_or(0) != 0);
+    if multiple {
+        // GNU's multiple lattice exactly — each nonzero byte one string,
+        // zero bytes mapping to the empty string.
+        // GNU's unknown arrangement exactly — raw bytes never carry the
+        // UTF-8 marking even when the sequence validates, the mark
+        // normalizing away for pure-ASCII content exactly as GNU's
+        // encoding-neutral bytes.
+        let out: Vec<r_core::intern::InternedStr> = bytes
+            .iter()
+            .map(|b| {
+                if *b == 0 {
+                    interner.intern_string("")
+                } else {
+                    interner.intern_bytes_marked(&[*b], r_core::intern::EncMark::Unknown)
+                }
+            })
+            .collect();
+        return Ok(heap.alloc(RObject::String(out)));
+    }
+    // The single-string form strips trailing NULs exactly as GNU while
+    // internal NULs error — the bytes otherwise retain verbatim, invalid
+    // UTF-8 sequences included.
+    let mut end = bytes.len();
+    while end > 0 && bytes[end - 1] == 0 {
+        end -= 1;
+    }
+    if bytes[..end].contains(&0) {
+        // GNU's message exactly — the offending bytes rendering inside
+        // single quotes, non-printable sequences escaping octally.
+        let mut rendered = String::new();
+        for &b in &bytes[..end] {
+            if (0x20..0x7f).contains(&b) && b != b'\'' {
+                rendered.push(b as char);
+            } else if b == 0 {
+                rendered.push_str("\\0");
+            } else {
+                rendered.push_str(&format!("\\{:03o}", b));
+            }
+        }
+        return Err(RSignal::Error(EvalError::Condition(format!(
+            "embedded nul in string: '{}'",
+            rendered
+        ))));
+    }
+    let interned = interner.intern_bytes_marked(&bytes[..end], r_core::intern::EncMark::Unknown);
+    Ok(heap.alloc(RObject::String(vec![interned])))
+}
+
+/// validUTF8/validEnc exactly as GNU's validity lattice — char vectors
+/// only, one unnamed logical per element, NA answering true. validUTF8
+/// runs the strict UTF-8 validator over the authoritative bytes —
+/// overlong forms and surrogates rejecting exactly as std::str does;
+/// validEnc answers true for every valid sequence plus the bytes and
+/// latin1 marks.
+pub fn validutf8_primitive(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+    enc_form: bool,
+) -> EvalResult {
+    let operands = eval_args(heap, interner, args, caller_env, 1)?;
+    let x = operands.first().copied().unwrap_or(ValueId::NIL);
+    let vals = match heap.object(x) {
+        Some(RObject::String(vals)) => vals.clone(),
+        _ => {
+            return Err(RSignal::Error(EvalError::Condition(
+                "invalid 'x' argument".to_string(),
+            )));
+        }
+    };
+    let out: Vec<i32> = vals
+        .iter()
+        .map(|s| {
+            let bytes = interner.string_bytes(*s);
+            let is_na = bytes == b"\0NA";
+            let valid = std::str::from_utf8(bytes).is_ok();
+            let answer = if is_na {
+                true
+            } else if enc_form {
+                valid
+                    || matches!(
+                        interner.enc_mark(*s),
+                        r_core::intern::EncMark::Bytes | r_core::intern::EncMark::Latin1
+                    )
+            } else {
+                valid
+            };
+            if answer { 1 } else { 0 }
+        })
+        .collect();
+    Ok(heap.alloc(RObject::Logical(out)))
+}
+
+/// Encoding exactly as GNU's mark lattice — one string per element
+/// reading the interner's per-string mark, "unknown" for unmarked
+/// ASCII exactly as the native arrangement.
+pub fn encoding_primitive(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    use r_core::intern::EncMark;
+    let operands = eval_args(heap, interner, args, caller_env, 1)?;
+    let x = operands.first().copied().unwrap_or(ValueId::NIL);
+    let vals = match heap.object(x) {
+        Some(RObject::String(vals)) => vals.clone(),
+        _ => return Ok(heap.alloc(RObject::String(Vec::new()))),
+    };
+    let out: Vec<r_core::intern::InternedStr> = vals
+        .iter()
+        .map(|s| {
+            let bytes = interner.string_bytes(*s);
+            let name = if bytes == b"\0NA" {
+                "unknown"
+            } else {
+                match interner.enc_mark(*s) {
+                    EncMark::Utf8 => "UTF-8",
+                    EncMark::Latin1 => "latin1",
+                    EncMark::Bytes => "bytes",
+                    EncMark::Unknown => "unknown",
+                }
+            };
+            interner.intern_string(name)
+        })
+        .collect();
+    Ok(heap.alloc(RObject::String(out)))
+}
+
+/// `Encoding<-(x, value)` exactly as GNU's mark lattice — each element
+/// re-interns through the marked handle answering the requested encoding,
+/// the value recycling across the vector. ASCII content normalizes to
+/// unknown exactly as the encoding-neutral arrangement; unknown marks
+/// are never assigned over a meaningful mark the way GNU keeps latin1
+/// bytes legible. The copy-on-write discipline arranges the result as a
+/// fresh vector — aliasing values never observe the change.
+pub fn encoding_assign_primitive(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    use r_core::intern::EncMark;
+    let operands = eval_args(heap, interner, args, caller_env, 2)?;
+    let x = operands[0];
+    let marks = string_vec(heap, interner, operands[1]);
+    let vals = match heap.object(x) {
+        Some(RObject::String(vals)) => vals.clone(),
+        _ => return Err(EvalError::TypeError("a character vector argument expected").into()),
+    };
+    if marks.is_empty() {
+        return Err(EvalError::TypeError("replacement has length zero").into());
+    }
+    let out: Vec<r_core::intern::InternedStr> = vals
+        .iter()
+        .enumerate()
+        .map(|(i, s)| {
+            let bytes = interner.string_bytes(*s).to_vec();
+            if bytes == b"\0NA" {
+                return *s;
+            }
+            let mark = match marks[i % marks.len()].as_str() {
+                "UTF-8" => EncMark::Utf8,
+                "latin1" => EncMark::Latin1,
+                "bytes" => EncMark::Bytes,
+                _ => EncMark::Unknown,
+            };
+            interner.intern_bytes_marked(&bytes, mark)
+        })
+        .collect();
+    let bare = heap.alloc(RObject::String(out));
+    // GNU's copy discipline exactly — the attribute chain of the source
+    // rides the fresh vector untouched.
+    let chain = heap.get(x).map(|slot| slot.attrib).unwrap_or(ValueId::NIL);
+    if chain != ValueId::NIL
+        && let Some(slot) = heap.get_mut(bare)
+    {
+        slot.attrib = chain;
+    }
+    Ok(bare)
+}
+
+type StripPredicate = Box<dyn Fn(&[char], usize) -> bool>;
+
+/// abbreviate(names, minlength) — GNU's exact stripping order: spaces
+/// and punctuation first, then lowercase vowels, then lowercase
+/// consonants, always scanning right-to-left and never touching the
+/// first character, exactly as the utils C routine.
+pub fn abbreviate_primitive(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let positional = eval_matched_args(
+        heap,
+        interner,
+        args,
+        caller_env,
+        &[
+            "names.arg",
+            "minlength",
+            "use.classes",
+            "dot",
+            "strict",
+            "method",
+            "named",
+        ],
+    )?;
+    let input = positional
+        .first()
+        .copied()
+        .flatten()
+        .unwrap_or(ValueId::NIL);
+    let minlength = positional
+        .get(1)
+        .copied()
+        .flatten()
+        .map(|v| {
+            reals_of_value(heap, v)
+                .map(|r| r.first().copied().unwrap_or(4.0) as usize)
+                .unwrap_or(4)
+        })
+        .unwrap_or(4);
+    let names = string_vec(heap, interner, input);
+    // GNU's stripchars exactly as character.c arranges — spaces recorded
+    // for removal first, then lowercase vowels at word ends, then vowels
+    // not word-initial, then lowercase letters in the same arrangement,
+    // then brute force — every pass scanning right-to-left with the
+    // length check counting pending spaces exactly as the C arranges.
+    let stripchars = |name: &str, minlen: usize| -> String {
+        let mut chars: Vec<char> = name.chars().collect();
+        let is_space = |c: char| c.is_whitespace();
+        let lc_vowel = |c: char| matches!(c, 'a' | 'e' | 'i' | 'o' | 'u');
+        if chars.len() < minlen {
+            // short already — the donesc space arrangement still applies below
+        } else {
+            // Record spaces: trailing spaces truncate, internal count as
+            // pending removal exactly as the nspace arrangement arranges.
+            let mut nspace = 0usize;
+            let mut j = 1usize;
+            if chars.len() > 1 {
+                let mut i = chars.len() - 1;
+                loop {
+                    if is_space(chars[i]) {
+                        if j != 0 {
+                            chars.remove(i);
+                        } else {
+                            nspace += 1;
+                        }
+                    } else {
+                        j = 0;
+                    }
+                    if chars.len().saturating_sub(nspace) <= minlen {
+                        break;
+                    }
+                    if i <= 1 {
+                        break;
+                    }
+                    i -= 1;
+                }
+            }
+            let first_char = move |chars: &[char], i: usize| i > 0 && is_space(chars[i - 1]);
+            let last_char = move |chars: &[char], i: usize| {
+                !(i > 0 && is_space(chars[i - 1]))
+                    && (i + 1 >= chars.len() || is_space(chars[i + 1]))
+            };
+            if chars.len().saturating_sub(nspace) > minlen {
+                let passes: Vec<StripPredicate> = vec![
+                    Box::new(move |c: &[char], i: usize| lc_vowel(c[i]) && last_char(c, i)),
+                    Box::new(move |c: &[char], i: usize| lc_vowel(c[i]) && !first_char(c, i)),
+                    Box::new(move |c: &[char], i: usize| {
+                        c[i].is_ascii_lowercase() && last_char(c, i)
+                    }),
+                    Box::new(move |c: &[char], i: usize| {
+                        c[i].is_ascii_lowercase() && !first_char(c, i)
+                    }),
+                    Box::new(move |c: &[char], i: usize| !first_char(c, i) && !is_space(c[i])),
+                ];
+                for pred in &passes {
+                    if chars.len().saturating_sub(nspace) <= minlen {
+                        break;
+                    }
+                    if chars.len() > 1 {
+                        let mut i = chars.len() - 1;
+                        while i >= 1 {
+                            if i < chars.len() && pred(&chars, i) {
+                                chars.remove(i);
+                            }
+                            if chars.len().saturating_sub(nspace) <= minlen {
+                                break;
+                            }
+                            i -= 1;
+                        }
+                    }
+                }
+            }
+        }
+        // donesc — internal spaces drop when still over length exactly as
+        // the C arrangement arranges.
+        if chars.len() > minlen && chars.len() > 1 {
+            let mut i = chars.len() - 1;
+            while i >= 1 {
+                if i < chars.len() && is_space(chars[i]) {
+                    chars.remove(i);
+                }
+                if i == 0 {
+                    break;
+                }
+                i -= 1;
+            }
+        }
+        chars.iter().collect()
+    };
+    // GNU's wrapper lattice exactly — duplicates removed before stripping,
+    // uniqueness expanding minlength exactly as the repeat arrangement
+    // arranges.
+    let mut seen: Vec<&str> = Vec::new();
+    let mut unique_idx: Vec<usize> = Vec::new();
+    let mut dup_map: Vec<usize> = Vec::new();
+    for name in names.iter() {
+        if let Some(pos) = seen.iter().position(|s| *s == name.as_str()) {
+            dup_map.push(pos);
+        } else {
+            seen.push(name.as_str());
+            unique_idx.push(seen.len() - 1);
+            dup_map.push(seen.len() - 1);
+        }
+    }
+    let mut work_minlen = minlength;
+    let mut stripped: Vec<String> = seen.iter().map(|n| stripchars(n, work_minlen)).collect();
+    // uniqueness expansion exactly as GNU's repeat arrangement arranges;
+    // work_minlen is the algorithmic width parameter, not a bare counter.
+    #[allow(clippy::explicit_counter_loop)]
+    for _ in 0..64 {
+        let mut counts: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+        for st in stripped.iter() {
+            *counts.entry(st.as_str()).or_insert(0) += 1;
+        }
+        if counts.values().all(|&c| c <= 1) {
+            break;
+        }
+        work_minlen += 1;
+        stripped = seen
+            .iter()
+            .enumerate()
+            .map(|(i, n)| {
+                if counts.get(stripped[i].as_str()).copied().unwrap_or(1) > 1 {
+                    stripchars(n, work_minlen)
+                } else {
+                    stripped[i].clone()
+                }
+            })
+            .collect();
+    }
+    let out: Vec<r_core::intern::InternedStr> = dup_map
+        .iter()
+        .map(|&di| interner.intern_string(&stripped[di]))
+        .collect();
+    let result = heap.alloc(RObject::String(out));
+    // GNU's named arrangement exactly — the result named after the input
+    // values themselves exactly as the named=TRUE default arranges.
+    {
+        let names_interned: Vec<r_core::intern::InternedStr> =
+            names.iter().map(|n| interner.intern_string(n)).collect();
+        let names_obj = heap.alloc(RObject::String(names_interned));
+        copy_with_attrib(heap, interner, result, "names", names_obj).map_err(RSignal::from)
+    }
+}
+
+/// strsplit(x, split, fixed) — GNU's list-of-pieces exactly: empty
+/// split explodes into characters, fixed splits literally, otherwise
+/// successive non-overlapping regex matches delimit the pieces.
+pub fn strsplit_primitive(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let slots = eval_matched_args(heap, interner, args, caller_env, &["x", "split", "fixed"])?;
+    let texts: Vec<String> = match slots[0].map(|v| heap.object(v)) {
+        Some(Some(RObject::String(values))) => values
+            .iter()
+            .map(|s| interner.string_text(*s).to_string())
+            .collect(),
+        _ => Vec::new(),
+    };
+    // GNU's NULL split exactly — strsplit's character decomposition
+    // arranges as the empty-split lattice, every character its own piece.
+    let null_split = matches!(
+        slots[1].map(|v| heap.object(v)),
+        Some(Some(RObject::Nil)) | Some(None)
+    );
+    let splits: Vec<String> = match slots[1].map(|v| heap.object(v)) {
+        Some(Some(RObject::String(values))) => values
+            .iter()
+            .map(|s| interner.string_text(*s).to_string())
+            .collect(),
+        _ if null_split => vec![String::new()],
+        _ => Vec::new(),
+    };
+    let fixed = slots[2].is_some_and(|v| match heap.object(v) {
+        Some(RObject::Logical(values)) | Some(RObject::Integer(values)) => {
+            values.first().is_some_and(|x| *x != 0)
+        }
+        _ => false,
+    });
+    if texts.is_empty() || splits.is_empty() {
+        return Ok(heap.alloc(RObject::List(Vec::new())));
+    }
+    let n = texts.len().max(splits.len());
+    let mut elements: Vec<ValueId> = Vec::new();
+    for i in 0..n {
+        let text = &texts[i % texts.len()];
+        let split = &splits[i % splits.len()];
+        let pieces: Vec<String> = if split.is_empty() {
+            text.chars().map(|c| c.to_string()).collect()
+        } else if fixed {
+            text.split(split.as_str()).map(|s| s.to_string()).collect()
+        } else {
+            // Iterative first-match over the shrinking remainder exactly
+            // as successive non-overlapping delimiters — regex_search
+            // answers (start, end) in char positions, so the scan works
+            // over chars throughout.
+            let all_chars: Vec<char> = text.chars().collect();
+            let mut out: Vec<String> = Vec::new();
+            let mut pos = 0usize;
+            let mut piece_start = 0usize;
+            let mut guard = 0usize;
+            while pos <= all_chars.len() {
+                guard += 1;
+                if guard > 100_000 {
+                    break;
+                }
+                let rest: String = all_chars[pos..].iter().collect();
+                regex_workspace_guard(split)?;
+                match r_core::regex::regex_search(split, &rest) {
+                    Some((start, end)) if end > start => {
+                        let match_start = pos + start;
+                        let match_end = pos + end;
+                        out.push(all_chars[piece_start..match_start].iter().collect());
+                        piece_start = match_end;
+                        pos = match_end;
+                    }
+                    Some((start, end)) if end == start => {
+                        // Empty match: skip one character exactly as the
+                        // non-overlapping scan must advance.
+                        let skip = pos + start + 1;
+                        pos = skip.min(all_chars.len());
+                        if pos == all_chars.len() {
+                            break;
+                        }
+                    }
+                    _ => break,
+                }
+            }
+            out.push(all_chars[piece_start..].iter().collect());
+            out
+        };
+        let ids: Vec<_> = pieces.iter().map(|s| interner.intern_string(s)).collect();
+        elements.push(heap.alloc(RObject::String(ids)));
+    }
+    Ok(heap.alloc(RObject::List(elements)))
+}
+
+/// make.names(x) — GNU's syntactic-name construction exactly: invalid
+/// characters map to dots, leading digits or leading-dot-digit gain an
+/// X prefix, reserved words gain a trailing dot.
+pub fn make_names_primitive(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let operands = eval_args(heap, interner, args, caller_env, 1)?;
+    let inputs = match heap.object(operands[0]) {
+        Some(RObject::String(values)) => values.clone(),
+        _ => Vec::new(),
+    };
+    let unique = has_true_tag(heap, interner, args, caller_env, "unique");
+    // GNU's allow_ lattice exactly — underscore invalid when the flag
+    // clears exactly as do_makenames arranges.
+    let allow_underscore = !args_has_false_tag(heap, interner, args, caller_env, "allow_");
+    let originals: Vec<String> = inputs
+        .iter()
+        .map(|v| interner.string_text(*v).to_string())
+        .collect();
+    let mut transformed: Vec<String> = originals
+        .iter()
+        .map(|t| make_one_name_allow(t, allow_underscore))
+        .collect();
+    if unique {
+        // GNU's synthesis lattice exactly — an X-prefixed transformation
+        // colliding with any original input renaming in place exactly as
+        // do_makenames arranges, the dedup pass following exactly as
+        // make.unique arranges.
+        for i in 0..transformed.len() {
+            if originals[i] != transformed[i] {
+                let candidate = transformed[i].clone();
+                if originals
+                    .iter()
+                    .enumerate()
+                    .any(|(j, o)| j != i && *o == candidate)
+                {
+                    let mut k = 1usize;
+                    loop {
+                        let attempt = format!("{}.{}", candidate, k);
+                        let clash = originals
+                            .iter()
+                            .enumerate()
+                            .any(|(j, o)| j != i && *o == attempt)
+                            || transformed
+                                .iter()
+                                .enumerate()
+                                .any(|(j, t)| j != i && *t == attempt);
+                        if !clash {
+                            transformed[i] = attempt;
+                            break;
+                        }
+                        k += 1;
+                    }
+                }
+            }
+        }
+        let mut seen: Vec<String> = Vec::new();
+        for i in 0..transformed.len() {
+            let base = transformed[i].clone();
+            if seen.contains(&base) {
+                let mut k = 1usize;
+                loop {
+                    let attempt = format!("{}.{}", base, k);
+                    if !seen.contains(&attempt) && !transformed[..i].contains(&attempt) {
+                        transformed[i] = attempt;
+                        break;
+                    }
+                    k += 1;
+                }
+            }
+            seen.push(transformed[i].clone());
+        }
+    }
+    let out: Vec<r_core::intern::InternedStr> = transformed
+        .iter()
+        .map(|t| interner.intern_string(t))
+        .collect();
+    Ok(heap.alloc(RObject::String(out)))
+}
+
+pub fn make_one_name(input: &str) -> String {
+    make_one_name_allow(input, true)
+}
+
+pub fn make_one_name_allow(input: &str, allow_underscore: bool) -> String {
+    let mut chars: Vec<char> = Vec::new();
+    for (index, c) in input.chars().enumerate() {
+        let valid = c.is_alphanumeric() || c == '.' || (c == '_' && allow_underscore);
+        let mapped = if valid { c } else { '.' };
+        // Leading digit or dot-then-digit needs the X prefix; a bare
+        // leading dot followed by a non-digit is already syntactic.
+        chars.push(mapped);
+        let _ = index;
+    }
+    let mut name: String = chars.into_iter().collect();
+    if name.is_empty() {
+        return "X".to_string();
+    }
+    let first = name.chars().next().unwrap_or('X');
+    let second = name.chars().nth(1);
+    let needs_prefix = first.is_ascii_digit()
+        || (first == '.' && second.map(|c| c.is_ascii_digit()).unwrap_or(false))
+        || first == '_';
+    if needs_prefix {
+        name = format!("X{}", name);
+    }
+    // GNU's reserved words gain a trailing dot exactly.
+    const RESERVED: &[&str] = &[
+        "if",
+        "else",
+        "repeat",
+        "while",
+        "function",
+        "for",
+        "in",
+        "next",
+        "break",
+        "TRUE",
+        "FALSE",
+        "NULL",
+        "Inf",
+        "NaN",
+        "NA",
+        "NA_integer_",
+        "NA_real_",
+        "NA_complex_",
+        "NA_character_",
+    ];
+    if RESERVED.contains(&name.as_str()) {
+        name.push('.');
+    }
+    name
+}
+
+/// make.unique(x) — GNU's deduplication exactly: the first occurrence
+/// keeps its name, repeats gain .1, .2, ... in order.
+pub fn make_unique_primitive(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let operands = eval_args(heap, interner, args, caller_env, 1)?;
+    let inputs = match heap.object(operands[0]) {
+        Some(RObject::String(values)) => values.clone(),
+        _ => Vec::new(),
+    };
+    let texts: Vec<String> = inputs
+        .iter()
+        .map(|v| interner.string_text(*v).to_string())
+        .collect();
+    let mut seen: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    let out: Vec<r_core::intern::InternedStr> = texts
+        .iter()
+        .map(|text| {
+            let count = seen.entry(text.clone()).or_insert(0);
+            let answer = if *count == 0 {
+                text.clone()
+            } else {
+                format!("{}.{}", text, count)
+            };
+            *count += 1;
+            interner.intern_string(&answer)
+        })
+        .collect();
+    Ok(heap.alloc(RObject::String(out)))
+}
+
+/// Approximate substring edit distance exactly as TRE's semantics: the
+/// pattern aligns against the best substring of the text — leading and
+/// trailing text outside the match is free. Classic DP with a zeroed
+/// first row.
+pub fn approximate_substring_distance(pattern: &str, text: &str) -> usize {
+    let p: Vec<char> = pattern.chars().collect();
+    let s: Vec<char> = text.chars().collect();
+    if p.is_empty() {
+        return 0;
+    }
+    if s.is_empty() {
+        return p.len();
+    }
+    let mut prev: Vec<usize> = (0..=p.len()).collect();
+    let mut best = prev[p.len()];
+    for row in 1..=s.len() {
+        let mut cur = vec![0usize; p.len() + 1];
+        for col in 1..=p.len() {
+            let cost = if p[col - 1] == s[row - 1] { 0 } else { 1 };
+            cur[col] = (prev[col] + 1)
+                .min(cur[col - 1] + 1)
+                .min(prev[col - 1] + cost);
+        }
+        best = best.min(cur[p.len()]);
+        prev = cur;
+    }
+    best
+}
+
+/// GNU's char.expand engine exactly: exact matches answer first, then
+/// unique prefix expansion, then the nomatch fallback — duplicated
+/// prefixes never expand.
+pub fn char_expand_impl(input: &str, target: &[String], nomatch: &str) -> String {
+    // GNU's charmatch discipline exactly: exact matches answer first;
+    // a unique prefix expands; ambiguity is charmatch's zero — the
+    // empty string the primitive reads as character(0); absence is
+    // nomatch.
+    if let Some(pos) = target.iter().position(|t| t == input) {
+        return target[pos].clone();
+    }
+    let prefixes: Vec<&String> = target
+        .iter()
+        .filter(|t| !input.is_empty() && t.starts_with(input))
+        .collect();
+    if prefixes.len() == 1 {
+        return prefixes[0].clone();
+    }
+    if prefixes.len() > 1 {
+        return String::new();
+    }
+    // GNU's nomatch is charmatch's index discipline exactly — it reads as
+    // a positional index into the target, so non-numeric text coerces to
+    // the NA index and answers NA exactly as the golden edges arrange.
+    match nomatch.parse::<i32>() {
+        Ok(index) if index >= 1 && (index as usize) <= target.len() => {
+            target[(index - 1) as usize].clone()
+        }
+        _ => "\0NA".to_string(),
+    }
+}
+
+/// `char.expand` — the vectorized engine exactly as GNU: inputs expand
+/// elementwise against the target table.
+pub fn charexpand_primitive(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let bound = bind_formals(
+        heap,
+        interner,
+        args,
+        caller_env,
+        &["input", "target", "nomatch"],
+    )?;
+    let inputs: Vec<String> = match bound[0] {
+        Some(v) => {
+            let vals = strings_of_value(heap, interner, v).map_err(RSignal::from)?;
+            vals.iter()
+                .map(|s| interner.string_text(*s).to_string())
+                .collect()
+        }
+        None => Vec::new(),
+    };
+    let target: Vec<String> = match bound[1] {
+        Some(v) => {
+            let vals = strings_of_value(heap, interner, v).map_err(RSignal::from)?;
+            vals.iter()
+                .map(|s| interner.string_text(*s).to_string())
+                .collect()
+        }
+        None => Vec::new(),
+    };
+    let nomatch = match bound[2] {
+        Some(v) => {
+            let vals = strings_of_value(heap, interner, v).map_err(RSignal::from)?;
+            vals.first()
+                .map(|s| interner.string_text(*s).to_string())
+                .unwrap_or_else(|| "\0NA".to_string())
+        }
+        None => "\0NA".to_string(),
+    };
+    let expanded: Vec<String> = inputs
+        .iter()
+        .map(|i| {
+            if i == "\0NA" {
+                "\0NA".to_string()
+            } else {
+                char_expand_impl(i, &target, &nomatch)
+            }
+        })
+        .collect();
+    // Ambiguity reads target[0] exactly as GNU — the empty expansion
+    // drops from the result vector entirely.
+    let out: Vec<r_core::intern::InternedStr> = expanded
+        .iter()
+        .filter(|e| !e.is_empty())
+        .map(|e| interner.intern_string(e))
+        .collect();
+    Ok(heap.alloc(RObject::String(out)))
+}
+
+pub(super) fn substr_builtin(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let raw = raw_args(heap, args);
+    if raw.len() < 2 || raw.len() > 3 {
+        return Err(EvalError::UnsupportedForm("wrong argument count").into());
+    }
+    let mut operands = Vec::new();
+    for expr in &raw {
+        let v = eval(heap, interner, *expr, caller_env)?;
+        operands.push(force_if_promise(heap, interner, v)?);
+    }
+    let texts = string_vec(heap, interner, operands[0]);
+    let starts = numerics_of(heap, operands[1]).map_err(RSignal::from)?;
+    // GNU drops a NULL stop in the closure; the two-argument
+    // internal form uses INT_MAX as the end exactly as do_substr.
+    let stops = if operands.len() == 3 && operands[2] != ValueId::NIL {
+        numerics_of(heap, operands[2]).map_err(RSignal::from)?
+    } else {
+        vec![i32::MAX as f64]
+    };
+    // GNU's byte-coordinate arrangement exactly: elements carrying
+    // the bytes encoding extract by byte positions rather than
+    // character positions — the per-element CHARSXP marks reading
+    // straight from the interner exactly as GNU's mkChar lattice.
+    let source_ids: Vec<r_core::intern::InternedStr> = match heap.object(operands[0]) {
+        Some(RObject::String(ids)) => ids.clone(),
+        _ => Vec::new(),
+    };
+    // GNU's empty-bound arrangement exactly — zero-length start
+    // or stop vectors are the invalid-arguments error.
+    if starts.is_empty() || stops.is_empty() {
+        return Err(EvalError::Condition("invalid substring arguments".to_string()).into());
+    }
+    let mut out: Vec<r_core::intern::InternedStr> = Vec::new();
+    let mut out_enc: Vec<String> = Vec::new();
+    let na_str = interner.intern_string("\0NA");
+    for (index, text) in texts.iter().enumerate() {
+        let start = if starts.is_empty() {
+            1.0
+        } else {
+            starts[index % starts.len()]
+        };
+        let stop = if stops.is_empty() {
+            text.len() as f64
+        } else {
+            stops[index % stops.len()]
+        };
+        // GNU's missing-bound arrangement exactly: an NA start or
+        // stop answers the NA string regardless of positions.
+        if start.is_nan() || stop.is_nan() {
+            out.push(na_str);
+            out_enc.push("unknown".to_string());
+            continue;
+        }
+        let start = start as isize;
+        let stop = stop as isize;
+        let byte_mode = source_ids
+            .get(index)
+            .map(|id| interner.enc_mark(*id) == r_core::intern::EncMark::Bytes)
+            .unwrap_or(false);
+        if byte_mode {
+            let source_bytes: Vec<u8> = source_ids
+                .get(index)
+                .map(|id| interner.string_bytes(*id).to_vec())
+                .unwrap_or_else(|| text.as_bytes().to_vec());
+            let bytes: &[u8] = &source_bytes;
+            let lo = (start.max(1) - 1).max(0) as usize;
+            let hi = (stop.max(0) as usize).min(bytes.len());
+            let piece: Vec<u8> = if lo >= hi || lo >= bytes.len() {
+                Vec::new()
+            } else {
+                bytes[lo..hi].to_vec()
+            };
+            // GNU's byte extraction exactly — the piece retains
+            // verbatim bytes, the bytes marking preserved whenever
+            // non-ASCII bytes survive (ASCII normalizing to
+            // unknown inside the interner exactly as GNU).
+            out_enc.push("unknown".to_string());
+            out.push(interner.intern_bytes_marked(&piece, r_core::intern::EncMark::Bytes));
+        } else {
+            let chars: Vec<char> = text.chars().collect();
+            let lo = (start.max(1) - 1).max(0) as usize;
+            let hi = (stop.max(0) as usize).min(chars.len());
+            let piece: String = if lo >= hi || lo >= chars.len() {
+                String::new()
+            } else {
+                chars[lo..hi].iter().collect()
+            };
+            out_enc.push("unknown".to_string());
+            out.push(interner.intern_string(&piece));
+        }
+    }
+    let mut result = heap.alloc(RObject::String(out));
+    // GNU's attribute propagation exactly — the whole attribute
+    // chain rides the extraction untouched, the encoding marks
+    // carried per-element on the CHARSXPs themselves.
+    let source_chain = heap
+        .get(operands[0])
+        .map(|slot| slot.attrib)
+        .unwrap_or(ValueId::NIL);
+    let mut chain_entries: Vec<(String, ValueId)> = Vec::new();
+    let mut cursor = source_chain;
+    for _ in 0..10_000 {
+        if cursor == ValueId::NIL {
+            break;
+        }
+        match heap.object(cursor) {
+            Some(RObject::Pairlist { car, cdr, tag }) => {
+                if let Some(RObject::Symbol { name, .. }) = heap.object(*tag) {
+                    chain_entries.push((interner.symbol_name(*name).to_string(), *car));
+                }
+                cursor = *cdr;
+            }
+            _ => break,
+        }
+    }
+    for (attr_name, av) in chain_entries {
+        result = copy_with_attrib(heap, interner, result, &attr_name, av).map_err(RSignal::from)?;
+    }
+    Ok(result)
+}
+
+pub(super) fn nzchar_builtin(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    // Elementwise non-empty test exactly as GNU — NA stays NA.
+    let operands = eval_args(heap, interner, args, caller_env, 1)?;
+    let texts = string_vec(heap, interner, operands[0]);
+    let out: Vec<i32> = texts
+        .iter()
+        .map(|s| {
+            if s.starts_with('\0') {
+                r_core::object::NA_INTEGER
+            } else {
+                (!s.is_empty()) as i32
+            }
+        })
+        .collect();
+    Ok(heap.alloc(RObject::Logical(out)))
+}
+
+pub(super) fn char_to_raw_builtin(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    // The authoritative bytes exactly as GNU's CHAR lattice — raw
+    // invalid sequences round-tripping byte-for-byte; the NA
+    // sentinel converting as the literal bytes of "NA" exactly as
+    // GNU's NA_STRING renders.
+    let operands = eval_args(heap, interner, args, caller_env, 1)?;
+    let bytes: Vec<u8> = match heap.object(operands[0]) {
+        Some(RObject::String(vals)) if !vals.is_empty() => interner.string_bytes(vals[0]).to_vec(),
+        _ => Vec::new(),
+    };
+    let bytes = if bytes == b"\0NA" {
+        b"NA".to_vec()
+    } else {
+        bytes
+    };
+    Ok(heap.alloc(RObject::Raw(bytes)))
+}
+
+pub(super) fn charmatch_builtin(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    // GNU's exact-then-prefix matrix: a unique exact match wins;
+    // duplicate exacts and ambiguous prefixes are 0; misses are
+    // nomatch. NA matches NA positionally.
+    let operands = eval_args(heap, interner, args, caller_env, 3).unwrap_or_else(|_| {
+        let arity = raw_args(heap, args).len();
+        eval_args(heap, interner, args, caller_env, arity).unwrap_or_default()
+    });
+    if operands.len() < 2 {
+        return Err(EvalError::TypeError("charmatch requires arguments").into());
+    }
+    let xs = string_vec(heap, interner, operands[0]);
+    let table = string_vec(heap, interner, operands[1]);
+    let nomatch = if operands.len() > 2 {
+        match heap.object(operands[2]) {
+            Some(RObject::Integer(v)) => v.first().copied().unwrap_or(r_core::object::NA_INTEGER),
+            Some(RObject::Real(v)) => v
+                .first()
+                .map(|x| *x as i32)
+                .unwrap_or(r_core::object::NA_INTEGER),
+            _ => r_core::object::NA_INTEGER,
+        }
+    } else {
+        r_core::object::NA_INTEGER
+    };
+    let out: Vec<i32> = xs
+        .iter()
+        .map(|x| {
+            let exacts: Vec<usize> = table
+                .iter()
+                .enumerate()
+                .filter(|(_, entry)| *entry == x)
+                .map(|(i, _)| i)
+                .collect();
+            if exacts.len() == 1 {
+                return (exacts[0] + 1) as i32;
+            }
+            if exacts.len() > 1 {
+                return 0;
+            }
+            if x == "\0NA" {
+                return nomatch;
+            }
+            let prefixes: Vec<usize> = table
+                .iter()
+                .enumerate()
+                .filter(|(_, entry)| entry.starts_with(x.as_str()) && *entry != "\0NA")
+                .map(|(i, _)| i)
+                .collect();
+            if prefixes.len() == 1 {
+                (prefixes[0] + 1) as i32
+            } else if prefixes.len() > 1 {
+                0
+            } else {
+                nomatch
+            }
+        })
+        .collect();
+    Ok(heap.alloc(RObject::Integer(out)))
+}

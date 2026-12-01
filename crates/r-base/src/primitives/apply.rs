@@ -1,0 +1,1684 @@
+use super::*;
+
+/// `lapply(x, f)` / `sapply(x, f)` — apply a closure to each element.
+/// Atomic vectors box elements as length-one vectors (GNU exactly); list
+/// elements pass through unboxed. Application reuses the closure machinery
+/// through a synthetic argument pairlist — the element is already a value,
+/// and vector values self-evaluate when the argument promise forces.
+/// sapply simplifies homogeneous length-one results into a vector, GNU's
+/// canonical simplification shape.
+/// GNU's as.list coercion for the apply family exactly — functions
+/// iterate as c(formals(x), list(body(x))) exactly as as.list dispatches;
+/// primitives carry NULL bodies so they iterate the single body element.
+pub fn apply_sequence_elements(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    x: ValueId,
+) -> Result<Vec<ValueId>, RSignal> {
+    // Shape extraction first — the match borrows the heap immutably while
+    // symbol allocation borrows it mutably exactly as the lattice arranges.
+    let closure_parts = match heap.object(x) {
+        Some(RObject::Closure { formals, body, .. }) => Some((*formals, *body)),
+        _ => None,
+    };
+    if let Some((formals, body)) = closure_parts {
+        {
+            let mut out: Vec<ValueId> = Vec::new();
+            let mut cursor = formals;
+            while let Some(RObject::Pairlist { car, cdr, .. }) = heap.object(cursor) {
+                let (car, cdr) = (*car, *cdr);
+                // GNU's c(formals(x)) materialization exactly — the
+                // missing-default sentinel reads as the empty-name symbol
+                // once it leaves the pairlist lattice exactly as
+                // as.list.function arranges.
+                let entry = if car == ValueId::MISSING {
+                    let empty_name = interner.intern_symbol("");
+                    heap.alloc(RObject::Symbol {
+                        name: empty_name,
+                        value: ValueId::NIL,
+                        internal: ValueId::NIL,
+                    })
+                } else {
+                    car
+                };
+                out.push(entry);
+                if cdr == ValueId::NIL {
+                    break;
+                }
+                cursor = cdr;
+            }
+            out.push(body);
+            return Ok(out);
+        }
+    }
+    match heap.object(x) {
+        Some(RObject::Primitive(_)) => Ok(vec![heap.alloc(RObject::Nil)]),
+        _ => sequence_elements(heap, x),
+    }
+}
+
+pub fn apply_family(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    op: PrimitiveId,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let operands = eval_args(heap, interner, args, caller_env, 2)?;
+    let elements = apply_sequence_elements(heap, interner, operands[0])?;
+    let fun = operands[1];
+    // GNU's variadic forwarding exactly — the trailing operands ride
+    // every application behind the element exactly as lapply's ...
+    // arranges, their tags carrying the named matching lattice.
+    let mut simplify = None;
+    let mut use_names = None;
+    let mut extra_nodes: Vec<(ValueId, ValueId)> = Vec::new();
+    {
+        let mut cursor = args;
+        let mut position = 0usize;
+        for _ in 0..100_000 {
+            if cursor == ValueId::NIL {
+                break;
+            }
+            let (car, tag, next) = match heap.object(cursor) {
+                Some(RObject::Pairlist { car, tag, cdr, .. }) => (*car, *tag, *cdr),
+                _ => break,
+            };
+            position += 1;
+            if position > 2 {
+                if op == SAPPLY
+                    && let Some(RObject::Symbol { name, .. }) = heap.object(tag)
+                {
+                    match interner.symbol_name(*name) {
+                        "simplify" => {
+                            simplify = Some(car);
+                            cursor = next;
+                            continue;
+                        }
+                        "USE.NAMES" => {
+                            use_names = Some(car);
+                            cursor = next;
+                            continue;
+                        }
+                        _ => {}
+                    }
+                }
+                let evaluated = eval(heap, interner, car, caller_env)?;
+                let evaluated = force_if_promise(heap, interner, evaluated)?;
+                extra_nodes.push((evaluated, tag));
+            }
+            cursor = next;
+        }
+    }
+    // Primitives and closures both apply through the shared value passing
+    // machinery exactly as GNU's lapplyFUN dispatches.
+    let closure_parts = match heap.object(fun) {
+        Some(RObject::Closure { formals, body, env }) => Some((*formals, *body, *env)),
+        _ => None,
+    };
+    let mut results = Vec::new();
+    for element in elements {
+        if let Some((formals, body, closure_env)) = closure_parts {
+            let forced = heap.alloc(RObject::Promise {
+                expr: element,
+                env: caller_env,
+                value: element,
+            });
+            let mut tail = ValueId::NIL;
+            for (extra, etag) in extra_nodes.iter().rev() {
+                tail = heap.alloc(RObject::Pairlist {
+                    car: *extra,
+                    cdr: tail,
+                    tag: *etag,
+                });
+            }
+            let arg_node = heap.alloc(RObject::Pairlist {
+                car: forced,
+                cdr: tail,
+                tag: ValueId::NIL,
+            });
+            let applied = r_core::eval::apply_closure_public(
+                heap,
+                interner,
+                formals,
+                body,
+                closure_env,
+                arg_node,
+                caller_env,
+            )?;
+            let applied = force_if_promise(heap, interner, applied)?;
+            results.push(applied);
+        } else {
+            results.push(apply_fun_to_extra(
+                heap,
+                interner,
+                fun,
+                element,
+                &extra_nodes,
+                caller_env,
+            )?);
+        }
+    }
+    // Iteration names ride the output exactly as GNU's apply family —
+    // pairlist inputs contribute their tags.
+    let use_char_names = if let Some(expr) = use_names {
+        let v = eval(heap, interner, expr, caller_env)?;
+        let v = force_if_promise(heap, interner, v)?;
+        logical_scalar(heap, v)
+    } else {
+        op == SAPPLY
+    };
+    let iter_names = iteration_names_impl(heap, interner, operands[0], use_char_names);
+    let stamp_names =
+        |heap: &mut Heap, interner: &mut SymbolInterner, result: ValueId| -> EvalResult {
+            if !iter_names.is_empty() {
+                let interned: Vec<_> = iter_names
+                    .iter()
+                    .map(|n| interner.intern_string(n))
+                    .collect();
+                let names_obj = heap.alloc(RObject::String(interned));
+                return copy_with_attrib(heap, interner, result, "names", names_obj)
+                    .map_err(Into::into);
+            }
+            Ok(result)
+        };
+    if op == LAPPLY {
+        let list = heap.alloc(RObject::List(results));
+        return stamp_names(heap, interner, list);
+    }
+    // GNU's simplify arrangement exactly — simplify=FALSE keeps the list
+    // lattice with the names stamped exactly as lapply arranges.
+    let simplify_flag = if let Some(expr) = simplify {
+        let v = eval(heap, interner, expr, caller_env)?;
+        let v = force_if_promise(heap, interner, v)?;
+        !matches!(heap.object(v), Some(RObject::Logical(vals)) if vals.as_slice() == [0])
+    } else {
+        true
+    };
+    if !simplify_flag {
+        let list = heap.alloc(RObject::List(results));
+        return stamp_names(heap, interner, list);
+    }
+    // sapply simplification: homogeneous length-one atomic results unbox
+    // into a single vector of the common type; anything else stays a list.
+    let simplified = simplify_sapply(heap, interner, results)?;
+    // GNU carries input names onto the simplified output whenever the
+    // lengths align — vector names and pairlist tags alike.
+    let out_len = vector_length(heap, simplified).unwrap_or(0);
+    if !iter_names.is_empty() && iter_names.len() == out_len {
+        stamp_names(heap, interner, simplified)
+    } else {
+        Ok(simplified)
+    }
+}
+
+/// GNU's simplification rule shape: every result a length-one atomic vector
+/// of one type unboxes elementwise; otherwise the list stands.
+pub fn simplify_sapply(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    results: Vec<ValueId>,
+) -> EvalResult {
+    if results.is_empty() {
+        return Ok(heap.alloc(RObject::List(results)));
+    }
+    // GNU's uniform length-n assembly exactly: results sharing one atomic
+    // type and a length beyond one bind column-major into a matrix — the
+    // dim-of-slice answers arranging rows precisely as apply shapes them.
+    let lens: Vec<usize> = results
+        .iter()
+        .map(|r| vector_length(heap, *r).unwrap_or(0))
+        .collect();
+    if lens[0] > 1 && lens.iter().all(|l| *l == lens[0]) {
+        let n = lens[0];
+        let count = results.len();
+        let all_int = results
+            .iter()
+            .all(|r| matches!(heap.object(*r), Some(RObject::Integer(vals)) if vals.len() == n));
+        let all_real = results
+            .iter()
+            .all(|r| matches!(heap.object(*r), Some(RObject::Real(vals)) if vals.len() == n));
+        let all_str = results
+            .iter()
+            .all(|r| matches!(heap.object(*r), Some(RObject::String(vals)) if vals.len() == n));
+        let all_logi = results
+            .iter()
+            .all(|r| matches!(heap.object(*r), Some(RObject::Logical(vals)) if vals.len() == n));
+        if all_int || all_real || all_str || all_logi {
+            let matrix = if all_int {
+                let mut flat: Vec<i32> = Vec::with_capacity(n * count);
+                for r in &results {
+                    if let Some(RObject::Integer(vals)) = heap.object(*r) {
+                        for v in vals {
+                            flat.push(*v);
+                        }
+                    }
+                }
+                heap.alloc(RObject::Integer(flat))
+            } else if all_real {
+                let mut flat: Vec<f64> = Vec::with_capacity(n * count);
+                for r in &results {
+                    if let Some(RObject::Real(vals)) = heap.object(*r) {
+                        for v in vals {
+                            flat.push(*v);
+                        }
+                    }
+                }
+                heap.alloc(RObject::Real(flat))
+            } else if all_str {
+                let mut flat: Vec<r_core::intern::InternedStr> = Vec::with_capacity(n * count);
+                for r in &results {
+                    if let Some(RObject::String(vals)) = heap.object(*r) {
+                        for v in vals {
+                            flat.push(*v);
+                        }
+                    }
+                }
+                heap.alloc(RObject::String(flat))
+            } else {
+                let mut flat: Vec<i32> = Vec::with_capacity(n * count);
+                for r in &results {
+                    if let Some(RObject::Logical(vals)) = heap.object(*r) {
+                        for v in vals {
+                            flat.push(*v);
+                        }
+                    }
+                }
+                heap.alloc(RObject::Logical(flat))
+            };
+            let dim = heap.alloc(RObject::Integer(vec![n as i32, count as i32]));
+            return copy_with_attrib(heap, interner, matrix, "dim", dim).map_err(RSignal::from);
+        }
+    }
+    enum Kind {
+        Logical,
+        Integer,
+        Real,
+        String,
+    }
+    let mut kind: Option<Kind> = None;
+    for result in &results {
+        let this = match heap.object(*result) {
+            Some(RObject::Logical(v)) if v.len() == 1 => Kind::Logical,
+            Some(RObject::Integer(v)) if v.len() == 1 => Kind::Integer,
+            Some(RObject::Real(v)) if v.len() == 1 => Kind::Real,
+            Some(RObject::String(v)) if v.len() == 1 => Kind::String,
+            _ => return Ok(heap.alloc(RObject::List(results))),
+        };
+        match (&kind, &this) {
+            (None, _) => kind = Some(this),
+            (Some(Kind::Logical), Kind::Logical) => {}
+            (Some(Kind::Integer), Kind::Integer) => {}
+            (Some(Kind::Real), Kind::Real) => {}
+            (Some(Kind::String), Kind::String) => {}
+            // Character mixtures dominate — GNU coerces to character when
+            // any result is character.
+            (Some(Kind::String), _) | (_, Kind::String) => kind = Some(Kind::String),
+            // Mixed numeric kinds simplify upward to real in GNU's exact
+            // shape; logical/integer mixtures stay integer. The slice
+            // simplifies any numeric mixture to real, documented.
+            _ => kind = Some(Kind::Real),
+        }
+    }
+    match kind {
+        Some(Kind::Logical) => {
+            let mut out = Vec::new();
+            for result in results {
+                match heap.object(result) {
+                    Some(RObject::Logical(v)) => out.push(v[0]),
+                    _ => return Err(EvalError::TypeError("simplify kind drift").into()),
+                }
+            }
+            Ok(heap.alloc(RObject::Logical(out)))
+        }
+        Some(Kind::Integer) => {
+            let mut out = Vec::new();
+            for result in results {
+                match heap.object(result) {
+                    Some(RObject::Integer(v)) => out.push(v[0]),
+                    _ => return Err(EvalError::TypeError("simplify kind drift").into()),
+                }
+            }
+            Ok(heap.alloc(RObject::Integer(out)))
+        }
+        Some(Kind::String) => {
+            let mut out = Vec::new();
+            for result in results {
+                match heap.object(result) {
+                    Some(RObject::String(v)) => out.push(v[0]),
+                    _ => return Err(EvalError::TypeError("simplify kind drift").into()),
+                }
+            }
+            Ok(heap.alloc(RObject::String(out)))
+        }
+        _ => {
+            let mut out = Vec::new();
+            for result in results {
+                match heap.object(result) {
+                    Some(RObject::Real(v)) => out.push(v[0]),
+                    Some(RObject::Integer(v)) => {
+                        if v[0] == r_core::object::NA_INTEGER {
+                            out.push(f64::from_bits(r_core::object::NA_REAL_BITS));
+                        } else {
+                            out.push(v[0] as f64);
+                        }
+                    }
+                    Some(RObject::Logical(v)) => out.push(v[0] as f64),
+                    _ => return Err(EvalError::TypeError("simplify kind drift").into()),
+                }
+            }
+            Ok(heap.alloc(RObject::Real(out)))
+        }
+    }
+}
+
+/// Apply a closure or primitive-reference to one vector argument — the
+/// same dual shape lapply resolves.
+pub fn apply_fun_to(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    fun: ValueId,
+    arg: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    // The argument arrives already evaluated — wrapping it in a pre-forced
+    // promise keeps primitive argument forcing value-faithful exactly as
+    // GNU: forcing yields the object itself rather than re-evaluating it
+    // as an expression, which would mis-evaluate symbols as lookups.
+    let forced = heap.alloc(RObject::Promise {
+        expr: arg,
+        env: caller_env,
+        value: arg,
+    });
+    let arg_node = heap.alloc(RObject::Pairlist {
+        car: forced,
+        cdr: ValueId::NIL,
+        tag: ValueId::NIL,
+    });
+    match heap.object(fun).cloned() {
+        Some(RObject::Closure { formals, body, env }) => {
+            let applied = r_core::eval::apply_closure_public(
+                heap, interner, formals, body, env, arg_node, caller_env,
+            )?;
+            force_if_promise(heap, interner, applied)
+        }
+        Some(RObject::Primitive(builtin)) => {
+            call_primitive(heap, interner, builtin, arg_node, caller_env)
+        }
+        _ => Err(EvalError::NotCallable.into()),
+    }
+}
+
+/// Variadic application exactly as GNU's apply family arranges — the
+/// element riding first with every forwarded argument appended in order,
+/// tags preserved so named formals match.
+pub fn apply_fun_to_extra(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    fun: ValueId,
+    arg: ValueId,
+    extras: &[(ValueId, ValueId)],
+    caller_env: ValueId,
+) -> EvalResult {
+    let forced = heap.alloc(RObject::Promise {
+        expr: arg,
+        env: caller_env,
+        value: arg,
+    });
+    let arg_node = heap.alloc(RObject::Pairlist {
+        car: forced,
+        cdr: ValueId::NIL,
+        tag: ValueId::NIL,
+    });
+    for (value, tag) in extras {
+        // Lazy extras arrive as unforced promises and ride into the call
+        // untouched exactly as GNU's ... forwarding; plain values get the
+        // pre-forced wrapper.
+        let forced_extra = if matches!(heap.object(*value), Some(RObject::Promise { .. })) {
+            *value
+        } else {
+            heap.alloc(RObject::Promise {
+                expr: *value,
+                env: caller_env,
+                value: *value,
+            })
+        };
+        let node = heap.alloc(RObject::Pairlist {
+            car: forced_extra,
+            cdr: ValueId::NIL,
+            tag: *tag,
+        });
+        // append at the end of the chain
+        let mut cursor = arg_node;
+        while let Some(RObject::Pairlist { cdr, .. }) = heap.object(cursor) {
+            let cdr = *cdr;
+            if cdr == ValueId::NIL {
+                break;
+            }
+            cursor = cdr;
+        }
+        if let Some(RObject::Pairlist { cdr, .. }) = heap.object_mut(cursor) {
+            *cdr = node;
+        }
+        let _ = arg_node;
+    }
+    match heap.object(fun).cloned() {
+        Some(RObject::Closure { formals, body, env }) => {
+            let applied = r_core::eval::apply_closure_public(
+                heap, interner, formals, body, env, arg_node, caller_env,
+            )?;
+            force_if_promise(heap, interner, applied)
+        }
+        Some(RObject::Primitive(builtin)) => {
+            call_primitive(heap, interner, builtin, arg_node, caller_env)
+        }
+        _ => Err(EvalError::NotCallable.into()),
+    }
+}
+
+/// Apply one function value to positionally-constructed arguments —
+/// the shared helper Filter/Reduce/mapply compose over, mirroring
+/// apply_family's closure path for the multi-argument case.
+pub fn apply_fun_multi(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    fun: ValueId,
+    arguments: &[ValueId],
+    caller_env: ValueId,
+) -> EvalResult {
+    if arguments.len() == 1 {
+        return apply_fun_to(heap, interner, fun, arguments[0], caller_env);
+    }
+    // Closure path: bind the arguments in order exactly as a direct
+    // call would.
+    let closure_parts = match heap.object(fun) {
+        Some(RObject::Closure { formals, body, env }) => Some((*formals, *body, *env)),
+        _ => None,
+    };
+    if let Some((formals, body, closure_env)) = closure_parts {
+        let mut arg_node = ValueId::NIL;
+        for value in arguments.iter().rev() {
+            let forced = heap.alloc(RObject::Promise {
+                expr: *value,
+                env: caller_env,
+                value: *value,
+            });
+            arg_node = heap.alloc(RObject::Pairlist {
+                car: forced,
+                cdr: arg_node,
+                tag: ValueId::NIL,
+            });
+        }
+        let applied = r_core::eval::apply_closure_public(
+            heap,
+            interner,
+            formals,
+            body,
+            closure_env,
+            arg_node,
+            caller_env,
+        )?;
+        return force_if_promise(heap, interner, applied);
+    }
+    // Primitives dispatch through the same pairlist chain exactly as
+    // apply_fun_to's single-argument shape.
+    if let Some(RObject::Primitive(builtin)) = heap.object(fun).cloned() {
+        let mut arg_node = ValueId::NIL;
+        for value in arguments.iter().rev() {
+            let forced = heap.alloc(RObject::Promise {
+                expr: *value,
+                env: caller_env,
+                value: *value,
+            });
+            arg_node = heap.alloc(RObject::Pairlist {
+                car: forced,
+                cdr: arg_node,
+                tag: ValueId::NIL,
+            });
+        }
+        return call_primitive(heap, interner, builtin, arg_node, caller_env);
+    }
+    Err(EvalError::NotCallable.into())
+}
+
+/// Filter(f, x) — keep the elements f answers TRUE for exactly as
+/// GNU: truthy length-one logicals decide, anything else drops.
+pub fn filter_primitive(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let operands = eval_args(heap, interner, args, caller_env, 2)?;
+    let fun = operands[0];
+    let elements = sequence_elements(heap, operands[1])?;
+    let mut kept: Vec<ValueId> = Vec::new();
+    for element in &elements {
+        let verdict = apply_fun_to(heap, interner, fun, *element, caller_env)?;
+        let verdict = force_if_promise(heap, interner, verdict)?;
+        let truthy = match heap.object(verdict) {
+            Some(RObject::Logical(values)) => values.first().is_some_and(|v| *v == 1),
+            Some(RObject::Integer(values)) => values.first().is_some_and(|v| *v != 0),
+            Some(RObject::Real(values)) => values.first().is_some_and(|v| *v != 0.0),
+            _ => false,
+        };
+        if truthy {
+            kept.push(*element);
+        }
+    }
+    // The result carries the input's shape exactly as GNU: atomic
+    // vectors stay atomic, lists stay lists.
+    match heap.object(operands[1]) {
+        Some(RObject::List(_)) => Ok(heap.alloc(RObject::List(kept))),
+        Some(RObject::Real(_)) => {
+            let vals: Vec<f64> = kept
+                .iter()
+                .filter_map(|v| match heap.object(*v) {
+                    Some(RObject::Real(r)) => r.first().copied(),
+                    _ => None,
+                })
+                .collect();
+            Ok(heap.alloc(RObject::Real(vals)))
+        }
+        Some(RObject::Integer(_)) => {
+            let vals: Vec<i32> = kept
+                .iter()
+                .filter_map(|v| match heap.object(*v) {
+                    Some(RObject::Integer(r)) => r.first().copied(),
+                    _ => None,
+                })
+                .collect();
+            Ok(heap.alloc(RObject::Integer(vals)))
+        }
+        _ => Ok(heap.alloc(RObject::List(kept))),
+    }
+}
+
+/// Reduce(f, x, init, right, accumulate) — GNU's fold exactly:
+/// left-to-right by default, init prepends, accumulate collects every
+/// intermediate exactly as accumulate=TRUE.
+pub fn reduce_primitive(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let slots = eval_matched_args(
+        heap,
+        interner,
+        args,
+        caller_env,
+        &["f", "x", "init", "right", "accumulate"],
+    )?;
+    let fun = match slots[0] {
+        Some(f) => f,
+        None => {
+            return Err(RSignal::Error(EvalError::Condition(
+                "argument \"f\" is missing".to_string(),
+            )));
+        }
+    };
+    let elements = match slots[1] {
+        Some(x) => sequence_elements(heap, x)?,
+        None => Vec::new(),
+    };
+    let right = slots[3].is_some_and(|v| match heap.object(v) {
+        Some(RObject::Logical(values)) | Some(RObject::Integer(values)) => {
+            values.first().is_some_and(|x| *x != 0)
+        }
+        _ => false,
+    });
+    let accumulate = slots[4].is_some_and(|v| match heap.object(v) {
+        Some(RObject::Logical(values)) | Some(RObject::Integer(values)) => {
+            values.first().is_some_and(|x| *x != 0)
+        }
+        _ => false,
+    });
+    let mut seq: Vec<ValueId> = elements;
+    if let Some(init) = slots[2] {
+        if right {
+            seq.push(init);
+        } else {
+            seq.insert(0, init);
+        }
+    }
+    if right {
+        seq.reverse();
+    }
+    if seq.is_empty() {
+        return Ok(ValueId::NIL);
+    }
+    if seq.len() == 1 {
+        return Ok(seq[0]);
+    }
+    let mut acc = seq[0];
+    let mut collected: Vec<ValueId> = if accumulate { vec![acc] } else { Vec::new() };
+    for element in &seq[1..] {
+        acc = apply_fun_multi(heap, interner, fun, &[acc, *element], caller_env)?;
+        acc = force_if_promise(heap, interner, acc)?;
+        if accumulate {
+            collected.push(acc);
+        }
+    }
+    if accumulate {
+        let mut out = collected;
+        if right {
+            out.reverse();
+        }
+        return Ok(heap.alloc(RObject::List(out)));
+    }
+    Ok(acc)
+}
+
+/// mapply(f, ..., SIMPLIFY) — GNU's parallel map exactly: arguments
+/// recycle to the longest, f applies positionally, and simplification
+/// follows sapply's rule. USE.NAMES rides the first argument's names
+/// in the full implementation; the core composition first.
+pub fn mapply_primitive(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    // Manual positional walk — the trailing SIMPLIFY/USE.NAMES are
+    // named-only exactly as GNU's signature.
+    let mut positional: Vec<ValueId> = Vec::new();
+    let mut simplify = true;
+    let mut use_names = true;
+    let mut cursor = args;
+    for _ in 0..100_000 {
+        if cursor == ValueId::NIL {
+            break;
+        }
+        let (car, tag, next) = match heap.object(cursor) {
+            Some(RObject::Pairlist { car, tag, cdr, .. }) => (*car, *tag, *cdr),
+            _ => break,
+        };
+        let tag_name = if tag == ValueId::NIL {
+            String::new()
+        } else {
+            match heap.object(tag) {
+                Some(RObject::Symbol { name, .. }) => interner.symbol_name(*name).to_string(),
+                _ => String::new(),
+            }
+        };
+        let value = eval(heap, interner, car, caller_env)?;
+        let value = force_if_promise(heap, interner, value)?;
+        match tag_name.as_str() {
+            "SIMPLIFY" => {
+                simplify = match heap.object(value) {
+                    Some(RObject::Logical(values)) | Some(RObject::Integer(values)) => {
+                        values.first().is_some_and(|x| *x != 0)
+                    }
+                    _ => true,
+                };
+            }
+            "USE.NAMES" => {
+                use_names = match heap.object(value) {
+                    Some(RObject::Logical(values)) | Some(RObject::Integer(values)) => {
+                        values.first().is_some_and(|x| *x != 0)
+                    }
+                    _ => true,
+                };
+            }
+            "MoreArgs" => {}
+            _ => positional.push(value),
+        }
+        cursor = next;
+    }
+    if positional.len() < 2 {
+        return Ok(heap.alloc(RObject::List(Vec::new())));
+    }
+    let fun = positional[0];
+    let vectors: Vec<Vec<ValueId>> = positional[1..]
+        .iter()
+        .map(|v| sequence_elements(heap, *v))
+        .collect::<Result<_, _>>()?;
+    let n = vectors.iter().map(|v| v.len()).max().unwrap_or(0);
+    if n == 0 || vectors.iter().any(|v| v.is_empty()) {
+        return Ok(heap.alloc(RObject::List(Vec::new())));
+    }
+    let mut results = Vec::with_capacity(n);
+    for i in 0..n {
+        let call_args: Vec<ValueId> = vectors.iter().map(|v| v[i % v.len()]).collect();
+        let applied = apply_fun_multi(heap, interner, fun, &call_args, caller_env)?;
+        results.push(force_if_promise(heap, interner, applied)?);
+    }
+    // USE.NAMES exactly as GNU: the first vector argument supplies the
+    // result names — its own names when present, its character values
+    // when it is a character vector.
+    if use_names && !results.is_empty() && positional.len() > 1 {
+        {
+            let source = positional[1];
+            let direct = get_attrib(heap, interner, source, "names")
+                .map(|id| string_vec(heap, interner, id));
+            let from_chars = match heap.object(source) {
+                Some(RObject::String(vals)) if vals.len() == results.len() => Some(
+                    vals.iter()
+                        .map(|v| interner.string_text(*v).to_string())
+                        .collect::<Vec<String>>(),
+                ),
+                _ => None,
+            };
+            if let Some(names) = direct.or(from_chars)
+                && names.len() == results.len()
+            {
+                let mut named: Vec<ValueId> = Vec::with_capacity(results.len());
+                for element in results.iter() {
+                    named.push(*element);
+                }
+                let list = heap.alloc(RObject::List(named));
+                let name_ids: Vec<_> = names.iter().map(|n| interner.intern_string(n)).collect();
+                let names_obj = heap.alloc(RObject::String(name_ids));
+                return copy_with_attrib(heap, interner, list, "names", names_obj)
+                    .map_err(RSignal::from);
+            }
+        }
+    }
+    if simplify {
+        return simplify_sapply(heap, interner, results);
+    }
+    Ok(heap.alloc(RObject::List(results)))
+}
+
+/// Map(f, ...) — GNU's mapply without simplification exactly: the
+/// list-shaped answer every time.
+pub fn map_primitive(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    // Compose over mapply's machinery by evaluating mapply with
+    // SIMPLIFY=FALSE — rewrapping the argument chain with the two extra
+    // tagged nodes exactly as GNU's Map definition does in R code.
+    let mut chain = args;
+    let mut nodes: Vec<(ValueId, ValueId)> = Vec::new();
+    for _ in 0..100_000 {
+        if chain == ValueId::NIL {
+            break;
+        }
+        match heap.object(chain) {
+            Some(RObject::Pairlist { car, cdr, tag }) => {
+                nodes.push((*car, *tag));
+                chain = *cdr;
+            }
+            _ => break,
+        }
+    }
+    let false_val = heap.alloc(RObject::Logical(vec![0]));
+    let simplify_tag = heap.alloc(RObject::Symbol {
+        name: interner.intern_symbol("SIMPLIFY"),
+        value: ValueId::UNBOUND,
+        internal: ValueId::UNBOUND,
+    });
+    nodes.push((false_val, simplify_tag));
+    let mut rebuilt = ValueId::NIL;
+    for (car, tag) in nodes.into_iter().rev() {
+        rebuilt = heap.alloc(RObject::Pairlist {
+            car,
+            cdr: rebuilt,
+            tag,
+        });
+    }
+    mapply_primitive(heap, interner, rebuilt, caller_env)
+}
+
+/// Negate(f) — GNU's function-transformer exactly: a closure whose body
+/// negates f's answer, preserving formals.
+pub fn negate_primitive(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let operands = eval_args(heap, interner, args, caller_env, 1)?;
+    let fun = operands[0];
+    let (formals, env) = match heap.object(fun) {
+        Some(RObject::Closure { formals, env, .. }) => (*formals, *env),
+        _ => {
+            // Primitive negation: a variadic closure forwarding dots.
+            (ValueId::NIL, caller_env)
+        }
+    };
+    // The negating closure: function(...) -f(...) shape is beyond the
+    // evaluator's closure-construction slice for variadic forwarding;
+    // fixed-formals closures construct exactly.
+    if formals == ValueId::NIL {
+        return Err(RSignal::Error(EvalError::Condition(
+            "Negate over primitives is outside the closure-construction slice".to_string(),
+        )));
+    }
+    // Build the body as a language object: `-`(f(arg1, arg2, ...)) over
+    // the formals' own symbols exactly as GNU's Negate definitions.
+    let inner_call = negation_body(heap, interner, fun, formals);
+    Ok(heap.alloc(RObject::Closure {
+        formals,
+        body: inner_call,
+        env,
+    }))
+}
+
+/// Construct the `-`(f(x, y, ...)) call over a formals chain — every
+/// argument forwarded by its own symbol exactly as GNU Negate's body.
+/// Calls are pairlist chains here exactly as GNU's LANGSXP shape.
+pub fn negation_body(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    fun: ValueId,
+    formals: ValueId,
+) -> ValueId {
+    let mut nodes: Vec<(ValueId, ValueId)> = vec![(fun, ValueId::NIL)];
+    let mut cursor = formals;
+    for _ in 0..10_000 {
+        if cursor == ValueId::NIL {
+            break;
+        }
+        let (tag, cdr) = match heap.object(cursor) {
+            Some(RObject::Pairlist { tag, cdr, .. }) => (*tag, *cdr),
+            _ => break,
+        };
+        if let Some(RObject::Symbol { name, .. }) = heap.object(tag).cloned() {
+            let sym = heap.alloc(RObject::Symbol {
+                name,
+                value: ValueId::UNBOUND,
+                internal: ValueId::UNBOUND,
+            });
+            nodes.push((sym, tag));
+        }
+        cursor = cdr;
+    }
+    let mut inner = ValueId::NIL;
+    for (car, tag) in nodes.into_iter().rev() {
+        inner = heap.alloc(RObject::Pairlist {
+            car,
+            cdr: inner,
+            tag,
+        });
+    }
+    let minus_sym = heap.alloc(RObject::Symbol {
+        name: interner.intern_symbol("!"),
+        value: ValueId::UNBOUND,
+        internal: ValueId::UNBOUND,
+    });
+    let arg_node = heap.alloc(RObject::Pairlist {
+        car: inner,
+        cdr: ValueId::NIL,
+        tag: ValueId::NIL,
+    });
+    heap.alloc(RObject::Pairlist {
+        car: minus_sym,
+        cdr: arg_node,
+        tag: ValueId::NIL,
+    })
+}
+
+/// The asplit mechanics: result positions walk the margin subspace
+/// column-major, slices walk the complement subspace column-major —
+/// both dim-attributed exactly as GNU.
+pub fn asplit_impl(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    value: ValueId,
+    dims: &[usize],
+    margin: &[usize],
+) -> EvalResult {
+    let n = dims.len();
+    let in_margin = |d: usize| margin.contains(&(d + 1));
+    let slice_dim_indices: Vec<usize> = (0..n).filter(|d| !in_margin(*d)).collect();
+    let margin_dim_indices: Vec<usize> = (0..n).filter(|d| in_margin(*d)).collect();
+    let result_dims: Vec<usize> = margin_dim_indices.iter().map(|d| dims[*d]).collect();
+    let slice_dims: Vec<usize> = slice_dim_indices.iter().map(|d| dims[*d]).collect();
+    let result_len: usize = result_dims.iter().product();
+    let slice_len: usize = slice_dims.iter().product();
+    let mut in_strides = vec![1usize; n];
+    for k in 1..n {
+        in_strides[k] = in_strides[k - 1] * dims[k - 1];
+    }
+    // Precompute per-result-position input index vectors for one slice.
+    let mut slices: Vec<ValueId> = Vec::with_capacity(result_len);
+    for result_pos in 0..result_len {
+        // Margin coordinate tuple column-major over result dims.
+        let mut coords = vec![0usize; n];
+        let mut rem = result_pos;
+        for (seq, d) in margin_dim_indices.iter().enumerate() {
+            let dim_size = result_dims[seq];
+            coords[*d] = rem % dim_size.max(1);
+            rem /= dim_size.max(1);
+        }
+        // Slice iteration: column-major over the complement subspace.
+        let mut indices = Vec::with_capacity(slice_len);
+        for slice_pos in 0..slice_len {
+            let mut sub = slice_pos;
+            let mut coord = coords.clone();
+            for (seq, d) in slice_dim_indices.iter().enumerate() {
+                let dim_size = slice_dims[seq];
+                coord[*d] = sub % dim_size.max(1);
+                sub /= dim_size.max(1);
+            }
+            let mut linear = 0usize;
+            for k in 0..n {
+                linear += coord[k] * in_strides[k];
+            }
+            indices.push(linear);
+        }
+        macro_rules! slice_of {
+            ($v:expr, $variant:ident) => {{
+                let out: Vec<_> = indices.iter().filter_map(|i| $v.get(*i).copied()).collect();
+                heap.alloc(RObject::$variant(out))
+            }};
+        }
+        let slice = match heap.object(value) {
+            Some(RObject::Integer(v)) => slice_of!(v, Integer),
+            Some(RObject::Real(v)) => slice_of!(v, Real),
+            Some(RObject::Logical(v)) => slice_of!(v, Logical),
+            Some(RObject::String(v)) => slice_of!(v, String),
+            Some(RObject::Complex(v)) => slice_of!(v, Complex),
+            _ => return Err(EvalError::TypeError("asplit requires a vector").into()),
+        };
+        // Slice dim attribute: the complement dimensions exactly as GNU —
+        // dropped only when the complement is empty.
+        let slice = if !slice_dims.is_empty() {
+            let dim_obj = heap.alloc(RObject::Integer(
+                slice_dims.iter().map(|d| *d as i32).collect(),
+            ));
+            copy_with_attrib(heap, interner, slice, "dim", dim_obj).map_err(RSignal::from)?
+        } else {
+            slice
+        };
+        slices.push(slice);
+    }
+    let result = heap.alloc(RObject::List(slices));
+    let dim_obj = heap.alloc(RObject::Integer(
+        result_dims.iter().map(|d| *d as i32).collect(),
+    ));
+    copy_with_attrib(heap, interner, result, "dim", dim_obj).map_err(RSignal::from)
+}
+
+pub(super) fn apply_builtin(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    // Margin application over a 2D matrix exactly as GNU's core
+    // semantics: margin 1 iterates rows, margin 2 columns, each
+    // slice passed through FUN column-major.
+    let operands = eval_args(heap, interner, args, caller_env, 3)?;
+    // GNU's object coercion exactly at the apply boundary: a
+    // data.frame is dimensioned through its implicit row/column
+    // shape, then crosses as.matrix before the slicing lattice
+    // reads dimensions. The input list self-evaluates inside the
+    // coercion primitive, so the one-cell call carries the already
+    // evaluated frame without re-reading a caller symbol.
+    let mut x = operands[0];
+    if data_frame_shape(heap, interner, x).is_some() {
+        let coercion_args = heap.alloc(RObject::Pairlist {
+            car: x,
+            cdr: ValueId::NIL,
+            tag: ValueId::NIL,
+        });
+        x = as_matrix_primitive(heap, interner, coercion_args, caller_env)?;
+    }
+    let dims: Vec<usize> = match get_attrib(heap, interner, x, "dim") {
+        Some(d) => match heap.object(d) {
+            Some(RObject::Integer(v)) => v.iter().map(|x| *x as usize).collect(),
+            Some(RObject::Real(v)) => v.iter().map(|x| *x as usize).collect(),
+            _ => Vec::new(),
+        },
+        None => Vec::new(),
+    };
+    if dims.is_empty() {
+        return Err(EvalError::TypeError("apply requires a matrix").into());
+    }
+    let margin = first_real(heap, operands[1])? as usize;
+    if margin < 1 || margin > dims.len() {
+        return Err(EvalError::TypeError("apply requires a matrix").into());
+    }
+    let count = dims[margin - 1];
+    // GNU's n-dimensional slicing exactly: the margin coordinate
+    // fixes at each index, the remaining coordinates sweeping in
+    // column-major order — the slice carries the remaining dims
+    // exactly when more than one survives.
+    let strides: Vec<usize> = {
+        let mut st = Vec::with_capacity(dims.len());
+        let mut acc = 1usize;
+        for d in &dims {
+            st.push(acc);
+            acc *= d;
+        }
+        st
+    };
+    let element_at = |heap: &mut Heap, coords: &[usize]| -> ValueId {
+        let linear: usize = coords.iter().enumerate().map(|(k, c)| c * strides[k]).sum();
+        extract_elements(heap, x, &[linear]).unwrap_or(ValueId::NIL)
+    };
+    let slice_dims: Vec<usize> = dims
+        .iter()
+        .enumerate()
+        .filter(|(k, _)| *k != margin - 1)
+        .map(|(_, d)| *d)
+        .collect();
+    let slice_len: usize = slice_dims.iter().product();
+    let mut results = Vec::new();
+    for idx in 0..count {
+        // Sweep the remaining coordinates column-major, gathering
+        // each element into the slice's storage type.
+        let mut slice_vals: Vec<ValueId> = Vec::with_capacity(slice_len);
+        let mut coords = vec![0usize; dims.len()];
+        coords[margin - 1] = idx;
+        for _ in 0..slice_len {
+            slice_vals.push(element_at(heap, &coords));
+            // Increment the fastest-moving non-margin coordinate.
+            for k in 0..dims.len() {
+                if k == margin - 1 {
+                    continue;
+                }
+                coords[k] += 1;
+                if coords[k] < dims[k] {
+                    break;
+                }
+                coords[k] = 0;
+            }
+        }
+        // Unify the gathered elements at the highest rank exactly
+        // as vector slicing answers them — the empty slice keeping
+        // the source array's storage type exactly as GNU arranges.
+        let slice = if slice_vals.is_empty() {
+            match heap.object(x) {
+                Some(RObject::String(_)) => heap.alloc(RObject::String(Vec::new())),
+                Some(RObject::Complex(_)) => heap.alloc(RObject::Complex(Vec::new())),
+                Some(RObject::Real(_)) => heap.alloc(RObject::Real(Vec::new())),
+                Some(RObject::Integer(_)) => heap.alloc(RObject::Integer(Vec::new())),
+                Some(RObject::Logical(_)) => heap.alloc(RObject::Logical(Vec::new())),
+                _ => heap.alloc(RObject::Logical(Vec::new())),
+            }
+        } else {
+            unify_slice_elements(heap, interner, slice_vals)
+        };
+        let slice = if slice_dims.len() > 1 {
+            let dim_obj = heap.alloc(RObject::Integer(
+                slice_dims.iter().map(|d| *d as i32).collect(),
+            ));
+            copy_with_attrib(heap, interner, slice, "dim", dim_obj).map_err(RSignal::from)?
+        } else {
+            slice
+        };
+        let applied = apply_fun_to(heap, interner, operands[2], slice, caller_env)?;
+        results.push(applied);
+    }
+    // GNU's empty lattice exactly: a zero-length margin evaluates
+    // FUN once on the prototype empty slice — the NULL answer
+    // giving NULL, scalar typed answers giving the length-zero
+    // typed vector exactly as the X2FUN arrangement arranges;
+    // an all-NULL sweep answers NULL likewise.
+    if results.is_empty() {
+        let proto = match heap.object(x) {
+            Some(RObject::String(_)) => heap.alloc(RObject::String(Vec::new())),
+            Some(RObject::Complex(_)) => heap.alloc(RObject::Complex(Vec::new())),
+            Some(RObject::Integer(_)) => heap.alloc(RObject::Integer(Vec::new())),
+            Some(RObject::Logical(_)) => heap.alloc(RObject::Logical(Vec::new())),
+            _ => heap.alloc(RObject::Real(Vec::new())),
+        };
+        let probe = apply_fun_to(heap, interner, operands[2], proto, caller_env)?;
+        if probe == ValueId::NIL {
+            return Ok(ValueId::NIL);
+        }
+        return Ok(match heap.object(probe) {
+            Some(RObject::String(_)) => heap.alloc(RObject::String(Vec::new())),
+            Some(RObject::Complex(_)) => heap.alloc(RObject::Complex(Vec::new())),
+            Some(RObject::Integer(_)) => heap.alloc(RObject::Integer(Vec::new())),
+            Some(RObject::Logical(_)) => heap.alloc(RObject::Logical(Vec::new())),
+            Some(RObject::Real(_)) => heap.alloc(RObject::Real(Vec::new())),
+            _ => ValueId::NIL,
+        });
+    }
+    if results.iter().all(|r| *r == ValueId::NIL) {
+        return Ok(ValueId::NIL);
+    }
+    simplify_sapply(heap, interner, results)
+}
+
+pub(super) fn ave_builtin(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    // Group means projected back onto the elements exactly as
+    // GNU's default FUN — groupers recycle to x's length, NA
+    // poisons its whole group, output always double.
+    let operands = eval_args(heap, interner, args, caller_env, 1)?;
+    let x = operands[0];
+    let x_len = vector_length(heap, x).unwrap_or(0);
+    let values = reals_of_value(heap, x).map_err(RSignal::from)?;
+    let mut groupers: Vec<ValueId> = Vec::new();
+    let mut fun_value = ValueId::NIL;
+    let mut cursor = args;
+    let mut position = 0usize;
+    for _ in 0..1000 {
+        if cursor == ValueId::NIL {
+            break;
+        }
+        let (car, tag, next) = match heap.object(cursor) {
+            Some(RObject::Pairlist { car, tag, cdr, .. }) => (*car, *tag, *cdr),
+            _ => break,
+        };
+        let tag_name = match heap.object(tag) {
+            Some(RObject::Symbol { name, .. }) => Some(interner.symbol_name(*name).to_string()),
+            _ => None,
+        };
+        position += 1;
+        if tag_name.as_deref() == Some("FUN") {
+            let v = eval(heap, interner, car, caller_env)?;
+            fun_value = force_if_promise(heap, interner, v)?;
+        } else if position > 1 && tag_name.is_none() {
+            let v = eval(heap, interner, car, caller_env)?;
+            groupers.push(force_if_promise(heap, interner, v)?);
+        }
+        cursor = next;
+    }
+    // GNU's FUN lattice exactly — a non-default function applying
+    // per group through the call arrangement exactly as ave
+    // arranges, integer results preserving exactly as the
+    // replacement lattice arranges.
+    if fun_value != ValueId::NIL {
+        let keys_for_fun: Vec<String> = (0..x_len)
+            .map(|i| {
+                groupers
+                    .iter()
+                    .map(|g| {
+                        let glen = vector_length(heap, *g).unwrap_or(1).max(1);
+                        element_text(heap, interner, *g, i % glen)
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\x01")
+            })
+            .collect();
+        let mut unique_keys: Vec<String> = Vec::new();
+        for k in &keys_for_fun {
+            if !unique_keys.contains(k) {
+                unique_keys.push(k.clone());
+            }
+        }
+        let x_is_int = matches!(heap.object(x), Some(RObject::Integer(_)));
+        let mut out_int: Vec<i32> = vec![0; x_len];
+        let mut out_real: Vec<f64> = vec![0.0; x_len];
+        let mut all_int = x_is_int;
+        for key in &unique_keys {
+            let idxs: Vec<usize> = keys_for_fun
+                .iter()
+                .enumerate()
+                .filter(|(_, k)| *k == key)
+                .map(|(i, _)| i)
+                .collect();
+            // The group vector reconstructs in x's own type exactly
+            // as the split arrangement arranges.
+            let group_vals: Vec<f64> = idxs
+                .iter()
+                .map(|i| values.get(*i).copied().unwrap_or(f64::NAN))
+                .collect();
+            let group_obj = if x_is_int {
+                heap.alloc(RObject::Integer(
+                    group_vals.iter().map(|v| *v as i32).collect(),
+                ))
+            } else {
+                heap.alloc(RObject::Real(group_vals))
+            };
+            // The nested call arrangement exactly — FUN applying
+            // through eval's own dispatch exactly as a direct call.
+            let arg_node = heap.alloc(RObject::Pairlist {
+                car: group_obj,
+                cdr: ValueId::NIL,
+                tag: ValueId::NIL,
+            });
+            let call = heap.alloc(RObject::Language {
+                car: fun_value,
+                cdr: arg_node,
+                tag: ValueId::NIL,
+            });
+            let applied = eval(heap, interner, call, caller_env)?;
+            let applied = force_if_promise(heap, interner, applied)?;
+            match heap.object(applied) {
+                // GNU's recycling lattice exactly — the FUN result
+                // projecting across the group through modular
+                // indexing exactly as the replacement arrangement.
+                Some(RObject::Integer(iv)) => {
+                    let n = iv.len().max(1);
+                    for (pos, i) in idxs.iter().enumerate() {
+                        out_int[*i] = iv
+                            .get(pos % n)
+                            .copied()
+                            .unwrap_or(r_core::object::NA_INTEGER);
+                        out_real[*i] = out_int[*i] as f64;
+                    }
+                }
+                Some(RObject::Real(rv)) => {
+                    all_int = false;
+                    let n = rv.len().max(1);
+                    for (pos, i) in idxs.iter().enumerate() {
+                        out_real[*i] = rv.get(pos % n).copied().unwrap_or(f64::NAN);
+                    }
+                }
+                _ => {
+                    all_int = false;
+                    let rv = reals_of_value(heap, applied).unwrap_or_default();
+                    let n = rv.len().max(1);
+                    for (pos, i) in idxs.iter().enumerate() {
+                        out_real[*i] = rv.get(pos % n).copied().unwrap_or(f64::NAN);
+                    }
+                }
+            }
+        }
+        if all_int {
+            return Ok(heap.alloc(RObject::Integer(out_int)));
+        }
+        return Ok(heap.alloc(RObject::Real(out_real)));
+    }
+    let keys: Vec<String> = (0..x_len)
+        .map(|i| {
+            groupers
+                .iter()
+                .map(|g| {
+                    let glen = vector_length(heap, *g).unwrap_or(1).max(1);
+                    element_text(heap, interner, *g, i % glen)
+                })
+                .collect::<Vec<_>>()
+                .join("\x01")
+        })
+        .collect();
+    // Per-group sums and counts; NA poisoning exactly as mean
+    // without na.rm.
+    let mut sums: std::collections::HashMap<String, f64> = std::collections::HashMap::new();
+    let mut counts: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    let mut poisoned: std::collections::HashMap<String, bool> = std::collections::HashMap::new();
+    for (i, key) in keys.iter().enumerate() {
+        let v = values.get(i).copied().unwrap_or(f64::NAN);
+        *counts.entry(key.clone()).or_insert(0) += 1;
+        if v.is_nan() {
+            poisoned.insert(key.clone(), true);
+        } else {
+            *sums.entry(key.clone()).or_insert(0.0) += v;
+        }
+    }
+    let out: Vec<f64> = keys
+        .iter()
+        .map(|key| {
+            if poisoned.get(key).copied().unwrap_or(false) {
+                f64::from_bits(r_core::object::NA_REAL_BITS)
+            } else {
+                let sum = sums.get(key).copied().unwrap_or(0.0);
+                let count = counts.get(key).copied().unwrap_or(1) as f64;
+                sum / count
+            }
+        })
+        .collect();
+    Ok(heap.alloc(RObject::Real(out)))
+}
+
+pub(super) fn by_builtin(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    // GNU's by over atomic data IS tapply plus the "by" class — the
+    // dim/dimnames shape tapply already produces carries over.
+    let applied = call_primitive_inner(heap, interner, TAPPLY, args, caller_env)?;
+    // names surface dimnames[[1]] exactly as GNU's 1-D indexing.
+    let with_names = match get_attrib(heap, interner, applied, "dimnames") {
+        Some(dn) => match heap.object(dn) {
+            Some(RObject::List(items)) if items.len() == 1 => {
+                copy_with_attrib(heap, interner, applied, "names", items[0])
+                    .map_err(RSignal::from)?
+            }
+            _ => applied,
+        },
+        None => applied,
+    };
+    let class_obj = heap.alloc(RObject::String(vec![interner.intern_string("by")]));
+    copy_with_attrib(heap, interner, with_names, "class", class_obj).map_err(RSignal::from)
+}
+
+pub(super) fn tapply_builtin(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    // GNU tapply: the index is a vector or a list of vectors; each
+    // contributes a dimension whose levels come from factor levels
+    // or sorted-unique values. The result is an array filled
+    // column-major over the level combinations; empty combinations
+    // yield NA exactly as the oracle documents.
+    let operands = eval_args(heap, interner, args, caller_env, 3)?;
+    let x = operands[0];
+    let index = operands[1];
+    let fun = operands[2];
+    let (index_cols, index_names): (Vec<ValueId>, Vec<String>) = match heap.object(index) {
+        Some(RObject::List(items)) => {
+            let names = match get_attrib(heap, interner, index, "names") {
+                Some(id) => string_vec(heap, interner, id),
+                None => Vec::new(),
+            };
+            (items.clone(), names)
+        }
+        _ => (vec![index], Vec::new()),
+    };
+    // Per-column levels and per-row level text.
+    let mut col_levels: Vec<Vec<String>> = Vec::new();
+    let mut col_texts: Vec<Vec<String>> = Vec::new();
+    for col in &index_cols {
+        let has_levels = get_attrib(heap, interner, *col, "levels").is_some();
+        let mut numeric_texts: Option<Vec<String>> = None;
+        let levels: Vec<String> = match get_attrib(heap, interner, *col, "levels") {
+            Some(id) => string_vec(heap, interner, id),
+            None => match heap.object(*col) {
+                // GNU coerces a non-factor index through the factor
+                // lattice: numeric values contribute sorted unique
+                // numeric levels, not character-sorted labels. This is
+                // load-bearing for regularize.values' match(x,x) index.
+                Some(RObject::Integer(codes)) => {
+                    let mut vals: Vec<i32> = codes
+                        .iter()
+                        .copied()
+                        .filter(|&v| v != r_core::object::NA_INTEGER)
+                        .collect();
+                    vals.sort_unstable();
+                    vals.dedup();
+                    numeric_texts = Some(
+                        codes
+                            .iter()
+                            .map(|&v| {
+                                if v == r_core::object::NA_INTEGER {
+                                    "\0NA".to_string()
+                                } else {
+                                    v.to_string()
+                                }
+                            })
+                            .collect(),
+                    );
+                    vals.iter().map(ToString::to_string).collect()
+                }
+                Some(RObject::Real(values)) => {
+                    let mut vals: Vec<f64> =
+                        values.iter().copied().filter(|v| !v.is_nan()).collect();
+                    vals.sort_by(f64::total_cmp);
+                    vals.dedup_by(|a, b| a.to_bits() == b.to_bits());
+                    numeric_texts = Some(
+                        values
+                            .iter()
+                            .map(|v| {
+                                if v.is_nan() {
+                                    "\0NA".to_string()
+                                } else {
+                                    v.to_string()
+                                }
+                            })
+                            .collect(),
+                    );
+                    vals.iter().map(|v| v.to_string()).collect()
+                }
+                _ => {
+                    let mut vals = string_vec(heap, interner, *col);
+                    vals.retain(|s| s != "\0NA");
+                    vals.sort();
+                    vals.dedup();
+                    vals
+                }
+            },
+        };
+        let is_factor = matches!(heap.object(*col), Some(RObject::Integer(_))) && has_levels;
+        let texts: Vec<String> = if is_factor {
+            match heap.object(*col) {
+                Some(RObject::Integer(codes)) => codes
+                    .iter()
+                    .map(|&c| {
+                        if c == r_core::object::NA_INTEGER {
+                            "\0NA".to_string()
+                        } else {
+                            levels.get((c - 1) as usize).cloned().unwrap_or_default()
+                        }
+                    })
+                    .collect(),
+                _ => Vec::new(),
+            }
+        } else if let Some(texts) = numeric_texts {
+            texts
+        } else {
+            string_vec(heap, interner, *col)
+        };
+        col_levels.push(levels);
+        col_texts.push(texts);
+    }
+    let x_len = vector_length(heap, x).unwrap_or(0);
+    let dims: Vec<usize> = col_levels.iter().map(|l| l.len()).collect();
+    let total: usize = dims.iter().product();
+    let mut result_values: Vec<f64> = Vec::with_capacity(total);
+    let mut result_int = true;
+    for flat in 0..total {
+        // Decode the flat index column-major: first dimension fastest.
+        let mut rem = flat;
+        let mut combo: Vec<usize> = Vec::with_capacity(dims.len());
+        for &d in &dims {
+            combo.push(rem % d.max(1));
+            rem /= d.max(1);
+        }
+        let positions: Vec<usize> = (0..x_len)
+            .filter(|&row| {
+                col_texts.iter().enumerate().all(|(j, texts)| {
+                    texts
+                        .get(row)
+                        .map(|t| t == &col_levels[j][combo[j]])
+                        .unwrap_or(false)
+                })
+            })
+            .collect();
+        if positions.is_empty() {
+            result_values.push(f64::from_bits(r_core::object::NA_REAL_BITS));
+            result_int = false;
+            continue;
+        }
+        let sub = extract_positions(heap, interner, x, &positions)?;
+        let applied = apply_fun_to(heap, interner, fun, sub, caller_env)?;
+        match heap.object(applied) {
+            Some(RObject::Real(v)) if !v.is_empty() => {
+                result_values.push(v[0]);
+                result_int = false;
+            }
+            Some(RObject::Integer(v)) if !v.is_empty() => {
+                result_values.push(v[0] as f64);
+            }
+            _ => {
+                return Err(EvalError::TypeError("tapply FUN must return scalar numeric").into());
+            }
+        }
+    }
+    let values: ValueId = if result_int {
+        heap.alloc(RObject::Integer(
+            result_values.iter().map(|&v| v as i32).collect(),
+        ))
+    } else {
+        heap.alloc(RObject::Real(result_values))
+    };
+    // dimnames: one character vector per dimension, the list itself
+    // named by the index list's names exactly as GNU.
+    let dn_inners: Vec<ValueId> = col_levels
+        .iter()
+        .map(|levels| {
+            let interned: Vec<r_core::intern::InternedStr> =
+                levels.iter().map(|s| interner.intern_string(s)).collect();
+            heap.alloc(RObject::String(interned))
+        })
+        .collect();
+    let dn_list = heap.alloc(RObject::List(dn_inners));
+    let dn_list = if !index_names.is_empty() {
+        let nm: Vec<r_core::intern::InternedStr> = index_names
+            .iter()
+            .map(|s| interner.intern_string(s))
+            .collect();
+        let names_obj = heap.alloc(RObject::String(nm));
+        copy_with_attrib(heap, interner, dn_list, "names", names_obj).map_err(RSignal::from)?
+    } else {
+        dn_list
+    };
+    let dim_vec = heap.alloc(RObject::Integer(dims.iter().map(|&d| d as i32).collect()));
+    let class_vec = heap.alloc(RObject::String(vec![interner.intern_string("array")]));
+    // names() on the 1-D result surfaces dimnames[[1]] exactly as
+    // GNU arrays; carry the explicit names attribute only in the
+    // single-index case where GNU's object shows it.
+    let values = if dims.len() == 1 {
+        let first: Vec<r_core::intern::InternedStr> = col_levels[0]
+            .iter()
+            .map(|s| interner.intern_string(s))
+            .collect();
+        let names_obj = heap.alloc(RObject::String(first));
+        copy_with_attrib(heap, interner, values, "names", names_obj).map_err(RSignal::from)?
+    } else {
+        values
+    };
+    let with_dim =
+        copy_with_attrib(heap, interner, values, "dim", dim_vec).map_err(RSignal::from)?;
+    let with_dn =
+        copy_with_attrib(heap, interner, with_dim, "dimnames", dn_list).map_err(RSignal::from)?;
+    copy_with_attrib(heap, interner, with_dn, "class", class_vec).map_err(RSignal::from)
+}
+
+pub(super) fn vapply_builtin(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    // Like sapply with a type template: each application must yield
+    // the template's type, and the results always combine into a
+    // template-typed vector — GNU's type-safe apply exactly.
+    let operands = eval_args(heap, interner, args, caller_env, 3)?;
+    let x = operands[0];
+    let fun = operands[1];
+    let template = operands[2];
+    // GNU's variadic forwarding exactly — every argument past the
+    // template rides into each application with its tag preserved.
+    // GNU's ... forwarding exactly: extras stay unforced shared
+    // promises tagged as supplied, riding into each application —
+    // a stop() in an unused extra never fires. USE.NAMES is
+    // vapply's own trailing formal: consumed here, never forwarded.
+    let mut extras: Vec<(ValueId, ValueId)> = Vec::new();
+    let mut use_names = true;
+    {
+        let mut cursor = args;
+        let mut position = 0usize;
+        while let Some((car, cdr, tag)) = pairlist_parts(heap, cursor) {
+            position += 1;
+            if position > 3 {
+                let tag_name = match heap.object(tag) {
+                    Some(RObject::Symbol { name, .. }) => {
+                        Some(interner.symbol_name(*name).to_string())
+                    }
+                    _ => None,
+                };
+                if tag_name.as_deref() == Some("USE.NAMES") {
+                    let v = eval(heap, interner, car, caller_env)?;
+                    let v = force_if_promise(heap, interner, v)?;
+                    use_names = !matches!(heap.object(v), Some(RObject::Logical(vals)) if vals.first().copied().unwrap_or(1) == 0);
+                } else {
+                    let lazy = r_core::eval::new_promise(heap, car, caller_env);
+                    extras.push((lazy, tag));
+                }
+            }
+            if cdr == ValueId::NIL {
+                break;
+            }
+            cursor = cdr;
+        }
+    }
+    let elements = apply_sequence_elements(heap, interner, x)?;
+    let mut results: Vec<ValueId> = Vec::with_capacity(elements.len());
+    for element in elements {
+        let applied = apply_fun_to_extra(heap, interner, fun, element, &extras, caller_env)?;
+        results.push(applied);
+    }
+    let pairlist_names = iteration_names(heap, interner, x);
+    let names = get_attrib(heap, interner, x, "names");
+    let template_len = vector_length(heap, template).unwrap_or(1);
+    for (pos, result) in results.iter().enumerate() {
+        let len = vector_length(heap, *result).unwrap_or(1);
+        if len != template_len {
+            return Err(EvalError::Condition(format!(
+                "values must be length {template_len}, but FUN(X[[{}]]) result is length {len}",
+                pos + 1
+            ))
+            .into());
+        }
+    }
+    // simplify2array's column-major lattice exactly: every application
+    // contributes one column of template_len rows; a scalar template
+    // remains a plain vector while longer templates carry
+    // c(template length, length(X)) dimensions.
+    let mut combined: ValueId = match heap.object(template) {
+        Some(RObject::String(_)) => {
+            let mut out: Vec<r_core::intern::InternedStr> = Vec::new();
+            for &result in &results {
+                out.extend(strings_of_value(heap, interner, result).map_err(RSignal::from)?);
+            }
+            heap.alloc(RObject::String(out))
+        }
+        Some(RObject::Integer(_)) => {
+            let mut out: Vec<i32> = Vec::new();
+            for &result in &results {
+                match heap.object(result) {
+                    Some(RObject::Integer(vals)) | Some(RObject::Logical(vals)) => {
+                        out.extend(vals.iter().copied())
+                    }
+                    Some(RObject::Real(vals)) => out.extend(vals.iter().map(|v| {
+                        if v.is_nan() {
+                            r_core::object::NA_INTEGER
+                        } else {
+                            *v as i32
+                        }
+                    })),
+                    _ => out.extend(std::iter::repeat_n(
+                        r_core::object::NA_INTEGER,
+                        template_len,
+                    )),
+                }
+            }
+            heap.alloc(RObject::Integer(out))
+        }
+        Some(RObject::Logical(_)) => {
+            let mut out: Vec<i32> = Vec::new();
+            for &result in &results {
+                out.extend(logicals_of_value(heap, result).map_err(RSignal::from)?);
+            }
+            heap.alloc(RObject::Logical(out))
+        }
+        _ => {
+            let mut out: Vec<f64> = Vec::new();
+            for &result in &results {
+                out.extend(numeric_vector(heap, result));
+            }
+            heap.alloc(RObject::Real(out))
+        }
+    };
+    let x_len = results.len();
+    let matrix_shaped = template_len != 1 && x_len > 0;
+    if matrix_shaped {
+        let dim = heap.alloc(RObject::Integer(vec![template_len as i32, x_len as i32]));
+        combined = copy_with_attrib(heap, interner, combined, "dim", dim).map_err(RSignal::from)?;
+    }
+    if !use_names {
+        Ok(combined)
+    } else if !pairlist_names.is_empty() && matches!(heap.object(x), Some(RObject::Pairlist { .. }))
+    {
+        let interned: Vec<_> = pairlist_names
+            .iter()
+            .map(|n| interner.intern_string(n))
+            .collect();
+        let names_obj = heap.alloc(RObject::String(interned));
+        copy_with_attrib(heap, interner, combined, "names", names_obj).map_err(RSignal::from)
+    } else if let Some(nm) = names {
+        copy_with_attrib(heap, interner, combined, "names", nm).map_err(RSignal::from)
+    } else {
+        Ok(combined)
+    }
+}

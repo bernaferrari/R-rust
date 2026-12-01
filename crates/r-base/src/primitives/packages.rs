@@ -1,0 +1,740 @@
+use super::*;
+
+/// asNamespace(ns) — the package's namespace environment exactly as GNU.
+/// Base is deliberately not baseenv(): GNU distinguishes the base namespace
+/// (the lexical parent of package imports) from package:base at the end of
+/// the search path, while the two environments carry the same implementation
+/// objects. Registered packages answer their namespace frames and absent
+/// names raise GNU's exact condition.
+pub fn asnamespace_primitive(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let operands = eval_args(heap, interner, args, caller_env, 1)?;
+    let name = string_operand(heap, interner, operands[0]).unwrap_or_default();
+    match load_namespace_impl(heap, interner, &name) {
+        Ok(namespace) => Ok(namespace),
+        Err(_) => {
+            Err(EvalError::Condition(format!("there is no namespace called '{name}'")).into())
+        }
+    }
+}
+
+pub fn ns_get_primitive(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+    allow_private: bool,
+) -> EvalResult {
+    let raw = raw_args(heap, args);
+    if raw.len() != 2 {
+        return Err(EvalError::TypeError(":: requires a package and a name").into());
+    }
+    let pkg_name = match heap.object(raw[0]) {
+        Some(RObject::Symbol { name, .. }) => interner.symbol_name(*name).to_string(),
+        Some(RObject::String(_)) => {
+            let v = eval(heap, interner, raw[0], caller_env)?;
+            string_operand(heap, interner, v).unwrap_or_default()
+        }
+        _ => return Err(EvalError::TypeError(":: requires a package symbol").into()),
+    };
+    let member = match heap.object(raw[1]) {
+        Some(RObject::Symbol { name, .. }) => interner.symbol_name(*name).to_string(),
+        Some(RObject::String(entries)) => entries
+            .first()
+            .map(|e| interner.string_text(*e).to_string())
+            .unwrap_or_default(),
+        _ => return Err(EvalError::TypeError(":: requires a name symbol").into()),
+    };
+    // Namespace access autoloads exactly as GNU's :: contract: the package
+    // enters the loaded registry but no package:* environment is attached.
+    let namespace = match heap.package_registry.get(&pkg_name).copied() {
+        Some(namespace) => namespace,
+        None => load_namespace_impl(heap, interner, &pkg_name)?,
+    };
+    let sym = interner.intern_symbol(&member);
+    if !allow_private && pkg_name != "base" {
+        // Baked packages carry GNU exports metadata. Filesystem synthetic
+        // packages do not yet have NAMESPACE parsing; their documented
+        // transitional shape exports every binding, so absence of metadata
+        // must not make every :: access fail.
+        if let Some(exports) = heap
+            .namespace_runtime
+            .get(&pkg_name)
+            .and_then(|runtime| runtime.exports_env)
+            && r_core::env::lookup_in_frame(heap, exports, sym).is_none()
+        {
+            return Err(EvalError::Condition(format!(
+                "'{member}' is not an exported object from 'namespace:{pkg_name}'"
+            ))
+            .into());
+        }
+    }
+    match r_core::env::lookup_in_frame(heap, namespace, sym) {
+        Some(binding) => force_if_promise(heap, interner, binding.value),
+        None => Err(EvalError::Condition(format!(
+            "'{member}' is not an exported object from 'namespace:{pkg_name}'"
+        ))
+        .into()),
+    }
+}
+
+/// GNU's loaded-namespace error uses Unicode quotation marks in the
+/// condition text. Keep one constructor so loadNamespace, :: autoloading,
+/// and attachNamespace agree exactly.
+pub(super) fn package_not_found_condition(pkg_name: &str) -> RSignal {
+    EvalError::Condition(format!("there is no package called ‘{pkg_name}’")).into()
+}
+
+/// Copy the exported namespace bindings into one fresh attachment
+/// environment. Synthetic filesystem packages have no NAMESPACE lattice yet;
+/// their documented transitional export surface remains every namespace
+/// binding. Baked packages use only the exports indirection, resolving values
+/// through the provider namespace chain so re-exports preserve GNU identity.
+fn build_namespace_attachment(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    pkg_name: &str,
+    namespace: ValueId,
+    parent: ValueId,
+) -> ValueId {
+    let attached = r_core::env::new_environment(heap, parent);
+    crate::packages::name_environment(heap, interner, attached, &format!("package:{pkg_name}"));
+    let exports = heap
+        .namespace_runtime
+        .get(pkg_name)
+        .and_then(|runtime| runtime.exports_env);
+    if let Some(exports) = exports {
+        for alias_sym in r_core::env::frame_symbols(heap, exports) {
+            let Some(indirection) = r_core::env::lookup_in_frame(heap, exports, alias_sym) else {
+                continue;
+            };
+            let alias = interner.symbol_name(alias_sym).to_string();
+            let target = string_vec(heap, interner, indirection.value)
+                .into_iter()
+                .next()
+                .unwrap_or(alias);
+            let target_sym = interner.intern_symbol(&target);
+            if let Some((_, binding)) = r_core::env::lookup(heap, namespace, target_sym) {
+                let _ = r_core::env::define(heap, attached, alias_sym, binding.value);
+            }
+        }
+    } else {
+        for sym in r_core::env::frame_symbols(heap, namespace) {
+            if let Some(binding) = r_core::env::lookup_in_frame(heap, namespace, sym) {
+                let _ = r_core::env::define(heap, attached, sym, binding.value);
+            }
+        }
+    }
+    attached
+}
+
+/// Insert the fresh package environment at the requested one-based search
+/// position. Position two is GNU's ordinary directly-after-.GlobalEnv case;
+/// larger positions splice before the environment currently occupying that
+/// position, with the terminal base frame never moving.
+fn splice_attached_environment(heap: &mut Heap, genv: ValueId, attached: ValueId, pos: usize) {
+    let chain = enclosure_chain(heap, genv);
+    let index = pos
+        .saturating_sub(1)
+        .clamp(1, chain.len().saturating_sub(1).max(1));
+    let predecessor = chain.get(index.saturating_sub(1)).copied().unwrap_or(genv);
+    let successor = chain.get(index).copied().unwrap_or(ValueId::EMPTY_ENV);
+    if let Some(RObject::Environment { enclos, .. }) = heap.object_mut(attached) {
+        *enclos = successor;
+    }
+    if let Some(RObject::Environment { enclos, .. }) = heap.object_mut(predecessor) {
+        *enclos = attached;
+    }
+}
+
+/// attachNamespace's environment operation, shared by library(). It never
+/// mutates the namespace's own lexical enclosure: the namespace stays
+/// namespace -> imports -> base namespace, while a fresh exports copy enters
+/// the search path exactly as GNU arranges.
+fn attach_namespace_env(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    namespace: ValueId,
+    caller_env: ValueId,
+    pos: usize,
+) -> Result<ValueId, RSignal> {
+    let mut pkg_name = get_attrib(heap, interner, namespace, "name")
+        .and_then(|value| string_operand(heap, interner, value))
+        .unwrap_or_default();
+    if pkg_name.is_empty() {
+        // Synthetic host tests register the namespace object directly. GNU's
+        // namespace carries a name attribute, but registry identity is the
+        // same ownership fact and keeps that transitional shape truthful.
+        pkg_name = heap
+            .package_registry
+            .iter()
+            .find_map(|(name, registered)| (*registered == namespace).then(|| name.clone()))
+            .unwrap_or_default();
+    }
+    if pkg_name.is_empty() {
+        return Err(EvalError::TypeError("attachNamespace requires a namespace").into());
+    }
+    let genv = {
+        let sym = interner.intern_symbol(".GlobalEnv");
+        match r_core::env::lookup(heap, caller_env, sym) {
+            Some((_, binding)) => binding.value,
+            None => caller_env,
+        }
+    };
+    let search_names = search_path_names(heap, interner, genv);
+    if search_names
+        .iter()
+        .any(|name| name == &format!("package:{pkg_name}"))
+    {
+        return Err(EvalError::Condition("namespace is already attached".to_string()).into());
+    }
+    let first_enclos = match heap.object(genv) {
+        Some(RObject::Environment { enclos, .. }) => *enclos,
+        _ => ValueId::EMPTY_ENV,
+    };
+    let attached = build_namespace_attachment(heap, interner, &pkg_name, namespace, first_enclos);
+    // GNU seals every attached package environment after copying exports.
+    // The namespace and imports lattice is sealed at load time; this fresh
+    // search-path copy receives the same environment+binding lock matrix.
+    let _ = r_core::env::lock_all_bindings(heap, attached);
+    let _ = r_core::env::lock_environment(heap, attached);
+    splice_attached_environment(heap, genv, attached, pos);
+    heap.visible = false;
+    Ok(attached)
+}
+
+/// The search-path package names in visibility order — library()'s
+/// invisible character-vector result exactly as GNU composes it.
+fn attached_package_names(
+    heap: &Heap,
+    interner: &SymbolInterner,
+    caller_env: ValueId,
+) -> Vec<String> {
+    let genv = heap.global_env_id.unwrap_or(caller_env);
+    search_path_names(heap, interner, genv)
+        .into_iter()
+        .filter_map(|name| name.strip_prefix("package:").map(str::to_string))
+        .collect()
+}
+
+/// .Internal(rportLoadNamespace(package)) — load without attaching. The
+/// base closure surrounding this internal supplies GNU's user-visible
+/// function shape while this operation supplies the identity/caching lattice.
+pub fn rport_loadnamespace_primitive(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let operands = eval_args(heap, interner, args, caller_env, 1)?;
+    let pkg_name = string_operand(heap, interner, operands[0]).unwrap_or_default();
+    load_namespace_impl(heap, interner, &pkg_name)
+}
+
+/// .Internal(rportAttachNamespace(ns, pos)) — attach a fresh exports copy
+/// without changing namespace loading state or lexical parents.
+pub fn rport_attachnamespace_primitive(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let operands = eval_args(heap, interner, args, caller_env, 2)?;
+    let ns_value = force_if_promise(heap, interner, operands[0])?;
+    let namespace = match heap.object(ns_value) {
+        Some(RObject::Environment { .. }) => ns_value,
+        Some(RObject::String(_)) => {
+            let pkg_name = string_operand(heap, interner, ns_value).unwrap_or_default();
+            load_namespace_impl(heap, interner, &pkg_name)?
+        }
+        _ => return Err(EvalError::TypeError("attachNamespace requires a namespace").into()),
+    };
+    let pos = match heap.object(operands[1]) {
+        Some(RObject::Integer(values)) => values.first().copied().unwrap_or(2).max(2) as usize,
+        Some(RObject::Real(values)) => values.first().copied().unwrap_or(2.0).max(2.0) as usize,
+        _ => 2,
+    };
+    attach_namespace_env(heap, interner, namespace, caller_env, pos)
+}
+
+/// .Internal(rportLoadedNamespaces()) — registry names in load order.
+pub fn rport_loadednamespaces_primitive(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    _args: ValueId,
+    _caller_env: ValueId,
+) -> EvalResult {
+    let mut names: Vec<String> = heap
+        .loaded_namespace_order
+        .iter()
+        .filter(|name| heap.package_registry.contains_key(*name))
+        .cloned()
+        .collect();
+    for name in heap.package_registry.keys() {
+        if !names.iter().any(|known| known == name) {
+            names.push(name.clone());
+        }
+    }
+    // GNU's registry enumeration is deterministic rather than insertion
+    // ordered. Preserve the observed base-package lattice exactly, with
+    // foreign dynamically loaded packages ahead of base in registration
+    // order.
+    fn registry_rank(name: &str) -> usize {
+        match name {
+            "compiler" => 0,
+            "graphics" => 1,
+            "tools" => 2,
+            "utils" => 3,
+            "grDevices" => 4,
+            "stats" => 5,
+            "datasets" => 6,
+            "methods" => 7,
+            "stats4" => 8,
+            "base" => 10,
+            _ => 9,
+        }
+    }
+    names.sort_by_key(|name| registry_rank(name));
+    let interned: Vec<_> = names
+        .iter()
+        .map(|name| interner.intern_string(name))
+        .collect();
+    Ok(heap.alloc(RObject::String(interned)))
+}
+
+/// .Internal(rportIsNamespaceLoaded(name)) — logical registry membership.
+pub fn rport_isnamespaceloaded_primitive(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let operands = eval_args(heap, interner, args, caller_env, 1)?;
+    let pkg_name = string_operand(heap, interner, operands[0]).unwrap_or_default();
+    Ok(heap.alloc(RObject::Logical(vec![
+        heap.package_registry.contains_key(&pkg_name) as i32,
+    ])))
+}
+
+/// library(pkg) / require(pkg) — attach the registered package namespace
+/// into the search path exactly as GNU: spliced directly after .GlobalEnv,
+/// its enclosure becoming whatever the user environment enclosed before —
+/// the very splice attach() performs, with the package namespace as the
+/// spliced environment. The package name arrives as a literal symbol or a
+/// character scalar exactly as GNU's unevaluated package argument does;
+/// require answers TRUE/FALSE rather than erroring when absent.
+/// Filesystem package loading — GNU's source-package shape exactly:
+/// the package's R/ sources evaluate into a fresh namespace enclosing
+/// base in collation order, and the namespace registers exactly as a
+/// baked one does. NAMESPACE export control and lazy-load databases
+/// are the documented gap: every binding lands exported.
+pub fn load_source_package(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    pkg_name: &str,
+) -> Option<ValueId> {
+    let base = heap.base_namespace_id.or(heap.base_env_id)?;
+    let mut package_dir = None;
+    for library in heap.lib_paths.clone() {
+        let candidate = std::path::PathBuf::from(library).join(pkg_name);
+        if candidate.join("DESCRIPTION").is_file() {
+            package_dir = Some(candidate);
+            break;
+        }
+    }
+    let r_dir = package_dir?.join("R");
+    let mut sources: Vec<std::path::PathBuf> = std::fs::read_dir(&r_dir)
+        .ok()?
+        .filter_map(|entry| entry.ok())
+        .map(|entry| entry.path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "R"))
+        .collect();
+    if sources.is_empty() {
+        return None;
+    }
+    sources.sort();
+    let namespace = r_core::env::new_environment(heap, base);
+    for file in sources {
+        let source = std::fs::read_to_string(&file).ok()?;
+        let expressions = r_core::parser::parse_native_expressions(&source, heap, interner).ok()?;
+        for expression in expressions {
+            eval(heap, interner, expression, namespace).ok()?;
+        }
+    }
+    crate::packages::name_environment(heap, interner, namespace, pkg_name);
+    // loadNamespace seals a newly loaded package namespace after its source
+    // population finishes. The transitional synthetic lattice has no separate
+    // imports frame yet, but the namespace/binding lock matrix is GNU's.
+    let _ = r_core::env::lock_all_bindings(heap, namespace);
+    let _ = r_core::env::lock_environment(heap, namespace);
+    heap.register_loaded_namespace(pkg_name, namespace);
+    let runtime = heap
+        .namespace_runtime
+        .entry(pkg_name.to_string())
+        .or_default();
+    if runtime.namespace_env.is_none() {
+        runtime.namespace_env = Some(namespace);
+    }
+    Some(namespace)
+}
+
+pub fn library_primitive(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+    require_form: bool,
+) -> EvalResult {
+    let raw = raw_args(heap, args);
+    if raw.is_empty() {
+        return Err(EvalError::TypeError("library requires a package").into());
+    }
+    let pkg_name = match heap.object(raw[0]) {
+        Some(RObject::Symbol { name, .. }) => interner.symbol_name(*name).to_string(),
+        _ => {
+            let v = eval(heap, interner, raw[0], caller_env)?;
+            match heap.object(v) {
+                // The base closure forwards substitute(package); evaluating
+                // that call yields the literal package symbol itself rather
+                // than the package object the symbol might otherwise name.
+                Some(RObject::Symbol { name, .. }) => interner.symbol_name(*name).to_string(),
+                _ => string_operand(heap, interner, v).unwrap_or_default(),
+            }
+        }
+    };
+    let namespace = match load_namespace_impl(heap, interner, &pkg_name) {
+        Ok(namespace) => namespace,
+        Err(_) if require_form => {
+            heap.visible = false;
+            return Ok(heap.alloc(RObject::Logical(vec![0])));
+        }
+        Err(_) => {
+            return Err(
+                EvalError::Condition(format!("there is no package called '{pkg_name}'")).into(),
+            );
+        }
+    };
+    let genv = heap.global_env_id.unwrap_or(caller_env);
+    let already = search_path_names(heap, interner, genv)
+        .iter()
+        .any(|name| name == &format!("package:{pkg_name}"));
+    if !already {
+        attach_namespace_env(heap, interner, namespace, caller_env, 2)?;
+    }
+    heap.visible = false;
+    if require_form {
+        return Ok(heap.alloc(RObject::Logical(vec![1])));
+    }
+    let names = attached_package_names(heap, interner, caller_env);
+    let interned: Vec<_> = names
+        .iter()
+        .map(|name| interner.intern_string(name))
+        .collect();
+    Ok(heap.alloc(RObject::String(interned)))
+}
+
+/// source/sys.source — parse the file through the native parser and
+/// evaluate each expression in sequence, output visibility suppressed
+/// exactly as GNU. sys.source targets the explicit environment.
+pub fn source_primitive(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+    sys_form: bool,
+) -> EvalResult {
+    // GNU's expr arrangement exactly — a list of language objects evaluates
+    // in place of file input, echo prefixing each with the prompt and
+    // continuation lines exactly as source(echo = TRUE) arranges.
+    let raw_args = raw_args(heap, args);
+    let mut expr_input: Option<ValueId> = None;
+    let mut echo = false;
+    {
+        let mut cursor = args;
+        for _ in 0..10_000 {
+            if cursor == ValueId::NIL {
+                break;
+            }
+            let parts = match heap.object(cursor) {
+                Some(RObject::Pairlist { car, cdr, tag }) => Some((*car, *cdr, *tag)),
+                _ => None,
+            };
+            match parts {
+                Some((car, cdr, tag)) => {
+                    let tag_name = match heap.object(tag) {
+                        Some(RObject::Symbol { name, .. }) => {
+                            Some(interner.symbol_name(*name).to_string())
+                        }
+                        _ => None,
+                    };
+                    if let Some(tname) = tag_name {
+                        if tname == "expr" || tname == "exprs" {
+                            let evaluated = eval(heap, interner, car, caller_env)?;
+                            expr_input = Some(force_if_promise(heap, interner, evaluated)?);
+                        } else if tname == "echo" {
+                            let evaluated = eval(heap, interner, car, caller_env)?;
+                            let evaluated = force_if_promise(heap, interner, evaluated)?;
+                            echo = matches!(heap.object(evaluated), Some(RObject::Logical(v)) if v.first().copied().unwrap_or(0) != 0);
+                        }
+                    }
+                    cursor = cdr;
+                }
+                _ => break,
+            }
+        }
+    }
+    let _ = raw_args;
+    if let Some(expr_value) = expr_input {
+        let mut exprs: Vec<ValueId> = Vec::new();
+        match heap.object(expr_value) {
+            Some(RObject::List(items)) => exprs = items.clone(),
+            Some(RObject::Expression(items)) => exprs = items.clone(),
+            _ => exprs.push(expr_value),
+        }
+        let option_text =
+            |heap: &Heap, interner: &mut SymbolInterner, name: &str, default: &str| -> String {
+                lookup_option(heap, interner, name)
+                    .and_then(|v| match heap.object(v) {
+                        Some(RObject::String(vals)) if !vals.is_empty() => {
+                            Some(interner.string_text(vals[0]).to_string())
+                        }
+                        _ => None,
+                    })
+                    .unwrap_or_else(|| default.to_string())
+            };
+        let prompt = option_text(heap, interner, "prompt", "> ");
+        let continue_prompt = option_text(heap, interner, "continue", "+ ");
+        let mut last = ValueId::NIL;
+        for expr in exprs {
+            if echo {
+                let flat = r_core::print::deparse(heap, interner, expr);
+                let mut lines_iter = flat.split('\n');
+                if let Some(first) = lines_iter.next() {
+                    heap.emit(&format!("{prompt}{first}"));
+                    heap.emit(
+                        "
+",
+                    );
+                }
+                for line in lines_iter {
+                    heap.emit(&format!("{continue_prompt}{line}"));
+                    heap.emit(
+                        "
+",
+                    );
+                }
+            }
+            last = eval(heap, interner, expr, caller_env)?;
+            if let Ok(forced) = force_if_promise(heap, interner, last) {
+                last = forced;
+            }
+            if echo && heap.visible {
+                let text = r_core::print::format_value(heap, interner, last);
+                heap.emit(&text);
+                heap.emit(
+                    "
+",
+                );
+            }
+        }
+        heap.visible = false;
+        return Ok(last);
+    }
+    let bound = bind_formals(heap, interner, args, caller_env, &["file", "envir"])?;
+    let file_val = bound[0]
+        .ok_or(EvalError::TypeError("source requires a file"))
+        .map_err(RSignal::from)?;
+    let path = string_operand(heap, interner, file_val).unwrap_or_default();
+    // GNU's local and chdir lattice exactly — local carrying an environment
+    // evaluates there, chdir moving into the file's directory for the
+    // evaluation and restoring afterward exactly as source arranges.
+    let mut local_env: Option<ValueId> = None;
+    let mut chdir = false;
+    {
+        let mut cursor = args;
+        for _ in 0..10_000 {
+            if cursor == ValueId::NIL {
+                break;
+            }
+            let parts = match heap.object(cursor) {
+                Some(RObject::Pairlist { car, cdr, tag }) => Some((*car, *cdr, *tag)),
+                _ => None,
+            };
+            match parts {
+                Some((car, cdr, tag)) => {
+                    let tag_name = match heap.object(tag) {
+                        Some(RObject::Symbol { name, .. }) => {
+                            Some(interner.symbol_name(*name).to_string())
+                        }
+                        _ => None,
+                    };
+                    match tag_name.as_deref() {
+                        Some("local") => {
+                            let v = eval(heap, interner, car, caller_env)?;
+                            let v = force_if_promise(heap, interner, v)?;
+                            if matches!(heap.object(v), Some(RObject::Environment { .. })) {
+                                local_env = Some(v);
+                            }
+                        }
+                        Some("chdir") => {
+                            let v = eval(heap, interner, car, caller_env)?;
+                            let v = force_if_promise(heap, interner, v)?;
+                            chdir = matches!(heap.object(v), Some(RObject::Logical(vals)) if vals.first().copied().unwrap_or(0) != 0);
+                        }
+                        _ => {}
+                    }
+                    cursor = cdr;
+                }
+                _ => break,
+            }
+        }
+    }
+    let content = r_core::vfile::read_to_string(heap, &path)
+        .map_err(|e| RSignal::from(EvalError::Condition(format!("cannot open file: {e}"))))?;
+    let target_env = if let Some(env) = local_env {
+        env
+    } else if sys_form {
+        bound[1].unwrap_or(caller_env)
+    } else {
+        caller_env
+    };
+    let expressions =
+        r_core::parser::parse_native_expressions(&content, heap, interner).map_err(|error| {
+            RSignal::from(EvalError::Condition(
+                Box::leak(error.0.into_boxed_str()).to_string(),
+            ))
+        })?;
+    // The directory move surrounds only the evaluation exactly as GNU — the
+    // original working directory restoring afterward even through errors.
+    let previous_wd = if chdir {
+        let prior = std::env::current_dir().ok();
+        if let Some(parent) = std::path::Path::new(&path).parent()
+            && !parent.as_os_str().is_empty()
+        {
+            let _ = std::env::set_current_dir(parent);
+        }
+        prior
+    } else {
+        None
+    };
+    let mut result: Result<ValueId, RSignal> = Ok(ValueId::NIL);
+    let mut last = ValueId::NIL;
+    for expr in expressions {
+        match eval(heap, interner, expr, target_env) {
+            Ok(v) => {
+                last = v;
+                if let Ok(forced) = force_if_promise(heap, interner, last) {
+                    last = forced;
+                }
+            }
+            Err(sig) => {
+                result = Err(sig);
+                break;
+            }
+        }
+    }
+    if let Some(prior) = previous_wd {
+        let _ = std::env::set_current_dir(prior);
+    }
+    heap.visible = false;
+    match result {
+        Err(sig) => Err(sig),
+        Ok(_) => Ok(last),
+    }
+}
+
+pub(super) fn lib_paths_builtin(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    // GNU's library path state: the empty form reads, the argument
+    // form prepends the new root and reports invisibly.
+    let raw = raw_args(heap, args);
+    if raw.is_empty() {
+        let out: Vec<r_core::intern::InternedStr> = heap
+            .lib_paths
+            .iter()
+            .map(|p| interner.intern_string(p))
+            .collect();
+        return Ok(heap.alloc(RObject::String(out)));
+    }
+    let operands = eval_args(heap, interner, args, caller_env, 1)?;
+    for path in string_vec(heap, interner, operands[0]) {
+        if !heap.lib_paths.contains(&path) {
+            heap.lib_paths.insert(0, path);
+        }
+    }
+    heap.visible = false;
+    let out: Vec<r_core::intern::InternedStr> = heap
+        .lib_paths
+        .iter()
+        .map(|p| interner.intern_string(p))
+        .collect();
+    Ok(heap.alloc(RObject::String(out)))
+}
+
+pub(super) fn system_file_builtin(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    // GNU's resource probe: missing packages and missing entries
+    // are the empty string, hits the joined path — the package
+    // root itself when no file arguments ride along.
+    let mut positional: Vec<ValueId> = Vec::new();
+    let mut package = String::new();
+    let mut cursor = args;
+    for _ in 0..1000 {
+        if cursor == ValueId::NIL {
+            break;
+        }
+        let (car, tag, next) = match heap.object(cursor) {
+            Some(RObject::Pairlist { car, tag, cdr, .. }) => (*car, *tag, *cdr),
+            _ => break,
+        };
+        let tname = match heap.object(tag) {
+            Some(RObject::Symbol { name, .. }) => Some(interner.symbol_name(*name).to_string()),
+            _ => None,
+        };
+        let vpre = eval(heap, interner, car, caller_env)?;
+        let v = force_if_promise(heap, interner, vpre)?;
+        match tname.as_deref() {
+            Some("package") => package = string_operand(heap, interner, v).unwrap_or_default(),
+            Some(_) => positional.push(v),
+            None => positional.push(v),
+        }
+        cursor = next;
+    }
+    let empty = interner.intern_string("");
+    let mut root_match: Option<String> = None;
+    for root in heap.lib_paths.clone() {
+        let candidate = format!("{}/{}", root, package);
+        if std::path::Path::new(&format!("{}/DESCRIPTION", candidate)).exists() {
+            root_match = Some(candidate);
+            break;
+        }
+    }
+    let Some(pkg_root) = root_match else {
+        return Ok(heap.alloc(RObject::String(vec![empty])));
+    };
+    let pieces: Vec<String> = positional
+        .first()
+        .map(|v| string_vec(heap, interner, *v))
+        .unwrap_or_default();
+    if pieces.is_empty() {
+        return Ok(heap.alloc(RObject::String(vec![interner.intern_string(&pkg_root)])));
+    }
+    let joined = format!("{}/{}", pkg_root, pieces.join("/"));
+    if std::path::Path::new(&joined).exists() {
+        Ok(heap.alloc(RObject::String(vec![interner.intern_string(&joined)])))
+    } else {
+        Ok(heap.alloc(RObject::String(vec![empty])))
+    }
+}

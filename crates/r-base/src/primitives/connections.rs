@@ -1,0 +1,2165 @@
+use super::*;
+
+fn cat_object_type_name(object: Option<&RObject>) -> &'static str {
+    match object {
+        Some(RObject::List(_)) => "list",
+        Some(RObject::Pairlist { .. }) => "pairlist",
+        Some(RObject::Language { .. }) => "language",
+        Some(RObject::Expression(_)) => "expression",
+        Some(RObject::Closure { .. }) => "closure",
+        Some(RObject::Environment { .. }) => "environment",
+        Some(RObject::Primitive(_)) => "builtin",
+        Some(RObject::Promise { .. }) => "promise",
+        Some(RObject::External(_)) => "externalptr",
+        Some(RObject::Nil) | None => "NULL",
+        _ => "unknown",
+    }
+}
+
+/// Format one atomic cat element exactly as EncodeElement0 at the session
+/// digits setting; symbols print their printname exactly as GNU cat.
+fn cat_element_text(
+    heap: &Heap,
+    interner: &SymbolInterner,
+    object: &RObject,
+    index: usize,
+    digits: i32,
+) -> String {
+    match object {
+        RObject::Real(values) => r_core::print::format_cat_real_d(values[index], digits),
+        RObject::Symbol { name, .. } => interner.symbol_name(*name).to_string(),
+        _ => r_core::print::format_cat_element(heap, interner, object, index),
+    }
+}
+
+/// GNU do_cat exactly: `.Internal(cat(list(...), file, sep, fill, labels,
+/// append))`. The separator lattice, object separators for zero-length
+/// non-NULL objects, fill wrapping, labels, and the terminal newline all
+/// follow builtin.c's width/ntot bookkeeping rather than a joined-string
+/// approximation.
+pub fn cat_internal_primitive(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let operands = eval_args(heap, interner, args, caller_env, 6)?;
+    let objs = operands[0];
+    let file = operands[1];
+    let sepr = operands[2];
+    let fill = operands[3];
+    let labels = operands[4];
+    let append_v = operands[5];
+
+    let objects: Vec<ValueId> = match heap.object(objs) {
+        Some(RObject::List(items)) => items.clone(),
+        _ => Vec::new(),
+    };
+    let seps: Vec<String> = match heap.object(sepr) {
+        Some(RObject::String(vals)) => vals
+            .iter()
+            .map(|v| interner.string_text(*v).to_string())
+            .collect(),
+        _ => return Err(EvalError::Condition("invalid 'sep' specification".to_string()).into()),
+    };
+    let nlsep = seps.iter().any(|s| s.contains('\n'));
+
+    let mut pwidth = usize::MAX;
+    let mut fill_positive = false;
+    match heap.object(fill) {
+        Some(RObject::Logical(vals)) if vals.len() == 1 => {
+            if vals[0] == 1 {
+                let width_value = lookup_option(heap, interner, "width");
+                let width = width_value
+                    .and_then(|v| match heap.object(v) {
+                        Some(RObject::Real(x)) => x.first().copied(),
+                        Some(RObject::Integer(x)) => x.first().copied().map(|n| n as f64),
+                        _ => None,
+                    })
+                    .unwrap_or(80.0);
+                pwidth = width.max(1.0) as usize;
+                fill_positive = true;
+            }
+        }
+        Some(RObject::Integer(vals)) if vals.len() == 1 => {
+            let n = vals[0];
+            if n <= 0 {
+                signal_warning(
+                    heap,
+                    interner,
+                    "non-positive 'fill' argument will be ignored",
+                    caller_env,
+                )?;
+            } else {
+                pwidth = n as usize;
+                fill_positive = true;
+            }
+        }
+        Some(RObject::Real(vals)) if vals.len() == 1 => {
+            let n = vals[0];
+            if !n.is_finite() || n <= 0.0 {
+                signal_warning(
+                    heap,
+                    interner,
+                    "non-positive 'fill' argument will be ignored",
+                    caller_env,
+                )?;
+            } else {
+                pwidth = n as usize;
+                fill_positive = true;
+            }
+        }
+        _ => return Err(EvalError::Condition("invalid 'fill' argument".to_string()).into()),
+    }
+
+    let label_texts: Vec<String> = match heap.object(labels) {
+        Some(RObject::Nil) | None => Vec::new(),
+        Some(RObject::String(vals)) => vals
+            .iter()
+            .map(|v| interner.string_text(*v).to_string())
+            .collect(),
+        _ => return Err(EvalError::Condition("invalid 'labels' argument".to_string()).into()),
+    };
+    if matches!(heap.object(append_v), Some(RObject::Logical(vals)) if vals.first().copied().unwrap_or(0) == r_core::object::NA_INTEGER)
+    {
+        return Err(EvalError::Condition("invalid 'append' specification".to_string()).into());
+    }
+
+    // Validate the target before producing output. Standard output/input
+    // indexes are fixed; user connections resolve through the table.
+    if let Some(index) = connection_index(heap, file) {
+        if index == 0 {
+            return Err(EvalError::Condition("cannot write to this connection".to_string()).into());
+        }
+        if index >= 3 {
+            let state = with_conn(heap, file, |state| (state.open, state.readable));
+            match state {
+                Some((true, true)) => {
+                    return Err(EvalError::Condition(
+                        "cannot write to this connection".to_string(),
+                    )
+                    .into());
+                }
+                Some(_) => {}
+                None => return Err(EvalError::TypeError("invalid connection").into()),
+            }
+        }
+    } else {
+        return Err(EvalError::TypeError("invalid connection").into());
+    }
+    let wasopen = with_conn(heap, file, |state| state.open).unwrap_or(true);
+
+    let digits = heap
+        .options
+        .iter()
+        .find(|(key, _)| key == "digits")
+        .and_then(|(_, value)| match heap.object(*value) {
+            Some(RObject::Real(v)) => v.first().copied().map(|x| x as i32),
+            Some(RObject::Integer(v)) => v.first().copied(),
+            _ => None,
+        })
+        .unwrap_or(7);
+
+    let sep_at = |ntot: isize| -> &str {
+        if seps.is_empty() {
+            ""
+        } else {
+            seps[(ntot.max(0) as usize) % seps.len()].as_str()
+        }
+    };
+    let sep_width = |ntot: isize| -> usize { sep_at(ntot).chars().count() };
+    let mut output = String::new();
+    let mut width = 0usize;
+    let mut ntot = 0isize;
+    let mut nlines = 0usize;
+    let newline = |output: &mut String, width: &mut usize, nlines: usize| {
+        output.push('\n');
+        *width = 0;
+        if fill_positive && !label_texts.is_empty() {
+            let label = &label_texts[nlines % label_texts.len()];
+            output.push_str(label);
+            output.push(' ');
+            *width += label.chars().count() + 1;
+        }
+    };
+
+    for (iobj, object_id) in objects.iter().enumerate() {
+        let is_null = matches!(heap.object(*object_id), Some(RObject::Nil) | None);
+        if iobj != 0 && !is_null {
+            output.push_str(sep_at(ntot));
+            ntot += 1;
+        }
+        let n = vector_length(heap, *object_id).unwrap_or_else(|| {
+            if matches!(heap.object(*object_id), Some(RObject::Symbol { .. })) {
+                1
+            } else {
+                0
+            }
+        });
+        if n == 0 {
+            continue;
+        }
+        if !label_texts.is_empty() && iobj == 0 && fill_positive {
+            let label = &label_texts[nlines % label_texts.len()];
+            output.push_str(label);
+            output.push(' ');
+            width += label.chars().count() + 1;
+            nlines += 1;
+        }
+        let object_snapshot = heap.object(*object_id).cloned();
+        let Some(object) = object_snapshot else {
+            continue;
+        };
+        let atomic = matches!(
+            object,
+            RObject::Logical(_)
+                | RObject::Integer(_)
+                | RObject::Real(_)
+                | RObject::Complex(_)
+                | RObject::String(_)
+                | RObject::Raw(_)
+        );
+        if !atomic && !matches!(object, RObject::Symbol { .. }) {
+            return Err(EvalError::Condition(format!(
+                "argument {} (type '{}') cannot be handled by 'cat'",
+                1 + iobj,
+                cat_object_type_name(Some(&object))
+            ))
+            .into());
+        }
+        let mut p = cat_element_text(heap, interner, &object, 0, digits);
+        let mut w = p.chars().count();
+        let mut sepw = sep_width(ntot);
+        if iobj > 0 && width + w + sepw > pwidth {
+            newline(&mut output, &mut width, nlines);
+            nlines += 1;
+        }
+        let mut i = 0usize;
+        while i < n {
+            output.push_str(&p);
+            width += w + sepw;
+            if i + 1 < n {
+                output.push_str(sep_at(ntot));
+                p = cat_element_text(heap, interner, &object, i + 1, digits);
+                w = p.chars().count();
+                sepw = sep_width(ntot);
+                if width + w + sepw > pwidth {
+                    newline(&mut output, &mut width, nlines);
+                    nlines += 1;
+                }
+            } else {
+                ntot -= 1;
+            }
+            i += 1;
+            ntot += 1;
+        }
+    }
+    if pwidth != usize::MAX || nlsep {
+        output.push('\n');
+    }
+
+    connection_write(heap, interner, file, output.as_bytes()).map_err(RSignal::from)?;
+    if !wasopen && connection_index(heap, file).is_some_and(|index| index >= 3) {
+        // cat's private cleanup closes the stream without unregistering the
+        // connection object — unlike close(), the closed object remains a
+        // valid connection and can reopen on a later write exactly as GNU.
+        let _ = with_conn(heap, file, |state| state.open = false);
+    }
+    heap.visible = false;
+    Ok(ValueId::NIL)
+}
+
+/// `writeLines(text, con)`: every element of text plus a trailing newline,
+/// con a filename string exactly as the conformance slice uses it.
+pub fn writelines_primitive(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    // Tagged-argument walk: text positional first, con and sep by name or
+    // position exactly as GNU's argument matching.
+    let mut text_arg = ValueId::NIL;
+    let mut con_arg = ValueId::NIL;
+    let mut sep = "\n".to_string();
+    let mut positional = 0usize;
+    let mut cursor = args;
+    while let Some((car, cdr, tag)) = pairlist_parts(heap, cursor) {
+        positional += 1;
+        let tag_name = match heap.object(tag) {
+            Some(RObject::Symbol { name, .. }) => Some(interner.symbol_name(*name).to_string()),
+            _ => None,
+        };
+        let evaluated = eval(heap, interner, car, caller_env)?;
+        let v = force_if_promise(heap, interner, evaluated)?;
+        match tag_name.as_deref() {
+            Some("con") => con_arg = v,
+            Some("sep") => {
+                if let Some(s) = string_operand(heap, interner, v) {
+                    sep = s;
+                }
+            }
+            _ => {
+                if positional == 1 {
+                    text_arg = v;
+                } else if positional == 2 {
+                    con_arg = v;
+                } else if positional == 3
+                    && let Some(s) = string_operand(heap, interner, v)
+                {
+                    sep = s;
+                }
+            }
+        }
+        if cdr == ValueId::NIL {
+            break;
+        }
+        cursor = cdr;
+    }
+    let lines = string_vec(heap, interner, text_arg);
+    let mut content = String::new();
+    for line in &lines {
+        content.push_str(line);
+        content.push_str(&sep);
+    }
+    // Connection objects write through the shared state; path strings
+    // truncate-write exactly as the pre-connection behavior. GNU's
+    // writeLines returns invisible NULL either way.
+    if is_connection(heap, con_arg) {
+        connection_write(heap, interner, con_arg, content.as_bytes()).map_err(RSignal::from)?;
+    } else if con_arg == ValueId::NIL || matches!(heap.object(con_arg), Some(RObject::Nil)) {
+        // GNU's default connection exactly: writeLines absent con writes
+        // stdout — the session capture stream cat shares.
+        heap.emit(&content);
+    } else {
+        let path = string_operand(heap, interner, con_arg).ok_or(EvalError::TypeError(
+            "writeLines connection must be a filename",
+        ))?;
+        r_core::vfile::write_file(heap, &path, content.as_bytes())
+            .map_err(|_| RSignal::Error(EvalError::TypeError("writeLines: cannot open file")))?;
+    }
+    heap.visible = false;
+    Ok(ValueId::NIL)
+}
+
+/// `readLines(con)`: the file's lines as a character vector, trailing
+/// newline not producing a spurious empty final element — GNU exactly.
+pub fn readlines_primitive(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    // Tagged-argument walk: con positional, n limits lines, warn ignored
+    // in the migration slice.
+    let mut con_arg = ValueId::NIL;
+    let mut n_limit: Option<usize> = None;
+    let mut warn_incomplete = true;
+    let mut positional = 0usize;
+    let mut cursor = args;
+    while let Some((car, cdr, tag)) = pairlist_parts(heap, cursor) {
+        positional += 1;
+        let tag_name = match heap.object(tag) {
+            Some(RObject::Symbol { name, .. }) => Some(interner.symbol_name(*name).to_string()),
+            _ => None,
+        };
+        let evaluated = eval(heap, interner, car, caller_env)?;
+        let v = force_if_promise(heap, interner, evaluated)?;
+        match tag_name.as_deref() {
+            Some("n") => {
+                let parsed = match heap.object(v) {
+                    Some(RObject::Real(vals)) => vals.first().copied().map(|x| x as isize),
+                    Some(RObject::Integer(vals)) | Some(RObject::Logical(vals)) => {
+                        vals.first().copied().map(|x| x as isize)
+                    }
+                    _ => None,
+                };
+                if let Some(n) = parsed
+                    && n >= 0
+                {
+                    n_limit = Some(n as usize);
+                }
+            }
+            Some("warn") => {
+                warn_incomplete = matches!(heap.object(v), Some(RObject::Logical(vals)) if vals.first().copied().unwrap_or(1) == 1);
+            }
+            _ => {
+                if positional == 1 {
+                    con_arg = v;
+                } else if positional == 2 && n_limit.is_none() {
+                    let parsed = match heap.object(v) {
+                        Some(RObject::Real(vals)) => vals.first().copied().map(|x| x as isize),
+                        Some(RObject::Integer(vals)) | Some(RObject::Logical(vals)) => {
+                            vals.first().copied().map(|x| x as isize)
+                        }
+                        _ => None,
+                    };
+                    if let Some(n) = parsed
+                        && n >= 0
+                    {
+                        n_limit = Some(n as usize);
+                    }
+                } else if positional == 4 {
+                    warn_incomplete = matches!(heap.object(v), Some(RObject::Logical(vals)) if vals.first().copied().unwrap_or(1) == 1);
+                }
+            }
+        }
+        if cdr == ValueId::NIL {
+            break;
+        }
+        cursor = cdr;
+    }
+    // skipNul: TRUE strips embedded nul bytes; FALSE truncates each line
+    // at the first nul exactly as GNU's C-string line reading.
+    let mut skip_nul = false;
+    let mut scan = args;
+    let mut scan_positional = 0usize;
+    while let Some((car, cdr, tag)) = pairlist_parts(heap, scan) {
+        scan_positional += 1;
+        let is_skip = matches!(heap.object(tag), Some(RObject::Symbol { name, .. }) if interner.symbol_name(*name) == "skipNul")
+            || (tag == ValueId::NIL && scan_positional == 6);
+        if is_skip {
+            let evaluated = eval(heap, interner, car, caller_env)?;
+            let v = force_if_promise(heap, interner, evaluated)?;
+            skip_nul = matches!(heap.object(v), Some(RObject::Logical(vals)) if vals.first().copied().unwrap_or(0) == 1);
+        }
+        if cdr == ValueId::NIL {
+            break;
+        }
+        scan = cdr;
+    }
+    let description = with_conn(heap, con_arg, |state| state.path.clone())
+        .flatten()
+        .or_else(|| string_operand(heap, interner, con_arg));
+    let content = if connection_index(heap, con_arg) == Some(0) {
+        // Batch stdin is at EOF exactly as GNU's non-interactive terminal
+        // connection — no bytes, hence character(0) after line splitting.
+        String::new()
+    } else if is_connection(heap, con_arg) {
+        ensure_file_read_open(heap, con_arg).map_err(RSignal::from)?;
+        // Connection reads stream from the cursor exactly as GNU — the
+        // position advances past everything read so repeated calls
+        // continue where the last stopped.
+        let taken = with_conn(heap, con_arg, |state| {
+            if !state.open {
+                return None;
+            }
+            let rest = &state.read_buf[state.cursor.min(state.read_buf.len())..];
+            let text = String::from_utf8_lossy(rest).to_string();
+            state.cursor = state.read_buf.len();
+            Some(text)
+        });
+        match taken {
+            Some(Some(text)) => text,
+            _ => return Err(EvalError::TypeError("invalid connection").into()),
+        }
+    } else {
+        let path = string_operand(heap, interner, con_arg).ok_or(EvalError::TypeError(
+            "readLines connection must be a filename",
+        ))?;
+        r_core::vfile::read_file(heap, &path)
+            .map_err(|_| EvalError::TypeError("readLines: cannot open file"))
+            .and_then(|bytes| {
+                String::from_utf8(decompress_transparent(bytes))
+                    .map_err(|_| EvalError::TypeError("readLines: invalid utf8"))
+            })
+            .map_err(|_| RSignal::Error(EvalError::TypeError("readLines: cannot open file")))?
+    };
+    let mut lines: Vec<String> = content
+        .split('\n')
+        .map(|line| {
+            if skip_nul {
+                line.chars().filter(|c| *c != '\0').collect()
+            } else {
+                line.split('\0').next().unwrap_or("").to_string()
+            }
+        })
+        .collect();
+    if lines.last().map(|l| l.as_str()) == Some("") {
+        lines.pop();
+    }
+    if warn_incomplete && !content.is_empty() && !content.ends_with('\n') {
+        let where_ = description.unwrap_or_default();
+        signal_warning(
+            heap,
+            interner,
+            &format!("incomplete final line found on '{where_}'"),
+            caller_env,
+        )?;
+    }
+    if let Some(n) = n_limit {
+        lines.truncate(n);
+    }
+    let interned: Vec<r_core::intern::InternedStr> =
+        lines.iter().map(|l| interner.intern_string(l)).collect();
+    Ok(heap.alloc(RObject::String(interned)))
+}
+
+/// `file.exists(paths)` — elementwise existence probe.
+pub fn file_exists_primitive(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let operands = eval_args(heap, interner, args, caller_env, 1)?;
+    let paths = string_vec(heap, interner, operands[0]);
+    // The virtual layer decides exactly as the write contract arranges —
+    // browser-files hits exist, host resolution governs otherwise. Routing
+    // through vfile keeps existence consistent with writes.
+    let out: Vec<i32> = paths
+        .iter()
+        .map(|p| {
+            if r_core::vfile::file_exists(heap, p) {
+                1
+            } else {
+                0
+            }
+        })
+        .collect();
+    Ok(heap.alloc(RObject::Logical(out)))
+}
+
+/// `file.remove(paths)` — elementwise removal with logical success exactly
+/// as GNU.
+pub fn file_remove_primitive(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    // GNU's ... form: every argument contributes paths exactly as one
+    // concatenated vector.
+    let raw = raw_args(heap, args);
+    let mut paths: Vec<String> = Vec::new();
+    for expr in &raw {
+        let v = eval(heap, interner, *expr, caller_env)?;
+        paths.extend(string_vec(heap, interner, v));
+    }
+    let mut out: Vec<i32> = Vec::new();
+    for p in &paths {
+        // The central contract owns removal exactly as unlink arranges.
+        let removed = r_core::vfile::remove_file(heap, p).is_ok();
+        out.push(if removed { 1 } else { 0 });
+    }
+    Ok(heap.alloc(RObject::Logical(out)))
+}
+
+/// `file.copy(from, to)` — scalar copy with logical success.
+pub fn file_copy_primitive(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let operands = eval_args(heap, interner, args, caller_env, 2)?;
+    let from = string_operand(heap, interner, operands[0])
+        .ok_or(EvalError::TypeError("file.copy source"))?;
+    let to = string_operand(heap, interner, operands[1])
+        .ok_or(EvalError::TypeError("file.copy target"))?;
+    // GNU's recursive and overwrite lattice exactly — directories copy
+    // themselves into the target recursively when recursive rides, the
+    // overwrite flag guarding existing files exactly as file.copy arranges.
+    // GNU defaults overwrite to the recursive value exactly — plain copies
+    // refuse existing destinations, recursive copies replacing them unless
+    // the caller arranges otherwise.
+    let mut recursive = false;
+    let mut overwrite: Option<bool> = None;
+    {
+        let mut cursor = args;
+        for _ in 0..1000 {
+            if cursor == ValueId::NIL {
+                break;
+            }
+            let (car, tag, next) = match heap.object(cursor) {
+                Some(RObject::Pairlist { car, tag, cdr, .. }) => (*car, *tag, *cdr),
+                _ => break,
+            };
+            let tag_name = match heap.object(tag) {
+                Some(RObject::Symbol { name, .. }) => Some(interner.symbol_name(*name).to_string()),
+                _ => None,
+            };
+            match tag_name.as_deref() {
+                Some("recursive") => {
+                    let v = eval(heap, interner, car, caller_env)?;
+                    let v = force_if_promise(heap, interner, v)?;
+                    recursive = logical_scalar(heap, v);
+                }
+                Some("overwrite") => {
+                    let v = eval(heap, interner, car, caller_env)?;
+                    let v = force_if_promise(heap, interner, v)?;
+                    overwrite = Some(logical_scalar(heap, v));
+                }
+                _ => {}
+            }
+            cursor = next;
+        }
+    }
+    let overwrite = overwrite.unwrap_or(recursive);
+    let host_from = r_core::path_policy::resolve_host_path(heap.path_policy.as_ref(), &from);
+    let host_to = r_core::path_policy::resolve_host_path(heap.path_policy.as_ref(), &to);
+    if let (Some(host_from), Some(host_to)) = (
+        host_from.clone().map(std::path::PathBuf::from),
+        host_to.clone().map(std::path::PathBuf::from),
+    ) {
+        if host_from.is_dir() && recursive {
+            // GNU's arrangement exactly — the directory itself copies into
+            // the target, the tree replicating beneath exactly as
+            // file.copy recursive arranges. Files conflicting under
+            // overwrite = FALSE skip with the whole answering FALSE, the
+            // remainder copying regardless exactly as GNU.
+            let base = host_from
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_default();
+            let dest_root = host_to.join(&base);
+            let mut all_ok = true;
+            let mut stack: Vec<(std::path::PathBuf, std::path::PathBuf)> =
+                vec![(host_from.clone(), dest_root.clone())];
+            while let Some((src_dir, dst_dir)) = stack.pop() {
+                if !dst_dir.exists() && std::fs::create_dir_all(&dst_dir).is_err() {
+                    all_ok = false;
+                    continue;
+                }
+                let entries = match std::fs::read_dir(&src_dir) {
+                    Ok(e) => e,
+                    Err(_) => {
+                        all_ok = false;
+                        continue;
+                    }
+                };
+                for entry in entries.flatten() {
+                    let sp = entry.path();
+                    let dp = dst_dir.join(entry.file_name());
+                    if sp.is_dir() {
+                        stack.push((sp, dp));
+                    } else {
+                        let skip_existing = dp.exists() && !overwrite;
+                        let copy_failed = !skip_existing && std::fs::copy(&sp, &dp).is_err();
+                        if skip_existing || copy_failed {
+                            all_ok = false;
+                        }
+                    }
+                }
+            }
+            return Ok(heap.alloc(RObject::Logical(vec![if all_ok { 1 } else { 0 }])));
+        }
+        if host_from.is_dir() && !recursive {
+            return Ok(heap.alloc(RObject::Logical(vec![0])));
+        }
+        if host_to.exists() && !overwrite {
+            return Ok(heap.alloc(RObject::Logical(vec![0])));
+        }
+        let ok = std::fs::copy(&host_from, &host_to).is_ok();
+        return Ok(heap.alloc(RObject::Logical(vec![if ok { 1 } else { 0 }])));
+    }
+    // Copy is the read-write composite exactly as the virtual contract
+    // arranges — bytes travel the same layer either side regardless of
+    // whether the store or the host backs each path.
+    let virtual_mode = heap.browser_files_enabled
+        || heap.browser_files.contains_key(&from)
+        || heap.browser_files.contains_key(&to);
+    let ok = if virtual_mode {
+        match r_core::vfile::read_file(heap, &from) {
+            Ok(bytes) => r_core::vfile::write_file(heap, &to, &bytes).is_ok(),
+            Err(_) => false,
+        }
+    } else {
+        false
+    };
+    Ok(heap.alloc(RObject::Logical(vec![if ok { 1 } else { 0 }])))
+}
+
+/// `file.rename(from, to)` — scalar rename with logical success.
+pub fn file_rename_primitive(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let operands = eval_args(heap, interner, args, caller_env, 2)?;
+    let from = string_operand(heap, interner, operands[0])
+        .ok_or(EvalError::TypeError("file.rename source"))?;
+    let to = string_operand(heap, interner, operands[1])
+        .ok_or(EvalError::TypeError("file.rename target"))?;
+    // Rename is copy-and-remove through the virtual layer exactly as the
+    // store's flat keyspace arranges — bytes move between keys rather
+    // than host inodes.
+    let virtual_mode = heap.browser_files_enabled
+        || heap.browser_files.contains_key(&from)
+        || heap.browser_files.contains_key(&to);
+    let ok = if virtual_mode {
+        match r_core::vfile::read_file(heap, &from) {
+            Ok(bytes) => {
+                if r_core::vfile::write_file(heap, &to, &bytes).is_ok() {
+                    r_core::vfile::remove_file(heap, &from).is_ok()
+                } else {
+                    false
+                }
+            }
+            Err(_) => false,
+        }
+    } else {
+        match (
+            r_core::path_policy::resolve_host_path(heap.path_policy.as_ref(), &from),
+            r_core::path_policy::resolve_host_path(heap.path_policy.as_ref(), &to),
+        ) {
+            (Some(host_from), Some(host_to)) => std::fs::rename(&host_from, &host_to).is_ok(),
+            _ => false,
+        }
+    };
+    Ok(heap.alloc(RObject::Logical(vec![if ok { 1 } else { 0 }])))
+}
+
+/// `file.path(...)` — components joined with the platform separator exactly
+/// as GNU's forward slash on unix.
+pub fn file_path_primitive(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    // GNU: file.path is elementwise over vector inputs with recycling —
+    // each component vector contributes its i-th element to the i-th path.
+    let mut columns: Vec<Vec<String>> = Vec::new();
+    let mut cursor = args;
+    while let Some((car, cdr)) = pairlist_car_cdr(heap, cursor) {
+        let evaluated = eval(heap, interner, car, caller_env)?;
+        let value = force_if_promise(heap, interner, evaluated)?;
+        columns.push(string_vec(heap, interner, value));
+        if cdr == ValueId::NIL {
+            break;
+        }
+        cursor = cdr;
+    }
+    let width = columns.iter().map(Vec::len).max().unwrap_or(0);
+    let mut paths: Vec<r_core::intern::InternedStr> = Vec::with_capacity(width);
+    for i in 0..width {
+        let pieces: Vec<String> = columns
+            .iter()
+            .map(|col| col[i % col.len().max(1)].clone())
+            .collect();
+        paths.push(interner.intern_string(&pieces.join("/")));
+    }
+    Ok(heap.alloc(RObject::String(paths)))
+}
+
+/// write.table/write.csv2 — tabular serialization: the header row of
+/// column names precedes the rows, empty frames write the bare quoted
+/// empty header exactly as GNU's three-byte artifact.
+pub fn write_table_primitive(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    op: PrimitiveId,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let bound = bind_formals(
+        heap,
+        interner,
+        args,
+        caller_env,
+        &[
+            "x",
+            "file",
+            "sep",
+            "row.names",
+            "col.names",
+            "quote",
+            "dec",
+            "qmethod",
+        ],
+    )?;
+    let x = bound[0]
+        .ok_or(EvalError::TypeError("write.table requires x"))
+        .map_err(RSignal::from)?;
+    let default_sep = if op == WRITE_CSV2 { ";" } else { " " };
+    let sep = bound[2]
+        .and_then(|v| string_operand(heap, interner, v))
+        .unwrap_or_else(|| default_sep.to_string());
+    let mut text = String::new();
+    if let Some(RObject::List(items)) = heap.object(x).cloned() {
+        let names = get_attrib(heap, interner, x, "names")
+            .map(|n| string_vec(heap, interner, n))
+            .unwrap_or_default();
+        let nrows = items
+            .first()
+            .map(|c| vector_length(heap, *c).unwrap_or(0))
+            .unwrap_or(0);
+        if items.is_empty() {
+            // The empty frame artifact: the quoted empty header alone.
+            text.push_str("\"\"\n");
+        } else {
+            text.push_str(
+                &names
+                    .iter()
+                    .map(|n| format!("\"{n}\""))
+                    .collect::<Vec<_>>()
+                    .join(&sep),
+            );
+            text.push('\n');
+            for row in 0..nrows {
+                let mut fields: Vec<String> = Vec::new();
+                for col in &items {
+                    let field = match heap.object(*col) {
+                        Some(RObject::Real(vals)) => {
+                            if vals[row].is_nan() {
+                                "NA".to_string()
+                            } else if vals[row].fract() == 0.0 {
+                                format!("{}", vals[row] as i64)
+                            } else {
+                                format!("{}", vals[row])
+                            }
+                        }
+                        Some(RObject::Integer(vals)) | Some(RObject::Logical(vals)) => {
+                            if vals[row] == r_core::object::NA_INTEGER {
+                                "NA".to_string()
+                            } else {
+                                vals[row].to_string()
+                            }
+                        }
+                        Some(RObject::String(vals)) => {
+                            let s = interner.string_text(vals[row]);
+                            if s == "\0NA" {
+                                "NA".to_string()
+                            } else {
+                                format!("\"{s}\"")
+                            }
+                        }
+                        _ => "NA".to_string(),
+                    };
+                    fields.push(field);
+                }
+                text.push_str(&fields.join(&sep));
+                text.push('\n');
+            }
+        }
+    }
+    let path = bound[1]
+        .and_then(|v| string_operand(heap, interner, v))
+        .unwrap_or_default();
+    std::fs::write(&path, &text)
+        .map_err(|e| RSignal::from(EvalError::Condition(format!("cannot write file: {e}"))))?;
+    heap.visible = false;
+    Ok(ValueId::NIL)
+}
+
+/// read.fwf — fixed-width field parsing: positive widths read columns,
+/// zero widths contribute all-NA logical columns, negative widths skip
+/// characters exactly as GNU.
+pub fn read_fwf_primitive(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let bound = bind_formals(heap, interner, args, caller_env, &["file", "widths"])?;
+    let file_val = bound[0]
+        .ok_or(EvalError::TypeError("read.fwf requires a file"))
+        .map_err(RSignal::from)?;
+    let path = string_operand(heap, interner, file_val).unwrap_or_default();
+    let widths_val = bound[1]
+        .ok_or(EvalError::TypeError("read.fwf requires widths"))
+        .map_err(RSignal::from)?;
+    let widths: Vec<i32> = match heap.object(widths_val) {
+        Some(RObject::Integer(v)) => v.clone(),
+        Some(RObject::Real(v)) => v.iter().map(|x| *x as i32).collect(),
+        _ => return Err(EvalError::TypeError("widths must be numeric").into()),
+    };
+    let column_count = widths.iter().filter(|w| **w >= 0).count();
+    // Zero retained columns fail inside GNU's R-level implementation exactly as the
+    // rep_len call there reports — the error carries that frame's call, so
+    // the parsed form of GNU's internal invocation installs ahead of the
+    // raise exactly as the error_call attachment contract arranges.
+    if column_count == 0 {
+        if let Ok(exprs) = r_core::parser::parse_native_expressions(
+            "rep_len(sep, length(first) - 1L)",
+            heap,
+            interner,
+        ) && let Some(call_expr) = exprs.first()
+        {
+            heap.error_call = *call_expr;
+        }
+        return Err(RSignal::Error(EvalError::Condition(
+            "invalid 'length.out' value".to_string(),
+        )));
+    }
+    let content = r_core::vfile::read_file(heap, &path)
+        .ok()
+        .and_then(|bytes| String::from_utf8(bytes).ok())
+        .ok_or_else(|| {
+            RSignal::from(EvalError::Condition(
+                "cannot open file: No such file or directory (os error 2)".to_string(),
+            ))
+        })?;
+    let lines: Vec<&str> = content.lines().filter(|l| !l.is_empty()).collect();
+    // Column extraction per line — negative widths skip, zero reads nothing.
+    let mut columns: Vec<Vec<String>> = vec![Vec::new(); column_count];
+    let mut zero_width_flags: Vec<bool> = Vec::new();
+    for w in widths.iter().filter(|w| **w >= 0) {
+        zero_width_flags.push(*w == 0);
+    }
+    for line in &lines {
+        let chars: Vec<char> = line.chars().collect();
+        let mut pos = 0usize;
+        let mut col_idx = 0usize;
+        for w in &widths {
+            if *w < 0 {
+                pos += (-*w) as usize;
+                continue;
+            }
+            let width = *w as usize;
+            let end = (pos + width).min(chars.len());
+            let field: String = if pos < chars.len() {
+                chars[pos..end].iter().collect()
+            } else {
+                String::new()
+            };
+            columns[col_idx].push(field.trim().to_string());
+            col_idx += 1;
+            pos += width;
+        }
+    }
+    // Per-column type inference: all-parseable numeric stays numeric,
+    // zero-width columns are logical NA throughout exactly as GNU.
+    let mut column_objects: Vec<ValueId> = Vec::new();
+    for (i, col) in columns.iter().enumerate() {
+        if zero_width_flags[i] {
+            let nas = vec![r_core::object::NA_INTEGER; col.len()];
+            column_objects.push(heap.alloc(RObject::Logical(nas)));
+            continue;
+        }
+        let all_numeric = col.iter().all(|f| f.is_empty() || f.parse::<f64>().is_ok());
+        if all_numeric && !col.is_empty() {
+            let vals: Vec<f64> = col
+                .iter()
+                .map(|f| {
+                    if f.is_empty() {
+                        f64::from_bits(r_core::object::NA_REAL_BITS)
+                    } else {
+                        f.parse().unwrap()
+                    }
+                })
+                .collect();
+            // Integer fidelity for whole-valued columns exactly as the
+            // golden's integer printing shows.
+            if vals.iter().all(|v| v.is_nan() || v.fract() == 0.0) {
+                let ints: Vec<i32> = vals
+                    .iter()
+                    .map(|v| {
+                        if v.is_nan() {
+                            r_core::object::NA_INTEGER
+                        } else {
+                            *v as i32
+                        }
+                    })
+                    .collect();
+                column_objects.push(heap.alloc(RObject::Integer(ints)));
+            } else {
+                column_objects.push(heap.alloc(RObject::Real(vals)));
+            }
+        } else {
+            let interned: Vec<_> = col
+                .iter()
+                .map(|f| {
+                    if f.is_empty() {
+                        interner.intern_string("\0NA")
+                    } else {
+                        interner.intern_string(f)
+                    }
+                })
+                .collect();
+            column_objects.push(heap.alloc(RObject::String(interned)));
+        }
+    }
+    let names = (1..=column_count).map(|i| format!("V{i}")).collect();
+    build_data_frame(heap, interner, column_objects, names)
+}
+
+/// sink — output diversion. sink(file) opens the diversion; sink() with no
+/// arguments restores the capture buffer.
+pub fn sink_primitive(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let operands = eval_args_up_to(heap, interner, args, caller_env, 1)?;
+    if operands.is_empty() {
+        heap.sink_file = None;
+        heap.sink_depth = 0;
+        return Ok(ValueId::NIL);
+    }
+    let path = string_operand(heap, interner, operands[0]).unwrap_or_default();
+    let file = std::fs::File::create(&path)
+        .map_err(|e| RSignal::from(EvalError::Condition(format!("cannot open sink file: {e}"))))?;
+    heap.sink_file = Some(file);
+    heap.sink_depth = 1;
+    Ok(ValueId::NIL)
+}
+
+/// scan — whitespace-delimited file scanning driven by the template
+/// argument's type. The NA token decodes to the type's missing value.
+pub fn scan_primitive(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let bound = bind_formals(
+        heap,
+        interner,
+        args,
+        caller_env,
+        &[
+            "file",
+            "what",
+            "nmax",
+            "sep",
+            "dec",
+            "quote",
+            "skip",
+            "nlines",
+            "na.strings",
+            "flush",
+            "fill",
+            "strip.white",
+            "quiet",
+            "blank.lines.skip",
+            "multi.line",
+            "comment.char",
+            "allowEscapes",
+            "fileEncoding",
+            "encoding",
+            "text",
+            "skipNul",
+        ],
+    )?;
+    // GNU's text lattice exactly — the string input substituting for the
+    // file exactly as the arrangement arranges.
+    let text_val = bound[19].unwrap_or(ValueId::NIL);
+    let content = if !matches!(heap.object(text_val), Some(RObject::Nil) | None)
+        && text_val != ValueId::NIL
+    {
+        string_vec(heap, interner, text_val).join("\n")
+    } else {
+        let file_val = bound[0]
+            .ok_or(EvalError::TypeError("scan requires a file"))
+            .map_err(RSignal::from)?;
+        let path = string_operand(heap, interner, file_val).unwrap_or_default();
+        r_core::vfile::read_to_string(heap, &path)
+            .map_err(|e| RSignal::from(EvalError::Condition(format!("cannot open file: {e}"))))?
+    };
+    let what = bound[1].unwrap_or(ValueId::NIL);
+    let want_character = matches!(heap.object(what), Some(RObject::String(_)));
+    let want_integer = matches!(heap.object(what), Some(RObject::Integer(_)));
+    let want_logical = matches!(heap.object(what), Some(RObject::Logical(_)));
+    // GNU's nlines lattice exactly — the line cap trimming the input
+    // exactly as the arrangement arranges.
+    let nlines_val = bound[7].unwrap_or(ValueId::NIL);
+    let nlines_cap = numerics_of(heap, nlines_val)
+        .ok()
+        .and_then(|v| v.first().copied())
+        .filter(|v| v.is_finite() && *v > 0.0)
+        .map(|v| v as usize);
+    let capped_content = if let Some(cap) = nlines_cap {
+        content.lines().take(cap).collect::<Vec<_>>().join("\n")
+    } else {
+        content.clone()
+    };
+    // GNU's sep lattice exactly — the delimiter arrangement splitting
+    // exactly as the field arrangement arranges.
+    let sep_val = bound[3].unwrap_or(ValueId::NIL);
+    let sep_text = string_operand(heap, interner, sep_val).unwrap_or_default();
+    let mut owned_tokens: Vec<String> = if sep_text.is_empty() {
+        capped_content
+            .split_whitespace()
+            .map(|t| t.to_string())
+            .collect()
+    } else {
+        capped_content
+            .split(&sep_text)
+            .map(|t| t.trim().to_string())
+            .filter(|t| !t.is_empty() || sep_text.is_empty())
+            .collect()
+    };
+    // GNU's nmax lattice exactly — the item cap exactly as the
+    // arrangement arranges.
+    let nmax_val = bound[2].unwrap_or(ValueId::NIL);
+    if let Some(cap) = numerics_of(heap, nmax_val)
+        .ok()
+        .and_then(|v| v.first().copied())
+        .filter(|v| v.is_finite() && *v > 0.0)
+        .map(|v| v as usize)
+    {
+        owned_tokens.truncate(cap);
+    }
+    // GNU's quiet lattice exactly — the item count reporting exactly as
+    // the arrangement arranges.
+    let quiet_val = bound[12].unwrap_or(ValueId::NIL);
+    let quiet = truthy(heap, quiet_val).unwrap_or(false);
+    if !quiet {
+        heap.emit(&format!("Read {} items\n", owned_tokens.len()));
+    }
+    let tokens: Vec<&str> = owned_tokens.iter().map(|t| t.as_str()).collect();
+    if want_character {
+        let out: Vec<_> = tokens
+            .iter()
+            .map(|tok| {
+                if *tok == "NA" {
+                    interner.intern_string("\0NA")
+                } else {
+                    interner.intern_string(tok)
+                }
+            })
+            .collect();
+        return Ok(heap.alloc(RObject::String(out)));
+    }
+    if want_logical {
+        let out: Vec<i32> = tokens
+            .iter()
+            .map(|tok| match *tok {
+                "NA" => i32::MIN,
+                "TRUE" | "T" | "true" | "1" => 1,
+                _ => 0,
+            })
+            .collect();
+        return Ok(heap.alloc(RObject::Logical(out)));
+    }
+    let out: Vec<f64> = tokens
+        .iter()
+        .map(|tok| {
+            if *tok == "NA" {
+                f64::from_bits(r_core::object::NA_REAL_BITS)
+            } else {
+                tok.parse::<f64>()
+                    .unwrap_or(f64::from_bits(r_core::object::NA_REAL_BITS))
+            }
+        })
+        .collect();
+    // GNU's what lattice exactly — the integer template yielding integer
+    // output exactly as the arrangement arranges.
+    if want_integer {
+        let ints: Vec<i32> = out
+            .iter()
+            .map(|v| if v.is_nan() { i32::MIN } else { *v as i32 })
+            .collect();
+        return Ok(heap.alloc(RObject::Integer(ints)));
+    }
+    Ok(heap.alloc(RObject::Real(out)))
+}
+
+/// Connection state — the write-through design: write modes append bytes
+/// to the real file on every write call so flush is observationally exact,
+/// read modes snapshot the file at open and track the cursor position.
+/// Mutation flows through RefCell interior mutability inside the shared
+/// External Rc — every alias of the connection observes the same state.
+pub struct ConnCell(pub std::cell::RefCell<ConnState>);
+
+pub struct ConnState {
+    /// The backing path for file connections — raw connections carry no
+    /// path at all, their bytes live in the in-memory buffer. Pipe
+    /// connections carry the command text here.
+    pub path: Option<String>,
+    pub open: bool,
+    pub readable: bool,
+    pub read_buf: Vec<u8>,
+    pub cursor: usize,
+    /// GNU's connection flavor — file/raw/pipe behavior differs even when
+    /// the byte buffer shape is shared.
+    pub kind: ConnKind,
+    /// The mode requested at creation — closed file connections reopen
+    /// through the temporary write-text mode exactly as GNU's cat and
+    /// writeLines arrange.
+    pub mode: String,
+    /// Buffered payload for write pipes. rport materializes the pipe at
+    /// close rather than streaming bytes into the child incrementally.
+    pub pipe_buf: Vec<u8>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ConnKind {
+    File,
+    Raw,
+    Pipe,
+}
+
+/// Extract GNU's connection-table index from the integer vector object.
+fn connection_index(heap: &Heap, value: ValueId) -> Option<usize> {
+    match heap.object(value) {
+        Some(RObject::Integer(vals)) if vals.len() == 1 && vals[0] >= 0 => Some(vals[0] as usize),
+        _ => None,
+    }
+}
+
+/// Resolve the external identity object GNU's conn_id attribute exposes.
+/// User connections resolve through the session's integer-indexed table;
+/// pre-conversion external objects remain readable as a compatibility
+/// fallback inside this implementation slice.
+fn connection_external(heap: &Heap, value: ValueId) -> Option<ValueId> {
+    if matches!(heap.object(value), Some(RObject::External(_))) {
+        return Some(value);
+    }
+    let index = connection_index(heap, value)?;
+    if index < 3 {
+        return None;
+    }
+    heap.connection_table.get(index).copied().flatten()
+}
+
+/// Scoped access to the connection state through the shared cell — the
+/// downcast reference is enough because RefCell provides the mutation.
+pub fn with_conn<R>(heap: &Heap, value: ValueId, f: impl FnOnce(&mut ConnState) -> R) -> Option<R> {
+    let external = connection_external(heap, value)?;
+    match heap.object(external) {
+        Some(RObject::External(any)) => any
+            .downcast_ref::<ConnCell>()
+            .map(|cell| f(&mut cell.0.borrow_mut())),
+        _ => None,
+    }
+}
+
+/// Register a user connection in GNU's lowest-free-slot table discipline —
+/// stdin/stdout/stderr own indexes 0/1/2, so user connections start at 3.
+fn register_connection(heap: &mut Heap, external: ValueId) -> i32 {
+    for index in 3..heap.connection_table.len() {
+        if heap.connection_table[index].is_none() {
+            heap.connection_table[index] = Some(external);
+            return index as i32;
+        }
+    }
+    while heap.connection_table.len() < 3 {
+        heap.connection_table.push(None);
+    }
+    heap.connection_table.push(Some(external));
+    (heap.connection_table.len() - 1) as i32
+}
+
+/// Construct GNU's user-visible connection object: a length-one integer
+/// vector carrying the table index, classed by flavor, with the shared
+/// external identity in the conn_id attribute.
+fn make_connection_object(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    cell: std::rc::Rc<ConnCell>,
+    flavor: &str,
+) -> Result<ValueId, EvalError> {
+    let external = heap.alloc(RObject::External(cell));
+    let index = register_connection(heap, external);
+    let conn = heap.alloc(RObject::Integer(vec![index]));
+    let class = heap.alloc(RObject::String(vec![
+        interner.intern_string(flavor),
+        interner.intern_string("connection"),
+    ]));
+    let conn = copy_with_attrib(heap, interner, conn, "class", class)?;
+    copy_with_attrib(heap, interner, conn, "conn_id", external)
+}
+
+/// GNU's standard connection objects — integer indexes 0, 1 and 2 with
+/// only the terminal/connection class attribute.
+fn standard_connection_object(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    index: i32,
+) -> Result<ValueId, EvalError> {
+    let conn = heap.alloc(RObject::Integer(vec![index]));
+    let class = heap.alloc(RObject::String(vec![
+        interner.intern_string("terminal"),
+        interner.intern_string("connection"),
+    ]));
+    copy_with_attrib(heap, interner, conn, "class", class)
+}
+
+pub fn is_connection(heap: &Heap, value: ValueId) -> bool {
+    if matches!(heap.object(value), Some(RObject::External(any)) if any.downcast_ref::<ConnCell>().is_some())
+    {
+        return true;
+    }
+    match connection_index(heap, value) {
+        Some(index) if index < 3 => true,
+        Some(index) => heap
+            .connection_table
+            .get(index)
+            .copied()
+            .flatten()
+            .is_some_and(|external| matches!(heap.object(external), Some(RObject::External(any)) if any.downcast_ref::<ConnCell>().is_some())),
+        None => false,
+    }
+}
+
+/// file(path, mode) — create the connection exactly as GNU: write modes
+/// truncate the target immediately, read modes snapshot at open.
+pub fn file_primitive(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let operands = eval_args_up_to(heap, interner, args, caller_env, 6)?;
+    let path = string_operand(heap, interner, operands[0]).ok_or(EvalError::TypeError(
+        "'description' must be a character string",
+    ))?;
+    let mode = operands
+        .get(1)
+        .and_then(|v| string_operand(heap, interner, *v))
+        .unwrap_or_default();
+    heap.visible = true;
+    open_file_connection(heap, interner, path, mode, "file")
+}
+
+pub fn open_file_connection(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    path: String,
+    mode: String,
+    flavor: &str,
+) -> EvalResult {
+    let readable = mode.starts_with('r');
+    // GNU file connections are lazy: construction registers the object
+    // without touching the backing file; first use materializes the mode.
+    // URL-like flavors retain eager content capture in this migration
+    // slice because their bytes cannot be re-fetched by path operations.
+    let lazy = flavor == "file" && mode.is_empty();
+    let mut open_now = !lazy;
+    let mut read_buf = Vec::new();
+    let path = if heap.browser_files_enabled {
+        if !lazy {
+            if readable {
+                match heap.browser_files.get(&path) {
+                    Some(bytes) => read_buf = bytes.clone(),
+                    None => {
+                        return Err(RSignal::from(EvalError::Condition(format!(
+                            "cannot open the connection to '{path}'"
+                        ))));
+                    }
+                }
+            } else if !mode.starts_with('a') {
+                heap.browser_files.insert(path.clone(), Vec::new());
+            }
+        }
+        path
+    } else {
+        let resolved = r_core::path_policy::resolve_host_path(heap.path_policy.as_ref(), &path)
+            .ok_or_else(|| {
+                RSignal::from(EvalError::Condition(format!(
+                    "cannot open the connection to '{path}'"
+                )))
+            })?;
+        if !lazy {
+            if readable {
+                let bytes = r_core::vfile::read_file(heap, &resolved).map_err(|_| {
+                    RSignal::from(EvalError::Condition(
+                        "cannot open the connection".to_string(),
+                    ))
+                })?;
+                read_buf = decompress_transparent(bytes);
+            } else if !mode.starts_with('a') {
+                let _ = r_core::vfile::write_file(heap, &resolved, b"");
+            }
+        }
+        resolved
+    };
+    // GNU file("", ...) refers to stdin rather than a filesystem path;
+    // keep ordinary empty-open modes closed while treating the special
+    // input path as open exactly as the terminal-like contract expects.
+    if lazy && path.is_empty() && readable {
+        open_now = true;
+    }
+    let state = ConnState {
+        path: Some(path),
+        open: open_now,
+        readable,
+        read_buf,
+        cursor: 0,
+        kind: ConnKind::File,
+        mode,
+        pipe_buf: Vec::new(),
+    };
+    let cell = std::rc::Rc::new(ConnCell(std::cell::RefCell::new(state)));
+    make_connection_object(heap, interner, cell, flavor).map_err(RSignal::from)
+}
+
+/// stdin()/stdout()/stderr() — GNU's terminal connections are the fixed
+/// integer indexes 0, 1 and 2 classed as terminal/connection.
+pub fn standard_connection_primitive(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    _caller_env: ValueId,
+    index: i32,
+) -> EvalResult {
+    let argc = raw_args(heap, args).len();
+    if argc != 0 {
+        let name = match index {
+            0 => "stdin",
+            1 => "stdout",
+            _ => "stderr",
+        };
+        return Err(EvalError::Condition(format!(
+            "{argc} argument{} passed to .Internal({name}) which requires 0",
+            if argc == 1 { "" } else { "s" }
+        ))
+        .into());
+    }
+    heap.visible = true;
+    standard_connection_object(heap, interner, index).map_err(RSignal::from)
+}
+
+/// pipe(description, open, encoding) — command-backed connections. Read
+/// pipes materialize the command output at construction; write pipes
+/// buffer their payload and feed the command's stdin when close runs.
+pub fn pipe_primitive(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let operands = eval_args_up_to(heap, interner, args, caller_env, 3)?;
+    let command = string_operand(heap, interner, operands[0]).ok_or(EvalError::TypeError(
+        "'description' must be a character string",
+    ))?;
+    let mode = operands
+        .get(1)
+        .and_then(|v| string_operand(heap, interner, *v))
+        .unwrap_or_else(|| "r".to_string());
+    let readable = mode.starts_with('r');
+    let read_buf = if readable {
+        let output = std::process::Command::new("/bin/sh")
+            .arg("-c")
+            .arg(&command)
+            .output()
+            .map_err(|e| EvalError::Condition(format!("cannot open the connection: {e}")))?;
+        output.stdout
+    } else {
+        Vec::new()
+    };
+    let state = ConnState {
+        path: Some(command),
+        open: true,
+        readable,
+        read_buf,
+        cursor: 0,
+        kind: ConnKind::Pipe,
+        mode,
+        pipe_buf: Vec::new(),
+    };
+    let cell = std::rc::Rc::new(ConnCell(std::cell::RefCell::new(state)));
+    heap.visible = true;
+    make_connection_object(heap, interner, cell, "pipe").map_err(RSignal::from)
+}
+
+/// isOpen(con) — GNU errors "invalid connection" on closed connections
+/// because close drops the registration; open connections report TRUE.
+pub fn isopen_primitive(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    // GNU's mode argument filters the answer: "r"/"read" ask about the
+    // read direction, "w"/"write" the write direction — a connection open
+    // in the other direction reports FALSE rather than erroring.
+    let raw = raw_args(heap, args);
+    let mut positional: Vec<ValueId> = Vec::new();
+    for expr in &raw {
+        let v = eval(heap, interner, *expr, caller_env)?;
+        positional.push(force_if_promise(heap, interner, v)?);
+    }
+    if positional.is_empty() {
+        return Err(EvalError::TypeError("invalid connection").into());
+    }
+    // GNU's internal rw argument is pmatch's integer code: 0 either
+    // direction, 1 read, 2 write. Legacy character mode spellings remain
+    // accepted for direct pre-conversion callers.
+    let rw_code = positional.get(1).and_then(|v| match heap.object(*v) {
+        Some(RObject::Integer(vals)) | Some(RObject::Logical(vals)) => vals.first().copied(),
+        Some(RObject::Real(vals)) => vals.first().copied().map(|x| x as i32),
+        _ => None,
+    });
+    let mode_query = positional
+        .get(1)
+        .and_then(|v| string_operand(heap, interner, *v));
+    let direction = |readable: bool| -> bool {
+        if let Some(code) = rw_code {
+            return match code {
+                1 => readable,
+                2 => !readable,
+                _ => true,
+            };
+        }
+        match mode_query.as_deref() {
+            Some("r") | Some("read") => readable,
+            Some("w") | Some("write") | Some("a") | Some("append") => !readable,
+            _ => true,
+        }
+    };
+    if let Some(index) = connection_index(heap, positional[0])
+        && index < 3
+    {
+        let answer = direction(index == 0);
+        return Ok(heap.alloc(RObject::Logical(vec![answer as i32])));
+    }
+    match with_conn(heap, positional[0], |state| (state.open, state.readable)) {
+        Some((open, readable)) => {
+            let answer = open && direction(readable);
+            Ok(heap.alloc(RObject::Logical(vec![answer as i32])))
+        }
+        _ => Err(EvalError::TypeError("invalid connection").into()),
+    }
+}
+
+/// close(con) — mark closed through the shared cell; the write-through
+/// file is already byte-exact on disk.
+pub fn close_primitive(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let operands = eval_args(heap, interner, args, caller_env, 1)?;
+    if let Some(index) = connection_index(heap, operands[0])
+        && index < 3
+    {
+        return Err(EvalError::Condition("cannot close standard connections".to_string()).into());
+    }
+    let outcome = with_conn(heap, operands[0], |state| {
+        state.open = false;
+        if state.kind == ConnKind::Pipe && !state.readable {
+            Some((
+                state.path.clone().unwrap_or_default(),
+                std::mem::take(&mut state.pipe_buf),
+            ))
+        } else {
+            None
+        }
+    });
+    match outcome {
+        Some(pipe_write) => {
+            if let Some((command, payload)) = pipe_write {
+                let child = std::process::Command::new("/bin/sh")
+                    .arg("-c")
+                    .arg(&command)
+                    .stdin(std::process::Stdio::piped())
+                    .spawn();
+                match child {
+                    Ok(mut child) => {
+                        if let Some(mut input) = child.stdin.take() {
+                            use std::io::Write;
+                            let _ = input.write_all(&payload);
+                        }
+                        let _ = child.wait();
+                    }
+                    Err(e) => {
+                        return Err(EvalError::Condition(format!(
+                            "cannot close the pipe connection: {e}"
+                        ))
+                        .into());
+                    }
+                }
+            }
+            if let Some(index) = connection_index(heap, operands[0])
+                && index >= 3
+                && index < heap.connection_table.len()
+            {
+                heap.connection_table[index] = None;
+            }
+            heap.visible = false;
+            Ok(ValueId::NIL)
+        }
+        None => Err(EvalError::TypeError("invalid connection").into()),
+    }
+}
+
+/// Materialize a closed lazy file connection for writing. GNU's cat and
+/// writeLines reopen closed write targets in write-text mode; explicit
+/// append modes preserve their append direction.
+fn ensure_file_write_open(heap: &mut Heap, con: ValueId) -> Result<(), EvalError> {
+    let needed = with_conn(heap, con, |state| {
+        if state.kind == ConnKind::File && !state.open {
+            state
+                .path
+                .clone()
+                .map(|path| (path, state.mode.starts_with('a')))
+        } else {
+            None
+        }
+    })
+    .flatten();
+    let Some((path, append)) = needed else {
+        return Ok(());
+    };
+    if heap.browser_files_enabled {
+        if !append {
+            heap.browser_files.insert(path.clone(), Vec::new());
+        } else {
+            heap.browser_files.entry(path.clone()).or_default();
+        }
+    } else if !append {
+        r_core::vfile::write_file(heap, &path, b"")
+            .map_err(|_| EvalError::Condition("cannot open the connection".to_string()))?;
+    } else {
+        use std::io::Write;
+        let mut file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)
+            .map_err(|_| EvalError::Condition("cannot open the connection".to_string()))?;
+        file.write_all(b"")
+            .map_err(|_| EvalError::Condition("cannot open the connection".to_string()))?;
+    }
+    let opened = with_conn(heap, con, |state| {
+        state.open = true;
+        state.readable = false;
+    });
+    if opened.is_some() {
+        Ok(())
+    } else {
+        Err(EvalError::TypeError("invalid connection"))
+    }
+}
+
+/// Materialize a closed lazy file connection for reading exactly as the
+/// first readLines/scan use arranges — the bytes enter the shared buffer
+/// and the cursor starts at the head.
+fn ensure_file_read_open(heap: &mut Heap, con: ValueId) -> Result<(), EvalError> {
+    let needed = with_conn(heap, con, |state| {
+        if state.kind == ConnKind::File && !state.open {
+            state.path.clone()
+        } else {
+            None
+        }
+    })
+    .flatten();
+    let Some(path) = needed else { return Ok(()) };
+    let bytes = if heap.browser_files_enabled {
+        heap.browser_files
+            .get(&path)
+            .cloned()
+            .ok_or_else(|| EvalError::Condition("cannot open the connection".to_string()))?
+    } else {
+        r_core::vfile::read_file(heap, &path)
+            .map_err(|_| EvalError::Condition("cannot open the connection".to_string()))?
+    };
+    let plain = decompress_transparent(bytes);
+    let opened = with_conn(heap, con, |state| {
+        state.open = true;
+        state.readable = true;
+        state.read_buf = plain;
+        state.cursor = 0;
+    });
+    if opened.is_some() {
+        Ok(())
+    } else {
+        Err(EvalError::TypeError("invalid connection"))
+    }
+}
+
+/// Append bytes through a write connection — file connections write
+/// through to disk, raw connections grow their in-memory buffer exactly
+/// as GNU's raw connection arranges. Direction is checked before any
+/// byte moves and real I/O errors propagate instead of being swallowed.
+pub fn connection_write(
+    heap: &mut Heap,
+    interner: &SymbolInterner,
+    con: ValueId,
+    bytes: &[u8],
+) -> Result<(), EvalError> {
+    // Terminal indexes write through the runtime output/error channel;
+    // stdout routes through heap.emit so sink diversion and the output cap
+    // observe exactly the same byte stream as ordinary R output.
+    if let Some(index) = connection_index(heap, con) {
+        match index {
+            1 => {
+                heap.emit(&String::from_utf8_lossy(bytes));
+                return Ok(());
+            }
+            2 => {
+                use std::io::Write;
+                let _ = std::io::stderr().write_all(bytes);
+                return Ok(());
+            }
+            0 => return Err(EvalError::TypeError("cannot write to this connection")),
+            _ => {}
+        }
+    }
+    ensure_file_write_open(heap, con)?;
+    // GNU accepts a filename in place of a connection — the write opens
+    // the path directly, truncating exactly as a freshly opened write
+    // connection would.
+    if let Some(path) = string_operand(heap, interner, con) {
+        return r_core::vfile::write_file(heap, &path, bytes)
+            .map_err(|_| EvalError::TypeError("invalid connection"));
+    }
+    // The cell borrow stays narrow: raw writes complete inside it, file
+    // writes extract the target path and mutate outside the borrow exactly
+    // as the ownership discipline requires.
+    enum Target {
+        Done,
+        File(String),
+    }
+    let outcome = with_conn(heap, con, |state| {
+        if !state.open {
+            return Err(EvalError::TypeError("invalid connection"));
+        }
+        if state.readable {
+            return Err(EvalError::TypeError("cannot write to this connection"));
+        }
+        match state.kind {
+            ConnKind::Raw => {
+                // Raw connections write at the cursor exactly as GNU —
+                // overwriting buffered bytes up to its length, extending
+                // only when the write runs past the end.
+                let end = match state.cursor.checked_add(bytes.len()) {
+                    Some(e) => e,
+                    None => {
+                        return Err(EvalError::Condition("write position overflow".to_string()));
+                    }
+                };
+                if end > state.read_buf.len() {
+                    state.read_buf.resize(end, 0);
+                }
+                state.read_buf[state.cursor..end].copy_from_slice(bytes);
+                state.cursor = end;
+                Ok(Target::Done)
+            }
+            ConnKind::Pipe => {
+                state.pipe_buf.extend_from_slice(bytes);
+                Ok(Target::Done)
+            }
+            ConnKind::File => match &state.path {
+                Some(path) => Ok(Target::File(path.clone())),
+                None => Err(EvalError::TypeError("invalid connection")),
+            },
+        }
+    });
+    let target = match outcome {
+        Some(Ok(t)) => t,
+        Some(Err(e)) => return Err(e),
+        None => return Err(EvalError::TypeError("invalid connection")),
+    };
+    match target {
+        Target::Done => Ok(()),
+        Target::File(path) => {
+            if heap.browser_files_enabled || heap.browser_files.contains_key(&path) {
+                heap.browser_files
+                    .entry(path)
+                    .or_default()
+                    .extend_from_slice(bytes);
+                Ok(())
+            } else {
+                // state.path was resolved through the policy gate at open —
+                // appends inherit the enforcement exactly as documented.
+                use std::io::Write;
+                std::fs::OpenOptions::new()
+                    .append(true)
+                    .open(&path)
+                    .and_then(|mut f| f.write_all(bytes))
+                    .map_err(|e| {
+                        EvalError::Condition(format!("cannot write to the connection: {e}"))
+                    })
+            }
+        }
+    }
+}
+
+/// writeChar(object, con, nchars, eos) — raw bytes through the connection
+/// exactly as GNU's binary write, nchars truncating the text.
+pub fn writechar_primitive(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let mut positional: Vec<ValueId> = Vec::new();
+    let mut nchars: Option<usize> = None;
+    let mut cursor = args;
+    while let Some((car, cdr, tag)) = pairlist_parts(heap, cursor) {
+        let tag_name = match heap.object(tag) {
+            Some(RObject::Symbol { name, .. }) => Some(interner.symbol_name(*name).to_string()),
+            _ => None,
+        };
+        let evaluated = eval(heap, interner, car, caller_env)?;
+        let v = force_if_promise(heap, interner, evaluated)?;
+        match tag_name.as_deref() {
+            Some("nchars") => {
+                nchars = match heap.object(v) {
+                    Some(RObject::Integer(vals)) | Some(RObject::Logical(vals)) => {
+                        vals.first().copied().map(|x| x as usize)
+                    }
+                    Some(RObject::Real(vals)) => vals.first().copied().map(|x| x as usize),
+                    _ => None,
+                };
+            }
+            Some("eos") | Some("useBytes") => {}
+            _ => positional.push(v),
+        }
+        if cdr == ValueId::NIL {
+            break;
+        }
+        cursor = cdr;
+    }
+    if positional.len() >= 2 {
+        let text = string_vec(heap, interner, positional[0]).join("");
+        let bytes: Vec<u8> = match nchars {
+            Some(n) => text.bytes().take(n).collect(),
+            None => text.bytes().collect(),
+        };
+        connection_write(heap, interner, positional[1], &bytes).map_err(RSignal::from)?;
+    }
+    heap.visible = false;
+    Ok(ValueId::NIL)
+}
+
+/// readChar(con, nchars, useBytes) — n raw bytes from the cursor as one
+/// string advancing exactly as GNU's binary read; the path form reads
+/// the file head directly.
+pub fn readchar_primitive(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let operands = eval_args(heap, interner, args, caller_env, 2)?;
+    let n = match heap.object(operands[1]) {
+        Some(RObject::Integer(vals)) | Some(RObject::Logical(vals)) => {
+            vals.first().copied().unwrap_or(0) as usize
+        }
+        Some(RObject::Real(vals)) => vals.first().copied().unwrap_or(0.0) as usize,
+        _ => 0,
+    };
+    if is_connection(heap, operands[0]) {
+        let outcome = with_conn(heap, operands[0], |state| {
+            if !state.open {
+                return None;
+            }
+            let start = state.cursor;
+            let end = (start + n).min(state.read_buf.len());
+            let slice = state.read_buf[start..end].to_vec();
+            state.cursor = end;
+            Some(slice)
+        });
+        return match outcome {
+            Some(Some(slice)) => {
+                let text: String = slice.iter().map(|b| *b as char).collect();
+                Ok(heap.alloc(RObject::String(vec![interner.intern_string(&text)])))
+            }
+            _ => Err(EvalError::TypeError("invalid connection").into()),
+        };
+    }
+    if let Some(path) = string_operand(heap, interner, operands[0]) {
+        let bytes = std::fs::read(&path).unwrap_or_default();
+        let slice: Vec<u8> = bytes.into_iter().take(n).collect();
+        let text: String = slice.iter().map(|b| *b as char).collect();
+        return Ok(heap.alloc(RObject::String(vec![interner.intern_string(&text)])));
+    }
+    Err(EvalError::TypeError("invalid connection").into())
+}
+
+/// Tagged-argument collection shared by the binary IO primitives —
+/// positionals in order plus the named size/endian/signed/n controls.
+pub fn collect_bin_args(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> Result<(Vec<ValueId>, std::collections::HashMap<String, ValueId>), RSignal> {
+    let mut positional: Vec<ValueId> = Vec::new();
+    let mut named: std::collections::HashMap<String, ValueId> = std::collections::HashMap::new();
+    let mut cursor = args;
+    while let Some((car, cdr, tag)) = pairlist_parts(heap, cursor) {
+        let tag_name = match heap.object(tag) {
+            Some(RObject::Symbol { name, .. }) => Some(interner.symbol_name(*name).to_string()),
+            _ => None,
+        };
+        let evaluated = eval(heap, interner, car, caller_env)?;
+        let v = force_if_promise(heap, interner, evaluated)?;
+        match tag_name {
+            Some(name) if !name.is_empty() => {
+                named.insert(name, v);
+            }
+            _ => positional.push(v),
+        }
+        if cdr == ValueId::NIL {
+            break;
+        }
+        cursor = cdr;
+    }
+    Ok((positional, named))
+}
+
+pub fn scalar_usize(heap: &Heap, value: Option<&ValueId>, default: usize) -> usize {
+    match value.and_then(|v| heap.object(*v)) {
+        Some(RObject::Integer(vals)) | Some(RObject::Logical(vals)) => {
+            vals.first().copied().unwrap_or(default as i32) as usize
+        }
+        Some(RObject::Real(vals)) => vals.first().copied().unwrap_or(default as f64) as usize,
+        _ => default,
+    }
+}
+
+/// rawConnectionValue(con) — snapshot the in-memory buffer of an open
+/// writable raw connection exactly as GNU arranges; anything else is a
+/// connection-type error rather than a fabricated answer.
+pub fn rawconnectionvalue_primitive(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let operands = eval_args(heap, interner, args, caller_env, 1)?;
+    enum Outcome {
+        Snapshot(Vec<u8>),
+        Closed,
+        NotRaw,
+        ReadMode,
+    }
+    let outcome = with_conn(heap, operands[0], |state| {
+        if !state.open {
+            return Outcome::Closed;
+        }
+        if state.path.is_some() {
+            return Outcome::NotRaw;
+        }
+        if state.readable {
+            return Outcome::ReadMode;
+        }
+        Outcome::Snapshot(state.read_buf.clone())
+    });
+    match outcome {
+        Some(Outcome::Snapshot(bytes)) => {
+            heap.visible = true;
+            Ok(heap.alloc(RObject::Raw(bytes)))
+        }
+        Some(Outcome::Closed) | None => Err(EvalError::TypeError("invalid connection").into()),
+        Some(Outcome::NotRaw) => Err(EvalError::TypeError("'con' is not a rawConnection").into()),
+        Some(Outcome::ReadMode) => {
+            Err(EvalError::TypeError("'con' is not an output rawConnection").into())
+        }
+    }
+}
+
+/// rawConnection(object, open) — a connection whose byte source is the raw
+/// vector exactly as GNU arranges: read modes snapshot at open, the cursor
+/// advances as bytes are consumed.
+pub fn rawconnection_primitive(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let operands = eval_args_up_to(heap, interner, args, caller_env, 2)?;
+    // The object must be a raw vector exactly as GNU requires — anything
+    // else is the invalid-raw error rather than a quietly empty buffer.
+    let bytes = match heap.object(operands[0]) {
+        Some(RObject::Raw(vals)) => vals.clone(),
+        _ => return Err(EvalError::TypeError("invalid 'raw' argument").into()),
+    };
+    let mode = match operands.get(1) {
+        Some(v) => string_operand(heap, interner, *v)
+            .ok_or(EvalError::TypeError("'open' must be a character string"))?,
+        None => "r".to_string(),
+    };
+    // Exactly GNU's mode letters — a direction letter optionally trailed
+    // by the binary/text flavor. Update modes are rejected rather than
+    // silently half-implemented.
+    let direction = match mode.as_str() {
+        "r" | "rb" | "rt" => 'r',
+        "w" | "wb" | "wt" => 'w',
+        "a" | "ab" | "at" => 'a',
+        _ => {
+            return Err(EvalError::Condition(format!(
+                "unsupported raw connection open mode \u{22}{mode}\u{22}"
+            ))
+            .into());
+        }
+    };
+    // The buffer always starts as the object's bytes: reads and plain
+    // writes position the cursor at its head, appends at its end —
+    // writes overwrite buffered content and extend only past the end.
+    let readable = direction == 'r';
+    let cursor = if direction == 'a' { bytes.len() } else { 0 };
+    let state = ConnState {
+        path: None,
+        open: true,
+        readable,
+        read_buf: bytes,
+        cursor,
+        kind: ConnKind::Raw,
+        mode,
+        pipe_buf: Vec::new(),
+    };
+    let cell = std::rc::Rc::new(ConnCell(std::cell::RefCell::new(state)));
+    heap.visible = true;
+    make_connection_object(heap, interner, cell, "rawConnection").map_err(RSignal::from)
+}
+
+/// writeBin(object, con, size, endian) — typed binary serialization
+/// exactly as GNU: integers little/big-endian at size, doubles IEEE, raw
+/// verbatim. The raw-vector form returns the bytes instead of writing.
+pub fn writebin_primitive(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let (positional, named) = collect_bin_args(heap, interner, args, caller_env)?;
+    if positional.len() < 2 {
+        heap.visible = false;
+        return Ok(ValueId::NIL);
+    }
+    let size = scalar_usize(heap, named.get("size").or_else(|| positional.get(2)), 4);
+    let little = named
+        .get("endian")
+        .and_then(|v| string_operand(heap, interner, *v))
+        .map(|e| e != "big")
+        .unwrap_or(true);
+    let mut bytes: Vec<u8> = Vec::new();
+    match heap.object(positional[0]) {
+        Some(RObject::Integer(vals)) => {
+            for v in vals {
+                let raw = v.to_le_bytes();
+                let ordered: Vec<u8> = if little {
+                    raw.to_vec()
+                } else {
+                    raw.iter().rev().copied().collect()
+                };
+                bytes.extend_from_slice(&ordered[..size.min(4)]);
+            }
+        }
+        Some(RObject::Real(vals)) => {
+            for v in vals {
+                let raw = v.to_le_bytes();
+                let ordered: Vec<u8> = if little {
+                    raw.to_vec()
+                } else {
+                    raw.iter().rev().copied().collect()
+                };
+                bytes.extend_from_slice(&ordered[..size.min(8)]);
+            }
+        }
+        Some(RObject::Raw(vals)) => bytes.extend_from_slice(vals),
+        _ => {}
+    }
+    // The raw-vector connection form returns bytes exactly as GNU.
+    if matches!(heap.object(positional[1]), Some(RObject::Raw(_))) {
+        heap.visible = true;
+        return Ok(heap.alloc(RObject::Raw(bytes)));
+    }
+    connection_write(heap, interner, positional[1], &bytes).map_err(RSignal::from)?;
+    heap.visible = false;
+    Ok(ValueId::NIL)
+}
+
+/// readBin(con, what, n, size, endian, signed) — typed binary reads
+/// exactly as GNU: the connection cursor advances per element, the
+/// raw-vector form reads from offset zero.
+pub fn readbin_primitive(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let (positional, named) = collect_bin_args(heap, interner, args, caller_env)?;
+    if positional.len() < 3 {
+        return Err(EvalError::TypeError("readBin requires con, what, n").into());
+    }
+    let n = scalar_usize(heap, positional.get(2), 1);
+    let size = scalar_usize(heap, named.get("size").or_else(|| positional.get(3)), 4);
+    let little = named
+        .get("endian")
+        .and_then(|v| string_operand(heap, interner, *v))
+        .map(|e| e != "big")
+        .unwrap_or(true);
+    // Source bytes: the connection cursor or the raw vector verbatim.
+    let (bytes, is_conn) = if is_connection(heap, positional[0]) {
+        let taken = with_conn(heap, positional[0], |state| {
+            if !state.open {
+                return Vec::new();
+            }
+            let start = state.cursor;
+            let end = (start + n * size).min(state.read_buf.len());
+            let slice = state.read_buf[start..end].to_vec();
+            state.cursor = end;
+            slice
+        });
+        (taken.unwrap_or_default(), true)
+    } else if let Some(RObject::Raw(vals)) = heap.object(positional[0]) {
+        (vals.clone(), false)
+    } else {
+        (Vec::new(), false)
+    };
+    let _ = is_conn;
+    // The what argument is a prototype — its type decides decoding.
+    let kind_integer = matches!(
+        heap.object(positional[1]),
+        Some(RObject::Integer(_)) | Some(RObject::Logical(_))
+    );
+    let kind_raw = matches!(heap.object(positional[1]), Some(RObject::Raw(_)));
+    let kind_real = matches!(heap.object(positional[1]), Some(RObject::Real(_)));
+    if kind_raw {
+        let out: Vec<u8> = bytes.iter().take(n).copied().collect();
+        return Ok(heap.alloc(RObject::Raw(out)));
+    }
+    if kind_integer {
+        let mut out: Vec<i32> = Vec::new();
+        for chunk in bytes.chunks(size).take(n) {
+            if chunk.len() < size {
+                break;
+            }
+            let mut buf = [0u8; 4];
+            let fill = chunk.len().min(4);
+            if little {
+                buf[..fill].copy_from_slice(&chunk[..fill]);
+            } else {
+                for (i, b) in chunk[..fill].iter().enumerate() {
+                    buf[3 - i] = *b;
+                }
+            }
+            out.push(i32::from_le_bytes(buf));
+        }
+        return Ok(heap.alloc(RObject::Integer(out)));
+    }
+    if kind_real {
+        let mut out: Vec<f64> = Vec::new();
+        for chunk in bytes.chunks(size).take(n) {
+            if chunk.len() < size {
+                break;
+            }
+            let mut buf = [0u8; 8];
+            let fill = chunk.len().min(8);
+            if little {
+                buf[..fill].copy_from_slice(&chunk[..fill]);
+            } else {
+                for (i, b) in chunk[..fill].iter().enumerate() {
+                    buf[7 - i] = *b;
+                }
+            }
+            out.push(f64::from_le_bytes(buf));
+        }
+        return Ok(heap.alloc(RObject::Real(out)));
+    }
+    Ok(heap.alloc(RObject::Raw(bytes)))
+}
+
+pub(super) fn capture_output_builtin(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    // Each argument evaluates in order; everything the evaluation
+    // writes to the output buffer drains into the result as one
+    // element per line exactly as GNU's sink capture.
+    let start = heap.output.len();
+    let raw = raw_args(heap, args);
+    for arg in raw {
+        r_core::eval::eval(heap, interner, arg, caller_env)?;
+    }
+    let captured: String = heap.output[start..].to_string();
+    heap.output.truncate(start);
+    let lines: Vec<r_core::intern::InternedStr> = captured
+        .lines()
+        .map(|l| interner.intern_string(l))
+        .collect();
+    Ok(heap.alloc(RObject::String(lines)))
+}

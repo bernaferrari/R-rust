@@ -1,0 +1,814 @@
+use super::*;
+
+/// `unique(x, incomparables, fromLast)` — GNU's deduplication exactly:
+/// first occurrences in original order (last occurrences with fromLast,
+/// still in original order), NaN compared bitwise so NaN and NA_real_
+/// dedupe separately, the string sentinel dedupes as one NA, and values
+/// matching incomparables never compare at all — every occurrence stays.
+/// GNU's internal genericity lattice — when the first argument carries a
+/// class and `<generic>.<class>` resolves to a closure in the caller
+/// lattice, dispatch through the method exactly as UseMethod arranges,
+/// the first argument passing evaluated exactly as dispatch arranges.
+/// Returns Some(result) when dispatch occurred, None for the default path.
+pub fn try_method_dispatch(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    generic: &str,
+    args: ValueId,
+    caller_env: ValueId,
+) -> Result<Option<ValueId>, RSignal> {
+    let raw = raw_args(heap, args);
+    if raw.is_empty() {
+        return Ok(None);
+    }
+    let first = eval(heap, interner, raw[0], caller_env)?;
+    let source = force_if_promise(heap, interner, first)?;
+    if let Some(class_attr) = get_attrib(heap, interner, source, "class") {
+        let classes = string_vec(heap, interner, class_attr);
+        for cls in classes {
+            let name = format!("{generic}.{cls}");
+            let sym = interner.intern_symbol(&name);
+            if let Some((_, binding)) = r_core::env::lookup(heap, caller_env, sym) {
+                let method = binding.value;
+                if matches!(heap.object(method), Some(RObject::Closure { .. })) {
+                    // The argument lattice carries the call's tags exactly
+                    // as the original pairlist arranges.
+                    let mut tagged: Vec<(ValueId, ValueId)> = Vec::new();
+                    let mut cursor = args;
+                    let mut first = true;
+                    while let Some((car, cdr, tag)) = pairlist_parts(heap, cursor) {
+                        if first {
+                            tagged.push((source, ValueId::NIL));
+                            first = false;
+                        } else {
+                            let v = eval(heap, interner, car, caller_env)?;
+                            tagged.push((force_if_promise(heap, interner, v)?, tag));
+                        }
+                        if cdr == ValueId::NIL {
+                            break;
+                        }
+                        cursor = cdr;
+                    }
+                    let mut node = ValueId::NIL;
+                    for (operand, tag) in tagged.iter().rev() {
+                        node = heap.alloc(RObject::Pairlist {
+                            car: *operand,
+                            cdr: node,
+                            tag: *tag,
+                        });
+                    }
+                    let call = heap.alloc(RObject::Language {
+                        car: method,
+                        cdr: node,
+                        tag: ValueId::NIL,
+                    });
+                    let result = eval(heap, interner, call, caller_env)?;
+                    return force_if_promise(heap, interner, result).map(Some);
+                }
+            }
+        }
+        // GNU's DispatchOrEval default-method fallback exactly: the class
+        // vector exhausted, <generic>.default answers when the calling
+        // environment chain carries it — never an error exactly as the
+        // primitive-default fallthrough arranges.
+        let default_name = format!("{generic}.default");
+        let default_sym = interner.intern_symbol(&default_name);
+        if let Some((_, binding)) = r_core::env::lookup(heap, caller_env, default_sym) {
+            let method = binding.value;
+            if matches!(heap.object(method), Some(RObject::Closure { .. })) {
+                let mut tagged: Vec<(ValueId, ValueId)> = Vec::new();
+                let mut cursor = args;
+                let mut first = true;
+                while let Some((car, cdr, tag)) = pairlist_parts(heap, cursor) {
+                    if first {
+                        tagged.push((source, ValueId::NIL));
+                        first = false;
+                    } else {
+                        let v = eval(heap, interner, car, caller_env)?;
+                        tagged.push((force_if_promise(heap, interner, v)?, tag));
+                    }
+                    if cdr == ValueId::NIL {
+                        break;
+                    }
+                    cursor = cdr;
+                }
+                let mut node = ValueId::NIL;
+                for (operand, tag) in tagged.iter().rev() {
+                    node = heap.alloc(RObject::Pairlist {
+                        car: *operand,
+                        cdr: node,
+                        tag: *tag,
+                    });
+                }
+                let call = heap.alloc(RObject::Language {
+                    car: method,
+                    cdr: node,
+                    tag: ValueId::NIL,
+                });
+                let result = eval(heap, interner, call, caller_env)?;
+                return force_if_promise(heap, interner, result).map(Some);
+            }
+        }
+    }
+    Ok(None)
+}
+
+/// The class attribute as a vector of class names — empty when unclassed.
+pub fn class_vector(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> Vec<String> {
+    match get_attrib(heap, interner, value, "class") {
+        Some(id) => {
+            let classes: Vec<String> = string_vec(heap, interner, id)
+                .into_iter()
+                .filter(|s| s != "\0NA")
+                .collect();
+            if !classes.is_empty() {
+                return classes;
+            }
+            implicit_class_vector(heap, value)
+        }
+        // GNU's implicitClass table exactly — unclassed objects dispatch
+        // on their implicit classes exactly as UseMethod arranges.
+        None => implicit_class_vector(heap, value),
+    }
+}
+
+/// GNU's implicitClass lattice exactly — the dispatch classes unclassed
+/// objects carry exactly as implicitClass arranges.
+pub fn implicit_class_vector(heap: &Heap, value: ValueId) -> Vec<String> {
+    match heap.object(value) {
+        Some(RObject::Real(_)) => vec!["double".to_string(), "numeric".to_string()],
+        Some(RObject::Integer(_)) => vec!["integer".to_string(), "numeric".to_string()],
+        Some(RObject::Logical(_)) => vec!["logical".to_string()],
+        Some(RObject::String(_)) => vec!["character".to_string()],
+        Some(RObject::Complex(_)) => vec!["complex".to_string()],
+        Some(RObject::Raw(_)) => vec!["raw".to_string()],
+        Some(RObject::List(_)) => vec!["list".to_string()],
+        Some(RObject::Environment { .. }) => vec!["environment".to_string()],
+        Some(RObject::Closure { .. }) | Some(RObject::Primitive(_)) => vec!["function".to_string()],
+        _ => Vec::new(),
+    }
+}
+
+/// Apply an S3 method closure to the object with the pre-forced promise
+/// discipline exactly as the apply family — the object passes as a value,
+/// never as a re-evaluated expression.
+pub fn s3_apply(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    method: ValueId,
+    object: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    // GNU's forwarding exactly: the method inherits the generic's
+    // arguments — every frame binding passes through as a symbol
+    // reference into the generic frame, so promises chain rather than
+    // re-evaluate and the method's formals re-match by name and position
+    // exactly as if the method had been called in the generic's place.
+    let frame_entries: Vec<r_core::intern::SymId> = match heap.object(caller_env) {
+        Some(RObject::Environment {
+            frame: r_core::object::EnvFrame::List(entries),
+            ..
+        }) => entries.iter().map(|(sym, _)| *sym).collect(),
+        _ => Vec::new(),
+    };
+    // The dots contents splice into the forwarded arguments exactly as
+    // GNU arranges: the method re-matches the generic's original arguments,
+    // so names absorbed into `...` by the generic reach the method's own
+    // formals through their tags.
+    let dots_cells = r_core::eval::dots_cells(heap, interner, caller_env).unwrap_or_default();
+    let mut arg_node = ValueId::NIL;
+    for (cell, tag) in dots_cells.iter().rev() {
+        arg_node = heap.alloc(RObject::Pairlist {
+            car: *cell,
+            cdr: arg_node,
+            tag: *tag,
+        });
+    }
+    for sym in frame_entries.iter().rev() {
+        let name_text = interner.symbol_name(*sym).to_string();
+        if name_text == "..." {
+            continue;
+        }
+        // GNU's missingness lattice exactly — a formal missing in the
+        // generic never forwards into the method, so the method's own
+        // missing() arrangement answers exactly as if the caller had
+        // omitted it there.
+        let is_missing = heap.missing_formals.contains(&(caller_env, *sym))
+            || match r_core::env::lookup_in_frame(heap, caller_env, *sym) {
+                Some(binding) => binding.value == ValueId::MISSING,
+                None => false,
+            };
+        if is_missing {
+            continue;
+        }
+        let sym_obj = heap.alloc(RObject::Symbol {
+            name: *sym,
+            value: ValueId::UNBOUND,
+            internal: ValueId::NIL,
+        });
+        arg_node = heap.alloc(RObject::Pairlist {
+            car: sym_obj,
+            cdr: arg_node,
+            tag: ValueId::NIL,
+        });
+    }
+    if frame_entries.is_empty() {
+        let forced = heap.alloc(RObject::Promise {
+            expr: object,
+            env: caller_env,
+            value: object,
+        });
+        arg_node = heap.alloc(RObject::Pairlist {
+            car: forced,
+            cdr: ValueId::NIL,
+            tag: ValueId::NIL,
+        });
+    }
+    s3_apply_args(heap, interner, method, arg_node, caller_env)
+}
+
+/// Invoke a resolved S3 method over an already-arranged argument lattice —
+/// closures applying through the shared invocation path, primitives
+/// dispatching directly, everything else rejecting as not callable.
+pub(super) fn s3_apply_args(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    method: ValueId,
+    arg_node: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    s3_apply_args_named(heap, interner, method, arg_node, caller_env, None)
+}
+
+/// Invoke an S3 method, optionally rewriting the dispatched call head to
+/// the concrete method name exactly as GNU's UseMethod context arranges.
+/// The argument lattice and calling environments remain the generic's —
+/// only attribution-sensitive call metadata changes.
+fn s3_apply_args_named(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    method: ValueId,
+    arg_node: ValueId,
+    caller_env: ValueId,
+    method_name: Option<r_core::intern::SymId>,
+) -> EvalResult {
+    match heap.object(method).cloned() {
+        Some(RObject::Closure { formals, body, env }) => {
+            // GNU's dispatch lattice exactly — the method's context
+            // carries the calling frame's original argument call with the
+            // concrete method head, so sys.call, match.call, and deferred
+            // warnings read g.default(...) rather than g(...).
+            // The calling environment reads the generic's own caller —
+            // parent.frame() inside the method resolving exactly where
+            // the user invoked the generic, argument promises still
+            // forcing in the generic's frame exactly as GNU arranges.
+            let original_call = heap
+                .contexts
+                .last()
+                .map(|ctx| ctx.call)
+                .unwrap_or(ValueId::NIL);
+            let dispatch_call = match (method_name, heap.object(original_call).cloned()) {
+                (Some(name), Some(RObject::Language { cdr, tag, .. })) => {
+                    let head = heap.alloc(RObject::Symbol {
+                        name,
+                        value: ValueId::UNBOUND,
+                        internal: ValueId::NIL,
+                    });
+                    heap.alloc(RObject::Language {
+                        car: head,
+                        cdr,
+                        tag,
+                    })
+                }
+                _ => original_call,
+            };
+            let generic_callenv = heap
+                .contexts
+                .iter()
+                .rev()
+                .find(|ctx| ctx.frame == caller_env)
+                .map(|ctx| ctx.callenv);
+            let applied = match generic_callenv {
+                Some(callenv) => r_core::eval::apply_closure_method_dispatch(
+                    heap,
+                    interner,
+                    formals,
+                    body,
+                    env,
+                    arg_node,
+                    caller_env,
+                    method,
+                    dispatch_call,
+                    callenv,
+                )?,
+                None => r_core::eval::apply_closure_dispatched(
+                    heap,
+                    interner,
+                    formals,
+                    body,
+                    env,
+                    arg_node,
+                    caller_env,
+                    method,
+                    dispatch_call,
+                )?,
+            };
+            force_if_promise(heap, interner, applied)
+        }
+        Some(RObject::Primitive(builtin)) => {
+            call_primitive(heap, interner, builtin, arg_node, caller_env)
+        }
+        _ => Err(EvalError::NotCallable.into()),
+    }
+}
+
+/// The first frame binding in insertion order — UseMethod's implicit object
+/// exactly as GNU's first-formal rule for single-argument generics.
+pub fn first_frame_value(heap: &Heap, env: ValueId) -> Option<ValueId> {
+    match heap.object(env) {
+        Some(RObject::Environment {
+            frame: r_core::object::EnvFrame::List(entries),
+            ..
+        }) => entries.first().map(|(_, binding)| binding.value),
+        _ => None,
+    }
+}
+
+/// plot(x, ...) as GNU arranges it — a generic: classed objects route to
+/// plot.<class> through the method-lookup chain exactly as UseMethod does,
+/// and only the default fallthrough reaches the drawing primitive. The
+/// method's own visibility governs the result exactly as GNU's dispatch.
+/// GNU's single-evaluation discipline exactly: every supplied argument
+/// rides into the dispatch as a promise over its original expression —
+/// the closure generic's promise lattice — so the dispatch probe's forcing
+/// of the first argument caches in its promise and downstream forcing
+/// never re-evaluates, exactly as GNU's plot(x, y, ...) frame arranges.
+pub fn plot_generic(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    // Promised lattice first: every argument wraps exactly once, missing
+    // markers surviving untouched and already-promised cells riding
+    // through exactly as the closure invocation lattice arranges. Tags
+    // preserve verbatim so the method's formals re-match by name and
+    // position exactly as the supplied call arranges.
+    let mut items: Vec<(ValueId, ValueId)> = Vec::new();
+    let mut cursor = args;
+    while let Some((car, cdr, tag)) = pairlist_parts(heap, cursor) {
+        let cell = if car == ValueId::MISSING
+            || matches!(heap.object(car), Some(RObject::Promise { .. }))
+        {
+            car
+        } else {
+            r_core::eval::new_promise(heap, car, caller_env)
+        };
+        items.push((cell, tag));
+        if cdr == ValueId::NIL {
+            break;
+        }
+        cursor = cdr;
+    }
+    let mut promised_args = ValueId::NIL;
+    for (cell, tag) in items.iter().rev() {
+        promised_args = heap.alloc(RObject::Pairlist {
+            car: *cell,
+            cdr: promised_args,
+            tag: *tag,
+        });
+    }
+    // The dispatch probe forces the first argument's promise — the one
+    // evaluation caching inside the promise exactly as GNU's UseMethod
+    // forcing arranges, so the method's or the default's downstream
+    // forcing reads the cached value rather than evaluating again.
+    if let Some((first_cell, _)) = items.first()
+        && *first_cell != ValueId::MISSING
+    {
+        let object = force_if_promise(heap, interner, *first_cell)?;
+        let classes = class_vector(heap, interner, object);
+        for class in &classes {
+            let sym = interner.intern_symbol(&format!("plot.{class}"));
+            // plot.default is the primitive itself — looking it up would
+            // recurse, exactly why GNU's default lives outside the chain.
+            if class != "default"
+                && let Some((_, binding)) = r_core::env::lookup(heap, caller_env, sym)
+            {
+                let method = force_if_promise(heap, interner, binding.value)?;
+                let remaining: Vec<String> = Vec::new();
+                heap.s3_dispatch
+                    .push(("plot".to_string(), object, remaining));
+                let result = s3_apply_args(heap, interner, method, promised_args, caller_env);
+                heap.s3_dispatch.pop();
+                return result;
+            }
+        }
+    }
+    // The default drawing path is plot.default exactly — invisible NULL.
+    let result = plot_primitive(heap, interner, promised_args, caller_env)?;
+    heap.visible = false;
+    Ok(result)
+}
+
+/// UseMethod(generic, object) — walk the object's class vector for
+/// `<generic>.<class>` in the method-lookup chain, fall back to `.default`,
+/// and apply with dispatch state pushed for NextMethod exactly as GNU.
+pub fn usemethod_primitive(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let raw = raw_args(heap, args);
+    let generic = match raw.first() {
+        Some(expr) => {
+            let v = eval(heap, interner, *expr, caller_env)?;
+            let v = force_if_promise(heap, interner, v)?;
+            string_operand(heap, interner, v).unwrap_or_default()
+        }
+        None => return Err(EvalError::TypeError("UseMethod requires a generic name").into()),
+    };
+    let object = match raw.get(1) {
+        Some(expr) => {
+            let v = eval(heap, interner, *expr, caller_env)?;
+            force_if_promise(heap, interner, v)?
+        }
+        None => {
+            let binding = first_frame_value(heap, caller_env).ok_or(EvalError::TypeError(
+                "UseMethod has no object to dispatch on",
+            ))?;
+            force_if_promise(heap, interner, binding)?
+        }
+    };
+    let classes = class_vector(heap, interner, object);
+    let mut candidates: Vec<String> = classes.clone();
+    candidates.push("default".to_string());
+    // UseMethod executes inside the generic's freshly created frame. Method
+    // lookup nevertheless starts in the environment that invoked the
+    // generic — the ContextFrame callenv — which is what makes a method
+    // defined inside local({ ... }) visible exactly as GNU arranges. The
+    // generic frame itself is only the fallback lexical chain.
+    let invocation_env = heap
+        .contexts
+        .iter()
+        .rev()
+        .find(|ctx| ctx.frame == caller_env)
+        .map(|ctx| ctx.callenv)
+        .unwrap_or(caller_env);
+    for (index, class) in candidates.iter().enumerate() {
+        let sym = interner.intern_symbol(&format!("{generic}.{class}"));
+        let found = r_core::env::lookup(heap, invocation_env, sym)
+            .or_else(|| {
+                heap.global_env_id
+                    .and_then(|genv| r_core::env::lookup(heap, genv, sym))
+            })
+            .or_else(|| r_core::env::lookup(heap, caller_env, sym));
+        if let Some((_, binding)) = found {
+            let method = force_if_promise(heap, interner, binding.value)?;
+            let remaining: Vec<String> = if index < classes.len() {
+                classes[index + 1..].to_vec()
+            } else {
+                Vec::new()
+            };
+            heap.s3_dispatch.push((generic.clone(), object, remaining));
+            // GNU's rematching exactly — the method re-matches the
+            // caller's original arguments with their tags and order
+            // preserved, the generic's frame locals and re-matched
+            // positions never leaking into the method exactly as the
+            // supplied lattice arranges.
+            let supplied = heap
+                .contexts
+                .iter()
+                .rev()
+                .find(|ctx| ctx.frame == caller_env)
+                .map(|ctx| ctx.supplied);
+            let result = match supplied {
+                Some(arg_node) => {
+                    s3_apply_args_named(heap, interner, method, arg_node, caller_env, Some(sym))
+                }
+                None => s3_apply(heap, interner, method, object, caller_env),
+            };
+            heap.s3_dispatch.pop();
+            return result;
+        }
+    }
+    // GNU's exact error lattice — the class vector deparses as a single
+    // quoted string, or the c() arrangement with single-quoted elements
+    // for multiple inheritance exactly as the implicit class arranges.
+    let effective: Vec<String> = if classes.is_empty() {
+        match heap.object(object) {
+            _ if object == ValueId::NIL || object == ValueId::MISSING => vec!["NULL".to_string()],
+            Some(RObject::Real(_)) => vec!["double".to_string(), "numeric".to_string()],
+            Some(RObject::Integer(_)) => vec!["integer".to_string(), "numeric".to_string()],
+            Some(RObject::Logical(_)) => vec!["logical".to_string()],
+            Some(RObject::String(_)) => vec!["character".to_string()],
+            Some(RObject::List(_)) => vec!["list".to_string()],
+            _ => vec!["unknown".to_string()],
+        }
+    } else {
+        classes.clone()
+    };
+    let class_text = if effective.len() == 1 {
+        effective[0].clone()
+    } else {
+        format!(
+            "c({})",
+            effective
+                .iter()
+                .map(|c| format!("'{c}'"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        )
+    };
+    Err(EvalError::Condition(format!(
+        "no applicable method for '{generic}' applied to an object of class \"{class_text}\"",
+    ))
+    .into())
+}
+
+/// Primitive extraction fallback for an exhausted `[`/`[[` NextMethod
+/// walk. GNU's internal generic has no `[.default` closure: once the class
+/// methods are exhausted, control returns to the primitive's own extraction
+/// code with the method invocation's original argument lattice. Rebuild
+/// that lattice from the active method frame, replacing only the object
+/// with a class-stripped pre-forced promise so the recursive primitive call
+/// cannot redispatch into the same S3 lattice.
+fn nextmethod_primitive_extraction(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    generic: &str,
+    caller_env: ValueId,
+) -> Result<Option<ValueId>, RSignal> {
+    if generic != "[" && generic != "[[" {
+        return Ok(None);
+    }
+    let supplied = heap
+        .contexts
+        .iter()
+        .rev()
+        .find(|ctx| ctx.frame == caller_env)
+        .map(|ctx| ctx.supplied);
+    let Some(supplied) = supplied else {
+        return Ok(None);
+    };
+    let mut cells: Vec<(ValueId, ValueId)> = Vec::new();
+    let mut cursor = supplied;
+    for _ in 0..100_000 {
+        let Some((car, cdr, tag)) = pairlist_parts(heap, cursor) else {
+            break;
+        };
+        cells.push((car, tag));
+        if cdr == ValueId::NIL {
+            break;
+        }
+        cursor = cdr;
+    }
+    let Some((first_cell, _)) = cells.first().copied() else {
+        return Ok(None);
+    };
+    let first = force_if_promise(heap, interner, first_cell)?;
+    let stripped =
+        copy_with_attrib(heap, interner, first, "class", ValueId::NIL).map_err(RSignal::from)?;
+    // Never install the bare object as the call argument: a classed
+    // language object would evaluate as a call on the recursive path. The
+    // pre-forced promise is a transparent value cell exactly as GNU's
+    // dispatch promise lattice arranges.
+    let stripped_cell = heap.alloc(RObject::Promise {
+        expr: stripped,
+        env: caller_env,
+        value: stripped,
+    });
+    let mut rebuilt = ValueId::NIL;
+    for (index, (car, tag)) in cells.iter().copied().enumerate().rev() {
+        rebuilt = heap.alloc(RObject::Pairlist {
+            car: if index == 0 { stripped_cell } else { car },
+            cdr: rebuilt,
+            tag,
+        });
+    }
+    let result = if generic == "[" {
+        subset_primitive(heap, interner, rebuilt, caller_env)?
+    } else {
+        extract_primitive(heap, interner, rebuilt, caller_env)?
+    };
+    Ok(Some(result))
+}
+
+/// NextMethod() — dispatch the next class in the active generic's walk,
+/// falling back to `.default` when the class walk exhausts exactly as GNU.
+pub fn nextmethod_primitive(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    caller_env: ValueId,
+) -> EvalResult {
+    let (generic, object, remaining) = match heap.s3_dispatch.last().cloned() {
+        Some(entry) => entry,
+        None => {
+            return Err(
+                EvalError::Condition("NextMethod called outside S3 dispatch".to_string()).into(),
+            );
+        }
+    };
+    let mut candidates = remaining.clone();
+    candidates.push("default".to_string());
+    for (index, class) in candidates.iter().enumerate() {
+        let sym = interner.intern_symbol(&format!("{generic}.{class}"));
+        if let Some((_, binding)) = r_core::env::lookup(heap, caller_env, sym) {
+            let method = force_if_promise(heap, interner, binding.value)?;
+            let next_remaining: Vec<String> = if index < remaining.len() {
+                remaining[index + 1..].to_vec()
+            } else {
+                Vec::new()
+            };
+            heap.s3_dispatch
+                .push((generic.clone(), object, next_remaining));
+            let result = s3_apply(heap, interner, method, object, caller_env);
+            heap.s3_dispatch.pop();
+            return result;
+        }
+    }
+    if let Some(result) = nextmethod_primitive_extraction(heap, interner, &generic, caller_env)? {
+        return Ok(result);
+    }
+    Err(EvalError::Condition("no method to invoke with NextMethod".to_string()).into())
+}
+
+/// Is this object a classed factor — the class chain carrying "factor"
+/// exactly as GNU's inherits check.
+/// Evaluate one group-method call with `.Generic` installed in a fresh
+/// dispatch environment between the method activation frame and the method
+/// closure's lexical environment. This is the observable part of GNU's
+/// group-dispatch context without mutating the sealed base namespace: the
+/// copied closure keeps the same formals/body but lexical lookup crosses the
+/// dispatch environment first, exactly as the method activation requires.
+pub(super) fn eval_ops_method_call(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    method: &str,
+    op: PrimitiveId,
+    raw: &[ValueId],
+    arity: usize,
+    caller_env: ValueId,
+) -> Option<EvalResult> {
+    let method_sym = interner.intern_symbol(method);
+    let (_, binding) = r_core::env::lookup(heap, caller_env, method_sym)?;
+    let method_value = force_if_promise(heap, interner, binding.value).ok()?;
+    let (formals, body, closure_env) = match heap.object(method_value) {
+        Some(RObject::Closure { formals, body, env }) => (*formals, *body, *env),
+        _ => return None,
+    };
+    let dispatch_env = r_core::env::new_environment(heap, closure_env);
+    let generic_sym = interner.intern_symbol(".Generic");
+    let text = interner.intern_string(ops_generic_name(op));
+    let generic_value = heap.alloc(RObject::String(vec![text]));
+    r_core::env::define(heap, dispatch_env, generic_sym, generic_value).ok()?;
+    let dispatched_closure = heap.alloc(RObject::Closure {
+        formals,
+        body,
+        env: dispatch_env,
+    });
+    let mut arg_head = ValueId::NIL;
+    let mut tail = ValueId::NIL;
+    for expr in raw.iter().take(arity) {
+        let node = heap.alloc(RObject::Pairlist {
+            car: *expr,
+            cdr: ValueId::NIL,
+            tag: ValueId::NIL,
+        });
+        if arg_head == ValueId::NIL {
+            arg_head = node;
+        } else if let Some(RObject::Pairlist { cdr, .. }) = heap.object_mut(tail) {
+            *cdr = node;
+        }
+        tail = node;
+    }
+    // Keep the user-visible call head symbolic for attribution, then apply
+    // the closure directly in the original calling environment. No mutable
+    // namespace binding is needed: GNU's dispatcher machinery owns the
+    // temporary `.Generic` frame.
+    let method_symbol = heap.alloc(RObject::Symbol {
+        name: method_sym,
+        value: ValueId::NIL,
+        internal: ValueId::NIL,
+    });
+    let call = heap.alloc(RObject::Language {
+        car: method_symbol,
+        cdr: arg_head,
+        tag: ValueId::NIL,
+    });
+    Some(r_core::eval::apply_closure_method_dispatch(
+        heap,
+        interner,
+        formals,
+        body,
+        dispatch_env,
+        arg_head,
+        caller_env,
+        dispatched_closure,
+        call,
+        caller_env,
+    ))
+}
+
+/// GNU's group-dispatch arrangement exactly — the operator name mapping
+/// binding .Generic in the method's environment exactly as the dispatch
+/// lattice arranges.
+pub fn ops_generic_name(op: PrimitiveId) -> &'static str {
+    match op {
+        ADD => "+",
+        SUB => "-",
+        MUL => "*",
+        DIV => "/",
+        POW => "^",
+        MOD => "%%",
+        IDIV => "%/%",
+        EQ => "==",
+        NE => "!=",
+        LT => "<",
+        LE => "<=",
+        GT => ">",
+        GE => ">=",
+        _ => "+",
+    }
+}
+
+/// Bind .Generic in the base environment exactly as the group dispatch
+/// arranges — the method reads the operator through the lattice exactly
+/// as GNU's frame arrangement arranges.
+pub fn bind_ops_generic(heap: &mut Heap, interner: &mut SymbolInterner, op: PrimitiveId) {
+    if let Some(base) = heap.base_env_id {
+        let sym = interner.intern_symbol(".Generic");
+        let text = interner.intern_string(ops_generic_name(op));
+        let val = heap.alloc(RObject::String(vec![text]));
+        let _ = r_core::env::define(heap, base, sym, val);
+    }
+}
+
+pub(super) fn methods_builtin(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    // GNU scans the search path for generic.method names — the
+    // slice's registry is the runtime's known S3 method table.
+    let operands = eval_args(heap, interner, args, caller_env, 1).unwrap_or_default();
+    let generic = operands
+        .first()
+        .and_then(|v| string_operand(heap, interner, *v))
+        .unwrap_or_default();
+    const KNOWN: &[&str] = &[
+        "print.default",
+        "print.data.frame",
+        "print.factor",
+        "print.table",
+        "print.matrix",
+        "print.list",
+        "print.numeric",
+        "print.integer",
+        "print.logical",
+        "print.character",
+        "print.Date",
+        "print.POSIXct",
+        "print.POSIXt",
+        "print.difftime",
+        "print.octmode",
+        "print.summaryDefault",
+        "print.ts",
+        "print.by",
+        "print.connection",
+        "summary.default",
+        "summary.data.frame",
+        "summary.factor",
+        "summary.matrix",
+        "as.data.frame",
+        "as.data.frame.default",
+        "as.data.frame.list",
+        "as.data.frame.matrix",
+        "as.data.frame.vector",
+        "as.data.frame.ts",
+        "as.list",
+        "as.list.default",
+        "format.default",
+        "format.data.frame",
+        "format.factor",
+        "format.Date",
+        "format.POSIXct",
+        "plot.default",
+        "mean.default",
+        "median.default",
+        "sort.default",
+        "rev.default",
+        "as.character.default",
+        "as.numeric.default",
+        "unique.default",
+        "t.default",
+    ];
+    let prefix = format!("{}.", generic);
+    let out: Vec<r_core::intern::InternedStr> = KNOWN
+        .iter()
+        .filter(|m| m.starts_with(&prefix))
+        .map(|m| interner.intern_string(m))
+        .collect();
+    Ok(heap.alloc(RObject::String(out)))
+}

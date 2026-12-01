@@ -1,0 +1,1576 @@
+use super::*;
+
+/// Read a binding's value honoring GNU's active-binding semantics: active
+/// bindings invoke their stored closure with zero arguments and yield the
+/// result; plain bindings force through the promise layer.
+pub fn read_binding(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    binding: r_core::object::Binding,
+    caller_env: ValueId,
+) -> EvalResult {
+    if !binding.active {
+        return force_if_promise(heap, interner, binding.value);
+    }
+    match heap.object(binding.value).cloned() {
+        Some(RObject::Closure { formals, body, env }) => {
+            let applied = r_core::eval::apply_closure_public(
+                heap,
+                interner,
+                formals,
+                body,
+                env,
+                ValueId::NIL,
+                caller_env,
+            )?;
+            force_if_promise(heap, interner, applied)
+        }
+        _ => force_if_promise(heap, interner, binding.value),
+    }
+}
+
+/// Active-binding write — invoke the stored closure with the assigned
+/// value as its single pre-forced argument, exactly as GNU.
+pub fn invoke_active_write(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    fun: ValueId,
+    value: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let forced = heap.alloc(RObject::Promise {
+        expr: value,
+        env: caller_env,
+        value,
+    });
+    let arg_node = heap.alloc(RObject::Pairlist {
+        car: forced,
+        cdr: ValueId::NIL,
+        tag: ValueId::NIL,
+    });
+    match heap.object(fun).cloned() {
+        Some(RObject::Closure { formals, body, env }) => r_core::eval::apply_closure_public(
+            heap, interner, formals, body, env, arg_node, caller_env,
+        ),
+        _ => Err(EvalError::NotCallable.into()),
+    }
+}
+
+pub fn dollar_primitive(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let parts = raw_args(heap, args);
+    if parts.len() != 2 {
+        return Err(EvalError::UnsupportedForm("$ arity").into());
+    }
+    let object = eval(heap, interner, parts[0], caller_env)?;
+    let object = force_if_promise(heap, interner, object)?;
+    // GNU's exact rule — the name argument is never evaluated: symbols
+    // answer their name directly and string constants their value,
+    // anything else an error.
+    let wanted = match heap.object(parts[1]) {
+        Some(RObject::Symbol { name, .. }) => interner.symbol_name(*name).to_string(),
+        Some(RObject::String(x)) if x.len() == 1 => interner.string_text(x[0]).to_string(),
+        _ => return Err(EvalError::TypeError("$ name must be a symbol").into()),
+    };
+    // Language objects extract through their argument pairlist tags
+    // exactly as GNU's pairlist-rooted `$` — the tagged cell's car answers.
+    if let Some(RObject::Language { cdr, .. }) = heap.object(object) {
+        let mut cursor = *cdr;
+        for _ in 0..100_000 {
+            if cursor == ValueId::NIL {
+                break;
+            }
+            match heap.object(cursor) {
+                Some(RObject::Pairlist {
+                    car,
+                    cdr: next,
+                    tag,
+                }) => {
+                    let tag_text = match heap.object(*tag) {
+                        Some(RObject::Symbol { name, .. }) => {
+                            interner.symbol_name(*name).to_string()
+                        }
+                        _ => String::new(),
+                    };
+                    if tag_text == wanted {
+                        return Ok(*car);
+                    }
+                    cursor = *next;
+                }
+                _ => break,
+            }
+        }
+        return Ok(ValueId::NIL);
+    }
+    // Environments extract frame-only, exactly GNU: no enclosure chain,
+    // missing bindings are NULL rather than an error.
+    if matches!(heap.object(object), Some(RObject::Environment { .. })) {
+        let sym = interner.intern_symbol(&wanted);
+        return match r_core::env::lookup_in_frame(heap, object, sym) {
+            Some(binding) => read_binding(heap, interner, binding, caller_env),
+            None => Ok(ValueId::NIL),
+        };
+    }
+    // GNU's atomic rejection exactly: the dollar operator is invalid for
+    // atomic vectors regardless of names — only recursive objects extract.
+    match heap.object(object) {
+        Some(RObject::Real(_))
+        | Some(RObject::Integer(_))
+        | Some(RObject::Logical(_))
+        | Some(RObject::String(_))
+        | Some(RObject::Complex(_))
+        | Some(RObject::Raw(_)) => {
+            return Err(EvalError::Condition(
+                "$ operator is invalid for atomic vectors".to_string(),
+            )
+            .into());
+        }
+        _ => {}
+    }
+    let names = match get_attrib(heap, interner, object, "names") {
+        Some(n) => n,
+        // GNU: dollar on a nameless object is NULL, not an error.
+        None => return Ok(ValueId::NIL),
+    };
+    // GNU's matching order for `$`: exact first, then a UNIQUE prefix
+    // match — ambiguous prefixes and missing names are NULL.
+    let position = match heap.object(names) {
+        Some(RObject::String(values)) => {
+            let exact = values
+                .iter()
+                .position(|s| interner.string_text(*s) == wanted);
+            match exact {
+                Some(p) => Some(p),
+                None => {
+                    let prefixes: Vec<usize> = values
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, s)| {
+                            let text = interner.string_text(**s);
+                            text.starts_with(wanted.as_str()) && !wanted.is_empty()
+                        })
+                        .map(|(i, _)| i)
+                        .collect();
+                    if prefixes.len() == 1 {
+                        Some(prefixes[0])
+                    } else {
+                        None
+                    }
+                }
+            }
+        }
+        _ => None,
+    };
+    // GNU discipline: `$` is invalid for atomic vectors — only recursive
+    // objects (lists) extract by dollar. Atomic named access goes through
+    // `[` with character indices, a separate slice.
+    match heap.object(object) {
+        Some(RObject::List(items)) => {
+            let position = match position {
+                Some(p) => p,
+                None => return Ok(ValueId::NIL),
+            };
+            if position >= items.len() {
+                return Ok(ValueId::NIL);
+            }
+            Ok(items[position])
+        }
+        _ => Err(EvalError::TypeError("$ operator is invalid for atomic vectors").into()),
+    }
+}
+
+/// `exists(name, envir)` — GNU's chain lookup by default: the binding may
+/// live in the environment or any enclosure. The name arrives as a
+/// one-element character vector exactly as GNU's interface.
+pub fn exists_primitive(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    // Tagged walk: the name positional, envir/inherits/mode by name
+    // exactly as GNU's argument list.
+    let mut name_arg = ValueId::NIL;
+    let mut env = caller_env;
+    let mut inherits = true;
+    let mut mode_fn = false;
+    let mut positional = 0usize;
+    let mut cursor = args;
+    while let Some((car, cdr, tag)) = pairlist_parts(heap, cursor) {
+        positional += 1;
+        let tag_name = match heap.object(tag) {
+            Some(RObject::Symbol { name, .. }) => Some(interner.symbol_name(*name).to_string()),
+            _ => None,
+        };
+        let evaluated = eval(heap, interner, car, caller_env)?;
+        let v = force_if_promise(heap, interner, evaluated)?;
+        match tag_name.as_deref() {
+            Some("envir") | Some("where") => env = v,
+            Some("inherits") => {
+                if let Some(RObject::Logical(vals)) = heap.object(v) {
+                    inherits =
+                        vals.is_empty() || (vals[0] != 0 && vals[0] != r_core::object::NA_INTEGER);
+                }
+            }
+            Some("mode") => {
+                if let Some(text) = string_operand(heap, interner, v) {
+                    mode_fn = text == "function";
+                }
+            }
+            _ => {
+                if positional == 1 {
+                    name_arg = v;
+                } else if positional == 2 {
+                    env = v;
+                }
+            }
+        }
+        if cdr == ValueId::NIL {
+            break;
+        }
+        cursor = cdr;
+    }
+    let name = match heap.object(name_arg) {
+        Some(RObject::String(values)) if !values.is_empty() => {
+            interner.string_text(values[0]).to_string()
+        }
+        _ => return Err(EvalError::TypeError("exists requires a character name").into()),
+    };
+    let sym = interner.intern_symbol(&name);
+    let found = if inherits {
+        r_core::env::lookup(heap, env, sym)
+    } else {
+        r_core::env::lookup_in_frame(heap, env, sym).map(|b| (env, b))
+    };
+    // mode="function" filters to closure and primitive bindings exactly as
+    // GNU's mode matching.
+    let found = match (found, mode_fn) {
+        (Some((_, binding)), true) => matches!(
+            heap.object(binding.value),
+            Some(RObject::Closure { .. }) | Some(RObject::Primitive(_))
+        ),
+        (Some(_), false) => true,
+        _ => false,
+    };
+    Ok(heap.alloc(RObject::Logical(vec![found as i32])))
+}
+
+/// `ls(envir)` — sorted binding names of the frame, GNU's ordering. List
+/// frames enumerate; hash frames are outside the object model's slice.
+pub fn ls_primitive(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    env: ValueId,
+    all_names: bool,
+    pattern: Option<&str>,
+) -> EvalResult {
+    let mut names: Vec<String> = Vec::new();
+    if let Some(RObject::Environment { frame, .. }) = heap.object(env)
+        && let r_core::object::EnvFrame::List(bindings) = frame
+    {
+        for (sym, _) in bindings {
+            names.push(interner.symbol_name(*sym).to_string());
+        }
+    }
+    // GNU hides dot-prefixed bindings unless all.names=TRUE.
+    if !all_names {
+        names.retain(|n| !n.starts_with('.'));
+    }
+    // GNU: pattern filters with the same regex semantics grep uses.
+    if let Some(pat) = pattern {
+        regex_workspace_guard(pat)?;
+        names.retain(|n| r_core::regex::regex_search(pat, n).is_some());
+    }
+    names.sort();
+    let interned: Vec<r_core::intern::InternedStr> =
+        names.iter().map(|n| interner.intern_string(n)).collect();
+    Ok(heap.alloc(RObject::String(interned)))
+}
+
+/// `$<-(x, name, value)` — GNU's split discipline: environments are
+/// reference semantics, the binding defines in place and the same object
+/// returns; lists are copy-on-write value semantics exactly like vector
+/// replacement — the element replaces or appends with the names attribute
+/// extended.
+pub fn dollar_assign_primitive(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    // The name operand arrives UNEVALUATED as a symbol exactly as `$` —
+    // evaluate operands selectively: object and value yes, name no.
+    let raw = raw_args(heap, args);
+    if raw.len() < 3 {
+        return Err(EvalError::TypeError("$<- requires object, name, value").into());
+    }
+    let object = eval(heap, interner, raw[0], caller_env)?;
+    let object = force_if_promise(heap, interner, object)?;
+    let name = match heap.object(raw[1]) {
+        Some(RObject::Symbol { name, .. }) => interner.symbol_name(*name).to_string(),
+        _ => {
+            // Evaluated form: a one-element character vector.
+            let evaluated = eval(heap, interner, raw[1], caller_env)?;
+            let evaluated = force_if_promise(heap, interner, evaluated)?;
+            match heap.object(evaluated) {
+                Some(RObject::String(values)) if !values.is_empty() => {
+                    interner.string_text(values[0]).to_string()
+                }
+                _ => return Err(EvalError::TypeError("$<- name must be symbol or string").into()),
+            }
+        }
+    };
+    let value = eval(heap, interner, raw[2], caller_env)?;
+    let value = force_if_promise(heap, interner, value)?;
+    // GNU's data.frame column discipline exactly — the replacement
+    // recycles to the frame's row count or rejects with GNU's row error;
+    // plain lists pass through untouched.
+    let value = if let Some((nr, _)) = data_frame_shape(heap, interner, object) {
+        prepare_df_column(heap, interner, value, nr)?
+    } else {
+        value
+    };
+    match heap.object(object) {
+        Some(RObject::Environment { .. }) => {
+            let sym = interner.intern_symbol(&name);
+            // GNU: writes through `$<-` fire active bindings exactly as the
+            // arrow operator does — the closure receives the value and the
+            // binding itself is untouched. Locks fire first.
+            if let Some(existing) = r_core::env::lookup_in_frame(heap, object, sym) {
+                if existing.locked {
+                    return Err(EvalError::Condition(format!(
+                        "cannot change value of locked binding for '{}'",
+                        name
+                    ))
+                    .into());
+                }
+                if existing.active {
+                    invoke_active_write(heap, interner, existing.value, value, caller_env)?;
+                    return Ok(object);
+                }
+            }
+            r_core::env::define(heap, object, sym, value)
+                .map_err(|_| RSignal::Error(EvalError::UnsupportedForm("env define")))?;
+            Ok(object)
+        }
+        Some(RObject::List(items)) => {
+            let items = items.clone();
+            let existing_names: Vec<String> = match get_attrib(heap, interner, object, "names")
+                .and_then(|id| match heap.object(id) {
+                    Some(RObject::String(entries)) => Some(
+                        entries
+                            .iter()
+                            .map(|e| interner.string_text(*e).to_string())
+                            .collect(),
+                    ),
+                    _ => None,
+                }) {
+                Some(n) => n,
+                None => vec![String::new(); items.len()],
+            };
+            let mut new_items = items;
+            let mut new_names = existing_names;
+            if new_names.len() < new_items.len() {
+                new_names.resize(new_items.len(), String::new());
+            }
+            // GNU's removal semantics exactly: assigning NULL deletes the
+            // element rather than storing the null object.
+            let removal = value == ValueId::NIL || matches!(heap.object(value), Some(RObject::Nil));
+            match new_names.iter().position(|n| n == &name) {
+                Some(position) => {
+                    if removal {
+                        new_items.remove(position);
+                        new_names.remove(position);
+                    } else {
+                        new_items[position] = value;
+                    }
+                }
+                None => {
+                    if !removal {
+                        new_items.push(value);
+                        new_names.push(name);
+                    }
+                }
+            }
+            let mut result = heap.alloc(RObject::List(new_items));
+            let interned: Vec<r_core::intern::InternedStr> = new_names
+                .iter()
+                .map(|n| interner.intern_string(n))
+                .collect();
+            let names_vec = heap.alloc(RObject::String(interned));
+            result = copy_with_attrib(heap, interner, result, "names", names_vec)
+                .map_err(RSignal::from)?;
+            // GNU's attribute preservation exactly — the rest of the
+            // object's attribute chain (class, row.names, every user
+            // attribute) rides the rebuilt list unchanged.
+            let attrib = heap
+                .get(object)
+                .map(|slot| slot.attrib)
+                .unwrap_or(ValueId::NIL);
+            let mut chain: Vec<(String, ValueId)> = Vec::new();
+            let mut acursor = attrib;
+            for _ in 0..10_000 {
+                if acursor == ValueId::NIL {
+                    break;
+                }
+                match heap.object(acursor) {
+                    Some(RObject::Pairlist { car, cdr, tag }) => {
+                        if let Some(RObject::Symbol { name, .. }) = heap.object(*tag) {
+                            chain.push((interner.symbol_name(*name).to_string(), *car));
+                        }
+                        acursor = *cdr;
+                    }
+                    _ => break,
+                }
+            }
+            for (aname, avalue) in chain {
+                if aname == "names" {
+                    continue;
+                }
+                result = copy_with_attrib(heap, interner, result, &aname, avalue)
+                    .map_err(RSignal::from)?;
+            }
+            Ok(result)
+        }
+        // GNU's language lattice exactly — a call answers as its
+        // pairlist arrangement, the tagged argument replacing in place,
+        // an untagged or absent name appending, NULL removing exactly as
+        // the list arrangement arranges.
+        Some(RObject::Language { car, cdr, .. }) => {
+            let (car, cdr) = (*car, *cdr);
+            let name_sym = interner.intern_symbol(&name);
+            let removal = value == ValueId::NIL || matches!(heap.object(value), Some(RObject::Nil));
+            let mut cells = collect_pairlist_cells(heap, cdr);
+            let mut replaced = false;
+            for cell in cells.iter_mut() {
+                let tag_name = match heap.object(cell.1) {
+                    Some(RObject::Symbol { name: tn, .. }) => Some(*tn),
+                    _ => None,
+                };
+                if tag_name == Some(name_sym) {
+                    replaced = true;
+                    if removal {
+                        cell.2 = false;
+                    } else {
+                        cell.0 = value;
+                    }
+                }
+            }
+            cells.retain(|c| c.2);
+            if !replaced && !removal {
+                cells.push((value, name_sym_obj(heap, interner, name_sym), true));
+            }
+            let mut newcdr = ValueId::NIL;
+            for (cval, ctag, _) in cells.iter().rev() {
+                newcdr = heap.alloc(RObject::Pairlist {
+                    car: *cval,
+                    cdr: newcdr,
+                    tag: *ctag,
+                });
+            }
+            let result = heap.alloc(RObject::Language {
+                car,
+                cdr: newcdr,
+                tag: ValueId::NIL,
+            });
+            Ok(result)
+        }
+        // GNU's NULL promotion exactly: assigning into the null object
+        // materializes a fresh list carrying the single named element.
+        _ if object == ValueId::NIL || heap.object(object).is_none() => {
+            let result = heap.alloc(RObject::List(vec![value]));
+            let names_vec = heap.alloc(RObject::String(vec![interner.intern_string(&name)]));
+            copy_with_attrib(heap, interner, result, "names", names_vec).map_err(RSignal::from)
+        }
+        _ => Err(EvalError::TypeError("$<- requires environment or list").into()),
+    }
+}
+
+/// `assign(name, value, envir)` — GNU's programmatic define: the name is a
+/// character string, the target environment defaults to the caller.
+pub fn assign_primitive(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    // GNU's do_assign exactly — assign(x, value, envir, inherits)
+    // positional: a length-zero or non-string name is the invalid first
+    // argument, oversized names warn and ride their first element, a
+    // NULL environment is defunct, and inherits=TRUE walks the enclosure
+    // chain exactly as GNU's setVar — the first containing frame
+    // receiving the binding, the global environment answering when no
+    // frame holds it.
+    let operands = eval_args(heap, interner, args, caller_env, 4)?;
+    let name_info = match heap.object(operands[0]) {
+        Some(RObject::String(values)) if !values.is_empty() => {
+            Some((values.len(), interner.string_text(values[0]).to_string()))
+        }
+        _ => None,
+    };
+    let (name_count, name) = match name_info {
+        Some(pair) => pair,
+        None => return Err(EvalError::Condition("invalid first argument".to_string()).into()),
+    };
+    if name_count > 1 {
+        heap.pending_warnings.push((
+            "only the first element is used as variable name".to_string(),
+            None,
+        ));
+    }
+    if operands[2] == ValueId::NIL {
+        return Err(EvalError::Condition("use of NULL environment is defunct".to_string()).into());
+    }
+    if !matches!(heap.object(operands[2]), Some(RObject::Environment { .. })) {
+        return Err(EvalError::Condition("invalid 'envir' argument".to_string()).into());
+    }
+    let env = operands[2];
+    let inherits = match coerce_logical_scalar(heap, operands[3]) {
+        Ok(Some(v)) => v,
+        Ok(None) => {
+            return Err(EvalError::Condition("invalid 'inherits' argument".to_string()).into());
+        }
+        Err(e) => return Err(e.into()),
+    };
+    let sym = interner.intern_symbol(&name);
+    if name.is_empty() {
+        return Err(
+            EvalError::Condition("attempt to use zero-length variable name".to_string()).into(),
+        );
+    }
+    // GNU's assign errors on a locked existing binding exactly as
+    // assignment through `<-` does — redefinition is not a loophole.
+    let target = if inherits {
+        match r_core::env::lookup(heap, env, sym) {
+            Some((frame, _)) => frame,
+            None => heap.global_env_id.unwrap_or(env),
+        }
+    } else {
+        env
+    };
+    if r_core::env::binding_is_locked(heap, target, sym) {
+        return Err(EvalError::Condition(format!(
+            "cannot change value of locked binding for '{}'",
+            name
+        ))
+        .into());
+    }
+    r_core::env::define(heap, target, sym, operands[1]).map_err(|error| match error {
+        r_core::env::EnvError::LockedEnvironment => RSignal::Error(EvalError::Condition(
+            "cannot add bindings to a locked environment".to_string(),
+        )),
+        r_core::env::EnvError::LockedBinding => RSignal::Error(EvalError::Condition(format!(
+            "cannot change value of locked binding for '{}'",
+            name
+        ))),
+        r_core::env::EnvError::NotAnEnvironment => {
+            RSignal::Error(EvalError::Condition("invalid 'envir' argument".to_string()))
+        }
+    })?;
+    // GNU: assign returns the value invisibly.
+    heap.visible = false;
+    Ok(operands[1])
+}
+
+/// `get(name, envir)` — chain lookup by character name, GNU exactly.
+pub fn get_primitive(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    // GNU's argument lattice exactly — x positional, pos/envir and mode
+    // resolving tagged exactly as the formals arrange, the mode filter
+    // answering GNU's mode() semantics where closures are "function".
+    let operands = eval_args(heap, interner, args, caller_env, 1)?;
+    let name = match heap.object(operands[0]) {
+        Some(RObject::String(values)) if !values.is_empty() => {
+            interner.string_text(values[0]).to_string()
+        }
+        _ => return Err(EvalError::TypeError("get requires a character name").into()),
+    };
+    let mut env: Option<ValueId> = None;
+    let mut mode_filter: Option<String> = None;
+    {
+        let mut cursor = args;
+        let mut position = 0usize;
+        while let Some((car, cdr, tag)) = pairlist_parts(heap, cursor) {
+            position += 1;
+            let tag_name = match heap.object(tag) {
+                Some(RObject::Symbol { name, .. }) => Some(interner.symbol_name(*name).to_string()),
+                _ => None,
+            };
+            let matches_env = matches!(tag_name.as_deref(), Some("envir") | Some("pos"))
+                || (tag_name.is_none() && position == 2);
+            let matches_mode =
+                tag_name.as_deref() == Some("mode") || (tag_name.is_none() && position == 3);
+            if matches_env {
+                let v = eval(heap, interner, car, caller_env)?;
+                env = Some(force_if_promise(heap, interner, v)?);
+            } else if matches_mode {
+                let v = eval(heap, interner, car, caller_env)?;
+                let v = force_if_promise(heap, interner, v)?;
+                mode_filter = string_operand(heap, interner, v);
+            }
+            if cdr == ValueId::NIL {
+                break;
+            }
+            cursor = cdr;
+        }
+    }
+    let env = match env {
+        Some(e) => e,
+        None => caller_env,
+    };
+    let sym = interner.intern_symbol(&name);
+    match r_core::env::lookup(heap, env, sym) {
+        Some((_, binding)) => {
+            let value = force_if_promise(heap, interner, binding.value)?;
+            // GNU's mode lattice exactly — "function" matching closures
+            // and builtins exactly as mode() arranges, "any" passing all.
+            if let Some(mode) = mode_filter.as_deref()
+                && mode != "any"
+            {
+                let actual = match heap.object(value) {
+                    Some(RObject::Closure { .. }) | Some(RObject::Primitive(_)) => "function",
+                    Some(RObject::String(_)) => "character",
+                    Some(RObject::Real(_)) | Some(RObject::Integer(_)) => "numeric",
+                    Some(RObject::Logical(_)) => "logical",
+                    Some(RObject::List(_)) => "list",
+                    Some(RObject::Nil) => "NULL",
+                    Some(RObject::Symbol { .. }) => "name",
+                    _ => "other",
+                };
+                let matches_mode = actual == mode
+                    || (mode == "function" && actual == "function")
+                    || (mode == "numeric" && (actual == "numeric"));
+                if !matches_mode {
+                    return Err(EvalError::UnboundVariable(name).into());
+                }
+            }
+            Ok(value)
+        }
+        None => Err(EvalError::UnboundVariable(name).into()),
+    }
+}
+
+/// with(data, expr) — evaluate the expression with the list or data-frame
+/// columns in scope, exactly as GNU's evaluation inside as.environment(data).
+pub fn with_primitive(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    // The expression must NOT evaluate here — read the raw pairlist.
+    let mut entries: Vec<ValueId> = Vec::new();
+    let mut cursor = args;
+    while let Some((car, cdr)) = pairlist_car_cdr(heap, cursor) {
+        entries.push(car);
+        if cdr == ValueId::NIL {
+            break;
+        }
+        cursor = cdr;
+    }
+    if entries.len() < 2 {
+        return Err(EvalError::TypeError("with requires data and expr").into());
+    }
+    let data_evaluated = eval(heap, interner, entries[0], caller_env)?;
+    let data = force_if_promise(heap, interner, data_evaluated)?;
+    // Build the data environment: columns bind by name with the caller
+    // environment enclosing exactly as GNU.
+    let data_env = r_core::env::new_environment(heap, caller_env);
+    if let Some(RObject::List(items)) = heap.object(data).cloned() {
+        let names = get_attrib(heap, interner, data, "names")
+            .and_then(|n| match heap.object(n) {
+                Some(RObject::String(vals)) => Some(vals.clone()),
+                _ => None,
+            })
+            .unwrap_or_default();
+        for (i, item) in items.iter().enumerate() {
+            if i < names.len() {
+                let col_name = interner.string_text(names[i]).to_string();
+                let sym = interner.intern_symbol(&col_name);
+                let _ = r_core::env::define(heap, data_env, sym, *item);
+            }
+        }
+    }
+    let value = eval(heap, interner, entries[1], data_env)?;
+    force_if_promise(heap, interner, value)
+}
+
+/// find(x, mode, numeric) — the two-element search path the new world
+/// models exactly as GNU's user-first ordering: position 1 ".GlobalEnv",
+/// position 2 "package:base". The character form returns the environment
+/// name; numeric=TRUE returns the position as a named integer.
+pub fn find_primitive(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let (positional, named) = collect_order_args(heap, interner, args, caller_env)?;
+    let what = positional
+        .first()
+        .copied()
+        .ok_or(EvalError::TypeError("find requires an argument"))?;
+    let name = string_operand(heap, interner, what).unwrap_or_default();
+    let numeric = flag_lookup(heap, &positional, &named, "numeric", usize::MAX)
+        .map(|v| logical_or_na(heap, v).unwrap_or(false))
+        .unwrap_or(false);
+    let mode_filter = flag_lookup(heap, &positional, &named, "mode", usize::MAX)
+        .and_then(|v| string_operand(heap, interner, v))
+        .unwrap_or_else(|| "any".to_string());
+
+    let sym = interner.intern_symbol(&name);
+    // Walk the chain from the user environment: the first frame holding the
+    // binding decides, positions counted in search order exactly as GNU.
+    let mut cursor = caller_env;
+    let mut position = 0i32;
+    let mut found: Option<(i32, ValueId)> = None;
+    for _ in 0..100 {
+        if cursor == ValueId::EMPTY_ENV || cursor.is_sentinel() {
+            break;
+        }
+        position += 1;
+        if let Some(binding) = r_core::env::lookup_in_frame(heap, cursor, sym) {
+            // The .GlobalEnv self-reference inside base is not a user
+            // binding — GNU reports it at its true home exactly like any
+            // other base binding.
+            found = Some((position, binding.value));
+            break;
+        }
+        cursor = match heap.object(cursor) {
+            Some(RObject::Environment { enclos, .. }) => *enclos,
+            _ => break,
+        };
+    }
+    let empty_result =
+        |heap: &mut Heap, interner: &mut SymbolInterner, numeric: bool| -> EvalResult {
+            if numeric {
+                let result = heap.alloc(RObject::Integer(Vec::new()));
+                let names = heap.alloc(RObject::String(Vec::new()));
+                copy_with_attrib(heap, interner, result, "names", names).map_err(RSignal::from)
+            } else {
+                Ok(heap.alloc(RObject::String(Vec::new())))
+            }
+        };
+    let (position, value) = match found {
+        Some(pair) => pair,
+        None => return empty_result(heap, interner, numeric),
+    };
+    // mode filtering — "function" admits only closures and primitives
+    // exactly as GNU's mode test.
+    if mode_filter == "function" {
+        let is_function = matches!(
+            heap.object(value),
+            Some(RObject::Closure { .. }) | Some(RObject::Primitive(_))
+        );
+        if !is_function {
+            return empty_result(heap, interner, numeric);
+        }
+    }
+    let genv = {
+        let sym = interner.intern_symbol(".GlobalEnv");
+        match r_core::env::lookup(heap, caller_env, sym) {
+            Some((_, binding)) => binding.value,
+            None => caller_env,
+        }
+    };
+    let chain_names = search_path_names(heap, interner, genv);
+    let env_name: &str = chain_names
+        .get((position - 1).max(0) as usize)
+        .map(|s| s.as_str())
+        .unwrap_or("package:base");
+    if numeric {
+        let result = heap.alloc(RObject::Integer(vec![position]));
+        let names = heap.alloc(RObject::String(vec![interner.intern_string(env_name)]));
+        copy_with_attrib(heap, interner, result, "names", names).map_err(RSignal::from)
+    } else {
+        Ok(heap.alloc(RObject::String(vec![interner.intern_string(env_name)])))
+    }
+}
+
+/// parent.env<- — GNU's exact lattice: the target mutates in place so
+/// every alias observes the new enclosure, locked modeled namespaces and
+/// their imports refusing exactly as builtin.c's protection arranges.
+pub fn parent_env_set(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let operands = eval_args(heap, interner, args, caller_env, 2)?;
+    let target = operands[0];
+    let parent = operands[1];
+    if target == ValueId::NIL || matches!(heap.object(target), Some(RObject::Nil)) {
+        return Err(EvalError::Condition("use of NULL environment is defunct".to_string()).into());
+    }
+    if target == ValueId::EMPTY_ENV {
+        return Err(EvalError::Condition(
+            "can not set parent of the empty environment".to_string(),
+        )
+        .into());
+    }
+    if !matches!(heap.object(target), Some(RObject::Environment { .. })) {
+        return Err(EvalError::Condition("argument is not an environment".to_string()).into());
+    }
+    // GNU's protection exactly — only locked modeled namespaces and
+    // imports refuse; user environments never do, however they are named
+    // or populated.
+    if r_core::env::is_locked(heap, target) {
+        if heap.package_registry.values().any(|env| *env == target) {
+            return Err(EvalError::Condition(
+                "can not set the parent environment of a namespace".to_string(),
+            )
+            .into());
+        }
+        let enclosing_base = heap.base_env_id.is_some()
+            && r_core::env::enclosure_of(heap, target) == heap.base_env_id;
+        if enclosing_base && environment_name_of(heap, interner, target).starts_with("imports:") {
+            return Err(EvalError::Condition(
+                "can not set the parent environment of package imports".to_string(),
+            )
+            .into());
+        }
+    }
+    if parent == ValueId::NIL || matches!(heap.object(parent), Some(RObject::Nil)) {
+        return Err(EvalError::Condition("use of NULL environment is defunct".to_string()).into());
+    }
+    let parent_ok = parent == ValueId::EMPTY_ENV
+        || matches!(heap.object(parent), Some(RObject::Environment { .. }));
+    if !parent_ok {
+        return Err(EvalError::Condition("'parent' is not an environment".to_string()).into());
+    }
+    if let Some(RObject::Environment { enclos: slot, .. }) = heap.object_mut(target) {
+        *slot = parent;
+    }
+    Ok(target)
+}
+
+/// The environment's print name exactly as environmentName arranges —
+/// the attribute when present, empty otherwise.
+fn environment_name_of(heap: &Heap, interner: &SymbolInterner, env: ValueId) -> String {
+    get_attrib(heap, interner, env, "name")
+        .and_then(|n| string_operand(heap, interner, n))
+        .unwrap_or_default()
+}
+
+/// GNU's list2env binding contract exactly.
+pub(super) fn bind_list_to_env(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    x: ValueId,
+    target: ValueId,
+) -> EvalResult {
+    let items = match heap.object(x) {
+        Some(RObject::List(items)) => items.clone(),
+        _ => return Err(EvalError::TypeError("first argument must be a named list").into()),
+    };
+    let element_names: Vec<String> = get_attrib(heap, interner, x, "names")
+        .map(|id| string_vec(heap, interner, id))
+        .unwrap_or_default();
+    if !items.is_empty() && element_names.len() != items.len() {
+        return Err(EvalError::TypeError(
+            "names(x) must be a character vector of the same length as x",
+        )
+        .into());
+    }
+    for (pos, item) in items.iter().enumerate() {
+        let name = element_names.get(pos).cloned().unwrap_or_default();
+        if name.is_empty() {
+            return Err(EvalError::TypeError("attempt to use zero-length variable name").into());
+        }
+        let sym = interner.intern_symbol(&name);
+        r_core::env::define(heap, target, sym, *item)
+            .map_err(|_| EvalError::TypeError("cannot add bindings to a locked environment"))?;
+    }
+    Ok(target)
+}
+
+/// The enclosure chain from the user environment to base — GNU's search
+/// path skeleton.
+pub fn enclosure_chain(heap: &Heap, start: ValueId) -> Vec<ValueId> {
+    let mut out = Vec::new();
+    let mut cursor = start;
+    for _ in 0..100 {
+        if cursor == ValueId::EMPTY_ENV || cursor.is_sentinel() {
+            break;
+        }
+        if !matches!(heap.object(cursor), Some(RObject::Environment { .. })) {
+            break;
+        }
+        out.push(cursor);
+        cursor = match heap.object(cursor) {
+            Some(RObject::Environment { enclos, .. }) => *enclos,
+            _ => break,
+        };
+    }
+    out
+}
+
+/// One environment's search-path name exactly as GNU composes it: the
+/// user environment is .GlobalEnv, the chain end package:base, attached
+/// environments their name attribute.
+pub fn env_search_name(
+    heap: &Heap,
+    interner: &SymbolInterner,
+    env: ValueId,
+    genv: ValueId,
+    is_base: bool,
+) -> String {
+    if env == genv {
+        return ".GlobalEnv".to_string();
+    }
+    if let Some(n) =
+        get_attrib(heap, interner, env, "name").and_then(|id| string_operand(heap, interner, id))
+    {
+        return n;
+    }
+    if is_base {
+        return "package:base".to_string();
+    }
+    String::new()
+}
+
+/// The search-path names walking the enclosure chain from the user
+/// environment — dynamic exactly as GNU after attach/detach.
+pub fn search_path_names(heap: &Heap, interner: &SymbolInterner, genv: ValueId) -> Vec<String> {
+    let chain = enclosure_chain(heap, genv);
+    let last = chain.len().saturating_sub(1);
+    chain
+        .iter()
+        .enumerate()
+        .map(|(i, env)| env_search_name(heap, interner, *env, genv, i == last))
+        .collect()
+}
+
+pub(super) fn new_env_builtin(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    // GNU's parent defaults to the calling environment; a tagged
+    // parent= argument overrides it exactly as GNU. hash and size
+    // are performance hints outside the slice.
+    let mut parent = caller_env;
+    let mut cursor = args;
+    while let Some((car, cdr, tag)) = pairlist_parts(heap, cursor) {
+        let tag_name = match heap.object(tag) {
+            Some(RObject::Symbol { name, .. }) => Some(interner.symbol_name(*name).to_string()),
+            _ => None,
+        };
+        if tag_name.as_deref() == Some("parent") {
+            let evaluated = eval(heap, interner, car, caller_env)?;
+            parent = force_if_promise(heap, interner, evaluated)?;
+        }
+        if cdr == ValueId::NIL {
+            break;
+        }
+        cursor = cdr;
+    }
+    Ok(r_core::env::new_environment(heap, parent))
+}
+
+pub(super) fn ls_builtin(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    // GNU: the environment argument is optional and defaults to the
+    // calling environment; all.names=TRUE includes dot-prefixed
+    // hidden bindings.
+    let mut env = caller_env;
+    let mut all_names = false;
+    let mut pattern: Option<String> = None;
+    let mut positional = 0usize;
+    let mut cursor = args;
+    while let Some((car, cdr, tag)) = pairlist_parts(heap, cursor) {
+        positional += 1;
+        let tag_name = match heap.object(tag) {
+            Some(RObject::Symbol { name, .. }) => Some(interner.symbol_name(*name).to_string()),
+            _ => None,
+        };
+        let evaluated = eval(heap, interner, car, caller_env)?;
+        let v = force_if_promise(heap, interner, evaluated)?;
+        match tag_name.as_deref() {
+            Some("all.names") => {
+                if let Some(RObject::Logical(vals)) = heap.object(v) {
+                    all_names =
+                        !vals.is_empty() && vals[0] != 0 && vals[0] != r_core::object::NA_INTEGER;
+                }
+            }
+            Some("envir") | Some("name") => {
+                env = v;
+            }
+            Some("pattern") => {
+                if let Some(RObject::String(vals)) = heap.object(v)
+                    && let Some(first) = vals.first()
+                {
+                    pattern = Some(interner.string_text(*first).to_string());
+                }
+            }
+            _ => {
+                if positional == 1 {
+                    env = v;
+                }
+            }
+        }
+        if cdr == ValueId::NIL {
+            break;
+        }
+        cursor = cdr;
+    }
+    ls_primitive(heap, interner, env, all_names, pattern.as_deref())
+}
+
+pub(super) fn parent_env_builtin(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let operands = eval_args(heap, interner, args, caller_env, 1)?;
+    // GNU's exact lattice — the empty environment has no parent
+    // to answer, and non-environments reject rather than silently
+    // answering empty.
+    if operands[0] == ValueId::EMPTY_ENV {
+        return Err(EvalError::Condition("the empty environment has no parent".to_string()).into());
+    }
+    match heap.object(operands[0]) {
+        Some(RObject::Environment { enclos, .. }) => Ok(*enclos),
+        _ => Err(EvalError::Condition("argument is not an environment".to_string()).into()),
+    }
+}
+
+pub(super) fn as_environment_builtin(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    // Position and name lookup over the enclosure chain exactly as
+    // GNU's search path — position 1 the user environment, the
+    // chain end base; character names match .GlobalEnv and
+    // package:base.
+    let operands = eval_args(heap, interner, args, caller_env, 1)?;
+    if matches!(heap.object(operands[0]), Some(RObject::Environment { .. })) {
+        return Ok(operands[0]);
+    }
+    if matches!(heap.object(operands[0]), Some(RObject::List(_))) {
+        let target = r_core::env::new_environment(heap, ValueId::EMPTY_ENV);
+        return bind_list_to_env(heap, interner, operands[0], target);
+    }
+    let chain_root = heap.global_env_id.unwrap_or(caller_env);
+    let chain = enclosure_chain(heap, chain_root);
+    if let Some(idx) = match heap.object(operands[0]) {
+        Some(RObject::Real(v)) => v.first().copied(),
+        Some(RObject::Integer(v)) => v.first().map(|x| *x as f64),
+        _ => None,
+    } {
+        // GNU's pos.to.env exactly: minus one answers the
+        // environment the innermost closure invocation was
+        // evaluated in — the calling frame exactly as the
+        // context record carries — positive positions index the
+        // search path outward from the global environment.
+        if idx == -1.0 {
+            if let Some(ctx) = heap.contexts.last() {
+                return Ok(ctx.callenv);
+            }
+            if let Some(genv) = heap.global_env_id {
+                return Ok(genv);
+            }
+            return Ok(chain.first().copied().unwrap_or(caller_env));
+        }
+        let pos = idx as usize;
+        if pos >= 1 && pos <= chain.len() {
+            return Ok(chain[pos - 1]);
+        }
+        return Err(EvalError::TypeError("invalid 'pos' argument").into());
+    }
+    let name = string_operand(heap, interner, operands[0]).unwrap_or_default();
+    match name.as_str() {
+        ".GlobalEnv" => Ok(chain.first().copied().unwrap_or(caller_env)),
+        "package:base" => Ok(chain.last().copied().unwrap_or(caller_env)),
+        _ => {
+            let genv = chain.first().copied().unwrap_or(caller_env);
+            for env in &chain {
+                if env_search_name(heap, interner, *env, genv, false) == name {
+                    return Ok(*env);
+                }
+            }
+            Err(EvalError::TypeError("invalid environment name").into())
+        }
+    }
+}
+
+pub(super) fn attach_builtin(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    // Chain insertion exactly as GNU: the environment splices in
+    // directly after .GlobalEnv, its enclosure becoming whatever
+    // the user environment enclosed before.
+    let operands = eval_args(heap, interner, args, caller_env, 1)?;
+    // GNU attaches lists and data frames by copying the named
+    // elements into a fresh environment exactly as list2env.
+    let env = match heap.object(operands[0]) {
+        Some(RObject::Environment { .. }) => operands[0],
+        Some(RObject::List(_)) => {
+            let fresh = r_core::env::new_environment(heap, caller_env);
+            if let Some(RObject::List(items)) = heap.object(operands[0]) {
+                let items = items.clone();
+                let names = attrib_names(heap, interner, operands[0]);
+                for (index, item) in items.iter().enumerate() {
+                    if let Some(text) = names.get(index)
+                        && !text.is_empty()
+                    {
+                        let sym = interner.intern_symbol(text);
+                        let _ = r_core::env::define(heap, fresh, sym, *item);
+                    }
+                }
+            }
+            fresh
+        }
+        _ => return Err(EvalError::TypeError("attach requires an environment").into()),
+    };
+    let mut name = String::new();
+    let mut cursor = args;
+    for _ in 0..1000 {
+        if cursor == ValueId::NIL {
+            break;
+        }
+        let (car, tag, next) = match heap.object(cursor) {
+            Some(RObject::Pairlist { car, tag, cdr, .. }) => (*car, *tag, *cdr),
+            _ => break,
+        };
+        if let Some(RObject::Symbol { name: tag_sym, .. }) = heap.object(tag)
+            && interner.symbol_name(*tag_sym) == "name"
+        {
+            let v = eval(heap, interner, car, caller_env)?;
+            name = string_operand(heap, interner, v).unwrap_or_default();
+        }
+        cursor = next;
+    }
+    let env = if !name.is_empty() {
+        let name_obj = heap.alloc(RObject::String(vec![interner.intern_string(&name)]));
+        copy_with_attrib(heap, interner, env, "name", name_obj).map_err(RSignal::from)?
+    } else {
+        env
+    };
+    let genv = {
+        let sym = interner.intern_symbol(".GlobalEnv");
+        match r_core::env::lookup(heap, caller_env, sym) {
+            Some((_, binding)) => binding.value,
+            None => caller_env,
+        }
+    };
+    let old_enclos = match heap.object(genv) {
+        Some(RObject::Environment { enclos, .. }) => *enclos,
+        _ => ValueId::EMPTY_ENV,
+    };
+    if let Some(RObject::Environment { enclos, .. }) = heap.object_mut(env) {
+        *enclos = old_enclos;
+    }
+    if let Some(RObject::Environment { enclos, .. }) = heap.object_mut(genv) {
+        *enclos = env;
+    }
+    heap.visible = false;
+    Ok(env)
+}
+
+pub(super) fn detach_builtin(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    // Chain excision exactly as GNU — the named environment drops
+    // out, its predecessor inheriting its enclosure.
+    let operands = eval_args(heap, interner, args, caller_env, 1)?;
+    let name = string_operand(heap, interner, operands[0]).unwrap_or_default();
+    let genv = {
+        let sym = interner.intern_symbol(".GlobalEnv");
+        match r_core::env::lookup(heap, caller_env, sym) {
+            Some((_, binding)) => binding.value,
+            None => caller_env,
+        }
+    };
+    let mut pred = genv;
+    let mut cursor = match heap.object(genv) {
+        Some(RObject::Environment { enclos, .. }) => *enclos,
+        _ => ValueId::EMPTY_ENV,
+    };
+    for _ in 0..100 {
+        if cursor == ValueId::EMPTY_ENV || cursor.is_sentinel() {
+            break;
+        }
+        let this_name = env_search_name(heap, interner, cursor, genv, false);
+        if this_name == name {
+            let next_enclos = match heap.object(cursor) {
+                Some(RObject::Environment { enclos, .. }) => *enclos,
+                _ => ValueId::EMPTY_ENV,
+            };
+            if let Some(RObject::Environment { enclos, .. }) = heap.object_mut(pred) {
+                *enclos = next_enclos;
+            }
+            heap.visible = false;
+            return Ok(cursor);
+        }
+        pred = cursor;
+        cursor = match heap.object(cursor) {
+            Some(RObject::Environment { enclos, .. }) => *enclos,
+            _ => break,
+        };
+    }
+    heap.visible = false;
+    Ok(ValueId::NIL)
+}
+
+pub(super) fn pos_to_env_builtin(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    // Chain position indexing exactly as GNU — position 1 the
+    // user environment.
+    let operands = eval_args(heap, interner, args, caller_env, 1)?;
+    let pos = first_real(heap, operands[0])? as usize;
+    let genv = {
+        let sym = interner.intern_symbol(".GlobalEnv");
+        match r_core::env::lookup(heap, caller_env, sym) {
+            Some((_, binding)) => binding.value,
+            None => caller_env,
+        }
+    };
+    let chain = enclosure_chain(heap, genv);
+    chain
+        .get(pos.saturating_sub(1))
+        .copied()
+        .ok_or(EvalError::TypeError("invalid pos argument").into())
+}
+
+pub(super) fn lock_binding_builtin(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    id: PrimitiveId,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let operands = eval_args(heap, interner, args, caller_env, 2)?;
+    let name = string_vec(heap, interner, operands[0])
+        .into_iter()
+        .next()
+        .unwrap_or_default();
+    let sym = interner.intern_symbol(&name);
+    if r_core::env::lookup_in_frame(heap, operands[1], sym).is_none() {
+        return Err(EvalError::Condition(format!("no binding for \"{name}\"")).into());
+    }
+    let result = if id == LOCK_BINDING {
+        r_core::env::lock_binding(heap, operands[1], sym)
+    } else {
+        r_core::env::unlock_binding(heap, operands[1], sym)
+    };
+    result.map_err(|_| RSignal::Error(EvalError::TypeError("binding operation failed")))?;
+    heap.visible = false;
+    Ok(ValueId::NIL)
+}
+
+pub(super) fn lock_environment_builtin(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    // bindings=TRUE locks every existing binding alongside the
+    // frame itself exactly as GNU.
+    let mut positional: Vec<ValueId> = Vec::new();
+    let mut lock_bindings = false;
+    let mut cursor = args;
+    for _ in 0..1000 {
+        if cursor == ValueId::NIL {
+            break;
+        }
+        let (car, tag, next) = match heap.object(cursor) {
+            Some(RObject::Pairlist { car, tag, cdr, .. }) => (*car, *tag, *cdr),
+            _ => break,
+        };
+        let tname = match heap.object(tag) {
+            Some(RObject::Symbol { name, .. }) => Some(interner.symbol_name(*name).to_string()),
+            _ => None,
+        };
+        let vpre = eval(heap, interner, car, caller_env)?;
+        let v = force_if_promise(heap, interner, vpre)?;
+        match tname.as_deref() {
+            Some("bindings") => lock_bindings = logical_scalar(heap, v),
+            _ => positional.push(v),
+        }
+        cursor = next;
+    }
+    if positional.len() > 1 {
+        lock_bindings = logical_scalar(heap, positional[1]);
+    }
+    if positional.is_empty() {
+        return Err(EvalError::TypeError("lockEnvironment requires an environment").into());
+    }
+    r_core::env::lock_environment(heap, positional[0])
+        .map_err(|_| RSignal::Error(EvalError::TypeError("not an environment")))?;
+    if lock_bindings {
+        let _ = r_core::env::lock_all_bindings(heap, positional[0]);
+    }
+    heap.visible = false;
+    Ok(ValueId::NIL)
+}
+
+pub(super) fn make_active_binding_builtin(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    // GNU: the closure becomes the binding's value with the active
+    // flag — reads invoke it with zero arguments, writes with the
+    // assigned value. Locked environments reject installation.
+    let operands = eval_args(heap, interner, args, caller_env, 3)?;
+    let name = string_vec(heap, interner, operands[0])
+        .into_iter()
+        .next()
+        .unwrap_or_default();
+    let sym = interner.intern_symbol(&name);
+    if r_core::env::is_locked(heap, operands[2]) {
+        return Err(
+            EvalError::Condition("cannot add bindings to a locked environment".into()).into(),
+        );
+    }
+    if r_core::env::binding_is_locked(heap, operands[2], sym) {
+        return Err(EvalError::Condition(format!(
+            "cannot change value of locked binding for '{}'",
+            name
+        ))
+        .into());
+    }
+    r_core::env::define(heap, operands[2], sym, operands[1])
+        .map_err(|_| RSignal::Error(EvalError::TypeError("not an environment")))?;
+    r_core::env::mutate_binding_public(heap, operands[2], sym, |b| b.active = true)
+        .map_err(|_| RSignal::Error(EvalError::TypeError("active binding install")))?;
+    heap.visible = false;
+    Ok(ValueId::NIL)
+}
+
+pub(super) fn environment_assign_builtin(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    // Closure environment replacement copies the closure exactly
+    // as GNU — formals and body shared, env swapped; every other
+    // object carrying the arrangement as the .Environment attribute
+    // exactly as formulas arrange.
+    let operands = eval_args(heap, interner, args, caller_env, 2)?;
+    match heap.object(operands[0]).cloned() {
+        Some(RObject::Closure { formals, body, .. }) => Ok(heap.alloc(RObject::Closure {
+            formals,
+            body,
+            env: operands[1],
+        })),
+        Some(_) => copy_with_attrib(heap, interner, operands[0], ".Environment", operands[1])
+            .map_err(RSignal::from),
+        _ => Err(EvalError::TypeError("environment<- requires a function").into()),
+    }
+}
+
+pub(super) fn rm_builtin(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    // rm(x, y) — bare symbols name bindings to remove from the
+    // calling environment; list= and envir= follow GNU's exact
+    // forms with locked-environment errors surfacing.
+    let _raw = raw_args(heap, args);
+    let mut target_env = caller_env;
+    let mut list_names: Vec<String> = Vec::new();
+    let mut positional_exprs: Vec<ValueId> = Vec::new();
+    let mut cursor = args;
+    for _ in 0..1000 {
+        if cursor == ValueId::NIL {
+            break;
+        }
+        let (car, tag, next) = match heap.object(cursor) {
+            Some(RObject::Pairlist { car, tag, cdr, .. }) => (*car, *tag, *cdr),
+            _ => break,
+        };
+        let tname = match heap.object(tag) {
+            Some(RObject::Symbol { name, .. }) => Some(interner.symbol_name(*name).to_string()),
+            _ => None,
+        };
+        match tname.as_deref() {
+            Some("envir") => {
+                let v = eval(heap, interner, car, caller_env)?;
+                target_env = force_if_promise(heap, interner, v)?;
+            }
+            Some("list") => {
+                let v = eval(heap, interner, car, caller_env)?;
+                let fv = force_if_promise(heap, interner, v)?;
+                list_names.extend(string_vec(heap, interner, fv));
+            }
+            _ => positional_exprs.push(car),
+        }
+        cursor = next;
+    }
+    let removal = |heap: &mut Heap, sym| -> Result<(), EvalError> {
+        match r_core::env::remove(heap, target_env, sym) {
+            Ok(_) => Ok(()),
+            Err(r_core::env::EnvError::LockedEnvironment) => Err(EvalError::Condition(
+                "cannot remove bindings from a locked environment".to_string(),
+            )),
+            Err(r_core::env::EnvError::LockedBinding) => Err(EvalError::Condition(
+                "cannot remove bindings from a locked environment".to_string(),
+            )),
+            Err(_) => Ok(()),
+        }
+    };
+    for expr in &positional_exprs {
+        if let Some(RObject::Symbol { name, .. }) = heap.object(*expr) {
+            let sym = *name;
+            removal(heap, sym)?;
+        } else {
+            let evaluated = eval(heap, interner, *expr, caller_env)?;
+            let v = force_if_promise(heap, interner, evaluated)?;
+            for text in string_vec(heap, interner, v) {
+                let sym = interner.intern_symbol(&text);
+                removal(heap, sym)?;
+            }
+        }
+    }
+    for text in &list_names {
+        let sym = interner.intern_symbol(text);
+        removal(heap, sym)?;
+    }
+    Ok(ValueId::NIL)
+}
+
+pub(super) fn environment_name_builtin(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let operands = eval_args(heap, interner, args, caller_env, 1)?;
+    // R_GlobalEnv names the user environment exactly as GNU; other
+    // environments report empty.
+    let name_owned: String;
+    let name = {
+        let sym = interner.intern_symbol(".GlobalEnv");
+        let genv = r_core::env::lookup(heap, caller_env, sym).map(|(_, b)| b.value);
+        let attr_name = get_attrib(heap, interner, operands[0], "name")
+            .and_then(|n| string_operand(heap, interner, n));
+        if operands[0] == ValueId::EMPTY_ENV {
+            "R_EmptyEnv"
+        } else if let Some(n) = attr_name {
+            name_owned = n;
+            &name_owned
+        } else if Some(operands[0]) == genv {
+            "R_GlobalEnv"
+        } else {
+            // The chain end is base exactly as GNU's naming.
+            let chain = enclosure_chain(heap, caller_env);
+            if chain.last().copied() == Some(operands[0]) && chain.len() > 1 {
+                "base"
+            } else {
+                ""
+            }
+        }
+    };
+    Ok(heap.alloc(RObject::String(vec![interner.intern_string(name)])))
+}
+
+pub(super) fn environment_builtin(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    // environment(fun) reads the closure's birth environment;
+    // no argument is the calling frame exactly as GNU.
+    let raw = raw_args(heap, args);
+    if raw.is_empty() {
+        return Ok(caller_env);
+    }
+    let v = eval(heap, interner, raw[0], caller_env)?;
+    match heap.object(v) {
+        Some(RObject::Closure { env, .. }) => Ok(*env),
+        // GNU's formula lattice exactly — the .Environment
+        // attribute answering for formulas and terms objects
+        // exactly as the birth-frame arrangement arranges.
+        _ => {
+            if let Some(ev) = get_attrib(heap, interner, v, ".Environment") {
+                return Ok(ev);
+            }
+            Ok(v)
+        }
+    }
+}
+
+pub(super) fn local_builtin(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    // GNU's base closure `local(envir = new.env(), ...)` in
+    // special-form shape: the body expressions evaluate inside
+    // the target environment — a fresh child of the calling
+    // frame by default, the supplied envir otherwise — and the
+    // last value answers with the inner visibility exactly as
+    // eval does.
+    let mut target: Option<ValueId> = None;
+    let mut body_exprs: Vec<ValueId> = Vec::new();
+    let mut cursor = args;
+    for _ in 0..100_000 {
+        let (car, tag, cdr) = match heap.object(cursor) {
+            Some(RObject::Pairlist { car, tag, cdr }) => (*car, *tag, *cdr),
+            _ => break,
+        };
+        let tag_is_envir = if tag == ValueId::NIL {
+            false
+        } else {
+            matches!(heap.object(tag), Some(RObject::Symbol { name, .. }) if interner.symbol_name(*name) == "envir")
+        };
+        if tag_is_envir {
+            let value = r_core::eval::eval(heap, interner, car, caller_env)?;
+            match heap.object(value) {
+                Some(RObject::Environment { .. }) => target = Some(value),
+                _ => {
+                    return Err(EvalError::TypeError("'envir' must be an environment").into());
+                }
+            }
+        } else {
+            body_exprs.push(car);
+        }
+        if cdr == ValueId::NIL {
+            break;
+        }
+        cursor = cdr;
+    }
+    let target_env = match target {
+        Some(env) => env,
+        None => r_core::env::new_environment(heap, caller_env),
+    };
+    let mut result = ValueId::NIL;
+    for expr in body_exprs {
+        result = r_core::eval::eval(heap, interner, expr, target_env)?;
+    }
+    Ok(result)
+}

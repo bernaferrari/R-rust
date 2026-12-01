@@ -39,9 +39,9 @@ crates/r-math/src/dist/weibull.rs	r-source/src/nmath/dweibull.c, r-source/src/nm
 crates/r-core/src/parser/mod.rs	r-source/src/main/gram.y	parse grammar	rust-shaped	Handwritten parser preserves user-visible grammar semantics instead of Bison-generated structure.
 crates/r-core/src/eval.rs	r-source/src/main/eval.c	Rf_eval, do_begin, do_if, do_for, do_while	rust-shaped	The evaluator uses explicit heap/interner state and typed control flow; host sessions own cancellation and visibility.
 crates/r-core/src/eval.rs	r-source/src/main/eval.c	applyClosure, matchArgs_NR	rust-shaped	Promise/default-argument semantics use Rust-owned frames and typed values.
-crates/r-base/src/primitives.rs	r-source/src/main/arithmetic.c	R_binary, R_unary, arithmetic builtins	faithful	User-visible arithmetic, recycling, NA/NaN and type promotion should track upstream.
-crates/r-base/src/primitives.rs	r-source/src/main/complex.c	complex arithmetic helpers	faithful	Complex arithmetic helpers track upstream edge behavior.
-crates/r-base/src/primitives.rs	r-source/src/main/objects.c	UseMethod, NextMethod	rust-shaped	S3 dispatch semantics with session-owned method lookup.
+crates/r-base/src/primitives/arithmetic.rs	r-source/src/main/arithmetic.c	R_binary, R_unary, arithmetic builtins	faithful	User-visible arithmetic, recycling, NA/NaN and type promotion should track upstream.
+crates/r-base/src/primitives/arithmetic.rs	r-source/src/main/complex.c	complex arithmetic helpers	faithful	Complex arithmetic helpers track upstream edge behavior.
+crates/r-base/src/primitives/dispatch.rs	r-source/src/main/objects.c	UseMethod, NextMethod	rust-shaped	S3 dispatch semantics with session-owned method lookup.
 crates/r-core/src/eval.rs	r-source/src/main/context.c	RCNTXT, findcontext	rust-shaped	Control-flow state is explicit evaluator data rather than process-global state.
 crates/r-core/src/object.rs	r-source/src/include/Rinternals.h	INTEGER_ELT, REAL_ELT, SET_*_ELT	rust-shaped	Checked exact-type accessors replace raw vector-buffer reinterpretation.
 crates/r-core/src/heap/mod.rs	r-source/src/main/memory.c	allocVector, duplicate, PROTECT	rust-shaped	Arena/session ownership replaces process-global heap where possible.
@@ -49,15 +49,15 @@ crates/r-base/src/session.rs	r-source/src/main/memory.c	R_InitMemory, Rf_initEmb
 crates/r-core/src/roots.rs	r-source/src/main/memory.c	PROTECT, UNPROTECT, R_PreserveObject	rust-shaped	Root tables and scoped root frames are owned by the heap/session rather than a process-global protection stack.
 crates/r-core/src/gc.rs	r-source/src/main/memory.c	R_gc_internal	known-gap	Generational mark-and-sweep traces typed heap objects directly; exact GNU collector behavior is not a compatibility contract.
 crates/r-core/src/attrib.rs	r-source/src/main/attrib.c	setAttrib, getAttrib, namesgets	rust-shaped	Attribute manipulation is shared by typed object APIs with copy-on-write discipline.
-crates/r-base/src/primitives.rs	r-source/src/main/bind.c	do_c	rust-shaped	Essentials c() surface; C-shaped dispatch delegates to safer helpers.
-crates/r-base/src/primitives.rs	r-source/src/main/builtin.c	do_makelist	rust-shaped	Essentials list() surface; C-shaped dispatch delegates to safer helpers.
-crates/r-base/src/primitives.rs	r-source/src/main/seq.c	do_seq	faithful	Sequence generation ported from seq.c (seq, seq.int, seq_len, seq_along).
-crates/r-base/src/primitives.rs	r-source/src/main/subset.c	do_subset, do_subset2, R_DispatchOrEvalSP	faithful	Subsetting with S3/S4 dispatch via DispatchOrEval on objects.
-crates/r-base/src/primitives.rs	r-source/src/main/subassign.c	do_subassign, R_DispatchOrEvalSP	faithful	Replacement/subassignment with object method dispatch.
-crates/r-base/src/primitives.rs	r-source/src/main/subscript.c	makeSubscript, integerSubscript	faithful	Index coercion, negative/zero/NA handling maps to upstream.
-crates/r-base/src/primitives.rs	r-source/src/main/coerce.c	coerceVector, as* helpers	faithful	Type coercion behavior should track upstream.
+crates/r-base/src/primitives/vectors.rs	r-source/src/main/bind.c	do_c	rust-shaped	Essentials c() surface; C-shaped dispatch delegates to safer helpers.
+crates/r-base/src/primitives/vectors.rs	r-source/src/main/builtin.c	do_makelist	rust-shaped	Essentials list() surface; C-shaped dispatch delegates to safer helpers.
+crates/r-base/src/primitives/vectors.rs	r-source/src/main/seq.c	do_seq	faithful	Sequence generation ported from seq.c (seq, seq.int, seq_len, seq_along).
+crates/r-base/src/primitives/subset.rs	r-source/src/main/subset.c	do_subset, do_subset2, R_DispatchOrEvalSP	faithful	Subsetting with S3/S4 dispatch via DispatchOrEval on objects.
+crates/r-base/src/primitives/subassign.rs	r-source/src/main/subassign.c	do_subassign, R_DispatchOrEvalSP	faithful	Replacement/subassignment with object method dispatch.
+crates/r-base/src/primitives/subset.rs	r-source/src/main/subscript.c	makeSubscript, integerSubscript	faithful	Index coercion, negative/zero/NA handling maps to upstream.
+crates/r-base/src/primitives/coercion.rs	r-source/src/main/coerce.c	coerceVector, as* helpers	faithful	Type coercion behavior should track upstream.
 crates/r-core/src/attrib.rs	r-source/src/main/attrib.c	do_attr, do_attributes, classgets	rust-shaped	Compatibility entrypoints delegate into shared attribute helpers.
-crates/r-base/src/primitives.rs	r-source/src/main/objects.c	UseMethod, inherits, classgets	rust-shaped	Object system behavior with explicit session state.
+crates/r-base/src/primitives/dispatch.rs	r-source/src/main/objects.c	UseMethod, inherits, classgets	rust-shaped	Object system behavior with explicit session state.
 crates/r-core/src/env.rs	r-source/src/main/envir.c	findVar, defineVar, setVar	rust-shaped	Environment frames are owned by RInstance.
 crates/r-core/src/eval.rs	r-source/src/main/errors.c	errorcall, warningcall, conditions	rust-shaped	Condition/error behavior without setjmp process-global unwinding.
 crates/r-core/src/print.rs	r-source/src/main/print.c	PrintValueEnv, PrintObject	faithful	Print output should match stock R where conformance covers it.
@@ -65,17 +65,17 @@ crates/r-core/src/print.rs	r-source/src/main/printutils.c	print utilities	faithf
 crates/r-core/src/print.rs	r-source/src/main/printvector.c	printVector	faithful	Vector printing behavior.
 crates/r-core/src/print.rs	r-source/src/main/format.c	formatVector	faithful	String/number formatting behavior.
 crates/r-core/src/print.rs	r-source/src/main/deparse.c	deparse1, deparse2buff	faithful	Deparse output should track upstream for parser/eval diagnostics.
-crates/r-base/src/primitives.rs	r-source/src/main/names.c	FUNTAB, builtins table	rust-shaped	The central registry keeps R primitive names and dispatches to Rust implementations.
+crates/r-base/src/primitives/registry.rs	r-source/src/main/names.c	FUNTAB, builtins table	rust-shaped	The central registry keeps R primitive names and dispatches to Rust implementations.
 crates/r-stats/src/lib.rs	r-source/src/main/random.c	do_sample, FixupSeeds	rust-shaped	User-visible random helpers with session-owned RNG.
 crates/r-core/src/rng.rs	r-source/src/main/RNG.c	GetRNGstate, PutRNGstate	rust-shaped	RNG state is session-owned; seeded-default streams and .Random.seed layout are checked against the oracle in conformance coverage.
-crates/r-base/src/primitives.rs	r-source/src/main/connections.c	Rconnections, file/url helpers	policy	Android path and process policy intentionally constrain host IO.
-crates/r-base/src/primitives.rs	r-source/src/main/platform.c	R_HomeDir, R_tmpnam	policy	Android app-private path policy replaces process/user-global paths.
-crates/r-base/src/primitives.rs	r-source/src/main/platform.c	platform helpers	policy	Host-sensitive values are normalized for Android embedding.
-crates/r-base/src/primitives.rs	r-source/src/main/source.c	R_ParseEvalFile	rust-shaped	Package/source loading flows through session-owned parser/evaluator.
-crates/r-base/src/primitives.rs	r-source/src/main/dcf.c	read.dcf support	faithful	DESCRIPTION parsing for pure-R packages.
+crates/r-base/src/primitives/connections.rs	r-source/src/main/connections.c	Rconnections, file/url helpers	policy	Android path and process policy intentionally constrain host IO.
+crates/r-base/src/primitives/system.rs	r-source/src/main/platform.c	R_HomeDir, R_tmpnam	policy	Android app-private path policy replaces process/user-global paths.
+crates/r-base/src/primitives/system.rs	r-source/src/main/platform.c	platform helpers	policy	Host-sensitive values are normalized for Android embedding.
+crates/r-base/src/primitives/packages.rs	r-source/src/main/source.c	R_ParseEvalFile	rust-shaped	Package/source loading flows through session-owned parser/evaluator.
+crates/r-base/src/primitives/packages.rs	r-source/src/main/dcf.c	read.dcf support	faithful	DESCRIPTION parsing for pure-R packages.
 crates/r-base/src/primitives.rs	r-source/src/main/registration.c	R_registerRoutines	policy	Native foreign registration is outside the pure-Rust embedding surface; bundled routines use typed Rust dispatch.
 crates/r-base/src/primitives.rs	r-source/src/main/Rdynload.c	dyn.load, useDynLib	policy	Foreign dynamic loading is intentionally rejected; bundled native routines use typed Rust dispatch.
-crates/r-base/src/assets/rlevel/base/integrate.R	r-source/src/appl/integrate.c	Rdqags, Rdqagi	faithful	R-level numerical integration surface; the adaptive implementation is deliberately Rust-shaped.
+crates/r-base/src/assets/rlevel/stats/integrate.R	r-source/src/appl/integrate.c	Rdqags, Rdqagi	faithful	R-level numerical integration surface; the adaptive implementation is deliberately Rust-shaped.
 crates/r-stats/src/spline.rs	r-source/src/appl/interv.c	findInterval	faithful	Interval search semantics.
 crates/r-stats/src/lbfgsb/mod.rs	r-source/src/appl/lbfgsb.c	lbfgsb	faithful	L-BFGS-B/uncmin optimization routine translation.
 crates/r-base/src/primitives.rs	r-source/src/appl/maxcol.c	maxcol	faithful	max.col matrix helper in the base primitive registry.

@@ -80,7 +80,7 @@ comments in the individual modules; the most material lattice is:
 - LOESS (`crates/r-stats/src/loessf.rs`) derives from Cleveland, Grosse, and
   Shyu's AT&T Fortran implementation. The permission notice carried by the
   upstream Fortran is reproduced below.
-- `crates/r-base/src/cpoly.rs` documents its Jenkins-Traub/TOMS Algorithm 419
+- `crates/r-stats/src/cpoly.rs` documents its Jenkins-Traub/TOMS Algorithm 419
   lineage through GNU R's `src/main/complex.c`; the GNU R file carries the
   project GPL notice.
 

@@ -9,8 +9,13 @@
 // exactly as the other unary math; complex inputs evaluate through the
 // standard real-part compositions GNU's complex trig derives from.
 
+pub mod ansari;
+pub mod arima;
 pub mod arima0eval;
 pub mod correlation;
+pub mod cpoly;
+pub mod deriv;
+pub mod fftc;
 /// Density/distribution family over nmath's pure-Rust cores — GNU's exact
 /// positional+named argument resolution with scalar parameter defaults,
 /// vectorized over the first argument exactly as GNU's DPQ dispatch.
@@ -28,7 +33,10 @@ pub mod optimnm;
 pub mod optimsann;
 pub mod qr;
 pub mod spline;
+pub mod splines;
 pub mod starma;
+pub mod stl;
+pub mod supsmu;
 
 mod contingency;
 mod dpq;

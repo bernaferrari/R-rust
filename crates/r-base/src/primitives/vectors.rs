@@ -1,0 +1,2616 @@
+use super::*;
+
+/// `c(...)` — concatenation with GNU coercion. Arguments evaluate eagerly;
+/// NULL operands drop out. All operands coerce to the highest type present
+/// in the logical < integer < real < character hierarchy. Names are outside
+/// the migration slice.
+pub fn concat_primitive(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let Some((expr, _, _)) = pairlist_parts(heap, args) else {
+        return Ok(ValueId::NIL);
+    };
+    // Preserve the original expression for S3 dispatch and share its cached
+    // value with the default concatenation and attribute handling.
+    if expr == ValueId::MISSING {
+        return Err(EvalError::Condition("argument 1 is empty".into()).into());
+    }
+    let (first, args) = prepare_first_operand(heap, interner, args, caller_env)?;
+    if let Some(result) = try_method_dispatch(heap, interner, "c", args, caller_env)? {
+        return Ok(result);
+    }
+    let result = concat_primitive_inner(heap, interner, args, caller_env)?;
+    if first != ValueId::NIL {
+        if is_posixct_classed(heap, interner, first) && !is_posixct_classed(heap, interner, result)
+        {
+            let tz = get_attrib(heap, interner, first, "tzone");
+            let class = heap.alloc(RObject::String(vec![
+                interner.intern_string("POSIXct"),
+                interner.intern_string("POSIXt"),
+            ]));
+            let stamped =
+                copy_with_attrib(heap, interner, result, "class", class).map_err(RSignal::from)?;
+            return if let Some(tzv) = tz {
+                copy_with_attrib(heap, interner, stamped, "tzone", tzv).map_err(RSignal::from)
+            } else {
+                Ok(stamped)
+            };
+        }
+        if is_date_classed(heap, interner, first)
+            && !is_posixct_classed(heap, interner, first)
+            && !is_date_classed(heap, interner, result)
+        {
+            let class = heap.alloc(RObject::String(vec![interner.intern_string("Date")]));
+            return copy_with_attrib(heap, interner, result, "class", class).map_err(RSignal::from);
+        }
+    }
+    Ok(result)
+}
+
+pub fn concat_primitive_inner(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    // Variadic: evaluate and force every operand in the call, keeping each
+    // operand's tag — tagged concatenation expands names across element
+    // counts exactly as GNU.
+    let mut operands = Vec::new();
+    let mut tags: Vec<Option<String>> = Vec::new();
+    let mut cursor = args;
+    while let Some((car, cdr, tag)) = pairlist_parts(heap, cursor) {
+        let tag_name = match heap.object(tag) {
+            Some(RObject::Symbol { name, .. }) => Some(interner.symbol_name(*name).to_string()),
+            _ => None,
+        };
+        if car == ValueId::MISSING {
+            return Err(
+                EvalError::Condition(format!("argument {} is empty", operands.len() + 1)).into(),
+            );
+        }
+        let evaluated = eval(heap, interner, car, caller_env)?;
+        operands.push(force_if_promise(heap, interner, evaluated)?);
+        tags.push(tag_name);
+        if cdr == ValueId::NIL {
+            break;
+        }
+        cursor = cdr;
+    }
+
+    // GNU's object fallback: any S4-classed operand turns the
+    // concatenation into a list wrap — each operand rides as elements
+    // exactly as c() object preservation arranges.
+    let any_s4 = operands.iter().any(|v| {
+        get_attrib(heap, interner, *v, "class")
+            .map(|id| string_vec(heap, interner, id))
+            .unwrap_or_default()
+            .iter()
+            .any(|c| heap.s4_classes.contains_key(c))
+    });
+    if any_s4 {
+        let wrapped = heap.alloc(RObject::List(operands.clone()));
+        return Ok(wrapped);
+    }
+    // GNU's datetime concatenation: the first operand's class method
+    // governs — c.Date coerces POSIXct siblings down to days, c.POSIXct
+    // lifts Date siblings to midnight seconds — and the result carries
+    // the class exactly as the method dispatch arranges.
+    let first_date = operands
+        .first()
+        .map(|v| is_date_classed(heap, interner, *v))
+        .unwrap_or(false);
+    let first_posix = operands
+        .first()
+        .map(|v| is_posixct_classed(heap, interner, *v))
+        .unwrap_or(false);
+    let _first_tzone = if first_posix {
+        get_attrib(heap, interner, operands[0], "tzone")
+            .and_then(|id| match heap.object(id) {
+                Some(RObject::String(vals)) if !vals.is_empty() => {
+                    Some(interner.string_text(vals[0]).to_string())
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| "UTC".to_string())
+    } else {
+        "UTC".to_string()
+    };
+    if first_date || first_posix {
+        operands = operands
+            .into_iter()
+            .map(|v| {
+                let posix = is_posixct_classed(heap, interner, v);
+                let date = is_date_classed(heap, interner, v);
+                if first_date && posix {
+                    let scaled: Vec<f64> = numeric_vector(heap, v)
+                        .iter()
+                        .map(|&x| {
+                            if x.is_nan() {
+                                x
+                            } else {
+                                (x as i64).div_euclid(86400) as f64
+                            }
+                        })
+                        .collect();
+                    heap.alloc(RObject::Real(scaled))
+                } else if first_posix && date && !posix {
+                    let scaled: Vec<f64> = numeric_vector(heap, v)
+                        .iter()
+                        .map(|&x| if x.is_nan() { x } else { x * 86400.0 })
+                        .collect();
+                    heap.alloc(RObject::Real(scaled))
+                } else {
+                    v
+                }
+            })
+            .collect();
+    }
+
+    enum Flat {
+        Raw(Vec<u8>),
+        Logical(Vec<i32>),
+        Integer(Vec<i32>),
+        Real(Vec<f64>),
+        Complex(Vec<r_core::object::RComplex>),
+        String(Vec<r_core::intern::InternedStr>),
+        List(Vec<ValueId>),
+    }
+    let mut flattened = Vec::new();
+    let mut operand_lengths = Vec::new();
+    let mut operand_meta: Vec<(Option<String>, Option<Vec<String>>)> = Vec::new();
+    let mut rank = 0u8;
+    // GNU's non-atomic fallback exactly — language, symbol and expression
+    // operands cascading the whole concatenation to list or expression
+    // form exactly as the arrangement arranges, atomic vectors unboxing
+    // to scalar elements exactly as GNU arranges.
+    let has_expression = operands
+        .iter()
+        .any(|v| matches!(heap.object(*v), Some(RObject::Expression(_))));
+    let has_nonatomic = operands.iter().any(|v| {
+        matches!(
+            heap.object(*v),
+            Some(RObject::Language { .. })
+                | Some(RObject::Symbol { .. })
+                | Some(RObject::Expression(_))
+                | Some(RObject::Pairlist { .. })
+                | Some(RObject::Closure { .. })
+                | Some(RObject::Primitive(_))
+        )
+    });
+    if has_nonatomic && !operands.is_empty() {
+        let mut elements: Vec<ValueId> = Vec::new();
+        for operand in operands.iter() {
+            if *operand == ValueId::NIL {
+                continue;
+            }
+            match heap.object(*operand) {
+                Some(RObject::Nil) => {}
+                Some(RObject::Logical(vals)) => {
+                    for v in vals.clone() {
+                        elements.push(heap.alloc(RObject::Logical(vec![v])));
+                    }
+                }
+                Some(RObject::Integer(vals)) => {
+                    for v in vals.clone() {
+                        elements.push(heap.alloc(RObject::Integer(vec![v])));
+                    }
+                }
+                Some(RObject::Real(vals)) => {
+                    for v in vals.clone() {
+                        elements.push(heap.alloc(RObject::Real(vec![v])));
+                    }
+                }
+                Some(RObject::Complex(vals)) => {
+                    for v in vals.clone() {
+                        elements.push(heap.alloc(RObject::Complex(vec![v])));
+                    }
+                }
+                Some(RObject::String(vals)) => {
+                    for v in vals.clone() {
+                        elements.push(heap.alloc(RObject::String(vec![v])));
+                    }
+                }
+                Some(RObject::Raw(vals)) => {
+                    for v in vals.clone() {
+                        elements.push(heap.alloc(RObject::Raw(vec![v])));
+                    }
+                }
+                Some(RObject::List(items)) | Some(RObject::Expression(items)) => {
+                    for item in items.clone() {
+                        elements.push(item);
+                    }
+                }
+                Some(_) => {
+                    elements.push(*operand);
+                }
+                None => {}
+            }
+        }
+        if has_expression {
+            return Ok(heap.alloc(RObject::Expression(elements)));
+        }
+        return Ok(heap.alloc(RObject::List(elements)));
+    }
+    for (operand, tag) in operands.iter().zip(tags.iter()) {
+        // GNU's names sources ride per operand: the element names the
+        // operand itself carries take precedence, with the call tag
+        // filling the unnamed remainder exactly as bind.c arranges.
+        let own_names =
+            get_attrib(heap, interner, *operand, "names").map(|id| match heap.object(id) {
+                Some(RObject::String(vals)) => vals
+                    .iter()
+                    .map(|v| {
+                        if interner.string_text(*v) == "\0NA" {
+                            String::new()
+                        } else {
+                            interner.string_text(*v).to_string()
+                        }
+                    })
+                    .collect::<Vec<_>>(),
+                _ => Vec::new(),
+            });
+        // GNU's NULL discipline exactly: both NIL representations drop
+        // out of concatenation — the sentinel never reaching the object
+        // match at all.
+        if *operand == ValueId::NIL {
+            continue;
+        }
+        let flat = match heap.object(*operand) {
+            Some(RObject::Nil) => continue,
+            Some(RObject::Raw(values)) => {
+                operand_lengths.push(values.len());
+                Flat::Raw(values.clone())
+            }
+            Some(RObject::Logical(values)) => {
+                rank = rank.max(1);
+                operand_lengths.push(values.len());
+                Flat::Logical(values.clone())
+            }
+            Some(RObject::Integer(values)) => {
+                rank = rank.max(2);
+                operand_lengths.push(values.len());
+                Flat::Integer(values.clone())
+            }
+            Some(RObject::Real(values)) => {
+                rank = rank.max(3);
+                operand_lengths.push(values.len());
+                Flat::Real(values.clone())
+            }
+            Some(RObject::Complex(values)) => {
+                rank = rank.max(4);
+                operand_lengths.push(values.len());
+                Flat::Complex(values.clone())
+            }
+            Some(RObject::String(values)) => {
+                rank = rank.max(5);
+                operand_lengths.push(values.len());
+                Flat::String(values.clone())
+            }
+            // A list operand caps the hierarchy exactly as GNU's type
+            // lattice arranges — everything concatenates as list elements
+            // once any operand is recursive.
+            Some(RObject::List(items)) => {
+                rank = rank.max(6);
+                operand_lengths.push(items.len());
+                Flat::List(items.clone())
+            }
+            _ => {
+                return Err(EvalError::TypeError("c() operands must be atomic vectors").into());
+            }
+        };
+        operand_meta.push((tag.clone(), own_names));
+        flattened.push(flat);
+    }
+    if flattened.is_empty() {
+        return Ok(ValueId::NIL);
+    }
+
+    // GNU names expansion exactly as bind.c arranges: an operand's own
+    // names attribute answers element names first; the call tag fills
+    // unnamed elements — bare for length one, index-suffixed beyond —
+    // and the attribute materializes only when a non-empty name exists.
+    let attach_names = |heap: &mut Heap,
+                        interner: &mut SymbolInterner,
+                        value: ValueId|
+     -> Result<ValueId, RSignal> {
+        let mut names: Vec<String> = Vec::new();
+        for ((tag, own), count) in operand_meta.iter().zip(operand_lengths.iter()) {
+            for i in 0..*count {
+                let own_name = own
+                    .as_ref()
+                    .and_then(|v| v.get(i))
+                    .cloned()
+                    .unwrap_or_default();
+                if !own_name.is_empty() {
+                    names.push(own_name);
+                } else if let Some(tag) = tag.as_deref().filter(|t| !t.is_empty()) {
+                    if *count == 1 {
+                        names.push(tag.to_string());
+                    } else {
+                        names.push(format!("{}{}", tag, i + 1));
+                    }
+                } else {
+                    names.push(String::new());
+                }
+            }
+        }
+        if names.iter().all(|n| n.is_empty()) {
+            return Ok(value);
+        }
+        let interned = names.iter().map(|n| interner.intern_string(n)).collect();
+        let names_vec = heap.alloc(RObject::String(interned));
+        copy_with_attrib(heap, interner, value, "names", names_vec).map_err(RSignal::from)
+    };
+
+    fn logicals_of(flat: &Flat) -> Vec<i32> {
+        match flat {
+            Flat::Raw(v) => v.iter().map(|&x| (x != 0) as i32).collect(),
+            Flat::Logical(v) => v.clone(),
+            _ => unreachable!("lower ranks coerce upward before extraction"),
+        }
+    }
+    fn integers_of(flat: &Flat) -> Vec<i32> {
+        match flat {
+            Flat::Raw(v) => v.iter().map(|&x| x as i32).collect(),
+            Flat::Logical(v) | Flat::Integer(v) => v.clone(),
+            _ => unreachable!("lower ranks coerce upward before extraction"),
+        }
+    }
+    fn reals_of(flat: &Flat) -> Vec<f64> {
+        match flat {
+            Flat::Logical(v) | Flat::Integer(v) => v
+                .iter()
+                .map(|x| {
+                    if *x == r_core::object::NA_INTEGER {
+                        f64::from_bits(r_core::object::NA_REAL_BITS)
+                    } else {
+                        *x as f64
+                    }
+                })
+                .collect(),
+            Flat::Real(v) => v.clone(),
+            Flat::Raw(v) => v.iter().map(|&x| x as f64).collect(),
+            _ => unreachable!("lower ranks coerce upward before extraction"),
+        }
+    }
+    fn complexes_of(flat: &Flat) -> Vec<r_core::object::RComplex> {
+        use r_core::object::{NA_REAL_BITS, RComplex};
+        match flat {
+            Flat::Complex(v) => v.clone(),
+            _ => reals_of(flat)
+                .iter()
+                .map(|&r| {
+                    if r.to_bits() == NA_REAL_BITS {
+                        RComplex {
+                            r: f64::from_bits(NA_REAL_BITS),
+                            i: f64::from_bits(NA_REAL_BITS),
+                        }
+                    } else {
+                        RComplex { r, i: 0.0 }
+                    }
+                })
+                .collect(),
+        }
+    }
+    fn raws_of(flat: &Flat) -> Vec<u8> {
+        match flat {
+            Flat::Raw(v) => v.clone(),
+            _ => unreachable!("any higher operand raises the rank past raw"),
+        }
+    }
+
+    match rank {
+        6 => {
+            // Every operand contributes its elements exactly as GNU —
+            // lists pass through, atomic vectors unbox to scalar elements
+            // one at a time.
+            let mut out: Vec<ValueId> = Vec::new();
+            for flat in &flattened {
+                match flat {
+                    Flat::List(items) => out.extend(items.iter().copied()),
+                    Flat::Raw(vals) => {
+                        out.extend(vals.iter().map(|v| heap.alloc(RObject::Raw(vec![*v]))))
+                    }
+                    Flat::Logical(vals) => {
+                        out.extend(vals.iter().map(|v| heap.alloc(RObject::Logical(vec![*v]))))
+                    }
+                    Flat::Integer(vals) => {
+                        out.extend(vals.iter().map(|v| heap.alloc(RObject::Integer(vec![*v]))))
+                    }
+                    Flat::Real(vals) => {
+                        out.extend(vals.iter().map(|v| heap.alloc(RObject::Real(vec![*v]))))
+                    }
+                    Flat::Complex(vals) => {
+                        out.extend(vals.iter().map(|v| heap.alloc(RObject::Complex(vec![*v]))))
+                    }
+                    Flat::String(vals) => {
+                        out.extend(vals.iter().map(|v| heap.alloc(RObject::String(vec![*v]))))
+                    }
+                }
+            }
+            let value = heap.alloc(RObject::List(out));
+            attach_names(heap, interner, value)
+        }
+        0 => {
+            let mut out = Vec::new();
+            for flat in &flattened {
+                out.extend(raws_of(flat));
+            }
+            let value = heap.alloc(RObject::Raw(out));
+            attach_names(heap, interner, value)
+        }
+        1 => {
+            let mut out = Vec::new();
+            for flat in &flattened {
+                out.extend(logicals_of(flat));
+            }
+            let value = heap.alloc(RObject::Logical(out));
+            attach_names(heap, interner, value)
+        }
+        4 => {
+            let mut out = Vec::new();
+            for flat in &flattened {
+                out.extend(complexes_of(flat));
+            }
+            let value = heap.alloc(RObject::Complex(out));
+            attach_names(heap, interner, value)
+        }
+        2 => {
+            let mut out = Vec::new();
+            for flat in &flattened {
+                out.extend(integers_of(flat));
+            }
+            let value = heap.alloc(RObject::Integer(out));
+            attach_names(heap, interner, value)
+        }
+        3 => {
+            let mut out = Vec::new();
+            for flat in &flattened {
+                out.extend(reals_of(flat));
+            }
+            let value = heap.alloc(RObject::Real(out));
+            attach_names(heap, interner, value)
+        }
+        _ => {
+            // Character coercion: every operand renders through its ASCII
+            // element text, matching GNU's paste-style coercion for the
+            // atomic numeric types in the migration slice.
+            let mut out = Vec::new();
+            for flat in flattened {
+                match flat {
+                    Flat::List(_) => unreachable!("a list operand raises the rank past character"),
+                    Flat::String(values) => out.extend(values),
+                    Flat::Logical(values) => {
+                        for v in values {
+                            let text = if v == r_core::object::NA_INTEGER {
+                                // GNU: NA coerces to NA_character_ — the
+                                // missing sentinel, never the literal text.
+                                "\0NA".to_string()
+                            } else if v != 0 {
+                                "TRUE".to_string()
+                            } else {
+                                "FALSE".to_string()
+                            };
+                            out.push(interner.intern_string(&text));
+                        }
+                    }
+                    Flat::Integer(values) => {
+                        for v in values {
+                            let text = if v == r_core::object::NA_INTEGER {
+                                "\0NA".to_string()
+                            } else {
+                                v.to_string()
+                            };
+                            out.push(interner.intern_string(&text));
+                        }
+                    }
+                    Flat::Real(values) => {
+                        for v in values {
+                            let text = if v.to_bits() == r_core::object::NA_REAL_BITS {
+                                "\0NA".to_string()
+                            } else if v.fract() == 0.0 && v.abs() < 1e15 {
+                                format!("{}", v as i64)
+                            } else {
+                                format!("{v}")
+                            };
+                            out.push(interner.intern_string(&text));
+                        }
+                    }
+                    Flat::Complex(values) => {
+                        for z in values {
+                            out.push(interner.intern_string(&r_core::print::format_complex(z)));
+                        }
+                    }
+                    Flat::Raw(values) => {
+                        for v in values {
+                            out.push(interner.intern_string(&format!("{v}")));
+                        }
+                    }
+                }
+            }
+            let value = heap.alloc(RObject::String(out));
+            attach_names(heap, interner, value)
+        }
+    }
+}
+
+/// `length(x)` — element count as a length-one integer, GNU exactly for
+/// atomic and list vectors.
+pub fn length_primitive(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let operands = eval_args(heap, interner, args, caller_env, 1)?;
+    let length = match heap.object(operands[0]) {
+        Some(RObject::Logical(v)) => v.len(),
+        Some(RObject::Integer(v)) => v.len(),
+        Some(RObject::Real(v)) => v.len(),
+        Some(RObject::Complex(v)) => v.len(),
+        Some(RObject::String(v)) => v.len(),
+        Some(RObject::Raw(v)) => v.len(),
+        Some(RObject::List(v)) => v.len(),
+        Some(RObject::Expression(v)) => v.len(),
+        Some(RObject::Nil) => 0,
+        // GNU: length of a pairlist counts the chain nodes.
+        Some(RObject::Pairlist { .. }) => {
+            let mut count = 0usize;
+            let mut cursor = operands[0];
+            for _ in 0..100_000 {
+                match heap.object(cursor) {
+                    Some(RObject::Pairlist { cdr: next, .. }) if count < 100_000 => {
+                        count += 1;
+                        cursor = *next;
+                    }
+                    _ => break,
+                }
+                if cursor == ValueId::NIL {
+                    break;
+                }
+            }
+            count
+        }
+        // GNU: length of a call counts the operator plus every argument.
+        Some(RObject::Language { cdr, .. }) => {
+            let mut count = 1usize;
+            let mut cursor = *cdr;
+            for _ in 0..100_000 {
+                if cursor == ValueId::NIL {
+                    break;
+                }
+                match heap.object(cursor) {
+                    Some(RObject::Pairlist { cdr: next, .. }) => {
+                        count += 1;
+                        cursor = *next;
+                    }
+                    _ => break,
+                }
+            }
+            count
+        }
+        // GNU's null extent exactly: the empty object measures zero.
+        None if operands[0] == ValueId::NIL => 0usize,
+        _ => return Err(EvalError::TypeError("length requires a vector").into()),
+    };
+    Ok(heap.alloc(RObject::Integer(vec![length as i32])))
+}
+
+/// `from:to` — unit-step sequence, ascending or descending, inclusive of
+/// `to` when it lands exactly. Integer when both operands are integer,
+/// real otherwise — GNU's documented behaviour for the slice.
+pub fn colon_primitive(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let operands = eval_args(heap, interner, args, caller_env, 2)?;
+    // GNU's factor interaction exactly as `?.` arranges: colon between
+    // factors crosses them — the first factor's levels varying slowest,
+    // pair names joined through the colon separator, NA codes poisoning.
+    if is_factor(heap, interner, operands[0]) && is_factor(heap, interner, operands[1]) {
+        let codes_of = |v: ValueId| -> Vec<i32> {
+            match heap.object(v) {
+                Some(RObject::Integer(vals)) => vals.clone(),
+                _ => Vec::new(),
+            }
+        };
+        let levels_of = |v: ValueId| -> Vec<String> {
+            match get_attrib(heap, interner, v, "levels") {
+                Some(id) => match heap.object(id) {
+                    Some(RObject::String(vals)) => vals
+                        .iter()
+                        .map(|x| interner.string_text(*x).to_string())
+                        .collect(),
+                    _ => Vec::new(),
+                },
+                None => Vec::new(),
+            }
+        };
+        let acodes = codes_of(operands[0]);
+        let bcodes = codes_of(operands[1]);
+        let alevels = levels_of(operands[0]);
+        let blevels = levels_of(operands[1]);
+        let nb = blevels.len() as i32;
+        if !acodes.is_empty() && !bcodes.is_empty() && nb > 0 {
+            let n = acodes.len().max(bcodes.len());
+            let mut out = Vec::with_capacity(n);
+            for i in 0..n {
+                let a = acodes[i % acodes.len()];
+                let b = bcodes[i % bcodes.len()];
+                if a == r_core::object::NA_INTEGER || b == r_core::object::NA_INTEGER {
+                    out.push(r_core::object::NA_INTEGER);
+                } else {
+                    out.push((a - 1) * nb + b);
+                }
+            }
+            let mut level_texts = Vec::new();
+            for al in &alevels {
+                for bl in &blevels {
+                    level_texts.push(interner.intern_string(&format!("{}:{}", al, bl)));
+                }
+            }
+            let result = heap.alloc(RObject::Integer(out));
+            let levels_vec = heap.alloc(RObject::String(level_texts));
+            let result = copy_with_attrib(heap, interner, result, "levels", levels_vec)
+                .map_err(RSignal::from)?;
+            let class_vec = heap.alloc(RObject::String(vec![interner.intern_string("factor")]));
+            return copy_with_attrib(heap, interner, result, "class", class_vec)
+                .map_err(RSignal::from);
+        }
+    }
+    let numeric = |value: ValueId| -> Result<(f64, bool), RSignal> {
+        match heap.object(value) {
+            Some(RObject::Integer(v)) if !v.is_empty() => Ok((v[0] as f64, true)),
+            Some(RObject::Real(v)) if !v.is_empty() => Ok((v[0], false)),
+            Some(RObject::Logical(v)) if !v.is_empty() => Ok((v[0] as f64, true)),
+            _ => Err(EvalError::TypeError("NA/NaN argument").into()),
+        }
+    };
+    let (from, _from_type) = numeric(operands[0])?;
+    let (to, _to_type) = numeric(operands[1])?;
+    // GNU's ncolon: integer result when both operands are integer-valued
+    // and in int range — literal storage type (double) is irrelevant.
+    let from_int = from.fract() == 0.0 && from.abs() <= i32::MAX as f64;
+    let to_int = to.fract() == 0.0 && to.abs() <= i32::MAX as f64;
+    let mut out = Vec::new();
+    if from <= to {
+        let mut x = from;
+        while x <= to {
+            out.push(x);
+            x += 1.0;
+        }
+    } else {
+        let mut x = from;
+        while x >= to {
+            out.push(x);
+            x -= 1.0;
+        }
+    }
+    if from_int && to_int {
+        Ok(heap.alloc(RObject::Integer(
+            out.into_iter().map(|x| x as i32).collect(),
+        )))
+    } else {
+        Ok(heap.alloc(RObject::Real(out)))
+    }
+}
+
+/// `numeric(n)`/`integer(n)`/`logical(n)` — zero/FALSE-filled vectors of
+/// the requested length, GNU's constructor defaults exactly.
+pub fn vector_constructor(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    op: PrimitiveId,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let operands = eval_args(heap, interner, args, caller_env, 1).unwrap_or_default();
+    let length = match operands.first().and_then(|v| heap.object(*v)) {
+        Some(RObject::Real(v)) if !v.is_empty() => v[0] as usize,
+        Some(RObject::Integer(v)) if !v.is_empty() => v[0] as usize,
+        _ => 0,
+    };
+    heap.check_allocation(
+        length,
+        match op {
+            NUMERIC => 8,
+            RAW_CTOR => 1,
+            _ => 4,
+        },
+    )?;
+    let body = match op {
+        NUMERIC => RObject::Real(vec![0.0; length]),
+        INTEGER_CTOR => RObject::Integer(vec![0; length]),
+        RAW_CTOR => RObject::Raw(vec![0u8; length]),
+        _ => RObject::Logical(vec![0; length]),
+    };
+    Ok(heap.alloc(body))
+}
+
+/// GNU's do_unlist contract — unlist(x, recursive, use.names) positional.
+/// The closure layer owns defaults, length validation, and coercion; the
+/// internal arm evaluates the three slots in order, applies asBool2's
+/// scalar discipline to the controls, and enters the same core flattening
+/// arrangement. unlist is an internal generic exactly as GNU's
+/// .internalGenerics table arranges.
+pub fn unlist_internal_primitive(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    if let Some(result) = try_method_dispatch(heap, interner, "unlist", args, caller_env)? {
+        return Ok(result);
+    }
+    let operands = eval_args(heap, interner, args, caller_env, 3)?;
+    let recursive = gnu_boolean_scalar(heap, interner, operands[1]).map_err(RSignal::from)?;
+    let use_names = gnu_boolean_scalar(heap, interner, operands[2]).map_err(RSignal::from)?;
+    unlist_primitive(heap, interner, operands[0], recursive, use_names)
+}
+
+/// GNU's do_islistfactor exactly — islistfactor(x, recursive) positional,
+/// internal-only. recursive=FALSE demands every top-level element be a
+/// factor; recursive=TRUE walks list and expression trees, treating empty
+/// branches as neutral exactly as apply.c's NA lattice arranges, so a tree
+/// answers true only when every leaf is a factor and at least one factor
+/// leaf exists.
+pub fn islistfactor_primitive(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    fn tree(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> i32 {
+        match heap.object(value) {
+            Some(RObject::List(items)) | Some(RObject::Expression(items)) => {
+                let mut answer = r_core::object::NA_INTEGER;
+                for item in items {
+                    let leaf = tree(heap, interner, *item);
+                    if leaf == 0 {
+                        return 0;
+                    }
+                    if leaf == 1 {
+                        answer = 1;
+                    }
+                }
+                answer
+            }
+            _ => i32::from(is_factor(heap, interner, value)),
+        }
+    }
+    let operands = eval_args(heap, interner, args, caller_env, 2)?;
+    let x = operands[0];
+    let recursive = gnu_boolean_scalar(heap, interner, operands[1]).map_err(RSignal::from)?;
+    let is_list = matches!(
+        heap.object(x),
+        Some(RObject::List(_)) | Some(RObject::Expression(_))
+    );
+    if vector_length(heap, x).unwrap_or(0) == 0 || !is_list {
+        return Ok(heap.alloc(RObject::Logical(vec![0])));
+    }
+    let answer = if recursive {
+        tree(heap, interner, x) == 1
+    } else {
+        match heap.object(x) {
+            Some(RObject::List(items)) | Some(RObject::Expression(items)) => {
+                items.iter().all(|item| is_factor(heap, interner, *item))
+            }
+            _ => false,
+        }
+    };
+    Ok(heap.alloc(RObject::Logical(vec![answer as i32])))
+}
+
+/// `unlist(x)` — recursive flattening to the common atomic type, GNU's
+/// type-hierarchy shape: any real promotes to real, integer/logical
+/// mixtures promote to integer. The slice covers numeric flattening;
+/// string mixtures are future work.
+pub fn unlist_primitive(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    value: ValueId,
+    recursive: bool,
+    use_names: bool,
+) -> EvalResult {
+    // GNU unlist: recursive=TRUE flattens nested lists fully and atomizes
+    // to the highest type in the lattice; recursive=FALSE descends exactly
+    // one list level and yields a list whose nested lists stay intact.
+    // Names concatenate outer.inner with dots, positional indices gluing
+    // bare exactly as GNU's name construction.
+    if !matches!(heap.object(value), Some(RObject::List(_))) {
+        return Ok(value);
+    }
+    enum Leaf {
+        Scalar {
+            rank: u8,
+            int: i32,
+            real: f64,
+            imag: f64,
+            text: String,
+            name: String,
+        },
+        Intact {
+            value: ValueId,
+            name: String,
+        },
+    }
+    fn rank_of(heap: &Heap, v: ValueId) -> u8 {
+        match heap.object(v) {
+            Some(RObject::Logical(_)) | Some(RObject::Raw(_)) => 1,
+            Some(RObject::Integer(_)) => 2,
+            Some(RObject::Real(_)) => 3,
+            Some(RObject::Complex(_)) => 4,
+            Some(RObject::String(_)) => 5,
+            _ => 0,
+        }
+    }
+    #[allow(clippy::too_many_arguments)] // algorithm-shaped signature exactly as the GNU/Fortran port arranges
+    fn walk(
+        heap: &Heap,
+        interner: &SymbolInterner,
+        value: ValueId,
+        prefix: &str,
+        depth: usize,
+        recursive: bool,
+        out: &mut Vec<Leaf>,
+        crossed_list: &mut bool,
+    ) {
+        if depth > 0 {
+            *crossed_list = true;
+        }
+        if let Some(RObject::List(items)) = heap.object(value) {
+            let names = get_attrib(heap, interner, value, "names")
+                .map(|id| string_vec(heap, interner, id))
+                .unwrap_or_default();
+            for (i, item) in items.clone().iter().enumerate() {
+                let outer = names.get(i).cloned().unwrap_or_default();
+                let item_prefix = if prefix.is_empty() {
+                    outer.clone()
+                } else if outer.is_empty() {
+                    prefix.to_string()
+                } else {
+                    format!("{prefix}.{outer}")
+                };
+                if matches!(heap.object(*item), Some(RObject::List(_))) {
+                    if recursive || depth == 0 {
+                        walk(
+                            heap,
+                            interner,
+                            *item,
+                            &item_prefix,
+                            depth + 1,
+                            recursive,
+                            out,
+                            crossed_list,
+                        );
+                    } else {
+                        out.push(Leaf::Intact {
+                            value: *item,
+                            name: item_prefix,
+                        });
+                    }
+                    continue;
+                }
+                let len = vector_length(heap, *item).unwrap_or(0);
+                if len == 0 {
+                    continue;
+                }
+                let inner_names = get_attrib(heap, interner, *item, "names")
+                    .map(|id| string_vec(heap, interner, id))
+                    .unwrap_or_default();
+                let rank = rank_of(heap, *item);
+                for k in 0..len {
+                    let inner = inner_names.get(k).cloned().unwrap_or_default();
+                    let name = if len == 1 || !inner.is_empty() {
+                        if inner.is_empty() {
+                            item_prefix.clone()
+                        } else if item_prefix.is_empty() {
+                            inner.clone()
+                        } else {
+                            format!("{item_prefix}.{inner}")
+                        }
+                    } else if item_prefix.is_empty() {
+                        String::new()
+                    } else {
+                        format!("{item_prefix}{}", k + 1)
+                    };
+                    let (int, real, im, text) = match heap.object(*item) {
+                        Some(RObject::Logical(vals)) | Some(RObject::Integer(vals)) => {
+                            let v = vals.get(k).copied().unwrap_or(r_core::object::NA_INTEGER);
+                            let r = if v == r_core::object::NA_INTEGER {
+                                f64::from_bits(r_core::object::NA_REAL_BITS)
+                            } else {
+                                v as f64
+                            };
+                            (v, r, 0.0, v.to_string())
+                        }
+                        Some(RObject::Real(vals)) => {
+                            let v = vals.get(k).copied().unwrap_or(f64::NAN);
+                            (0, v, 0.0, r_core::print::format_real(v))
+                        }
+                        Some(RObject::String(vals)) => {
+                            let s = vals
+                                .get(k)
+                                .map(|x| interner.string_text(*x).to_string())
+                                .unwrap_or_default();
+                            (0, f64::NAN, 0.0, s)
+                        }
+                        Some(RObject::Complex(vals)) => {
+                            let z = vals.get(k).copied().unwrap_or_default();
+                            (0, z.r, z.i, r_core::print::format_complex(z))
+                        }
+                        Some(RObject::Raw(vals)) => {
+                            let v = vals.get(k).copied().unwrap_or(0);
+                            (v as i32, v as f64, 0.0, format!("{v}"))
+                        }
+                        _ => (0, f64::NAN, 0.0, String::new()),
+                    };
+                    out.push(Leaf::Scalar {
+                        rank,
+                        int,
+                        real,
+                        imag: im,
+                        text,
+                        name,
+                    });
+                }
+            }
+        }
+    }
+    let mut leaves: Vec<Leaf> = Vec::new();
+    let mut crossed_list = false;
+    walk(
+        heap,
+        interner,
+        value,
+        "",
+        0,
+        recursive,
+        &mut leaves,
+        &mut crossed_list,
+    );
+    // recursive=FALSE atomizes exactly like recursive=TRUE when no sublist
+    // boundary was crossed — the shallow shape only appears once list
+    // structure actually participates, exactly as GNU.
+    if !recursive && !crossed_list {
+        return unlist_primitive(heap, interner, value, true, use_names);
+    }
+    if !recursive {
+        let mut items = Vec::new();
+        let mut names = Vec::new();
+        for leaf in &leaves {
+            match leaf {
+                Leaf::Scalar {
+                    rank,
+                    int,
+                    real,
+                    text,
+                    name,
+                    ..
+                } => {
+                    let scalar = match rank {
+                        3 => heap.alloc(RObject::Real(vec![*real])),
+                        5 => heap.alloc(RObject::String(vec![interner.intern_string(text)])),
+                        1 | 2 => {
+                            if *rank == 2 {
+                                heap.alloc(RObject::Integer(vec![*int]))
+                            } else {
+                                heap.alloc(RObject::Logical(vec![*int]))
+                            }
+                        }
+                        _ => heap.alloc(RObject::Real(vec![*real])),
+                    };
+                    items.push(scalar);
+                    names.push(name.clone());
+                }
+                Leaf::Intact { value, name } => {
+                    items.push(*value);
+                    names.push(name.clone());
+                }
+            }
+        }
+        let result = heap.alloc(RObject::List(items));
+        if use_names && names.iter().any(|n| !n.is_empty()) {
+            let interned: Vec<r_core::intern::InternedStr> =
+                names.iter().map(|s| interner.intern_string(s)).collect();
+            let names_vec = heap.alloc(RObject::String(interned));
+            return copy_with_attrib(heap, interner, result, "names", names_vec)
+                .map_err(RSignal::from);
+        }
+        return Ok(result);
+    }
+    let mut top_rank = 0u8;
+    let mut names = Vec::new();
+    let mut ints = Vec::new();
+    let mut reals = Vec::new();
+    let mut imags = Vec::new();
+    let mut texts = Vec::new();
+    for leaf in &leaves {
+        match leaf {
+            Leaf::Scalar {
+                rank,
+                int,
+                real,
+                imag,
+                text,
+                name,
+            } => {
+                top_rank = top_rank.max(*rank);
+                ints.push(*int);
+                reals.push(*real);
+                imags.push(*imag);
+                texts.push(text.clone());
+                names.push(name.clone());
+            }
+            Leaf::Intact { .. } => {}
+        }
+    }
+    let result = if top_rank >= 5 {
+        let interned: Vec<r_core::intern::InternedStr> =
+            texts.iter().map(|s| interner.intern_string(s)).collect();
+        heap.alloc(RObject::String(interned))
+    } else if top_rank >= 4 {
+        // Complex promotion: real parts ride from the numeric leaves exactly
+        // as GNU's coercion — logicals and integers contribute their value,
+        // complex leaves their own real part.
+        let zs: Vec<r_core::object::RComplex> = reals
+            .iter()
+            .zip(imags.iter())
+            .map(|(&r, &i)| r_core::object::RComplex { r, i })
+            .collect();
+        heap.alloc(RObject::Complex(zs))
+    } else if top_rank >= 3 {
+        heap.alloc(RObject::Real(reals))
+    } else {
+        heap.alloc(RObject::Integer(ints))
+    };
+    if use_names && names.iter().any(|n| !n.is_empty()) {
+        let interned: Vec<r_core::intern::InternedStr> =
+            names.iter().map(|s| interner.intern_string(s)).collect();
+        let names_vec = heap.alloc(RObject::String(interned));
+        copy_with_attrib(heap, interner, result, "names", names_vec).map_err(RSignal::from)
+    } else {
+        Ok(result)
+    }
+}
+
+/// `seq(from, to, by)` — GNU's general sequence. Integer-valued from/to/by
+/// yield integer sequences when from and by are both whole, matching the
+/// colon operator's integer fidelity; otherwise real. Positional and named
+/// argument shapes both resolve — named extraction uses the same eval_args
+/// machinery since seq's operands are positional in practice.
+pub fn seq_primitive(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    // Collect raw operands with tags so seq(from=1, to=5, by=2) resolves.
+    let mut positional: Vec<ValueId> = Vec::new();
+    let mut named: Vec<(String, ValueId)> = Vec::new();
+    let mut cursor = args;
+    while let Some((car, cdr, tag)) = pairlist_parts(heap, cursor) {
+        let evaluated = eval(heap, interner, car, caller_env)?;
+        let value = force_if_promise(heap, interner, evaluated)?;
+        match heap.object(tag) {
+            Some(RObject::Symbol { name, .. }) => {
+                named.push((interner.symbol_name(*name).to_string(), value));
+            }
+            _ => positional.push(value),
+        }
+        if cdr == ValueId::NIL {
+            break;
+        }
+        cursor = cdr;
+    }
+    let lookup = |name: &str, position: usize| -> Option<ValueId> {
+        named
+            .iter()
+            .find(|(n, _)| n == name)
+            .map(|(_, v)| *v)
+            .or_else(|| positional.get(position).copied())
+    };
+    let from = lookup("from", 0).ok_or(EvalError::TypeError("seq requires from"))?;
+    // GNU's seq.Date/seq.POSIXt dispatch: a character `by` on classed
+    // input selects calendar units — day/week fixed, month/quarter/year
+    // civil — and `to` may be absent when length.out is given.
+    if let Some(by_val) = lookup("by", 2) {
+        let spec = match heap.object(by_val) {
+            Some(RObject::String(values)) if !values.is_empty() => {
+                Some(interner.string_text(values[0]).to_string())
+            }
+            _ => None,
+        };
+        if let Some(spec) = spec
+            && (is_date_classed(heap, interner, from) || is_posixct_classed(heap, interner, from))
+        {
+            return seq_datetime(
+                heap,
+                interner,
+                from,
+                lookup("to", 1),
+                &spec,
+                lookup("length.out", 3),
+            );
+        }
+    }
+    // GNU's single-argument lattice exactly as seq.default arranges —
+    // seq(n) with no `to` answers the sequence along one element or the
+    // vector's own length exactly as the omission arrangement arranges.
+    let to = match lookup("to", 1) {
+        Some(v) => v,
+        None => {
+            let len = match heap.object(from) {
+                Some(RObject::Real(v)) => v.len(),
+                Some(RObject::Integer(v)) | Some(RObject::Logical(v)) => v.len(),
+                Some(RObject::String(v)) => v.len(),
+                _ => 0,
+            };
+            let n = if len == 1 {
+                first_real(heap, from).map_err(RSignal::from)? as i64
+            } else {
+                len as i64
+            };
+            if n < 1 {
+                return Ok(heap.alloc(RObject::Integer(Vec::new())));
+            }
+            let out: Vec<i32> = (1..=n).map(|i| i as i32).collect();
+            return Ok(heap.alloc(RObject::Integer(out)));
+        }
+    };
+    let from_v = first_real(heap, from).map_err(RSignal::from)?;
+    let to_v = first_real(heap, to).map_err(RSignal::from)?;
+    let length_out = match lookup("length.out", 3) {
+        Some(lo) => {
+            let n = first_real(heap, lo).map_err(RSignal::from)?;
+            if n < 0.0 {
+                return Err(EvalError::Condition("invalid 'length.out' value".to_string()).into());
+            }
+            Some(n as usize)
+        }
+        None => None,
+    };
+    let by_v = match lookup("by", 2) {
+        Some(by) => first_real(heap, by).map_err(RSignal::from)?,
+        None => match length_out {
+            // GNU exactly: length.out interpolates the inclusive endpoints,
+            // the step derived so the final point lands on `to`.
+            Some(n) if n > 1 => (to_v - from_v) / (n - 1) as f64,
+            _ => 1.0,
+        },
+    };
+    if by_v == 0.0 {
+        return Err(EvalError::TypeError("seq by zero").into());
+    }
+    let mut out: Vec<f64> = Vec::new();
+    if let Some(n) = length_out.filter(|_| lookup("by", 2).is_none()) {
+        // The interpolation form exactly: exactly n points, endpoints
+        // inclusive, avoiding the floating-point endpoint drift of the
+        // stepping loop.
+        if n == 1 {
+            out.push(from_v);
+        } else {
+            for i in 0..n {
+                out.push(from_v + i as f64 * by_v);
+            }
+            if let Some(last) = out.last_mut() {
+                *last = to_v;
+            }
+        }
+    } else {
+        let mut current = from_v;
+        for _ in 0..100_000_000 {
+            if (by_v > 0.0 && current > to_v) || (by_v < 0.0 && current < to_v) {
+                break;
+            }
+            out.push(current);
+            current += by_v;
+        }
+    }
+    // GNU fidelity: integer-valued from and by produce integer sequences.
+    let whole =
+        from_v.fract() == 0.0 && by_v.fract() == 0.0 && out.iter().all(|v| v.fract() == 0.0);
+    if whole && out.iter().all(|v| v.abs() <= i32::MAX as f64) {
+        let ints: Vec<i32> = out.iter().map(|v| *v as i32).collect();
+        return Ok(heap.alloc(RObject::Integer(ints)));
+    }
+    Ok(heap.alloc(RObject::Real(out)))
+}
+
+/// `rep(x, times)` — GNU's simplest repetition shape: the whole vector
+/// repeats times over. Per-element repetition (times as a vector) is
+/// future work.
+pub fn rep_primitive(heap: &mut Heap, source: ValueId, times: ValueId) -> EvalResult {
+    let n = first_real(heap, times).map_err(RSignal::from)? as usize;
+    macro_rules! repeat {
+        ($variant:ident) => {
+            match heap.object(source) {
+                Some(RObject::$variant(values)) => {
+                    let mut out = Vec::with_capacity(values.len() * n);
+                    for _ in 0..n {
+                        out.extend(values.iter().copied());
+                    }
+                    return Ok(heap.alloc(RObject::$variant(out)));
+                }
+                _ => {}
+            }
+        };
+    }
+    repeat!(Logical);
+    repeat!(Integer);
+    repeat!(Real);
+    repeat!(String);
+    repeat!(Raw);
+    repeat!(Complex);
+    match heap.object(source) {
+        Some(RObject::List(values)) => {
+            let mut out = Vec::with_capacity(values.len() * n);
+            for _ in 0..n {
+                out.extend(values.iter().copied());
+            }
+            Ok(heap.alloc(RObject::List(out)))
+        }
+        _ => Err(EvalError::TypeError("rep requires a vector").into()),
+    }
+}
+
+/// `rep` argument resolution: GNU's forms are rep(x, times), rep(x, each),
+/// and per-element times vectors — all composable. Tagged arguments resolve
+/// before positional exactly as GNU's formals ordering.
+pub fn rep_dispatch(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let result = rep_dispatch_inner(heap, interner, args, caller_env)?;
+    // length.out truncates or recycles the repetition exactly as GNU.
+    let mut length_out: Option<usize> = None;
+    let mut times_hint: usize = 1;
+    let mut each_hint: usize = 1;
+    let mut cursor = args;
+    while let Some((car, cdr, tag)) = pairlist_parts(heap, cursor) {
+        let tag_name = match heap.object(tag) {
+            Some(RObject::Symbol { name, .. }) => Some(interner.symbol_name(*name).to_string()),
+            _ => None,
+        };
+        let evaluated = eval(heap, interner, car, caller_env)?;
+        let v = force_if_promise(heap, interner, evaluated)?;
+        match tag_name.as_deref() {
+            Some("length.out") => {
+                length_out = match heap.object(v) {
+                    Some(RObject::Integer(vals)) | Some(RObject::Logical(vals)) => {
+                        vals.first().copied().map(|x| x as usize)
+                    }
+                    Some(RObject::Real(vals)) => vals.first().copied().map(|x| x as usize),
+                    _ => None,
+                };
+            }
+            Some("times") => {
+                times_hint = match heap.object(v) {
+                    Some(RObject::Integer(vals)) | Some(RObject::Logical(vals)) => {
+                        vals.first().copied().unwrap_or(1) as usize
+                    }
+                    Some(RObject::Real(vals)) => vals.first().copied().unwrap_or(1.0) as usize,
+                    _ => 1,
+                };
+            }
+            Some("each") => {
+                each_hint = match heap.object(v) {
+                    Some(RObject::Integer(vals)) | Some(RObject::Logical(vals)) => {
+                        vals.first().copied().unwrap_or(1) as usize
+                    }
+                    Some(RObject::Real(vals)) => vals.first().copied().unwrap_or(1.0) as usize,
+                    _ => 1,
+                };
+            }
+            _ => {}
+        }
+        if cdr == ValueId::NIL {
+            break;
+        }
+        cursor = cdr;
+    }
+    let result = match length_out {
+        Some(target) => resize_vector(heap, interner, result, target)?,
+        None => result,
+    };
+    // GNU's rep replicates the names attribute parallel to the payload:
+    // each-element repetition contiguous, whole-vector repetition in
+    // blocks, length.out recycling alongside the values.
+    if let Ok(source_ops) = eval_args(heap, interner, args, caller_env, 1) {
+        let source = source_ops[0];
+        let source_names: Vec<String> = match get_attrib(heap, interner, source, "names") {
+            Some(n) => string_vec(heap, interner, n),
+            None => Vec::new(),
+        };
+        let has_names = match get_attrib(heap, interner, result, "names") {
+            Some(n) => !string_vec(heap, interner, n).is_empty(),
+            None => false,
+        };
+        if !source_names.is_empty() && !has_names {
+            let out_len = vector_length(heap, result).unwrap_or(0);
+            let src_len = source_names.len();
+            let mut replicated: Vec<String> = Vec::new();
+            if each_hint > 1 {
+                // each: every name contiguous, the whole pattern times times.
+                for _ in 0..times_hint {
+                    for name in &source_names {
+                        for _ in 0..each_hint {
+                            replicated.push(name.clone());
+                        }
+                    }
+                }
+            } else {
+                // times blocks: the names vector repeats as a unit.
+                for _ in 0..times_hint {
+                    replicated.extend(source_names.iter().cloned());
+                }
+            }
+            // Recycle to the output length exactly as the values did.
+            if replicated.len() != out_len && !replicated.is_empty() {
+                let base = replicated.clone();
+                replicated = (0..out_len).map(|i| base[i % base.len()].clone()).collect();
+            }
+            replicated.truncate(out_len);
+            if replicated.len() == out_len && out_len > 0 {
+                let names_obj = heap.alloc(RObject::String(
+                    replicated
+                        .iter()
+                        .map(|n| interner.intern_string(n))
+                        .collect(),
+                ));
+                let _ = &src_len;
+                let stamped = copy_with_attrib(heap, interner, result, "names", names_obj)
+                    .map_err(RSignal::from)?;
+                return finish_rep_classed(heap, interner, args, caller_env, stamped);
+            }
+        }
+    }
+    finish_rep_classed(heap, interner, args, caller_env, result)
+}
+
+pub fn finish_rep_classed(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+    result: ValueId,
+) -> EvalResult {
+    // GNU's rep methods for datetime classes keep the chain — class and
+    // tzone replicate across the repeated payload exactly.
+    if let Ok(operands) = eval_args(heap, interner, args, caller_env, 1) {
+        let source = operands[0];
+        if is_posixct_classed(heap, interner, source) && !is_posixct_classed(heap, interner, result)
+        {
+            let tz = get_attrib(heap, interner, source, "tzone");
+            let class = heap.alloc(RObject::String(vec![
+                interner.intern_string("POSIXct"),
+                interner.intern_string("POSIXt"),
+            ]));
+            let stamped =
+                copy_with_attrib(heap, interner, result, "class", class).map_err(RSignal::from)?;
+            return if let Some(tzv) = tz {
+                copy_with_attrib(heap, interner, stamped, "tzone", tzv).map_err(RSignal::from)
+            } else {
+                Ok(stamped)
+            };
+        }
+        if is_date_classed(heap, interner, source)
+            && !is_posixct_classed(heap, interner, source)
+            && !is_date_classed(heap, interner, result)
+        {
+            let class = heap.alloc(RObject::String(vec![interner.intern_string("Date")]));
+            return copy_with_attrib(heap, interner, result, "class", class).map_err(RSignal::from);
+        }
+    }
+    Ok(result)
+}
+
+pub fn rep_dispatch_inner(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let mut positional: Vec<ValueId> = Vec::new();
+    let mut named: Vec<(String, ValueId)> = Vec::new();
+    let mut cursor = args;
+    while let Some((car, cdr, tag)) = pairlist_parts(heap, cursor) {
+        let evaluated = eval(heap, interner, car, caller_env)?;
+        let value = force_if_promise(heap, interner, evaluated)?;
+        match heap.object(tag) {
+            Some(RObject::Symbol { name, .. }) => {
+                named.push((interner.symbol_name(*name).to_string(), value));
+            }
+            _ => positional.push(value),
+        }
+        if cdr == ValueId::NIL {
+            break;
+        }
+        cursor = cdr;
+    }
+    let lookup = |name: &str, position: usize| -> Option<ValueId> {
+        named
+            .iter()
+            .find(|(n, _)| n == name)
+            .map(|(_, v)| *v)
+            .or_else(|| positional.get(position).copied())
+    };
+    let source = match lookup("x", 0) {
+        Some(v) => v,
+        None => return Err(EvalError::TypeError("rep requires input").into()),
+    };
+    let each = match lookup("each", 2) {
+        Some(v) => first_real(heap, v).map_err(RSignal::from)? as usize,
+        None => 1,
+    };
+    let times_value = lookup("times", 1);
+    // Per-element times vector: replicate element i exactly times[i] times.
+    if let Some(tv) = times_value {
+        let per_element: Option<Vec<usize>> = match heap.object(tv) {
+            Some(RObject::Integer(values)) if values.len() > 1 => {
+                Some(values.iter().map(|v| (*v).max(0) as usize).collect())
+            }
+            Some(RObject::Real(values)) if values.len() > 1 => {
+                Some(values.iter().map(|v| (*v as i32).max(0) as usize).collect())
+            }
+            _ => None,
+        };
+        if let Some(schedule) = per_element {
+            return rep_per_element(heap, source, &schedule, each);
+        }
+    }
+    let times = match times_value {
+        Some(tv) => first_real(heap, tv).map_err(RSignal::from)? as usize,
+        None => 1,
+    };
+    if each > 1 {
+        return rep_each(heap, source, times, each);
+    }
+    let times_scalar = heap.alloc(RObject::Real(vec![times as f64]));
+    rep_primitive(heap, source, times_scalar)
+}
+
+/// Elementwise repetition: element i appears times[i] times, each repeated
+/// contiguously — GNU's rep(x, times=vector) shape.
+pub fn rep_per_element(
+    heap: &mut Heap,
+    source: ValueId,
+    schedule: &[usize],
+    each: usize,
+) -> EvalResult {
+    macro_rules! per_type {
+        ($variant:ident) => {
+            match heap.object(source) {
+                Some(RObject::$variant(values)) => {
+                    let mut out = Vec::new();
+                    for (i, value) in values.iter().enumerate() {
+                        let count = schedule.get(i).copied().unwrap_or(0) * each;
+                        for _ in 0..count {
+                            out.push(*value);
+                        }
+                    }
+                    return Ok(heap.alloc(RObject::$variant(out)));
+                }
+                _ => {}
+            }
+        };
+    }
+    per_type!(Integer);
+    per_type!(Real);
+    per_type!(Complex);
+    if let Some(RObject::List(values)) = heap.object(source) {
+        let mut out = Vec::new();
+        for (i, value) in values.iter().enumerate() {
+            let count = schedule.get(i).copied().unwrap_or(0) * each;
+            for _ in 0..count {
+                out.push(*value);
+            }
+        }
+        return Ok(heap.alloc(RObject::List(out)));
+    }
+    per_type!(Logical);
+    per_type!(String);
+    Err(EvalError::TypeError("rep requires an atomic vector").into())
+}
+
+/// `rep(x, each=k)` — every element repeats k times contiguously before
+/// the next, then the whole pattern repeats times over.
+pub fn rep_each(heap: &mut Heap, source: ValueId, times: usize, each: usize) -> EvalResult {
+    macro_rules! per_type {
+        ($variant:ident) => {
+            match heap.object(source) {
+                Some(RObject::$variant(values)) => {
+                    let mut out = Vec::new();
+                    for _ in 0..times {
+                        for value in values.iter() {
+                            for _ in 0..each {
+                                out.push(*value);
+                            }
+                        }
+                    }
+                    return Ok(heap.alloc(RObject::$variant(out)));
+                }
+                _ => {}
+            }
+        };
+    }
+    per_type!(Integer);
+    per_type!(Real);
+    per_type!(Logical);
+    per_type!(String);
+    Err(EvalError::TypeError("rep requires an atomic vector").into())
+}
+
+/// lengths — per-element lengths of a list or vector, integer-typed
+/// exactly as GNU.
+pub fn lengths_primitive(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    // GNU's do_lengths exactly — lengths(x, use.names) positional: list
+    // elements count their own lengths while atomic vectors count one
+    // per element, the dim attribute always rides across, and names /
+    // dimnames copy only when use.names asks for them. An NA use.names
+    // is GNU's invalid-value error exactly.
+    if let Some(result) = try_method_dispatch(heap, interner, "lengths", args, caller_env)? {
+        return Ok(result);
+    }
+    let operands = eval_args(heap, interner, args, caller_env, 2)?;
+    let x = operands[0];
+    let use_names = match coerce_logical_scalar(heap, operands[1]) {
+        Ok(Some(v)) => v,
+        Ok(None) => {
+            return Err(EvalError::Condition("invalid 'use.names' value".to_string()).into());
+        }
+        Err(e) => return Err(e.into()),
+    };
+    let out: Vec<i32> = match heap.object(x) {
+        Some(RObject::List(items)) => items
+            .iter()
+            .map(|v| {
+                if *v == ValueId::NIL {
+                    0
+                } else {
+                    vector_length(heap, *v).unwrap_or(1) as i32
+                }
+            })
+            .collect(),
+        Some(RObject::Nil) | None if x == ValueId::NIL => Vec::new(),
+        _ => {
+            let len = vector_length(heap, x).unwrap_or(0);
+            vec![1i32; len]
+        }
+    };
+    let result = heap.alloc(RObject::Integer(out));
+    let result = match get_attrib(heap, interner, x, "dim") {
+        Some(dim) => copy_with_attrib(heap, interner, result, "dim", dim).map_err(RSignal::from)?,
+        None => result,
+    };
+    if use_names {
+        if let Some(dn) = get_attrib(heap, interner, x, "dimnames") {
+            return copy_with_attrib(heap, interner, result, "dimnames", dn).map_err(RSignal::from);
+        }
+        if let Some(nm) = get_attrib(heap, interner, x, "names") {
+            return copy_with_attrib(heap, interner, result, "names", nm).map_err(RSignal::from);
+        }
+    }
+    Ok(result)
+}
+
+/// split(x, f) — group elements by the factor or vector f. Group keys are
+/// the sorted unique non-NA levels; elements carry their names exactly as
+/// GNU; list input splits elementwise.
+pub fn split_primitive(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let bound = bind_formals(
+        heap,
+        interner,
+        args,
+        caller_env,
+        &["x", "f", "drop", "sep", "lex.order"],
+    )?;
+    let x = bound[0]
+        .ok_or(EvalError::TypeError("split requires x"))
+        .map_err(RSignal::from)?;
+    let f = bound[1]
+        .ok_or(EvalError::TypeError("split requires f"))
+        .map_err(RSignal::from)?;
+    // Group labels as strings — factors read through their level labels.
+    let raw_groups: Vec<String> = {
+        let interned = strings_of_value(heap, interner, f).map_err(RSignal::from)?;
+        interned
+            .iter()
+            .map(|s| interner.string_text(*s).to_string())
+            .collect()
+    };
+    let xlen = vector_length(heap, x).unwrap_or(0);
+    let nfac = vector_length(heap, f).unwrap_or(0);
+    // do_split's extent contract exactly: empty grouping cannot observe a
+    // nonempty payload, and nonmultiple recycling warns while continuing.
+    if nfac == 0 && xlen > 0 {
+        return Err(
+            EvalError::Condition("group length is 0 but data length > 0".to_string()).into(),
+        );
+    }
+    if nfac > 0 && !xlen.is_multiple_of(nfac) {
+        signal_warning(
+            heap,
+            interner,
+            "data length is not a multiple of split variable",
+            caller_env,
+        )?;
+    }
+    // GNU recycles the group vector to the data length exactly as vector
+    // arithmetic does — short groups repeat over the data extent.
+    let group_strings: Vec<String> = if raw_groups.is_empty() {
+        Vec::new()
+    } else {
+        (0..xlen)
+            .map(|i| raw_groups[i % raw_groups.len()].clone())
+            .collect()
+    };
+    // Key ordering follows GNU's factor coercion: numeric groups sort
+    // numerically then stringify, logical groups order FALSE before TRUE,
+    // character groups byte-sort; factor input contributes every level
+    // including the unobserved ones, which yield empty groups.
+    let factor_levels: Option<Vec<String>> = if is_factor(heap, interner, f) {
+        get_attrib(heap, interner, f, "levels").map(|l| string_vec(heap, interner, l))
+    } else {
+        None
+    };
+    let keys: Vec<String> = if let Some(levels) = factor_levels {
+        levels
+    } else {
+        let present: Vec<String> = group_strings
+            .iter()
+            .filter(|g| *g != "\0NA")
+            .cloned()
+            .collect();
+        let mut deduped: Vec<String> = Vec::new();
+        for g in &present {
+            if !deduped.contains(g) {
+                deduped.push(g.clone());
+            }
+        }
+        let numeric_groups = matches!(
+            heap.object(f),
+            Some(RObject::Real(_)) | Some(RObject::Integer(_))
+        );
+        let logical_groups = matches!(heap.object(f), Some(RObject::Logical(_)));
+        if numeric_groups {
+            deduped.sort_by(|a, b| {
+                let av = a.parse::<f64>().unwrap_or(0.0);
+                let bv = b.parse::<f64>().unwrap_or(0.0);
+                av.partial_cmp(&bv).unwrap_or(std::cmp::Ordering::Equal)
+            });
+        } else if logical_groups {
+            deduped.sort_by(|a, b| {
+                let rank = |s: &str| if s == "TRUE" { 1 } else { 0 };
+                rank(a).cmp(&rank(b))
+            });
+        } else {
+            deduped.sort();
+        }
+        deduped
+    };
+    let names_attr = get_attrib(heap, interner, x, "names");
+    // Subset positions per key, then rebuild values of x's type per group.
+    let mut group_values: Vec<ValueId> = Vec::new();
+    for key in &keys {
+        let positions: Vec<usize> = (0..group_strings.len().min(xlen))
+            .filter(|&i| group_strings[i] == *key)
+            .collect();
+        let subset =
+            subset_positions(heap, interner, x, &positions, names_attr).map_err(RSignal::from)?;
+        group_values.push(subset);
+    }
+    let result = heap.alloc(RObject::List(group_values));
+    let key_names: Vec<_> = keys.iter().map(|k| interner.intern_string(k)).collect();
+    let names_obj = heap.alloc(RObject::String(key_names));
+    copy_with_attrib(heap, interner, result, "names", names_obj).map_err(RSignal::from)
+}
+
+/// single — the numeric constructor carrying the Csingle attribute marker
+/// exactly as GNU's single-precision placeholder type.
+pub fn single_primitive(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let bound = bind_formals(heap, interner, args, caller_env, &["length"])?;
+    let len = bound[0]
+        .and_then(|v| first_real(heap, v).ok())
+        .unwrap_or(0.0)
+        .max(0.0) as usize;
+    let obj = heap.alloc(RObject::Real(vec![0.0; len]));
+    let marker = heap.alloc(RObject::Logical(vec![1]));
+    copy_with_attrib(heap, interner, obj, "Csingle", marker).map_err(RSignal::from)
+}
+
+/// Variadic argument collection shared by range/pmin/pmax: every unlabeled
+/// argument is an input, the tagged na.rm strips NA positions.
+pub fn collect_variadic_inputs(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> Result<(Vec<ValueId>, bool), RSignal> {
+    let mut inputs: Vec<ValueId> = Vec::new();
+    let mut na_rm = false;
+    let mut cursor = args;
+    while let Some((car, cdr, tag)) = pairlist_parts(heap, cursor) {
+        let evaluated = eval(heap, interner, car, caller_env)?;
+        let value = force_if_promise(heap, interner, evaluated)?;
+        let tag_name = match heap.object(tag) {
+            Some(RObject::Symbol { name, .. }) => Some(interner.symbol_name(*name).to_string()),
+            _ => None,
+        };
+        if tag_name.as_deref() == Some("na.rm") {
+            na_rm = matches!(
+                heap.object(value),
+                Some(RObject::Logical(v)) if !v.is_empty() && v[0] != 0 && v[0] != r_core::object::NA_INTEGER
+            );
+        } else {
+            inputs.push(value);
+        }
+        if cdr == ValueId::NIL {
+            break;
+        }
+        cursor = cdr;
+    }
+    Ok((inputs, na_rm))
+}
+
+/// sequence(nvec, from, by) — concatenated per-element sequences exactly
+/// as GNU: defaults from=1 by=1 with recycling across the expansion.
+pub fn sequence_primitive(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let mut positional: Vec<ValueId> = Vec::new();
+    let mut from_arg = ValueId::NIL;
+    let mut by_arg = ValueId::NIL;
+    let mut cursor = args;
+    while let Some((car, cdr, tag)) = pairlist_parts(heap, cursor) {
+        let tag_name = match heap.object(tag) {
+            Some(RObject::Symbol { name, .. }) => Some(interner.symbol_name(*name).to_string()),
+            _ => None,
+        };
+        let evaluated = eval(heap, interner, car, caller_env)?;
+        let v = force_if_promise(heap, interner, evaluated)?;
+        match tag_name.as_deref() {
+            Some("from") => from_arg = v,
+            Some("by") => by_arg = v,
+            _ => positional.push(v),
+        }
+        if cdr == ValueId::NIL {
+            break;
+        }
+        cursor = cdr;
+    }
+    let lengths: Vec<i64> = match positional.first().and_then(|v| heap.object(*v)) {
+        Some(RObject::Integer(vals)) | Some(RObject::Logical(vals)) => {
+            vals.iter().map(|v| *v as i64).collect()
+        }
+        Some(RObject::Real(vals)) => vals.iter().map(|v| *v as i64).collect(),
+        _ => Vec::new(),
+    };
+    let numerics_at = |value: ValueId, index: usize, default: f64| -> f64 {
+        if value == ValueId::NIL {
+            return default;
+        }
+        match heap.object(value) {
+            Some(RObject::Integer(vals)) | Some(RObject::Logical(vals)) if !vals.is_empty() => {
+                vals[index % vals.len()] as f64
+            }
+            Some(RObject::Real(vals)) if !vals.is_empty() => vals[index % vals.len()],
+            _ => default,
+        }
+    };
+    let mut out: Vec<i32> = Vec::new();
+    for (index, len) in lengths.iter().enumerate() {
+        let from = numerics_at(from_arg, index, 1.0);
+        let by = numerics_at(by_arg, index, 1.0);
+        for i in 0..(*len).max(0) {
+            out.push((from + by * i as f64) as i32);
+        }
+    }
+    Ok(heap.alloc(RObject::Integer(out)))
+}
+
+/// rep.int(x, times) — pairwise element recycling with names dropped
+/// exactly as GNU's internal repetition (unlike rep, which preserves them).
+pub fn rep_int_primitive(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let operands = eval_args(heap, interner, args, caller_env, 2)?;
+    // GNU's times admission exactly: a numeric vector — non-vector input
+    // names its type in the error; empty, NA, or negative elements are
+    // invalid outright. Scalar times repeats the whole input; a times
+    // vector matching the input length repeats elementwise.
+    let times_vals: Vec<i64> = match heap.object(operands[1]) {
+        Some(RObject::Integer(vals)) | Some(RObject::Logical(vals)) => {
+            vals.iter().map(|&v| v as i64).collect()
+        }
+        Some(RObject::Real(vals)) => vals.iter().map(|&v| v as i64).collect(),
+        Some(RObject::Environment { .. }) => {
+            return Err(EvalError::Condition(
+                "invalid type (environment) for 'times' (must be a vector)".to_string(),
+            )
+            .into());
+        }
+        _ => {
+            return Err(EvalError::Condition("invalid 'times' value".to_string()).into());
+        }
+    };
+    if times_vals.is_empty()
+        || times_vals
+            .iter()
+            .any(|&t| t < 0 || t == r_core::object::NA_INTEGER as i64)
+    {
+        return Err(EvalError::Condition("invalid 'times' value".to_string()).into());
+    }
+    // The input-type admission — environments and other non-vector forms
+    // name their type exactly as GNU's replicate.c reports.
+    if let Some(RObject::Environment { .. }) = heap.object(operands[0]) {
+        return Err(EvalError::Condition(
+            "attempt to replicate an object of type 'environment'".to_string(),
+        )
+        .into());
+    }
+    if times_vals.len() == 1 {
+        return repeat_elements(heap, interner, operands[0], times_vals[0], true);
+    }
+    // Elementwise repetition — each element repeating its own count,
+    // zipped exactly as GNU's times-vector lattice.
+    macro_rules! elementwise {
+        ($vals:expr, $variant:expr) => {{
+            let vals = $vals;
+            if times_vals.len() != vals.len() {
+                return Err(EvalError::Condition("invalid 'times' value".to_string()).into());
+            }
+            let mut out = Vec::new();
+            for (i, &count) in times_vals.iter().enumerate() {
+                for _ in 0..count.max(0) as usize {
+                    out.push(vals[i].clone());
+                }
+            }
+            return Ok(heap.alloc($variant(out)));
+        }};
+    }
+    match heap.object(operands[0]).cloned() {
+        Some(RObject::Integer(vals)) => elementwise!(vals, RObject::Integer),
+        Some(RObject::Logical(vals)) => elementwise!(vals, RObject::Logical),
+        Some(RObject::Real(vals)) => elementwise!(vals, RObject::Real),
+        Some(RObject::String(vals)) => elementwise!(vals, RObject::String),
+        Some(RObject::Raw(vals)) => elementwise!(vals, RObject::Raw),
+        Some(RObject::Complex(vals)) => elementwise!(vals, RObject::Complex),
+        Some(RObject::List(vals)) => elementwise!(vals, RObject::List),
+        _ => Err(EvalError::Condition("invalid 'times' value".to_string()).into()),
+    }
+}
+
+/// rep_len(x, length.out) — recycle or pad to the exact output length;
+/// empty input fills the typed NA exactly as GNU.
+pub fn rep_len_primitive(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let operands = eval_args(heap, interner, args, caller_env, 2)?;
+    // GNU's admission discipline exactly: length.out is a scalar —
+    // multi-element or empty input is invalid outright — NA, non-finite
+    // and negative-integer values are invalid, while a fractional
+    // negative truncates toward zero first (rep_len(1L, -0.5) is
+    // length zero, not an error).
+    let raw_len: f64 = match heap.object(operands[1]) {
+        Some(RObject::Integer(vals)) | Some(RObject::Logical(vals)) => {
+            if vals.len() != 1 {
+                return Err(EvalError::Condition("invalid 'length.out' value".to_string()).into());
+            }
+            if vals[0] == r_core::object::NA_INTEGER {
+                return Err(EvalError::Condition("invalid 'length.out' value".to_string()).into());
+            }
+            f64::from(vals[0])
+        }
+        Some(RObject::Real(vals)) => {
+            if vals.len() != 1 {
+                return Err(EvalError::Condition("invalid 'length.out' value".to_string()).into());
+            }
+            vals[0]
+        }
+        _ => return Err(EvalError::Condition("invalid 'length.out' value".to_string()).into()),
+    };
+    if raw_len.is_nan() || raw_len.is_infinite() {
+        return Err(EvalError::Condition("invalid 'length.out' value".to_string()).into());
+    }
+    let truncated = raw_len.trunc();
+    if truncated < 0.0 {
+        return Err(EvalError::Condition("invalid 'length.out' value".to_string()).into());
+    }
+    let target = truncated as usize;
+    // Pre-allocation admission — a target whose payload blows the host's
+    // memory cap answers the memory-limit error instead of committing
+    // the allocation, and anything past the Vec capacity ceiling is an
+    // error rather than a raw-vec panic.
+    let element_bytes = match heap.object(operands[0]) {
+        Some(RObject::Complex(_)) => 16,
+        Some(RObject::Integer(_) | RObject::Logical(_)) => 4,
+        Some(RObject::Raw(_)) => 1,
+        _ => 8,
+    };
+    heap.check_allocation(target, element_bytes)?;
+    let value = operands[0];
+    match heap.object(value).cloned() {
+        Some(RObject::Integer(vals)) => {
+            if vals.is_empty() {
+                return Ok(heap.alloc(RObject::Integer(vec![r_core::object::NA_INTEGER; target])));
+            }
+            let out: Vec<i32> = (0..target).map(|i| vals[i % vals.len()]).collect();
+            Ok(heap.alloc(RObject::Integer(out)))
+        }
+        Some(RObject::Logical(vals)) => {
+            if vals.is_empty() {
+                return Ok(heap.alloc(RObject::Logical(vec![r_core::object::NA_INTEGER; target])));
+            }
+            let out: Vec<i32> = (0..target).map(|i| vals[i % vals.len()]).collect();
+            Ok(heap.alloc(RObject::Logical(out)))
+        }
+        Some(RObject::Real(vals)) => {
+            if vals.is_empty() {
+                return Ok(heap.alloc(RObject::Real(vec![
+                    f64::from_bits(
+                        r_core::object::NA_REAL_BITS
+                    );
+                    target
+                ])));
+            }
+            let out: Vec<f64> = (0..target).map(|i| vals[i % vals.len()]).collect();
+            Ok(heap.alloc(RObject::Real(out)))
+        }
+        Some(RObject::String(vals)) => {
+            let na_str = interner.intern_string("\0NA");
+            if vals.is_empty() {
+                return Ok(heap.alloc(RObject::String(vec![na_str; target])));
+            }
+            let out: Vec<r_core::intern::InternedStr> =
+                (0..target).map(|i| vals[i % vals.len()]).collect();
+            Ok(heap.alloc(RObject::String(out)))
+        }
+        Some(RObject::Raw(vals)) => {
+            if vals.is_empty() {
+                return Ok(heap.alloc(RObject::Raw(vec![0u8; target])));
+            }
+            let out: Vec<u8> = (0..target).map(|i| vals[i % vals.len()]).collect();
+            Ok(heap.alloc(RObject::Raw(out)))
+        }
+        Some(RObject::Complex(vals)) => {
+            let na = r_core::object::RComplex {
+                r: f64::from_bits(r_core::object::NA_REAL_BITS),
+                i: f64::from_bits(r_core::object::NA_REAL_BITS),
+            };
+            if vals.is_empty() {
+                return Ok(heap.alloc(RObject::Complex(vec![na; target])));
+            }
+            let out: Vec<r_core::object::RComplex> =
+                (0..target).map(|i| vals[i % vals.len()]).collect();
+            Ok(heap.alloc(RObject::Complex(out)))
+        }
+        Some(RObject::List(vals)) => {
+            // Empty input pads with NULL exactly as GNU — length.out NULL
+            // elements, not a zero-length answer.
+            if vals.is_empty() {
+                return Ok(heap.alloc(RObject::List(vec![ValueId::NIL; target])));
+            }
+            let out: Vec<ValueId> = (0..target).map(|i| vals[i % vals.len()]).collect();
+            Ok(heap.alloc(RObject::List(out)))
+        }
+        Some(RObject::Expression(vals)) => {
+            // Expressions pad with NULL and recycle exactly as lists do —
+            // GNU's expression vector shares the replication lattice.
+            if vals.is_empty() {
+                return Ok(heap.alloc(RObject::Expression(vec![ValueId::NIL; target])));
+            }
+            let out: Vec<ValueId> = (0..target).map(|i| vals[i % vals.len()]).collect();
+            Ok(heap.alloc(RObject::Expression(out)))
+        }
+        // NULL and non-vector admissions exactly as GNU's replicate.c —
+        // NULL cannot replicate to nonzero length, environments and other
+        // non-vector forms reject outright.
+        None => {
+            if target == 0 {
+                Ok(heap.alloc(RObject::Integer(Vec::new())))
+            } else {
+                Err(
+                    EvalError::Condition("cannot replicate NULL to a non-zero length".to_string())
+                        .into(),
+                )
+            }
+        }
+        Some(RObject::Nil) => {
+            if target == 0 {
+                Ok(heap.alloc(RObject::Integer(Vec::new())))
+            } else {
+                Err(
+                    EvalError::Condition("cannot replicate NULL to a non-zero length".to_string())
+                        .into(),
+                )
+            }
+        }
+        Some(_) => Err(EvalError::Condition("attempt to replicate non-vector".to_string()).into()),
+    }
+}
+
+/// Elementwise pairwise repetition shared by rep.int — names dropped when
+/// drop_names exactly as GNU's internal form.
+pub fn repeat_elements(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    value: ValueId,
+    times: i64,
+    drop_names: bool,
+) -> EvalResult {
+    let _ = interner;
+    let _ = drop_names;
+    let times = times.max(0) as usize;
+    match heap.object(value).cloned() {
+        Some(RObject::Integer(vals)) => {
+            let mut out = Vec::with_capacity(vals.len() * times);
+            for _ in 0..times {
+                out.extend_from_slice(&vals);
+            }
+            Ok(heap.alloc(RObject::Integer(out)))
+        }
+        Some(RObject::Logical(vals)) => {
+            let mut out = Vec::with_capacity(vals.len() * times);
+            for _ in 0..times {
+                out.extend_from_slice(&vals);
+            }
+            Ok(heap.alloc(RObject::Logical(out)))
+        }
+        Some(RObject::Real(vals)) => {
+            let mut out = Vec::with_capacity(vals.len() * times);
+            for _ in 0..times {
+                out.extend_from_slice(&vals);
+            }
+            Ok(heap.alloc(RObject::Real(out)))
+        }
+        Some(RObject::String(vals)) => {
+            let mut out = Vec::with_capacity(vals.len() * times);
+            for _ in 0..times {
+                out.extend_from_slice(&vals);
+            }
+            Ok(heap.alloc(RObject::String(out)))
+        }
+        Some(RObject::Raw(vals)) => {
+            let mut out = Vec::with_capacity(vals.len() * times);
+            for _ in 0..times {
+                out.extend_from_slice(&vals);
+            }
+            Ok(heap.alloc(RObject::Raw(out)))
+        }
+        Some(RObject::Complex(vals)) => {
+            let mut out = Vec::with_capacity(vals.len() * times);
+            for _ in 0..times {
+                out.extend_from_slice(&vals);
+            }
+            Ok(heap.alloc(RObject::Complex(out)))
+        }
+        Some(RObject::List(vals)) => {
+            let mut out = Vec::with_capacity(vals.len() * times);
+            for _ in 0..times {
+                out.extend_from_slice(&vals);
+            }
+            Ok(heap.alloc(RObject::List(out)))
+        }
+        _ => Ok(heap.alloc(RObject::Integer(Vec::new()))),
+    }
+}
+
+/// Reverse any vector or list elementwise exactly as GNU's rev — names
+/// and attributes reverse with their elements.
+pub fn reverse_value(heap: &mut Heap, interner: &mut SymbolInterner, value: ValueId) -> EvalResult {
+    let names_rev = |heap: &mut Heap,
+                     interner: &mut SymbolInterner,
+                     result: ValueId,
+                     source: ValueId|
+     -> EvalResult {
+        if let Some(names_id) = get_attrib(heap, interner, source, "names")
+            && let Some(RObject::String(vals)) = heap.object(names_id)
+        {
+            let reversed: Vec<_> = vals.iter().rev().copied().collect();
+            let names_obj = heap.alloc(RObject::String(reversed));
+            return copy_with_attrib(heap, interner, result, "names", names_obj)
+                .map_err(Into::into);
+        }
+        Ok(result)
+    };
+    match heap.object(value) {
+        Some(RObject::List(items)) => {
+            let reversed: Vec<ValueId> = items.iter().rev().copied().collect();
+            let result = heap.alloc(RObject::List(reversed));
+            names_rev(heap, interner, result, value)
+        }
+        Some(RObject::String(vals)) => {
+            let reversed: Vec<_> = vals.iter().rev().copied().collect();
+            let result = heap.alloc(RObject::String(reversed));
+            names_rev(heap, interner, result, value)
+        }
+        Some(RObject::Integer(vals)) => {
+            let reversed: Vec<_> = vals.iter().rev().copied().collect();
+            let result = heap.alloc(RObject::Integer(reversed));
+            names_rev(heap, interner, result, value)
+        }
+        Some(RObject::Real(vals)) => {
+            let reversed: Vec<_> = vals.iter().rev().copied().collect();
+            let result = heap.alloc(RObject::Real(reversed));
+            names_rev(heap, interner, result, value)
+        }
+        Some(RObject::Logical(vals)) => {
+            let reversed: Vec<_> = vals.iter().rev().copied().collect();
+            let result = heap.alloc(RObject::Logical(reversed));
+            names_rev(heap, interner, result, value)
+        }
+        Some(RObject::Raw(vals)) => {
+            let reversed: Vec<_> = vals.iter().rev().copied().collect();
+            let result = heap.alloc(RObject::Raw(reversed));
+            names_rev(heap, interner, result, value)
+        }
+        Some(RObject::Complex(vals)) => {
+            let reversed: Vec<_> = vals.iter().rev().copied().collect();
+            let result = heap.alloc(RObject::Complex(reversed));
+            names_rev(heap, interner, result, value)
+        }
+        _ => Ok(value),
+    }
+}
+
+/// Names for apply iteration exactly as GNU: pairlist inputs carry their
+/// node tags, vectors their names attribute.
+pub fn iteration_names(heap: &Heap, interner: &SymbolInterner, x: ValueId) -> Vec<String> {
+    iteration_names_impl(heap, interner, x, true)
+}
+
+/// GNU's exact lattice: lapply never names by character values — the
+/// USE.NAMES character arrangement belongs to sapply alone.
+pub fn iteration_names_impl(
+    heap: &Heap,
+    interner: &SymbolInterner,
+    x: ValueId,
+    use_char_values: bool,
+) -> Vec<String> {
+    if matches!(heap.object(x), Some(RObject::Pairlist { .. })) {
+        let mut out = Vec::new();
+        let mut cursor = x;
+        while let Some(RObject::Pairlist { cdr, tag, .. }) = heap.object(cursor) {
+            let (cdr, tag) = (*cdr, *tag);
+            match heap.object(tag) {
+                Some(RObject::Symbol { name, .. }) => {
+                    out.push(interner.symbol_name(*name).to_string());
+                }
+                _ => out.push(String::new()),
+            }
+            if cdr == ValueId::NIL {
+                break;
+            }
+            cursor = cdr;
+        }
+        return out;
+    }
+    match get_attrib(heap, interner, x, "names") {
+        Some(n) => string_vec(heap, interner, n),
+        // GNU's USE.NAMES arrangement exactly — character inputs without
+        // names contribute their own values as the iteration lattice.
+        None => match heap.object(x) {
+            Some(RObject::String(vals)) if use_char_values => vals
+                .iter()
+                .map(|v| interner.string_text(*v).to_string())
+                .collect(),
+            _ => Vec::new(),
+        },
+    }
+}
+
+pub(super) fn vector_builtin(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    // vector(mode, length) — the mode selects the zero-filled
+    // atomic or list shape exactly as GNU.
+    let mut mode = String::new();
+    let mut length = 0usize;
+    let mut positional = 0usize;
+    let mut cursor = args;
+    for _ in 0..100_000 {
+        if cursor == ValueId::NIL {
+            break;
+        }
+        let (car, tag, next) = match heap.object(cursor) {
+            Some(RObject::Pairlist { car, tag, cdr, .. }) => (*car, *tag, *cdr),
+            _ => break,
+        };
+        let value = eval(heap, interner, car, caller_env)?;
+        let tag_name = if tag == ValueId::NIL {
+            None
+        } else {
+            match heap.object(tag) {
+                Some(RObject::Symbol { name, .. }) => Some(interner.symbol_name(*name).to_string()),
+                _ => None,
+            }
+        };
+        match tag_name.as_deref() {
+            Some("mode") => {
+                if let Some(RObject::String(vals)) = heap.object(value)
+                    && let Some(first) = vals.first()
+                {
+                    mode = interner.string_text(*first).to_string();
+                }
+            }
+            Some("length") => {
+                length = numeric_vector(heap, value).first().copied().unwrap_or(0.0) as usize
+            }
+            _ => {
+                positional += 1;
+                if positional == 1 {
+                    if let Some(RObject::String(vals)) = heap.object(value)
+                        && let Some(first) = vals.first()
+                    {
+                        mode = interner.string_text(*first).to_string();
+                    }
+                } else if positional == 2 {
+                    length = numeric_vector(heap, value).first().copied().unwrap_or(0.0) as usize;
+                }
+            }
+        }
+        cursor = next;
+    }
+    let element_bytes = match mode.as_str() {
+        "complex" => 16,
+        "double" | "numeric" | "character" | "list" => 8,
+        "raw" => 1,
+        _ => 4,
+    };
+    heap.check_allocation(length, element_bytes)?;
+    let body = match mode.as_str() {
+        "logical" => RObject::Logical(vec![0; length]),
+        "integer" => RObject::Integer(vec![0; length]),
+        "numeric" | "double" => RObject::Real(vec![0.0; length]),
+        "complex" => RObject::Complex(vec![r_core::object::RComplex { r: 0.0, i: 0.0 }; length]),
+        "character" => RObject::String(vec![interner.intern_string(""); length]),
+        "raw" => RObject::Raw(vec![0u8; length]),
+        "list" => RObject::List(vec![ValueId::NIL; length]),
+        _ => RObject::Logical(vec![0; length]),
+    };
+    Ok(heap.alloc(body))
+}
+
+pub(super) fn gl_builtin(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    // Factor generator: n levels each repeated k times, cycling to
+    // the requested length exactly as GNU's replicated grid.
+    let mut positional: Vec<ValueId> = Vec::new();
+    let mut named: Vec<(String, ValueId)> = Vec::new();
+    let mut cursor = args;
+    for _ in 0..1000 {
+        if cursor == ValueId::NIL {
+            break;
+        }
+        let (car, tag, next) = match heap.object(cursor) {
+            Some(RObject::Pairlist { car, tag, cdr, .. }) => (*car, *tag, *cdr),
+            _ => break,
+        };
+        let vpre = eval(heap, interner, car, caller_env)?;
+        let v = force_if_promise(heap, interner, vpre)?;
+        match heap.object(tag) {
+            Some(RObject::Symbol { name, .. }) => {
+                named.push((interner.symbol_name(*name).to_string(), v))
+            }
+            _ => positional.push(v),
+        }
+        cursor = next;
+    }
+    let lookup = |name: &str, position: usize| -> Option<ValueId> {
+        named
+            .iter()
+            .find(|(n, _)| n == name)
+            .map(|(_, v)| *v)
+            .or_else(|| positional.get(position).copied())
+    };
+    // GNU's validation matrix exactly: negative or missing counts
+    // error with the parameter-specific texts before construction.
+    let n_raw = match lookup("n", 0) {
+        Some(v) => first_real(heap, v).map_err(RSignal::from)?,
+        None => return Err(EvalError::TypeError("gl requires n").into()),
+    };
+    if n_raw.is_nan() || n_raw < 0.0 {
+        return Err(EvalError::Condition(
+            "argument must be coercible to non-negative integer".to_string(),
+        )
+        .into());
+    }
+    let n_levels = n_raw as usize;
+    let k_raw = match lookup("k", 1) {
+        Some(v) => first_real(heap, v).map_err(RSignal::from)?,
+        None => 1.0,
+    };
+    if k_raw.is_nan() || k_raw < 0.0 {
+        return Err(EvalError::Condition("invalid 'times' value".to_string()).into());
+    }
+    let k = k_raw as usize;
+    let len_raw = match lookup("length", 2) {
+        Some(v) => first_real(heap, v).map_err(RSignal::from)?,
+        None => (n_levels * k) as f64,
+    };
+    if len_raw.is_nan() || len_raw < 0.0 {
+        return Err(EvalError::Condition("invalid 'length.out' value".to_string()).into());
+    }
+    let total_len = len_raw as usize;
+    let labels: Vec<String> = match lookup("labels", 3) {
+        Some(v) => {
+            let texts = string_vec(heap, interner, v);
+            if texts.is_empty() {
+                (1..=n_levels).map(|i| i.to_string()).collect()
+            } else {
+                texts
+            }
+        }
+        None => (1..=n_levels).map(|i| i.to_string()).collect(),
+    };
+    let ordered_flag = match lookup("ordered", 4) {
+        Some(v) => match heap.object(v) {
+            Some(RObject::Logical(vals))
+                if vals.first().copied().unwrap_or(0) == r_core::object::NA_INTEGER =>
+            {
+                return Err(EvalError::Condition(
+                    "missing value where TRUE/FALSE needed".to_string(),
+                )
+                .into());
+            }
+            _ => logical_scalar(heap, v),
+        },
+        None => false,
+    };
+    // Cycling exactly as GNU: position i is level ((i / k) mod n)+1.
+    let codes: Vec<i32> = (0..total_len)
+        .map(|i| {
+            if n_levels == 0 {
+                r_core::object::NA_INTEGER
+            } else {
+                ((i / k.max(1)) % n_levels) as i32 + 1
+            }
+        })
+        .collect();
+    let result = heap.alloc(RObject::Integer(codes));
+    let interned: Vec<_> = labels
+        .iter()
+        .take(n_levels)
+        .map(|s| interner.intern_string(s))
+        .collect();
+    let levels_obj = heap.alloc(RObject::String(interned));
+    let result =
+        copy_with_attrib(heap, interner, result, "levels", levels_obj).map_err(RSignal::from)?;
+    let class_texts: Vec<&str> = if ordered_flag {
+        vec!["ordered", "factor"]
+    } else {
+        vec!["factor"]
+    };
+    let class_interned: Vec<_> = class_texts
+        .iter()
+        .map(|s| interner.intern_string(s))
+        .collect();
+    let class_obj = heap.alloc(RObject::String(class_interned));
+    copy_with_attrib(heap, interner, result, "class", class_obj).map_err(RSignal::from)
+}
+
+pub(super) fn head_builtin(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    id: PrimitiveId,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    // First/last n elements with names sliced in parallel exactly
+    // as GNU's vector and list forms — n defaults to 6 exactly as
+    // the usage line arranges, so the argument count is one or two.
+    let operands = eval_args(heap, interner, args, caller_env, 2)
+        .unwrap_or_else(|_| eval_args(heap, interner, args, caller_env, 1).unwrap_or_default());
+    if operands.is_empty() {
+        return Err(EvalError::TypeError("head/tail require an object").into());
+    }
+    let x = operands[0];
+    let n = match operands.get(1) {
+        Some(v) => first_real(heap, *v).map_err(RSignal::from)? as i64,
+        None => 6,
+    };
+    let len = vector_length(heap, x).unwrap_or(0) as i64;
+    let count = n.min(len).max(0) as usize;
+    let positions: Vec<usize> = if id == HEAD_FN {
+        (0..count).collect()
+    } else {
+        ((len as usize).saturating_sub(count)..(len as usize)).collect()
+    };
+    let names: Vec<String> = match get_attrib(heap, interner, x, "names") {
+        Some(idv) => string_vec(heap, interner, idv),
+        None => Vec::new(),
+    };
+    let out = match heap.object(x).cloned() {
+        Some(RObject::List(items)) => {
+            let picked: Vec<ValueId> = positions
+                .iter()
+                .filter_map(|i| items.get(*i).copied())
+                .collect();
+            heap.alloc(RObject::List(picked))
+        }
+        _ => extract_positions(heap, interner, x, &positions)?,
+    };
+    if !names.is_empty() {
+        let sliced: Vec<_> = positions
+            .iter()
+            .filter_map(|i| names.get(*i))
+            .map(|s| interner.intern_string(s))
+            .collect();
+        if sliced.len() == positions.len() {
+            let names_obj = heap.alloc(RObject::String(sliced));
+            return copy_with_attrib(heap, interner, out, "names", names_obj)
+                .map_err(RSignal::from);
+        }
+    }
+    Ok(out)
+}
+
+pub(super) fn drop_builtin(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    // drop(): dimensions of extent 1 vanish along with their
+    // dimnames entries; a single surviving dimension demotes the
+    // array to a vector carrying that entry as names — GNU exactly.
+    let operands = eval_args(heap, interner, args, caller_env, 1)?;
+    let x = operands[0];
+    let dims: Vec<i32> = match get_attrib(heap, interner, x, "dim") {
+        Some(d) => match heap.object(d) {
+            Some(RObject::Integer(v)) => v.clone(),
+            _ => return Ok(x),
+        },
+        None => return Ok(x),
+    };
+    let keep: Vec<usize> = (0..dims.len()).filter(|&i| dims[i] != 1).collect();
+    if keep.len() == dims.len() {
+        return Ok(x);
+    }
+    let dn: Vec<ValueId> = match get_attrib(heap, interner, x, "dimnames") {
+        Some(d) => match heap.object(d) {
+            Some(RObject::List(items)) => items.clone(),
+            _ => Vec::new(),
+        },
+        None => Vec::new(),
+    };
+    // Strip dim first, then reattach the reduced shape.
+    let stripped = match get_attrib(heap, interner, x, "dim") {
+        Some(_) => {
+            copy_with_attrib(heap, interner, x, "dim", ValueId::NIL).map_err(RSignal::from)?
+        }
+        None => x,
+    };
+    let stripped = copy_with_attrib(heap, interner, stripped, "dimnames", ValueId::NIL)
+        .map_err(RSignal::from)?;
+    if keep.is_empty() {
+        // Every dimension was extent-1: a bare scalar exactly as
+        // GNU — dim and dimnames gone entirely, no attributes.
+        return Ok(stripped);
+    }
+    if keep.len() == 1 {
+        // Vector form: surviving dimnames entry becomes names.
+        if !dn.is_empty() {
+            let entry = dn[keep[0]];
+            let is_nil = matches!(heap.object(entry), Some(RObject::Nil)) || entry == ValueId::NIL;
+            if !is_nil {
+                return copy_with_attrib(heap, interner, stripped, "names", entry)
+                    .map_err(RSignal::from);
+            }
+        }
+        return Ok(stripped);
+    }
+    let kept_dims: Vec<i32> = keep.iter().map(|&i| dims[i]).collect();
+    let dims_obj = heap.alloc(RObject::Integer(kept_dims));
+    let with_dim =
+        copy_with_attrib(heap, interner, stripped, "dim", dims_obj).map_err(RSignal::from)?;
+    if !dn.is_empty() {
+        let kept_entries: Vec<ValueId> = keep
+            .iter()
+            .map(|&i| dn.get(i).copied().unwrap_or(ValueId::NIL))
+            .collect();
+        let mut dn_list = ValueId::NIL;
+        for entry in kept_entries.iter().rev() {
+            dn_list = heap.alloc(RObject::Pairlist {
+                car: *entry,
+                cdr: dn_list,
+                tag: ValueId::NIL,
+            });
+        }
+        let mut items = Vec::new();
+        let mut cursor = dn_list;
+        while let Some(RObject::Pairlist { car, cdr, .. }) = heap.object(cursor) {
+            let (car, cdr) = (*car, *cdr);
+            items.push(car);
+            if cdr == ValueId::NIL {
+                break;
+            }
+            cursor = cdr;
+        }
+        let list_obj = heap.alloc(RObject::List(items));
+        return copy_with_attrib(heap, interner, with_dim, "dimnames", list_obj)
+            .map_err(RSignal::from);
+    }
+    Ok(with_dim)
+}
+
+pub(super) fn list_builtin(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    // Variadic: every evaluated operand becomes one list element;
+    // tags attach as the names attribute exactly as GNU.
+    let mut items = Vec::new();
+    let mut tags: Vec<Option<String>> = Vec::new();
+    let mut cursor = args;
+    while let Some((car, cdr, tag)) = pairlist_parts(heap, cursor) {
+        let tag_name = match heap.object(tag) {
+            Some(RObject::Symbol { name, .. }) => Some(interner.symbol_name(*name).to_string()),
+            _ => None,
+        };
+        if car == ValueId::MISSING {
+            return Err(
+                EvalError::Condition(format!("argument {} is empty", items.len() + 1)).into(),
+            );
+        }
+        let evaluated = eval(heap, interner, car, caller_env)?;
+        items.push(force_if_promise(heap, interner, evaluated)?);
+        tags.push(tag_name);
+        if cdr == ValueId::NIL {
+            break;
+        }
+        cursor = cdr;
+    }
+    let value = heap.alloc(RObject::List(items));
+    if tags.iter().any(|t| t.is_some()) {
+        let names: Vec<r_core::intern::InternedStr> = tags
+            .iter()
+            .map(|t| interner.intern_string(t.as_deref().unwrap_or("")))
+            .collect();
+        let names_vec = heap.alloc(RObject::String(names));
+        return copy_with_attrib(heap, interner, value, "names", names_vec).map_err(RSignal::from);
+    }
+    Ok(value)
+}

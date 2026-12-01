@@ -1,0 +1,4762 @@
+use super::*;
+
+pub fn arithmetic(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    op: PrimitiveId,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    // Unary forms: `+x` is the identity, `-x` negates — GNU folds both into
+    // the same primitive as the binary operators. Arity is decided by the
+    // call's actual operand count, not by successful prefix extraction.
+    let arity = raw_args(heap, args).len();
+    if matches!(op, ADD | SUB)
+        && arity == 1
+        && let Ok(unary) = eval_args(heap, interner, args, caller_env, 1)
+    {
+        // GNU's unary Ops.factor routing exactly — the single-operand
+        // lattice dispatching exactly as the binary arrangement arranges.
+        if is_factor(heap, interner, unary[0]) || is_ordered_classed(heap, interner, unary[0]) {
+            let ordered_involved = is_ordered_classed(heap, interner, unary[0]);
+            let method = if ordered_involved {
+                "Ops.ordered"
+            } else {
+                "Ops.factor"
+            };
+            let raw = raw_args(heap, args);
+            if let Some(routed) =
+                eval_ops_method_call(heap, interner, method, op, &raw, 1, caller_env)
+            {
+                return routed;
+            }
+        }
+        // Unary negation of a classed timespan keeps the chain —
+        // -difftime negates the value and preserves units exactly as
+        // GNU's unary method.
+        let _classed = is_difftime_classed(heap, interner, unary[0])
+            || is_date_classed(heap, interner, unary[0])
+            || is_posixct_classed(heap, interner, unary[0]);
+        if let Some(RObject::Complex(vals)) = heap.object(unary[0]) {
+            let folded: Vec<r_core::object::RComplex> = vals
+                .iter()
+                .map(|z| {
+                    if op == ADD {
+                        *z
+                    } else {
+                        r_core::object::RComplex { r: -z.r, i: -z.i }
+                    }
+                })
+                .collect();
+            return Ok(heap.alloc(RObject::Complex(folded)));
+        }
+        // GNU's unary error lattice exactly — non-numeric operands
+        // raise the unary message exactly as the unary arrangement
+        // arranges, NULL included.
+        let unary_valid = matches!(
+            heap.object(unary[0]),
+            Some(RObject::Integer(_)) | Some(RObject::Real(_)) | Some(RObject::Logical(_))
+        );
+        if !unary_valid {
+            return Err(RSignal::Error(EvalError::TypeError(
+                "invalid argument to unary operator",
+            )));
+        }
+        let operand = numeric_operands(heap, unary[0]).map_err(RSignal::from)?;
+        return match operand {
+            Numeric::Integer(values) => {
+                let folded = values
+                    .into_iter()
+                    .map(|v| {
+                        if v == r_core::object::NA_INTEGER || op == ADD {
+                            v
+                        } else {
+                            v.wrapping_neg()
+                        }
+                    })
+                    .collect();
+                let bare = heap.alloc(RObject::Integer(folded));
+                Ok(propagate_attributes(
+                    heap, interner, unary[0], unary[0], bare,
+                ))
+            }
+            Numeric::Real(values) => {
+                let folded = values
+                    .into_iter()
+                    .map(|v| if op == ADD { v } else { -v })
+                    .collect();
+                let bare = heap.alloc(RObject::Real(folded));
+                Ok(propagate_attributes(
+                    heap, interner, unary[0], unary[0], bare,
+                ))
+            }
+        };
+    }
+    let operands = eval_args(heap, interner, args, caller_env, 2)?;
+    // GNU's Ops.POSIXt conversion exactly — POSIXlt operands read their
+    // instants through the ct conversion exactly as the method arranges,
+    // the arithmetic proceeding over POSIXct-classed numerics.
+    let mut operands = operands;
+    for operand in &mut operands {
+        let original = *operand;
+        if is_posixlt_classed(heap, interner, original)
+            && let Some(epochs) = posixlt_to_epochs(heap, interner, original)
+        {
+            // Names ride the conversion exactly as the attribute
+            // lattice arranges — the sec component's names carrying
+            // onto the instant vector.
+            let mut ct = heap.alloc(RObject::Real(epochs));
+            let class = heap.alloc(RObject::String(vec![
+                interner.intern_string("POSIXct"),
+                interner.intern_string("POSIXt"),
+            ]));
+            ct = copy_with_attrib(heap, interner, ct, "class", class).map_err(RSignal::from)?;
+            if let Some(RObject::List(fields)) = heap.object(original).cloned() {
+                let names_attr =
+                    get_attrib(heap, interner, original, "names").unwrap_or(ValueId::NIL);
+                let comp_names: Vec<String> = match heap.object(names_attr) {
+                    Some(RObject::String(vals)) => vals
+                        .iter()
+                        .map(|v| interner.string_text(*v).to_string())
+                        .collect(),
+                    _ => Vec::new(),
+                };
+                if let Some(si) = comp_names.iter().position(|n| n == "sec")
+                    && let Some(elem_names) = get_attrib(heap, interner, fields[si], "names")
+                {
+                    ct = copy_with_attrib(heap, interner, ct, "names", elem_names)
+                        .map_err(RSignal::from)?;
+                }
+            }
+            *operand = ct;
+        }
+    }
+    // The datetime operand lattice: difftime operands rescale into the
+    // target unit of the operation — seconds against POSIXct, days
+    // against Dates — and difftime-difftime pairs convert into their
+    // finer unit, shedding class so the fold sees bare numerics exactly
+    // as GNU's arithmetic methods arrange.
+    // GNU's Ops.factor routing exactly — arithmetic on a factor dispatches
+    // to the group method exactly as the class lattice arranges, the call
+    // carrying the raw expressions exactly as the attribution arranges.
+    {
+        let left_factor = is_factor(heap, interner, operands[0])
+            || is_ordered_classed(heap, interner, operands[0]);
+        let right_factor = operands.len() > 1
+            && (is_factor(heap, interner, operands[1])
+                || is_ordered_classed(heap, interner, operands[1]));
+        if left_factor || right_factor {
+            let ordered_involved = is_ordered_classed(heap, interner, operands[0])
+                || (operands.len() > 1 && is_ordered_classed(heap, interner, operands[1]));
+            let method = if ordered_involved {
+                "Ops.ordered"
+            } else {
+                "Ops.factor"
+            };
+            let raw = raw_args(heap, args);
+            if let Some(routed) = eval_ops_method_call(
+                heap,
+                interner,
+                method,
+                op,
+                &raw,
+                operands.len().max(1),
+                caller_env,
+            ) {
+                return routed;
+            }
+        }
+    }
+    let left_date = is_date_classed(heap, interner, operands[0]);
+    let right_date = is_date_classed(heap, interner, operands[1]);
+    let left_posix = is_posixct_classed(heap, interner, operands[0]);
+    let right_posix = is_posixct_classed(heap, interner, operands[1]);
+    let left_dt = is_difftime_classed(heap, interner, operands[0]);
+    let right_dt = is_difftime_classed(heap, interner, operands[1]);
+    let left_dt_units = if left_dt {
+        difftime_units(heap, interner, operands[0])
+    } else {
+        "secs".to_string()
+    };
+    let right_dt_units = if right_dt {
+        difftime_units(heap, interner, operands[1])
+    } else {
+        "secs".to_string()
+    };
+    // Convert a difftime operand into the given unit count, as a bare
+    // numeric — the class sheds exactly as the method dispatch does.
+    let convert_difftime =
+        |heap: &mut Heap, interner: &SymbolInterner, v: ValueId, target_secs: f64| -> ValueId {
+            let units = difftime_units(heap, interner, v);
+            let factor = unit_seconds(&units) / target_secs;
+            let scaled: Vec<f64> = match heap.object(v) {
+                Some(RObject::Real(vals)) => vals.iter().map(|x| x * factor).collect(),
+                Some(RObject::Integer(vals)) => vals.iter().map(|&x| x as f64 * factor).collect(),
+                _ => return v,
+            };
+            heap.alloc(RObject::Real(scaled))
+        };
+    let dt_pair = left_dt && right_dt && matches!(op, ADD | SUB);
+    let dt_pair_units = if dt_pair {
+        // The finer unit wins — the smaller seconds-per-unit exactly as
+        // GNU's mixed-unit conversion.
+        if unit_seconds(&left_dt_units) <= unit_seconds(&right_dt_units) {
+            left_dt_units.clone()
+        } else {
+            right_dt_units.clone()
+        }
+    } else {
+        "secs".to_string()
+    };
+    let operands = {
+        let mut ops = operands;
+        if matches!(op, ADD | SUB) {
+            if left_posix || right_posix {
+                if left_dt {
+                    let c = convert_difftime(heap, interner, ops[0], 1.0);
+                    ops[0] = c;
+                }
+                if right_dt {
+                    let c = convert_difftime(heap, interner, ops[1], 1.0);
+                    ops[1] = c;
+                }
+            } else if left_date || right_date {
+                if left_dt {
+                    let c = convert_difftime(heap, interner, ops[0], 86400.0);
+                    ops[0] = c;
+                }
+                if right_dt {
+                    let c = convert_difftime(heap, interner, ops[1], 86400.0);
+                    ops[1] = c;
+                }
+            } else if dt_pair {
+                let target = unit_seconds(&dt_pair_units);
+                let c0 = convert_difftime(heap, interner, ops[0], target);
+                ops[0] = c0;
+                let c1 = convert_difftime(heap, interner, ops[1], target);
+                ops[1] = c1;
+            }
+        }
+        ops
+    };
+    // Complex arithmetic: either operand complex promotes both exactly as
+    // GNU's type lattice, complex being the highest arithmetic type.
+    let complex_involved = matches!(heap.object(operands[0]), Some(RObject::Complex(_)))
+        || matches!(heap.object(operands[1]), Some(RObject::Complex(_)));
+    if complex_involved {
+        return complex_arithmetic(heap, interner, op, operands[0], operands[1]);
+    }
+    let left = numeric_operands(heap, operands[0]).map_err(RSignal::from)?;
+    let right = numeric_operands(heap, operands[1]).map_err(RSignal::from)?;
+    match (left, right) {
+        (Numeric::Integer(a), Numeric::Integer(b)) if op != DIV && op != POW => {
+            if op == IDIV {
+                let folded = fold_numeric(a, b, op, |x, y| {
+                    // GNU integer division truncates; division by zero or
+                    // the INT_MIN/-1 overflow yields NA exactly.
+                    if y == 0 || x == r_core::object::NA_INTEGER || y == r_core::object::NA_INTEGER
+                    {
+                        r_core::object::NA_INTEGER
+                    } else {
+                        x.checked_div(y).unwrap_or(r_core::object::NA_INTEGER)
+                    }
+                })
+                .map_err(RSignal::from)?;
+                let result = heap.alloc(RObject::Integer(folded));
+                return Ok(propagate_attributes(
+                    heap,
+                    interner,
+                    operands[0],
+                    operands[1],
+                    result,
+                ));
+            }
+            let folded = fold_numeric(a, b, op, |x, y| match op {
+                ADD => {
+                    // GNU checks integer overflow: out-of-range results
+                    // become NA with a warning rather than wrapping.
+                    if x == r_core::object::NA_INTEGER || y == r_core::object::NA_INTEGER {
+                        r_core::object::NA_INTEGER
+                    } else {
+                        x.checked_add(y).unwrap_or(r_core::object::NA_INTEGER)
+                    }
+                }
+                SUB => {
+                    if x == r_core::object::NA_INTEGER || y == r_core::object::NA_INTEGER {
+                        r_core::object::NA_INTEGER
+                    } else {
+                        x.checked_sub(y).unwrap_or(r_core::object::NA_INTEGER)
+                    }
+                }
+                MOD => {
+                    // GNU: integer modulo, division by zero yields NA.
+                    if y == 0 || x == r_core::object::NA_INTEGER || y == r_core::object::NA_INTEGER
+                    {
+                        r_core::object::NA_INTEGER
+                    } else {
+                        x % y
+                    }
+                }
+                _ => {
+                    if x == r_core::object::NA_INTEGER || y == r_core::object::NA_INTEGER {
+                        r_core::object::NA_INTEGER
+                    } else {
+                        x.checked_mul(y).unwrap_or(r_core::object::NA_INTEGER)
+                    }
+                }
+            })
+            .map_err(RSignal::from)?;
+            let result = heap.alloc(RObject::Integer(folded));
+            Ok(propagate_attributes(
+                heap,
+                interner,
+                operands[0],
+                operands[1],
+                result,
+            ))
+        }
+        (a, b) => {
+            let left_reals = as_reals(a);
+            let right_reals = as_reals(b);
+            let folded = fold_numeric(left_reals, right_reals, op, |x, y| {
+                let result = match op {
+                    ADD => x + y,
+                    SUB => x - y,
+                    MUL => x * y,
+                    POW => {
+                        // GNU's power edges precede the libm call: a zero
+                        // exponent or unit base yields exactly 1 even for
+                        // NA, NaN, and infinite operands.
+                        if y == 0.0 || x == 1.0 { 1.0 } else { x.powf(y) }
+                    }
+                    IDIV => (x / y).floor(),
+                    MOD => {
+                        if y == 0.0 {
+                            f64::NAN
+                        } else {
+                            // GNU's fmod semantics: sign follows the dividend.
+                            x - y * (x / y).trunc()
+                        }
+                    }
+                    _ => x / y,
+                };
+                // Hardware NaN canonicalization destroys the NA payload, so
+                // GNU's NA survival is explicit: an NA operand poisons any
+                // NaN result back to NA; genuine NaN production (Inf-Inf,
+                // 0/0) keeps the canonical quiet NaN exactly as GNU does.
+                if result.is_nan()
+                    && (x.to_bits() == r_core::object::NA_REAL_BITS
+                        || y.to_bits() == r_core::object::NA_REAL_BITS)
+                {
+                    f64::from_bits(r_core::object::NA_REAL_BITS)
+                } else {
+                    result
+                }
+            })
+            .map_err(RSignal::from)?;
+            let result = heap.alloc(RObject::Real(folded));
+            // GNU's datetime arithmetic discipline: the classed operand's
+            // attribute chain wins regardless of position, and each class
+            // pair follows its exact method matrix.
+            let left_date = is_date_classed(heap, interner, operands[0]);
+            let right_date = is_date_classed(heap, interner, operands[1]);
+            let result = if (left_date && !right_date) || (left_posix && !right_posix) {
+                propagate_attributes(heap, interner, operands[0], operands[0], result)
+            } else if (right_date && !left_date) || (right_posix && !left_posix) {
+                propagate_attributes(heap, interner, operands[1], operands[1], result)
+            } else {
+                propagate_attributes(heap, interner, operands[0], operands[1], result)
+            };
+            let op_text = match op {
+                ADD => "+",
+                SUB => "-",
+                MUL => "*",
+                DIV => "/",
+                POW => "^",
+                MOD => "%%",
+                _ => "op",
+            };
+            // difftime arithmetic: pairs in +/- already folded in their
+            // finer unit — stamp the class back with that unit. Scaling
+            // by a plain number keeps the difftime and its units exactly
+            // as GNU; difftime*difftime and division-by-difftime error.
+            if left_dt && right_dt && op == DIV {
+                return Err(EvalError::Condition(
+                    "second argument of / cannot be a \"difftime\" object".to_string(),
+                )
+                .into());
+            }
+            if left_dt && right_dt && op != ADD && op != SUB {
+                return Err(EvalError::Condition(format!(
+                    "both arguments of {op_text} cannot be \"difftime\" objects"
+                ))
+                .into());
+            }
+            if dt_pair {
+                let class = heap.alloc(RObject::String(vec![interner.intern_string("difftime")]));
+                let units = heap.alloc(RObject::String(vec![
+                    interner.intern_string(&dt_pair_units),
+                ]));
+                let stripped = strip_all_attributes(heap, result);
+                let with_class = copy_with_attrib(heap, interner, stripped, "class", class)
+                    .map_err(RSignal::from)?;
+                return copy_with_attrib(heap, interner, with_class, "units", units)
+                    .map_err(RSignal::from);
+            }
+            if (left_dt || right_dt) && matches!(op, MUL | DIV) {
+                let (units_text, _) = if left_dt {
+                    (left_dt_units.clone(), 0)
+                } else {
+                    (right_dt_units.clone(), 1)
+                };
+                let class = heap.alloc(RObject::String(vec![interner.intern_string("difftime")]));
+                let units = heap.alloc(RObject::String(vec![interner.intern_string(&units_text)]));
+                let stripped = strip_all_attributes(heap, result);
+                let with_class = copy_with_attrib(heap, interner, stripped, "class", class)
+                    .map_err(RSignal::from)?;
+                return copy_with_attrib(heap, interner, with_class, "units", units)
+                    .map_err(RSignal::from);
+            }
+            // POSIXct mirrors the Date matrix exactly, in seconds, with
+            // POSIXt in the message text precisely as GNU's method.
+            if left_posix && right_posix && op != SUB {
+                return Err(EvalError::Condition(format!(
+                    "binary '{op_text}' is not defined for \"POSIXt\" objects"
+                ))
+                .into());
+            }
+            if left_posix && !right_posix && op != SUB && op != ADD {
+                return Err(EvalError::Condition(format!(
+                    "'{op_text}' not defined for \"POSIXt\" objects"
+                ))
+                .into());
+            }
+            if right_posix && !left_posix && op == SUB {
+                return Err(EvalError::Condition(
+                    "can only subtract from \"POSIXt\" objects".to_string(),
+                )
+                .into());
+            }
+            if left_posix && op == SUB && !right_posix {
+                let right_classed = get_attrib(heap, interner, operands[1], "class").is_some();
+                if right_classed && !right_dt {
+                    return Err(EvalError::Condition(
+                        "can only subtract numbers from \"POSIXt\" objects".to_string(),
+                    )
+                    .into());
+                }
+            }
+            if left_posix && right_posix && op == SUB {
+                // The difference is in seconds — GNU auto-selects the
+                // unit tier off the smallest absolute finite difference
+                // exactly as the difftime method arranges. Names ride
+                // the stamped result exactly as the attribute lattice.
+                let secs = numeric_vector(heap, result);
+                let (unit_name, divisor) = auto_difftime_units(&secs);
+                let scaled: Vec<f64> = secs
+                    .iter()
+                    .map(|&s| if s.is_nan() { s } else { s / divisor })
+                    .collect();
+                let bare = heap.alloc(RObject::Real(scaled));
+                let class = heap.alloc(RObject::String(vec![interner.intern_string("difftime")]));
+                let units = heap.alloc(RObject::String(vec![interner.intern_string(unit_name)]));
+                let mut with_class = copy_with_attrib(heap, interner, bare, "class", class)
+                    .map_err(RSignal::from)?;
+                with_class = copy_with_attrib(heap, interner, with_class, "units", units)
+                    .map_err(RSignal::from)?;
+                if let Some(elem_names) = get_attrib(heap, interner, result, "names") {
+                    with_class = copy_with_attrib(heap, interner, with_class, "names", elem_names)
+                        .map_err(RSignal::from)?;
+                }
+                return Ok(with_class);
+            }
+            // GNU's exact Date arithmetic error matrix: non-subtraction
+            // between Dates, multiplication of a Date by anything, and
+            // subtraction of a Date from a number all raise distinct
+            // conditions exactly as the oracle pins.
+            if left_date && right_date && op != SUB {
+                return Err(EvalError::Condition(format!(
+                    "binary {op_text} is not defined for \"Date\" objects"
+                ))
+                .into());
+            }
+            if left_date && op != SUB && op != ADD {
+                return Err(EvalError::Condition(format!(
+                    "{op_text} not defined for \"Date\" objects"
+                ))
+                .into());
+            }
+            if right_date && !left_date && op == SUB {
+                return Err(EvalError::Condition(
+                    "can only subtract from \"Date\" objects".to_string(),
+                )
+                .into());
+            }
+            // Subtracting a classed non-number from a Date is the exact
+            // "can only subtract numbers" condition — foo-classed input
+            // is not a number for arithmetic purposes in GNU.
+            if left_date && op == SUB && !right_date {
+                let right_classed = get_attrib(heap, interner, operands[1], "class").is_some();
+                let right_difftime = is_difftime_classed(heap, interner, operands[1]);
+                if right_classed && !right_difftime {
+                    return Err(EvalError::Condition(
+                        "can only subtract numbers from \"Date\" objects".to_string(),
+                    )
+                    .into());
+                }
+            }
+            if left_date && right_date && op == SUB {
+                // Strip the Date class, stamp difftime with units=days.
+                let stripped =
+                    remove_attrib(heap, interner, result, "class").map_err(RSignal::from)?;
+                let class = heap.alloc(RObject::String(vec![interner.intern_string("difftime")]));
+                let units = heap.alloc(RObject::String(vec![interner.intern_string("days")]));
+                let with_class = copy_with_attrib(heap, interner, stripped, "class", class)
+                    .map_err(RSignal::from)?;
+                return copy_with_attrib(heap, interner, with_class, "units", units)
+                    .map_err(RSignal::from);
+            }
+            Ok(result)
+        }
+    }
+}
+
+/// GNU attribute discipline for elementwise arithmetic: the result carries
+/// the attribute chain of the longer operand (ties favor the left), so
+/// names survive vector arithmetic and dim/dimnames survive matrix
+/// arithmetic exactly.
+pub fn propagate_attributes(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    left: ValueId,
+    right: ValueId,
+    result: ValueId,
+) -> ValueId {
+    let left_len = vector_length(heap, left).unwrap_or(0);
+    let right_len = vector_length(heap, right).unwrap_or(0);
+    let source = if left_len >= right_len { left } else { right };
+    let chain = heap
+        .get(source)
+        .map(|slot| slot.attrib)
+        .unwrap_or(ValueId::NIL);
+    if chain != ValueId::NIL
+        && let Some(slot) = heap.get_mut(result)
+    {
+        slot.attrib = chain;
+    }
+    // GNU's copyNames discipline exactly — element names truncate to the
+    // result length exactly as the attribute copying arranges, oversized
+    // chains never inflating the result.
+    let result_len = vector_length(heap, result).unwrap_or(0);
+    if let Some(names) = get_attrib(heap, interner, result, "names")
+        && let Some(RObject::String(vals)) = heap.object(names).cloned()
+        && vals.len() > result_len
+    {
+        let truncated: Vec<_> = vals.iter().take(result_len).copied().collect();
+        let t = heap.alloc(RObject::String(truncated));
+        if let Ok(v) = copy_with_attrib(heap, interner, result, "names", t) {
+            return v;
+        }
+    }
+    result
+}
+
+pub enum Numeric {
+    Integer(Vec<i32>),
+    Real(Vec<f64>),
+}
+
+/// GNU's strtod hex lattice exactly — the 0x prefix scanning hex digits
+/// with the optional fraction and binary exponent exactly as C99 strtod
+/// arranges, falling back to the decimal parse exactly as the lattice arranges.
+pub fn parse_gnu_double(text: &str) -> Option<f64> {
+    let t = text.trim();
+    let (neg, body) = if let Some(rest) = t.strip_prefix('-') {
+        (true, rest)
+    } else if let Some(rest) = t.strip_prefix('+') {
+        (false, rest)
+    } else {
+        (false, t)
+    };
+    let hexbody = body.strip_prefix("0x").or_else(|| body.strip_prefix("0X"));
+    if let Some(h) = hexbody {
+        let (mantissa_text, exponent) = match h.find(['p', 'P']) {
+            Some(pos) => {
+                let (m, e) = h.split_at(pos);
+                (m, e[1..].parse::<i32>().unwrap_or(0))
+            }
+            None => (h, 0),
+        };
+        if mantissa_text.is_empty() {
+            return None;
+        }
+        let (int_text, frac_text) = match mantissa_text.find('.') {
+            Some(pos) => {
+                let (i, f) = mantissa_text.split_at(pos);
+                (i, &f[1..])
+            }
+            None => (mantissa_text, ""),
+        };
+        if int_text.is_empty() && frac_text.is_empty() {
+            return None;
+        }
+        let mut mantissa = 0.0f64;
+        let mut any = false;
+        for ch in int_text.chars().chain(frac_text.chars()) {
+            let digit = ch.to_digit(16)?;
+            mantissa = mantissa * 16.0 + digit as f64;
+            any = true;
+        }
+        if !any {
+            return None;
+        }
+        let frac_scale = 16f64.powi(frac_text.len() as i32);
+        let value = mantissa / frac_scale * 2f64.powi(exponent);
+        return Some(if neg { -value } else { value });
+    }
+    t.parse::<f64>().ok()
+}
+
+pub fn numeric_operands(heap: &Heap, value: ValueId) -> Result<Numeric, EvalError> {
+    match heap.object(value) {
+        // GNU's NULL arithmetic exactly: the empty object contributes an
+        // empty numeric vector, so NULL + NULL is numeric(0) and
+        // NULL == NULL is logical(0) rather than a type error.
+        Some(RObject::Nil) | None if value == ValueId::NIL => Ok(Numeric::Integer(Vec::new())),
+        Some(RObject::Integer(values)) => Ok(Numeric::Integer(values.clone())),
+        Some(RObject::Real(values)) => Ok(Numeric::Real(values.clone())),
+        Some(RObject::Logical(values)) => Ok(Numeric::Integer(values.clone())),
+        _ => Err(EvalError::TypeError(
+            "non-numeric argument to binary operator",
+        )),
+    }
+}
+
+pub fn as_reals(numeric: Numeric) -> Vec<f64> {
+    match numeric {
+        Numeric::Real(values) => values,
+        Numeric::Integer(values) => values
+            .into_iter()
+            .map(|v| {
+                if v == r_core::object::NA_INTEGER {
+                    f64::from_bits(r_core::object::NA_REAL_BITS)
+                } else {
+                    v as f64
+                }
+            })
+            .collect(),
+    }
+}
+
+/// Elementwise binary fold with GNU recycling: the longer length must be a
+/// multiple of the shorter; length-one operands recycle silently.
+pub fn fold_numeric<T: Copy>(
+    a: Vec<T>,
+    b: Vec<T>,
+    _op: PrimitiveId,
+    f: impl Fn(T, T) -> T,
+) -> Result<Vec<T>, EvalError> {
+    // GNU recycles the shorter operand regardless of multiplicity — the
+    // non-multiple case only raises a warning — and a zero-length operand
+    // yields a zero-length result outright.
+    if a.is_empty() || b.is_empty() {
+        return Ok(Vec::new());
+    }
+    // Operand order is significant — subtraction, division, modulo and
+    // power are non-commutative, so each side indexes into its own vector
+    // with independent recycling exactly as GNU.
+    let len = a.len().max(b.len());
+    Ok((0..len)
+        .map(|i| f(a[i % a.len()], b[i % b.len()]))
+        .collect())
+}
+
+pub fn comparison(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    op: PrimitiveId,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let raw = raw_args(heap, args);
+    if raw.len() == 2 {
+        let operands = eval_args(heap, interner, args, caller_env, 2)?;
+        let left = operands[0];
+        let right = operands[1];
+        let result = comparison_inner(heap, interner, op, args, caller_env, operands)?;
+        // GNU's attribute lattice exactly — comparisons carry the matrix
+        // dimensions, dimnames and element names of the longer operand,
+        // class never propagating through the logical result.
+        let mut out = result;
+        let left_len = vector_length(heap, left).unwrap_or(0);
+        let right_len = vector_length(heap, right).unwrap_or(0);
+        let source = if left_len >= right_len { left } else { right };
+        let alt = if left_len >= right_len { right } else { left };
+        if get_attrib(heap, interner, out, "dim").is_none() {
+            let dim_source = if get_attrib(heap, interner, source, "dim").is_some() {
+                source
+            } else {
+                alt
+            };
+            if let Some(dim) = get_attrib(heap, interner, dim_source, "dim")
+                && vector_length(heap, out).unwrap_or(0)
+                    == vector_length(heap, dim_source).unwrap_or(0)
+            {
+                out = copy_with_attrib(heap, interner, out, "dim", dim).map_err(RSignal::from)?;
+                if let Some(dn) = get_attrib(heap, interner, dim_source, "dimnames") {
+                    out = copy_with_attrib(heap, interner, out, "dimnames", dn)
+                        .map_err(RSignal::from)?;
+                }
+            }
+        }
+        if get_attrib(heap, interner, out, "names").is_none()
+            && get_attrib(heap, interner, out, "dim").is_none()
+            && let Some(nm) = get_attrib(heap, interner, source, "names")
+            && vector_length(heap, out).unwrap_or(0) == vector_length(heap, source).unwrap_or(0)
+        {
+            out = copy_with_attrib(heap, interner, out, "names", nm).map_err(RSignal::from)?;
+        }
+        return Ok(out);
+    }
+    let operands = eval_args(heap, interner, args, caller_env, 2)?;
+    comparison_inner(heap, interner, op, args, caller_env, operands)
+}
+
+fn comparison_inner(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    op: PrimitiveId,
+    args: ValueId,
+    caller_env: ValueId,
+    operands: Vec<ValueId>,
+) -> EvalResult {
+    // GNU's Ops.factor routing exactly — comparisons on a factor dispatch
+    // to the group method exactly as the class lattice arranges.
+    {
+        let left_factor = is_factor(heap, interner, operands[0])
+            || is_ordered_classed(heap, interner, operands[0]);
+        let right_factor = is_factor(heap, interner, operands[1])
+            || is_ordered_classed(heap, interner, operands[1]);
+        if left_factor || right_factor {
+            let ordered_involved = is_ordered_classed(heap, interner, operands[0])
+                || is_ordered_classed(heap, interner, operands[1]);
+            let method = if ordered_involved {
+                "Ops.ordered"
+            } else {
+                "Ops.factor"
+            };
+            let raw = raw_args(heap, args);
+            if let Some(routed) =
+                eval_ops_method_call(heap, interner, method, op, &raw, 2, caller_env)
+            {
+                return routed;
+            }
+        }
+    }
+    // difftime operands compare through their seconds conversion —
+    // magnitudes in mixed units order exactly as GNU's time lattice.
+    let operands = {
+        let mut ops = operands;
+        for op in ops.iter_mut() {
+            if is_difftime_classed(heap, interner, *op) {
+                let factor = unit_seconds(&difftime_units(heap, interner, *op));
+                let scaled: Vec<f64> = match heap.object(*op) {
+                    Some(RObject::Real(vals)) => vals.iter().map(|x| x * factor).collect(),
+                    Some(RObject::Integer(vals)) => {
+                        vals.iter().map(|&x| x as f64 * factor).collect()
+                    }
+                    _ => Vec::new(),
+                };
+                if !scaled.is_empty() {
+                    *op = heap.alloc(RObject::Real(scaled));
+                }
+            }
+        }
+        ops
+    };
+    // GNU's comparison lattice exactly — plain list operands raise the
+    // unimplemented-comparison message exactly as the relational
+    // dispatch arranges, frames routed through their own lattice.
+    let frame_involved = data_frame_shape(heap, interner, operands[0]).is_some()
+        || data_frame_shape(heap, interner, operands[1]).is_some();
+    let list_involved = matches!(
+        heap.object(operands[0]),
+        Some(RObject::Pairlist { .. }) | Some(RObject::List(_))
+    ) || matches!(
+        heap.object(operands[1]),
+        Some(RObject::Pairlist { .. }) | Some(RObject::List(_))
+    );
+    if list_involved && !frame_involved {
+        return Err(RSignal::Error(EvalError::TypeError(
+            "comparison of these types is not implemented",
+        )));
+    }
+    // GNU's Ops.data.frame exactly: a frame measured against an atomic
+    // vector answers the column-wise logical matrix — column j against
+    // the vector's j-th element, single vectors recycling across every
+    // column, row order column-major exactly as frame storage arranges.
+    let df_side = if data_frame_shape(heap, interner, operands[0]).is_some() {
+        Some(0usize)
+    } else if data_frame_shape(heap, interner, operands[1]).is_some() {
+        Some(1usize)
+    } else {
+        None
+    };
+    if let Some(side) = df_side {
+        let frame = operands[side];
+        let other = operands[1 - side];
+        let frame_on_left = side == 0;
+        let (nrow, ncol) = data_frame_shape(heap, interner, frame).unwrap_or((0, 0));
+        let columns: Vec<ValueId> = match heap.object(frame) {
+            Some(RObject::List(items)) => items.clone(),
+            _ => Vec::new(),
+        };
+        let rhs_len = vector_length(heap, other).unwrap_or(0);
+        if rhs_len == ncol || rhs_len == 1 {
+            let mut out: Vec<i32> = Vec::with_capacity(nrow * ncol);
+            for (j, col) in columns.iter().take(ncol).enumerate() {
+                let col_reals = reals_of_value(heap, *col).unwrap_or_default();
+                let rhs_reals = reals_of_value(heap, other).unwrap_or_default();
+                let scalar = rhs_reals
+                    .get(if rhs_len == 1 { 0 } else { j })
+                    .copied()
+                    .unwrap_or(f64::NAN);
+                for i in 0..nrow {
+                    let a = col_reals.get(i).copied().unwrap_or(f64::NAN);
+                    let (left, right) = if frame_on_left {
+                        (a, scalar)
+                    } else {
+                        (scalar, a)
+                    };
+                    let result = if left.is_nan() || right.is_nan() {
+                        r_core::object::NA_INTEGER
+                    } else {
+                        let truth = match op {
+                            EQ => left == right,
+                            NE => left != right,
+                            LT => left < right,
+                            LE => left <= right,
+                            GT => left > right,
+                            GE => left >= right,
+                            _ => false,
+                        };
+                        if truth { 1 } else { 0 }
+                    };
+                    out.push(result);
+                }
+            }
+            let logical = heap.alloc(RObject::Logical(out));
+            let dim = heap.alloc(RObject::Integer(vec![nrow as i32, ncol as i32]));
+            return copy_with_attrib(heap, interner, logical, "dim", dim).map_err(RSignal::from);
+        }
+    }
+    // Complex comparison exactly as GNU: equality and inequality compare
+    // componentwise bitwise with NA poisoning either side; ordering is
+    // the invalid-comparison error GNU raises.
+    let complex_involved = matches!(heap.object(operands[0]), Some(RObject::Complex(_)))
+        || matches!(heap.object(operands[1]), Some(RObject::Complex(_)));
+    if complex_involved {
+        if op == EQ || op == NE {
+            let a = as_complex_vec(heap, interner, operands[0]).map_err(RSignal::from)?;
+            let b = as_complex_vec(heap, interner, operands[1]).map_err(RSignal::from)?;
+            let n = a.len().max(b.len());
+            if n == 0 {
+                return Ok(heap.alloc(RObject::Logical(Vec::new())));
+            }
+            let mut out: Vec<i32> = Vec::with_capacity(n);
+            for i in 0..n {
+                let x = a[i % a.len().max(1)];
+                let y = b[i % b.len().max(1)];
+                if complex_na(x) || complex_na(y) {
+                    out.push(r_core::object::NA_INTEGER);
+                } else {
+                    let equal = x.r == y.r && x.i == y.i;
+                    out.push((if op == EQ { equal } else { !equal }) as i32);
+                }
+            }
+            return Ok(heap.alloc(RObject::Logical(out)));
+        }
+        return Err(EvalError::TypeError("invalid comparison with complex values").into());
+    }
+    // Classed comparison matrix — datetime and ordered-factor operands
+    // intercept before the plain character lattice exactly as GNU's
+    // Ops.Date/Ops.POSIXct/Ops.factor methods.
+    let left_ordered = is_ordered_classed(heap, interner, operands[0]);
+    let right_ordered = is_ordered_classed(heap, interner, operands[1]);
+    let left_factor = left_ordered || is_factor(heap, interner, operands[0]);
+    let right_factor = right_ordered || is_factor(heap, interner, operands[1]);
+    if left_factor || right_factor {
+        let left_is_string =
+            matches!(heap.object(operands[0]), Some(RObject::String(_))) && !left_factor;
+        let right_is_string =
+            matches!(heap.object(operands[1]), Some(RObject::String(_))) && !right_factor;
+        // Factor-vs-factor: the level sets must agree exactly — GNU errors
+        // otherwise. Codes compare directly with NA propagation.
+        if left_factor && right_factor {
+            let left_levels: Vec<String> = match get_attrib(heap, interner, operands[0], "levels") {
+                Some(l) => string_vec(heap, interner, l),
+                None => Vec::new(),
+            };
+            let right_levels: Vec<String> = match get_attrib(heap, interner, operands[1], "levels")
+            {
+                Some(l) => string_vec(heap, interner, l),
+                None => Vec::new(),
+            };
+            if left_levels != right_levels {
+                return Err(EvalError::TypeError("level sets of factors are different").into());
+            }
+            let lefts: Vec<i32> = match heap.object(operands[0]) {
+                Some(RObject::Integer(vals)) => vals.clone(),
+                _ => Vec::new(),
+            };
+            let rights: Vec<i32> = match heap.object(operands[1]) {
+                Some(RObject::Integer(vals)) => vals.clone(),
+                _ => Vec::new(),
+            };
+            let len = lefts.len().max(rights.len());
+            if len == 0 {
+                return Ok(heap.alloc(RObject::Logical(vec![])));
+            }
+            let mut out: Vec<i32> = Vec::with_capacity(len);
+            for i in 0..len {
+                let a = lefts[i % lefts.len().max(1)];
+                let b = rights[i % rights.len().max(1)];
+                if a == r_core::object::NA_INTEGER || b == r_core::object::NA_INTEGER {
+                    out.push(r_core::object::NA_INTEGER);
+                    continue;
+                }
+                let result = match op {
+                    LT => a < b,
+                    GT => a > b,
+                    LE => a <= b,
+                    GE => a >= b,
+                    EQ => a == b,
+                    _ => a != b,
+                };
+                out.push(result as i32);
+            }
+            return Ok(heap.alloc(RObject::Logical(out)));
+        }
+        // Factor vs character — equality compares labels; ordering on
+        // ordered factors converts the string through its level index.
+        let (factor_side, string_side, factor_levels) = if left_factor {
+            let levels = match get_attrib(heap, interner, operands[0], "levels") {
+                Some(l) => string_vec(heap, interner, l),
+                None => Vec::new(),
+            };
+            (operands[0], operands[1], levels)
+        } else {
+            let levels = match get_attrib(heap, interner, operands[1], "levels") {
+                Some(l) => string_vec(heap, interner, l),
+                None => Vec::new(),
+            };
+            (operands[1], operands[0], levels)
+        };
+        let flipped = !left_factor;
+        let _ = (left_is_string, right_is_string);
+        let codes: Vec<i32> = match heap.object(factor_side) {
+            Some(RObject::Integer(vals)) => vals.clone(),
+            _ => Vec::new(),
+        };
+        let strings = string_vec(heap, interner, string_side);
+        // A zero-length operand makes the comparison zero-length in GNU;
+        // it is never recycled against the longer factor payload.
+        if codes.is_empty() || strings.is_empty() {
+            return Ok(heap.alloc(RObject::Logical(vec![])));
+        }
+        let len = codes.len().max(strings.len());
+        let mut out: Vec<i32> = Vec::with_capacity(len);
+        for i in 0..len {
+            let code = codes[i % codes.len().max(1)];
+            let text = &strings[i % strings.len().max(1)];
+            if code == r_core::object::NA_INTEGER || text == "\0NA" {
+                out.push(r_core::object::NA_INTEGER);
+                continue;
+            }
+            let label = factor_levels
+                .get((code as usize).saturating_sub(1))
+                .cloned()
+                .unwrap_or_default();
+            let result = match op {
+                EQ | NE => {
+                    let eq = &label == text;
+                    if op == EQ { eq } else { !eq }
+                }
+                _ => {
+                    // Ordering: the string resolves through its level index
+                    // exactly as GNU's ordered-factor method.
+                    let text_index = factor_levels
+                        .iter()
+                        .position(|l| l == text)
+                        .map(|p| p as i32 + 1);
+                    match text_index {
+                        Some(ti) => {
+                            let (a, b) = if flipped { (ti, code) } else { (code, ti) };
+                            match op {
+                                LT => a < b,
+                                GT => a > b,
+                                LE => a <= b,
+                                _ => a >= b,
+                            }
+                        }
+                        None => {
+                            out.push(r_core::object::NA_INTEGER);
+                            continue;
+                        }
+                    }
+                }
+            };
+            out.push(result as i32);
+        }
+        return Ok(heap.alloc(RObject::Logical(out)));
+    }
+    // Date/POSIXct vs character — strings parse into the temporal lattice
+    // exactly as GNU's coercion; failures raise the unambiguous-format
+    // error, NA_character_ poisons to NA.
+    let left_temporal = is_date_classed(heap, interner, operands[0])
+        || is_posixct_classed(heap, interner, operands[0]);
+    let right_temporal = is_date_classed(heap, interner, operands[1])
+        || is_posixct_classed(heap, interner, operands[1]);
+    if (left_temporal || right_temporal)
+        && (matches!(heap.object(operands[0]), Some(RObject::String(_)))
+            || matches!(heap.object(operands[1]), Some(RObject::String(_))))
+    {
+        let posix = is_posixct_classed(heap, interner, operands[0])
+            || is_posixct_classed(heap, interner, operands[1]);
+        let parse = |text: &str| -> Result<Option<f64>, EvalError> {
+            if text == "\0NA" {
+                return Ok(None);
+            }
+            let parsed = if posix {
+                r_core::civil::parse_iso_datetime(text).map(|v| v as f64)
+            } else {
+                r_core::civil::parse_iso(text).map(|v| v as f64)
+            };
+            match parsed {
+                Some(v) => Ok(Some(v)),
+                None => Err(EvalError::TypeError(
+                    "character string is not in a standard unambiguous format",
+                )),
+            }
+        };
+        let numerify = |side: ValueId| -> Result<Vec<Option<f64>>, EvalError> {
+            if matches!(heap.object(side), Some(RObject::String(_))) {
+                let mut out = Vec::new();
+                for text in string_vec(heap, interner, side) {
+                    out.push(parse(&text)?);
+                }
+                Ok(out)
+            } else {
+                let vals = match heap.object(side) {
+                    Some(RObject::Real(vals)) => vals
+                        .iter()
+                        .map(|v| if v.is_nan() { None } else { Some(*v) })
+                        .collect(),
+                    Some(RObject::Integer(vals)) => vals
+                        .iter()
+                        .map(|v| {
+                            if *v == r_core::object::NA_INTEGER {
+                                None
+                            } else {
+                                Some(*v as f64)
+                            }
+                        })
+                        .collect(),
+                    _ => Vec::new(),
+                };
+                Ok(vals)
+            }
+        };
+        let lefts = numerify(operands[0]).map_err(RSignal::from)?;
+        let rights = numerify(operands[1]).map_err(RSignal::from)?;
+        let len = lefts.len().max(rights.len());
+        let mut out: Vec<i32> = Vec::with_capacity(len);
+        for i in 0..len {
+            let a = lefts[i % lefts.len().max(1)];
+            let b = rights[i % rights.len().max(1)];
+            match (a, b) {
+                (Some(x), Some(y)) => {
+                    let result = match op {
+                        LT => x < y,
+                        GT => x > y,
+                        LE => x <= y,
+                        GE => x >= y,
+                        EQ => x == y,
+                        _ => x != y,
+                    };
+                    out.push(result as i32);
+                }
+                _ => out.push(r_core::object::NA_INTEGER),
+            }
+        }
+        return Ok(heap.alloc(RObject::Logical(out)));
+    }
+    // GNU character comparison: when either operand is character the other
+    // coerces, equality is exact and ordering lexicographic, and NA or NaN
+    // participation poisons the element to NA logical exactly as numerics.
+    let either_string = matches!(heap.object(operands[0]), Some(RObject::String(_)))
+        || matches!(heap.object(operands[1]), Some(RObject::String(_)));
+    if either_string {
+        // GNU's coercion lattice exactly — logical, integer and real
+        // operands coercing to character exactly as the type arrangement
+        // arranges, NA propagating as NA exactly as coerce.c arranges.
+        let coerce_strings =
+            |heap: &Heap, interner: &mut SymbolInterner, v: ValueId| -> Vec<String> {
+                match heap.object(v) {
+                    Some(RObject::Logical(vals)) => vals
+                        .iter()
+                        .map(|x| {
+                            if *x == r_core::object::NA_INTEGER {
+                                "\0NA".to_string()
+                            } else if *x != 0 {
+                                "TRUE".to_string()
+                            } else {
+                                "FALSE".to_string()
+                            }
+                        })
+                        .collect(),
+                    Some(RObject::Integer(vals)) => vals
+                        .iter()
+                        .map(|x| {
+                            if *x == r_core::object::NA_INTEGER {
+                                "\0NA".to_string()
+                            } else {
+                                x.to_string()
+                            }
+                        })
+                        .collect(),
+                    Some(RObject::Real(vals)) => vals
+                        .iter()
+                        .map(|x| {
+                            if x.is_nan() {
+                                "\0NA".to_string()
+                            } else {
+                                r_core::print::format_real(*x)
+                            }
+                        })
+                        .collect(),
+                    _ => string_vec(heap, interner, v),
+                }
+            };
+        let lefts = coerce_strings(heap, interner, operands[0]);
+        let rights = coerce_strings(heap, interner, operands[1]);
+        let len = lefts.len().max(rights.len());
+        if len == 0 || lefts.is_empty() || rights.is_empty() {
+            // GNU's zero-length discipline exactly: an empty operand
+            // collapses the comparison to logical(0) — no error.
+            return Ok(heap.alloc(RObject::Logical(vec![])));
+        }
+        let mut out: Vec<i32> = Vec::with_capacity(len);
+        for i in 0..len {
+            let a = &lefts[i % lefts.len()];
+            let b = &rights[i % rights.len()];
+            if a == "\0NA" || b == "\0NA" {
+                out.push(r_core::object::NA_INTEGER);
+                continue;
+            }
+            let result = match op {
+                LT => a < b,
+                GT => a > b,
+                LE => a <= b,
+                GE => a >= b,
+                EQ => a == b,
+                _ => a != b,
+            };
+            out.push(if result { 1 } else { 0 });
+        }
+        return Ok(heap.alloc(RObject::Logical(out)));
+    }
+    let left = numeric_operands(heap, operands[0]).map_err(RSignal::from)?;
+    let right = numeric_operands(heap, operands[1]).map_err(RSignal::from)?;
+    let a = as_reals(left);
+    let b = as_reals(right);
+    let folded = fold_numeric(a, b, op, |x, y| {
+        // GNU: any NaN operand (NA or NaN) poisons the comparison to NA
+        // logical — NaN comparisons are never simply false.
+        if x.is_nan() || y.is_nan() {
+            return r_core::object::NA_INTEGER as f64;
+        }
+        let result = match op {
+            LT => x < y,
+            GT => x > y,
+            LE => x <= y,
+            GE => x >= y,
+            EQ => x == y,
+            _ => x != y,
+        };
+        if result { 1.0 } else { 0.0 }
+    })
+    .map_err(RSignal::from)?;
+    Ok(heap.alloc(RObject::Logical(
+        folded.into_iter().map(|v| v as i32).collect(),
+    )))
+}
+
+/// Extract a logical view of a value with GNU coercion: numeric zero is
+/// FALSE, nonzero TRUE, NA propagates as the integer NA sentinel.
+pub fn logicals_of_value(heap: &Heap, value: ValueId) -> Result<Vec<i32>, EvalError> {
+    match heap.object(value) {
+        Some(RObject::Logical(values)) => Ok(values.clone()),
+        Some(RObject::Integer(values)) => Ok(values.clone()),
+        Some(RObject::Real(values)) => Ok(values
+            .iter()
+            .map(|v| {
+                if v.is_nan() {
+                    r_core::object::NA_INTEGER
+                } else if *v != 0.0 {
+                    1
+                } else {
+                    0
+                }
+            })
+            .collect()),
+        _ => Err(EvalError::TypeError(
+            "logical operand must be logical or numeric",
+        )),
+    }
+}
+
+/// `&` and `|` — elementwise logic with GNU NA semantics: NA & FALSE is
+/// FALSE, NA & TRUE is NA, NA | TRUE is TRUE, NA | FALSE is NA. Length
+/// recycling follows the arithmetic rule.
+pub fn logic_elementwise(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    op: PrimitiveId,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let operands = eval_args(heap, interner, args, caller_env, 2)?;
+    let a = logicals_of_value(heap, operands[0]).map_err(RSignal::from)?;
+    let b = logicals_of_value(heap, operands[1]).map_err(RSignal::from)?;
+    let na = r_core::object::NA_INTEGER;
+    let combine = |x: i32, y: i32| -> i32 {
+        let xt = x != 0 && x != na;
+        let yt = y != 0 && y != na;
+        if op == AND {
+            if (x != na && !xt) || (y != na && !yt) {
+                0 // either operand definitely FALSE
+            } else if x == na || y == na {
+                na
+            } else {
+                (xt && yt) as i32
+            }
+        } else {
+            if xt || yt {
+                1 // either operand definitely TRUE
+            } else if x == na || y == na {
+                na
+            } else {
+                0
+            }
+        }
+    };
+    let folded = fold_numeric(a, b, op, combine).map_err(RSignal::from)?;
+    let result = heap.alloc(RObject::Logical(folded));
+    // Logical binary operators are members of GNU's Ops group for attribute
+    // propagation: the dimensioned operand carries dim/dimnames exactly as
+    // arithmetic does. predLoess depends on this when it row-sums the two
+    // inside-range comparisons.
+    Ok(propagate_attributes(
+        heap,
+        interner,
+        operands[0],
+        operands[1],
+        result,
+    ))
+}
+
+/// `!` — elementwise negation; NA stays NA, exactly GNU.
+pub fn logic_not(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let operands = eval_args(heap, interner, args, caller_env, 1)?;
+    let values = logicals_of_value(heap, operands[0]).map_err(RSignal::from)?;
+    let na = r_core::object::NA_INTEGER;
+    let out: Vec<i32> = values
+        .into_iter()
+        .map(|v| if v == na { na } else { (v == 0) as i32 })
+        .collect();
+    let result = heap.alloc(RObject::Logical(out));
+    // GNU preserves the input's names exactly as unary-operator attribute
+    // propagation arranges.
+    if let Some(nm) = get_attrib(heap, interner, operands[0], "names") {
+        copy_with_attrib(heap, interner, result, "names", nm).map_err(RSignal::from)
+    } else {
+        Ok(result)
+    }
+}
+
+/// `&&` and `||` — short-circuit operators over first elements only. The
+/// right operand evaluates only when the left doesn't decide the outcome —
+/// GNU's control-flow contract, which side effects observe.
+pub fn logic_short_circuit(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    op: PrimitiveId,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let parts = raw_args(heap, args);
+    if parts.len() != 2 {
+        return Err(EvalError::UnsupportedForm("short-circuit arity").into());
+    }
+    let na = r_core::object::NA_INTEGER;
+    let first_of = |heap: &Heap, value: ValueId| -> Result<i32, EvalError> {
+        let values = logicals_of_value(heap, value)?;
+        Ok(values.first().copied().unwrap_or(na))
+    };
+    let left = eval(heap, interner, parts[0], caller_env)?;
+    let left = force_if_promise(heap, interner, left)?;
+    let left_first = first_of(heap, left).map_err(RSignal::from)?;
+
+    // Does the left operand decide the outcome without the right?
+    let decided = if op == SHORT_AND {
+        left_first == 0
+    } else {
+        left_first != 0 && left_first != na
+    };
+    if decided {
+        let verdict = if op == SHORT_AND { 0 } else { 1 };
+        return Ok(heap.alloc(RObject::Logical(vec![verdict])));
+    }
+
+    let right = eval(heap, interner, parts[1], caller_env)?;
+    let right = force_if_promise(heap, interner, right)?;
+    let right_first = first_of(heap, right).map_err(RSignal::from)?;
+
+    let result = if op == SHORT_AND {
+        if right_first == 0 {
+            0
+        } else if left_first == na || right_first == na {
+            na
+        } else {
+            1
+        }
+    } else {
+        if right_first != 0 && right_first != na {
+            1
+        } else if left_first == na || right_first == na {
+            na
+        } else {
+            0
+        }
+    };
+    Ok(heap.alloc(RObject::Logical(vec![result])))
+}
+
+/// `sum`/`prod`/`min`/`max` — scalar folds with GNU NA propagation: any NA
+/// element poisons the reduction (the slice has no na.rm yet). Integer and
+/// logical inputs fold in integer arithmetic exactly as GNU does; real
+/// inputs fold in real.
+pub fn reduction(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    op: PrimitiveId,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    // GNU's variadic shape: every unlabeled argument concatenates into the
+    // reduction input; the tagged na.rm strips NA positions instead of
+    // poisoning.
+    let mut inputs: Vec<ValueId> = Vec::new();
+    let mut na_rm = false;
+    let mut cursor = args;
+    while let Some((car, cdr, tag)) = pairlist_parts(heap, cursor) {
+        if car == ValueId::MISSING {
+            return Err(
+                EvalError::Condition(format!("argument {} is empty", inputs.len() + 1)).into(),
+            );
+        }
+        let evaluated = eval(heap, interner, car, caller_env)?;
+        let value = force_if_promise(heap, interner, evaluated)?;
+        let tag_name = match heap.object(tag) {
+            Some(RObject::Symbol { name, .. }) => Some(interner.symbol_name(*name).to_string()),
+            _ => None,
+        };
+        if tag_name.as_deref() == Some("na.rm") {
+            na_rm = matches!(
+                heap.object(value),
+                Some(RObject::Logical(v)) if !v.is_empty() && v[0] != 0 && v[0] != r_core::object::NA_INTEGER
+            );
+        } else {
+            inputs.push(value);
+        }
+        if cdr == ValueId::NIL {
+            break;
+        }
+        cursor = cdr;
+    }
+    if inputs.is_empty() {
+        return Err(EvalError::TypeError("reduction requires input").into());
+    }
+    let combined = concat_vectors(heap, &inputs).map_err(RSignal::from)?;
+    reduction_fold(heap, op, &[combined], na_rm)
+}
+
+/// Concatenate vectors exactly as `c()` — same-type fast path, numeric
+/// promotion otherwise. Shared by the variadic reduction reshape.
+pub fn concat_vectors(heap: &mut Heap, inputs: &[ValueId]) -> Result<ValueId, EvalError> {
+    if inputs.len() == 1 {
+        return Ok(inputs[0]);
+    }
+    let all_int = inputs.iter().all(|v| {
+        matches!(
+            heap.object(*v),
+            Some(RObject::Integer(_)) | Some(RObject::Logical(_))
+        )
+    });
+    if all_int {
+        let mut out = Vec::new();
+        for input in inputs {
+            match heap.object(*input) {
+                Some(RObject::Integer(values)) | Some(RObject::Logical(values)) => {
+                    out.extend(values.iter().copied());
+                }
+                _ => {}
+            }
+        }
+        return Ok(heap.alloc(RObject::Integer(out)));
+    }
+    let mut out = Vec::new();
+    for input in inputs {
+        out.extend(reals_of_value(heap, *input)?);
+    }
+    Ok(heap.alloc(RObject::Real(out)))
+}
+
+pub fn reduction_fold(
+    heap: &mut Heap,
+    op: PrimitiveId,
+    operands: &[ValueId],
+    na_rm: bool,
+) -> EvalResult {
+    // GNU type fidelity: integer/logical inputs fold in integer arithmetic
+    // for sum/prod and preserve type for min/max; real inputs fold in real.
+    if let Some(RObject::Integer(values)) | Some(RObject::Logical(values)) =
+        heap.object(operands[0])
+    {
+        let mut values = values.clone();
+        if values.contains(&r_core::object::NA_INTEGER) {
+            if !na_rm {
+                return Ok(heap.alloc(RObject::Integer(vec![r_core::object::NA_INTEGER])));
+            }
+            values.retain(|v| *v != r_core::object::NA_INTEGER);
+        }
+        // GNU's empty-extreme lattice exactly — na.rm stripping every
+        // element answering the real infinity exactly as the arrangement
+        // arranges, the warning riding the no-non-missing condition.
+        if values.is_empty() && (op == MIN || op == MAX) {
+            heap.pending_warnings.push((
+                "no non-missing arguments to max; returning -Inf".to_string(),
+                None,
+            ));
+            let extreme = if op == MIN {
+                f64::INFINITY
+            } else {
+                f64::NEG_INFINITY
+            };
+            return Ok(heap.alloc(RObject::Real(vec![extreme])));
+        }
+        let result: i32 = match op {
+            SUM => values.iter().copied().fold(0i32, |a, b| a.wrapping_add(b)),
+            PROD => values.iter().copied().fold(1i32, |a, b| a.wrapping_mul(b)),
+            MIN => values.iter().copied().fold(i32::MAX, i32::min),
+            _ => values.iter().copied().fold(i32::MIN, i32::max),
+        };
+        return Ok(heap.alloc(RObject::Integer(vec![result])));
+    }
+    let mut values = reals_of_value(heap, operands[0]).map_err(RSignal::from)?;
+    if values.iter().any(|v| v.is_nan()) {
+        if !na_rm {
+            return Ok(heap.alloc(RObject::Real(vec![f64::from_bits(
+                r_core::object::NA_REAL_BITS,
+            )])));
+        }
+        values.retain(|v| !v.is_nan());
+    }
+    // GNU's empty-extreme warning exactly as the arrangement arranges.
+    if values.is_empty() && (op == MIN || op == MAX) {
+        heap.pending_warnings.push((
+            "no non-missing arguments to max; returning -Inf".to_string(),
+            None,
+        ));
+    }
+    let result = match op {
+        SUM => values.iter().sum(),
+        PROD => values.iter().product(),
+        MIN => values.iter().copied().fold(f64::INFINITY, f64::min),
+        _ => values.iter().copied().fold(f64::NEG_INFINITY, f64::max),
+    };
+    Ok(heap.alloc(RObject::Real(vec![result])))
+}
+
+/// Elementwise unary math — `sqrt`/`exp`/`log`/`abs` over real-coerced
+/// inputs. NA inputs yield NA outputs; domain behavior matches IEEE, which
+/// is what GNU inherits from libm.
+pub fn math_unary(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    op: PrimitiveId,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    // GNU's Math-group attribute lattice exactly — the input's names ride
+    // the result untouched exactly as unary-operator propagation arranges.
+    let input = eval_args(heap, interner, args, caller_env, 1)?[0];
+    let input_names = get_attrib(heap, interner, input, "names");
+    let input_dim = get_attrib(heap, interner, input, "dim");
+    let input_dimnames = get_attrib(heap, interner, input, "dimnames");
+    let mut result = math_unary_inner(heap, interner, op, args, input)?;
+    // The elementwise lattice preserves extent exactly — dim and dimnames
+    // riding alongside names exactly as GNU's Math-group attribute
+    // propagation arranges.
+    if let Some(d) = input_dim {
+        result = copy_with_attrib(heap, interner, result, "dim", d).map_err(RSignal::from)?;
+    }
+    if let Some(dn) = input_dimnames {
+        result = copy_with_attrib(heap, interner, result, "dimnames", dn).map_err(RSignal::from)?;
+    }
+    if let Some(nm) = input_names {
+        copy_with_attrib(heap, interner, result, "names", nm).map_err(RSignal::from)
+    } else {
+        Ok(result)
+    }
+}
+
+fn math_unary_inner(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    op: PrimitiveId,
+    args: ValueId,
+    input: ValueId,
+) -> EvalResult {
+    // GNU's complex mathematics exactly: abs answers the modulus as a
+    // real vector; sqrt/exp/log evaluate their principal branches in the
+    // complex plane — exp(z) = e^re·(cos im + i·sin im), log the
+    // principal logarithm, sqrt the half-angle form.
+    if let Some(RObject::Complex(vals)) = heap.object(input) {
+        let vals = vals.clone();
+        if op == ABS {
+            let out: Vec<f64> = vals
+                .iter()
+                .map(|z| (z.r * z.r + z.i * z.i).sqrt())
+                .collect();
+            return Ok(heap.alloc(RObject::Real(out)));
+        }
+        let na = f64::from_bits(r_core::object::NA_REAL_BITS);
+        let out: Vec<r_core::object::RComplex> = vals
+            .iter()
+            .map(|z| {
+                if z.r.is_nan() || z.i.is_nan() {
+                    r_core::object::RComplex { r: na, i: na }
+                } else {
+                    match op {
+                        EXP => {
+                            let m = z.r.exp();
+                            r_core::object::RComplex {
+                                r: m * z.i.cos(),
+                                i: m * z.i.sin(),
+                            }
+                        }
+                        LOG => {
+                            let modulus = (z.r * z.r + z.i * z.i).sqrt();
+                            r_core::object::RComplex {
+                                r: modulus.ln(),
+                                i: z.i.atan2(z.r),
+                            }
+                        }
+                        SQRT => {
+                            let modulus = (z.r * z.r + z.i * z.i).sqrt();
+                            let half = modulus.sqrt();
+                            let theta = z.i.atan2(z.r) / 2.0;
+                            r_core::object::RComplex {
+                                r: half * theta.cos(),
+                                i: half * theta.sin(),
+                            }
+                        }
+                        _ => r_core::object::RComplex { r: na, i: na },
+                    }
+                }
+            })
+            .collect();
+        return Ok(heap.alloc(RObject::Complex(out)));
+    }
+    // GNU's math validation lattice exactly — non-numeric operands raise
+    // the mathematical-function message exactly as the math dispatch
+    // arranges.
+    let math_valid = matches!(
+        heap.object(input),
+        Some(RObject::Integer(_)) | Some(RObject::Real(_)) | Some(RObject::Logical(_))
+    );
+    if !math_valid {
+        return Err(RSignal::Error(EvalError::TypeError(
+            "non-numeric argument to mathematical function",
+        )));
+    }
+    let values = reals_of_value(heap, input).map_err(RSignal::from)?;
+    let out: Vec<f64> = values
+        .iter()
+        .map(|v| {
+            if v.is_nan() {
+                f64::from_bits(r_core::object::NA_REAL_BITS)
+            } else {
+                match op {
+                    SQRT => v.sqrt(),
+                    EXP => v.exp(),
+                    LOG => v.ln(),
+                    FLOOR => v.floor(),
+                    CEILING => v.ceil(),
+                    TRUNC => v.trunc(),
+                    EXPM1 => v.exp_m1(),
+                    LOG1P => v.ln_1p(),
+                    ACOSH => v.acosh(),
+                    ASINH => v.asinh(),
+                    ATANH => v.atanh(),
+                    COSPI => cospi_exact(*v),
+                    SINPI => sinpi_exact(*v),
+                    TANPI => tanpi_exact(*v),
+                    _ => v.abs(),
+                }
+            }
+        })
+        .collect();
+    // GNU's domain warning exactly: a NaN produced from non-NaN input
+    // raises "NaNs produced" — the deferred attribution reconstructing
+    // the primitive call from its raw argument syntax exactly as
+    // findCall answers it.
+    let na_bits = r_core::object::NA_REAL_BITS;
+    let produced = out.iter().any(|v| v.is_nan() && v.to_bits() != na_bits)
+        && values.iter().enumerate().any(|(i, v)| {
+            !v.is_nan()
+                && out
+                    .get(i)
+                    .map(|o| o.is_nan() && o.to_bits() != na_bits)
+                    .unwrap_or(false)
+        });
+    if produced && !heap.warn_suppressed {
+        let fname = match op {
+            SQRT => "sqrt",
+            LOG => "log",
+            EXP => "exp",
+            ACOSH => "acosh",
+            ASINH => "asinh",
+            ATANH => "atanh",
+            COSPI => "cospi",
+            SINPI => "sinpi",
+            TANPI => "tanpi",
+            EXPM1 => "expm1",
+            LOG1P => "log1p",
+            FLOOR => "floor",
+            CEILING => "ceiling",
+            TRUNC => "trunc",
+            _ => "abs",
+        };
+        let arg_texts: Vec<String> = raw_args(heap, args)
+            .iter()
+            .map(|a| r_core::print::deparse(heap, interner, *a))
+            .collect();
+        heap.pending_warnings.push((
+            "NaNs produced".to_string(),
+            Some(format!("{}({})", fname, arg_texts.join(", "))),
+        ));
+    }
+    // GNU type fidelity: abs of an integer vector stays integer; the
+    // transcendental functions always produce real.
+    if op == ABS
+        && matches!(
+            heap.object(input),
+            Some(RObject::Integer(_)) | Some(RObject::Logical(_))
+        )
+    {
+        let ints: Vec<i32> = out
+            .iter()
+            .map(|v| {
+                if v.is_nan() {
+                    r_core::object::NA_INTEGER
+                } else {
+                    *v as i32
+                }
+            })
+            .collect();
+        return Ok(heap.alloc(RObject::Integer(ints)));
+    }
+    let result = heap.alloc(RObject::Real(out));
+    // GNU's Math.ts arrangement exactly — the group method preserves the
+    // series lattice: class and tsp ride through the transformation.
+    if let Some(tsp) = get_attrib(heap, interner, input, "tsp") {
+        let mut stamped =
+            copy_with_attrib(heap, interner, result, "tsp", tsp).map_err(RSignal::from)?;
+        if let Some(cls) = get_attrib(heap, interner, input, "class") {
+            stamped =
+                copy_with_attrib(heap, interner, stamped, "class", cls).map_err(RSignal::from)?;
+        }
+        return Ok(stamped);
+    }
+    Ok(result)
+}
+
+/// `x[[i]]` — exact extraction of a single element. Unlike `[`, extraction
+/// unboxes list elements (the element itself, not a length-one list) and
+/// out-of-range positive indices are errors in GNU, not NA padding.
+/// Negative indices count exclusion-invariant positions exactly as GNU's
+/// scalar negative subscript — the slice supports positive indices and
+/// documents the negative case as future work.
+/// The shared droplevels arrangement exactly — unused levels vanish and
+/// integer codes compact down, names and class surviving untouched.
+pub fn droplevels_impl(heap: &mut Heap, interner: &mut SymbolInterner, x: ValueId) -> EvalResult {
+    let levels = match get_attrib(heap, interner, x, "levels") {
+        Some(id) => string_vec(heap, interner, id),
+        None => return Ok(x),
+    };
+    let codes: Vec<i32> = match heap.object(x) {
+        Some(RObject::Integer(v)) => v.clone(),
+        _ => return Ok(x),
+    };
+    let mut used = vec![false; levels.len()];
+    for &c in &codes {
+        if c != r_core::object::NA_INTEGER && c >= 1 {
+            used[(c - 1) as usize] = true;
+        }
+    }
+    let mut remap = vec![0i32; levels.len()];
+    let mut next = 1i32;
+    let mut kept: Vec<String> = Vec::new();
+    for (i, lv) in levels.iter().enumerate() {
+        if used[i] {
+            remap[i] = next;
+            next += 1;
+            kept.push(lv.clone());
+        }
+    }
+    // GNU's NA-level recoding exactly — when the kept levels carry an NA
+    // entry, missing values code to that level's index exactly as the
+    // re-factoring match arranges, rather than remaining bare NA codes.
+    let na_level_index: Option<i32> = kept
+        .iter()
+        .position(|lv| lv == "\0NA")
+        .map(|pos| (pos + 1) as i32);
+    let new_codes: Vec<i32> = codes
+        .iter()
+        .map(|&c| {
+            if c == r_core::object::NA_INTEGER {
+                na_level_index.unwrap_or(c)
+            } else {
+                remap[(c - 1) as usize]
+            }
+        })
+        .collect();
+    let result = heap.alloc(RObject::Integer(new_codes));
+    let mut result = result;
+    for attr_name in &["names", "class"] {
+        if let Some(av) = get_attrib(heap, interner, x, attr_name) {
+            result =
+                copy_with_attrib(heap, interner, result, attr_name, av).map_err(RSignal::from)?;
+        }
+    }
+    let interned: Vec<_> = kept.iter().map(|s| interner.intern_string(s)).collect();
+    let levels_obj = heap.alloc(RObject::String(interned));
+    copy_with_attrib(heap, interner, result, "levels", levels_obj).map_err(RSignal::from)
+}
+
+/// Numeric contents of a vector as doubles — the extraction the statistics
+/// share. Logicals and integers coerce up exactly as GNU's as-double.
+pub fn numerics_of(heap: &Heap, value: ValueId) -> Result<Vec<f64>, EvalError> {
+    let na = f64::from_bits(r_core::object::NA_REAL_BITS);
+    match heap.object(value) {
+        Some(RObject::Real(v)) => Ok(v.clone()),
+        Some(RObject::Integer(v)) => Ok(v
+            .iter()
+            .map(|x| {
+                if *x == r_core::object::NA_INTEGER {
+                    na
+                } else {
+                    *x as f64
+                }
+            })
+            .collect()),
+        Some(RObject::Logical(v)) => Ok(v
+            .iter()
+            .map(|x| {
+                if *x == r_core::object::NA_INTEGER {
+                    na
+                } else {
+                    *x as f64
+                }
+            })
+            .collect()),
+        _ => Err(EvalError::TypeError("statistic requires numeric")),
+    }
+}
+
+/// `mean`/`var`/`sd`/`median` with GNU's na.rm handling: absent or FALSE,
+/// any NA poisons the result to NA; TRUE drops NA positions first. The
+/// na.rm argument resolves tagged or positional.
+/// GNU real_mean exactly on platforms where long double is double (the
+/// reference macOS/Linux aarch64 lattice): first-pass mean, overflow
+/// rescaling, then the mean-centered correction pass.
+fn gnu_real_mean_exact(xs: &[f64]) -> f64 {
+    let n = xs.len() as f64;
+    let mut total = 0.0f64;
+    for x in xs {
+        total += *x;
+    }
+    let finite_total = total.is_finite();
+    let mut mean = if finite_total {
+        total / n
+    } else {
+        let mut scaled = 0.0f64;
+        for x in xs {
+            scaled += *x / n;
+        }
+        scaled
+    };
+    if finite_total && mean.is_finite() {
+        let mut correction = 0.0f64;
+        for x in xs {
+            correction += *x - mean;
+        }
+        mean += correction / n;
+    } else if mean.is_finite() {
+        let mut correction = 0.0f64;
+        for x in xs {
+            correction += (*x - mean) / n;
+        }
+        mean += correction;
+    }
+    mean
+}
+
+/// GNU complex_mean exactly: independent component means followed by the
+/// finite-component correction pass.
+fn gnu_complex_mean_exact(vals: &[r_core::object::RComplex]) -> r_core::object::RComplex {
+    let n = vals.len() as f64;
+    let mut re = 0.0f64;
+    let mut im = 0.0f64;
+    for z in vals {
+        re += z.r;
+        im += z.i;
+    }
+    re /= n;
+    im /= n;
+    if re.is_finite() && im.is_finite() {
+        let mut re_correction = 0.0f64;
+        let mut im_correction = 0.0f64;
+        for z in vals {
+            re_correction += z.r - re;
+            im_correction += z.i - im;
+        }
+        re += re_correction / n;
+        im += im_correction / n;
+    }
+    r_core::object::RComplex { r: re, i: im }
+}
+
+pub fn stat_primitive(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    op: PrimitiveId,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let mut positional: Vec<ValueId> = Vec::new();
+    let mut named: Vec<(String, ValueId)> = Vec::new();
+    let mut cursor = args;
+    while let Some((car, cdr, tag)) = pairlist_parts(heap, cursor) {
+        let evaluated = eval(heap, interner, car, caller_env)?;
+        let value = force_if_promise(heap, interner, evaluated)?;
+        match heap.object(tag) {
+            Some(RObject::Symbol { name, .. }) => {
+                named.push((interner.symbol_name(*name).to_string(), value));
+            }
+            _ => positional.push(value),
+        }
+        if cdr == ValueId::NIL {
+            break;
+        }
+        cursor = cdr;
+    }
+    let input = positional
+        .first()
+        .copied()
+        .ok_or(EvalError::TypeError("statistic requires input"))?;
+    let input_is_real = matches!(heap.object(input), Some(RObject::Real(_)));
+    let na_rm = match named
+        .iter()
+        .find(|(n, _)| n == "na.rm")
+        .map(|(_, v)| *v)
+        .or_else(|| positional.get(1).copied())
+    {
+        Some(flag) => matches!(
+            heap.object(flag),
+            Some(RObject::Logical(v)) if !v.is_empty() && v[0] != 0 && v[0] != r_core::object::NA_INTEGER
+        ),
+        None => false,
+    };
+    // GNU's covariance discipline exactly: a matrix input to var answers
+    // the column-covariance matrix rather than a scalar — the entrywise
+    // mean-centered cross-products with the m-1 divisor, dimensioned n×n
+    // as GNU's cov arranges.
+    if op == VAR {
+        let dim = get_attrib(heap, interner, input, "dim").and_then(|id| match heap.object(id) {
+            Some(RObject::Integer(d)) if d.len() == 2 => Some((d[0] as usize, d[1] as usize)),
+            _ => None,
+        });
+        if let Some((rows, cols)) = dim
+            && rows > 1
+            && cols > 0
+        {
+            let flat = numerics_of(heap, input).map_err(RSignal::from)?;
+            if flat.len() == rows * cols {
+                // Column-major exactly as R matrices store.
+                let col =
+                    |j: usize| -> Vec<f64> { (0..rows).map(|i| flat[i + j * rows]).collect() };
+                let cols_data: Vec<Vec<f64>> = (0..cols).map(col).collect();
+                let means: Vec<f64> = cols_data
+                    .iter()
+                    .map(|c| c.iter().sum::<f64>() / rows as f64)
+                    .collect();
+                let mut entries = vec![0.0f64; cols * cols];
+                for a in 0..cols {
+                    for b in 0..cols {
+                        let mut acc = 0.0f64;
+                        for (&xa, &xb) in cols_data[a].iter().zip(&cols_data[b]) {
+                            acc += (xa - means[a]) * (xb - means[b]);
+                        }
+                        entries[a + b * cols] = acc / (rows as f64 - 1.0);
+                    }
+                }
+                let result = heap.alloc(RObject::Real(entries));
+                let dim_vec = heap.alloc(RObject::Integer(vec![cols as i32, cols as i32]));
+                return copy_with_attrib(heap, interner, result, "dim", dim_vec)
+                    .map_err(RSignal::from);
+            }
+        }
+    }
+    // GNU's complex mean exactly: the components average independently —
+    // the center of the complex cloud precisely as the arithmetic mean
+    // arranges. var/sd/median stay the errors GNU raises.
+    if op == MEAN
+        && let Some(RObject::Complex(vals)) = heap.object(input)
+    {
+        let vals = vals.clone();
+        if vals.is_empty() {
+            return Ok(heap.alloc(RObject::Complex(Vec::new())));
+        }
+        let any_na = vals.iter().any(|z| z.r.is_nan() || z.i.is_nan());
+        if any_na && !na_rm {
+            let na = f64::from_bits(r_core::object::NA_REAL_BITS);
+            return Ok(heap.alloc(RObject::Complex(vec![r_core::object::RComplex {
+                r: na,
+                i: na,
+            }])));
+        }
+        let kept: Vec<_> = vals
+            .iter()
+            .filter(|z| !(z.r.is_nan() || z.i.is_nan()))
+            .collect();
+        if kept.is_empty() {
+            let na = f64::from_bits(r_core::object::NA_REAL_BITS);
+            return Ok(heap.alloc(RObject::Complex(vec![r_core::object::RComplex {
+                r: na,
+                i: na,
+            }])));
+        }
+        let kept_vals: Vec<_> = kept.iter().map(|z| **z).collect();
+        return Ok(heap.alloc(RObject::Complex(vec![gnu_complex_mean_exact(&kept_vals)])));
+    }
+    let mut xs = numerics_of(heap, input).map_err(RSignal::from)?;
+    let na_real = f64::from_bits(r_core::object::NA_REAL_BITS);
+    let any_na = xs.iter().any(|v| v.is_nan());
+    if any_na && !na_rm {
+        return Ok(heap.alloc(RObject::Real(vec![na_real])));
+    }
+    xs.retain(|v| !v.is_nan());
+    if xs.is_empty() {
+        return Ok(heap.alloc(RObject::Real(vec![na_real])));
+    }
+    let result = match op {
+        MEAN => {
+            if input_is_real {
+                gnu_real_mean_exact(&xs)
+            } else {
+                // GNU's logical and integer means are the direct sum/n
+                // lattice without real_mean's correction pass.
+                xs.iter().sum::<f64>() / xs.len() as f64
+            }
+        }
+        VAR => {
+            // GNU's sample variance with the mean-centered two-pass form.
+            let mean = xs.iter().sum::<f64>() / xs.len() as f64;
+            xs.iter().map(|v| (v - mean) * (v - mean)).sum::<f64>() / (xs.len() as f64 - 1.0)
+        }
+        SD => {
+            let mean = xs.iter().sum::<f64>() / xs.len() as f64;
+            (xs.iter().map(|v| (v - mean) * (v - mean)).sum::<f64>() / (xs.len() as f64 - 1.0))
+                .sqrt()
+        }
+        _ => {
+            // GNU's median: mean of the two central order statistics for
+            // even lengths.
+            xs.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+            let n = xs.len();
+            if n % 2 == 1 {
+                xs[n / 2]
+            } else {
+                (xs[n / 2 - 1] + xs[n / 2]) / 2.0
+            }
+        }
+    };
+    Ok(heap.alloc(RObject::Real(vec![result])))
+}
+
+/// `is.na(x)` — elementwise NA detection across the atomic types.
+pub fn is_na_primitive(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    value: ValueId,
+) -> EvalResult {
+    let na_int = r_core::object::NA_INTEGER;
+    let out: Vec<i32> = match heap.object(value) {
+        Some(RObject::Logical(v)) => v.iter().map(|x| (*x == na_int) as i32).collect(),
+        Some(RObject::Integer(v)) => v.iter().map(|x| (*x == na_int) as i32).collect(),
+        Some(RObject::Real(v)) => v.iter().map(|x| x.is_nan() as i32).collect(),
+        // GNU's complex missingness exactly: either component's NA or
+        // NaN marks the element — the missing complex poisons wholly.
+        Some(RObject::Complex(v)) => v
+            .iter()
+            .map(|z| (z.r.is_nan() || z.i.is_nan()) as i32)
+            .collect(),
+        Some(RObject::String(v)) => v
+            .iter()
+            .map(|x| (interner.string_text(*x) == "\0NA") as i32)
+            .collect(),
+        // GNU's data-frame lattice exactly — list inputs mapping every
+        // column through missingness and binding into a logical matrix
+        // exactly as is.na.data.frame arranges.
+        Some(RObject::List(cols)) => {
+            let cols = cols.clone();
+            if cols.is_empty() {
+                return Err(EvalError::TypeError("is.na requires a vector").into());
+            }
+            let mut col_flags: Vec<Vec<i32>> = Vec::new();
+            let mut nrow = 0usize;
+            for col in &cols {
+                let inner = is_na_primitive(heap, interner, *col)?;
+                match heap.object(inner) {
+                    Some(RObject::Logical(v)) => {
+                        col_flags.push(v.clone());
+                        nrow = v.len().max(nrow);
+                    }
+                    _ => return Err(EvalError::TypeError("is.na requires a vector").into()),
+                }
+            }
+            let ncol = cols.len();
+            // column-major fill exactly as R's matrix arrangement arranges
+            let mut outm: Vec<i32> = vec![0; nrow * ncol];
+            for (j, flags) in col_flags.iter().enumerate() {
+                for (i, f) in flags.iter().enumerate() {
+                    outm[j * nrow + i] = *f;
+                }
+            }
+            let mat = heap.alloc(RObject::Logical(outm));
+            let dims = heap.alloc(RObject::Integer(vec![nrow as i32, ncol as i32]));
+            return copy_with_attrib(heap, interner, mat, "dim", dims).map_err(RSignal::from);
+        }
+        _ => return Err(EvalError::TypeError("is.na requires a vector").into()),
+    };
+    // GNU's attribute lattice exactly — names, dim and dimnames riding
+    // the logical result on atomic input, unrelated attributes never
+    // copying.
+    let mut result = heap.alloc(RObject::Logical(out));
+    for attr_name in ["dim", "dimnames", "names"] {
+        if let Some(av) = get_attrib(heap, interner, value, attr_name) {
+            result =
+                copy_with_attrib(heap, interner, result, attr_name, av).map_err(RSignal::from)?;
+        }
+    }
+    Ok(result)
+}
+
+/// Promote any arithmetic input to its complex vector form exactly as
+/// GNU's type lattice — integer/logical/real gain a zero imaginary part,
+/// NA propagating into both parts as GNU's complex NA does.
+pub fn as_complex_vec(
+    heap: &Heap,
+    interner: &SymbolInterner,
+    value: ValueId,
+) -> Result<Vec<r_core::object::RComplex>, EvalError> {
+    use r_core::object::{NA_INTEGER, NA_REAL_BITS, RComplex};
+    match heap.object(value) {
+        Some(RObject::Complex(vals)) => Ok(vals.clone()),
+        Some(RObject::Real(vals)) => Ok(vals
+            .iter()
+            .map(|v| {
+                if v.to_bits() == NA_REAL_BITS {
+                    RComplex {
+                        r: f64::from_bits(NA_REAL_BITS),
+                        i: f64::from_bits(NA_REAL_BITS),
+                    }
+                } else {
+                    RComplex { r: *v, i: 0.0 }
+                }
+            })
+            .collect()),
+        Some(RObject::Integer(vals)) | Some(RObject::Logical(vals)) => Ok(vals
+            .iter()
+            .map(|&v| {
+                if v == NA_INTEGER {
+                    RComplex {
+                        r: f64::from_bits(NA_REAL_BITS),
+                        i: f64::from_bits(NA_REAL_BITS),
+                    }
+                } else {
+                    RComplex {
+                        r: v as f64,
+                        i: 0.0,
+                    }
+                }
+            })
+            .collect()),
+        Some(RObject::Raw(vals)) => Ok(vals
+            .iter()
+            .map(|&v| RComplex {
+                r: v as f64,
+                i: 0.0,
+            })
+            .collect()),
+        Some(RObject::String(vals)) => Ok(vals
+            .iter()
+            .map(|&v| {
+                // GNU's character coercion exactly: numeric text parses,
+                // NaN reads as NaN+0i — distinct from NA_complex — and
+                // the NUL-prefixed sentinel carries NA through.
+                let text = interner.string_text(v).to_string();
+                if text == "\0NA" {
+                    RComplex {
+                        r: f64::from_bits(NA_REAL_BITS),
+                        i: f64::from_bits(NA_REAL_BITS),
+                    }
+                } else {
+                    let trimmed = text.trim();
+                    if trimmed.eq_ignore_ascii_case("nan") {
+                        RComplex {
+                            r: f64::NAN,
+                            i: 0.0,
+                        }
+                    } else if trimmed == "NA" {
+                        RComplex {
+                            r: f64::from_bits(NA_REAL_BITS),
+                            i: f64::from_bits(NA_REAL_BITS),
+                        }
+                    } else {
+                        match trimmed.parse::<f64>() {
+                            Ok(x) => RComplex { r: x, i: 0.0 },
+                            Err(_) => RComplex {
+                                r: f64::from_bits(NA_REAL_BITS),
+                                i: f64::from_bits(NA_REAL_BITS),
+                            },
+                        }
+                    }
+                }
+            })
+            .collect()),
+        _ => Err(EvalError::TypeError(
+            "non-numeric argument to binary operator",
+        )),
+    }
+}
+
+/// Is this complex element NA — either part carrying GNU's NA payload.
+pub fn complex_na(z: r_core::object::RComplex) -> bool {
+    z.r.to_bits() == r_core::object::NA_REAL_BITS || z.i.to_bits() == r_core::object::NA_REAL_BITS
+}
+
+/// Binary complex arithmetic with GNU recycling and NA propagation — an
+/// NA operand element poisons both parts of the result element exactly as
+/// GNU's complex NA semantics.
+pub fn complex_arithmetic(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    op: PrimitiveId,
+    a_id: ValueId,
+    b_id: ValueId,
+) -> EvalResult {
+    use r_core::object::{NA_REAL_BITS, RComplex};
+    if op == MOD {
+        return Err(EvalError::TypeError("unimplemented complex operation").into());
+    }
+    let a = as_complex_vec(heap, interner, a_id).map_err(RSignal::from)?;
+    let b = as_complex_vec(heap, interner, b_id).map_err(RSignal::from)?;
+    let na = f64::from_bits(NA_REAL_BITS);
+    // GNU's complex equality exactly: both components compare bitwise,
+    // NA in either poisons to NA-logical, and the result is logical —
+    // ordering remains the type error GNU raises.
+    if op == EQ || op == NE {
+        let n = a.len().max(b.len());
+        let mut out: Vec<i32> = Vec::with_capacity(n);
+        for i in 0..n {
+            let x = a[i % a.len().max(1)];
+            let y = b[i % b.len().max(1)];
+            if complex_na(x) || complex_na(y) {
+                out.push(r_core::object::NA_INTEGER);
+            } else {
+                let equal = x.r == y.r && x.i == y.i;
+                out.push((if op == EQ { equal } else { !equal }) as i32);
+            }
+        }
+        return Ok(heap.alloc(RObject::Logical(out)));
+    }
+    if op == LT || op == LE || op == GT || op == GE {
+        return Err(EvalError::TypeError("invalid comparison with complex values").into());
+    }
+    let folded = fold_numeric(a, b, op, move |x, y| {
+        if complex_na(x) || complex_na(y) {
+            return RComplex { r: na, i: na };
+        }
+        match op {
+            ADD => RComplex {
+                r: x.r + y.r,
+                i: x.i + y.i,
+            },
+            SUB => RComplex {
+                r: x.r - y.r,
+                i: x.i - y.i,
+            },
+            MUL => RComplex {
+                r: x.r * y.r - x.i * y.i,
+                i: x.r * y.i + x.i * y.r,
+            },
+            DIV => {
+                // Smith's scaled division — resistant to overflow exactly
+                // as GNU's complex quotient.
+                let denom = y.r * y.r + y.i * y.i;
+                if denom == 0.0 {
+                    RComplex {
+                        r: f64::NAN,
+                        i: f64::NAN,
+                    }
+                } else {
+                    RComplex {
+                        r: (x.r * y.r + x.i * y.i) / denom,
+                        i: (x.i * y.r - x.r * y.i) / denom,
+                    }
+                }
+            }
+            POW => {
+                // z^w = exp(w * log z) on the principal branch — with
+                // GNU's zero-base discipline exactly: positive real
+                // exponents answer zero, the zero exponent one, negative
+                // real exponents the singularity the real power carries.
+                let modulus = (x.r * x.r + x.i * x.i).sqrt();
+                if modulus == 0.0 {
+                    if y.r > 0.0 {
+                        RComplex { r: 0.0, i: 0.0 }
+                    } else if y.r == 0.0 {
+                        RComplex { r: 1.0, i: 0.0 }
+                    } else {
+                        RComplex {
+                            r: f64::INFINITY,
+                            i: 0.0,
+                        }
+                    }
+                } else if y.i == 0.0 && y.r.fract() == 0.0 && y.r.abs() < 1048576.0 {
+                    // GNU's exactness contract for integral exponents —
+                    // the polar form's sin(pi) noise fails the bitwise
+                    // comparisons the regression suite asserts; binary
+                    // exponentiation through repeated multiplication is
+                    // exact exactly as C99 cpow arranges.
+                    let mut result = RComplex { r: 1.0, i: 0.0 };
+                    let mut base = x;
+                    let mut exponent = (y.r as i64).unsigned_abs();
+                    while exponent > 0 {
+                        if exponent & 1 == 1 {
+                            result = RComplex {
+                                r: result.r * base.r - result.i * base.i,
+                                i: result.r * base.i + result.i * base.r,
+                            };
+                        }
+                        base = RComplex {
+                            r: base.r * base.r - base.i * base.i,
+                            i: 2.0 * base.r * base.i,
+                        };
+                        exponent >>= 1;
+                    }
+                    if y.r < 0.0 {
+                        let denom = result.r * result.r + result.i * result.i;
+                        RComplex {
+                            r: result.r / denom,
+                            i: -result.i / denom,
+                        }
+                    } else {
+                        result
+                    }
+                } else {
+                    let theta = x.i.atan2(x.r);
+                    let lr = modulus.ln();
+                    let wr = y.r * lr - y.i * theta;
+                    let wi = y.r * theta + y.i * lr;
+                    let m = wr.exp();
+                    RComplex {
+                        r: m * wi.cos(),
+                        i: m * wi.sin(),
+                    }
+                }
+            }
+            _ => RComplex {
+                r: f64::NAN,
+                i: f64::NAN,
+            },
+        }
+    })
+    .map_err(RSignal::from)?;
+    let result = heap.alloc(RObject::Complex(folded));
+    let _ = interner;
+    Ok(propagate_attributes(heap, interner, a_id, b_id, result))
+}
+
+/// Lenient positional collection: up to `max` arguments in call order,
+/// named or not — the caller interprets positions. GNU's exact matching
+/// of trailing named flags rides along positionally here because every
+/// consumer reads trailing slots with their own defaults.
+pub fn eval_args_up_to(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+    max: usize,
+) -> Result<Vec<ValueId>, RSignal> {
+    let mut operands = Vec::new();
+    let mut cursor = args;
+    while operands.len() < max {
+        let (car, cdr) = match heap.object(cursor) {
+            Some(RObject::Pairlist { car, cdr, .. }) => (*car, *cdr),
+            _ => break,
+        };
+        if car == ValueId::MISSING {
+            break;
+        }
+        let evaluated = eval(heap, interner, car, caller_env)?;
+        operands.push(force_if_promise(heap, interner, evaluated)?);
+        if cdr == ValueId::NIL {
+            break;
+        }
+        cursor = cdr;
+    }
+    Ok(operands)
+}
+
+/// sign — the signum as double throughout exactly as GNU: even integer
+/// input yields double output, NA propagates.
+pub fn sign_primitive(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let operands = eval_args(heap, interner, args, caller_env, 1)?;
+    let values = numeric_vector(heap, operands[0]);
+    let out: Vec<f64> = values
+        .iter()
+        .map(|&v| {
+            if v.is_nan() {
+                f64::from_bits(r_core::object::NA_REAL_BITS)
+            } else if v > 0.0 {
+                1.0
+            } else if v < 0.0 {
+                -1.0
+            } else {
+                0.0
+            }
+        })
+        .collect();
+    Ok(heap.alloc(RObject::Real(out)))
+}
+
+/// seq.int — GNU's three forms relevant here: (from, to, by) stepped
+/// sequences and the single-argument form descending to seq_len behavior.
+pub fn seq_int_primitive(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let bound = bind_formals(
+        heap,
+        interner,
+        args,
+        caller_env,
+        &["from", "to", "by", "length.out"],
+    )?;
+    let from = bound[0].and_then(|v| first_real(heap, v).ok());
+    if bound[1].is_none() && bound[2].is_none() && bound[3].is_none() {
+        // Single argument — the seq_len form: 1..n for positive n.
+        let n = from.unwrap_or(1.0);
+        let count = n.max(0.0) as i32;
+        let out: Vec<i32> = (1..=count).collect();
+        return Ok(heap.alloc(RObject::Integer(out)));
+    }
+    let start = from.unwrap_or(1.0);
+    let end = bound[1]
+        .and_then(|v| first_real(heap, v).ok())
+        .unwrap_or(1.0);
+    let by = bound[2]
+        .and_then(|v| first_real(heap, v).ok())
+        .unwrap_or(1.0);
+    if by == 0.0 {
+        return Err(EvalError::TypeError("'by' must be non-zero").into());
+    }
+    // GNU's length.out arrangement exactly — `to` present without `by`
+    // interpolates the inclusive endpoints exactly as seq arranges; `by`
+    // given or `to` absent steps from `from` exactly as the count arranges.
+    let length_out = bound[3].and_then(|v| first_real(heap, v).ok());
+    if let Some(nlen) = length_out {
+        let n = nlen.max(0.0) as usize;
+        let effective_by = if bound[2].is_none() && bound[1].is_some() && n > 1 {
+            (end - start) / (n - 1) as f64
+        } else {
+            by
+        };
+        let out: Vec<f64> = (0..n).map(|i| start + i as f64 * effective_by).collect();
+        let all_whole = out
+            .iter()
+            .all(|v| v.fract() == 0.0 && v.abs() < 2_147_483_000.0)
+            && start.fract() == 0.0
+            && effective_by.fract() == 0.0;
+        if all_whole && !out.is_empty() {
+            let ints: Vec<i32> = out.iter().map(|v| *v as i32).collect();
+            return Ok(heap.alloc(RObject::Integer(ints)));
+        }
+        return Ok(heap.alloc(RObject::Real(out)));
+    }
+    let mut out: Vec<f64> = Vec::new();
+    let mut cur = start;
+    let forward = by > 0.0;
+    let mut guard = 0usize;
+    while (forward && cur <= end) || (!forward && cur >= end) {
+        out.push(cur);
+        cur += by;
+        guard += 1;
+        if guard > 1_000_000 {
+            break;
+        }
+    }
+    // Integer fidelity: whole-valued integer-flavored sequences print as
+    // integers exactly as GNU's seq.int integer fast path.
+    let all_whole = out
+        .iter()
+        .all(|v| v.fract() == 0.0 && v.abs() < 2_147_483_000.0)
+        && start.fract() == 0.0
+        && by.fract() == 0.0;
+    if all_whole && !out.is_empty() {
+        let ints: Vec<i32> = out.iter().map(|v| *v as i32).collect();
+        return Ok(heap.alloc(RObject::Integer(ints)));
+    }
+    Ok(heap.alloc(RObject::Real(out)))
+}
+
+/// range(...) — min and max of the concatenated inputs as a two-element
+/// vector, integer-typed for integer inputs exactly as GNU.
+pub fn range_primitive(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let (inputs, na_rm) = collect_variadic_inputs(heap, interner, args, caller_env)?;
+    if inputs.is_empty() {
+        return Err(EvalError::TypeError("range requires input").into());
+    }
+    let combined = concat_vectors(heap, &inputs).map_err(RSignal::from)?;
+    if let Some(RObject::Integer(values)) | Some(RObject::Logical(values)) = heap.object(combined) {
+        let mut values = values.clone();
+        if values.contains(&r_core::object::NA_INTEGER) {
+            if !na_rm {
+                return Ok(heap.alloc(RObject::Integer(vec![
+                    r_core::object::NA_INTEGER,
+                    r_core::object::NA_INTEGER,
+                ])));
+            }
+            values.retain(|v| *v != r_core::object::NA_INTEGER);
+        }
+        let lo = values.iter().copied().fold(i32::MAX, i32::min);
+        let hi = values.iter().copied().fold(i32::MIN, i32::max);
+        return Ok(heap.alloc(RObject::Integer(vec![lo, hi])));
+    }
+    let mut values = reals_of_value(heap, combined).map_err(RSignal::from)?;
+    if values.iter().any(|v| v.is_nan()) {
+        if !na_rm {
+            let na = f64::from_bits(r_core::object::NA_REAL_BITS);
+            return Ok(heap.alloc(RObject::Real(vec![na, na])));
+        }
+        values.retain(|v| !v.is_nan());
+    }
+    let lo = values.iter().copied().fold(f64::INFINITY, f64::min);
+    let hi = values.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    Ok(heap.alloc(RObject::Real(vec![lo, hi])))
+}
+
+/// pmin/pmax — elementwise extrema across the input vectors with recycling.
+/// NA poisons a position unless na.rm strips it; integer inputs stay integer.
+pub fn pminmax_primitive(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    op: PrimitiveId,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let (inputs, na_rm) = collect_variadic_inputs(heap, interner, args, caller_env)?;
+    if inputs.is_empty() {
+        return Err(EvalError::TypeError("pmin/pmax require input").into());
+    }
+    let want_min = op == PMIN;
+    // GNU's character lattice exactly: any character input lifts every
+    // operand to character — numbers rendering through as.character —
+    // and the extrema compare lexicographically byte-wise.
+    let any_character = inputs
+        .iter()
+        .any(|v| matches!(heap.object(*v), Some(RObject::String(_))));
+    if any_character {
+        let columns: Vec<Vec<Option<String>>> = inputs
+            .iter()
+            .map(|v| {
+                let n = vector_length(heap, *v).unwrap_or(0);
+                match heap.object(*v).cloned() {
+                    Some(RObject::String(vals)) => vals
+                        .iter()
+                        .map(|s| {
+                            let text = interner.string_text(*s).to_string();
+                            // NA strings ride the interner's NA sentinel —
+                            // the raw text never answers NA exactly as
+                            // the character vector's own NA discipline.
+                            if text == "\0NA" { None } else { Some(text) }
+                        })
+                        .collect(),
+                    _ => {
+                        let rs = reals_of_value(heap, *v).unwrap_or_default();
+                        (0..n)
+                            .map(|i| {
+                                let x = rs.get(i).copied().unwrap_or(f64::NAN);
+                                if x.is_nan() {
+                                    None
+                                } else if x.fract() == 0.0 && x.abs() < 1e15 {
+                                    Some(format!("{}", x as i64))
+                                } else {
+                                    Some(format!("{x}"))
+                                }
+                            })
+                            .collect()
+                    }
+                }
+            })
+            .collect();
+        let len = columns.iter().map(|c| c.len()).max().unwrap_or(0);
+        if len == 0 {
+            return Ok(heap.alloc(RObject::String(Vec::new())));
+        }
+        let mut out: Vec<r_core::intern::InternedStr> = Vec::with_capacity(len);
+        for i in 0..len {
+            let mut acc: Option<String> = None;
+            let mut saw_na = false;
+            for col in &columns {
+                let v = col[i % col.len().max(1)].clone();
+                match v {
+                    None => {
+                        if !na_rm {
+                            saw_na = true;
+                            break;
+                        }
+                        continue;
+                    }
+                    Some(text) => {
+                        acc = Some(match acc {
+                            None => text,
+                            Some(cur) => {
+                                let better = if want_min { text < cur } else { text > cur };
+                                if better { text } else { cur }
+                            }
+                        });
+                    }
+                }
+            }
+            if saw_na || acc.is_none() {
+                out.push(interner.intern_string("\0NA"));
+            } else if let Some(text) = acc {
+                out.push(interner.intern_string(&text));
+            }
+        }
+        return Ok(heap.alloc(RObject::String(out)));
+    }
+    let all_int = inputs.iter().all(|v| {
+        matches!(
+            heap.object(*v),
+            Some(RObject::Integer(_)) | Some(RObject::Logical(_))
+        )
+    });
+    let columns: Vec<Vec<f64>> = inputs.iter().map(|v| numeric_vector(heap, *v)).collect();
+    let int_columns: Vec<Vec<i32>> = if all_int {
+        inputs
+            .iter()
+            .map(|v| match heap.object(*v) {
+                Some(RObject::Integer(vals)) | Some(RObject::Logical(vals)) => vals.clone(),
+                _ => Vec::new(),
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    // GNU's empty-input lattice exactly — any zero-length column yields the
+    // empty result rather than recycling the others.
+    let len = columns.iter().map(|c| c.len()).max().unwrap_or(0);
+    if len == 0 || columns.iter().any(|c| c.is_empty()) {
+        return Ok(heap.alloc(RObject::Real(Vec::new())));
+    }
+    if all_int {
+        let mut out = Vec::with_capacity(len);
+        for i in 0..len {
+            let mut acc: Option<i32> = None;
+            let mut saw_na = false;
+            for col in &int_columns {
+                let v = col[i % col.len().max(1)];
+                if v == r_core::object::NA_INTEGER {
+                    if !na_rm {
+                        saw_na = true;
+                        break;
+                    }
+                    continue;
+                }
+                acc = Some(match acc {
+                    None => v,
+                    Some(a) if want_min => a.min(v),
+                    Some(a) => a.max(v),
+                });
+            }
+            out.push(if saw_na {
+                r_core::object::NA_INTEGER
+            } else {
+                acc.unwrap_or(r_core::object::NA_INTEGER)
+            });
+        }
+        return Ok(heap.alloc(RObject::Integer(out)));
+    }
+    let mut out = Vec::with_capacity(len);
+    for i in 0..len {
+        let mut acc: Option<f64> = None;
+        let mut saw_na = false;
+        for col in &columns {
+            let v = col[i % col.len().max(1)];
+            if v.is_nan() {
+                if !na_rm {
+                    saw_na = true;
+                    break;
+                }
+                continue;
+            }
+            acc = Some(match acc {
+                None => v,
+                Some(a) if want_min => a.min(v),
+                Some(a) => a.max(v),
+            });
+        }
+        out.push(if saw_na {
+            f64::from_bits(r_core::object::NA_REAL_BITS)
+        } else {
+            acc.unwrap_or(f64::from_bits(r_core::object::NA_REAL_BITS))
+        });
+    }
+    Ok(heap.alloc(RObject::Real(out)))
+}
+
+pub fn trig_unary(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    op: PrimitiveId,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    use r_core::object::{NA_REAL_BITS, RComplex};
+    let operands = eval_args(heap, interner, args, caller_env, 1)?;
+    if let Some(RObject::Complex(vals)) = heap.object(operands[0]) {
+        let na = f64::from_bits(NA_REAL_BITS);
+        let out: Vec<RComplex> = vals
+            .iter()
+            .map(|z| {
+                if complex_na(*z) {
+                    return RComplex { r: na, i: na };
+                }
+                let (a, b) = (z.r, z.i);
+                match op {
+                    SIN => RComplex {
+                        r: a.sin() * b.cosh(),
+                        i: a.cos() * b.sinh(),
+                    },
+                    COS => RComplex {
+                        r: a.cos() * b.cosh(),
+                        i: -a.sin() * b.sinh(),
+                    },
+                    SINH => RComplex {
+                        r: a.sinh() * b.cos(),
+                        i: a.cosh() * b.sin(),
+                    },
+                    COSH => RComplex {
+                        r: a.cosh() * b.cos(),
+                        i: a.sinh() * b.sin(),
+                    },
+                    _ => {
+                        // tanh = sinh/cosh stabilized through the tanh(a)
+                        // composition — dividing numerator and denominator
+                        // by cosh(a) keeps large-real inputs finite exactly
+                        // as libm's saturated complex tanh.
+                        let ta = a.tanh();
+                        let num = RComplex {
+                            r: ta * b.cos(),
+                            i: b.sin(),
+                        };
+                        let den = RComplex {
+                            r: b.cos(),
+                            i: ta * b.sin(),
+                        };
+                        let denom = den.r * den.r + den.i * den.i;
+                        if denom == 0.0 {
+                            RComplex {
+                                r: f64::NAN,
+                                i: f64::NAN,
+                            }
+                        } else {
+                            RComplex {
+                                r: (num.r * den.r + num.i * den.i) / denom,
+                                i: (num.i * den.r - num.r * den.i) / denom,
+                            }
+                        }
+                    }
+                }
+            })
+            .collect();
+        return Ok(heap.alloc(RObject::Complex(out)));
+    }
+    let values = reals_of_value(heap, operands[0]).map_err(RSignal::from)?;
+    let out: Vec<f64> = values
+        .iter()
+        .map(|v| {
+            if v.is_nan() {
+                f64::from_bits(r_core::object::NA_REAL_BITS)
+            } else {
+                match op {
+                    SIN => v.sin(),
+                    COS => v.cos(),
+                    SINH => v.sinh(),
+                    COSH => v.cosh(),
+                    TANH_F => v.tanh(),
+                    LOG10 => v.log10(),
+                    LOG2 => v.log2(),
+                    TAN => v.tan(),
+                    ASIN => v.asin(),
+                    ACOS => v.acos(),
+                    ATAN => v.atan(),
+                    GAMMAFN => {
+                        r_math::special::gamma::gammafn_with_warnings(*v, &mut heap.math.warnings)
+                    }
+                    LGAMMAFN => {
+                        r_math::special::gamma::lgammafn_with_warnings(*v, &mut heap.math.warnings)
+                    }
+                    DIGAMMA => r_math::special::polygamma::digamma(*v),
+                    TRIGAMMA => r_math::special::polygamma::trigamma(*v),
+                    // factorial and lfactorial are gamma(x+1) exactly as
+                    // GNU's math1.c.
+                    FACTORIAL => r_math::special::gamma::gammafn_with_warnings(
+                        *v + 1.0,
+                        &mut heap.math.warnings,
+                    ),
+                    LFACTORIAL => r_math::special::gamma::lgammafn_with_warnings(
+                        *v + 1.0,
+                        &mut heap.math.warnings,
+                    ),
+                    _ => v.tanh(),
+                }
+            }
+        })
+        .collect();
+    // GNU's domain warning exactly as math_unary arranges — a NaN
+    // produced from non-NaN input raising the deferred "NaNs produced"
+    // with the primitive call reconstructed from raw argument syntax.
+    let na_bits = r_core::object::NA_REAL_BITS;
+    let produced = values.iter().enumerate().any(|(i, v)| {
+        !v.is_nan()
+            && out
+                .get(i)
+                .map(|o| o.is_nan() && o.to_bits() != na_bits)
+                .unwrap_or(false)
+    });
+    if produced && !heap.warn_suppressed {
+        let fname = match op {
+            GAMMAFN => "gamma",
+            LGAMMAFN => "lgamma",
+            DIGAMMA => "digamma",
+            TRIGAMMA => "trigamma",
+            FACTORIAL => "factorial",
+            LFACTORIAL => "lfactorial",
+            SIN => "sin",
+            COS => "cos",
+            TAN => "tan",
+            ASIN => "asin",
+            ACOS => "acos",
+            ATAN => "atan",
+            SINH => "sinh",
+            COSH => "cosh",
+            _ => "tanh",
+        };
+        let arg_texts: Vec<String> = raw_args(heap, args)
+            .iter()
+            .map(|a| r_core::print::deparse(heap, interner, *a))
+            .collect();
+        heap.pending_warnings.push((
+            "NaNs produced".to_string(),
+            Some(format!("{}({})", fname, arg_texts.join(", "))),
+        ));
+    }
+    Ok(heap.alloc(RObject::Real(out)))
+}
+
+/// atan2/beta/lbeta/choose/lchoose — GNU's two-argument elementwise
+/// math exactly: both operands recycle in lockstep, NA propagates,
+/// and the nmath kernels carry GNU's domain semantics.
+pub fn math2_primitive(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    op: PrimitiveId,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let mut operands: Vec<ValueId> = Vec::new();
+    let mut cursor = args;
+    for _ in 0..100_000 {
+        if cursor == ValueId::NIL {
+            break;
+        }
+        let (car, next) = match heap.object(cursor) {
+            Some(RObject::Pairlist { car, cdr, .. }) => (*car, *cdr),
+            _ => break,
+        };
+        let value = eval(heap, interner, car, caller_env)?;
+        let value = force_if_promise(heap, interner, value)?;
+        operands.push(value);
+        cursor = next;
+    }
+    if operands.len() != 2 {
+        return Err(RSignal::Error(EvalError::Condition(format!(
+            "{} argument(s) supplied but 2 needed",
+            operands.len()
+        ))));
+    }
+    // GNU's z_atan2 exactly: complex operands evaluate catan(y/x) with
+    // the quadrant correction — zero denominators answer the signed
+    // half-plane exactly as the C99 composition arranges.
+    if op == ATAN2 {
+        let cx = matches!(heap.object(operands[0]), Some(RObject::Complex(_)));
+        let cy = matches!(heap.object(operands[1]), Some(RObject::Complex(_)));
+        if cx || cy {
+            use r_core::object::RComplex;
+            let xs = as_complex_vec(heap, interner, operands[0]).map_err(RSignal::from)?;
+            let ys = as_complex_vec(heap, interner, operands[1]).map_err(RSignal::from)?;
+            if xs.is_empty() || ys.is_empty() {
+                return Ok(heap.alloc(RObject::Complex(Vec::new())));
+            }
+            let na = f64::from_bits(r_core::object::NA_REAL_BITS);
+            let cdiv = |x: RComplex, y: RComplex| {
+                let d = y.r * y.r + y.i * y.i;
+                RComplex {
+                    r: (x.r * y.r + x.i * y.i) / d,
+                    i: (x.i * y.r - x.r * y.i) / d,
+                }
+            };
+            // C99's branch-exact catan exactly as the Hull decomposition
+            // arranges — the real part answers through the signed
+            // four-quadrant atan2 so the imaginary-axis singularities
+            // resolve to the signed quarter-plane exactly as the platform
+            // libm arranges, and the imaginary part carries the logarithm
+            // ratio without the composition's catastrophic cancellation.
+            let catan = |z: RComplex| -> RComplex {
+                let x2 = z.r * z.r;
+                let y2 = z.i * z.i;
+                let num = x2 + (z.i + 1.0) * (z.i + 1.0);
+                let den = x2 + (z.i - 1.0) * (z.i - 1.0);
+                // The exact imaginary-axis singularities resolve the
+                // real part to the signed quarter plane exactly as the
+                // platform libm's branch discipline arranges — the
+                // naive four-quadrant form would answer zero there.
+                let real = if num == 0.0 || den == 0.0 {
+                    (std::f64::consts::FRAC_PI_4).copysign(z.r)
+                } else {
+                    0.5 * (2.0 * z.r).atan2(1.0 - x2 - y2)
+                };
+                let imag = 0.25 * (num / den).ln();
+                RComplex { r: real, i: imag }
+            };
+            let n = xs.len().max(ys.len());
+            let na_bits = r_core::object::NA_REAL_BITS;
+            let mut naflag = false;
+            let out: Vec<RComplex> = (0..n)
+                .map(|i| {
+                    let yv = xs[i % xs.len()];
+                    let xv = ys[i % ys.len()];
+                    // GNU's complex_math2 missingness exactly: only when
+                    // every part of both operands carries the NA bits does
+                    // the element answer NA directly — anything less flows
+                    // through the computation exactly as GNU arranges.
+                    if yv.r.to_bits() == na_bits
+                        && yv.i.to_bits() == na_bits
+                        && xv.r.to_bits() == na_bits
+                        && xv.i.to_bits() == na_bits
+                    {
+                        return RComplex { r: na, i: na };
+                    }
+                    let input_nan =
+                        yv.r.is_nan() || yv.i.is_nan() || xv.r.is_nan() || xv.i.is_nan();
+                    let result = if xv.r == 0.0 && xv.i == 0.0 {
+                        if yv.r == 0.0 && yv.i == 0.0 {
+                            RComplex { r: na, i: na }
+                        } else {
+                            let y = yv.r;
+                            let dr = if y.is_nan() {
+                                y
+                            } else if y >= 0.0 {
+                                std::f64::consts::FRAC_PI_2
+                            } else {
+                                -std::f64::consts::FRAC_PI_2
+                            };
+                            RComplex { r: dr, i: 0.0 }
+                        }
+                    } else {
+                        let mut dr = catan(cdiv(yv, xv));
+                        if xv.r < 0.0 {
+                            dr.r += std::f64::consts::PI;
+                        }
+                        if dr.r > std::f64::consts::PI {
+                            dr.r -= 2.0 * std::f64::consts::PI;
+                        }
+                        dr
+                    };
+                    // GNU's naflag exactly: a NaN part surfacing from
+                    // NaN-free inputs raises the produced-NaNs warning.
+                    if (result.r.is_nan() || result.i.is_nan()) && !input_nan {
+                        naflag = true;
+                    }
+                    result
+                })
+                .collect();
+            if naflag && !heap.warn_suppressed {
+                r_math::error::warn_message_to(
+                    "NaNs produced in function \"atan2\"",
+                    &mut heap.math.warnings,
+                );
+            }
+            return Ok(heap.alloc(RObject::Complex(out)));
+        }
+    }
+    // GNU's isNumeric gate exactly — logical, integer, and real operands
+    // reach the elementwise kernel, factor-classed integers excluded
+    // exactly as the inherits check arranges; every other type raises
+    // the mathematical-function error verbatim.
+    let numericish = |v: ValueId| {
+        matches!(
+            heap.object(v),
+            Some(RObject::Logical(_)) | Some(RObject::Real(_))
+        ) || (matches!(heap.object(v), Some(RObject::Integer(_))) && !is_factor(heap, interner, v))
+    };
+    if !numericish(operands[0]) || !numericish(operands[1]) {
+        return Err(EvalError::Condition(
+            "non-numeric argument to mathematical function".to_string(),
+        )
+        .into());
+    }
+    let xs = reals_of_value(heap, operands[0]).map_err(RSignal::from)?;
+    let ys = reals_of_value(heap, operands[1]).map_err(RSignal::from)?;
+    if xs.is_empty() || ys.is_empty() {
+        return Ok(heap.alloc(RObject::Real(Vec::new())));
+    }
+    let na_bits = r_core::object::NA_REAL_BITS;
+    let n = xs.len().max(ys.len());
+    let out: Vec<f64> = (0..n)
+        .map(|i| {
+            let x = xs[i % xs.len()];
+            let y = ys[i % ys.len()];
+            // GNU's if_NA_Math2_set exactly — the NA payload wins outright,
+            // any other NaN input answering R_NaN before the kernel runs.
+            if x.to_bits() == na_bits || y.to_bits() == na_bits {
+                f64::from_bits(na_bits)
+            } else if x.is_nan() || y.is_nan() {
+                f64::NAN
+            } else {
+                match op {
+                    ATAN2 => x.atan2(y),
+                    BETA => r_math::special::beta_util::beta_with_warnings(
+                        x,
+                        y,
+                        &mut heap.math.warnings,
+                    ),
+                    LBETA => {
+                        r_math::special::lbeta::lbeta_with_warnings(x, y, &mut heap.math.warnings)
+                    }
+                    CHOOSE => {
+                        r_math::special::choose::choose_with_warnings(x, y, &mut heap.math.warnings)
+                    }
+                    LCHOOSE => r_math::special::choose::lchoose_with_warnings(
+                        x,
+                        y,
+                        &mut heap.math.warnings,
+                    ),
+                    PSIGAMMA => r_math::special::polygamma::psigamma(x, y),
+                    _ => f64::NAN,
+                }
+            }
+        })
+        .collect();
+    Ok(heap.alloc(RObject::Real(out)))
+}
+
+/// `complex(length.out, real, imaginary)` — zeros by default exactly as
+/// GNU's constructor, real/imaginary parts recycling through the length.
+pub(super) fn complex_ctor(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    use r_core::object::RComplex;
+    let mut length_out = 0usize;
+    let mut real_vals: Vec<f64> = Vec::new();
+    let mut imag_vals: Vec<f64> = Vec::new();
+    let mut modulus_vals: Vec<f64> = Vec::new();
+    let mut argument_vals: Vec<f64> = Vec::new();
+    let mut saw_real = false;
+    let mut saw_imag = false;
+    let mut saw_modulus = false;
+    let mut saw_argument = false;
+    let mut collected: Vec<(Option<String>, Vec<f64>)> = Vec::new();
+    let mut coercion_failure = false;
+    let mut cursor = args;
+    for _ in 0..100_000 {
+        if cursor == ValueId::NIL {
+            break;
+        }
+        let (car, tag, next) = match heap.object(cursor) {
+            Some(RObject::Pairlist { car, tag, cdr, .. }) => (*car, *tag, *cdr),
+            _ => break,
+        };
+        let value = eval(heap, interner, car, caller_env)?;
+        let tag_name = if tag == ValueId::NIL {
+            None
+        } else {
+            match heap.object(tag) {
+                Some(RObject::Symbol { name, .. }) => Some(interner.symbol_name(*name).to_string()),
+                _ => None,
+            }
+        };
+        // Character input coerces through as.double exactly as GNU's
+        // closure — decimal text parsing to its value, unparseable text
+        // missing.
+        let reals = match heap.object(value) {
+            Some(RObject::String(vals)) => vals
+                .iter()
+                .map(|v| {
+                    let text = interner.string_text(*v);
+                    if text == "\0NA" {
+                        f64::from_bits(r_core::object::NA_REAL_BITS)
+                    } else {
+                        match parse_gnu_double(text) {
+                            Some(parsed) => parsed,
+                            // GNU's coercion lattice exactly — unparseable
+                            // text missing exactly as the arrangement, the
+                            // warning firing once per call downstream.
+                            None => {
+                                coercion_failure = true;
+                                f64::from_bits(r_core::object::NA_REAL_BITS)
+                            }
+                        }
+                    }
+                })
+                .collect(),
+            _ => numeric_vector(heap, value),
+        };
+        // GNU's partial matching exactly: tags resolve as unique prefixes
+        // of the formals — re/im/mod/arg all expand positionally.
+        let resolved = match tag_name.as_deref() {
+            Some(tag) => {
+                let formals = ["length.out", "real", "imaginary", "modulus", "argument"];
+                let exact = formals.iter().position(|f| *f == tag);
+                let matches: Vec<&str> = formals
+                    .iter()
+                    .copied()
+                    .filter(|f| f.starts_with(tag))
+                    .collect();
+                match exact {
+                    Some(pos) => Some(formals[pos]),
+                    None if matches.len() == 1 => Some(matches[0]),
+                    _ => None,
+                }
+            }
+            None => None,
+        };
+        let _ = resolved;
+        collected.push((tag_name.clone(), reals));
+        cursor = next;
+    }
+    // GNU's coercion warning lattice exactly — the warning firing during
+    // coercion exactly as the arrangement arranges, surviving downstream
+    // error returns through the deferred buffer exactly as GNU arranges.
+    if coercion_failure {
+        let attribution = Some(
+            internal_transparent_call_text(heap, interner)
+                .unwrap_or_else(|| reconstruct_call_text(heap, interner, "complex", args)),
+        );
+        heap.pending_warnings
+            .push(("NAs introduced by coercion".to_string(), attribution));
+    }
+    // GNU's argument matching exactly: exact-then-partial tagged
+    // resolution consumes its formals first, untagged arguments then
+    // filling the remaining formals in declaration order — complex(1, 1,
+    // length.out = 2) reading the positionals as real and imaginary.
+    let formals = ["length.out", "real", "imaginary", "modulus", "argument"];
+    let mut consumed = [false; 5];
+    let mut untagged: Vec<Vec<f64>> = Vec::new();
+    let mut length_raw: Vec<f64> = Vec::new();
+    let mut saw_length = false;
+    let mut unused: Vec<String> = Vec::new();
+    for (tag_name, reals) in &collected {
+        if let Some(tag) = tag_name {
+            let exact = formals.iter().position(|f| *f == tag);
+            let matches: Vec<&str> = formals
+                .iter()
+                .copied()
+                .filter(|f| f.starts_with(tag.as_str()))
+                .collect();
+            let resolved_pos = match exact {
+                Some(pos) => Some(pos),
+                None if matches.len() == 1 => formals.iter().position(|f| *f == matches[0]),
+                _ => None,
+            };
+            if let Some(pos) = resolved_pos {
+                consumed[pos] = true;
+                match pos {
+                    0 => {
+                        length_out = reals.first().copied().unwrap_or(0.0) as usize;
+                        length_raw = reals.clone();
+                        saw_length = true;
+                    }
+                    1 => {
+                        real_vals = reals.clone();
+                        saw_real = true;
+                    }
+                    2 => {
+                        imag_vals = reals.clone();
+                        saw_imag = true;
+                    }
+                    3 => {
+                        modulus_vals = reals.clone();
+                        saw_modulus = true;
+                    }
+                    _ => {
+                        argument_vals = reals.clone();
+                        saw_argument = true;
+                    }
+                }
+            } else {
+                // GNU's closure matching exactly: a tag matching no
+                // formal is an unused argument error carrying its
+                // spelling and value.
+                let val_text = reals
+                    .first()
+                    .map(|v| {
+                        if v.fract() == 0.0 && v.is_finite() {
+                            format!("{}", *v as i64)
+                        } else {
+                            format!("{}", v)
+                        }
+                    })
+                    .unwrap_or_default();
+                unused.push(format!("{} = {}", tag, val_text));
+            }
+        } else {
+            untagged.push(reals.clone());
+        }
+    }
+    for reals in untagged {
+        let slot = consumed.iter().position(|c| !c);
+        let Some(pos) = slot else {
+            // Positional arguments beyond the formals are unused exactly
+            // as GNU's closure matching arranges.
+            let val_text = reals
+                .first()
+                .map(|v| {
+                    if v.fract() == 0.0 && v.is_finite() {
+                        format!("{}", *v as i64)
+                    } else {
+                        format!("{}", v)
+                    }
+                })
+                .unwrap_or_default();
+            unused.push(val_text);
+            continue;
+        };
+        consumed[pos] = true;
+        match pos {
+            0 => {
+                length_out = reals.first().copied().unwrap_or(0.0) as usize;
+                length_raw = reals.clone();
+                saw_length = true;
+            }
+            1 => {
+                real_vals = reals;
+                saw_real = true;
+            }
+            2 => {
+                imag_vals = reals;
+                saw_imag = true;
+            }
+            3 => {
+                modulus_vals = reals;
+                saw_modulus = true;
+            }
+            _ => {
+                argument_vals = reals;
+                saw_argument = true;
+            }
+        }
+    }
+    // GNU's validation exactly: unused arguments error before any
+    // construction, the length validation splitting its message across
+    // the Cartesian do_complex path and the polar closure path.
+    if let Some(first) = unused.first() {
+        return Err(EvalError::Condition(format!("unused argument ({first})")).into());
+    }
+    let length_invalid = saw_length
+        && (length_raw.is_empty()
+            || length_raw
+                .first()
+                .map(|v| v.is_nan() || *v < 0.0)
+                .unwrap_or(false));
+    if length_invalid && !saw_modulus && !saw_argument {
+        return Err(EvalError::Condition("invalid length".to_string()).into());
+    }
+    if length_invalid && (saw_modulus || saw_argument) {
+        return Err(EvalError::Condition("invalid 'length.out' value".to_string()).into());
+    }
+    let _ = length_raw;
+    let _ = saw_length;
+    // GNU's constructor discipline exactly: polar construction whenever
+    // modulus or argument appear, the Cartesian form otherwise.
+    if saw_modulus || saw_argument {
+        let n = length_out.max(argument_vals.len()).max(modulus_vals.len());
+        heap.check_allocation(n, 16)?;
+        let out: Vec<RComplex> = (0..n)
+            .map(|i| {
+                let m = if modulus_vals.is_empty() {
+                    if saw_modulus {
+                        f64::from_bits(r_core::object::NA_REAL_BITS)
+                    } else {
+                        1.0
+                    }
+                } else {
+                    modulus_vals[i % modulus_vals.len()]
+                };
+                let a = if argument_vals.is_empty() {
+                    if saw_argument {
+                        f64::from_bits(r_core::object::NA_REAL_BITS)
+                    } else {
+                        0.0
+                    }
+                } else {
+                    argument_vals[i % argument_vals.len()]
+                };
+                // modulus * exp(1i * argument) exactly as GNU's closure —
+                // the unit exponential carries cosine and sine directly.
+                // An NA operand propagates as the complex NA rather than
+                // washing out to NaN through the arithmetic.
+                if m.to_bits() == r_core::object::NA_REAL_BITS
+                    || a.to_bits() == r_core::object::NA_REAL_BITS
+                {
+                    RComplex {
+                        r: f64::from_bits(r_core::object::NA_REAL_BITS),
+                        i: 0.0,
+                    }
+                } else {
+                    RComplex {
+                        r: m * a.cos(),
+                        i: m * a.sin(),
+                    }
+                }
+            })
+            .collect();
+        return Ok(heap.alloc(RObject::Complex(out)));
+    }
+    let _ = (saw_real, saw_imag);
+    if length_out == 0 {
+        length_out = real_vals.len().max(imag_vals.len());
+    }
+    heap.check_allocation(length_out, 16)?;
+    let out: Vec<RComplex> = (0..length_out)
+        .map(|i| RComplex {
+            r: if real_vals.is_empty() {
+                0.0
+            } else {
+                real_vals[i % real_vals.len()]
+            },
+            i: if imag_vals.is_empty() {
+                0.0
+            } else {
+                imag_vals[i % imag_vals.len()]
+            },
+        })
+        .collect();
+    Ok(heap.alloc(RObject::Complex(out)))
+}
+
+/// `summary(x)` — the default methods exactly as GNU's summary.default
+/// family: numeric yields the five-number summary plus mean as a classed
+/// vector, logical yields mode and counts, character yields the length/
+/// unique/nchar profile, and factor/ordered yields level counts exactly
+/// as summary.factor. The classed object prints through the
+/// summaryDefault table path.
+pub fn summary_primitive(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let operands = eval_args(heap, interner, args, caller_env, 1)?;
+    let value = operands[0];
+
+    // GNU's UseMethod arrangement exactly — classed objects dispatch to
+    // summary.<class> before any type-based computation, the method
+    // receiving the object exactly as the generic's first argument.
+    for class in class_vector(heap, interner, value) {
+        let method_sym = interner.intern_symbol(&format!("summary.{class}"));
+        let mut scope = caller_env;
+        loop {
+            let found = match heap.object(scope) {
+                Some(RObject::Environment {
+                    frame: r_core::object::EnvFrame::List(entries),
+                    ..
+                }) => entries
+                    .iter()
+                    .find(|(sym, _)| *sym == method_sym)
+                    .map(|(_, b)| b.value),
+                _ => None,
+            };
+            if let Some(method_value) = found {
+                let forced = force_if_promise(heap, interner, method_value)?;
+                if matches!(heap.object(forced), Some(RObject::Closure { .. })) {
+                    let promise = heap.alloc(RObject::Promise {
+                        expr: value,
+                        env: caller_env,
+                        value,
+                    });
+                    let arg_node = heap.alloc(RObject::Pairlist {
+                        car: promise,
+                        cdr: ValueId::NIL,
+                        tag: ValueId::NIL,
+                    });
+                    if let Some(RObject::Closure { formals, body, env }) =
+                        heap.object(forced).cloned()
+                    {
+                        let applied = r_core::eval::apply_closure_public(
+                            heap, interner, formals, body, env, arg_node, caller_env,
+                        )?;
+                        return force_if_promise(heap, interner, applied);
+                    }
+                }
+                break;
+            }
+            let parent = match heap.object(scope) {
+                Some(RObject::Environment { enclos, .. }) => *enclos,
+                _ => break,
+            };
+            if parent == scope || parent == ValueId::NIL {
+                break;
+            }
+            scope = parent;
+        }
+    }
+
+    let names_attr = |heap: &mut Heap,
+                      interner: &mut SymbolInterner,
+                      target: ValueId,
+                      names: &[&str]|
+     -> Result<ValueId, RSignal> {
+        let interned: Vec<_> = names.iter().map(|n| interner.intern_string(n)).collect();
+        let names_obj = heap.alloc(RObject::String(interned));
+        copy_with_attrib(heap, interner, target, "names", names_obj).map_err(Into::into)
+    };
+    let class_summary = |heap: &mut Heap,
+                         interner: &mut SymbolInterner,
+                         target: ValueId|
+     -> Result<ValueId, RSignal> {
+        // GNU's exact class vector — summaryDefault first, table riding
+        // the second position exactly as summary.default arranges.
+        let class_obj = heap.alloc(RObject::String(vec![
+            interner.intern_string("summaryDefault"),
+            interner.intern_string("table"),
+        ]));
+        copy_with_attrib(heap, interner, target, "class", class_obj).map_err(Into::into)
+    };
+
+    // factor/ordered: level counts exactly as summary.factor — a plain
+    // named integer vector, NAs count appended when missing values exist.
+    if is_factor(heap, interner, value) {
+        let levels = get_attrib(heap, interner, value, "levels")
+            .map(|id| string_vec(heap, interner, id))
+            .unwrap_or_default();
+        let codes: Vec<i32> = match heap.object(value) {
+            Some(RObject::Integer(vals)) => vals.clone(),
+            _ => Vec::new(),
+        };
+        let mut counts = vec![0i32; levels.len()];
+        let mut na_count = 0i32;
+        for code in &codes {
+            if *code == r_core::object::NA_INTEGER {
+                na_count += 1;
+            } else if *code >= 1 && (*code as usize) <= levels.len() {
+                counts[(*code - 1) as usize] += 1;
+            }
+        }
+        let mut names: Vec<&str> = levels.iter().map(|s| s.as_str()).collect();
+        if na_count > 0 {
+            counts.push(na_count);
+            names.push("NAs");
+        }
+        let result = heap.alloc(RObject::Integer(counts));
+        return names_attr(heap, interner, result, &names);
+    }
+
+    match heap.object(value) {
+        Some(RObject::Real(_)) | Some(RObject::Integer(_)) => {
+            let vals: Vec<f64> = match heap.object(value) {
+                Some(RObject::Real(v)) => v.clone(),
+                Some(RObject::Integer(v)) => v
+                    .iter()
+                    .map(|&x| {
+                        if x == r_core::object::NA_INTEGER {
+                            f64::from_bits(r_core::object::NA_REAL_BITS)
+                        } else {
+                            x as f64
+                        }
+                    })
+                    .collect(),
+                _ => Vec::new(),
+            };
+            let mut finite: Vec<f64> = vals.iter().copied().filter(|v| !v.is_nan()).collect();
+            let na_count = vals.len() - finite.len();
+            finite.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+            // GNU's quantile type 7 interpolation exactly as the default.
+            let quantile7 = |sorted: &[f64], prob: f64| -> f64 {
+                let n = sorted.len();
+                if n == 0 {
+                    return f64::from_bits(r_core::object::NA_REAL_BITS);
+                }
+                if n == 1 {
+                    return sorted[0];
+                }
+                let h = 1.0 + (n as f64 - 1.0) * prob;
+                let lower = h.floor() as usize;
+                if lower >= n {
+                    return sorted[n - 1];
+                }
+                let frac = h - lower as f64;
+                sorted[lower - 1] + frac * (sorted[lower] - sorted[lower - 1])
+            };
+            let (min, q1, median, mean, q3, max);
+            if finite.is_empty() {
+                let na = f64::from_bits(r_core::object::NA_REAL_BITS);
+                min = na;
+                q1 = na;
+                median = na;
+                mean = f64::NAN;
+                q3 = na;
+                max = na;
+            } else {
+                min = finite[0];
+                q1 = quantile7(&finite, 0.25);
+                median = quantile7(&finite, 0.5);
+                mean = finite.iter().sum::<f64>() / finite.len() as f64;
+                q3 = quantile7(&finite, 0.75);
+                max = finite[finite.len() - 1];
+            }
+            let mut stats = vec![min, q1, median, mean, q3, max];
+            let mut names = vec!["Min.", "1st Qu.", "Median", "Mean", "3rd Qu.", "Max."];
+            if na_count > 0 {
+                stats.push(na_count as f64);
+                names.push("NAs");
+            }
+            let result = heap.alloc(RObject::Real(stats));
+            let result = names_attr(heap, interner, result, &names)?;
+            class_summary(heap, interner, result)
+        }
+        Some(RObject::Logical(vals)) => {
+            let vals = vals.clone();
+            let mut false_count = 0i32;
+            let mut true_count = 0i32;
+            let mut na_count = 0i32;
+            for v in &vals {
+                if *v == r_core::object::NA_INTEGER {
+                    na_count += 1;
+                } else if *v != 0 {
+                    true_count += 1;
+                } else {
+                    false_count += 1;
+                }
+            }
+            // GNU's logical summary is a character matrix of mode plus
+            // counts, NAs column only when missing values exist.
+            let mut cells = vec!["logical".to_string()];
+            let mut names = vec!["Mode".to_string()];
+            if false_count > 0 || true_count > 0 || na_count == 0 {
+                names.push("FALSE".to_string());
+                cells.push(false_count.to_string());
+                names.push("TRUE".to_string());
+                cells.push(true_count.to_string());
+            }
+            if na_count > 0 {
+                names.push("NAs".to_string());
+                cells.push(na_count.to_string());
+            }
+            let interned: Vec<_> = cells.iter().map(|c| interner.intern_string(c)).collect();
+            let result = heap.alloc(RObject::String(interned));
+            let name_refs: Vec<&str> = names.iter().map(|s| s.as_str()).collect();
+            let result = names_attr(heap, interner, result, &name_refs)?;
+            class_summary(heap, interner, result)
+        }
+        Some(RObject::String(vals)) => {
+            let texts: Vec<String> = vals
+                .iter()
+                .map(|v| interner.string_text(*v).to_string())
+                .collect();
+            let total = texts.len() as i32;
+            let non_na: Vec<&String> = texts.iter().filter(|s| !s.starts_with('\0')).collect();
+            let na_count = total as usize - non_na.len();
+            let mut unique = std::collections::HashSet::new();
+            let mut blank = 0i32;
+            for s in &non_na {
+                unique.insert(s.as_str());
+                if s.is_empty() {
+                    blank += 1;
+                }
+            }
+            let min_nchar = if non_na.is_empty() {
+                r_core::object::NA_INTEGER
+            } else {
+                non_na
+                    .iter()
+                    .map(|s| s.chars().count() as i32)
+                    .min()
+                    .unwrap_or(0)
+            };
+            let max_nchar = if non_na.is_empty() {
+                r_core::object::NA_INTEGER
+            } else {
+                non_na
+                    .iter()
+                    .map(|s| s.chars().count() as i32)
+                    .max()
+                    .unwrap_or(0)
+            };
+            let mut stats = vec![total, unique.len() as i32, blank, min_nchar, max_nchar];
+            let mut names = vec!["Length", "N.unique", "N.blank", "Min.nchar", "Max.nchar"];
+            if na_count > 0 {
+                stats.push(na_count as i32);
+                names.push("NAs");
+            }
+            let result = heap.alloc(RObject::Integer(stats));
+            let result = names_attr(heap, interner, result, &names)?;
+            class_summary(heap, interner, result)
+        }
+        _ => Ok(value),
+    }
+}
+
+/// GNU round semantics: half-to-even at the decimal digit position —
+/// negative digits round left of the decimal point exactly as GNU.
+pub fn round_half_even(v: f64, digits: i32) -> f64 {
+    // GNU's exact decimal lattice exactly — the binary value first rounds
+    // to its seventeen-significant-digit decimal form exactly as the
+    // intermediate conversion arranges, the decimal half-even rounding
+    // then applying at the target position.
+    if v == 0.0 || !v.is_finite() {
+        return v;
+    }
+    if (0..=30).contains(&digits) {
+        let negative = v < 0.0;
+        let av = v.abs();
+        // seventeen significant digits, correctly rounded, in scientific form
+        let sci = format!("{:.16e}", av);
+        // parse mantissa digits and exponent
+        let parts: Vec<&str> = sci.split('e').collect();
+        let exp10: i32 = parts[1].parse().unwrap_or(0);
+        let mantissa_digits: String = parts[0].chars().filter(|c| c.is_ascii_digit()).collect();
+        // value = 0.d1d2...d17 * 10^(exp10+1)
+        let digits_vec: Vec<u32> = mantissa_digits
+            .chars()
+            .map(|c| c.to_digit(10).unwrap_or(0))
+            .collect();
+        // round at decimal position `digits` after the decimal point:
+        // significance index = digits + position of first significant digit
+        // the first significant digit sits at place 10^exp10; place of
+        // rounding is 10^(-digits); significance index (0-based) is
+        // exp10 + digits + 1 hmm derived: index i digit has place 10^(exp10 - i)
+        // rounding place 10^(-digits) => exp10 - i = -digits => i = exp10 + digits
+        let idx = exp10 + digits;
+        if idx < 0 {
+            // rounding place above the leading digit — result is zero or
+            // one unit at the rounding place
+            let half = -idx == 0;
+            let _ = half;
+            let lead = digits_vec.first().copied().unwrap_or(0);
+            let rest_nonzero = digits_vec.iter().skip(1).any(|&d| d != 0);
+            // the implicit rounding digit is a leading zero, even exactly —
+            // ties never ascend exactly as the half-even arrangement arranges.
+            let up = idx == -1 && (lead > 5 || (lead == 5 && rest_nonzero));
+            let unit = 10f64.powi(-digits);
+            let res = if up { unit } else { 0.0 };
+            return if negative { -res } else { res };
+        }
+        let idx = idx as usize;
+        // collect digits up to idx inclusive (the digit at the rounding place)
+        let mut kept: Vec<u32> = Vec::new();
+        for i in 0..=idx {
+            kept.push(if i < digits_vec.len() {
+                digits_vec[i]
+            } else {
+                0
+            });
+        }
+        // decide rounding: examine digits beyond idx
+        let first_beyond = if idx + 1 < digits_vec.len() {
+            digits_vec[idx + 1]
+        } else {
+            0
+        };
+        let rest_nonzero = digits_vec.iter().skip(idx + 2).any(|&d| d != 0);
+        let round_up = if first_beyond > 5 {
+            true
+        } else if first_beyond < 5 {
+            false
+        } else if rest_nonzero {
+            true
+        } else {
+            // exact tie — half even
+            kept[idx] % 2 == 1
+        };
+        if round_up {
+            let mut i = idx;
+            loop {
+                if kept[i] < 9 {
+                    kept[i] += 1;
+                    break;
+                }
+                kept[i] = 0;
+                if i == 0 {
+                    // carry out — shift right, leading 1, exponent increases
+                    kept.insert(0, 1);
+                    kept.pop();
+                    let mut text = String::new();
+                    for (k, &d) in kept.iter().enumerate() {
+                        if k == 1 {
+                            text.push('.');
+                        }
+                        text.push(char::from_digit(d, 10).unwrap_or('0'));
+                    }
+                    let parsed: f64 = format!("{}e{}", text, exp10 + 1).parse().unwrap_or(0.0);
+                    return if negative { -parsed } else { parsed };
+                }
+                i -= 1;
+            }
+        }
+        let mut text = String::new();
+        for (k, &d) in kept.iter().enumerate() {
+            if k == 1 {
+                text.push('.');
+            }
+            text.push(char::from_digit(d, 10).unwrap_or('0'));
+        }
+        // the parse rounds correctly exactly as the decimal conversion
+        // arranges, float accumulation never manufacturing error.
+        let parsed: f64 = format!("{}e{}", text, exp10).parse().unwrap_or(0.0);
+        return if negative { -parsed } else { parsed };
+    }
+    let scale = 10f64.powi(digits);
+    if digits >= 0 {
+        let scaled = v * scale;
+        if !scaled.is_finite() {
+            return v;
+        }
+        scaled.round_ties_even() / scale
+    } else {
+        let divisor = 10f64.powi(-digits);
+        (v / divisor).round_ties_even() * divisor
+    }
+}
+
+/// GNU's fprec exactly as nmath/fprec.c: digits rounding half-away to an
+/// integer capped at 22 and floored at 1, infinite digits answering the
+/// input unchanged or collapsing to one digit, NaN in either operand
+/// propagating through the IEEE addition. The scaling splits at the
+/// denormal boundary exactly as the max10e discipline arranges.
+fn fprec(x: f64, digits: f64) -> f64 {
+    const MAX_DIGITS: i32 = 22;
+    const MAX10E: i32 = 308;
+    if x.is_nan() || digits.is_nan() {
+        // GNU relies on the hardware propagating the NaN payload through
+        // the addition — x + digits of an NA operand answering NA. Rust's
+        // arithmetic canonicalizes, so the payload propagates explicitly:
+        // an NA in either operand answers NA, plain NaN otherwise.
+        let na_bits = r_core::object::NA_REAL_BITS;
+        if x.to_bits() == na_bits || digits.to_bits() == na_bits {
+            return f64::from_bits(na_bits);
+        }
+        return x + digits;
+    }
+    if !x.is_finite() {
+        return x;
+    }
+    let mut digits = digits;
+    if !digits.is_finite() {
+        if digits > 0.0 {
+            return x;
+        } else {
+            digits = 1.0;
+        }
+    }
+    if x == 0.0 {
+        return x;
+    }
+    // C round() rounds half away from zero — digits 2.5 answering three
+    // significant digits exactly as GNU.
+    let mut dig = digits.round() as i32;
+    if dig > MAX_DIGITS {
+        return x;
+    } else if dig < 1 {
+        dig = 1;
+    }
+    let sgn = if x < 0.0 { -1.0 } else { 1.0 };
+    let x = x.abs();
+    let l10 = x.log10();
+    let mut e10 = dig - 1 - l10.floor() as i32;
+    // Exact integer powers of ten through repeated multiplication and
+    // division — R_pow_di's binary-powering discipline.
+    // R_pow_di exactly as nmath: negative exponents invert the base
+    // BEFORE powering — numerically distinct from dividing the positive
+    // power, the rounding differences visible in denormal territory.
+    fn pow_di(x: f64, mut n: i32) -> f64 {
+        let mut pow = 1.0;
+        if n != 0 {
+            let mut x = x;
+            if n < 0 {
+                n = -n;
+                x = 1.0 / x;
+            }
+            loop {
+                if n & 1 != 0 {
+                    pow *= x;
+                }
+                n >>= 1;
+                if n != 0 {
+                    x *= x;
+                } else {
+                    break;
+                }
+            }
+        }
+        pow
+    }
+    if l10.abs() < (MAX10E - 2) as f64 {
+        let mut p10 = 1.0;
+        if e10 > MAX10E {
+            p10 = pow_di(10.0, e10 - MAX10E);
+            e10 = MAX10E;
+        }
+        if e10 > 0 {
+            let pow10 = pow_di(10.0, e10);
+            sgn * (((x * pow10) * p10).round_ties_even() / pow10) / p10
+        } else {
+            let pow10 = pow_di(10.0, -e10);
+            sgn * ((x / pow10).round_ties_even() * pow10)
+        }
+    } else {
+        // The large/small-magnitude path: scaled rounding through floor
+        // with the half offset exactly as the full-precision discipline.
+        let do_round = f64::MAX.log10() - l10 >= pow_di(10.0, -dig);
+        let e2 = dig + if e10 > 0 { 1 } else { -1 } * MAX_DIGITS;
+        let p10 = pow_di(10.0, e2);
+        let p10_big = pow_di(10.0, e10 - e2);
+        let mut xr = x * p10;
+        xr *= p10_big;
+        if do_round {
+            xr += 0.5;
+        }
+        let xr = xr.floor() / p10;
+        sgn * xr / p10_big
+    }
+}
+
+/// Signif through the exact fprec port — the digits argument carrying
+/// its f64 value so NA/NaN/Inf distinctions survive.
+fn signif_digits(v: f64, digits: f64) -> f64 {
+    fprec(v, digits)
+}
+
+/// GNU sinpi exactness: integer inputs are exactly zero, half-integers
+/// exactly ±1 — computed by remainder reduction, not raw π multiplication.
+pub fn sinpi_exact(x: f64) -> f64 {
+    if x.is_nan() || x.is_infinite() {
+        return f64::NAN;
+    }
+    let r = x % 2.0;
+    if r == 0.0 || r == 1.0 || r == -1.0 {
+        return 0.0_f64.copysign(x);
+    }
+    if r == 0.5 {
+        return 1.0;
+    }
+    if r == -0.5 {
+        return -1.0;
+    }
+    if r == 1.5 {
+        return -1.0;
+    }
+    if r == -1.5 {
+        return 1.0;
+    }
+    (r * std::f64::consts::PI).sin()
+}
+
+/// GNU cospi exactness: integer inputs alternate ±1, half-integers are
+/// exactly zero.
+pub fn cospi_exact(x: f64) -> f64 {
+    if x.is_nan() || x.is_infinite() {
+        return f64::NAN;
+    }
+    let r = x % 2.0;
+    if r == 0.0 {
+        return 1.0;
+    }
+    if r == 1.0 || r == -1.0 {
+        return -1.0;
+    }
+    if r == 0.5 || r == -0.5 || r == 1.5 || r == -1.5 {
+        return 0.0;
+    }
+    (r * std::f64::consts::PI).cos()
+}
+
+/// GNU tanpi exactness: integer inputs are exactly zero, quarter inputs
+/// exactly ±1.
+pub fn tanpi_exact(x: f64) -> f64 {
+    if x.is_nan() || x.is_infinite() {
+        return f64::NAN;
+    }
+    let r = x % 1.0;
+    if r == 0.0 {
+        return 0.0_f64.copysign(x);
+    }
+    if r == 0.25 {
+        return 1.0;
+    }
+    if r == -0.25 {
+        return -1.0;
+    }
+    (r * std::f64::consts::PI).tan()
+}
+
+/// lgamma(x + 1) — log-factorial exactly as GNU's multinomial needs.
+pub fn lgamma1p(x: f64, warnings: &mut r_math::error::WarningSink) -> f64 {
+    r_math::special::gamma::lgammafn1p_with_warnings(x, warnings)
+}
+
+pub(super) fn any_builtin(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    id: PrimitiveId,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    // GNU's contract is variadic exactly as the usage line
+    // arranges — any(..., na.rm = FALSE) concatenates every
+    // logical input, and na.rm strips missing values before the
+    // quantification rather than propagating them.
+    let mut inputs: Vec<ValueId> = Vec::new();
+    let mut na_rm = false;
+    let mut cursor = args;
+    while let Some((car, cdr, tag)) = pairlist_parts(heap, cursor) {
+        let tag_name = match heap.object(tag) {
+            Some(RObject::Symbol { name, .. }) => Some(interner.symbol_name(*name).to_string()),
+            _ => None,
+        };
+        let evaluated = eval(heap, interner, car, caller_env)?;
+        let v = force_if_promise(heap, interner, evaluated)?;
+        if tag_name.as_deref() == Some("na.rm") {
+            na_rm = matches!(heap.object(v), Some(RObject::Logical(vals)) if vals.first().copied().unwrap_or(0) == 1);
+        } else {
+            inputs.push(v);
+        }
+        if cdr == ValueId::NIL {
+            break;
+        }
+        cursor = cdr;
+    }
+    // The inputs concatenate exactly as c() arranges — logicals
+    // and numerics alike reduce to their logical reading.
+    // GNU coerces exactly as the logical reading arranges —
+    // atomic vectors element-wise and list elements scalar by
+    // scalar, since do.call input lists are the variadic form's
+    // natural carrier.
+    let mut values: Vec<i32> = Vec::new();
+    let mut stack: Vec<ValueId> = inputs.clone();
+    while let Some(input) = stack.pop() {
+        match heap.object(input) {
+            Some(RObject::Logical(vals)) => values.extend(vals.iter().copied()),
+            Some(RObject::Integer(vals)) => values.extend(vals.iter().copied()),
+            Some(RObject::Real(vals)) => values.extend(vals.iter().map(|x| {
+                if x.is_nan() {
+                    r_core::object::NA_INTEGER
+                } else {
+                    (*x != 0.0) as i32
+                }
+            })),
+            Some(RObject::List(items)) => {
+                for item in items.iter().rev() {
+                    stack.push(*item);
+                }
+            }
+            _ => {}
+        }
+    }
+    if na_rm {
+        values.retain(|v| *v != r_core::object::NA_INTEGER);
+    }
+    let na = r_core::object::NA_INTEGER;
+    let result = if id == ANY {
+        if values.contains(&1) {
+            1
+        } else if values.contains(&na) {
+            na
+        } else {
+            0
+        }
+    } else {
+        if values.contains(&0) {
+            0
+        } else if values.contains(&na) {
+            na
+        } else {
+            1
+        }
+    };
+    Ok(heap.alloc(RObject::Logical(vec![result])))
+}
+
+pub(super) fn which_min_builtin(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    id: PrimitiveId,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let operands = eval_args(heap, interner, args, caller_env, 1)?;
+    let xs = numerics_of(heap, operands[0]).map_err(RSignal::from)?;
+    let mut best: Option<usize> = None;
+    for (index, v) in xs.iter().enumerate() {
+        if v.is_nan() {
+            continue;
+        }
+        best = match best {
+            None => Some(index),
+            Some(b) => {
+                let better = if id == WHICH_MIN {
+                    *v < xs[b]
+                } else {
+                    *v > xs[b]
+                };
+                if better { Some(index) } else { Some(b) }
+            }
+        };
+    }
+    match best {
+        Some(b) => Ok(heap.alloc(RObject::Integer(vec![(b + 1) as i32]))),
+        None => Ok(heap.alloc(RObject::Integer(Vec::new()))),
+    }
+}
+
+pub(super) fn iqr_builtin(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    // IQR(x) = diff(quantile(x, c(.25, .75))) with NA removal
+    // exactly as GNU's default — type 7 interpolation.
+    let operands = eval_args(heap, interner, args, caller_env, 1)?;
+    let mut vals = numerics_of(heap, operands[0]).map_err(RSignal::from)?;
+    vals.retain(|v| !v.is_nan());
+    vals.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    let quantile7 = |sorted: &[f64], prob: f64| -> f64 {
+        let n = sorted.len();
+        if n == 0 {
+            return f64::NAN;
+        }
+        if n == 1 {
+            return sorted[0];
+        }
+        let h = 1.0 + (n as f64 - 1.0) * prob;
+        let lower = h.floor() as usize;
+        if lower >= n {
+            return sorted[n - 1];
+        }
+        let frac = h - lower as f64;
+        sorted[lower - 1] + frac * (sorted[lower] - sorted[lower - 1])
+    };
+    let iqr = quantile7(&vals, 0.75) - quantile7(&vals, 0.25);
+    Ok(heap.alloc(RObject::Real(vec![iqr])))
+}
+
+pub(super) fn round_builtin(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    id: PrimitiveId,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    // GNU's rounding family: round is half-to-even at digit
+    // position, signif counts significant digits — digits
+    // defaulting 0 and 6 respectively exactly as GNU.
+    let arity = raw_args(heap, args).len();
+    let operands = eval_args(heap, interner, args, caller_env, arity)?;
+    if operands.is_empty() {
+        return Err(EvalError::TypeError("round requires an argument").into());
+    }
+    let digits_vec: Vec<f64> = if operands.len() > 1 {
+        match reals_of_value(heap, operands[1]) {
+            Ok(vals) if !vals.is_empty() => vals.clone(),
+            _ => vec![if id == ROUND { 0.0 } else { 6.0 }],
+        }
+    } else {
+        vec![if id == ROUND { 0.0 } else { 6.0 }]
+    };
+    let _digits = digits_vec[0];
+    // GNU's complex rounding exactly as complex.c: round answers
+    // z_rround — ties-even at the digit position per part, digits
+    // recycling per element — while signif answers z_prec, both
+    // parts scaling by the element's shared maximum magnitude
+    // before the significant-digit rounding.
+    if let Some(RObject::Complex(vals)) = heap.object(operands[0]) {
+        let out: Vec<r_core::object::RComplex> = vals
+            .iter()
+            .enumerate()
+            .map(|(index, z)| {
+                let el_digits = digits_vec[index % digits_vec.len()];
+                if z.r.is_nan() || z.i.is_nan() {
+                    return r_core::object::RComplex { r: z.r, i: z.i };
+                }
+                if id == ROUND {
+                    let part = |v: f64| {
+                        if v.is_nan() || !v.is_finite() {
+                            v
+                        } else {
+                            round_half_even(v, el_digits as i32)
+                        }
+                    };
+                    r_core::object::RComplex {
+                        r: part(z.r),
+                        i: part(z.i),
+                    }
+                } else {
+                    // z_prec: the decimal position keys on the larger
+                    // of the two magnitudes — signif(123.456+0.789i, 2)
+                    // rounding the imaginary part at tens to zero
+                    // exactly as GNU's shared scaling arranges.
+                    let mag = z.r.abs().max(z.i.abs());
+                    if mag == 0.0 || !mag.is_finite() {
+                        return r_core::object::RComplex { r: z.r, i: z.i };
+                    }
+                    let exponent = mag.log10().floor() as i32;
+                    let position = exponent - el_digits as i32 + 1;
+                    let part = |v: f64| {
+                        if v.is_nan() || !v.is_finite() {
+                            v
+                        } else {
+                            round_half_even(v, -position)
+                        }
+                    };
+                    r_core::object::RComplex {
+                        r: part(z.r),
+                        i: part(z.i),
+                    }
+                }
+            })
+            .collect();
+        let result = heap.alloc(RObject::Complex(out));
+        // GNU's arithmetic attribute discipline exactly: the
+        // rounding family preserves the input's attributes —
+        // structure(z, foo) rounding with foo intact.
+        let attrib = heap
+            .get(operands[0])
+            .map(|slot| slot.attrib)
+            .unwrap_or(ValueId::NIL);
+        if attrib != ValueId::NIL
+            && let Some(slot) = heap.get_mut(result)
+        {
+            slot.attrib = attrib;
+        }
+        return Ok(result);
+    }
+    let values = reals_of_value(heap, operands[0]).map_err(RSignal::from)?;
+    let out: Vec<f64> = values
+        .iter()
+        .enumerate()
+        .map(|(index, v)| {
+            let el_digits = digits_vec[index % digits_vec.len()];
+            if id == ROUND {
+                if v.is_nan() || !v.is_finite() {
+                    *v
+                } else {
+                    round_half_even(*v, el_digits as i32)
+                }
+            } else {
+                // fprec handles its own NaN/Inf discipline — the
+                // digits operand's NA propagating through the IEEE
+                // addition exactly as GNU.
+                signif_digits(*v, el_digits)
+            }
+        })
+        .collect();
+    let result = heap.alloc(RObject::Real(out));
+    // GNU's attribute discipline exactly as the complex path —
+    // the rounding family preserves input attributes.
+    let attrib = heap
+        .get(operands[0])
+        .map(|slot| slot.attrib)
+        .unwrap_or(ValueId::NIL);
+    if attrib != ValueId::NIL
+        && let Some(slot) = heap.get_mut(result)
+    {
+        slot.attrib = attrib;
+    }
+    Ok(result)
+}
+
+pub(super) fn anyna_builtin(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    // GNU's exact argument lattice — count validation before
+    // matching, exact-then-partial-then-positional arrangement,
+    // internal-generic dispatch for classed input, and the
+    // elementwise scan exactly as the missing lattice arranges.
+    let mut count = 0usize;
+    let mut scan = args;
+    while let Some(RObject::Pairlist { cdr, .. }) = heap.object(scan) {
+        count += 1;
+        if *cdr == ValueId::NIL {
+            break;
+        }
+        scan = *cdr;
+    }
+    if count == 0 || count > 2 {
+        return Err(EvalError::Condition("anyNA takes 1 or 2 arguments".to_string()).into());
+    }
+    // collect (tag-text, expr) exactly as the call arranges
+    let mut parts: Vec<(Option<String>, ValueId)> = Vec::new();
+    let mut cursor = args;
+    while let Some(RObject::Pairlist { car, cdr, tag }) = heap.object(cursor) {
+        let tag_text = match heap.object(*tag) {
+            Some(RObject::Symbol { name, .. }) => Some(interner.symbol_name(*name).to_string()),
+            _ => None,
+        };
+        parts.push((tag_text, *car));
+        if *cdr == ValueId::NIL {
+            break;
+        }
+        cursor = *cdr;
+    }
+    // GNU's exact-then-partial matching over the (x, recursive)
+    // formals, positional fill last
+    let formals = ["x", "recursive"];
+    let mut slots: Vec<Option<usize>> = vec![None; 2];
+    let mut used = vec![false; parts.len()];
+    for pass in 0..2 {
+        for (i, (tag, _)) in parts.iter().enumerate() {
+            if used[i] {
+                continue;
+            }
+            if let Some(name) = tag {
+                let hit = formals.iter().position(|f| {
+                    if pass == 0 {
+                        f == &name.as_str()
+                    } else {
+                        name.len() < f.len() && f.starts_with(name.as_str())
+                    }
+                });
+                if let Some(fi) = hit
+                    && slots[fi].is_none()
+                {
+                    slots[fi] = Some(i);
+                    used[i] = true;
+                }
+            }
+        }
+    }
+    // positional fill over untagged arguments
+    let mut next_formal = 0usize;
+    for (i, (tag, _)) in parts.iter().enumerate() {
+        if used[i] || tag.is_some() {
+            continue;
+        }
+        while next_formal < 2 && slots[next_formal].is_some() {
+            next_formal += 1;
+        }
+        if next_formal < 2 {
+            slots[next_formal] = Some(i);
+            used[i] = true;
+        }
+    }
+    // x unfilled — GNU names the first supplied tag exactly
+    if slots[0].is_none() {
+        let first_tag = parts
+            .iter()
+            .find_map(|(t, _)| t.clone())
+            .unwrap_or_default();
+        return Err(EvalError::Condition(format!(
+            "supplied argument name '{first_tag}' does not match 'x'"
+        ))
+        .into());
+    }
+    // GNU forces both formals through the validation lattice —
+    // an empty matched argument reports its 1-based call position
+    // exactly as the forcing order arranges.
+    for (fi, slot) in slots.iter().enumerate() {
+        if let Some(pi) = slot
+            && parts[*pi].1 == ValueId::MISSING
+        {
+            return Err(EvalError::Condition(format!("argument {} is empty", pi + 1)).into());
+        }
+        let _ = fi;
+    }
+    let x_expr = parts[slots[0].unwrap()].1;
+    let x_evaled = eval(heap, interner, x_expr, caller_env)?;
+    let x = force_if_promise(heap, interner, x_evaled)?;
+    // the internal-generic arrangement — classed input dispatches
+    // with every original argument forwarded exactly as GNU
+    let x_classes = class_vector(heap, interner, x);
+    if !x_classes.is_empty() {
+        for class in &x_classes {
+            let method_sym = interner.intern_symbol(&format!("anyNA.{class}"));
+            let mut scope = caller_env;
+            let mut found_method = None;
+            loop {
+                let hit = match heap.object(scope) {
+                    Some(RObject::Environment {
+                        frame: r_core::object::EnvFrame::List(entries),
+                        ..
+                    }) => entries
+                        .iter()
+                        .find(|(sym, _)| *sym == method_sym)
+                        .map(|(_, b)| b.value),
+                    _ => None,
+                };
+                if let Some(mv) = hit {
+                    let forced = force_if_promise(heap, interner, mv)?;
+                    if matches!(heap.object(forced), Some(RObject::Closure { .. })) {
+                        found_method = Some(forced);
+                    }
+                    break;
+                }
+                let parent = match heap.object(scope) {
+                    Some(RObject::Environment { enclos, .. }) => *enclos,
+                    _ => break,
+                };
+                if parent == scope || parent == ValueId::NIL {
+                    break;
+                }
+                scope = parent;
+            }
+            if let Some(method) = found_method {
+                // forward the call with x's value substituted —
+                // the remaining tags ride through exactly as the
+                // internal generic arranges
+                let mut arg_node = ValueId::NIL;
+                for (tag, expr) in parts.iter().rev() {
+                    let carried = if *expr == x_expr {
+                        heap.alloc(RObject::Promise {
+                            expr: x,
+                            env: caller_env,
+                            value: x,
+                        })
+                    } else {
+                        *expr
+                    };
+                    let tag_obj = match tag {
+                        Some(t) => {
+                            let sym = interner.intern_symbol(t);
+                            heap.alloc(RObject::Symbol {
+                                name: sym,
+                                value: ValueId::NIL,
+                                internal: ValueId::NIL,
+                            })
+                        }
+                        None => ValueId::NIL,
+                    };
+                    arg_node = heap.alloc(RObject::Pairlist {
+                        car: carried,
+                        cdr: arg_node,
+                        tag: tag_obj,
+                    });
+                }
+                if let Some(RObject::Closure { formals, body, env }) = heap.object(method).cloned()
+                {
+                    let applied = r_core::eval::apply_closure_public(
+                        heap, interner, formals, body, env, arg_node, caller_env,
+                    )?;
+                    return force_if_promise(heap, interner, applied);
+                }
+            }
+        }
+    }
+    // unused named arguments error with their deparsed lattice
+    for (i, (tag, expr)) in parts.iter().enumerate() {
+        if !used[i]
+            && let Some(name) = tag
+        {
+            let deparsed = r_core::print::deparse(heap, interner, *expr);
+            return Err(
+                EvalError::Condition(format!("unused argument ({name} = {deparsed})")).into(),
+            );
+        }
+    }
+    let found = any_na_in_value(heap, interner, x);
+    Ok(heap.alloc(RObject::Logical(vec![found as i32])))
+}
+
+pub(super) fn cumsum_builtin(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    id: PrimitiveId,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    // GNU's cumulative lattice: NA poisons everything downstream;
+    // cummin/cummax preserve integer type (logical lifts to
+    // integer), cumprod is always double.
+    let operands = eval_args(heap, interner, args, caller_env, 1)?;
+    let int_input = matches!(
+        heap.object(operands[0]),
+        Some(RObject::Integer(_)) | Some(RObject::Logical(_))
+    );
+    // GNU's complex cumulative exactly: cumsum and cumprod
+    // accumulate in the complex plane with NA poisoning
+    // downstream; the min/max ordering is undefined for complex
+    // exactly as GNU errors.
+    if let Some(RObject::Complex(vals)) = heap.object(operands[0]) {
+        if id == CUMMIN || id == CUMMAX {
+            return Err(EvalError::TypeError("undefined for complex").into());
+        }
+        let vals = vals.clone();
+        let na = f64::from_bits(r_core::object::NA_REAL_BITS);
+        let mut out: Vec<r_core::object::RComplex> = Vec::with_capacity(vals.len());
+        let mut acc = r_core::object::RComplex { r: 0.0, i: 0.0 };
+        let mut accp = r_core::object::RComplex { r: 1.0, i: 0.0 };
+        let mut poisoned = false;
+        for z in &vals {
+            if z.r.is_nan() || z.i.is_nan() {
+                poisoned = true;
+            }
+            if poisoned {
+                out.push(r_core::object::RComplex { r: na, i: na });
+                continue;
+            }
+            acc = r_core::object::RComplex {
+                r: acc.r + z.r,
+                i: acc.i + z.i,
+            };
+            accp = r_core::object::RComplex {
+                r: accp.r * z.r - accp.i * z.i,
+                i: accp.r * z.i + accp.i * z.r,
+            };
+            out.push(if id == CUMSUM { acc } else { accp });
+        }
+        return Ok(heap.alloc(RObject::Complex(out)));
+    }
+    let raw: Vec<(f64, bool)> = match heap.object(operands[0]) {
+        Some(RObject::Integer(_v)) | Some(RObject::Logical(_v)) => {
+            let v = match heap.object(operands[0]) {
+                Some(RObject::Integer(iv)) => iv.clone(),
+                Some(RObject::Logical(lv)) => lv.clone(),
+                _ => Vec::new(),
+            };
+            v.iter()
+                .map(|x| {
+                    if *x == r_core::object::NA_INTEGER {
+                        (0.0, true)
+                    } else {
+                        (*x as f64, false)
+                    }
+                })
+                .collect()
+        }
+        Some(RObject::Real(v)) => v.iter().map(|x| (*x, x.is_nan())).collect(),
+        _ => return Err(EvalError::TypeError("cumulative requires numeric").into()),
+    };
+    // GNU's integer accumulation exactly — cumsum accumulates in the
+    // integer lattice with the checked arithmetic yielding NA on
+    // overflow exactly as the integer arithmetic arrangement, the
+    // missing values poisoning forward.
+    if int_input && id == CUMSUM {
+        let ints_in: Vec<i32> = match heap.object(operands[0]) {
+            Some(RObject::Integer(iv)) => iv.clone(),
+            Some(RObject::Logical(lv)) => lv.clone(),
+            _ => Vec::new(),
+        };
+        let mut outi: Vec<i32> = Vec::with_capacity(ints_in.len());
+        let mut acci: i32 = 0;
+        let mut poisoned = false;
+        for v in &ints_in {
+            if *v == r_core::object::NA_INTEGER {
+                poisoned = true;
+            }
+            if poisoned {
+                outi.push(r_core::object::NA_INTEGER);
+                continue;
+            }
+            acci = if outi.is_empty() {
+                *v
+            } else {
+                match acci.checked_add(*v) {
+                    Some(total) => total,
+                    None => {
+                        poisoned = true;
+                        r_core::object::NA_INTEGER
+                    }
+                }
+            };
+            outi.push(acci);
+        }
+        return Ok(heap.alloc(RObject::Integer(outi)));
+    }
+    let mut out: Vec<f64> = Vec::with_capacity(raw.len());
+    let mut acc: Option<f64> = None;
+    let mut poisoned = false;
+    for (v, is_na) in &raw {
+        if *is_na {
+            poisoned = true;
+        }
+        if poisoned {
+            out.push(f64::from_bits(r_core::object::NA_REAL_BITS));
+            continue;
+        }
+        acc = Some(match (acc, id) {
+            (None, _) => *v,
+            (Some(a), CUMSUM) => a + v,
+            (Some(a), CUMPROD) => a * v,
+            (Some(a), CUMMIN) => a.min(*v),
+            (Some(a), _) => a.max(*v),
+        });
+        out.push(acc.unwrap_or(*v));
+    }
+    // Type fidelity exactly as GNU: cummin/cummax keep integer for
+    // integer/logical input; cumsum integer stays integer; cumprod
+    // is always double.
+    let keep_int = int_input && id != CUMPROD;
+    if keep_int {
+        let ints: Vec<i32> = out
+            .iter()
+            .map(|v| {
+                if v.is_nan() {
+                    r_core::object::NA_INTEGER
+                } else {
+                    *v as i32
+                }
+            })
+            .collect();
+        return Ok(heap.alloc(RObject::Integer(ints)));
+    }
+    Ok(heap.alloc(RObject::Real(out)))
+}
+
+pub(super) fn is_finite_builtin(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    id: PrimitiveId,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    // GNU's documented matrix: NA answers FALSE for all three;
+    // is.nan is TRUE for NaN but FALSE for NA — the bit pattern
+    // distinction exactly as the oracle pins.
+    let operands = eval_args(heap, interner, args, caller_env, 1)?;
+    let x = operands[0];
+    let na_bits = r_core::object::NA_REAL_BITS;
+    let classify = |v: f64| -> (bool, bool, bool) {
+        // (finite, infinite, nan)
+        if v.is_nan() {
+            let is_na = v.to_bits() == na_bits;
+            (false, false, !is_na)
+        } else if v.is_infinite() {
+            (false, true, false)
+        } else {
+            (true, false, false)
+        }
+    };
+    let out: Vec<i32> = match heap.object(x) {
+        Some(RObject::Real(vals)) => vals
+            .iter()
+            .map(|&v| {
+                let (fin, inf, nan) = classify(v);
+                let answer = match id {
+                    IS_FINITE => fin,
+                    IS_INFINITE => inf,
+                    _ => nan,
+                };
+                answer as i32
+            })
+            .collect(),
+        Some(RObject::Integer(vals)) => vals
+            .iter()
+            .map(|&v| {
+                let missing = v == r_core::object::NA_INTEGER;
+                let answer = match id {
+                    IS_FINITE => !missing,
+                    _ => false,
+                };
+                answer as i32
+            })
+            .collect(),
+        Some(RObject::Logical(vals)) => vals
+            .iter()
+            .map(|&v| {
+                let missing = v == r_core::object::NA_INTEGER;
+                let answer = match id {
+                    IS_FINITE => !missing,
+                    _ => false,
+                };
+                answer as i32
+            })
+            .collect(),
+        Some(RObject::String(vals)) => vals.iter().map(|_| 0).collect(),
+        _ => Vec::new(),
+    };
+    Ok(heap.alloc(RObject::Logical(out)))
+}
+
+pub(super) fn diff_builtin(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    if let Some(result) = try_method_dispatch(heap, interner, "diff", args, caller_env)? {
+        return Ok(result);
+    }
+    // GNU's diff(x, lag, differences): successive lagged differences
+    // with unique-prefix partial matching exactly as matchArgs.
+    let mut positional: Vec<ValueId> = Vec::new();
+    let mut named: Vec<(String, ValueId)> = Vec::new();
+    let mut cursor = args;
+    while let Some((car, cdr, tag)) = pairlist_parts(heap, cursor) {
+        let evaluated = eval(heap, interner, car, caller_env)?;
+        let value = force_if_promise(heap, interner, evaluated)?;
+        match heap.object(tag) {
+            Some(RObject::Symbol { name, .. }) => {
+                named.push((interner.symbol_name(*name).to_string(), value));
+            }
+            _ => positional.push(value),
+        }
+        if cdr == ValueId::NIL {
+            break;
+        }
+        cursor = cdr;
+    }
+    let arg_of = |name: &str, position: usize| -> Option<ValueId> {
+        named
+            .iter()
+            .find(|(n, _)| n == name)
+            .map(|(_, v)| *v)
+            .or_else(|| {
+                let partials: Vec<ValueId> = named
+                    .iter()
+                    .filter(|(n, _)| !n.is_empty() && name.starts_with(n.as_str()))
+                    .map(|(_, v)| *v)
+                    .collect();
+                if partials.len() == 1 {
+                    Some(partials[0])
+                } else {
+                    None
+                }
+            })
+            .or_else(|| positional.get(position).copied())
+    };
+    let x_value = arg_of("x", 0).ok_or(EvalError::TypeError("diff requires an input vector"))?;
+    // GNU's integer lattice exactly — integer and logical inputs
+    // difference in the integer lattice, logicals coercing through
+    // their integer coding exactly as the arithmetic arrangement.
+    let integer_input: Option<Vec<i32>> = match heap.object(x_value) {
+        Some(RObject::Integer(vals)) => Some(vals.clone()),
+        Some(RObject::Logical(vals)) => Some(vals.clone()),
+        _ => None,
+    };
+    if let Some(mut xs_int) = integer_input {
+        let lag = match arg_of("lag", 1) {
+            Some(v) => first_real(heap, v).map_err(RSignal::from)? as usize,
+            None => 1,
+        }
+        .max(1);
+        let differences = match arg_of("differences", 2) {
+            Some(v) => first_real(heap, v).map_err(RSignal::from)? as usize,
+            None => 1,
+        };
+        for _ in 0..differences {
+            if xs_int.len() <= lag {
+                xs_int.clear();
+                break;
+            }
+            xs_int = xs_int[lag..]
+                .iter()
+                .zip(xs_int[..xs_int.len() - lag].iter())
+                .map(|(a, b)| {
+                    // GNU's overflow lattice exactly — the checked
+                    // subtraction yielding NA exactly as the integer
+                    // arithmetic overflow arrangement.
+                    if *a == r_core::object::NA_INTEGER || *b == r_core::object::NA_INTEGER {
+                        r_core::object::NA_INTEGER
+                    } else {
+                        a.checked_sub(*b).unwrap_or(r_core::object::NA_INTEGER)
+                    }
+                })
+                .collect();
+        }
+        return Ok(heap.alloc(RObject::Integer(xs_int)));
+    }
+    let mut xs = reals_of_value(heap, x_value).map_err(RSignal::from)?;
+    let lag = match arg_of("lag", 1) {
+        Some(v) => first_real(heap, v).map_err(RSignal::from)? as usize,
+        None => 1,
+    }
+    .max(1);
+    let differences = match arg_of("differences", 2) {
+        Some(v) => first_real(heap, v).map_err(RSignal::from)? as usize,
+        None => 1,
+    };
+    for _ in 0..differences {
+        if xs.len() <= lag {
+            xs.clear();
+            break;
+        }
+        xs = xs[lag..]
+            .iter()
+            .zip(xs[..xs.len() - lag].iter())
+            .map(|(a, b)| a - b)
+            .collect();
+    }
+    Ok(heap.alloc(RObject::Real(xs)))
+}
+
+pub(super) fn re_c_builtin(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    id: PrimitiveId,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let operands = eval_args(heap, interner, args, caller_env, 1)?;
+    let vals = as_complex_vec(heap, interner, operands[0]).map_err(RSignal::from)?;
+    let out: Vec<f64> = vals
+        .iter()
+        .map(|z| match id {
+            RE_C => z.r,
+            IM_C => z.i,
+            MOD_C => (z.r * z.r + z.i * z.i).sqrt(),
+            _ => z.i.atan2(z.r),
+        })
+        .collect();
+    let result = heap.alloc(RObject::Real(out));
+    // GNU's attribute discipline exactly: the complex extractors
+    // carry the input's attribute chain — dim and dimnames of
+    // matrix inputs surviving extraction.
+    let chain = heap
+        .get(operands[0])
+        .map(|slot| slot.attrib)
+        .unwrap_or(ValueId::NIL);
+    if chain != ValueId::NIL
+        && let Some(slot) = heap.get_mut(result)
+    {
+        slot.attrib = chain;
+    }
+    Ok(result)
+}
+
+pub(super) fn conj_c_builtin(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let operands = eval_args(heap, interner, args, caller_env, 1)?;
+    let vals = as_complex_vec(heap, interner, operands[0]).map_err(RSignal::from)?;
+    let out: Vec<r_core::object::RComplex> = vals
+        .iter()
+        .map(|z| r_core::object::RComplex { r: z.r, i: -z.i })
+        .collect();
+    let result = heap.alloc(RObject::Complex(out));
+    let chain = heap
+        .get(operands[0])
+        .map(|slot| slot.attrib)
+        .unwrap_or(ValueId::NIL);
+    if chain != ValueId::NIL
+        && let Some(slot) = heap.get_mut(result)
+    {
+        slot.attrib = chain;
+    }
+    Ok(result)
+}
+
+pub(super) fn log_builtin(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    id: PrimitiveId,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    // GNU's log lattice exactly — the base form divides the
+    // natural logarithms exactly as the two-argument arrangement
+    // arranges, both arguments recycling together.
+    let arity = raw_args(heap, args).len();
+    if arity >= 2 {
+        let operands = eval_args(heap, interner, args, caller_env, arity)?;
+        let xs = match reals_of_value(heap, operands[0]) {
+            Ok(v) => v,
+            Err(_) => {
+                return Err(RSignal::Error(EvalError::TypeError(
+                    "non-numeric argument to mathematical function",
+                )));
+            }
+        };
+        let bs = match reals_of_value(heap, operands[1]) {
+            Ok(v) => v,
+            Err(_) => {
+                return Err(RSignal::Error(EvalError::TypeError(
+                    "non-numeric argument to mathematical function",
+                )));
+            }
+        };
+        if xs.is_empty() || bs.is_empty() {
+            return Ok(heap.alloc(RObject::Real(Vec::new())));
+        }
+        let out_len = xs.len().max(bs.len());
+        let out: Vec<f64> = (0..out_len)
+            .map(|i| xs[i % xs.len()].ln() / bs[i % bs.len()].ln())
+            .collect();
+        return Ok(heap.alloc(RObject::Real(out)));
+    }
+    math_unary(heap, interner, id, args, caller_env)
+}

@@ -1,0 +1,972 @@
+use super::*;
+
+/// `%in%` — elementwise membership exactly as GNU: match(x, table,
+/// nomatch = 0) > 0, so NA in x matches NA in the table bitwise.
+pub fn membership_primitive(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    left: ValueId,
+    right: ValueId,
+) -> EvalResult {
+    let positions = match_positions(heap, interner, left, right, 0, &[]);
+    let out: Vec<i32> = positions.iter().map(|p| (*p > 0) as i32).collect();
+    Ok(heap.alloc(RObject::Logical(out)))
+}
+
+/// GNU's bitwise element keys — NA_real_ and NaN are distinct bit
+/// patterns, the string sentinel is its own key, and every comparison is
+/// exact: this is what makes NA match NA in the table.
+/// GNU's match keys exactly — the numeric lattice coerces logical and
+/// integer keys into the real keyspace so mixed-type matching compares
+/// values, never storage types. NA keys unify across numeric types, NaN
+/// matches NaN, and negative zero canonicalizes onto positive zero.
+fn numeric_match_key(v: f64) -> String {
+    if v.to_bits() == r_core::object::NA_REAL_BITS {
+        "n:NA".to_string()
+    } else if v.is_nan() {
+        "n:NAN".to_string()
+    } else {
+        let canon = if v == 0.0 { 0.0 } else { v };
+        format!("n:{}", canon.to_bits())
+    }
+}
+
+pub fn match_keys(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> Vec<String> {
+    match heap.object(value) {
+        Some(RObject::String(vals)) => vals
+            .iter()
+            .map(|v| format!("s:{}", interner.string_text(*v)))
+            .collect(),
+        Some(RObject::Real(vals)) => vals.iter().map(|v| numeric_match_key(*v)).collect(),
+        Some(RObject::Integer(vals)) => vals
+            .iter()
+            .map(|v| {
+                if *v == r_core::object::NA_INTEGER {
+                    numeric_match_key(f64::from_bits(r_core::object::NA_REAL_BITS))
+                } else {
+                    numeric_match_key(*v as f64)
+                }
+            })
+            .collect(),
+        Some(RObject::Logical(vals)) => vals
+            .iter()
+            .map(|v| {
+                if *v == r_core::object::NA_INTEGER {
+                    numeric_match_key(f64::from_bits(r_core::object::NA_REAL_BITS))
+                } else {
+                    numeric_match_key(*v as f64)
+                }
+            })
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// The shared match engine — bitwise key equality, incomparables never
+/// matching, nomatch filling exactly as GNU.
+pub fn match_positions(
+    heap: &Heap,
+    interner: &SymbolInterner,
+    left: ValueId,
+    right: ValueId,
+    nomatch: i32,
+    incomparables: &[String],
+) -> Vec<i32> {
+    let lhs = match_keys(heap, interner, left);
+    let table = match_keys(heap, interner, right);
+    lhs.iter()
+        .map(|v| {
+            if incomparables.iter().any(|inc| inc == v) {
+                return nomatch;
+            }
+            match table.iter().position(|tt| tt == v) {
+                Some(pos) => (pos + 1) as i32,
+                None => nomatch,
+            }
+        })
+        .collect()
+}
+
+/// `match(x, table, nomatch, incomparables)` — 1-based first-match
+/// positions exactly as GNU: bitwise NA/NaN matching, incomparables
+/// excluded, nomatch the no-hit fill.
+pub fn match_primitive(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let mut positional: Vec<ValueId> = Vec::new();
+    let mut nomatch = r_core::object::NA_INTEGER;
+    let mut incomparables: Vec<String> = Vec::new();
+    let mut cursor = args;
+    while let Some((car, cdr, tag)) = pairlist_parts(heap, cursor) {
+        let tag_name = match heap.object(tag) {
+            Some(RObject::Symbol { name, .. }) => Some(interner.symbol_name(*name).to_string()),
+            _ => None,
+        };
+        let evaluated = eval(heap, interner, car, caller_env)?;
+        let v = force_if_promise(heap, interner, evaluated)?;
+        match tag_name.as_deref() {
+            Some("nomatch") => {
+                nomatch = match heap.object(v) {
+                    Some(RObject::Integer(vals)) | Some(RObject::Logical(vals)) => {
+                        vals.first().copied().unwrap_or(nomatch)
+                    }
+                    Some(RObject::Real(vals)) => {
+                        vals.first().copied().unwrap_or(nomatch as f64) as i32
+                    }
+                    _ => nomatch,
+                };
+            }
+            Some("incomparables") => {
+                incomparables = match_keys(heap, interner, v);
+            }
+            _ => positional.push(v),
+        }
+        if cdr == ValueId::NIL {
+            break;
+        }
+        cursor = cdr;
+    }
+    if positional.len() < 2 {
+        return Ok(heap.alloc(RObject::Integer(Vec::new())));
+    }
+    // GNU's positional lattice exactly — nomatch and incomparables ride
+    // the third and fourth positions when untagged exactly as the formals
+    // arrange.
+    if positional.len() > 2 && nomatch == r_core::object::NA_INTEGER {
+        nomatch = match heap.object(positional[2]) {
+            Some(RObject::Integer(vals)) | Some(RObject::Logical(vals)) => {
+                vals.first().copied().unwrap_or(nomatch)
+            }
+            Some(RObject::Real(vals)) => vals.first().copied().unwrap_or(nomatch as f64) as i32,
+            _ => nomatch,
+        };
+    }
+    if positional.len() > 3 && incomparables.is_empty() {
+        incomparables = match_keys(heap, interner, positional[3]);
+    }
+    let positions = match_positions(
+        heap,
+        interner,
+        positional[0],
+        positional[1],
+        nomatch,
+        &incomparables,
+    );
+    Ok(heap.alloc(RObject::Integer(positions)))
+}
+
+pub fn unique_primitive(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let operands = eval_args(heap, interner, args, caller_env, 1)?;
+    let value = operands[0];
+    // Tagged walk: incomparables and fromLast.
+    let mut from_last = false;
+    let mut incomparables_na = false;
+    let mut cursor = args;
+    let mut positional_seen = 0usize;
+    while let Some((car, cdr, tag)) = pairlist_parts(heap, cursor) {
+        positional_seen += 1;
+        if positional_seen > 1 {
+            let tag_name = match heap.object(tag) {
+                Some(RObject::Symbol { name, .. }) => Some(interner.symbol_name(*name).to_string()),
+                _ => None,
+            };
+            let evaluated = eval(heap, interner, car, caller_env)?;
+            let v = force_if_promise(heap, interner, evaluated)?;
+            match tag_name.as_deref() {
+                Some("fromLast") => {
+                    if let Some(RObject::Logical(vals)) = heap.object(v) {
+                        from_last = !vals.is_empty()
+                            && vals[0] != 0
+                            && vals[0] != r_core::object::NA_INTEGER;
+                    }
+                }
+                Some("incomparables") => {
+                    // NA in incomparables means NA values never compare.
+                    incomparables_na = match heap.object(v) {
+                        Some(RObject::Logical(vals)) => vals.contains(&r_core::object::NA_INTEGER),
+                        Some(RObject::Real(vals)) => vals.iter().any(|x| x.is_nan()),
+                        Some(RObject::String(vals)) => {
+                            vals.iter().any(|x| interner.string_text(*x) == "\0NA")
+                        }
+                        _ => v != ValueId::NIL,
+                    };
+                }
+                _ => {}
+            }
+        }
+        if cdr == ValueId::NIL {
+            break;
+        }
+        cursor = cdr;
+    }
+
+    // Generic dedup over an indexable equality relation — keeps the first
+    /// (or last, then re-ordered) occurrence per equivalence class.
+    macro_rules! dedup {
+        ($variant:ident, $values:expr, $is_na:expr, $eq:expr) => {{
+            let values: &Vec<_> = $values;
+            let is_na = $is_na;
+            let eq = $eq;
+            let n = values.len();
+            let mut keep = vec![false; n];
+            let order: Vec<usize> = if from_last {
+                (0..n).rev().collect()
+            } else {
+                (0..n).collect()
+            };
+            let mut representatives: Vec<usize> = Vec::new();
+            for &i in &order {
+                let vi = &values[i];
+                if is_na(vi) && incomparables_na {
+                    keep[i] = true;
+                    continue;
+                }
+                // Reverse iteration encounters last occurrences first, so
+                // the plain keep-first-seen rule yields fromLast exactly —
+                // output ordering restores original indices either way.
+                let duplicate = representatives.iter().any(|&r| eq(&values[r], vi));
+                if !duplicate {
+                    keep[i] = true;
+                    representatives.push(i);
+                }
+            }
+            let out: Vec<_> = (0..n)
+                .filter(|&i| keep[i])
+                .map(|i| values[i].clone())
+                .collect();
+            // GNU's attribute lattice exactly — class and levels riding
+            // the deduplicated output exactly as unique arranges, names
+            // and dimensional attributes never copying.
+            let result = heap.alloc(RObject::$variant(out));
+            let mut result = result;
+            let attrib = heap
+                .get(value)
+                .map(|slot| slot.attrib)
+                .unwrap_or(ValueId::NIL);
+            let mut acursor = attrib;
+            for _ in 0..10_000 {
+                if acursor == ValueId::NIL {
+                    break;
+                }
+                // Extract before mutation — the attrib walk borrows
+                // immutably while copy_with_attrib mutates.
+                let parts = match heap.object(acursor) {
+                    Some(RObject::Pairlist { car, cdr, tag }) => Some((*car, *cdr, *tag)),
+                    _ => None,
+                };
+                match parts {
+                    Some((car, cdr, tag)) => {
+                        let aname = match heap.object(tag) {
+                            Some(RObject::Symbol { name, .. }) => {
+                                Some(interner.symbol_name(*name).to_string())
+                            }
+                            _ => None,
+                        };
+                        if let Some(aname) = aname {
+                            if !matches!(aname.as_str(), "names" | "dim" | "dimnames") {
+                                result = copy_with_attrib(heap, interner, result, &aname, car)
+                                    .unwrap_or(result);
+                            }
+                        }
+                        acursor = cdr;
+                    }
+                    None => break,
+                }
+            }
+            return Ok(result);
+        }};
+    }
+
+    match heap.object(value) {
+        Some(RObject::Real(values)) => {
+            dedup!(Real, values, |v: &f64| v.is_nan(), |a: &f64, b: &f64| {
+                // Bitwise equality: NaN payloads compare by bits so
+                // canonical NaN and NA_real_ dedupe separately, and
+                // NaN equals itself exactly as GNU's dedup requires.
+                if a.is_nan() && b.is_nan() {
+                    a.to_bits() == b.to_bits()
+                } else {
+                    a == b
+                }
+            });
+        }
+        Some(RObject::Integer(values)) => {
+            dedup!(
+                Integer,
+                values,
+                |v: &i32| *v == r_core::object::NA_INTEGER,
+                |a: &i32, b: &i32| a == b
+            );
+        }
+        Some(RObject::Logical(values)) => {
+            dedup!(
+                Logical,
+                values,
+                |v: &i32| *v == r_core::object::NA_INTEGER,
+                |a: &i32, b: &i32| a == b
+            );
+        }
+        Some(RObject::String(values)) => {
+            dedup!(
+                String,
+                values,
+                |v: &r_core::intern::InternedStr| interner.string_text(*v) == "\0NA",
+                |a: &r_core::intern::InternedStr, b: &r_core::intern::InternedStr| a == b
+            );
+        }
+        _ => Err(EvalError::TypeError("unique requires an atomic vector").into()),
+    }
+}
+
+/// pmatch(x, table, nomatch, duplicates.ok) — GNU's two-pass partial string
+/// matching: exact matches consume table positions in x-order first, then
+/// unique prefix matches claim the rest. Empty x strings never match at
+/// all — not even the empty table entry — while NA matches NA exactly.
+pub fn pmatch_primitive(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let bound = bind_formals(
+        heap,
+        interner,
+        args,
+        caller_env,
+        &["x", "table", "nomatch", "duplicates.ok"],
+    )?;
+    let get = |i: usize| bound.get(i).copied().flatten();
+    let positional: Vec<ValueId> = (0..4).filter_map(get).collect();
+    let x_slot = bound[0];
+    let table_slot = bound[1];
+    let nomatch_slot = bound[2];
+    let dup_slot = bound[3];
+    let x_vals = match x_slot {
+        Some(v) => strings_of_value(heap, interner, v).map_err(RSignal::from)?,
+        None => return Err(EvalError::TypeError("pmatch requires x").into()),
+    };
+    let table_vals = match table_slot {
+        Some(v) => strings_of_value(heap, interner, v).map_err(RSignal::from)?,
+        None => return Err(EvalError::TypeError("pmatch requires table").into()),
+    };
+    let _ = positional;
+    let nomatch: i32 = nomatch_slot
+        .and_then(|v| first_real(heap, v).ok())
+        .map(|v| v as i32)
+        .unwrap_or(r_core::object::NA_INTEGER);
+    let duplicates_ok = dup_slot
+        .and_then(|v| logical_or_na(heap, v))
+        .unwrap_or(false);
+    let xs: Vec<String> = x_vals
+        .iter()
+        .map(|s| interner.string_text(*s).to_string())
+        .collect();
+    let table: Vec<String> = table_vals
+        .iter()
+        .map(|s| interner.string_text(*s).to_string())
+        .collect();
+    let mut used = vec![false; table.len()];
+    let mut result = vec![nomatch; xs.len()];
+    let mut unmatched: Vec<usize> = Vec::new();
+    // Exact pass — NA matches NA, empty never matches.
+    for (i, x) in xs.iter().enumerate() {
+        if x.is_empty() {
+            unmatched.push(i);
+            continue;
+        }
+        let x_is_na = x == "NA" || x == "\0NA";
+        let mut hit = None;
+        for (j, entry) in table.iter().enumerate() {
+            if used[j] && !duplicates_ok {
+                continue;
+            }
+            let entry_is_na = entry == "NA" || entry == "\0NA";
+            if x_is_na && entry_is_na {
+                hit = Some(j);
+                break;
+            }
+            if !x_is_na && !entry_is_na && x == entry {
+                hit = Some(j);
+                break;
+            }
+        }
+        if let Some(j) = hit {
+            result[i] = j as i32 + 1;
+            used[j] = true;
+        } else {
+            unmatched.push(i);
+        }
+    }
+    // Partial pass — unique non-empty prefix claims the position.
+    for i in unmatched {
+        let x = &xs[i];
+        if x.is_empty() || x == "NA" || x == "\0NA" {
+            continue;
+        }
+        let mut hits: Vec<usize> = Vec::new();
+        for (j, entry) in table.iter().enumerate() {
+            if used[j] && !duplicates_ok {
+                continue;
+            }
+            if entry == "NA" || entry == "\0NA" {
+                continue;
+            }
+            if entry.starts_with(x.as_str()) {
+                hits.push(j);
+            }
+        }
+        if hits.len() == 1 {
+            result[i] = hits[0] as i32 + 1;
+            used[hits[0]] = true;
+        }
+    }
+    Ok(heap.alloc(RObject::Integer(result)))
+}
+
+/// Set-op flavor — the four GNU operations share the element lattice.
+pub enum SetOp {
+    Union,
+    Intersect,
+    Diff,
+    Equal,
+}
+
+/// Elements of a vector as comparable keys — strings verbatim with the NA
+/// sentinel distinct, numerics by bits so NaN/NA dedupe exactly as GNU's
+/// bitwise set membership, logicals/integer lifted through their values.
+pub fn element_keys(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> Vec<String> {
+    match heap.object(value) {
+        Some(RObject::String(vals)) => vals
+            .iter()
+            .map(|v| format!("s:{}", interner.string_text(*v)))
+            .collect(),
+        Some(RObject::Real(vals)) => vals.iter().map(|v| format!("r:{}", v.to_bits())).collect(),
+        Some(RObject::Integer(vals)) => vals.iter().map(|v| format!("i:{v}")).collect(),
+        Some(RObject::Logical(vals)) => vals.iter().map(|v| format!("l:{v}")).collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// union/intersect/setdiff/setequal — GNU's ordering contract exactly:
+/// union takes x's unique values in x-order then y's not-yet-seen in
+/// y-order; intersect and setdiff filter x's unique values in x-order;
+/// setequal compares deduplicated membership both directions.
+pub fn setop_primitive(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+    op: SetOp,
+) -> EvalResult {
+    let operands = eval_args(heap, interner, args, caller_env, 2)?;
+    let x_keys = element_keys(heap, interner, operands[0]);
+    let y_keys = element_keys(heap, interner, operands[1]);
+    let dedup = |keys: &[String]| -> Vec<String> {
+        let mut seen: Vec<String> = Vec::new();
+        for k in keys {
+            if !seen.contains(k) {
+                seen.push(k.clone());
+            }
+        }
+        seen
+    };
+    let xu = dedup(&x_keys);
+    let yu = dedup(&y_keys);
+    let result_keys: Vec<String> = match op {
+        SetOp::Union => {
+            let mut out = xu.clone();
+            for k in &yu {
+                if !out.contains(k) {
+                    out.push(k.clone());
+                }
+            }
+            out
+        }
+        SetOp::Intersect => xu.iter().filter(|k| yu.contains(k)).cloned().collect(),
+        SetOp::Diff => xu.iter().filter(|k| !yu.contains(k)).cloned().collect(),
+        SetOp::Equal => {
+            let xy = xu.iter().all(|k| yu.contains(k));
+            let yx = yu.iter().all(|k| xu.contains(k));
+            return Ok(heap.alloc(RObject::Logical(vec![(xy && yx) as i32])));
+        }
+    };
+    // Rebuild in the dominant type — character when either side is
+    // character, numeric otherwise, keys parsing back exactly.
+    let stringly = matches!(heap.object(operands[0]), Some(RObject::String(_)))
+        || matches!(heap.object(operands[1]), Some(RObject::String(_)));
+    if stringly {
+        let out: Vec<r_core::intern::InternedStr> = result_keys
+            .iter()
+            .map(|k| interner.intern_string(k.strip_prefix("s:").unwrap_or(k)))
+            .collect();
+        Ok(heap.alloc(RObject::String(out)))
+    } else if matches!(
+        heap.object(operands[0]),
+        Some(RObject::Real(_)) | Some(RObject::Integer(_)) | Some(RObject::Logical(_))
+    ) && matches!(
+        heap.object(operands[1]),
+        Some(RObject::Real(_)) | Some(RObject::Integer(_)) | Some(RObject::Logical(_))
+    ) {
+        let out: Vec<f64> = result_keys
+            .iter()
+            .filter_map(|k| {
+                if let Some(bits) = k.strip_prefix("r:") {
+                    bits.parse::<u64>().ok().map(f64::from_bits)
+                } else if let Some(iv) = k.strip_prefix("i:") {
+                    iv.parse::<i32>().ok().map(|v| {
+                        if v == r_core::object::NA_INTEGER {
+                            f64::from_bits(r_core::object::NA_REAL_BITS)
+                        } else {
+                            v as f64
+                        }
+                    })
+                } else if let Some(lv) = k.strip_prefix("l:") {
+                    lv.parse::<i32>().ok().map(|v| v as f64)
+                } else {
+                    k.strip_prefix("s:").and_then(|s| s.parse::<f64>().ok())
+                }
+            })
+            .collect();
+        // Preserve integer type when both inputs are integer/logical —
+        // exactly as GNU's type-faithful set ops.
+        let both_int = matches!(
+            heap.object(operands[0]),
+            Some(RObject::Integer(_)) | Some(RObject::Logical(_))
+        ) && matches!(
+            heap.object(operands[1]),
+            Some(RObject::Integer(_)) | Some(RObject::Logical(_))
+        );
+        if both_int {
+            let ints: Vec<i32> = out
+                .iter()
+                .map(|v| {
+                    if v.is_nan() {
+                        r_core::object::NA_INTEGER
+                    } else {
+                        *v as i32
+                    }
+                })
+                .collect();
+            return Ok(heap.alloc(RObject::Integer(ints)));
+        }
+        Ok(heap.alloc(RObject::Real(out)))
+    } else {
+        Ok(heap.alloc(RObject::Integer(Vec::new())))
+    }
+}
+
+/// table(...) — count occurrences into GNU's classed frequency structure:
+/// integer counts carrying dim, dimnames (named by the argument tag),
+/// and class "table". Factors use level order, characters sort exactly
+/// as GNU's factor coercion.
+pub fn table_primitive(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    // The single-argument slice — multi-way tables are outside the
+    // conformance surface. The dimension name comes from the tag exactly
+    // as GNU's dnn default.
+    let mut dim_name = String::new();
+    let mut input = ValueId::NIL;
+    let mut cursor = args;
+    while let Some((car, cdr, tag)) = pairlist_parts(heap, cursor) {
+        if let Some(RObject::Symbol { name, .. }) = heap.object(tag) {
+            dim_name = interner.symbol_name(*name).to_string();
+        }
+        let evaluated = eval(heap, interner, car, caller_env)?;
+        input = force_if_promise(heap, interner, evaluated)?;
+        if cdr == ValueId::NIL {
+            break;
+        }
+        cursor = cdr;
+    }
+    // Categories: factor levels in order when classed, sorted unique
+    // otherwise — GNU's exactly. Factor values are integer codes needing
+    // the level-label mapping; character vectors arrive verbatim.
+    let factored = is_factor(heap, interner, input);
+    let levels: Vec<String> = if factored {
+        match get_attrib(heap, interner, input, "levels") {
+            Some(levels_id) => string_vec(heap, interner, levels_id),
+            None => Vec::new(),
+        }
+    } else {
+        Vec::new()
+    };
+    // GNU's input coercion exactly: numeric vectors pass through the
+    // factor discipline — categories sorting numerically before their
+    // character labelling — while character input sorts lexically.
+    let numeric_input = matches!(
+        heap.object(input),
+        Some(RObject::Real(_)) | Some(RObject::Integer(_))
+    ) && !factored;
+    let values: Vec<String> = if factored {
+        match heap.object(input) {
+            Some(RObject::Integer(codes)) => codes
+                .iter()
+                .map(|c| {
+                    if *c == r_core::object::NA_INTEGER || *c < 1 {
+                        "\0NA".to_string()
+                    } else {
+                        levels
+                            .get((*c as usize).saturating_sub(1))
+                            .cloned()
+                            .unwrap_or_default()
+                    }
+                })
+                .collect(),
+            _ => Vec::new(),
+        }
+    } else if numeric_input {
+        match heap.object(input) {
+            Some(RObject::Real(vals)) => vals
+                .iter()
+                .map(|v| {
+                    if v.is_nan() {
+                        "\0NA".to_string()
+                    } else {
+                        r_core::print::format_real_scalar_d(*v, 15)
+                    }
+                })
+                .collect(),
+            Some(RObject::Integer(vals)) => vals
+                .iter()
+                .map(|v| {
+                    if *v == r_core::object::NA_INTEGER {
+                        "\0NA".to_string()
+                    } else {
+                        v.to_string()
+                    }
+                })
+                .collect(),
+            _ => Vec::new(),
+        }
+    } else if matches!(heap.object(input), Some(RObject::Logical(_))) {
+        match heap.object(input) {
+            Some(RObject::Logical(vals)) => vals
+                .iter()
+                .map(|v| {
+                    if *v == r_core::object::NA_INTEGER {
+                        "\0NA".to_string()
+                    } else if *v != 0 {
+                        "TRUE".to_string()
+                    } else {
+                        "FALSE".to_string()
+                    }
+                })
+                .collect(),
+            _ => Vec::new(),
+        }
+    } else {
+        string_vec(heap, interner, input)
+    };
+    let categories: Vec<String> = if factored {
+        levels.clone()
+    } else if numeric_input {
+        // Numeric sort before labelling exactly as GNU's factor levels —
+        // 2 preceding 10 against the lexical order.
+        let mut keyed: Vec<(f64, String)> = Vec::new();
+        match heap.object(input) {
+            Some(RObject::Real(vals)) => {
+                for v in vals.iter() {
+                    if !v.is_nan() {
+                        keyed.push((*v, r_core::print::format_real_scalar_d(*v, 15)));
+                    }
+                }
+            }
+            Some(RObject::Integer(vals)) => {
+                for v in vals.iter() {
+                    if *v != r_core::object::NA_INTEGER {
+                        keyed.push((*v as f64, v.to_string()));
+                    }
+                }
+            }
+            _ => {}
+        }
+        keyed.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+        let mut cats: Vec<String> = keyed.into_iter().map(|(_, lab)| lab).collect();
+        cats.dedup();
+        cats
+    } else {
+        let mut cats: Vec<String> = values.iter().filter(|v| *v != "\0NA").cloned().collect();
+        cats.sort();
+        cats.dedup();
+        cats
+    };
+    let counts: Vec<i32> = categories
+        .iter()
+        .map(|cat| values.iter().filter(|v| *v == cat).count() as i32)
+        .collect();
+    let mut result = heap.alloc(RObject::Integer(counts));
+    // Structure: dim, dimnames with the tag-derived dimension name, class —
+    // names() reading through the one-dimensional dimnames fallback exactly
+    // as GNU's attrib discipline rather than a materialized attribute.
+    let dim_obj = heap.alloc(RObject::Integer(vec![categories.len() as i32]));
+    result = copy_with_attrib(heap, interner, result, "dim", dim_obj).map_err(RSignal::from)?;
+    let cat_obj = heap.alloc(RObject::String(
+        categories
+            .iter()
+            .map(|c| interner.intern_string(c))
+            .collect(),
+    ));
+    let dimnames_list = heap.alloc(RObject::List(vec![cat_obj]));
+    let dnn = heap.alloc(RObject::String(vec![interner.intern_string(&dim_name)]));
+    let dimnames_list =
+        copy_with_attrib(heap, interner, dimnames_list, "names", dnn).map_err(RSignal::from)?;
+    result = copy_with_attrib(heap, interner, result, "dimnames", dimnames_list)
+        .map_err(RSignal::from)?;
+    let class_obj = heap.alloc(RObject::String(vec![interner.intern_string("table")]));
+    copy_with_attrib(heap, interner, result, "class", class_obj).map_err(RSignal::from)
+}
+
+/// `match.arg` — GNU's argument resolution exactly: a length-one input
+/// expands against the choices through exact-then-unique-prefix, the
+/// failure raising the signature error.
+pub fn matcharg_primitive(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let bound = bind_formals(
+        heap,
+        interner,
+        args,
+        caller_env,
+        &["arg", "choices", "several.ok"],
+    )?;
+    let mut choices: Vec<String> = match bound[1] {
+        Some(v) => {
+            let vals = strings_of_value(heap, interner, v).map_err(RSignal::from)?;
+            vals.iter()
+                .map(|s| interner.string_text(*s).to_string())
+                .collect()
+        }
+        None => Vec::new(),
+    };
+    // GNU's formals derivation exactly: choices absent reads the calling
+    // closure's formal default for the argument — eval(formals(sys.function(
+    // sys.parent()))[[name]]) — the innermost context carrying the closure.
+    if bound[1].is_none() {
+        let raw = raw_args(heap, args);
+        let param_name = raw
+            .first()
+            .and_then(|e| match heap.object(*e) {
+                Some(RObject::Symbol { name, .. }) => Some(interner.symbol_name(*name).to_string()),
+                _ => None,
+            })
+            .unwrap_or_else(|| "arg".to_string());
+        // GNU's sys.function(sys.parent()) exactly: the closure whose body
+        // invoked match.arg — the context frame identical to the caller
+        // environment the primitive was invoked with, never an unrelated
+        // frame riding further out.
+        if let Some(ctx) = heap
+            .contexts
+            .iter()
+            .rev()
+            .find(|ctx| ctx.frame == caller_env)
+        {
+            let closure = ctx.closure;
+            let frame = ctx.frame;
+            if closure != ValueId::NIL
+                && let Some(RObject::Closure { formals, .. }) = heap.object(closure).cloned()
+            {
+                let mut cursor = formals;
+                for _ in 0..100_000 {
+                    if cursor == ValueId::NIL {
+                        break;
+                    }
+                    match heap.object(cursor) {
+                        Some(RObject::Pairlist { car, cdr, tag }) => {
+                            let tag_text = match heap.object(*tag) {
+                                Some(RObject::Symbol { name, .. }) => {
+                                    interner.symbol_name(*name).to_string()
+                                }
+                                _ => String::new(),
+                            };
+                            if tag_text == param_name && *car != ValueId::MISSING {
+                                let default_val = eval(heap, interner, *car, frame)?;
+                                let default_val = force_if_promise(heap, interner, default_val)?;
+                                if let Some(RObject::String(vals)) = heap.object(default_val) {
+                                    choices = vals
+                                        .iter()
+                                        .map(|s| interner.string_text(*s).to_string())
+                                        .collect();
+                                }
+                                break;
+                            }
+                            cursor = *cdr;
+                        }
+                        _ => break,
+                    }
+                }
+            }
+        }
+    }
+    let inputs: Vec<String> = match bound[0] {
+        Some(v) => {
+            let vals = strings_of_value(heap, interner, v).map_err(RSignal::from)?;
+            vals.iter()
+                .map(|s| interner.string_text(*s).to_string())
+                .collect()
+        }
+        None => Vec::new(),
+    };
+    // GNU's identical-input resolution exactly: the argument matching
+    // the choices wholesale — the missing-argument default path — answers
+    // the first choice.
+    if inputs.len() == choices.len()
+        && inputs.iter().zip(choices.iter()).all(|(a, b)| a == b)
+        && !inputs.is_empty()
+    {
+        let out = interner.intern_string(&inputs[0]);
+        return Ok(heap.alloc(RObject::String(vec![out])));
+    }
+    // NULL input answers the first choice exactly as GNU.
+    if inputs.is_empty() && !choices.is_empty() {
+        let out = interner.intern_string(&choices[0]);
+        return Ok(heap.alloc(RObject::String(vec![out])));
+    }
+    if inputs.len() == 1 {
+        let input = &inputs[0];
+        if let Some(pos) = choices.iter().position(|c| c == input) {
+            let out = interner.intern_string(&choices[pos]);
+            return Ok(heap.alloc(RObject::String(vec![out])));
+        }
+        let prefixes: Vec<&String> = choices
+            .iter()
+            .filter(|c| c.starts_with(input.as_str()) && !input.is_empty())
+            .collect();
+        if prefixes.len() == 1 {
+            let out = interner.intern_string(prefixes[0]);
+            return Ok(heap.alloc(RObject::String(vec![out])));
+        }
+        return Err(EvalError::Condition(format!(
+            "'arg' should be one of {}",
+            choices
+                .iter()
+                .map(|c| format!("\"{c}\""))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ))
+        .into());
+    }
+    // Vector input answers elementwise expansion exactly as the several.ok
+    // reading arranges.
+    let out: Vec<r_core::intern::InternedStr> = inputs
+        .iter()
+        .map(|i| interner.intern_string(&char_expand_impl(i, &choices, "\0NA")))
+        .collect();
+    Ok(heap.alloc(RObject::String(out)))
+}
+
+pub(super) fn duplicated_builtin(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    id: PrimitiveId,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    // fromLast scans backward; incomparables values never count as
+    // duplicated — NA itself comparable unless excluded. The scan
+    // order decides which twin is flagged: the FIRST occurrence
+    // in scan order is canonical, later ones duplicate.
+    let _raw = raw_args(heap, args);
+    let mut positional: Vec<ValueId> = Vec::new();
+    let mut from_last = false;
+    let mut incomparables_na = false;
+    let mut cursor = args;
+    for _ in 0..1000 {
+        if cursor == ValueId::NIL {
+            break;
+        }
+        let (car, tag, next) = match heap.object(cursor) {
+            Some(RObject::Pairlist { car, tag, cdr, .. }) => (*car, *tag, *cdr),
+            _ => break,
+        };
+        let tname = match heap.object(tag) {
+            Some(RObject::Symbol { name, .. }) => Some(interner.symbol_name(*name).to_string()),
+            _ => None,
+        };
+        let vpre = eval(heap, interner, car, caller_env)?;
+        let v = force_if_promise(heap, interner, vpre)?;
+        match tname.as_deref() {
+            Some("fromLast") => from_last = logical_scalar(heap, v),
+            Some("incomparables") => {
+                incomparables_na = matches!(heap.object(v), Some(RObject::Logical(l)) if l.first().copied().unwrap_or(0) == r_core::object::NA_INTEGER)
+                    || matches!(heap.object(v), Some(RObject::Real(r)) if r.first().map(|x| x.is_nan()).unwrap_or(false));
+            }
+            _ => positional.push(v),
+        }
+        cursor = next;
+    }
+    if positional.is_empty() {
+        return Err(EvalError::TypeError("duplicated requires a vector").into());
+    }
+    // Compare elementwise as text — sufficient for atomic vectors
+    // in the corpus exactly as GNU's equality semantics.
+    let items: Vec<String> = string_vec(heap, interner, positional[0]);
+    let vals: Vec<String> = if items.is_empty() {
+        reals_of_value(heap, positional[0])
+            .map_err(RSignal::from)?
+            .iter()
+            .map(|v| {
+                if v.is_nan() {
+                    "\0NA".to_string()
+                } else {
+                    format!("{}", v)
+                }
+            })
+            .collect()
+    } else {
+        items
+    };
+    let n = vals.len();
+    let order: Vec<usize> = if from_last {
+        (0..n).rev().collect()
+    } else {
+        (0..n).collect()
+    };
+    let mut seen: std::collections::HashSet<&str> = std::collections::HashSet::new();
+    let mut dup = vec![0i32; n];
+    let mut first_dup_scan: usize = 0;
+    for (scan_pos, &i) in order.iter().enumerate() {
+        let is_na_elem = vals[i] == "\0NA";
+        let comparable = !(is_na_elem && incomparables_na);
+        if comparable && !seen.insert(vals[i].as_str()) {
+            dup[i] = 1;
+            if first_dup_scan == 0 {
+                first_dup_scan = scan_pos + 1;
+                let _ = first_dup_scan;
+            }
+        }
+        if comparable {
+            let _ = seen.insert(vals[i].as_str());
+        }
+    }
+    if id == DUPLICATED {
+        return Ok(heap.alloc(RObject::Logical(dup)));
+    }
+    // anyDuplicated: index (1-based) of the first duplicate in scan
+    // order — zero when none.
+    let mut seen2: std::collections::HashSet<&str> = std::collections::HashSet::new();
+    let mut answer = 0i32;
+    for &i in &order {
+        let is_na_elem = vals[i] == "\0NA";
+        let comparable = !(is_na_elem && incomparables_na);
+        if comparable && !seen2.insert(vals[i].as_str()) {
+            answer = (i + 1) as i32;
+            break;
+        }
+    }
+    Ok(heap.alloc(RObject::Integer(vec![answer])))
+}
