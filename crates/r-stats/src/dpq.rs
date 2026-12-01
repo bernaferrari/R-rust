@@ -1,16 +1,88 @@
 //! Density, distribution, quantile, and selected special-function wrappers —
 //! GNU's DPQ argument-resolution lattice over the pure-Rust nmath cores.
 
+use r_core::attrib::get_attrib;
 use r_core::eval::{eval, force_if_promise, EvalError, EvalResult, RSignal};
 use r_core::heap::Heap;
 use r_core::id::ValueId;
 use r_core::intern::SymbolInterner;
 use r_core::object::RObject;
-use r_core::prim::{bind_formals, first_real, logical_or_na, numeric_vector, pairlist_parts};
+use r_core::prim::{bind_formals, first_real, logical_or_na, numeric_vector, pairlist_parts, vector_length};
 use r_core::primitive_ids::*;
 
 fn is_density_name(which: u32) -> bool {
     matches!(which, DNORM | DPOIS | DBINOM | DBETA | DT | DF | DCAUCHY | DCHISQ | DEXP | DGAMMA | DGEOM | DNBINOM | DWEIBULL | DUNIF)
+}
+
+/// GNU's wrapper-arithmetic operand classification exactly as the exp and
+/// gamma wrapper closures arrange: their `1/rate` reciprocal evaluates at
+/// R level before the `.Call` validation, so the operand's type
+/// discriminates through the arithmetic lattice rather than the density
+/// validation.
+enum WrapperOperand {
+    /// Logical/integer/real payload — the arithmetic succeeds and the
+    /// validation accepts, exactly as the numeric lattice arranges.
+    Numeric(Vec<f64>),
+    /// NULL — `1/NULL` is the length-zero numeric exactly as the empty
+    /// arithmetic arranges; the density lattice recycles to length zero.
+    EmptyNumeric,
+    /// Complex — the reciprocal arithmetic succeeds but the validation
+    /// rejects the complex payload exactly as the mathematical-function
+    /// message arranges.
+    ValidationRejects,
+    /// Character, list, or any other non-numeric — the reciprocal
+    /// arithmetic itself fails exactly as the binary-operator message
+    /// arranges.
+    ArithmeticFails,
+    /// Factor — Ops.factor warns the reciprocal is not meaningful for
+    /// factors and answers NA for every element. Carries the length.
+    FactorNa(usize),
+}
+
+/// Classify one wrapper operand exactly as GNU's R-level arithmetic
+/// discriminates it — the factor class routes through Ops.factor rather
+/// than the integer payload's plain arithmetic.
+fn classify_wrapper_operand(heap: &Heap, interner: &SymbolInterner, v: ValueId) -> WrapperOperand {
+    let factor_classed = get_attrib(heap, interner, v, "class")
+        .and_then(|class_id| match heap.object(class_id) {
+            Some(RObject::String(vals)) => {
+                Some(vals.iter().any(|s| interner.string_text(*s) == "factor"))
+            }
+            _ => None,
+        })
+        .unwrap_or(false);
+    if factor_classed {
+        return WrapperOperand::FactorNa(vector_length(heap, v).unwrap_or(0));
+    }
+    match heap.object(v) {
+        Some(RObject::Real(vals)) => WrapperOperand::Numeric(vals.clone()),
+        Some(RObject::Integer(vals)) | Some(RObject::Logical(vals)) => WrapperOperand::Numeric(
+            vals.iter()
+                .map(|&e| {
+                    if e == i32::MIN {
+                        f64::from_bits(r_core::object::NA_REAL_BITS)
+                    } else {
+                        e as f64
+                    }
+                })
+                .collect(),
+        ),
+        None | Some(RObject::Nil) => WrapperOperand::EmptyNumeric,
+        Some(RObject::Complex(_)) => WrapperOperand::ValidationRejects,
+        _ => WrapperOperand::ArithmeticFails,
+    }
+}
+
+/// The binary-operator error exactly as GNU's arithmetic lattice raises
+/// it for non-numeric operands.
+fn binary_operator_err() -> RSignal {
+    EvalError::TypeError("non-numeric argument to binary operator").into()
+}
+
+/// The mathematical-function validation error exactly as GNU's density
+/// validation raises it for non-numeric arguments.
+fn math_function_err() -> RSignal {
+    EvalError::TypeError("Non-numeric argument to mathematical function").into()
 }
 
 pub fn dpq_primitive(
@@ -22,8 +94,18 @@ pub fn dpq_primitive(
 ) -> EvalResult {
     let mut positional: Vec<ValueId> = Vec::new();
     let mut named: Vec<(String, ValueId)> = Vec::new();
+    // The deparsed argument texts ride along exactly as GNU's warning
+    // attribution arranges — the wrapper's rate/scale conflict warning
+    // prints the original call.
+    let mut arg_texts: Vec<(String, String)> = Vec::new();
     let mut cursor = args;
     while let Some((car, cdr, tag)) = pairlist_parts(heap, cursor) {
+        let text = r_core::print::deparse(heap, interner, car);
+        let tag_text = match heap.object(tag) {
+            Some(RObject::Symbol { name, .. }) => interner.symbol_name(*name).to_string(),
+            _ => String::new(),
+        };
+        arg_texts.push((tag_text, text));
         let evaluated = eval(heap, interner, car, caller_env)?;
         let value = force_if_promise(heap, interner, evaluated)?;
         match heap.object(tag) {
@@ -134,25 +216,6 @@ pub fn dpq_primitive(
             })
             .or_else(|| positional_map.get(&position).copied())
     };
-    let _real_arg = |name: &str, position: usize, default: f64| -> Result<f64, RSignal> {
-        match lookup(name, position) {
-            Some(v) => {
-                // GNU's validation lattice exactly — NULL parameters
-                // raise the mathematical-function message exactly as the
-                // density validation arranges, character parameters the
-                // binary-operator message exactly as the internal
-                // arithmetic on the parameter arranges.
-                match heap.object(v) {
-                    None => return Err(EvalError::TypeError("Non-numeric argument to mathematical function").into()),
-                    Some(RObject::Nil) => return Err(EvalError::TypeError("Non-numeric argument to mathematical function").into()),
-                    Some(RObject::String(_)) => return Err(EvalError::TypeError("non-numeric argument to binary operator").into()),
-                    _ => {}
-                }
-                first_real(heap, v).map_err(RSignal::from)
-            }
-            None => Ok(default),
-        }
-    };
     // GNU's elementwise recycling exactly — vector parameters iterate in
     // parallel with the quantile lattice exactly as the dpq families
     // arrange.
@@ -213,15 +276,6 @@ pub fn dpq_primitive(
         .ok_or(RSignal::Error(EvalError::TypeError(Box::leak(
             format!("argument \"{}\" is missing, with no default", x_name).into_boxed_str(),
         ))))?;
-    // GNU's validation lattice exactly — non-numeric first arguments
-    // raise the mathematical-function message exactly as the density
-    // validation arranges.
-    let xs: Vec<f64> = match heap.object(x_value) {
-        Some(RObject::Real(vals)) => vals.clone(),
-        Some(RObject::Integer(vals)) => vals.iter().map(|&v| if v == i32::MIN { f64::from_bits(r_core::object::NA_REAL_BITS) } else { v as f64 }).collect(),
-        Some(RObject::Logical(vals)) => vals.iter().map(|&v| if v == i32::MIN { f64::from_bits(r_core::object::NA_REAL_BITS) } else { v as f64 }).collect(),
-        _ => return Err(EvalError::TypeError("Non-numeric argument to mathematical function").into()),
-    };
     let (p1n, p1d, p2n, p2d): (&str, f64, &str, f64) = match which {
         DNORM | PNORM | QNORM => ("mean", 0.0, "sd", 1.0),
         DPOIS | PPOIS => ("lambda", f64::NAN, "", 0.0),
@@ -241,16 +295,83 @@ pub fn dpq_primitive(
         DUNIF | PUNIF | QUNIF => ("min", 0.0, "max", 1.0),
         _ => unreachable!(),
     };
-    let param1s = real_vec(p1n, 1, p1d)?;
-    let param1 = param1s.first().copied().unwrap_or(f64::NAN);
-    if param1.is_nan() && (matches!(which, DPOIS | PPOIS) || lookup("lambda", 1).is_none() && matches!(which, DPOIS | PPOIS)) {
-        return Err(EvalError::TypeError("dpq requires lambda").into());
+    // GNU's required-argument lattice exactly — parameters without
+    // defaults raise the missing message naming the parameter exactly as
+    // the wrapper's positional forcing arranges, ahead of the wrapper
+    // arithmetic and the density validation. The NaN defaults in the
+    // family table mark exactly the required positions, and nbinom's mu
+    // alternative satisfies prob exactly as the wrapper arranges.
+    let mu_supplied = matches!(which, DNBINOM | PNBINOM | QNBINOM)
+        && named.iter().any(|(n, _)| n == "mu");
+    if !p1n.is_empty() && p1d.is_nan() && lookup(p1n, 1).is_none() {
+        return Err(RSignal::Error(EvalError::TypeError(Box::leak(
+            format!("argument \"{}\" is missing, with no default", p1n).into_boxed_str(),
+        ))));
     }
-    let mut param2s = if p2n.is_empty() { vec![0.0] } else { real_vec(p2n, 2, p2d)? };
-    // GNU's gamma scale lattice exactly — the scale argument specifies
-    // the inverse rate exactly as the alternative parameterization
-    // arranges, the positional rate unused when scale arrives.
-    if matches!(which, DGAMMA | PGAMMA | QGAMMA) {
+    if !p2n.is_empty() && p2d.is_nan() && lookup(p2n, 2).is_none() && !mu_supplied {
+        return Err(RSignal::Error(EvalError::TypeError(Box::leak(
+            format!("argument \"{}\" is missing, with no default", p2n).into_boxed_str(),
+        ))));
+    }
+    // Wrapper warnings queue exactly as the deferred-warning discipline
+    // arranges — the conflict-consistency and factor reciprocal warnings
+    // flush once extraction completes because the validation closures
+    // hold the heap across the extraction lattice.
+    let mut queued_warnings: Vec<(String, Option<String>)> = Vec::new();
+    // GNU's validation lattice over a parameter value exactly — the
+    // direct density validation accepts logical, integer, and real
+    // payloads exactly as isNumeric arranges, rejecting everything else
+    // with the mathematical-function message.
+    let validation_values = |v: ValueId| -> Result<Vec<f64>, RSignal> {
+        match heap.object(v) {
+            Some(RObject::Real(vals)) => Ok(vals.clone()),
+            Some(RObject::Integer(vals)) | Some(RObject::Logical(vals)) => Ok(vals
+                .iter()
+                .map(|&e| {
+                    if e == i32::MIN {
+                        f64::from_bits(r_core::object::NA_REAL_BITS)
+                    } else {
+                        e as f64
+                    }
+                })
+                .collect()),
+            _ => Err(math_function_err()),
+        }
+    };
+    // GNU's wrapper arithmetic exactly — the exponential and gamma
+    // closures evaluate `1/rate` at R level ahead of the .Call validation,
+    // so the exponential family's rate discriminates through the
+    // arithmetic lattice rather than the validation: character and list
+    // operands fail the arithmetic itself exactly as the binary-operator
+    // message arranges, NULL produces the length-zero numeric exactly as
+    // 1/NULL arranges, and complex passes the arithmetic only to fail the
+    // validation exactly as the mathematical-function message arranges.
+    let param1s: Vec<f64> = if matches!(which, DEXP | PEXP | QEXP) {
+        match lookup(p1n, 1) {
+            Some(v) => match classify_wrapper_operand(heap, interner, v) {
+                WrapperOperand::Numeric(vals) => vals,
+                WrapperOperand::EmptyNumeric => Vec::new(),
+                WrapperOperand::ValidationRejects => return Err(math_function_err()),
+                WrapperOperand::ArithmeticFails => return Err(binary_operator_err()),
+                WrapperOperand::FactorNa(len) => {
+                    queued_warnings.push(("'/' not meaningful for factors".to_string(), Some("Ops.factor(1, rate)".to_string())));
+                    vec![f64::from_bits(r_core::object::NA_REAL_BITS); len]
+                }
+            },
+            None => vec![p1d],
+        }
+    } else {
+        real_vec(p1n, 1, p1d)?
+    };
+    let mut param2s: Vec<f64> = if matches!(which, DGAMMA | PGAMMA | QGAMMA) {
+        // GNU's gamma wrapper exactly — scale defaults to the rate's
+        // reciprocal evaluated at R level, so a missing scale puts the
+        // rate through the arithmetic lattice exactly as the exponential
+        // wrapper arranges. An explicit scale validates directly instead,
+        // and rate and scale together multiply inside the consistency
+        // test exactly as the specification lattice arranges. The
+        // reciprocal arranges the scale values the kernels consume
+        // directly — no second inversion.
         let scale_exact = named.iter().find(|(n, _)| n == "scale").map(|(_, v)| *v);
         let scale_partials: Vec<ValueId> = named
             .iter()
@@ -258,14 +379,94 @@ pub fn dpq_primitive(
             .map(|(_, v)| *v)
             .collect();
         let scale_value = scale_exact.or_else(|| if scale_partials.len() == 1 { Some(scale_partials[0]) } else { None });
-        if let Some(sv) = scale_value
-            && let Ok(sc) = first_real(heap, sv)
-        {
-            for entry in param2s.iter_mut() {
-                *entry = 1.0 / sc;
+        match scale_value {
+            Some(sv) => {
+                if let Some(rv) = lookup(p2n, 2) {
+                    // The consistency multiplication arranges its own type
+                    // failures exactly as the wrapper's arithmetic
+                    // discriminates them — non-numeric operands fail the
+                    // multiplication itself, NULL empties the comparison,
+                    // and an indeterminate product reads as the missing
+                    // TRUE/FALSE exactly as the if lattice arranges.
+                    match (classify_wrapper_operand(heap, interner, rv), classify_wrapper_operand(heap, interner, sv)) {
+                        (WrapperOperand::ArithmeticFails, _) | (_, WrapperOperand::ArithmeticFails) => {
+                            return Err(binary_operator_err());
+                        }
+                        (WrapperOperand::EmptyNumeric, _) | (_, WrapperOperand::EmptyNumeric) => {
+                            return Err(EvalError::TypeError("argument is of length zero").into());
+                        }
+                        (WrapperOperand::ValidationRejects, _) | (_, WrapperOperand::ValidationRejects) => {
+                            return Err(math_function_err());
+                        }
+                        (WrapperOperand::FactorNa(_), _) | (_, WrapperOperand::FactorNa(_)) => {
+                            return Err(EvalError::TypeError("missing value where TRUE/FALSE needed").into());
+                        }
+                        (WrapperOperand::Numeric(rates), WrapperOperand::Numeric(scales)) => {
+                            let (Some(r), Some(s)) = (rates.first().copied(), scales.first().copied()) else {
+                                return Err(EvalError::TypeError("argument is of length zero").into());
+                            };
+                            let deviation = (r * s - 1.0).abs();
+                            if deviation.is_nan() {
+                                return Err(EvalError::TypeError("missing value where TRUE/FALSE needed").into());
+                            }
+                            if deviation < 1e-15 {
+                                // Consistent — the wrapper warns and
+                                // proceeds with scale exactly as the
+                                // specification lattice arranges, the
+                                // warning attributing the original call.
+                                let fname = match which {
+                                    DGAMMA => "dgamma",
+                                    PGAMMA => "pgamma",
+                                    _ => "qgamma",
+                                };
+                                let inner: Vec<String> = arg_texts
+                                    .iter()
+                                    .map(|(tag, text)| {
+                                        if tag.is_empty() {
+                                            text.clone()
+                                        } else {
+                                            format!("{tag} = {text}")
+                                        }
+                                    })
+                                    .collect();
+                                queued_warnings.push((
+                                    "specify 'rate' or 'scale' but not both".to_string(),
+                                    Some(format!("{fname}({})", inner.join(", "))),
+                                ));
+                            } else {
+                                return Err(EvalError::TypeError("specify 'rate' or 'scale' but not both").into());
+                            }
+                        }
+                    }
+                }
+                validation_values(sv)?
+            }
+            None => {
+                match lookup(p2n, 2) {
+                    Some(rv) => {
+                        let rates = match classify_wrapper_operand(heap, interner, rv) {
+                            WrapperOperand::Numeric(vals) => vals,
+                            WrapperOperand::EmptyNumeric => Vec::new(),
+                            WrapperOperand::ValidationRejects => return Err(math_function_err()),
+                            WrapperOperand::ArithmeticFails => return Err(binary_operator_err()),
+                            WrapperOperand::FactorNa(len) => {
+                                queued_warnings.push(("'/' not meaningful for factors".to_string(), Some("Ops.factor(1, rate)".to_string())));
+                                vec![f64::from_bits(r_core::object::NA_REAL_BITS); len]
+                            }
+                        };
+                        // scale = 1/rate exactly as the wrapper's lazy
+                        // default arranges — one reciprocal, elementwise.
+                        rates.iter().map(|r| 1.0 / r).collect()
+                    }
+                    None => vec![1.0 / p2d],
+                }
             }
         }
-    }
+    } else if p2n.is_empty() {
+        vec![0.0]
+    } else {
+        real_vec(p2n, 2, p2d)?
+    };
     // GNU's nbinom mu lattice exactly — the mu argument specifies the
     // mean exactly as the alternative parameterization arranges, prob
     // derived as size over size plus mu.
@@ -275,11 +476,7 @@ pub fn dpq_primitive(
             if lookup("prob", 2).is_some() {
                 return Err(EvalError::TypeError("'prob' and 'mu' both specified").into());
             }
-            let mus: Vec<f64> = match heap.object(mv) {
-                Some(RObject::Real(vals)) => vals.clone(),
-                Some(RObject::Integer(vals)) => vals.iter().map(|&e| if e == i32::MIN { f64::NAN } else { e as f64 }).collect(),
-                _ => Vec::new(),
-            };
+            let mus: Vec<f64> = validation_values(mv)?;
             if !mus.is_empty() {
                 // GNU's mu lattice exactly — prob derives per element exactly
                 // as the alternative parameterization arranges, the mu and
@@ -295,50 +492,15 @@ pub fn dpq_primitive(
             }
         }
     }
-    // GNU's gamma conflict lattice exactly — rate and scale together
-    // raise the specification error.
-    if matches!(which, DGAMMA | PGAMMA | QGAMMA) {
-        let scale_present = named.iter().any(|(n, _)| n == "scale")
-            || named.iter().any(|(n, _)| !n.is_empty() && "scale".starts_with(n.as_str()));
-        let rate_present = named.iter().any(|(n, _)| n == "rate")
-            || named.iter().any(|(n, _)| !n.is_empty() && "rate".starts_with(n.as_str()))
-            || positional.len() > 2;
-        if scale_present && rate_present {
-            return Err(EvalError::TypeError("specify 'rate' or 'scale' but not both").into());
-        }
-    }
-    // GNU's required-argument lattice exactly — arguments without
-    // defaults raise the missing message naming the parameter.
-    let x_missing = positional.is_empty()
-        && !named.iter().any(|(n, _)| matches!(n.as_str(), "x" | "q" | "p"))
-        && !named.iter().any(|(n, _)| !n.is_empty() && ("x".starts_with(n.as_str()) || "q".starts_with(n.as_str()) || "p".starts_with(n.as_str())));
-    if x_missing {
-        let xname = if is_density_name(which) { "x" } else if matches!(which, PNORM | PPOIS | PBINOM | PBETA | PT | PF | PCAUCHY | PCHISQ | PEXP | PGAMMA | PGEOM | PNBINOM | PWEIBULL | PUNIF) { "q" } else { "p" };
-        return Err(RSignal::Error(EvalError::TypeError(Box::leak(
-            format!("argument \"{}\" is missing, with no default", xname).into_boxed_str(),
-        ))));
-    }
-    if matches!(which, DBINOM | PBINOM | QBINOM) {
-        if lookup("size", 1).is_none() {
-            return Err(RSignal::Error(EvalError::TypeError(
-                "argument \"size\" is missing, with no default",
-            )));
-        }
-        if lookup("prob", 2).is_none() {
-            return Err(RSignal::Error(EvalError::TypeError(
-                "argument \"prob\" is missing, with no default",
-            )));
-        }
-    }
-    if matches!(which, DNBINOM | PNBINOM | QNBINOM)
-        && lookup("prob", 2).is_none()
-        && !named.iter().any(|(n, _)| n == "mu") {
-            return Err(RSignal::Error(EvalError::TypeError(
-                "argument \"prob\" is missing, with no default",
-            )));
-        }
-    let param2 = param2s.first().copied().unwrap_or(0.0);
-    let _ = param2;
+    // GNU's validation lattice exactly — non-numeric first arguments
+    // raise the mathematical-function message exactly as the density
+    // validation arranges.
+    let xs: Vec<f64> = match heap.object(x_value) {
+        Some(RObject::Real(vals)) => vals.clone(),
+        Some(RObject::Integer(vals)) => vals.iter().map(|&v| if v == i32::MIN { f64::from_bits(r_core::object::NA_REAL_BITS) } else { v as f64 }).collect(),
+        Some(RObject::Logical(vals)) => vals.iter().map(|&v| if v == i32::MIN { f64::from_bits(r_core::object::NA_REAL_BITS) } else { v as f64 }).collect(),
+        _ => return Err(EvalError::TypeError("Non-numeric argument to mathematical function").into()),
+    };
     // GNU's ncp lattice exactly: beta carries it after both shapes, t
     // after df, F after both degrees of freedom, and chi-squared after
     // df — zero selects the central kernels exactly as the noncentral
@@ -367,6 +529,12 @@ pub fn dpq_primitive(
     let log_position = if is_density { lt_position } else { lt_position + 1 };
     let log_flag = logical_flag(&["log", "log.p"], log_position, false)?;
     let lower_flag = logical_flag(&["lower.tail"], lt_position, true)?;
+    // The wrapper warnings flush exactly as the deferred-warning
+    // discipline arranges — extraction is complete, so the validation
+    // closures no longer hold the heap across this queue.
+    if !queued_warnings.is_empty() {
+        heap.pending_warnings.append(&mut queued_warnings);
+    }
     // GNU's zero-length arrangement exactly — any empty input recycles
     // the lattice to length zero rather than answering scalar values.
     if xs.is_empty() || param1s.is_empty() || param2s.is_empty() || ncps.is_empty() {
@@ -496,11 +664,13 @@ pub fn dpq_primitive(
                 // rate inverts to the core's scale exactly as the d-variant.
                 PEXP => r_math::dist::exponential::pexp_inner(x, 1.0 / param1, lower_flag, log_flag),
                 QEXP => r_math::dist::exponential::qexp_inner(x, 1.0 / param1, lower_flag, log_flag),
-                // GNU's gamma exposes rate with scale = 1/rate exactly as
-                // the exponential inversion — the core wants scale.
-                DGAMMA => r_math::dist::gamma::dgamma_inner(x, param1, 1.0 / param2, log_flag),
-                PGAMMA => r_math::dist::gamma::pgamma_inner(x, param1, 1.0 / param2, lower_flag, log_flag),
-                QGAMMA => r_math::dist::gamma::qgamma_inner(x, param1, 1.0 / param2, lower_flag, log_flag),
+                // GNU's gamma wrapper hands the kernels the scale
+                // directly exactly as the .Call arranges — the reciprocal
+                // already evaluated once at extraction when only rate
+                // arrived, an explicit scale never inverting at all.
+                DGAMMA => r_math::dist::gamma::dgamma_inner(x, param1, param2, log_flag),
+                PGAMMA => r_math::dist::gamma::pgamma_inner(x, param1, param2, lower_flag, log_flag),
+                QGAMMA => r_math::dist::gamma::qgamma_inner(x, param1, param2, lower_flag, log_flag),
                 DGEOM => r_math::dist::geometric::dgeom_inner_with_warnings(x, param1, log_flag, warnings),
                 PGEOM => r_math::dist::geometric::pgeom_inner(x, param1, lower_flag, log_flag),
                 QGEOM => r_math::dist::geometric::qgeom_inner(x, param1, lower_flag, log_flag),
