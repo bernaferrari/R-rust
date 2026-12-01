@@ -9,6 +9,8 @@
 //! migration has reached. Everything here is safe Rust over the direct
 //! heap; no legacy machinery participates.
 
+pub mod jit;
+
 use crate::env;
 use crate::heap::{ContextFrame, Heap};
 use crate::id::ValueId;
@@ -239,6 +241,29 @@ pub fn eval(
     expr: ValueId,
     env_id: ValueId,
 ) -> EvalResult {
+    eval_checked(heap, interner, expr, env_id, None)
+}
+
+// Both execution modes share depth, GC rooting, deadline and cancellation checks.
+#[inline]
+fn eval_checked(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    expr: ValueId,
+    env_id: ValueId,
+    instruction: Option<&jit::Instruction>,
+) -> EvalResult {
+    // Cooperative cancellation: the host's token polls at every recursive
+    // entry — a relaxed atomic load, nanoseconds against the tree walk —
+    // so SIGINT unwinds long evaluation exactly as the legacy world's
+    // does. The error text matches the facade's cancellation contract.
+    if let Some(cell) = &heap.limits.cancellation
+        && cell.load(std::sync::atomic::Ordering::Relaxed)
+    {
+        return Err(RSignal::from(EvalError::Condition(
+            "operation cancelled".to_string(),
+        )));
+    }
     // GNU's nested-too-deeply ceiling — options(expressions=) in shape,
     // the host's resource limit in authority. Zero configures the GNU
     // default of 500 exactly as the facade's resource contract pins.
@@ -292,7 +317,10 @@ pub fn eval(
     let eval_frame = heap.eval.eval_roots.frame();
     eval_frame.protect(expr);
     eval_frame.protect(env_id);
-    let result = eval_node(heap, interner, expr, env_id);
+    let result = match instruction {
+        Some(code) => jit::execute(code, heap, interner, env_id),
+        None => eval_node(heap, interner, expr, env_id),
+    };
     heap.limits.eval_depth -= 1;
     result
 }
@@ -303,17 +331,6 @@ fn eval_node(
     expr: ValueId,
     env_id: ValueId,
 ) -> EvalResult {
-    // Cooperative cancellation: the host's token polls at every recursive
-    // entry — a relaxed atomic load, nanoseconds against the tree walk —
-    // so SIGINT unwinds long evaluation exactly as the legacy world's
-    // does. The error text matches the facade's cancellation contract.
-    if let Some(cell) = &heap.limits.cancellation
-        && cell.load(std::sync::atomic::Ordering::Relaxed)
-    {
-        return Err(RSignal::from(EvalError::Condition(
-            "operation cancelled".to_string(),
-        )));
-    }
     if expr == ValueId::NIL {
         return Ok(ValueId::NIL);
     }
@@ -746,6 +763,7 @@ fn while_form(
     if parts.len() != 2 {
         return Err(EvalError::UnsupportedForm("while arity").into());
     }
+    let code = jit::program(heap, interner, parts[1], parts[1], jit::Trigger::Loop);
     loop {
         let truth = {
             let test = eval(heap, interner, parts[0], caller_env)?;
@@ -755,7 +773,7 @@ fn while_form(
         if !truth {
             return Ok(invisible_nil(heap));
         }
-        let outcome = eval(heap, interner, parts[1], caller_env);
+        let outcome = eval_checked(heap, interner, parts[1], caller_env, code.as_deref());
         maybe_collect_at_iteration_boundary(heap, &outcome);
         match outcome {
             Err(RSignal::Break) => return Ok(invisible_nil(heap)),
@@ -778,8 +796,9 @@ fn repeat_form(
     if parts.len() != 1 {
         return Err(EvalError::UnsupportedForm("repeat arity").into());
     }
+    let code = jit::program(heap, interner, parts[0], parts[0], jit::Trigger::Loop);
     loop {
-        let outcome = eval(heap, interner, parts[0], caller_env);
+        let outcome = eval_checked(heap, interner, parts[0], caller_env, code.as_deref());
         maybe_collect_at_iteration_boundary(heap, &outcome);
         match outcome {
             Err(RSignal::Break) => return Ok(invisible_nil(heap)),
@@ -819,10 +838,11 @@ fn for_form(
         env::define(heap, caller_env, sym, ValueId::NIL)
             .map_err(|_| RSignal::Error(EvalError::UnsupportedForm("for define")))?;
     }
+    let code = jit::program(heap, interner, parts[2], parts[2], jit::Trigger::Loop);
     for element in elements {
         env::define(heap, caller_env, sym, element)
             .map_err(|_| RSignal::Error(EvalError::UnsupportedForm("for define")))?;
-        let outcome = eval(heap, interner, parts[2], caller_env);
+        let outcome = eval_checked(heap, interner, parts[2], caller_env, code.as_deref());
         maybe_collect_at_iteration_boundary(heap, &outcome);
         match outcome {
             Err(RSignal::Break) => break,
@@ -1351,7 +1371,8 @@ fn apply_closure(
     });
     // The closure boundary absorbs a `return` signal — exactly one frame
     // of unwinding — while break/next/errors propagate outward.
-    let result = eval(heap, interner, body, frame);
+    let code = jit::program(heap, interner, closure_id, body, jit::Trigger::Closure);
+    let result = eval_checked(heap, interner, body, frame, code.as_deref());
     heap.eval.contexts.pop();
     finish_closure_activation(heap, interner, frame, result)
 }

@@ -1301,6 +1301,27 @@ fn call_primitive_cold(
                         if let Some(RObject::Symbol { name, .. }) = heap.object(*car) {
                             let head = interner.symbol_name(*name).to_string();
                             match head.as_str() {
+                                "enableJIT" | "rportCompileFunction" => {
+                                    let ops = eval_args(heap, interner, inner_args, caller_env, 1)?;
+                                    if head == "rportCompileFunction" {
+                                        return r_core::eval::jit::compile_function(
+                                            heap, interner, ops[0],
+                                        );
+                                    }
+                                    let level = match heap.object(ops[0]) {
+                                        Some(RObject::Integer(v)) => {
+                                            v.first().copied().unwrap_or(-1)
+                                        }
+                                        _ => {
+                                            return Err(EvalError::TypeError(
+                                                "integer JIT level expected",
+                                            )
+                                            .into());
+                                        }
+                                    };
+                                    let old = r_core::eval::jit::set_level(heap, level);
+                                    return Ok(heap.alloc(RObject::Integer(vec![old])));
+                                }
                                 "rportGrid" => {
                                     return r_graphics::grid_device(
                                         heap, interner, inner_args, caller_env,

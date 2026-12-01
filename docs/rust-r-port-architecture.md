@@ -64,6 +64,27 @@ hooks are unsupported.
   jumps, and returns are data in `RSignal`. There is no panic channel,
   so `panic = "abort"` targets (wasm, Android) are sound.
 
+## Closure and loop compilation
+
+The native and Wasm evaluators share a portable instruction set in
+`r-core/src/eval/jit.rs`. New sessions default to JIT level 3.
+`compiler::enableJIT()` takes a level and returns the previous setting.
+
+| Level | When new code compiles |
+| --- | --- |
+| 0 | On an explicit `compiler::cmpfun(f)` call only |
+| 1 | Large closure bodies on first use |
+| 2 | Also small closures on repeated use |
+| 3 | Also loop bodies, before iteration |
+
+Compiled closures retain their formals, source body and environment. The
+compiler specializes finite scalar double arithmetic and predecodes blocks.
+It checks the operator binding at execution time and uses ordinary R dispatch
+for masked operators, classed values and vectors. Other calls keep their
+original argument expressions for promise forcing and method dispatch.
+Each session owns its instruction cache. Executing serialized GNU bytecode
+is a separate compatibility milestone tracked in `rport-wszw`.
+
 ## The primitive registry and domain split
 
 `r_core::primitive_ids::PrimitiveId` identifies each primitive. Its explicit

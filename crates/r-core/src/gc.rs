@@ -219,6 +219,7 @@ pub fn collect(heap: &mut Heap, roots: &RootSet<'_>) -> GcOutcome {
         heap.release_weakref_registration(weakref);
     }
     heap.dec_payload(freed_payload);
+    crate::eval::jit::after_sweep(heap);
     heap.note_collection(surviving);
 
     GcOutcome {

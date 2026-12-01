@@ -79,6 +79,7 @@ pub struct Arena {
 /// Call frames and dynamic state used while evaluating R code.
 #[derive(Debug, Default)]
 pub struct EvalState {
+    pub jit: crate::eval::jit::Jit,
     /// The closure context stack GNU's sys.* family reads — one entry per
     /// active closure application, innermost last.
     pub contexts: Vec<crate::heap::ContextFrame>,

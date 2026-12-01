@@ -1,0 +1,490 @@
+//! Session-owned threaded code for closure bodies and loop iterations. Calls keep
+//! their original argument pairlists so R's promises, dispatch and condition
+//! calls have the same inputs in both execution modes.
+use std::collections::HashMap;
+use std::rc::Rc;
+
+use super::{EvalError, EvalResult, call, eval_checked, eval_node, eval_symbol, lookup_callable};
+use crate::heap::Heap;
+use crate::id::ValueId;
+use crate::intern::{SymId, SymbolInterner};
+use crate::object::RObject;
+use crate::primitive_ids::{self as ids, PrimitiveId};
+
+const CACHE_SLOTS: usize = 512;
+const MAX_BLOCK: usize = 64;
+
+#[derive(Debug)]
+pub struct Jit {
+    level: i32,
+    // Weak generational keys: all instruction operands are descendants of
+    // the original body. Nothing here prolongs the life of R objects.
+    cache: Vec<Option<Entry>>,
+    explicit: HashMap<ValueId, Rc<Instruction>>,
+    disable_bytecode: bool,
+}
+
+impl Default for Jit {
+    fn default() -> Self {
+        let level = std::env::var("R_ENABLE_JIT")
+            .ok()
+            .and_then(|value| value.parse::<i32>().ok())
+            .filter(|n| (0..=3).contains(n))
+            .unwrap_or(3);
+        Self {
+            level,
+            cache: Vec::new(),
+            explicit: HashMap::new(),
+            disable_bytecode: std::env::var("R_DISABLE_BYTECODE")
+                .ok()
+                .and_then(|v| v.parse::<i32>().ok())
+                .is_some_and(|v| v > 0),
+        }
+    }
+}
+
+#[derive(Debug)]
+struct Entry {
+    key: ValueId,
+    body: ValueId,
+    code: Option<Rc<Instruction>>,
+}
+
+#[derive(Debug)]
+pub(super) struct Instruction {
+    source: ValueId,
+    op: Op,
+}
+
+#[derive(Debug)]
+enum Op {
+    Constant,
+    Variable(SymId),
+    Call {
+        name: SymId,
+        args: ValueId,
+        action: Action,
+    },
+    Interpret,
+}
+
+#[derive(Debug)]
+enum Action {
+    Dispatch,
+    Block(Box<[Instruction]>),
+    Folded(Arithmetic, f64),
+    Scalar(Arithmetic, Operand, Operand),
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Arithmetic {
+    Add,
+    Subtract,
+    Multiply,
+    Divide,
+}
+
+impl Arithmetic {
+    fn primitive(self) -> PrimitiveId {
+        match self {
+            Self::Add => ids::ADD,
+            Self::Subtract => ids::SUB,
+            Self::Multiply => ids::MUL,
+            Self::Divide => ids::DIV,
+        }
+    }
+    fn apply(self, l: f64, r: f64) -> f64 {
+        match self {
+            Self::Add => l + r,
+            Self::Subtract => l - r,
+            Self::Multiply => l * r,
+            Self::Divide => l / r,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Operand {
+    Literal(f64),
+    Variable(SymId),
+}
+
+impl Operand {
+    fn lower(heap: &Heap, expr: ValueId) -> Option<Self> {
+        match heap.object(expr)? {
+            RObject::Symbol { name, .. } => Some(Self::Variable(*name)),
+            _ => number(heap, expr).map(Self::Literal),
+        }
+    }
+
+    // Inspect both operands before forcing either. If the fast path declines,
+    // the ordinary call sees the original unevaluated arguments and tags.
+    fn read(self, heap: &Heap, env: ValueId) -> Option<(f64, Option<ValueId>)> {
+        let sym = match self {
+            Self::Literal(v) => return Some((v, None)),
+            Self::Variable(sym) => sym,
+        };
+        let (_, binding) = crate::env::lookup(heap, env, sym)?;
+        if binding.active {
+            return None;
+        }
+        match heap.object(binding.value)? {
+            RObject::Promise { expr, value, .. } if *value == ValueId::UNBOUND => {
+                Some((number(heap, *expr)?, Some(binding.value)))
+            }
+            RObject::Promise { value, .. } => Some((number(heap, *value)?, None)),
+            _ => Some((number(heap, binding.value)?, None)),
+        }
+    }
+}
+
+fn number(heap: &Heap, expr: ValueId) -> Option<f64> {
+    let slot = heap.get(expr)?;
+    if slot.attrib != ValueId::NIL || slot.flags.s4 {
+        return None;
+    }
+    match &slot.body {
+        RObject::Real(v) if v.len() == 1 && v[0].is_finite() => Some(v[0]),
+        _ => None,
+    }
+}
+
+fn arithmetic(heap: &Heap, name: &str, args: ValueId) -> Option<Action> {
+    let operator = match name {
+        "+" => Arithmetic::Add,
+        "-" => Arithmetic::Subtract,
+        "*" => Arithmetic::Multiply,
+        "/" => Arithmetic::Divide,
+        _ => return None,
+    };
+    let cell = |id| match heap.object(id)? {
+        RObject::Pairlist { car, cdr, tag } if *tag == ValueId::NIL => Some((*car, *cdr)),
+        _ => None,
+    };
+    let (left, next) = cell(args)?;
+    let (right, end) = cell(next)?;
+    if end != ValueId::NIL {
+        return None;
+    }
+    let (l, r) = (Operand::lower(heap, left)?, Operand::lower(heap, right)?);
+    if let (Operand::Literal(l), Operand::Literal(r)) = (l, r) {
+        let v = operator.apply(l, r);
+        return v.is_finite().then_some(Action::Folded(operator, v));
+    }
+    Some(Action::Scalar(operator, l, r))
+}
+
+fn compile(heap: &Heap, names: &SymbolInterner, source: ValueId, block: bool) -> Instruction {
+    let op = match heap.object(source) {
+        Some(
+            RObject::Logical(_)
+            | RObject::Real(_)
+            | RObject::Integer(_)
+            | RObject::String(_)
+            | RObject::Raw(_)
+            | RObject::Complex(_),
+        ) => Op::Constant,
+        Some(RObject::Symbol { name, .. }) => Op::Variable(*name),
+        Some(RObject::Language { car, cdr, .. }) => match heap.object(*car) {
+            Some(RObject::Symbol { name, .. }) => {
+                let (name, args) = (*name, *cdr);
+                let label = names.symbol_name(name);
+                let action = if block && label == "{" {
+                    block_steps(heap, names, args).map(Action::Block)
+                } else {
+                    arithmetic(heap, label, args)
+                };
+                Op::Call {
+                    name,
+                    args,
+                    action: action.unwrap_or(Action::Dispatch),
+                }
+            }
+            _ => Op::Interpret,
+        },
+        _ => Op::Interpret,
+    };
+    Instruction { source, op }
+}
+
+fn block_steps(
+    heap: &Heap,
+    names: &SymbolInterner,
+    mut args: ValueId,
+) -> Option<Box<[Instruction]>> {
+    let mut steps = Vec::new();
+    while args != ValueId::NIL {
+        let RObject::Pairlist { car, cdr, .. } = heap.object(args)? else {
+            return None;
+        };
+        // A forwarded dots argument may expand to a different number of statements on each call.
+        if steps.len() == MAX_BLOCK
+            || matches!(heap.object(*car),Some(RObject::Symbol{name,..}) if names.symbol_name(*name)=="...")
+        {
+            return None;
+        }
+        steps.push(compile(heap, names, *car, false));
+        args = *cdr;
+    }
+    Some(steps.into_boxed_slice())
+}
+
+pub(super) enum Trigger {
+    Closure,
+    Loop,
+}
+
+pub(super) fn program(
+    heap: &mut Heap,
+    names: &SymbolInterner,
+    key: ValueId,
+    body: ValueId,
+    trigger: Trigger,
+) -> Option<Rc<Instruction>> {
+    let jit = &heap.eval.jit;
+    if jit.disable_bytecode {
+        return None;
+    }
+    if let Some(code) = jit.explicit.get(&key)
+        && code.source == body
+    {
+        return Some(Rc::clone(code));
+    }
+    let index = key.slot_index()? % CACHE_SLOTS;
+    let hit = jit
+        .cache
+        .get(index)
+        .and_then(Option::as_ref)
+        .filter(|e| e.key == key && e.body == body);
+    if let Some(code) = hit.and_then(|e| e.code.as_ref()) {
+        return Some(Rc::clone(code));
+    }
+    let eager = match trigger {
+        Trigger::Loop => {
+            if jit.level < 3 {
+                return None;
+            }
+            true
+        }
+        Trigger::Closure => {
+            if jit.level == 0 || (jit.level == 1 && hit.is_some()) {
+                return None;
+            }
+            // Compile a large block at first use, small closures after reuse at levels 2 and 3.
+            jit.level >= 2 && hit.is_some() || large_body(heap, names, body)
+        }
+    };
+    let code = eager.then(|| Rc::new(compile(heap, names, body, true)));
+    if heap.eval.jit.cache.is_empty() {
+        heap.eval.jit.cache.resize_with(CACHE_SLOTS, || None)
+    }
+    heap.eval.jit.cache[index] = Some(Entry {
+        key,
+        body,
+        code: code.clone(),
+    });
+    code
+}
+
+// GNU eval.c's default JIT_score threshold. Saturating at the threshold
+// bounds the first-call walk even for very long or deeply nested bodies.
+fn large_body(heap: &Heap, names: &SymbolInterner, body: ValueId) -> bool {
+    const THRESHOLD: usize = 50;
+    fn score(
+        heap: &Heap,
+        names: &SymbolInterner,
+        expr: ValueId,
+        depth: usize,
+        fuel: &mut usize,
+    ) -> usize {
+        if depth >= THRESHOLD || *fuel == 0 {
+            return THRESHOLD;
+        }
+        *fuel -= 1;
+        let Some(RObject::Language { car, cdr, .. }) = heap.object(expr) else {
+            return 1;
+        };
+        let head = match heap.object(*car) {
+            Some(RObject::Symbol { name, .. }) => names.symbol_name(*name),
+            _ => "",
+        };
+        if matches!(head, "for" | "while" | "repeat") {
+            return THRESHOLD;
+        }
+        let mut cursor = *cdr;
+        let mut total = 1;
+        if head == "if" {
+            let mut branch_score = 1;
+            for _ in 0..2 {
+                let Some(RObject::Pairlist { car, cdr, .. }) = heap.object(cursor) else {
+                    break;
+                };
+                branch_score = branch_score.max(score(heap, names, *car, depth + 1, fuel));
+                cursor = *cdr;
+            }
+            return branch_score;
+        }
+        while total < THRESHOLD {
+            let Some(RObject::Pairlist { car, cdr, .. }) = heap.object(cursor) else {
+                break;
+            };
+            total += score(heap, names, *car, depth + 1, fuel);
+            cursor = *cdr;
+        }
+        total.min(THRESHOLD)
+    }
+    let mut fuel = THRESHOLD * 4;
+    score(heap, names, body, 0, &mut fuel) >= THRESHOLD
+}
+
+pub(super) fn execute(
+    code: &Instruction,
+    heap: &mut Heap,
+    names: &mut SymbolInterner,
+    env: ValueId,
+) -> EvalResult {
+    match &code.op {
+        Op::Constant => {
+            heap.eval.visible = true;
+            Ok(code.source)
+        }
+        Op::Variable(name) => eval_symbol(heap, names, *name, env),
+        Op::Interpret => eval_node(heap, names, code.source, env),
+        Op::Call { name, args, action } => {
+            let callee = lookup_callable(heap, names, env, *name)?
+                .ok_or_else(|| EvalError::UnboundVariable(names.symbol_name(*name).to_owned()))?;
+            let primitive = match heap.object(callee) {
+                Some(RObject::Primitive(id)) => Some(*id),
+                _ => None,
+            };
+            match action {
+                Action::Block(steps) if primitive == Some(ids::BRACE) => {
+                    let mut last = ValueId::NIL;
+                    for step in steps {
+                        last = eval_checked(heap, names, step.source, env, Some(step))?;
+                    }
+                    Ok(last)
+                }
+                Action::Folded(op, v) if Some(op.primitive()) == primitive => {
+                    heap.eval.visible = true;
+                    Ok(heap.alloc(RObject::Real(vec![*v])))
+                }
+                Action::Scalar(op, l, r)
+                    if Some(op.primitive()) == primitive
+                        && let (Some((lv, lp)), Some((rv, rp))) =
+                            (l.read(heap, env), r.read(heap, env))
+                        && let v = op.apply(lv, rv)
+                        && v.is_finite() =>
+                {
+                    for promise in [lp, rp].into_iter().flatten() {
+                        super::force_if_promise(heap, names, promise)?;
+                    }
+                    heap.eval.visible = true;
+                    Ok(heap.alloc(RObject::Real(vec![v])))
+                }
+                _ => call(heap, names, callee, *args, env, code.source),
+            }
+        }
+    }
+}
+
+pub fn set_level(heap: &mut Heap, level: i32) -> i32 {
+    let old = heap.eval.jit.level;
+    if level >= 0 {
+        heap.eval.jit.level = level
+    }
+    old
+}
+
+pub fn compile_function(heap: &mut Heap, names: &SymbolInterner, f: ValueId) -> EvalResult {
+    let Some(slot) = heap.get(f) else {
+        return Err(EvalError::TypeError("first argument must be a function").into());
+    };
+    let RObject::Closure { formals, body, env } = slot.body else {
+        return if matches!(slot.body, RObject::Primitive(_)) {
+            Ok(f)
+        } else {
+            Err(EvalError::TypeError("first argument must be a function").into())
+        };
+    };
+    let attrib = slot.attrib;
+    let s4 = slot.flags.s4;
+    let copy = heap.alloc(RObject::Closure { formals, body, env });
+    let slot = heap.get_mut(copy).expect("freshly allocated closure");
+    slot.attrib = attrib;
+    slot.flags.s4 = s4;
+    let code = Rc::new(compile(heap, names, body, true));
+    heap.eval.jit.explicit.insert(copy, code);
+    Ok(copy)
+}
+
+// Dropping a compiled closure also releases its instruction storage. The
+// program only borrows handles from its source, which the closure traces.
+pub(crate) fn after_sweep(heap: &mut Heap) {
+    if heap.eval.jit.explicit.is_empty() {
+        return;
+    }
+    let mut explicit = std::mem::take(&mut heap.eval.jit.explicit);
+    explicit.retain(|id, _| heap.get(*id).is_some());
+    heap.eval.jit.explicit = explicit;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{env, parser::parse_native_expressions};
+
+    #[test]
+    fn automatic_compilation_respects_each_level() {
+        let mut heap = Heap::new();
+        let mut names = SymbolInterner::new();
+        let exprs = parse_native_expressions(
+            "1 + 2; for (i in 1:3) { i }; x * 2; x - 1",
+            &mut heap,
+            &mut names,
+        )
+        .unwrap();
+        let [small, large, hot, iteration] = exprs[..] else {
+            panic!("expected four expressions")
+        };
+
+        set_level(&mut heap, 0);
+        assert!(program(&mut heap, &names, large, large, Trigger::Closure).is_none());
+        set_level(&mut heap, 1);
+        assert!(program(&mut heap, &names, large, large, Trigger::Closure).is_some());
+        for _ in 0..2 {
+            assert!(program(&mut heap, &names, small, small, Trigger::Closure).is_none());
+        }
+        set_level(&mut heap, 2);
+        assert!(program(&mut heap, &names, hot, hot, Trigger::Closure).is_none());
+        assert!(program(&mut heap, &names, hot, hot, Trigger::Closure).is_some());
+        assert!(program(&mut heap, &names, iteration, iteration, Trigger::Loop).is_none());
+        set_level(&mut heap, 3);
+        assert!(program(&mut heap, &names, iteration, iteration, Trigger::Loop).is_some());
+    }
+
+    #[test]
+    fn hot_scalar_code_evaluates_without_an_interpreter_primitive_dispatcher() {
+        let mut heap = Heap::new();
+        let mut names = SymbolInterner::new();
+        let frame = env::new_environment(&mut heap, ValueId::EMPTY_ENV);
+        let mul = heap.alloc(RObject::Primitive(ids::MUL));
+        env::define(&mut heap, frame, names.intern_symbol("*"), mul).unwrap();
+        let arg = heap.alloc(RObject::Real(vec![4.]));
+        env::define(&mut heap, frame, names.intern_symbol("x"), arg).unwrap();
+        let expr = parse_native_expressions("x * 2", &mut heap, &mut names).unwrap()[0];
+        set_level(&mut heap, 2);
+        assert!(program(&mut heap, &names, expr, expr, Trigger::Closure).is_none());
+        let code = program(&mut heap, &names, expr, expr, Trigger::Closure).unwrap();
+        assert!(matches!(
+            code.op,
+            Op::Call {
+                action: Action::Scalar(..),
+                ..
+            }
+        ));
+        let answer = eval_checked(&mut heap, &mut names, expr, frame, Some(&code)).unwrap();
+        assert_eq!(number(&heap, answer), Some(8.0));
+        assert!(super::super::eval(&mut heap, &mut names, expr, frame).is_err());
+    }
+}

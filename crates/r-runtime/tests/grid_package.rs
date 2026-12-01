@@ -84,9 +84,15 @@ fn interpreted_callers_can_edit_custom_grobs_and_preserve_quoted_arguments() {
          e <- new.env()
          e$x <- 42
          quoted <- do.call(identity, list(quote(x)), quote=TRUE, envir=e)
-         cat(jit, compiler::enableJIT(-1), result, identical(quoted, quote(x)))",
+         cat(compiler::enableJIT(-1), result, identical(quoted, quote(x)))",
         )
         .unwrap();
-    assert_eq!(result.trim(), "0 0 6 TRUE");
-    assert!(session.eval_output("compiler::enableJIT(1)").is_err());
+    assert_eq!(result.trim(), "0 6 TRUE");
+    assert_eq!(
+        session
+            .eval_output("compiler::enableJIT(jit)")
+            .unwrap()
+            .trim(),
+        "[1] 0"
+    );
 }
