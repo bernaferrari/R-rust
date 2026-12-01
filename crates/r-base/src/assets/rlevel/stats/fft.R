@@ -1,42 +1,22 @@
-# GNU's convolve exactly — the circular arrangement correlating exactly
-# as the FFT arrangement computes, open the linear correlation, filter
-# the sliding window arrangement.
+# GNU's convolve exactly — circular/open/filter convolution through the
+# native FFT lattice, including zero padding, conjugation, scaling and
+# the real-input answer reduction.
 convolve <- function(x, y, conj = TRUE, type = c("circular", "open", "filter")) {
     type <- match.arg(type)
-    x <- as.numeric(x); y <- as.numeric(y)
-    n <- length(x); ny <- length(y)
+    n <- length(x)
+    ny <- length(y)
+    Real <- is.numeric(x) && is.numeric(y)
     if (type == "circular") {
-        if (n != ny) stop("x and y must have the same length")
-        out <- numeric(n)
-        for (k in 1:n) {
-            acc <- 0
-            for (i in 1:n) {
-                acc <- acc + x[i] * y[((i + k - 2) %% n) + 1]
-            }
-            out[k] <- acc
-        }
-        return(out)
+        if (ny != n)
+            stop("length mismatch in convolution")
+    } else {
+        n1 <- ny - 1
+        x <- c(rep.int(0, n1), x)
+        n <- length(y <- c(y, rep.int(0, n - 1)))
     }
-    if (type == "open") {
-        yr <- rev(y)
-        out <- numeric(n + ny - 1)
-        for (k in 1:(n + ny - 1)) {
-            acc <- 0
-            for (i in 1:n) {
-                j <- k - i + 1
-                if (j >= 1 && j <= ny) acc <- acc + x[i] * yr[j]
-            }
-            out[k] <- acc
-        }
-        return(out)
-    }
-    out <- numeric(n - ny + 1)
-    for (k in 1:(n - ny + 1)) {
-        acc <- 0
-        for (j in 1:ny) {
-            acc <- acc + x[k + j - 1] * y[j]
-        }
-        out[k] <- acc
-    }
-    out
+    x <- fft(fft(x) * (if (conj) Conj(fft(y)) else fft(y)), inverse = TRUE)
+    if (type == "filter")
+        (if (Real) Re(x) else x)[-c(1L:n1, (n - n1 + 1L):n)] / n
+    else
+        (if (Real) Re(x) else x) / n
 }

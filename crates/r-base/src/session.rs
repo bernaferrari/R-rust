@@ -2019,6 +2019,73 @@ stopifnot(identical(err, "caught"))
     }
 
     #[test]
+    fn stats_fft_filter_native_oracle_regression() {
+        let mut session = Session::new();
+        let script = r#"
+cf <- get("C_fft", asNamespace("stats"))
+i <- 0:15
+z <- complex(real = (i %% 7) * .25 - .5, imaginary = (i %% 5) * .125 + .375)
+y <- .Call(cf, z, FALSE)
+stopifnot(identical(sprintf("%.17e", Re(y)[1:4]),
+    c("2.75000000000000000e+00", "-1.48914558533432340e+00",
+      "-4.49632034355964194e+00", "5.81399006909864791e-01")))
+stopifnot(identical(sprintf("%.17e", Im(y)[1:4]),
+    c("9.75000000000000000e+00", "-2.51907818394777050e-01",
+      "2.28553390593273675e-01", "-2.49682901769941301e+00")))
+yi <- .Call(cf, z, TRUE)
+stopifnot(identical(sprintf("%.17e", Re(yi)[1:3]),
+    c("2.75000000000000000e+00", "-1.48572814881859228e+00",
+      "-4.45342712474618985e+00")))
+xn <- 1:8
+names(xn) <- letters[1:8]
+stopifnot(identical(names(.Call(cf, xn, FALSE)), letters[1:8]))
+cm <- get("C_mvfft", asNamespace("stats"))
+mv <- .Call(cm, matrix(1:12 + 0i, 3), FALSE)
+stopifnot(identical(sprintf("%.17e", Im(mv)[1:3]),
+    c("0.00000000000000000e+00", "8.66025403784438597e-01",
+      "-8.66025403784438597e-01")))
+cn <- get("C_nextn", asNamespace("stats"))
+stopifnot(identical(.Call(cn, c(11L, 12L, 1L), c(2L, 3L, 5L)), c(12L, 12L, 1L)))
+cc <- get("C_cfilter", asNamespace("stats"))
+cfout <- .Call(cc, as.numeric(1:6), c(.5, .25), 2L, FALSE)
+stopifnot(identical(sprintf("%.17e", cfout[1:5]),
+    c("1.25000000000000000e+00", "2.00000000000000000e+00",
+      "2.75000000000000000e+00", "3.50000000000000000e+00",
+      "4.25000000000000000e+00")))
+stopifnot(is.na(cfout[6]))
+rr <- get("C_rfilter", asNamespace("stats"))
+out <- c(.2, .1, double(5))
+rfout <- .Call(rr, as.numeric(1:5), c(.5), out)
+stopifnot(identical(rfout, out))
+stopifnot(identical(sprintf("%.17e", out[1:4]),
+    c("2.00000000000000011e-01", "1.10000000000000009e+00",
+      "2.54999999999999982e+00", "4.27500000000000036e+00")))
+## The consuming public lattice rides the same registrations exactly.
+stopifnot(identical(sprintf("%.17e", convolve(1:4, c(1, 2), type = "open")),
+    c("2.00000000000000044e+00", "4.99999999999999822e+00",
+      "8.00000000000000000e+00", "1.10000000000000000e+01",
+      "4.00000000000000178e+00")))
+x <- ts(1:8, start = 2000, frequency = 4)
+fc <- filter(x, c(.5, .25))
+stopifnot(identical(class(fc), "ts"), identical(as.numeric(tsp(fc)), c(2000, 2001.75, 4)))
+stopifnot(identical(sprintf("%.17e", as.numeric(fc)[1:5]),
+    c("1.25000000000000000e+00", "2.00000000000000000e+00",
+      "2.75000000000000000e+00", "3.50000000000000000e+00",
+      "4.25000000000000000e+00")))
+fr <- filter(x, c(.5), method = "recursive")
+stopifnot(identical(sprintf("%.17e", as.numeric(fr)[1:4]),
+    c("1.00000000000000000e+00", "2.50000000000000000e+00",
+      "4.25000000000000000e+00", "6.12500000000000000e+00")))
+xm <- ts(matrix(1:12, 4), start = 2000, frequency = 4)
+fm <- filter(xm, c(.5), method = "recursive")
+stopifnot(identical(class(fm), c("mts", "ts")), identical(dim(fm), c(4L, 3L)))
+"#;
+        session
+            .eval_script(script)
+            .expect("stats fft filter native oracle regression");
+    }
+
+    #[test]
     fn finalizer_warnings_flush_after_finalizer_output_and_main_warnings() {
         let mut session = Session::new();
         session

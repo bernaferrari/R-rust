@@ -8462,6 +8462,11 @@ fn call_primitive_cold(
                 }
                 return match (registration.package, registration.symbol) {
                     ("stats", "pacf1") => pacf1_native_adapter(heap, interner, &values),
+                    ("stats", "fft") if values.len() == 2 => fft_native_adapter(heap, interner, &values),
+                    ("stats", "mvfft") if values.len() == 2 => mvfft_native_adapter(heap, interner, &values),
+                    ("stats", "nextn") if values.len() == 2 => nextn_native_adapter(heap, interner, &values),
+                    ("stats", "cfilter") if values.len() == 4 => cfilter_native_adapter(heap, interner, &values),
+                    ("stats", "rfilter") if values.len() == 3 => rfilter_native_adapter(heap, interner, &values),
                     ("stats", "Cdqrls") => cdqrls_native_adapter(heap, interner, &values),
                     ("stats", "getQ0") => getq0_native_adapter(heap, interner, &values),
                     ("stats", "getQ0bis") => getq0bis_native_adapter(heap, interner, &values),
@@ -10578,6 +10583,358 @@ fn matrix_rows_cols(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> O
         Some(RObject::Real(values)) if values.len() == 2 => Some((values[0].max(0.0) as usize, values[1].max(0.0) as usize)),
         _ => None,
     }
+}
+
+// ---------------------------------------------------------------------------
+// GNU stats FFT/filter registered native adapters
+// ---------------------------------------------------------------------------
+
+fn first_as_logical(heap: &Heap, value: ValueId) -> Option<i32> {
+    match heap.object(value) {
+        Some(RObject::Logical(values)) => values.first().copied(),
+        Some(RObject::Integer(values)) => values.first().copied(),
+        Some(RObject::Real(values)) => values.first().map(|x| {
+            if x.is_nan() {
+                r_core::object::NA_INTEGER
+            } else if *x == 0.0 {
+                0
+            } else {
+                1
+            }
+        }),
+        _ => None,
+    }
+}
+
+fn first_as_integer(heap: &Heap, value: ValueId) -> i32 {
+    match heap.object(value) {
+        Some(RObject::Integer(values)) => values.first().copied().unwrap_or(r_core::object::NA_INTEGER),
+        Some(RObject::Logical(values)) => values.first().copied().unwrap_or(r_core::object::NA_INTEGER),
+        Some(RObject::Real(values)) => values
+            .first()
+            .map(|x| if x.is_nan() { r_core::object::NA_INTEGER } else { *x as i32 })
+            .unwrap_or(r_core::object::NA_INTEGER),
+        _ => r_core::object::NA_INTEGER,
+    }
+}
+
+fn numeric_as_complex(heap: &Heap, value: ValueId) -> Option<Vec<r_core::object::RComplex>> {
+    let na = f64::from_bits(r_core::object::NA_REAL_BITS);
+    match heap.object(value) {
+        Some(RObject::Complex(values)) => Some(values.clone()),
+        Some(RObject::Real(values)) => Some(values.iter().map(|&r| r_core::object::RComplex { r, i: 0.0 }).collect()),
+        Some(RObject::Integer(values)) => Some(values.iter().map(|&x| {
+            if x == r_core::object::NA_INTEGER {
+                r_core::object::RComplex { r: na, i: 0.0 }
+            } else {
+                r_core::object::RComplex { r: x as f64, i: 0.0 }
+            }
+        }).collect()),
+        Some(RObject::Logical(values)) => Some(values.iter().map(|&x| {
+            if x == r_core::object::NA_INTEGER {
+                r_core::object::RComplex { r: na, i: 0.0 }
+            } else {
+                r_core::object::RComplex { r: x as f64, i: 0.0 }
+            }
+        }).collect()),
+        _ => None,
+    }
+}
+
+fn integer_dim_vector(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> Option<Vec<i32>> {
+    let dim = get_attrib(heap, interner, value, "dim")?;
+    match heap.object(dim) {
+        Some(RObject::Integer(values)) => Some(values.clone()),
+        _ => None,
+    }
+}
+
+fn complex_output(
+    heap: &mut Heap,
+    source: ValueId,
+    data: &[f64],
+) -> ValueId {
+    let values: Vec<r_core::object::RComplex> = data
+        .chunks(2)
+        .map(|z| r_core::object::RComplex { r: z[0], i: z[1] })
+        .collect();
+    let out = heap.alloc(RObject::Complex(values));
+    copy_shallow_attributes(heap, source, out);
+    out
+}
+
+fn fft_native_adapter(heap: &mut Heap, interner: &mut SymbolInterner, values: &[ValueId]) -> EvalResult {
+    if values.len() != 2 {
+        return Err(EvalError::TypeError("fft expects 2 arguments").into());
+    }
+    let Some(complex) = numeric_as_complex(heap, values[0]) else {
+        return Err(EvalError::TypeError("non-numeric argument").into());
+    };
+    let inverse = first_as_logical(heap, values[1]).is_some_and(|x| x != r_core::object::NA_INTEGER && x != 0);
+    let mut data = Vec::with_capacity(complex.len() * 2);
+    for z in &complex {
+        data.push(z.r);
+        data.push(z.i);
+    }
+    if complex.len() > 1 {
+        let result = if let Some(dims) = integer_dim_vector(heap, interner, values[0]) {
+            let extents: Vec<usize> = dims.iter().map(|&d| d.max(0) as usize).collect();
+            crate::fftc::fft_array(&mut data, &extents, inverse)
+        } else {
+            crate::fftc::fft_vector(&mut data, inverse)
+        };
+        if result.is_err() {
+            return Err(EvalError::TypeError("fft factorization error").into());
+        }
+    }
+    Ok(complex_output(heap, values[0], &data))
+}
+
+fn mvfft_native_adapter(heap: &mut Heap, interner: &mut SymbolInterner, values: &[ValueId]) -> EvalResult {
+    if values.len() != 2 {
+        return Err(EvalError::TypeError("mvfft expects 2 arguments").into());
+    }
+    let dims = integer_dim_vector(heap, interner, values[0]);
+    if dims.as_ref().is_none_or(|d| d.len() != 2) {
+        return Err(EvalError::TypeError("vector-valued (multivariate) series required").into());
+    }
+    let dims = dims.unwrap();
+    let rows = dims[0].max(0) as usize;
+    let columns = dims[1].max(0) as usize;
+    let Some(complex) = numeric_as_complex(heap, values[0]) else {
+        return Err(EvalError::TypeError("non-numeric argument").into());
+    };
+    let inverse = first_as_logical(heap, values[1]).is_some_and(|x| x != r_core::object::NA_INTEGER && x != 0);
+    let mut data = Vec::with_capacity(complex.len() * 2);
+    for z in &complex {
+        data.push(z.r);
+        data.push(z.i);
+    }
+    if crate::fftc::fft_columns(&mut data, rows, columns, inverse).is_err() {
+        return Err(EvalError::TypeError("fft factorization error").into());
+    }
+    Ok(complex_output(heap, values[0], &data))
+}
+
+#[allow(clippy::manual_is_multiple_of)]
+fn nextn0(mut n: i32, factors: &[i32]) -> i32 {
+    while n < i32::MAX {
+        let mut rest = n;
+        for &factor in factors {
+            while rest % factor == 0 {
+                rest /= factor;
+                if rest == 1 {
+                    return n;
+                }
+            }
+        }
+        if rest == 1 {
+            return n;
+        }
+        n += 1;
+    }
+    r_core::object::NA_INTEGER
+}
+
+#[allow(clippy::manual_is_multiple_of)]
+fn nextn0_u64(mut n: u64, factors: &[i32]) -> u64 {
+    while n < u64::MAX {
+        let mut rest = n;
+        for &factor in factors {
+            let factor = factor as u64;
+            while rest % factor == 0 {
+                rest /= factor;
+                if rest == 1 {
+                    return n;
+                }
+            }
+        }
+        if rest == 1 {
+            return n;
+        }
+        n += 1;
+    }
+    0
+}
+
+fn nextn_native_adapter(heap: &mut Heap, interner: &mut SymbolInterner, values: &[ValueId]) -> EvalResult {
+    if values.len() != 2 {
+        return Err(EvalError::TypeError("nextn expects 2 arguments").into());
+    }
+    if matches!(heap.object(values[0]), Some(RObject::Nil) | None) {
+        return Ok(heap.alloc(RObject::Integer(vec![])));
+    }
+    let factor_values: Vec<i32> = match heap.object(values[1]) {
+        Some(RObject::Integer(items)) => items.clone(),
+        Some(RObject::Logical(items)) => items.clone(),
+        Some(RObject::Real(items)) => items.iter().map(|x| *x as i32).collect(),
+        _ => Vec::new(),
+    };
+    if factor_values.is_empty() {
+        return Err(EvalError::TypeError("no factors").into());
+    }
+    if factor_values.iter().any(|&x| x == r_core::object::NA_INTEGER || x <= 1) {
+        return Err(EvalError::TypeError("invalid factors").into());
+    }
+    let use_int_input = matches!(heap.object(values[0]), Some(RObject::Integer(_)));
+    let real_input: Option<Vec<f64>> = match heap.object(values[0]) {
+        Some(RObject::Real(items)) => Some(items.clone()),
+        _ => None,
+    };
+    let mut use_int = use_int_input;
+    if !use_int && real_input.is_none() {
+        return Err(EvalError::TypeError("'n' must have typeof(.) \"integer\" or \"double\"").into());
+    }
+    if let Some(items) = &real_input {
+        let max_n = items.iter().copied().filter(|x| !x.is_nan()).fold(-1.0, f64::max);
+        if max_n <= (i32::MAX / factor_values[0]) as f64 {
+            use_int = true;
+        }
+    }
+    if use_int {
+        let input: Vec<i32> = match heap.object(values[0]) {
+            Some(RObject::Integer(items)) => items.clone(),
+            Some(RObject::Real(items)) => items.iter().map(|x| {
+                if x.is_nan() { r_core::object::NA_INTEGER } else { *x as i32 }
+            }).collect(),
+            _ => Vec::new(),
+        };
+        let out: Vec<i32> = input.iter().map(|&n| {
+            if n == r_core::object::NA_INTEGER {
+                r_core::object::NA_INTEGER
+            } else if n <= 1 {
+                1
+            } else {
+                nextn0(n, &factor_values)
+            }
+        }).collect();
+        return Ok(heap.alloc(RObject::Integer(out)));
+    }
+    let input = real_input.unwrap_or_default();
+    let out: Vec<f64> = input.iter().map(|&n| {
+        if n.is_nan() {
+            f64::from_bits(r_core::object::NA_REAL_BITS)
+        } else if n <= 1.0 {
+            1.0
+        } else {
+            nextn0_u64(n as u64, &factor_values) as f64
+        }
+    }).collect();
+    let _ = interner;
+    Ok(heap.alloc(RObject::Real(out)))
+}
+
+fn invalid_input() -> EvalResult {
+    Err(EvalError::TypeError("invalid input").into())
+}
+
+fn cfilter_native_adapter(heap: &mut Heap, _interner: &mut SymbolInterner, values: &[ValueId]) -> EvalResult {
+    if values.len() != 4 {
+        return invalid_input();
+    }
+    let (x, filter) = match (heap.object(values[0]), heap.object(values[1])) {
+        (Some(RObject::Real(x)), Some(RObject::Real(filter))) => (x.clone(), filter.clone()),
+        _ => return invalid_input(),
+    };
+    let sides = first_as_integer(heap, values[2]);
+    let circular = first_as_logical(heap, values[3]).unwrap_or(r_core::object::NA_INTEGER);
+    if sides == r_core::object::NA_INTEGER || circular == r_core::object::NA_INTEGER {
+        return invalid_input();
+    }
+    let nx = x.len() as isize;
+    let nf = filter.len() as isize;
+    let nshift = if sides == 2 { nf / 2 } else { 0 };
+    let na = f64::from_bits(r_core::object::NA_REAL_BITS);
+    let mut out = vec![0.0; x.len()];
+    if circular == 0 {
+        for i in 0..nx {
+            let mut z = 0.0;
+            if i + nshift - (nf - 1) < 0 || i + nshift >= nx {
+                out[i as usize] = na;
+                continue;
+            }
+            let first = (nshift + i - nx).max(0);
+            let last = nf.min(i + nshift + 1);
+            let mut bad = false;
+            for j in first..last {
+                let tmp = x[(i + nshift - j) as usize];
+                if tmp.is_nan() {
+                    out[i as usize] = na;
+                    bad = true;
+                    break;
+                }
+                z = filter[j as usize].mul_add(tmp, z);
+            }
+            if !bad {
+                out[i as usize] = z;
+            }
+        }
+    } else {
+        for i in 0..nx {
+            let mut z = 0.0;
+            let mut bad = false;
+            for j in 0..nf {
+                let mut ii = i + nshift - j;
+                if ii < 0 {
+                    ii += nx;
+                }
+                if ii >= nx {
+                    ii -= nx;
+                }
+                let tmp = x[ii as usize];
+                if tmp.is_nan() {
+                    out[i as usize] = na;
+                    bad = true;
+                    break;
+                }
+                z = filter[j as usize].mul_add(tmp, z);
+            }
+            if !bad {
+                out[i as usize] = z;
+            }
+        }
+    }
+    Ok(heap.alloc(RObject::Real(out)))
+}
+
+fn rfilter_native_adapter(heap: &mut Heap, _interner: &mut SymbolInterner, values: &[ValueId]) -> EvalResult {
+    if values.len() != 3 {
+        return invalid_input();
+    }
+    let (x, filter, out_len) = match (heap.object(values[0]), heap.object(values[1]), heap.object(values[2])) {
+        (Some(RObject::Real(x)), Some(RObject::Real(filter)), Some(RObject::Real(out))) => (x.clone(), filter.clone(), out.len()),
+        _ => return invalid_input(),
+    };
+    let nx = x.len();
+    let nf = filter.len();
+    if out_len < nf + nx {
+        return invalid_input();
+    }
+    let na = f64::from_bits(r_core::object::NA_REAL_BITS);
+    let Some(RObject::Real(out)) = heap.object_mut(values[2]) else {
+        return invalid_input();
+    };
+    for i in 0..nx {
+        let mut sum = x[i];
+        if sum.is_nan() {
+            out[nf + i] = na;
+            continue;
+        }
+        let mut bad = false;
+        for j in 0..nf {
+            let tmp = out[nf + i - j - 1];
+            if tmp.is_nan() {
+                out[nf + i] = na;
+                bad = true;
+                break;
+            }
+            sum = tmp.mul_add(filter[j], sum);
+        }
+        if !bad {
+            out[nf + i] = sum;
+        }
+    }
+    Ok(values[2])
 }
 
 /// Typed adapter for stats' registered Cdqrls .Call symbol. The numerical

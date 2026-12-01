@@ -1,14 +1,3 @@
-# R's fft exactly — numeric input gains zero imaginary parts, the inverse
-# flag flips the exponential sign with no scaling either direction.
-fft <- function(z, inverse = FALSE) {
-    if (is.complex(z)) {
-        re <- Re(z)
-        im <- Im(z)
-    } else {
-        re <- as.numeric(z)
-        im <- rep(0, length(z))
-    }
-    .fft_c(re, im, inverse)
-}
-
-
+# GNU's fft exactly — the registered native transform with the inverse
+# sign lattice and all dimension/attribute preservation of fourier.c.
+fft <- function(z, inverse = FALSE) .Call(C_fft, z, inverse)
