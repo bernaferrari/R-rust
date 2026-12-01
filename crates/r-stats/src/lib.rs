@@ -44,7 +44,7 @@ pub use dpq::{
 pub use eigen::eigen_general_primitive;
 pub use loess::{loess_core_fit, loess_primitive, predict_primitive};
 pub use random::{
-    import_random_seed, r_zoo, rbeta_primitive, rbinom_primitive, rcauchy_primitive,
+    import_random_seed, r_zoo, rank_random, rbeta_primitive, rbinom_primitive, rcauchy_primitive,
     rchisq_primitive, rexp_primitive, rf_primitive, rgamma_primitive, rgeom_primitive,
     rhyper_primitive, rlnorm_primitive, rlogis_primitive, rnbinom_primitive, rngkind_primitive,
     rnorm_primitive, rpois_primitive, rt_primitive, runif_primitive, rweibull_primitive,

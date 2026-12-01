@@ -15,6 +15,25 @@ impl Heap {
         self.peak_live_count = self.live_count;
     }
 
+    /// Check the requested payload before constructing its backing Vec.
+    pub fn check_allocation(
+        &self,
+        count: usize,
+        element_bytes: usize,
+    ) -> Result<(), crate::eval::EvalError> {
+        let bytes = count
+            .checked_mul(element_bytes)
+            .filter(|&n| n <= isize::MAX as usize)
+            .ok_or(crate::eval::EvalError::TypeError("allocation is too large"))?;
+        if self
+            .memory_cap_bytes
+            .is_some_and(|cap| bytes > cap.saturating_sub(self.payload_bytes))
+        {
+            return Err(crate::eval::EvalError::TypeError("memory limit exceeded"));
+        }
+        Ok(())
+    }
+
     /// Admission-side payload accounting shared by slot allocation and
     /// in-place ALTREP expansion. The peak measures honest live occupancy at
     /// its highest point; a host byte-cap crossing is sticky even when later

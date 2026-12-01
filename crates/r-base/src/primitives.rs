@@ -955,6 +955,13 @@ fn call_primitive_cold(
                 }
                 cursor = next;
             }
+            let element_bytes = match mode.as_str() {
+                "complex" => 16,
+                "double" | "numeric" | "character" | "list" => 8,
+                "raw" => 1,
+                _ => 4,
+            };
+            heap.check_allocation(length, element_bytes)?;
             let body = match mode.as_str() {
                 "logical" => RObject::Logical(vec![0; length]),
                 "integer" => RObject::Integer(vec![0; length]),
@@ -7652,7 +7659,7 @@ fn call_primitive_cold(
             let dim_obj = heap.alloc(RObject::Integer(vec![nr as i32, nc as i32]));
             match heap.object(xid).cloned() {
                 Some(RObject::Integer(vals)) => {
-                    admit_diag(heap, total, 4)?;
+                    heap.check_allocation(total, 4)?;
                     let mut out = Vec::new();
                     out.try_reserve_exact(total).map_err(|_| {
                         RSignal::from(EvalError::Condition("allocation is too large".to_string()))
@@ -7665,7 +7672,7 @@ fn call_primitive_cold(
                     copy_with_attrib(heap, interner, result, "dim", dim_obj).map_err(RSignal::from)
                 }
                 Some(RObject::Logical(vals)) => {
-                    admit_diag(heap, total, 4)?;
+                    heap.check_allocation(total, 4)?;
                     let mut out = Vec::new();
                     out.try_reserve_exact(total).map_err(|_| {
                         RSignal::from(EvalError::Condition("allocation is too large".to_string()))
@@ -7678,7 +7685,7 @@ fn call_primitive_cold(
                     copy_with_attrib(heap, interner, result, "dim", dim_obj).map_err(RSignal::from)
                 }
                 Some(RObject::Complex(vals)) => {
-                    admit_diag(heap, total, 16)?;
+                    heap.check_allocation(total, 16)?;
                     let zero = r_core::object::RComplex { r: 0.0, i: 0.0 };
                     let mut out = Vec::new();
                     out.try_reserve_exact(total).map_err(|_| {
@@ -7692,7 +7699,7 @@ fn call_primitive_cold(
                     copy_with_attrib(heap, interner, result, "dim", dim_obj).map_err(RSignal::from)
                 }
                 Some(RObject::String(vals)) => {
-                    admit_diag(heap, total, 8)?;
+                    heap.check_allocation(total, 8)?;
                     let empty = interner.intern_string("");
                     let mut out = Vec::new();
                     out.try_reserve_exact(total).map_err(|_| {
@@ -7711,7 +7718,7 @@ fn call_primitive_cold(
                         Some(RObject::Logical(v)) => v.iter().map(|&e| e as f64).collect(),
                         _ => vec![x_val],
                     };
-                    admit_diag(heap, total, 8)?;
+                    heap.check_allocation(total, 8)?;
                     let mut out = Vec::new();
                     out.try_reserve_exact(total).map_err(|_| {
                         RSignal::from(EvalError::Condition("allocation is too large".to_string()))
@@ -9900,6 +9907,13 @@ fn call_primitive_cold(
                     values.push(force_if_promise(heap, interner, v)?);
                 }
                 return match (registration.package, registration.symbol) {
+                    ("stats", name @ ("rsignrank" | "rwilcox")) => {
+                        let (result, warned) = r_stats::rank_random(heap, interner, name, &values)?;
+                        if warned {
+                            signal_warning(heap, interner, "NAs produced", caller_env)?;
+                        }
+                        Ok(result)
+                    }
                     ("stats", "pacf1") => pacf1_native_adapter(heap, interner, &values),
                     ("stats", "fft") if values.len() == 2 => {
                         fft_native_adapter(heap, interner, &values)
@@ -11626,6 +11640,7 @@ fn call_primitive_cold(
                 Some(RObject::Integer(v)) if !v.is_empty() => v[0] as usize,
                 _ => 0,
             };
+            heap.check_allocation(length, 8)?;
             let empty = interner.intern_string("");
             Ok(heap.alloc(RObject::String(vec![empty; length])))
         }
@@ -17070,21 +17085,19 @@ pub fn concat_primitive(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    // GNU's internal genericity exactly — a classed first argument
-    // dispatching c.class exactly as the method lattice arranges.
+    let Some((expr, _, _)) = pairlist_parts(heap, args) else {
+        return Ok(ValueId::NIL);
+    };
+    // Preserve the original expression for S3 dispatch and share its cached
+    // value with the default concatenation and attribute handling.
+    if expr == ValueId::MISSING {
+        return Err(EvalError::Condition("argument 1 is empty".into()).into());
+    }
+    let (first, args) = prepare_first_operand(heap, interner, args, caller_env)?;
     if let Some(result) = try_method_dispatch(heap, interner, "c", args, caller_env)? {
         return Ok(result);
     }
     let result = concat_primitive_inner(heap, interner, args, caller_env)?;
-    // The datetime stamp rides the concatenated result — first operand's
-    // class method governs exactly as GNU's dispatch.
-    let first = match heap.object(args) {
-        Some(RObject::Pairlist { car, .. }) => {
-            let evaluated = eval(heap, interner, *car, caller_env)?;
-            force_if_promise(heap, interner, evaluated)?
-        }
-        _ => ValueId::NIL,
-    };
     if first != ValueId::NIL {
         if is_posixct_classed(heap, interner, first) && !is_posixct_classed(heap, interner, result)
         {
@@ -17771,7 +17784,7 @@ pub fn colon_primitive(
 /// The pre-forced promise caches the object's single evaluation so the
 /// dispatch probe, method invocation and fallback extraction never
 /// re-evaluate it.
-fn prepare_extraction(
+fn prepare_first_operand(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
     args: ValueId,
@@ -17928,7 +17941,7 @@ pub fn subset_primitive(
     // `[.class` method before any subscript evaluation, the object itself
     // pre-forced once so dispatch, method invocation and fallback share the
     // same cached evaluation.
-    let (prepared_source, args) = prepare_extraction(heap, interner, args, caller_env)?;
+    let (prepared_source, args) = prepare_first_operand(heap, interner, args, caller_env)?;
     let raw_count = raw_args(heap, args).len();
     if raw_count >= 2
         && let Some(dispatched) =
@@ -19143,21 +19156,6 @@ fn parse_diag_dim(heap: &Heap, v: ValueId, label: &str) -> Result<usize, RSignal
     Ok(raw as usize)
 }
 
-/// Diagonal-construction allocation admission exactly as the workspace's
-/// memory discipline arranges — the heap's payload projection refused
-/// when it would exceed the configured cap.
-fn admit_diag(heap: &Heap, elems: usize, elem_bytes: usize) -> Result<(), RSignal> {
-    if let Some(cap) = heap.memory_cap_bytes {
-        let projected = heap
-            .payload_bytes()
-            .saturating_add(elems.saturating_mul(elem_bytes));
-        if projected > cap {
-            return Err(EvalError::Condition("memory limit exceeded".to_string()).into());
-        }
-    }
-    Ok(())
-}
-
 /// Subsetting core operating on already-evaluated operands — shared by the
 /// primitive and by the real-index truncation recursion.
 pub fn subset_impl(
@@ -20158,7 +20156,7 @@ pub fn extract_primitive(
 ) -> EvalResult {
     // GNU's internal genericity exactly — classed objects dispatch their
     // `[[.class` method exactly as the `[` lattice arranges.
-    let (prepared_source, args) = prepare_extraction(heap, interner, args, caller_env)?;
+    let (prepared_source, args) = prepare_first_operand(heap, interner, args, caller_env)?;
     let raw = raw_args(heap, args);
     if raw.len() >= 2
         && let Some(dispatched) =
@@ -22236,6 +22234,14 @@ pub fn vector_constructor(
         Some(RObject::Integer(v)) if !v.is_empty() => v[0] as usize,
         _ => 0,
     };
+    heap.check_allocation(
+        length,
+        match op {
+            NUMERIC => 8,
+            RAW_CTOR => 1,
+            _ => 4,
+        },
+    )?;
     let body = match op {
         NUMERIC => RObject::Real(vec![0.0; length]),
         INTEGER_CTOR => RObject::Integer(vec![0; length]),
@@ -40347,25 +40353,13 @@ pub fn rep_len_primitive(
     // memory cap answers the memory-limit error instead of committing
     // the allocation, and anything past the Vec capacity ceiling is an
     // error rather than a raw-vec panic.
-    if target > 0 {
-        let element_bytes = match heap.object(operands[0]) {
-            Some(RObject::Real(_)) => 8usize,
-            Some(RObject::Complex(_)) => 16,
-            Some(RObject::Integer(_)) | Some(RObject::Logical(_)) => 4,
-            _ => 8,
-        };
-        if target > (isize::MAX as usize) / element_bytes.max(1) {
-            return Err(EvalError::Condition("allocation is too large".to_string()).into());
-        }
-        if let Some(cap) = heap.memory_cap_bytes {
-            let projected = heap
-                .payload_bytes()
-                .saturating_add(target.saturating_mul(element_bytes));
-            if projected > cap {
-                return Err(EvalError::Condition("memory limit exceeded".to_string()).into());
-            }
-        }
-    }
+    let element_bytes = match heap.object(operands[0]) {
+        Some(RObject::Complex(_)) => 16,
+        Some(RObject::Integer(_) | RObject::Logical(_)) => 4,
+        Some(RObject::Raw(_)) => 1,
+        _ => 8,
+    };
+    heap.check_allocation(target, element_bytes)?;
     let value = operands[0];
     match heap.object(value).cloned() {
         Some(RObject::Integer(vals)) => {
@@ -48107,6 +48101,7 @@ fn complex_ctor(
     // modulus or argument appear, the Cartesian form otherwise.
     if saw_modulus || saw_argument {
         let n = length_out.max(argument_vals.len()).max(modulus_vals.len());
+        heap.check_allocation(n, 16)?;
         let out: Vec<RComplex> = (0..n)
             .map(|i| {
                 let m = if modulus_vals.is_empty() {
@@ -48152,6 +48147,7 @@ fn complex_ctor(
     if length_out == 0 {
         length_out = real_vals.len().max(imag_vals.len());
     }
+    heap.check_allocation(length_out, 16)?;
     let out: Vec<RComplex> = (0..length_out)
         .map(|i| RComplex {
             r: if real_vals.is_empty() {

@@ -739,29 +739,15 @@ pub fn runif_primitive(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    let slots = eval_matched_args(heap, interner, args, caller_env, &["n", "min", "max"])?;
-    let n = slots[0]
-        .and_then(|v| reals_of_value(heap, v).ok())
-        .and_then(|v| v.first().copied())
-        .unwrap_or(1.0)
-        .max(0.0) as usize;
-    let lo = slots[1]
-        .and_then(|v| reals_of_value(heap, v).ok())
-        .and_then(|v| v.first().copied())
-        .unwrap_or(0.0);
-    let hi = slots[2]
-        .and_then(|v| reals_of_value(heap, v).ok())
-        .and_then(|v| v.first().copied())
-        .unwrap_or(1.0);
-    let span = hi - lo;
-    import_random_seed(heap, interner, caller_env)?;
-    let mut out = Vec::with_capacity(n.min(10_000_000));
-    for _ in 0..n.min(10_000_000) {
-        let u = heap.rng.unif();
-        out.push(lo + span * u);
-    }
-    sync_random_seed(heap, interner, caller_env);
-    Ok(heap.alloc(RObject::Real(out)))
+    r_zoo(
+        heap,
+        interner,
+        args,
+        caller_env,
+        &["min", "max"],
+        &[0.0, 1.0],
+        |rng, _, p| r_math::dist::uniform::runif(rng, p[0], p[1]),
+    )
 }
 
 /// rnorm(n, mean, sd) — inversion normals scaled exactly as GNU.
@@ -795,6 +781,120 @@ pub fn rnorm_primitive(
     Ok(heap.alloc(RObject::Real(out)))
 }
 
+fn random_length(heap: &Heap, n: ValueId) -> Result<usize, EvalError> {
+    let len = heap
+        .object(n)
+        .and_then(r_core::altrep::vector_len)
+        .ok_or(EvalError::TypeError("invalid arguments"))?;
+    if len != 1 {
+        return Ok(len);
+    }
+    let value = reals_of_value(heap, n)?[0];
+    if !value.is_finite() || value < 0.0 || value > usize::MAX as f64 {
+        return Err(EvalError::TypeError("invalid arguments"));
+    }
+    Ok(value as usize)
+}
+
+/// Registered stats signed-rank and rank-sum draws use integer results
+/// until a value overflows R's integer range.
+pub fn rank_random(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    name: &str,
+    values: &[ValueId],
+) -> Result<(ValueId, bool), RSignal> {
+    let (count, m, n) = match (name, values) {
+        ("rsignrank", &[count, n]) => (count, None, n),
+        ("rwilcox", &[count, m, n]) => (count, Some(reals_of_value(heap, m)?), n),
+        _ => return Err(EvalError::TypeError("invalid arguments").into()),
+    };
+    let ns = reals_of_value(heap, n)?;
+    let count = random_length(heap, count)?;
+    heap.check_allocation(count, 4)?;
+    if count == 0 || ns.is_empty() || m.as_ref().is_some_and(Vec::is_empty) {
+        return Ok((
+            heap.alloc(RObject::Integer(vec![r_core::object::NA_INTEGER; count])),
+            count != 0,
+        ));
+    }
+    let mut ints = Vec::new();
+    ints.try_reserve_exact(count)
+        .map_err(|_| EvalError::TypeError("allocation is too large"))?;
+    let mut reals: Option<Vec<f64>> = None;
+    let mut warned = false;
+    let mut ranks = Vec::new();
+    r_core::rng::import_random_seed(heap, interner)?;
+    for i in 0..count {
+        let n = ns[i % ns.len()].round_ties_even();
+        let x = if let Some(ms) = &m {
+            let m = ms[i % ms.len()].round_ties_even();
+            if m.is_nan() || n.is_nan() || m < 0.0 || n < 0.0 {
+                f64::NAN
+            } else if m == 0.0 || n == 0.0 {
+                0.0
+            } else {
+                if m + n > i32::MAX as f64 {
+                    return Err(
+                        EvalError::TypeError("Wilcoxon population exceeds integer range").into(),
+                    );
+                }
+                let k = (m + n) as usize;
+                let output_bytes = count.saturating_mul(if reals.is_some() { 8 } else { 4 });
+                heap.check_allocation(output_bytes.saturating_add(k.saturating_mul(4)), 1)?;
+                ranks.clear();
+                ranks
+                    .try_reserve_exact(k)
+                    .map_err(|_| EvalError::TypeError("Wilcoxon allocation error"))?;
+                ranks.extend(0..k as i32);
+                r_math::dist::wilcox::draw_rank_sum(&mut ranks, n as usize, |remaining| {
+                    r_core::rng::unif_index(heap, remaining as f64) as usize
+                })
+            }
+        } else {
+            if n > i32::MAX as f64 {
+                return Err(
+                    EvalError::TypeError("signed-rank population exceeds integer range").into(),
+                );
+            }
+            r_math::dist::signrank::rsignrank(&mut || heap.rng.unif(), n)
+        };
+        warned |= x.is_nan();
+        if x > i32::MAX as f64 && reals.is_none() {
+            heap.check_allocation(count, 12)?;
+            let mut out = Vec::new();
+            out.try_reserve_exact(count)
+                .map_err(|_| EvalError::TypeError("allocation is too large"))?;
+            out.extend(ints.drain(..).map(|v| {
+                if v == r_core::object::NA_INTEGER {
+                    f64::from_bits(r_core::object::NA_REAL_BITS)
+                } else {
+                    v as f64
+                }
+            }));
+            ints = Vec::new();
+            reals = Some(out);
+        }
+        if let Some(out) = &mut reals {
+            out.push(x);
+        } else {
+            ints.push(if x.is_nan() {
+                r_core::object::NA_INTEGER
+            } else {
+                x as i32
+            });
+        }
+    }
+    r_core::rng::sync_random_seed(heap, interner);
+    Ok((
+        heap.alloc(match reals {
+            Some(out) => RObject::Real(out),
+            None => RObject::Integer(ints),
+        }),
+        warned,
+    ))
+}
+
 /// The shared vectorized random-generation skeleton: evaluate n plus the
 /// distribution's parameter vectors, install the heap stream as nmath's
 /// uniform source, then draw with GNU's parameter recycling exactly —
@@ -812,28 +912,46 @@ pub fn r_zoo(
     let mut names: Vec<&str> = vec!["n"];
     names.extend_from_slice(param_names);
     let slots = eval_matched_args(heap, interner, args, caller_env, &names)?;
-    let n = slots[0]
-        .and_then(|v| reals_of_value(heap, v).ok())
-        .and_then(|v| v.first().copied())
-        .unwrap_or(1.0)
-        .max(0.0) as usize;
+    let n = random_length(
+        heap,
+        slots[0].ok_or(EvalError::TypeError("invalid arguments"))?,
+    )?;
+    heap.check_allocation(n, 8)?;
     let mut params: Vec<Vec<f64>> = Vec::with_capacity(param_names.len());
     for (index, _name) in param_names.iter().enumerate() {
-        let values = slots[index + 1]
-            .and_then(|v| reals_of_value(heap, v).ok())
-            .filter(|v| !v.is_empty())
-            .unwrap_or_else(|| vec![defaults[index]]);
+        let values = match slots[index + 1] {
+            Some(value) => reals_of_value(heap, value)?,
+            None => vec![defaults[index]],
+        };
         params.push(values);
     }
-    import_random_seed(heap, interner, caller_env)?;
-    let mut out = Vec::with_capacity(n.min(10_000_000));
-    {
-        let rng = &mut heap.rng;
-        let mut unif = move || rng.unif();
-        for i in 0..n.min(10_000_000) {
-            let draw_params: Vec<f64> = params.iter().map(|v| v[i % v.len()]).collect();
-            out.push(draw(&mut unif, &mut heap.math, &draw_params));
+    if n == 0 {
+        return Ok(heap.alloc(RObject::Real(Vec::new())));
+    }
+    if params.iter().any(Vec::is_empty) {
+        if !heap.warn_suppressed {
+            heap.pending_warnings.push(("NAs produced".into(), None));
         }
+        return Ok(heap.alloc(RObject::Real(vec![
+            f64::from_bits(
+                r_core::object::NA_REAL_BITS
+            );
+            n
+        ])));
+    }
+    let mut out = Vec::new();
+    out.try_reserve_exact(n)
+        .map_err(|_| EvalError::TypeError("allocation is too large"))?;
+    import_random_seed(heap, interner, caller_env)?;
+    let mut draw_params = vec![0.0; params.len()];
+    for i in 0..n {
+        for (p, values) in draw_params.iter_mut().zip(&params) {
+            *p = values[i % values.len()];
+        }
+        out.push(draw(&mut || heap.rng.unif(), &mut heap.math, &draw_params));
+    }
+    if !heap.warn_suppressed && out.iter().any(|v| v.is_nan()) {
+        heap.pending_warnings.push(("NAs produced".into(), None));
     }
     sync_random_seed(heap, interner, caller_env);
     Ok(heap.alloc(RObject::Real(out)))

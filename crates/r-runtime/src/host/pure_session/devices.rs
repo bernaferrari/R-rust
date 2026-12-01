@@ -9,10 +9,6 @@ use super::rendering::render_scene_to_png;
 use super::types::PureSession;
 
 impl PureSession {
-    /// The runtime identity surface the facade's runtime_info exposes:
-    /// whether evaluation is live, the library search roots and the
-    /// scratch directory. The pure world carries no library roots yet —
-    /// the packages arc owns that surface.
     /// Install the device raster geometry exactly as an embedder's
     /// surface resize does — the layout cascade and the scene both
     /// recompute against the new page.
@@ -31,6 +27,32 @@ impl PureSession {
             .scene()
             .encode()
             .unwrap_or_default()
+    }
+
+    // Reserve raster and encoder storage before evaluating the user's script.
+    // Holding it out of the payload budget also bounds allocations during the plot.
+    fn canvas_payload_cap(
+        &self,
+        width: u32,
+        height: u32,
+    ) -> Result<Option<usize>, super::facade::RSessionError> {
+        let heap = &self.session.heap;
+        #[cfg(feature = "renderplot-device")]
+        {
+            let bytes = r_device_android_headless::VelloRenderer::workspace_bytes(width, height)
+                .map_err(super::facade::RSessionError::RenderError)?;
+            heap.check_allocation(bytes, 1).map_err(|_| {
+                super::facade::RSessionError::RenderError(
+                    "plot exceeds session memory limit".to_string(),
+                )
+            })?;
+            Ok(heap.memory_cap_bytes.map(|limit| limit - bytes))
+        }
+        #[cfg(not(feature = "renderplot-device"))]
+        {
+            let _ = (width, height);
+            Ok(heap.memory_cap_bytes)
+        }
     }
 
     /// Evaluate once, returning captured console output and a PNG only
@@ -55,6 +77,7 @@ impl PureSession {
                 "plot exceeds 16M-pixel limit".to_string(),
             ));
         }
+        let canvas_cap = self.canvas_payload_cap(width, height)?;
         let suspended = suspend_file_device(&mut self.session.heap);
         self.session
             .heap
@@ -62,7 +85,9 @@ impl PureSession {
             .set_device_size(f64::from(width), f64::from(height));
         self.session.heap.graphics.clear_scene();
         let before = self.session.heap.graphics.scene().operations().len();
+        let saved_cap = std::mem::replace(&mut self.session.heap.memory_cap_bytes, canvas_cap);
         let full = self.session.eval_full(code);
+        self.session.heap.memory_cap_bytes = saved_cap;
         let scene = self.session.heap.graphics.host_surface_scene();
         let drew = scene.operations().len() > before;
         let png = if drew {
@@ -116,13 +141,16 @@ impl PureSession {
                 "plot exceeds 16M-pixel limit".to_string(),
             ));
         }
+        let canvas_cap = self.canvas_payload_cap(width, height)?;
         let suspended = suspend_file_device(&mut self.session.heap);
         self.session
             .heap
             .graphics
             .set_device_size(f64::from(width), f64::from(height));
         self.session.heap.graphics.clear_scene();
+        let saved_cap = std::mem::replace(&mut self.session.heap.memory_cap_bytes, canvas_cap);
         let full = self.session.eval_full(code);
+        self.session.heap.memory_cap_bytes = saved_cap;
         // Rasterize before reconciliation exactly as the render contract
         // owns the live scene until the result is produced; the error
         // path carries the same obligation, so the outcome is computed

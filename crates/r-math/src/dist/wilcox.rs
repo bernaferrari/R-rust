@@ -308,19 +308,26 @@ pub fn rwilcox_inner(rng: &mut dyn FnMut() -> f64, m: f64, n: f64) -> f64 {
         return 0.0;
     }
 
-    let mut r = 0.0;
-    let k = (m + n) as i32;
-    let mut x: Vec<i32> = (0..k).collect();
-
-    let mut remaining = k;
-    for _i in 0..(n as i32) {
-        let j = r_unif_index(rng, remaining);
-        r += x[j as usize] as f64;
-        remaining -= 1;
-        x[j as usize] = x[remaining as usize];
+    if m + n > i32::MAX as f64 {
+        return ml_warn_return_nan();
     }
+    let mut ranks: Vec<i32> = (0..(m + n) as i32).collect();
+    draw_rank_sum(&mut ranks, n as usize, |remaining| {
+        r_unif_index(rng, remaining as i32) as usize
+    })
+}
 
-    r - n * (n - 1.0) / 2.0
+/// Draw without replacement from ranks initialized to 0..m+n. The caller
+/// supplies the active R session's index sampler.
+pub fn draw_rank_sum(ranks: &mut [i32], n: usize, mut index: impl FnMut(usize) -> usize) -> f64 {
+    let mut total = 0.0;
+    for i in 0..n {
+        let remaining = ranks.len() - i;
+        let j = index(remaining);
+        total += ranks[j] as f64;
+        ranks[j] = ranks[remaining - 1];
+    }
+    total - n as f64 * (n as f64 - 1.0) / 2.0
 }
 
 // =====================================================================
