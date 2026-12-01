@@ -11,8 +11,6 @@
 // the original DO-loop shape.
 #![allow(clippy::needless_range_loop, clippy::identity_op, clippy::erasing_op)]
 
-use crate::linpack::dqrdc;
-
 /// ifloor — Fortran's integer-floor exactly as the helper arranges.
 fn ifloor(x: f64) -> i64 {
     x.floor() as i64
@@ -104,13 +102,13 @@ pub struct Tess {
     pub n: usize,
     pub nv: usize,
     pub nc: usize,
-    pub v: Vec<f64>,      // nvmax × d column-major vertex coordinates
-    pub a: Vec<i64>,      // ncmax — split dimension or zero for leaf
-    pub xi: Vec<f64>,     // ncmax — split value
-    pub lo: Vec<i64>,     // ncmax — lower child pointer chain
-    pub hi: Vec<i64>,     // ncmax — upper child pointer chain
-    pub c: Vec<i64>,      // vc × ncmax column-major vertex indices per cell
-    pub vhit: Vec<i64>,   // nvmax — owning cell or zero
+    pub v: Vec<f64>,    // nvmax × d column-major vertex coordinates
+    pub a: Vec<i64>,    // ncmax — split dimension or zero for leaf
+    pub xi: Vec<f64>,   // ncmax — split value
+    pub lo: Vec<i64>,   // ncmax — lower child pointer chain
+    pub hi: Vec<i64>,   // ncmax — upper child pointer chain
+    pub c: Vec<i64>,    // vc × ncmax column-major vertex indices per cell
+    pub vhit: Vec<i64>, // nvmax — owning cell or zero
 }
 
 impl Tess {
@@ -245,7 +243,8 @@ pub fn ehg124(tess: &mut Tess, x: &[f64], pi: &mut [usize], ntol: i64, fd: f64) 
         // Diameter across active coordinates exactly.
         let mut diam = 0.0;
         for i4 in 1..=dd {
-            let diag = tess.vv(tess.cc(tess.vc, p) as usize, i4) - tess.vv(tess.cc(1, p) as usize, i4);
+            let diag =
+                tess.vv(tess.cc(tess.vc, p) as usize, i4) - tess.vv(tess.cc(1, p) as usize, i4);
             diam += diag * diag;
         }
         diam = diam.sqrt();
@@ -376,11 +375,11 @@ pub struct FitResult {
     pub b: Vec<f64>,      // nf×k column-major QR factored design matrix
     pub qraux: Vec<f64>,
     pub jpvt: Vec<i64>,
-    pub w: Vec<f64>,      // the nf weights exactly as the tricube×case blend
-    pub psi: Vec<usize>,  // one-based permutation — the neighborhood ordering
-    pub sigma: Vec<f64>,  // R-diagonal magnitudes — the singular values proxy
-    pub u_mat: Vec<f64>,  // 15×15 — the un-permutation machinery values
-    pub e_mat: Vec<f64>,  // 15×15
+    pub w: Vec<f64>,     // the nf weights exactly as the tricube×case blend
+    pub psi: Vec<usize>, // one-based permutation — the neighborhood ordering
+    pub sigma: Vec<f64>, // R-diagonal magnitudes — the singular values proxy
+    pub u_mat: Vec<f64>, // 15×15 — the un-permutation machinery values
+    pub e_mat: Vec<f64>, // 15×15
     pub sing: bool,
 }
 
@@ -412,7 +411,8 @@ pub fn ehg127(
         let i4 = q[j - 1];
         for i3 in 1..=n {
             let xv = x[(i3 - 1) + (j - 1) * n];
-            dist[i3] += (xv - i4) * (xv - i4);
+            let dx = xv - i4;
+            dist[i3] = dx.mul_add(dx, dist[i3]);
         }
     }
     ehg106(1, n, nf, &dist, psi);
@@ -424,8 +424,13 @@ pub fn ehg127(
         w[i3] = (dist[psi[i3]] / rho).sqrt();
     }
     for i3 in 1..=nf {
-        let t = 1.0 - w[i3].powi(3);
-        w[i3] = (rw[psi[i3]] * t.powi(3)).sqrt();
+        // AArch64 gfortran contracts the final multiplication of w³ with
+        // the subtraction, then evaluates the integer outer cube as the
+        // left-associated multiplication chain.
+        let w2 = w[i3] * w[i3];
+        let tri = (-w2).mul_add(w[i3], 1.0);
+        let tri3 = (tri * tri) * tri;
+        w[i3] = (rw[psi[i3]] * tri3).sqrt();
     }
     // Design matrix columns exactly as the cdeg ordering arranges: the
     // intercept first, then linear terms of active coordinates, then the
@@ -447,20 +452,19 @@ pub fn ehg127(
         }
     }
     if tdeg >= 2 {
-        // Squared terms of degree-2 coordinates first.
-        for j in 1..=d {
-            if cdeg[j - 1] >= 2 {
-                column += 1;
-                let i6 = q[j - 1];
-                for i3 in 1..=nf {
-                    let dx = x[(psi[i3] - 1) + (j - 1) * n] - i6;
-                    b[(i3 - 1) + (column - 1) * nf] = w[i3] * dx * dx;
-                }
-            }
-        }
-        // Then the cross products exactly as the Fortran ordering arranges.
+        // GNU emits each coordinate's square and then its cross products
+        // before advancing to the next coordinate. This ordering determines
+        // the coefficient positions and therefore every downstream stride.
         for j in 1..=d {
             if cdeg[j - 1] >= 1 {
+                if cdeg[j - 1] >= 2 {
+                    column += 1;
+                    let i6 = q[j - 1];
+                    for i3 in 1..=nf {
+                        let dx = x[(psi[i3] - 1) + (j - 1) * n] - i6;
+                        b[(i3 - 1) + (column - 1) * nf] = w[i3] * dx * dx;
+                    }
+                }
                 for jj in (j + 1)..=d {
                     if cdeg[jj - 1] >= 1 {
                         column += 1;
@@ -477,59 +481,103 @@ pub fn ehg127(
         }
     }
     // The right-hand side exactly: w × y in the neighborhood ordering.
-    let mut rhs = vec![0.0f64; nf];
+    let mut eta = vec![0.0f64; nf];
     for i3 in 1..=nf {
-        rhs[i3 - 1] = w[i3] * y[psi[i3]];
+        eta[i3 - 1] = w[i3] * y[psi[i3]];
     }
-    // dqrdc exactly as LINPACK with pivoting.
-    let mut qraux = vec![0.0f64; k];
-    let mut jpvt = vec![0i64; k];
-    dqrdc(&mut b, nf, k, &mut qraux, &mut jpvt, true);
-    // Rank determination exactly as the Fortran's tolerance discipline:
-    // sigma carries the R diagonal magnitudes in pivot order.
-    let mut sigma = vec![0.0f64; 15];
-    for j in 0..k.min(15) {
-        sigma[j] = b[j + j * nf].abs();
-    }
-    let tol = if k > 0 && sigma[0] > 0.0 { sigma[0] * 1e-10 } else { 0.0 };
-    let mut rank = k;
-    for j in 0..k {
-        if sigma[j] <= tol {
-            rank = j;
-            break;
+
+    // GNU recomputes the coefficient count inside the degree-2 column loop.
+    let kfit = column;
+    // Equilibrate every design column by its Euclidean norm exactly as the
+    // Fortran scalar accumulation arranges. gfortran contracts the multiply
+    // in the running sum on AArch64.
+    let mut colnor = vec![0.0f64; 16];
+    for j in 1..=kfit {
+        let mut scal = 0.0;
+        for i3 in 1..=nf {
+            let value = b[(i3 - 1) + (j - 1) * nf];
+            scal = value.mul_add(value, scal);
+        }
+        scal = scal.sqrt();
+        if scal > 0.0 {
+            for i3 in 1..=nf {
+                b[(i3 - 1) + (j - 1) * nf] /= scal;
+            }
+            colnor[j] = scal;
+        } else {
+            colnor[j] = 1.0;
         }
     }
-    let _ = rank;
-    // Solve exactly through the qty/back-substitution pair.
-    let coef = crate::linpack::qr_solve(&b, &qraux, &jpvt, &rhs, nf, k, k);
-    // Constant term and derivative extraction exactly: the intercept is the
-    // first design column, the linear terms follow the cdeg ordering.
-    let value = coef[0];
+
+    // dqrdc job=0 (no pivoting), then dqrsl job=1000 overwriting eta with
+    // Qᵀ eta. The upper triangle of the factored design matrix seeds the
+    // fixed-leading-dimension 15 SVD input exactly as GNU arranges.
+    let mut qraux = vec![0.0f64; 16];
+    crate::linpack::dqrdc_job0(&mut b, nf, nf, kfit, &mut qraux);
+    crate::linpack::dqrsl_qty(&b, nf, nf, kfit, &qraux, &mut eta);
+
+    let mut u_mat = vec![0.0f64; 15 * 15];
+    for i in 1..=kfit {
+        for j in i..=kfit {
+            u_mat[(i - 1) + (j - 1) * 15] = b[(i - 1) + (j - 1) * nf];
+        }
+    }
+    let mut sigma1 = vec![0.0f64; 16];
+    let mut superd = vec![0.0f64; 16];
+    let mut e_mat = vec![0.0f64; 15 * 15];
+    let mut svd_work = vec![0.0f64; 16];
+    let info = crate::linpack::dsvdc_xu(
+        &mut u_mat,
+        15,
+        kfit,
+        kfit,
+        &mut sigma1,
+        &mut superd,
+        &mut e_mat,
+        15,
+        &mut svd_work,
+        21,
+    );
+    let sing = info != 0;
+    let tol = sigma1[1] * (100.0 * f64::EPSILON);
+
+    // Undo the column equilibration on the rows of V exactly.
+    for j in 1..=kfit {
+        let scale = colnor[j];
+        for i3 in 1..=kfit {
+            let index = (j - 1) + (i3 - 1) * 15;
+            e_mat[index] /= scale;
+        }
+    }
+
+    // dgamma(j) = U(:,j)ᵀ eta / sigma(j), with the pseudoinverse zeroing
+    // below-or-equal the LINPACK tolerance exactly.
+    let mut dgamma = vec![0.0f64; 16];
+    for j in 1..=kfit {
+        dgamma[j] = if tol < sigma1[j] {
+            crate::linpack::ddot_indexed(kfit, &u_mat, (j - 1) * 15, 1, &eta, 0, 1) / sigma1[j]
+        } else {
+            0.0
+        };
+    }
+    let mut coef = vec![0.0f64; kfit.max(1)];
+    for j in 0..kfit {
+        // e(j+1,·) is a row of V with stride 15 in column-major storage.
+        coef[j] = crate::linpack::ddot_indexed(kfit, &e_mat, j, 15, &dgamma, 1, 1);
+    }
+    let value = coef.first().copied().unwrap_or(0.0);
     let mut derivs = vec![0.0f64; d];
     let mut col = 1usize;
     if tdeg >= 1 {
         for j in 1..=d {
             if cdeg[j - 1] >= 1 {
-                derivs[j - 1] = coef[col];
+                derivs[j - 1] = coef.get(col).copied().unwrap_or(0.0);
                 col += 1;
             }
         }
     }
-    // The leverage machinery outputs exactly as ehg139 consumes: sigma/u/e
-    // carry the decomposition pieces. Here u/e follow the LINPACK factors.
-    let u_mat = vec![0.0f64; 15 * 15];
-    let mut e_mat = vec![0.0f64; 15 * 15];
-    // u(i5,j) — the unit vector machinery: ehg139 loads eta(i5)=u(i5,j) to
-    // apply Q exactly; in the LINPACK factorization the Householder vectors
-    // serve this through the qty application. The exact semantics: u(:,j)
-    // is the j-th column of the implicit orthogonal factor acting on unit
-    // vectors — here arranged so qty(b, qraux, e_j) reproduces it; the
-    // leverage computation uses the factored form directly instead.
-    for j in 0..k.min(15) {
-        for i5 in 0..k.min(15) {
-            e_mat[i5 + j * 15] = if i5 == j { 1.0 } else { 0.0 };
-        }
-    }
+    let sigma = sigma1[1..=15].to_vec();
+    let jpvt = vec![0i64; kfit];
     FitResult {
         value,
         derivs,
@@ -541,7 +589,7 @@ pub fn ehg127(
         sigma,
         u_mat,
         e_mat,
-        sing: false,
+        sing,
     }
 }
 
@@ -557,7 +605,11 @@ pub fn ehg128(z: &[f64], d: usize, tess: &Tess, vval: &[f64]) -> f64 {
     let mut j = 1usize;
     while tess.a[j] != 0 {
         let aj = tess.a[j] as usize;
-        j = if z[aj - 1] <= tess.xi[j] { tess.lo[j] as usize } else { tess.hi[j] as usize };
+        j = if z[aj - 1] <= tess.xi[j] {
+            tess.lo[j] as usize
+        } else {
+            tess.hi[j] as usize
+        };
     }
     // Load the cell-corner values exactly as the vc-cube arranges.
     let vc = tess.vc;
@@ -582,7 +634,12 @@ pub fn ehg128(z: &[f64], d: usize, tess: &Tess, vval: &[f64]) -> f64 {
             let phi1 = h.powi(2) * (3.0 - 2.0 * h);
             let psi0 = h * (1.0 - h).powi(2);
             let psi1 = h.powi(2) * (h - 1.0);
-            g[0][ig] = phi0 * g[0][ig] + phi1 * g[0][ig + lg] + (psi0 * g[i][ig] + psi1 * g[i][ig + lg]) * (vhi - vlo);
+            // gfortran contracts the Hermite interpolation into three fused
+            // multiply-adds: phi1*g1 and psi1*gderiv1 are the rounded
+            // addends, then phi0/psi0 and finally the width product are fused.
+            let value_part = phi0.mul_add(g[0][ig], phi1 * g[0][ig + lg]);
+            let deriv_part = psi0.mul_add(g[i][ig], psi1 * g[i][ig + lg]);
+            g[0][ig] = deriv_part.mul_add(vhi - vlo, value_part);
             for ii in 1..i {
                 g[ii][ig] = phi0 * g[ii][ig] + phi1 * g[ii][ig + lg];
             }
@@ -630,20 +687,20 @@ pub fn ehg137(z: &[f64], tess: &Tess) -> Vec<usize> {
 /// The complete loess fit state exactly as the Fortran workspace arranges.
 pub struct LoessState {
     pub tess: Tess,
-    pub vval: Vec<f64>,   // (d+1) × nvmax column-major vertex fit surface
-    pub lf: Vec<f64>,     // (d+1) × nvmax × nf leverage coefficients
-    pub lq: Vec<usize>,   // nvmax × nf neighborhood indices one-based padded
+    pub vval: Vec<f64>, // (d+1) × nvmax column-major vertex fit surface
+    pub lf: Vec<f64>,   // (d+1) × nvmax × nf leverage coefficients
+    pub lq: Vec<usize>, // nvmax × nf neighborhood indices one-based padded
     pub nf: usize,
     pub f: f64,
     pub n: usize,
     pub d: usize,
-    pub k: usize,         // coefficient count per fit
+    pub k: usize, // coefficient count per fit
     pub fitted: Vec<f64>,
     pub diagonal: Vec<f64>,
     pub trl: f64,
     pub delta1: f64,
     pub delta2: f64,
-    pub lmat: Vec<f64>,   // n×n hat matrix for the exact statistics
+    pub lmat: Vec<f64>, // n×n hat matrix for the exact statistics
 }
 
 /// The interpolate/exact fit exactly as loess_raw arranges it: lowesb fits
@@ -685,12 +742,10 @@ pub fn loess_fit_exact(
     let fd = 0.0;
     // pi — the identity permutation one-based.
     let mut pi: Vec<usize> = (0..=n).collect();
-    // ntol — the Fortran's leaf-count threshold: iv(20)=1 hmm — the exact
-    // value follows the cell control through the fc parameter; the original
-    // arranges fc = max(1, floor(cell×n)) hmm — the R front-end passes ntol
-    // derived inside ehg131's caller chain; the documented semantics:
-    // splitting stops when a leaf would hold at most cell×n points.
-    let ntol = ifloor(cell * n as f64).max(1);
+    // lowesb passes fc = ifloor(n × wv(2)), and loess_raw stores the
+    // already-multiplied span×cell control in wv(2). This is deliberately
+    // not floor(n×cell): the span factor is part of GNU's leaf threshold.
+    let ntol = ifloor(n as f64 * span * cell).max(1);
     ehg124(&mut tess, &xcm, &mut pi, ntol, fd);
     // Vertex fits exactly as ehg139 arranges: each vertex once, in order.
     let nv = tess.nv;
@@ -706,10 +761,28 @@ pub fn loess_fit_exact(
     let nvmax_cap = tess.nvmax;
     let mut lf = vec![0.0f64; (d + 1) * tess.nvmax * nf];
     let mut lq = vec![0usize; tess.nvmax * nf + tess.nvmax]; // one-based padded
+    // ehg139 initializes psi once before the vertex loop. The partially
+    // sorted permutation is deliberately carried from one vertex to the
+    // next; that state changes the tie ordering and therefore downstream
+    // rounding even when the same neighborhood is selected.
+    let mut psi: Vec<usize> = (0..=n).collect();
     for l in 1..=nv {
         let q = vec![tess.vv(l, 1)];
-        let mut psi: Vec<usize> = (0..=n).collect();
-        let fit = ehg127(&q, n, d, nf, span, &xcm, &mut psi, &ycm, &rwcm, k, d, degree as i64, &cdeg);
+        let fit = ehg127(
+            &q,
+            n,
+            d,
+            nf,
+            span,
+            &xcm,
+            &mut psi,
+            &ycm,
+            &rwcm,
+            k,
+            d,
+            degree as i64,
+            &cdeg,
+        );
         vval[0 + (l - 1) * (d + 1)] = fit.value;
         for j in 0..d {
             vval[(j + 1) + (l - 1) * (d + 1)] = fit.derivs[j];
@@ -718,23 +791,38 @@ pub fn loess_fit_exact(
         for i5 in 1..=nf {
             lq[(l - 1) * nf + i5] = fit.psi[i5];
         }
-        // lf — the per-neighbor coefficients: ehg139's DQRSL job=10000 path
-        // computes, for each singular direction j, the leverage vector; the
-        // exact coefficient semantics follow the hat-matrix construction:
-        // lf(i1, l, i6) answers the influence of neighbor i6's response on
-        // the coefficient i1 of vertex l's fit. Compute through the QR
-        // factorization exactly: coefficients are linear in y, so unit
-        // response vectors answer the rows directly.
-        for i6 in 1..=nf {
-            // Unit response at neighbor position i6 exactly as the weighting
-            // arranges: the design row carries w, so the unit-response rhs
-            // is w(i6) at position i6.
-            let mut unit = vec![0.0f64; nf];
-            unit[i6 - 1] = fit.w[i6];
-            let cofs = crate::linpack::qr_solve(&fit.b.clone(), &fit.qraux, &fit.jpvt, &unit, nf, k, k);
-            for i1 in 0..=d {
-                let cf = if i1 < cofs.len() { cofs[i1] } else { 0.0 };
-                lf[i1 + (l - 1) * (d + 1) + (i6 - 1) * (d + 1) * nvmax_cap] = cf;
+        // lf — ehg139's exact setlf construction. For each right singular
+        // direction j, seed eta with the j-th column of U in its first k
+        // positions, transform it by Q through DQRSL job=10000, scale by
+        // sigma⁺w, then accumulate V sigma⁺ Uᵀ Qᵀ W neighbor rows. The j/i/i5
+        // loop order is significant: the Fortran accumulates lf in precisely
+        // this order and contracts the multiply into the existing sum.
+        let tol = fit.sigma[0] * (100.0 * f64::EPSILON);
+        for j in 1..=k {
+            let mut eta = vec![0.0f64; nf];
+            for i5 in 1..=k {
+                eta[i5 - 1] = fit.u_mat[(i5 - 1) + (j - 1) * 15];
+            }
+            crate::linpack::dqrsl_qy(&fit.b, nf, nf, k, &fit.qraux, &mut eta);
+            let scale = if tol < fit.sigma[j - 1] {
+                1.0 / fit.sigma[j - 1]
+            } else {
+                0.0
+            };
+            for i5 in 1..=nf {
+                eta[i5 - 1] *= scale * fit.w[i5];
+            }
+            for i in 1..=nf {
+                let i7 = eta[i - 1];
+                for i5 in 0..=d {
+                    let idx = i5 + (l - 1) * (d + 1) + (i - 1) * (d + 1) * nvmax_cap;
+                    if i5 < k {
+                        let ev = fit.e_mat[i5 + (j - 1) * 15];
+                        lf[idx] = ev.mul_add(i7, lf[idx]);
+                    } else {
+                        lf[idx] = 0.0;
+                    }
+                }
             }
         }
         // diagl — ehg139's leverage accumulation exactly in shape: invert
@@ -757,9 +845,32 @@ pub fn loess_fit_exact(
                 let point = pi[ii];
                 let p = phi[point];
                 if p != 0 {
-                    for i1 in 0..=d {
-                        vval2_diag[i1 + (l - 1) * (d + 1)] =
-                            lf[i1 + (l - 1) * (d + 1) + (p - 1) * (d + 1) * nvmax_cap];
+                    // ehg139 does not reuse the lf array for the diagonal.
+                    // It recomputes this neighbor's pseudoinverse response:
+                    // eta starts as w(i)e_i, DQRSL job=1000 applies Qᵀ, then
+                    // DGAMMA and the row-wise V contraction form vval2. The
+                    // multiplication order differs from lf accumulation and
+                    // is significant at one-ulp level.
+                    let mut eta = vec![0.0f64; nf];
+                    eta[p - 1] = fit.w[p];
+                    crate::linpack::dqrsl_qty(&fit.b, nf, nf, k, &fit.qraux, &mut eta);
+                    let tol = fit.sigma[0] * (100.0 * f64::EPSILON);
+                    let mut dgamma = vec![0.0f64; k + 1];
+                    for j in 1..=k {
+                        dgamma[j] = if tol < fit.sigma[j - 1] {
+                            crate::linpack::ddot_indexed(k, &fit.u_mat, (j - 1) * 15, 1, &eta, 0, 1)
+                                / fit.sigma[j - 1]
+                        } else {
+                            0.0
+                        };
+                    }
+                    for j in 1..=d + 1 {
+                        let val = if j <= k {
+                            crate::linpack::ddot_indexed(k, &fit.e_mat, j - 1, 15, &dgamma, 1, 1)
+                        } else {
+                            0.0
+                        };
+                        vval2_diag[(j - 1) + (l - 1) * (d + 1)] = val;
                     }
                     let zi = vec![xs[point - 1]];
                     let term = ehg128(&zi, d, &tess, &vval2_diag);
@@ -787,7 +898,8 @@ pub fn loess_fit_exact(
             }
             if p >= 1 && lq[(i - 1) * nf + p] == j {
                 for i1 in 0..=d {
-                    vval2[i1 + (i - 1) * (d + 1)] = lf[i1 + (i - 1) * (d + 1) + (p - 1) * (d + 1) * nvmax_cap];
+                    vval2[i1 + (i - 1) * (d + 1)] =
+                        lf[i1 + (i - 1) * (d + 1) + (p - 1) * (d + 1) * nvmax_cap];
                 }
             }
         }
@@ -925,10 +1037,13 @@ pub fn loess_fit_exact_weighted(
     degree: usize,
     cell: f64,
 ) -> LoessState {
-    let effective: Vec<f64> = case_weights.iter().zip(robust.iter()).map(|(a, b)| a * b).collect();
+    let effective: Vec<f64> = case_weights
+        .iter()
+        .zip(robust.iter())
+        .map(|(a, b)| a * b)
+        .collect();
     loess_fit_exact(xs, ys, &effective, span, degree, cell)
 }
-
 
 /// The hat-matrix row at an arbitrary point z exactly as lowesl arranges it
 /// for prediction: the per-vertex influence surface integrated through the
@@ -994,16 +1109,44 @@ pub fn direct_fit(
     for &z in points {
         let q = vec![z];
         let mut psi: Vec<usize> = (0..=n).collect();
-        let fit = ehg127(&q, n, d, nf, span, xs, &mut psi, &ycm, &rwcm, k, d, degree as i64, &cdeg);
+        let fit = ehg127(
+            &q,
+            n,
+            d,
+            nf,
+            span,
+            xs,
+            &mut psi,
+            &ycm,
+            &rwcm,
+            k,
+            d,
+            degree as i64,
+            &cdeg,
+        );
         fits.push(fit.value);
         // The leverage row exactly: the influence of each response on the
         // intercept coefficient, nonzero over the neighborhood only.
         let mut row = vec![0.0f64; n];
         for i6 in 1..=nf {
-            let mut unit = vec![0.0f64; nf];
-            unit[i6 - 1] = fit.w[i6];
-            let cofs = crate::linpack::qr_solve(&fit.b.clone(), &fit.qraux, &fit.jpvt, &unit, nf, k, k);
-            row[fit.psi[i6] - 1] = cofs[0];
+            // The direct hat row is the same pseudoinverse unit-response
+            // computation ehg139 uses for diagonal leverage: Qᵀ(we_i),
+            // sigma⁺Uᵀ, then the first row of the equilibrated V factor.
+            let mut eta = vec![0.0f64; nf];
+            eta[i6 - 1] = fit.w[i6];
+            crate::linpack::dqrsl_qty(&fit.b, nf, nf, k, &fit.qraux, &mut eta);
+            let tol = fit.sigma[0] * (100.0 * f64::EPSILON);
+            let mut dgamma = vec![0.0f64; k + 1];
+            for j in 1..=k {
+                dgamma[j] = if tol < fit.sigma[j - 1] {
+                    crate::linpack::ddot_indexed(k, &fit.u_mat, (j - 1) * 15, 1, &eta, 0, 1)
+                        / fit.sigma[j - 1]
+                } else {
+                    0.0
+                };
+            }
+            row[fit.psi[i6] - 1] =
+                crate::linpack::ddot_indexed(k, &fit.e_mat, 0, 15, &dgamma, 1, 1);
         }
         rows.push(row);
     }
@@ -1061,7 +1204,14 @@ pub fn lowesp(y: &[f64], yhat: &[f64], pwgts: &[f64], rwgts: &[f64]) -> Vec<f64>
 /// coefficient-table evaluation arranges: corx and z from the trace ratio,
 /// the interpolation constants selected by dimension and degree, delta1
 /// and delta2 from the exponentiated forms.
-pub fn ehg141(trl: f64, n: usize, deg: usize, k: usize, d: usize, _nsing: usize) -> (f64, f64, usize) {
+pub fn ehg141(
+    trl: f64,
+    n: usize,
+    deg: usize,
+    k: usize,
+    d: usize,
+    _nsing: usize,
+) -> (f64, f64, usize) {
     let c: [f64; 48] = [
         0.2971620, 0.3802660, 0.5886043, 0.4263766, 0.3346498, 0.6271053, 0.5241198, 0.3484836,
         0.6687687, 0.6338795, 0.4076457, 0.7207693, 0.1611761, 0.3091323, 0.4401023, 0.2939609,
@@ -1117,18 +1267,33 @@ pub fn ehg141(trl: f64, n: usize, deg: usize, k: usize, d: usize, _nsing: usize)
 /// data statements.
 fn ehg176_exact(z: f64) -> f64 {
     const A: [i64; 18] = [0, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0];
-    const XI: [f64; 18] = [0.0, 0.3705, 0.2017, 0.5591, 0.1204, 0.2815, 0.4536, 0.7132, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.8751, 0.0, 0.0];
+    const XI: [f64; 18] = [
+        0.0, 0.3705, 0.2017, 0.5591, 0.1204, 0.2815, 0.4536, 0.7132, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+        0.0, 0.8751, 0.0, 0.0,
+    ];
     const LO: [i64; 18] = [0, 2, 4, 6, 8, 10, 12, 14, 0, 0, 0, 0, 0, 0, 0, 16, 0, 0];
     const HI: [i64; 18] = [0, 3, 5, 7, 9, 11, 13, 15, 0, 0, 0, 0, 0, 0, 0, 17, 0, 0];
     const C1: [i64; 18] = [0, 1, 1, 3, 1, 4, 3, 5, 1, 6, 4, 7, 3, 8, 5, 9, 9, 10];
     const C2: [i64; 18] = [0, 2, 3, 2, 4, 3, 5, 2, 6, 4, 7, 3, 8, 5, 9, 2, 10, 2];
-    const VERT: [f64; 11] = [0.0, -0.005, 1.005, 0.3705, 0.2017, 0.5591, 0.1204, 0.2815, 0.4536, 0.7132, 0.8751];
-    const VV0: [f64; 11] = [0.0, -0.090572, -0.010856, -0.053718, 0.026152, -0.058387, 0.095807, -0.031926, -0.06417, -0.020636, 0.040172];
-    const VV1: [f64; 11] = [0.0, 4.4844, -0.7736, -0.3495, -0.7286, 0.1611, -0.7978, -0.4457, 0.032813, 0.335, -0.041032];
+    const VERT: [f64; 11] = [
+        0.0, -0.005, 1.005, 0.3705, 0.2017, 0.5591, 0.1204, 0.2815, 0.4536, 0.7132, 0.8751,
+    ];
+    const VV0: [f64; 11] = [
+        0.0, -0.090572, -0.010856, -0.053718, 0.026152, -0.058387, 0.095807, -0.031926, -0.06417,
+        -0.020636, 0.040172,
+    ];
+    const VV1: [f64; 11] = [
+        0.0, 4.4844, -0.7736, -0.3495, -0.7286, 0.1611, -0.7978, -0.4457, 0.032813, 0.335,
+        -0.041032,
+    ];
     // descend exactly as ehg128 arranges the walk
     let mut j = 1usize;
     while A[j] != 0 {
-        j = if z <= XI[j] { LO[j] as usize } else { HI[j] as usize };
+        j = if z <= XI[j] {
+            LO[j] as usize
+        } else {
+            HI[j] as usize
+        };
     }
     let lo_v = C1[j] as usize;
     let hi_v = C2[j] as usize;
@@ -1152,7 +1317,10 @@ pub fn lowesa(trl: f64, n: usize, d: usize, tau: usize, nsing: usize) -> (f64, f
         return (d1a, d2a);
     }
     let alpha = (tau as f64 - dka as f64) / (dkb as f64 - dka as f64);
-    ((1.0 - alpha) * d1a + alpha * d1b, (1.0 - alpha) * d2a + alpha * d2b)
+    (
+        (1.0 - alpha) * d1a + alpha * d1b,
+        (1.0 - alpha) * d2a + alpha * d2b,
+    )
 }
 
 #[cfg(test)]
@@ -1230,7 +1398,10 @@ mod tests {
         let state = loess_fit_exact(&xs, &ys, &weights, 0.9, 1, 0.18);
         assert_eq!(state.diagonal.len(), expected.len());
         for (actual, oracle) in state.diagonal.iter().zip(expected.iter()) {
-            assert!((actual - oracle).abs() < 1e-12, "actual={actual:?} oracle={oracle:?}");
+            assert!(
+                (actual - oracle).abs() < 1e-12,
+                "actual={actual:?} oracle={oracle:?}"
+            );
         }
     }
 
@@ -1279,7 +1450,10 @@ mod tests {
         let (_, rows) = direct_fit(&xs, &ys, &weights, 0.9, 1, &xs);
         for (i, oracle) in expected.iter().enumerate() {
             let actual = rows[i][i];
-            assert!((actual - oracle).abs() < 1e-12, "actual={actual:?} oracle={oracle:?}");
+            assert!(
+                (actual - oracle).abs() < 1e-12,
+                "actual={actual:?} oracle={oracle:?}"
+            );
         }
     }
 }
