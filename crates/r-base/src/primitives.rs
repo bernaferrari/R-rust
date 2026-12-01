@@ -26449,6 +26449,88 @@ pub fn unique_primitive(
 /// `save(..., file, envir)` — variadic bare symbols or list= character
 /// names resolved in envir, encoded as RBG1 exactly as the architecture's
 /// GNU-wire-format replacement specifies.
+
+/// GNU's save-image wire arrangement exactly: a format magic line then
+/// one serialization item — the pairlist of bindings, names riding the
+/// tags and values the cars exactly as GNU's SaveToConn arranges.
+fn gnu_encode_save(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    bindings: &[(String, ValueId)],
+    ascii: bool,
+    version: u32,
+) -> Vec<u8> {
+    // Build the binding chain in reverse so the first name heads it.
+    let mut chain = ValueId::NIL;
+    for (name, value) in bindings.iter().rev() {
+        let sym = interner.intern_symbol(name);
+        let sym_obj = heap.alloc(RObject::Symbol {
+            name: sym,
+            value: ValueId::UNBOUND,
+            internal: ValueId::NIL,
+        });
+        chain = heap.alloc(RObject::Pairlist {
+            car: *value,
+            cdr: chain,
+            tag: sym_obj,
+        });
+    }
+    let (magic, format) = if ascii {
+        ("RDA", r_core::gnuser::WireFormat::Ascii)
+    } else {
+        ("RDX", r_core::gnuser::WireFormat::Xdr)
+    };
+    let mut bytes = format!("{}{}\n", magic, version.min(3)).into_bytes();
+    bytes.extend(r_core::gnuser::encode_rds(
+        heap, interner, chain, format, version, &gnu_prim_name,
+    ));
+    bytes
+}
+
+/// GNU's load arrangement exactly — compression sniffs away first, the
+/// magic line selects nothing the serialization header doesn't already
+/// say, and the binding pairlist walks names off the tags.
+fn gnu_decode_save(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    bytes: &[u8],
+) -> Option<Vec<(String, ValueId)>> {
+    let bytes = decompress_transparent(bytes.to_vec());
+    // The magic line — RDA/RDX followed by a generation digit and the
+    // newline — precedes the serialization stream exactly as GNU's
+    // RestoreInitialAlloc arrangement reads it. A stream without it is
+    // foreign but tolerable: the decode sniffs its own header.
+    let stream = if bytes.len() > 5
+        && (&bytes[..3] == b"RDA" || &bytes[..3] == b"RDX")
+        && bytes[3].is_ascii_digit()
+        && bytes[4] == b'\n'
+    {
+        &bytes[5..]
+    } else {
+        &bytes[..]
+    };
+    let (chain, _consumed) =
+        r_core::gnuser::decode_rds(heap, interner, stream, heap.global_env_id.unwrap_or(ValueId::GLOBAL_ENV), &gnu_prim_lookup)?;
+    let mut bindings = Vec::new();
+    let mut cursor = chain;
+    for _ in 0..(1 << 20) {
+        if cursor == ValueId::NIL || cursor.is_sentinel() {
+            break;
+        }
+        let (car, cdr, tag) = match heap.object(cursor) {
+            Some(RObject::Pairlist { car, cdr, tag }) => (*car, *cdr, *tag),
+            _ => break,
+        };
+        let name = match heap.object(tag) {
+            Some(RObject::Symbol { name, .. }) => interner.symbol_name(*name).to_string(),
+            _ => break,
+        };
+        bindings.push((name, car));
+        cursor = cdr;
+    }
+    Some(bindings)
+}
+
 pub fn save_primitive(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
@@ -26459,6 +26541,9 @@ pub fn save_primitive(
     let mut file_path: Option<String> = None;
     let mut envir = caller_env;
     let mut names: Vec<String> = Vec::new();
+    let mut save_ascii: Option<bool> = None;
+    let mut save_compress: Option<bool> = None;
+    let mut save_version: u32 = 3;
     // Positional-mode detection: any non-symbol untagged argument means
     // the call follows .Internal's positional ordering — names vector,
     // file, ascii, version, envir — rather than the user-facing bare
@@ -26499,7 +26584,31 @@ pub fn save_primitive(
                 let v = force_if_promise(heap, interner, evaluated)?;
                 names.extend(string_vec(heap, interner, v));
             }
-            Some("ascii") | Some("version") | Some("eval.promises") | Some("compress") | Some("compression_level") => {}
+            Some("ascii") => {
+                let evaluated = eval(heap, interner, car, caller_env)?;
+                let v = force_if_promise(heap, interner, evaluated)?;
+                save_ascii = coerce_logical_scalar(heap, v).unwrap_or(Some(false));
+            }
+            Some("compress") => {
+                let evaluated = eval(heap, interner, car, caller_env)?;
+                let v = force_if_promise(heap, interner, evaluated)?;
+                save_compress = coerce_logical_scalar(heap, v).unwrap_or(None);
+            }
+            Some("version") => {
+                let evaluated = eval(heap, interner, car, caller_env)?;
+                let v = force_if_promise(heap, interner, evaluated)?;
+                if let Some(RObject::Integer(n)) = heap.object(v)
+                    && n.len() == 1 && (2..=3).contains(&n[0])
+                {
+                    save_version = n[0] as u32;
+                }
+                if let Some(RObject::Real(n)) = heap.object(v)
+                    && n.len() == 1 && (2.0..=3.0).contains(&n[0])
+                {
+                    save_version = n[0] as u32;
+                }
+            }
+            Some("eval.promises") | Some("compression_level") => {}
             _ => {
                 if positional_mode {
                     // .Internal ordering: position 1 names, 2 file, 5 envir.
@@ -26532,7 +26641,15 @@ pub fn save_primitive(
             .ok_or(EvalError::UnboundVariable(name.clone()))?;
         bindings.push((name.clone(), binding.value));
     }
-    let bytes = r_core::rbg1::encode_save(heap, interner, &bindings);
+    let ascii = save_ascii.unwrap_or(false);
+    // GNU's compression default exactly — binary streams gzip unless
+    // told otherwise, ASCII streams write plain.
+    let compress = save_compress.unwrap_or(!ascii);
+    let mut bytes = gnu_encode_save(heap, interner, &bindings, ascii, save_version);
+    if compress {
+        bytes = compress_rds_bytes(&bytes, RdsCompression::Gzip)
+            .map_err(RSignal::Error)?;
+    }
     let host = r_core::path_policy::resolve_host_path(heap.path_policy.as_ref(), &path)
         .ok_or(EvalError::TypeError("save write failed"))?;
     std::fs::write(&host, bytes).map_err(|_e| EvalError::TypeError("save write failed"))?;
@@ -26579,7 +26696,8 @@ pub fn load_primitive(
     let host = r_core::path_policy::resolve_host_path(heap.path_policy.as_ref(), &path)
         .ok_or(EvalError::TypeError("load read failed"))?;
     let bytes = std::fs::read(&host).map_err(|_e| EvalError::TypeError("load read failed"))?;
-    let bindings = r_core::rbg1::decode_save(heap, interner, &bytes, envir)
+    let _ = envir;
+    let bindings = gnu_decode_save(heap, interner, &bytes)
         .ok_or(EvalError::TypeError("bad save file"))?;
     let mut names: Vec<r_core::intern::InternedStr> = Vec::new();
     for (name, value) in bindings {
@@ -34712,11 +34830,36 @@ pub fn save_rds_primitive(
     } else {
         return Err(EvalError::TypeError("bad 'file' argument").into());
     }
+    let mut rds_ascii = false;
     if let Some(ascii) = bound[2] {
-        validate_rds_ascii(heap, ascii)?;
+        let v = force_if_promise(heap, interner, ascii)?;
+        match coerce_logical_scalar(heap, v)? {
+            Some(value) => rds_ascii = value,
+            None => {
+                return Err(
+                    EvalError::TypeError("missing value where TRUE/FALSE needed").into(),
+                )
+            }
+        }
     }
+    let mut rds_version = 3u32;
     if let Some(version) = bound[3] {
-        validate_rds_version(heap, version)?;
+        let v = force_if_promise(heap, interner, version)?;
+        let parsed: Option<i64> = match heap.object(v) {
+            Some(RObject::Integer(n)) if n.len() == 1 && n[0] != i32::MIN => Some(n[0] as i64),
+            Some(RObject::Real(n)) if n.len() == 1 && n[0].fract() == 0.0 && n[0].is_finite() => {
+                Some(n[0] as i64)
+            }
+            _ => None,
+        };
+        match parsed {
+            Some(2) => rds_version = 2,
+            Some(3) => rds_version = 3,
+            Some(n) => {
+                return Err(EvalError::Condition(format!("version {n} not supported")).into())
+            }
+            None => return Err(EvalError::Condition("bad version value".to_string()).into()),
+        }
     }
     if let Some(hook) = bound[5]
         && hook != ValueId::NIL {
@@ -34725,7 +34868,12 @@ pub fn save_rds_primitive(
             )
             .into());
         }
-    let frame = r_core::rbg1::encode_rds(heap, interner, object);
+    let format = if rds_ascii {
+        r_core::gnuser::WireFormat::Ascii
+    } else {
+        r_core::gnuser::WireFormat::Xdr
+    };
+    let frame = r_core::gnuser::encode_rds(heap, interner, object, format, rds_version, &gnu_prim_name);
     // GNU's connection lattice exactly — a connection target writes the
     // raw frame, compression already arranged (or not) by the connection
     // itself, so the compress argument never applies.
@@ -34804,10 +34952,11 @@ fn read_frame_from_connection(
         if rest.is_empty() {
             return Read::Eof;
         }
-        match r_core::rbg1::frame_len(rest) {
-            Some(len) => Read::Frame(rest[..len].to_vec(), len),
-            None => Read::Malformed,
-        }
+        // GNU frames are self-delimiting through their own decode —
+        // the whole remainder buffers and the decoder answers exactly
+        // how many bytes the frame consumed, advancing the cursor
+        // exactly as GNU's stream arrangement expects.
+        Read::Frame(rest.to_vec(), 0)
     });
     match read {
         Some(Read::Closed) | None => Err(EvalError::TypeError("invalid connection").into()),
@@ -34817,14 +34966,28 @@ fn read_frame_from_connection(
         Some(Read::Eof) => {
             Err(EvalError::Condition("error reading from connection".to_string()).into())
         }
-        Some(Read::Malformed) => Err(EvalError::TypeError("malformed RBG1 stream").into()),
-        Some(Read::Frame(bytes, len)) => {
-            let decoded = r_core::rbg1::decode_rds(heap, interner, &bytes, caller_env)
-                .ok_or(EvalError::TypeError("malformed RBG1 stream"))?;
-            with_conn(heap, connection, |state| {
-                state.cursor += len;
-            });
-            Ok(decoded)
+        Some(Read::Malformed) => {
+            Err(EvalError::TypeError("malformed serialization stream").into())
+        }
+        Some(Read::Frame(bytes, _len)) => {
+            let bytes = decompress_transparent(bytes);
+            match r_core::gnuser::decode_rds(heap, interner, &bytes, caller_env, &gnu_prim_lookup) {
+                Some((value, consumed)) => {
+                    // ASCII frames leave one trailing newline in the
+                    // stream exactly as GNU's gross-hack arrangement —
+                    // the cursor advances past it so the next frame
+                    // starts clean.
+                    let mut advance = consumed;
+                    if bytes.get(consumed) == Some(&b'\n') {
+                        advance += 1;
+                    }
+                    with_conn(heap, connection, |state| {
+                        state.cursor += advance;
+                    });
+                    Ok(value)
+                }
+                None => Err(EvalError::TypeError("malformed serialization stream").into()),
+            }
         }
     }
 }
@@ -34858,7 +35021,8 @@ pub fn read_rds_primitive(
             let bytes = r_core::vfile::read_file(heap, &path)
                 .map_err(|e| RSignal::from(EvalError::Condition(format!("cannot read file: {e}"))))?;
             let plain = decompress_transparent(bytes);
-            r_core::rbg1::decode_rds(heap, interner, &plain, caller_env)
+            r_core::gnuser::decode_rds(heap, interner, &plain, caller_env, &gnu_prim_lookup)
+                .map(|(value, _)| value)
                 .ok_or(EvalError::TypeError("malformed RDS stream").into())
         }
         None => Err(EvalError::TypeError("bad 'file' argument").into()),
@@ -36235,6 +36399,37 @@ fn coerce_logical_scalar(heap: &Heap, value: ValueId) -> Result<Option<bool>, Ev
     Ok(probe.flatten())
 }
 
+
+/// The primitive print-name lookup the GNU serializer consults —
+/// primitives cross as name references exactly as GNU's BUILTINSXP
+/// arrangement, resolving through the canonical registry both ways.
+fn gnu_prim_name(id: u32) -> Option<String> {
+    primitive_names()
+        .iter()
+        .find(|n| primitive_id_for_name(n) == Some(id))
+        .map(|s| s.to_string())
+}
+
+/// The inverse lookup exactly as GNU's StrToInternal arrangement — a
+/// serialized primitive name resolves to its registry identity.
+fn gnu_prim_lookup(name: &str) -> Option<u32> {
+    primitive_id_for_name(name)
+}
+
+/// Map serialize's ascii/xdr lattice to the wire format exactly as
+/// GNU's type dispatch arranges: ascii TRUE decimal, NA hexadecimal,
+/// FALSE selecting xdr or native binary by the xdr flag.
+fn gnu_wire_format(ascii: Option<bool>, xdr: bool) -> WireFormatChoice {
+    match ascii {
+        Some(true) => WireFormatChoice::Ascii,
+        None => WireFormatChoice::AsciiHex,
+        Some(false) if xdr => WireFormatChoice::Xdr,
+        Some(false) => WireFormatChoice::Binary,
+    }
+}
+
+use r_core::gnuser::WireFormat as WireFormatChoice;
+
 /// serialize(object, connection, ascii, xdr, version, refhook) — the
 /// private RBG1 entrypoint behind the public closure, which passes every
 /// argument positionally. Forcing order is the contract: connection
@@ -36278,29 +36473,26 @@ pub fn serialize_primitive(
             None => return Err(EvalError::TypeError("invalid connection").into()),
         }
     }
-    // ascii — FALSE is the binary default; TRUE and NA name a format the
-    // RBG1 stream deliberately does not implement.
+    // ascii — FALSE the binary default, TRUE the decimal ASCII stream,
+    // NA the hexadecimal ASCII stream exactly as GNU's lattice arranges.
     let ascii = force_arg(heap, interner, ascii_expr, caller_env)?;
-    match coerce_logical_scalar(heap, ascii)? {
-        Some(false) => {}
-        _ => {
-            return Err(EvalError::Condition(
-                "RBG1 does not support ASCII serialization".to_string(),
-            )
-            .into())
-        }
-    }
-    // xdr — a binary compatibility hint, validated as a logical scalar
-    // but never selecting a different encoding.
+    let ascii = coerce_logical_scalar(heap, ascii)?;
+    // xdr — the binary encoding selector exactly as GNU arranges:
+    // big-endian XDR by default, native binary when FALSE.
     let xdr = force_arg(heap, interner, xdr_expr, caller_env)?;
-    if coerce_logical_scalar(heap, xdr)?.is_none() {
-        return Err(
-            EvalError::TypeError("missing value where TRUE/FALSE needed").into(),
-        );
-    }
-    // version — NULL is the documented default; 2 and 3 are accepted
-    // binary hints, anything else names a version the stream refuses.
+    let xdr = match coerce_logical_scalar(heap, xdr)? {
+        Some(value) => value,
+        None => {
+            return Err(
+                EvalError::TypeError("missing value where TRUE/FALSE needed").into(),
+            )
+        }
+    };
+    // version — NULL is the documented default selecting 3; 2 and 3
+    // name their stream generation exactly as GNU arranges, anything
+    // else a version the stream refuses.
     let version = force_arg(heap, interner, version_expr, caller_env)?;
+    let mut version_num = 3u32;
     if version != ValueId::NIL {
         let parsed: Option<i64> = match heap.object(version) {
             Some(RObject::Integer(v)) if v.len() == 1 && v[0] != i32::MIN => Some(v[0] as i64),
@@ -36310,7 +36502,8 @@ pub fn serialize_primitive(
             _ => None,
         };
         match parsed {
-            Some(2) | Some(3) => {}
+            Some(2) => version_num = 2,
+            Some(3) => version_num = 3,
             Some(n) => {
                 return Err(EvalError::Condition(format!("version {n} not supported")).into())
             }
@@ -36328,7 +36521,10 @@ pub fn serialize_primitive(
     }
     // The object exactly once — after every option validated.
     let object = force_arg(heap, interner, obj_expr, caller_env)?;
-    let bytes = r_core::rbg1::encode_rds(heap, interner, object);
+    let format = gnu_wire_format(ascii, xdr);
+    let bytes = r_core::gnuser::encode_rds(
+        heap, interner, object, format, version_num, &gnu_prim_name,
+    );
     if null_connection {
         heap.visible = true;
         return Ok(heap.alloc(RObject::Raw(bytes)));
@@ -36366,8 +36562,9 @@ pub fn unserialize_primitive(
     // into a raw vector decodes identically to the file form.
     if let Some(RObject::Raw(vals)) = heap.object(connection).cloned() {
         let vals = decompress_transparent(vals);
-        return r_core::rbg1::decode_rds(heap, interner, &vals, caller_env)
-            .ok_or(EvalError::TypeError("malformed RBG1 stream").into());
+        return r_core::gnuser::decode_rds(heap, interner, &vals, caller_env, &gnu_prim_lookup)
+            .map(|(value, _consumed)| value)
+            .ok_or(EvalError::TypeError("malformed serialization stream").into());
     }
     if is_connection(heap, connection) {
         return read_frame_from_connection(heap, interner, connection, caller_env);

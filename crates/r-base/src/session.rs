@@ -1132,10 +1132,10 @@ stopifnot(identical(Encoding(m), c('unknown', 'unknown', 'unknown', 'unknown')))
         session.eval_script(script).expect("encoding marks regression");
     }
 
-    /// The RBG1 public stream contract exactly as the format decision
+    /// The GNU serialization stream contract exactly as the format
     /// arranges — closures over the private entrypoints so argument
-    /// matching behaves normally, binary round trips for the version/xdr
-    /// compatibility hints, explicit diagnosis of ASCII/refhook/invalid
+    /// matching behaves normally, XDR/binary/ASCII round trips for the
+    /// version/xdr lattice, explicit diagnosis of refhook/invalid
     /// targets, one frame per connection read, and in-memory raw writer
     /// state feeding rawConnectionValue.
     #[test]
@@ -1144,7 +1144,7 @@ stopifnot(identical(Encoding(m), c('unknown', 'unknown', 'unknown', 'unknown')))
         let script = r#"
 obj <- list(a = 1:3)
 s <- serialize(connection = NULL, object = obj)
-stopifnot(identical(rawToChar(s[1:4]), 'RBG1'))
+stopifnot(identical(s[1:2], charToRaw('X\n')))
 stopifnot(identical(unserialize(s), obj))
 # reversed named args dispatch through the closure normally
 stopifnot(identical(serialize(connection = NULL, object = obj), s))
@@ -1162,14 +1162,18 @@ n <- 0
 se <- function() { n <<- n + 1; 42L }
 s42 <- serialize(se(), NULL)
 stopifnot(n == 1, identical(unserialize(s42), 42L))
+# ascii names a format exactly as GNU — the decimal stream round trips
+sa <- serialize(obj, NULL, ascii = TRUE)
+stopifnot(identical(sa[1:2], charToRaw('A\n')))
+stopifnot(identical(unserialize(sa), obj))
 # invalid options fail before writing anything to the connection
 w <- rawConnection(raw(), 'wb')
-err <- tryCatch(serialize(1L, w, ascii = TRUE), error = function(e) conditionMessage(e))
-stopifnot(err == 'RBG1 does not support ASCII serialization')
+err <- tryCatch(serialize(1L, w, version = 1L), error = function(e) conditionMessage(e))
+stopifnot(err == 'version 1 not supported')
 stopifnot(length(rawConnectionValue(w)) == 0)
 # and before the object expression is forced — no misplaced side effects
 n <- 0
-err <- tryCatch(serialize(se(), NULL, ascii = TRUE), error = function(e) conditionMessage(e))
+err <- tryCatch(serialize(se(), NULL, version = 1L), error = function(e) conditionMessage(e))
 stopifnot(n == 0)
 # the validation messages exactly
 err <- tryCatch(serialize(1), error = function(e) conditionMessage(e))
@@ -1204,13 +1208,13 @@ stopifnot(err == 'invalid connection')
 # EOF inside a truncated frame never partially advances — the malformed
 # tail errors while the first frame already decoded intact
 good <- serialize(42L, NULL)
-r2 <- rawConnection(c(good, as.raw(c(82, 66, 71, 49, 1, 0, 0))), 'rb')
+r2 <- rawConnection(c(good, as.raw(c(88, 10, 0, 0, 1, 0, 0))), 'rb')
 stopifnot(identical(unserialize(r2), 42L))
 err <- tryCatch(unserialize(r2), error = function(e) conditionMessage(e))
-stopifnot(err == 'malformed RBG1 stream')
+stopifnot(err == 'malformed serialization stream')
 # the malformed frame never advances the cursor — the same error repeats
 err2 <- tryCatch(unserialize(r2), error = function(e) conditionMessage(e))
-stopifnot(err2 == 'malformed RBG1 stream')
+stopifnot(err2 == 'malformed serialization stream')
 close(r2)
 # raw writer semantics exactly as GNU: writes overwrite at the cursor
 # extending only past the buffer end, appends start from the object's end
@@ -1264,7 +1268,7 @@ saveRDS(x, tf, compress = FALSE)
 con <- file(tf, 'rb')
 plain <- readBin(con, 'raw', 100000)
 close(con)
-stopifnot(identical(rawToChar(plain[1:4]), 'RBG1'))
+stopifnot(identical(plain[1:2], charToRaw('X\n')))
 stopifnot(identical(unserialize(plain), x))
 saveRDS(x, tf, compress = TRUE)
 con <- file(tf, 'rb')
@@ -1308,8 +1312,12 @@ close(w)
 ## empty paths refuse exactly as GNU; ascii and refhook stay diagnosed.
 err <- tryCatch(saveRDS(x, ''), error = function(e) conditionMessage(e))
 stopifnot(err == "'file' must be a non-empty character string")
-err <- tryCatch(saveRDS(x, tf, ascii = TRUE), error = function(e) conditionMessage(e))
-stopifnot(err == 'RBG1 does not support ASCII serialization')
+saveRDS(x, tf, ascii = TRUE)
+stopifnot(identical(readRDS(tf), x))
+con <- file(tf, 'rb')
+ascii_bytes <- readBin(con, 'raw', 100000)
+close(con)
+stopifnot(identical(ascii_bytes[1:2], charToRaw('A\n')))
 err <- tryCatch(saveRDS(x, tf, version = 1), error = function(e) conditionMessage(e))
 stopifnot(err == 'version 1 not supported')
 err <- tryCatch(saveRDS(x, tf, refhook = function(x) x), error = function(e) conditionMessage(e))

@@ -27,6 +27,7 @@ pub mod prim;
 pub mod primitive_ids;
 pub mod regex;
 pub mod rbg1;
+pub mod gnuser;
 pub mod path_policy;
 pub mod rng;
 pub mod roots;
