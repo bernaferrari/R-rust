@@ -322,6 +322,17 @@ impl GraphicsParState {
             .map_or(&self.scene, |host| &host.scene)
     }
 
+    /// Page number and display-list length of the host surface, including
+    /// the host page saved while a file device is active.
+    pub fn host_surface_progress(&self) -> (u32, usize) {
+        let page = self
+            .host_boundary
+            .as_ref()
+            .and_then(|b| b.host_device.as_ref())
+            .map_or(self.page_count, |host| host.page_count);
+        (page, self.host_surface_scene().operations().len())
+    }
+
     /// Map user coordinates onto device raster units exactly as GNU's
     /// GConvert for the plot region: linear in usr across the plot
     /// rectangle, y flipping bottom-up into the y-down raster.

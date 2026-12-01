@@ -78,18 +78,21 @@ impl PureSession {
             ));
         }
         let canvas_cap = self.canvas_payload_cap(width, height)?;
-        let suspended = suspend_file_device(&mut self.session.heap);
-        self.session
-            .heap
-            .graphics
-            .set_device_size(f64::from(width), f64::from(height));
-        self.session.heap.graphics.clear_scene();
-        let before = self.session.heap.graphics.scene().operations().len();
+        let heap = &mut self.session.heap;
+        let suspended = suspend_file_device(heap);
+        if suspended.file_device().is_some()
+            || heap.graphics.scene().dimensions() != (width, height)
+        {
+            heap.graphics
+                .set_device_size(f64::from(width), f64::from(height));
+            heap.graphics.clear_scene();
+        }
+        let before = heap.graphics.host_surface_progress();
         let saved_cap = std::mem::replace(&mut self.session.heap.memory_cap_bytes, canvas_cap);
         let full = self.session.eval_full(code);
         self.session.heap.memory_cap_bytes = saved_cap;
+        let drew = self.session.heap.graphics.host_surface_progress() != before;
         let scene = self.session.heap.graphics.host_surface_scene();
-        let drew = scene.operations().len() > before;
         let png = if drew {
             render_scene_to_png(scene)
         } else {
