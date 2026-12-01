@@ -8463,6 +8463,7 @@ fn call_primitive_cold(
                 return match (registration.package, registration.symbol) {
                     ("stats", "pacf1") => pacf1_native_adapter(heap, interner, &values),
                     ("stats", "Cdqrls") => cdqrls_native_adapter(heap, interner, &values),
+                    ("stats", "getQ0") => getq0_native_adapter(heap, interner, &values),
                     ("tools", "package_dependencies_scan") if values.len() == 1 => {
                         package_dependencies_scan_result(heap, interner, values[0])
                     }
@@ -10650,6 +10651,25 @@ fn native_registration_of(heap: &Heap, value: ValueId) -> Option<crate::packages
         Some(RObject::External(any)) => any.downcast_ref::<crate::packages::NativeRoutineRegistration>().cloned(),
         _ => None,
     }
+}
+
+fn getq0_native_adapter(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    values: &[ValueId],
+) -> EvalResult {
+    if values.len() != 2 {
+        return Err(EvalError::TypeError("getQ0 expects 2 arguments").into());
+    }
+    let phi = reals_of_value(heap, values[0]).map_err(RSignal::from)?;
+    let theta = reals_of_value(heap, values[1]).map_err(RSignal::from)?;
+    let r = phi.len().max(theta.len() + 1);
+    if r > 350 {
+        return Err(EvalError::TypeError("maximum supported lag is 350").into());
+    }
+    let out = heap.alloc(RObject::Real(crate::arima::get_q0(&phi, &theta)));
+    let dim = heap.alloc(RObject::Integer(vec![r as i32, r as i32]));
+    copy_with_attrib(heap, interner, out, "dim", dim).map_err(RSignal::from)
 }
 
 fn pacf1_native_adapter(

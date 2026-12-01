@@ -451,13 +451,9 @@ arima <- function(x, order = c(0, 0, 0), seasonal = list(order = c(0, 0, 0), per
             mod$phi <- phi
             mod$theta <- theta
             if (r > 1) {
-                q0 <- .getQ0(phi, theta)
+                q0 <- .Call(C_getQ0, phi, theta)
                 Pn <- matrix(0, length(mod$a), length(mod$a))
-                for (i in 1:r) {
-                    for (j in 1:r) {
-                        Pn[i, j] <- q0[i + (j - 1) * r]
-                    }
-                }
+                Pn[1:r, 1:r] <- q0
                 d0 <- length(Delta)
                 if (d0 > 0) {
                     for (i in 1:d0) Pn[r + i, r + i] <- kappa
@@ -629,12 +625,8 @@ makeARIMA <- function(phi, theta, Delta, kappa = 1e6, SSinit = "Gardner1980", to
     a <- rep(0, rd)
     Pn <- P <- matrix(0, rd, rd)
     if (r > 1) {
-        q0 <- .getQ0(phi, theta)
-        for (i in 1:r) {
-            for (j in 1:r) {
-                Pn[i, j] <- q0[i + (j - 1) * r]
-            }
-        }
+        q0 <- .Call(C_getQ0, phi, theta)
+        Pn[1:r, 1:r] <- q0
     } else {
         Pn[1, 1] <- if (p > 0) 1 / (1 - phi^2) else 1
     }

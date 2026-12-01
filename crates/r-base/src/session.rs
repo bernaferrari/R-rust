@@ -1642,6 +1642,9 @@ mf <- lm.fit(xm, matrix(c(1,2,3,4,2,4,6,8),4,2))
 stopifnot(max(abs(as.vector(mf$coefficients) - c(1.40776699029126284, .60194174757281538, -.28155339805825252, 2.81553398058252569, 1.20388349514563076, -.56310679611650505))) < 1e-14)
 wf <- lm.wfit(xm, c(1,2,3,4), c(1,1,0,2))
 stopifnot(max(abs(wf$coefficients - c(-4.19999999999999929, 2, .20000000000000012))) < 1e-14)
+q0 <- .Call(stats:::C_getQ0, c(.5), c(.2))
+stopifnot(identical(dim(q0), c(2L, 2L)))
+stopifnot(max(abs(as.vector(q0) - c(1.653333333333333321, .200000000000000011, .200000000000000011, .040000000000000036))) < 1e-15)
 "#;
         session.eval_script(script).expect("Cdqrls lm oracle regression");
     }
