@@ -1778,6 +1778,7 @@ dependencies = [
  "faer",
  "r-core",
  "r-math",
+ "r-system-math",
 ]
 
 [[package]]

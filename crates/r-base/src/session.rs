@@ -1804,6 +1804,29 @@ hh05 <- optimHess(c(.5, .7), fr, grr)
 stopifnot(identical(format(as.numeric(hh05), digits = 17),
                     c("  22.000399999988929", "-199.999999999995737",
                       "-199.999999999995737", " 199.999999999995737")))
+## The registered nmmin and cgmin lattices are GNU bit-exact on the same
+## Rosenbrock oracle (CG intentionally stops at the default gradient budget).
+nm <- optim(c(-1.2, 1), fr, grr, method = "Nelder-Mead")
+stopifnot(identical(format(nm$par, digits = 17),
+                    c("1.0002601387256695", "1.0005059993037650")))
+stopifnot(identical(format(nm$value, digits = 17), "8.8252410967227472e-08"))
+stopifnot(identical(as.integer(nm$counts), c(195L, NA_integer_)), identical(nm$convergence, 0L))
+cg <- optim(c(-1.2, 1), fr, grr, method = "CG")
+stopifnot(identical(format(cg$par, digits = 17),
+                    c("-0.76483729573304160", " 0.59275883367186466")))
+stopifnot(identical(format(cg$value, digits = 17), "3.1065787964981539"))
+stopifnot(identical(as.integer(cg$counts), c(402L, 101L)), identical(cg$convergence, 1L))
+## SANN's candidate-generator lattice and uniform-stream consumption are
+## GNU bit-exact when the candidate generator is user supplied.
+sann.gen <- function(x) x + c(.01, -.02)
+set.seed(123)
+sa <- optim(c(-1.2, 1), fr, sann.gen, method = "SANN",
+            control = list(maxit = 50, temp = 10, tmax = 10))
+stopifnot(identical(format(sa$par, digits = 17),
+                    c("-0.97999999999999976", " 0.55999999999999961")))
+stopifnot(identical(format(sa$value, digits = 17), "19.952415999999992"))
+stopifnot(identical(as.integer(sa$counts), c(50L, NA_integer_)), identical(sa$convergence, 0L))
+stopifnot(identical(format(runif(1), digits = 17), "0.59414202044717968"))
 ## GNU's mean correction pass is observable for ordinary decimal series.
 ymeancheck <- c(1.2,2.1,1.7,2.8,3.2,2.6,3.4,2.9,3.8,3.1)
 stopifnot(identical(mean(ymeancheck), 2.6799999999999997))

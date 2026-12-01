@@ -15,6 +15,9 @@
 pub mod lbfgsb;
 pub mod arima0eval;
 pub mod optimbfgs;
+pub mod optimcg;
+pub mod optimnm;
+pub mod optimsann;
 pub mod optimlbfgsb;
 pub mod starma;
 pub mod linpack;

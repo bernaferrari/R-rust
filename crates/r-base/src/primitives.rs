@@ -23517,6 +23517,327 @@ fn optimhess_native_adapter(
     }
 }
 
+struct OptimNmEnv<'a, 'x> {
+    inner: &'a mut OptimBfgsEnv<'x>,
+}
+
+impl r_stats::optimnm::NmCallback for OptimNmEnv<'_, '_> {
+    type Error = RSignal;
+
+    fn fn_value(&mut self, p: &[f64]) -> Result<f64, RSignal> {
+        r_stats::optimbfgs::BfgsCallback::fn_value(self.inner, p)
+    }
+}
+
+struct OptimCgEnv<'a, 'x> {
+    inner: &'a mut OptimBfgsEnv<'x>,
+}
+
+impl r_stats::optimcg::CgCallback for OptimCgEnv<'_, '_> {
+    type Error = RSignal;
+
+    fn fn_value(&mut self, p: &[f64]) -> Result<f64, RSignal> {
+        r_stats::optimbfgs::BfgsCallback::fn_value(self.inner, p)
+    }
+
+    fn gr_value(&mut self, p: &[f64], out: &mut [f64]) -> Result<(), RSignal> {
+        r_stats::optimbfgs::BfgsCallback::gr_value(self.inner, p, out)
+    }
+}
+
+impl r_stats::optimsann::SannCallback for OptimBfgsEnv<'_> {
+    type Error = RSignal;
+
+    fn fn_value(&mut self, p: &[f64]) -> Result<f64, RSignal> {
+        r_stats::optimbfgs::BfgsCallback::fn_value(self, p)
+    }
+
+    fn candidate(&mut self, p: &[f64], scale: f64, out: &mut [f64]) -> Result<(), RSignal> {
+        if self.g_closure != ValueId::NIL {
+            let user: Vec<f64> = p.iter().zip(&self.parscale).map(|(x, scale)| x * scale).collect();
+            let result = self.call_closure(self.g_closure, &user)?;
+            let vals = reals_of_value(self.heap, result)?;
+            if vals.len() != p.len() {
+                return Err(EvalError::Condition(format!(
+                    "candidate point in 'optim' evaluated to length {} not {}",
+                    vals.len(),
+                    p.len()
+                )).into());
+            }
+            for i in 0..p.len() {
+                out[i] = vals[i] / self.parscale[i];
+            }
+        } else {
+            for i in 0..p.len() {
+                out[i] = p[i] + scale * self.heap.rng.norm();
+            }
+        }
+        Ok(())
+    }
+
+    fn unif(&mut self) -> f64 {
+        self.heap.rng.unif()
+    }
+}
+
+struct OptimResultParts {
+    names: Option<ValueId>,
+    final_user: Vec<f64>,
+    value: f64,
+    fncount: i32,
+    grcount: i32,
+    convergence: i32,
+}
+
+fn optim_result_list(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    parts: OptimResultParts,
+) -> EvalResult {
+    let par_id = heap.alloc(RObject::Real(parts.final_user));
+    let par_id = if let Some(nm) = parts.names {
+        copy_with_attrib(heap, interner, par_id, "names", nm).unwrap_or(par_id)
+    } else {
+        par_id
+    };
+    let value_id = heap.alloc(RObject::Real(vec![parts.value]));
+    let counts_id = heap.alloc(RObject::Integer(vec![parts.fncount, parts.grcount]));
+    let count_names: Vec<_> = ["function", "gradient"].iter().map(|s| interner.intern_string(s)).collect();
+    let count_names_id = heap.alloc(RObject::String(count_names));
+    let counts_id = copy_with_attrib(heap, interner, counts_id, "names", count_names_id).unwrap_or(counts_id);
+    let conv_id = heap.alloc(RObject::Integer(vec![parts.convergence]));
+    named_list(
+        heap,
+        interner,
+        vec![
+            ("par", par_id),
+            ("value", value_id),
+            ("counts", counts_id),
+            ("convergence", conv_id),
+            ("message", ValueId::NIL),
+        ],
+    )
+}
+
+struct OptimScaledAdmission {
+    user_par: Vec<f64>,
+    fnscale: f64,
+    parscale: Vec<f64>,
+    ndeps: Vec<f64>,
+    abstol: f64,
+    reltol: f64,
+    maxit: i32,
+    names: Option<ValueId>,
+}
+
+/// Shared GNU optim control admission for the deterministic appl kernels.
+fn optim_scaled_admission(
+    heap: &Heap,
+    interner: &SymbolInterner,
+    values: &[ValueId],
+) -> Result<OptimScaledAdmission, RSignal> {
+    let user_par = reals_of_value(heap, values[0]).map_err(RSignal::from)?;
+    let n = user_par.len();
+    let control = values[4];
+    let fnscale = optim_control_real(heap, interner, control, "fnscale", 1.0)?;
+    let parscale = optim_control_vector(heap, interner, control, "parscale", n, 1.0)?;
+    if parscale.len() != n {
+        return Err(EvalError::Condition("'parscale' is of the wrong length".to_string()).into());
+    }
+    let ndeps = optim_control_vector(heap, interner, control, "ndeps", n, 1e-3)?;
+    if ndeps.len() != n {
+        return Err(EvalError::Condition("'ndeps' is of the wrong length".to_string()).into());
+    }
+    let abstol = optim_control_real(heap, interner, control, "abstol", f64::NEG_INFINITY)?;
+    let reltol = optim_control_real(heap, interner, control, "reltol", f64::EPSILON.sqrt())?;
+    let maxit = optim_control_int(heap, interner, control, "maxit", 100)?;
+    let names = get_attrib(heap, interner, values[0], "names");
+    Ok(OptimScaledAdmission { user_par, fnscale, parscale, ndeps, abstol, reltol, maxit, names })
+}
+
+fn optim_function_admission(heap: &Heap, values: &[ValueId]) -> Result<(ValueId, ValueId), RSignal> {
+    let f_closure = values[1];
+    if !matches!(heap.object(f_closure), Some(RObject::Closure { .. }) | Some(RObject::Primitive(_))) {
+        return Err(EvalError::Condition("'fn' is not a function".to_string()).into());
+    }
+    let g_closure = values[2];
+    if g_closure != ValueId::NIL
+        && !matches!(heap.object(g_closure), Some(RObject::Closure { .. }) | Some(RObject::Primitive(_)))
+    {
+        return Err(EvalError::Condition("'gr' is not a function".to_string()).into());
+    }
+    Ok((f_closure, g_closure))
+}
+
+/// The Nelder-Mead branch of GNU stats' registered C_optim external.
+fn optim_nm_native_adapter(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    values: &[ValueId],
+    env: ValueId,
+) -> EvalResult {
+    let OptimScaledAdmission { user_par, fnscale, parscale, ndeps, abstol, reltol, maxit, names } =
+        optim_scaled_admission(heap, interner, values)?;
+    let (f_closure, g_closure) = optim_function_admission(heap, values)?;
+    let control = values[4];
+    let alpha = optim_control_real(heap, interner, control, "alpha", 1.0)?;
+    let beta = optim_control_real(heap, interner, control, "beta", 0.5)?;
+    let gamma = optim_control_real(heap, interner, control, "gamma", 2.0)?;
+    let n = user_par.len();
+    let mut scaled: Vec<f64> = user_par.iter().zip(&parscale).map(|(x, scale)| x / scale).collect();
+    let outcome = {
+        let mut base = OptimBfgsEnv {
+            heap,
+            interner,
+            env,
+            f_closure,
+            g_closure,
+            names,
+            parscale: parscale.clone(),
+            fnscale,
+            ndeps,
+        };
+        let mut callback = OptimNmEnv { inner: &mut base };
+        match r_stats::optimnm::nmmin(
+            n,
+            &mut scaled,
+            &mut callback,
+            abstol,
+            reltol,
+            alpha,
+            beta,
+            gamma,
+            maxit,
+        ) {
+            Ok(outcome) => outcome,
+            Err(r_stats::optimnm::NmError::Config(message)) => {
+                return Err(EvalError::Condition(message).into());
+            }
+            Err(r_stats::optimnm::NmError::Callback(signal)) => return Err(signal),
+        }
+    };
+    let final_user: Vec<f64> = outcome.scaled_par.iter().zip(&parscale).map(|(x, scale)| x * scale).collect();
+    optim_result_list(
+        heap,
+        interner,
+        OptimResultParts {
+            names,
+            final_user,
+            value: outcome.scaled_value * fnscale,
+            fncount: outcome.fncount,
+            grcount: r_core::object::NA_INTEGER,
+            convergence: outcome.convergence,
+        },
+    )
+}
+
+/// The conjugate-gradient branch of GNU stats' registered C_optim external.
+fn optim_cg_native_adapter(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    values: &[ValueId],
+    env: ValueId,
+) -> EvalResult {
+    let OptimScaledAdmission { user_par, fnscale, parscale, ndeps, abstol, reltol, maxit, names } =
+        optim_scaled_admission(heap, interner, values)?;
+    let (f_closure, g_closure) = optim_function_admission(heap, values)?;
+    let cg_type = optim_control_int(heap, interner, values[4], "type", 1)?;
+    let n = user_par.len();
+    let mut scaled: Vec<f64> = user_par.iter().zip(&parscale).map(|(x, scale)| x / scale).collect();
+    let outcome = {
+        let mut base = OptimBfgsEnv {
+            heap,
+            interner,
+            env,
+            f_closure,
+            g_closure,
+            names,
+            parscale: parscale.clone(),
+            fnscale,
+            ndeps,
+        };
+        let mut callback = OptimCgEnv { inner: &mut base };
+        match r_stats::optimcg::cgmin(n, &mut scaled, &mut callback, abstol, reltol, cg_type, maxit) {
+            Ok(outcome) => outcome,
+            Err(r_stats::optimcg::CgError::Config(message)) => {
+                return Err(EvalError::Condition(message).into());
+            }
+            Err(r_stats::optimcg::CgError::Callback(signal)) => return Err(signal),
+        }
+    };
+    let final_user: Vec<f64> = outcome.scaled_par.iter().zip(&parscale).map(|(x, scale)| x * scale).collect();
+    optim_result_list(
+        heap,
+        interner,
+        OptimResultParts {
+            names,
+            final_user,
+            value: outcome.scaled_value * fnscale,
+            fncount: outcome.fncount,
+            grcount: outcome.grcount,
+            convergence: outcome.convergence,
+        },
+    )
+}
+
+/// The simulated-annealing branch of GNU stats' registered C_optim
+/// external. `gr` is the candidate generator in this branch exactly as
+/// GNU arranges; absent, the Gaussian Markov kernel consumes the session
+/// normal stream.
+fn optim_sann_native_adapter(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    values: &[ValueId],
+    env: ValueId,
+) -> EvalResult {
+    let OptimScaledAdmission { user_par, fnscale, parscale, ndeps, abstol: _, reltol: _, maxit, names } =
+        optim_scaled_admission(heap, interner, values)?;
+    let (f_closure, g_closure) = optim_function_admission(heap, values)?;
+    let control = values[4];
+    let tmax = optim_control_int(heap, interner, control, "tmax", 10)?;
+    let temp = optim_control_real(heap, interner, control, "temp", 10.0)?;
+    if tmax < 1 {
+        return Err(EvalError::Condition("'tmax' is not a positive integer".to_string()).into());
+    }
+    let n = user_par.len();
+    let mut scaled: Vec<f64> = user_par.iter().zip(&parscale).map(|(x, scale)| x / scale).collect();
+    r_core::rng::import_random_seed(heap, interner)?;
+    let outcome = {
+        let mut callback = OptimBfgsEnv {
+            heap,
+            interner,
+            env,
+            f_closure,
+            g_closure,
+            names,
+            parscale: parscale.clone(),
+            fnscale,
+            ndeps,
+        };
+        match r_stats::optimsann::samin(n, &mut scaled, &mut callback, maxit, tmax, temp) {
+            Ok(outcome) => outcome,
+            Err(r_stats::optimsann::SannError::Config(message)) => {
+                return Err(EvalError::Condition(message).into());
+            }
+            Err(r_stats::optimsann::SannError::Callback(signal)) => return Err(signal),
+        }
+    };
+    r_core::rng::sync_random_seed(heap, interner);
+    let final_user: Vec<f64> = outcome.scaled_par.iter().zip(&parscale).map(|(x, scale)| x * scale).collect();
+    optim_result_list(
+        heap,
+        interner,
+        OptimResultParts {
+            names,
+            final_user,
+            value: outcome.scaled_value * fnscale,
+            fncount: if n > 0 { maxit } else { 1 },
+            grcount: r_core::object::NA_INTEGER,
+            convergence: 0,
+        },
+    )
+}
+
 fn value_pairlist(heap: &mut Heap, values: &[ValueId]) -> ValueId {
     let mut out = ValueId::NIL;
     for value in values.iter().rev() {
@@ -23558,6 +23879,15 @@ pub fn foreign_interface_stub(
                         Some(RObject::String(names)) if !names.is_empty() => interner.string_text(names[0]).to_string(),
                         _ => String::new(),
                     };
+                    if method == "Nelder-Mead" {
+                        return optim_nm_native_adapter(heap, interner, &values, caller_env);
+                    }
+                    if method == "CG" {
+                        return optim_cg_native_adapter(heap, interner, &values, caller_env);
+                    }
+                    if method == "SANN" {
+                        return optim_sann_native_adapter(heap, interner, &values, caller_env);
+                    }
                     if method == "BFGS" {
                         return optim_bfgs_native_adapter(heap, interner, &values, caller_env);
                     }

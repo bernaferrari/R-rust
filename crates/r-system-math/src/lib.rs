@@ -9,6 +9,8 @@
 unsafe extern "C" {
     fn tanh(x: f64) -> f64;
     fn atanh(x: f64) -> f64;
+    fn log(x: f64) -> f64;
+    fn exp(x: f64) -> f64;
 }
 
 #[cfg(not(any(target_arch = "wasm32", target_os = "windows")))]
@@ -21,6 +23,16 @@ pub fn host_atanh(x: f64) -> f64 {
     unsafe { atanh(x) }
 }
 
+#[cfg(not(any(target_arch = "wasm32", target_os = "windows")))]
+pub fn host_log(x: f64) -> f64 {
+    unsafe { log(x) }
+}
+
+#[cfg(not(any(target_arch = "wasm32", target_os = "windows")))]
+pub fn host_exp(x: f64) -> f64 {
+    unsafe { exp(x) }
+}
+
 #[cfg(any(target_arch = "wasm32", target_os = "windows"))]
 pub fn host_tanh(x: f64) -> f64 {
     x.tanh()
@@ -29,4 +41,14 @@ pub fn host_tanh(x: f64) -> f64 {
 #[cfg(any(target_arch = "wasm32", target_os = "windows"))]
 pub fn host_atanh(x: f64) -> f64 {
     x.atanh()
+}
+
+#[cfg(any(target_arch = "wasm32", target_os = "windows"))]
+pub fn host_log(x: f64) -> f64 {
+    x.ln()
+}
+
+#[cfg(any(target_arch = "wasm32", target_os = "windows"))]
+pub fn host_exp(x: f64) -> f64 {
+    x.exp()
 }
