@@ -5,6 +5,8 @@
 //! column-major arrays; the rounding order is preserved statement for
 //! statement so the values match GNU bit-for-bit.
 
+#![allow(clippy::useless_vec)]
+// Fortran fixed workspaces are intentionally vector-shaped in this port.
 // The one-based index arithmetic is the translation's documentation:
 // zero/one coefficients pin the connectivity-slot dimensions exactly as
 // the Fortran arranges them, and range loops over the strided arrays keep

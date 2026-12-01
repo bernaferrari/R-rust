@@ -6,6 +6,9 @@
 //! distinction between outputs a GNU entry point writes and outputs it leaves
 //! untouched.
 
+#![allow(clippy::needless_range_loop, clippy::type_complexity, clippy::excessive_precision)]
+// GNU oracle literals deliberately record the exact printed decimal form; the
+// Fortran-shaped workspace layout likewise remains explicit.
 use crate::loessf::{self, LoessState};
 
 fn expand(values: &[f64], n: usize) -> Vec<f64> {
@@ -344,5 +347,36 @@ mod tests {
         assert_eq!(out.delta1.unwrap(), 4.8314838625864276);
         assert_eq!(out.delta2.unwrap(), 4.6487319085426941);
         let _ = weights;
+    }
+
+    #[test]
+    fn ifit_and_ise_match_gnu_native_oracles() {
+        let (x, y, _, _) = oracle_inputs();
+        let ones = vec![1.0; 8];
+        let out = raw(&y, &x, &ones, &ones, 1, 8, 0.9, 1, 0.2, "interpolate/exact", true);
+        let xeval = vec![-0.3, 0.4];
+        let fit = ifit(
+            &out.parameter.unwrap(),
+            &out.a.unwrap(),
+            &out.xi.unwrap(),
+            &out.vert.unwrap(),
+            &out.vval.unwrap(),
+            &xeval,
+            2,
+        );
+        assert_eq!(fit, vec![0.79421369113582474, 0.89488372756747159]);
+        let leverage = ise(&y, &x, &xeval, &ones, 0.9, 1, 0.2, 1, 8, 2);
+        assert_eq!(
+            leverage,
+            vec![
+                0.07693982990365511, 0.0, 0.17559457551064298,
+                6.3139021690147788e-49, 0.25930492966452462,
+                0.040874960904824613, 0.25122535395380602,
+                0.14562039799957435, 0.18255705153796606,
+                0.21255871051364214, 0.054378259429405114,
+                0.22848717560749549, 0.0, 0.2184931207216608,
+                0.0, 0.15396563425280221,
+            ]
+        );
     }
 }

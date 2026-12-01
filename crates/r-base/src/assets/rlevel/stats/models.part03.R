@@ -46,9 +46,9 @@ coef.default <- function(object, ...) object$coefficients
 fitted.default <- function(object, ...) {
     xx <- object$fitted.values
     if (is.null(xx)) xx <- object$fitted
-    xx
+    napredict(object$na.action, xx)
 }
-residuals.default <- function(object, ...) object$residuals
+residuals.default <- function(object, ...) naresid(object$na.action, object$residuals)
 resid.default <- function(object, ...) object$residuals
 
 # GNU's .MFclass exactly as the model-frame class arrangement arranges.

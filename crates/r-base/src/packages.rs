@@ -1026,6 +1026,14 @@ pub fn link_primitive_namespace_bindings(heap: &mut Heap, interner: &mut SymbolI
             continue;
         };
         for name in *names {
+            // loess and predict have crossed from primitive backing to GNU's
+            // R-level lattice. Their package ownership still rehomes the
+            // stale base primitive away, but the backing object must not
+            // overwrite the fragment closures that now implement the exact
+            // simpleLoess/predLoess/UseMethod semantics.
+            if matches!(*name, "loess" | "predict") {
+                continue;
+            }
             let sym = interner.intern_symbol(name);
             if let Some(binding) = env::lookup_in_frame(heap, base, sym) {
                 let _ = env::define(heap, namespace, sym, binding.value);

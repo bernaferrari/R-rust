@@ -7462,8 +7462,54 @@ fn call_primitive_cold(
             copy_with_attrib(heap, interner, operands[0], "tsp", coerced).map_err(RSignal::from)
         }
         SETNAMES => {
-            let operands = eval_args(heap, interner, args, caller_env, 2)?;
-            names_assign_core(heap, interner, operands[0], operands[1]).map_err(RSignal::from)
+            // GNU's setNames is the two-argument R-level function
+            // function(object = nm, nm). The self-referential default is
+            // observable in loess's setNames(nm = colnames(x)) idiom, so
+            // named matching belongs in the primitive surface even though
+            // most strict primitives are positional.
+            let tagged = raw_args_tagged(heap, args);
+            let mut object_expr = None;
+            let mut nm_expr = None;
+            let mut positional = Vec::new();
+            for (expr, tag) in tagged {
+                let name = pairlist_tag_text(heap, interner, tag);
+                if name == "object" {
+                    object_expr = Some(expr);
+                } else if name == "nm" {
+                    nm_expr = Some(expr);
+                } else {
+                    positional.push(expr);
+                }
+            }
+            if object_expr.is_none() && !positional.is_empty() {
+                object_expr = Some(positional.remove(0));
+            }
+            if nm_expr.is_none() && !positional.is_empty() {
+                nm_expr = Some(positional.remove(0));
+            }
+            let (object, names) = match (object_expr, nm_expr) {
+                (Some(object_expr), Some(nm_expr)) => {
+                    let object = eval(heap, interner, object_expr, caller_env)?;
+                    let object = force_if_promise(heap, interner, object)?;
+                    let names = eval(heap, interner, nm_expr, caller_env)?;
+                    let names = force_if_promise(heap, interner, names)?;
+                    (object, names)
+                }
+                (None, Some(nm_expr)) => {
+                    // object = nm exactly: one evaluation feeding both the
+                    // target and the names value.
+                    let names = eval(heap, interner, nm_expr, caller_env)?;
+                    let names = force_if_promise(heap, interner, names)?;
+                    (names, names)
+                }
+                _ => {
+                    return Err(EvalError::Condition(
+                        "argument \"nm\" is missing, with no default".to_string(),
+                    )
+                    .into());
+                }
+            };
+            names_assign_core(heap, interner, object, names).map_err(RSignal::from)
         }
         IDENTICAL => {
             let operands = eval_args(heap, interner, args, caller_env, 2)?;
@@ -16216,7 +16262,12 @@ pub fn logic_elementwise(
         }
     };
     let folded = fold_numeric(a, b, op, combine).map_err(RSignal::from)?;
-    Ok(heap.alloc(RObject::Logical(folded)))
+    let result = heap.alloc(RObject::Logical(folded));
+    // Logical binary operators are members of GNU's Ops group for attribute
+    // propagation: the dimensioned operand carries dim/dimnames exactly as
+    // arithmetic does. predLoess depends on this when it row-sums the two
+    // inside-range comparisons.
+    Ok(propagate_attributes(heap, interner, operands[0], operands[1], result))
 }
 
 /// `!` — elementwise negation; NA stays NA, exactly GNU.
@@ -17358,6 +17409,47 @@ pub fn assign_replacement(
         Some(RObject::Language { .. }) => None,
         _ => return Err(EvalError::TypeError("replacement object must be a symbol").into()),
     };
+    if head_name == "$" {
+        if call_args.len() != 2 {
+            return Err(EvalError::UnsupportedForm("dollar replacement arity").into());
+        }
+        // `$` replacement is not an ordinary eager call: the field designator
+        // is literal. In particular the `...` token in mf$... <- value names
+        // the literal field rather than splicing the calling frame's dots.
+        // GNU's applydefine therefore hands `$<-` a character designator;
+        // doing that here also keeps the synthetic primitive call away from
+        // dots re-evaluation.
+        let name_operand = match heap.object(call_args[1]) {
+            Some(RObject::Symbol { name, .. }) => {
+                let text = interner.symbol_name(*name).to_string();
+                let interned = interner.intern_string(&text);
+                heap.alloc(RObject::String(vec![interned]))
+            }
+            Some(RObject::String(_)) => call_args[1],
+            _ => call_args[1],
+        };
+        let value = eval(heap, interner, rhs, caller_env)?;
+        let value = force_if_promise(heap, interner, value)?;
+        let forced = heap.alloc(RObject::Promise { expr: rhs, env: caller_env, value });
+        let value_node = heap.alloc(RObject::Pairlist {
+            car: forced,
+            cdr: ValueId::NIL,
+            tag: ValueId::NIL,
+        });
+        let name_node = heap.alloc(RObject::Pairlist {
+            car: name_operand,
+            cdr: value_node,
+            tag: ValueId::NIL,
+        });
+        let object_node = heap.alloc(RObject::Pairlist {
+            car: call_args[0],
+            cdr: name_node,
+            tag: ValueId::NIL,
+        });
+        let replaced = dollar_assign_primitive(heap, interner, object_node, caller_env)?;
+        replacement_writeback(heap, interner, obj_expr, sym, replaced, caller_env)?;
+        return Ok(value);
+    }
     if head_name == "[" || head_name == "[[" {
         // GNU's internal genericity exactly — the replacement desugar
         // dispatches the class method before any specialized arrangement
@@ -17970,14 +18062,16 @@ pub fn subset2_assign_primitive(
     // list arrangement arranges, the object's attributes carrying across.
     if let Some(RObject::Language { car, cdr, .. }) = heap.object(object).cloned() {
         let mut elements: Vec<ValueId> = vec![car];
+        let mut tags: Vec<ValueId> = Vec::new();
         let mut cursor = cdr;
         for _ in 0..100_000 {
             if cursor == ValueId::NIL {
                 break;
             }
             match heap.object(cursor) {
-                Some(RObject::Pairlist { car, cdr: next, .. }) => {
+                Some(RObject::Pairlist { car, cdr: next, tag }) => {
                     elements.push(*car);
+                    tags.push(*tag);
                     cursor = *next;
                 }
                 _ => break,
@@ -17989,19 +18083,29 @@ pub fn subset2_assign_primitive(
             if pos < elements.len() {
                 if is_null_value {
                     elements.remove(pos);
+                    if pos > 0 && pos - 1 < tags.len() {
+                        tags.remove(pos - 1);
+                    }
                 } else {
                     elements[pos] = value;
                 }
             } else if !is_null_value {
                 while elements.len() < pos {
                     elements.push(ValueId::NIL);
+                    tags.push(ValueId::NIL);
                 }
                 elements.push(value);
+                tags.push(ValueId::NIL);
             }
             let head = elements[0];
             let mut chain = ValueId::NIL;
-            for item in elements[1..].iter().rev() {
-                chain = heap.alloc(RObject::Pairlist { car: *item, cdr: chain, tag: ValueId::NIL });
+            // The pairlist tags are the call's argument names, not a names
+            // attribute. Rebuilding without them silently turns weights=
+            // into positional data= in model.frame construction, so they
+            // ride element replacement exactly as GNU's LANGSXP cells do.
+            for (index, item) in elements[1..].iter().enumerate().rev() {
+                let tag = tags.get(index).copied().unwrap_or(ValueId::NIL);
+                chain = heap.alloc(RObject::Pairlist { car: *item, cdr: chain, tag });
             }
             let result = heap.alloc(RObject::Language { car: head, cdr: chain, tag: ValueId::NIL });
             // The attribute chain copies across exactly as GNU's
@@ -19035,7 +19139,7 @@ pub fn simplify_sapply(heap: &mut Heap, interner: &mut SymbolInterner, results: 
     // type and a length beyond one bind column-major into a matrix — the
     // dim-of-slice answers arranging rows precisely as apply shapes them.
     let lens: Vec<usize> = results.iter().map(|r| vector_length(heap, *r).unwrap_or(0)).collect();
-    if lens.len() > 1 && lens[0] > 1 && lens.iter().all(|l| *l == lens[0]) {
+    if lens[0] > 1 && lens.iter().all(|l| *l == lens[0]) {
         let n = lens[0];
         let count = results.len();
         let all_int = results.iter().all(|r| matches!(heap.object(*r), Some(RObject::Integer(vals)) if vals.len() == n));
@@ -34284,15 +34388,23 @@ pub fn usemethod_primitive(
     let classes = class_vector(heap, interner, object);
     let mut candidates: Vec<String> = classes.clone();
     candidates.push("default".to_string());
+    // UseMethod executes inside the generic's freshly created frame. Method
+    // lookup nevertheless starts in the environment that invoked the
+    // generic — the ContextFrame callenv — which is what makes a method
+    // defined inside local({ ... }) visible exactly as GNU arranges. The
+    // generic frame itself is only the fallback lexical chain.
+    let invocation_env = heap
+        .contexts
+        .iter()
+        .rev()
+        .find(|ctx| ctx.frame == caller_env)
+        .map(|ctx| ctx.callenv)
+        .unwrap_or(caller_env);
     for (index, class) in candidates.iter().enumerate() {
         let sym = interner.intern_symbol(&format!("{generic}.{class}"));
-        // GNU's method search exactly — the generic's calling environment
-        // first, then the global environment lattice where top-level
-        // methods live, exactly as UseMethod's two-environment search
-        // arranges.
-        let found = r_core::env::lookup(heap, caller_env, sym).or_else(|| {
+        let found = r_core::env::lookup(heap, invocation_env, sym).or_else(|| {
             heap.global_env_id.and_then(|genv| r_core::env::lookup(heap, genv, sym))
-        });
+        }).or_else(|| r_core::env::lookup(heap, caller_env, sym));
         if let Some((_, binding)) = found {
             let method = force_if_promise(heap, interner, binding.value)?;
             let remaining: Vec<String> = if index < classes.len() {

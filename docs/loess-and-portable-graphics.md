@@ -1,7 +1,8 @@
 # LOESS and portable graphics
 
-The public `loess`, `loess.control` and `predict.loess` functions now use an
-owned Rust numerical engine. The numerical module forbids unsafe code and uses
+The public GNU R-level `loess`, `loess.control`, `simpleLoess` and
+`predict.loess` lattice now evaluates over an owned Rust numerical engine and
+registered native routines. The numerical module forbids unsafe code and uses
 faer SVD with the default backend. The optional system-backend build uses a
 local safe Jacobi SVD for LOESS; system LAPACK does not provide R's LOESS routines.
 
@@ -216,8 +217,9 @@ selection and margins still differ from GNU R. High-level plotting functions req
 contract coverage. The legacy ArcTo scene command still uses an endpoint line
 fallback; general elliptical arcs need an explicit rotation/sweep contract.
 
-LOESS does not yet provide the legacy native `lowes*`/`ehg*` ABI, complete
-model-frame/terms metadata, custom NA actions,
+The registered `lowes*`/native `.C` surface covers the validated loess
+lattice, but does not yet establish every malformed-workspace or external
+package ABI behavior. Complete model-frame/terms metadata, custom NA actions,
 `method="model.frame"`, or iteration tracing. Unsupported method/NA/trace
 requests report errors. Exact diagnostics still construct dense influence
 matrices and have cubic work.

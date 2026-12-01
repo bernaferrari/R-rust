@@ -5,6 +5,9 @@
 //! arithmetic order follows the original statement-for-statement exactly so
 //! rounding matches bit-for-bit.
 
+#![allow(clippy::needless_range_loop, clippy::too_many_arguments, clippy::manual_clamp, clippy::assign_op_pattern, clippy::manual_swap)]
+// Fortran statement order and explicit indexing are intentional: they preserve
+// GNU/LINPACK rounding behavior bit-for-bit.
 /// ddot — double precision dot product with unit strides.
 pub fn ddot(x: &[f64], y: &[f64]) -> f64 {
     x.iter().zip(y.iter()).map(|(a, b)| a * b).sum()

@@ -162,6 +162,7 @@ cutree.R
 confint.part02.R
 qqplot.R
 proj.R
+predict.R
 predict.glm.R
 glm.part03.R
 selfStart.R
