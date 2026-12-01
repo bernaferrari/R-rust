@@ -4,7 +4,8 @@
 # GNU's jitter exactly — the noise scale derived from the rounded unique
 # spacing exactly as the arrangement arranges.
 jitter <- function(x, factor = 1, amount = NULL) {
-    if (length(x) == 0) return(x)
+    if (length(x) == 0L) return(x)
+    if (!is.numeric(x)) stop("'x' must be numeric")
     z <- diff(r <- range(xf <- x[is.finite(x)]))
     if (z == 0) z <- abs(r[1])
     if (z == 0) z <- 1
@@ -15,5 +16,5 @@ jitter <- function(x, factor = 1, amount = NULL) {
     } else if (amount == 0) {
         amount <- factor * (z / 50)
     }
-    x + amount * runif(length(x), -1, 1)
+    x + amount * stats::runif(length(x), -1, 1)
 }
