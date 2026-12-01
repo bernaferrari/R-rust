@@ -32,13 +32,6 @@ pub struct RootSet<'a> {
 pub fn collect(heap: &mut Heap, roots: &RootSet<'_>) -> GcOutcome {
     // ---------- strong mark ----------
     let mut worklist: Vec<ValueId> = Vec::new();
-    // The heap carries two root authorities of its own: the evaluator's
-    // scoped frames (empty only at true statement boundaries) and the
-    // host-retained handle table. RootSet remains for external callers and
-    // boundary-specific additions; neither may replace these intrinsic
-    // roots or mid-evaluation collection would free the runtime itself.
-    worklist.extend(heap.eval_roots.roots());
-    worklist.extend(heap.retained_roots.roots());
     heap.extend_intrinsic_roots(&mut worklist);
     worklist.extend(roots.stack.roots());
     worklist.extend(roots.table.roots());
@@ -79,6 +72,7 @@ pub fn collect(heap: &mut Heap, roots: &RootSet<'_>) -> GcOutcome {
     loop {
         let mut progress = false;
         let weakrefs: Vec<(ValueId, ValueId, ValueId)> = heap
+            .arena
             .slots
             .iter()
             .enumerate()
@@ -199,8 +193,8 @@ pub fn collect(heap: &mut Heap, roots: &RootSet<'_>) -> GcOutcome {
     // walk is the same measure either way.
     let mut freed_payload = 0usize;
     let mut swept_weakrefs = Vec::new();
-    for index in 0..heap.slots.len() {
-        let state = &mut heap.slots[index];
+    for index in 0..heap.arena.slots.len() {
+        let state = &mut heap.arena.slots[index];
         if let SlotState::Occupied(slot) = state {
             if slot.gc_mark {
                 slot.gc_mark = false;
@@ -213,9 +207,9 @@ pub fn collect(heap: &mut Heap, roots: &RootSet<'_>) -> GcOutcome {
                 freed_payload += crate::heap::payload_estimate(&slot.body);
                 *state = SlotState::Free {
                     generation,
-                    next_free: heap.free_head,
+                    next_free: heap.arena.free_head,
                 };
-                heap.free_head = Some(index as u32);
+                heap.arena.free_head = Some(index as u32);
                 heap.dec_live();
                 collected += 1;
             }
@@ -475,7 +469,9 @@ mod tests {
         // Once the outcome enters the heap-owned queue, the queue itself is
         // the root authority. A later collection before the statement drain
         // must neither lose the closure/key nor queue the same finalizer again.
-        heap.pending_finalizers.extend(outcome.pending_finalizers);
+        heap.arena
+            .pending_finalizers
+            .extend(outcome.pending_finalizers);
         let second = collect_empty(&mut heap);
         assert!(second.pending_finalizers.is_empty());
         assert!(heap.is_live(key));

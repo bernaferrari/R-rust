@@ -474,7 +474,7 @@ pub fn call_primitive(
     // core's protect_eval_result_payload arranges: the dispatch outcome
     // rides a scoped frame across them so a safepoint inside a calling
     // handler can never sweep the value the primitive already produced.
-    let drain_roots = heap.eval_roots.frame();
+    let drain_roots = heap.eval.eval_roots.frame();
     match &result {
         Ok(value) | Err(RSignal::Return(value)) => {
             drain_roots.protect(*value);
@@ -492,10 +492,10 @@ pub fn call_primitive(
         // mathlib warnings observe the primitive's own evaluated call —
         // the user's invocation verbatim, alias head included — never an
         // enclosing closure's frame or a synthesized reconstruction. The
-        // call rides heap.primitive_call from the core dispatch, threading
+        // call rides heap.eval.primitive_call from the core dispatch, threading
         // explicitly into the signal path without touching the context
         // stack or sys.parent's accounting.
-        let call = heap.primitive_call;
+        let call = heap.eval.primitive_call;
         // GNU's .Internal attribution exactly — warnings raised inside an
         // internal-wrapped execution attribute to the enclosing wrapper's
         // own call exactly as the user's invocation reads, direct
@@ -507,7 +507,7 @@ pub fn call_primitive(
                 Some(RObject::Symbol { name, .. }) if interner.symbol_name(*name) == ".Internal"
             )
         ) {
-            heap.contexts
+            heap.eval.contexts
                 .iter()
                 .rev()
                 .map(|ctx| ctx.call)
@@ -575,7 +575,7 @@ pub fn call_primitive(
         && id != RUG_FN
         && id != TRYCATCH
     {
-        heap.visible = !matches!(
+        heap.eval.visible = !matches!(
             id,
             ASSIGN
                 | SUPERASSIGN
@@ -981,7 +981,7 @@ fn call_delegated_primitive(
         STARTSWITH | ENDSWITH => startsendswith_primitive(heap, interner, id, args, caller_env),
         SINGLE => single_primitive(heap, interner, args, caller_env),
         SINK => sink_primitive(heap, interner, args, caller_env),
-        SINK_NUMBER => Ok(heap.alloc(RObject::Integer(vec![heap.sink_depth]))),
+        SINK_NUMBER => Ok(heap.alloc(RObject::Integer(vec![heap.io.sink_depth]))),
         SORT_LIST => sort_list_primitive(heap, interner, args, caller_env),
         SOURCE => source_primitive(heap, interner, args, caller_env, false),
         SYS_SOURCE => source_primitive(heap, interner, args, caller_env, true),
@@ -1266,7 +1266,7 @@ fn call_primitive_cold(
             let names = string_vec(heap, interner, operands[0]);
             let count = names.len();
             for name in names {
-                heap.env_vars.insert(name, None);
+                heap.io.env_vars.insert(name, None);
             }
             // GNU's vector lattice exactly — one result per variable
             // exactly as the arrangement arranges.
@@ -1338,15 +1338,15 @@ fn call_primitive_cold(
                                 }
                                 "isdebugged" => {
                                     let ops = eval_args(heap, interner, inner_args, caller_env, 1)?;
-                                    let marked = heap.debugged.contains(&ops[0]);
+                                    let marked = heap.eval.debugged.contains(&ops[0]);
                                     return Ok(heap.alloc(RObject::Logical(vec![marked as i32])));
                                 }
                                 "debug" | "debugonce" | "undebug" => {
                                     let ops = eval_args(heap, interner, inner_args, caller_env, 1)?;
                                     if head == "undebug" {
-                                        heap.debugged.remove(&ops[0]);
+                                        heap.eval.debugged.remove(&ops[0]);
                                     } else {
-                                        heap.debugged.insert(ops[0]);
+                                        heap.eval.debugged.insert(ops[0]);
                                     }
                                     return Ok(ValueId::NIL);
                                 }
@@ -1422,7 +1422,7 @@ fn call_primitive_cold(
                                             let _ = r_core::vfile::remove_file(heap, path);
                                         }
                                     }
-                                    heap.visible = false;
+                                    heap.eval.visible = false;
                                     return Ok(ValueId::NIL);
                                 }
                                 "warning" => {
@@ -1444,7 +1444,7 @@ fn call_primitive_cold(
                                         }
                                     }
                                     signal_warning(heap, interner, &message, caller_env)?;
-                                    heap.visible = false;
+                                    heap.eval.visible = false;
                                     let text = interner.intern_string(&message);
                                     return Ok(heap.alloc(RObject::String(vec![text])));
                                 }
@@ -1454,10 +1454,10 @@ fn call_primitive_cold(
                                     let ops = eval_args(heap, interner, inner_args, caller_env, 1)?;
                                     let text =
                                         string_operand(heap, interner, ops[0]).unwrap_or_default();
-                                    if !heap.warn_suppressed {
-                                        heap.pending_warnings.push((text, None));
+                                    if !heap.conditions.warn_suppressed {
+                                        heap.conditions.pending_warnings.push((text, None));
                                     }
-                                    heap.visible = false;
+                                    heap.eval.visible = false;
                                     return Ok(ValueId::NIL);
                                 }
                                 _ => {}
@@ -1559,7 +1559,7 @@ fn call_primitive_cold(
         FLUSH_FN => {
             // Write-through connections mean flush is observationally a
             // no-op — invisible NULL exactly as GNU.
-            heap.visible = false;
+            heap.eval.visible = false;
             Ok(ValueId::NIL)
         }
         WRITECHAR => writechar_primitive(heap, interner, args, caller_env),
@@ -1771,11 +1771,11 @@ fn call_primitive_cold(
             // Returns the PRIOR state exactly as GNU; NA leaves the state
             // untouched, logical values set it.
             let operands = eval_args(heap, interner, args, caller_env, 1)?;
-            let prior = heap.gcinfo_state;
+            let prior = heap.arena.gcinfo_state;
             if let Some(RObject::Logical(vals)) = heap.object(operands[0]) {
                 match vals.first().copied().unwrap_or(r_core::object::NA_INTEGER) {
                     r_core::object::NA_INTEGER => {}
-                    v => heap.gcinfo_state = v != 0,
+                    v => heap.arena.gcinfo_state = v != 0,
                 }
             }
             Ok(heap.alloc(RObject::Logical(vec![prior as i32])))
@@ -1852,17 +1852,17 @@ fn call_primitive_cold(
                 .map(|id| string_vec(heap, interner, id))
                 .unwrap_or_default()
                 .iter()
-                .any(|c| heap.s4_classes.contains_key(c));
+                .any(|c| heap.eval.s4_classes.contains_key(c));
             Ok(heap.alloc(RObject::Logical(vec![is_s4 as i32])))
         }
         NARGS => {
             // Supplied-argument count of the innermost closure activation
             // exactly as GNU — zero outside any closure.
-            let n = heap.contexts.last().map(|c| c.nargs).unwrap_or(0);
+            let n = heap.eval.contexts.last().map(|c| c.nargs).unwrap_or(0);
             Ok(heap.alloc(RObject::Integer(vec![n as i32])))
         }
         SYS_NFRAME => {
-            let n = heap.contexts.len();
+            let n = heap.eval.contexts.len();
             Ok(heap.alloc(RObject::Integer(vec![n as i32])))
         }
         SYS_PARENT => {
@@ -1871,7 +1871,7 @@ fn call_primitive_cold(
             // context stack numbers frames in creation order, dispatch
             // transparency arranging the method's parent as the generic's
             // own caller exactly as the callenv lattice records.
-            let n = heap.contexts.len();
+            let n = heap.eval.contexts.len();
             let answer = if n >= 2 { n as i32 - 1 } else { 0 };
             Ok(heap.alloc(RObject::Integer(vec![answer])))
         }
@@ -1891,7 +1891,7 @@ fn call_primitive_cold(
         }
         SYS_CALL => evaluation::sys_call_builtin(heap, interner, args, caller_env),
         SYS_FRAME => evaluation::sys_frame_builtin(heap, interner, args, caller_env),
-        SYS_FUNCTION => match heap.contexts.last() {
+        SYS_FUNCTION => match heap.eval.contexts.last() {
             Some(ctx) if ctx.closure != ValueId::NIL => Ok(ctx.closure),
             _ => Ok(ValueId::NIL),
         },
@@ -1930,7 +1930,7 @@ fn call_primitive_cold(
             // as GNU's directory probe — the hit is the package root.
             let operands = eval_args(heap, interner, args, caller_env, 1)?;
             let pkg = string_operand(heap, interner, operands[0]).unwrap_or_default();
-            for root in heap.lib_paths.clone() {
+            for root in heap.packages.lib_paths.clone() {
                 let candidate = format!("{}/{}", root, pkg);
                 if std::path::Path::new(&format!("{}/DESCRIPTION", candidate)).exists() {
                     return Ok(
@@ -1970,8 +1970,9 @@ fn call_primitive_cold(
         GCTORTURE => options::gctorture_builtin(heap, interner, args, caller_env),
         GCTORTURE2 => {
             let operands = eval_args(heap, interner, args, caller_env, 1)?;
-            let prior = heap.gctorture2_step;
-            heap.gctorture2_step = first_real(heap, operands[0]).map_err(RSignal::from)? as i32;
+            let prior = heap.arena.gctorture2_step;
+            heap.arena.gctorture2_step =
+                first_real(heap, operands[0]).map_err(RSignal::from)? as i32;
             Ok(heap.alloc(RObject::Integer(vec![prior])))
         }
         IS_DATA_FRAME => {
@@ -1994,7 +1995,7 @@ fn call_primitive_cold(
         DECLARE | PRIMTRACE | PRIMUNTRACE => {
             // No-op instrumentation surface exactly as GNU's headless
             // behavior — invisible NULL.
-            heap.visible = false;
+            heap.eval.visible = false;
             Ok(ValueId::NIL)
         }
         STANDARDGENERIC => {
@@ -2078,7 +2079,8 @@ fn call_primitive_cold(
             // populates these tables before fragments overwrite them and the
             // post-bootstrap refresh copies the rehomed implementation.
             let table_sym = interner.intern_symbol(".__S3MethodsTable__.");
-            let namespaces: Vec<ValueId> = heap.package_registry.values().copied().collect();
+            let namespaces: Vec<ValueId> =
+                heap.packages.package_registry.values().copied().collect();
             for namespace in namespaces {
                 let Some(table_binding) = r_core::env::lookup_in_frame(heap, namespace, table_sym)
                 else {
@@ -2143,12 +2145,13 @@ fn call_primitive_cold(
         }
         BINDTEXTDOMAIN => system::bindtextdomain_builtin(heap, interner, args, caller_env),
         GETERRMESSAGE => {
-            let text = heap.err_message.clone();
+            let text = heap.conditions.err_message.clone();
             Ok(heap.alloc(RObject::String(vec![interner.intern_string(&text)])))
         }
         SETERRMESSAGE => {
             let operands = eval_args(heap, interner, args, caller_env, 1)?;
-            heap.err_message = string_operand(heap, interner, operands[0]).unwrap_or_default();
+            heap.conditions.err_message =
+                string_operand(heap, interner, operands[0]).unwrap_or_default();
             Ok(ValueId::NIL)
         }
         INTERRUPTS_SUSPENDED => {
@@ -2366,7 +2369,7 @@ fn call_primitive_cold(
                             registration.symbol == "cor",
                         )?;
                         if zero_sd {
-                            let roots = heap.eval_roots.frame();
+                            let roots = heap.eval.eval_roots.frame();
                             roots.protect(value);
                             signal_warning(
                                 heap,
@@ -2483,7 +2486,7 @@ fn call_primitive_cold(
             let operands = eval_args(heap, interner, args, caller_env, 1)?;
             let target = string_operand(heap, interner, operands[0]).unwrap_or_default();
             let resolved =
-                r_core::path_policy::resolve_host_path(heap.path_policy.as_ref(), &target)
+                r_core::path_policy::resolve_host_path(heap.io.path_policy.as_ref(), &target)
                     .unwrap_or(target);
             if std::env::set_current_dir(&resolved).is_err() {
                 return Err(EvalError::TypeError("cannot change working directory").into());
@@ -2554,6 +2557,7 @@ fn call_primitive_cold(
         FIND_RESTART => find_restart_primitive(heap, interner, args, caller_env),
         COMPUTE_RESTARTS => {
             let objects: Vec<ValueId> = heap
+                .conditions
                 .restart_stack
                 .iter()
                 .rev()
@@ -2616,9 +2620,9 @@ fn call_primitive_cold(
             // Suppression is a depth counter on the heap — message() reads
             // it at emission time exactly as GNU's diversion check.
             // Suppression is a depth counter on the heap.
-            heap.message_suppressed += 1;
+            heap.conditions.message_suppressed += 1;
             let operands = eval_args(heap, interner, args, caller_env, 1);
-            heap.message_suppressed -= 1;
+            heap.conditions.message_suppressed -= 1;
             operands.map(|v| v[0])
         }
         STRWRAP => strwrap_primitive(heap, interner, args, caller_env),
@@ -2632,7 +2636,7 @@ fn call_primitive_cold(
         STARTSWITH | ENDSWITH => startsendswith_primitive(heap, interner, id, args, caller_env),
         SINGLE => single_primitive(heap, interner, args, caller_env),
         SINK => sink_primitive(heap, interner, args, caller_env),
-        SINK_NUMBER => Ok(heap.alloc(RObject::Integer(vec![heap.sink_depth]))),
+        SINK_NUMBER => Ok(heap.alloc(RObject::Integer(vec![heap.io.sink_depth]))),
         SORT_LIST => sort_list_primitive(heap, interner, args, caller_env),
         SOURCE => source_primitive(heap, interner, args, caller_env, false),
         SYS_SOURCE => source_primitive(heap, interner, args, caller_env, true),
@@ -2844,10 +2848,11 @@ pub fn load_namespace_impl(
     interner: &mut SymbolInterner,
     pkg_name: &str,
 ) -> Result<ValueId, RSignal> {
-    if let Some(namespace) = heap.package_registry.get(pkg_name).copied() {
+    if let Some(namespace) = heap.packages.package_registry.get(pkg_name).copied() {
         return Ok(namespace);
     }
     if let Some(namespace) = heap
+        .packages
         .namespace_runtime
         .get(pkg_name)
         .and_then(|runtime| runtime.namespace_env)

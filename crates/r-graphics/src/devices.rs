@@ -64,7 +64,7 @@ pub fn svg_primitive(
         height_in * 72.0,
         r_core::graphics::state::DeviceKind::Svg,
     );
-    heap.visible = false;
+    heap.eval.visible = false;
     Ok(ValueId::NIL)
 }
 
@@ -108,7 +108,7 @@ pub fn png_primitive(
         height,
         r_core::graphics::state::DeviceKind::Png,
     );
-    heap.visible = false;
+    heap.eval.visible = false;
     Ok(ValueId::NIL)
 }
 
@@ -158,7 +158,7 @@ pub fn pdf_primitive(
         height,
         r_core::graphics::state::DeviceKind::Pdf,
     );
-    heap.visible = false;
+    heap.eval.visible = false;
     Ok(ValueId::NIL)
 }
 
@@ -204,7 +204,7 @@ pub fn dev_off_primitive(
             return Err(EvalError::TypeError(message).into());
         }
     }
-    heap.visible = false;
+    heap.eval.visible = false;
     Ok(heap.alloc(RObject::Integer(vec![1])))
 }
 
@@ -221,6 +221,6 @@ pub fn dev_cur_primitive(
     } else {
         1
     };
-    heap.visible = true;
+    heap.eval.visible = true;
     Ok(heap.alloc(RObject::Integer(vec![number])))
 }

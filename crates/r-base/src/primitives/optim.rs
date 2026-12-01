@@ -1073,7 +1073,7 @@ pub(super) fn nlm_fit_primitive(
                 "dimensions too large in nlm".to_string(),
             ))
         })?;
-        let cap = heap.memory_cap_bytes.unwrap_or(1 << 30);
+        let cap = heap.limits.memory_cap_bytes.unwrap_or(1 << 30);
         if bytes > cap {
             return Err(EvalError::Condition("dimensions too large in nlm".to_string()).into());
         }
@@ -1200,8 +1200,8 @@ pub(super) fn nlm_fit_primitive(
             }
             _ => "",
         };
-        heap.output.push_str(text);
-        heap.output.push('\n');
+        heap.io.output.push_str(text);
+        heap.io.output.push('\n');
     }
 
     let mut names = Vec::new();

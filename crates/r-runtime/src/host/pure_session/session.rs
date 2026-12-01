@@ -71,7 +71,7 @@ impl PureSession {
         let runtime_paths =
             super::facade::RuntimePaths::new(host_temp.clone(), host_temp, None::<String>);
         let mut session = Session::new();
-        session.heap.lib_paths = runtime_paths.library_paths();
+        session.heap.packages.lib_paths = runtime_paths.library_paths();
         PureSession {
             session,
             max_execution_time_ms: 0,
@@ -86,11 +86,11 @@ impl PureSession {
     /// to the host, writes never escape. Host-side imports before or after
     /// enabling are visible to R code immediately.
     pub fn enable_browser_files(&mut self) {
-        self.session.heap.browser_files_enabled = true;
+        self.session.heap.io.browser_files_enabled = true;
         // The virtual store is the filesystem in browser mode — host
         // library scan paths are meaningless and the R-visible truth
         // is exactly the empty set the portable profile pins.
-        self.session.heap.lib_paths.clear();
+        self.session.heap.packages.lib_paths.clear();
     }
 
     /// Create a session confined to a virtual filesystem root exactly as
@@ -99,7 +99,7 @@ impl PureSession {
     /// permissive constructor is `new` exactly as the native default.
     pub fn new_with_path_policy(allowed_roots: Vec<String>, virtual_root: &str) -> Self {
         let mut session = Self::new();
-        session.session.heap.path_policy = Some(crate::value::path_policy::PathPolicy::new(
+        session.session.heap.io.path_policy = Some(crate::value::path_policy::PathPolicy::new(
             allowed_roots,
             virtual_root,
         ));
@@ -200,9 +200,9 @@ impl PureSession {
         code: &str,
         cancellation: &super::facade::HostCancellationToken,
     ) -> Result<super::facade::EvalOutput, super::facade::RSessionError> {
-        self.session.heap.cancellation = Some(cancellation.shared_flag());
+        self.session.heap.limits.cancellation = Some(cancellation.shared_flag());
         let result = self.eval_result(code);
-        self.session.heap.cancellation = None;
+        self.session.heap.limits.cancellation = None;
         result
     }
 
@@ -254,8 +254,8 @@ impl PureSession {
     /// facade's zero-configures-default contract.
     pub fn set_resource_limits(&mut self, limits: super::values::RResourceLimits) {
         self.max_execution_time_ms = limits.max_execution_time_ms;
-        self.session.heap.max_eval_depth = limits.max_eval_depth as usize;
-        self.session.heap.eval_deadline = if limits.max_execution_time_ms == 0 {
+        self.session.heap.limits.max_eval_depth = limits.max_eval_depth as usize;
+        self.session.heap.limits.eval_deadline = if limits.max_execution_time_ms == 0 {
             None
         } else {
             Some(
@@ -263,12 +263,12 @@ impl PureSession {
                     + std::time::Duration::from_millis(limits.max_execution_time_ms),
             )
         };
-        self.session.heap.memory_cap_bytes = if limits.max_alloc_bytes == 0 {
+        self.session.heap.limits.memory_cap_bytes = if limits.max_alloc_bytes == 0 {
             None
         } else {
             Some(limits.max_alloc_bytes as usize)
         };
-        self.session.heap.node_cap = if limits.max_arena_nodes == 0 {
+        self.session.heap.limits.node_cap = if limits.max_arena_nodes == 0 {
             None
         } else {
             Some(limits.max_arena_nodes as usize)
@@ -285,7 +285,7 @@ impl PureSession {
     /// The output byte budget — emission past the cap drops silently
     /// exactly as the facade's output limit contract.
     pub fn set_output_limit(&mut self, max_bytes: Option<usize>) {
-        self.session.heap.output_byte_cap = max_bytes;
+        self.session.heap.io.output_byte_cap = max_bytes;
     }
 
     /// The result export budget — the typed snapshot's measured cost must
@@ -299,7 +299,7 @@ impl PureSession {
     /// past the cap unwinds evaluation with a memory-limit error exactly
     /// as the facade's arena cap contract.
     pub fn set_memory_cap_bytes(&mut self, cap: Option<usize>) {
-        self.session.heap.memory_cap_bytes = cap;
+        self.session.heap.limits.memory_cap_bytes = cap;
     }
 
     /// Current heap payload bytes — the occupancy measure the cap polls.
@@ -316,7 +316,7 @@ impl PureSession {
     pub fn runtime_info(&self) -> PureRuntimeInfo {
         PureRuntimeInfo {
             is_active: true,
-            library_paths: self.session.heap.lib_paths.clone(),
+            library_paths: self.session.heap.packages.lib_paths.clone(),
             temp_dir: self.runtime_paths.temp_dir(),
         }
     }
@@ -326,17 +326,17 @@ impl PureSession {
     /// configured.
     pub fn resource_limits(&self) -> PureResourceLimits {
         PureResourceLimits {
-            max_eval_depth: self.session.heap.max_eval_depth as u64,
+            max_eval_depth: self.session.heap.limits.max_eval_depth as u64,
             max_execution_time_ms: self.max_execution_time_ms,
-            max_alloc_bytes: self.session.heap.memory_cap_bytes.map(|v| v as u64),
-            max_arena_nodes: self.session.heap.node_cap.map(|v| v as u64),
+            max_alloc_bytes: self.session.heap.limits.memory_cap_bytes.map(|v| v as u64),
+            max_arena_nodes: self.session.heap.limits.node_cap.map(|v| v as u64),
         }
     }
 
     /// The node ceiling rides the same cooperative poll as the byte
     /// cap exactly as the facade's arena-node budget.
     pub fn set_node_cap(&mut self, cap: Option<usize>) {
-        self.session.heap.node_cap = cap;
+        self.session.heap.limits.node_cap = cap;
     }
 
     /// The evaluation stack budget in bytes — the measured native-stack
@@ -347,7 +347,7 @@ impl PureSession {
     /// on larger threads raise it for recursion capacity, embedders on
     /// smaller threads lower it for survival margin.
     pub fn set_eval_stack_budget(&mut self, budget: Option<usize>) {
-        self.session.heap.eval_stack_budget = budget;
+        self.session.heap.limits.eval_stack_budget = budget;
     }
 
     pub fn payload_bytes(&self) -> usize {
@@ -415,7 +415,7 @@ impl PureSession {
     /// contexts do — the user library and temp locations derive from the
     /// application directories.
     pub fn configure_runtime_paths(&mut self, paths: super::facade::RuntimePaths) {
-        self.session.heap.lib_paths = paths.library_paths();
+        self.session.heap.packages.lib_paths = paths.library_paths();
         self.runtime_paths = paths;
     }
 
@@ -442,7 +442,7 @@ impl PureSession {
     /// Android host bootstrap — the type alias collapses onto RuntimePaths
     /// exactly as the facade's does, so configuration is path replacement.
     pub fn configure_android_runtime(&mut self, paths: &super::facade::AndroidRuntimePaths) {
-        self.session.heap.lib_paths = paths.library_paths();
+        self.session.heap.packages.lib_paths = paths.library_paths();
         self.runtime_paths = paths.clone();
     }
 }

@@ -770,6 +770,7 @@ pub fn matcharg_primitive(
         // environment the primitive was invoked with, never an unrelated
         // frame riding further out.
         if let Some(ctx) = heap
+            .eval
             .contexts
             .iter()
             .rev()

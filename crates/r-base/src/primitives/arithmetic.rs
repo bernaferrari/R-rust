@@ -1450,7 +1450,7 @@ pub fn reduction_fold(
         // element answering the real infinity exactly as the arrangement
         // arranges, the warning riding the no-non-missing condition.
         if values.is_empty() && (op == MIN || op == MAX) {
-            heap.pending_warnings.push((
+            heap.conditions.pending_warnings.push((
                 "no non-missing arguments to max; returning -Inf".to_string(),
                 None,
             ));
@@ -1480,7 +1480,7 @@ pub fn reduction_fold(
     }
     // GNU's empty-extreme warning exactly as the arrangement arranges.
     if values.is_empty() && (op == MIN || op == MAX) {
-        heap.pending_warnings.push((
+        heap.conditions.pending_warnings.push((
             "no non-missing arguments to max; returning -Inf".to_string(),
             None,
         ));
@@ -1637,7 +1637,7 @@ fn math_unary_inner(
                     .map(|o| o.is_nan() && o.to_bits() != na_bits)
                     .unwrap_or(false)
         });
-    if produced && !heap.warn_suppressed {
+    if produced && !heap.conditions.warn_suppressed {
         let fname = match op {
             SQRT => "sqrt",
             LOG => "log",
@@ -1659,7 +1659,7 @@ fn math_unary_inner(
             .iter()
             .map(|a| r_core::print::deparse(heap, interner, *a))
             .collect();
-        heap.pending_warnings.push((
+        heap.conditions.pending_warnings.push((
             "NaNs produced".to_string(),
             Some(format!("{}({})", fname, arg_texts.join(", "))),
         ));
@@ -2790,7 +2790,7 @@ pub fn trig_unary(
                 .map(|o| o.is_nan() && o.to_bits() != na_bits)
                 .unwrap_or(false)
     });
-    if produced && !heap.warn_suppressed {
+    if produced && !heap.conditions.warn_suppressed {
         let fname = match op {
             GAMMAFN => "gamma",
             LGAMMAFN => "lgamma",
@@ -2812,7 +2812,7 @@ pub fn trig_unary(
             .iter()
             .map(|a| r_core::print::deparse(heap, interner, *a))
             .collect();
-        heap.pending_warnings.push((
+        heap.conditions.pending_warnings.push((
             "NaNs produced".to_string(),
             Some(format!("{}({})", fname, arg_texts.join(", "))),
         ));
@@ -2947,7 +2947,7 @@ pub fn math2_primitive(
                     result
                 })
                 .collect();
-            if naflag && !heap.warn_suppressed {
+            if naflag && !heap.conditions.warn_suppressed {
                 r_math::error::warn_message_to(
                     "NaNs produced in function \"atan2\"",
                     &mut heap.math.warnings,
@@ -3112,7 +3112,8 @@ pub(super) fn complex_ctor(
             internal_transparent_call_text(heap, interner)
                 .unwrap_or_else(|| reconstruct_call_text(heap, interner, "complex", args)),
         );
-        heap.pending_warnings
+        heap.conditions
+            .pending_warnings
             .push(("NAs introduced by coercion".to_string(), attribution));
     }
     // GNU's argument matching exactly: exact-then-partial tagged

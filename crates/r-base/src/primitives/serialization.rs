@@ -68,7 +68,7 @@ fn gnu_decode_save(
         heap,
         interner,
         stream,
-        heap.global_env_id.unwrap_or(ValueId::GLOBAL_ENV),
+        heap.packages.global_env_id.unwrap_or(ValueId::GLOBAL_ENV),
         &gnu_prim_lookup,
     )?;
     let mut bindings = Vec::new();
@@ -214,7 +214,7 @@ pub fn save_primitive(
     if compress {
         bytes = compress_rds_bytes(&bytes, RdsCompression::Gzip).map_err(RSignal::Error)?;
     }
-    let host = r_core::path_policy::resolve_host_path(heap.path_policy.as_ref(), &path)
+    let host = r_core::path_policy::resolve_host_path(heap.io.path_policy.as_ref(), &path)
         .ok_or(EvalError::TypeError("save write failed"))?;
     std::fs::write(&host, bytes).map_err(|_e| EvalError::TypeError("save write failed"))?;
     Ok(ValueId::NIL)
@@ -257,7 +257,7 @@ pub fn load_primitive(
         cursor = cdr;
     }
     let path = file_path.ok_or(EvalError::TypeError("load requires file"))?;
-    let host = r_core::path_policy::resolve_host_path(heap.path_policy.as_ref(), &path)
+    let host = r_core::path_policy::resolve_host_path(heap.io.path_policy.as_ref(), &path)
         .ok_or(EvalError::TypeError("load read failed"))?;
     let bytes = std::fs::read(&host).map_err(|_e| EvalError::TypeError("load read failed"))?;
     let _ = envir;
@@ -329,7 +329,7 @@ pub fn data_primitive(
     }
     // GNU returns the loaded names invisibly — the visibility flag drops
     // exactly as the central invisible-returning discipline encodes.
-    heap.visible = false;
+    heap.eval.visible = false;
     Ok(heap.alloc(RObject::String(loaded)))
 }
 
@@ -655,7 +655,7 @@ pub fn save_rds_primitive(
     // itself, so the compress argument never applies.
     let Some(path) = path else {
         connection_write(heap, interner, file, &frame).map_err(RSignal::from)?;
-        heap.visible = false;
+        heap.eval.visible = false;
         return Ok(ValueId::NIL);
     };
     let bytes = compress_rds_bytes(&frame, method).map_err(RSignal::from)?;
@@ -663,7 +663,7 @@ pub fn save_rds_primitive(
     // host's import discipline arranges: paths never escape the
     // virtual root, payloads never exceed the byte budget, and a
     // refused write leaves the existing bytes untouched.
-    if heap.browser_files_enabled || heap.browser_files.contains_key(&path) {
+    if heap.io.browser_files_enabled || heap.io.browser_files.contains_key(&path) {
         let normalized = {
             let mut parts: Vec<&str> = Vec::new();
             let mut escaped = false;
@@ -694,7 +694,7 @@ pub fn save_rds_primitive(
     }
     r_core::vfile::write_file(heap, &path, &bytes)
         .map_err(|e| RSignal::from(EvalError::Condition(format!("cannot write file: {e}"))))?;
-    heap.visible = false;
+    heap.eval.visible = false;
     Ok(ValueId::NIL)
 }
 
@@ -926,11 +926,11 @@ pub fn serialize_primitive(
     let bytes =
         r_core::gnuser::encode_rds(heap, interner, object, format, version_num, &gnu_prim_name);
     if null_connection {
-        heap.visible = true;
+        heap.eval.visible = true;
         return Ok(heap.alloc(RObject::Raw(bytes)));
     }
     connection_write(heap, interner, connection, &bytes).map_err(RSignal::from)?;
-    heap.visible = false;
+    heap.eval.visible = false;
     Ok(ValueId::NIL)
 }
 
@@ -1003,13 +1003,13 @@ pub(super) fn dput_builtin(
                     )))
                 },
             )?;
-            heap.visible = false;
+            heap.eval.visible = false;
             return Ok(operands[0]);
         }
     }
     heap.emit(&text);
     heap.emit("\n");
-    heap.visible = false;
+    heap.eval.visible = false;
     Ok(operands[0])
 }
 

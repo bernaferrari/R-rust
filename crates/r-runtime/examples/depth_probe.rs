@@ -84,7 +84,7 @@ fn main() {
                 session.set_resource_limits(limits);
             }
             let result = session.eval_output(&source);
-            let water = session.inner().heap.eval_stack_high_water;
+            let water = session.inner().heap.limits.eval_stack_high_water;
             match result {
                 Ok(output) => println!("ok:{}|water={water}", output.trim()),
                 Err(message) => println!("err:{message}|water={water}"),

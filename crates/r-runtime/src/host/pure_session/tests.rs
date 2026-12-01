@@ -706,13 +706,13 @@ fn lapply_extent_root_stack_empties_at_statement_boundary() {
     let mut session = PureSession::new();
     session.eval("v <- lapply(1:100, function(k) { junk <- numeric(100); k })");
     assert_eq!(
-        session.session.heap.eval_roots.frame_depth(),
+        session.session.heap.eval.eval_roots.frame_depth(),
         0,
         "lapply and assignment frames must close by the statement boundary"
     );
     session.eval("lapply(1:3, function(k) if (k == 2) stop(\"boom\") else k)");
     assert_eq!(
-        session.session.heap.eval_roots.frame_depth(),
+        session.session.heap.eval.eval_roots.frame_depth(),
         0,
         "error unwinding inside lapply must close every frame"
     );
@@ -975,7 +975,7 @@ fn condition_eval_root_stack_empties_at_statement_boundary() {
     session.eval("substitute(x + y, list(x = 1))");
     session.eval("stop(\"unhandled\")");
     assert_eq!(
-        session.session.heap.eval_roots.frame_depth(),
+        session.session.heap.eval.eval_roots.frame_depth(),
         0,
         "condition/eval transparent frames must close by the statement boundary"
     );
@@ -990,19 +990,19 @@ fn eval_root_stack_empties_at_statement_boundary() {
     let mut session = PureSession::new();
     session.eval("{ i <- 0; while (i < 100) { i <- i + 1; x <- numeric(100) } }");
     assert_eq!(
-        session.session.heap.eval_roots.frame_depth(),
+        session.session.heap.eval.eval_roots.frame_depth(),
         0,
         "evaluator root frames must all close by the statement boundary"
     );
     session.eval("f <- function(x) { on.exit(1 + 1); x + 1 }\nf(41)");
     assert_eq!(
-        session.session.heap.eval_roots.frame_depth(),
+        session.session.heap.eval.eval_roots.frame_depth(),
         0,
         "closure and on.exit frames must all close by the statement boundary"
     );
     // Error unwinding closes frames exactly as normal unwinding does.
     session.eval("stop(\"boom\")");
-    assert_eq!(session.session.heap.eval_roots.frame_depth(), 0);
+    assert_eq!(session.session.heap.eval.eval_roots.frame_depth(), 0);
 }
 
 #[test]
@@ -1111,14 +1111,16 @@ fn register_synthetic_package(session: &mut PureSession) {
     let forty_two = heap.alloc(RObject::Real(vec![42.0]));
     let sym = interner.intern_symbol("pkg_answer");
     env::define(heap, ns, sym, forty_two).expect("define");
-    heap.package_registry.insert("synthetic".to_string(), ns);
+    heap.packages
+        .package_registry
+        .insert("synthetic".to_string(), ns);
 }
 
 #[test]
 fn library_attaches_namespace_into_the_search_path() {
     let mut session = PureSession::new();
     register_synthetic_package(&mut session);
-    let namespace = session.session.heap.package_registry["synthetic"];
+    let namespace = session.session.heap.packages.package_registry["synthetic"];
     let namespace_parent = crate::value::env::enclosure_of(&session.session.heap, namespace);
     session.eval("library(synthetic)");
     // Attachment is a separate package:* environment: loading does not
@@ -1129,7 +1131,7 @@ fn library_attaches_namespace_into_the_search_path() {
         namespace_parent,
         "library must not mutate the namespace lexical parent"
     );
-    let global = session.session.heap.global_env_id.expect("global");
+    let global = session.session.heap.packages.global_env_id.expect("global");
     let first_attached = match session.session.heap.object(global) {
         Some(crate::value::object::RObject::Environment { enclos, .. }) => *enclos,
         _ => crate::value::id::ValueId::EMPTY_ENV,

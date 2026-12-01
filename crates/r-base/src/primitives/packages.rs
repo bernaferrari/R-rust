@@ -51,7 +51,7 @@ pub fn ns_get_primitive(
     };
     // Namespace access autoloads exactly as GNU's :: contract: the package
     // enters the loaded registry but no package:* environment is attached.
-    let namespace = match heap.package_registry.get(&pkg_name).copied() {
+    let namespace = match heap.packages.package_registry.get(&pkg_name).copied() {
         Some(namespace) => namespace,
         None => load_namespace_impl(heap, interner, &pkg_name)?,
     };
@@ -62,6 +62,7 @@ pub fn ns_get_primitive(
         // transitional shape exports every binding, so absence of metadata
         // must not make every :: access fail.
         if let Some(exports) = heap
+            .packages
             .namespace_runtime
             .get(&pkg_name)
             .and_then(|runtime| runtime.exports_env)
@@ -104,6 +105,7 @@ fn build_namespace_attachment(
     let attached = r_core::env::new_environment(heap, parent);
     crate::packages::name_environment(heap, interner, attached, &format!("package:{pkg_name}"));
     let exports = heap
+        .packages
         .namespace_runtime
         .get(pkg_name)
         .and_then(|runtime| runtime.exports_env);
@@ -170,6 +172,7 @@ fn attach_namespace_env(
         // namespace carries a name attribute, but registry identity is the
         // same ownership fact and keeps that transitional shape truthful.
         pkg_name = heap
+            .packages
             .package_registry
             .iter()
             .find_map(|(name, registered)| (*registered == namespace).then(|| name.clone()))
@@ -203,7 +206,7 @@ fn attach_namespace_env(
     let _ = r_core::env::lock_all_bindings(heap, attached);
     let _ = r_core::env::lock_environment(heap, attached);
     splice_attached_environment(heap, genv, attached, pos);
-    heap.visible = false;
+    heap.eval.visible = false;
     Ok(attached)
 }
 
@@ -214,7 +217,7 @@ fn attached_package_names(
     interner: &SymbolInterner,
     caller_env: ValueId,
 ) -> Vec<String> {
-    let genv = heap.global_env_id.unwrap_or(caller_env);
+    let genv = heap.packages.global_env_id.unwrap_or(caller_env);
     search_path_names(heap, interner, genv)
         .into_iter()
         .filter_map(|name| name.strip_prefix("package:").map(str::to_string))
@@ -269,12 +272,13 @@ pub fn rport_loadednamespaces_primitive(
     _caller_env: ValueId,
 ) -> EvalResult {
     let mut names: Vec<String> = heap
+        .packages
         .loaded_namespace_order
         .iter()
-        .filter(|name| heap.package_registry.contains_key(*name))
+        .filter(|name| heap.packages.package_registry.contains_key(*name))
         .cloned()
         .collect();
-    for name in heap.package_registry.keys() {
+    for name in heap.packages.package_registry.keys() {
         if !names.iter().any(|known| known == name) {
             names.push(name.clone());
         }
@@ -316,7 +320,7 @@ pub fn rport_isnamespaceloaded_primitive(
     let operands = eval_args(heap, interner, args, caller_env, 1)?;
     let pkg_name = string_operand(heap, interner, operands[0]).unwrap_or_default();
     Ok(heap.alloc(RObject::Logical(vec![
-        heap.package_registry.contains_key(&pkg_name) as i32,
+        heap.packages.package_registry.contains_key(&pkg_name) as i32,
     ])))
 }
 
@@ -337,9 +341,12 @@ pub fn load_source_package(
     interner: &mut SymbolInterner,
     pkg_name: &str,
 ) -> Option<ValueId> {
-    let base = heap.base_namespace_id.or(heap.base_env_id)?;
+    let base = heap
+        .packages
+        .base_namespace_id
+        .or(heap.packages.base_env_id)?;
     let mut package_dir = None;
-    for library in heap.lib_paths.clone() {
+    for library in heap.packages.lib_paths.clone() {
         let candidate = std::path::PathBuf::from(library).join(pkg_name);
         if candidate.join("DESCRIPTION").is_file() {
             package_dir = Some(candidate);
@@ -373,6 +380,7 @@ pub fn load_source_package(
     let _ = r_core::env::lock_environment(heap, namespace);
     heap.register_loaded_namespace(pkg_name, namespace);
     let runtime = heap
+        .packages
         .namespace_runtime
         .entry(pkg_name.to_string())
         .or_default();
@@ -409,7 +417,7 @@ pub fn library_primitive(
     let namespace = match load_namespace_impl(heap, interner, &pkg_name) {
         Ok(namespace) => namespace,
         Err(_) if require_form => {
-            heap.visible = false;
+            heap.eval.visible = false;
             return Ok(heap.alloc(RObject::Logical(vec![0])));
         }
         Err(_) => {
@@ -418,14 +426,14 @@ pub fn library_primitive(
             );
         }
     };
-    let genv = heap.global_env_id.unwrap_or(caller_env);
+    let genv = heap.packages.global_env_id.unwrap_or(caller_env);
     let already = search_path_names(heap, interner, genv)
         .iter()
         .any(|name| name == &format!("package:{pkg_name}"));
     if !already {
         attach_namespace_env(heap, interner, namespace, caller_env, 2)?;
     }
-    heap.visible = false;
+    heap.eval.visible = false;
     if require_form {
         return Ok(heap.alloc(RObject::Logical(vec![1])));
     }
@@ -532,7 +540,7 @@ pub fn source_primitive(
             if let Ok(forced) = force_if_promise(heap, interner, last) {
                 last = forced;
             }
-            if echo && heap.visible {
+            if echo && heap.eval.visible {
                 let text = r_core::print::format_value(heap, interner, last);
                 heap.emit(&text);
                 heap.emit(
@@ -541,7 +549,7 @@ pub fn source_primitive(
                 );
             }
         }
-        heap.visible = false;
+        heap.eval.visible = false;
         return Ok(last);
     }
     let bound = bind_formals(heap, interner, args, caller_env, &["file", "envir"])?;
@@ -640,7 +648,7 @@ pub fn source_primitive(
     if let Some(prior) = previous_wd {
         let _ = std::env::set_current_dir(prior);
     }
-    heap.visible = false;
+    heap.eval.visible = false;
     match result {
         Err(sig) => Err(sig),
         Ok(_) => Ok(last),
@@ -658,6 +666,7 @@ pub(super) fn lib_paths_builtin(
     let raw = raw_args(heap, args);
     if raw.is_empty() {
         let out: Vec<r_core::intern::InternedStr> = heap
+            .packages
             .lib_paths
             .iter()
             .map(|p| interner.intern_string(p))
@@ -666,12 +675,13 @@ pub(super) fn lib_paths_builtin(
     }
     let operands = eval_args(heap, interner, args, caller_env, 1)?;
     for path in string_vec(heap, interner, operands[0]) {
-        if !heap.lib_paths.contains(&path) {
-            heap.lib_paths.insert(0, path);
+        if !heap.packages.lib_paths.contains(&path) {
+            heap.packages.lib_paths.insert(0, path);
         }
     }
-    heap.visible = false;
+    heap.eval.visible = false;
     let out: Vec<r_core::intern::InternedStr> = heap
+        .packages
         .lib_paths
         .iter()
         .map(|p| interner.intern_string(p))
@@ -714,7 +724,7 @@ pub(super) fn system_file_builtin(
     }
     let empty = interner.intern_string("");
     let mut root_match: Option<String> = None;
-    for root in heap.lib_paths.clone() {
+    for root in heap.packages.lib_paths.clone() {
         let candidate = format!("{}/{}", root, package);
         if std::path::Path::new(&format!("{}/DESCRIPTION", candidate)).exists() {
             root_match = Some(candidate);

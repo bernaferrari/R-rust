@@ -168,7 +168,6 @@ fn environment_frames_trace_bindings_and_enclosure() {
     let mut heap = Heap::new();
     let mut interner = r_runtime::value::SymbolInterner::new();
     let sym = interner.intern_symbol("x");
-    heap.interner = interner;
     let bound = heap.alloc(RObject::Real(vec![3.0]));
     let enclosing = heap.alloc(RObject::Environment {
         frame: Default::default(),

@@ -75,7 +75,8 @@ pub fn setclass_primitive(
         }
         cursor = cdr;
     }
-    heap.s4_classes
+    heap.eval
+        .s4_classes
         .insert(class_name.clone(), (slots, contains, validity));
     // GNU's generator return exactly: setClass answers a closure whose
     // formals are bare dots and whose body forwards to new() — calling
@@ -131,7 +132,7 @@ pub fn setclass_primitive(
         body,
         env: caller_env,
     });
-    heap.visible = false;
+    heap.eval.visible = false;
     Ok(generator)
 }
 
@@ -141,7 +142,7 @@ pub fn s4_all_slots(heap: &Heap, class: &str) -> Vec<(String, String)> {
     let mut out: Vec<(String, String)> = Vec::new();
     let mut current = Some(class.to_string());
     while let Some(name) = current {
-        match heap.s4_classes.get(&name) {
+        match heap.eval.s4_classes.get(&name) {
             Some((slots, parent, _validity)) => {
                 out.extend(slots.iter().cloned());
                 current = parent.clone();
@@ -159,7 +160,7 @@ pub fn s4_inherits(heap: &Heap, class: &str, target: &str) -> bool {
         if name == target {
             return true;
         }
-        current = match heap.s4_classes.get(&name) {
+        current = match heap.eval.s4_classes.get(&name) {
             Some((_, parent, _validity)) => parent.clone(),
             None => None,
         };
@@ -362,7 +363,7 @@ pub fn s4_slot_get(
         None => String::new(),
     };
     let is_s4_classed =
-        !obj_class_for_gate.is_empty() && heap.s4_classes.contains_key(&obj_class_for_gate);
+        !obj_class_for_gate.is_empty() && heap.eval.s4_classes.contains_key(&obj_class_for_gate);
     if is_s4_classed {
         let names: Vec<String> = match get_attrib(heap, interner, obj, "names") {
             Some(n) => string_vec(heap, interner, n),
@@ -390,7 +391,7 @@ pub fn s4_slot_get(
         },
         None => String::new(),
     };
-    if !class_name.is_empty() && heap.s4_classes.contains_key(&class_name) {
+    if !class_name.is_empty() && heap.eval.s4_classes.contains_key(&class_name) {
         return Err(EvalError::TypeError(Box::leak(
             format!(
                 "no slot of name \"{}\" for this object of class \"{}\"",
@@ -500,7 +501,11 @@ pub(super) fn validobject_builtin(
         },
         None => String::new(),
     };
-    let validity = heap.s4_classes.get(&class_name).and_then(|(_, _, v)| *v);
+    let validity = heap
+        .eval
+        .s4_classes
+        .get(&class_name)
+        .and_then(|(_, _, v)| *v);
     match validity {
         Some(fun) => {
             let verdict = apply_closure_value(heap, interner, fun, &[operands[0]], caller_env)?;
@@ -558,7 +563,7 @@ pub(super) fn at_op_builtin(
         },
         None => String::new(),
     };
-    let is_s4_object = !object_class.is_empty() && heap.s4_classes.contains_key(&object_class);
+    let is_s4_object = !object_class.is_empty() && heap.eval.s4_classes.contains_key(&object_class);
     if !is_s4_object {
         let class_word = match heap.object(object) {
             Some(RObject::Real(_)) => "numeric",

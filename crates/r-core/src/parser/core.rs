@@ -106,8 +106,8 @@ impl<'h, 'i> Parser<'h, 'i> {
     /// baseline so the total consumption is what the budget bounds.
     pub(crate) fn parse_stack_guard(&mut self) -> Result<(), ParseError> {
         let watermark = crate::eval::stack_watermark();
-        let base = if self.heap.eval_depth > 0 {
-            self.heap.eval_stack_base
+        let base = if self.heap.limits.eval_depth > 0 {
+            self.heap.limits.eval_stack_base
         } else {
             if self.stack_base == 0 {
                 self.stack_base = watermark;
@@ -704,6 +704,7 @@ impl<'h, 'i> Parser<'h, 'i> {
             // first visible result prints.
             for message in self.take_token_warnings(start, self.pos) {
                 self.heap
+                    .conditions
                     .parse_warning_schedule
                     .push((exprs.len() - 1, message));
             }

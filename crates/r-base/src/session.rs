@@ -44,7 +44,7 @@ struct FinalizerDrain {
 /// The new-world interpreter session — the unit of runtime embedding the
 /// host facade migrates onto.
 pub struct Session {
-    pub heap: Heap,
+    pub heap: r_core::heap::Runtime,
     pub interner: SymbolInterner,
     /// The user workspace — evaluation environment for every top-level
     /// expression, enclosed by the primitive-carrying base environment.
@@ -62,7 +62,7 @@ impl Session {
         let mut heap = Heap::new();
         // The dispatch inversion exactly as the DAG requires: eval in
         // r-core applies primitives without a static reference upward.
-        heap.primitive_dispatcher = Some(crate::primitives::call_primitive);
+        heap.eval.primitive_dispatcher = Some(crate::primitives::call_primitive);
         let mut interner = SymbolInterner::new();
         let global_env = bootstrap_env(&mut heap, &mut interner);
         Session {
@@ -83,14 +83,15 @@ impl Session {
     fn boundary_maintenance(&mut self, value: ValueId, pending: &[ValueId]) -> Result<(), String> {
         // An error that reached the top level leaves no raising call
         // behind — the channel belongs to the error in flight only.
-        self.heap.error_call = r_core::id::ValueId::NIL;
-        let pressured = self.heap.gc_pressure() || self.heap.gc_requested;
-        self.heap.gc_requested = false;
-        let capped = self.heap.memory_cap_bytes.is_some() || self.heap.node_cap.is_some();
-        let memory_tripped = self.heap.memory_cap_tripped;
-        let nodes_tripped = self.heap.node_cap_tripped;
-        self.heap.memory_cap_tripped = false;
-        self.heap.node_cap_tripped = false;
+        self.heap.conditions.error_call = r_core::id::ValueId::NIL;
+        let pressured = self.heap.gc_pressure() || self.heap.arena.gc_requested;
+        self.heap.arena.gc_requested = false;
+        let capped =
+            self.heap.limits.memory_cap_bytes.is_some() || self.heap.limits.node_cap.is_some();
+        let memory_tripped = self.heap.limits.memory_cap_tripped;
+        let nodes_tripped = self.heap.limits.node_cap_tripped;
+        self.heap.limits.memory_cap_tripped = false;
+        self.heap.limits.node_cap_tripped = false;
         if pressured || capped {
             let mut extra: Vec<ValueId> = Vec::new();
             extra.push(self.global_env);
@@ -100,20 +101,6 @@ impl Session {
             if !memory_tripped && !nodes_tripped {
                 extra.push(value);
             }
-            if let Some(id) = self.heap.global_env_id {
-                extra.push(id);
-            }
-            if let Some(id) = self.heap.base_env_id {
-                extra.push(id);
-            }
-            extra.extend(self.heap.package_registry.values().copied());
-            for (key, handlers) in &self.heap.exit_handlers {
-                extra.push(*key);
-                extra.extend(handlers.iter().copied());
-            }
-            extra.extend(self.heap.s3_dispatch.iter().map(|(_, method, _)| *method));
-            extra.extend(self.heap.debugged.iter().copied());
-            extra.extend(self.heap.retained_roots.roots());
             // Parsed-but-unevaluated expressions are live roots held in
             // the caller's Rust local — invisible to the collector, so
             // the boundary must preserve them explicitly or the rest of
@@ -128,6 +115,7 @@ impl Session {
             };
             let outcome = r_core::gc::collect(&mut self.heap, &roots);
             self.heap
+                .arena
                 .pending_finalizers
                 .extend(outcome.pending_finalizers);
         }
@@ -148,10 +136,10 @@ impl Session {
     /// are cleared before invocation exactly as GNU arranges, making the
     /// exactly-once guarantee independent of errors or resurrection.
     fn drain_pending_finalizers(&mut self) -> FinalizerDrain {
-        if self.heap.pending_finalizers.is_empty() {
+        if self.heap.arena.pending_finalizers.is_empty() {
             return FinalizerDrain::default();
         }
-        let queued = std::mem::take(&mut self.heap.pending_finalizers);
+        let queued = std::mem::take(&mut self.heap.arena.pending_finalizers);
         let mut records = Vec::new();
         for (weakref, finalizer) in queued {
             let key = match self.heap.object(weakref) {
@@ -177,7 +165,7 @@ impl Session {
             records.push((weakref, finalizer, key));
         }
 
-        let drain_roots = self.heap.eval_roots.frame();
+        let drain_roots = self.heap.eval.eval_roots.frame();
         for (weakref, finalizer, key) in &records {
             drain_roots.protect(*weakref);
             drain_roots.protect(*finalizer);
@@ -222,10 +210,10 @@ impl Session {
         }
         drop(drain_roots);
 
-        let warnings = if self.heap.pending_warnings.is_empty() {
+        let warnings = if self.heap.conditions.pending_warnings.is_empty() {
             None
         } else {
-            let pending = std::mem::take(&mut self.heap.pending_warnings);
+            let pending = std::mem::take(&mut self.heap.conditions.pending_warnings);
             Some(format_warning_block(&pending))
         };
         FinalizerDrain { errors, warnings }
@@ -238,11 +226,12 @@ impl Session {
         let drain = self.drain_pending_finalizers();
         for error in drain.errors {
             self.heap
+                .io
                 .output
                 .push_str(&format!("Error in finalizer: {error}\n"));
         }
         if let Some(warnings) = drain.warnings {
-            self.heap.output.push_str(&warnings);
+            self.heap.io.output.push_str(&warnings);
         }
     }
 
@@ -251,7 +240,7 @@ impl Session {
     /// stderr diagnostics rather than evaluation failure.
     fn drain_finalizers_into_full(&mut self, full: &mut FullEval) {
         let drain = self.drain_pending_finalizers();
-        let chunk = std::mem::take(&mut self.heap.output);
+        let chunk = std::mem::take(&mut self.heap.io.output);
         full.stdout.push_str(&chunk);
         full.output.push_str(&chunk);
         for error in drain.errors {
@@ -278,7 +267,7 @@ impl Session {
         // whole batch roots in one evaluator frame for the script's
         // duration. The RAII guard closes on error and panic unwinding
         // alike, with no release bookkeeping at any exit.
-        let parsed_roots = self.heap.eval_roots.frame();
+        let parsed_roots = self.heap.eval.eval_roots.frame();
         for expr in &expressions {
             parsed_roots.protect(*expr);
         }
@@ -309,7 +298,7 @@ impl Session {
             // Primitive writes (cat/print/writeLines) and auto-printed
             // values interleave in evaluation order exactly as GNU's
             // stdout does — both append to the one output buffer.
-            if self.heap.visible {
+            if self.heap.eval.visible {
                 let text = r_core::print::format_value(&self.heap, &self.interner, value);
                 self.heap.emit(&text);
                 self.heap.emit("\n");
@@ -317,42 +306,49 @@ impl Session {
             // Parse-time literal warnings keyed to this expression join
             // the deferred channel exactly as GNU's per-expression
             // attachment arranges.
-            if !self.heap.parse_warning_schedule.is_empty() {
+            if !self.heap.conditions.parse_warning_schedule.is_empty() {
                 let mut remaining = Vec::new();
-                for (idx, message) in std::mem::take(&mut self.heap.parse_warning_schedule) {
+                for (idx, message) in
+                    std::mem::take(&mut self.heap.conditions.parse_warning_schedule)
+                {
                     if idx == expr_index {
-                        self.heap.pending_warnings.push((message, None));
+                        self.heap.conditions.pending_warnings.push((message, None));
                     } else {
                         remaining.push((idx, message));
                     }
                 }
-                self.heap.parse_warning_schedule = remaining;
+                self.heap.conditions.parse_warning_schedule = remaining;
             }
             // Deferred warnings flush at end-of-task exactly as GNU's
             // REPL — after the visible result prints.
-            if !self.heap.pending_warnings.is_empty() {
-                let pending = std::mem::take(&mut self.heap.pending_warnings);
+            if !self.heap.conditions.pending_warnings.is_empty() {
+                let pending = std::mem::take(&mut self.heap.conditions.pending_warnings);
                 if pending.len() == 1 {
-                    self.heap.output.push_str("Warning message:\n");
+                    self.heap.io.output.push_str("Warning message:\n");
                     match &pending[0].1 {
                         Some(call) => self
                             .heap
+                            .io
                             .output
                             .push_str(&format!("In {} : {}", call, pending[0].0)),
-                        None => self.heap.output.push_str(&pending[0].0),
+                        None => self.heap.io.output.push_str(&pending[0].0),
                     }
                     self.heap.emit("\n");
                 } else {
-                    self.heap.output.push_str("Warning messages:\n");
+                    self.heap.io.output.push_str("Warning messages:\n");
                     for (i, (text, call)) in pending.iter().enumerate() {
                         match call {
-                            Some(c) => self.heap.output.push_str(&format!(
+                            Some(c) => self.heap.io.output.push_str(&format!(
                                 "{}: In {} : {}\n",
                                 i + 1,
                                 c,
                                 text
                             )),
-                            None => self.heap.output.push_str(&format!("{}: {}\n", i + 1, text)),
+                            None => self
+                                .heap
+                                .io
+                                .output
+                                .push_str(&format!("{}: {}\n", i + 1, text)),
                         }
                     }
                 }
@@ -364,7 +360,7 @@ impl Session {
             // drained inside this helper rather than left for a later task.
             self.drain_finalizers_into_output();
         }
-        Ok(std::mem::take(&mut self.heap.output))
+        Ok(std::mem::take(&mut self.heap.io.output))
     }
 
     /// Evaluate R source and return the final expression's value handle —
@@ -378,7 +374,7 @@ impl Session {
         // loop in an early expression collects mid-evaluation now, and the
         // not-yet-evaluated tail of this batch is invisible to the tracer
         // except through the evaluator root frame the RAII guard holds.
-        let parsed_roots = self.heap.eval_roots.frame();
+        let parsed_roots = self.heap.eval.eval_roots.frame();
         for expr in &expressions {
             parsed_roots.protect(*expr);
         }
@@ -409,8 +405,8 @@ impl Session {
     /// and both streams interleave chronologically in `output`. The first
     /// error aborts the remaining script with output-so-far preserved.
     pub fn eval_full(&mut self, source: &str) -> FullEval {
-        self.heap.output_bytes_emitted = 0;
-        self.heap.output_capture_truncated = false;
+        self.heap.io.output_bytes_emitted = 0;
+        self.heap.io.output_capture_truncated = false;
         let mut full = FullEval::default();
         let expressions = match parse_native_expressions(source, &mut self.heap, &mut self.interner)
         {
@@ -428,7 +424,7 @@ impl Session {
         // this loop's Rust locals, so the expressions root in one evaluator
         // frame for the script's duration exactly as eval_script arranges;
         // the RAII guard closes on every exit path with no bookkeeping.
-        let parsed_roots = self.heap.eval_roots.frame();
+        let parsed_roots = self.heap.eval.eval_roots.frame();
         for expr in &expressions {
             parsed_roots.protect(*expr);
         }
@@ -436,21 +432,23 @@ impl Session {
             // Parse-time literal warnings keyed to this expression join
             // the deferred channel exactly as GNU's per-expression
             // attachment arranges.
-            if !self.heap.parse_warning_schedule.is_empty() {
+            if !self.heap.conditions.parse_warning_schedule.is_empty() {
                 let mut remaining = Vec::new();
-                for (idx, message) in std::mem::take(&mut self.heap.parse_warning_schedule) {
+                for (idx, message) in
+                    std::mem::take(&mut self.heap.conditions.parse_warning_schedule)
+                {
                     if idx == expr_index {
-                        self.heap.pending_warnings.push((message, None));
+                        self.heap.conditions.pending_warnings.push((message, None));
                     } else {
                         remaining.push((idx, message));
                     }
                 }
-                self.heap.parse_warning_schedule = remaining;
+                self.heap.conditions.parse_warning_schedule = remaining;
             }
             match eval(&mut self.heap, &mut self.interner, *expr, self.global_env) {
                 Ok(value) => {
                     if let Err(text) = self.boundary_maintenance(value, &expressions) {
-                        let chunk = std::mem::take(&mut self.heap.output);
+                        let chunk = std::mem::take(&mut self.heap.io.output);
                         full.stdout.push_str(&chunk);
                         full.output.push_str(&chunk);
                         self.drain_finalizers_into_full(&mut full);
@@ -463,16 +461,16 @@ impl Session {
                     // Primitive writes accumulate in the output buffer; the
                     // auto-printed value joins them before the chunk is
                     // lifted — the interleave is evaluation order exactly.
-                    if self.heap.visible {
+                    if self.heap.eval.visible {
                         let text = r_core::print::format_value(&self.heap, &self.interner, value);
                         self.heap.emit(&text);
                         self.heap.emit("\n");
                     }
-                    let chunk = std::mem::take(&mut self.heap.output);
+                    let chunk = std::mem::take(&mut self.heap.io.output);
                     full.stdout.push_str(&chunk);
                     full.output.push_str(&chunk);
-                    if !self.heap.pending_warnings.is_empty() {
-                        let pending = std::mem::take(&mut self.heap.pending_warnings);
+                    if !self.heap.conditions.pending_warnings.is_empty() {
+                        let pending = std::mem::take(&mut self.heap.conditions.pending_warnings);
                         let block = format_warning_block(&pending);
                         full.stderr.push_str(&block);
                         full.output.push_str(&block);
@@ -483,13 +481,13 @@ impl Session {
                     // effects rather than rewriting their ordering.
                     self.drain_finalizers_into_full(&mut full);
                     full.value = Some(value);
-                    full.visible = self.heap.visible;
+                    full.visible = self.heap.eval.visible;
                 }
                 Err(signal) => {
                     // Collection still runs — the unwound garbage must
                     // leave the admission measure before the next eval.
                     let _ = self.boundary_maintenance(ValueId::NIL, &expressions);
-                    let chunk = std::mem::take(&mut self.heap.output);
+                    let chunk = std::mem::take(&mut self.heap.io.output);
                     full.stdout.push_str(&chunk);
                     full.output.push_str(&chunk);
                     self.drain_finalizers_into_full(&mut full);
@@ -502,7 +500,7 @@ impl Session {
                 }
             }
         }
-        if self.heap.output_capture_truncated {
+        if self.heap.io.output_capture_truncated {
             // The capture marker joins stdout and the transcript exactly
             // as the facade appends it — output the runtime dropped on
             // the embedder's behalf is announced, never silent.
@@ -630,7 +628,7 @@ pub fn bootstrap_env(heap: &mut Heap, interner: &mut SymbolInterner) -> ValueId 
     // GNU's startup options exactly as R's initialization seeds them —
     // the scalar defaults every session carries before the first
     // options() call, with .Options bound in base as their object form.
-    if heap.options.is_empty() {
+    if heap.eval.options.is_empty() {
         let mut seeded: Vec<(String, ValueId)> = Vec::new();
         for (key, value) in [
             ("width", RObject::Real(vec![80.0])),
@@ -659,7 +657,7 @@ pub fn bootstrap_env(heap: &mut Heap, interner: &mut SymbolInterner) -> ValueId 
             let id = heap.alloc(RObject::String(vec![interner.intern_string(text)]));
             seeded.push((key.to_string(), id));
         }
-        heap.options = seeded;
+        heap.eval.options = seeded;
     }
     // .GlobalEnv resolves to the user environment itself — the global
     // exactly as GNU's top-level reference.
@@ -667,8 +665,8 @@ pub fn bootstrap_env(heap: &mut Heap, interner: &mut SymbolInterner) -> ValueId 
     // The serialization codec recognizes both identities — closures
     // capture them by value and the wire carries them as pseudo-
     // references exactly as GNU's globalenv/baseenv items.
-    heap.global_env_id = Some(user);
-    heap.base_env_id = Some(base);
+    heap.packages.global_env_id = Some(user);
+    heap.packages.base_env_id = Some(base);
     sync_dot_options(heap, interner);
     let genv_sym = interner.intern_symbol(".GlobalEnv");
     env::define(heap, base, genv_sym, user).expect(".GlobalEnv");
@@ -725,7 +723,7 @@ pub fn bootstrap_env(heap: &mut Heap, interner: &mut SymbolInterner) -> ValueId 
             let _ = env::define(heap, base_namespace, sym, binding.value);
         }
     }
-    heap.base_namespace_id = Some(base_namespace);
+    heap.packages.base_namespace_id = Some(base_namespace);
 
     register_baked_packages(heap, interner, base);
     attach_default_packages(heap, interner, base, user);
@@ -734,7 +732,7 @@ pub fn bootstrap_env(heap: &mut Heap, interner: &mut SymbolInterner) -> ValueId 
     // zzz.R's compatibility source spells the boot-time placeholder as
     // baseenv(); after the genuine namespace exists, both visible bindings
     // name the namespace object exactly as GNU's .BaseNamespaceEnv does.
-    if let Some(base_namespace) = heap.base_namespace_id {
+    if let Some(base_namespace) = heap.packages.base_namespace_id {
         let sym = interner.intern_symbol(".BaseNamespaceEnv");
         let _ = env::define(heap, base_namespace, sym, base_namespace);
     }
@@ -750,7 +748,7 @@ pub fn bootstrap_env(heap: &mut Heap, interner: &mut SymbolInterner) -> ValueId 
     // predecoded object graphs remain identity-stable in namespace_runtime;
     // only the user-visible loaded registry is deferred.
     for package in ["stats4", "tools"] {
-        heap.package_registry.remove(package);
+        heap.packages.package_registry.remove(package);
     }
     let canonical = [
         "compiler",
@@ -764,16 +762,16 @@ pub fn bootstrap_env(heap: &mut Heap, interner: &mut SymbolInterner) -> ValueId 
     ];
     let mut order: Vec<String> = canonical
         .iter()
-        .filter(|name| heap.package_registry.contains_key(**name))
+        .filter(|name| heap.packages.package_registry.contains_key(**name))
         .map(|name| (*name).to_string())
         .collect();
-    for name in heap.package_registry.keys() {
+    for name in heap.packages.package_registry.keys() {
         if !order.iter().any(|known| known == name) {
             order.push(name.clone());
         }
     }
-    order.retain(|name| heap.package_registry.contains_key(name));
-    heap.loaded_namespace_order = order;
+    order.retain(|name| heap.packages.package_registry.contains_key(name));
+    heap.packages.loaded_namespace_order = order;
     crate::packages::seal_namespace_environments(heap, base);
     user
 }
@@ -783,10 +781,12 @@ pub fn bootstrap_env(heap: &mut Heap, interner: &mut SymbolInterner) -> ValueId 
 /// the same implementation objects; copying values, not environments,
 /// preserves exactly that observable identity lattice.
 fn sync_base_namespace_to_baseenv(heap: &mut Heap) {
-    let Some(base_namespace) = heap.base_namespace_id else {
+    let Some(base_namespace) = heap.packages.base_namespace_id else {
         return;
     };
-    let Some(base) = heap.base_env_id else { return };
+    let Some(base) = heap.packages.base_env_id else {
+        return;
+    };
     for sym in env::frame_symbols(heap, base_namespace) {
         if let Some(binding) = env::lookup_in_frame(heap, base_namespace, sym) {
             let _ = env::define(heap, base, sym, binding.value);
@@ -821,7 +821,11 @@ bindingIsLocked <- function(sym, env) .Internal(bindingIsLocked(sym, env))
 makeActiveBinding <- function(sym, fun, env) .Internal(makeActiveBinding(sym, fun, env))
 bindingIsActive <- function(sym, env) .Internal(bindingIsActive(sym, env))
 ";
-    let Some(base) = heap.base_namespace_id.or(heap.base_env_id) else {
+    let Some(base) = heap
+        .packages
+        .base_namespace_id
+        .or(heap.packages.base_env_id)
+    else {
         return;
     };
     let Ok(expressions) = parse_native_expressions(WRAPPERS, heap, interner) else {
@@ -853,7 +857,7 @@ fn find_namespace_frame(
     _interner: &mut SymbolInterner,
     name: &str,
 ) -> Option<ValueId> {
-    heap.package_registry.get(name).copied()
+    heap.packages.package_registry.get(name).copied()
 }
 
 /// GNU populates package namespaces with R-level closures defined in the
@@ -873,16 +877,18 @@ fn populate_rlevel_namespaces(heap: &mut Heap, interner: &mut SymbolInterner) {
     // namespace environments.
     for &(package, source) in crate::assets::RLEVEL_SOURCES {
         let target = if package == "base" {
-            heap.base_namespace_id.or(heap.base_env_id)
+            heap.packages
+                .base_namespace_id
+                .or(heap.packages.base_env_id)
         } else {
             // Packages outside the baked-export set — compiler carries no
             // baked manifest — still install their namespace exactly as
             // GNU's load registration does: fresh frame enclosing base,
             // registered under the package name so :: resolution finds it.
-            match heap.package_registry.get(package).copied() {
+            match heap.packages.package_registry.get(package).copied() {
                 some @ Some(_) => some,
                 None => {
-                    let Some(base) = heap.base_env_id else {
+                    let Some(base) = heap.packages.base_env_id else {
                         continue;
                     };
                     let namespace = r_core::env::new_environment(heap, base);
@@ -919,7 +925,7 @@ fn register_baked_packages(heap: &mut Heap, interner: &mut SymbolInterner, base:
     // still overwrite the same names exactly as the current flat bootstrap
     // arrangement requires, while every otherwise missing GNU binding now
     // has its database-backed definition.
-    let lexical_base = heap.base_namespace_id.unwrap_or(base);
+    let lexical_base = heap.packages.base_namespace_id.unwrap_or(base);
     crate::packages::initialize_baked_package_namespaces(heap, interner, lexical_base);
     crate::packages::link_primitive_namespace_bindings(heap, interner, base);
     // The registry names the base namespace, not package:base. GNU's
@@ -989,10 +995,11 @@ fn attach_default_packages(
     let mut chain_envs: Vec<ValueId> = Vec::new();
     for package in order {
         let attached = heap
+            .packages
             .namespace_runtime
             .get(package)
             .and_then(|runtime| runtime.attached_env)
-            .or_else(|| heap.package_registry.get(package).copied());
+            .or_else(|| heap.packages.package_registry.get(package).copied());
         if let Some(ns) = attached {
             chain_envs.push(ns);
         }
@@ -1019,8 +1026,9 @@ fn attach_default_packages(
 /// `.Options` — GNU's object form of the live options store, rebound in
 /// baseenv after every mutation exactly as do_options arranges.
 pub fn sync_dot_options(heap: &mut Heap, interner: &mut SymbolInterner) {
-    let items: Vec<ValueId> = heap.options.iter().map(|(_, v)| *v).collect();
+    let items: Vec<ValueId> = heap.eval.options.iter().map(|(_, v)| *v).collect();
     let names: Vec<r_core::intern::InternedStr> = heap
+        .eval
         .options
         .iter()
         .map(|(n, _)| interner.intern_string(n))
@@ -1029,11 +1037,11 @@ pub fn sync_dot_options(heap: &mut Heap, interner: &mut SymbolInterner) {
     let names_vec = heap.alloc(RObject::String(names));
     let named = r_core::prim::copy_with_attrib(heap, interner, result, "names", names_vec)
         .unwrap_or(result);
-    if let Some(base) = heap.base_env_id {
+    if let Some(base) = heap.packages.base_env_id {
         let sym = interner.intern_symbol(".Options");
         let _ = env::define_unlocked_internal(heap, base, sym, named);
     }
-    if let Some(base_namespace) = heap.base_namespace_id {
+    if let Some(base_namespace) = heap.packages.base_namespace_id {
         let sym = interner.intern_symbol(".Options");
         let _ = env::define_unlocked_internal(heap, base_namespace, sym, named);
     }
@@ -2075,6 +2083,7 @@ stopifnot(identical(err, "caught"))
         assert_eq!(outcome.pending_finalizers, vec![(weakref, finalizer)]);
         session
             .heap
+            .arena
             .pending_finalizers
             .extend(outcome.pending_finalizers);
         (weakref, key)

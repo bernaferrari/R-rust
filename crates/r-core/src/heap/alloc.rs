@@ -6,7 +6,7 @@ use crate::object::{RObject, Slot};
 
 impl Heap {
     pub fn alloc(&mut self, body: RObject) -> ValueId {
-        self.allocations_since_gc += 1;
+        self.arena.allocations_since_gc += 1;
         self.admit_payload(payload_estimate(&body));
         // Weakref allocation is registration exactly as GNU's NewWeakRef:
         // a live key enters the heap-owned ordering table before the object
@@ -19,14 +19,14 @@ impl Heap {
         // Admission accounting — the cap crossing sticks because the
         // allocation genuinely happened over budget; boundary collection
         // can reclaim the object afterward without erasing that fact.
-        if let Some(cap) = self.node_cap
-            && self.live_count + 1 > cap
+        if let Some(cap) = self.limits.node_cap
+            && self.arena.live_count + 1 > cap
         {
-            self.node_cap_tripped = true;
+            self.limits.node_cap_tripped = true;
         }
-        let id = match self.free_head {
+        let id = match self.arena.free_head {
             Some(free_index) => {
-                let slot_entry = &mut self.slots[free_index as usize];
+                let slot_entry = &mut self.arena.slots[free_index as usize];
                 let (generation, next_free) = match slot_entry {
                     SlotState::Free {
                         generation,
@@ -38,19 +38,20 @@ impl Heap {
                 // slot are invalidated.
                 let generation = generation.wrapping_add(1).max(1);
                 *slot_entry = SlotState::Occupied(Slot::new(generation, body));
-                self.free_head = next_free;
-                self.live_count += 1;
-                self.peak_live_count = self.peak_live_count.max(self.live_count);
+                self.arena.free_head = next_free;
+                self.arena.live_count += 1;
+                self.arena.peak_live_count = self.arena.peak_live_count.max(self.arena.live_count);
                 ValueId::new(free_index, generation)
             }
             None => {
-                debug_assert!(self.slots.len() < u32::MAX as usize);
-                let slot_index = self.slots.len() as u32;
+                debug_assert!(self.arena.slots.len() < u32::MAX as usize);
+                let slot_index = self.arena.slots.len() as u32;
                 let generation = 1;
-                self.slots
+                self.arena
+                    .slots
                     .push(SlotState::Occupied(Slot::new(generation, body)));
-                self.live_count += 1;
-                self.peak_live_count = self.peak_live_count.max(self.live_count);
+                self.arena.live_count += 1;
+                self.arena.peak_live_count = self.arena.peak_live_count.max(self.arena.live_count);
                 ValueId::new(slot_index, generation)
             }
         };
@@ -63,15 +64,15 @@ impl Heap {
     /// True when the handle currently addresses a live object.
     /// Live object count for stats reporting exactly as gc() surfaces.
     pub fn live_object_count(&self) -> usize {
-        self.live_count
+        self.arena.live_count
     }
 
     pub fn live_count(&self) -> usize {
-        self.live_count
+        self.arena.live_count
     }
 
     pub fn dec_live(&mut self) {
-        self.live_count = self.live_count.saturating_sub(1);
+        self.arena.live_count = self.arena.live_count.saturating_sub(1);
     }
 }
 

@@ -13,7 +13,7 @@ impl PureSession {
         match (full.error, full.value) {
             (Some(message), _) => Err(message),
             (None, Some(value)) => {
-                let token = self.session.heap.retained_roots.register(value);
+                let token = self.session.heap.arena.retained_roots.register(value);
                 Ok(token.to_bits())
             }
             (None, None) => Err("evaluation produced no value".to_string()),
@@ -23,7 +23,7 @@ impl PureSession {
     /// Snapshot a retained value — the FFI boundary's read exactly.
     pub fn retained_snapshot(&self, handle: u64) -> Result<RValue, String> {
         let token = crate::value::roots::RootToken::from_bits(handle);
-        match self.session.heap.retained_roots.get(token) {
+        match self.session.heap.arena.retained_roots.get(token) {
             Some(value) => Ok(snapshot_value(
                 &self.session.heap,
                 &self.session.interner,
@@ -36,7 +36,7 @@ impl PureSession {
     /// Whether the handle still references a live retained value.
     pub fn validate_retained(&self, handle: u64) -> bool {
         let token = crate::value::roots::RootToken::from_bits(handle);
-        self.session.heap.retained_roots.get(token).is_some()
+        self.session.heap.arena.retained_roots.get(token).is_some()
     }
 
     /// Replace a retained value with a fresh evaluation — the embedder's
@@ -46,12 +46,12 @@ impl PureSession {
             return Err("stale or unknown retained handle".to_string());
         }
         let token = crate::value::roots::RootToken::from_bits(handle);
-        self.session.heap.retained_roots.release(token);
+        self.session.heap.arena.retained_roots.release(token);
         let full = self.session.eval_full(code);
         match (full.error, full.value) {
             (Some(message), _) => Err(message),
             (None, Some(value)) => {
-                self.session.heap.retained_roots.register(value);
+                self.session.heap.arena.retained_roots.register(value);
                 Ok(())
             }
             (None, None) => Err("evaluation produced no value".to_string()),
@@ -62,7 +62,7 @@ impl PureSession {
     /// exactly as the root table's generation discipline pins.
     pub fn remove_retained(&mut self, handle: u64) {
         let token = crate::value::roots::RootToken::from_bits(handle);
-        self.session.heap.retained_roots.release(token);
+        self.session.heap.arena.retained_roots.release(token);
     }
 
     /// Evaluate `expr` and retain the result under a private host root,
@@ -71,7 +71,7 @@ impl PureSession {
     /// remove_handle releases it; R bindings never observe the root.
     pub fn define_handle(&mut self, expr: &str) -> Result<PureValueHandle, String> {
         let value = self.session.eval_value(expr).map_err(|e| format!("{e}"))?;
-        let token = self.session.heap.retained_roots.register(value);
+        let token = self.session.heap.arena.retained_roots.register(value);
         Ok(PureValueHandle {
             session_id: self.session_id,
             token_bits: token.to_bits(),
@@ -89,7 +89,7 @@ impl PureSession {
             ));
         }
         let token = crate::value::roots::RootToken::from_bits(handle.token_bits);
-        if self.session.heap.retained_roots.get(token).is_none() {
+        if self.session.heap.arena.retained_roots.get(token).is_none() {
             return Err("value handle refers to a released or stale slot".to_string());
         }
         Ok(token)
@@ -104,6 +104,7 @@ impl PureSession {
         let value = self
             .session
             .heap
+            .arena
             .retained_roots
             .get(token)
             .expect("validated");
@@ -121,7 +122,7 @@ impl PureSession {
     pub fn set_handle(&mut self, handle: &PureValueHandle, expr: &str) -> Result<(), String> {
         let token = self.validate_handle(handle)?;
         let value = self.session.eval_value(expr).map_err(|e| format!("{e}"))?;
-        self.session.heap.retained_roots.replace(token, value);
+        self.session.heap.arena.retained_roots.replace(token, value);
         Ok(())
     }
 
@@ -134,6 +135,7 @@ impl PureSession {
         let current = self
             .session
             .heap
+            .arena
             .retained_roots
             .get(token)
             .expect("validated");
@@ -148,7 +150,7 @@ impl PureSession {
         // The parsed batch roots exactly as the session drivers arrange —
         // a mid-loop collection inside the first expression must not free
         // the not-yet-evaluated tail this Rust loop alone still holds.
-        let parsed_roots = heap.eval_roots.frame();
+        let parsed_roots = heap.eval.eval_roots.frame();
         for expression in &expressions {
             parsed_roots.protect(*expression);
         }
@@ -157,7 +159,7 @@ impl PureSession {
             last = crate::value::eval::eval(heap, interner, *expression, child)
                 .map_err(|e| format!("{e:?}"))?;
         }
-        self.session.heap.retained_roots.replace(token, last);
+        self.session.heap.arena.retained_roots.replace(token, last);
         Ok(())
     }
 
@@ -166,7 +168,7 @@ impl PureSession {
     /// removals through the same handle fail validation.
     pub fn remove_handle(&mut self, handle: &PureValueHandle) -> Result<(), String> {
         let token = self.validate_handle(handle)?;
-        self.session.heap.retained_roots.release(token);
+        self.session.heap.arena.retained_roots.release(token);
         Ok(())
     }
 }

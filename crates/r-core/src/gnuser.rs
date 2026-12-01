@@ -427,10 +427,10 @@ impl<'h, 'i> Writer<'h, 'i> {
         if value == ValueId::EMPTY_ENV {
             return Some(EMPTYENV_SXP);
         }
-        if value == ValueId::BASE_ENV || self.heap.base_env_id == Some(value) {
+        if value == ValueId::BASE_ENV || self.heap.packages.base_env_id == Some(value) {
             return Some(BASEENV_SXP);
         }
-        if value == ValueId::GLOBAL_ENV || self.heap.global_env_id == Some(value) {
+        if value == ValueId::GLOBAL_ENV || self.heap.packages.global_env_id == Some(value) {
             return Some(GLOBALENV_SXP);
         }
         if value == ValueId::UNBOUND {
@@ -824,6 +824,7 @@ impl<'h, 'i> Writer<'h, 'i> {
         // very namespace the session already knows.
         if let Some(package) = self
             .heap
+            .packages
             .package_registry
             .iter()
             .find_map(|(name, env)| (*env == value).then(|| name.clone()))
@@ -1187,12 +1188,22 @@ fn read_item_with_flags(
     match type_num {
         NILVALUE_SXP => return Some(Item::Object(ValueId::NIL)),
         EMPTYENV_SXP => return Some(Item::Object(ValueId::EMPTY_ENV)),
-        BASEENV_SXP => return Some(Item::Object(heap.base_env_id.unwrap_or(ValueId::BASE_ENV))),
-        GLOBALENV_SXP => return Some(Item::Object(heap.global_env_id.unwrap_or(default_env))),
+        BASEENV_SXP => {
+            return Some(Item::Object(
+                heap.packages.base_env_id.unwrap_or(ValueId::BASE_ENV),
+            ));
+        }
+        GLOBALENV_SXP => {
+            return Some(Item::Object(
+                heap.packages.global_env_id.unwrap_or(default_env),
+            ));
+        }
         UNBOUNDVALUE_SXP => return Some(Item::Object(ValueId::UNBOUND)),
         MISSINGARG_SXP => return Some(Item::Object(ValueId::MISSING)),
         BASENAMESPACE_SXP => {
-            return Some(Item::Object(heap.base_env_id.unwrap_or(ValueId::BASE_ENV)));
+            return Some(Item::Object(
+                heap.packages.base_env_id.unwrap_or(ValueId::BASE_ENV),
+            ));
         }
         REFSXP => {
             let mut index = (flags >> 8) as usize;
@@ -1223,7 +1234,7 @@ fn read_item_with_flags(
         }
         NAMESPACESXP | PACKAGESXP => {
             let name = read_string_vec(heap, interner, reader, default_env, prim_lookup)?;
-            let id = heap.package_registry.get(&name).copied()?;
+            let id = heap.packages.package_registry.get(&name).copied()?;
             reader.refs.push(id);
             return Some(Item::Object(id));
         }
@@ -1240,7 +1251,7 @@ fn read_item_with_flags(
             let frame = read_object_item(heap, interner, reader, default_env, prim_lookup)?;
             let hashtab = read_object_item(heap, interner, reader, default_env, prim_lookup)?;
             let attrib = read_attrib(heap, interner, reader, default_env, prim_lookup)?;
-            let base_fallback = heap.base_env_id.unwrap_or(ValueId::BASE_ENV);
+            let base_fallback = heap.packages.base_env_id.unwrap_or(ValueId::BASE_ENV);
             if let Some(slot) = heap.get_mut(id) {
                 slot.attrib = attrib;
                 if let RObject::Environment { enclos: e, .. } = &mut slot.body {
@@ -1474,11 +1485,11 @@ fn read_chain(
             CLOSXP => heap.alloc(RObject::Closure {
                 formals: ValueId::NIL,
                 body: ValueId::NIL,
-                env: heap.base_env_id.unwrap_or(ValueId::BASE_ENV),
+                env: heap.packages.base_env_id.unwrap_or(ValueId::BASE_ENV),
             }),
             PROMSXP => heap.alloc(RObject::Promise {
                 expr: ValueId::NIL,
-                env: heap.base_env_id.unwrap_or(ValueId::BASE_ENV),
+                env: heap.packages.base_env_id.unwrap_or(ValueId::BASE_ENV),
                 value: ValueId::NIL,
             }),
             _ => return None,

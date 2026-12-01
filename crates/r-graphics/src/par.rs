@@ -293,7 +293,7 @@ pub fn par_primitive(
                 .apply(name, &value)
                 .map_err(|message| RSignal::Error(EvalError::Condition(message)))?;
         }
-        heap.visible = false;
+        heap.eval.visible = false;
         return named_list_owned(heap, interner, prior);
     }
     // Character vector reads: one string or several.
@@ -366,7 +366,7 @@ pub fn layout_primitive(
         .apply("cex", &r_core::graphics::layout::ParValue::Real(vec![cex]))
         .map_err(|message| RSignal::Error(EvalError::Condition(message)))?;
     // GNU's layout returns the panel count invisibly.
-    heap.visible = false;
+    heap.eval.visible = false;
     Ok(heap.alloc(RObject::Integer(vec![max_cell as i32])))
 }
 

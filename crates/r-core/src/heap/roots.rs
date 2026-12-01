@@ -27,15 +27,16 @@ impl Heap {
     /// veto can never leak open and silently disable loop collection for
     /// the rest of the session.
     pub fn enter_opaque_primitive(&mut self) -> OpaquePrimitiveGuard {
-        self.opaque_primitive_depth
-            .set(self.opaque_primitive_depth.get() + 1);
+        self.eval
+            .opaque_primitive_depth
+            .set(self.eval.opaque_primitive_depth.get() + 1);
         OpaquePrimitiveGuard {
-            depth: std::rc::Rc::clone(&self.opaque_primitive_depth),
+            depth: std::rc::Rc::clone(&self.eval.opaque_primitive_depth),
         }
     }
 
     /// True while any opaque primitive activation is on the Rust stack.
     pub fn opaque_primitive_active(&self) -> bool {
-        self.opaque_primitive_depth.get() > 0
+        self.eval.opaque_primitive_depth.get() > 0
     }
 }

@@ -693,7 +693,9 @@ pub fn dpq_primitive(
     // discipline arranges — extraction is complete, so the validation
     // closures no longer hold the heap across this queue.
     if !queued_warnings.is_empty() {
-        heap.pending_warnings.append(&mut queued_warnings);
+        heap.conditions
+            .pending_warnings
+            .append(&mut queued_warnings);
     }
     // GNU's zero-length arrangement exactly — any empty input recycles
     // the lattice to length zero rather than answering scalar values.

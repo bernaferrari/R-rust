@@ -365,7 +365,7 @@ pub fn palette_primitive(
     caller_env: ValueId,
 ) -> EvalResult {
     let slots = eval_matched_args(heap, interner, args, caller_env, &["value"])?;
-    let current: Vec<String> = if heap.palette.is_empty() {
+    let current: Vec<String> = if heap.graphics.palette.is_empty() {
         [
             "black", "#DF536B", "#61D04F", "#2297E6", "#28E2E5", "#CD0BBC", "#F5C710", "gray62",
         ]
@@ -373,7 +373,7 @@ pub fn palette_primitive(
         .map(|s| s.to_string())
         .collect()
     } else {
-        heap.palette.clone()
+        heap.graphics.palette.clone()
     };
     let render = |heap: &mut Heap, interner: &mut SymbolInterner, names: &[String]| -> ValueId {
         let ids: Vec<r_core::intern::InternedStr> =
@@ -382,19 +382,19 @@ pub fn palette_primitive(
     };
     match slots[0] {
         None => {
-            heap.visible = true;
+            heap.eval.visible = true;
             Ok(render(heap, interner, &current))
         }
         Some(v) if v == ValueId::NIL => {
-            heap.visible = true;
+            heap.eval.visible = true;
             Ok(render(heap, interner, &current))
         }
         Some(v) => {
             let replacement = string_vec(heap, interner, v);
             if !replacement.is_empty() {
-                heap.palette = replacement;
+                heap.graphics.palette = replacement;
             }
-            heap.visible = false;
+            heap.eval.visible = false;
             Ok(render(heap, interner, &current))
         }
     }

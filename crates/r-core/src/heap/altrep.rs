@@ -138,16 +138,16 @@ mod tests {
     #[test]
     fn materialization_expansion_trips_the_same_sticky_memory_cap_as_allocation() {
         let mut heap = Heap::new();
-        heap.memory_cap_bytes = Some(12);
+        heap.limits.memory_cap_bytes = Some(12);
         let id = heap.alloc(RObject::Altrep(compact_range(1, 4)));
         assert!(
-            !heap.memory_cap_tripped,
+            !heap.limits.memory_cap_tripped,
             "compact representation does not itself cross the cap"
         );
 
         assert_eq!(heap.materialize_altrep(id), Ok(true));
 
-        assert!(heap.memory_cap_tripped);
+        assert!(heap.limits.memory_cap_tripped);
         assert_eq!(heap.payload_bytes(), 16);
         assert_eq!(heap.peak_payload_bytes(), 16);
     }
@@ -198,7 +198,7 @@ mod tests {
         let mut heap = Heap::new();
         let edge = heap.alloc(RObject::Real(vec![9.0]));
         let id = heap.alloc(RObject::Altrep(Rc::new(EdgeProvider { edge })));
-        let retained = heap.retained_roots.register(id);
+        let retained = heap.arena.retained_roots.register(id);
 
         collect_empty(&mut heap);
         assert!(heap.is_live(id));
@@ -217,7 +217,7 @@ mod tests {
             !heap.is_live(edge),
             "the dense vector no longer depends on provider-held state"
         );
-        heap.retained_roots.release(retained);
+        heap.arena.retained_roots.release(retained);
     }
 
     #[derive(Debug)]

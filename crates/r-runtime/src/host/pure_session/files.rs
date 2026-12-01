@@ -8,6 +8,7 @@ impl PureSession {
     pub fn import_file(&mut self, path: &str, bytes: &[u8]) {
         self.session
             .heap
+            .io
             .browser_files
             .insert(path.to_string(), bytes.to_vec());
     }
@@ -16,6 +17,7 @@ impl PureSession {
     pub fn export_file(&self, path: &str) -> Result<Vec<u8>, String> {
         self.session
             .heap
+            .io
             .browser_files
             .get(path)
             .cloned()
@@ -24,13 +26,13 @@ impl PureSession {
 
     /// The browser-file paths in insertion-independent sorted order.
     pub fn list_files(&self) -> Vec<String> {
-        let mut paths: Vec<String> = self.session.heap.browser_files.keys().cloned().collect();
+        let mut paths: Vec<String> = self.session.heap.io.browser_files.keys().cloned().collect();
         paths.sort();
         paths
     }
 
     /// Remove a browser file, answering whether it existed.
     pub fn remove_file(&mut self, path: &str) -> bool {
-        self.session.heap.browser_files.remove(path).is_some()
+        self.session.heap.io.browser_files.remove(path).is_some()
     }
 }

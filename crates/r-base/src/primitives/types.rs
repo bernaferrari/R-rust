@@ -85,7 +85,7 @@ pub fn tracemem_primitive(
         let text = interner.intern_string(&format!("<0x{address:012x}>"));
         return Ok(heap.alloc(RObject::String(vec![text])));
     }
-    heap.visible = false;
+    heap.eval.visible = false;
     Ok(ValueId::NIL)
 }
 
@@ -615,7 +615,7 @@ pub(super) fn storage_mode_assign_builtin(
                 .count(),
             _ => 0,
         };
-        if na_after > na_before && !heap.warn_suppressed {
+        if na_after > na_before && !heap.conditions.warn_suppressed {
             // Deferred attribution exactly as GNU's replacement-call
             // deparse arranges — the unevaluated syntax rendering as
             // storage.mode(x) <- "double" exactly as findCall answers.
@@ -643,7 +643,8 @@ pub(super) fn storage_mode_assign_builtin(
             } else {
                 None
             };
-            heap.pending_warnings
+            heap.conditions
+                .pending_warnings
                 .push(("NAs introduced by coercion".to_string(), attribution));
         }
     }

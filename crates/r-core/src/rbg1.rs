@@ -392,8 +392,8 @@ pub fn decode_payload_with_persistent_resolver(
     let mut chars: Vec<Option<InternedStr>> = vec![None; node_count];
     for (idx, node) in nodes.iter().enumerate().skip(1) {
         ids[idx] = match node.tag {
-            T_GLOBALENV => heap.global_env_id.unwrap_or(default_env),
-            T_BASEENV => heap.base_env_id.unwrap_or(ValueId::BASE_ENV),
+            T_GLOBALENV => heap.packages.global_env_id.unwrap_or(default_env),
+            T_BASEENV => heap.packages.base_env_id.unwrap_or(ValueId::BASE_ENV),
             T_EMPTYENV => ValueId::EMPTY_ENV,
             T_UNBOUND => ValueId::UNBOUND,
             T_MISSING => ValueId::MISSING,
@@ -510,7 +510,7 @@ pub fn decode_payload_with_persistent_resolver(
                 // package registry exactly as the canonical reader resolves
                 // them through the namespace loader.
                 let name = String::from_utf8(node.data.clone()).unwrap_or_default();
-                heap.package_registry.get(&name).copied()?
+                heap.packages.package_registry.get(&name).copied()?
             }
             T_PERSIST_NS => {
                 let key = String::from_utf8(node.data.clone()).unwrap_or_default();
@@ -853,10 +853,10 @@ impl<'h, 'i> GraphWriter<'h, 'i> {
             return None;
         }
         if matches!(self.heap.object(value), Some(RObject::Environment { .. })) {
-            if self.heap.global_env_id == Some(value) {
+            if self.heap.packages.global_env_id == Some(value) {
                 return Some(Key::Sentinel(T_GLOBALENV));
             }
-            if self.heap.base_env_id == Some(value) {
+            if self.heap.packages.base_env_id == Some(value) {
                 return Some(Key::Sentinel(T_BASEENV));
             }
         }
@@ -1129,6 +1129,7 @@ impl<'h, 'i> GraphWriter<'h, 'i> {
                     RObject::Environment { .. } => {
                         if let Some(package) = self
                             .heap
+                            .packages
                             .package_registry
                             .iter()
                             .find_map(|(name, env)| (*env == value).then(|| name.clone()))

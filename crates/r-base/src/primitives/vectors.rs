@@ -89,7 +89,7 @@ pub fn concat_primitive_inner(
             .map(|id| string_vec(heap, interner, id))
             .unwrap_or_default()
             .iter()
-            .any(|c| heap.s4_classes.contains_key(c))
+            .any(|c| heap.eval.s4_classes.contains_key(c))
     });
     if any_s4 {
         let wrapped = heap.alloc(RObject::List(operands.clone()));

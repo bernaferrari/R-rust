@@ -277,7 +277,7 @@ pub fn prettynum_primitive(
         result.push_str(exponent);
         out.push(interner.intern_string(&result));
     }
-    heap.visible = true;
+    heap.eval.visible = true;
     Ok(heap.alloc(RObject::String(out)))
 }
 
@@ -318,7 +318,7 @@ pub fn fivenum_primitive(
         .filter(|x| x.is_finite())
         .collect();
     let result = heap.alloc(RObject::Real(fivenum_values(&xs)));
-    heap.visible = true;
+    heap.eval.visible = true;
     Ok(result)
 }
 
@@ -379,6 +379,6 @@ pub fn boxplot_stats_primitive(
         .collect();
     let names_obj = heap.alloc(RObject::String(names_vec));
     let with_names = copy_with_attrib(heap, interner, list, "names", names_obj)?;
-    heap.visible = true;
+    heap.eval.visible = true;
     Ok(with_names)
 }

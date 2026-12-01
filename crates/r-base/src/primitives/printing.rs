@@ -11,23 +11,24 @@ use super::*;
 /// before returning.
 fn install_print_option(heap: &mut Heap, name: &str, value: ValueId) -> Option<(usize, ValueId)> {
     let old = heap
+        .eval
         .options
         .iter()
         .position(|(key, _)| key == name)
-        .map(|idx| (idx, heap.options[idx].1));
+        .map(|idx| (idx, heap.eval.options[idx].1));
     if let Some((idx, _)) = old {
-        heap.options[idx].1 = value;
+        heap.eval.options[idx].1 = value;
     } else {
-        heap.options.push((name.to_string(), value));
+        heap.eval.options.push((name.to_string(), value));
     }
     old
 }
 
 fn restore_print_option(heap: &mut Heap, name: &str, old: Option<(usize, ValueId)>) {
     if let Some((idx, value)) = old {
-        heap.options[idx].1 = value;
-    } else if let Some(idx) = heap.options.iter().rposition(|(key, _)| key == name) {
-        heap.options.remove(idx);
+        heap.eval.options[idx].1 = value;
+    } else if let Some(idx) = heap.eval.options.iter().rposition(|(key, _)| key == name) {
+        heap.eval.options.remove(idx);
     }
 }
 
@@ -51,10 +52,11 @@ pub fn print_default_render(
     class_blind: bool,
 ) {
     let old_digits = heap
+        .eval
         .options
         .iter()
         .position(|(name, _)| name == "digits")
-        .map(|idx| (idx, heap.options[idx].1));
+        .map(|idx| (idx, heap.eval.options[idx].1));
     if let Some(digits) = digits_override {
         let value = heap.alloc(RObject::Real(vec![digits as f64]));
         install_print_option(heap, "digits", value);
@@ -360,7 +362,7 @@ pub fn print_default_internal_primitive(
         width_override,
         true,
     );
-    heap.visible = false;
+    heap.eval.visible = false;
     Ok(source)
 }
 
@@ -464,6 +466,7 @@ pub fn coerce_s3_method(
             }
         }
         let mut remainder: Vec<String> = heap
+            .packages
             .package_registry
             .keys()
             .filter(|name| !names.iter().any(|seen| seen == *name))
@@ -473,7 +476,7 @@ pub fn coerce_s3_method(
         names.extend(remainder);
         names
             .iter()
-            .filter_map(|name| heap.package_registry.get(name).copied())
+            .filter_map(|name| heap.packages.package_registry.get(name).copied())
             .collect()
     }
 
@@ -492,7 +495,7 @@ pub fn coerce_s3_method(
         // also what makes user methods mask package registrations.
         let mut found = lookup_callable_chain(heap, interner, caller_env, sym);
         if found.is_none()
-            && let Some(global) = heap.global_env_id
+            && let Some(global) = heap.packages.global_env_id
             && global != caller_env
         {
             found = lookup_callable_chain(heap, interner, global, sym);

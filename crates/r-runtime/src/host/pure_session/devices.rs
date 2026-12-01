@@ -46,12 +46,12 @@ impl PureSession {
                     "plot exceeds session memory limit".to_string(),
                 )
             })?;
-            Ok(heap.memory_cap_bytes.map(|limit| limit - bytes))
+            Ok(heap.limits.memory_cap_bytes.map(|limit| limit - bytes))
         }
         #[cfg(not(feature = "renderplot-device"))]
         {
             let _ = (width, height);
-            Ok(heap.memory_cap_bytes)
+            Ok(heap.limits.memory_cap_bytes)
         }
     }
 
@@ -88,9 +88,10 @@ impl PureSession {
             heap.graphics.clear_scene();
         }
         let before = heap.graphics.host_surface_progress();
-        let saved_cap = std::mem::replace(&mut self.session.heap.memory_cap_bytes, canvas_cap);
+        let saved_cap =
+            std::mem::replace(&mut self.session.heap.limits.memory_cap_bytes, canvas_cap);
         let full = self.session.eval_full(code);
-        self.session.heap.memory_cap_bytes = saved_cap;
+        self.session.heap.limits.memory_cap_bytes = saved_cap;
         let drew = self.session.heap.graphics.host_surface_progress() != before;
         let scene = self.session.heap.graphics.host_surface_scene();
         let png = if drew {
@@ -151,9 +152,10 @@ impl PureSession {
             .graphics
             .set_device_size(f64::from(width), f64::from(height));
         self.session.heap.graphics.clear_scene();
-        let saved_cap = std::mem::replace(&mut self.session.heap.memory_cap_bytes, canvas_cap);
+        let saved_cap =
+            std::mem::replace(&mut self.session.heap.limits.memory_cap_bytes, canvas_cap);
         let full = self.session.eval_full(code);
-        self.session.heap.memory_cap_bytes = saved_cap;
+        self.session.heap.limits.memory_cap_bytes = saved_cap;
         // Rasterize before reconciliation exactly as the render contract
         // owns the live scene until the result is produced; the error
         // path carries the same obligation, so the outcome is computed

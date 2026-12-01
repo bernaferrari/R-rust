@@ -288,9 +288,9 @@ fn apply_kind_args(
         let resolved = if ord == -1 { 1 } else { ord };
         if resolved == 0 {
             warnings.push("non-uniform 'Rounding' sampler used".to_string());
-            heap.sample_kind_rounding = true;
+            heap.rng.sample_kind_rounding = true;
         } else {
-            heap.sample_kind_rounding = false;
+            heap.rng.sample_kind_rounding = false;
         }
     }
     if let KindArg::Value(text) = binom {
@@ -334,7 +334,7 @@ pub fn rngkind_primitive(
     let prior = [
         heap.rng.kind.name(),
         "Inversion",
-        if heap.sample_kind_rounding {
+        if heap.rng.sample_kind_rounding {
             "Rounding"
         } else {
             "Rejection"
@@ -383,7 +383,7 @@ pub fn rngkind_primitive(
     for text in warnings {
         r_math::error::warn_message_to(&text, &mut heap.math.warnings);
     }
-    heap.visible = !any_setter;
+    heap.eval.visible = !any_setter;
     let interned = prior.iter().map(|t| interner.intern_string(t)).collect();
     Ok(heap.alloc(RObject::String(interned)))
 }
@@ -455,7 +455,7 @@ pub fn set_seed_primitive(
     for text in warnings {
         r_math::error::warn_message_to(&text, &mut heap.math.warnings);
     }
-    heap.visible = false;
+    heap.eval.visible = false;
     Ok(ValueId::NIL)
 }
 
@@ -502,7 +502,7 @@ pub fn walker_sample_pure(heap: &mut Heap, p: &mut [f64], size: usize) -> Vec<us
         // reuses its fractional part as the coin flip; Rejection draws the
         // index through the bit-assembly rejection path plus a second
         // uniform for the comparison.
-        let (k, r_u) = if heap.sample_kind_rounding {
+        let (k, r_u) = if heap.rng.sample_kind_rounding {
             let r_u = heap.rng.unif() * n as f64;
             (r_u as usize, r_u)
         } else {
@@ -929,8 +929,10 @@ pub fn r_zoo(
         return Ok(heap.alloc(RObject::Real(Vec::new())));
     }
     if params.iter().any(Vec::is_empty) {
-        if !heap.warn_suppressed {
-            heap.pending_warnings.push(("NAs produced".into(), None));
+        if !heap.conditions.warn_suppressed {
+            heap.conditions
+                .pending_warnings
+                .push(("NAs produced".into(), None));
         }
         return Ok(heap.alloc(RObject::Real(vec![
             f64::from_bits(
@@ -950,8 +952,10 @@ pub fn r_zoo(
         }
         out.push(draw(&mut || heap.rng.unif(), &mut heap.math, &draw_params));
     }
-    if !heap.warn_suppressed && out.iter().any(|v| v.is_nan()) {
-        heap.pending_warnings.push(("NAs produced".into(), None));
+    if !heap.conditions.warn_suppressed && out.iter().any(|v| v.is_nan()) {
+        heap.conditions
+            .pending_warnings
+            .push(("NAs produced".into(), None));
     }
     sync_random_seed(heap, interner, caller_env);
     Ok(heap.alloc(RObject::Real(out)))

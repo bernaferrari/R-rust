@@ -144,7 +144,12 @@ fn make_native_symbol_object(
 
 pub fn install_registered_native_symbols(heap: &mut Heap, interner: &mut SymbolInterner) {
     for registration in crate::native_inventory::baked_native_inventory() {
-        let Some(namespace) = heap.package_registry.get(registration.package).copied() else {
+        let Some(namespace) = heap
+            .packages
+            .package_registry
+            .get(registration.package)
+            .copied()
+        else {
             continue;
         };
         let symbol = make_native_symbol_object(heap, interner, registration);
@@ -356,6 +361,7 @@ fn decode_record_with_references(
     let asset = asset_for_package(package)?;
     let frame = inflate_package_record(asset.database, offset, size)?;
     let placeholders: std::collections::HashMap<String, ValueId> = heap
+        .packages
         .namespace_runtime
         .get(package)
         .map(|runtime| runtime.reference_envs.clone())
@@ -504,6 +510,7 @@ pub fn ensure_reference_materialized(
     queued.insert(key.to_string());
     while let Some(current) = queue.pop() {
         let already = heap
+            .packages
             .namespace_runtime
             .get(package)
             .is_some_and(|runtime| runtime.materialized_references.contains(&current));
@@ -511,13 +518,14 @@ pub fn ensure_reference_materialized(
             continue;
         }
         let (offset, size, environment) = {
-            let runtime = heap.namespace_runtime.get_mut(package)?;
+            let runtime = heap.packages.namespace_runtime.get_mut(package)?;
             runtime.materialized_references.insert(current.clone());
             let pair = *runtime.references.get(&current)?;
             let environment = *runtime.reference_envs.get(&current)?;
             (pair.0, pair.1, environment)
         };
         let namespace = heap
+            .packages
             .package_registry
             .get(package)
             .copied()
@@ -532,7 +540,8 @@ pub fn ensure_reference_materialized(
             }
         }
     }
-    heap.namespace_runtime
+    heap.packages
+        .namespace_runtime
         .get(package)
         .and_then(|runtime| runtime.reference_envs.get(key).copied())
 }
@@ -548,10 +557,12 @@ pub fn load_package_variable(
     name: &str,
 ) -> Option<ValueId> {
     let (offset, size) = heap
+        .packages
         .namespace_runtime
         .get(package)
         .and_then(|runtime| runtime.variables.get(name).copied())?;
     let namespace = heap
+        .packages
         .package_registry
         .get(package)
         .copied()
@@ -649,11 +660,16 @@ fn populate_exports_environment(
     package: &str,
     asset: &PackageAsset,
 ) {
-    let Some((exports_env, namespace)) = heap.namespace_runtime.get(package).and_then(|runtime| {
-        runtime
-            .exports_env
-            .zip(heap.package_registry.get(package).copied())
-    }) else {
+    let Some((exports_env, namespace)) =
+        heap.packages
+            .namespace_runtime
+            .get(package)
+            .and_then(|runtime| {
+                runtime
+                    .exports_env
+                    .zip(heap.packages.package_registry.get(package).copied())
+            })
+    else {
         return;
     };
     for target in decode_export_names(heap, interner, asset.exports, namespace) {
@@ -696,11 +712,16 @@ fn resolve_imported_binding(
 /// declared targets under their local aliases. Base is never copied because
 /// the base namespace is the imports frame's enclosure.
 fn populate_imports_environment(heap: &mut Heap, interner: &mut SymbolInterner, package: &str) {
-    let Some((imports_env, namespace)) = heap.namespace_runtime.get(package).and_then(|runtime| {
-        runtime
-            .imports_env
-            .zip(heap.package_registry.get(package).copied())
-    }) else {
+    let Some((imports_env, namespace)) =
+        heap.packages
+            .namespace_runtime
+            .get(package)
+            .and_then(|runtime| {
+                runtime
+                    .imports_env
+                    .zip(heap.packages.package_registry.get(package).copied())
+            })
+    else {
         return;
     };
     // Bootstrap refreshes imports after package overlays. Rebuilding the
@@ -724,10 +745,11 @@ fn populate_imports_environment(heap: &mut Heap, interner: &mut SymbolInterner, 
         if provider == "base" {
             continue;
         }
-        let Some(provider_ns) = heap.package_registry.get(&provider).copied() else {
+        let Some(provider_ns) = heap.packages.package_registry.get(&provider).copied() else {
             continue;
         };
         let provider_exports = heap
+            .packages
             .namespace_runtime
             .get(&provider)
             .and_then(|runtime| runtime.exports_env);
@@ -886,15 +908,19 @@ fn namespace_s3_table(
     if package_or_base == "base" {
         return Some(ensure_base_s3_table(heap, interner, base));
     }
-    let runtime = heap.namespace_runtime.get(package_or_base)?;
+    let runtime = heap.packages.namespace_runtime.get(package_or_base)?;
     if let Some(table) = runtime.s3methods_env {
         return Some(table);
     }
-    let ns = heap.package_registry.get(package_or_base).copied()?;
+    let ns = heap
+        .packages
+        .package_registry
+        .get(package_or_base)
+        .copied()?;
     let table = env::new_environment(heap, base);
     let sym = interner.intern_symbol(".__S3MethodsTable__.");
     let _ = env::define(heap, ns, sym, table);
-    if let Some(runtime) = heap.namespace_runtime.get_mut(package_or_base) {
+    if let Some(runtime) = heap.packages.namespace_runtime.get_mut(package_or_base) {
         runtime.s3methods_env = Some(table);
     }
     Some(table)
@@ -912,7 +938,7 @@ fn populate_s3_methods(
     asset: &PackageAsset,
     base: ValueId,
 ) {
-    let Some(namespace) = heap.package_registry.get(package).copied() else {
+    let Some(namespace) = heap.packages.package_registry.get(package).copied() else {
         return;
     };
     let Some(matrix) = decode_metadata_asset(heap, interner, asset.s3methods, namespace) else {
@@ -950,7 +976,8 @@ fn populate_s3_methods(
                     // registration. Preserving call-by-need here is semantically
                     // important: bootstrap must not materialize arbitrary package
                     // bytecode graphs merely to build S3 tables.
-                    heap.namespace_runtime
+                    heap.packages
+                        .namespace_runtime
                         .iter()
                         .find_map(|(name, runtime)| {
                             (runtime.imports_env == Some(owner)).then(|| name.clone())
@@ -983,9 +1010,9 @@ fn build_attached_package_environment(
     base: ValueId,
 ) -> Option<ValueId> {
     let (namespace, exports_env) = {
-        let runtime = heap.namespace_runtime.get(package)?;
+        let runtime = heap.packages.namespace_runtime.get(package)?;
         (
-            heap.package_registry.get(package).copied()?,
+            heap.packages.package_registry.get(package).copied()?,
             runtime.exports_env?,
         )
     };
@@ -1005,7 +1032,7 @@ fn build_attached_package_environment(
             let _ = env::define(heap, attached, alias_sym, binding.value);
         }
     }
-    if let Some(runtime) = heap.namespace_runtime.get_mut(package) {
+    if let Some(runtime) = heap.packages.namespace_runtime.get_mut(package) {
         runtime.attached_env = Some(attached);
     }
     Some(attached)
@@ -1017,12 +1044,12 @@ fn build_attached_package_environment(
 /// locked. Exports indirection frames, S3 method tables, namespace metadata,
 /// and lazydata frames deliberately remain unlocked.
 pub fn seal_namespace_environments(heap: &mut Heap, base: ValueId) {
-    let mut targets: Vec<ValueId> = heap.package_registry.values().copied().collect();
+    let mut targets: Vec<ValueId> = heap.packages.package_registry.values().copied().collect();
     targets.push(base);
-    if let Some(base_namespace) = heap.base_namespace_id {
+    if let Some(base_namespace) = heap.packages.base_namespace_id {
         targets.push(base_namespace);
     }
-    for runtime in heap.namespace_runtime.values() {
+    for runtime in heap.packages.namespace_runtime.values() {
         targets.extend(runtime.imports_env);
         targets.extend(runtime.attached_env);
     }
@@ -1046,10 +1073,13 @@ pub fn refresh_attached_package_environments(
     _base: ValueId,
 ) {
     for asset in PACKAGE_ASSETS {
-        let Some((namespace, exports_env, attached)) =
-            heap.namespace_runtime.get(asset.name).and_then(|runtime| {
+        let Some((namespace, exports_env, attached)) = heap
+            .packages
+            .namespace_runtime
+            .get(asset.name)
+            .and_then(|runtime| {
                 Some((
-                    heap.package_registry.get(asset.name).copied()?,
+                    heap.packages.package_registry.get(asset.name).copied()?,
                     runtime.exports_env?,
                     runtime.attached_env?,
                 ))
@@ -1109,7 +1139,7 @@ pub fn link_primitive_namespace_bindings(
         .iter()
         .chain(crate::primitive_rehoming::NATIVE_INTERNAL_OWNERS.iter())
     {
-        let Some(namespace) = heap.package_registry.get(*package).copied() else {
+        let Some(namespace) = heap.packages.package_registry.get(*package).copied() else {
             continue;
         };
         for name in *names {
@@ -1172,7 +1202,7 @@ pub fn remove_rehomed_primitive_base_bindings(
             // ownership surface in GNU. Rehomed package primitives belong
             // to neither, even though the boot-time primitive table seeds
             // both frames before ownership is applied.
-            if let Some(base_namespace) = heap.base_namespace_id {
+            if let Some(base_namespace) = heap.packages.base_namespace_id {
                 let _ = env::remove(heap, base_namespace, sym);
             }
         }
@@ -1204,7 +1234,7 @@ pub fn initialize_baked_package_namespaces(
         else {
             continue;
         };
-        heap.namespace_runtime.insert(
+        heap.packages.namespace_runtime.insert(
             asset.name.to_string(),
             r_core::heap::NamespaceRuntime {
                 namespace_env: Some(namespace),
@@ -1222,18 +1252,21 @@ pub fn initialize_baked_package_namespaces(
     let reference_keys: Vec<(String, Vec<String>)> = PACKAGE_ASSETS
         .iter()
         .filter_map(|asset| {
-            heap.namespace_runtime.get(asset.name).map(|runtime| {
-                (
-                    asset.name.to_string(),
-                    runtime.references.keys().cloned().collect(),
-                )
-            })
+            heap.packages
+                .namespace_runtime
+                .get(asset.name)
+                .map(|runtime| {
+                    (
+                        asset.name.to_string(),
+                        runtime.references.keys().cloned().collect(),
+                    )
+                })
         })
         .collect();
     for (package, keys) in reference_keys {
         for key in keys {
             let placeholder = env::new_environment(heap, ValueId::EMPTY_ENV);
-            if let Some(runtime) = heap.namespace_runtime.get_mut(&package) {
+            if let Some(runtime) = heap.packages.namespace_runtime.get_mut(&package) {
                 runtime.reference_envs.insert(key, placeholder);
             }
         }
@@ -1243,10 +1276,11 @@ pub fn initialize_baked_package_namespaces(
     // table are persistent environments and bind eagerly; every ordinary
     // variable receives the hidden fetch promise.
     for asset in PACKAGE_ASSETS {
-        let Some(namespace) = heap.package_registry.get(asset.name).copied() else {
+        let Some(namespace) = heap.packages.package_registry.get(asset.name).copied() else {
             continue;
         };
         let variable_names: Vec<String> = heap
+            .packages
             .namespace_runtime
             .get(asset.name)
             .map(|runtime| runtime.variables.keys().cloned().collect())
@@ -1278,7 +1312,7 @@ pub fn initialize_baked_package_namespaces(
                 .map(|binding| binding.value)
                 .filter(|value| matches!(heap.object(*value), Some(RObject::Environment { .. })))
                 .unwrap_or_else(|| env::new_environment(heap, base));
-            if let Some(runtime) = heap.namespace_runtime.get_mut(asset.name) {
+            if let Some(runtime) = heap.packages.namespace_runtime.get_mut(asset.name) {
                 runtime.exports_env = Some(exports);
                 runtime.lazydata_env = Some(lazydata);
             }
@@ -1291,7 +1325,7 @@ pub fn initialize_baked_package_namespaces(
         {
             let sym = interner.intern_symbol(".__S3MethodsTable__.");
             let _ = env::define(heap, namespace, sym, table);
-            if let Some(runtime) = heap.namespace_runtime.get_mut(asset.name) {
+            if let Some(runtime) = heap.packages.namespace_runtime.get_mut(asset.name) {
                 runtime.s3methods_env = Some(table);
             }
         }
@@ -1324,8 +1358,8 @@ pub(crate) fn load_grid_namespace(
     interner: &mut SymbolInterner,
 ) -> r_core::eval::EvalResult {
     use r_core::eval::{EvalError, eval};
-    let base = heap.base_namespace_id.unwrap_or(ValueId::BASE_ENV);
-    let roots = heap.eval_roots.frame();
+    let base = heap.packages.base_namespace_id.unwrap_or(ValueId::BASE_ENV);
+    let roots = heap.eval.eval_roots.frame();
     let ns = roots.protect(env::new_environment(heap, base));
     name_environment(heap, interner, ns, "grid");
     for source in [
@@ -1379,7 +1413,11 @@ pub(crate) fn load_grid_namespace(
         env::lock_environment(heap, frame)
             .map_err(|err| EvalError::Condition(format!("loading grid namespace: {err:?}")))?;
     }
-    let runtime = heap.namespace_runtime.entry("grid".to_owned()).or_default();
+    let runtime = heap
+        .packages
+        .namespace_runtime
+        .entry("grid".to_owned())
+        .or_default();
     runtime.namespace_env = Some(ns);
     runtime.exports_env = Some(exports);
     heap.register_loaded_namespace("grid", ns);
@@ -1461,7 +1499,7 @@ mod tests {
         let mut heap = Heap::new();
         let mut interner = SymbolInterner::new();
         let _global = crate::session::bootstrap_env(&mut heap, &mut interner);
-        let ns = heap.package_registry["stats"];
+        let ns = heap.packages.package_registry["stats"];
         let acf = interner.intern_symbol("acf");
         let binding = env::lookup_in_frame(&heap, ns, acf).expect("acf binding");
         assert!(matches!(
@@ -1472,7 +1510,11 @@ mod tests {
         let metadata = env::lookup_in_frame(&heap, ns, metadata_sym)
             .expect("metadata binding")
             .value;
-        let runtime = heap.namespace_runtime.get("stats").expect("stats runtime");
+        let runtime = heap
+            .packages
+            .namespace_runtime
+            .get("stats")
+            .expect("stats runtime");
         assert!(runtime.reference_envs.values().any(|env| *env == metadata));
         assert_ne!(runtime.attached_env, Some(ns));
         assert_eq!(runtime.variables.len(), 1002);
@@ -1481,9 +1523,9 @@ mod tests {
         // GNU's import lattice exactly: the base namespace is distinct
         // from package:base, imports descend into it, and re-exported base
         // objects such as graphics' plot are visible through inheritance.
-        let global = heap.global_env_id.expect("global");
-        let base = heap.base_env_id.expect("baseenv");
-        let base_ns = heap.package_registry["base"];
+        let global = heap.packages.global_env_id.expect("global");
+        let base = heap.packages.base_env_id.expect("baseenv");
+        let base_ns = heap.packages.package_registry["base"];
         assert_ne!(base_ns, base);
         assert_eq!(env::enclosure_of(&heap, base_ns), Some(global));
         assert_eq!(env::enclosure_of(&heap, base), Some(ValueId::EMPTY_ENV));
@@ -1508,10 +1550,10 @@ mod tests {
                 "missing stats import {required}"
             );
         }
-        let graphics = heap.package_registry["graphics"];
+        let graphics = heap.packages.package_registry["graphics"];
         let graphics_imports = env::enclosure_of(&heap, graphics).expect("graphics imports parent");
         assert_eq!(env::frame_symbols(&heap, graphics_imports).len(), 137);
-        let stats4 = heap.namespace_runtime["stats4"]
+        let stats4 = heap.packages.namespace_runtime["stats4"]
             .namespace_env
             .expect("dormant stats4 namespace");
         let stats4_imports = env::enclosure_of(&heap, stats4).expect("stats4 imports parent");
@@ -1527,11 +1569,11 @@ mod tests {
         assert!(env::binding_is_locked(&heap, ns, median));
         let plot = interner.intern_symbol("plot");
         assert!(env::binding_is_locked(&heap, stats_imports, plot));
-        let exports = heap.namespace_runtime["stats"]
+        let exports = heap.packages.namespace_runtime["stats"]
             .exports_env
             .expect("stats exports");
         assert!(!env::is_locked(&heap, exports));
-        let s3 = heap.namespace_runtime["stats"]
+        let s3 = heap.packages.namespace_runtime["stats"]
             .s3methods_env
             .expect("stats s3 table");
         assert!(!env::is_locked(&heap, s3));
@@ -1542,8 +1584,9 @@ mod tests {
         let mut heap = Heap::new();
         let mut interner = SymbolInterner::new();
         let _global = crate::session::bootstrap_env(&mut heap, &mut interner);
-        let ns = heap.package_registry["methods"];
+        let ns = heap.packages.package_registry["methods"];
         let runtime = heap
+            .packages
             .namespace_runtime
             .get("methods")
             .expect("methods runtime");

@@ -172,8 +172,11 @@ pub const EVAL_STACK_THREAD_MARGIN: usize = 8 * 1024;
 /// debug budget before this measurement existed. Where the platform
 /// cannot answer, the configured ceiling stands alone.
 pub(crate) fn effective_stack_budget(heap: &Heap) -> usize {
-    let configured = heap.eval_stack_budget.unwrap_or(DEFAULT_EVAL_STACK_BUDGET);
-    match heap.eval_stack_thread_remaining {
+    let configured = heap
+        .limits
+        .eval_stack_budget
+        .unwrap_or(DEFAULT_EVAL_STACK_BUDGET);
+    match heap.limits.eval_stack_thread_remaining {
         0 => configured,
         remaining => configured.min(remaining.saturating_sub(EVAL_STACK_THREAD_MARGIN)),
     }
@@ -185,7 +188,8 @@ pub(crate) fn effective_stack_budget(heap: &Heap) -> usize {
 /// same origin the usage measurement reads. Zero means unmeasured: the
 /// platform abstains or no outermost checkpoint has run yet.
 pub(crate) fn measure_thread_stack_into(heap: &mut Heap) {
-    heap.eval_stack_thread_remaining = thread_stack_remaining(stack_watermark()).unwrap_or(0);
+    heap.limits.eval_stack_thread_remaining =
+        thread_stack_remaining(stack_watermark()).unwrap_or(0);
 }
 
 /// The measured-stack guard exactly as GNU's CStackThreshold check: the
@@ -195,21 +199,21 @@ pub(crate) fn measure_thread_stack_into(heap: &mut Heap) {
 /// ceiling precisely as GNU's own smaller-ulimit runs do.
 fn eval_stack_guard(heap: &mut Heap) -> Result<(), RSignal> {
     let watermark = stack_watermark();
-    if heap.eval_depth == 0 {
-        heap.eval_stack_base = watermark;
+    if heap.limits.eval_depth == 0 {
+        heap.limits.eval_stack_base = watermark;
         // Per-statement high water: the mark measures the evaluation now
         // starting, so capacity instrumentation reads one statement's
         // peak rather than the session's historical maximum.
-        heap.eval_stack_high_water = 0;
+        heap.limits.eval_stack_high_water = 0;
         // The thread's real remainder prices the ceiling this evaluation
         // may consume — measured here, at the same origin the usage
         // measurement reads, so a 2 MiB embedder thread bounds what a
         // 32 MiB test thread would survive either way.
         measure_thread_stack_into(heap);
     }
-    let usage = heap.eval_stack_base.abs_diff(watermark);
-    if usage > heap.eval_stack_high_water {
-        heap.eval_stack_high_water = usage;
+    let usage = heap.limits.eval_stack_base.abs_diff(watermark);
+    if usage > heap.limits.eval_stack_high_water {
+        heap.limits.eval_stack_high_water = usage;
     }
     if usage + EVAL_STACK_RESERVE > effective_stack_budget(heap) {
         return Err(RSignal::from(EvalError::Condition(
@@ -238,12 +242,12 @@ pub fn eval(
     // GNU's nested-too-deeply ceiling — options(expressions=) in shape,
     // the host's resource limit in authority. Zero configures the GNU
     // default of 500 exactly as the facade's resource contract pins.
-    let ceiling = if heap.max_eval_depth == 0 {
+    let ceiling = if heap.limits.max_eval_depth == 0 {
         500
     } else {
-        heap.max_eval_depth
+        heap.limits.max_eval_depth
     };
-    if heap.eval_depth >= ceiling {
+    if heap.limits.eval_depth >= ceiling {
         return Err(RSignal::from(EvalError::Condition(
             "evaluation nested too deeply: infinite recursion / options(expressions=)?".to_string(),
         )));
@@ -256,7 +260,7 @@ pub fn eval(
     eval_stack_guard(heap)?;
     // The deadline shares the cancellation poll site — one cheap check
     // pair per node against the tree walk's cost.
-    if let Some(deadline) = heap.eval_deadline
+    if let Some(deadline) = heap.limits.eval_deadline
         && web_time::Instant::now() >= deadline
     {
         return Err(RSignal::from(EvalError::Condition(
@@ -266,30 +270,30 @@ pub fn eval(
     // The memory cap rides the same poll — payload bytes are the heap's
     // pressure measure exactly as the facade's arena accounting measures
     // the old world's occupancy.
-    if let Some(cap) = heap.memory_cap_bytes
+    if let Some(cap) = heap.limits.memory_cap_bytes
         && heap.payload_bytes() > cap
     {
         return Err(RSignal::from(EvalError::Condition(
             "memory limit exceeded".to_string(),
         )));
     }
-    if let Some(cap) = heap.node_cap
+    if let Some(cap) = heap.limits.node_cap
         && heap.live_count() > cap
     {
         return Err(RSignal::from(EvalError::Condition(
             "arena node limit exceeded".to_string(),
         )));
     }
-    heap.eval_depth += 1;
+    heap.limits.eval_depth += 1;
     // Every active evaluation pair is a root exactly as GNU's RCNTXT
     // expression/environment pair is. The frame owns a clone of the heap's
     // root stack, so safe Rust can keep it open across the mutable heap
     // reborrow below; it closes on normal, error, and panic unwinding.
-    let eval_frame = heap.eval_roots.frame();
+    let eval_frame = heap.eval.eval_roots.frame();
     eval_frame.protect(expr);
     eval_frame.protect(env_id);
     let result = eval_node(heap, interner, expr, env_id);
-    heap.eval_depth -= 1;
+    heap.limits.eval_depth -= 1;
     result
 }
 
@@ -303,7 +307,7 @@ fn eval_node(
     // entry — a relaxed atomic load, nanoseconds against the tree walk —
     // so SIGINT unwinds long evaluation exactly as the legacy world's
     // does. The error text matches the facade's cancellation contract.
-    if let Some(cell) = &heap.cancellation
+    if let Some(cell) = &heap.limits.cancellation
         && cell.load(std::sync::atomic::Ordering::Relaxed)
     {
         return Err(RSignal::from(EvalError::Condition(
@@ -338,7 +342,7 @@ fn eval_node(
         | RObject::Altrep(_)
         | RObject::S4Object => {
             // Self-evaluating atoms are always visible — GNU's rule.
-            heap.visible = true;
+            heap.eval.visible = true;
             Ok(expr)
         }
         RObject::Symbol { name, .. } => {
@@ -371,14 +375,15 @@ fn eval_symbol(
     env_id: ValueId,
 ) -> EvalResult {
     let label = interner.symbol_name(sym).to_string();
-    heap.visible = true;
+    heap.eval.visible = true;
     match env::lookup(heap, env_id, sym) {
         Some((found_env, binding)) => {
             // GNU's missing formal exactly — a defaultless unsupplied
             // formal errors when forced exactly as do_usemethod's
             // argument lattice arranges; dots forwarding never reads
             // this path since the forwarded value is a fresh promise.
-            if binding.value == ValueId::MISSING && heap.missing_formals.contains(&(found_env, sym))
+            if binding.value == ValueId::MISSING
+                && heap.eval.missing_formals.contains(&(found_env, sym))
             {
                 return Err(RSignal::from(EvalError::MissingArgument(label.clone())));
             }
@@ -486,7 +491,7 @@ pub fn force_if_promise(
     // promise explicitly so a loop safepoint inside the forcing expression
     // can never sweep the cell whose value slot this frame updates after
     // the nested evaluation returns.
-    let promise_root = heap.eval_roots.frame();
+    let promise_root = heap.eval.eval_roots.frame();
     promise_root.protect(value);
     let forced = eval(heap, interner, expr, env_id)?;
     if let Some(RObject::Promise { value: slot, .. }) = heap.object_mut(value) {
@@ -575,16 +580,16 @@ fn protect_eval_result_payload(frame: &crate::roots::RootFrame, outcome: &EvalRe
 /// follow-up work — it requires primitive-by-primitive rooting discipline,
 /// not more evaluator machinery.
 pub(crate) fn maybe_collect_at_iteration_boundary(heap: &mut Heap, outcome: &EvalResult) {
-    if heap.opaque_primitive_active() || !(heap.gc_pressure() || heap.gc_requested) {
+    if heap.opaque_primitive_active() || !(heap.gc_pressure() || heap.arena.gc_requested) {
         return;
     }
     // Signals crossing the iteration are evaluator-owned Rust values until
     // the match below re-enters the control frame. Root their payloads for
     // the duration of the mark phase; ordinary discarded body results ride
     // the same frame, costing at most one iteration of retention.
-    let signal_roots = heap.eval_roots.frame();
+    let signal_roots = heap.eval.eval_roots.frame();
     protect_eval_result_payload(&signal_roots, outcome);
-    heap.gc_requested = false;
+    heap.arena.gc_requested = false;
     let empty_stack = crate::roots::RootStack::new();
     let empty_table = crate::roots::RootTable::new();
     let extra = [];
@@ -598,7 +603,9 @@ pub(crate) fn maybe_collect_at_iteration_boundary(heap: &mut Heap, outcome: &Eva
     // safepoint, and the statement boundary drains exactly as GNU's
     // opportune finalizer points arrange.
     let outcome = crate::gc::collect(heap, &roots);
-    heap.pending_finalizers.extend(outcome.pending_finalizers);
+    heap.arena
+        .pending_finalizers
+        .extend(outcome.pending_finalizers);
     heap.note_mid_eval_collection();
 }
 
@@ -704,7 +711,7 @@ fn if_form(
     } else if parts.len() == 3 {
         eval(heap, interner, parts[2], caller_env)
     } else {
-        heap.visible = false;
+        heap.eval.visible = false;
         Ok(ValueId::NIL)
     }
 }
@@ -722,7 +729,7 @@ fn loop_truthy(heap: &Heap, value: ValueId) -> Result<bool, RSignal> {
 }
 
 fn invisible_nil(heap: &mut Heap) -> ValueId {
-    heap.visible = false;
+    heap.eval.visible = false;
     ValueId::NIL
 }
 
@@ -804,7 +811,7 @@ fn for_form(
     let seq = eval(heap, interner, parts[1], caller_env)?;
     let seq = force_if_promise(heap, interner, seq)?;
     let elements = sequence_elements(heap, seq)?;
-    let element_roots = heap.eval_roots.frame();
+    let element_roots = heap.eval.eval_roots.frame();
     for element in &elements {
         element_roots.protect(*element);
     }
@@ -1101,17 +1108,17 @@ fn call(
                     // GNU's Rf_printcall discipline — mathlib warning attribution
                     // deparses the user's own invocation, alias head included.
                     // Replace/restore keeps nested primitive dispatches exact.
-                    let saved_call = heap.primitive_call;
-                    heap.primitive_call = call_expr;
+                    let saved_call = heap.eval.primitive_call;
+                    heap.eval.primitive_call = call_expr;
                     let opaque = heap.enter_opaque_primitive();
-                    let dispatched = match heap.primitive_dispatcher {
+                    let dispatched = match heap.eval.primitive_dispatcher {
                         Some(dispatch) => dispatch(heap, interner, id, args, caller_env),
                         None => Err(RSignal::Error(EvalError::TypeError(
                             "primitive dispatcher not installed",
                         ))),
                     };
                     drop(opaque);
-                    heap.primitive_call = saved_call;
+                    heap.eval.primitive_call = saved_call;
                     dispatched
                 }
             }
@@ -1157,11 +1164,11 @@ fn call(
     // answers the function's call rather than stop's own.
     let closure_callee = matches!(heap.object(callee), Some(RObject::Closure { .. }));
     if let Err(RSignal::Error(_)) = &result
-        && heap.error_call == ValueId::NIL
+        && heap.conditions.error_call == ValueId::NIL
         && closure_callee
         && !internal_frame
     {
-        heap.error_call = call_expr;
+        heap.conditions.error_call = call_expr;
     }
     result
 }
@@ -1310,7 +1317,7 @@ fn apply_closure(
     // are evaluator temporaries in Rust locals. Root the activation inputs
     // for the whole application; the frame's bindings and the context entry
     // supply the finer-grained object graph from there.
-    let application_roots = heap.eval_roots.frame();
+    let application_roots = heap.eval.eval_roots.frame();
     application_roots.protect(frame);
     application_roots.protect(formals);
     application_roots.protect(body);
@@ -1330,7 +1337,7 @@ fn apply_closure(
 
     // The context entry GNU's sys.* family reads — pushed for the body
     // evaluation exactly as GNU's context stack, popped on every exit.
-    heap.contexts.push(ContextFrame {
+    heap.eval.contexts.push(ContextFrame {
         frame,
         call: call_expr,
         closure: closure_id,
@@ -1345,7 +1352,7 @@ fn apply_closure(
     // The closure boundary absorbs a `return` signal — exactly one frame
     // of unwinding — while break/next/errors propagate outward.
     let result = eval(heap, interner, body, frame);
-    heap.contexts.pop();
+    heap.eval.contexts.pop();
     finish_closure_activation(heap, interner, frame, result)
 }
 
@@ -1361,7 +1368,7 @@ fn finish_closure_activation(
     // on.exit handlers fire on every exit path exactly as GNU — normal
     // completion, return, and error unwinding alike — in registration
     // order within the closure's own frame.
-    if let Some(handlers) = heap.exit_handlers.remove(&frame) {
+    if let Some(handlers) = heap.eval.exit_handlers.remove(&frame) {
         // Removal from the registry is what allows the frame to finish;
         // until each handler has run, however, the not-yet-evaluated tail
         // exists only in this Rust Vec — and the body's own result sits in
@@ -1370,7 +1377,7 @@ fn finish_closure_activation(
         // whole tail and the result payload stay rooted across every
         // collection the handler chain can trigger, exactly as GNU's
         // R_run_onexits re-protects the remainder and the context value.
-        let handler_roots = heap.eval_roots.frame();
+        let handler_roots = heap.eval.eval_roots.frame();
         for handler in &handlers {
             handler_roots.protect(*handler);
         }
@@ -1385,7 +1392,7 @@ fn finish_closure_activation(
         // even an in-flight error — and then the result carries the
         // visibility the jump itself carried, saved at the moment the
         // return fired and preserved across the remaining handlers.
-        let body_visible = heap.visible;
+        let body_visible = heap.eval.visible;
         let mut outcome = result;
         // Visibility captured at the in-flight handler return — Some only
         // while the winning outcome is a handler-raised return, reset the
@@ -1402,14 +1409,14 @@ fn finish_closure_activation(
                 // payload joins the rooted set before the next handler can
                 // trigger a collection.
                 handler_return_visible = match &signal {
-                    RSignal::Return(_) => Some(heap.visible),
+                    RSignal::Return(_) => Some(heap.eval.visible),
                     _ => None,
                 };
                 outcome = Err(signal);
                 protect_eval_result_payload(&handler_roots, &outcome);
             }
         }
-        heap.visible = handler_return_visible.unwrap_or(body_visible);
+        heap.eval.visible = handler_return_visible.unwrap_or(body_visible);
         return match outcome {
             Err(RSignal::Return(value)) => Ok(value),
             other => other,
@@ -1630,7 +1637,7 @@ fn bind_closure_arguments(
             // A supplied-but-missing argument leaves the formal missing
             // exactly as GNU — the formal's own default binds through the
             // missing path, missing() answering TRUE.
-            heap.missing_formals.insert((frame, sym));
+            heap.eval.missing_formals.insert((frame, sym));
             let default = formal_list[fpos].1;
             let binding = if default == ValueId::MISSING {
                 ValueId::MISSING
@@ -1647,7 +1654,7 @@ fn bind_closure_arguments(
             // The missingness provenance records here exactly as GNU — an
             // unsupplied formal answers TRUE to missing() regardless of its
             // default promise.
-            heap.missing_formals.insert((frame, sym));
+            heap.eval.missing_formals.insert((frame, sym));
             let binding = if expr == ValueId::MISSING {
                 ValueId::MISSING
             } else {
@@ -1836,12 +1843,12 @@ mod tests {
         let provider: Rc<dyn AltrepProvider> =
             Rc::new(CompactSeq::int_range(1, 3).expect("valid test sequence"));
         let id = heap.alloc(RObject::Altrep(provider));
-        heap.visible = false;
+        heap.eval.visible = false;
 
         assert_eq!(eval(&mut heap, &mut interner, id, ValueId::NIL), Ok(id));
 
         assert!(
-            heap.visible,
+            heap.eval.visible,
             "self-evaluating atoms are visible exactly as dense vectors"
         );
         assert!(

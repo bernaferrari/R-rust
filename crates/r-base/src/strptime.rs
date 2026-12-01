@@ -608,7 +608,7 @@ fn reconcile(raw: &Raw, today: i64) -> Broken {
 /// arranges. Unknown zones read zero — the UTC fallback GNU documents
 /// for unresolvable names.
 pub fn session_zone(heap: &Heap) -> String {
-    match heap.env_vars.get("TZ") {
+    match heap.io.env_vars.get("TZ") {
         Some(Some(zone)) => zone.clone(),
         Some(None) => String::new(),
         None => std::env::var("TZ").unwrap_or_default(),

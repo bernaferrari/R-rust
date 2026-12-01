@@ -517,7 +517,7 @@ pub fn assign_primitive(
         None => return Err(EvalError::Condition("invalid first argument".to_string()).into()),
     };
     if name_count > 1 {
-        heap.pending_warnings.push((
+        heap.conditions.pending_warnings.push((
             "only the first element is used as variable name".to_string(),
             None,
         ));
@@ -547,7 +547,7 @@ pub fn assign_primitive(
     let target = if inherits {
         match r_core::env::lookup(heap, env, sym) {
             Some((frame, _)) => frame,
-            None => heap.global_env_id.unwrap_or(env),
+            None => heap.packages.global_env_id.unwrap_or(env),
         }
     } else {
         env
@@ -572,7 +572,7 @@ pub fn assign_primitive(
         }
     })?;
     // GNU: assign returns the value invisibly.
-    heap.visible = false;
+    heap.eval.visible = false;
     Ok(operands[1])
 }
 
@@ -823,14 +823,19 @@ pub fn parent_env_set(
     // imports refuse; user environments never do, however they are named
     // or populated.
     if r_core::env::is_locked(heap, target) {
-        if heap.package_registry.values().any(|env| *env == target) {
+        if heap
+            .packages
+            .package_registry
+            .values()
+            .any(|env| *env == target)
+        {
             return Err(EvalError::Condition(
                 "can not set the parent environment of a namespace".to_string(),
             )
             .into());
         }
-        let enclosing_base = heap.base_env_id.is_some()
-            && r_core::env::enclosure_of(heap, target) == heap.base_env_id;
+        let enclosing_base = heap.packages.base_env_id.is_some()
+            && r_core::env::enclosure_of(heap, target) == heap.packages.base_env_id;
         if enclosing_base && environment_name_of(heap, interner, target).starts_with("imports:") {
             return Err(EvalError::Condition(
                 "can not set the parent environment of package imports".to_string(),
@@ -1067,7 +1072,7 @@ pub(super) fn as_environment_builtin(
         let target = r_core::env::new_environment(heap, ValueId::EMPTY_ENV);
         return bind_list_to_env(heap, interner, operands[0], target);
     }
-    let chain_root = heap.global_env_id.unwrap_or(caller_env);
+    let chain_root = heap.packages.global_env_id.unwrap_or(caller_env);
     let chain = enclosure_chain(heap, chain_root);
     if let Some(idx) = match heap.object(operands[0]) {
         Some(RObject::Real(v)) => v.first().copied(),
@@ -1080,10 +1085,10 @@ pub(super) fn as_environment_builtin(
         // context record carries — positive positions index the
         // search path outward from the global environment.
         if idx == -1.0 {
-            if let Some(ctx) = heap.contexts.last() {
+            if let Some(ctx) = heap.eval.contexts.last() {
                 return Ok(ctx.callenv);
             }
-            if let Some(genv) = heap.global_env_id {
+            if let Some(genv) = heap.packages.global_env_id {
                 return Ok(genv);
             }
             return Ok(chain.first().copied().unwrap_or(caller_env));
@@ -1183,7 +1188,7 @@ pub(super) fn attach_builtin(
     if let Some(RObject::Environment { enclos, .. }) = heap.object_mut(genv) {
         *enclos = env;
     }
-    heap.visible = false;
+    heap.eval.visible = false;
     Ok(env)
 }
 
@@ -1222,7 +1227,7 @@ pub(super) fn detach_builtin(
             if let Some(RObject::Environment { enclos, .. }) = heap.object_mut(pred) {
                 *enclos = next_enclos;
             }
-            heap.visible = false;
+            heap.eval.visible = false;
             return Ok(cursor);
         }
         pred = cursor;
@@ -1231,7 +1236,7 @@ pub(super) fn detach_builtin(
             _ => break,
         };
     }
-    heap.visible = false;
+    heap.eval.visible = false;
     Ok(ValueId::NIL)
 }
 
@@ -1281,7 +1286,7 @@ pub(super) fn lock_binding_builtin(
         r_core::env::unlock_binding(heap, operands[1], sym)
     };
     result.map_err(|_| RSignal::Error(EvalError::TypeError("binding operation failed")))?;
-    heap.visible = false;
+    heap.eval.visible = false;
     Ok(ValueId::NIL)
 }
 
@@ -1327,7 +1332,7 @@ pub(super) fn lock_environment_builtin(
     if lock_bindings {
         let _ = r_core::env::lock_all_bindings(heap, positional[0]);
     }
-    heap.visible = false;
+    heap.eval.visible = false;
     Ok(ValueId::NIL)
 }
 
@@ -1362,7 +1367,7 @@ pub(super) fn make_active_binding_builtin(
         .map_err(|_| RSignal::Error(EvalError::TypeError("not an environment")))?;
     r_core::env::mutate_binding_public(heap, operands[2], sym, |b| b.active = true)
         .map_err(|_| RSignal::Error(EvalError::TypeError("active binding install")))?;
-    heap.visible = false;
+    heap.eval.visible = false;
     Ok(ValueId::NIL)
 }
 

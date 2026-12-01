@@ -14,7 +14,7 @@ mod eval_integration_tests {
 
     fn fixture() -> (Heap, SymbolInterner) {
         let mut heap = Heap::new();
-        heap.primitive_dispatcher = Some(crate::value::primitives::call_primitive);
+        heap.eval.primitive_dispatcher = Some(crate::value::primitives::call_primitive);
         (heap, SymbolInterner::new())
     }
 

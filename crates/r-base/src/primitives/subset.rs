@@ -137,7 +137,7 @@ pub fn extract_s3_dispatch(
                 // nested NextMethod walk.
                 let generic = prefix.strip_suffix('.').unwrap_or(prefix).to_string();
                 let remaining = classes[index + 1..].to_vec();
-                heap.s3_dispatch.push((generic, source, remaining));
+                heap.eval.s3_dispatch.push((generic, source, remaining));
                 // The original argument chain rides the method call
                 // exactly as GNU arranges — the object pre-forced, the
                 // subscripts lazy with their tags untouched.
@@ -147,7 +147,7 @@ pub fn extract_s3_dispatch(
                     tag: ValueId::NIL,
                 });
                 let result = eval(heap, interner, call, caller_env);
-                heap.s3_dispatch.pop();
+                heap.eval.s3_dispatch.pop();
                 return Ok(Some(force_if_promise(heap, interner, result?)?));
             }
         }

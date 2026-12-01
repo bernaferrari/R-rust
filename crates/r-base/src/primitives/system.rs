@@ -53,7 +53,7 @@ pub fn tempfile_primitive(
     // so a host-tempdir path would be a write target R can never use.
     // Uniqueness rides the same counter; existence checks consult the
     // virtual store rather than the host.
-    if heap.browser_files_enabled {
+    if heap.io.browser_files_enabled {
         let mut out: Vec<r_core::intern::InternedStr> = Vec::new();
         while out.len() < count {
             let n = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -62,7 +62,7 @@ pub fn tempfile_primitive(
                 .map(|d| d.subsec_nanos())
                 .unwrap_or(0);
             let key = format!("Rtmpfile{}x{:x}{}{}", std::process::id(), nanos, n, fileext);
-            if !heap.browser_files.contains_key(&key) {
+            if !heap.io.browser_files.contains_key(&key) {
                 out.push(interner.intern_string(&key));
             }
         }
@@ -121,7 +121,7 @@ pub fn system_time_primitive(
     .collect();
     let names_obj = heap.alloc(RObject::String(names_vec));
     let result = copy_with_attrib(heap, interner, vals, "names", names_obj)?;
-    heap.visible = true;
+    heap.eval.visible = true;
     Ok(result)
 }
 
@@ -250,7 +250,7 @@ pub(super) fn sys_setenv_builtin(
             && !n.is_empty()
             && !n.contains('=')
         {
-            heap.env_vars.insert(n, Some(val));
+            heap.io.env_vars.insert(n, Some(val));
             ok = 1;
         }
         results.push(ok);
@@ -300,7 +300,7 @@ pub(super) fn sys_getenv_builtin(
             // Session overrides first, the genuine process
             // environment as the fallback. Variables absent
             // everywhere resolve to unset exactly as GNU.
-            let resolved: Option<String> = match heap.env_vars.get(n) {
+            let resolved: Option<String> = match heap.io.env_vars.get(n) {
                 Some(Some(v)) => Some(v.clone()),
                 Some(None) => None,
                 None => std::env::var(n).ok(),
@@ -338,12 +338,12 @@ pub(super) fn unlink_builtin(
         // path arranges — virtual entries drop, enabled mode
         // never escapes to the host. Host directories keep their
         // recursive removal where the host is reachable at all.
-        let virtual_hit = heap.browser_files.contains_key(&path);
+        let virtual_hit = heap.io.browser_files.contains_key(&path);
         let _ = r_core::vfile::remove_file(heap, &path);
         if !virtual_hit
-            && !heap.browser_files_enabled
+            && !heap.io.browser_files_enabled
             && let Some(host) =
-                r_core::path_policy::resolve_host_path(heap.path_policy.as_ref(), &path)
+                r_core::path_policy::resolve_host_path(heap.io.path_policy.as_ref(), &path)
         {
             let p = std::path::Path::new(&host);
             if p.is_dir() {
@@ -387,13 +387,13 @@ pub(super) fn dir_create_builtin(
     }
     let mut created = true;
     for path in string_vec(heap, interner, path_arg) {
-        if heap.browser_files_enabled {
+        if heap.io.browser_files_enabled {
             // Implied directories need no creation exactly as the
             // flat keyspace arranges — writing a descendant key
             // materializes every ancestor.
             continue;
         }
-        let host_path = r_core::path_policy::resolve_host_path(heap.path_policy.as_ref(), &path);
+        let host_path = r_core::path_policy::resolve_host_path(heap.io.path_policy.as_ref(), &path);
         let result = match &host_path {
             Some(host) => {
                 if recursive {
@@ -414,7 +414,7 @@ pub(super) fn dir_create_builtin(
             #[cfg(unix)]
             {
                 use std::os::unix::fs::PermissionsExt;
-                let mode = 0o777 & !heap.umask_state & 0o7777;
+                let mode = 0o777 & !heap.io.umask_state & 0o7777;
                 if let Some(host) = &host_path {
                     let _ = std::fs::set_permissions(
                         host,
@@ -495,14 +495,14 @@ pub(super) fn list_dirs_builtin(
         // Implied directories enumerate from key structure exactly
         // as the flat store arranges — every ancestor segment of
         // every key beneath the root is a directory that exists.
-        if heap.browser_files_enabled {
+        if heap.io.browser_files_enabled {
             let root_trimmed = root.trim_end_matches('/');
             let root_prefix = if root_trimmed == "." || root_trimmed.is_empty() {
                 String::new()
             } else {
                 format!("{root_trimmed}/")
             };
-            let mut keys: Vec<String> = heap.browser_files.keys().cloned().collect();
+            let mut keys: Vec<String> = heap.io.browser_files.keys().cloned().collect();
             keys.sort();
             let mut implied: Vec<String> = Vec::new();
             for key in &keys {
@@ -539,7 +539,7 @@ pub(super) fn list_dirs_builtin(
             }
             continue;
         }
-        let host_root = r_core::path_policy::resolve_host_path(heap.path_policy.as_ref(), root);
+        let host_root = r_core::path_policy::resolve_host_path(heap.io.path_policy.as_ref(), root);
         let mut stack: Vec<(String, String)> = match host_root {
             Some(host) => vec![(host, String::new())],
             None => Vec::new(),
@@ -635,11 +635,11 @@ pub(super) fn system_builtin(
         if matches!(lines.last(), Some(last) if interner.string_text(*last).is_empty()) {
             lines.pop();
         }
-        heap.visible = true;
+        heap.eval.visible = true;
         return Ok(heap.alloc(RObject::String(lines)));
     }
-    heap.output.push_str(&stdout);
-    heap.visible = false;
+    heap.io.output.push_str(&stdout);
+    heap.eval.visible = false;
     Ok(heap.alloc(RObject::Integer(vec![status])))
 }
 
@@ -663,13 +663,13 @@ pub(super) fn sys_chmod_builtin(
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            let ok = if heap.browser_files_enabled {
+            let ok = if heap.io.browser_files_enabled {
                 // Permission bits have no meaning over a keyspace
                 // — the operation answers exactly the existence
                 // GNU keys it on, nothing more.
                 r_core::vfile::file_exists(heap, path)
             } else {
-                r_core::path_policy::resolve_host_path(heap.path_policy.as_ref(), path)
+                r_core::path_policy::resolve_host_path(heap.io.path_policy.as_ref(), path)
                     .and_then(|host| {
                         std::fs::metadata(&host)
                             .map(|_| {
@@ -710,8 +710,9 @@ pub(super) fn file_info_builtin(
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            let virtual_hit = heap.browser_files.contains_key(path)
+            let virtual_hit = heap.io.browser_files.contains_key(path)
                 || heap
+                    .io
                     .browser_files
                     .keys()
                     .any(|k| k.starts_with(&format!("{}/", path.trim_end_matches('/'))));
@@ -720,10 +721,10 @@ pub(super) fn file_info_builtin(
                 // as its byte semantics arrange — permission bits
                 // have no meaning over a keyspace.
                 "644".to_string()
-            } else if heap.browser_files_enabled {
+            } else if heap.io.browser_files_enabled {
                 "\0NA".to_string()
             } else {
-                r_core::path_policy::resolve_host_path(heap.path_policy.as_ref(), path)
+                r_core::path_policy::resolve_host_path(heap.io.path_policy.as_ref(), path)
                     .and_then(|host| {
                         std::fs::metadata(&host)
                             .map(|m| format!("{:o}", m.permissions().mode() & 0o7777))
@@ -745,16 +746,17 @@ pub(super) fn file_info_builtin(
     let mut sizes = Vec::new();
     let mut dirs = Vec::new();
     for path in &paths {
-        if heap.browser_files_enabled {
+        if heap.io.browser_files_enabled {
             // Metadata derives from the keyspace exactly as the
             // store's shape arranges — size is the byte length,
             // directories are implied by descent.
             let trimmed = path.trim_end_matches('/');
-            if let Some(bytes) = heap.browser_files.get(path) {
+            if let Some(bytes) = heap.io.browser_files.get(path) {
                 sizes.push(bytes.len() as f64);
                 dirs.push(0);
             } else if trimmed == "."
                 || heap
+                    .io
                     .browser_files
                     .keys()
                     .any(|k| k.starts_with(&format!("{trimmed}/")))
@@ -766,7 +768,7 @@ pub(super) fn file_info_builtin(
                 dirs.push(r_core::object::NA_INTEGER);
             }
         } else {
-            let meta = r_core::path_policy::resolve_host_path(heap.path_policy.as_ref(), path)
+            let meta = r_core::path_policy::resolve_host_path(heap.io.path_policy.as_ref(), path)
                 .and_then(|host| std::fs::metadata(&host).ok());
             sizes.push(meta.as_ref().map(|m| m.len() as f64).unwrap_or(f64::NAN));
             dirs.push(
@@ -939,14 +941,14 @@ pub(super) fn sys_umask_builtin(
         copy_with_attrib(heap, interner, value, "class", class).map_err(RSignal::from)
     };
     if raw.is_empty() {
-        return render(heap, interner, heap.umask_state);
+        return render(heap, interner, heap.io.umask_state);
     }
     let operands = eval_args(heap, interner, args, caller_env, 1)?;
     let text = string_operand(heap, interner, operands[0]).unwrap_or_default();
     let parsed = i64::from_str_radix(text.trim(), 8).unwrap_or(0);
-    let old_mask = heap.umask_state;
-    heap.umask_state = parsed;
-    heap.visible = false;
+    let old_mask = heap.io.umask_state;
+    heap.io.umask_state = parsed;
+    heap.eval.visible = false;
     render(heap, interner, old_mask)
 }
 
@@ -996,16 +998,16 @@ pub(super) fn normalize_path_builtin(
             out.push(interner.intern_string("\0NA"));
             continue;
         }
-        if heap.browser_files.contains_key(path) {
+        if heap.io.browser_files.contains_key(path) {
             // The flat virtual store is its own canonical form —
             // no symlink resolution exists inside it.
             out.push(interner.intern_string(path));
             continue;
         }
-        let host_resolution = if heap.browser_files_enabled {
+        let host_resolution = if heap.io.browser_files_enabled {
             None
         } else {
-            r_core::path_policy::resolve_host_path(heap.path_policy.as_ref(), path)
+            r_core::path_policy::resolve_host_path(heap.io.path_policy.as_ref(), path)
                 .and_then(|host| std::fs::canonicalize(&host).ok())
         };
         match host_resolution {
@@ -1071,7 +1073,7 @@ pub(super) fn list_files_builtin(
     let root = lookup("path", 0)
         .and_then(|v| string_operand(heap, interner, v))
         .unwrap_or_else(|| ".".to_string());
-    let root = r_core::path_policy::resolve_host_path(heap.path_policy.as_ref(), &root)
+    let root = r_core::path_policy::resolve_host_path(heap.io.path_policy.as_ref(), &root)
         .unwrap_or_else(|| "\0refused".to_string());
     let pattern = lookup("pattern", 1).and_then(|v| string_operand(heap, interner, v));
     let all_files = lookup("all.files", 2)
@@ -1212,14 +1214,14 @@ pub(super) fn list_files_builtin(
     // the store's shape arranges: directories are implied by key
     // structure rather than existing as entries, direct children
     // are first segments, recursive descent is the full remainder.
-    if heap.browser_files_enabled {
+    if heap.io.browser_files_enabled {
         let root_trimmed = root.trim_end_matches('/');
         let root_prefix = if root_trimmed == "." || root_trimmed.is_empty() {
             String::new()
         } else {
             format!("{root_trimmed}/")
         };
-        let mut keys: Vec<String> = heap.browser_files.keys().cloned().collect();
+        let mut keys: Vec<String> = heap.io.browser_files.keys().cloned().collect();
         keys.sort();
         let mut seen_dirs: Vec<String> = Vec::new();
         for key in &keys {
@@ -1344,9 +1346,9 @@ pub(super) fn file_append_builtin(
         // Append is read-concatenate-write through the virtual
         // layer exactly as the flat store arranges — the bytes
         // either side travel the same contract.
-        let virtual_mode = heap.browser_files_enabled
-            || heap.browser_files.contains_key(source)
-            || heap.browser_files.contains_key(target);
+        let virtual_mode = heap.io.browser_files_enabled
+            || heap.io.browser_files.contains_key(source)
+            || heap.io.browser_files.contains_key(target);
         let success = if virtual_mode {
             match r_core::vfile::read_file(heap, source) {
                 Ok(bytes) => {
@@ -1357,11 +1359,11 @@ pub(super) fn file_append_builtin(
                 Err(_) => false,
             }
         } else {
-            r_core::path_policy::resolve_host_path(heap.path_policy.as_ref(), source)
+            r_core::path_policy::resolve_host_path(heap.io.path_policy.as_ref(), source)
                 .and_then(|host_source| std::fs::read(&host_source).ok())
                 .and_then(|bytes| {
                     use std::io::Write;
-                    r_core::path_policy::resolve_host_path(heap.path_policy.as_ref(), target)
+                    r_core::path_policy::resolve_host_path(heap.io.path_policy.as_ref(), target)
                         .and_then(|host_target| {
                             std::fs::OpenOptions::new()
                                 .append(true)
@@ -1392,10 +1394,10 @@ pub(super) fn file_link_builtin(
     for i in 0..n {
         let f = &from[i % from.len().max(1)];
         let t = &to[i % to.len().max(1)];
-        let host_t = r_core::path_policy::resolve_host_path(heap.path_policy.as_ref(), t);
+        let host_t = r_core::path_policy::resolve_host_path(heap.io.path_policy.as_ref(), t);
         let success = if id == FILE_LINK {
             match (
-                r_core::path_policy::resolve_host_path(heap.path_policy.as_ref(), f),
+                r_core::path_policy::resolve_host_path(heap.io.path_policy.as_ref(), f),
                 host_t,
             ) {
                 (Some(host_f), Some(host_t)) => std::fs::hard_link(&host_f, &host_t).is_ok(),
@@ -1431,7 +1433,7 @@ pub(super) fn sys_readlink_builtin(
     let interned: Vec<_> = paths
         .iter()
         .map(|p| {
-            let host = r_core::path_policy::resolve_host_path(heap.path_policy.as_ref(), p);
+            let host = r_core::path_policy::resolve_host_path(heap.io.path_policy.as_ref(), p);
             match host {
                 None => interner.intern_string("\0NA"),
                 Some(host) if !std::path::Path::new(&host).exists() => {
@@ -1458,7 +1460,7 @@ pub(super) fn file_size_builtin(
     let out: Vec<f64> = paths
         .iter()
         .map(|p| {
-            match r_core::path_policy::resolve_host_path(heap.path_policy.as_ref(), p)
+            match r_core::path_policy::resolve_host_path(heap.io.path_policy.as_ref(), p)
                 .and_then(|host| std::fs::metadata(&host).ok())
             {
                 Some(md) => md.len() as f64,
@@ -1482,7 +1484,7 @@ pub(super) fn file_mtime_builtin(
     let out: Vec<f64> = paths
         .iter()
         .map(|p| {
-            match r_core::path_policy::resolve_host_path(heap.path_policy.as_ref(), p)
+            match r_core::path_policy::resolve_host_path(heap.io.path_policy.as_ref(), p)
                 .and_then(|host| std::fs::metadata(&host).and_then(|md| md.modified()).ok())
             {
                 Some(mtime) => mtime
@@ -1515,7 +1517,7 @@ pub(super) fn file_access_builtin(
     let out: Vec<i32> = paths
         .iter()
         .map(
-            |p| match r_core::path_policy::resolve_host_path(heap.path_policy.as_ref(), p) {
+            |p| match r_core::path_policy::resolve_host_path(heap.io.path_policy.as_ref(), p) {
                 Some(host) if std::path::Path::new(&host).exists() => 0,
                 _ => -1,
             },
@@ -1535,7 +1537,7 @@ pub(super) fn dir_exists_builtin(
     let out: Vec<i32> = paths
         .iter()
         .map(|p| {
-            if heap.browser_files_enabled {
+            if heap.io.browser_files_enabled {
                 // Directories are implied by key structure exactly as
                 // the flat store arranges — a directory exists when
                 // any key descends beneath it, and the root always
@@ -1545,7 +1547,7 @@ pub(super) fn dir_exists_builtin(
                     return 1;
                 }
                 let prefix = format!("{trimmed}/");
-                if heap.browser_files.keys().any(|k| k.starts_with(&prefix)) {
+                if heap.io.browser_files.keys().any(|k| k.starts_with(&prefix)) {
                     1
                 } else {
                     0
@@ -1576,7 +1578,7 @@ pub(super) fn file_create_builtin(
             // Existence and creation both ride the central contract
             // — virtual entries create in the store exactly as the
             // write path arranges, enabled mode never escapes.
-            if heap.browser_files_enabled || heap.browser_files.contains_key(p) {
+            if heap.io.browser_files_enabled || heap.io.browser_files.contains_key(p) {
                 if r_core::vfile::file_exists(heap, p) {
                     return 0;
                 }
@@ -1586,7 +1588,7 @@ pub(super) fn file_create_builtin(
                     0
                 };
             }
-            let host = r_core::path_policy::resolve_host_path(heap.path_policy.as_ref(), p);
+            let host = r_core::path_policy::resolve_host_path(heap.io.path_policy.as_ref(), p);
             if host
                 .as_deref()
                 .map(|h| std::path::Path::new(h).exists())
@@ -1602,7 +1604,7 @@ pub(super) fn file_create_builtin(
                         #[cfg(unix)]
                         {
                             use std::os::unix::fs::PermissionsExt;
-                            let mode = 0o666 & !heap.umask_state & 0o7777;
+                            let mode = 0o666 & !heap.io.umask_state & 0o7777;
                             let _ = std::fs::set_permissions(
                                 p,
                                 std::fs::Permissions::from_mode(mode as u32),
@@ -1664,7 +1666,7 @@ pub(super) fn bindtextdomain_builtin(
     let dir = string_operand(heap, interner, operands[1]);
     match (domain.as_deref(), dir) {
         // Querying one domain returns its registered directory.
-        (Some(d), None) if !d.is_empty() => match heap.text_domains.get(d) {
+        (Some(d), None) if !d.is_empty() => match heap.io.text_domains.get(d) {
             Some(registered) => {
                 let text = registered.clone();
                 Ok(heap.alloc(RObject::String(vec![interner.intern_string(&text)])))
@@ -1673,13 +1675,13 @@ pub(super) fn bindtextdomain_builtin(
         },
         // Registering returns the directory exactly as GNU.
         (Some(d), Some(dir_text)) if !d.is_empty() => {
-            heap.text_domains.insert(d.to_string(), dir_text.clone());
+            heap.io.text_domains.insert(d.to_string(), dir_text.clone());
             Ok(heap.alloc(RObject::String(vec![interner.intern_string(&dir_text)])))
         }
         // A NULL domain queries the state as a whole — truthy when
         // any registration exists, matching GNU's non-null answer.
         (None, None) => {
-            if heap.text_domains.is_empty() {
+            if heap.io.text_domains.is_empty() {
                 Ok(ValueId::NIL)
             } else {
                 Ok(heap.alloc(RObject::Logical(vec![1])))

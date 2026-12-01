@@ -381,7 +381,7 @@ pub fn hist_primitive(
         copy_with_attrib(heap, interner, list, "names", names_obj).map_err(RSignal::from)?;
     let class_obj = heap.alloc(RObject::String(vec![interner.intern_string("histogram")]));
     result = copy_with_attrib(heap, interner, result, "class", class_obj).map_err(RSignal::from)?;
-    heap.visible = !do_plot;
+    heap.eval.visible = !do_plot;
     Ok(result)
 }
 
@@ -659,7 +659,7 @@ pub fn boxplot_primitive(
             .collect();
     let names_obj = heap.alloc(RObject::String(names_vec));
     let with_names = copy_with_attrib(heap, interner, list, "names", names_obj)?;
-    heap.visible = false;
+    heap.eval.visible = false;
     Ok(with_names)
 }
 
@@ -846,7 +846,7 @@ pub fn curve_primitive(
         .collect();
     let names_obj = heap.alloc(RObject::String(names_vec));
     let with_names = copy_with_attrib(heap, interner, list, "names", names_obj)?;
-    heap.visible = false;
+    heap.eval.visible = false;
     Ok(with_names)
 }
 
@@ -928,7 +928,7 @@ pub fn matplot_primitive(
         };
         let _ = lines_primitive(heap, interner, line_args, caller_env);
     }
-    heap.visible = false;
+    heap.eval.visible = false;
     Ok(ValueId::NIL)
 }
 
@@ -1064,7 +1064,7 @@ pub fn pie_primitive(
         };
         polygon_primitive(heap, interner, poly_args, caller_env)?;
     }
-    heap.visible = false;
+    heap.eval.visible = false;
     Ok(ValueId::NIL)
 }
 
@@ -1187,7 +1187,7 @@ pub fn stripchart_primitive(
             let _ = points_primitive(heap, interner, pa, caller_env);
         }
     }
-    heap.visible = false;
+    heap.eval.visible = false;
     r_core::rng::sync_random_seed(heap, interner);
     Ok(ValueId::NIL)
 }
@@ -1243,7 +1243,7 @@ pub fn dotchart_primitive(
         cell(xs_obj, yc, heap)
     };
     let _ = points_primitive(heap, interner, pa, caller_env);
-    heap.visible = false;
+    heap.eval.visible = false;
     Ok(ValueId::NIL)
 }
 
@@ -1462,7 +1462,7 @@ pub fn density_primitive(
     // class(d) == "density" exactly as GNU's structure(class) stamp.
     let class_obj = heap.alloc(RObject::String(vec![interner.intern_string("density")]));
     let result = copy_with_attrib(heap, interner, result, "class", class_obj)?;
-    heap.visible = false;
+    heap.eval.visible = false;
     Ok(result)
 }
 
@@ -1536,7 +1536,7 @@ pub fn grid_primitive(
         .collect();
     let names_obj = heap.alloc(RObject::String(names_vec));
     let result = copy_with_attrib(heap, interner, list, "names", names_obj)?;
-    heap.visible = false;
+    heap.eval.visible = false;
     Ok(result)
 }
 
@@ -1605,7 +1605,7 @@ pub fn rug_primitive(
         };
         let _ = segments_primitive(heap, interner, sa, caller_env);
     }
-    heap.visible = false;
+    heap.eval.visible = false;
     Ok(ValueId::NIL)
 }
 
@@ -1995,7 +1995,7 @@ pub fn barplot_primitive(
     // shape them back to rows.
     let out: Vec<f64> = wm;
     let result = heap.alloc(RObject::Real(out));
-    heap.visible = false;
+    heap.eval.visible = false;
     Ok(result)
 }
 

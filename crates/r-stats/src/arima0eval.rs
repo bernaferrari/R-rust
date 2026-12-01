@@ -163,7 +163,7 @@ pub fn primitive(
     // accounted before any allocation.
     let dims = crate::starma::compute_dims(orders5, ni32, mi32, ncond)
         .map_err(|e| EvalError::Condition(format!("invalid arima0 dimensions: {e}")))?;
-    let cap = heap.memory_cap_bytes.unwrap_or(1 << 30);
+    let cap = heap.limits.memory_cap_bytes.unwrap_or(1 << 30);
     if dims.total_bytes > cap {
         return Err(EvalError::Condition("dimensions too large in arima0".to_string()).into());
     }

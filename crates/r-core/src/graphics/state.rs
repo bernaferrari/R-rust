@@ -21,6 +21,9 @@ fn default_logical(name: &str) -> Option<bool> {
 /// session exactly as the portable contract's single render target.
 #[derive(Debug)]
 pub struct GraphicsParState {
+    /// The color palette exactly as GNU's per-device state — palette()
+    /// reads and replaces it, empty falling back to the R 4.x default.
+    pub palette: Vec<String>,
     pub layout: LayoutState,
     overrides: BTreeMap<String, ParValue>,
     /// GNU keeps `par(mfg=)`'s implicit `new=TRUE` on an unused device
@@ -198,6 +201,7 @@ impl GraphicsParState {
             device_file: None,
             device_kind: DeviceKind::Svg,
             page_count: 0,
+            palette: Vec::new(),
             host_boundary: None,
         }
     }

@@ -150,6 +150,7 @@ pub fn cat_internal_primitive(
     let wasopen = with_conn(heap, file, |state| state.open).unwrap_or(true);
 
     let digits = heap
+        .eval
         .options
         .iter()
         .find(|(key, _)| key == "digits")
@@ -265,7 +266,7 @@ pub fn cat_internal_primitive(
         // valid connection and can reopen on a later write exactly as GNU.
         let _ = with_conn(heap, file, |state| state.open = false);
     }
-    heap.visible = false;
+    heap.eval.visible = false;
     Ok(ValueId::NIL)
 }
 
@@ -338,7 +339,7 @@ pub fn writelines_primitive(
         r_core::vfile::write_file(heap, &path, content.as_bytes())
             .map_err(|_| RSignal::Error(EvalError::TypeError("writeLines: cannot open file")))?;
     }
-    heap.visible = false;
+    heap.eval.visible = false;
     Ok(ValueId::NIL)
 }
 
@@ -596,8 +597,8 @@ pub fn file_copy_primitive(
         }
     }
     let overwrite = overwrite.unwrap_or(recursive);
-    let host_from = r_core::path_policy::resolve_host_path(heap.path_policy.as_ref(), &from);
-    let host_to = r_core::path_policy::resolve_host_path(heap.path_policy.as_ref(), &to);
+    let host_from = r_core::path_policy::resolve_host_path(heap.io.path_policy.as_ref(), &from);
+    let host_to = r_core::path_policy::resolve_host_path(heap.io.path_policy.as_ref(), &to);
     if let (Some(host_from), Some(host_to)) = (
         host_from.clone().map(std::path::PathBuf::from),
         host_to.clone().map(std::path::PathBuf::from),
@@ -656,9 +657,9 @@ pub fn file_copy_primitive(
     // Copy is the read-write composite exactly as the virtual contract
     // arranges — bytes travel the same layer either side regardless of
     // whether the store or the host backs each path.
-    let virtual_mode = heap.browser_files_enabled
-        || heap.browser_files.contains_key(&from)
-        || heap.browser_files.contains_key(&to);
+    let virtual_mode = heap.io.browser_files_enabled
+        || heap.io.browser_files.contains_key(&from)
+        || heap.io.browser_files.contains_key(&to);
     let ok = if virtual_mode {
         match r_core::vfile::read_file(heap, &from) {
             Ok(bytes) => r_core::vfile::write_file(heap, &to, &bytes).is_ok(),
@@ -685,9 +686,9 @@ pub fn file_rename_primitive(
     // Rename is copy-and-remove through the virtual layer exactly as the
     // store's flat keyspace arranges — bytes move between keys rather
     // than host inodes.
-    let virtual_mode = heap.browser_files_enabled
-        || heap.browser_files.contains_key(&from)
-        || heap.browser_files.contains_key(&to);
+    let virtual_mode = heap.io.browser_files_enabled
+        || heap.io.browser_files.contains_key(&from)
+        || heap.io.browser_files.contains_key(&to);
     let ok = if virtual_mode {
         match r_core::vfile::read_file(heap, &from) {
             Ok(bytes) => {
@@ -701,8 +702,8 @@ pub fn file_rename_primitive(
         }
     } else {
         match (
-            r_core::path_policy::resolve_host_path(heap.path_policy.as_ref(), &from),
-            r_core::path_policy::resolve_host_path(heap.path_policy.as_ref(), &to),
+            r_core::path_policy::resolve_host_path(heap.io.path_policy.as_ref(), &from),
+            r_core::path_policy::resolve_host_path(heap.io.path_policy.as_ref(), &to),
         ) {
             (Some(host_from), Some(host_to)) => std::fs::rename(&host_from, &host_to).is_ok(),
             _ => false,
@@ -840,7 +841,7 @@ pub fn write_table_primitive(
         .unwrap_or_default();
     std::fs::write(&path, &text)
         .map_err(|e| RSignal::from(EvalError::Condition(format!("cannot write file: {e}"))))?;
-    heap.visible = false;
+    heap.eval.visible = false;
     Ok(ValueId::NIL)
 }
 
@@ -878,7 +879,7 @@ pub fn read_fwf_primitive(
             interner,
         ) && let Some(call_expr) = exprs.first()
         {
-            heap.error_call = *call_expr;
+            heap.conditions.error_call = *call_expr;
         }
         return Err(RSignal::Error(EvalError::Condition(
             "invalid 'length.out' value".to_string(),
@@ -986,15 +987,15 @@ pub fn sink_primitive(
 ) -> EvalResult {
     let operands = eval_args_up_to(heap, interner, args, caller_env, 1)?;
     if operands.is_empty() {
-        heap.sink_file = None;
-        heap.sink_depth = 0;
+        heap.io.sink_file = None;
+        heap.io.sink_depth = 0;
         return Ok(ValueId::NIL);
     }
     let path = string_operand(heap, interner, operands[0]).unwrap_or_default();
     let file = std::fs::File::create(&path)
         .map_err(|e| RSignal::from(EvalError::Condition(format!("cannot open sink file: {e}"))))?;
-    heap.sink_file = Some(file);
-    heap.sink_depth = 1;
+    heap.io.sink_file = Some(file);
+    heap.io.sink_depth = 1;
     Ok(ValueId::NIL)
 }
 
@@ -1204,7 +1205,7 @@ fn connection_external(heap: &Heap, value: ValueId) -> Option<ValueId> {
     if index < 3 {
         return None;
     }
-    heap.connection_table.get(index).copied().flatten()
+    heap.io.connection_table.get(index).copied().flatten()
 }
 
 /// Scoped access to the connection state through the shared cell — the
@@ -1222,17 +1223,17 @@ pub fn with_conn<R>(heap: &Heap, value: ValueId, f: impl FnOnce(&mut ConnState) 
 /// Register a user connection in GNU's lowest-free-slot table discipline —
 /// stdin/stdout/stderr own indexes 0/1/2, so user connections start at 3.
 fn register_connection(heap: &mut Heap, external: ValueId) -> i32 {
-    for index in 3..heap.connection_table.len() {
-        if heap.connection_table[index].is_none() {
-            heap.connection_table[index] = Some(external);
+    for index in 3..heap.io.connection_table.len() {
+        if heap.io.connection_table[index].is_none() {
+            heap.io.connection_table[index] = Some(external);
             return index as i32;
         }
     }
-    while heap.connection_table.len() < 3 {
-        heap.connection_table.push(None);
+    while heap.io.connection_table.len() < 3 {
+        heap.io.connection_table.push(None);
     }
-    heap.connection_table.push(Some(external));
-    (heap.connection_table.len() - 1) as i32
+    heap.io.connection_table.push(Some(external));
+    (heap.io.connection_table.len() - 1) as i32
 }
 
 /// Construct GNU's user-visible connection object: a length-one integer
@@ -1278,7 +1279,7 @@ pub fn is_connection(heap: &Heap, value: ValueId) -> bool {
     match connection_index(heap, value) {
         Some(index) if index < 3 => true,
         Some(index) => heap
-            .connection_table
+            .io.connection_table
             .get(index)
             .copied()
             .flatten()
@@ -1303,7 +1304,7 @@ pub fn file_primitive(
         .get(1)
         .and_then(|v| string_operand(heap, interner, *v))
         .unwrap_or_default();
-    heap.visible = true;
+    heap.eval.visible = true;
     open_file_connection(heap, interner, path, mode, "file")
 }
 
@@ -1322,10 +1323,10 @@ pub fn open_file_connection(
     let lazy = flavor == "file" && mode.is_empty();
     let mut open_now = !lazy;
     let mut read_buf = Vec::new();
-    let path = if heap.browser_files_enabled {
+    let path = if heap.io.browser_files_enabled {
         if !lazy {
             if readable {
-                match heap.browser_files.get(&path) {
+                match heap.io.browser_files.get(&path) {
                     Some(bytes) => read_buf = bytes.clone(),
                     None => {
                         return Err(RSignal::from(EvalError::Condition(format!(
@@ -1334,12 +1335,12 @@ pub fn open_file_connection(
                     }
                 }
             } else if !mode.starts_with('a') {
-                heap.browser_files.insert(path.clone(), Vec::new());
+                heap.io.browser_files.insert(path.clone(), Vec::new());
             }
         }
         path
     } else {
-        let resolved = r_core::path_policy::resolve_host_path(heap.path_policy.as_ref(), &path)
+        let resolved = r_core::path_policy::resolve_host_path(heap.io.path_policy.as_ref(), &path)
             .ok_or_else(|| {
                 RSignal::from(EvalError::Condition(format!(
                     "cannot open the connection to '{path}'"
@@ -1401,7 +1402,7 @@ pub fn standard_connection_primitive(
         ))
         .into());
     }
-    heap.visible = true;
+    heap.eval.visible = true;
     standard_connection_object(heap, interner, index).map_err(RSignal::from)
 }
 
@@ -1444,7 +1445,7 @@ pub fn pipe_primitive(
         pipe_buf: Vec::new(),
     };
     let cell = std::rc::Rc::new(ConnCell(std::cell::RefCell::new(state)));
-    heap.visible = true;
+    heap.eval.visible = true;
     make_connection_object(heap, interner, cell, "pipe").map_err(RSignal::from)
 }
 
@@ -1559,11 +1560,11 @@ pub fn close_primitive(
             }
             if let Some(index) = connection_index(heap, operands[0])
                 && index >= 3
-                && index < heap.connection_table.len()
+                && index < heap.io.connection_table.len()
             {
-                heap.connection_table[index] = None;
+                heap.io.connection_table[index] = None;
             }
-            heap.visible = false;
+            heap.eval.visible = false;
             Ok(ValueId::NIL)
         }
         None => Err(EvalError::TypeError("invalid connection").into()),
@@ -1588,11 +1589,11 @@ fn ensure_file_write_open(heap: &mut Heap, con: ValueId) -> Result<(), EvalError
     let Some((path, append)) = needed else {
         return Ok(());
     };
-    if heap.browser_files_enabled {
+    if heap.io.browser_files_enabled {
         if !append {
-            heap.browser_files.insert(path.clone(), Vec::new());
+            heap.io.browser_files.insert(path.clone(), Vec::new());
         } else {
-            heap.browser_files.entry(path.clone()).or_default();
+            heap.io.browser_files.entry(path.clone()).or_default();
         }
     } else if !append {
         r_core::vfile::write_file(heap, &path, b"")
@@ -1631,8 +1632,9 @@ fn ensure_file_read_open(heap: &mut Heap, con: ValueId) -> Result<(), EvalError>
     })
     .flatten();
     let Some(path) = needed else { return Ok(()) };
-    let bytes = if heap.browser_files_enabled {
-        heap.browser_files
+    let bytes = if heap.io.browser_files_enabled {
+        heap.io
+            .browser_files
             .get(&path)
             .cloned()
             .ok_or_else(|| EvalError::Condition("cannot open the connection".to_string()))?
@@ -1740,8 +1742,9 @@ pub fn connection_write(
     match target {
         Target::Done => Ok(()),
         Target::File(path) => {
-            if heap.browser_files_enabled || heap.browser_files.contains_key(&path) {
-                heap.browser_files
+            if heap.io.browser_files_enabled || heap.io.browser_files.contains_key(&path) {
+                heap.io
+                    .browser_files
                     .entry(path)
                     .or_default()
                     .extend_from_slice(bytes);
@@ -1806,7 +1809,7 @@ pub fn writechar_primitive(
         };
         connection_write(heap, interner, positional[1], &bytes).map_err(RSignal::from)?;
     }
-    heap.visible = false;
+    heap.eval.visible = false;
     Ok(ValueId::NIL)
 }
 
@@ -1927,7 +1930,7 @@ pub fn rawconnectionvalue_primitive(
     });
     match outcome {
         Some(Outcome::Snapshot(bytes)) => {
-            heap.visible = true;
+            heap.eval.visible = true;
             Ok(heap.alloc(RObject::Raw(bytes)))
         }
         Some(Outcome::Closed) | None => Err(EvalError::TypeError("invalid connection").into()),
@@ -1989,7 +1992,7 @@ pub fn rawconnection_primitive(
         pipe_buf: Vec::new(),
     };
     let cell = std::rc::Rc::new(ConnCell(std::cell::RefCell::new(state)));
-    heap.visible = true;
+    heap.eval.visible = true;
     make_connection_object(heap, interner, cell, "rawConnection").map_err(RSignal::from)
 }
 
@@ -2004,7 +2007,7 @@ pub fn writebin_primitive(
 ) -> EvalResult {
     let (positional, named) = collect_bin_args(heap, interner, args, caller_env)?;
     if positional.len() < 2 {
-        heap.visible = false;
+        heap.eval.visible = false;
         return Ok(ValueId::NIL);
     }
     let size = scalar_usize(heap, named.get("size").or_else(|| positional.get(2)), 4);
@@ -2042,11 +2045,11 @@ pub fn writebin_primitive(
     }
     // The raw-vector connection form returns bytes exactly as GNU.
     if matches!(heap.object(positional[1]), Some(RObject::Raw(_))) {
-        heap.visible = true;
+        heap.eval.visible = true;
         return Ok(heap.alloc(RObject::Raw(bytes)));
     }
     connection_write(heap, interner, positional[1], &bytes).map_err(RSignal::from)?;
-    heap.visible = false;
+    heap.eval.visible = false;
     Ok(ValueId::NIL)
 }
 
@@ -2150,13 +2153,13 @@ pub(super) fn capture_output_builtin(
     // Each argument evaluates in order; everything the evaluation
     // writes to the output buffer drains into the result as one
     // element per line exactly as GNU's sink capture.
-    let start = heap.output.len();
+    let start = heap.io.output.len();
     let raw = raw_args(heap, args);
     for arg in raw {
         r_core::eval::eval(heap, interner, arg, caller_env)?;
     }
-    let captured: String = heap.output[start..].to_string();
-    heap.output.truncate(start);
+    let captured: String = heap.io.output[start..].to_string();
+    heap.io.output.truncate(start);
     let lines: Vec<r_core::intern::InternedStr> = captured
         .lines()
         .map(|l| interner.intern_string(l))

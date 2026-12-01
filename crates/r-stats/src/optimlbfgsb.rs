@@ -537,7 +537,7 @@ pub fn primitive(
 
     // The memory admission rides the driver's centralized validation —
     // one enforcement point, the real session budget.
-    let cap = heap.memory_cap_bytes.unwrap_or(1 << 30);
+    let cap = heap.limits.memory_cap_bytes.unwrap_or(1 << 30);
 
     let control_lattice = LbfgsbControl {
         parscale,

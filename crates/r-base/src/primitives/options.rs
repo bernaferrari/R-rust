@@ -78,7 +78,8 @@ pub fn has_true_tag(
 /// exactly as GNU's session options; width defaults to 80 as GNU.
 pub fn lookup_option(heap: &Heap, interner: &mut SymbolInterner, name: &str) -> Option<ValueId> {
     let _ = interner;
-    heap.options
+    heap.eval
+        .options
         .iter()
         .find(|(key, _)| key == name)
         .map(|(_, value)| *value)
@@ -86,7 +87,7 @@ pub fn lookup_option(heap: &Heap, interner: &mut SymbolInterner, name: &str) -> 
             if name == "width" {
                 // The one default the slice honors — everything else reads
                 // NULL exactly as an unset custom option does.
-                heap.options_width_fallback
+                heap.eval.options_width_fallback
             } else {
                 None
             }
@@ -102,9 +103,9 @@ pub fn options_primitive(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    if heap.options_width_fallback.is_none() {
+    if heap.eval.options_width_fallback.is_none() {
         let fallback = heap.alloc(RObject::Real(vec![80.0]));
-        heap.options_width_fallback = Some(fallback);
+        heap.eval.options_width_fallback = Some(fallback);
     }
     let mut previous: Vec<(String, ValueId)> = Vec::new();
     let mut queried: Vec<(String, ValueId)> = Vec::new();
@@ -130,10 +131,10 @@ pub fn options_primitive(
                 let value = eval(heap, interner, car, caller_env)?;
                 let old = lookup_option(heap, interner, &name).unwrap_or(ValueId::NIL);
                 previous.push((name.clone(), old));
-                if let Some(slot) = heap.options.iter_mut().find(|(key, _)| *key == name) {
+                if let Some(slot) = heap.eval.options.iter_mut().find(|(key, _)| *key == name) {
                     slot.1 = value;
                 } else {
-                    heap.options.push((name, value));
+                    heap.eval.options.push((name, value));
                 }
             }
             _ => {
@@ -158,7 +159,7 @@ pub fn options_primitive(
     }
     // GNU's visibility discipline: setting options returns invisibly; the
     // pure query form returns visibly.
-    heap.visible = !(queried.is_empty() && !previous.is_empty());
+    heap.eval.visible = !(queried.is_empty() && !previous.is_empty());
     let result_set = if !queried.is_empty() {
         queried
     } else {
@@ -223,7 +224,7 @@ pub(super) fn gctorture_builtin(
     // Missing argument defaults TRUE exactly as GNU's formals;
     // the return is always the prior state.
     let raw = raw_args(heap, args);
-    let prior = heap.gctorture_state;
+    let prior = heap.arena.gctorture_state;
     let setting = if raw.is_empty() {
         Some(true)
     } else {
@@ -239,7 +240,7 @@ pub(super) fn gctorture_builtin(
         }
     };
     if let Some(s) = setting {
-        heap.gctorture_state = s;
+        heap.arena.gctorture_state = s;
     }
     Ok(heap.alloc(RObject::Logical(vec![prior as i32])))
 }
@@ -250,9 +251,9 @@ pub(super) fn get_option_builtin(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    if heap.options_width_fallback.is_none() {
+    if heap.eval.options_width_fallback.is_none() {
         let fallback = heap.alloc(RObject::Real(vec![80.0]));
-        heap.options_width_fallback = Some(fallback);
+        heap.eval.options_width_fallback = Some(fallback);
     }
     // One or two operands exactly as GNU — the second rides as the
     // default for absent options. The optional operand walks the

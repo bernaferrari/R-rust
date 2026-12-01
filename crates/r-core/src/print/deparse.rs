@@ -517,7 +517,7 @@ fn deparse_base(heap: &Heap, interner: &SymbolInterner, value: ValueId, depth: u
                     found = true;
                     break;
                 }
-                current = match heap.s4_classes.get(&name) {
+                current = match heap.eval.s4_classes.get(&name) {
                     Some((_, parent, _validity)) => parent.clone(),
                     None => None,
                 };
@@ -946,7 +946,7 @@ fn s4_class_of(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> Option
     if let Some(RObject::String(vals)) = heap.object(attrib) {
         for v in vals.iter() {
             let text = interner.string_text(*v).to_string();
-            if heap.s4_classes.contains_key(&text) {
+            if heap.eval.s4_classes.contains_key(&text) {
                 return Some(text);
             }
         }

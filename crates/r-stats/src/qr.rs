@@ -311,7 +311,7 @@ pub(crate) fn admit_alloc(heap: &Heap, elems: usize, elem_bytes: usize) -> Resul
     if elems > (isize::MAX as usize) / elem_bytes.max(1) {
         return Err(EvalError::Condition("allocation is too large".to_string()).into());
     }
-    if let Some(cap) = heap.memory_cap_bytes {
+    if let Some(cap) = heap.limits.memory_cap_bytes {
         let projected = heap
             .payload_bytes()
             .saturating_add(elems.saturating_mul(elem_bytes));

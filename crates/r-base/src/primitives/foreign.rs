@@ -77,7 +77,7 @@ fn stl_fortran_native_adapter(
     let list = heap.alloc(RObject::List(result));
     let names_id = heap.alloc(RObject::String(names));
     let list = copy_with_attrib(heap, interner, list, "names", names_id).map_err(RSignal::from)?;
-    heap.visible = false;
+    heap.eval.visible = false;
     Ok(list)
 }
 
@@ -101,7 +101,7 @@ fn foreign_copyback_result(
     let list = heap.alloc(RObject::List(result));
     let names_id = heap.alloc(RObject::String(names));
     let list = copy_with_attrib(heap, interner, list, "names", names_id).map_err(RSignal::from)?;
-    heap.visible = false;
+    heap.eval.visible = false;
     Ok(list)
 }
 

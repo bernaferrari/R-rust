@@ -193,7 +193,7 @@ pub fn s3_apply(
         // generic never forwards into the method, so the method's own
         // missing() arrangement answers exactly as if the caller had
         // omitted it there.
-        let is_missing = heap.missing_formals.contains(&(caller_env, *sym))
+        let is_missing = heap.eval.missing_formals.contains(&(caller_env, *sym))
             || match r_core::env::lookup_in_frame(heap, caller_env, *sym) {
                 Some(binding) => binding.value == ValueId::MISSING,
                 None => false,
@@ -263,6 +263,7 @@ fn s3_apply_args_named(
             // the user invoked the generic, argument promises still
             // forcing in the generic's frame exactly as GNU arranges.
             let original_call = heap
+                .eval
                 .contexts
                 .last()
                 .map(|ctx| ctx.call)
@@ -283,6 +284,7 @@ fn s3_apply_args_named(
                 _ => original_call,
             };
             let generic_callenv = heap
+                .eval
                 .contexts
                 .iter()
                 .rev()
@@ -396,17 +398,18 @@ pub fn plot_generic(
             {
                 let method = force_if_promise(heap, interner, binding.value)?;
                 let remaining: Vec<String> = Vec::new();
-                heap.s3_dispatch
+                heap.eval
+                    .s3_dispatch
                     .push(("plot".to_string(), object, remaining));
                 let result = s3_apply_args(heap, interner, method, promised_args, caller_env);
-                heap.s3_dispatch.pop();
+                heap.eval.s3_dispatch.pop();
                 return result;
             }
         }
     }
     // The default drawing path is plot.default exactly — invisible NULL.
     let result = plot_primitive(heap, interner, promised_args, caller_env)?;
-    heap.visible = false;
+    heap.eval.visible = false;
     Ok(result)
 }
 
@@ -449,6 +452,7 @@ pub fn usemethod_primitive(
     // defined inside local({ ... }) visible exactly as GNU arranges. The
     // generic frame itself is only the fallback lexical chain.
     let invocation_env = heap
+        .eval
         .contexts
         .iter()
         .rev()
@@ -459,7 +463,8 @@ pub fn usemethod_primitive(
         let sym = interner.intern_symbol(&format!("{generic}.{class}"));
         let found = r_core::env::lookup(heap, invocation_env, sym)
             .or_else(|| {
-                heap.global_env_id
+                heap.packages
+                    .global_env_id
                     .and_then(|genv| r_core::env::lookup(heap, genv, sym))
             })
             .or_else(|| r_core::env::lookup(heap, caller_env, sym));
@@ -470,13 +475,16 @@ pub fn usemethod_primitive(
             } else {
                 Vec::new()
             };
-            heap.s3_dispatch.push((generic.clone(), object, remaining));
+            heap.eval
+                .s3_dispatch
+                .push((generic.clone(), object, remaining));
             // GNU's rematching exactly — the method re-matches the
             // caller's original arguments with their tags and order
             // preserved, the generic's frame locals and re-matched
             // positions never leaking into the method exactly as the
             // supplied lattice arranges.
             let supplied = heap
+                .eval
                 .contexts
                 .iter()
                 .rev()
@@ -488,7 +496,7 @@ pub fn usemethod_primitive(
                 }
                 None => s3_apply(heap, interner, method, object, caller_env),
             };
-            heap.s3_dispatch.pop();
+            heap.eval.s3_dispatch.pop();
             return result;
         }
     }
@@ -543,6 +551,7 @@ fn nextmethod_primitive_extraction(
         return Ok(None);
     }
     let supplied = heap
+        .eval
         .contexts
         .iter()
         .rev()
@@ -601,7 +610,7 @@ pub fn nextmethod_primitive(
     interner: &mut SymbolInterner,
     caller_env: ValueId,
 ) -> EvalResult {
-    let (generic, object, remaining) = match heap.s3_dispatch.last().cloned() {
+    let (generic, object, remaining) = match heap.eval.s3_dispatch.last().cloned() {
         Some(entry) => entry,
         None => {
             return Err(
@@ -620,10 +629,11 @@ pub fn nextmethod_primitive(
             } else {
                 Vec::new()
             };
-            heap.s3_dispatch
+            heap.eval
+                .s3_dispatch
                 .push((generic.clone(), object, next_remaining));
             let result = s3_apply(heap, interner, method, object, caller_env);
-            heap.s3_dispatch.pop();
+            heap.eval.s3_dispatch.pop();
             return result;
         }
     }
@@ -736,7 +746,7 @@ pub fn ops_generic_name(op: PrimitiveId) -> &'static str {
 /// arranges — the method reads the operator through the lattice exactly
 /// as GNU's frame arrangement arranges.
 pub fn bind_ops_generic(heap: &mut Heap, interner: &mut SymbolInterner, op: PrimitiveId) {
-    if let Some(base) = heap.base_env_id {
+    if let Some(base) = heap.packages.base_env_id {
         let sym = interner.intern_symbol(".Generic");
         let text = interner.intern_string(ops_generic_name(op));
         let val = heap.alloc(RObject::String(vec![text]));

@@ -391,7 +391,7 @@ fn apply_fun_to_extra(
         }
         Some(RObject::Primitive(builtin)) => {
             let opaque = heap.enter_opaque_primitive();
-            let dispatched = match heap.primitive_dispatcher {
+            let dispatched = match heap.eval.primitive_dispatcher {
                 Some(dispatch) => dispatch(heap, interner, builtin, arg_node, caller_env),
                 None => Err(RSignal::Error(EvalError::TypeError(
                     "primitive dispatcher not installed",
@@ -437,7 +437,7 @@ pub fn lapply_form(
     caller_env: ValueId,
     call_expr: ValueId,
 ) -> EvalResult {
-    let frame = heap.eval_roots.frame();
+    let frame = heap.eval.eval_roots.frame();
     frame.protect(args);
     frame.protect(caller_env);
     frame.protect(call_expr);
@@ -446,10 +446,10 @@ pub fn lapply_form(
     // the user's own lapply invocation — per-element primitive applications
     // (lapply(x, sqrt)) attribute through it byte-identically. Replace and
     // restore across the form exactly as the dispatch lattice does.
-    let saved_call = heap.primitive_call;
-    heap.primitive_call = call_expr;
+    let saved_call = heap.eval.primitive_call;
+    heap.eval.primitive_call = call_expr;
     let result = lapply_extent(heap, interner, args, caller_env, &frame);
-    heap.primitive_call = saved_call;
+    heap.eval.primitive_call = saved_call;
     result
 }
 
@@ -583,7 +583,7 @@ fn lapply_extent(
     // The central visibility discipline exactly as the registry arranged:
     // lapply answers visibly regardless of what the final application left
     // in the flag.
-    heap.visible = true;
+    heap.eval.visible = true;
     Ok(result)
 }
 
@@ -763,14 +763,14 @@ pub fn trycatch_form(
     caller_env: ValueId,
     call_expr: ValueId,
 ) -> EvalResult {
-    let frame = heap.eval_roots.frame();
+    let frame = heap.eval.eval_roots.frame();
     frame.protect(args);
     frame.protect(caller_env);
     frame.protect(call_expr);
-    let saved_call = heap.primitive_call;
-    heap.primitive_call = call_expr;
+    let saved_call = heap.eval.primitive_call;
+    heap.eval.primitive_call = call_expr;
     let result = trycatch_extent(heap, interner, args, caller_env, &frame);
-    heap.primitive_call = saved_call;
+    heap.eval.primitive_call = saved_call;
     result
 }
 
@@ -812,10 +812,13 @@ fn trycatch_extent(
         Some(handler_expr) => {
             let handler_value = eval(heap, interner, handler_expr, caller_env)?;
             frame.protect(handler_value);
-            let id = heap.next_restart_id.max(1);
-            heap.next_restart_id = id + 1;
-            heap.exiting_warning_handlers
-                .push((id, handler_value, heap.contexts.len()));
+            let id = heap.conditions.next_restart_id.max(1);
+            heap.conditions.next_restart_id = id + 1;
+            heap.conditions.exiting_warning_handlers.push((
+                id,
+                handler_value,
+                heap.eval.contexts.len(),
+            ));
             Some(id)
         }
         None => None,
@@ -823,11 +826,12 @@ fn trycatch_extent(
     let expr_result = eval(heap, interner, expr, caller_env);
     if let Some(id) = warning_entry
         && let Some(pos) = heap
+            .conditions
             .exiting_warning_handlers
             .iter()
             .position(|(eid, _, _)| *eid == id)
     {
-        heap.exiting_warning_handlers.remove(pos);
+        heap.conditions.exiting_warning_handlers.remove(pos);
     }
     match expr_result {
         Err(RSignal::RestartInvoke { id, mut args }) if warning_entry == Some(id) => {
@@ -854,8 +858,8 @@ fn trycatch_extent(
                 other => format!("{other:?}"),
             };
             let message_str = heap.alloc(RObject::String(vec![interner.intern_string(&message)]));
-            let raising_call = heap.error_call;
-            heap.error_call = ValueId::NIL;
+            let raising_call = heap.conditions.error_call;
+            heap.conditions.error_call = ValueId::NIL;
             let raising_call = if raising_call == ValueId::NIL {
                 synthesize_dotrycatch_call(heap, interner)
             } else {
@@ -938,14 +942,14 @@ pub fn with_calling_handlers_form(
     caller_env: ValueId,
     call_expr: ValueId,
 ) -> EvalResult {
-    let frame = heap.eval_roots.frame();
+    let frame = heap.eval.eval_roots.frame();
     frame.protect(args);
     frame.protect(caller_env);
     frame.protect(call_expr);
-    let saved_call = heap.primitive_call;
-    heap.primitive_call = call_expr;
+    let saved_call = heap.eval.primitive_call;
+    heap.eval.primitive_call = call_expr;
     let result = with_calling_handlers_extent(heap, interner, args, caller_env, &frame);
-    heap.primitive_call = saved_call;
+    heap.eval.primitive_call = saved_call;
     result
 }
 
@@ -961,7 +965,7 @@ fn with_calling_handlers_extent(
         return Err(EvalError::TypeError("withCallingHandlers requires an expression").into());
     }
     let expr = entries[0].1;
-    let depth_before = heap.calling_handlers.len();
+    let depth_before = heap.conditions.calling_handlers.len();
     // GNU pushes reversed so the innermost-first signal walk fires the
     // frame's handlers in forward argument order exactly as do_addCondHands.
     for (tag, car) in entries.iter().skip(1).rev() {
@@ -969,14 +973,15 @@ fn with_calling_handlers_extent(
         let handler_evaluated = eval(heap, interner, *car, caller_env)?;
         let handler = force_if_promise(heap, interner, handler_evaluated)?;
         frame.protect(handler);
-        heap.calling_handlers
+        heap.conditions
+            .calling_handlers
             .push(crate::heap::CallingHandlerEntry {
                 class_name: interner.intern_string(class),
                 handler,
             });
     }
     let result = eval(heap, interner, expr, caller_env);
-    heap.calling_handlers.truncate(depth_before);
+    heap.conditions.calling_handlers.truncate(depth_before);
     match result {
         Ok(value) => {
             frame.protect(value);
@@ -998,14 +1003,14 @@ pub fn with_restarts_form(
     caller_env: ValueId,
     call_expr: ValueId,
 ) -> EvalResult {
-    let frame = heap.eval_roots.frame();
+    let frame = heap.eval.eval_roots.frame();
     frame.protect(args);
     frame.protect(caller_env);
     frame.protect(call_expr);
-    let saved_call = heap.primitive_call;
-    heap.primitive_call = call_expr;
+    let saved_call = heap.eval.primitive_call;
+    heap.eval.primitive_call = call_expr;
     let result = with_restarts_extent(heap, interner, args, caller_env, &frame);
-    heap.primitive_call = saved_call;
+    heap.eval.primitive_call = saved_call;
     result
 }
 
@@ -1021,7 +1026,7 @@ fn with_restarts_extent(
         return Err(EvalError::TypeError("withRestarts requires an expression").into());
     }
     let expr = entries[0].1;
-    let depth_before = heap.restart_stack.len();
+    let depth_before = heap.conditions.restart_stack.len();
     let mut registered_ids: Vec<u64> = Vec::new();
     for (tag, car) in entries.iter().skip(1) {
         let Some(name) = tag else { continue };
@@ -1030,20 +1035,23 @@ fn with_restarts_extent(
         frame.protect(handler);
         let object = build_restart_object(heap, interner, name, handler);
         frame.protect(object);
-        let id = heap.next_restart_id.max(1);
-        heap.next_restart_id = id + 1;
-        heap.restart_stack.push(crate::heap::RestartEntry {
-            id,
-            handler,
-            object,
-        });
+        let id = heap.conditions.next_restart_id.max(1);
+        heap.conditions.next_restart_id = id + 1;
+        heap.conditions
+            .restart_stack
+            .push(crate::heap::RestartEntry {
+                id,
+                handler,
+                object,
+            });
         registered_ids.push(id);
     }
     let result = eval(heap, interner, expr, caller_env);
     // The frame pops however the evaluation completes. Popped entries are
     // no longer intrinsic roots, so the invocation path below re-roots the
     // pieces it still uses before applying user code.
-    let entries_owned: Vec<crate::heap::RestartEntry> = heap.restart_stack.split_off(depth_before);
+    let entries_owned: Vec<crate::heap::RestartEntry> =
+        heap.conditions.restart_stack.split_off(depth_before);
     match result {
         Ok(value) => {
             frame.protect(value);
@@ -1083,14 +1091,14 @@ pub fn eval_form(
     caller_env: ValueId,
     call_expr: ValueId,
 ) -> EvalResult {
-    let frame = heap.eval_roots.frame();
+    let frame = heap.eval.eval_roots.frame();
     frame.protect(args);
     frame.protect(caller_env);
     frame.protect(call_expr);
-    let saved_call = heap.primitive_call;
-    heap.primitive_call = call_expr;
+    let saved_call = heap.eval.primitive_call;
+    heap.eval.primitive_call = call_expr;
     let result = eval_extent(heap, interner, args, caller_env, &frame);
-    heap.primitive_call = saved_call;
+    heap.eval.primitive_call = saved_call;
     result
 }
 
@@ -1169,19 +1177,19 @@ pub fn substitute_form(
     caller_env: ValueId,
     call_expr: ValueId,
 ) -> EvalResult {
-    let frame = heap.eval_roots.frame();
+    let frame = heap.eval.eval_roots.frame();
     frame.protect(args);
     frame.protect(caller_env);
     frame.protect(call_expr);
-    let saved_call = heap.primitive_call;
-    heap.primitive_call = call_expr;
+    let saved_call = heap.eval.primitive_call;
+    heap.eval.primitive_call = call_expr;
     let result = substitute_extent(heap, interner, args, caller_env, &frame);
-    heap.primitive_call = saved_call;
+    heap.eval.primitive_call = saved_call;
     if result.is_ok() {
         // The registry's central visibility discipline marks substitute
         // visible after a successful call; interception must not inherit
         // whatever the env operand's evaluation left in the flag.
-        heap.visible = true;
+        heap.eval.visible = true;
     }
     result
 }
@@ -1443,7 +1451,7 @@ pub fn assign_form(
     caller_env: ValueId,
     super_assign: bool,
 ) -> EvalResult {
-    let frame = heap.eval_roots.frame();
+    let frame = heap.eval.eval_roots.frame();
     frame.protect(args);
     frame.protect(caller_env);
     let parts = crate::prim::raw_args(heap, args);
@@ -1482,7 +1490,7 @@ pub fn assign_form(
             }
             if binding.active {
                 invoke_active_write(heap, interner, binding.value, value, caller_env)?;
-                heap.visible = false;
+                heap.eval.visible = false;
                 return Ok(value);
             }
         }
@@ -1572,7 +1580,7 @@ pub fn assign_form(
     }
     // GNU's invisibility exactly as the registry's central discipline
     // arranged: assignment answers its value invisibly on every path.
-    heap.visible = false;
+    heap.eval.visible = false;
     Ok(value)
 }
 

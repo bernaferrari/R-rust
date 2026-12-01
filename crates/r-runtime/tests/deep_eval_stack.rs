@@ -342,9 +342,9 @@ fn high_water_instrumentation_reports_measured_consumption() {
     let mut session = PureSession::new();
     let shallow = session.eval("1 + 1");
     assert_eq!(shallow.value, 2.0);
-    let shallow_water = session.inner().heap.eval_stack_high_water;
+    let shallow_water = session.inner().heap.limits.eval_stack_high_water;
     let _ = session.eval_output("h <- function(n) if (n == 0) 0 else h(n - 1); h(15)");
-    let deep_water = session.inner().heap.eval_stack_high_water;
+    let deep_water = session.inner().heap.limits.eval_stack_high_water;
     assert!(
         deep_water > shallow_water,
         "depth-15 recursion must measure above a shallow statement: shallow={shallow_water} deep={deep_water}"

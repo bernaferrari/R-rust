@@ -282,7 +282,7 @@ pub fn r2dtable_primitive(
         .and_then(|b| c.len().checked_mul(4).and_then(|m| b.checked_add(m)))
         .and_then(|b| b.checked_add(8))
         .ok_or(EvalError::Condition("allocation is too large".to_string()))?;
-    if let Some(cap) = heap.memory_cap_bytes {
+    if let Some(cap) = heap.limits.memory_cap_bytes {
         let projected = heap.payload_bytes().saturating_add(bytes);
         if projected > cap {
             return Err(EvalError::Condition("memory limit exceeded".to_string()).into());

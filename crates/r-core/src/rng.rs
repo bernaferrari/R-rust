@@ -68,6 +68,10 @@ impl RngKind {
 
 #[derive(Debug, Clone)]
 pub struct PureRng {
+    /// GNU's sample.kind state — false is Rejection (the default since
+    /// R 3.6.0), true the legacy Rounding branch of walker sampling.
+    /// Lives session-locally exactly as the generator state does.
+    pub sample_kind_rounding: bool,
     mt: [u32; MT_N],
     mti: usize,
     wh: [u32; 3],
@@ -77,6 +81,7 @@ pub struct PureRng {
 impl Default for PureRng {
     fn default() -> Self {
         PureRng {
+            sample_kind_rounding: false,
             mt: [0; MT_N],
             mti: MT_N + 1,
             wh: [1, 1, 1],
@@ -253,7 +258,7 @@ pub const WH_MOD: [u32; 3] = [30269, 30307, 30323];
 /// kind ordinal plus the normal/sample/binom digits.
 pub fn kinds_word(heap: &Heap) -> i32 {
     let n01_inversion = 4;
-    let sample_digit = if heap.sample_kind_rounding { 0 } else { 1 };
+    let sample_digit = if heap.rng.sample_kind_rounding { 0 } else { 1 };
     let binom_digit = if heap.math.btpe_buggy { 0 } else { 1 };
     heap.rng.kind.ordinal() + 100 * n01_inversion + 10000 * sample_digit + 100000 * binom_digit
 }
@@ -265,7 +270,7 @@ pub fn seed_binding(
     heap: &Heap,
     interner: &mut SymbolInterner,
 ) -> Option<(ValueId, crate::intern::SymId)> {
-    let global = heap.global_env_id?;
+    let global = heap.packages.global_env_id?;
     let sym = interner.intern_symbol(".Random.seed");
     Some((global, sym))
 }
@@ -377,7 +382,7 @@ pub fn import_random_seed(heap: &mut Heap, interner: &mut SymbolInterner) -> Res
                 words[i] = *w as u32;
             }
             heap.rng.kind = kind;
-            heap.sample_kind_rounding = sample_digit == 0;
+            heap.rng.sample_kind_rounding = sample_digit == 0;
             heap.math.btpe_buggy = binom_digit == 0;
             heap.rng.import_state(mti as usize, words);
         }
@@ -392,7 +397,7 @@ pub fn import_random_seed(heap: &mut Heap, interner: &mut SymbolInterner) -> Res
                 words[i] = if w == 0 { 1 } else { w };
             }
             heap.rng.kind = kind;
-            heap.sample_kind_rounding = sample_digit == 0;
+            heap.rng.sample_kind_rounding = sample_digit == 0;
             heap.math.btpe_buggy = binom_digit == 0;
             heap.rng.import_wh(words);
         }
@@ -404,7 +409,7 @@ pub fn import_random_seed(heap: &mut Heap, interner: &mut SymbolInterner) -> Res
 /// rounding path's single uniform multiply or the rejection path's
 /// bit assembly.
 pub fn unif_index(heap: &mut Heap, dn: f64) -> f64 {
-    if heap.sample_kind_rounding {
+    if heap.rng.sample_kind_rounding {
         heap.rng.unif_index(dn)
     } else {
         heap.rng.unif_index_rejection(dn)

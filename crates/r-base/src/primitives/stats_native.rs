@@ -1804,7 +1804,7 @@ pub(super) fn spline_fit_primitive(
             "spline: dimensions too large".to_string(),
         ))
     })?;
-    let cap = heap.memory_cap_bytes.unwrap_or(1 << 30);
+    let cap = heap.limits.memory_cap_bytes.unwrap_or(1 << 30);
     if bytes > cap {
         return Err(EvalError::Condition("spline: dimensions too large".to_string()).into());
     }

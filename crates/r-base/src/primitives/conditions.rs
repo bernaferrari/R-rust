@@ -129,25 +129,28 @@ pub fn with_restarts_primitive(
     }
     let expr = entries[0].1;
     // Register the restart frames.
-    let depth_before = heap.restart_stack.len();
+    let depth_before = heap.conditions.restart_stack.len();
     let mut registered_ids: Vec<u64> = Vec::new();
     for (tag, car) in entries.iter().skip(1) {
         let Some(name) = tag else { continue };
         let handler_evaluated = eval(heap, interner, *car, caller_env)?;
         let handler = force_if_promise(heap, interner, handler_evaluated)?;
         let object = build_restart_object(heap, interner, name, handler);
-        let id = heap.next_restart_id.max(1);
-        heap.next_restart_id = id + 1;
-        heap.restart_stack.push(r_core::heap::RestartEntry {
-            id,
-            handler,
-            object,
-        });
+        let id = heap.conditions.next_restart_id.max(1);
+        heap.conditions.next_restart_id = id + 1;
+        heap.conditions
+            .restart_stack
+            .push(r_core::heap::RestartEntry {
+                id,
+                handler,
+                object,
+            });
         registered_ids.push(id);
     }
     let result = eval(heap, interner, expr, caller_env);
     // The frame pops however the evaluation completes.
-    let entries_owned: Vec<r_core::heap::RestartEntry> = heap.restart_stack.split_off(depth_before);
+    let entries_owned: Vec<r_core::heap::RestartEntry> =
+        heap.conditions.restart_stack.split_off(depth_before);
     match result {
         Ok(value) => force_if_promise(heap, interner, value),
         Err(RSignal::RestartInvoke { id, args }) if registered_ids.contains(&id) => {
@@ -183,7 +186,8 @@ pub fn invoke_restart_primitive(
         _ => restart_field_string(heap, interner, operands[0], "name"),
     };
     let found = wanted.and_then(|name| {
-        heap.restart_stack
+        heap.conditions
+            .restart_stack
             .iter()
             .rev()
             .find(|entry| {
@@ -214,7 +218,7 @@ pub fn find_restart_primitive(
         .first()
         .and_then(|v| string_operand(heap, interner, *v));
     if let Some(name) = wanted {
-        for entry in heap.restart_stack.iter().rev() {
+        for entry in heap.conditions.restart_stack.iter().rev() {
             if restart_field_string(heap, interner, entry.object, "name").as_deref()
                 == Some(name.as_str())
             {
@@ -251,21 +255,22 @@ pub fn with_calling_handlers_primitive(
         return Err(EvalError::TypeError("withCallingHandlers requires an expression").into());
     }
     let expr = entries[0].1;
-    let depth_before = heap.calling_handlers.len();
+    let depth_before = heap.conditions.calling_handlers.len();
     // GNU pushes reversed so the innermost-first signal walk fires the
     // frame's handlers in forward argument order exactly as do_addCondHands.
     for (tag, car) in entries.iter().skip(1).rev() {
         let Some(class) = tag else { continue };
         let handler_evaluated = eval(heap, interner, *car, caller_env)?;
         let handler = force_if_promise(heap, interner, handler_evaluated)?;
-        heap.calling_handlers
+        heap.conditions
+            .calling_handlers
             .push(r_core::heap::CallingHandlerEntry {
                 class_name: interner.intern_string(class),
                 handler,
             });
     }
     let result = eval(heap, interner, expr, caller_env);
-    heap.calling_handlers.truncate(depth_before);
+    heap.conditions.calling_handlers.truncate(depth_before);
     match result {
         Ok(value) => force_if_promise(heap, interner, value),
         Err(signal) => Err(signal),
@@ -302,10 +307,10 @@ pub fn signal_warning_with_call(
     caller_env: ValueId,
     call: ValueId,
 ) -> Result<(), RSignal> {
-    let saved = heap.warning_call_override;
-    heap.warning_call_override = call;
+    let saved = heap.conditions.warning_call_override;
+    heap.conditions.warning_call_override = call;
     let result = signal_warning_conditional_newline(heap, interner, text, caller_env, false);
-    heap.warning_call_override = saved;
+    heap.conditions.warning_call_override = saved;
     result
 }
 
@@ -319,15 +324,17 @@ pub fn signal_warning_conditional_newline(
     caller_env: ValueId,
     condition_newline: bool,
 ) -> Result<(), RSignal> {
-    let id = heap.next_restart_id.max(1);
-    heap.next_restart_id = id + 1;
+    let id = heap.conditions.next_restart_id.max(1);
+    heap.conditions.next_restart_id = id + 1;
     let object = build_restart_object(heap, interner, "muffleWarning", ValueId::NIL);
-    let depth = heap.restart_stack.len();
-    heap.restart_stack.push(r_core::heap::RestartEntry {
-        id,
-        handler: ValueId::NIL,
-        object,
-    });
+    let depth = heap.conditions.restart_stack.len();
+    heap.conditions
+        .restart_stack
+        .push(r_core::heap::RestartEntry {
+            id,
+            handler: ValueId::NIL,
+            object,
+        });
     let fired = fire_calling_handlers_nl(
         heap,
         interner,
@@ -336,13 +343,13 @@ pub fn signal_warning_conditional_newline(
         caller_env,
         condition_newline,
     );
-    heap.restart_stack.truncate(depth);
+    heap.conditions.restart_stack.truncate(depth);
     match fired {
         Err(RSignal::RestartInvoke { id: invoked, .. }) if invoked == id => return Ok(()),
         Err(other) => return Err(other),
         Ok(()) => {}
     }
-    if heap.warn_suppressed {
+    if heap.conditions.warn_suppressed {
         return Ok(());
     }
     let warn_level = lookup_option(heap, interner, "warn")
@@ -356,14 +363,17 @@ pub fn signal_warning_conditional_newline(
     // owning tryCatch frame through the restart channel, abandoning the
     // expression exactly as the exiting jump arranges. The warning never
     // defers or prints.
-    if let Some((exit_id, handler, reg_depth)) = heap.exiting_warning_handlers.last().copied() {
+    if let Some((exit_id, handler, reg_depth)) =
+        heap.conditions.exiting_warning_handlers.last().copied()
+    {
         // Attribution exactly as findCall arranges: a closure activation
         // inside the guarded expression answers its own call; primitive
         // code directly inside answers the doTryCatch synthesis.
-        let call = if heap.warning_call_override != ValueId::NIL {
-            heap.warning_call_override
-        } else if heap.contexts.len() > reg_depth {
-            heap.contexts
+        let call = if heap.conditions.warning_call_override != ValueId::NIL {
+            heap.conditions.warning_call_override
+        } else if heap.eval.contexts.len() > reg_depth {
+            heap.eval
+                .contexts
                 .last()
                 .map(|ctx| ctx.call)
                 .unwrap_or(ValueId::NIL)
@@ -378,7 +388,7 @@ pub fn signal_warning_conditional_newline(
             &["simpleWarning", "warning", "condition"],
         )?;
         let result = invoke_condition_handler(heap, interner, handler, condition, caller_env)?;
-        heap.exiting_warning_handlers.pop();
+        heap.conditions.exiting_warning_handlers.pop();
         return Err(RSignal::RestartInvoke {
             id: exit_id,
             args: vec![result],
@@ -388,14 +398,14 @@ pub fn signal_warning_conditional_newline(
         // Deferred attribution exactly as PrintWarnings arranges — the
         // innermost closure frame's call deparsed once, rendering as the
         // `In f() :` prefix at end-of-task.
-        let attribution = if heap.warning_call_override != ValueId::NIL {
+        let attribution = if heap.conditions.warning_call_override != ValueId::NIL {
             Some(r_core::print::deparse(
                 heap,
                 interner,
-                heap.warning_call_override,
+                heap.conditions.warning_call_override,
             ))
         } else {
-            heap.contexts.last().and_then(|ctx| {
+            heap.eval.contexts.last().and_then(|ctx| {
                 if ctx.call == ValueId::NIL {
                     None
                 } else {
@@ -403,7 +413,9 @@ pub fn signal_warning_conditional_newline(
                 }
             })
         };
-        heap.pending_warnings.push((text.to_string(), attribution));
+        heap.conditions
+            .pending_warnings
+            .push((text.to_string(), attribution));
     }
     Ok(())
 }
@@ -500,7 +512,7 @@ fn invoke_condition_handler(
     // Transparent-extent rooting exactly as the calling-handler firing
     // arranges: forcing and application are user-code windows, so the
     // condition rides a scoped frame across them.
-    let invocation_roots = heap.eval_roots.frame();
+    let invocation_roots = heap.eval.eval_roots.frame();
     invocation_roots.protect(condition);
     invocation_roots.protect(handler);
     invocation_roots.protect(caller_env);
@@ -535,15 +547,17 @@ pub fn signal_deprecated_warning(
     text: &str,
     caller_env: ValueId,
 ) -> Result<(), RSignal> {
-    let id = heap.next_restart_id.max(1);
-    heap.next_restart_id = id + 1;
+    let id = heap.conditions.next_restart_id.max(1);
+    heap.conditions.next_restart_id = id + 1;
     let object = build_restart_object(heap, interner, "muffleWarning", ValueId::NIL);
-    let depth = heap.restart_stack.len();
-    heap.restart_stack.push(r_core::heap::RestartEntry {
-        id,
-        handler: ValueId::NIL,
-        object,
-    });
+    let depth = heap.conditions.restart_stack.len();
+    heap.conditions
+        .restart_stack
+        .push(r_core::heap::RestartEntry {
+            id,
+            handler: ValueId::NIL,
+            object,
+        });
     let fired = fire_calling_handlers_classes(
         heap,
         interner,
@@ -551,23 +565,25 @@ pub fn signal_deprecated_warning(
         text,
         caller_env,
     );
-    heap.restart_stack.truncate(depth);
+    heap.conditions.restart_stack.truncate(depth);
     match fired {
         Err(RSignal::RestartInvoke { id: invoked, .. }) if invoked == id => return Ok(()),
         Err(other) => return Err(other),
         Ok(()) => {}
     }
-    if heap.warn_suppressed {
+    if heap.conditions.warn_suppressed {
         return Ok(());
     }
-    let attribution = heap.contexts.last().and_then(|ctx| {
+    let attribution = heap.eval.contexts.last().and_then(|ctx| {
         if ctx.call == ValueId::NIL {
             None
         } else {
             Some(r_core::print::deparse(heap, interner, ctx.call))
         }
     });
-    heap.pending_warnings.push((text.to_string(), attribution));
+    heap.conditions
+        .pending_warnings
+        .push((text.to_string(), attribution));
     Ok(())
 }
 
@@ -635,6 +651,7 @@ pub fn fire_calling_handlers_classes_nl(
 ) -> Result<(), RSignal> {
     let inheritable: Vec<&str> = classes.to_vec();
     let matching: Vec<ValueId> = heap
+        .conditions
         .calling_handlers
         .iter()
         .rev()
@@ -652,10 +669,11 @@ pub fn fire_calling_handlers_classes_nl(
     // Attribution exactly as GNU's findCall arranges: the innermost closure
     // activation's call answers conditionCall — primitive code inside the
     // activation reading the closure frame's call verbatim.
-    let call_attr = if heap.warning_call_override != ValueId::NIL {
-        heap.warning_call_override
+    let call_attr = if heap.conditions.warning_call_override != ValueId::NIL {
+        heap.conditions.warning_call_override
     } else {
-        heap.contexts
+        heap.eval
+            .contexts
             .last()
             .map(|ctx| ctx.call)
             .unwrap_or(ValueId::NIL)
@@ -686,7 +704,7 @@ pub fn fire_calling_handlers_classes_nl(
     // themselves ride the heap's intrinsic calling-handler root table for
     // the whole firing window, so the scoped frame covers exactly the
     // record every application must still answer afterwards.
-    let firing_roots = heap.eval_roots.frame();
+    let firing_roots = heap.eval.eval_roots.frame();
     firing_roots.protect(condition);
     for handler in matching {
         apply_closure_value(heap, interner, handler, &[condition], caller_env)?;
@@ -726,7 +744,7 @@ pub fn stopifnot_primitive(
             return Err(EvalError::Condition(msg).into());
         }
     }
-    heap.visible = false;
+    heap.eval.visible = false;
     Ok(ValueId::NIL)
 }
 
@@ -739,8 +757,8 @@ pub(super) fn suppress_warnings_builtin(
     // Warnings raised inside are dropped rather than buffered —
     // save/restore keeps the flag exact across reentry.
     let raw = raw_args(heap, args);
-    let prior = heap.warn_suppressed;
-    heap.warn_suppressed = true;
+    let prior = heap.conditions.warn_suppressed;
+    heap.conditions.warn_suppressed = true;
     let mut result = Ok(ValueId::NIL);
     for expr in &raw {
         result = eval(heap, interner, *expr, caller_env);
@@ -748,7 +766,7 @@ pub(super) fn suppress_warnings_builtin(
             break;
         }
     }
-    heap.warn_suppressed = prior;
+    heap.conditions.warn_suppressed = prior;
     result
 }
 
@@ -766,7 +784,7 @@ pub(super) fn warning_builtin(
     // dots splicing can rebuild the operand pairlist into nodes no
     // rooted expression reaches, and argument evaluation plus the
     // signaling extent are user-code windows.
-    let warning_roots = heap.eval_roots.frame();
+    let warning_roots = heap.eval.eval_roots.frame();
     warning_roots.protect(args);
     warning_roots.protect(caller_env);
     let raw = raw_args(heap, args);
@@ -786,7 +804,7 @@ pub(super) fn warning_builtin(
         }
     }
     signal_warning(heap, interner, &message, caller_env)?;
-    heap.visible = false;
+    heap.eval.visible = false;
     // GNU's do_warning returns the message string itself — the
     // invisibility keeping it silent at top level exactly as
     // `v <- warning("w")` binding "w" arranges.
@@ -804,7 +822,7 @@ pub(super) fn message_builtin(
     // the message stream immediately — the harness merges streams
     // in order, so direct output exactly matches GNU's interleave.
     // Transparent-extent rooting exactly as warning's arm arranges.
-    let message_roots = heap.eval_roots.frame();
+    let message_roots = heap.eval.eval_roots.frame();
     message_roots.protect(args);
     message_roots.protect(caller_env);
     let raw = raw_args(heap, args);
@@ -822,11 +840,11 @@ pub(super) fn message_builtin(
     // appends — conditionMessage answers text + "\n" exactly.
     let condition_text = format!("{}\n", text);
     fire_calling_handlers(heap, interner, "message", &condition_text, caller_env)?;
-    if heap.message_suppressed == 0 {
+    if heap.conditions.message_suppressed == 0 {
         heap.emit(&text);
         heap.emit("\n");
     }
-    heap.visible = false;
+    heap.eval.visible = false;
     Ok(ValueId::NIL)
 }
 

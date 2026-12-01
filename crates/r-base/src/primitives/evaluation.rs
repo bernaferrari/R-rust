@@ -80,7 +80,7 @@ pub fn if_form(
     } else {
         // GNU's else-less FALSE exactly: the NULL answer is invisible —
         // withVisible reads the cleared flag precisely as the REPL does.
-        heap.visible = false;
+        heap.eval.visible = false;
         Ok(ValueId::NIL)
     }
 }
@@ -154,7 +154,7 @@ pub fn assign_form(
             }
             if binding.active {
                 invoke_active_write(heap, interner, binding.value, value, caller_env)?;
-                heap.visible = false;
+                heap.eval.visible = false;
                 return Ok(value);
             }
         }
@@ -489,10 +489,13 @@ pub fn trycatch_primitive(
     let warning_entry = match named.iter().find(|(n, _)| n == "warning").map(|(_, e)| *e) {
         Some(handler_expr) => {
             let handler_value = eval(heap, interner, handler_expr, caller_env)?;
-            let id = heap.next_restart_id.max(1);
-            heap.next_restart_id = id + 1;
-            heap.exiting_warning_handlers
-                .push((id, handler_value, heap.contexts.len()));
+            let id = heap.conditions.next_restart_id.max(1);
+            heap.conditions.next_restart_id = id + 1;
+            heap.conditions.exiting_warning_handlers.push((
+                id,
+                handler_value,
+                heap.eval.contexts.len(),
+            ));
             Some(id)
         }
         None => None,
@@ -500,11 +503,12 @@ pub fn trycatch_primitive(
     let expr_result = eval(heap, interner, expr, caller_env);
     if let Some(id) = warning_entry
         && let Some(pos) = heap
+            .conditions
             .exiting_warning_handlers
             .iter()
             .position(|(eid, _, _)| *eid == id)
     {
-        heap.exiting_warning_handlers.remove(pos);
+        heap.conditions.exiting_warning_handlers.remove(pos);
     }
     match expr_result {
         Err(RSignal::RestartInvoke { id, mut args }) if warning_entry == Some(id) => {
@@ -537,8 +541,8 @@ pub fn trycatch_primitive(
             // channel carries the raising expression — the documented
             // condition-call fidelity gap.
             let message_str = heap.alloc(RObject::String(vec![interner.intern_string(&message)]));
-            let raising_call = heap.error_call;
-            heap.error_call = ValueId::NIL;
+            let raising_call = heap.conditions.error_call;
+            heap.conditions.error_call = ValueId::NIL;
             // GNU's doTryCatch attribution exactly: an error raised by
             // primitive code directly inside the expression — no user
             // closure claiming it on the unwind — carries the doTryCatch
@@ -776,7 +780,7 @@ pub fn switch_primitive(
             force_if_promise(heap, interner, value)
         }
         None => {
-            heap.visible = false;
+            heap.eval.visible = false;
             Ok(ValueId::NIL)
         }
     }
@@ -834,7 +838,7 @@ pub fn gc_primitive(
     // exactly as pressure rounds do.
     let operands = eval_args(heap, interner, args, caller_env, 3)?;
     let _ = (operands[0], operands[1], operands[2]);
-    heap.gc_requested = true;
+    heap.arena.gc_requested = true;
     let used = heap.live_object_count() as f64;
     // GNU's flat arrangement exactly — do_gc's REALSXP-14 interleaving
     // Ncells/Vcells rows pairwise per column: used, used Mb, trigger,
@@ -842,7 +846,7 @@ pub fn gc_primitive(
     // synthetic cell pool, so both rows carry the same figures and the
     // unlimited ceiling reads NA exactly as GNU's unlimited build.
     let used_mb = used / (1024.0 * 1024.0);
-    let threshold = heap.next_gc_threshold as f64;
+    let threshold = heap.arena.next_gc_threshold as f64;
     let threshold_mb = threshold / (1024.0 * 1024.0);
     let na = f64::from_bits(r_core::object::NA_REAL_BITS);
     let stats = vec![
@@ -932,7 +936,7 @@ pub fn internal_transparent_call_text(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
 ) -> Option<String> {
-    let primitive_call = heap.primitive_call;
+    let primitive_call = heap.eval.primitive_call;
     let internal_bridge = matches!(
         heap.object(primitive_call),
         Some(RObject::Language { car, .. }) if matches!(
@@ -943,7 +947,7 @@ pub fn internal_transparent_call_text(
     if !internal_bridge {
         return None;
     }
-    heap.contexts
+    heap.eval.contexts
         .iter()
         .rev()
         .map(|ctx| ctx.call)
@@ -1183,7 +1187,7 @@ fn make_srcfilecopy(
     bind(heap, interner, env, "Enc", RObject::String(vec![enc_id]));
     // the virtual cwd exactly as GETWD arranges under a path policy —
     // the host cwd never leaking through the sandbox.
-    let wd = match heap.path_policy.as_ref() {
+    let wd = match heap.io.path_policy.as_ref() {
         Some(policy) => policy.virtual_root.clone(),
         None => std::env::current_dir()
             .map(|p| p.to_string_lossy().to_string())
@@ -1192,7 +1196,7 @@ fn make_srcfilecopy(
     let wd_id = interner.intern_string(&wd);
     bind(heap, interner, env, "wd", RObject::String(vec![wd_id]));
     let stamp = if is_file {
-        r_core::path_policy::resolve_host_path(heap.path_policy.as_ref(), filename)
+        r_core::path_policy::resolve_host_path(heap.io.path_policy.as_ref(), filename)
             .and_then(|host| std::fs::metadata(&host).ok())
             .and_then(|md| md.modified().ok())
             .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
@@ -1665,7 +1669,7 @@ pub fn matchcall_primitive(
         }
         cursor = cdr;
     }
-    let Some(ctx) = heap.contexts.last() else {
+    let Some(ctx) = heap.eval.contexts.last() else {
         return Err(EvalError::TypeError("match.call requires an active call").into());
     };
     let (frame, call, closure) = (ctx.frame, ctx.call, ctx.closure);
@@ -1780,7 +1784,7 @@ pub(super) fn missing_builtin(
         missing = match r_core::env::lookup_in_frame(heap, caller_env, sym) {
             Some(binding) => {
                 binding.value == ValueId::MISSING
-                    || heap.missing_formals.contains(&(caller_env, sym))
+                    || heap.eval.missing_formals.contains(&(caller_env, sym))
             }
             None => false,
         };
@@ -1814,7 +1818,7 @@ pub(super) fn withvisible_builtin(
         }
     };
     let value = eval(heap, interner, expr, caller_env)?;
-    let visible = heap.visible;
+    let visible = heap.eval.visible;
     let visible_flag = heap.alloc(RObject::Logical(vec![visible as i32]));
     let result = heap.alloc(RObject::List(vec![value, visible_flag]));
     let names_obj = heap.alloc(RObject::String(vec![
@@ -2073,7 +2077,7 @@ pub(super) fn on_exit_builtin(
         cursor = next;
     }
     let is_null_expr = expr == ValueId::NIL || matches!(heap.object(expr), Some(RObject::Nil));
-    let handlers = heap.exit_handlers.entry(caller_env).or_default();
+    let handlers = heap.eval.exit_handlers.entry(caller_env).or_default();
     if is_null_expr && !add {
         handlers.clear();
     } else if is_null_expr {
@@ -2086,7 +2090,7 @@ pub(super) fn on_exit_builtin(
     } else {
         handlers.insert(0, expr);
     }
-    heap.visible = false;
+    heap.eval.visible = false;
     Ok(ValueId::NIL)
 }
 
@@ -2107,12 +2111,13 @@ pub(super) fn sys_call_builtin(
         }
         None => -1,
     };
-    let len = heap.contexts.len() as i64;
+    let len = heap.eval.contexts.len() as i64;
     let index = if which <= 0 { len + which } else { which };
     match heap
+        .eval
         .contexts
         .get(index.max(0) as usize)
-        .or_else(|| heap.contexts.last())
+        .or_else(|| heap.eval.contexts.last())
     {
         Some(ctx) => Ok(ctx.call),
         None => Ok(ValueId::NIL),
@@ -2136,7 +2141,7 @@ pub(super) fn sys_frame_builtin(
         }
         None => 0,
     };
-    let len = heap.contexts.len() as i64;
+    let len = heap.eval.contexts.len() as i64;
     let index = if which == len {
         len - 1
     } else if which < len && which > 0 {
@@ -2145,9 +2150,10 @@ pub(super) fn sys_frame_builtin(
         len - 1
     };
     match heap
+        .eval
         .contexts
         .get(index.max(0) as usize)
-        .or_else(|| heap.contexts.last())
+        .or_else(|| heap.eval.contexts.last())
     {
         Some(ctx) => Ok(ctx.frame),
         None => Ok(caller_env),
@@ -2180,9 +2186,9 @@ pub(super) fn parent_frame_builtin(
             })
             .unwrap_or(1)
     };
-    let len = heap.contexts.len();
+    let len = heap.eval.contexts.len();
     if len >= n && n >= 1 {
-        Ok(heap.contexts[len - n].callenv)
+        Ok(heap.eval.contexts[len - n].callenv)
     } else {
         Ok(caller_env)
     }

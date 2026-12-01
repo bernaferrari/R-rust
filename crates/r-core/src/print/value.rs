@@ -625,6 +625,7 @@ pub fn format_value(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> S
     {
         let mut options = ArrayPrintOptions::default();
         options.digits = heap
+            .eval
             .options
             .iter()
             .find(|(name, _)| name == "digits")
@@ -674,6 +675,7 @@ pub fn format_value(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> S
     // significant digits of every real and complex print, clamped into
     // the 1..22 range, defaulting 7.
     let print_digits: i32 = heap
+        .eval
         .options
         .iter()
         .find(|(name, _)| name == "digits")
@@ -685,6 +687,7 @@ pub fn format_value(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> S
         .map(|v| (v as i32).clamp(1, 22))
         .unwrap_or(7);
     let print_gap: usize = heap
+        .eval
         .options
         .iter()
         .find(|(name, _)| name == "print.gap")
@@ -696,6 +699,7 @@ pub fn format_value(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> S
         .map(|v| v.max(0.0) as usize)
         .unwrap_or(1);
     let print_quote: bool = heap
+        .eval
         .options
         .iter()
         .find(|(name, _)| name == "print.quote")
@@ -1004,7 +1008,8 @@ fn string_is_na(text: &str) -> bool {
 /// the session option store exactly as GNU's R_PrintData initialization
 /// and print.default override lattice arrange.
 fn string_option(heap: &Heap, interner: &SymbolInterner, name: &str) -> Option<String> {
-    heap.options
+    heap.eval
+        .options
         .iter()
         .find(|(key, _)| key == name)
         .and_then(|(_, id)| match heap.object(*id) {
@@ -1015,7 +1020,8 @@ fn string_option(heap: &Heap, interner: &SymbolInterner, name: &str) -> Option<S
 }
 
 fn logical_option(heap: &Heap, name: &str) -> bool {
-    heap.options
+    heap.eval
+        .options
         .iter()
         .find(|(key, _)| key == name)
         .and_then(|(_, id)| match heap.object(*id) {
@@ -1029,7 +1035,8 @@ fn logical_option(heap: &Heap, name: &str) -> bool {
 }
 
 fn numeric_option(heap: &Heap, name: &str) -> Option<f64> {
-    heap.options
+    heap.eval
+        .options
         .iter()
         .find(|(key, _)| key == name)
         .and_then(|(_, id)| match heap.object(*id) {
@@ -1735,6 +1742,7 @@ pub fn format_value_with_array_options(
         options.right = right;
         options.gap = gap;
         options.digits = heap
+            .eval
             .options
             .iter()
             .find(|(name, _)| name == "digits")
@@ -1828,6 +1836,7 @@ fn format_column_cells(
     }
     if let RObject::Real(values) = &column {
         let print_digits: i32 = heap
+            .eval
             .options
             .iter()
             .find(|(name, _)| name == "digits")
@@ -2066,7 +2075,7 @@ fn format_closure(
     }
     let body_text = closure_body_text(heap, interner, body);
     let mut out = format!("function ({}) \n{}", formal_parts.join(", "), body_text);
-    if Some(env) != heap.global_env_id {
+    if Some(env) != heap.packages.global_env_id {
         out.push_str("\n<environment>");
     }
     out
