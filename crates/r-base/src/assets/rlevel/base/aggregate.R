@@ -17,40 +17,130 @@ aggregate.ts <- function(x, nfrequency = 1, FUN = sum, ...) {
 }
 
 
-# GNU's aggregate.data.frame exactly — the split-apply arrangement exactly
-# as the lattice arranges.
-aggregate.data.frame <- function(x, by, FUN, ...) {
-    groupcol <- by[[1]]
-    vals <- x[[1]]
-    groups <- unique(groupcol)
-    out <- numeric(0)
-    for (g in groups) {
-        sel <- groupcol == g
-        out <- c(out, FUN(vals[sel]))
-    }
-    ans <- list(out)
-    names(ans) <- names(x)
-    class(ans) <- "data.frame"
-    ans
-}
 aggregate <- function(x, ...) UseMethod("aggregate")
 
 
-# GNU's aggregate.default exactly — the grouped data frame arrangement
-# exactly as the lattice arranges.
-aggregate.default <- function(x, by, FUN, ...) {
-    groupcol <- by[[1]]
-    groups <- unique(groupcol)
-    out <- numeric(0)
-    for (g in groups) {
-        sel <- groupcol == g
-        out <- c(out, FUN(x[sel]))
-    }
-    ans <- list(groups, out)
-    names(ans) <- c(names(by), "x")
-    class(ans) <- "data.frame"
-    attr(ans, "row.names") <- seq_along(groups)
-    ans
+# GNU's aggregate.default exactly as stats/R/aggregate.R arranges — time
+# series route through their own method, everything else frames first.
+aggregate.default <- function(x, ...)
+{
+    if(is.ts(x))
+        aggregate.ts(as.ts(x), ...)
+    else
+        aggregate.data.frame(as.data.frame(x), ...)
 }
 
 
+# GNU's aggregate.data.frame exactly as stats/R/aggregate.R arranges —
+# the zero-padded factor interaction key ordering the groups, split-FUN
+# application per column, the simplification lattice preserving genuine
+# classes, and the grouped rows sorted into key order exactly as the
+# match(sort(unique(grp)), grp) arrangement arranges.
+aggregate.data.frame <- function(x, by, FUN, ..., simplify = TRUE, drop = TRUE)
+{
+    if(!is.data.frame(x)) x <- as.data.frame(x)
+    ## Do this here to avoid masking by non-function (could happen)
+    FUN <- match.fun(FUN)
+
+    if(NROW(x) == 0L) stop("no rows to aggregate")
+    if(NCOL(x) == 0L) {
+        ## fake it
+        x <- data.frame(x = rep(1, NROW(x)))
+        return(aggregate.data.frame(x, by, function(x) 0L)[seq_along(by)])
+    }
+    if(!is.list(by))
+        stop("'by' must be a list")
+    if(is.null(names(by)) && length(by))
+        names(by) <- paste0("Group.", seq_along(by))
+    else {
+        nam <- names(by)
+        ind <- which(!nzchar(nam))
+        names(by)[ind] <- paste0("Group.", ind)
+    }
+
+    if(any(lengths(by) != NROW(x)))
+        stop("arguments must have same length")
+
+    y <- as.data.frame(by, stringsAsFactors = FALSE)
+    keep <- complete.cases(by)
+    y <- y[keep, , drop = FALSE]
+    x <- x[keep, , drop = FALSE]
+    nrx <- NROW(x)
+
+    ## Generate a group identifier vector with integers and dots.
+    ident <- function(x) {
+        y <- as.factor(x)
+        l <- length(levels(y))
+        s <- as.character(seq_len(l))
+        n <- nchar(s)
+        levels(y) <- paste0(strrep("0", n[l] - n), s)
+        y # levels used for drop = FALSE
+    }
+    grp <- lapply(y, ident)
+    multi.y <- !drop && ncol(y)
+    if(multi.y) {
+        lev <- lapply(grp, levels)
+	y <- as.list(y)
+        for (i in seq_along(y)) {
+            z <- y[[i]][match(lev[[i]], grp[[i]])]
+            if(is.factor(z) && any(keep <- is.na(z)))
+                z[keep] <- levels(z)[keep]
+            y[[i]] <- z
+        }
+        eGrid <- function(L)
+            expand.grid(L, KEEP.OUT.ATTRS = FALSE, stringsAsFactors = FALSE)
+	y <- eGrid(y)
+    }
+    grp <- if(ncol(y)) {
+        names(grp) <- NULL
+	do.call(paste, c(rev(grp), list(sep = ".")))
+    } else
+	integer(nrx)
+    if(multi.y) {
+        lev <- as.list(eGrid(lev))
+        names(lev) <- NULL
+        lev <- do.call(paste, c(rev(lev), list(sep = ".")))
+    } else
+        y <- y[match(sort(unique(grp)), grp, 0L), , drop = FALSE]
+    z <- lapply(x,
+                function(e) {
+                    ## In case of a common length > 1, sapply() gives
+                    ## the transpose of what we need ...
+		    ans <- lapply(X = unname(split(e, grp)), FUN = FUN, ...)
+                    if(simplify &&
+                       length(len <- unique(lengths(ans))) == 1L) {
+                        if(len == 1L) {
+                            cl <- lapply(ans, oldClass)
+                            cl1 <- cl[[1L]]
+			    ans <- if(!is.null(cl1) &&
+                                      all(vapply(cl, identical, NA,
+                                                 y = cl1)))
+                                       do.call(c, ans)
+                                   else
+                                       unlist(ans, recursive = FALSE,
+                                              use.names = FALSE)
+                        } else if(len > 1L)
+			    ans <- matrix(unlist(ans, recursive = FALSE, use.names = FALSE),
+                                          ncol = len,
+                                          byrow = TRUE,
+					  dimnames =
+					      if(!is.null(nms <- names(ans[[1L]])))
+						  list(NULL, nms) ## else NULL
+					  )
+                    }
+                    ans
+                })
+    len <- length(y)
+    if(multi.y) {
+	keep <- match(lev, sort(unique(grp)))
+	for(i in seq_along(z))
+	    y[[len + i]] <- if(is.matrix(z[[i]]))
+				 z[[i]][keep, , drop = FALSE]
+			    else z[[i]][keep]
+    } else
+	for(i in seq_along(z))
+	    y[[len + i]] <- z[[i]]
+    names(y) <- c(names(by), names(x))
+    row.names(y) <- NULL
+    y
+}

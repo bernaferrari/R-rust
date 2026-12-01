@@ -7813,6 +7813,19 @@ fn call_primitive_cold(
         ROW_NAMES_SET => {
             // Replacement form through the general desugar: row.names<-(x, value).
             let operands = eval_args(heap, interner, args, caller_env, 2)?;
+            // GNU's automatic-reset exactly — a NULL value on a data frame
+            // restores the compact automatic row names c(NA, -n) rather
+            // than stripping the attribute, exactly as row.names<-.data.frame
+            // arranges: rownames() then answers the integer sequence.
+            if (operands[1] == ValueId::NIL || matches!(heap.object(operands[1]), Some(RObject::Nil)))
+                && let Some((nrow, _)) = data_frame_shape(heap, interner, operands[0])
+            {
+                let compact = heap.alloc(RObject::Integer(vec![
+                    r_core::object::NA_INTEGER,
+                    -(nrow as i32),
+                ]));
+                return copy_with_attrib(heap, interner, operands[0], "row.names", compact).map_err(RSignal::from);
+            }
             copy_with_attrib(heap, interner, operands[0], "row.names", operands[1]).map_err(RSignal::from)
         }
         TAPPLY => {

@@ -1,17 +1,13 @@
-## GNU's ave exactly — the split-apply-projection arrangement riding
-## group interactions exactly as the arrangement arranges.
-ave <- function(x, ..., FUN = mean) {
-    groupers <- list(...)
-    if (length(groupers) == 0) {
-        x[] <- FUN(x)
-        return(x)
+## GNU's ave exactly as stats/R/ave.R arranges — the interaction-grouped
+## split-apply-replacement lattice, groupers recycling to x's length
+## exactly as split's factor arrangement arranges.
+ave <- function(x, ..., FUN = mean)
+{
+    if(missing(...))
+	x[] <- FUN(x)
+    else {
+	g <- interaction(..., drop = TRUE)
+	split(x, g) <- lapply(split(x, g), FUN)
     }
-    keys <- do.call(paste, c(groupers, list(sep = "\x01")))
-    out <- x
-    for (k in unique(keys)) {
-        idx <- which(keys == k)
-        out[idx] <- FUN(x[idx])
-    }
-    out
+    x
 }
-
