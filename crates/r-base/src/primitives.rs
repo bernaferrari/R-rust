@@ -15570,16 +15570,7 @@ pub fn strings_of_value(
         }
         Some(RObject::Real(values)) => Ok(values
             .iter()
-            .map(|v| {
-                let text = if v.is_nan() {
-                    "NA".to_string()
-                } else if v.fract() == 0.0 && v.abs() < 1e15 {
-                    format!("{}", *v as i64)
-                } else {
-                    format!("{v}")
-                };
-                interner.intern_string(&text)
-            })
+            .map(|v| interner.intern_string(&r_core::print::format_real_scalar_d(*v, 15)))
             .collect()),
         Some(RObject::Raw(values)) => Ok(values
             .iter()
@@ -30814,7 +30805,15 @@ pub fn coerce_real(
         Some(RObject::Raw(values)) => values.iter().map(|v| *v as f64).collect(),
         Some(RObject::Complex(values)) => values
             .iter()
-            .map(|z| if z.r.is_nan() { f64::NAN } else { z.r })
+            .map(|z| {
+                if z.r.to_bits() == r_core::object::NA_REAL_BITS
+                    || z.i.to_bits() == r_core::object::NA_REAL_BITS
+                {
+                    f64::from_bits(r_core::object::NA_REAL_BITS)
+                } else {
+                    z.r
+                }
+            })
             .collect(),
         // GNU's list coercion exactly — elements convert one by one
         // through the same lattice exactly as as.double arranges.
