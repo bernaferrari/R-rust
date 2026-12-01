@@ -2019,6 +2019,78 @@ stopifnot(identical(err, "caught"))
     }
 
     #[test]
+    fn stats_spline_native_oracle_regression() {
+        let mut session = Session::new();
+        let script = r#"
+cs <- get("C_SplineCoef", asNamespace("stats"))
+ce <- get("C_SplineEval", asNamespace("stats"))
+x <- c(0, .2, .7, 1.4, 2.1, 3.0, 4.3)
+y <- sin(x) + x^2 * .1
+z <- .Call(cs, 3L, x, y)
+stopifnot(identical(names(z), c("method", "n", "x", "y", "b", "c", "d")))
+stopifnot(identical(typeof(z$n), "integer"), identical(typeof(z$x), "double"))
+stopifnot(identical(sprintf("%.17e", z$b[1:4]),
+    c("1.00188138741020927e+00", "1.01937533118799251e+00",
+      "9.03059256629103246e-01", "4.51219338995644925e-01")))
+stopifnot(identical(sprintf("%.17e", z$c[1:3]),
+    c("8.45092795875338476e-02", "2.96043930138212372e-03",
+      "-2.35592588419160698e-01")))
+u <- c(-.5, 0, .1, .7, 2.0, 4.3, 5)
+stopifnot(identical(sprintf("%.17e", .Call(ce, u, z)),
+    c("-4.62824032081939563e-01", "0.00000000000000000e+00",
+      "1.00897316803086029e-01", "6.93217687237691060e-01",
+      "1.30950263017260693e+00", "9.32834063250545076e-01",
+      "1.55938261320632909e+00")))
+zn <- .Call(cs, 2L, c(0, .3, 1, 2), c(1, 2, 0, 3))
+stopifnot(identical(sprintf("%.17e", zn$b),
+    c("4.52894121198400157e+00", "9.42117576031997084e-01",
+      "-2.08640857293789139e+00", "5.54320428646894570e+00")))
+xp <- x; yp <- y; yp[length(yp)] <- yp[1]
+zp <- .Call(cs, 1L, xp, yp)
+stopifnot(identical(sprintf("%.17e", .Call(ce, c(-1, 0, .7, 4.3, 5), zp)),
+    c("6.99613864872479896e-01", "0.00000000000000000e+00",
+      "6.93217687237691060e-01", "0.00000000000000000e+00",
+      "6.93217687237691282e-01")))
+cm <- get("C_monoFC_m", asNamespace("stats"))
+stopifnot(identical(sprintf("%.17e", .Call(cm, c(4, 4, 1), c(1, 1))),
+    c("2.12132034355964239e+00", "2.12132034355964239e+00",
+      "1.00000000000000000e+00")))
+## Consuming public lattice: spline, splinefun derivatives, ties, Hyman and
+## Fritsch-Carlson all ride the same registered kernels.
+sp <- spline(x, y, xout = u, method = "fmm")
+stopifnot(identical(sp$x, u), identical(sprintf("%.17e", sp$y), sprintf("%.17e", .Call(ce, u, z))))
+fn <- splinefun(x, y, method = "fmm")
+stopifnot(identical(sprintf("%.17e", fn(u, deriv = 1)[1:4]),
+    c("8.15436057464985820e-01", "1.00188138741020927e+00",
+      "1.01470580131340848e+00", "9.03059256629103246e-01")))
+fnn <- splinefun(x, y, method = "natural")
+stopifnot(identical(sprintf("%.17e", fnn(u, deriv = 1)[1:3]),
+    c("1.01216476501383568e+00", "1.01216476501383568e+00",
+      "1.01305118173493836e+00")))
+xu <- c(3, 1, 2, 2, 4); yu <- c(30, 10, 20, 22, 40)
+spt <- spline(xu, yu, xout = c(1, 1.5, 2, 3, 4), ties = mean)
+stopifnot(identical(sprintf("%.17e", spt$y),
+    c("1.00000000000000000e+01", "1.59375000000000000e+01",
+      "2.10000000000000000e+01", "3.00000000000000000e+01",
+      "4.00000000000000000e+01")))
+xm <- c(0, 1, 2, 4, 7); ym <- c(0, 1, 1.5, 2, 2.2); um <- -1:8
+fm <- splinefun(xm, ym, method = "monoH.FC")
+stopifnot(identical(sprintf("%.17e", fm(um)[1:5]),
+    c("-1.00000000000000000e+00", "0.00000000000000000e+00",
+      "1.00000000000000000e+00", "1.50000000000000000e+00",
+      "1.80416666666666670e+00")))
+sh <- spline(xm, ym, xout = um, method = "hyman")
+stopifnot(identical(sprintf("%.17e", sh$y[1:5]),
+    c("-1.77392156862745054e+00", "0.00000000000000000e+00",
+      "1.00000000000000000e+00", "1.50000000000000000e+00",
+      "1.80681372549019614e+00")))
+"#;
+        session
+            .eval_script(script)
+            .expect("stats spline native oracle regression");
+    }
+
+    #[test]
     fn stats_fft_filter_native_oracle_regression() {
         let mut session = Session::new();
         let script = r#"

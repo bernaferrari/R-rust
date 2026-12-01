@@ -7917,18 +7917,43 @@ fn call_primitive_cold(
             let mut col_levels: Vec<Vec<String>> = Vec::new();
             let mut col_texts: Vec<Vec<String>> = Vec::new();
             for col in &index_cols {
+                let has_levels = get_attrib(heap, interner, *col, "levels").is_some();
+                let mut numeric_texts: Option<Vec<String>> = None;
                 let levels: Vec<String> = match get_attrib(heap, interner, *col, "levels") {
                     Some(id) => string_vec(heap, interner, id),
-                    None => {
-                        let mut vals = string_vec(heap, interner, *col);
-                        vals.retain(|s| s != "\0NA");
-                        vals.sort();
-                        vals.dedup();
-                        vals
+                    None => match heap.object(*col) {
+                        // GNU coerces a non-factor index through the factor
+                        // lattice: numeric values contribute sorted unique
+                        // numeric levels, not character-sorted labels. This is
+                        // load-bearing for regularize.values' match(x,x) index.
+                        Some(RObject::Integer(codes)) => {
+                            let mut vals: Vec<i32> = codes.iter().copied().filter(|&v| v != r_core::object::NA_INTEGER).collect();
+                            vals.sort_unstable();
+                            vals.dedup();
+                            numeric_texts = Some(codes.iter().map(|&v| {
+                                if v == r_core::object::NA_INTEGER { "\0NA".to_string() } else { v.to_string() }
+                            }).collect());
+                            vals.iter().map(ToString::to_string).collect()
+                        }
+                        Some(RObject::Real(values)) => {
+                            let mut vals: Vec<f64> = values.iter().copied().filter(|v| !v.is_nan()).collect();
+                            vals.sort_by(f64::total_cmp);
+                            vals.dedup_by(|a, b| a.to_bits() == b.to_bits());
+                            numeric_texts = Some(values.iter().map(|v| {
+                                if v.is_nan() { "\0NA".to_string() } else { v.to_string() }
+                            }).collect());
+                            vals.iter().map(|v| v.to_string()).collect()
+                        }
+                        _ => {
+                            let mut vals = string_vec(heap, interner, *col);
+                            vals.retain(|s| s != "\0NA");
+                            vals.sort();
+                            vals.dedup();
+                            vals
+                        }
                     }
                 };
-                let is_factor = matches!(heap.object(*col), Some(RObject::Integer(_)))
-                    && get_attrib(heap, interner, *col, "levels").is_some();
+                let is_factor = matches!(heap.object(*col), Some(RObject::Integer(_))) && has_levels;
                 let texts: Vec<String> = if is_factor {
                     match heap.object(*col) {
                         Some(RObject::Integer(codes)) => codes
@@ -7943,6 +7968,8 @@ fn call_primitive_cold(
                             .collect(),
                         _ => Vec::new(),
                     }
+                } else if let Some(texts) = numeric_texts {
+                    texts
                 } else {
                     string_vec(heap, interner, *col)
                 };
@@ -8465,6 +8492,9 @@ fn call_primitive_cold(
                     ("stats", "fft") if values.len() == 2 => fft_native_adapter(heap, interner, &values),
                     ("stats", "mvfft") if values.len() == 2 => mvfft_native_adapter(heap, interner, &values),
                     ("stats", "nextn") if values.len() == 2 => nextn_native_adapter(heap, interner, &values),
+                    ("stats", "SplineCoef") if values.len() == 3 => spline_coef_native_adapter(heap, interner, &values),
+                    ("stats", "SplineEval") if values.len() == 2 => spline_eval_native_adapter(heap, interner, &values),
+                    ("stats", "monoFC_m") if values.len() == 2 => mono_fc_native_adapter(heap, interner, &values),
                     ("stats", "cfilter") if values.len() == 4 => cfilter_native_adapter(heap, interner, &values),
                     ("stats", "rfilter") if values.len() == 3 => rfilter_native_adapter(heap, interner, &values),
                     ("stats", "Cdqrls") => cdqrls_native_adapter(heap, interner, &values),
@@ -10821,6 +10851,112 @@ fn nextn_native_adapter(heap: &mut Heap, interner: &mut SymbolInterner, values: 
         }
     }).collect();
     let _ = interner;
+    Ok(heap.alloc(RObject::Real(out)))
+}
+
+fn spline_coef_native_adapter(heap: &mut Heap, interner: &mut SymbolInterner, values: &[ValueId]) -> EvalResult {
+    if values.len() != 3 {
+        return Err(EvalError::TypeError("SplineCoef expects 3 arguments").into());
+    }
+    let method = first_as_integer(heap, values[0]);
+    let x = reals_of_value(heap, values[1]).map_err(RSignal::from)?;
+    let y = reals_of_value(heap, values[2]).map_err(RSignal::from)?;
+    if x.len() != y.len() {
+        return Err(EvalError::TypeError("inputs of different lengths").into());
+    }
+    let (b, c, d) = crate::splines::spline_coef(method, &x, &y);
+    let method_obj = heap.alloc(RObject::Integer(vec![method]));
+    let n_obj = if x.len() <= i32::MAX as usize {
+        heap.alloc(RObject::Integer(vec![x.len() as i32]))
+    } else {
+        heap.alloc(RObject::Real(vec![x.len() as f64]))
+    };
+    let x_obj = heap.alloc(RObject::Real(x));
+    let y_obj = heap.alloc(RObject::Real(y));
+    let b_obj = heap.alloc(RObject::Real(b));
+    let c_obj = heap.alloc(RObject::Real(c));
+    let d_obj = heap.alloc(RObject::Real(d));
+    named_list(
+        heap,
+        interner,
+        vec![
+            ("method", method_obj),
+            ("n", n_obj),
+            ("x", x_obj),
+            ("y", y_obj),
+            ("b", b_obj),
+            ("c", c_obj),
+            ("d", d_obj),
+        ],
+    )
+}
+
+fn mono_fc_native_adapter(heap: &mut Heap, _interner: &mut SymbolInterner, values: &[ValueId]) -> EvalResult {
+    if values.len() != 2 {
+        return Err(EvalError::TypeError("monoFC_m expects 2 arguments").into());
+    }
+    let mut m = match heap.object(values[0]) {
+        Some(RObject::Integer(items)) => items.iter().map(|&x| {
+            if x == r_core::object::NA_INTEGER {
+                f64::from_bits(r_core::object::NA_REAL_BITS)
+            } else {
+                x as f64
+            }
+        }).collect(),
+        Some(RObject::Real(items)) => items.clone(),
+        _ => return Err(EvalError::TypeError("Argument m must be numeric").into()),
+    };
+    if m.len() < 2 {
+        return Err(EvalError::TypeError("length(m) must be at least two").into());
+    }
+    let slopes = match heap.object(values[1]) {
+        Some(RObject::Real(items)) if items.len() + 1 == m.len() => items.clone(),
+        _ => return Err(EvalError::TypeError("Argument Sx must be numeric vector one shorter than m[]").into()),
+    };
+    crate::splines::mono_fc_mod(&mut m, &slopes);
+    Ok(heap.alloc(RObject::Real(m)))
+}
+
+fn spline_eval_native_adapter(heap: &mut Heap, interner: &mut SymbolInterner, values: &[ValueId]) -> EvalResult {
+    if values.len() != 2 {
+        return Err(EvalError::TypeError("SplineEval expects 2 arguments").into());
+    }
+    let xout = reals_of_value(heap, values[0]).map_err(RSignal::from)?;
+    let z = values[1];
+    let method_value = named_list_element(heap, interner, z, "method").ok_or_else(invalid_state_argument)?;
+    let n_value = named_list_element(heap, interner, z, "n").ok_or_else(invalid_state_argument)?;
+    let x_value = named_list_element(heap, interner, z, "x").ok_or_else(invalid_state_argument)?;
+    let y_value = named_list_element(heap, interner, z, "y").ok_or_else(invalid_state_argument)?;
+    let b_value = named_list_element(heap, interner, z, "b").ok_or_else(invalid_state_argument)?;
+    let c_value = named_list_element(heap, interner, z, "c").ok_or_else(invalid_state_argument)?;
+    let d_value = named_list_element(heap, interner, z, "d").ok_or_else(invalid_state_argument)?;
+    let method = first_as_integer(heap, method_value);
+    let nx = match heap.object(n_value) {
+        Some(RObject::Integer(items)) => items.first().copied().unwrap_or(r_core::object::NA_INTEGER) as isize,
+        Some(RObject::Real(items)) => items.first().copied().unwrap_or(f64::NAN) as isize,
+        _ => r_core::object::NA_INTEGER as isize,
+    };
+    if nx < 0 {
+        return Err(invalid_state_argument());
+    }
+    let nx = nx as usize;
+    let x_all = strict_real_vector(heap, x_value).ok_or_else(invalid_state_argument)?;
+    let y_all = strict_real_vector(heap, y_value).ok_or_else(invalid_state_argument)?;
+    let b_all = strict_real_vector(heap, b_value).ok_or_else(invalid_state_argument)?;
+    let c_all = strict_real_vector(heap, c_value).ok_or_else(invalid_state_argument)?;
+    let d_all = strict_real_vector(heap, d_value).ok_or_else(invalid_state_argument)?;
+    if x_all.len() < nx || y_all.len() < nx || b_all.len() < nx || c_all.len() < nx || d_all.len() < nx {
+        return Err(invalid_state_argument());
+    }
+    let out = crate::splines::spline_eval(
+        method,
+        &xout,
+        &x_all[..nx],
+        &y_all[..nx],
+        &b_all[..nx],
+        &c_all[..nx],
+        &d_all[..nx],
+    );
     Ok(heap.alloc(RObject::Real(out)))
 }
 

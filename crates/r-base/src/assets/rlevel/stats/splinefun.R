@@ -1,82 +1,187 @@
-# GNU's fmm spline coefficients exactly — the tridiagonal arrangement with
-# the divided-difference end conditions ported from splines.c.
-.spline_coef_fmm <- function(x, y) {
-    n <- length(x)
-    if (n < 3) {
-        t <- y[2] - y[1]
-        b1 <- t / (x[2] - x[1])
-        return(list(b = c(b1, b1), c = c(0, 0), d = c(0, 0)))
-    }
-    nm1 <- n - 1
-    b <- numeric(n)
-    cc <- numeric(n)
-    d <- numeric(n)
-    d[1] <- x[2] - x[1]
-    cc[2] <- (y[2] - y[1]) / d[1]
-    for (i in 2:(n - 1)) {
-        d[i] <- x[i + 1] - x[i]
-        b[i] <- 2 * (d[i - 1] + d[i])
-        cc[i + 1] <- (y[i + 1] - y[i]) / d[i]
-        cc[i] <- cc[i + 1] - cc[i]
-    }
-    b[1] <- -d[1]
-    b[n] <- -d[nm1]
-    cc[1] <- 0
-    cc[n] <- 0
-    if (n > 3) {
-        cc[1] <- cc[3] / (x[4] - x[2]) - cc[2] / (x[3] - x[1])
-        cc[n] <- cc[nm1] / (x[n] - x[n - 2]) - cc[n - 2] / (x[nm1] - x[n - 3])
-        cc[1] <- cc[1] * d[1]^2 / (x[4] - x[1])
-        cc[n] <- -cc[n] * d[nm1]^2 / (x[n] - x[n - 3])
-    }
-    for (i in 2:n) {
-        t <- d[i - 1] / b[i - 1]
-        b[i] <- b[i] - t * d[i - 1]
-        cc[i] <- cc[i] - t * cc[i - 1]
-    }
-    cc[n] <- cc[n] / b[n]
-    for (i in nm1:1) {
-        cc[i] <- (cc[i] - d[i] * cc[i + 1]) / b[i]
-    }
-    b[n] <- (y[n] - y[n - 1]) / d[n - 1] + d[n - 1] * (cc[n - 1] + 2 * cc[n])
-    for (i in 1:nm1) {
-        b[i] <- (y[i + 1] - y[i]) / d[i] - d[i] * (cc[i + 1] + 2 * cc[i])
-        d[i] <- (cc[i + 1] - cc[i]) / d[i]
-        cc[i] <- 3 * cc[i]
-    }
-    cc[n] <- 3 * cc[n]
-    d[n] <- d[nm1]
-    list(b = b, c = cc, d = d)
-}
-# GNU's splinefun exactly — the piecewise cubic evaluation closure in the
-# Horner arrangement.
-splinefun <- function(x, y = NULL, method = "fmm") {
-    if (is.null(y)) {
-        y <- x$y
-        x <- x$x
-    }
-    n <- length(x)
-    coefs <- .spline_coef_fmm(x, y)
-    b <- coefs$b
-    cc <- coefs$c
-    d <- coefs$d
-    force(x)
-    force(y)
-    function(v) {
-        out <- numeric(length(v))
-        for (k in seq_along(v)) {
-            u <- v[k]
-            if (u <= x[1]) {
-                i <- 1
-            } else if (u >= x[n]) {
-                i <- n - 1
-            } else {
-                i <- max(which(x <= u))
-                if (i >= n) i <- n - 1
-            }
-            dx <- u - x[i]
-            out[k] <- y[i] + dx * (b[i] + dx * (cc[i] + dx * d[i]))
+# GNU's spline input regularization exactly — shared by spline, splinefun,
+# approx and approxfun. It performs xy.coords expansion, NA policy, sorting,
+# duplicate collapse through ties and the keptNA/notNA bookkeeping lattice.
+regularize.values <- function(x, y, ties, warn.collapsing = TRUE, na.rm = TRUE) {
+    x <- xy.coords(x, y, setLab = FALSE)
+    y <- x$y
+    x <- x$x
+    keptNA <- FALSE
+    if(any(na <- is.na(x) | is.na(y))) {
+        ok <- !na
+        if(na.rm) {
+            x <- x[ok]
+            y <- y[ok]
+        } else {
+            keptNA <- TRUE
         }
-        out
     }
+    if (!identical(ties, "ordered")) {
+        ordered <-
+            if(is.function(ties) || is.character(ties))
+                FALSE
+            else if(is.list(ties) && length(T <- ties) == 2L && is.function(T[[2]])) {
+                ties <- T[[2]]
+                identical(T[[1]], "ordered")
+            } else
+                stop("'ties' is not \"ordered\", a function, or list(<string>, <function>)")
+        if(!ordered && is.unsorted(if(keptNA) x[ok] else x)) {
+            o <- order(x)
+            x <- x[o]
+            y <- y[o]
+        }
+        if (length(ux <- unique(x)) < length(x)) {
+            if (warn.collapsing)
+                warning("collapsing to unique 'x' values")
+            y <- as.vector(tapply(y, match(x,x), ties))
+            x <- ux
+            stopifnot(length(y) == length(x))
+            if(keptNA) ok <- !is.na(x)
+        }
+    }
+    list(x=x, y=y, keptNA=keptNA, notNA = if(keptNA) ok)
+}
+
+# GNU's splinefun exactly — registered coefficient/evaluator lattice,
+# derivative algebra, natural left-extrapolation correction, Fritsch-Carlson
+# monotone slopes and cubic Hermite evaluation closures.
+splinefun <-
+    function(x, y = NULL,
+             method = c("fmm", "periodic", "natural", "monoH.FC", "hyman"),
+             ties = mean)
+{
+    x <- regularize.values(x, y, ties, missing(ties))
+    y <- x$y
+    x <- x$x
+    nx <- length(x)
+    if(is.na(nx)) stop(gettextf("invalid value of %s", "length(x)"), domain = NA)
+    if(nx == 0) stop("zero non-NA points")
+    method <- match.arg(method)
+    if(method == "periodic" && y[1L] != y[nx]) {
+        warning("spline: first and last y values differ - using y[1L] for both")
+        y[nx] <- y[1L]
+    }
+    if(method == "monoH.FC") {
+        n1 <- nx - 1L
+        dy <- y[-1L] - y[-nx]
+        dx <- x[-1L] - x[-nx]
+        Sx <- dy / dx
+        m <- c(Sx[1L], (Sx[-1L] + Sx[-n1])/2, Sx[n1])
+        m <- .Call(C_monoFC_m, m, Sx)
+        return(splinefunH0(x0 = x, y0 = y, m = m, dx = dx))
+    }
+    iMeth <- match(method, c("periodic", "natural", "fmm",
+                             "monoH.FC", "hyman"))
+    if(iMeth == 5L) {
+        dy <- diff(y)
+        if(!(all(dy >= 0) || all(dy <= 0)))
+            stop("'y' must be increasing or decreasing")
+    }
+    z <- .Call(C_SplineCoef, min(3L, iMeth), x, y)
+    if(iMeth == 5L) z <- spl_coef_conv(hyman_filter(z))
+    rm(x, y, nx, method, iMeth, ties)
+    function(x, deriv = 0L) {
+        deriv <- as.integer(deriv)
+        if (deriv < 0L || deriv > 3L)
+            stop("'deriv' must be between 0 and 3")
+        if (deriv > 0L) {
+            z0 <- double(z$n)
+            z[c("y", "b", "c")] <-
+                switch(deriv,
+                       list(y =  z$b , b = 2*z$c, c = 3*z$d),
+                       list(y = 2*z$c, b = 6*z$d, c = z0),
+                       list(y = 6*z$d, b = z0,    c = z0))
+            z[["d"]] <- z0
+        }
+        res <- .splinefun(x, z)
+        if( deriv > 0 && z$method==2 && any(ind <- x<=z$x[1L]) )
+          res[ind] <- ifelse(deriv == 1, z$y[1L], 0)
+        res
+    }
+}
+
+## avoid capturing internal calls
+.splinefun <- function(x, z) .Call(C_SplineEval, x, z)
+
+splinefunH0 <- function(x0, y0, m, dx = x0[-1L] - x0[-length(x0)])
+{
+    function(x, deriv=0, extrapol = c("linear","cubic"))
+    {
+        extrapol <- match.arg(extrapol)
+        deriv <- as.integer(deriv)
+        if (deriv < 0 || deriv > 3)
+            stop("'deriv' must be between 0 and 3")
+        i <- findInterval(x, x0, all.inside = (extrapol == "cubic"))
+        if(deriv == 0)
+            interp <- function(x, i) {
+                h <- dx[i]
+                t <- (x - x0[i]) / h
+                t1 <- t-1
+                h01 <- t*t*(3 - 2*t)
+                h00 <- 1 - h01
+                tt1 <- t*t1
+                h10 <- tt1 * t1
+                h11 <- tt1 * t
+                y0[i]  * h00 + h*m[i]  * h10 +
+                y0[i+1]* h01 + h*m[i+1]* h11
+            }
+        else if(deriv == 1)
+            interp <- function(x, i) {
+                h <- dx[i]
+                t <- (x - x0[i]) / h
+                t1 <- t-1
+                h01 <- -6*t*t1
+                h10 <- (3*t - 1) * t1
+                h11 <- (3*t - 2) * t
+                (y0[i+1] - y0[i])/h * h01 + m[i] * h10 + m[i+1]* h11
+            }
+        else if (deriv == 2)
+            interp <- function(x, i) {
+                h <- dx[i]
+                t <- (x - x0[i]) / h
+                h01 <- 6*(1-2*t)
+                h10 <- 2*(3*t - 2)
+                h11 <- 2*(3*t - 1)
+                ((y0[i+1] - y0[i])/h * h01 + m[i] * h10 + m[i+1]* h11) / h
+            }
+        else
+            interp <- function(x, i) {
+                h <- dx[i]
+                h01 <- -12
+                h10 <- 6
+                h11 <- 6
+                ((y0[i+1] - y0[i])/h * h01 + m[i] * h10 + m[i+1]* h11) / h
+            }
+
+        if(extrapol == "linear" &&
+           any(iXtra <- (iL <- (i == 0)) | (iR <- (i == (n <- length(x0)))))) {
+            r <- x
+            if(any(iL)) r[iL] <- if(deriv == 0) y0[1L] + m[1L]*(x[iL] - x0[1L]) else
+                                  if(deriv == 1) m[1L] else 0
+            if(any(iR)) r[iR] <- if(deriv == 0) y0[n] + m[n]*(x[iR] - x0[n]) else
+                                  if(deriv == 1) m[n] else 0
+            ini <- !iXtra
+            r[ini] <- interp(x[ini], i[ini])
+            r
+        }
+        else {
+            interp(x, i)
+        }
+    }
+}
+
+splinefunH <- function(x, y, m)
+{
+    n <- length(x)
+    stopifnot(is.numeric(x), is.numeric(y), is.numeric(m),
+              length(y) == n, length(m) == n)
+    if(is.unsorted(x)) {
+        i <- sort.list(x)
+        x <- x[i]
+        y <- y[i]
+        m <- m[i]
+    }
+    dx <- x[-1L] - x[-n]
+    if(anyNA(dx) || any(dx == 0))
+        stop("'x' must be *strictly* increasing (non - NA)")
+    splinefunH0(x, y, m, dx=dx)
 }

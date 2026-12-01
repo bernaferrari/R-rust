@@ -16,6 +16,7 @@ pub mod ansari;
 pub mod arima;
 pub mod stl;
 pub mod fftc;
+pub mod splines;
 mod supsmu;
 pub mod lapack;
 pub mod primitive_rehoming;
