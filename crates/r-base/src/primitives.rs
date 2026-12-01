@@ -517,7 +517,8 @@ fn call_delegated_primitive(
         TRY_INVOKE_RESTART => invoke_restart_primitive(heap, interner, args, caller_env, true),
         FIND_RESTART => find_restart_primitive(heap, interner, args, caller_env),
         WITH_CALLING_HANDLERS => with_calling_handlers_primitive(heap, interner, args, caller_env),
-        NS_GET | NS_GET3 => ns_get_primitive(heap, interner, args, caller_env),
+        NS_GET => ns_get_primitive(heap, interner, args, caller_env, false),
+        NS_GET3 => ns_get_primitive(heap, interner, args, caller_env, true),
         LIBRARY => library_primitive(heap, interner, args, caller_env, false),
         REQUIRE => library_primitive(heap, interner, args, caller_env, true),
         GC_FN => gc_primitive(heap, interner, args, caller_env),
@@ -8551,7 +8552,8 @@ fn call_primitive_cold(
             Ok(heap.alloc(RObject::String(vec![interner.intern_string(&text)])))
         }
         WITH_CALLING_HANDLERS => with_calling_handlers_primitive(heap, interner, args, caller_env),
-        NS_GET | NS_GET3 => ns_get_primitive(heap, interner, args, caller_env),
+        NS_GET => ns_get_primitive(heap, interner, args, caller_env, false),
+        NS_GET3 => ns_get_primitive(heap, interner, args, caller_env, true),
         LIBRARY => library_primitive(heap, interner, args, caller_env, false),
         REQUIRE => library_primitive(heap, interner, args, caller_env, true),
         GC_FN => gc_primitive(heap, interner, args, caller_env),
@@ -28720,6 +28722,7 @@ pub fn ns_get_primitive(
     interner: &mut SymbolInterner,
     args: ValueId,
     caller_env: ValueId,
+    allow_private: bool,
 ) -> EvalResult {
     let raw = raw_args(heap, args);
     if raw.len() != 2 {
@@ -28748,6 +28751,23 @@ pub fn ns_get_primitive(
         .into());
     };
     let sym = interner.intern_symbol(&member);
+    if !allow_private && pkg_name != "base" {
+        // Baked packages carry GNU exports metadata. Filesystem synthetic
+        // packages do not yet have NAMESPACE parsing; their documented
+        // transitional shape exports every binding, so absence of metadata
+        // must not make every :: access fail.
+        if let Some(exports) = heap
+            .namespace_runtime
+            .get(&pkg_name)
+            .and_then(|runtime| runtime.exports_env)
+            && r_core::env::lookup_in_frame(heap, exports, sym).is_none()
+        {
+            return Err(EvalError::Condition(format!(
+                "'{member}' is not an exported object from 'namespace:{pkg_name}'"
+            ))
+            .into());
+        }
+    }
     match r_core::env::lookup_in_frame(heap, namespace, sym) {
         Some(binding) => force_if_promise(heap, interner, binding.value),
         None => Err(EvalError::Condition(format!(
