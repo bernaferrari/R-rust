@@ -25,9 +25,9 @@ predict.loess <- function(object, newdata, se.fit = FALSE, na.action = na.pass, 
     env$se.fit <- se.fit
     env$predict <- stats::predict
     if (missing(newdata)) {
-        eval(quote(predict(object, se.fit = se.fit)), envir = env)
+        eval(quote(predict(object, se = se.fit)), envir = env)
     } else {
-        eval(quote(predict(object, newdata, se.fit = se.fit)), envir = env)
+        eval(quote(predict(object, newdata, se = se.fit)), envir = env)
     }
 }
 
