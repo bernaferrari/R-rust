@@ -878,21 +878,18 @@ pub fn refresh_attached_package_environments(
 /// implementation before the baked lazy placeholder for native-backed
 /// entry points such as complete.cases.
 pub fn link_primitive_namespace_bindings(heap: &mut Heap, interner: &mut SymbolInterner, base: ValueId) {
-    for name in crate::primitives::primitive_names() {
-        let sym = interner.intern_symbol(name);
-        let Some(binding) = env::lookup_in_frame(heap, base, sym) else {
+    for (package, names) in crate::primitive_rehoming::OWNERS
+        .iter()
+        .chain(crate::primitive_rehoming::NATIVE_INTERNAL_OWNERS.iter())
+    {
+        let Some(namespace) = heap.package_registry.get(*package).copied() else {
             continue;
         };
-        let owner = PACKAGE_ASSETS.iter().find(|asset| {
-            heap.namespace_runtime
-                .get(asset.name)
-                .is_some_and(|runtime| runtime.variables.contains_key(*name))
-        });
-        let Some(owner) = owner else {
-            continue;
-        };
-        if let Some(namespace) = heap.package_registry.get(owner.name).copied() {
-            let _ = env::define(heap, namespace, sym, binding.value);
+        for name in *names {
+            let sym = interner.intern_symbol(name);
+            if let Some(binding) = env::lookup_in_frame(heap, base, sym) {
+                let _ = env::define(heap, namespace, sym, binding.value);
+            }
         }
     }
 }
@@ -919,7 +916,10 @@ pub fn remove_rehomed_primitive_base_bindings(
     interner: &mut SymbolInterner,
     base: ValueId,
 ) {
-    for (_, names) in crate::primitive_rehoming::OWNERS {
+    for (_, names) in crate::primitive_rehoming::OWNERS
+        .iter()
+        .chain(crate::primitive_rehoming::NATIVE_INTERNAL_OWNERS.iter())
+    {
         for name in *names {
             let sym = interner.intern_symbol(name);
             let _ = env::remove(heap, base, sym);

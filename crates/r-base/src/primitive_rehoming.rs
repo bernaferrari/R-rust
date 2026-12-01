@@ -54,6 +54,24 @@ pub const METHODS: &[&str] = &[
     "slotNames", "validObject",
 ];
 
+
+/// Native-routine backing objects used only by stats fragments. GNU keeps
+/// these as registered native symbols rather than R-visible variables, so the
+/// oracle inventory cannot attribute them by name; their sole consumers in
+/// the rehomed fragment tree establish stats ownership.
+pub const STATS_NATIVE_INTERNALS: &[&str] = &[
+    ".arima0_eval", ".arima_like", ".fft_c", ".getQ0", ".kalman_fore",
+    ".kalman_like", ".kalman_smooth", ".lbfgsb_fit", ".loglin_fit", ".nlm_fit",
+    ".r2dtable", ".spline_eval", ".spline_fit", ".stl_fit", "pansari",
+];
+
+pub const TOOLS_NATIVE_INTERNALS: &[&str] = &["C_package_dependencies_scan"];
+
+pub const NATIVE_INTERNAL_OWNERS: &[(&str, &[&str])] = &[
+    ("stats", STATS_NATIVE_INTERNALS),
+    ("tools", TOOLS_NATIVE_INTERNALS),
+];
+
 pub const OWNERS: &[(&str, &[&str])] = &[
     ("stats", STATS),
     ("utils", UTILS),
