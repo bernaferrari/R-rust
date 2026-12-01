@@ -31075,7 +31075,7 @@ pub fn rep_len_primitive(
         }
         Some(RObject::Real(vals)) => {
             if vals.is_empty() {
-                return Ok(heap.alloc(RObject::Real(vec![f64::NAN; target])));
+                return Ok(heap.alloc(RObject::Real(vec![f64::from_bits(r_core::object::NA_REAL_BITS); target])));
             }
             let out: Vec<f64> = (0..target).map(|i| vals[i % vals.len()]).collect();
             Ok(heap.alloc(RObject::Real(out)))
@@ -37545,6 +37545,42 @@ pub fn make_unique_primitive(
 /// Reconstruct the call text for warning attribution exactly as GNU's
 /// deparse arranges — the head name riding tagged arguments deparsed
 /// from the unevaluated pairlist.
+/// Warning attribution for a primitive reached through `.Internal`: GNU's
+/// internal bridge is transparent, so the nearest visible closure activation
+/// supplies the user's own call (`complex("x")`) rather than the synthesized
+/// inner formals (`complex(length.out, real, imaginary)`).
+pub fn internal_transparent_call_text(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+) -> Option<String> {
+    let primitive_call = heap.primitive_call;
+    let internal_bridge = matches!(
+        heap.object(primitive_call),
+        Some(RObject::Language { car, .. }) if matches!(
+            heap.object(*car),
+            Some(RObject::Symbol { name, .. }) if interner.symbol_name(*name) == ".Internal"
+        )
+    );
+    if !internal_bridge {
+        return None;
+    }
+    heap.contexts
+        .iter()
+        .rev()
+        .map(|ctx| ctx.call)
+        .find(|call| {
+            matches!(heap.object(*call), Some(RObject::Language { .. }))
+                && !matches!(
+                    heap.object(*call),
+                    Some(RObject::Language { car, .. }) if matches!(
+                        heap.object(*car),
+                        Some(RObject::Symbol { name, .. }) if interner.symbol_name(*name) == ".Internal"
+                    )
+                )
+        })
+        .map(|call| r_core::print::deparse(heap, interner, call))
+}
+
 pub fn reconstruct_call_text(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
@@ -37665,7 +37701,10 @@ fn complex_ctor(
     // coercion exactly as the arrangement arranges, surviving downstream
     // error returns through the deferred buffer exactly as GNU arranges.
     if coercion_failure {
-        let attribution = Some(reconstruct_call_text(heap, interner, "complex", args));
+        let attribution = Some(
+            internal_transparent_call_text(heap, interner)
+                .unwrap_or_else(|| reconstruct_call_text(heap, interner, "complex", args)),
+        );
         heap.pending_warnings.push(("NAs introduced by coercion".to_string(), attribution));
     }
     // GNU's argument matching exactly: exact-then-partial tagged
