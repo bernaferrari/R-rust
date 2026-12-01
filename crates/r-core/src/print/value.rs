@@ -448,7 +448,9 @@ pub fn format_value(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> S
         RObject::List(items) if items.is_empty() && !is_data_frame(heap, interner, value) => {
             // GNU prints the bare empty list as list() exactly — no
             // recursion layout applies to zero elements.
-            return "list()".to_string();
+            let mut out = "list()".to_string();
+            out.push_str(&format_attribute_blocks(heap, interner, value));
+            return out;
         }
         RObject::List(items) => {
             // List printing in GNU is a recursive [[i]] layout — the slice
@@ -473,10 +475,44 @@ pub fn format_value(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> S
             if out.ends_with('\n') {
                 out.pop();
             }
+            out.push_str(&format_attribute_blocks(heap, interner, value));
             return out;
 
         }
-        RObject::Closure { .. } => return "<function>".to_string(),
+        RObject::Pairlist { .. } => {
+            // GNU's printList recursion: tagged entries take `$name` headers,
+            // untagged entries positional `[[i]]` headers, every element
+            // formatting through the same recursive PrintValueRec lattice.
+            let mut items: Vec<ValueId> = Vec::new();
+            let mut tags: Vec<Option<String>> = Vec::new();
+            let mut cursor = value;
+            while let Some((car, cdr, tag)) = pairlist_parts(heap, cursor) {
+                items.push(car);
+                let tag_text = match heap.object(tag) {
+                    Some(RObject::Symbol { name, .. }) => {
+                        let text = interner.symbol_name(*name).to_string();
+                        if text.is_empty() { None } else { Some(text) }
+                    }
+                    _ => None,
+                };
+                tags.push(tag_text);
+                if cdr == ValueId::NIL {
+                    break;
+                }
+                cursor = cdr;
+            }
+            let names: Vec<String> = tags.iter().map(|t| t.clone().unwrap_or_default()).collect();
+            let mut out = String::new();
+            format_list_items(heap, interner, &items, Some(&names), "", &mut out);
+            if out.ends_with('\n') {
+                out.pop();
+            }
+            out.push_str(&format_attribute_blocks(heap, interner, value));
+            return out;
+        }
+        RObject::Closure { formals, body, env } => {
+            return format_closure(heap, interner, *formals, *body, *env);
+        }
         RObject::Environment { .. } => {
             // Named environments print their name exactly as GNU's
             // <environment: R_GlobalEnv> — the name rides the attribute
@@ -558,6 +594,8 @@ pub fn format_value(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> S
             .map(|v| (v as i32).clamp(1, 22))
             .unwrap_or(7);
         if let Some(text) = format_array_value(heap, interner, value, object, &dim, options) {
+            let mut text = text;
+            text.push_str(&format_attribute_blocks(heap, interner, value));
             return text;
         }
     }
@@ -1547,6 +1585,8 @@ pub fn format_value_with_array_options(
             .map(|v| (v as i32).clamp(1, 22))
             .unwrap_or(7);
         if let Some(text) = format_array_value(heap, interner, value, object, &dim, options) {
+            let mut text = text;
+            text.push_str(&format_attribute_blocks(heap, interner, value));
             return text;
         }
     }
@@ -1802,6 +1842,74 @@ fn is_factor(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> bool {
 
 /// `[1] b a b c` over unquoted labels, then `Levels: a b c` — NA codes
 /// print as NA without a label exactly as GNU.
+/// GNU's PrintClosure surface for ordinary source closures: formals deparse
+/// inside `function (...)`, the body follows on the next line, brace bodies
+/// expanding one statement per indented line exactly as print.c arranges.
+fn format_closure(
+    heap: &Heap,
+    interner: &SymbolInterner,
+    formals: ValueId,
+    body: ValueId,
+    env: ValueId,
+) -> String {
+    let mut formal_parts: Vec<String> = Vec::new();
+    let mut cursor = formals;
+    while let Some((car, cdr, tag)) = pairlist_parts(heap, cursor) {
+        let name = match heap.object(tag) {
+            Some(RObject::Symbol { name, .. }) => interner.symbol_name(*name).to_string(),
+            _ => String::new(),
+        };
+        let missing = car == ValueId::MISSING
+            || matches!(heap.object(car), Some(RObject::Nil) | None)
+            || matches!(heap.object(car), Some(RObject::Symbol { name, .. }) if interner.symbol_name(*name).is_empty());
+        if missing {
+            formal_parts.push(super::deparse::deparse_name(&name));
+        } else {
+            formal_parts.push(format!(
+                "{} = {}",
+                super::deparse::deparse_name(&name),
+                super::deparse::deparse(heap, interner, car)
+            ));
+        }
+        if cdr == ValueId::NIL {
+            break;
+        }
+        cursor = cdr;
+    }
+    let body_text = closure_body_text(heap, interner, body);
+    let mut out = format!("function ({}) \n{}", formal_parts.join(", "), body_text);
+    if Some(env) != heap.global_env_id {
+        out.push_str("\n<environment>");
+    }
+    out
+}
+
+fn closure_body_text(heap: &Heap, interner: &SymbolInterner, body: ValueId) -> String {
+    if let Some(RObject::Language { car, cdr, .. }) = heap.object(body)
+        && let Some(RObject::Symbol { name, .. }) = heap.object(*car)
+        && interner.symbol_name(*name) == "{"
+    {
+        let mut items: Vec<ValueId> = Vec::new();
+        let mut cursor = *cdr;
+        while let Some((car, next, _)) = pairlist_parts(heap, cursor) {
+            items.push(car);
+            if next == ValueId::NIL {
+                break;
+            }
+            cursor = next;
+        }
+        if items.is_empty() {
+            return "{ }".to_string();
+        }
+        let rendered: Vec<String> = items
+            .iter()
+            .map(|item| super::deparse::deparse(heap, interner, *item))
+            .collect();
+        return format!("{{\n    {}\n}}", rendered.join("\n    "));
+    }
+    super::deparse::deparse(heap, interner, body)
+}
+
 fn format_factor(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> String {
     let codes = match heap.object(value).and_then(crate::altrep::int_elements) {
         Some(values) => values,
