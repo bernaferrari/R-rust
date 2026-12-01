@@ -894,6 +894,18 @@ pub fn link_primitive_namespace_bindings(heap: &mut Heap, interner: &mut SymbolI
     }
 }
 
+
+/// Re-resolve package imports after compatibility fragments and primitive
+/// backing objects have replaced the initial lazy bindings. Namespace
+/// initialization copies imports early by design so cyclic references can
+/// form; without this second pass package-internal lookup retains stale lazy
+/// provider promises even when a working rehomed implementation now exists.
+pub fn refresh_package_imports(heap: &mut Heap, interner: &mut SymbolInterner) {
+    for asset in PACKAGE_ASSETS {
+        populate_imports_environment(heap, interner, asset.name);
+    }
+}
+
 /// Re-apply baked S3 registration after bootstrap's compatibility fragments
 /// have overwritten their namespace bindings. Initial registration must copy
 /// lazy bindings because package code is not yet overlaid; this second pass
