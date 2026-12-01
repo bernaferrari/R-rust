@@ -78,11 +78,11 @@ const S4_OBJECT_LEVS: u32 = 1 << 4;
 /// The R version the writer claims — the runtime's own compatibility
 /// version exactly as R.version arranges, packed as GNU's R_VERSION:
 /// major * 65536 + minor * 256 + patch.
-pub const WRITER_VERSION: u32 = 4 * 65536 + 4 * 256 + 0;
+pub const WRITER_VERSION: u32 = 4 * 65536 + 4 * 256;
 /// Minimum reader versions exactly as GNU hard-codes them — the version
 /// that introduced each stream format generation.
-const MIN_READER_V2: u32 = 2 * 65536 + 3 * 256 + 0;
-const MIN_READER_V3: u32 = 3 * 65536 + 5 * 256 + 0;
+const MIN_READER_V2: u32 = 2 * 65536 + 3 * 256;
+const MIN_READER_V3: u32 = 3 * 65536 + 5 * 256;
 /// The native encoding version 3 streams declare — this runtime is
 /// UTF-8 native exactly as the pinned GNU baseline.
 const NATIVE_ENCODING: &str = "UTF-8";
@@ -451,10 +451,10 @@ impl<'h, 'i> Writer<'h, 'i> {
             let Some(RObject::Pairlist { cdr, tag, .. }) = self.heap.object(cursor) else {
                 return false;
             };
-            if let Some(RObject::Symbol { name, .. }) = self.heap.object(*tag) {
-                if self.interner.symbol_name(*name) == "class" {
-                    return true;
-                }
+            if let Some(RObject::Symbol { name, .. }) = self.heap.object(*tag)
+                && self.interner.symbol_name(*name) == "class"
+            {
+                return true;
             }
             cursor = *cdr;
         }
@@ -531,6 +531,7 @@ impl<'h, 'i> Writer<'h, 'i> {
                 None,
                 Cdr(ValueId),
             }
+            #[allow(clippy::needless_late_init)]
             let step;
             match body {
                 RObject::Nil => {
@@ -1114,6 +1115,7 @@ fn read_length(reader: &mut Reader<'_>) -> Option<usize> {
 /// The attribute chain reads as an ordinary item exactly as GNU's
 /// ReadAttrib arranges — the pairlist validation GNU enforces is a
 /// corrupt-stream concern the heap model already structurally answers.
+#[allow(clippy::too_many_arguments)]
 fn read_attrib(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
@@ -1127,6 +1129,7 @@ fn read_attrib(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn read_object_item(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
@@ -1144,6 +1147,7 @@ fn read_object_item(
 /// first, then the type-directed payload. Pairlist chains read
 /// iteratively exactly as GNU's ReadItem_Iterative arranges, bounding
 /// stack depth for long chains.
+#[allow(clippy::too_many_arguments)]
 fn read_item(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
@@ -1155,6 +1159,7 @@ fn read_item(
     read_item_with_flags(heap, interner, reader, default_env, prim_lookup, flags)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn read_item_with_flags(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
@@ -1273,13 +1278,9 @@ fn read_item_with_flags(
             }
             let name_bytes = reader.in_string(length as usize)?;
             let name = String::from_utf8_lossy(&name_bytes).to_string();
-            match prim_lookup(&name) {
-                Some(id) => {
-                    let obj = heap.alloc(RObject::Primitive(crate::object::BuiltinId(id)));
-                    item = Item::Object(obj);
-                }
-                None => return None,
-            }
+            let prim_id = prim_lookup(&name)?;
+            let obj = heap.alloc(RObject::Primitive(crate::object::BuiltinId(prim_id)));
+            item = Item::Object(obj);
         }
         CHARSXP => {
             let length = reader.in_int()?;
@@ -1426,6 +1427,7 @@ fn read_item_with_flags(
 /// arranges: pairlist-family nodes build in a loop — attributes first,
 /// then the tag slot, then the car — the chain closing on the first
 /// non-pairlist tail.
+#[allow(clippy::too_many_arguments)]
 fn read_chain(
     heap: &mut Heap,
     interner: &mut SymbolInterner,

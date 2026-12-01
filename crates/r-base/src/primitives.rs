@@ -26446,10 +26446,6 @@ pub fn unique_primitive(
     }
 }
 
-/// `save(..., file, envir)` — variadic bare symbols or list= character
-/// names resolved in envir, encoded as RBG1 exactly as the architecture's
-/// GNU-wire-format replacement specifies.
-
 /// GNU's save-image wire arrangement exactly: a format magic line then
 /// one serialization item — the pairlist of bindings, names riding the
 /// tags and values the cars exactly as GNU's SaveToConn arranges.
@@ -26531,6 +26527,9 @@ fn gnu_decode_save(
     Some(bindings)
 }
 
+/// `save(..., file, envir)` — variadic bare symbols or list= character
+/// names resolved in envir, encoded as GNU's save-image format exactly:
+/// the format magic line, the binding pairlist, gzip as negotiated.
 pub fn save_primitive(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
@@ -34754,40 +34753,7 @@ pub(crate) fn compress_rds_bytes(bytes: &[u8], method: RdsCompression) -> Result
     }
 }
 
-/// Validate saveRDS's version argument exactly as the serialize
-/// entrypoint arranges — NULL is the documented default, 2 and 3 are
-/// accepted binary compatibility hints, anything else names a version
-/// the stream refuses.
-fn validate_rds_version(heap: &Heap, version: ValueId) -> Result<(), RSignal> {
-    if version == ValueId::NIL {
-        return Ok(());
-    }
-    let parsed: Option<i64> = match heap.object(version) {
-        Some(RObject::Integer(v)) if v.len() == 1 && v[0] != i32::MIN => Some(v[0] as i64),
-        Some(RObject::Real(v)) if v.len() == 1 && v[0].fract() == 0.0 && v[0].is_finite() => {
-            Some(v[0] as i64)
-        }
-        _ => None,
-    };
-    match parsed {
-        Some(2) | Some(3) => Ok(()),
-        Some(n) => Err(EvalError::Condition(format!("version {n} not supported")).into()),
-        None => Err(EvalError::Condition("bad version value".to_string()).into()),
-    }
-}
 
-/// Validate saveRDS's ascii flag exactly as the serialize entrypoint
-/// arranges — FALSE is the binary default, TRUE and NA name a format the
-/// RBG1 stream deliberately does not implement.
-fn validate_rds_ascii(heap: &Heap, ascii: ValueId) -> Result<(), RSignal> {
-    match coerce_logical_scalar(heap, ascii)? {
-        Some(false) => Ok(()),
-        _ => Err(EvalError::Condition(
-            "RBG1 does not support ASCII serialization".to_string(),
-        )
-        .into()),
-    }
-}
 
 /// saveRDS(object, file, ascii, version, compress, refhook) — GNU's
 /// serialize.R arrangement exactly: a character path opens through the
@@ -34936,7 +34902,6 @@ fn read_frame_from_connection(
     enum Read {
         Frame(Vec<u8>, usize),
         Eof,
-        Malformed,
         Closed,
         WriteOnly,
     }
@@ -34965,9 +34930,6 @@ fn read_frame_from_connection(
         }
         Some(Read::Eof) => {
             Err(EvalError::Condition("error reading from connection".to_string()).into())
-        }
-        Some(Read::Malformed) => {
-            Err(EvalError::TypeError("malformed serialization stream").into())
         }
         Some(Read::Frame(bytes, _len)) => {
             let bytes = decompress_transparent(bytes);
