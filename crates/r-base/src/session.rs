@@ -694,6 +694,7 @@ pub fn bootstrap_env(heap: &mut Heap, interner: &mut SymbolInterner) -> ValueId 
     attach_default_packages(heap, interner, base, user);
     populate_rlevel_namespaces(heap, interner);
     install_internal_wrappers(heap, interner);
+    crate::packages::refresh_s3_method_tables(heap, interner, base);
     crate::packages::refresh_attached_package_environments(heap, interner, base);
     user
 }
@@ -801,6 +802,7 @@ fn register_baked_packages(heap: &mut Heap, interner: &mut SymbolInterner, base:
     // arrangement requires, while every otherwise missing GNU binding now
     // has its database-backed definition.
     crate::packages::initialize_baked_package_namespaces(heap, interner, base);
+    crate::packages::link_primitive_namespace_bindings(heap, interner, base);
     // base resolves through itself — every primitive is already there —
     // and datasets carries its contents through data() rather than
     // exports, so an empty namespace satisfies library(datasets).

@@ -9,7 +9,14 @@
 /// exactly as the package sources define them.
 pub const RLEVEL_SOURCES: &[(&str, &str)] = &[
     ("base", include_str!(concat!(env!("OUT_DIR"), "/base.R"))),
+    ("stats", include_str!(concat!(env!("OUT_DIR"), "/stats.R"))),
+    // The rehomed byte-cut fragments and the older hand-maintained utils
+    // additions both belong to the utils namespace. They remain separate
+    // entries because the latter has not yet been split into byte-cut files.
+    ("utils", include_str!(concat!(env!("OUT_DIR"), "/utils-fragments.R"))),
     ("utils", include_str!("assets/rlevel/utils.R")),
+    ("grDevices", include_str!(concat!(env!("OUT_DIR"), "/grDevices.R"))),
+    ("methods", include_str!(concat!(env!("OUT_DIR"), "/methods.R"))),
     ("compiler", include_str!("assets/rlevel/compiler.R")),
     ("tools", include_str!("assets/rlevel/tools.R")),
 ];

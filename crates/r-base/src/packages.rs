@@ -883,6 +883,44 @@ pub fn refresh_attached_package_environments(
     }
 }
 
+
+/// Link already implemented primitive backing objects into the package
+/// namespaces whose lazy inventories own those names. The primitive registry
+/// and base bindings remain intact in this transitional step; the important
+/// namespace consequence is that package-internal lookup finds the working
+/// implementation before the baked lazy placeholder for native-backed
+/// entry points such as complete.cases.
+pub fn link_primitive_namespace_bindings(heap: &mut Heap, interner: &mut SymbolInterner, base: ValueId) {
+    for name in crate::primitives::primitive_names() {
+        let sym = interner.intern_symbol(name);
+        let Some(binding) = env::lookup_in_frame(heap, base, sym) else {
+            continue;
+        };
+        let owner = PACKAGE_ASSETS.iter().find(|asset| {
+            heap.namespace_runtime
+                .get(asset.name)
+                .is_some_and(|runtime| runtime.variables.contains_key(*name))
+        });
+        let Some(owner) = owner else {
+            continue;
+        };
+        if let Some(namespace) = heap.package_registry.get(owner.name).copied() {
+            let _ = env::define(heap, namespace, sym, binding.value);
+        }
+    }
+}
+
+/// Re-apply baked S3 registration after bootstrap's compatibility fragments
+/// have overwritten their namespace bindings. Initial registration must copy
+/// lazy bindings because package code is not yet overlaid; this second pass
+/// preserves exactly the same table ownership while making rehomed fragment
+/// methods the objects dispatch actually reaches.
+pub fn refresh_s3_method_tables(heap: &mut Heap, interner: &mut SymbolInterner, base: ValueId) {
+    for asset in PACKAGE_ASSETS {
+        populate_s3_methods(heap, interner, asset.name, asset, base);
+    }
+}
+
 /// Initialize every baked package namespace from its lazy database. This
 /// preserves the existing registry surface while replacing hollow export
 /// shells with GNU's namespace object lattice: namespace → imports → base,

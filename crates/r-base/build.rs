@@ -10,17 +10,20 @@ use std::path::{Path, PathBuf};
 /// bootstrap dependencies interleave pieces of one GNU source unit, the
 /// largest contiguous piece keeps the unit's exact file name and the other
 /// pieces carry `.partNN` suffixes in original encounter order.
-fn main() {
-    println!("cargo:rerun-if-changed=build.rs");
-
-    let base_dir = Path::new("src/assets/rlevel/base");
+fn concatenate_package(
+    fragment_dir: &Path,
+    output_dir: &Path,
+    package: &str,
+    output_name: &str,
+) {
     // Directory watching catches a newly added fragment that is not yet in
     // the manifest; the per-file entries below catch ordinary content edits.
-    println!("cargo:rerun-if-changed={}", base_dir.display());
-    let manifest_path = base_dir.join("manifest.txt");
+    println!("cargo:rerun-if-changed={}", fragment_dir.display());
+    let manifest_path = fragment_dir.join("manifest.txt");
     println!("cargo:rerun-if-changed={}", manifest_path.display());
-    let manifest = fs::read_to_string(&manifest_path)
-        .unwrap_or_else(|error| panic!("failed to read {}: {error}", manifest_path.display()));
+    let manifest = fs::read_to_string(&manifest_path).unwrap_or_else(|error| {
+        panic!("failed to read {}: {error}", manifest_path.display())
+    });
 
     let mut concatenated = Vec::new();
     let mut listed_files = BTreeSet::new();
@@ -37,7 +40,7 @@ fn main() {
                 && !file_name.contains('/')
                 && !file_name.contains('\\')
                 && file_name != "manifest.txt",
-            "{}:{line_number}: invalid base fragment file name {file_name:?}",
+            "{}:{line_number}: invalid {package} fragment file name {file_name:?}",
             manifest_path.display()
         );
         assert!(
@@ -46,7 +49,7 @@ fn main() {
             manifest_path.display()
         );
 
-        let path = base_dir.join(file_name);
+        let path = fragment_dir.join(file_name);
         println!("cargo:rerun-if-changed={}", path.display());
         let bytes = fs::read(&path)
             .unwrap_or_else(|error| panic!("failed to read {}: {error}", path.display()));
@@ -54,7 +57,7 @@ fn main() {
     }
     assert!(
         !concatenated.is_empty(),
-        "{} does not list any base R fragments",
+        "{} does not list any {package} R fragments",
         manifest_path.display()
     );
 
@@ -62,19 +65,19 @@ fn main() {
     // accidentally orphaned edit that would otherwise silently change future
     // manual concatenations but not the compiled bootstrap source.
     let mut disk_files = BTreeSet::new();
-    for entry in fs::read_dir(base_dir)
-        .unwrap_or_else(|error| panic!("failed to list {}: {error}", base_dir.display()))
-    {
+    for entry in fs::read_dir(fragment_dir).unwrap_or_else(|error| {
+        panic!("failed to list {}: {error}", fragment_dir.display())
+    }) {
         let entry = entry.unwrap_or_else(|error| {
-            panic!("failed to read a base fragment directory entry: {error}")
+            panic!("failed to read a {package} fragment directory entry: {error}")
         });
         let path = entry.path();
         if path.extension().is_some_and(|extension| extension == "R") {
             let file_name = entry.file_name();
             let file_name = file_name.to_str().unwrap_or_else(|| {
                 panic!(
-                    "non-UTF-8 base fragment file name in {}",
-                    base_dir.display()
+                    "non-UTF-8 {package} fragment file name in {}",
+                    fragment_dir.display()
                 )
             });
             disk_files.insert(file_name.to_owned());
@@ -83,12 +86,26 @@ fn main() {
     let unlisted: Vec<_> = disk_files.difference(&listed_files).collect();
     assert!(
         unlisted.is_empty(),
-        "base R fragments missing from {}: {unlisted:?}",
+        "{package} R fragments missing from {}: {unlisted:?}",
         manifest_path.display()
     );
 
-    let output = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo did not provide OUT_DIR"))
-        .join("base.R");
+    let output = output_dir.join(output_name);
     fs::write(&output, concatenated)
         .unwrap_or_else(|error| panic!("failed to write {}: {error}", output.display()));
+}
+
+fn main() {
+    println!("cargo:rerun-if-changed=build.rs");
+    let output_dir = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo did not provide OUT_DIR"));
+    let rlevel = Path::new("src/assets/rlevel");
+    for (package, output_name) in [
+        ("base", "base.R"),
+        ("stats", "stats.R"),
+        ("utils", "utils-fragments.R"),
+        ("grDevices", "grDevices.R"),
+        ("methods", "methods.R"),
+    ] {
+        concatenate_package(&rlevel.join(package), &output_dir, package, output_name);
+    }
 }
