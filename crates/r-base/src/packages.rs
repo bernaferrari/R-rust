@@ -872,6 +872,29 @@ fn build_attached_package_environment(
     Some(attached)
 }
 
+/// Seal the namespace lattice exactly as GNU does once loading finishes:
+/// namespace frames, imports frames, attached package environments, and the
+/// two base environments are environment-locked with every existing binding
+/// locked. Exports indirection frames, S3 method tables, namespace metadata,
+/// and lazydata frames deliberately remain unlocked.
+pub fn seal_namespace_environments(heap: &mut Heap, base: ValueId) {
+    let mut targets: Vec<ValueId> = heap.package_registry.values().copied().collect();
+    targets.push(base);
+    if let Some(base_namespace) = heap.base_namespace_id {
+        targets.push(base_namespace);
+    }
+    for runtime in heap.namespace_runtime.values() {
+        targets.extend(runtime.imports_env);
+        targets.extend(runtime.attached_env);
+    }
+    targets.sort();
+    targets.dedup();
+    for target in targets {
+        let _ = env::lock_all_bindings(heap, target);
+        let _ = env::lock_environment(heap, target);
+    }
+}
+
 /// Refresh attachment bindings after bootstrap's package overlays. Package
 /// namespaces are now the primary definition source: exported bindings copy
 /// from the namespace regardless of whether the value is a rehomed fragment,
@@ -1216,6 +1239,21 @@ mod tests {
         let stats4 = heap.namespace_runtime["stats4"].namespace_env.expect("dormant stats4 namespace");
         let stats4_imports = env::enclosure_of(&heap, stats4).expect("stats4 imports parent");
         assert_eq!(env::frame_symbols(&heap, stats4_imports).len(), 30);
+
+        // GNU seals namespaces, imports, attachments, and both base
+        // environments, bindings included; exports and S3 tables stay open.
+        assert!(env::is_locked(&heap, ns));
+        assert!(env::is_locked(&heap, stats_imports));
+        assert!(env::is_locked(&heap, base));
+        assert!(env::is_locked(&heap, base_ns));
+        let median = interner.intern_symbol("median");
+        assert!(env::binding_is_locked(&heap, ns, median));
+        let plot = interner.intern_symbol("plot");
+        assert!(env::binding_is_locked(&heap, stats_imports, plot));
+        let exports = heap.namespace_runtime["stats"].exports_env.expect("stats exports");
+        assert!(!env::is_locked(&heap, exports));
+        let s3 = heap.namespace_runtime["stats"].s3methods_env.expect("stats s3 table");
+        assert!(!env::is_locked(&heap, s3));
     }
 
     #[test]

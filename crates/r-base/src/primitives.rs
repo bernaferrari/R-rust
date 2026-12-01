@@ -4482,6 +4482,9 @@ fn call_primitive_cold(
             let operands = eval_args(heap, interner, args, caller_env, 2)?;
             let name = string_vec(heap, interner, operands[0]).into_iter().next().unwrap_or_default();
             let sym = interner.intern_symbol(&name);
+            if r_core::env::lookup_in_frame(heap, operands[1], sym).is_none() {
+                return Err(EvalError::Condition(format!("no binding for \"{name}\"")).into());
+            }
             let locked = r_core::env::binding_is_locked(heap, operands[1], sym);
             Ok(heap.alloc(RObject::Logical(vec![locked as i32])))
         }
@@ -4489,6 +4492,9 @@ fn call_primitive_cold(
             let operands = eval_args(heap, interner, args, caller_env, 2)?;
             let name = string_vec(heap, interner, operands[0]).into_iter().next().unwrap_or_default();
             let sym = interner.intern_symbol(&name);
+            if r_core::env::lookup_in_frame(heap, operands[1], sym).is_none() {
+                return Err(EvalError::Condition(format!("no binding for \"{name}\"")).into());
+            }
             let result = if id.0 == LOCK_BINDING {
                 r_core::env::lock_binding(heap, operands[1], sym)
             } else {
@@ -4521,6 +4527,9 @@ fn call_primitive_cold(
                     _ => positional.push(v),
                 }
                 cursor = next;
+            }
+            if positional.len() > 1 {
+                lock_bindings = logical_scalar(heap, positional[1]);
             }
             if positional.is_empty() {
                 return Err(EvalError::TypeError("lockEnvironment requires an environment").into());
@@ -4559,7 +4568,7 @@ fn call_primitive_cold(
             let sym = interner.intern_symbol(&name);
             match r_core::env::lookup_in_frame(heap, operands[1], sym) {
                 Some(binding) => Ok(heap.alloc(RObject::Logical(vec![binding.active as i32]))),
-                None => Err(EvalError::Condition(format!("no binding for '{}'", name)).into()),
+                None => Err(EvalError::Condition(format!("no binding for \"{}\"", name)).into()),
             }
         }
         SYS_UMASK => {
@@ -10530,30 +10539,8 @@ pub fn arithmetic(
                 let ordered_involved = is_ordered_classed(heap, interner, unary[0]);
                 let method = if ordered_involved { "Ops.ordered" } else { "Ops.factor" };
                 let raw = raw_args(heap, args);
-                let op_sym = interner.intern_symbol(method);
-                let sym_obj = heap.alloc(RObject::Symbol { name: op_sym, value: ValueId::NIL, internal: ValueId::NIL });
-                let mut arg_head = ValueId::NIL;
-                let mut tail = ValueId::NIL;
-                for expr in raw.iter().take(1) {
-                    let node = heap.alloc(RObject::Pairlist { car: *expr, cdr: ValueId::NIL, tag: ValueId::NIL });
-                    if arg_head == ValueId::NIL {
-                        arg_head = node;
-                    } else if let Some(RObject::Pairlist { cdr, .. }) = heap.object_mut(tail) {
-                        *cdr = node;
-                    }
-                    tail = node;
-                }
-                let call = heap.alloc(RObject::Language { car: sym_obj, cdr: arg_head, tag: ValueId::NIL });
-                let method_sym = interner.intern_symbol(method);
-                if let Some((_, binding)) = r_core::env::lookup(heap, caller_env, method_sym)
-                    && let Some(RObject::Closure { env: clos_env, .. }) = heap.object(binding.value).cloned() {
-                        let generic_sym = interner.intern_symbol(".Generic");
-                        let text = interner.intern_string(ops_generic_name(op));
-                        let val = heap.alloc(RObject::String(vec![text]));
-                        let _ = r_core::env::define(heap, clos_env, generic_sym, val);
-                    }
-                if let Ok(routed) = eval(heap, interner, call, caller_env) {
-                    return Ok(routed);
+                if let Some(routed) = eval_ops_method_call(heap, interner, method, op, &raw, 1, caller_env) {
+                    return routed;
                 }
             }
             // Unary negation of a classed timespan keeps the chain —
@@ -10661,32 +10648,16 @@ pub fn arithmetic(
                 || (operands.len() > 1 && is_ordered_classed(heap, interner, operands[1]));
             let method = if ordered_involved { "Ops.ordered" } else { "Ops.factor" };
             let raw = raw_args(heap, args);
-            let op_sym = interner.intern_symbol(method);
-            let sym_obj = heap.alloc(RObject::Symbol { name: op_sym, value: ValueId::NIL, internal: ValueId::NIL });
-            let mut arg_head = ValueId::NIL;
-            let mut tail = ValueId::NIL;
-            for expr in raw.iter().take(operands.len().max(1)) {
-                let node = heap.alloc(RObject::Pairlist { car: *expr, cdr: ValueId::NIL, tag: ValueId::NIL });
-                if arg_head == ValueId::NIL {
-                    arg_head = node;
-                } else if let Some(RObject::Pairlist { cdr, .. }) = heap.object_mut(tail) {
-                    *cdr = node;
-                }
-                tail = node;
-            }
-            let call = heap.alloc(RObject::Language { car: sym_obj, cdr: arg_head, tag: ValueId::NIL });
-            // the .Generic lattice exactly — the binding rides the method
-            // closure's own environment exactly as the frame chain arranges
-            let method_sym = interner.intern_symbol(method);
-            if let Some((_, binding)) = r_core::env::lookup(heap, caller_env, method_sym)
-                && let Some(RObject::Closure { env: clos_env, .. }) = heap.object(binding.value).cloned() {
-                    let generic_sym = interner.intern_symbol(".Generic");
-                    let text = interner.intern_string(ops_generic_name(op));
-                    let val = heap.alloc(RObject::String(vec![text]));
-                    let _ = r_core::env::define(heap, clos_env, generic_sym, val);
-                }
-            if let Ok(routed) = eval(heap, interner, call, caller_env) {
-                return Ok(routed);
+            if let Some(routed) = eval_ops_method_call(
+                heap,
+                interner,
+                method,
+                op,
+                &raw,
+                operands.len().max(1),
+                caller_env,
+            ) {
+                return routed;
             }
         }
     }
@@ -11386,32 +11357,8 @@ fn comparison_inner(
                 || is_ordered_classed(heap, interner, operands[1]);
             let method = if ordered_involved { "Ops.ordered" } else { "Ops.factor" };
             let raw = raw_args(heap, args);
-            let op_sym = interner.intern_symbol(method);
-            let sym_obj = heap.alloc(RObject::Symbol { name: op_sym, value: ValueId::NIL, internal: ValueId::NIL });
-            let mut arg_head = ValueId::NIL;
-            let mut tail = ValueId::NIL;
-            for expr in raw.iter().take(2) {
-                let node = heap.alloc(RObject::Pairlist { car: *expr, cdr: ValueId::NIL, tag: ValueId::NIL });
-                if arg_head == ValueId::NIL {
-                    arg_head = node;
-                } else if let Some(RObject::Pairlist { cdr, .. }) = heap.object_mut(tail) {
-                    *cdr = node;
-                }
-                tail = node;
-            }
-            let call = heap.alloc(RObject::Language { car: sym_obj, cdr: arg_head, tag: ValueId::NIL });
-            // the .Generic lattice exactly — the binding rides the method
-            // closure's own environment exactly as the frame chain arranges
-            let method_sym = interner.intern_symbol(method);
-            if let Some((_, binding)) = r_core::env::lookup(heap, caller_env, method_sym)
-                && let Some(RObject::Closure { env: clos_env, .. }) = heap.object(binding.value).cloned() {
-                    let generic_sym = interner.intern_symbol(".Generic");
-                    let text = interner.intern_string(ops_generic_name(op));
-                    let val = heap.alloc(RObject::String(vec![text]));
-                    let _ = r_core::env::define(heap, clos_env, generic_sym, val);
-                }
-            if let Ok(routed) = eval(heap, interner, call, caller_env) {
-                return Ok(routed);
+            if let Some(routed) = eval_ops_method_call(heap, interner, method, op, &raw, 2, caller_env) {
+                return routed;
             }
         }
     }
@@ -11604,10 +11551,12 @@ fn comparison_inner(
             _ => Vec::new(),
         };
         let strings = string_vec(heap, interner, string_side);
-        let len = codes.len().max(strings.len());
-        if len == 0 {
+        // A zero-length operand makes the comparison zero-length in GNU;
+        // it is never recycled against the longer factor payload.
+        if codes.is_empty() || strings.is_empty() {
             return Ok(heap.alloc(RObject::Logical(vec![])));
         }
+        let len = codes.len().max(strings.len());
         let mut out: Vec<i32> = Vec::with_capacity(len);
         for i in 0..len {
             let code = codes[i % codes.len().max(1)];
@@ -22153,8 +22102,18 @@ pub fn assign_primitive(
     if r_core::env::binding_is_locked(heap, target, sym) {
         return Err(EvalError::Condition(format!("cannot change value of locked binding for '{}'", name)).into());
     }
-    r_core::env::define(heap, target, sym, operands[1])
-        .map_err(|_| RSignal::Error(EvalError::UnsupportedForm("assign define")))?;
+    r_core::env::define(heap, target, sym, operands[1]).map_err(|error| match error {
+        r_core::env::EnvError::LockedEnvironment => RSignal::Error(EvalError::Condition(
+            "cannot add bindings to a locked environment".to_string(),
+        )),
+        r_core::env::EnvError::LockedBinding => RSignal::Error(EvalError::Condition(format!(
+            "cannot change value of locked binding for '{}'",
+            name
+        ))),
+        r_core::env::EnvError::NotAnEnvironment => RSignal::Error(EvalError::Condition(
+            "invalid 'envir' argument".to_string(),
+        )),
+    })?;
     // GNU: assign returns the value invisibly.
     heap.visible = false;
     Ok(operands[1])
@@ -29249,6 +29208,11 @@ fn attach_namespace_env(
         _ => ValueId::EMPTY_ENV,
     };
     let attached = build_namespace_attachment(heap, interner, &pkg_name, namespace, first_enclos);
+    // GNU seals every attached package environment after copying exports.
+    // The namespace and imports lattice is sealed at load time; this fresh
+    // search-path copy receives the same environment+binding lock matrix.
+    let _ = r_core::env::lock_all_bindings(heap, attached);
+    let _ = r_core::env::lock_environment(heap, attached);
     splice_attached_environment(heap, genv, attached, pos);
     heap.visible = false;
     Ok(attached)
@@ -29407,6 +29371,11 @@ pub fn load_source_package(
         }
     }
     crate::packages::name_environment(heap, interner, namespace, pkg_name);
+    // loadNamespace seals a newly loaded package namespace after its source
+    // population finishes. The transitional synthetic lattice has no separate
+    // imports frame yet, but the namespace/binding lock matrix is GNU's.
+    let _ = r_core::env::lock_all_bindings(heap, namespace);
+    let _ = r_core::env::lock_environment(heap, namespace);
     heap.register_loaded_namespace(pkg_name, namespace);
     let runtime = heap.namespace_runtime.entry(pkg_name.to_string()).or_default();
     if runtime.namespace_env.is_none() {
@@ -40267,6 +40236,69 @@ pub fn parse_source(heap: &mut Heap, interner: &mut SymbolInterner, source: &str
 
 /// Is this object a classed factor — the class chain carrying "factor"
 /// exactly as GNU's inherits check.
+/// Evaluate one group-method call with `.Generic` installed in a fresh
+/// dispatch environment between the method activation frame and the method
+/// closure's lexical environment. This is the observable part of GNU's
+/// group-dispatch context without mutating the sealed base namespace: the
+/// copied closure keeps the same formals/body but lexical lookup crosses the
+/// dispatch environment first, exactly as the method activation requires.
+fn eval_ops_method_call(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    method: &str,
+    op: u32,
+    raw: &[ValueId],
+    arity: usize,
+    caller_env: ValueId,
+) -> Option<EvalResult> {
+    let method_sym = interner.intern_symbol(method);
+    let (_, binding) = r_core::env::lookup(heap, caller_env, method_sym)?;
+    let method_value = force_if_promise(heap, interner, binding.value).ok()?;
+    let (formals, body, closure_env) = match heap.object(method_value) {
+        Some(RObject::Closure { formals, body, env }) => (*formals, *body, *env),
+        _ => return None,
+    };
+    let dispatch_env = r_core::env::new_environment(heap, closure_env);
+    let generic_sym = interner.intern_symbol(".Generic");
+    let text = interner.intern_string(ops_generic_name(op));
+    let generic_value = heap.alloc(RObject::String(vec![text]));
+    r_core::env::define(heap, dispatch_env, generic_sym, generic_value).ok()?;
+    let dispatched_closure = heap.alloc(RObject::Closure {
+        formals,
+        body,
+        env: dispatch_env,
+    });
+    let mut arg_head = ValueId::NIL;
+    let mut tail = ValueId::NIL;
+    for expr in raw.iter().take(arity) {
+        let node = heap.alloc(RObject::Pairlist { car: *expr, cdr: ValueId::NIL, tag: ValueId::NIL });
+        if arg_head == ValueId::NIL {
+            arg_head = node;
+        } else if let Some(RObject::Pairlist { cdr, .. }) = heap.object_mut(tail) {
+            *cdr = node;
+        }
+        tail = node;
+    }
+    // Keep the user-visible call head symbolic for attribution, then apply
+    // the closure directly in the original calling environment. No mutable
+    // namespace binding is needed: GNU's dispatcher machinery owns the
+    // temporary `.Generic` frame.
+    let method_symbol = heap.alloc(RObject::Symbol { name: method_sym, value: ValueId::NIL, internal: ValueId::NIL });
+    let call = heap.alloc(RObject::Language { car: method_symbol, cdr: arg_head, tag: ValueId::NIL });
+    Some(r_core::eval::apply_closure_method_dispatch(
+        heap,
+        interner,
+        formals,
+        body,
+        dispatch_env,
+        arg_head,
+        caller_env,
+        dispatched_closure,
+        call,
+        caller_env,
+    ))
+}
+
 /// GNU's group-dispatch arrangement exactly — the operator name mapping
 /// binding .Generic in the method's environment exactly as the dispatch
 /// lattice arranges.

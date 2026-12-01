@@ -95,18 +95,41 @@ pub fn frame_symbols(heap: &Heap, env: ValueId) -> Vec<SymId> {
 /// Define a binding in the environment's own frame — GNU's `defineVar`.
 ///
 /// Definition shadows any existing binding in the same frame and never
-/// consults enclosing environments. Locked environments reject the
-/// definition; locked existing bindings are silently overwritten exactly
-/// as GNU does (binding locks constrain assignment, not redefinition).
+/// consults enclosing environments. A locked environment rejects only the
+/// addition of a new binding; updating an already-present unlocked cell is
+/// GNU's assignment path even though the frame itself is sealed. Locked
+/// existing bindings are silently overwritten here exactly as defineVar's
+/// low-level contract arranges — user assignment paths perform the binding
+/// lock check before calling this operation.
 pub fn define(
     heap: &mut Heap,
     env: ValueId,
     sym: SymId,
     value: ValueId,
 ) -> Result<(), EnvError> {
-    if env_is_locked(heap, env) {
+    if env_is_locked(heap, env) && lookup_in_frame(heap, env, sym).is_none() {
         return Err(EnvError::LockedEnvironment);
     }
+    let slot = heap.get_mut(env).ok_or(EnvError::NotAnEnvironment)?;
+    match &mut slot.body {
+        RObject::Environment { frame, .. } => {
+            frame.insert(sym, value);
+            Ok(())
+        }
+        _ => Err(EnvError::NotAnEnvironment),
+    }
+}
+
+/// Host-internal frame definition that bypasses seal enforcement. GNU's own
+/// runtime performs exactly this kind of privileged write when options()
+/// refreshes the locked `.Options` mirror; user-facing assignment paths must
+/// continue through `define`/`assign` and their lock checks.
+pub fn define_unlocked_internal(
+    heap: &mut Heap,
+    env: ValueId,
+    sym: SymId,
+    value: ValueId,
+) -> Result<(), EnvError> {
     let slot = heap.get_mut(env).ok_or(EnvError::NotAnEnvironment)?;
     match &mut slot.body {
         RObject::Environment { frame, .. } => {
@@ -149,9 +172,10 @@ pub fn assign(
     let Some(target) = target else {
         return Ok(AssignOutcome::NoExistingBinding);
     };
-    if env_is_locked(heap, target) {
-        return Err(EnvError::LockedEnvironment);
-    }
+    // The target necessarily already contains the binding. Environment
+    // locks forbid additions and removals, not updates to an existing
+    // unlocked cell — GNU's unlockBinding-then-assign lattice depends on
+    // exactly this distinction.
     let slot = heap.get_mut(target).ok_or(EnvError::NotAnEnvironment)?;
     match &mut slot.body {
         RObject::Environment { frame, .. } => {
@@ -178,21 +202,17 @@ pub fn assign(
 
 /// Remove a binding from the environment's own frame.
 ///
-/// Locked environments and locked bindings reject removal — GNU guards both
-/// in `removeBinding`.
+/// GNU's environment lock seals the frame shape and therefore rejects
+/// removal. An individual binding lock constrains value assignment, not
+/// removal: rm(list=..., envir=...) can remove a locked binding from an
+/// otherwise unlocked environment exactly as GNU's removeBinding does.
 pub fn remove(heap: &mut Heap, env: ValueId, sym: SymId) -> Result<bool, EnvError> {
     if env_is_locked(heap, env) {
         return Err(EnvError::LockedEnvironment);
     }
     let slot = heap.get_mut(env).ok_or(EnvError::NotAnEnvironment)?;
     match &mut slot.body {
-        RObject::Environment { frame, .. } => {
-            if let Some(existing) = frame.get_binding(sym)
-                && existing.locked {
-                    return Err(EnvError::LockedBinding);
-                }
-            Ok(frame.remove(sym).is_some())
-        }
+        RObject::Environment { frame, .. } => Ok(frame.remove(sym).is_some()),
         _ => Err(EnvError::NotAnEnvironment),
     }
 }
@@ -449,6 +469,16 @@ mod tests {
             define(&mut heap, env, x, value),
             Err(EnvError::LockedEnvironment)
         );
+
+        // Updating a pre-existing unlocked cell remains legal inside a
+        // locked frame; the lock seals the frame's shape, not every value.
+        // Build that state before locking in a second environment.
+        let env2 = new_environment(&mut heap, ValueId::EMPTY_ENV);
+        define(&mut heap, env2, x, value).expect("define before lock");
+        lock_environment(&mut heap, env2).expect("lock env2");
+        let updated = heap.alloc(RObject::Real(vec![2.0]));
+        define(&mut heap, env2, x, updated).expect("existing binding update");
+        assert_eq!(lookup_in_frame(&heap, env2, x).unwrap().value, updated);
     }
 
     #[test]
@@ -460,7 +490,12 @@ mod tests {
 
         define(&mut heap, env, x, value).expect("define");
         lock_binding(&mut heap, env, x).expect("lock");
-        assert_eq!(remove(&mut heap, env, x), Err(EnvError::LockedBinding));
+        // Binding locks constrain assignment, not removal; the environment
+        // lock is the frame-shape seal GNU checks here.
+        assert_eq!(remove(&mut heap, env, x), Ok(true));
+        define(&mut heap, env, x, value).expect("redefine");
+        lock_environment(&mut heap, env).expect("lock environment");
+        assert_eq!(remove(&mut heap, env, x), Err(EnvError::LockedEnvironment));
     }
 
     #[test]

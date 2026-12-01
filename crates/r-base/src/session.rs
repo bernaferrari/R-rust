@@ -745,6 +745,7 @@ pub fn bootstrap_env(heap: &mut Heap, interner: &mut SymbolInterner) -> ValueId 
     }
     order.retain(|name| heap.package_registry.contains_key(name));
     heap.loaded_namespace_order = order;
+    crate::packages::seal_namespace_environments(heap, base);
     user
 }
 
@@ -781,6 +782,13 @@ loadedNamespaces <- function() .Internal(rportLoadedNamespaces())
 isNamespaceLoaded <- function(name) .Internal(rportIsNamespaceLoaded(name))
 library <- function(package, ...) .Internal(library(substitute(package)))
 require <- function(package, ...) .Internal(require(substitute(package)))
+environmentIsLocked <- function(env) .Internal(environmentIsLocked(env))
+lockEnvironment <- function(env, bindings = FALSE) .Internal(lockEnvironment(env, bindings))
+lockBinding <- function(sym, env) .Internal(lockBinding(sym, env))
+unlockBinding <- function(sym, env) .Internal(unlockBinding(sym, env))
+bindingIsLocked <- function(sym, env) .Internal(bindingIsLocked(sym, env))
+makeActiveBinding <- function(sym, fun, env) .Internal(makeActiveBinding(sym, fun, env))
+bindingIsActive <- function(sym, env) .Internal(bindingIsActive(sym, env))
 ";
     let Some(base) = heap.base_namespace_id.or(heap.base_env_id) else { return };
     let Ok(expressions) = parse_native_expressions(WRAPPERS, heap, interner) else { return };
@@ -967,11 +975,11 @@ pub fn sync_dot_options(heap: &mut Heap, interner: &mut SymbolInterner) {
     let named = r_core::prim::copy_with_attrib(heap, interner, result, "names", names_vec).unwrap_or(result);
     if let Some(base) = heap.base_env_id {
         let sym = interner.intern_symbol(".Options");
-        let _ = env::define(heap, base, sym, named);
+        let _ = env::define_unlocked_internal(heap, base, sym, named);
     }
     if let Some(base_namespace) = heap.base_namespace_id {
         let sym = interner.intern_symbol(".Options");
-        let _ = env::define(heap, base_namespace, sym, named);
+        let _ = env::define_unlocked_internal(heap, base_namespace, sym, named);
     }
 }
 
