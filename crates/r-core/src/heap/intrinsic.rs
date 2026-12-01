@@ -36,6 +36,7 @@ impl Heap {
         }
         out.extend(self.package_registry.values().copied());
         for runtime in self.namespace_runtime.values() {
+            out.extend(runtime.namespace_env);
             out.extend(runtime.imports_env);
             out.extend(runtime.exports_env);
             out.extend(runtime.lazydata_env);

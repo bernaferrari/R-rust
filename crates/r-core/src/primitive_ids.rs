@@ -806,4 +806,11 @@ pub const QSORT: u32 = 767;
 pub const PSORT: u32 = 768;
 pub const RADIXSORT: u32 = 769;
 pub const WRAP_META: u32 = 770;
+/// Pure-runtime namespace loader/attachment internals. They are reached
+/// through base closures and .Internal exactly as GNU's namespace lattice
+/// arranges; none is a user-materializable primitive.
+pub const RPORT_LOADNAMESPACE: u32 = 771;
+pub const RPORT_ATTACHNAMESPACE: u32 = 772;
+pub const RPORT_LOADEDNAMESPACES: u32 = 773;
+pub const RPORT_ISNAMESPACELOADED: u32 = 774;
     pub const ALIST: u32 = 695;

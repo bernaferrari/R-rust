@@ -67,6 +67,10 @@ pub struct CallingHandlerEntry {
 /// user-visible bindings.
 #[derive(Debug, Default)]
 pub struct NamespaceRuntime {
+    /// The namespace environment itself. Dormant baked namespaces are not
+    /// in the user-visible loaded registry until loadNamespace, but their
+    /// predecoded object graph must remain live and identity-stable.
+    pub namespace_env: Option<ValueId>,
     pub imports_env: Option<ValueId>,
     pub exports_env: Option<ValueId>,
     pub lazydata_env: Option<ValueId>,
@@ -262,6 +266,11 @@ pub struct Heap {
     /// registration seeds it today; RBG1 asset loading supplies
     /// real package content when the conversion lands.
     pub package_registry: std::collections::HashMap<String, crate::id::ValueId>,
+    /// Registration order for loadedNamespaces(). HashMap iteration is
+    /// deliberately not user-visible; freshly loaded namespaces append here,
+    /// and bootstrap canonicalizes the initial GNU order once registration
+    /// finishes.
+    pub loaded_namespace_order: Vec<String>,
     /// Per-package namespace object metadata and lazy database inventory.
     pub namespace_runtime: std::collections::HashMap<String, NamespaceRuntime>,
     /// Long-lived host roots — retained FFI values stay live across
@@ -420,6 +429,16 @@ impl Heap {
                 "gray62".to_string(),
             ],
             ..Heap::default()
+        }
+    }
+
+    /// Register one loaded namespace exactly once, preserving the
+    /// user-visible load order independently of hash-table iteration.
+    pub fn register_loaded_namespace(&mut self, name: &str, namespace: crate::id::ValueId) {
+        if self.package_registry.insert(name.to_string(), namespace).is_none() {
+            self.loaded_namespace_order.push(name.to_string());
+        } else {
+            self.package_registry.insert(name.to_string(), namespace);
         }
     }
 

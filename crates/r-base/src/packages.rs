@@ -1024,7 +1024,7 @@ pub fn initialize_baked_package_namespaces(
         name_environment(heap, interner, imports, &format!("imports:{}", asset.name));
         let namespace = env::new_environment(heap, imports);
         name_environment(heap, interner, namespace, asset.name);
-        heap.package_registry.insert(asset.name.to_string(), namespace);
+        heap.register_loaded_namespace(asset.name, namespace);
         let Some((variables, references, _compressed)) = decode_index_inventory(
             heap,
             interner,
@@ -1036,6 +1036,7 @@ pub fn initialize_baked_package_namespaces(
         heap.namespace_runtime.insert(
             asset.name.to_string(),
             r_core::heap::NamespaceRuntime {
+                namespace_env: Some(namespace),
                 imports_env: Some(imports),
                 variables,
                 references,
@@ -1212,7 +1213,7 @@ mod tests {
         let graphics = heap.package_registry["graphics"];
         let graphics_imports = env::enclosure_of(&heap, graphics).expect("graphics imports parent");
         assert_eq!(env::frame_symbols(&heap, graphics_imports).len(), 137);
-        let stats4 = heap.package_registry["stats4"];
+        let stats4 = heap.namespace_runtime["stats4"].namespace_env.expect("dormant stats4 namespace");
         let stats4_imports = env::enclosure_of(&heap, stats4).expect("stats4 imports parent");
         assert_eq!(env::frame_symbols(&heap, stats4_imports).len(), 30);
     }

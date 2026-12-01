@@ -1067,7 +1067,23 @@
     fn library_attaches_namespace_into_the_search_path() {
         let mut session = PureSession::new();
         register_synthetic_package(&mut session);
+        let namespace = session.session.heap.package_registry["synthetic"];
+        let namespace_parent = crate::value::env::enclosure_of(&session.session.heap, namespace);
         session.eval("library(synthetic)");
+        // Attachment is a separate package:* environment: loading does not
+        // splice or reparent the namespace itself exactly as GNU's
+        // loadNamespace/attachNamespace separation arranges.
+        assert_eq!(
+            crate::value::env::enclosure_of(&session.session.heap, namespace),
+            namespace_parent,
+            "library must not mutate the namespace lexical parent"
+        );
+        let global = session.session.heap.global_env_id.expect("global");
+        let first_attached = match session.session.heap.object(global) {
+            Some(crate::value::object::RObject::Environment { enclos, .. }) => *enclos,
+            _ => crate::value::id::ValueId::EMPTY_ENV,
+        };
+        assert_ne!(first_attached, namespace, "the search path receives an exports copy");
         // The binding resolves through the search path — no qualification
         // needed exactly as GNU's attached-package visibility pins.
         let result = session.eval("pkg_answer");

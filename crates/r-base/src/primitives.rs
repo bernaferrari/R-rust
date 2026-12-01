@@ -56,7 +56,7 @@ const PRINT_DEFAULT_INTERNAL: u32 = 9006;
 /// impossible.
 pub const LAZY_PACKAGE_VARIABLE: u32 = 9007;
 
-use primitive_ids::{ABS, ADD, AND, ASSIGN, BRACE, BREAK, COLON, CONCAT, DIV, EQ, EXP, EXTRACT, FOR, FUNCTION, GE, GT, IF, LE, LENGTH, LIST, LOG, LT, MAX, MIN, MUL, MOD, NCHAR, NE, NEXT, NOT, OR, PAREN, PASTE, PASTE0, POW, PRINT, PROD, REPEAT, RETURN, SHORT_AND, SHORT_OR, SQRT, SUB, SUBSET, SUBSET_ASSIGN, SUM, SUPERASSIGN, NUMERIC, INTEGER_CTOR, LOGICAL_CTOR, NAMES, NAMES_ASSIGN, DOLLAR, LAPPLY, SAPPLY, UNLIST, SEQ, SEQ_LEN, REP, MEAN, VAR, SD, MEDIAN, IS_NA, SORT, REV, UNIQUE, WHICH, ANY, ALL, IFELSE, STOP, IN, MATCH, NEW_ENV, EXISTS, LS, DOLLAR_ASSIGN, CAT, INVISIBLE, MATRIX, DIM, NROW, NCOL, TRYCATCH, CONDITION_MESSAGE, TYPEOF, STRUCTURE, ASSIGN_FN, GET, CHARACTER_CTOR, TEMPFILE, WRITELINES, READLINES, FILE_EXISTS, FILE_REMOVE, FILE_COPY, FILE_RENAME, SUPPRESS_WARNINGS, AS_LOGICAL, ATTR, ATTR_ASSIGN, ATTRIBUTES, ATTRIBUTES_ASSIGN, IS_NULL, LENGTH_ASSIGN, FILE_PATH, DATA_FRAME, AGGREGATE, FACTOR, LEVELS, LEVELS_ASSIGN, UNCLASS, TEMPDIR, SPRINTF, SYS_SETENV, SYS_GETENV, SYS_UNSETENV, UNLINK, INTERNAL, PRIMITIVE_FN, WARNING, GETTEXT, NGETTEXT, BINDTEXTDOMAIN, GETERRMESSAGE, SETERRMESSAGE, INTERRUPTS_SUSPENDED, IS_PRIMITIVE, IS_TRUE, SAVE, LOAD, RM, AS_VECTOR, AS_CHARACTER, TSP, TSP_ASSIGN, SETNAMES, IDENTICAL, GLOBALENV, BASEENV, ENVIRONMENT_NAME, ENVIRONMENT, R_VERSION_FN, GET_RVERSION, IS_LIST, ARRAY, IS_ARRAY, AS_DATE, WEEKDAYS, MONTHS, QUARTERS, FORMAT, IS_UNSORTED, TOSTRING, CAPTURE_OUTPUT, ROW_NAMES, ROW_NAMES_SET, TAPPLY, VAPPLY, AS_POSIXCT, PROC_TIME, QUOTE, TILDE, IS_CALL, IS_ENVIRONMENT, XTABS, SIN, COS, SINH, COSH, TANH_F, COMPLEX_CTOR, AS_COMPLEX, RE_C, IM_C, MOD_C, ARG_C, CONJ_C, IS_COMPLEX, AS_RAW, IS_RAW, MODE_FN, STORAGE_MODE, EXPRESSION_FN, RAW_CTOR, VECTOR_FN, IDENTITY_FN, PARSE_FN, EVAL_FN, DEPARSE1, DPUT, DGET, INHERITS, DIRNAME, GREGEXPR, GSUB, SUB_FN, FORMALS, OPTIONS_FN, GET_OPTION, CBIND, RBIND, IS_NUMERIC_FN, IS_INTEGER_FN, IS_DOUBLE_FN, IS_LOGICAL_FN, IS_CHARACTER_FN, SUBSTITUTE_FN, PRINT_DEFERRED_WARNINGS, DIR_CREATE, LIST_DIRS, BASENAME, GREPL, GREP, REGEXPR, DIMNAMES, DIMNAMES_ASSIGN, CLASS, CLASS_ASSIGN, ROWNAMES, ROWNAMES_ASSIGN, COLNAMES, COLNAMES_ASSIGN, WHILE, DNORM, PNORM, QNORM, DPOIS, PPOIS, DBINOM, PBINOM, MESSAGE_FN, MISSING_FN, PARENT_ENV, ORDER_FN, RANK_FN, ORDERED_FN, IS_ORDERED, IS_FACTOR, NA_OMIT, NA_EXCLUDE, PBETA, DBETA, QBETA, FIND_FN, USEMETHOD, NEXTMETHOD, GETS3METHOD, EMPTYENV, AS_INTEGER, AS_NUMERIC, STOPIFNOT, SEQUENCE, REP_INT, REP_LEN, DT, PT, QT, SAMPLE, SAMPLE_INT, BUILTINS, REGEXEC, DF, PF, QF, SUBSTR, FILE_FN, ISOPEN, CLOSE_FN, FLUSH_FN, WRITECHAR, READCHAR, UNION, INTERSECT, SETDIFF, SETEQUAL, TABLE, SETCLASS, NEW_S4, IS_S4, SLOT, SLOTNAMES, UNNAME, WHICH_MIN, WHICH_MAX, WITHVISIBLE, SYSTEM, WRITEBIN, READBIN, URL_FN, DIM_ASSIGN, STORAGE_MODE_ASSIGN, AS_LIST, BODY_FN, SUMMARY_FN, MATRIX_MULT, CROSSPROD, TCROSSPROD, MAXCOL, IDIV, NROW_FN, NCOL_FN, SYS_GETPID, OLSONNAMES, IQR_FN, SYS_CHMOD, FILE_INFO, SYS_GETLOCALE, SYS_SETLOCALE, NZCHAR, AT_OP, AT_ASSIGN, SYS_INFO, SYS_TIME, SYS_DATE, SYS_WHICH, FLOOR, CEILING, TRUNC, ROUND, SIGNIF, EXPM1, LOG1P, ACOSH, ASINH, ATANH, COSPI, SINPI, TANPI, ANYNA, SYS_LOCALECONV, AGREP, AGREPL, APPLY, AS_ENVIRONMENT, AS_CALL, ENC2NATIVE, ENC2UTF8, SEARCH_FN, AS_FACTOR, AS_ORDERED, ADDNA, APERM, ADDMARGINS, DOT_SUBSET, DOT_SUBSET2, ASPLIT, ATTACH, DETACH, POS_TO_ENV, DOT_CLASS2, GC_TIME, AVE, BACKSOLVE, BQUOTE, CALL_FN, CHAR_TO_RAW, CHARMATCH, CUMSUM, CUMPROD, CUMMIN, CUMMAX, COMMENT_FN, COMMENT_ASSIGN, COMPLETE_CASES, COLSUMS, ROWSUMS, COLMEANS, ROWMEANS, DCAUCHY, DCHISQ, DEXP, CUT, DATE_FN, CAPABILITIES, BY_FN, BROWSER_FN, DGAMMA, DGEOM, DNBINOM, DIFF, DIAG, DO_CALL, DWEIBULL, DROP_FN, DROPLEVELS, DUPLICATED, ANYDUPLICATED, DIR_EXISTS, FILE_CREATE, FILE_ACCESS, ENVIRONMENT_ASSIGN, FORCEANDCALL, DECLARE, PRIMTRACE, PRIMUNTRACE, STANDARDGENERIC, DMULTINOM, DOTS_LENGTH, DOTS_NAMES, DOTS_ELT, IS_DATA_FRAME, FILE_APPEND, FILE_LINK, FILE_SYMLINK, SYS_READLINK, FILE_SIZE, FILE_MTIME, GL, HEAD_FN, TAIL_FN, INTERACTION, GCINFO, GCTORTURE, GCTORTURE2, IS_FINITE, IS_INFINITE, IS_NAN, IS_VECTOR, IS_LOADED, L10N_INFO, CSTACK_INFO, EXTSOFTVERSION, LIST_FILES, MEMORY_PROFILE, ENV_IS_LOCKED, LOCK_BINDING, BINDING_IS_LOCKED, UNLOCK_BINDING, LOCK_ENVIRONMENT, MAKE_ACTIVE_BINDING, BINDING_IS_ACTIVE, SYS_UMASK, NORMALIZE_PATH, OLDCLASS, OLDCLASS_ASSIGN, IS_OBJECT, PAIRLIST_CTOR, AS_PAIRLIST, OUTER, ON_EXIT, IS_S4_TEST, NARGS, SYS_NFRAME, SYS_CALL, SYS_FRAME, SYS_FUNCTION, PARENT_FRAME, IS_FUNCTION, METHODS, PAR, LAYOUT, FORMAT_DF, LIB_PATHS, FIND_PACKAGE, SYSTEM_FILE, FORMAT_INFO, PCAUCHY, QCAUCHY, PCHISQ, QCHISQ, PEXP, QEXP, PGAMMA, QGAMMA, PGEOM, QGEOM, PNBINOM, QNBINOM, PWEIBULL, QWEIBULL, RANGE_FN, PMIN, PMAX, PMATCH, PROP_TABLE, ROW_FN, COL_FN, RELEVEL, SEARCHPATHS, PATH_EXPAND, PCRE_CONFIG, RAWTOCHAR, QHYPER, PTUKEY, QPOIS, QBINOM, DUNIF, PUNIF, QUNIF, SIGN, SEQ_ALONG, SEQ_INT, SCAN, SINGLE, SINK, SINK_NUMBER, SORT_LIST, SOURCE, SYS_SOURCE, SPLIT, SWITCH, SUPPRESS_MESSAGES, STRWRAP, XTFRM, CACHE_CLASS, STARTSWITH, ENDSWITH, TOUPPER, TOLOWER, CHARTR, TRIMWS, TABULATE, SYSTEM2, WITH, LENGTHS, WRITE_TABLE, WRITE_CSV2, READ_FWF, SAVE_RDS, READ_RDS, WITH_RESTARTS, INVOKE_RESTART, TRY_INVOKE_RESTART, FIND_RESTART, COMPUTE_RESTARTS, IS_RESTART, RESTART_DESCRIPTION, WITH_CALLING_HANDLERS, NS_GET, NS_GET3, LIBRARY, REQUIRE, DATA_FN, PLOT_NEW, PLOT_WINDOW, LINES_FN, RECT_FN, POINTS_FN, TEXT_FN, PRETTY_FN, GRCONVERTX, GRCONVERTY, AXIS_FN, BOX_FN, PLOT_FN, TITLE_FN, SEGMENTS_FN, ABLINE_FN, POLYGON_FN, LOG10, LOG2, TAN, ASIN, ACOS, ATAN, ATAN2, GAMMAFN, LGAMMAFN, DIGAMMA, TRIGAMMA, FACTORIAL, LFACTORIAL, BETA, LBETA, CHOOSE, LCHOOSE, STRSPLIT, TRANSPOSE, IS_MATRIX, AS_MATRIX, SET_SEED, RUNIF, RNORM, FILTER_FN, REDUCE_FN, MAPPLY, VAR_COV, COR_FN, QUANTILE, MAD, WEIGHTED_MEAN, MAP_FN, NEGATE, EXPAND_GRID, FINDINTERVAL, MAKE_NAMES, MAKE_UNIQUE, RBINOM, RPOIS, RGAMMA, REXP, RBETA, RCHISQ, RT, RF_DIST, RLNORM, RLOGIS, RCAUCHY, RGEOM, RWEIBULL, RNBINOM, RHYPER, SUBSET_DF, TRANSFORM, WITHIN, AS_DATA_FRAME, MERGE_DF, ABBREVIATE, FORMATC, RGB_FN, MTEXT, HSV_FN, RAINBOW, HEAT_COLORS, TERRAIN_COLORS, TOPO_COLORS, CM_COLORS, GRAY_FN, GREY_FN, COLORS_FN, COLOURS_FN, COL2RGB, PALETTE_FN, HCL_FN, ADJUSTCOLOR, ARROWS_FN, RGB2HSV, HIST, STEM, BARPLOT, FIVENUM, BOXPLOT_STATS, BOXPLOT, CURVE_FN, MATPLOT, SVG_FN, DEV_OFF, DEV_CUR, PIE_FN, STRIPCHART, DOTCHART, PRETTYNUM, SYSTEM_TIME, DENSITY_FN, GRID_FN, RUG_FN, PNG_FN, LOCAL_FN, CONDITION_CALL, EXTERNAL_GRAPHICS, IS_GENERIC, PUSH_BACK_LENGTH, SUBSET2_ASSIGN, RNGKIND, SOLVE_FN, LOESS_FN, PREDICT_FN, PSIGAMMA, GC_FN, SERIALIZE, UNSERIALIZE, RAWCONNECTION, ASNAMESPACE, ALIST, FFT, POLYROOT, MATCHARG, CHAREXPAND, DATAMATRIX, LOWESS, PHYPER, DHYPER, LIST2ENV, PDF_FN, MATCHCALL, AS_NAME, VALIDOBJECT, STRPTIME, SUPSMU, AS_POSIXLT, D_DERIV, DERIV3, DERIV, PANSARI, ARIMA_LIKE, GETQ0, KALMAN_LIKE, KALMAN_FORE, KALMAN_SMOOTH, STL_FIT, FFT_C, RSMIRNOV, GETWD, SETWD, C_PKG_DEP_SCAN, DOT_CALL, R2DTABLE, EIGEN_GENERAL, QR_FACTOR, QR_APPLY, SVD_FACTOR, PARENT_ENV_SET, LOGLIN_FIT, NLM_FIT, SPLINE_FIT, SPLINE_EVAL, BESSEL_J, VALIDUTF8, VALIDENC, ENCODING_FN, ENCODING_ASSIGN, SYS_PARENT, LBFGSB_FIT, ARIMA0_EVAL, RAWCONNECTION_VALUE, STDIN_CONN, STDOUT_CONN, STDERR_CONN, PIPE_FN, IS_SYMBOL, IS_EXPRESSION, IS_LANGUAGE, IS_PAIRLIST, IS_SINGLE, INTERACTIVE, IS_ATOMIC, IS_RECURSIVE, DOT_C, DOT_FORTRAN, DOT_EXTERNAL, DOT_EXTERNAL2, TRACEMEM, RETRACEMEM, UNTRACEMEM, SORTED_FPASS, QSORT, PSORT, RADIXSORT, WRAP_META};
+use primitive_ids::{ABS, ADD, AND, ASSIGN, BRACE, BREAK, COLON, CONCAT, DIV, EQ, EXP, EXTRACT, FOR, FUNCTION, GE, GT, IF, LE, LENGTH, LIST, LOG, LT, MAX, MIN, MUL, MOD, NCHAR, NE, NEXT, NOT, OR, PAREN, PASTE, PASTE0, POW, PRINT, PROD, REPEAT, RETURN, SHORT_AND, SHORT_OR, SQRT, SUB, SUBSET, SUBSET_ASSIGN, SUM, SUPERASSIGN, NUMERIC, INTEGER_CTOR, LOGICAL_CTOR, NAMES, NAMES_ASSIGN, DOLLAR, LAPPLY, SAPPLY, UNLIST, SEQ, SEQ_LEN, REP, MEAN, VAR, SD, MEDIAN, IS_NA, SORT, REV, UNIQUE, WHICH, ANY, ALL, IFELSE, STOP, IN, MATCH, NEW_ENV, EXISTS, LS, DOLLAR_ASSIGN, CAT, INVISIBLE, MATRIX, DIM, NROW, NCOL, TRYCATCH, CONDITION_MESSAGE, TYPEOF, STRUCTURE, ASSIGN_FN, GET, CHARACTER_CTOR, TEMPFILE, WRITELINES, READLINES, FILE_EXISTS, FILE_REMOVE, FILE_COPY, FILE_RENAME, SUPPRESS_WARNINGS, AS_LOGICAL, ATTR, ATTR_ASSIGN, ATTRIBUTES, ATTRIBUTES_ASSIGN, IS_NULL, LENGTH_ASSIGN, FILE_PATH, DATA_FRAME, AGGREGATE, FACTOR, LEVELS, LEVELS_ASSIGN, UNCLASS, TEMPDIR, SPRINTF, SYS_SETENV, SYS_GETENV, SYS_UNSETENV, UNLINK, INTERNAL, PRIMITIVE_FN, WARNING, GETTEXT, NGETTEXT, BINDTEXTDOMAIN, GETERRMESSAGE, SETERRMESSAGE, INTERRUPTS_SUSPENDED, IS_PRIMITIVE, IS_TRUE, SAVE, LOAD, RM, AS_VECTOR, AS_CHARACTER, TSP, TSP_ASSIGN, SETNAMES, IDENTICAL, GLOBALENV, BASEENV, ENVIRONMENT_NAME, ENVIRONMENT, R_VERSION_FN, GET_RVERSION, IS_LIST, ARRAY, IS_ARRAY, AS_DATE, WEEKDAYS, MONTHS, QUARTERS, FORMAT, IS_UNSORTED, TOSTRING, CAPTURE_OUTPUT, ROW_NAMES, ROW_NAMES_SET, TAPPLY, VAPPLY, AS_POSIXCT, PROC_TIME, QUOTE, TILDE, IS_CALL, IS_ENVIRONMENT, XTABS, SIN, COS, SINH, COSH, TANH_F, COMPLEX_CTOR, AS_COMPLEX, RE_C, IM_C, MOD_C, ARG_C, CONJ_C, IS_COMPLEX, AS_RAW, IS_RAW, MODE_FN, STORAGE_MODE, EXPRESSION_FN, RAW_CTOR, VECTOR_FN, IDENTITY_FN, PARSE_FN, EVAL_FN, DEPARSE1, DPUT, DGET, INHERITS, DIRNAME, GREGEXPR, GSUB, SUB_FN, FORMALS, OPTIONS_FN, GET_OPTION, CBIND, RBIND, IS_NUMERIC_FN, IS_INTEGER_FN, IS_DOUBLE_FN, IS_LOGICAL_FN, IS_CHARACTER_FN, SUBSTITUTE_FN, PRINT_DEFERRED_WARNINGS, DIR_CREATE, LIST_DIRS, BASENAME, GREPL, GREP, REGEXPR, DIMNAMES, DIMNAMES_ASSIGN, CLASS, CLASS_ASSIGN, ROWNAMES, ROWNAMES_ASSIGN, COLNAMES, COLNAMES_ASSIGN, WHILE, DNORM, PNORM, QNORM, DPOIS, PPOIS, DBINOM, PBINOM, MESSAGE_FN, MISSING_FN, PARENT_ENV, ORDER_FN, RANK_FN, ORDERED_FN, IS_ORDERED, IS_FACTOR, NA_OMIT, NA_EXCLUDE, PBETA, DBETA, QBETA, FIND_FN, USEMETHOD, NEXTMETHOD, GETS3METHOD, EMPTYENV, AS_INTEGER, AS_NUMERIC, STOPIFNOT, SEQUENCE, REP_INT, REP_LEN, DT, PT, QT, SAMPLE, SAMPLE_INT, BUILTINS, REGEXEC, DF, PF, QF, SUBSTR, FILE_FN, ISOPEN, CLOSE_FN, FLUSH_FN, WRITECHAR, READCHAR, UNION, INTERSECT, SETDIFF, SETEQUAL, TABLE, SETCLASS, NEW_S4, IS_S4, SLOT, SLOTNAMES, UNNAME, WHICH_MIN, WHICH_MAX, WITHVISIBLE, SYSTEM, WRITEBIN, READBIN, URL_FN, DIM_ASSIGN, STORAGE_MODE_ASSIGN, AS_LIST, BODY_FN, SUMMARY_FN, MATRIX_MULT, CROSSPROD, TCROSSPROD, MAXCOL, IDIV, NROW_FN, NCOL_FN, SYS_GETPID, OLSONNAMES, IQR_FN, SYS_CHMOD, FILE_INFO, SYS_GETLOCALE, SYS_SETLOCALE, NZCHAR, AT_OP, AT_ASSIGN, SYS_INFO, SYS_TIME, SYS_DATE, SYS_WHICH, FLOOR, CEILING, TRUNC, ROUND, SIGNIF, EXPM1, LOG1P, ACOSH, ASINH, ATANH, COSPI, SINPI, TANPI, ANYNA, SYS_LOCALECONV, AGREP, AGREPL, APPLY, AS_ENVIRONMENT, AS_CALL, ENC2NATIVE, ENC2UTF8, SEARCH_FN, AS_FACTOR, AS_ORDERED, ADDNA, APERM, ADDMARGINS, DOT_SUBSET, DOT_SUBSET2, ASPLIT, ATTACH, DETACH, POS_TO_ENV, DOT_CLASS2, GC_TIME, AVE, BACKSOLVE, BQUOTE, CALL_FN, CHAR_TO_RAW, CHARMATCH, CUMSUM, CUMPROD, CUMMIN, CUMMAX, COMMENT_FN, COMMENT_ASSIGN, COMPLETE_CASES, COLSUMS, ROWSUMS, COLMEANS, ROWMEANS, DCAUCHY, DCHISQ, DEXP, CUT, DATE_FN, CAPABILITIES, BY_FN, BROWSER_FN, DGAMMA, DGEOM, DNBINOM, DIFF, DIAG, DO_CALL, DWEIBULL, DROP_FN, DROPLEVELS, DUPLICATED, ANYDUPLICATED, DIR_EXISTS, FILE_CREATE, FILE_ACCESS, ENVIRONMENT_ASSIGN, FORCEANDCALL, DECLARE, PRIMTRACE, PRIMUNTRACE, STANDARDGENERIC, DMULTINOM, DOTS_LENGTH, DOTS_NAMES, DOTS_ELT, IS_DATA_FRAME, FILE_APPEND, FILE_LINK, FILE_SYMLINK, SYS_READLINK, FILE_SIZE, FILE_MTIME, GL, HEAD_FN, TAIL_FN, INTERACTION, GCINFO, GCTORTURE, GCTORTURE2, IS_FINITE, IS_INFINITE, IS_NAN, IS_VECTOR, IS_LOADED, L10N_INFO, CSTACK_INFO, EXTSOFTVERSION, LIST_FILES, MEMORY_PROFILE, ENV_IS_LOCKED, LOCK_BINDING, BINDING_IS_LOCKED, UNLOCK_BINDING, LOCK_ENVIRONMENT, MAKE_ACTIVE_BINDING, BINDING_IS_ACTIVE, SYS_UMASK, NORMALIZE_PATH, OLDCLASS, OLDCLASS_ASSIGN, IS_OBJECT, PAIRLIST_CTOR, AS_PAIRLIST, OUTER, ON_EXIT, IS_S4_TEST, NARGS, SYS_NFRAME, SYS_CALL, SYS_FRAME, SYS_FUNCTION, PARENT_FRAME, IS_FUNCTION, METHODS, PAR, LAYOUT, FORMAT_DF, LIB_PATHS, FIND_PACKAGE, SYSTEM_FILE, FORMAT_INFO, PCAUCHY, QCAUCHY, PCHISQ, QCHISQ, PEXP, QEXP, PGAMMA, QGAMMA, PGEOM, QGEOM, PNBINOM, QNBINOM, PWEIBULL, QWEIBULL, RANGE_FN, PMIN, PMAX, PMATCH, PROP_TABLE, ROW_FN, COL_FN, RELEVEL, SEARCHPATHS, PATH_EXPAND, PCRE_CONFIG, RAWTOCHAR, QHYPER, PTUKEY, QPOIS, QBINOM, DUNIF, PUNIF, QUNIF, SIGN, SEQ_ALONG, SEQ_INT, SCAN, SINGLE, SINK, SINK_NUMBER, SORT_LIST, SOURCE, SYS_SOURCE, SPLIT, SWITCH, SUPPRESS_MESSAGES, STRWRAP, XTFRM, CACHE_CLASS, STARTSWITH, ENDSWITH, TOUPPER, TOLOWER, CHARTR, TRIMWS, TABULATE, SYSTEM2, WITH, LENGTHS, WRITE_TABLE, WRITE_CSV2, READ_FWF, SAVE_RDS, READ_RDS, WITH_RESTARTS, INVOKE_RESTART, TRY_INVOKE_RESTART, FIND_RESTART, COMPUTE_RESTARTS, IS_RESTART, RESTART_DESCRIPTION, WITH_CALLING_HANDLERS, NS_GET, NS_GET3, LIBRARY, REQUIRE, DATA_FN, PLOT_NEW, PLOT_WINDOW, LINES_FN, RECT_FN, POINTS_FN, TEXT_FN, PRETTY_FN, GRCONVERTX, GRCONVERTY, AXIS_FN, BOX_FN, PLOT_FN, TITLE_FN, SEGMENTS_FN, ABLINE_FN, POLYGON_FN, LOG10, LOG2, TAN, ASIN, ACOS, ATAN, ATAN2, GAMMAFN, LGAMMAFN, DIGAMMA, TRIGAMMA, FACTORIAL, LFACTORIAL, BETA, LBETA, CHOOSE, LCHOOSE, STRSPLIT, TRANSPOSE, IS_MATRIX, AS_MATRIX, SET_SEED, RUNIF, RNORM, FILTER_FN, REDUCE_FN, MAPPLY, VAR_COV, COR_FN, QUANTILE, MAD, WEIGHTED_MEAN, MAP_FN, NEGATE, EXPAND_GRID, FINDINTERVAL, MAKE_NAMES, MAKE_UNIQUE, RBINOM, RPOIS, RGAMMA, REXP, RBETA, RCHISQ, RT, RF_DIST, RLNORM, RLOGIS, RCAUCHY, RGEOM, RWEIBULL, RNBINOM, RHYPER, SUBSET_DF, TRANSFORM, WITHIN, AS_DATA_FRAME, MERGE_DF, ABBREVIATE, FORMATC, RGB_FN, MTEXT, HSV_FN, RAINBOW, HEAT_COLORS, TERRAIN_COLORS, TOPO_COLORS, CM_COLORS, GRAY_FN, GREY_FN, COLORS_FN, COLOURS_FN, COL2RGB, PALETTE_FN, HCL_FN, ADJUSTCOLOR, ARROWS_FN, RGB2HSV, HIST, STEM, BARPLOT, FIVENUM, BOXPLOT_STATS, BOXPLOT, CURVE_FN, MATPLOT, SVG_FN, DEV_OFF, DEV_CUR, PIE_FN, STRIPCHART, DOTCHART, PRETTYNUM, SYSTEM_TIME, DENSITY_FN, GRID_FN, RUG_FN, PNG_FN, LOCAL_FN, CONDITION_CALL, EXTERNAL_GRAPHICS, IS_GENERIC, PUSH_BACK_LENGTH, SUBSET2_ASSIGN, RNGKIND, SOLVE_FN, LOESS_FN, PREDICT_FN, PSIGAMMA, GC_FN, SERIALIZE, UNSERIALIZE, RAWCONNECTION, ASNAMESPACE, ALIST, FFT, POLYROOT, MATCHARG, CHAREXPAND, DATAMATRIX, LOWESS, PHYPER, DHYPER, LIST2ENV, PDF_FN, MATCHCALL, AS_NAME, VALIDOBJECT, STRPTIME, SUPSMU, AS_POSIXLT, D_DERIV, DERIV3, DERIV, PANSARI, ARIMA_LIKE, GETQ0, KALMAN_LIKE, KALMAN_FORE, KALMAN_SMOOTH, STL_FIT, FFT_C, RSMIRNOV, GETWD, SETWD, C_PKG_DEP_SCAN, DOT_CALL, R2DTABLE, EIGEN_GENERAL, QR_FACTOR, QR_APPLY, SVD_FACTOR, PARENT_ENV_SET, LOGLIN_FIT, NLM_FIT, SPLINE_FIT, SPLINE_EVAL, BESSEL_J, VALIDUTF8, VALIDENC, ENCODING_FN, ENCODING_ASSIGN, SYS_PARENT, LBFGSB_FIT, ARIMA0_EVAL, RAWCONNECTION_VALUE, STDIN_CONN, STDOUT_CONN, STDERR_CONN, PIPE_FN, IS_SYMBOL, IS_EXPRESSION, IS_LANGUAGE, IS_PAIRLIST, IS_SINGLE, INTERACTIVE, IS_ATOMIC, IS_RECURSIVE, DOT_C, DOT_FORTRAN, DOT_EXTERNAL, DOT_EXTERNAL2, TRACEMEM, RETRACEMEM, UNTRACEMEM, SORTED_FPASS, QSORT, PSORT, RADIXSORT, WRAP_META, RPORT_LOADNAMESPACE, RPORT_ATTACHNAMESPACE, RPORT_LOADEDNAMESPACES, RPORT_ISNAMESPACELOADED};
 
 /// Invoke a primitive with an unevaluated argument pairlist in the caller's
 /// environment — the same contract GNU primitives receive. The visibility
@@ -230,7 +230,7 @@ pub fn call_primitive(
                 | SYS_SETENV | SYS_UNSETENV | UNLINK | DIR_CREATE | SAVE | RM | DPUT
                 | WARNING | MESSAGE_FN | CLOSE_FN | FLUSH_FN | WRITECHAR | SETCLASS | STOPIFNOT
                 | WRITEBIN | ATTACH | DETACH | LOCK_BINDING | UNLOCK_BINDING | LOCK_ENVIRONMENT
-                | MAKE_ACTIVE_BINDING | ON_EXIT | LAYOUT | LIB_PATHS | SINK | SOURCE | SYS_SOURCE | SUPPRESS_MESSAGES | WRITE_TABLE | WRITE_CSV2 | SAVE_RDS | DATA_FN | PLOT_NEW | PLOT_WINDOW | LINES_FN | RECT_FN | POINTS_FN | TEXT_FN | AXIS_FN | BOX_FN | TITLE_FN | SEGMENTS_FN | ABLINE_FN | POLYGON_FN | ARROWS_FN | STEM | SET_SEED | LIBRARY | REQUIRE
+                | MAKE_ACTIVE_BINDING | ON_EXIT | LAYOUT | LIB_PATHS | SINK | SOURCE | SYS_SOURCE | SUPPRESS_MESSAGES | WRITE_TABLE | WRITE_CSV2 | SAVE_RDS | DATA_FN | PLOT_NEW | PLOT_WINDOW | LINES_FN | RECT_FN | POINTS_FN | TEXT_FN | AXIS_FN | BOX_FN | TITLE_FN | SEGMENTS_FN | ABLINE_FN | POLYGON_FN | ARROWS_FN | STEM | SET_SEED | LIBRARY | REQUIRE | RPORT_ATTACHNAMESPACE
         );
     }
     result
@@ -527,6 +527,10 @@ fn call_delegated_primitive(
         RAWCONNECTION => rawconnection_primitive(heap, interner, args, caller_env),
         RAWCONNECTION_VALUE => rawconnectionvalue_primitive(heap, interner, args, caller_env),
         ASNAMESPACE => asnamespace_primitive(heap, interner, args, caller_env),
+        RPORT_LOADNAMESPACE => rport_loadnamespace_primitive(heap, interner, args, caller_env),
+        RPORT_ATTACHNAMESPACE => rport_attachnamespace_primitive(heap, interner, args, caller_env),
+        RPORT_LOADEDNAMESPACES => rport_loadednamespaces_primitive(heap, interner, args, caller_env),
+        RPORT_ISNAMESPACELOADED => rport_isnamespaceloaded_primitive(heap, interner, args, caller_env),
         FFT => fft_primitive(heap, interner, args, caller_env),
         POLYROOT => polyroot_primitive(heap, interner, args, caller_env),
         MATCHARG => matcharg_primitive(heap, interner, args, caller_env),
@@ -8562,6 +8566,10 @@ fn call_primitive_cold(
         RAWCONNECTION => rawconnection_primitive(heap, interner, args, caller_env),
         RAWCONNECTION_VALUE => rawconnectionvalue_primitive(heap, interner, args, caller_env),
         ASNAMESPACE => asnamespace_primitive(heap, interner, args, caller_env),
+        RPORT_LOADNAMESPACE => rport_loadnamespace_primitive(heap, interner, args, caller_env),
+        RPORT_ATTACHNAMESPACE => rport_attachnamespace_primitive(heap, interner, args, caller_env),
+        RPORT_LOADEDNAMESPACES => rport_loadednamespaces_primitive(heap, interner, args, caller_env),
+        RPORT_ISNAMESPACELOADED => rport_isnamespaceloaded_primitive(heap, interner, args, caller_env),
         FFT => fft_primitive(heap, interner, args, caller_env),
         POLYROOT => polyroot_primitive(heap, interner, args, caller_env),
         MATCHARG => matcharg_primitive(heap, interner, args, caller_env),
@@ -12088,6 +12096,10 @@ pub fn primitive_id_for_name(name: &str) -> Option<u32> {
         "rawConnection" => Some(RAWCONNECTION),
         "rawConnectionValue" => Some(RAWCONNECTION_VALUE),
         "asNamespace" => Some(ASNAMESPACE),
+        "rportLoadNamespace" => Some(RPORT_LOADNAMESPACE),
+        "rportAttachNamespace" => Some(RPORT_ATTACHNAMESPACE),
+        "rportLoadedNamespaces" => Some(RPORT_LOADEDNAMESPACES),
+        "rportIsNamespaceLoaded" => Some(RPORT_ISNAMESPACELOADED),
         "fft" => Some(FFT),
         "polyroot" => Some(POLYROOT),
         "match.arg" => Some(MATCHARG),
@@ -12661,6 +12673,7 @@ const GNU_INTERNAL_ONLY_NAMES: &[&str] = &[
         "bindingIsLocked", "makeActiveBinding", "bindingIsActive", "activeBindingFunction", "getBindingType", "delayedBindingExpression", "delayedBindingEnvironment", "forcedBindingExpression",
         "dotsExist", "getDotType", "dotDelayedExpression", "dotDelayedEnvironment", "dotForcedExpression", "dotsLength", "dotsNames", "dotsElt",
         "mkUnbound", "isNamespaceEnv", "registerNamespace", "unregisterNamespace", "getRegisteredNamespace", "isRegisteredNamespace", "getNamespaceRegistry", "importIntoEnv",
+        "rportLoadNamespace", "rportAttachNamespace", "rportLoadedNamespaces", "rportIsNamespaceLoaded",
         "Encoding", "setEncoding", "setTimeLimit", "setSessionTimeLimit", "icuSetCollate", "icuGetCollate", "readRenviron", "shortRowNames",
         "copyDFattr", "getRegisteredRoutines", "getLoadedDLLs", "getSymbolInfo", "lazyLoadDBflush", "getVarsFromFrame", "lazyLoadDBinsertValue", "bincode",
         "tabulate", "findInterval", "pretty", "formatC", "crc64", "bitwiseAnd", "bitwiseNot", "bitwiseOr",
@@ -29024,9 +29037,9 @@ pub fn asnamespace_primitive(
 ) -> EvalResult {
     let operands = eval_args(heap, interner, args, caller_env, 1)?;
     let name = string_operand(heap, interner, operands[0]).unwrap_or_default();
-    match heap.package_registry.get(&name).copied() {
-        Some(namespace) => Ok(namespace),
-        None => Err(EvalError::Condition(format!(
+    match load_namespace_impl(heap, interner, &name) {
+        Ok(namespace) => Ok(namespace),
+        Err(_) => Err(EvalError::Condition(format!(
             "there is no namespace called '{name}'"
         ))
         .into()),
@@ -29060,11 +29073,11 @@ pub fn ns_get_primitive(
             .unwrap_or_default(),
         _ => return Err(EvalError::TypeError(":: requires a name symbol").into()),
     };
-    let Some(namespace) = heap.package_registry.get(&pkg_name).copied() else {
-        return Err(EvalError::Condition(format!(
-            "there is no package called '{pkg_name}'"
-        ))
-        .into());
+    // Namespace access autoloads exactly as GNU's :: contract: the package
+    // enters the loaded registry but no package:* environment is attached.
+    let namespace = match heap.package_registry.get(&pkg_name).copied() {
+        Some(namespace) => namespace,
+        None => load_namespace_impl(heap, interner, &pkg_name)?,
     };
     let sym = interner.intern_symbol(&member);
     if !allow_private && pkg_name != "base" {
@@ -29093,6 +29106,260 @@ pub fn ns_get_primitive(
     }
 }
 
+/// GNU's loaded-namespace error uses Unicode quotation marks in the
+/// condition text. Keep one constructor so loadNamespace, :: autoloading,
+/// and attachNamespace agree exactly.
+fn package_not_found_condition(pkg_name: &str) -> RSignal {
+    EvalError::Condition(format!("there is no package called ‘{pkg_name}’")).into()
+}
+
+/// Load a namespace without attaching it. Registered namespaces return the
+/// identical environment every time; dormant baked namespaces re-enter the
+/// user-visible loaded registry with their predecoded identity intact; and
+/// filesystem source packages load through the documented synthetic path.
+/// .onLoad hooks remain deferred conversion work rather than being silently
+/// invented here.
+pub fn load_namespace_impl(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    pkg_name: &str,
+) -> Result<ValueId, RSignal> {
+    if let Some(namespace) = heap.package_registry.get(pkg_name).copied() {
+        return Ok(namespace);
+    }
+    if let Some(namespace) = heap
+        .namespace_runtime
+        .get(pkg_name)
+        .and_then(|runtime| runtime.namespace_env)
+    {
+        heap.register_loaded_namespace(pkg_name, namespace);
+        return Ok(namespace);
+    }
+    if let Some(namespace) = load_source_package(heap, interner, pkg_name) {
+        return Ok(namespace);
+    }
+    Err(package_not_found_condition(pkg_name))
+}
+
+/// Copy the exported namespace bindings into one fresh attachment
+/// environment. Synthetic filesystem packages have no NAMESPACE lattice yet;
+/// their documented transitional export surface remains every namespace
+/// binding. Baked packages use only the exports indirection, resolving values
+/// through the provider namespace chain so re-exports preserve GNU identity.
+fn build_namespace_attachment(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    pkg_name: &str,
+    namespace: ValueId,
+    parent: ValueId,
+) -> ValueId {
+    let attached = r_core::env::new_environment(heap, parent);
+    crate::packages::name_environment(heap, interner, attached, &format!("package:{pkg_name}"));
+    let exports = heap
+        .namespace_runtime
+        .get(pkg_name)
+        .and_then(|runtime| runtime.exports_env);
+    if let Some(exports) = exports {
+        for alias_sym in r_core::env::frame_symbols(heap, exports) {
+            let Some(indirection) = r_core::env::lookup_in_frame(heap, exports, alias_sym) else {
+                continue;
+            };
+            let alias = interner.symbol_name(alias_sym).to_string();
+            let target = string_vec(heap, interner, indirection.value)
+                .into_iter()
+                .next()
+                .unwrap_or(alias);
+            let target_sym = interner.intern_symbol(&target);
+            if let Some((_, binding)) = r_core::env::lookup(heap, namespace, target_sym) {
+                let _ = r_core::env::define(heap, attached, alias_sym, binding.value);
+            }
+        }
+    } else {
+        for sym in r_core::env::frame_symbols(heap, namespace) {
+            if let Some(binding) = r_core::env::lookup_in_frame(heap, namespace, sym) {
+                let _ = r_core::env::define(heap, attached, sym, binding.value);
+            }
+        }
+    }
+    attached
+}
+
+/// Insert the fresh package environment at the requested one-based search
+/// position. Position two is GNU's ordinary directly-after-.GlobalEnv case;
+/// larger positions splice before the environment currently occupying that
+/// position, with the terminal base frame never moving.
+fn splice_attached_environment(
+    heap: &mut Heap,
+    genv: ValueId,
+    attached: ValueId,
+    pos: usize,
+) {
+    let chain = enclosure_chain(heap, genv);
+    let index = pos.saturating_sub(1).clamp(1, chain.len().saturating_sub(1).max(1));
+    let predecessor = chain.get(index.saturating_sub(1)).copied().unwrap_or(genv);
+    let successor = chain.get(index).copied().unwrap_or(ValueId::EMPTY_ENV);
+    if let Some(RObject::Environment { enclos, .. }) = heap.object_mut(attached) {
+        *enclos = successor;
+    }
+    if let Some(RObject::Environment { enclos, .. }) = heap.object_mut(predecessor) {
+        *enclos = attached;
+    }
+}
+
+/// attachNamespace's environment operation, shared by library(). It never
+/// mutates the namespace's own lexical enclosure: the namespace stays
+/// namespace -> imports -> base namespace, while a fresh exports copy enters
+/// the search path exactly as GNU arranges.
+fn attach_namespace_env(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    namespace: ValueId,
+    caller_env: ValueId,
+    pos: usize,
+) -> Result<ValueId, RSignal> {
+    let mut pkg_name = get_attrib(heap, interner, namespace, "name")
+        .and_then(|value| string_operand(heap, interner, value))
+        .unwrap_or_default();
+    if pkg_name.is_empty() {
+        // Synthetic host tests register the namespace object directly. GNU's
+        // namespace carries a name attribute, but registry identity is the
+        // same ownership fact and keeps that transitional shape truthful.
+        pkg_name = heap
+            .package_registry
+            .iter()
+            .find_map(|(name, registered)| (*registered == namespace).then(|| name.clone()))
+            .unwrap_or_default();
+    }
+    if pkg_name.is_empty() {
+        return Err(EvalError::TypeError("attachNamespace requires a namespace").into());
+    }
+    let genv = {
+        let sym = interner.intern_symbol(".GlobalEnv");
+        match r_core::env::lookup(heap, caller_env, sym) {
+            Some((_, binding)) => binding.value,
+            None => caller_env,
+        }
+    };
+    let search_names = search_path_names(heap, interner, genv);
+    if search_names.iter().any(|name| name == &format!("package:{pkg_name}")) {
+        return Err(EvalError::Condition("namespace is already attached".to_string()).into());
+    }
+    let first_enclos = match heap.object(genv) {
+        Some(RObject::Environment { enclos, .. }) => *enclos,
+        _ => ValueId::EMPTY_ENV,
+    };
+    let attached = build_namespace_attachment(heap, interner, &pkg_name, namespace, first_enclos);
+    splice_attached_environment(heap, genv, attached, pos);
+    heap.visible = false;
+    Ok(attached)
+}
+
+/// The search-path package names in visibility order — library()'s
+/// invisible character-vector result exactly as GNU composes it.
+fn attached_package_names(heap: &Heap, interner: &SymbolInterner, caller_env: ValueId) -> Vec<String> {
+    let genv = heap.global_env_id.unwrap_or(caller_env);
+    search_path_names(heap, interner, genv)
+        .into_iter()
+        .filter_map(|name| name.strip_prefix("package:").map(str::to_string))
+        .collect()
+}
+
+/// .Internal(rportLoadNamespace(package)) — load without attaching. The
+/// base closure surrounding this internal supplies GNU's user-visible
+/// function shape while this operation supplies the identity/caching lattice.
+pub fn rport_loadnamespace_primitive(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let operands = eval_args(heap, interner, args, caller_env, 1)?;
+    let pkg_name = string_operand(heap, interner, operands[0]).unwrap_or_default();
+    load_namespace_impl(heap, interner, &pkg_name)
+}
+
+/// .Internal(rportAttachNamespace(ns, pos)) — attach a fresh exports copy
+/// without changing namespace loading state or lexical parents.
+pub fn rport_attachnamespace_primitive(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let operands = eval_args(heap, interner, args, caller_env, 2)?;
+    let ns_value = force_if_promise(heap, interner, operands[0])?;
+    let namespace = match heap.object(ns_value) {
+        Some(RObject::Environment { .. }) => ns_value,
+        Some(RObject::String(_)) => {
+            let pkg_name = string_operand(heap, interner, ns_value).unwrap_or_default();
+            load_namespace_impl(heap, interner, &pkg_name)?
+        }
+        _ => return Err(EvalError::TypeError("attachNamespace requires a namespace").into()),
+    };
+    let pos = match heap.object(operands[1]) {
+        Some(RObject::Integer(values)) => values.first().copied().unwrap_or(2).max(2) as usize,
+        Some(RObject::Real(values)) => values.first().copied().unwrap_or(2.0).max(2.0) as usize,
+        _ => 2,
+    };
+    attach_namespace_env(heap, interner, namespace, caller_env, pos)
+}
+
+/// .Internal(rportLoadedNamespaces()) — registry names in load order.
+pub fn rport_loadednamespaces_primitive(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    _args: ValueId,
+    _caller_env: ValueId,
+) -> EvalResult {
+    let mut names: Vec<String> = heap
+        .loaded_namespace_order
+        .iter()
+        .filter(|name| heap.package_registry.contains_key(*name))
+        .cloned()
+        .collect();
+    for name in heap.package_registry.keys() {
+        if !names.iter().any(|known| known == name) {
+            names.push(name.clone());
+        }
+    }
+    // GNU's registry enumeration is deterministic rather than insertion
+    // ordered. Preserve the observed base-package lattice exactly, with
+    // foreign dynamically loaded packages ahead of base in registration
+    // order.
+    fn registry_rank(name: &str) -> usize {
+        match name {
+            "compiler" => 0,
+            "graphics" => 1,
+            "tools" => 2,
+            "utils" => 3,
+            "grDevices" => 4,
+            "stats" => 5,
+            "datasets" => 6,
+            "methods" => 7,
+            "stats4" => 8,
+            "base" => 10,
+            _ => 9,
+        }
+    }
+    names.sort_by_key(|name| registry_rank(name));
+    let interned: Vec<_> = names.iter().map(|name| interner.intern_string(name)).collect();
+    Ok(heap.alloc(RObject::String(interned)))
+}
+
+/// .Internal(rportIsNamespaceLoaded(name)) — logical registry membership.
+pub fn rport_isnamespaceloaded_primitive(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let operands = eval_args(heap, interner, args, caller_env, 1)?;
+    let pkg_name = string_operand(heap, interner, operands[0]).unwrap_or_default();
+    Ok(heap.alloc(RObject::Logical(vec![
+        heap.package_registry.contains_key(&pkg_name) as i32,
+    ])))
+}
+
 /// library(pkg) / require(pkg) — attach the registered package namespace
 /// into the search path exactly as GNU: spliced directly after .GlobalEnv,
 /// its enclosure becoming whatever the user environment enclosed before —
@@ -29110,7 +29377,7 @@ pub fn load_source_package(
     interner: &mut SymbolInterner,
     pkg_name: &str,
 ) -> Option<ValueId> {
-    let base = heap.base_env_id?;
+    let base = heap.base_namespace_id.or(heap.base_env_id)?;
     let mut package_dir = None;
     for library in heap.lib_paths.clone() {
         let candidate = std::path::PathBuf::from(library).join(pkg_name);
@@ -29139,7 +29406,12 @@ pub fn load_source_package(
             eval(heap, interner, expression, namespace).ok()?;
         }
     }
-    heap.package_registry.insert(pkg_name.to_string(), namespace);
+    crate::packages::name_environment(heap, interner, namespace, pkg_name);
+    heap.register_loaded_namespace(pkg_name, namespace);
+    let runtime = heap.namespace_runtime.entry(pkg_name.to_string()).or_default();
+    if runtime.namespace_env.is_none() {
+        runtime.namespace_env = Some(namespace);
+    }
     Some(namespace)
 }
 
@@ -29158,53 +29430,42 @@ pub fn library_primitive(
         Some(RObject::Symbol { name, .. }) => interner.symbol_name(*name).to_string(),
         _ => {
             let v = eval(heap, interner, raw[0], caller_env)?;
-            string_operand(heap, interner, v).unwrap_or_default()
+            match heap.object(v) {
+                // The base closure forwards substitute(package); evaluating
+                // that call yields the literal package symbol itself rather
+                // than the package object the symbol might otherwise name.
+                Some(RObject::Symbol { name, .. }) => interner.symbol_name(*name).to_string(),
+                _ => string_operand(heap, interner, v).unwrap_or_default(),
+            }
         }
     };
-    let mut found = heap.package_registry.get(&pkg_name).copied();
-    if found.is_none() {
-        found = load_source_package(heap, interner, &pkg_name);
-    }
-    let Some(namespace) = found else {
-        if require_form {
+    let namespace = match load_namespace_impl(heap, interner, &pkg_name) {
+        Ok(namespace) => namespace,
+        Err(_) if require_form => {
             heap.visible = false;
             return Ok(heap.alloc(RObject::Logical(vec![0])));
         }
-        return Err(EvalError::Condition(format!(
-            "there is no package called '{pkg_name}'"
-        ))
-        .into());
-    };
-    // Already-attached packages re-attach harmlessly in GNU; the splice
-    // is idempotent when the namespace already heads the chain position.
-    let genv = {
-        let sym = interner.intern_symbol(".GlobalEnv");
-        match r_core::env::lookup(heap, caller_env, sym) {
-            Some((_, binding)) => binding.value,
-            None => caller_env,
+        Err(_) => {
+            return Err(EvalError::Condition(format!(
+                "there is no package called '{pkg_name}'"
+            ))
+            .into());
         }
     };
-    let already = match heap.object(genv) {
-        Some(RObject::Environment { enclos, .. }) => *enclos == namespace,
-        _ => false,
-    };
+    let genv = heap.global_env_id.unwrap_or(caller_env);
+    let already = search_path_names(heap, interner, genv)
+        .iter()
+        .any(|name| name == &format!("package:{pkg_name}"));
     if !already {
-        let old_enclos = match heap.object(genv) {
-            Some(RObject::Environment { enclos, .. }) => *enclos,
-            _ => ValueId::EMPTY_ENV,
-        };
-        if let Some(RObject::Environment { enclos, .. }) = heap.object_mut(namespace) {
-            *enclos = old_enclos;
-        }
-        if let Some(RObject::Environment { enclos, .. }) = heap.object_mut(genv) {
-            *enclos = namespace;
-        }
+        attach_namespace_env(heap, interner, namespace, caller_env, 2)?;
     }
     heap.visible = false;
     if require_form {
         return Ok(heap.alloc(RObject::Logical(vec![1])));
     }
-    Ok(namespace)
+    let names = attached_package_names(heap, interner, caller_env);
+    let interned: Vec<_> = names.iter().map(|name| interner.intern_string(name)).collect();
+    Ok(heap.alloc(RObject::String(interned)))
 }
 
 /// write.table/write.csv2 — tabular serialization: the header row of

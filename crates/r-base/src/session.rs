@@ -724,6 +724,27 @@ pub fn bootstrap_env(heap: &mut Heap, interner: &mut SymbolInterner) -> ValueId 
     crate::packages::refresh_s3_method_tables(heap, interner, base);
     crate::packages::refresh_attached_package_environments(heap, interner, base);
     crate::packages::remove_rehomed_primitive_base_bindings(heap, interner, base);
+
+    // GNU starts with the default package namespaces loaded, but stats4 and
+    // tools are dormant until loadNamespace/::/library asks for them. Their
+    // predecoded object graphs remain identity-stable in namespace_runtime;
+    // only the user-visible loaded registry is deferred.
+    for package in ["stats4", "tools"] {
+        heap.package_registry.remove(package);
+    }
+    let canonical = ["compiler", "graphics", "utils", "grDevices", "stats", "datasets", "methods", "base"];
+    let mut order: Vec<String> = canonical
+        .iter()
+        .filter(|name| heap.package_registry.contains_key(**name))
+        .map(|name| (*name).to_string())
+        .collect();
+    for name in heap.package_registry.keys() {
+        if !order.iter().any(|known| known == name) {
+            order.push(name.clone());
+        }
+    }
+    order.retain(|name| heap.package_registry.contains_key(name));
+    heap.loaded_namespace_order = order;
     user
 }
 
@@ -754,6 +775,12 @@ fn install_internal_wrappers(heap: &mut Heap, interner: &mut SymbolInterner) {
     use r_core::parser::parse_native_expressions;
     const WRAPPERS: &str = "rep_len <- function(x, length.out) .Internal(rep_len(x, length.out))
 rep.int <- function(x, times) .Internal(rep.int(x, times))
+loadNamespace <- function(package, ...) .Internal(rportLoadNamespace(package))
+attachNamespace <- function(ns, pos = 2L, ...) .Internal(rportAttachNamespace(ns, pos))
+loadedNamespaces <- function() .Internal(rportLoadedNamespaces())
+isNamespaceLoaded <- function(name) .Internal(rportIsNamespaceLoaded(name))
+library <- function(package, ...) .Internal(library(substitute(package)))
+require <- function(package, ...) .Internal(require(substitute(package)))
 ";
     let Some(base) = heap.base_namespace_id.or(heap.base_env_id) else { return };
     let Ok(expressions) = parse_native_expressions(WRAPPERS, heap, interner) else { return };
@@ -810,7 +837,7 @@ fn populate_rlevel_namespaces(heap: &mut Heap, interner: &mut SymbolInterner) {
                 None => {
                     let Some(base) = heap.base_env_id else { continue };
                     let namespace = r_core::env::new_environment(heap, base);
-                    heap.package_registry.insert(package.to_string(), namespace);
+                    heap.register_loaded_namespace(package, namespace);
                     Some(namespace)
                 }
             }
@@ -850,7 +877,7 @@ fn register_baked_packages(heap: &mut Heap, interner: &mut SymbolInterner, base:
     // asNamespace("base") is deliberately distinct from baseenv(); the two
     // environments share implementation objects but have different lexical
     // parents and search-path roles.
-    heap.package_registry.insert("base".to_string(), lexical_base);
+    heap.register_loaded_namespace("base", lexical_base);
     let datasets = env::new_environment(heap, lexical_base);
     name_environment(heap, interner, datasets, "package:datasets");
     // GNU's lazydata arrangement exactly — every pinned dataset binds in
@@ -863,7 +890,7 @@ fn register_baked_packages(heap: &mut Heap, interner: &mut SymbolInterner, base:
             let _ = env::define(heap, datasets, sym, value);
         }
     }
-    heap.package_registry.insert("datasets".to_string(), datasets);
+    heap.register_loaded_namespace("datasets", datasets);
 }
 
 /// Attach the printed name exactly as GNU's environment naming — the
