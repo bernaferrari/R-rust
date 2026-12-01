@@ -24582,28 +24582,126 @@ pub fn coerce_s3_method(
     x: ValueId,
     caller_env: ValueId,
 ) -> Option<ValueId> {
+    /// GNU's method lookup is function lookup, not variable lookup: a
+    /// non-callable binding of the method name is skipped exactly as
+    /// findFunInEnvRange skips it, while lazy registrations force before
+    /// their type is inspected.
+    fn callable_method(
+        heap: &mut Heap,
+        interner: &mut SymbolInterner,
+        value: ValueId,
+    ) -> Option<ValueId> {
+        let forced = force_if_promise(heap, interner, value).ok()?;
+        matches!(
+            heap.object(forced),
+            Some(RObject::Closure { .. } | RObject::Primitive(_))
+        )
+        .then_some(forced)
+    }
+
+    fn lookup_callable_chain(
+        heap: &mut Heap,
+        interner: &mut SymbolInterner,
+        start: ValueId,
+        sym: r_core::intern::SymId,
+    ) -> Option<ValueId> {
+        let mut cursor = start;
+        for _ in 0..r_core::env::MAX_CHAIN_DEPTH {
+            if cursor == ValueId::EMPTY_ENV || cursor.is_sentinel() {
+                return None;
+            }
+            if let Some(binding) = r_core::env::lookup_in_frame(heap, cursor, sym)
+                && !binding.active
+                && let Some(method) = callable_method(heap, interner, binding.value)
+            {
+                return Some(method);
+            }
+            cursor = r_core::env::enclosure_of(heap, cursor)?;
+        }
+        None
+    }
+
+    /// Registered methods live in frame-local `.__S3MethodsTable__.`
+    /// environments. HashMap iteration order is not semantic, so consult the
+    /// base generic home first, then GNU's default package load order, then
+    /// every remaining registered namespace in deterministic name order.
+    fn registered_namespaces(heap: &Heap) -> Vec<ValueId> {
+        let mut names = Vec::new();
+        names.push("base".to_string());
+        for name in ["stats", "graphics", "grDevices", "utils", "datasets", "methods"] {
+            if !names.iter().any(|seen| seen == name) {
+                names.push(name.to_string());
+            }
+        }
+        for asset in crate::packages::PACKAGE_ASSETS {
+            if !names.iter().any(|seen| seen == asset.name) {
+                names.push(asset.name.to_string());
+            }
+        }
+        let mut remainder: Vec<String> = heap
+            .package_registry
+            .keys()
+            .filter(|name| !names.iter().any(|seen| seen == *name))
+            .cloned()
+            .collect();
+        remainder.sort();
+        names.extend(remainder);
+        names
+            .iter()
+            .filter_map(|name| heap.package_registry.get(name).copied())
+            .collect()
+    }
+
     let class_attr = get_attrib(heap, interner, x, "class")?;
     let classes = string_vec(heap, interner, class_attr);
     let mut candidates: Vec<String> = classes.iter().map(|c| format!("{generic}.{c}")).collect();
     candidates.push(format!("{generic}.default"));
     for name in candidates {
         let sym = interner.intern_symbol(&name);
-        if let Some((_, binding)) = r_core::env::lookup(heap, caller_env, sym) {
-            let method = binding.value;
-            if matches!(heap.object(method), Some(RObject::Closure { .. })) {
-                let arg_node = heap.alloc(RObject::Pairlist {
-                    car: x,
-                    cdr: ValueId::NIL,
-                    tag: ValueId::NIL,
-                });
-                let call = heap.alloc(RObject::Language {
-                    car: method,
-                    cdr: arg_node,
-                    tag: ValueId::NIL,
-                });
-                if let Ok(result) = eval(heap, interner, call, caller_env) {
-                    return force_if_promise(heap, interner, result).ok();
+        // GNU's R_LookupMethod is not plain lexical lookup: the generic may
+        // run inside a base namespace closure (notably through sprintf's
+        // .Internal wrapper) while the method itself belongs to the user's
+        // workspace. The lookup therefore consults the immediate caller
+        // chain, then the global-environment search chain, and finally the
+        // registered namespace S3 tables — the workspace-first ordering is
+        // also what makes user methods mask package registrations.
+        let mut found = lookup_callable_chain(heap, interner, caller_env, sym);
+        if found.is_none()
+            && let Some(global) = heap.global_env_id
+            && global != caller_env
+        {
+            found = lookup_callable_chain(heap, interner, global, sym);
+        }
+        if found.is_none() {
+            let table_sym = interner.intern_symbol(".__S3MethodsTable__.");
+            for namespace in registered_namespaces(heap) {
+                let Some(table_binding) = r_core::env::lookup_in_frame(heap, namespace, table_sym) else {
+                    continue;
+                };
+                let Some(table) = force_if_promise(heap, interner, table_binding.value).ok() else {
+                    continue;
+                };
+                if let Some(binding) = r_core::env::lookup_in_frame(heap, table, sym) {
+                    found = callable_method(heap, interner, binding.value);
+                    if found.is_some() {
+                        break;
+                    }
                 }
+            }
+        }
+        if let Some(method) = found {
+            let arg_node = heap.alloc(RObject::Pairlist {
+                car: x,
+                cdr: ValueId::NIL,
+                tag: ValueId::NIL,
+            });
+            let call = heap.alloc(RObject::Language {
+                car: method,
+                cdr: arg_node,
+                tag: ValueId::NIL,
+            });
+            if let Ok(result) = eval(heap, interner, call, caller_env) {
+                return force_if_promise(heap, interner, result).ok();
             }
         }
     }
