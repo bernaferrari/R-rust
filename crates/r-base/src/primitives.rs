@@ -29010,10 +29010,12 @@ pub fn alist_primitive(
     Ok(args)
 }
 
-/// asNamespace(ns) — the package's namespace environment exactly as GNU:
-/// base answers the base environment itself (identical(asNamespace("base"),
-/// baseenv()) is TRUE in GNU exactly), registered packages answer their
-/// namespace frames, absent names raise GNU's exact condition.
+/// asNamespace(ns) — the package's namespace environment exactly as GNU.
+/// Base is deliberately not baseenv(): GNU distinguishes the base namespace
+/// (the lexical parent of package imports) from package:base at the end of
+/// the search path, while the two environments carry the same implementation
+/// objects. Registered packages answer their namespace frames and absent
+/// names raise GNU's exact condition.
 pub fn asnamespace_primitive(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
@@ -29022,10 +29024,6 @@ pub fn asnamespace_primitive(
 ) -> EvalResult {
     let operands = eval_args(heap, interner, args, caller_env, 1)?;
     let name = string_operand(heap, interner, operands[0]).unwrap_or_default();
-    if name == "base"
-        && let Some(base) = heap.base_env_id {
-            return Ok(base);
-        }
     match heap.package_registry.get(&name).copied() {
         Some(namespace) => Ok(namespace),
         None => Err(EvalError::Condition(format!(

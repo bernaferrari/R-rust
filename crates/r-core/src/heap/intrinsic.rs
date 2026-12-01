@@ -31,6 +31,9 @@ impl Heap {
         if let Some(id) = self.base_env_id {
             out.push(id);
         }
+        if let Some(id) = self.base_namespace_id {
+            out.push(id);
+        }
         out.extend(self.package_registry.values().copied());
         for runtime in self.namespace_runtime.values() {
             out.extend(runtime.imports_env);

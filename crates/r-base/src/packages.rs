@@ -581,17 +581,50 @@ fn populate_exports_environment(
     }
 }
 
-/// Copy imported bindings into the namespace's imports environment. The
-/// metadata list uses TRUE for whole-base imports and character vectors for
-/// selective imports; selective vectors' names are the local aliases and
-/// their values are provider-internal names exactly as namespaceImportFrom
-/// arranges.
+/// Resolve one provider object through the export indirection exactly as
+/// namespaceImportFrom arranges. The exports frame proves that the target is
+/// exported and supplies GNU's character indirection; the value itself then
+/// resolves from the provider namespace with inheritance, so a re-exported
+/// base object such as graphics' `plot` reaches the base namespace while an
+/// ordinary package export keeps the provider namespace's own binding cell
+/// value and lazy promise shape.
+fn resolve_imported_binding(
+    heap: &Heap,
+    interner: &mut SymbolInterner,
+    provider_ns: ValueId,
+    provider_exports: Option<ValueId>,
+    target: &str,
+) -> Option<r_core::object::Binding> {
+    let target_sym = interner.intern_symbol(target);
+    let mut resolved_target = target.to_string();
+    if let Some(exports) = provider_exports {
+        let export_binding = env::lookup_in_frame(heap, exports, target_sym)?;
+        resolved_target = string_elements(heap, interner, export_binding.value)
+            .into_iter()
+            .next()
+            .unwrap_or_else(|| target.to_string());
+    }
+    let resolved_sym = interner.intern_symbol(&resolved_target);
+    env::lookup(heap, provider_ns, resolved_sym).map(|(_, binding)| binding)
+}
+
+/// Copy imported bindings into the namespace's imports environment. GNU's
+/// imports frame contains only the declared non-base imports: whole-package
+/// imports copy that dependency's exports, selective imports copy the
+/// declared targets under their local aliases. Base is never copied because
+/// the base namespace is the imports frame's enclosure.
 fn populate_imports_environment(heap: &mut Heap, interner: &mut SymbolInterner, package: &str) {
     let Some((imports_env, namespace)) = heap.namespace_runtime.get(package).and_then(|runtime| {
         runtime.imports_env.zip(heap.package_registry.get(package).copied())
     }) else {
         return;
     };
+    // Bootstrap refreshes imports after package overlays. Rebuilding the
+    // small declared frame keeps stale lazy provider objects from surviving
+    // that refresh; user code never observes this internal reconstruction.
+    for sym in env::frame_symbols(heap, imports_env) {
+        let _ = env::remove(heap, imports_env, sym);
+    }
     let metadata_sym = interner.intern_symbol(".__NAMESPACE__.");
     let Some(metadata_env) = env::lookup_in_frame(heap, namespace, metadata_sym)
         .map(|binding| binding.value)
@@ -604,7 +637,31 @@ fn populate_imports_environment(heap: &mut Heap, interner: &mut SymbolInterner, 
         return;
     };
     for (provider, spec) in named_list_parts(heap, interner, binding.value) {
-        if provider == "base" || logical_true(heap, spec) {
+        if provider == "base" {
+            continue;
+        }
+        let Some(provider_ns) = heap.package_registry.get(&provider).copied() else {
+            continue;
+        };
+        let provider_exports = heap
+            .namespace_runtime
+            .get(&provider)
+            .and_then(|runtime| runtime.exports_env);
+        if logical_true(heap, spec) {
+            if let Some(exports) = provider_exports {
+                for export_sym in env::frame_symbols(heap, exports) {
+                    let target = interner.symbol_name(export_sym).to_string();
+                    if let Some(provider_binding) = resolve_imported_binding(
+                        heap,
+                        interner,
+                        provider_ns,
+                        Some(exports),
+                        &target,
+                    ) {
+                        let _ = env::define(heap, imports_env, export_sym, provider_binding.value);
+                    }
+                }
+            }
             continue;
         }
         let targets = string_elements(heap, interner, spec);
@@ -612,12 +669,14 @@ fn populate_imports_environment(heap: &mut Heap, interner: &mut SymbolInterner, 
             .map(|id| string_elements(heap, interner, id))
             .filter(|names| names.len() == targets.len())
             .unwrap_or_else(|| targets.clone());
-        let Some(provider_ns) = heap.package_registry.get(&provider).copied() else {
-            continue;
-        };
         for (alias, target) in aliases.into_iter().zip(targets) {
-            let target_sym = interner.intern_symbol(&target);
-            if let Some(provider_binding) = env::lookup_in_frame(heap, provider_ns, target_sym) {
+            if let Some(provider_binding) = resolve_imported_binding(
+                heap,
+                interner,
+                provider_ns,
+                provider_exports,
+                &target,
+            ) {
                 let alias_sym = interner.intern_symbol(&alias);
                 let _ = env::define(heap, imports_env, alias_sym, provider_binding.value);
             }
@@ -935,6 +994,13 @@ pub fn remove_rehomed_primitive_base_bindings(
         for name in *names {
             let sym = interner.intern_symbol(name);
             let _ = env::remove(heap, base, sym);
+            // package:base and the base namespace mirror one another's
+            // ownership surface in GNU. Rehomed package primitives belong
+            // to neither, even though the boot-time primitive table seeds
+            // both frames before ownership is applied.
+            if let Some(base_namespace) = heap.base_namespace_id {
+                let _ = env::remove(heap, base_namespace, sym);
+            }
         }
     }
 }
@@ -1058,8 +1124,15 @@ pub fn initialize_baked_package_namespaces(
     // Pass 4: metadata environments and registration side environments.
     // Every namespace promise exists before import copying, so provider
     // bindings can be copied without forcing them.
+    // Export indirections must exist in every dependency before any
+    // consumer resolves imports. GNU loads providers before dependent
+    // namespaces; with the baked dependency-closure already registered,
+    // the two-pass arrangement preserves that dependency order without
+    // forcing lazy bindings.
     for asset in PACKAGE_ASSETS {
         populate_exports_environment(heap, interner, asset.name, asset);
+    }
+    for asset in PACKAGE_ASSETS {
         populate_imports_environment(heap, interner, asset.name);
     }
     for asset in PACKAGE_ASSETS {
@@ -1116,6 +1189,32 @@ mod tests {
         assert_ne!(runtime.attached_env, Some(ns));
         assert_eq!(runtime.variables.len(), 1002);
         assert_eq!(runtime.references.len(), 4);
+
+        // GNU's import lattice exactly: the base namespace is distinct
+        // from package:base, imports descend into it, and re-exported base
+        // objects such as graphics' plot are visible through inheritance.
+        let global = heap.global_env_id.expect("global");
+        let base = heap.base_env_id.expect("baseenv");
+        let base_ns = heap.package_registry["base"];
+        assert_ne!(base_ns, base);
+        assert_eq!(env::enclosure_of(&heap, base_ns), Some(global));
+        assert_eq!(env::enclosure_of(&heap, base), Some(ValueId::EMPTY_ENV));
+        let stats_imports = env::enclosure_of(&heap, ns).expect("stats imports parent");
+        assert_eq!(env::enclosure_of(&heap, stats_imports), Some(base_ns));
+        let imported = env::frame_symbols(&heap, stats_imports)
+            .into_iter()
+            .map(|sym| interner.symbol_name(sym).to_string())
+            .collect::<std::collections::HashSet<_>>();
+        assert_eq!(imported.len(), 107);
+        for required in ["plot", ".checkHT", "box", "dev.cur", "head", "tail", "modifyList"] {
+            assert!(imported.contains(required), "missing stats import {required}");
+        }
+        let graphics = heap.package_registry["graphics"];
+        let graphics_imports = env::enclosure_of(&heap, graphics).expect("graphics imports parent");
+        assert_eq!(env::frame_symbols(&heap, graphics_imports).len(), 137);
+        let stats4 = heap.package_registry["stats4"];
+        let stats4_imports = env::enclosure_of(&heap, stats4).expect("stats4 imports parent");
+        assert_eq!(env::frame_symbols(&heap, stats4_imports).len(), 30);
     }
 
     #[test]

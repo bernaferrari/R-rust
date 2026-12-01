@@ -690,15 +690,55 @@ pub fn bootstrap_env(heap: &mut Heap, interner: &mut SymbolInterner) -> ValueId 
     }
     let na_str = heap.alloc(RObject::String(vec![interner.intern_string("\0NA")]));
     let sym = interner.intern_symbol("NA_character_");
-    env::define(heap, base, sym, na_str).expect("NA_character_");    register_baked_packages(heap, interner, base);
+    env::define(heap, base, sym, na_str).expect("NA_character_");
+
+    // GNU keeps two distinct base environments: package:base/baseenv() is
+    // the terminal search-path exports environment, while the base namespace
+    // is the lexical parent of every package imports frame. They bind the
+    // same implementation objects but are not identical environments. Seed
+    // the namespace with the primitive/constant frame assembled above; the
+    // base R fragments then install primarily here and are copied into
+    // baseenv after bootstrap's wrappers complete.
+    let base_namespace = env::new_environment(heap, user);
+    name_environment(heap, interner, base_namespace, "base");
+    for sym in env::frame_symbols(heap, base) {
+        if let Some(binding) = env::lookup_in_frame(heap, base, sym) {
+            let _ = env::define(heap, base_namespace, sym, binding.value);
+        }
+    }
+    heap.base_namespace_id = Some(base_namespace);
+
+    register_baked_packages(heap, interner, base);
     attach_default_packages(heap, interner, base, user);
     populate_rlevel_namespaces(heap, interner);
     install_internal_wrappers(heap, interner);
+    // zzz.R's compatibility source spells the boot-time placeholder as
+    // baseenv(); after the genuine namespace exists, both visible bindings
+    // name the namespace object exactly as GNU's .BaseNamespaceEnv does.
+    if let Some(base_namespace) = heap.base_namespace_id {
+        let sym = interner.intern_symbol(".BaseNamespaceEnv");
+        let _ = env::define(heap, base_namespace, sym, base_namespace);
+    }
+    sync_base_namespace_to_baseenv(heap);
     crate::packages::refresh_package_imports(heap, interner);
     crate::packages::refresh_s3_method_tables(heap, interner, base);
     crate::packages::refresh_attached_package_environments(heap, interner, base);
     crate::packages::remove_rehomed_primitive_base_bindings(heap, interner, base);
     user
+}
+
+/// Copy the base namespace's binding values into package:base. GNU keeps
+/// independent binding cells in the two environments while the values are
+/// the same implementation objects; copying values, not environments,
+/// preserves exactly that observable identity lattice.
+fn sync_base_namespace_to_baseenv(heap: &mut Heap) {
+    let Some(base_namespace) = heap.base_namespace_id else { return };
+    let Some(base) = heap.base_env_id else { return };
+    for sym in env::frame_symbols(heap, base_namespace) {
+        if let Some(binding) = env::lookup_in_frame(heap, base_namespace, sym) {
+            let _ = env::define(heap, base, sym, binding.value);
+        }
+    }
 }
 
 /// GNU's .Internal-wrapped base functions are genuine closures in the base
@@ -715,7 +755,7 @@ fn install_internal_wrappers(heap: &mut Heap, interner: &mut SymbolInterner) {
     const WRAPPERS: &str = "rep_len <- function(x, length.out) .Internal(rep_len(x, length.out))
 rep.int <- function(x, times) .Internal(rep.int(x, times))
 ";
-    let Some(base) = heap.base_env_id else { return };
+    let Some(base) = heap.base_namespace_id.or(heap.base_env_id) else { return };
     let Ok(expressions) = parse_native_expressions(WRAPPERS, heap, interner) else { return };
     for expr in &expressions {
         let _ = eval(heap, interner, *expr, base);
@@ -759,7 +799,7 @@ fn populate_rlevel_namespaces(heap: &mut Heap, interner: &mut SymbolInterner) {
     // namespace environments.
     for &(package, source) in crate::assets::RLEVEL_SOURCES {
         let target = if package == "base" {
-            heap.base_env_id
+            heap.base_namespace_id.or(heap.base_env_id)
         } else {
             // Packages outside the baked-export set — compiler carries no
             // baked manifest — still install their namespace exactly as
@@ -803,13 +843,15 @@ fn register_baked_packages(heap: &mut Heap, interner: &mut SymbolInterner, base:
     // still overwrite the same names exactly as the current flat bootstrap
     // arrangement requires, while every otherwise missing GNU binding now
     // has its database-backed definition.
-    crate::packages::initialize_baked_package_namespaces(heap, interner, base);
+    let lexical_base = heap.base_namespace_id.unwrap_or(base);
+    crate::packages::initialize_baked_package_namespaces(heap, interner, lexical_base);
     crate::packages::link_primitive_namespace_bindings(heap, interner, base);
-    // base resolves through itself — every primitive is already there —
-    // and datasets carries its contents through data() rather than
-    // exports, so an empty namespace satisfies library(datasets).
-    heap.package_registry.insert("base".to_string(), base);
-    let datasets = env::new_environment(heap, base);
+    // The registry names the base namespace, not package:base. GNU's
+    // asNamespace("base") is deliberately distinct from baseenv(); the two
+    // environments share implementation objects but have different lexical
+    // parents and search-path roles.
+    heap.package_registry.insert("base".to_string(), lexical_base);
+    let datasets = env::new_environment(heap, lexical_base);
     name_environment(heap, interner, datasets, "package:datasets");
     // GNU's lazydata arrangement exactly — every pinned dataset binds in
     // the namespace exactly as the lazy-load database arranges, the
@@ -899,6 +941,10 @@ pub fn sync_dot_options(heap: &mut Heap, interner: &mut SymbolInterner) {
     if let Some(base) = heap.base_env_id {
         let sym = interner.intern_symbol(".Options");
         let _ = env::define(heap, base, sym, named);
+    }
+    if let Some(base_namespace) = heap.base_namespace_id {
+        let sym = interner.intern_symbol(".Options");
+        let _ = env::define(heap, base_namespace, sym, named);
     }
 }
 

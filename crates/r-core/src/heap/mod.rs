@@ -252,6 +252,11 @@ pub struct Heap {
     /// The base environment identity — same pseudo-reference
     /// treatment for closures serialized inside base.
     pub base_env_id: Option<crate::id::ValueId>,
+    /// GNU's base namespace identity. It is deliberately distinct from
+    /// package:base/baseenv(): the namespace is the lexical parent of
+    /// package imports while baseenv is the terminal search-path exports
+    /// environment. Their bindings carry the same implementation objects.
+    pub base_namespace_id: Option<crate::id::ValueId>,
     /// The loaded-package registry — package name to namespace
     /// environment exactly as GNU's loadedNamespaces. Synthetic
     /// registration seeds it today; RBG1 asset loading supplies
