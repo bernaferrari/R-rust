@@ -35,19 +35,19 @@ fn is_syntactic_name(text: &str) -> bool {
     }
     let mut chars = text.chars();
     let first = chars.next().unwrap();
-    if !(first.is_ascii_alphabetic() || first == '.') {
+    // GNU's iswalpha first-character lattice exactly as gram.y's isValidName
+    // in a multibyte locale: alphabetic covers every Unicode letter, never
+    // merely the ASCII ones.
+    if !(first.is_alphabetic() || first == '.') {
         return false;
     }
-    if first == '.' {
-        if let Some(second) = chars.next() {
-            if second.is_ascii_digit() {
-                return false;
-            }
-        } else {
-            return false;
-        }
+    // The digit veto after an initial dot reads one byte exactly as
+    // isdigit(0xff & *p) — ASCII digits only, and never firing at the
+    // string end, so a lone dot stays a valid name exactly as GNU.
+    if first == '.' && chars.next().is_some_and(|second| second.is_ascii_digit()) {
+        return false;
     }
-    text.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '_')
+    text.chars().all(|c| c.is_alphanumeric() || c == '.' || c == '_')
 }
 
 
@@ -759,7 +759,7 @@ fn deparse_base(heap: &Heap, interner: &SymbolInterner, value: ValueId, depth: u
                 .map(|(index, item)| {
                     let body = deparse_at_depth(heap, interner, *item, depth + 1);
                     match names.get(index) {
-                        Some(n) if !n.is_empty() => format!("{n} = {body}"),
+                        Some(n) if !n.is_empty() => format!("{} = {body}", deparse_name(n)),
                         _ => body,
                     }
                 })

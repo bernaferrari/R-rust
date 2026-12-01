@@ -103,11 +103,16 @@ fn format_list_items(
     out: &mut String,
 ) {
     for (i, item) in items.iter().enumerate() {
-        let name = names
-            .and_then(|v| v.get(i))
-            .filter(|n| !n.is_empty() && *n != "\0NA");
+        // GNU's print.c VECSXP lattice exactly: an empty or absent name
+        // falls back to the positional [[i]] header; a missing-string name
+        // prints $<NA> distinguishing character NA from the "NA" string;
+        // every other name quotes through the syntactic-name rule — bare
+        // when valid, backticked when not, each path component independent
+        // exactly as the nested-tag recursion arranges.
+        let name = names.and_then(|v| v.get(i)).filter(|n| !n.is_empty());
         let header = match name {
-            Some(n) => format!("{prefix}${n}"),
+            Some(n) if string_is_na(n) => format!("{prefix}$<NA>"),
+            Some(n) => format!("{prefix}${}", deparse_name(n)),
             None => format!("{prefix}[[{}]]", i + 1),
         };
         out.push_str(&header);
