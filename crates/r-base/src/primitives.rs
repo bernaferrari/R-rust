@@ -7519,11 +7519,41 @@ fn call_primitive_cold(
             Ok(heap.alloc(RObject::String(lines)))
         }
         ROW_NAMES => {
-            // The row.names attribute when present; data.frames otherwise
-            // synthesize the compact sequence exactly as GNU's default.
+            // row.names() answers character labels even though automatic
+            // data.frame row names are integer-valued underneath. GNU's
+            // compact c(NA, -n) encoding expands here exactly as the
+            // user-visible accessor arranges.
             let operands = eval_args(heap, interner, args, caller_env, 1)?;
             if let Some(existing) = get_attrib(heap, interner, operands[0], "row.names") {
-                return Ok(existing);
+                match heap.object(existing) {
+                    Some(RObject::String(_)) => return Ok(existing),
+                    Some(RObject::Integer(values)) => {
+                        let compact_n = if values.len() == 2
+                            && values[0] == r_core::object::NA_INTEGER
+                            && values[1] < 0
+                        {
+                            Some((-values[1]) as usize)
+                        } else {
+                            None
+                        };
+                        let labels: Vec<r_core::intern::InternedStr> = if let Some(n) = compact_n {
+                            (1..=n).map(|i| interner.intern_string(&i.to_string())).collect()
+                        } else {
+                            values
+                                .iter()
+                                .map(|v| {
+                                    if *v == r_core::object::NA_INTEGER {
+                                        interner.intern_string("\0NA")
+                                    } else {
+                                        interner.intern_string(&v.to_string())
+                                    }
+                                })
+                                .collect()
+                        };
+                        return Ok(heap.alloc(RObject::String(labels)));
+                    }
+                    _ => return Ok(existing),
+                }
             }
             let n = match heap.object(operands[0]) {
                 Some(RObject::List(items)) if !items.is_empty() => {
@@ -7531,8 +7561,10 @@ fn call_primitive_cold(
                 }
                 _ => vector_length(heap, operands[0]).unwrap_or(0),
             };
-            let rows: Vec<i32> = (1..=n as i32).collect();
-            Ok(heap.alloc(RObject::Integer(rows)))
+            let rows: Vec<r_core::intern::InternedStr> = (1..=n)
+                .map(|i| interner.intern_string(&i.to_string()))
+                .collect();
+            Ok(heap.alloc(RObject::String(rows)))
         }
         ROW_NAMES_SET => {
             // Replacement form through the general desugar: row.names<-(x, value).
@@ -22675,13 +22707,14 @@ pub fn build_data_frame(
         .collect();
     let names_obj = heap.alloc(RObject::String(interned));
     let list = copy_with_attrib(heap, interner, list, "names", names_obj).map_err(RSignal::from)?;
-    let rownames: Vec<r_core::intern::InternedStr> = (1..=nrows)
-        .map(|i| interner.intern_string(&i.to_string()))
-        .collect();
-    let rownames_obj = heap.alloc(RObject::String(rownames));
-    let list = copy_with_attrib(heap, interner, list, "row.names", rownames_obj).map_err(RSignal::from)?;
+    // GNU's automatic row names are integer-valued at the attribute
+    // surface, and structure() appends class before row.names — both
+    // details are visible through attributes(frame).
     let class_obj = heap.alloc(RObject::String(vec![interner.intern_string("data.frame")]));
     let list = copy_with_attrib(heap, interner, list, "class", class_obj).map_err(RSignal::from)?;
+    let rownames: Vec<i32> = (1..=nrows as i32).collect();
+    let rownames_obj = heap.alloc(RObject::Integer(rownames));
+    let list = copy_with_attrib(heap, interner, list, "row.names", rownames_obj).map_err(RSignal::from)?;
     Ok(list)
 }
 
@@ -31124,6 +31157,133 @@ pub fn within_primitive(
     copy_with_attrib(heap, interner, list, "names", names_obj).map_err(RSignal::from)
 }
 
+/// Allocate the symbol object pairlist tags require.
+fn pairlist_tag_symbol(heap: &mut Heap, interner: &mut SymbolInterner, text: &str) -> ValueId {
+    let sym = interner.intern_symbol(text);
+    heap.alloc(RObject::Symbol {
+        name: sym,
+        value: ValueId::UNBOUND,
+        internal: ValueId::UNBOUND,
+    })
+}
+
+/// Build an evaluated-argument pairlist, preserving empty argument names
+/// as NIL tags exactly as a do.call-constructed argument lattice does.
+fn evaluated_pairlist(heap: &mut Heap, interner: &mut SymbolInterner, entries: &[(ValueId, String)]) -> ValueId {
+    let mut node = ValueId::NIL;
+    for (value, name) in entries.iter().rev() {
+        let tag = if name.is_empty() {
+            ValueId::NIL
+        } else {
+            pairlist_tag_symbol(heap, interner, name)
+        };
+        node = heap.alloc(RObject::Pairlist {
+            car: *value,
+            cdr: node,
+            tag,
+        });
+    }
+    node
+}
+
+/// as.data.frame.table's GNU lattice: expand the table dimnames in margin
+/// order (the first margin fastest), append the column-major frequencies
+/// under responseName, and let character margins factor exactly as
+/// expand.grid's stringsAsFactors control arranges.
+#[allow(clippy::too_many_arguments)] // signature mirrors as.data.frame.table's GNU control lattice
+fn as_data_frame_table_value(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    x: ValueId,
+    row_names: Option<ValueId>,
+    response_name: &str,
+    strings_as_factors: bool,
+    sep: &str,
+    caller_env: ValueId,
+) -> EvalResult {
+    let dims: Vec<usize> = match get_attrib(heap, interner, x, "dim") {
+        Some(dim_id) => match heap.object(dim_id) {
+            Some(RObject::Integer(values)) => values.iter().map(|v| (*v).max(0) as usize).collect(),
+            Some(RObject::Real(values)) => values.iter().map(|v| (*v).max(0.0) as usize).collect(),
+            _ => Vec::new(),
+        },
+        None => Vec::new(),
+    };
+    if dims.is_empty() {
+        return Err(EvalError::TypeError("table dim missing").into());
+    }
+    let dn_id = get_attrib(heap, interner, x, "dimnames");
+    let (mut entries, margin_names): (Vec<ValueId>, Vec<String>) = match dn_id {
+        Some(id) => {
+            let items = match heap.object(id) {
+                Some(RObject::List(items)) => items.clone(),
+                _ => Vec::new(),
+            };
+            let names = get_attrib(heap, interner, id, "names")
+                .map(|nid| string_vec(heap, interner, nid))
+                .unwrap_or_default();
+            (items, names)
+        }
+        None => (Vec::new(), Vec::new()),
+    };
+    entries.resize(dims.len(), ValueId::NIL);
+    // provideDimnames default base=list(LETTERS): missing margins cycle
+    // the alphabet and make.unique disambiguates later cycles with the
+    // separator immediately before the repeat count.
+    for (margin, entry) in entries.iter_mut().enumerate() {
+        if *entry != ValueId::NIL && !matches!(heap.object(*entry), Some(RObject::Nil)) {
+            continue;
+        }
+        let len = dims[margin];
+        let mut seen: std::collections::HashMap<char, usize> = std::collections::HashMap::new();
+        let labels: Vec<r_core::intern::InternedStr> = (0..len)
+            .map(|i| {
+                let base = (b'A' + (i % 26) as u8) as char;
+                let cycle = seen.entry(base).or_insert(0);
+                let text = if *cycle == 0 {
+                    base.to_string()
+                } else {
+                    format!("{base}{}{cycle}", sep)
+                };
+                *cycle += 1;
+                interner.intern_string(&text)
+            })
+            .collect();
+        *entry = heap.alloc(RObject::String(labels));
+    }
+    let mut grid_args: Vec<(ValueId, String)> = entries
+        .iter()
+        .enumerate()
+        .map(|(i, entry)| (*entry, margin_names.get(i).cloned().unwrap_or_default()))
+        .collect();
+    let keep_false = heap.alloc(RObject::Logical(vec![0]));
+    grid_args.push((keep_false, "KEEP.OUT.ATTRS".to_string()));
+    let strings_value = heap.alloc(RObject::Logical(vec![i32::from(strings_as_factors)]));
+    grid_args.push((strings_value, "stringsAsFactors".to_string()));
+    let grid_pairlist = evaluated_pairlist(heap, interner, &grid_args);
+    let grid = expand_grid_primitive(heap, interner, grid_pairlist, caller_env)?;
+
+    let Some(RObject::List(mut columns)) = heap.object(grid).cloned() else {
+        return Err(EvalError::TypeError("expand.grid did not answer a frame").into());
+    };
+    let len = vector_length(heap, x).unwrap_or(0);
+    let positions: Vec<usize> = (0..len).collect();
+    let freq = extract_elements(heap, x, &positions).map_err(RSignal::from)?;
+    columns.push(freq);
+    let mut names: Vec<String> = get_attrib(heap, interner, grid, "names")
+        .map(|id| string_vec(heap, interner, id))
+        .unwrap_or_default();
+    names.push(response_name.to_string());
+    let frame = build_data_frame(heap, interner, columns, names)?;
+    if let Some(rn) = row_names
+        && rn != ValueId::NIL
+        && vector_length(heap, rn).unwrap_or(0) == len
+    {
+        return copy_with_attrib(heap, interner, frame, "row.names", rn).map_err(RSignal::from);
+    }
+    Ok(frame)
+}
+
 /// as.data.frame(x) — GNU's coercion exactly: a data frame passes
 /// through, a list becomes columns, a vector becomes one column, and a
 /// matrix spreads its columns exactly as as.data.frame.matrix.
@@ -31141,6 +31301,51 @@ pub fn as_data_frame_primitive(
     };
     let operands = eval_args(heap, interner, args, caller_env, 1)?;
     let x = operands[0];
+    if class_contains(heap, interner, x, "table") {
+        let mut row_names: Option<ValueId> = None;
+        let mut response_name = "Freq".to_string();
+        let mut strings_as_factors = true;
+        let mut sep = String::new();
+        let mut cursor = args;
+        let mut position = 0usize;
+        while let Some((car, cdr, tag)) = pairlist_parts(heap, cursor) {
+            position += 1;
+            if position > 1 {
+                let tag_name = match heap.object(tag) {
+                    Some(RObject::Symbol { name, .. }) => Some(interner.symbol_name(*name).to_string()),
+                    _ => None,
+                };
+                let evaluated = eval(heap, interner, car, caller_env)?;
+                let value = force_if_promise(heap, interner, evaluated)?;
+                match tag_name.as_deref() {
+                    Some("responseName") => {
+                        response_name = match heap.object(value) {
+                            Some(RObject::String(vals)) if !vals.is_empty() => interner.string_text(vals[0]).to_string(),
+                            _ => response_name,
+                        };
+                    }
+                    Some("stringsAsFactors") => strings_as_factors = logical_scalar(heap, value),
+                    Some("sep") => {
+                        if let Some(RObject::String(vals)) = heap.object(value)
+                            && let Some(&text) = vals.first()
+                        {
+                            sep = interner.string_text(text).to_string();
+                        }
+                    }
+                    Some("row.names") => row_names = Some(value),
+                    None if position == 2 => row_names = Some(value),
+                    _ => {}
+                }
+            }
+            if cdr == ValueId::NIL {
+                break;
+            }
+            cursor = cdr;
+        }
+        return as_data_frame_table_value(
+            heap, interner, x, row_names, &response_name, strings_as_factors, &sep, caller_env,
+        );
+    }
     if data_frame_shape(heap, interner, x).is_some() {
         return Ok(x);
     }
@@ -36461,19 +36666,165 @@ pub fn negation_body(heap: &mut Heap, interner: &mut SymbolInterner, fun: ValueI
     })
 }
 
-/// expand.grid(...) — GNU's argumentwise combination exactly: the first
-/// factor varies fastest, every input recycled to the full grid length.
+/// Reorder an object's attribute chain while preserving every attribute
+/// value. GNU's structure() insertion order is user-visible through
+/// attributes(), and expand.grid's out.attrs must sit between names and
+/// the class/row.names pair exactly as the R-level constructor arranges.
+fn reorder_attributes(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    obj: ValueId,
+    order: &[&str],
+) -> Result<ValueId, EvalError> {
+    let body = heap
+        .object(obj)
+        .cloned()
+        .ok_or(EvalError::TypeError("attribute target missing"))?;
+    let original_chain = heap.get(obj).map(|slot| slot.attrib).unwrap_or(ValueId::NIL);
+    let mut entries: Vec<(String, ValueId, ValueId)> = Vec::new();
+    let mut cursor = original_chain;
+    for _ in 0..100_000 {
+        if cursor == ValueId::NIL { break; }
+        match heap.object(cursor) {
+            Some(RObject::Pairlist { car, cdr, tag }) => {
+                let name = match heap.object(*tag) {
+                    Some(RObject::Symbol { name, .. }) => interner.symbol_name(*name).to_string(),
+                    _ => String::new(),
+                };
+                entries.push((name, *tag, *car));
+                cursor = *cdr;
+            }
+            _ => break,
+        }
+    }
+    let mut ordered: Vec<(ValueId, ValueId)> = Vec::new();
+    let mut used = vec![false; entries.len()];
+    for wanted in order {
+        if let Some(pos) = entries.iter().position(|(name, _, _)| name == wanted) {
+            used[pos] = true;
+            ordered.push((entries[pos].1, entries[pos].2));
+        }
+    }
+    for (pos, (_, tag, car)) in entries.iter().enumerate() {
+        if !used[pos] {
+            ordered.push((*tag, *car));
+        }
+    }
+    let mut chain = ValueId::NIL;
+    for (tag, car) in ordered.into_iter().rev() {
+        chain = heap.alloc(RObject::Pairlist { car, cdr: chain, tag });
+    }
+    let copy = heap.alloc(body);
+    if let Some(slot) = heap.get_mut(copy) {
+        slot.attrib = chain;
+    }
+    Ok(copy)
+}
+
+/// GNU format(x) for the numeric vectors expand.grid pastes into
+/// out.attrs dimnames — one vector-wide fixed/scientific decision and one
+/// left-padded width exactly as format.default's trim=FALSE lattice.
+fn expand_grid_numeric_texts(reals: &[f64]) -> Vec<String> {
+    if reals.is_empty() {
+        return Vec::new();
+    }
+    let (width, decimals, exp_mode, _, _) = format_real_vector_params(reals, 7, 0);
+    let scientific = exp_mode != 0;
+    let na_bits = r_core::object::NA_REAL_BITS;
+    let texts: Vec<String> = reals
+        .iter()
+        .map(|&v| {
+            if v.to_bits() == na_bits {
+                "NA".to_string()
+            } else if v.is_nan() {
+                "NaN".to_string()
+            } else if v.is_infinite() {
+                if v > 0.0 { "Inf".to_string() } else { "-Inf".to_string() }
+            } else if scientific {
+                r_core::print::encode_real(v, 0, decimals, exp_mode)
+            } else {
+                format!("{:.*}", decimals, v)
+            }
+        })
+        .collect();
+    let width = width.max(texts.iter().map(|t| t.chars().count()).max().unwrap_or(0));
+    texts
+        .iter()
+        .map(|t| format!("{}{}", " ".repeat(width.saturating_sub(t.chars().count())), t))
+        .collect()
+}
+
+/// The labels paste0(name=, x) sees inside GNU expand.grid: factors paste
+/// through their level labels, numeric input through vector-wide format(),
+/// and character/logical input through their ordinary character coercion.
+fn expand_grid_labels(heap: &Heap, interner: &SymbolInterner, input: ValueId) -> Vec<String> {
+    if let Some(levels_id) = get_attrib(heap, interner, input, "levels")
+        && let Some(RObject::Integer(codes)) = heap.object(input)
+    {
+        let levels = string_vec(heap, interner, levels_id);
+        return codes
+            .iter()
+            .map(|&code| {
+                if code == r_core::object::NA_INTEGER {
+                    "NA".to_string()
+                } else {
+                    levels.get((code - 1) as usize).cloned().unwrap_or_default()
+                }
+            })
+            .collect();
+    }
+    match heap.object(input) {
+        Some(RObject::Real(values)) => expand_grid_numeric_texts(values),
+        Some(RObject::Integer(values)) => {
+            let reals: Vec<f64> = values
+                .iter()
+                .map(|&v| {
+                    if v == r_core::object::NA_INTEGER {
+                        f64::from_bits(r_core::object::NA_REAL_BITS)
+                    } else {
+                        v as f64
+                    }
+                })
+                .collect();
+            expand_grid_numeric_texts(&reals)
+        }
+        Some(RObject::String(values)) => values
+            .iter()
+            .map(|v| {
+                let text = interner.string_text(*v);
+                if text == "\0NA" { "NA".to_string() } else { text.to_string() }
+            })
+            .collect(),
+        Some(RObject::Logical(values)) => values
+            .iter()
+            .map(|&v| {
+                if v == r_core::object::NA_INTEGER {
+                    "NA".to_string()
+                } else if v != 0 {
+                    "TRUE".to_string()
+                } else {
+                    "FALSE".to_string()
+                }
+            })
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// expand.grid(...) — GNU's argumentwise combination exactly: control
+/// arguments stay controls, a lone list supplies the input vectors, the
+/// first input varies fastest, character inputs factor in first-seen level
+/// order when stringsAsFactors is true, and out.attrs carries the named
+/// input extents plus formatted name=value labels.
 pub fn expand_grid_primitive(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    // Evaluate every argument positionally, keeping the tags for the
-    // column names exactly as GNU's expand.grid labels its frame.
-    let mut values: Vec<Vec<ValueId>> = Vec::new();
-    let mut inputs: Vec<ValueId> = Vec::new();
-    let mut tags: Vec<String> = Vec::new();
+    let mut keep_out_attrs = true;
+    let mut strings_as_factors = true;
+    let mut supplied: Vec<(ValueId, String)> = Vec::new();
     let mut chain = args;
     for _ in 0..10_000 {
         if chain == ValueId::NIL { break; }
@@ -36487,19 +36838,56 @@ pub fn expand_grid_primitive(
         };
         let evaluated = eval(heap, interner, car, caller_env)?;
         let value = force_if_promise(heap, interner, evaluated)?;
-        // GNU's factor lattice exactly — bare character input converting
-        // to factor with sorted levels exactly as expand.grid arranges.
-        let value = if matches!(heap.object(value), Some(RObject::String(_)))
+        match tag_text.as_str() {
+            "KEEP.OUT.ATTRS" => keep_out_attrs = logical_scalar(heap, value),
+            "stringsAsFactors" => strings_as_factors = logical_scalar(heap, value),
+            _ => supplied.push((value, tag_text)),
+        }
+        if cdr == ValueId::NIL { break; }
+        chain = cdr;
+    }
+
+    // GNU's lone-list expansion exactly: expand.grid(list(a=..., b=...))
+    // reads the list elements as the variates and their names as tags.
+    if supplied.len() == 1
+        && let Some(RObject::List(items)) = heap.object(supplied[0].0).cloned()
+    {
+        let names = get_attrib(heap, interner, supplied[0].0, "names")
+            .map(|id| string_vec(heap, interner, id))
+            .unwrap_or_default();
+        supplied = items
+            .iter()
+            .enumerate()
+            .map(|(i, item)| (*item, names.get(i).cloned().unwrap_or_default()))
+            .collect();
+    }
+
+    let mut inputs: Vec<ValueId> = Vec::new();
+    let mut tags: Vec<String> = Vec::new();
+    for (value, tag) in supplied {
+        // Character variates factor in first-seen order exactly as
+        // factor(x, levels=unique(x)); sorting levels is not GNU's order.
+        let value = if strings_as_factors
+            && matches!(heap.object(value), Some(RObject::String(_)))
             && get_attrib(heap, interner, value, "class").is_none()
         {
             if let Some(RObject::String(vals)) = heap.object(value) {
                 let texts: Vec<String> = vals.iter().map(|v| interner.string_text(*v).to_string()).collect();
-                let mut levels: Vec<String> = texts.clone();
-                levels.sort();
-                levels.dedup();
+                let mut levels: Vec<String> = Vec::new();
+                for text in &texts {
+                    if text != "\0NA" && !levels.iter().any(|level| level == text) {
+                        levels.push(text.clone());
+                    }
+                }
                 let codes: Vec<i32> = texts
                     .iter()
-                    .map(|t| levels.iter().position(|l| l == t).map(|p| p as i32 + 1).unwrap_or(r_core::object::NA_INTEGER))
+                    .map(|t| {
+                        if t == "\0NA" {
+                            r_core::object::NA_INTEGER
+                        } else {
+                            levels.iter().position(|l| l == t).map(|p| p as i32 + 1).unwrap_or(r_core::object::NA_INTEGER)
+                        }
+                    })
                     .collect();
                 let fobj = heap.alloc(RObject::Integer(codes));
                 let lv = heap.alloc(RObject::String(levels.iter().map(|l| interner.intern_string(l)).collect()));
@@ -36513,99 +36901,95 @@ pub fn expand_grid_primitive(
             value
         };
         inputs.push(value);
-        values.push(sequence_elements(heap, value)?);
-        tags.push(tag_text);
-        chain = cdr;
+        tags.push(tag);
     }
-    if values.is_empty() {
-        return Ok(heap.alloc(RObject::List(Vec::new())));
+
+    if inputs.is_empty() {
+        return build_data_frame(heap, interner, Vec::new(), Vec::new());
     }
-    // GNU: first varies fastest — column i repeats each element
-    // n_before times and tiles n_after times. The expansion indexes back
-    // into the input exactly as GNU's rep arrangement, the input's class
-    // and levels riding the expanded column unchanged.
-    let total: usize = values.iter().map(|v| v.len().max(1)).product();
+
+    let lengths: Vec<usize> = inputs
+        .iter()
+        .map(|input| vector_length(heap, *input).unwrap_or(0))
+        .collect();
+    let total: usize = lengths.iter().product();
     let mut columns: Vec<ValueId> = Vec::new();
     let mut before = 1usize;
-    for (position, column) in values.iter().enumerate() {
-        let len = column.len().max(1);
-        let after = total / (before * len);
-        let mut indices: Vec<usize> = Vec::with_capacity(total);
-        for _tile in 0..after {
-            for element in 0..len {
-                for _rep in 0..before {
-                    indices.push(element);
-                }
-            }
-        }
-        let input = inputs[position];
-        let mut col_value = extract_elements(heap, input, &indices).unwrap_or_else(|_| {
-            let mut cells: Vec<RObject> = Vec::with_capacity(total);
-            for idx in &indices {
-                if let Some(obj) = heap.object(column[*idx]).cloned() {
-                    cells.push(obj);
-                }
-            }
-            alloc_homogeneous(heap, interner, cells)
-        });
-        // The attribute chain rides exactly as GNU — class and levels copy
-        // unchanged, names dropping in the expansion.
-        let attrib = heap.get(input).map(|slot| slot.attrib).unwrap_or(ValueId::NIL);
-        let mut chain_attrs: Vec<(String, ValueId)> = Vec::new();
-        let mut acursor = attrib;
-        for _ in 0..10_000 {
-            if acursor == ValueId::NIL {
-                break;
-            }
-            match heap.object(acursor) {
-                Some(RObject::Pairlist { car, cdr, tag }) => {
-                    if let Some(RObject::Symbol { name, .. }) = heap.object(*tag) {
-                        chain_attrs.push((interner.symbol_name(*name).to_string(), *car));
+    for (position, input) in inputs.iter().enumerate() {
+        let len = lengths[position];
+        let indices: Vec<usize> = if len == 0 || total == 0 {
+            Vec::new()
+        } else {
+            let after = total / (before * len);
+            let mut indices = Vec::with_capacity(total);
+            for _tile in 0..after {
+                for element in 0..len {
+                    for _rep in 0..before {
+                        indices.push(element);
                     }
-                    acursor = *cdr;
                 }
-                _ => break,
             }
-        }
-        for (aname, avalue) in chain_attrs {
-            if aname == "names" {
-                continue;
+            indices
+        };
+        let mut col_value = extract_elements(heap, *input, &indices).unwrap_or_else(|_| {
+            match heap.object(*input) {
+                Some(RObject::Real(_)) => heap.alloc(RObject::Real(Vec::new())),
+                Some(RObject::Integer(_)) => heap.alloc(RObject::Integer(Vec::new())),
+                Some(RObject::Logical(_)) => heap.alloc(RObject::Logical(Vec::new())),
+                Some(RObject::String(_)) => heap.alloc(RObject::String(Vec::new())),
+                _ => heap.alloc(RObject::List(Vec::new())),
             }
-            col_value = copy_with_attrib(heap, interner, col_value, &aname, avalue).unwrap_or(col_value);
+        });
+        // The factor surface survives the replication exactly as GNU's
+        // factor subsetting arranges; names and dimensions do not ride.
+        for attr_name in ["levels", "class"] {
+            if let Some(attr_value) = get_attrib(heap, interner, *input, attr_name) {
+                col_value = copy_with_attrib(heap, interner, col_value, attr_name, attr_value).unwrap_or(col_value);
+            }
         }
         columns.push(col_value);
-        before *= len;
+        before *= len.max(1);
     }
-    // GNU's expand.grid answers a data.frame — the columns carry the
-    // argument tags as names exactly as data.frame construction does.
+
     let names: Vec<String> = tags
         .iter()
         .enumerate()
         .map(|(i, t)| if t.is_empty() { format!("Var{}", i + 1) } else { t.clone() })
         .collect();
-    let frame = build_data_frame(heap, interner, columns, names)?;
-    // GNU's out.attrs lattice exactly — the input dimensions and dimnames
-    // riding the frame exactly as expand.grid arranges, factor inputs
-    // reporting their levels exactly as the arrangement.
-    let dim_vals: Vec<i32> = values.iter().map(|v| v.len().max(1) as i32).collect();
-    let dim_obj = heap.alloc(RObject::Integer(dim_vals));
-    let mut dimname_entries: Vec<ValueId> = Vec::new();
-    for input in &inputs {
-        let entry = if let Some(levels_attr) = get_attrib(heap, interner, *input, "levels") {
-            levels_attr
-        } else {
-            *input
-        };
-        dimname_entries.push(entry);
+    let frame = build_data_frame(heap, interner, columns, names.clone())?;
+
+    if !keep_out_attrs {
+        return Ok(frame);
     }
+    // GNU appends out.attrs before structure() adds class and row.names.
+    // Rebuild that visible ordering by attaching it to the bare column
+    // list and then copying the frame's class/row.names surface across.
+    let dim_obj = heap.alloc(RObject::Integer(lengths.iter().map(|v| *v as i32).collect()));
+    let dim_names = heap.alloc(RObject::String(names.iter().map(|n| interner.intern_string(n)).collect()));
+    let dim_obj = copy_with_attrib(heap, interner, dim_obj, "names", dim_names).unwrap_or(dim_obj);
+    let dimname_entries: Vec<ValueId> = inputs
+        .iter()
+        .zip(names.iter())
+        .map(|(input, name)| {
+            let labels = expand_grid_labels(heap, interner, *input);
+            let entries: Vec<r_core::intern::InternedStr> = labels
+                .iter()
+                .map(|label| interner.intern_string(&format!("{name}={label}")))
+                .collect();
+            heap.alloc(RObject::String(entries))
+        })
+        .collect();
     let dimnames_obj = heap.alloc(RObject::List(dimname_entries));
+    let dimnames_names = heap.alloc(RObject::String(names.iter().map(|n| interner.intern_string(n)).collect()));
+    let dimnames_obj = copy_with_attrib(heap, interner, dimnames_obj, "names", dimnames_names).unwrap_or(dimnames_obj);
     let out_attrs = heap.alloc(RObject::List(vec![dim_obj, dimnames_obj]));
     let oa_names = heap.alloc(RObject::String(vec![
         interner.intern_string("dim"),
         interner.intern_string("dimnames"),
     ]));
     let out_attrs = copy_with_attrib(heap, interner, out_attrs, "names", oa_names).unwrap_or(out_attrs);
-    Ok(copy_with_attrib(heap, interner, frame, "out.attrs", out_attrs).unwrap_or(frame))
+    let with_attrs = copy_with_attrib(heap, interner, frame, "out.attrs", out_attrs).map_err(RSignal::from)?;
+    reorder_attributes(heap, interner, with_attrs, &["names", "out.attrs", "class", "row.names"]).map_err(RSignal::from)
 }
 
 /// Allocate cells back into an atomic vector when homogeneous — the

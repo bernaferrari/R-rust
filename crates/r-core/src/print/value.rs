@@ -476,6 +476,25 @@ pub fn format_value(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> S
         }
         _ => return "<object>".to_string(),
     };
+    // Zero-extent tables have no printable cells; print.table's descriptive
+    // sentence is the whole surface exactly as GNU. Auto-print reaches this
+    // formatter directly rather than invoking the R-level print method, so
+    // the table-specific empty case lives here as well.
+    let is_table = match crate::attrib::get_attrib(heap, interner, value, "class") {
+        Some(id) => match heap.object(id) {
+            Some(RObject::String(values)) => values.iter().any(|v| interner.string_text(*v) == "table"),
+            _ => false,
+        },
+        None => false,
+    };
+    if is_table
+        && let Some(dim) = dim_attribute(heap, interner, value)
+        && !dim.is_empty()
+        && dim.contains(&0)
+    {
+        let extents: Vec<String> = dim.iter().map(|d| d.to_string()).collect();
+        return format!("< table of extent {} >", extents.join(" x "));
+    }
     if length == 0 {
         // GNU prefixes "named" when the empty vector carries a names
         // attribute exactly as print.default's empty-shape rendering.
@@ -1016,18 +1035,33 @@ fn format_gnu_matrix(
     let positional_cols = col_names.is_none();
     let row_labels: Vec<String> = match row_names {
         Some(names) => (0..nrow)
-            .map(|i| names.get(i).cloned().unwrap_or_else(|| format!("[{},]", i + 1)))
+            .map(|i| {
+                names
+                    .get(i)
+                    .map(|name| escape_print_string(name, false))
+                    .unwrap_or_else(|| format!("[{},]", i + 1))
+            })
             .collect(),
         None => (0..nrow).map(|i| format!("[{},]", i + 1)).collect(),
     };
     let headers: Vec<String> = match col_names {
         Some(names) => (0..ncol)
-            .map(|j| names.get(j).cloned().unwrap_or_else(|| format!("[,{}]", j + 1)))
+            .map(|j| {
+                names
+                    .get(j)
+                    .map(|name| escape_print_string(name, false))
+                    .unwrap_or_else(|| format!("[,{}]", j + 1))
+            })
             .collect(),
         None => (0..ncol).map(|j| format!("[,{}]", j + 1)).collect(),
     };
     let mut rlabw = if let Some(names) = row_names {
-        names.iter().take(nrow).map(|s| if string_is_na(s) { 2 } else { s.len() }).max().unwrap_or(0)
+        names
+            .iter()
+            .take(nrow)
+            .map(|s| escape_print_string(s, false).len())
+            .max()
+            .unwrap_or(0)
     } else {
         index_width(nrow + 1) + 3
     };
@@ -1448,6 +1482,65 @@ fn format_cell(heap: &Heap, interner: &SymbolInterner, column: &RObject, index: 
     }
 }
 
+/// One data.frame column's printable cells. Factor codes render through
+/// their labels, and real columns share the vector-wide formatReal triple
+/// exactly as print.data.frame's format() pass — the common trailing-zero
+/// lattice is what makes c(0.5, 0.25) render 0.50/0.25.
+fn format_column_cells(heap: &Heap, interner: &SymbolInterner, column_id: ValueId, nrow: usize) -> Vec<String> {
+    let Some(column) = heap.object(column_id).cloned() else {
+        return vec!["?".to_string(); nrow];
+    };
+    if is_factor(heap, interner, column_id)
+        && let RObject::Integer(codes) = &column
+    {
+        let levels: Vec<String> = match crate::attrib::get_attrib(heap, interner, column_id, "levels") {
+            Some(id) => match heap.object(id) {
+                Some(RObject::String(values)) => values
+                    .iter()
+                    .map(|v| interner.string_text(*v).to_string())
+                    .collect(),
+                _ => Vec::new(),
+            },
+            None => Vec::new(),
+        };
+        return (0..nrow)
+            .map(|i| {
+                let code = codes.get(i).copied().unwrap_or(NA_INTEGER);
+                if code == NA_INTEGER {
+                    "<NA>".to_string()
+                } else {
+                    levels.get((code - 1) as usize).cloned().unwrap_or_default()
+                }
+            })
+            .collect();
+    }
+    if let RObject::Real(values) = &column {
+        let print_digits: i32 = heap
+            .options
+            .iter()
+            .find(|(name, _)| name == "digits")
+            .and_then(|(_, id)| match heap.object(*id) {
+                Some(RObject::Real(vals)) => vals.first().copied(),
+                Some(RObject::Integer(vals)) => vals.first().map(|v| *v as f64),
+                _ => None,
+            })
+            .map(|v| (v as i32).clamp(1, 22))
+            .unwrap_or(7);
+        let (width, decimals, scientific) = format_real_params_d(values, print_digits);
+        return (0..nrow)
+            .map(|i| {
+                values
+                    .get(i)
+                    .map(|v| encode_real(*v, width, decimals, scientific).trim_start().to_string())
+                    .unwrap_or_else(|| "NA".to_string())
+            })
+            .collect();
+    }
+    (0..nrow)
+        .map(|i| format_cell(heap, interner, &column, i))
+        .collect()
+}
+
 /// Tabular layout: headers right-justified over per-column widths, row
 /// names leftmost — column-major cell extraction over the list shape.
 fn format_data_frame(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> String {
@@ -1487,14 +1580,16 @@ fn format_data_frame(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> 
             _ => None,
         })
         .unwrap_or(0);
+    let column_cells: Vec<Vec<String>> = items
+        .iter()
+        .map(|col| format_column_cells(heap, interner, *col, nrow))
+        .collect();
     // Per-column widths: widest of header and every cell.
     let mut widths: Vec<usize> = Vec::new();
-    for (j, col) in items.iter().enumerate() {
+    for (j, cells) in column_cells.iter().enumerate() {
         let mut width = col_names.get(j).map(|n| n.len()).unwrap_or(0);
-        if let Some(column) = heap.object(*col) {
-            for i in 0..nrow {
-                width = width.max(format_cell(heap, interner, column, i).len());
-            }
+        for cell in cells {
+            width = width.max(cell.len());
         }
         widths.push(width);
     }
@@ -1513,14 +1608,11 @@ fn format_data_frame(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> 
         let label = row_names.get(i).cloned().unwrap_or_else(|| (i + 1).to_string());
         out.push_str(&label);
         out.push_str(&" ".repeat(label_width - label.len() + 1));
-        for (j, col) in items.iter().enumerate() {
+        for (j, cells) in column_cells.iter().enumerate() {
             if j > 0 {
                 out.push(' ');
             }
-            let cell = match heap.object(*col) {
-                Some(column) => format_cell(heap, interner, column, i),
-                None => "?".to_string(),
-            };
+            let cell = cells.get(i).cloned().unwrap_or_else(|| "?".to_string());
             out.push_str(&" ".repeat(widths[j] - cell.len()));
             out.push_str(&cell);
         }
