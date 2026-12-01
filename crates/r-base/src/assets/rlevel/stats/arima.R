@@ -299,6 +299,8 @@ arima <- function(x, order = c(0, 0, 0), seasonal = list(order = c(0, 0, 0), per
                   n.cond, SSinit = c("Gardner1980", "Rossignol2011"),
                   optim.method = "BFGS", optim.control = list(), kappa = 1e6) {
     method <- match.arg(method, c("CSS-ML", "ML", "CSS"))
+    SSinit <- match.arg(SSinit)
+    SS.G <- SSinit == "Gardner1980"
     if (!is.list(seasonal)) seasonal <- list(order = seasonal)
     if (is.null(seasonal$period) || is.na(seasonal$period) || seasonal$period == 0)
         seasonal$period <- frequency(x)
@@ -392,7 +394,7 @@ arima <- function(x, order = c(0, 0, 0), seasonal = list(order = c(0, 0, 0), per
         trarma <- .Call(C_ARIMA_transPars, coef, arma, FALSE)
         # GNU's prediction lattice exactly — the state-space model assembles
         # over the final coefficients exactly as the ML branch arranges.
-        mod <- makeARIMA(trarma[[1]], trarma[[2]], Delta, kappa)
+        mod <- makeARIMA(trarma[[1L]], trarma[[2L]], Delta, kappa, SSinit)
         xx <- x
         if (ncxreg > 0) xx <- xx - as.numeric(xreg %*% coef[narma + 1:ncxreg])
         .Call(C_ARIMA_Like, xx, mod, 0L, TRUE)
@@ -436,31 +438,25 @@ arima <- function(x, order = c(0, 0, 0), seasonal = list(order = c(0, 0, 0), per
             }
         }
         trarma <- .Call(C_ARIMA_transPars, init, arma, transform.pars)
-        mod <- makeARIMA(trarma[[1]], trarma[[2]], Delta, kappa)
+        mod <- makeARIMA(trarma[[1L]], trarma[[2L]], Delta, kappa, SSinit)
         armafn <- function(pp) {
             par <- coef
             par[mask] <- pp
             trarma <- .Call(C_ARIMA_transPars, par, arma, transform.pars)
-            # upARIMA exactly — the covariance lattice recomputed through
-            # getQ0 for the updated parameters
-            phi <- trarma[[1]]
-            theta <- trarma[[2]]
-            r <- max(length(phi), length(theta) + 1)
-            mod$phi <- phi
-            mod$theta <- theta
-            mod$a[] <- 0
-            if (r > 1) {
-                q0 <- .Call(C_getQ0, phi, theta)
-                Pn <- matrix(0, length(mod$a), length(mod$a))
-                Pn[1:r, 1:r] <- q0
-                d0 <- length(Delta)
-                if (d0 > 0) {
-                    for (i in 1:d0) Pn[r + i, r + i] <- kappa
-                }
-                mod$Pn <- Pn
+            # upARIMA exactly — transition coefficients and stationary
+            # covariance refresh through the selected SSinit covariance.
+            phi <- trarma[[1L]]
+            theta <- trarma[[2L]]
+            p <- length(phi); q <- length(theta)
+            mod$phi <- phi; mod$theta <- theta
+            r <- max(p, q + 1L)
+            if (p > 0) mod$T[1L:p, 1L] <- phi
+            if (r > 1L) {
+                mod$Pn[1L:r, 1L:r] <- if (SS.G) .Call(C_getQ0, phi, theta) else .Call(C_getQ0bis, phi, theta, 0)
             } else {
-                mod$Pn[1, 1] <- if (length(phi) > 0) 1 / (1 - phi^2) else 1
+                mod$Pn[1L, 1L] <- if (p > 0) 1 / (1 - phi^2) else 1
             }
+            mod$a[] <- 0
             xx <- x
             if (ncxreg > 0) xx <- xx - as.numeric(xreg %*% par[narma + 1:ncxreg])
             res <- .Call(C_ARIMA_Like, xx, mod, 0L, FALSE)
@@ -487,7 +483,7 @@ arima <- function(x, order = c(0, 0, 0), seasonal = list(order = c(0, 0, 0), per
             coef <- .Call(C_ARIMA_undoPars, coef, arma)
         }
         trarma <- .Call(C_ARIMA_transPars, coef, arma, FALSE)
-        mod <- makeARIMA(trarma[[1]], trarma[[2]], Delta, kappa)
+        mod <- makeARIMA(trarma[[1L]], trarma[[2L]], Delta, kappa, SSinit)
         xx <- x
         if (ncxreg > 0) xx <- xx - as.numeric(xreg %*% coef[narma + 1:ncxreg])
         val <- .Call(C_ARIMA_Like, xx, mod, 0L, TRUE)
@@ -609,7 +605,9 @@ predict.Arima <-
 
 
 
-makeARIMA <- function(phi, theta, Delta, kappa = 1e6, SSinit = "Gardner1980", tol = .Machine$double.eps) {
+makeARIMA <- function(phi, theta, Delta, kappa = 1e6, SSinit = c("Gardner1980", "Rossignol2011"), tol = .Machine$double.eps) {
+    if (anyNA(phi)) warning(gettextf("NAs in '%s'", "phi"), domain = NA)
+    if (anyNA(theta)) warning(gettextf("NAs in '%s'", "theta"), domain = NA)
     p <- length(phi)
     q <- length(theta)
     r <- max(p, q + 1)
@@ -636,8 +634,10 @@ makeARIMA <- function(phi, theta, Delta, kappa = 1e6, SSinit = "Gardner1980", to
     a <- rep(0, rd)
     Pn <- P <- matrix(0, rd, rd)
     if (r > 1) {
-        q0 <- .Call(C_getQ0, phi, theta)
-        Pn[1:r, 1:r] <- q0
+        Pn[1:r, 1:r] <- switch(match.arg(SSinit),
+                               "Gardner1980" = .Call(C_getQ0, phi, theta),
+                               "Rossignol2011" = .Call(C_getQ0bis, phi, theta, tol),
+                               stop("invalid 'SSinit'"))
     } else {
         Pn[1, 1] <- if (p > 0) 1 / (1 - phi^2) else 1
     }

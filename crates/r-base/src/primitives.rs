@@ -8464,6 +8464,7 @@ fn call_primitive_cold(
                     ("stats", "pacf1") => pacf1_native_adapter(heap, interner, &values),
                     ("stats", "Cdqrls") => cdqrls_native_adapter(heap, interner, &values),
                     ("stats", "getQ0") => getq0_native_adapter(heap, interner, &values),
+                    ("stats", "getQ0bis") => getq0bis_native_adapter(heap, interner, &values),
                     ("stats", "ARIMA_Like") => arima_like_native_adapter(heap, interner, &values),
                     ("stats", "KalmanLike") => kalman_like_native_adapter(heap, interner, &values),
                     ("stats", "KalmanFore") => kalman_fore_native_adapter(heap, interner, &values),
@@ -11049,6 +11050,24 @@ fn tsconv_native_adapter(
     let a = reals_of_value(heap, values[0]).map_err(RSignal::from)?;
     let b = reals_of_value(heap, values[1]).map_err(RSignal::from)?;
     Ok(heap.alloc(RObject::Real(crate::arima::tsconv(&a, &b))))
+}
+
+fn getq0bis_native_adapter(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    values: &[ValueId],
+) -> EvalResult {
+    if values.len() != 3 {
+        return Err(EvalError::TypeError("getQ0bis expects 3 arguments").into());
+    }
+    let phi = strict_real_vector(heap, values[0]).ok_or_else(invalid_state_argument)?;
+    let theta = strict_real_vector(heap, values[1]).ok_or_else(invalid_state_argument)?;
+    let covariance = crate::arima::getq0bis(&phi, &theta)
+        .ok_or_else(|| RSignal::Error(EvalError::Condition("system is exactly singular".to_string())))?;
+    let dim_len = phi.len().max(theta.len() + 1);
+    let out = heap.alloc(RObject::Real(covariance));
+    let dim = heap.alloc(RObject::Integer(vec![dim_len as i32, dim_len as i32]));
+    copy_with_attrib(heap, interner, out, "dim", dim).map_err(RSignal::from)
 }
 
 fn getq0_native_adapter(

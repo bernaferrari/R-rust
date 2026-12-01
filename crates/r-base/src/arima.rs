@@ -382,6 +382,187 @@ pub fn arima_css(
     (ssq / nu, resid)
 }
 
+/// Dense linear solve in the same LAPACK dgesv operation order used by
+/// rport's solve primitive: partial-pivot LU followed by unit-forward and
+/// backward triangular substitution. The input matrix is column-major.
+fn solve_linear_system(matrix: &[f64], rhs: &[f64], n: usize) -> Option<Vec<f64>> {
+    let mut lu = matrix.to_vec();
+    let mut x = rhs.to_vec();
+    let mut pivots = vec![0usize; n];
+    for j in 0..n {
+        let mut piv = j;
+        let mut best = lu[j * n + j].abs();
+        for i in (j + 1)..n {
+            let mag = lu[j * n + i].abs();
+            if mag > best {
+                best = mag;
+                piv = i;
+            }
+        }
+        pivots[j] = piv;
+        if lu[j * n + piv] == 0.0 {
+            return None;
+        }
+        if piv != j {
+            for col in 0..n {
+                lu.swap(col * n + j, col * n + piv);
+            }
+        }
+        if j + 1 < n {
+            let inv = 1.0 / lu[j * n + j];
+            for i in (j + 1)..n {
+                lu[j * n + i] *= inv;
+            }
+            for col in (j + 1)..n {
+                for i in (j + 1)..n {
+                    lu[col * n + i] -= lu[j * n + i] * lu[col * n + j];
+                }
+            }
+        }
+    }
+    for (j, &pivot) in pivots.iter().enumerate() {
+        if pivot != j {
+            x.swap(j, pivot);
+        }
+    }
+    for j in 0..n {
+        if x[j] != 0.0 {
+            for i in (j + 1)..n {
+                x[i] -= lu[j * n + i] * x[j];
+            }
+        }
+    }
+    for j in (0..n).rev() {
+        x[j] /= lu[j * n + j];
+        if j > 0 && x[j] != 0.0 {
+            for i in 0..j {
+                x[i] -= lu[j * n + i] * x[j];
+            }
+        }
+    }
+    Some(x)
+}
+
+/// GNU's Rossignol getQ0bis exactly — the alternative stationary ARMA
+/// covariance construction expressed through the AR autocovariance solve
+/// and the cross-correlation forward recursion. The returned matrix is
+/// column-major and explicitly symmetrized exactly as the C routine does.
+pub fn getq0bis(phi: &[f64], theta: &[f64]) -> Option<Vec<f64>> {
+    let p = phi.len();
+    let q = theta.len();
+    let r = p.max(q + 1);
+    let mut out = vec![0.0f64; r * r];
+    let mut ttheta = vec![0.0f64; q + 1];
+    ttheta[0] = 1.0;
+    ttheta[1..q + 1].copy_from_slice(&theta[..q]);
+    if p > 0 {
+        let r2 = (p + q).max(p + 1);
+        let mut gam = vec![0.0f64; r2 * r2];
+        let mut tphi = vec![0.0f64; p + 1];
+        tphi[0] = 1.0;
+        for i in 1..p + 1 {
+            tphi[i] = -phi[i - 1];
+        }
+        // C1[E]
+        for j in 0..r2 {
+            let mut i = j;
+            while i < r2 && i - j < p + 1 {
+                gam[j * r2 + i] += tphi[i - j];
+                i += 1;
+            }
+        }
+        // C2[E]
+        for i in 0..r2 {
+            let mut j = 1;
+            while j < r2 && i + j < p + 1 {
+                gam[j * r2 + i] += tphi[i + j];
+                j += 1;
+            }
+        }
+        let mut g = vec![0.0f64; r2];
+        g[0] = 1.0;
+        let u = solve_linear_system(&gam, &g, r2)?;
+        // Q0 += A1 A SU A^T A1^T. Loop nesting and arithmetic order follow
+        // the GNU C exactly; the final multiply-plus is contracted as the
+        // GNU build does on this host.
+        for i in 0..r {
+            for j in i..r {
+                let mut k = 0usize;
+                while i + k < p {
+                    let mut l = k;
+                    while l - k < q + 1 {
+                        let mut m = 0usize;
+                        while j + m < p {
+                            let mut n = m;
+                            while n - m < q + 1 {
+                                let product = phi[i + k]
+                                    * phi[j + m]
+                                    * ttheta[l - k]
+                                    * ttheta[n - m];
+                                out[r * i + j] = product.mul_add(u[l.abs_diff(n)], out[r * i + j]);
+                                n += 1;
+                            }
+                            m += 1;
+                        }
+                        l += 1;
+                    }
+                    k += 1;
+                }
+            }
+        }
+        // rrz through the forward substitution recursion.
+        let mut rrz = vec![0.0f64; q];
+        for i in 0..q {
+            rrz[i] = ttheta[i];
+            let start = i.saturating_sub(p);
+            for j in start..i {
+                rrz[i] = (-rrz[j]).mul_add(tphi[i - j], rrz[i]);
+            }
+        }
+        // Q0 += A1 SXZ A2^T + transpose.
+        for i in 0..r {
+            for j in i..r {
+                let mut k = 0usize;
+                while i + k < p {
+                    let mut l = k + 1;
+                    while j + l < q + 1 {
+                        let product = phi[i + k] * ttheta[j + l];
+                        out[r * i + j] = product.mul_add(rrz[l - k - 1], out[r * i + j]);
+                        l += 1;
+                    }
+                    k += 1;
+                }
+                let mut k = 0usize;
+                while j + k < p {
+                    let mut l = k + 1;
+                    while i + l < q + 1 {
+                        let product = phi[j + k] * ttheta[i + l];
+                        out[r * i + j] = product.mul_add(rrz[l - k - 1], out[r * i + j]);
+                        l += 1;
+                    }
+                    k += 1;
+                }
+            }
+        }
+    }
+    // Q0 += A2 A2^T.
+    for i in 0..r {
+        for j in i..r {
+            let mut k = 0usize;
+            while j + k < q + 1 {
+                out[r * i + j] = ttheta[i + k].mul_add(ttheta[j + k], out[r * i + j]);
+                k += 1;
+            }
+        }
+    }
+    for i in 0..r {
+        for j in i + 1..r {
+            out[r * j + i] = out[r * i + j];
+        }
+    }
+    Some(out)
+}
+
 /// GNU's TSconv exactly — polynomial convolution in coefficient order.
 pub fn tsconv(a: &[f64], b: &[f64]) -> Vec<f64> {
     let mut out = vec![0.0f64; a.len() + b.len() - 1];

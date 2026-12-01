@@ -1733,6 +1733,26 @@ stopifnot(identical(.Call(stats:::C_TSconv,c(1,-1),c(1,0,0,-1)), c(1,-1,0,-1,1))
     }
 
     #[test]
+    fn getq0bis_rossignol_native_registration_oracle_regression() {
+        let mut session = Session::new();
+        let script = r#"
+numeq <- function(x, y) length(x) == length(y) && max(abs(x - y)) < 1e-12
+z <- .Call(stats:::C_getQ0bis, c(.5,-.2), c(.3,.1), .Machine$double.eps)
+stopifnot(identical(dim(z), c(3L,3L)))
+stopifnot(numeq(as.numeric(z), c(1.735294117647058876,.172058823529411736,.100000000000000006,.172058823529411736,.129411764705882337,.029999999999999999,.100000000000000006,.029999999999999999,.010000000000000002)))
+m <- stats:::makeARIMA(c(.5,-.2), c(.3,.1), c(1), SSinit="Rossignol2011")
+stopifnot(identical(dim(m$Pn), c(4L,4L)))
+stopifnot(numeq(as.numeric(m$Pn)[1:9], c(1.7352941176470589,.17205882352941174,.1,0,.17205882352941174,.12941176470588234,.03,0,.1)))
+f <- arima(c(1.2,2.1,1.7,2.8,3.2,2.6,3.4,2.9,3.8,3.1), c(1,0,1), method="ML", SSinit="Rossignol2011")
+stopifnot(length(coef(f)) == 3L, is.finite(f$loglik), identical(dim(f$model$Pn), c(2L,2L)))
+stopifnot(max(abs(coef(f) - c(.79833864714102210,-.30734519545435335,2.54626792250226108))) < 1e-4)
+"#;
+        session
+            .eval_script(script)
+            .expect("getQ0bis/Rossignol native registration oracle regression");
+    }
+
+    #[test]
     fn stats_optimizer_arima_oracle_regression() {
         let mut session = Session::new();
         let script = r#"
