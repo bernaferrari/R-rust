@@ -32,6 +32,14 @@ impl Heap {
             out.push(id);
         }
         out.extend(self.package_registry.values().copied());
+        for runtime in self.namespace_runtime.values() {
+            out.extend(runtime.imports_env);
+            out.extend(runtime.exports_env);
+            out.extend(runtime.lazydata_env);
+            out.extend(runtime.s3methods_env);
+            out.extend(runtime.attached_env);
+            out.extend(runtime.reference_envs.values().copied());
+        }
         // Registered weakrefs are intrinsic roots exactly as GNU's global
         // weakref chain: registration, not ordinary object reachability,
         // keeps the weakref node alive until its key dies and its finalizer

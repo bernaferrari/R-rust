@@ -52,6 +52,7 @@ const T_UNBOUND: u8 = 43;
 const T_MISSING: u8 = 44;
 const T_NAMESPACE: u8 = 46;
 const T_DOTS: u8 = 48;
+const T_PERSIST_NS: u8 = 50;
 
 // ---------------------------------------------------------------------------
 // Decode
@@ -160,6 +161,29 @@ fn parse_node(cursor: &mut Cursor<'_>) -> Option<Parsed> {
             }
             refs.push(cursor.u32()?);
             data = cursor.bytes(len as usize)?;
+        }
+        T_PERSIST_NS => {
+            // Persistent environment references encode the hook result as
+            // a character vector: element count, then length-prefixed
+            // UTF-8 elements. The lazy database conversion emits one key.
+            let count = cursor.u32()?;
+            if count == 0 || count > 16 {
+                return None;
+            }
+            let n = cursor.u32()? as usize;
+            if n > (1 << 20) {
+                return None;
+            }
+            data = cursor.bytes(n)?;
+            // Consume any additional hook strings even though package
+            // conversion never emits them.
+            for _ in 1..count {
+                let extra = cursor.u32()? as usize;
+                if extra > (1 << 20) {
+                    return None;
+                }
+                let _ = cursor.bytes(extra)?;
+            }
         }
         T_LIST | T_LANG | T_CLOS | T_PROM | T_DOTS => {
             for _ in 0..4 {
@@ -292,6 +316,20 @@ pub fn decode_payload(
     payload: &[u8],
     default_env: ValueId,
 ) -> Option<ValueId> {
+    decode_payload_with_persistent_resolver(heap, interner, payload, default_env, None)
+}
+
+/// Payload decode with a lazy-database persistent-reference resolver. The
+/// resolver is intentionally read-only: environment placeholders are
+/// allocated before graph decoding, so reference resolution never needs a
+/// reentrant heap borrow.
+pub fn decode_payload_with_persistent_resolver(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    payload: &[u8],
+    default_env: ValueId,
+    persistent_resolver: Option<&dyn Fn(&str) -> Option<ValueId>>,
+) -> Option<ValueId> {
     let mut cursor = Cursor { payload, pos: 0 };
     let node_count = cursor.u32()? as usize;
     if node_count == 0 || node_count > (1 << 28) {
@@ -405,6 +443,10 @@ pub fn decode_payload(
             T_RAW => heap.alloc(RObject::Raw(node.data.clone())),
             T_VEC => heap.alloc(RObject::List(vec![ValueId::NIL; node.len as usize])),
             T_EXPR => heap.alloc(RObject::Expression(vec![ValueId::NIL; node.len as usize])),
+            T_BCODE => heap.alloc(RObject::Bytecode(std::rc::Rc::new(crate::object::BytecodeChunk {
+                code: Vec::new(),
+                constants: vec![ValueId::NIL; node.len as usize],
+            }))),
             T_LIST | T_DOTS => heap.alloc(RObject::Pairlist {
                 car: ValueId::NIL,
                 cdr: ValueId::NIL,
@@ -436,6 +478,10 @@ pub fn decode_payload(
                 // them through the namespace loader.
                 let name = String::from_utf8(node.data.clone()).unwrap_or_default();
                 heap.package_registry.get(&name).copied()?
+            }
+            T_PERSIST_NS => {
+                let key = String::from_utf8(node.data.clone()).unwrap_or_default();
+                persistent_resolver.and_then(|resolve| resolve(&key))?
             }
             _ => return None,
         };
@@ -477,6 +523,11 @@ pub fn decode_payload(
                     match &mut slot.body {
                         RObject::List(items) | RObject::Expression(items) => {
                             *items = elements;
+                        }
+                        RObject::Bytecode(chunk) => {
+                            if let Some(chunk) = std::rc::Rc::get_mut(chunk) {
+                                chunk.constants = elements;
+                            }
                         }
                         _ => {}
                     }

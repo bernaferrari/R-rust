@@ -59,6 +59,25 @@ pub struct CallingHandlerEntry {
     pub handler: crate::id::ValueId,
 }
 
+
+/// Runtime state for one baked/loaded package namespace. The registry
+/// value is the namespace environment itself; this side table carries
+/// the GNU namespace object's auxiliary environment identities and the
+/// lazy database inventory without placing host-only metadata inside
+/// user-visible bindings.
+#[derive(Debug, Default)]
+pub struct NamespaceRuntime {
+    pub imports_env: Option<ValueId>,
+    pub exports_env: Option<ValueId>,
+    pub lazydata_env: Option<ValueId>,
+    pub s3methods_env: Option<ValueId>,
+    pub attached_env: Option<ValueId>,
+    pub variables: std::collections::HashMap<String, (u32, u32)>,
+    pub references: std::collections::HashMap<String, (u32, u32)>,
+    pub reference_envs: std::collections::HashMap<String, ValueId>,
+    pub references_materialized: bool,
+}
+
 /// The object heap: a flat slot vector with a free list. All access goes
 /// through generation-checked `ValueId` handles — O(1) array indexing with
 /// no reverse lookups, pinning, or unsafe projection.
@@ -233,6 +252,8 @@ pub struct Heap {
     /// registration seeds it today; RBG1 asset loading supplies
     /// real package content when the conversion lands.
     pub package_registry: std::collections::HashMap<String, crate::id::ValueId>,
+    /// Per-package namespace object metadata and lazy database inventory.
+    pub namespace_runtime: std::collections::HashMap<String, NamespaceRuntime>,
     /// Long-lived host roots — retained FFI values stay live across
     /// collections exactly as the facade's retained surface needs.
     pub retained_roots: crate::roots::RootTable,
