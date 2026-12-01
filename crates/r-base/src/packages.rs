@@ -813,17 +813,16 @@ fn build_attached_package_environment(
     Some(attached)
 }
 
-/// Refresh attachment bindings after bootstrap's compatibility overlays.
-/// The migration still carries several package implementations as base
-/// primitives or R-level fragments. GNU's lazy binding is the correct
-/// fallback, but an eagerly overlaid namespace binding wins first; absent
-/// that, the existing base implementation preserves the pre-population
-/// flat-search behavior exactly. Names with neither overlay nor base
-/// implementation use their real baked lazy binding.
+/// Refresh attachment bindings after bootstrap's package overlays. Package
+/// namespaces are now the primary definition source: exported bindings copy
+/// from the namespace regardless of whether the value is a rehomed fragment,
+/// primitive backing object, or genuine lazy-load promise. Fragment overlays
+/// and primitive backing are installed before this refresh, so only entries
+/// whose bytecode/native implementation is not yet converted remain lazy.
 pub fn refresh_attached_package_environments(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
-    base: ValueId,
+    _base: ValueId,
 ) {
     for asset in PACKAGE_ASSETS {
         let Some((namespace, exports_env, attached)) = heap.namespace_runtime.get(asset.name).and_then(|runtime| {
@@ -848,24 +847,12 @@ pub fn refresh_attached_package_environments(
             let Some(namespace_binding) = env::lookup_in_frame(heap, namespace, target_sym) else {
                 continue;
             };
-            let namespace_is_overlaid = !matches!(
-                heap.object(namespace_binding.value),
-                Some(RObject::Promise { .. })
-            );
-            let base_binding = env::lookup_in_frame(heap, base, target_sym);
-            // Compatibility overlay: a purely lazy export is real in the
-            // namespace but does not enter the legacy flat search path yet.
-            // Rehoming/conversion of the remaining primitives is the phase
-            // that can safely activate those bindings wholesale without
-            // regressing the existing green conformance surface.
-            let chosen = if namespace_is_overlaid {
-                Some(namespace_binding.value)
-            } else {
-                base_binding.map(|binding| binding.value)
-            };
-            if let Some(chosen) = chosen {
-                let _ = env::define(heap, attached, alias_sym, chosen);
-            }
+            // Rehoming makes the namespace object the primary definition
+            // source exactly as GNU: fragment overlays and primitive backing
+            // have already replaced the entries whose lazy bytecode bodies
+            // still need conversion, while every remaining export keeps its
+            // genuine lazy-load promise through the attachment copy.
+            let _ = env::define(heap, attached, alias_sym, namespace_binding.value);
         }
         // The legacy arrangement attached the namespace itself, so package
         // fragments' non-exported S3 methods and helpers were publicly
