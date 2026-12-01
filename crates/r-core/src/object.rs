@@ -94,9 +94,7 @@ impl Clone for RObject {
     }
 }
 
-/// Primitive/builtin identifier — an index into the builtin dispatch table.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct BuiltinId(pub u32);
+pub use crate::primitive_ids::PrimitiveId;
 
 /// Compiled bytecode chunk placeholder; the real chunk type arrives with the
 /// bytecode VM migration. Reference-counted so closures share one copy.
@@ -334,7 +332,7 @@ pub enum RObject {
         env: ValueId,
         value: ValueId,
     },
-    Primitive(BuiltinId),
+    Primitive(PrimitiveId),
     Logical(Vec<i32>),
     Integer(Vec<i32>),
     Real(Vec<f64>),

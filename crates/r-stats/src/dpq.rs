@@ -12,7 +12,7 @@ use r_core::prim::{
 };
 use r_core::primitive_ids::*;
 
-fn is_density_name(which: u32) -> bool {
+fn is_density_name(which: r_core::primitive_ids::PrimitiveId) -> bool {
     matches!(
         which,
         DNORM
@@ -106,7 +106,7 @@ fn math_function_err() -> RSignal {
 pub fn dpq_primitive(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
-    which: u32,
+    which: r_core::primitive_ids::PrimitiveId,
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {

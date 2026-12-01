@@ -108,7 +108,7 @@ pub fn gray_primitive(
 pub fn color_ramp_primitive(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
-    op: u32,
+    op: r_core::primitive_ids::PrimitiveId,
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {

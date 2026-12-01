@@ -576,9 +576,7 @@ pub fn make_lazy_variable_promise(
     name: &str,
     namespace: ValueId,
 ) -> ValueId {
-    let primitive = heap.alloc(RObject::Primitive(r_core::object::BuiltinId(
-        crate::primitives::LAZY_PACKAGE_VARIABLE,
-    )));
+    let primitive = heap.alloc(RObject::Primitive(crate::primitives::LAZY_PACKAGE_VARIABLE));
     let package_value = heap.alloc(RObject::String(vec![interner.intern_string(package)]));
     let name_value = heap.alloc(RObject::String(vec![interner.intern_string(name)]));
     let tail = heap.alloc(RObject::Pairlist {

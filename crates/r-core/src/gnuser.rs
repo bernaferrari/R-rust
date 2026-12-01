@@ -24,6 +24,7 @@ use crate::heap::Heap;
 use crate::id::ValueId;
 use crate::intern::{EncMark, InternedStr, SymbolInterner};
 use crate::object::{EnvFrame, NA_REAL_BITS, RObject};
+use crate::primitive_ids::PrimitiveId;
 
 // Type numbers exactly as GNU's SEXPTYPE enumeration.
 const SYMSXP: u32 = 1;
@@ -323,7 +324,7 @@ struct Writer<'h, 'i> {
     out: Vec<u8>,
     format: WireFormat,
     refs: std::collections::HashMap<RefKey, u32>,
-    prim_name: &'i dyn Fn(u32) -> Option<String>,
+    prim_name: &'i dyn Fn(PrimitiveId) -> Option<String>,
 }
 
 impl<'h, 'i> Writer<'h, 'i> {
@@ -622,7 +623,7 @@ impl<'h, 'i> Writer<'h, 'i> {
                 }
                 RObject::Primitive(id) => {
                     self.out_int(BUILTINSXP as i32);
-                    let name = (self.prim_name)(id.0).unwrap_or_default();
+                    let name = (self.prim_name)(*id).unwrap_or_default();
                     self.out_int(name.len() as i32);
                     self.out_string(name.as_bytes());
                     return;
@@ -902,7 +903,7 @@ pub fn encode_rds(
     value: ValueId,
     format: WireFormat,
     version: u32,
-    prim_name: &dyn Fn(u32) -> Option<String>,
+    prim_name: &dyn Fn(PrimitiveId) -> Option<String>,
 ) -> Vec<u8> {
     let mut writer = Writer {
         heap,
@@ -1135,7 +1136,7 @@ fn read_attrib(
     interner: &mut SymbolInterner,
     reader: &mut Reader<'_>,
     default_env: ValueId,
-    prim_lookup: &dyn Fn(&str) -> Option<u32>,
+    prim_lookup: &dyn Fn(&str) -> Option<PrimitiveId>,
 ) -> Option<ValueId> {
     match read_item(heap, interner, reader, default_env, prim_lookup)? {
         Item::Object(value) => Some(value),
@@ -1149,7 +1150,7 @@ fn read_object_item(
     interner: &mut SymbolInterner,
     reader: &mut Reader<'_>,
     default_env: ValueId,
-    prim_lookup: &dyn Fn(&str) -> Option<u32>,
+    prim_lookup: &dyn Fn(&str) -> Option<PrimitiveId>,
 ) -> Option<ValueId> {
     match read_item(heap, interner, reader, default_env, prim_lookup)? {
         Item::Object(value) => Some(value),
@@ -1167,7 +1168,7 @@ fn read_item(
     interner: &mut SymbolInterner,
     reader: &mut Reader<'_>,
     default_env: ValueId,
-    prim_lookup: &dyn Fn(&str) -> Option<u32>,
+    prim_lookup: &dyn Fn(&str) -> Option<PrimitiveId>,
 ) -> Option<Item> {
     let flags = reader.in_int()? as u32;
     read_item_with_flags(heap, interner, reader, default_env, prim_lookup, flags)
@@ -1179,7 +1180,7 @@ fn read_item_with_flags(
     interner: &mut SymbolInterner,
     reader: &mut Reader<'_>,
     default_env: ValueId,
-    prim_lookup: &dyn Fn(&str) -> Option<u32>,
+    prim_lookup: &dyn Fn(&str) -> Option<PrimitiveId>,
     flags: u32,
 ) -> Option<Item> {
     let (type_num, levs, _obj, hasattr, hastag) = unpack_flags(flags);
@@ -1287,7 +1288,7 @@ fn read_item_with_flags(
             let name_bytes = reader.in_string(length as usize)?;
             let name = String::from_utf8_lossy(&name_bytes).to_string();
             let prim_id = prim_lookup(&name)?;
-            let obj = heap.alloc(RObject::Primitive(crate::object::BuiltinId(prim_id)));
+            let obj = heap.alloc(RObject::Primitive(prim_id));
             item = Item::Object(obj);
         }
         CHARSXP => {
@@ -1445,7 +1446,7 @@ fn read_chain(
     interner: &mut SymbolInterner,
     reader: &mut Reader<'_>,
     default_env: ValueId,
-    prim_lookup: &dyn Fn(&str) -> Option<u32>,
+    prim_lookup: &dyn Fn(&str) -> Option<PrimitiveId>,
     first_type: u32,
     first_hasattr: bool,
     first_hastag: bool,
@@ -1573,7 +1574,7 @@ fn read_string_vec(
     interner: &mut SymbolInterner,
     reader: &mut Reader<'_>,
     default_env: ValueId,
-    prim_lookup: &dyn Fn(&str) -> Option<u32>,
+    prim_lookup: &dyn Fn(&str) -> Option<PrimitiveId>,
 ) -> Option<String> {
     if reader.in_int()? != 0 {
         return None;
@@ -1654,7 +1655,7 @@ pub fn decode_rds(
     interner: &mut SymbolInterner,
     bytes: &[u8],
     default_env: ValueId,
-    prim_lookup: &dyn Fn(&str) -> Option<u32>,
+    prim_lookup: &dyn Fn(&str) -> Option<PrimitiveId>,
 ) -> Option<(ValueId, usize)> {
     if bytes.len() < 2 {
         return None;

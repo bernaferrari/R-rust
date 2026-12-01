@@ -1007,14 +1007,14 @@ fn call(
     // GNU — a bare `...` there is the name of an element, never a splice.
     let literal_name_callee = match heap.object(callee) {
         Some(RObject::Primitive(id)) => {
-            id.0 == crate::primitive_ids::DOLLAR || id.0 == crate::primitive_ids::AT_OP
+            *id == crate::primitive_ids::DOLLAR || *id == crate::primitive_ids::AT_OP
         }
         _ => false,
     };
     // missing(...) inspects the dots symbol itself exactly as GNU's special
     // primitive arrangement — the splice never consumes it.
     let missing_callee = match heap.object(callee) {
-        Some(RObject::Primitive(id)) => id.0 == crate::primitive_ids::MISSING_FN,
+        Some(RObject::Primitive(id)) => *id == crate::primitive_ids::MISSING_FN,
         _ => false,
     };
     let args = if !literal_name_callee && !missing_callee && args_have_dots(heap, interner, args) {
@@ -1033,7 +1033,7 @@ fn call(
             // temporaries the core itself can root precisely. Interception
             // sits after the dots splice so the operand pairlist the forms
             // read is exactly the one the primitive implementations saw.
-            match id.0 {
+            match id {
                 crate::primitive_ids::BRACE => brace_form(heap, interner, args, caller_env),
                 crate::primitive_ids::IF => if_form(heap, interner, args, caller_env),
                 crate::primitive_ids::WHILE => while_form(heap, interner, args, caller_env),

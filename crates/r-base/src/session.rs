@@ -12,7 +12,7 @@ use r_core::eval::{EvalError, RSignal, eval};
 use r_core::heap::Heap;
 use r_core::id::ValueId;
 use r_core::intern::SymbolInterner;
-use r_core::object::{BuiltinId, RObject};
+use r_core::object::RObject;
 use r_core::parser::{ParseError, parse_native_expressions};
 
 /// A script evaluation failure — parse errors surface upstream-rendered,
@@ -598,7 +598,7 @@ pub fn bootstrap_env(heap: &mut Heap, interner: &mut SymbolInterner) -> ValueId 
     for &name in crate::primitives::primitive_names() {
         let sym = interner.intern_symbol(name);
         let prim = primitive_id_for_name(name).expect("mapped primitive");
-        let object = heap.alloc(RObject::Primitive(BuiltinId(prim)));
+        let object = heap.alloc(RObject::Primitive(prim));
         env::define(heap, base, sym, object).expect("define primitive");
     }
     // GNU's reserved typed-NA constants — bindings in base exactly as

@@ -98,7 +98,7 @@ pub struct NamespaceRuntime {
 pub type PrimitiveDispatcher = fn(
     &mut Heap,
     &mut crate::intern::SymbolInterner,
-    crate::object::BuiltinId,
+    crate::primitive_ids::PrimitiveId,
     ValueId,
     ValueId,
 ) -> crate::eval::EvalResult;

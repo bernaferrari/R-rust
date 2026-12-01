@@ -33,32 +33,9 @@ use r_core::object::RObject;
 /// module; the migration registry will own the canonical numbering.
 pub use r_core::primitive_ids;
 
-use r_core::object::BuiltinId;
+use r_core::primitive_ids::PrimitiveId;
 
-/// GNU's internal-only islistfactor entry — reachable through .Internal's
-/// table exactly as apply.c arranges, never bound as a baseenv primitive.
-const ISLISTFACTOR: u32 = 9001;
-
-/// GNU's internal-only substr replacement entry — the replacement form is
-/// reachable through .Internal exactly as character.c arranges.
-const SUBSTR_ASSIGN: u32 = 9002;
-/// GNU's internal-only bincode entry — cut's .bincode closure reaches it
-/// through .Internal exactly as util.c arranges.
-const BINCODE: u32 = 9003;
-/// GNU's internal-only rowsum entries — rowsum.default/data.frame reach
-/// them through .Internal exactly as unique.c arranges.
-const ROWSUM_MATRIX: u32 = 9004;
-const ROWSUM_DF: u32 = 9005;
-/// GNU's internal-only print.default entry exactly as print.c arranges —
-/// the closure passes x, the argument pairlist, and the missingness vector.
-const PRINT_DEFAULT_INTERNAL: u32 = 9006;
-
-/// Hidden baked-package lazy-database fetch entry. This primitive is never
-/// bound in baseenv or exposed through .Internal: lazy promise call heads
-/// carry the primitive object directly, exactly to make user shadowing
-/// impossible.
-pub const LAZY_PACKAGE_VARIABLE: u32 = 9007;
-
+pub use primitive_ids::LAZY_PACKAGE_VARIABLE;
 use primitive_ids::{
     ABBREVIATE, ABLINE_FN, ABS, ACOS, ACOSH, ADD, ADDMARGINS, ADDNA, ADJUSTCOLOR, AGGREGATE, AGREP,
     AGREPL, ALIST, ALL, AND, ANY, ANYDUPLICATED, ANYNA, APERM, APPLY, ARG_C, ARIMA_LIKE,
@@ -143,6 +120,9 @@ use primitive_ids::{
     VALIDOBJECT, VALIDUTF8, VAPPLY, VAR, VAR_COV, VECTOR_FN, WARNING, WEEKDAYS, WEIGHTED_MEAN,
     WHICH, WHICH_MAX, WHICH_MIN, WHILE, WITH, WITH_CALLING_HANDLERS, WITH_RESTARTS, WITHIN,
     WITHVISIBLE, WRAP_META, WRITE_CSV2, WRITE_TABLE, WRITEBIN, WRITECHAR, WRITELINES, XTABS, XTFRM,
+};
+use primitive_ids::{
+    BINCODE, ISLISTFACTOR, PRINT_DEFAULT_INTERNAL, ROWSUM_DF, ROWSUM_MATRIX, SUBSTR_ASSIGN,
 };
 
 /// Invoke a primitive with an unevaluated argument pairlist in the caller's
@@ -236,7 +216,7 @@ pub fn lazy_package_variable_primitive(
 pub fn call_primitive(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
-    id: BuiltinId,
+    id: PrimitiveId,
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
@@ -314,43 +294,43 @@ pub fn call_primitive(
     // GNU — `{ invisible(1) }` returns invisibly — so they join .Internal
     // and eval in the propagation exceptions.
     if result.is_ok()
-        && id.0 != INTERNAL
-        && id.0 != RNGKIND
-        && id.0 != EVAL_FN
-        && id.0 != LOCAL_FN
-        && id.0 != BRACE
-        && id.0 != PAREN
-        && id.0 != IF
-        && id.0 != SERIALIZE
-        && id.0 != SUPPRESS_WARNINGS
-        && id.0 != USEMETHOD
-        && id.0 != NEXTMETHOD
-        && id.0 != PLOT_FN
-        && id.0 != SYSTEM
-        && id.0 != OPTIONS_FN
-        && id.0 != WITH_RESTARTS
-        && id.0 != WITH_CALLING_HANDLERS
-        && id.0 != PAR
-        && id.0 != PALETTE_FN
-        && id.0 != HIST
-        && id.0 != BARPLOT
-        && id.0 != BOXPLOT
-        && id.0 != CURVE_FN
-        && id.0 != MATPLOT
-        && id.0 != SVG_FN
-        && id.0 != PNG_FN
-        && id.0 != PDF_FN
-        && id.0 != DEV_OFF
-        && id.0 != PIE_FN
-        && id.0 != STRIPCHART
-        && id.0 != DOTCHART
-        && id.0 != DENSITY_FN
-        && id.0 != GRID_FN
-        && id.0 != RUG_FN
-        && id.0 != TRYCATCH
+        && id != INTERNAL
+        && id != RNGKIND
+        && id != EVAL_FN
+        && id != LOCAL_FN
+        && id != BRACE
+        && id != PAREN
+        && id != IF
+        && id != SERIALIZE
+        && id != SUPPRESS_WARNINGS
+        && id != USEMETHOD
+        && id != NEXTMETHOD
+        && id != PLOT_FN
+        && id != SYSTEM
+        && id != OPTIONS_FN
+        && id != WITH_RESTARTS
+        && id != WITH_CALLING_HANDLERS
+        && id != PAR
+        && id != PALETTE_FN
+        && id != HIST
+        && id != BARPLOT
+        && id != BOXPLOT
+        && id != CURVE_FN
+        && id != MATPLOT
+        && id != SVG_FN
+        && id != PNG_FN
+        && id != PDF_FN
+        && id != DEV_OFF
+        && id != PIE_FN
+        && id != STRIPCHART
+        && id != DOTCHART
+        && id != DENSITY_FN
+        && id != GRID_FN
+        && id != RUG_FN
+        && id != TRYCATCH
     {
         heap.visible = !matches!(
-            id.0,
+            id,
             ASSIGN
                 | SUPERASSIGN
                 | PRINT
@@ -436,14 +416,14 @@ pub fn call_primitive(
 fn call_delegated_primitive(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
-    id: BuiltinId,
+    id: PrimitiveId,
     args: ValueId,
     caller_env: ValueId,
 ) -> Option<EvalResult> {
-    let result = match id.0 {
+    let result = match id {
         LAZY_PACKAGE_VARIABLE => lazy_package_variable_primitive(heap, interner, args, caller_env),
         ADD | SUB | MUL | DIV | POW | MOD | IDIV => {
-            arithmetic(heap, interner, id.0, args, caller_env)
+            arithmetic(heap, interner, id, args, caller_env)
         }
         IF => if_form(heap, interner, args, caller_env),
         BRACE => brace_form(heap, interner, args, caller_env),
@@ -455,17 +435,17 @@ fn call_delegated_primitive(
         FOR => for_form(heap, interner, args, caller_env),
         BREAK => Err(RSignal::Break),
         NEXT => Err(RSignal::Next),
-        LT | GT | LE | GE | EQ | NE => comparison(heap, interner, id.0, args, caller_env),
+        LT | GT | LE | GE | EQ | NE => comparison(heap, interner, id, args, caller_env),
         FUNCTION => function_form(heap, args, caller_env),
         CONCAT => concat_primitive(heap, interner, args, caller_env),
         SUBSET => subset_primitive(heap, interner, args, caller_env),
         DOT_SUBSET => subset_primitive(heap, interner, args, caller_env),
         LENGTH => length_primitive(heap, interner, args, caller_env),
         COLON => colon_primitive(heap, interner, args, caller_env),
-        AND | OR => logic_elementwise(heap, interner, id.0, args, caller_env),
+        AND | OR => logic_elementwise(heap, interner, id, args, caller_env),
         NOT => logic_not(heap, interner, args, caller_env),
-        SHORT_AND | SHORT_OR => logic_short_circuit(heap, interner, id.0, args, caller_env),
-        SUM | PROD | MIN | MAX => reduction(heap, interner, id.0, args, caller_env),
+        SHORT_AND | SHORT_OR => logic_short_circuit(heap, interner, id, args, caller_env),
+        SUM | PROD | MIN | MAX => reduction(heap, interner, id, args, caller_env),
         EXTRACT => extract_primitive(heap, interner, args, caller_env),
         DOT_SUBSET2 => extract_primitive(heap, interner, args, caller_env),
         SUBSET_ASSIGN => subset_assign_primitive(heap, interner, args, caller_env),
@@ -478,12 +458,12 @@ fn call_delegated_primitive(
         NAMES => names_primitive(heap, interner, args, caller_env),
         NAMES_ASSIGN => names_assign_primitive(heap, interner, args, caller_env),
         DOLLAR => dollar_primitive(heap, interner, args, caller_env),
-        LAPPLY | SAPPLY => apply_family(heap, interner, id.0, args, caller_env),
+        LAPPLY | SAPPLY => apply_family(heap, interner, id, args, caller_env),
         SEQ => seq_primitive(heap, interner, args, caller_env),
         REP => rep_dispatch(heap, interner, args, caller_env),
-        MEAN | VAR | SD | MEDIAN => stat_primitive(heap, interner, id.0, args, caller_env),
+        MEAN | VAR | SD | MEDIAN => stat_primitive(heap, interner, id, args, caller_env),
         SORT => sort_internal_primitive(heap, interner, args, caller_env),
-        REV => ordering_primitive(heap, interner, id.0, args, caller_env),
+        REV => ordering_primitive(heap, interner, id, args, caller_env),
         UNIQUE => unique_primitive(heap, interner, args, caller_env),
         IFELSE => ifelse_primitive(heap, interner, args, caller_env),
         MATCH => match_primitive(heap, interner, args, caller_env),
@@ -528,13 +508,13 @@ fn call_delegated_primitive(
         STDERR_CONN => standard_connection_primitive(heap, interner, args, caller_env, 2),
         PIPE_FN => pipe_primitive(heap, interner, args, caller_env),
         IS_SYMBOL | IS_EXPRESSION | IS_LANGUAGE | IS_PAIRLIST | IS_SINGLE | IS_ATOMIC
-        | IS_RECURSIVE => type_predicate_primitive(heap, interner, args, caller_env, id.0),
+        | IS_RECURSIVE => type_predicate_primitive(heap, interner, args, caller_env, id),
         INTERACTIVE => interactive_primitive(heap, interner, args, caller_env),
         DOT_C | DOT_FORTRAN | DOT_EXTERNAL | DOT_EXTERNAL2 => {
-            foreign_interface_stub(heap, interner, args, caller_env, id.0)
+            foreign_interface_stub(heap, interner, args, caller_env, id)
         }
         TRACEMEM | RETRACEMEM | UNTRACEMEM => {
-            tracemem_primitive(heap, interner, args, caller_env, id.0)
+            tracemem_primitive(heap, interner, args, caller_env, id)
         }
         ISOPEN => isopen_primitive(heap, interner, args, caller_env),
         CLOSE_FN => close_primitive(heap, interner, args, caller_env),
@@ -564,14 +544,14 @@ fn call_delegated_primitive(
         WRITEBIN => writebin_primitive(heap, interner, args, caller_env),
         READBIN => readbin_primitive(heap, interner, args, caller_env),
         DIM_ASSIGN => dim_assign_primitive(heap, interner, args, caller_env),
-        DGAMMA | DGEOM | DNBINOM => dpq_primitive(heap, interner, id.0, args, caller_env),
+        DGAMMA | DGEOM | DNBINOM => dpq_primitive(heap, interner, id, args, caller_env),
         MATCHCALL => matchcall_primitive(heap, interner, args, caller_env),
         PAR => par_primitive(heap, interner, args, caller_env),
         LAYOUT => layout_primitive(heap, interner, args, caller_env),
-        DWEIBULL => dpq_primitive(heap, interner, id.0, args, caller_env),
+        DWEIBULL => dpq_primitive(heap, interner, id, args, caller_env),
         SUMMARY_FN => summary_primitive(heap, interner, args, caller_env),
         MATRIX_MULT | CROSSPROD | TCROSSPROD | MAXCOL => {
-            matrix_ops_primitive(heap, interner, id.0, args, caller_env)
+            matrix_ops_primitive(heap, interner, id, args, caller_env)
         }
         USEMETHOD => usemethod_primitive(heap, interner, args, caller_env),
         NEXTMETHOD => nextmethod_primitive(heap, interner, caller_env),
@@ -584,7 +564,7 @@ fn call_delegated_primitive(
         FIND_FN => find_primitive(heap, interner, args, caller_env),
         RANK_FN => rank_internal_primitive(heap, interner, args, caller_env),
         ORDERED_FN => ordered_primitive(heap, interner, args, caller_env),
-        NA_OMIT | NA_EXCLUDE => na_action_primitive(heap, interner, id.0, args, caller_env),
+        NA_OMIT | NA_EXCLUDE => na_action_primitive(heap, interner, id, args, caller_env),
         PRINT_DEFERRED_WARNINGS => Ok(ValueId::NIL),
         SAVE => save_primitive(heap, interner, args, caller_env),
         LOAD => load_primitive(heap, interner, args, caller_env),
@@ -708,7 +688,7 @@ fn call_delegated_primitive(
         | PT | QT | DF | PF | QF | DCAUCHY | DCHISQ | DEXP | PCAUCHY | QCAUCHY | PCHISQ
         | QCHISQ | PEXP | QEXP | PGAMMA | QGAMMA | PGEOM | QGEOM | PNBINOM | QNBINOM | PWEIBULL
         | QWEIBULL | QPOIS | QBINOM | DUNIF | PUNIF | QUNIF => {
-            dpq_primitive(heap, interner, id.0, args, caller_env)
+            dpq_primitive(heap, interner, id, args, caller_env)
         }
         WITH_RESTARTS => with_restarts_primitive(heap, interner, args, caller_env),
         INVOKE_RESTART => invoke_restart_primitive(heap, interner, args, caller_env, false),
@@ -739,9 +719,9 @@ fn call_delegated_primitive(
         CHAREXPAND => charexpand_primitive(heap, interner, args, caller_env),
         DATAMATRIX => datamatrix_primitive(heap, interner, args, caller_env),
         ALIST => alist_primitive(heap, interner, args, caller_env),
-        WRITE_TABLE | WRITE_CSV2 => write_table_primitive(heap, interner, id.0, args, caller_env),
+        WRITE_TABLE | WRITE_CSV2 => write_table_primitive(heap, interner, id, args, caller_env),
         READ_FWF => read_fwf_primitive(heap, interner, args, caller_env),
-        TOUPPER | TOLOWER => case_transform_primitive(heap, interner, id.0, args, caller_env),
+        TOUPPER | TOLOWER => case_transform_primitive(heap, interner, id, args, caller_env),
         CHARTR => chartr_primitive(heap, interner, args, caller_env),
         TRIMWS => trimws_primitive(heap, interner, args, caller_env),
         TABULATE => tabulate_primitive(heap, interner, args, caller_env),
@@ -752,7 +732,7 @@ fn call_delegated_primitive(
         SWITCH => switch_primitive(heap, interner, args, caller_env),
         STRWRAP => strwrap_primitive(heap, interner, args, caller_env),
         XTFRM => xtfrm_primitive(heap, interner, args, caller_env),
-        STARTSWITH | ENDSWITH => startsendswith_primitive(heap, interner, id.0, args, caller_env),
+        STARTSWITH | ENDSWITH => startsendswith_primitive(heap, interner, id, args, caller_env),
         SINGLE => single_primitive(heap, interner, args, caller_env),
         SINK => sink_primitive(heap, interner, args, caller_env),
         SINK_NUMBER => Ok(heap.alloc(RObject::Integer(vec![heap.sink_depth]))),
@@ -763,10 +743,10 @@ fn call_delegated_primitive(
         SEQ_INT => seq_int_primitive(heap, interner, args, caller_env),
         SCAN => scan_primitive(heap, interner, args, caller_env),
         RANGE_FN => range_primitive(heap, interner, args, caller_env),
-        PMIN | PMAX => pminmax_primitive(heap, interner, id.0, args, caller_env),
+        PMIN | PMAX => pminmax_primitive(heap, interner, id, args, caller_env),
         PMATCH => pmatch_primitive(heap, interner, args, caller_env),
         PROP_TABLE => prop_table_primitive(heap, interner, args, caller_env),
-        ROW_FN | COL_FN => rowcol_primitive(heap, interner, id.0, args, caller_env),
+        ROW_FN | COL_FN => rowcol_primitive(heap, interner, id, args, caller_env),
         RELEVEL => relevel_primitive(heap, interner, args, caller_env),
         PATH_EXPAND => path_expand_primitive(heap, interner, args, caller_env),
         PCRE_CONFIG => pcre_config_primitive(heap, interner),
@@ -779,9 +759,9 @@ fn call_delegated_primitive(
         PARSE_FN => parse_primitive(heap, interner, args, caller_env),
         SUBSTITUTE_FN => substitute_primitive(heap, interner, args, caller_env),
         GREGEXPR => gregexpr_primitive(heap, interner, args, caller_env),
-        GSUB | SUB_FN => gsub_primitive(heap, interner, id.0, args, caller_env),
+        GSUB | SUB_FN => gsub_primitive(heap, interner, id, args, caller_env),
         OPTIONS_FN => options_primitive(heap, interner, args, caller_env),
-        CBIND | RBIND => bind_primitive(heap, interner, id.0, args, caller_env),
+        CBIND | RBIND => bind_primitive(heap, interner, id, args, caller_env),
         XTABS => xtabs_primitive(heap, interner, args, caller_env),
         GREPL => grep_primitive(heap, interner, args, caller_env, true),
         GREP => grep_primitive(heap, interner, args, caller_env, false),
@@ -799,7 +779,7 @@ fn call_delegated_primitive(
         PASTE0 => paste_primitive(heap, interner, args, caller_env, ""),
         NCHAR => nchar_primitive(heap, interner, args, caller_env),
         SQRT | EXP | ABS | FLOOR | CEILING | TRUNC | EXPM1 | LOG1P | ACOSH | ASINH | ATANH
-        | COSPI | SINPI | TANPI => math_unary(heap, interner, id.0, args, caller_env),
+        | COSPI | SINPI | TANPI => math_unary(heap, interner, id, args, caller_env),
         _ => return None,
     };
     Some(result)
@@ -808,7 +788,7 @@ fn call_delegated_primitive(
 pub fn call_primitive_inner(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
-    id: BuiltinId,
+    id: PrimitiveId,
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
@@ -855,13 +835,13 @@ fn package_dependencies_scan_result(
 fn call_primitive_cold(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
-    id: BuiltinId,
+    id: PrimitiveId,
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    match id.0 {
+    match id {
         ADD | SUB | MUL | DIV | POW | MOD | IDIV => {
-            arithmetic(heap, interner, id.0, args, caller_env)
+            arithmetic(heap, interner, id, args, caller_env)
         }
         IF => if_form(heap, interner, args, caller_env),
         BRACE => brace_form(heap, interner, args, caller_env),
@@ -873,7 +853,7 @@ fn call_primitive_cold(
         FOR => for_form(heap, interner, args, caller_env),
         BREAK => Err(RSignal::Break),
         NEXT => Err(RSignal::Next),
-        LT | GT | LE | GE | EQ | NE => comparison(heap, interner, id.0, args, caller_env),
+        LT | GT | LE | GE | EQ | NE => comparison(heap, interner, id, args, caller_env),
         FUNCTION => function_form(heap, args, caller_env),
         CONCAT => concat_primitive(heap, interner, args, caller_env),
         SUBSET => subset_primitive(heap, interner, args, caller_env),
@@ -885,10 +865,10 @@ fn call_primitive_cold(
             let operands = eval_args(heap, interner, args, caller_env, 1)?;
             Ok(operands[0])
         }
-        AND | OR => logic_elementwise(heap, interner, id.0, args, caller_env),
+        AND | OR => logic_elementwise(heap, interner, id, args, caller_env),
         NOT => logic_not(heap, interner, args, caller_env),
-        SHORT_AND | SHORT_OR => logic_short_circuit(heap, interner, id.0, args, caller_env),
-        SUM | PROD | MIN | MAX => reduction(heap, interner, id.0, args, caller_env),
+        SHORT_AND | SHORT_OR => logic_short_circuit(heap, interner, id, args, caller_env),
+        SUM | PROD | MIN | MAX => reduction(heap, interner, id, args, caller_env),
         EXTRACT => extract_primitive(heap, interner, args, caller_env),
         DOT_SUBSET2 => extract_primitive(heap, interner, args, caller_env),
         SUBSET_ASSIGN => subset_assign_primitive(heap, interner, args, caller_env),
@@ -899,7 +879,7 @@ fn call_primitive_cold(
         LOWESS => lowess_primitive(heap, interner, args, caller_env),
         PREDICT_FN => predict_primitive(heap, interner, args, caller_env),
         NUMERIC | INTEGER_CTOR | LOGICAL_CTOR | RAW_CTOR => {
-            vector_constructor(heap, interner, id.0, args, caller_env)
+            vector_constructor(heap, interner, id, args, caller_env)
         }
         VECTOR_FN => {
             // vector(mode, length) — the mode selects the zero-filled
@@ -983,7 +963,7 @@ fn call_primitive_cold(
         NAMES => names_primitive(heap, interner, args, caller_env),
         NAMES_ASSIGN => names_assign_primitive(heap, interner, args, caller_env),
         DOLLAR => dollar_primitive(heap, interner, args, caller_env),
-        LAPPLY | SAPPLY => apply_family(heap, interner, id.0, args, caller_env),
+        LAPPLY | SAPPLY => apply_family(heap, interner, id, args, caller_env),
         UNLIST => unlist_internal_primitive(heap, interner, args, caller_env),
         ISLISTFACTOR => islistfactor_primitive(heap, interner, args, caller_env),
         SEQ_LEN => {
@@ -997,7 +977,7 @@ fn call_primitive_cold(
         }
         SEQ => seq_primitive(heap, interner, args, caller_env),
         REP => rep_dispatch(heap, interner, args, caller_env),
-        MEAN | VAR | SD | MEDIAN => stat_primitive(heap, interner, id.0, args, caller_env),
+        MEAN | VAR | SD | MEDIAN => stat_primitive(heap, interner, id, args, caller_env),
         IS_NA => {
             let operands = eval_args(heap, interner, args, caller_env, 1)?;
             let result = is_na_primitive(heap, interner, operands[0])?;
@@ -1013,7 +993,7 @@ fn call_primitive_cold(
             Ok(result)
         }
         SORT => sort_internal_primitive(heap, interner, args, caller_env),
-        REV => ordering_primitive(heap, interner, id.0, args, caller_env),
+        REV => ordering_primitive(heap, interner, id, args, caller_env),
         UNIQUE => unique_primitive(heap, interner, args, caller_env),
         WHICH => {
             let operands = eval_args(heap, interner, args, caller_env, 1)?;
@@ -1077,7 +1057,7 @@ fn call_primitive_cold(
                 values.retain(|v| *v != r_core::object::NA_INTEGER);
             }
             let na = r_core::object::NA_INTEGER;
-            let result = if id.0 == ANY {
+            let result = if id == ANY {
                 if values.contains(&1) {
                     1
                 } else if values.contains(&na) {
@@ -1855,13 +1835,7 @@ fn call_primitive_cold(
                             if let Some(id) = primitive_id_for_name(&head) {
                                 let inner_args =
                                     splice_internal_dots(heap, interner, inner_args, caller_env);
-                                return call_primitive(
-                                    heap,
-                                    interner,
-                                    BuiltinId(id),
-                                    inner_args,
-                                    caller_env,
-                                );
+                                return call_primitive(heap, interner, id, inner_args, caller_env);
                             }
                         }
                     }
@@ -1876,7 +1850,7 @@ fn call_primitive_cold(
                 .ok_or(EvalError::TypeError(".Primitive requires a name"))?;
             let internal_only = gnu_internal_only_primitive(&name);
             match primitive_id_for_name(&name) {
-                Some(id) if !internal_only => Ok(heap.alloc(RObject::Primitive(BuiltinId(id)))),
+                Some(id) if !internal_only => Ok(heap.alloc(RObject::Primitive(id))),
                 _ => Err(EvalError::TypeError("no such primitive function").into()),
             }
         }
@@ -2272,7 +2246,7 @@ fn call_primitive_cold(
                 best = match best {
                     None => Some(index),
                     Some(b) => {
-                        let better = if id.0 == WHICH_MIN {
+                        let better = if id == WHICH_MIN {
                             *v < xs[b]
                         } else {
                             *v > xs[b]
@@ -2411,14 +2385,14 @@ fn call_primitive_cold(
             let value = if is_null {
                 0
             } else if let Some(d) = dims {
-                if id.0 == NROW_FN {
+                if id == NROW_FN {
                     d.first().copied().unwrap_or(0)
                 } else {
                     d.get(1).copied().unwrap_or(1)
                 }
             } else if is_df {
                 if let Some(RObject::List(cols)) = heap.object(operands[0]) {
-                    if id.0 == NROW_FN {
+                    if id == NROW_FN {
                         cols.first()
                             .and_then(|c| vector_length(heap, *c))
                             .unwrap_or(0) as i32
@@ -2428,7 +2402,7 @@ fn call_primitive_cold(
                 } else {
                     0
                 }
-            } else if id.0 == NROW_FN {
+            } else if id == NROW_FN {
                 vector_length(heap, operands[0]).unwrap_or(0) as i32
             } else {
                 1
@@ -2867,10 +2841,10 @@ fn call_primitive_cold(
             let digits_vec: Vec<f64> = if operands.len() > 1 {
                 match reals_of_value(heap, operands[1]) {
                     Ok(vals) if !vals.is_empty() => vals.clone(),
-                    _ => vec![if id.0 == ROUND { 0.0 } else { 6.0 }],
+                    _ => vec![if id == ROUND { 0.0 } else { 6.0 }],
                 }
             } else {
-                vec![if id.0 == ROUND { 0.0 } else { 6.0 }]
+                vec![if id == ROUND { 0.0 } else { 6.0 }]
             };
             let _digits = digits_vec[0];
             // GNU's complex rounding exactly as complex.c: round answers
@@ -2887,7 +2861,7 @@ fn call_primitive_cold(
                         if z.r.is_nan() || z.i.is_nan() {
                             return r_core::object::RComplex { r: z.r, i: z.i };
                         }
-                        if id.0 == ROUND {
+                        if id == ROUND {
                             let part = |v: f64| {
                                 if v.is_nan() || !v.is_finite() {
                                     v
@@ -2945,7 +2919,7 @@ fn call_primitive_cold(
                 .enumerate()
                 .map(|(index, v)| {
                     let el_digits = digits_vec[index % digits_vec.len()];
-                    if id.0 == ROUND {
+                    if id == ROUND {
                         if v.is_nan() || !v.is_finite() {
                             *v
                         } else {
@@ -3278,7 +3252,7 @@ fn call_primitive_cold(
                     approximate_substring_distance(&pattern, &target) as f64 <= limit
                 })
                 .collect();
-            if id.0 == AGREPL {
+            if id == AGREPL {
                 let out: Vec<i32> = matches.iter().map(|m| *m as i32).collect();
                 return Ok(heap.alloc(RObject::Logical(out)));
             }
@@ -4459,7 +4433,7 @@ fn call_primitive_cold(
             // downstream; the min/max ordering is undefined for complex
             // exactly as GNU errors.
             if let Some(RObject::Complex(vals)) = heap.object(operands[0]) {
-                if id.0 == CUMMIN || id.0 == CUMMAX {
+                if id == CUMMIN || id == CUMMAX {
                     return Err(EvalError::TypeError("undefined for complex").into());
                 }
                 let vals = vals.clone();
@@ -4484,7 +4458,7 @@ fn call_primitive_cold(
                         r: accp.r * z.r - accp.i * z.i,
                         i: accp.r * z.i + accp.i * z.r,
                     };
-                    out.push(if id.0 == CUMSUM { acc } else { accp });
+                    out.push(if id == CUMSUM { acc } else { accp });
                 }
                 return Ok(heap.alloc(RObject::Complex(out)));
             }
@@ -4512,7 +4486,7 @@ fn call_primitive_cold(
             // integer lattice with the checked arithmetic yielding NA on
             // overflow exactly as the integer arithmetic arrangement, the
             // missing values poisoning forward.
-            if int_input && id.0 == CUMSUM {
+            if int_input && id == CUMSUM {
                 let ints_in: Vec<i32> = match heap.object(operands[0]) {
                     Some(RObject::Integer(iv)) => iv.clone(),
                     Some(RObject::Logical(lv)) => lv.clone(),
@@ -4555,7 +4529,7 @@ fn call_primitive_cold(
                     out.push(f64::from_bits(r_core::object::NA_REAL_BITS));
                     continue;
                 }
-                acc = Some(match (acc, id.0) {
+                acc = Some(match (acc, id) {
                     (None, _) => *v,
                     (Some(a), CUMSUM) => a + v,
                     (Some(a), CUMPROD) => a * v,
@@ -4567,7 +4541,7 @@ fn call_primitive_cold(
             // Type fidelity exactly as GNU: cummin/cummax keep integer for
             // integer/logical input; cumsum integer stays integer; cumprod
             // is always double.
-            let keep_int = int_input && id.0 != CUMPROD;
+            let keep_int = int_input && id != CUMPROD;
             if keep_int {
                 let ints: Vec<i32> = out
                     .iter()
@@ -4754,20 +4728,20 @@ fn call_primitive_cold(
                 }
                 cursor = next;
             }
-            let is_col = id.0 == COLSUMS || id.0 == COLMEANS;
-            let is_mean = id.0 == COLMEANS || id.0 == ROWMEANS;
+            let is_col = id == COLSUMS || id == COLMEANS;
+            let is_mean = id == COLMEANS || id == ROWMEANS;
             margin_summary_impl(
                 heap, interner, x, &x_dims, is_col, is_mean, dims_count, na_rm,
             )
         }
-        DGAMMA | DGEOM | DNBINOM => dpq_primitive(heap, interner, id.0, args, caller_env),
+        DGAMMA | DGEOM | DNBINOM => dpq_primitive(heap, interner, id, args, caller_env),
         DOTS_LENGTH | DOTS_NAMES | DOTS_ELT => {
             // Dots introspection reads the visible pairlist exactly as
             // GNU — missing dots mean zero-length answers.
             let dots_sym = interner.intern_symbol("...");
             let cells = r_core::eval::dots_cells(heap, interner, caller_env).unwrap_or_default();
             let _ = dots_sym;
-            match id.0 {
+            match id {
                 DOTS_LENGTH => Ok(heap.alloc(RObject::Integer(vec![cells.len() as i32]))),
                 DOTS_NAMES => {
                     let names: Vec<_> = cells
@@ -4974,7 +4948,7 @@ fn call_primitive_cold(
             };
             let len = vector_length(heap, x).unwrap_or(0) as i64;
             let count = n.min(len).max(0) as usize;
-            let positions: Vec<usize> = if id.0 == HEAD_FN {
+            let positions: Vec<usize> = if id == HEAD_FN {
                 (0..count).collect()
             } else {
                 ((len as usize).saturating_sub(count)..(len as usize)).collect()
@@ -5202,7 +5176,7 @@ fn call_primitive_cold(
             if r_core::env::lookup_in_frame(heap, operands[1], sym).is_none() {
                 return Err(EvalError::Condition(format!("no binding for \"{name}\"")).into());
             }
-            let result = if id.0 == LOCK_BINDING {
+            let result = if id == LOCK_BINDING {
                 r_core::env::lock_binding(heap, operands[1], sym)
             } else {
                 r_core::env::unlock_binding(heap, operands[1], sym)
@@ -6720,7 +6694,7 @@ fn call_primitive_cold(
                     .iter()
                     .map(|&v| {
                         let (fin, inf, nan) = classify(v);
-                        let answer = match id.0 {
+                        let answer = match id {
                             IS_FINITE => fin,
                             IS_INFINITE => inf,
                             _ => nan,
@@ -6732,7 +6706,7 @@ fn call_primitive_cold(
                     .iter()
                     .map(|&v| {
                         let missing = v == r_core::object::NA_INTEGER;
-                        let answer = match id.0 {
+                        let answer = match id {
                             IS_FINITE => !missing,
                             _ => false,
                         };
@@ -6743,7 +6717,7 @@ fn call_primitive_cold(
                     .iter()
                     .map(|&v| {
                         let missing = v == r_core::object::NA_INTEGER;
-                        let answer = match id.0 {
+                        let answer = match id {
                             IS_FINITE => !missing,
                             _ => false,
                         };
@@ -6931,7 +6905,7 @@ fn call_primitive_cold(
                 let f = &from[i % from.len().max(1)];
                 let t = &to[i % to.len().max(1)];
                 let host_t = r_core::path_policy::resolve_host_path(heap.path_policy.as_ref(), t);
-                let success = if id.0 == FILE_LINK {
+                let success = if id == FILE_LINK {
                     match (
                         r_core::path_policy::resolve_host_path(heap.path_policy.as_ref(), f),
                         host_t,
@@ -7112,7 +7086,7 @@ fn call_primitive_cold(
                 name
             )).into())
         }
-        DWEIBULL => dpq_primitive(heap, interner, id.0, args, caller_env),
+        DWEIBULL => dpq_primitive(heap, interner, id, args, caller_env),
         DROP_FN => {
             // drop(): dimensions of extent 1 vanish along with their
             // dimnames entries; a single surviving dimension demotes the
@@ -7282,7 +7256,7 @@ fn call_primitive_cold(
                     let _ = seen.insert(vals[i].as_str());
                 }
             }
-            if id.0 == DUPLICATED {
+            if id == DUPLICATED {
                 return Ok(heap.alloc(RObject::Logical(dup)));
             }
             // anyDuplicated: index (1-based) of the first duplicate in scan
@@ -8022,13 +7996,7 @@ fn call_primitive_cold(
         BY_FN => {
             // GNU's by over atomic data IS tapply plus the "by" class — the
             // dim/dimnames shape tapply already produces carries over.
-            let applied = call_primitive_inner(
-                heap,
-                interner,
-                r_core::object::BuiltinId(TAPPLY),
-                args,
-                caller_env,
-            )?;
+            let applied = call_primitive_inner(heap, interner, TAPPLY, args, caller_env)?;
             // names surface dimnames[[1]] exactly as GNU's 1-D indexing.
             let with_names = match get_attrib(heap, interner, applied, "dimnames") {
                 Some(dn) => match heap.object(dn) {
@@ -8050,7 +8018,7 @@ fn call_primitive_cold(
         }
         SUMMARY_FN => summary_primitive(heap, interner, args, caller_env),
         MATRIX_MULT | CROSSPROD | TCROSSPROD | MAXCOL => {
-            matrix_ops_primitive(heap, interner, id.0, args, caller_env)
+            matrix_ops_primitive(heap, interner, id, args, caller_env)
         }
         AS_LIST => {
             let operands = eval_args(heap, interner, args, caller_env, 1)?;
@@ -8168,7 +8136,7 @@ fn call_primitive_cold(
                 // are genuine closure generics in GNU decompose into their
                 // formals plus the UseMethod body exactly as the closure
                 // lattice arranges; plain primitives read the NULL body.
-                if builtin.0 == AS_LIST {
+                if builtin == AS_LIST {
                     let empty = interner.intern_symbol("");
                     let missing_sym = heap.alloc(RObject::Symbol {
                         name: empty,
@@ -8461,7 +8429,7 @@ fn call_primitive_cold(
             let is = is_factor(heap, interner, operands[0]);
             Ok(heap.alloc(RObject::Logical(vec![is as i32])))
         }
-        NA_OMIT | NA_EXCLUDE => na_action_primitive(heap, interner, id.0, args, caller_env),
+        NA_OMIT | NA_EXCLUDE => na_action_primitive(heap, interner, id, args, caller_env),
         GETTEXT => {
             // Identity translation exactly — the .Internal arrangement
             // answering (domain, msg) exactly as GNU's primitive arranges,
@@ -8962,14 +8930,14 @@ fn call_primitive_cold(
                     if d.is_nan() {
                         // GNU: quarters renders NA as the literal "QNA"
                         // while weekdays and months use the NA sentinel.
-                        if id.0 == QUARTERS {
+                        if id == QUARTERS {
                             interner.intern_string("QNA")
                         } else {
                             interner.intern_string("\0NA")
                         }
                     } else {
                         let day_count = d as i64;
-                        let text = match id.0 {
+                        let text = match id {
                             WEEKDAYS => r_core::civil::WEEKDAY_NAMES
                                 [r_core::civil::weekday_of(day_count) as usize]
                                 .to_string(),
@@ -9831,10 +9799,10 @@ fn call_primitive_cold(
         }
         SIN | COS | SINH | COSH | TANH_F | LOG10 | LOG2 | TAN | ASIN | ACOS | ATAN | GAMMAFN
         | LGAMMAFN | DIGAMMA | TRIGAMMA | FACTORIAL | LFACTORIAL => {
-            trig_unary(heap, interner, id.0, args, caller_env)
+            trig_unary(heap, interner, id, args, caller_env)
         }
         ATAN2 | BETA | LBETA | CHOOSE | LCHOOSE | PSIGAMMA => {
-            math2_primitive(heap, interner, id.0, args, caller_env)
+            math2_primitive(heap, interner, id, args, caller_env)
         }
         STRSPLIT => strsplit_primitive(heap, interner, args, caller_env),
         TRANSPOSE => transpose_primitive(heap, interner, args, caller_env),
@@ -9975,7 +9943,7 @@ fn call_primitive_cold(
                 };
             }
             let routine_id = match heap.object(first) {
-                Some(RObject::Primitive(b)) => Some(b.0),
+                Some(RObject::Primitive(b)) => Some(*b),
                 Some(RObject::String(vals)) if !vals.is_empty() => {
                     let nm = interner.string_text(vals[0]).to_string();
                     primitive_id_for_name(&nm)
@@ -10000,7 +9968,7 @@ fn call_primitive_cold(
                     tag: ValueId::NIL,
                 });
             }
-            call_primitive_inner(heap, interner, BuiltinId(id), plist, caller_env)
+            call_primitive_inner(heap, interner, id, plist, caller_env)
         }
         GETWD => {
             let _ = (args, caller_env);
@@ -10076,7 +10044,7 @@ fn call_primitive_cold(
         | PT | QT | DF | PF | QF | DCAUCHY | DCHISQ | DEXP | PCAUCHY | QCAUCHY | PCHISQ
         | QCHISQ | PEXP | QEXP | PGAMMA | QGAMMA | PGEOM | QGEOM | PNBINOM | QNBINOM | PWEIBULL
         | QWEIBULL | QPOIS | QBINOM | DUNIF | PUNIF | QUNIF => {
-            dpq_primitive(heap, interner, id.0, args, caller_env)
+            dpq_primitive(heap, interner, id, args, caller_env)
         }
         WITH_RESTARTS => with_restarts_primitive(heap, interner, args, caller_env),
         INVOKE_RESTART => invoke_restart_primitive(heap, interner, args, caller_env, false),
@@ -10131,9 +10099,9 @@ fn call_primitive_cold(
         ALIST => alist_primitive(heap, interner, args, caller_env),
         SAVE_RDS => save_rds_primitive(heap, interner, args, caller_env),
         READ_RDS => read_rds_primitive(heap, interner, args, caller_env),
-        WRITE_TABLE | WRITE_CSV2 => write_table_primitive(heap, interner, id.0, args, caller_env),
+        WRITE_TABLE | WRITE_CSV2 => write_table_primitive(heap, interner, id, args, caller_env),
         READ_FWF => read_fwf_primitive(heap, interner, args, caller_env),
-        TOUPPER | TOLOWER => case_transform_primitive(heap, interner, id.0, args, caller_env),
+        TOUPPER | TOLOWER => case_transform_primitive(heap, interner, id, args, caller_env),
         CHARTR => chartr_primitive(heap, interner, args, caller_env),
         TRIMWS => trimws_primitive(heap, interner, args, caller_env),
         TABULATE => tabulate_primitive(heap, interner, args, caller_env),
@@ -10159,7 +10127,7 @@ fn call_primitive_cold(
             let operands = eval_args(heap, interner, args, caller_env, 2)?;
             Ok(operands[1])
         }
-        STARTSWITH | ENDSWITH => startsendswith_primitive(heap, interner, id.0, args, caller_env),
+        STARTSWITH | ENDSWITH => startsendswith_primitive(heap, interner, id, args, caller_env),
         SINGLE => single_primitive(heap, interner, args, caller_env),
         SINK => sink_primitive(heap, interner, args, caller_env),
         SINK_NUMBER => Ok(heap.alloc(RObject::Integer(vec![heap.sink_depth]))),
@@ -10176,10 +10144,10 @@ fn call_primitive_cold(
         SEQ_INT => seq_int_primitive(heap, interner, args, caller_env),
         SCAN => scan_primitive(heap, interner, args, caller_env),
         RANGE_FN => range_primitive(heap, interner, args, caller_env),
-        PMIN | PMAX => pminmax_primitive(heap, interner, id.0, args, caller_env),
+        PMIN | PMAX => pminmax_primitive(heap, interner, id, args, caller_env),
         PMATCH => pmatch_primitive(heap, interner, args, caller_env),
         PROP_TABLE => prop_table_primitive(heap, interner, args, caller_env),
-        ROW_FN | COL_FN => rowcol_primitive(heap, interner, id.0, args, caller_env),
+        ROW_FN | COL_FN => rowcol_primitive(heap, interner, id, args, caller_env),
         RELEVEL => relevel_primitive(heap, interner, args, caller_env),
         SEARCHPATHS => {
             let genv = {
@@ -10211,7 +10179,7 @@ fn call_primitive_cold(
             let vals = as_complex_vec(heap, interner, operands[0]).map_err(RSignal::from)?;
             let out: Vec<f64> = vals
                 .iter()
-                .map(|z| match id.0 {
+                .map(|z| match id {
                     RE_C => z.r,
                     IM_C => z.i,
                     MOD_C => (z.r * z.r + z.i * z.i).sqrt(),
@@ -10322,7 +10290,7 @@ fn call_primitive_cold(
                 Some(RObject::Pairlist { .. }) => "pairlist",
                 _ => "unknown",
             };
-            let text = if id.0 == STORAGE_MODE {
+            let text = if id == STORAGE_MODE {
                 storage
             } else {
                 match storage {
@@ -10720,7 +10688,7 @@ fn call_primitive_cold(
             // generics arrange, so dispatch inspection, method application,
             // and the primitive fallback share one evaluation — never the
             // double side effects a raw re-read would produce.
-            let args = if id.0 == IS_NUMERIC_FN {
+            let args = if id == IS_NUMERIC_FN {
                 match pairlist_parts(heap, args) {
                     Some((expr, cdr, tag)) => {
                         let v = eval(heap, interner, expr, caller_env)?;
@@ -10741,14 +10709,14 @@ fn call_primitive_cold(
             } else {
                 args
             };
-            if id.0 == IS_NUMERIC_FN
+            if id == IS_NUMERIC_FN
                 && let Some(result) =
                     try_method_dispatch(heap, interner, "is.numeric", args, caller_env)?
             {
                 return Ok(result);
             }
             let operands = eval_args(heap, interner, args, caller_env, 1)?;
-            let yes = match id.0 {
+            let yes = match id {
                 // GNU's exact arrangement — integer and double answer
                 // TRUE regardless of class except the factor lattice,
                 // whose level-coding semantics GNU excludes explicitly.
@@ -10822,7 +10790,7 @@ fn call_primitive_cold(
             Ok(heap.alloc(RObject::String(out)))
         }
         GREGEXPR => gregexpr_primitive(heap, interner, args, caller_env),
-        GSUB | SUB_FN => gsub_primitive(heap, interner, id.0, args, caller_env),
+        GSUB | SUB_FN => gsub_primitive(heap, interner, id, args, caller_env),
         FORMALS => {
             // The closure's formals pairlist as a named list — defaults
             // ride as their expressions, missing defaults as the empty
@@ -10914,7 +10882,7 @@ fn call_primitive_cold(
                 }),
             }
         }
-        CBIND | RBIND => bind_primitive(heap, interner, id.0, args, caller_env),
+        CBIND | RBIND => bind_primitive(heap, interner, id, args, caller_env),
         XTABS => xtabs_primitive(heap, interner, args, caller_env),
         FORMAT => {
             // GNU's internal genericity exactly — classed input resolving
@@ -11682,13 +11650,13 @@ fn call_primitive_cold(
         }
         NROW | NCOL => {
             let operands = eval_args(heap, interner, args, caller_env, 1)?;
-            let which = if id.0 == NROW { 0 } else { 1 };
+            let which = if id == NROW { 0 } else { 1 };
             // data.frames carry no dim attribute — the shape reads off the
             // column list: ncol is the column count, nrow the shared column
             // length exactly as GNU.
             let df_shape = data_frame_shape(heap, interner, operands[0]);
             if let Some((nr, nc)) = df_shape {
-                let extent = if id.0 == NROW { nr } else { nc };
+                let extent = if id == NROW { nr } else { nc };
                 return Ok(heap.alloc(RObject::Integer(vec![extent as i32])));
             }
             let extent = match get_attrib(heap, interner, operands[0], "dim") {
@@ -11702,7 +11670,7 @@ fn call_primitive_cold(
                 // Vector nrow is the length; ncol of a vector is NULL in GNU
                 // but the slice reports the vector extent for nrow only.
                 None => {
-                    if id.0 == NROW {
+                    if id == NROW {
                         vector_length(heap, operands[0]).unwrap_or(0) as i32
                     } else {
                         return Ok(ValueId::NIL);
@@ -11934,7 +11902,7 @@ fn call_primitive_cold(
             Ok(value)
         }
         SQRT | EXP | ABS | FLOOR | CEILING | TRUNC | EXPM1 | LOG1P | ACOSH | ASINH | ATANH
-        | COSPI | SINPI | TANPI => math_unary(heap, interner, id.0, args, caller_env),
+        | COSPI | SINPI | TANPI => math_unary(heap, interner, id, args, caller_env),
         LOG => {
             // GNU's log lattice exactly — the base form divides the
             // natural logarithms exactly as the two-argument arrangement
@@ -11967,7 +11935,7 @@ fn call_primitive_cold(
                     .collect();
                 return Ok(heap.alloc(RObject::Real(out)));
             }
-            math_unary(heap, interner, id.0, args, caller_env)
+            math_unary(heap, interner, id, args, caller_env)
         }
         _ => Err(EvalError::UnsupportedForm("unregistered primitive").into()),
     }
@@ -13640,7 +13608,7 @@ fn pacf1_native_adapter(
 pub fn arithmetic(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
-    op: u32,
+    op: PrimitiveId,
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
@@ -14290,7 +14258,7 @@ pub fn as_reals(numeric: Numeric) -> Vec<f64> {
 pub fn fold_numeric<T: Copy>(
     a: Vec<T>,
     b: Vec<T>,
-    _op: u32,
+    _op: PrimitiveId,
     f: impl Fn(T, T) -> T,
 ) -> Result<Vec<T>, EvalError> {
     // GNU recycles the shorter operand regardless of multiplicity — the
@@ -14465,7 +14433,7 @@ pub fn is_ordered_classed(heap: &Heap, interner: &SymbolInterner, value: ValueId
 pub fn comparison(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
-    op: u32,
+    op: PrimitiveId,
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
@@ -14516,7 +14484,7 @@ pub fn comparison(
 fn comparison_inner(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
-    op: u32,
+    op: PrimitiveId,
     args: ValueId,
     caller_env: ValueId,
     operands: Vec<ValueId>,
@@ -15734,7 +15702,7 @@ pub fn primitive_names() -> &'static [&'static str] {
 
 /// Resolve a primitive's print name to a scaffolding id — the interop
 /// mapping the import bridge uses until the canonical registry lands.
-pub fn primitive_id_for_name(name: &str) -> Option<u32> {
+pub fn primitive_id_for_name(name: &str) -> Option<PrimitiveId> {
     match name {
         "+" => Some(ADD),
         "-" => Some(SUB),
@@ -19613,7 +19581,7 @@ pub fn logicals_of_value(heap: &Heap, value: ValueId) -> Result<Vec<i32>, EvalEr
 pub fn logic_elementwise(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
-    op: u32,
+    op: PrimitiveId,
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
@@ -19687,7 +19655,7 @@ pub fn logic_not(
 pub fn logic_short_circuit(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
-    op: u32,
+    op: PrimitiveId,
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
@@ -19746,7 +19714,7 @@ pub fn logic_short_circuit(
 pub fn reduction(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
-    op: u32,
+    op: PrimitiveId,
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
@@ -19819,7 +19787,12 @@ pub fn concat_vectors(heap: &mut Heap, inputs: &[ValueId]) -> Result<ValueId, Ev
     Ok(heap.alloc(RObject::Real(out)))
 }
 
-pub fn reduction_fold(heap: &mut Heap, op: u32, operands: &[ValueId], na_rm: bool) -> EvalResult {
+pub fn reduction_fold(
+    heap: &mut Heap,
+    op: PrimitiveId,
+    operands: &[ValueId],
+    na_rm: bool,
+) -> EvalResult {
     // GNU type fidelity: integer/logical inputs fold in integer arithmetic
     // for sum/prod and preserve type for min/max; real inputs fold in real.
     if let Some(RObject::Integer(values)) | Some(RObject::Logical(values)) =
@@ -19886,7 +19859,7 @@ pub fn reduction_fold(heap: &mut Heap, op: u32, operands: &[ValueId], na_rm: boo
 pub fn math_unary(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
-    op: u32,
+    op: PrimitiveId,
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
@@ -19916,7 +19889,7 @@ pub fn math_unary(
 fn math_unary_inner(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
-    op: u32,
+    op: PrimitiveId,
     args: ValueId,
     input: ValueId,
 ) -> EvalResult {
@@ -22224,7 +22197,7 @@ fn subset_replace_core(
 pub fn vector_constructor(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
-    op: u32,
+    op: PrimitiveId,
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
@@ -22678,7 +22651,7 @@ pub fn apply_sequence_elements(
 pub fn apply_family(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
-    op: u32,
+    op: PrimitiveId,
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
@@ -24689,7 +24662,7 @@ fn gnu_complex_mean_exact(vals: &[r_core::object::RComplex]) -> r_core::object::
 pub fn stat_primitive(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
-    op: u32,
+    op: PrimitiveId,
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
@@ -25882,7 +25855,7 @@ pub fn rank_internal_primitive(
 pub fn ordering_primitive(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
-    op: u32,
+    op: PrimitiveId,
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
@@ -26164,7 +26137,7 @@ pub fn which_primitive(heap: &mut Heap, value: ValueId) -> EvalResult {
 /// `any(x)`/`all(x)` — GNU's quantifier NA semantics: any is TRUE if any
 /// entry is TRUE, NA if none TRUE but some NA, FALSE otherwise; all
 /// mirrors.
-pub fn quantifier_primitive(heap: &mut Heap, op: u32, value: ValueId) -> EvalResult {
+pub fn quantifier_primitive(heap: &mut Heap, op: PrimitiveId, value: ValueId) -> EvalResult {
     let values = logicals_of_value(heap, value).map_err(RSignal::from)?;
     let na = r_core::object::NA_INTEGER;
     let trues = values.iter().filter(|v| **v != 0 && **v != na).count();
@@ -28144,7 +28117,7 @@ pub fn type_predicate_primitive(
     interner: &mut SymbolInterner,
     args: ValueId,
     caller_env: ValueId,
-    primitive: u32,
+    primitive: PrimitiveId,
 ) -> EvalResult {
     let operands = eval_args(heap, interner, args, caller_env, 1)?;
     let object = heap.object(operands[0]);
@@ -29298,7 +29271,7 @@ pub fn foreign_interface_stub(
     interner: &mut SymbolInterner,
     args: ValueId,
     caller_env: ValueId,
-    primitive: u32,
+    primitive: PrimitiveId,
 ) -> EvalResult {
     if primitive == DOT_EXTERNAL2 {
         let raw = raw_args(heap, args);
@@ -29432,7 +29405,7 @@ pub fn tracemem_primitive(
     interner: &mut SymbolInterner,
     args: ValueId,
     caller_env: ValueId,
-    primitive: u32,
+    primitive: PrimitiveId,
 ) -> EvalResult {
     let operands = eval_args_up_to(heap, interner, args, caller_env, 1)?;
     if primitive == TRACEMEM {
@@ -32499,7 +32472,7 @@ pub fn format_spec(
                     Some(RObject::Primitive(id)) => {
                         let name = primitive_names()
                             .iter()
-                            .find(|n| primitive_id_for_name(n) == Some(id.0))
+                            .find(|n| primitive_id_for_name(n) == Some(*id))
                             .copied()
                             .unwrap_or("?");
                         format!(".Primitive(\"{}\")", name)
@@ -32557,7 +32530,7 @@ pub fn format_spec(
                     // arrangement naming exactly as the arrangement arranges.
                     let name = primitive_names()
                         .iter()
-                        .find(|n| primitive_id_for_name(n) == Some(id.0))
+                        .find(|n| primitive_id_for_name(n) == Some(*id))
                         .copied()
                         .unwrap_or("?");
                     format!(".Primitive(\"{}\")", name)
@@ -35140,7 +35113,7 @@ pub fn complex_na(z: r_core::object::RComplex) -> bool {
 pub fn complex_arithmetic(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
-    op: u32,
+    op: PrimitiveId,
     a_id: ValueId,
     b_id: ValueId,
 ) -> EvalResult {
@@ -36849,7 +36822,7 @@ pub fn library_primitive(
 pub fn write_table_primitive(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
-    op: u32,
+    op: PrimitiveId,
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
@@ -37116,7 +37089,7 @@ pub fn transform_strings(
 pub fn case_transform_primitive(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
-    op: u32,
+    op: PrimitiveId,
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
@@ -37860,7 +37833,7 @@ pub fn xtfrm_primitive(
 pub fn startsendswith_primitive(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
-    op: u32,
+    op: PrimitiveId,
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
@@ -38649,7 +38622,7 @@ pub fn range_primitive(
 pub fn pminmax_primitive(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
-    op: u32,
+    op: PrimitiveId,
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
@@ -38991,7 +38964,7 @@ pub fn prop_table_primitive(
 pub fn rowcol_primitive(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
-    op: u32,
+    op: PrimitiveId,
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
@@ -45027,7 +45000,7 @@ fn coerce_logical_scalar(heap: &Heap, value: ValueId) -> Result<Option<bool>, Ev
 /// The primitive print-name lookup the GNU serializer consults —
 /// primitives cross as name references exactly as GNU's BUILTINSXP
 /// arrangement, resolving through the canonical registry both ways.
-fn gnu_prim_name(id: u32) -> Option<String> {
+fn gnu_prim_name(id: PrimitiveId) -> Option<String> {
     primitive_names()
         .iter()
         .find(|n| primitive_id_for_name(n) == Some(id))
@@ -45036,7 +45009,7 @@ fn gnu_prim_name(id: u32) -> Option<String> {
 
 /// The inverse lookup exactly as GNU's StrToInternal arrangement — a
 /// serialized primitive name resolves to its registry identity.
-fn gnu_prim_lookup(name: &str) -> Option<u32> {
+fn gnu_prim_lookup(name: &str) -> Option<PrimitiveId> {
     primitive_id_for_name(name)
 }
 
@@ -45866,7 +45839,7 @@ pub fn rank_primitive(
 pub fn na_action_primitive(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
-    which: u32,
+    which: PrimitiveId,
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
@@ -45995,7 +45968,7 @@ pub fn na_action_primitive(
 pub fn trig_unary(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
-    op: u32,
+    op: PrimitiveId,
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
@@ -46148,7 +46121,7 @@ pub fn trig_unary(
 pub fn math2_primitive(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
-    op: u32,
+    op: PrimitiveId,
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
@@ -49353,7 +49326,7 @@ fn eval_ops_method_call(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
     method: &str,
-    op: u32,
+    op: PrimitiveId,
     raw: &[ValueId],
     arity: usize,
     caller_env: ValueId,
@@ -49421,7 +49394,7 @@ fn eval_ops_method_call(
 /// GNU's group-dispatch arrangement exactly — the operator name mapping
 /// binding .Generic in the method's environment exactly as the dispatch
 /// lattice arranges.
-pub fn ops_generic_name(op: u32) -> &'static str {
+pub fn ops_generic_name(op: PrimitiveId) -> &'static str {
     match op {
         ADD => "+",
         SUB => "-",
@@ -49443,7 +49416,7 @@ pub fn ops_generic_name(op: u32) -> &'static str {
 /// Bind .Generic in the base environment exactly as the group dispatch
 /// arranges — the method reads the operator through the lattice exactly
 /// as GNU's frame arrangement arranges.
-pub fn bind_ops_generic(heap: &mut Heap, interner: &mut SymbolInterner, op: u32) {
+pub fn bind_ops_generic(heap: &mut Heap, interner: &mut SymbolInterner, op: PrimitiveId) {
     if let Some(base) = heap.base_env_id {
         let sym = interner.intern_symbol(".Generic");
         let text = interner.intern_string(ops_generic_name(op));
@@ -49668,7 +49641,7 @@ fn translate_posix_classes(pattern: &str) -> String {
 pub fn gsub_primitive(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
-    op: u32,
+    op: PrimitiveId,
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
@@ -49994,7 +49967,7 @@ pub fn options_primitive(
 pub fn bind_primitive(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
-    op: u32,
+    op: PrimitiveId,
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
@@ -51039,7 +51012,7 @@ pub fn crossprod_dimnames(
     result: ValueId,
     x: ValueId,
     y: Option<ValueId>,
-    op: u32,
+    op: PrimitiveId,
 ) -> Result<ValueId, RSignal> {
     let margin = if op == CROSSPROD { 1usize } else { 0usize };
     let extract = |heap: &Heap, v: ValueId| -> Option<ValueId> {
@@ -51066,7 +51039,7 @@ pub fn crossprod_dimnames(
 pub fn matrix_ops_primitive(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
-    op: u32,
+    op: PrimitiveId,
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {

@@ -7,7 +7,7 @@ mod eval_integration_tests {
     use crate::value::heap::Heap;
     use crate::value::id::ValueId;
     use crate::value::intern::SymbolInterner;
-    use crate::value::object::BuiltinId;
+    use crate::value::object::PrimitiveId;
     use crate::value::object::RObject;
     use crate::value::primitives::primitive_ids;
     use r_core::eval::*;
@@ -56,8 +56,8 @@ mod eval_integration_tests {
         heap.alloc(RObject::Real(values.to_vec()))
     }
 
-    fn primitive(heap: &mut Heap, id: u32) -> ValueId {
-        heap.alloc(RObject::Primitive(BuiltinId(id)))
+    fn primitive(heap: &mut Heap, id: PrimitiveId) -> ValueId {
+        heap.alloc(RObject::Primitive(id))
     }
 
     #[test]
