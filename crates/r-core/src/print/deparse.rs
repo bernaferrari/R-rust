@@ -154,6 +154,18 @@ fn deparse_escape_string(text: &str) -> String {
         .replace('\u{d}', "\u{5c}r")
 }
 
+/// GNU's keepNA string lattice: the missing-string sentinel never deparses
+/// as its interior NUL-prefixed bytes. A scalar answers the typed constant
+/// NA_character_, while an element inside a c() construction answers the
+/// missing-value literal NA exactly as deparse.c arranges.
+fn deparse_string_literal(text: &str, scalar: bool) -> String {
+    if text == "\0NA" {
+        if scalar { "NA_character_".to_string() } else { "NA".to_string() }
+    } else {
+        format!("\"{}\"", deparse_escape_string(text))
+    }
+}
+
 pub(super) fn deparse_name(text: &str) -> String {
     if is_syntactic_name(text) {
         text.to_string()
@@ -233,6 +245,24 @@ pub fn deparse(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> String
     deparse_at_depth(heap, interner, value, 0)
 }
 
+/// Deparse with the user-facing `backtick` control applied to a bare
+/// top-level symbol. Nested non-syntactic names keep their independent
+/// quoting lattice exactly as GNU — x$`a b` remains quoted even when the
+/// bare-symbol control is FALSE.
+pub fn deparse_with_backtick(
+    heap: &Heap,
+    interner: &SymbolInterner,
+    value: ValueId,
+    backtick: bool,
+) -> String {
+    if !backtick
+        && let Some(RObject::Symbol { name, .. }) = heap.object(value)
+    {
+        return interner.symbol_name(*name).to_string();
+    }
+    deparse(heap, interner, value)
+}
+
 fn deparse_at_depth(heap: &Heap, interner: &SymbolInterner, value: ValueId, depth: u32) -> String {
     let flat = deparse_attributed(heap, interner, value, depth);
     if depth == 0 {
@@ -240,6 +270,18 @@ fn deparse_at_depth(heap: &Heap, interner: &SymbolInterner, value: ValueId, dept
     } else {
         flat
     }
+}
+
+fn deparse_base_ignoring_names(heap: &Heap, interner: &SymbolInterner, value: ValueId, depth: u32) -> String {
+    if let Some(RObject::List(items)) = heap.object(value) {
+        let items = items.clone();
+        let parts: Vec<String> = items
+            .iter()
+            .map(|item| deparse_at_depth(heap, interner, *item, depth + 1))
+            .collect();
+        return format!("list({})", parts.join(", "));
+    }
+    deparse_base(heap, interner, value, depth)
 }
 
 fn deparse_attributed(heap: &Heap, interner: &SymbolInterner, value: ValueId, depth: u32) -> String {
@@ -277,72 +319,73 @@ fn deparse_attributed(heap: &Heap, interner: &SymbolInterner, value: ValueId, de
     if !atomic || entries.is_empty() || s4_class_of(heap, interner, value).is_some() {
         return deparse_base(heap, interner, value, depth);
     }
-    // Names-only chains inline into the c() construction exactly as
-    // GNU — length-one vectors still render through c() with the name.
+    let inline_named = |names: Vec<String>| -> Option<String> {
+        let elems = if let Some(RObject::List(items)) = heap.object(value) {
+            items.iter().map(|item| deparse_at_depth(heap, interner, *item, depth + 1)).collect()
+        } else {
+            deparse_elements(heap, interner, value)
+        };
+        if elems.is_empty()
+            || elems.len() != names.len()
+            || names.iter().any(|n| n == "\0NA")
+        {
+            return None;
+        }
+        let parts: Vec<String> = elems
+            .iter()
+            .zip(names.iter())
+            .map(|(v, n)| {
+                if n == "NA" || n.is_empty() {
+                    v.clone()
+                } else if n.chars().all(|c| c.is_alphanumeric() || c == '.' || c == '_')
+                    && !n.chars().next().map(|c| c.is_ascii_digit()).unwrap_or(false)
+                {
+                    format!("{n} = {v}")
+                } else {
+                    format!("`{n}` = {v}")
+                }
+            })
+            .collect();
+        let ctor = if matches!(heap.object(value), Some(RObject::List(_))) { "list" } else { "c" };
+        Some(format!("{}({})", ctor, parts.join(", ")))
+    };
+    // Names-only chains inline into their c()/list() construction exactly
+    // as GNU when every name is representable there. A missing name cannot
+    // label an element, so that lattice falls through to structure() with
+    // the names attribute deparsed as data rather than inventing a NUL-
+    // byte backtick label.
     let only_names = entries.iter().all(|(n, _)| n == "names");
     if only_names {
         let names: Vec<String> = match heap.object(entries[0].1) {
             Some(RObject::String(vals)) => vals.iter().map(|v| interner.string_text(*v).to_string()).collect(),
             _ => Vec::new(),
         };
-        let elems = deparse_elements(heap, interner, value);
-        if !elems.is_empty() && elems.len() == names.len() {
-            let parts: Vec<String> = elems
-                .iter()
-                .zip(names.iter())
-                .map(|(v, n)| {
-                    if n == "NA" || n.is_empty() {
-                        v.clone()
-                    } else if n.chars().all(|c| c.is_alphanumeric() || c == '.' || c == '_')
-                        && !n.chars().next().map(|c| c.is_ascii_digit()).unwrap_or(false)
-                    {
-                        format!("{n} = {v}")
-                    } else {
-                        format!("`{n}` = {v}")
-                    }
-                })
-                .collect();
-            return format!("c({})", parts.join(", "));
+        if let Some(inline) = inline_named(names) {
+            return inline;
         }
-        return deparse_base(heap, interner, value, depth);
     }
-    // GNU's absorption lattice exactly — the names attribute never
-    // printing among the trailing structure arguments, the base
-    // rendering carrying the names inline exactly as c()/list() arrange.
+    // GNU's absorption lattice exactly — representable names never print
+    // among the trailing structure arguments, the base rendering carrying
+    // them inline exactly as c()/list() arrange. Unrepresentable (missing)
+    // names stay a trailing attribute instead.
+    let mut names_absorbed = false;
     let base = if let Some((_, names_id)) = entries.iter().find(|(n, _)| n == "names") {
         let names: Vec<String> = match heap.object(*names_id) {
             Some(RObject::String(vals)) => vals.iter().map(|v| interner.string_text(*v).to_string()).collect(),
             _ => Vec::new(),
         };
-        let elems = deparse_elements(heap, interner, value);
-        if !elems.is_empty() && elems.len() == names.len() {
-            let is_list = matches!(heap.object(value), Some(RObject::List(_)));
-            let parts: Vec<String> = elems
-                .iter()
-                .zip(names.iter())
-                .map(|(v, n)| {
-                    if n == "NA" || n.is_empty() {
-                        v.clone()
-                    } else if n.chars().all(|c| c.is_alphanumeric() || c == '.' || c == '_')
-                        && !n.chars().next().map(|c| c.is_ascii_digit()).unwrap_or(false)
-                    {
-                        format!("{n} = {v}")
-                    } else {
-                        format!("`{n}` = {v}")
-                    }
-                })
-                .collect();
-            let ctor = if is_list { "list" } else { "c" };
-            format!("{}({})", ctor, parts.join(", "))
+        if let Some(inline) = inline_named(names) {
+            names_absorbed = true;
+            inline
         } else {
-            deparse_base(heap, interner, value, depth)
+            deparse_base_ignoring_names(heap, interner, value, depth)
         }
     } else {
         deparse_base(heap, interner, value, depth)
     };
     let mut parts: Vec<String> = vec![base];
     for (name, attr_value) in &entries {
-        if name == "names" {
+        if name == "names" && names_absorbed {
             continue;
         }
         let rendered = deparse_at_depth(heap, interner, *attr_value, depth + 1);
@@ -364,7 +407,7 @@ fn deparse_elements(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> V
             .iter()
             .map(|&v| if v == crate::object::NA_INTEGER { "NA".to_string() } else if v != 0 { "TRUE".to_string() } else { "FALSE".to_string() })
             .collect(),
-        Some(RObject::String(vals)) => vals.iter().map(|v| format!("\"{}\"", deparse_escape_string(interner.string_text(*v)))).collect(),
+        Some(RObject::String(vals)) => vals.iter().map(|v| deparse_string_literal(interner.string_text(*v), false)).collect(),
         _ => Vec::new(),
     }
 }
@@ -676,8 +719,7 @@ fn deparse_base(heap: &Heap, interner: &SymbolInterner, value: ValueId, depth: u
             }
         }
         Some(RObject::String(vals)) if vals.len() == 1 => {
-            let text = interner.string_text(vals[0]);
-            format!("\"{}\"", deparse_escape_string(text))
+            deparse_string_literal(interner.string_text(vals[0]), true)
         }
         // Zero-length atomic vectors deparse through their typed
         // constructor exactly as GNU — integer(0), numeric(0) — the
@@ -740,7 +782,7 @@ fn deparse_base(heap: &Heap, interner: &SymbolInterner, value: ValueId, depth: u
         Some(RObject::String(vals)) if !vals.is_empty() => {
             let parts: Vec<String> = vals
                 .iter()
-                .map(|v| format!("\"{}\"", interner.string_text(*v)))
+                .map(|v| deparse_string_literal(interner.string_text(*v), false))
                 .collect();
             format!("c({})", parts.join(", "))
         }

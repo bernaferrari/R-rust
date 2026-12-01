@@ -8946,18 +8946,51 @@ fn call_primitive_cold(
         DEPARSE1 => {
             // GNU's error lattice exactly — argument evaluation errors
             // propagating unchanged exactly as the primitive arrangement
-            // arranges, never swallowed into the arity cascade.
-            let operands = eval_args_up_to(heap, interner, args, caller_env, 2)?;
+            // arranges, never swallowed into the arity cascade. The public
+            // signature is (expr, width.cutoff, backtick, control); tags are
+            // retained here because control= is the common call shape.
+            let mut operands: Vec<ValueId> = Vec::new();
+            let mut tags: Vec<Option<String>> = Vec::new();
+            let mut cursor = args;
+            while operands.len() < 4 {
+                let Some((car, cdr, tag)) = pairlist_parts(heap, cursor) else { break };
+                let evaluated = eval(heap, interner, car, caller_env)?;
+                operands.push(force_if_promise(heap, interner, evaluated)?);
+                tags.push(match heap.object(tag) {
+                    Some(RObject::Symbol { name, .. }) => Some(interner.symbol_name(*name).to_string()),
+                    _ => None,
+                });
+                if cdr == ValueId::NIL { break }
+                cursor = cdr;
+            }
             if operands.is_empty() {
                 return Err(EvalError::TypeError("deparse requires an object").into());
             }
-            let text = r_core::print::deparse(heap, interner, operands[0]);
+            let tagged = |name: &str| tags.iter().position(|tag| tag.as_deref() == Some(name));
+            let positional = |index: usize| {
+                (index < operands.len() && tags.get(index).and_then(|t| t.as_deref()).is_none()).then_some(index)
+            };
+            let backtick_value = tagged("backtick").or_else(|| positional(2)).map(|index| operands[index]);
+            let control_value = tagged("control").or_else(|| positional(3)).map(|index| operands[index]);
+            // GNU's default is mode-dependent: bare symbols do not backtick,
+            // while calls/expressions/functions do. The r-core renderer is
+            // already quote-preserving for compound positions, so only the
+            // bare-symbol surface needs the explicit mode bit.
+            let default_backtick = !matches!(heap.object(operands[0]), Some(RObject::Symbol { .. }));
+            let backtick = backtick_value
+                .and_then(|value| match heap.object(value) {
+                    Some(RObject::Logical(vals)) | Some(RObject::Integer(vals)) => vals.first().copied(),
+                    _ => None,
+                })
+                .map(|v| v != 0 && v != r_core::object::NA_INTEGER)
+                .unwrap_or(default_backtick);
+            let text = r_core::print::deparse_with_backtick(heap, interner, operands[0], backtick);
             // GNU's control lattice exactly — the quoteExpressions bit wraps
             // non-atomic language objects in quote() exactly as deparse.c's
             // control arrangement arranges; "all" carries every bit.
             let mut quote_expressions = false;
-            if operands.len() >= 2
-                && let Some(RObject::String(vals)) = heap.object(operands[1]) {
+            if let Some(control) = control_value
+                && let Some(RObject::String(vals)) = heap.object(control) {
                     for v in vals.iter() {
                         let word = interner.string_text(*v).to_string();
                         if word == "all" || word == "quoteExpressions" {
@@ -18024,14 +18057,14 @@ pub fn print_default_render(
         print_gap,
     );
     restore_print_option(heap, "print.class_blind", old_class_blind);
-    if let Some(old) = old_width.flatten() {
-        restore_print_option(heap, "width", Some(old));
+    if let Some(old) = old_width {
+        restore_print_option(heap, "width", old);
     }
-    if let Some(old) = old_max_print.flatten() {
-        restore_print_option(heap, "max.print", Some(old));
+    if let Some(old) = old_max_print {
+        restore_print_option(heap, "max.print", old);
     }
-    if let Some(old) = old_na_print.flatten() {
-        restore_print_option(heap, "na.print", Some(old));
+    if let Some(old) = old_na_print {
+        restore_print_option(heap, "na.print", old);
     }
     restore_print_option(heap, "print.quote", old_print_quote);
     restore_print_option(heap, "print.gap", old_print_gap);
