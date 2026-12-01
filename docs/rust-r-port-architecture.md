@@ -28,8 +28,18 @@ r-math  <  r-core  <  r-stats  ┐
 Supporting infrastructure: `r-graphics-engine` (low-level scene/render
 types), `r-device-android-headless`, `r-device-vello-gpu` (device backends).
 
-Every computational crate carries `#![forbid(unsafe_code)]`; there is no
-`unsafe` in the runtime.
+The interpreter crates forbid unsafe code. For numerical parity,
+`r-base` and `r-stats` use the isolated `r-system-math` adapter for host
+libm's `log`, `exp`, `tanh`, and `atanh`. On Wasm and Windows the adapter
+uses Rust's floating-point methods.
+
+## Serialization
+
+Public R serialization uses `r_core::gnuser`. It reads and writes GNU
+version 2 and 3 streams for supported values, including ASCII, XDR and
+native binary. The default for `serialize(x, NULL)` is version 3 XDR.
+The internal RBG1 graph codec serves bundled runtime assets. Reference
+hooks are unsupported.
 
 ## Object model
 
@@ -73,9 +83,8 @@ them.
 
 ## Validation gates
 
-- **Conformance sweep**: the post-split core sweep passes 497/497 cases;
-  the full behavior corpus passes 1,209 comparisons, excluding six intentional
-  GNU serialization wire-compatibility cases from that parity claim.
+- **Conformance sweep**: the post-split core sweep passed 497/497 cases;
+  the full behavior corpus passed 1,209 comparisons, excluding six wire-format cases at that checkpoint.
 - **`rmath-test`**: 18/18 including bit-exact golden RNG streams for
   both walker sampling algorithms.
 - **`r-math`**: 103/103 distribution and special-function oracles.

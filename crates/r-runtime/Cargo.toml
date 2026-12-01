@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2024"
 license.workspace = true
 repository.workspace = true
-description = "Rust port of R's core runtime (parser, evaluator, SEXP object model, base/stats slices) built on the r-math statistical library"
+description = "Host sessions and embedding APIs for the Rust R interpreter"
 
 [lib]
 crate-type = ["rlib"]

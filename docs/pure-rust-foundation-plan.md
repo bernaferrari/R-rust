@@ -8,14 +8,18 @@ Baseline measured at: `667,123 LOC` across `1,729` Rust files (`crates/rmath` = 
 
 The goal of `rport` is **the cleanest, safest, fastest Rust implementation of the R language**, preserving R's observable language semantics (verified against the pinned GNU R oracle `bac583951b`) across native CLI, Wasm/browser, and mobile.
 
-To eliminate the dual-architecture tax of impersonating GNU R's 1990s C internals, the following compatibility layers are **explicitly dropped**:
+To eliminate the dual-architecture tax of impersonating GNU R's 1990s C internals, the original migration adopted the following decisions:
 
 1. **Drop C ABI compatibility.** No `SEXP` raw-pointer ABI, no `#[no_mangle]` C runtime exports, no `extern "C"` internal dispatch, no `dlopen`/`rdynload`/foreign `.so` loading, no `PROTECT`/`UNPROTECT` C stack, no `R_alloc`/`vmaxget`/`vmaxset`, no `staticlib`/`cdylib` or `libRmath.a` shim.
-2. **Drop GNU R `.rds`/`.RData`/XDR wire format compatibility.** Replace the ~12.6k LOC of XDR/ASCII/native-endian V1–V3 serializers, `saveload.rs`, `xdr.rs`, and multi-codec plumbing with a single compact, safe, versioned Rust binary graph format (backed by `flate2`). Convert bundled `datasets` and `portable_package` assets to this native format once.
+2. **Use RBG1 for internal graph assets.** The initial migration also used RBG1 for public streams. The runtime subsequently restored GNU wire serialization in `r_core::gnuser` (see §2.5).
 3. **Drop the optional `fortran-backend`.** The plan made pure-Rust `faer` the sole linear algebra backend by deleting `fortran-backend` feature gates, Fortran FFI declarations, `accelerate.rs`, `veclib_g95c.rs`, `init_win.rs`, and `build.rs` system LAPACK linking.
 
+The numerical runtime uses a small `r-system-math` adapter to call host
+libm for `log`, `exp`, `tanh`, and `atanh`. Wasm and Windows use the
+corresponding Rust methods.
+
 **Preserved invariants:**
-- R language behavior and statistical/numerical results match the pinned GNU R oracle (except intentionally changed wire formats for `save`/`load`/`serialize`/`unserialize` and disabled dynamic C `.so` loading).
+- R language behavior and statistical/numerical results match the pinned GNU R oracle for supported operations.
 - Multi-session isolation (`one session per thread`, zero mutable process-global state) remains mandatory for Wasm, Android, iOS, and desktop embedders.
 - Every migration milestone keeps the build green and passes conformance, unit, and safety checks before committing directly to `main`.
 
@@ -130,17 +134,13 @@ Replace `mainutils/serialize/` (`10.8k LOC`), `saveload.rs` (`1k LOC`), and `xdr
 - **Dependencies**: Drop `lzma-rs`, `lzma-rust2`, and `bzip2` from core serialization (keep only `flate2` pure Rust, or add `bzip2`/`lzma-rust2` only if explicitly needed by `connections` — never both `lzma-rs` and `lzma-rust2`!).
 - **Bundled assets**: Convert `library/datasets/assets/*` and `library/portable_package/assets/*` via a one-time conversion script into `RBG1` blobs and retire the GNU `.rds`/`.rdx` readers.
 
-**Public stream contract** (implemented): `serialize`/`unserialize` are R
-closures over private `.rbg_serialize`/`.rbg_unserialize` entrypoints. The
-stream is RBG1-only: `xdr` and `version = 2L/3L` are accepted as binary
-compatibility hints without selecting a different encoding, other versions
-are refused (`version 1 not supported`), and ASCII serialization or
-reference hooks are hard errors rather than silently ignored options.
-Writers return the raw vector for a NULL connection and `invisible(NULL)`
-for a live connection; readers consume exactly one frame per call from a
-connection cursor, advancing only after a successful decode, so
-concatenated frames round-trip in sequence and malformed input never
-partially drains the stream.
+Public `serialize`, `unserialize`, `saveRDS`, `readRDS`, `save` and `load`
+now use the GNU wire codec in `r_core::gnuser`. It supports version 2 and 3
+streams for supported R values. For `serialize`, the default is XDR binary,
+`xdr = FALSE` selects native binary, and `ascii` selects decimal or
+hexadecimal text. Reference hooks remain unsupported. RBG1 remains the
+internal format for bundled graph assets.
+
 
 ### 2.6 Single Portable Graphics Stack
 

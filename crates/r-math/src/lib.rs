@@ -1,15 +1,9 @@
-//! rmath-nmath: Rust port of R's nmath statistical library.
+//! Rust implementations of R's numerical routines for distributions,
+//! special functions, and random sampling.
 //!
-//! This crate is a standalone replacement for R's `libRmath.a`: faithful
-//! translations of the nmath distribution routines (`dist`), special
-//! functions (`special`), density/quantile/probability helpers (`dpq`,
-//! `fprec`, `constants`, `error`, `utils`), and the standalone RNG facade,
-//! with C-compatible FFI entrypoints.
-//!
-//! Session-owned state: the sampler continuation caches ([`MathState`]) and
-//! the RNG seed stream ([`RngState`]) are owned by the host. The `rmath`
-//! core-runtime crate embeds them in its per-session instance; standalone
-//! consumers fall back to per-thread defaults.
+//! Callers own the random-number stream ([`RngState`]) and the sampler
+//! continuation caches ([`MathState`]). The interpreter keeps this state
+//! per session.
 
 #![forbid(unsafe_code)]
 // Lint policy: the strict `clippy::all` gate (correctness, suspicious,
