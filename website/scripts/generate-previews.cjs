@@ -5,7 +5,7 @@ const path = require("node:path")
 const { chromium } = require("@playwright/test")
 
 const serverUrl = process.env.SERVER_URL || "http://127.0.0.1:5173"
-const outputDir = path.resolve(__dirname, "../public/examples")
+const outputDir = process.env.RPORT_PREVIEW_DIR || path.resolve(__dirname, "../public/examples")
 
 async function main() {
   await fs.mkdir(outputDir, { recursive: true })
@@ -31,10 +31,12 @@ async function main() {
         const runtime = new RRuntime({ timeoutMs: 30_000 })
         try {
           const result = await runtime.run(getExampleCode(example, false), example.mode)
+          if (result.error) throw new Error(`light theme: ${result.error}`)
           const darkResult = await runtime.run(
             getExampleCode(example, true),
             example.mode
           )
+          if (darkResult.error) throw new Error(`dark theme: ${darkResult.error}`)
           if (
             example.mode === "plot" &&
             (!result.png || result.png.length < 100 || !darkResult?.png || darkResult.png.length < 100)
