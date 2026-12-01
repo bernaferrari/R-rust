@@ -373,36 +373,12 @@ pub fn nchar_primitive(
             // GNU's latin1 lattice exactly — every byte one character of
             // width one, raw 0xFF reading y-diaeresis exactly as the
             // latin1 codepage arranges.
-            if type_name != "bytes"
-                && interner.enc_mark(*s) == r_core::intern::EncMark::Latin1
-                && !interner.string_is_valid_utf8(*s)
-            {
+            if type_name != "bytes" && interner.enc_mark(*s) == r_core::intern::EncMark::Latin1 {
                 return interner.string_bytes(*s).len() as i32;
             }
             match type_name.as_str() {
                 "bytes" => interner.string_bytes(*s).len() as i32,
-                "width" => text
-                    .chars()
-                    .map(|ch| {
-                        let cp = ch as u32;
-                        if (0x1100..=0x115F).contains(&cp)
-                            || (0x2E80..=0xA4CF).contains(&cp)
-                            || (0xAC00..=0xD7A3).contains(&cp)
-                            || (0xF900..=0xFAFF).contains(&cp)
-                            || (0xFE30..=0xFE4F).contains(&cp)
-                            || (0xFF00..=0xFF60).contains(&cp)
-                            || (0xFFE0..=0xFFE6).contains(&cp)
-                            || (0x1F300..=0x1F64F).contains(&cp)
-                            || (0x20000..=0x3FFFD).contains(&cp)
-                        {
-                            2
-                        } else if (0x0300..=0x036F).contains(&cp) || cp == 0x200B {
-                            0
-                        } else {
-                            1
-                        }
-                    })
-                    .sum(),
+                "width" => r_core::unicode_width::display_width(text) as i32,
                 _ => text.chars().count() as i32,
             }
         })

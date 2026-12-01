@@ -36,6 +36,8 @@ crates/r-math/src/dist/logistic.rs	r-source/src/nmath/dlogis.c, r-source/src/nma
 crates/r-math/src/dist/t_dist.rs	r-source/src/nmath/dt.c, r-source/src/nmath/pt.c, r-source/src/nmath/qt.c, r-source/src/nmath/rt.c	dt, pt, qt, rt	faithful	Distribution family grouped in one Rust module.
 crates/r-math/src/dist/uniform.rs	r-source/src/nmath/dunif.c, r-source/src/nmath/punif.c, r-source/src/nmath/qunif.c, r-source/src/nmath/runif.c	dunif, punif, qunif, runif	faithful	Distribution family grouped in one Rust module.
 crates/r-math/src/dist/weibull.rs	r-source/src/nmath/dweibull.c, r-source/src/nmath/pweibull.c, r-source/src/nmath/qweibull.c, r-source/src/nmath/rweibull.c	dweibull, pweibull, qweibull, rweibull	faithful	Distribution family grouped in one Rust module.
+crates/r-core/src/unicode_width.rs	r-source/src/main/rlocale.c	Ri18n_wcwidth	faithful	Reports display columns in the default UTF-8 locale.
+crates/r-core/src/unicode_width/tables.rs	r-source/src/main/rlocale_widths.h	table_wcwidth, zero_width	generated	Regenerate with scripts/generate_unicode_widths.py from the pinned header.
 crates/r-core/src/parser/mod.rs	r-source/src/main/gram.y	parse grammar	rust-shaped	Handwritten parser preserves user-visible grammar semantics instead of Bison-generated structure.
 crates/r-core/src/eval.rs	r-source/src/main/eval.c	Rf_eval, do_begin, do_if, do_for, do_while	rust-shaped	The evaluator uses explicit heap/interner state and typed control flow; host sessions own cancellation and visibility.
 crates/r-core/src/eval.rs	r-source/src/main/eval.c	applyClosure, matchArgs_NR	rust-shaped	Promise/default-argument semantics use Rust-owned frames and typed values.

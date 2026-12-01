@@ -32,6 +32,7 @@ pub mod regex;
 pub mod rng;
 pub mod roots;
 pub mod support;
+pub mod unicode_width;
 pub mod vfile;
 
 pub use heap::Heap;

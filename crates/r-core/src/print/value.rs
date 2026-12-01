@@ -6,6 +6,7 @@ use crate::id::ValueId;
 use crate::intern::SymbolInterner;
 use crate::object::{NA_INTEGER, RObject};
 use crate::prim::pairlist_parts;
+use crate::unicode_width::display_width;
 
 use super::deparse::{deparse, deparse_name};
 use super::number::{
@@ -826,12 +827,7 @@ pub fn format_value(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> S
             })
             .collect(),
     };
-    let width = if matches!(object, RObject::String(_)) {
-        // GNU does not column-align character vectors — quoting delimits.
-        0
-    } else {
-        elements.iter().map(|e| e.len()).max().unwrap_or(0)
-    };
+    let width = elements.iter().map(|e| display_width(e)).max().unwrap_or(0);
     // GNU named-vector layout: the names print as a header row over the
     // values, each column right-justified to the wider of name and value,
     // with no [1] tags — the two-row reading is the tell.
@@ -862,7 +858,7 @@ pub fn format_value(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> S
             let uniform = elements
                 .iter()
                 .chain(encoded_names.iter())
-                .map(|s| s.len())
+                .map(|s| display_width(s))
                 .max()
                 .unwrap_or(0);
             let nperline = (width_opt / (uniform + print_gap).max(1)).max(1);
@@ -875,13 +871,13 @@ pub fn format_value(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> S
                 first_band = false;
                 let end = (pos + nperline).min(n_print);
                 for name in &encoded_names[pos..end] {
-                    out.push_str(&" ".repeat(uniform.saturating_sub(name.len())));
+                    out.push_str(&" ".repeat(uniform.saturating_sub(display_width(name))));
                     out.push_str(name);
                     out.push_str(&" ".repeat(print_gap));
                 }
                 out.push('\n');
                 for element in &elements[pos..end] {
-                    out.push_str(&" ".repeat(uniform.saturating_sub(element.len())));
+                    out.push_str(&" ".repeat(uniform.saturating_sub(display_width(element))));
                     out.push_str(element);
                     out.push_str(&" ".repeat(print_gap));
                 }
@@ -890,11 +886,6 @@ pub fn format_value(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> S
         }
         None => {
             let is_string = matches!(object, RObject::String(_));
-            let cell = if is_string {
-                elements.iter().map(|e| e.len()).max().unwrap_or(0)
-            } else {
-                width
-            };
             // GNU's printvector width lattice exactly: line width is
             // measured as printing proceeds rather than pre-divided, the
             // line-start label occupying IndexWidth(n)+2 columns.
@@ -904,7 +895,7 @@ pub fn format_value(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> S
             out.push_str(&" ".repeat(labwidth.saturating_sub(label.len())));
             out.push_str(&label);
             for (i, element) in elements.iter().enumerate() {
-                let increment = cell + print_gap;
+                let increment = width + print_gap;
                 let breaks = i > 0 && line_width + increment > width_opt;
                 if breaks {
                     out.push('\n');
@@ -918,9 +909,9 @@ pub fn format_value(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> S
                     // Character vectors print left-adjusted by default, the
                     // terminal padding contributing to the measured width.
                     out.push_str(element);
-                    out.push_str(&" ".repeat(cell.saturating_sub(element.len())));
+                    out.push_str(&" ".repeat(width.saturating_sub(display_width(element))));
                 } else {
-                    out.push_str(&" ".repeat(cell.saturating_sub(element.len())));
+                    out.push_str(&" ".repeat(width.saturating_sub(display_width(element))));
                     out.push_str(element);
                 }
                 line_width += increment;
@@ -1050,14 +1041,21 @@ fn escape_print_string(text: &str, quote: bool) -> String {
     if string_is_na(text) {
         return if quote { "NA" } else { "<NA>" }.to_string();
     }
-    let mut escaped = String::new();
+    use std::fmt::Write;
+    let mut escaped = String::with_capacity(text.len());
     for ch in text.chars() {
         match ch {
             '\\' => escaped.push_str("\\\\"),
-            '"' => escaped.push_str("\\\""),
+            '"' if quote => escaped.push_str("\\\""),
             '\n' => escaped.push_str("\\n"),
             '\t' => escaped.push_str("\\t"),
             '\r' => escaped.push_str("\\r"),
+            '\0' => escaped.push_str("\\0"),
+            '\x07' => escaped.push_str("\\a"),
+            '\x08' => escaped.push_str("\\b"),
+            '\x0b' => escaped.push_str("\\v"),
+            '\x0c' => escaped.push_str("\\f"),
+            c if c.is_ascii_control() => write!(escaped, "\\{:03o}", c as u32).unwrap(),
             _ => escaped.push(ch),
         }
     }
@@ -1070,7 +1068,7 @@ fn escape_print_string(text: &str, quote: bool) -> String {
 
 fn encode_string(text: &str, width: usize, quote: bool, right: bool) -> String {
     let body = escape_print_string(text, quote);
-    let padding = width.saturating_sub(body.len());
+    let padding = width.saturating_sub(display_width(&body));
     if right {
         format!("{}{}", " ".repeat(padding), body)
     } else {
@@ -1189,7 +1187,7 @@ fn column_widths_and_params(
                         .get(base + i)
                         .map(|v| interner.string_text(*v))
                         .unwrap_or("\0NA");
-                    w = w.max(escape_print_string(text, quote).len());
+                    w = w.max(display_width(&escape_print_string(text, quote)));
                 }
                 (w, 0, 0)
             }
@@ -1201,7 +1199,7 @@ fn column_widths_and_params(
                 (w, 0, 0)
             }
         };
-        let header_width = headers.get(j).map_or(0, |h| h.len());
+        let header_width = headers.get(j).map_or(0, |h| display_width(h));
         if data_width < header_width {
             data_width = header_width;
         }
@@ -1271,7 +1269,7 @@ fn format_gnu_matrix(
         names
             .iter()
             .take(nrow)
-            .map(|s| escape_print_string(s, false).len())
+            .map(|s| display_width(&escape_print_string(s, false)))
             .max()
             .unwrap_or(0)
     } else {
@@ -1279,7 +1277,7 @@ fn format_gnu_matrix(
     };
     let mut lbloff = 0usize;
     if let Some(rn_text) = rn {
-        let rnw = rn_text.len();
+        let rnw = display_width(rn_text);
         if rnw < rlabw + 2 {
             lbloff = 2;
         } else {
@@ -1308,7 +1306,7 @@ fn format_gnu_matrix(
     }
     if let Some(rn_text) = rn {
         out.push_str(rn_text);
-        out.push_str(&" ".repeat(rlabw.saturating_sub(rn_text.len())));
+        out.push_str(&" ".repeat(rlabw.saturating_sub(display_width(rn_text))));
     } else {
         out.push_str(&" ".repeat(rlabw));
     }
@@ -1316,7 +1314,7 @@ fn format_gnu_matrix(
         let header = &headers[j];
         if is_string {
             out.push_str(&" ".repeat(options.gap));
-            let padding = widths[j].saturating_sub(header.len());
+            let padding = widths[j].saturating_sub(display_width(header));
             if options.right {
                 out.push_str(&" ".repeat(padding));
                 out.push_str(header);
@@ -1325,7 +1323,7 @@ fn format_gnu_matrix(
                 out.push_str(&" ".repeat(padding));
             }
         } else {
-            out.push_str(&" ".repeat(widths[j].saturating_sub(header.len())));
+            out.push_str(&" ".repeat(widths[j].saturating_sub(display_width(header))));
             out.push_str(header);
         }
     }
@@ -1333,12 +1331,12 @@ fn format_gnu_matrix(
     for (i, label) in row_labels.iter().enumerate().take(nrow) {
         out.push('\n');
         if positional_rows {
-            out.push_str(&" ".repeat(rlabw.saturating_sub(label.len())));
+            out.push_str(&" ".repeat(rlabw.saturating_sub(display_width(label))));
             out.push_str(label);
         } else {
             out.push_str(&" ".repeat(lbloff));
             out.push_str(label);
-            out.push_str(&" ".repeat(rlabw.saturating_sub(label.len() + lbloff)));
+            out.push_str(&" ".repeat(rlabw.saturating_sub(display_width(label) + lbloff)));
         }
         for j in 0..ncol {
             let idx = offset + i + j * nrow;
@@ -1475,7 +1473,7 @@ fn format_named_vector_gnu(
                     if string_is_na(text) && !options.quote {
                         4
                     } else {
-                        escape_print_string(text, options.quote).len()
+                        display_width(&escape_print_string(text, options.quote))
                     }
                 })
                 .max()
@@ -1495,14 +1493,14 @@ fn format_named_vector_gnu(
     let name_width = names
         .map(|ns| {
             ns.iter()
-                .map(|name| escape_print_string(name, false).len())
+                .map(|name| display_width(&escape_print_string(name, false)))
                 .max()
                 .unwrap_or(0)
         })
         .unwrap_or(0);
     let width = value_width.max(name_width);
     let width_total = width + options.gap;
-    let print_width = 80usize;
+    let print_width = numeric_option(heap, "width").unwrap_or(80.0) as usize;
     let nperline = (print_width / width_total.max(1)).max(1);
     let mut pos = 0usize;
     let mut first_band = true;
@@ -1518,7 +1516,7 @@ fn format_named_vector_gnu(
                 .map(String::as_str)
                 .unwrap_or("");
             let body = escape_print_string(name, false);
-            out.push_str(&" ".repeat(width.saturating_sub(body.len())));
+            out.push_str(&" ".repeat(width.saturating_sub(display_width(&body))));
             out.push_str(&body);
             out.push_str(&" ".repeat(options.gap));
         }
@@ -1561,7 +1559,11 @@ fn format_named_vector_gnu(
                     } else {
                         escape_print_string(text, options.quote)
                     };
-                    format!("{}{}", " ".repeat(width.saturating_sub(b.len())), b)
+                    format!(
+                        "{}{}",
+                        " ".repeat(width.saturating_sub(display_width(&b))),
+                        b
+                    )
                 }
                 _ => {
                     let b = format_element(heap, interner, object, i);

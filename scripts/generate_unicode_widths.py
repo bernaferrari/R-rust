@@ -59,7 +59,7 @@ def generate(source):
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--source', type=Path, default=Path('r-source/src/main/rlocale_widths.h'))
-    p.add_argument('--output', type=Path, default=Path('crates/rmath/src/mainutils/unicode_width/tables.rs'))
+    p.add_argument('--output', type=Path, default=Path('crates/r-core/src/unicode_width/tables.rs'))
     args = p.parse_args()
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(generate(args.source))
