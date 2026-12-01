@@ -19,7 +19,7 @@ r-math  <  r-core  <  r-stats  ┐
 | --- | --- |
 | `r-math` | Statistical functions exactly as netlib/GNU organize them: distributions, special functions, samplers. Explicit `&mut MathState` and RNG closures — no ambient state. |
 | `r-core` | The object model and machine: `ValueId`, `Heap`, `RObject`, interner, GC/roots, parser, evaluator, environments, the primitive-authoring API (`prim`), the primitive-id vocabulary, attribute machinery, print/regex/civil/rbg1 support. |
-| `r-stats` | Statistical builtins: dpq surface, samplers, sampling algorithms, summaries, RNGkind/set.seed, loess/predict. |
+| `r-stats` | Statistical builtins: dpq surface, samplers, sampling algorithms, summaries, RNGkind/set.seed, loess/predict, ARIMA, FFT, spline and smoothing kernels. |
 | `r-graphics` | Graphics builtins: plots, axes, colors, devices, the `par()` surface. |
 | `r-base` | The primitive registry (central dispatch), datasets and baked assets, session bootstrap, R-level namespace population (`base.R`, `utils.R`). |
 | `r-runtime` | Host integration: session facade, owned-value snapshots, the `embed` boundary module adapters consume. |
@@ -43,9 +43,8 @@ hooks are unsupported.
 
 ## Object model
 
-- **`ValueId`** is an 8-byte `Copy` handle: `(slot, generation)` into a
-  direct O(1) generational **`Heap<Slot>`**. There is no `SEXP`, no slab
-  cache, no raw pointer projection anywhere.
+- **`ValueId`** stores a slot index and generation in eight bytes.
+  The session's `Arena` uses them to look up a live slot in constant time.
 - **`RObject`** is the typed payload enum: vectors own Rust `Vec`s,
   pairlists and language nodes are struct variants, environments and
   closures are data. GC traces these edges directly.
@@ -57,23 +56,25 @@ hooks are unsupported.
 
 ## Ownership and control flow
 
-- All state is explicit in signatures: `&mut Heap`, `&mut SymbolInterner`,
-  `&mut RngState`/`&mut MathState`. No `thread_local!` ambient runtime
-  state remains.
+- Each `Session` owns one `SymbolInterner` and one `Runtime`. The runtime
+  groups the arena, evaluator, conditions, I/O, packages, resource limits,
+  graphics, RNG and math state. Existing APIs refer to `Runtime` as `Heap`.
+  Evaluation borrows the runtime and interner separately.
 - Errors are **`Result<ValueId, RSignal>`** end to end — conditions,
   jumps, and returns are data in `RSignal`. There is no panic channel,
   so `panic = "abort"` targets (wasm, Android) are sound.
-- Sessions are independent `Heap` instances: isolation is structural,
-  verified by the wasm smoke's multi-session oracles.
 
 ## The primitive registry and domain split
 
-`r-base` owns the central dispatch (`call_primitive`): builtin ids are
-pure constants in `r-core::primitive_ids`, and implementations live in
-the domain crates — `r-stats` and `r-graphics` depend only on `r-core`
-(and `r-math`/`r-graphics-engine`), never on the registry that consumes
-them. The shared authoring layer (`eval_args`, coercion and extraction
-helpers) is `r-core::prim`.
+`r_core::primitive_ids::PrimitiveId` identifies each primitive. Its explicit
+discriminants preserve the existing numeric IDs. GNU serialization uses the R
+name. The evaluator stores the enum in `RObject::Primitive` and passes it to
+`r-base` for dispatch.
+
+`crates/r-base/src/primitives.rs` dispatches to implementations organized by
+domain under `primitives/`. Statistical and graphics kernels live in
+`r-stats` and `r-graphics`. They share argument evaluation and coercion through
+`r_core::prim`.
 
 Much of GNU's base/utils/stats surface is R-level code, not C builtins:
 the bootstrap evaluates pinned per-package R sources
