@@ -331,6 +331,7 @@ fn eval_node(
         | RObject::Primitive(_)
         | RObject::Bytecode(_)
         | RObject::External(_)
+        | RObject::Altrep(_)
         | RObject::S4Object => {
             // Self-evaluating atoms are always visible — GNU's rule.
             heap.visible = true;
@@ -351,8 +352,8 @@ fn eval_node(
             // only appear as call structure, never as evaluable expressions.
             Ok(expr)
         }
-        RObject::Altrep(_) | RObject::WeakRef { .. } => {
-            Err(EvalError::UnsupportedForm("altrep/weakref evaluation").into())
+        RObject::WeakRef { .. } => {
+            Err(EvalError::UnsupportedForm("weakref evaluation").into())
         }
     }
 }
@@ -1688,4 +1689,31 @@ pub fn dots_cells(heap: &Heap, interner: &mut SymbolInterner, env_id: ValueId) -
     }
     Some(cells)
 
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::altrep::CompactSeq;
+    use crate::object::AltrepProvider;
+    use std::rc::Rc;
+
+    #[test]
+    fn altrep_vectors_self_evaluate_like_dense_vectors() {
+        let mut heap = Heap::new();
+        let mut interner = SymbolInterner::new();
+        let provider: Rc<dyn AltrepProvider> =
+            Rc::new(CompactSeq::int_range(1, 3).expect("valid test sequence"));
+        let id = heap.alloc(RObject::Altrep(provider));
+        heap.visible = false;
+
+        assert_eq!(eval(&mut heap, &mut interner, id, ValueId::NIL), Ok(id));
+
+        assert!(heap.visible, "self-evaluating atoms are visible exactly as dense vectors");
+        assert!(
+            matches!(heap.object(id), Some(RObject::Altrep(_))),
+            "evaluation returns the representation object; it must not force expansion"
+        );
+    }
 }

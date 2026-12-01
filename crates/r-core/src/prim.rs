@@ -10,7 +10,7 @@ use crate::eval::{eval, force_if_promise, EvalError, EvalResult, RSignal};
 use crate::heap::Heap;
 use crate::id::ValueId;
 use crate::intern::SymbolInterner;
-use crate::object::RObject;
+use crate::object::{AltrepLogicalType, RObject};
 
 /// Collect the raw argument expressions of a call without evaluating them —
 /// what special forms operate on.
@@ -29,6 +29,23 @@ pub fn raw_args(heap: &Heap, mut args: ValueId) -> Vec<ValueId> {
         }
     }
     out
+}
+
+/// Materialize an evaluated primitive operand when it is an ALTREP vector.
+///
+/// This is the conservative default boundary for primitives that have not
+/// grown a provider-aware fast path yet: evaluation and promise forcing decide
+/// the value, while representation expansion happens only when primitive data
+/// access needs dense operands. Expansion is in place, so object identity,
+/// attributes, and aliasing are preserved exactly as GNU's ALTREP dataptr
+/// discipline arranges.
+pub fn materialize_operand(heap: &mut Heap, value: ValueId) -> Result<ValueId, RSignal> {
+    if matches!(heap.object(value), Some(RObject::Altrep(_))) {
+        heap.materialize_altrep(value).map_err(|_| {
+            RSignal::from(EvalError::TypeError("invalid ALTREP representation"))
+        })?;
+    }
+    Ok(value)
 }
 
 /// Evaluate and force the leading `expected` arguments of a call.
@@ -56,7 +73,8 @@ pub fn eval_args(
             .into());
         }
         let evaluated = eval(heap, interner, car, caller_env)?;
-        operands.push(force_if_promise(heap, interner, evaluated)?);
+        let forced = force_if_promise(heap, interner, evaluated)?;
+        operands.push(materialize_operand(heap, forced)?);
         if cdr == ValueId::NIL {
             break;
         }
@@ -103,6 +121,7 @@ pub fn eval_args_rooted(
         let evaluated = eval(heap, interner, car, caller_env)?;
         let forced = force_if_promise(heap, interner, evaluated)?;
         frame.protect(forced);
+        let forced = materialize_operand(heap, forced)?;
         operands.push(forced);
         if cdr == ValueId::NIL {
             break;
@@ -143,6 +162,7 @@ pub fn eval_args_up_to_rooted(
         let evaluated = eval(heap, interner, car, caller_env)?;
         let forced = force_if_promise(heap, interner, evaluated)?;
         frame.protect(forced);
+        let forced = materialize_operand(heap, forced)?;
         operands.push(forced);
         if cdr == ValueId::NIL {
             break;
@@ -153,18 +173,14 @@ pub fn eval_args_up_to_rooted(
 }
 
 pub fn vector_length(heap: &Heap, value: ValueId) -> Option<usize> {
-    match heap.object(value) {
-        Some(RObject::Logical(v)) => Some(v.len()),
-        Some(RObject::Integer(v)) => Some(v.len()),
-        Some(RObject::Real(v)) => Some(v.len()),
-        Some(RObject::String(v)) => Some(v.len()),
-        Some(RObject::Raw(v)) => Some(v.len()),
-        Some(RObject::Complex(v)) => Some(v.len()),
-        Some(RObject::List(v)) => Some(v.len()),
-        Some(RObject::Expression(v)) => Some(v.len()),
+    let object = heap.object(value)?;
+    if let Some(len) = crate::altrep::vector_len(object) {
+        return Some(len);
+    }
+    match object {
         // GNU: length of a call counts the operator plus every argument
         // exactly as the pairlist chain encodes.
-        Some(RObject::Language { cdr, .. }) => {
+        RObject::Language { cdr, .. } => {
             let mut count = 1usize;
             let mut cursor = *cdr;
             for _ in 0..100_000 {
@@ -188,20 +204,11 @@ pub fn vector_length(heap: &Heap, value: ValueId) -> Option<usize> {
 /// Numeric coercion for the reduction and math primitives: logical and
 /// integer vectors widen to reals with the NA bit pattern preserved.
 pub fn reals_of_value(heap: &Heap, value: ValueId) -> Result<Vec<f64>, EvalError> {
-    match heap.object(value) {
-        Some(RObject::Real(values)) => Ok(values.clone()),
-        Some(RObject::Integer(values)) | Some(RObject::Logical(values)) => Ok(values
-            .iter()
-            .map(|v| {
-                if *v == crate::object::NA_INTEGER {
-                    f64::from_bits(crate::object::NA_REAL_BITS)
-                } else {
-                    *v as f64
-                }
-            })
-            .collect()),
-        _ => Err(EvalError::TypeError("numeric argument expected")),
-    }
+    let object = heap
+        .object(value)
+        .ok_or(EvalError::TypeError("numeric argument expected"))?;
+    crate::altrep::numeric_elements_as_real(object)
+        .ok_or(EvalError::TypeError("numeric argument expected"))
 }
 
 /// Copy an object with one attribute replaced (or prepended when absent).
@@ -312,11 +319,13 @@ pub const PAR_READONLY: &[&str] = &["cin", "cra", "csi", "cxy", "din", "page"];
     /// the character-valued parameters.
 pub fn parvalue_of(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> Option<crate::graphics::layout::ParValue> {
     use crate::graphics::layout::ParValue;
-    match heap.object(value) {
-        Some(RObject::Real(values)) => Some(ParValue::Real(values.clone())),
-        Some(RObject::Integer(values)) => Some(ParValue::Integer(values.clone())),
-        Some(RObject::Logical(values)) => Some(ParValue::Logical(values.clone())),
-        Some(RObject::String(values)) if values.len() == 1 => {
+    let object = heap.object(value)?;
+    let object = crate::altrep::read_object(object)?;
+    match object.as_object() {
+        RObject::Real(values) => Some(ParValue::Real(values.clone())),
+        RObject::Integer(values) => Some(ParValue::Integer(values.clone())),
+        RObject::Logical(values) => Some(ParValue::Logical(values.clone())),
+        RObject::String(values) if values.len() == 1 => {
             Some(ParValue::String(interner.string_text(values[0]).to_string()))
         }
         _ => None,
@@ -336,6 +345,21 @@ pub fn first_real(heap: &Heap, value: ValueId) -> Result<f64, EvalError> {
             }
         }
         Some(RObject::Logical(v)) if !v.is_empty() => Ok(v[0] as f64),
+        Some(RObject::Altrep(provider)) => match provider.logical_type() {
+            AltrepLogicalType::Real => provider
+                .elt_real(0)
+                .ok_or(EvalError::TypeError("numeric scalar required")),
+            AltrepLogicalType::Integer => match provider.elt_int(0) {
+                Some(crate::object::NA_INTEGER) => Err(EvalError::TypeError("NA scalar")),
+                Some(value) => Ok(value as f64),
+                None => Err(EvalError::TypeError("numeric scalar required")),
+            },
+            AltrepLogicalType::Logical => provider
+                .elt_int(0)
+                .map(|value| value as f64)
+                .ok_or(EvalError::TypeError("numeric scalar required")),
+            AltrepLogicalType::Unknown => Err(EvalError::TypeError("numeric scalar required")),
+        },
         _ => Err(EvalError::TypeError("numeric scalar required")),
     }
 }
@@ -390,7 +414,8 @@ pub fn eval_matched_args(
             }
             if tag.as_deref() == Some(param) {
                 let value = eval(heap, interner, *car, caller_env)?;
-                slots[slot] = Some(force_if_promise(heap, interner, value)?);
+                let forced = force_if_promise(heap, interner, value)?;
+                slots[slot] = Some(materialize_operand(heap, forced)?);
                 used[i] = true;
                 break;
             }
@@ -416,7 +441,8 @@ pub fn eval_matched_args(
         if candidates.len() == 1 {
             let slot = candidates[0];
             let value = eval(heap, interner, *car, caller_env)?;
-            slots[slot] = Some(force_if_promise(heap, interner, value)?);
+            let forced = force_if_promise(heap, interner, value)?;
+            slots[slot] = Some(materialize_operand(heap, forced)?);
             used[i] = true;
         }
     }
@@ -433,7 +459,8 @@ pub fn eval_matched_args(
             break;
         }
         let value = eval(heap, interner, *car, caller_env)?;
-        slots[next_slot] = Some(force_if_promise(heap, interner, value)?);
+        let forced = force_if_promise(heap, interner, value)?;
+        slots[next_slot] = Some(materialize_operand(heap, forced)?);
         used[i] = true;
     }
     // GNU's unmatched-argument errors exactly as matchArgs arranges: a
@@ -523,7 +550,8 @@ pub fn eval_matched_args_dots(
             }
             if tag.as_deref() == Some(param) {
                 let value = eval(heap, interner, *car, caller_env)?;
-                slots[slot] = Some(force_if_promise(heap, interner, value)?);
+                let forced = force_if_promise(heap, interner, value)?;
+                slots[slot] = Some(materialize_operand(heap, forced)?);
                 used[i] = true;
                 break;
             }
@@ -549,7 +577,8 @@ pub fn eval_matched_args_dots(
         if candidates.len() == 1 {
             let slot = candidates[0];
             let value = eval(heap, interner, *car, caller_env)?;
-            slots[slot] = Some(force_if_promise(heap, interner, value)?);
+            let forced = force_if_promise(heap, interner, value)?;
+            slots[slot] = Some(materialize_operand(heap, forced)?);
             used[i] = true;
         }
     }
@@ -566,7 +595,8 @@ pub fn eval_matched_args_dots(
             break;
         }
         let value = eval(heap, interner, *car, caller_env)?;
-        slots[next_slot] = Some(force_if_promise(heap, interner, value)?);
+        let forced = force_if_promise(heap, interner, value)?;
+        slots[next_slot] = Some(materialize_operand(heap, forced)?);
         used[i] = true;
     }
     // A second exact actual for a fixed formal is GNU's multiple-match
@@ -592,7 +622,8 @@ pub fn eval_matched_args_dots(
             continue;
         }
         let value = eval(heap, interner, *car, caller_env)?;
-        let value = force_if_promise(heap, interner, value)?;
+        let forced = force_if_promise(heap, interner, value)?;
+        let value = materialize_operand(heap, forced)?;
         leftovers.push((tag.clone(), value));
     }
     Ok((slots, leftovers))
@@ -600,20 +631,9 @@ pub fn eval_matched_args_dots(
 
 /// Numeric payload of a vector as reals — integer input widens exactly.
 pub fn numeric_vector(heap: &Heap, value: ValueId) -> Vec<f64> {
-    match heap.object(value) {
-        Some(RObject::Real(vals)) => vals.clone(),
-        Some(RObject::Integer(vals)) | Some(RObject::Logical(vals)) => vals
-            .iter()
-            .map(|&v| {
-                if v == crate::object::NA_INTEGER {
-                    f64::from_bits(crate::object::NA_REAL_BITS)
-                } else {
-                    v as f64
-                }
-            })
-            .collect(),
-        _ => Vec::new(),
-    }
+    heap.object(value)
+        .and_then(crate::altrep::numeric_elements_as_real)
+        .unwrap_or_default()
 }
 
 /// GNU's argument binding for fixed-formals primitives: named arguments
@@ -642,7 +662,8 @@ pub fn bind_formals(
             _ => None,
         };
         let evaluated = eval(heap, interner, car, caller_env)?;
-        pending.push((tag_name, force_if_promise(heap, interner, evaluated)?));
+        let forced = force_if_promise(heap, interner, evaluated)?;
+        pending.push((tag_name, materialize_operand(heap, forced)?));
         if cdr == ValueId::NIL {
             break;
         }
@@ -693,6 +714,20 @@ pub fn logical_or_na(heap: &Heap, value: ValueId) -> Option<bool> {
                 Some(first != 0)
             }
         }
+        Some(RObject::Altrep(provider))
+            if matches!(provider.logical_type(), AltrepLogicalType::Logical) =>
+        {
+            let first = if provider.is_empty() {
+                crate::object::NA_INTEGER
+            } else {
+                provider.elt_int(0).unwrap_or(crate::object::NA_INTEGER)
+            };
+            if first == crate::object::NA_INTEGER {
+                None
+            } else {
+                Some(first != 0)
+            }
+        }
         _ => Some(false),
     }
 }
@@ -704,6 +739,13 @@ pub fn logical_scalar(heap: &Heap, value: ValueId) -> bool {
         Some(RObject::Logical(vals)) => vals.first().copied().unwrap_or(0) != 0,
         Some(RObject::Integer(vals)) => vals.first().copied().unwrap_or(0) != 0,
         Some(RObject::Real(vals)) => vals.first().copied().unwrap_or(0.0) != 0.0,
+        Some(RObject::Altrep(provider)) => match provider.logical_type() {
+            AltrepLogicalType::Logical | AltrepLogicalType::Integer => {
+                provider.elt_int(0).unwrap_or(0) != 0
+            }
+            AltrepLogicalType::Real => provider.elt_real(0).unwrap_or(0.0) != 0.0,
+            AltrepLogicalType::Unknown => false,
+        },
         _ => false,
     }
 }
@@ -737,5 +779,72 @@ pub fn pairlist_car_cdr(heap: &Heap, value: crate::id::ValueId) -> Option<(crate
     match heap.object(value) {
         Some(crate::object::RObject::Pairlist { car, cdr, .. }) => Some((*car, *cdr)),
         _ => None,
+    }
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::altrep::CompactSeq;
+    use crate::object::AltrepProvider;
+    use std::rc::Rc;
+
+    fn compact_operand(heap: &mut Heap, first: i32, last: i32) -> ValueId {
+        let provider: Rc<dyn AltrepProvider> =
+            Rc::new(CompactSeq::int_range(first, last).expect("valid test sequence"));
+        heap.alloc(RObject::Altrep(provider))
+    }
+
+    #[test]
+    fn eval_args_materializes_compact_altrep_operands_in_place() {
+        let mut heap = Heap::new();
+        let mut interner = SymbolInterner::new();
+        let operand = compact_operand(&mut heap, 1, 3);
+        let args = heap.alloc(RObject::Pairlist {
+            car: operand,
+            cdr: ValueId::NIL,
+            tag: ValueId::NIL,
+        });
+
+        let operands = eval_args(&mut heap, &mut interner, args, ValueId::NIL, 1)
+            .expect("compact operand evaluates and forces");
+
+        assert_eq!(operands, vec![operand]);
+        assert!(
+            matches!(heap.object(operand), Some(RObject::Integer(values)) if values == &[1, 2, 3]),
+            "the standard primitive operand path expands the representation in place"
+        );
+    }
+
+    #[test]
+    fn eval_args_accepts_nil_operands_without_altrep_expansion() {
+        let mut heap = Heap::new();
+        let mut interner = SymbolInterner::new();
+        let args = heap.alloc(RObject::Pairlist {
+            car: ValueId::NIL,
+            cdr: ValueId::NIL,
+            tag: ValueId::NIL,
+        });
+
+        let operands = eval_args(&mut heap, &mut interner, args, ValueId::NIL, 1)
+            .expect("NIL is an ordinary self-evaluating operand");
+
+        assert_eq!(operands, vec![ValueId::NIL]);
+    }
+
+    #[test]
+    fn vector_length_and_numeric_reads_use_provider_fast_paths_without_expansion() {
+        let mut heap = Heap::new();
+        let operand = compact_operand(&mut heap, 4, 6);
+
+        assert_eq!(vector_length(&heap, operand), Some(3));
+        assert_eq!(reals_of_value(&heap, operand), Ok(vec![4.0, 5.0, 6.0]));
+        assert_eq!(numeric_vector(&heap, operand), vec![4.0, 5.0, 6.0]);
+        assert_eq!(first_real(&heap, operand), Ok(4.0));
+        assert!(
+            matches!(heap.object(operand), Some(RObject::Altrep(_))),
+            "read-only fast paths must not mutate the heap representation"
+        );
     }
 }

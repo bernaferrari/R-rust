@@ -31,9 +31,18 @@ fn snapshot_at(heap: &Heap, interner: &SymbolInterner, id: ValueId, depth: usize
             type_name: "deeply nested value".to_string(),
         };
     }
-    let Some(object) = heap.object(id) else {
+    let Some(raw_object) = heap.object(id) else {
         return RValue::Null;
     };
+    // Snapshots are read-only host observations, so ALTREP values are read
+    // through their provider into a temporary dense view rather than
+    // expanded in the heap.
+    let Some(object_read) = r_core::altrep::read_object(raw_object) else {
+        return RValue::Unsupported {
+            type_name: "invalid altrep".to_string(),
+        };
+    };
+    let object = object_read.as_object();
     let base = match object {
         RObject::Nil => RValue::Null,
         RObject::Logical(values) => {
@@ -186,8 +195,11 @@ fn attach_metadata(
                 metadata.names = string_vector_parts(heap, interner, attr_id);
             }
             "dim" => {
-                if let Some(RObject::Integer(values)) = heap.object(attr_id) {
-                    metadata.dim = Some(values.clone());
+                if let Some(values) = heap
+                    .object(attr_id)
+                    .and_then(r_core::altrep::int_elements)
+                {
+                    metadata.dim = Some(values);
                 }
             }
             "class" => {
@@ -282,6 +294,26 @@ mod tests {
             .eval_value(source)
             .expect("evaluation succeeds");
         snapshot_value(&session.heap, &session.interner, value)
+    }
+
+    #[test]
+    fn compact_altrep_snapshots_as_its_dense_logical_vector_without_heap_mutation() {
+        let mut heap = Heap::new();
+        let interner = SymbolInterner::new();
+        let provider: std::rc::Rc<dyn crate::value::object::AltrepProvider> =
+            std::rc::Rc::new(
+                r_core::altrep::CompactSeq::int_range(1, 3).expect("valid test sequence"),
+            );
+        let id = heap.alloc(RObject::Altrep(provider));
+
+        assert_eq!(
+            snapshot_value(&heap, &interner, id),
+            RValue::IntegerVector(vec![Some(1), Some(2), Some(3)])
+        );
+        assert!(
+            matches!(heap.object(id), Some(RObject::Altrep(_))),
+            "snapshotting is read-only and must not expand the heap object"
+        );
     }
 
     #[test]

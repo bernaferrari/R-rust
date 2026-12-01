@@ -15,6 +15,10 @@ use super::number::{
 
 /// One element's display text — the per-type shapes GNU's print uses.
 fn format_element(_heap: &Heap, interner: &SymbolInterner, value: &RObject, index: usize) -> String {
+    let Some(object_read) = crate::altrep::read_object(value) else {
+        return "?".to_string();
+    };
+    let value = object_read.as_object();
     match value {
         RObject::Real(values) => format_real(values[index]),
         RObject::Integer(values) | RObject::Logical(values) => {
@@ -141,10 +145,13 @@ fn format_list_items(
 }
 
 pub fn format_value(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> String {
-    let object = match heap.object(value) {
-        Some(o) => o,
-        None => return "NULL".to_string(),
+    let Some(raw_object) = heap.object(value) else {
+        return "NULL".to_string();
     };
+    let Some(object_read) = crate::altrep::read_object(raw_object) else {
+        return "<object>".to_string();
+    };
+    let object = object_read.as_object();
     // Language objects and bare symbols print deparsed — the source
     // reconstruction exactly as GNU's print.language, no [1] prefix.
     if matches!(object, RObject::Language { .. } | RObject::Symbol { .. }) {
@@ -920,6 +927,7 @@ fn dimnames_full(
 
 fn atomic_len_for_print(object: &RObject) -> usize {
     match object {
+        RObject::Altrep(provider) => provider.len(),
         RObject::Real(v) => v.len(),
         RObject::Integer(v) => v.len(),
         RObject::Logical(v) => v.len(),
@@ -1290,6 +1298,8 @@ pub fn format_array_value(
     dims: &[i32],
     options: ArrayPrintOptions,
 ) -> Option<String> {
+    let object_read = crate::altrep::read_object(object)?;
+    let object = object_read.as_object();
     if dims.is_empty() || dims.iter().any(|d| *d < 0) {
         return None;
     }
@@ -1487,7 +1497,7 @@ fn format_cell(heap: &Heap, interner: &SymbolInterner, column: &RObject, index: 
 /// exactly as print.data.frame's format() pass — the common trailing-zero
 /// lattice is what makes c(0.5, 0.25) render 0.50/0.25.
 fn format_column_cells(heap: &Heap, interner: &SymbolInterner, column_id: ValueId, nrow: usize) -> Vec<String> {
-    let Some(column) = heap.object(column_id).cloned() else {
+    let Some(column) = heap.object(column_id).and_then(crate::altrep::read_object_copy) else {
         return vec!["?".to_string(); nrow];
     };
     if is_factor(heap, interner, column_id)
@@ -1572,13 +1582,7 @@ fn format_data_frame(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> 
     let _ncol = items.len();
     let nrow = items
         .first()
-        .and_then(|c| match heap.object(*c) {
-            Some(RObject::Real(v)) => Some(v.len()),
-            Some(RObject::Integer(v)) => Some(v.len()),
-            Some(RObject::Logical(v)) => Some(v.len()),
-            Some(RObject::String(v)) => Some(v.len()),
-            _ => None,
-        })
+        .and_then(|c| heap.object(*c).and_then(crate::altrep::vector_len))
         .unwrap_or(0);
     let column_cells: Vec<Vec<String>> = items
         .iter()
@@ -1621,6 +1625,10 @@ fn format_data_frame(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> 
 }
 
 pub fn format_cat_element(_heap: &Heap, interner: &SymbolInterner, value: &RObject, index: usize) -> String {
+    let Some(object_read) = crate::altrep::read_object(value) else {
+        return "?".to_string();
+    };
+    let value = object_read.as_object();
     match value {
         RObject::Real(values) => format_real(values[index]),
         RObject::Integer(values) | RObject::Logical(values) => {
@@ -1703,9 +1711,9 @@ fn is_factor(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> bool {
 /// `[1] b a b c` over unquoted labels, then `Levels: a b c` — NA codes
 /// print as NA without a label exactly as GNU.
 fn format_factor(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> String {
-    let codes = match heap.object(value) {
-        Some(RObject::Integer(values)) => values.clone(),
-        _ => return "<factor>".to_string(),
+    let codes = match heap.object(value).and_then(crate::altrep::int_elements) {
+        Some(values) => values,
+        None => return "<factor>".to_string(),
     };
     let levels: Vec<String> = match crate::attrib::get_attrib(heap, interner, value, "levels") {
         Some(id) => match heap.object(id) {
@@ -1749,3 +1757,27 @@ fn format_factor(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> Stri
     out
 }
 
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::altrep::CompactSeq;
+    use crate::object::AltrepProvider;
+    use std::rc::Rc;
+
+    #[test]
+    fn altrep_compact_sequence_prints_like_dense_integer_without_heap_mutation() {
+        let mut heap = Heap::new();
+        let interner = SymbolInterner::new();
+        let provider: Rc<dyn AltrepProvider> =
+            Rc::new(CompactSeq::int_range(1, 3).expect("valid test sequence"));
+        let id = heap.alloc(RObject::Altrep(provider));
+
+        assert_eq!(format_value(&heap, &interner, id), "[1] 1 2 3");
+        assert!(
+            matches!(heap.object(id), Some(RObject::Altrep(_))),
+            "printing is read-only and must not expand the heap object"
+        );
+    }
+}

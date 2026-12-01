@@ -344,6 +344,18 @@ mod tests {
     }
 
     #[test]
+    fn compact_seq_clone_shares_provider_identity() {
+        let provider: Rc<dyn AltrepProvider> =
+            Rc::new(CompactSeq::int_range(1, 2).expect("valid range"));
+        let object = RObject::Altrep(provider.clone());
+        let cloned = object.clone();
+        match cloned {
+            RObject::Altrep(copied) => assert!(Rc::ptr_eq(&copied, &provider)),
+            other => panic!("expected ALTREP clone, got {other:?}"),
+        }
+    }
+
+    #[test]
     fn uniform_numeric_read_widens_compact_integer_sequences() {
         let provider: Rc<dyn AltrepProvider> =
             Rc::new(CompactSeq::int_range(1, 3).expect("valid range"));

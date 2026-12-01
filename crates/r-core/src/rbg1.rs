@@ -833,7 +833,25 @@ impl<'h, 'i> GraphWriter<'h, 'i> {
                     return;
                 };
                 let attrib_idx = self.object_index(slot.attrib);
-                match &slot.body {
+                // ALTREP encoding is a read-through-provider operation: the
+                // writer has only &Heap, so expansion cannot happen in place.
+                // Read the provider into a local dense vector and emit exactly
+                // that honest representation; invalid providers fall through
+                // to the unrepresentable-object shape below rather than
+                // corrupting the document.
+                let materialized;
+                let body = if let RObject::Altrep(provider) = &slot.body {
+                    match crate::altrep::validated_materialization(provider.as_ref()) {
+                        Some(dense) => {
+                            materialized = dense;
+                            &materialized
+                        }
+                        None => &slot.body,
+                    }
+                } else {
+                    &slot.body
+                };
+                match body {
                     RObject::Nil => {
                         // Nil beyond the canonical index-0 — unreachable in
                         // practice; encode as the nil reference directly.
@@ -905,7 +923,7 @@ impl<'h, 'i> GraphWriter<'h, 'i> {
                         out.extend_from_slice(items);
                     }
                     RObject::List(items) | RObject::Expression(items) => {
-                        let is_expr = matches!(slot.body, RObject::Expression(_));
+                        let is_expr = matches!(body, RObject::Expression(_));
                         out.push(if is_expr { T_EXPR } else { T_VEC });
                         self.push_meta(out);
                         out.extend_from_slice(&(items.len() as u32).to_le_bytes());
@@ -1200,4 +1218,24 @@ mod tests {
         };
         assert_eq!(items(first), items(again));
     }
+    #[test]
+    fn altrep_compact_sequence_encodes_as_dense_integer_without_heap_mutation() {
+        let (mut heap, mut interner) = bare_heap();
+        let provider: std::rc::Rc<dyn crate::object::AltrepProvider> = std::rc::Rc::new(
+            crate::altrep::CompactSeq::int_range(2, 5).expect("valid test sequence"),
+        );
+        let value = heap.alloc(RObject::Altrep(provider));
+        let bytes = encode_rds(&heap, &interner, value);
+        assert!(
+            matches!(heap.object(value), Some(RObject::Altrep(_))),
+            "encoding is read-only and must not expand the heap object"
+        );
+
+        let decoded = decode_rds(&mut heap, &mut interner, &bytes, ValueId::NIL)
+            .expect("encoded compact sequence decodes");
+        assert!(
+            matches!(heap.object(decoded), Some(RObject::Integer(values)) if values == &[2, 3, 4, 5])
+        );
+    }
+
 }
