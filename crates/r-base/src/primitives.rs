@@ -13876,6 +13876,21 @@ fn multi_subscript_subset(
     drop: bool,
     caller_env: ValueId,
 ) -> EvalResult {
+    // GNU's NULL leniency exactly — subscripting the null object answers
+    // NULL whatever the margins, the dimensional validation never applying.
+    // The subscript expressions themselves still force strictly
+    // left-to-right exactly as do_subset arranges, their errors and side
+    // effects landing before the null result: NULL[stop("boom"), ] errors
+    // rather than answering NULL.
+    if object == ValueId::NIL || matches!(heap.object(object), Some(RObject::Nil)) {
+        for subscript in subscripts {
+            if *subscript != ValueId::MISSING {
+                let evaluated = eval(heap, interner, *subscript, caller_env)?;
+                force_if_promise(heap, interner, evaluated)?;
+            }
+        }
+        return Ok(ValueId::NIL);
+    }
     if data_frame_shape(heap, interner, object).is_some() {
         if subscripts.len() != 2 {
             return Err(EvalError::Condition("incorrect number of dimensions".to_string()).into());
