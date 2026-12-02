@@ -129,15 +129,14 @@ pub fn data_frame_shape(
     Some((nrow, ncol))
 }
 
-/// `data.frame(...)`: tagged arguments become named columns exactly as
-/// GNU — the object is a list carrying class data.frame, names, and
-/// row.names attributes; every column must share one length.
+/// Construct named columns with GNU's whole-number row recycling.
 pub fn data_frame_primitive(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
+    let roots = heap.eval.eval_roots.frame();
     let mut columns: Vec<ValueId> = Vec::new();
     let mut names: Vec<String> = Vec::new();
     let mut cursor = args;
@@ -148,6 +147,7 @@ pub fn data_frame_primitive(
         positional += 1;
         let evaluated = eval(heap, interner, car, caller_env)?;
         let value = force_if_promise(heap, interner, evaluated)?;
+        roots.protect(value);
         let tag_name = match heap.object(tag) {
             Some(RObject::Symbol { name, .. }) => Some(interner.symbol_name(*name).to_string()),
             _ => None,
@@ -199,10 +199,9 @@ pub fn data_frame_primitive(
                 }
                 // A zero-column frame still rows the result exactly as
                 // GNU — the row count rides through the hint.
-                if items.is_empty()
-                    && let Some(rn) = get_attrib(heap, interner, value, "row.names")
-                {
-                    row_hint = row_hint.max(vector_length(heap, rn).unwrap_or(0));
+                if items.is_empty() {
+                    let rows = data_frame_shape(heap, interner, value).map_or(0, |(rows, _)| rows);
+                    row_hint = row_hint.max(rows);
                 }
             }
         } else if let Some(dim_id) = get_attrib(heap, interner, value, "dim")
@@ -244,6 +243,7 @@ pub fn data_frame_primitive(
                         Some(tag) => format!("{tag}.{cname}"),
                         None => cname,
                     });
+                    roots.protect(col);
                     columns.push(col);
                 }
             }
@@ -289,6 +289,34 @@ pub fn data_frame_primitive(
             out
         })
         .collect();
+    let rows: Vec<_> = columns
+        .iter()
+        .map(|&column| data_frame_column_rows(heap, interner, column))
+        .collect();
+    let nrows = rows.iter().copied().max().unwrap_or(0).max(row_hint);
+    if rows
+        .iter()
+        .any(|&n| n != nrows && (n == 0 || !nrows.is_multiple_of(n)))
+    {
+        let mut seen = std::collections::HashSet::new();
+        let lengths = rows
+            .iter()
+            .chain((row_hint > 0).then_some(&row_hint))
+            .filter(|&&n| seen.insert(n))
+            .map(usize::to_string)
+            .collect::<Vec<_>>();
+        return Err(EvalError::Condition(format!(
+            "arguments imply differing number of rows: {}",
+            lengths.join(", ")
+        ))
+        .into());
+    }
+    for (column, n) in columns.iter_mut().zip(rows) {
+        if n != nrows {
+            *column = prepare_df_column(heap, interner, *column, nrows)?;
+            roots.protect(*column);
+        }
+    }
     let frame = build_data_frame(heap, interner, columns, unique_names)?;
     // GNU exactly — a character row.names of matching length replaces the
     // automatic sequence.
@@ -303,6 +331,16 @@ pub fn data_frame_primitive(
     Ok(frame)
 }
 
+fn data_frame_column_rows(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> usize {
+    if let Some(dim) = get_attrib(heap, interner, value, "dim")
+        && let Some(RObject::Integer(dims)) = heap.object(dim)
+        && let Some(&rows) = dims.first()
+    {
+        return rows.max(0) as usize;
+    }
+    vector_length(heap, value).unwrap_or(0)
+}
+
 /// The shared data.frame assembly: equal-length column validation, the
 /// row.names sequence, names and class attributes — copy-on-write
 /// discipline throughout.
@@ -312,15 +350,7 @@ pub fn build_data_frame(
     columns: Vec<ValueId>,
     names: Vec<String>,
 ) -> EvalResult {
-    let column_rows = |value| {
-        if let Some(dim) = get_attrib(heap, interner, value, "dim")
-            && let Some(RObject::Integer(dims)) = heap.object(dim)
-            && let Some(&rows) = dims.first()
-        {
-            return rows.max(0) as usize;
-        }
-        vector_length(heap, value).unwrap_or(0)
-    };
+    let column_rows = |value| data_frame_column_rows(heap, interner, value);
     let nrows = columns.first().copied().map_or(0, column_rows);
     for &col in &columns {
         if column_rows(col) != nrows {

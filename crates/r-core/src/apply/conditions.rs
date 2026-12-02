@@ -174,7 +174,6 @@ pub(crate) fn signal_eval_error(
     heap: &mut Heap,
     names: &mut SymbolInterner,
     error: EvalError,
-    expr: ValueId,
     env: ValueId,
 ) -> EvalResult {
     let call = if heap.conditions.error_call != ValueId::NIL {
@@ -183,33 +182,27 @@ pub(crate) fn signal_eval_error(
         condition_call(heap, names)
     };
     let condition = match &error {
-        EvalError::UnboundVariable(name) => {
-            let function = matches!(heap.object(expr), Some(RObject::Language {car,..}) if matches!(heap.object(*car),Some(RObject::Symbol{name: head,..}) if names.symbol_name(*head)==name));
-            if function {
-                make_condition(
-                    heap,
-                    names,
-                    &format!("could not find function \"{name}\""),
-                    call,
-                    &[
-                        "functionNotFoundError",
-                        "objectNotFoundError",
-                        "error",
-                        "condition",
-                    ],
-                    Some((name, "function")),
-                )?
-            } else {
-                make_condition(
-                    heap,
-                    names,
-                    &format!("object '{name}' not found"),
-                    call,
-                    &["objectNotFoundError", "error", "condition"],
-                    Some((name, "any")),
-                )?
-            }
-        }
+        EvalError::UnboundFunction(name) => make_condition(
+            heap,
+            names,
+            &format!("could not find function \"{name}\""),
+            call,
+            &[
+                "functionNotFoundError",
+                "objectNotFoundError",
+                "error",
+                "condition",
+            ],
+            Some((name, "function")),
+        )?,
+        EvalError::UnboundVariable(name) => make_condition(
+            heap,
+            names,
+            &format!("object '{name}' not found"),
+            call,
+            &["objectNotFoundError", "error", "condition"],
+            Some((name, "any")),
+        )?,
         other => {
             let message = match other {
                 EvalError::Condition(text) => text.clone(),
