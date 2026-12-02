@@ -1,0 +1,195 @@
+{
+  "schema_version": 1,
+  "oracle_source": "bac583951b728e97b9786804d3b4081f0fe18df5",
+  "oracle_manifest_sha256": "b2400cc9d83720c794199ebe51856bb88a0aa2e38ee8db276c7c27f04473c679",
+  "native_review_probes": {
+    "source_commit": "ecc0240068c1a8ba5a39d42e988b3a5e0956ae6a",
+    "target": "Darwin arm64",
+    "profile": "debug desktop CLI",
+    "passed": 27,
+    "comparison": "byte-exact stdout",
+    "executable_sha256": "3a50f4894d3447bf31300ebc719ffd68efb910b409b46655c8e9ba46bf3f98ee",
+    "probe_script_sha256": "4374920114959065a74e0bb81e17054372c73baefaf8e1e09ee692d88f663fa3",
+    "gnu_stdout_sha256": "dcd47d8ed1ace97cde16fee8b045ab4d28641c5613e627898447813c66700dbb"
+  },
+  "browser_showcase": {
+    "source_commit": "8fb07b11c6274ced17cb9e407410a037a9d37d6f",
+    "target": "Chromium on macOS arm64",
+    "profile": "production CPU Wasm, bundled packages",
+    "wasm_bytes": 32175901,
+    "wasm_sha256": "2f33f63d910feedffbd5566c0250f3c086eec78e5b10e2060230f58e18ad9888",
+    "playwright_report_sha256": "cd6a830e5fb153dca2ec5feaee716865db65a8f4c5a096840258beefc2c3fbe1",
+    "stats": {
+      "startTime": "2026-12-02T20:24:20.719Z",
+      "duration": 256068.497,
+      "expected": 62,
+      "skipped": 0,
+      "unexpected": 0,
+      "flaky": 0
+    }
+  },
+  "portable_contract_diagnostic": {
+    "source_commit": "8fb07b11c6274ced17cb9e407410a037a9d37d6f",
+    "wasm_sha256": "2f33f63d910feedffbd5566c0250f3c086eec78e5b10e2060230f58e18ad9888",
+    "runner": "Production public-contract suite with continued collection after an assertion failure",
+    "complete": false,
+    "counts_before_trap": {
+      "pass": 109,
+      "fail": 3
+    },
+    "failed_fixtures": [
+      "1218_everyday_multifile_project.R",
+      "encoding-tag-contract.R",
+      "file-path-encoding-contract.R"
+    ],
+    "log_sha256": "0576298f6798401eb934a58b7c823bf4b2ac42ca2af1a96d6fea18677c63ab60"
+  },
+  "windows_script_io": {
+    "source_commit": "934273c22c5b34b7e10a491e685259c64713b398",
+    "result": "pass",
+    "run_url": "https://github.com/bernaferrari/R-rust/actions/runs/46959393459"
+  },
+  "wasm_review_probes": {
+    "source_commit": "ecc0240068c1a8ba5a39d42e988b3a5e0956ae6a",
+    "target": "Node.js on macOS arm64",
+    "profile": "production CPU Wasm, bundled packages",
+    "comparison": "byte-exact stdout",
+    "probes_passed": 27,
+    "golden_fixtures_passed": [
+      "1203_posix_character_na.R",
+      "1220_review_statistics.R",
+      "1221_review_language.R"
+    ],
+    "wasm_bytes": 32170482,
+    "wasm_sha256": "bcabcb064094439222b2b19e31ed1898f97061df7215d7d97a391428b9f68433",
+    "gnu_stdout_sha256": "dcd47d8ed1ace97cde16fee8b045ab4d28641c5613e627898447813c66700dbb"
+  },
+  "fresh_session_csv": {
+    "source_commit": "b0e16f212d86a8b20dadfa82ffd19a29061a4454",
+    "targets": [
+      "pinned GNU R",
+      "native CLI",
+      "production CPU Wasm"
+    ],
+    "wasm_sha256": "2317ea7f7c80e1eaf2959ba2d68729491865807ae0f0cfbe06274839cb77effd",
+    "native_executable_sha256": "767a0a42a8b8bfa452737c5fe010ae54df668b58cc3108c193bc780064d3f7ed",
+    "export_sha256": "44bc21a1539e9af7b732754d55d5191e6fc9bb4607b3d7aca61e349078894e40",
+    "result": "pass"
+  },
+  "empty_file_path_component": {
+    "source_commit": "82d26305e1a8e42d4b7c80f5a06d9c86449c8793",
+    "target": "macOS arm64",
+    "result": "pass",
+    "test": "file_path_with_an_empty_component_returns_character_zero"
+  },
+  "fresh_session_r6": {
+    "source_commit": "b0e16f212d86a8b20dadfa82ffd19a29061a4454",
+    "wasm_sha256": "2317ea7f7c80e1eaf2959ba2d68729491865807ae0f0cfbe06274839cb77effd",
+    "package": "R6 2.6.1",
+    "archive_sha256": "59c6eba8b1b912eb7e104f65053235604be853425ee67c152ac4e86a1f2073b4",
+    "result": "fail",
+    "failure": "With DESCRIPTION imported, library(R6) still reports no package called R6."
+  },
+  "native_selected_conformance": {
+    "source_commit": "ecc0240068c1a8ba5a39d42e988b3a5e0956ae6a",
+    "target": "macOS arm64",
+    "profile": "debug desktop CLI",
+    "comparison": "stdout with trailing whitespace normalized per line",
+    "executable_sha256": "3a50f4894d3447bf31300ebc719ffd68efb910b409b46655c8e9ba46bf3f98ee",
+    "passed": 56,
+    "cases": [
+      "327_date_calendar_labels",
+      "328_date_arithmetic",
+      "345_unique_atomic_semantics",
+      "349_na_omit_exclude_atomic_attrs",
+      "456_na_exclude_action_class",
+      "709_difftime",
+      "711_strftime",
+      "726_trunc_POSIXt",
+      "730_date_unique_numeric",
+      "731_as_list_Date",
+      "792_lm",
+      "793_covratio",
+      "794_predict_lm",
+      "795_summary_lm",
+      "796_anova_lm",
+      "798_glm",
+      "799_lm_two",
+      "800_predict_lm_two",
+      "809_lm_influence",
+      "810_getcall_lm",
+      "812_nobs_lm",
+      "815_lm_names",
+      "833_add1_drop1",
+      "834_step_lm",
+      "858_dfbetas",
+      "866_dfbeta",
+      "938_weighted_residuals",
+      "939_residuals_lm",
+      "945_model_matrix_lm",
+      "947_confint_lm",
+      "949_dummy_coef",
+      "950_dummy_coef_factor",
+      "951_update_default",
+      "954_expand_model_frame",
+      "955_influence_measures",
+      "956_effects",
+      "963_confint_default",
+      "964_predict_glm",
+      "966_residuals_glm",
+      "975_summary_glm",
+      "987_ssd",
+      "993_qr_influence",
+      "1199_covratio_digits",
+      "1208_everyday_csv_summary",
+      "1209_everyday_model_persistence",
+      "1210_everyday_categorical_analysis",
+      "1211_everyday_calendar_analysis",
+      "1212_everyday_missing_data_cleaning",
+      "1213_everyday_binomial_model",
+      "1214_everyday_matrix_analysis",
+      "1215_everyday_seasonal_forecast",
+      "1216_everyday_seeded_resampling",
+      "1217_everyday_compressed_table",
+      "1218_everyday_multifile_project",
+      "1220_review_statistics",
+      "1221_review_language"
+    ]
+  },
+  "fresh_session_workspace": {
+    "source_commit": "ecc0240068c1a8ba5a39d42e988b3a5e0956ae6a",
+    "targets": [
+      "pinned GNU R",
+      "native CLI",
+      "production CPU Wasm"
+    ],
+    "wasm_sha256": "bcabcb064094439222b2b19e31ed1898f97061df7215d7d97a391428b9f68433",
+    "native_executable_sha256": "3a50f4894d3447bf31300ebc719ffd68efb910b409b46655c8e9ba46bf3f98ee",
+    "workspace_sha256": {
+      "gnu": "017876573b6bce532654e0a0c7e05040233f0c5dc00037978ceb788f47163766",
+      "native": "dc72cd0fd29aac66cf4d527aa1883df36bfea497500df05ff0e813ef43f53439",
+      "wasm": "dc72cd0fd29aac66cf4d527aa1883df36bfea497500df05ff0e813ef43f53439"
+    },
+    "workspace_format": "gzip-compressed GNU XDR version 3",
+    "writer_reader_combinations_passed": 9
+  },
+  "browser_review_rerun": {
+    "source_commit": "ecc0240068c1a8ba5a39d42e988b3a5e0956ae6a",
+    "target": "Chromium on macOS arm64",
+    "wasm_sha256": "bcabcb064094439222b2b19e31ed1898f97061df7215d7d97a391428b9f68433",
+    "playwright_report_sha256": "76248061b2e6e4d6a966ffc03fcbfca01098dffb042650d472a2adda108f4eb5",
+    "stats": {
+      "startTime": "2026-12-02T20:35:20.797Z",
+      "duration": 19941.631,
+      "expected": 4,
+      "skipped": 0,
+      "unexpected": 0,
+      "flaky": 0
+    },
+    "coverage": [
+      "statistical review fixture",
+      "language review fixture",
+      "two fresh worker S4 continuations"
+    ]
+  }
+}

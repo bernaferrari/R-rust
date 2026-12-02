@@ -687,6 +687,16 @@ state while a device is selected; it does not verify PDF drawing output.
 The receipt joins each selected inventory key to actual wrappers, implementation
 paths, options, edge cases, profiles, source commits and raw-report hashes.
 
+The [review repair receipt](ci-checkpoints/rove-review-8fb07b11.json) records
+**62 of 62** passing Chromium showcase checks at
+`8fb07b11` with the optimized CPU Wasm package and bundled packages.
+All 27 original probes match the pinned GNU R stdout on the
+native CLI and optimized Wasm at `ecc02400`. The receipt includes artifact
+hashes and the incomplete portable package contract diagnostic, which found
+failures in multi-file projects and string encoding. The pinned R6 workflow
+also fails in Wasm package discovery. The whole-driver suite and the 20-workflow
+scorecard still need complete runs.
+
 Run strict three-way parity with the pinned oracle, workspace tests, Miri and
 platform checks for executable evidence. See `docs/safe-api-audit.md` for the
 owned public API and bounded unsafe implementation, and
