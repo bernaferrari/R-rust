@@ -1933,7 +1933,18 @@ pub(super) fn sys_context_builtin(
     } else {
         i64::from(id == SYS_PARENT)
     };
-    let contexts = &heap.eval.contexts;
+    // GNU's frame lattice exactly — only closure activations count as
+    // frames, the CTXT_CCODE contexts eval and friends push riding the
+    // stack for attribution and traceback without entering the numbering
+    // exactly as R_sysparent's callflag discipline arranges.
+    let closure_contexts: Vec<_> = heap
+        .eval
+        .contexts
+        .iter()
+        .copied()
+        .filter(|ctx| ctx.closure != ValueId::NIL)
+        .collect();
+    let contexts = &closure_contexts;
     let depth = contexts
         .iter()
         .rposition(|ctx| ctx.frame == caller_env)
@@ -2009,6 +2020,12 @@ pub(super) fn parent_frame_builtin(
     // evaluating parent.frame(), then follow each activation's recorded caller.
     let mut env = caller_env;
     for frame in heap.eval.contexts.iter().rev() {
+        // GNU's CTXT_FUNCTION discipline exactly — non-closure contexts
+        // (eval's CCODE frame) carry no frame identity and never answer
+        // the walk exactly as the oracle's callflag scan arranges.
+        if frame.closure == ValueId::NIL {
+            continue;
+        }
         if frame.frame == env {
             env = frame.callenv;
             n -= 1;

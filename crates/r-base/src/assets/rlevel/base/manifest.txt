@@ -110,6 +110,7 @@ datetime.part11.R
 stop.part02.R
 kronecker.R
 match.fun.R
+sample.R
 funprog.R
 dataframe.R
 zzz.part06.R

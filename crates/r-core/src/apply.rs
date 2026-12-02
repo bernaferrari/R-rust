@@ -973,7 +973,23 @@ pub fn eval_form(
     frame.protect(call_expr);
     let saved_call = heap.eval.primitive_call;
     heap.eval.primitive_call = call_expr;
+    // GNU's do_eval arrangement exactly — the eval invocation rides the
+    // context stack while its arguments force and its payload evaluates,
+    // so an error inside `eval(nomatch)` attributes to the eval call
+    // itself exactly as the oracle's traceback arranges. Primitive
+    // invocations otherwise carry no frame, matching GNU's lazy-bit
+    // lattice where only context-creating primitives enter the stack.
+    let nargs = crate::prim::raw_args(heap, args).len();
+    heap.eval.contexts.push(crate::heap::ContextFrame {
+        frame: caller_env,
+        call: call_expr,
+        closure: ValueId::NIL,
+        nargs,
+        callenv: caller_env,
+        supplied: ValueId::NIL,
+    });
     let result = eval_extent(heap, interner, args, caller_env, &frame);
+    heap.eval.contexts.pop();
     heap.eval.primitive_call = saved_call;
     result
 }
