@@ -72,7 +72,21 @@ fn regex_scalar_operand(
             caller_env,
         )?;
     }
-    Ok(interner.string_text(vals[0]).to_string())
+    Ok(interner.utf8_text(vals[0]).into_owned())
+}
+
+fn regex_subject_ids(heap: &Heap, value: ValueId) -> &[r_core::intern::InternedStr] {
+    match heap.object(value) {
+        Some(RObject::String(ids)) => ids,
+        _ => &[],
+    }
+}
+
+fn regex_subjects(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> Vec<String> {
+    regex_subject_ids(heap, value)
+        .iter()
+        .map(|id| interner.utf8_text(*id).into_owned())
+        .collect()
 }
 
 /// grep/grepl internal — positional exactly as GNU:
@@ -85,6 +99,10 @@ pub fn grep_primitive(
     logical: bool,
 ) -> EvalResult {
     let operands = eval_args(heap, interner, args, caller_env, 8)?;
+    let roots = heap.eval.eval_roots.frame();
+    for operand in &operands {
+        roots.protect(*operand);
+    }
     let pattern_raw = regex_scalar_operand(heap, interner, operands[0], "pattern", caller_env)?;
     let x_arg = operands[1];
     let ignore_case = gnu_boolean_scalar(heap, interner, operands[2]).map_err(RSignal::from)?;
@@ -93,7 +111,7 @@ pub fn grep_primitive(
     let fixed = gnu_boolean_scalar(heap, interner, operands[5]).map_err(RSignal::from)?;
     let _use_bytes = gnu_boolean_scalar(heap, interner, operands[6]).map_err(RSignal::from)?;
     let invert = gnu_boolean_scalar(heap, interner, operands[7]).map_err(RSignal::from)?;
-    let texts = string_vec(heap, interner, x_arg);
+    let texts = regex_subjects(heap, interner, x_arg);
 
     // GNU's NA-pattern lattice: grep/grepl answer one missing value per
     // input element regardless of mode; value=TRUE is a character missing
@@ -171,10 +189,8 @@ pub fn grep_primitive(
         .filter_map(|(i, matched)| if *matched { Some(i) } else { None })
         .collect();
     if value_mode {
-        let out: Vec<r_core::intern::InternedStr> = selected
-            .iter()
-            .map(|i| interner.intern_string(&texts[*i]))
-            .collect();
+        let ids = regex_subject_ids(heap, x_arg);
+        let out = selected.iter().map(|index| ids[*index]).collect();
         let mut result = heap.alloc(RObject::String(out));
         // value=TRUE preserves the selected input names exactly as GNU.
         if let Some(names_id) = get_attrib(heap, interner, x_arg, "names") {
@@ -294,7 +310,7 @@ fn match_positions(
     if pattern == "\0NA" {
         return Err(EvalError::TypeError("invalid 'pattern' argument").into());
     }
-    let texts = string_vec(heap, interner, operands[1]);
+    let texts = regex_subjects(heap, interner, operands[1]);
     let ignore = gnu_boolean_scalar(heap, interner, operands[2])?;
     let perl = gnu_boolean_scalar(heap, interner, operands[3])?;
     let fixed = gnu_boolean_scalar(heap, interner, operands[4])?;
@@ -464,7 +480,7 @@ pub fn regexec_primitive(
     } else {
         pattern_raw
     };
-    let texts: Vec<String> = string_vec(heap, interner, operands[1])
+    let texts: Vec<String> = regex_subjects(heap, interner, operands[1])
         .iter()
         .map(|text| {
             if ignore_case && *text != "\0NA" {
@@ -694,13 +710,8 @@ pub fn gsub_primitive(
     if !fixed {
         regex_workspace_guard(&pattern)?;
     }
-    let texts: Vec<String> = match heap.object(operands[2]) {
-        Some(RObject::String(vals)) => vals
-            .iter()
-            .map(|v| interner.string_text(*v).to_string())
-            .collect(),
-        _ => Vec::new(),
-    };
+    let originals = regex_subject_ids(heap, operands[2]).to_vec();
+    let texts = regex_subjects(heap, interner, operands[2]);
     if pattern_raw == "\0NA" {
         let sentinel = interner.intern_string("\0NA");
         return Ok(heap.alloc(RObject::String(vec![sentinel; texts.len()])));
@@ -708,7 +719,7 @@ pub fn gsub_primitive(
     if perl && !fixed {
         let re = compile_perl(&pattern, ignore_case)?;
         let mut out = Vec::with_capacity(texts.len());
-        for text in &texts {
+        for (text, original) in texts.iter().zip(&originals) {
             if text == "\0NA" {
                 out.push(interner.intern_string(text));
                 continue;
@@ -774,7 +785,13 @@ pub fn gsub_primitive(
                 }
             }
             result.push_str(&text[copied..]);
-            out.push(interner.intern_string(if missing { "\0NA" } else { &result }));
+            out.push(if missing {
+                interner.intern_string("\0NA")
+            } else if last_end.is_none() {
+                *original
+            } else {
+                interner.intern_string(&result)
+            });
         }
         let value = heap.alloc(RObject::String(out));
         return if let Some(names) = get_attrib(heap, interner, operands[2], "names") {
@@ -786,7 +803,8 @@ pub fn gsub_primitive(
     let replacement_is_na = replacement == "\0NA";
     let out: Vec<r_core::intern::InternedStr> = texts
         .iter()
-        .map(|text| {
+        .zip(originals)
+        .map(|(text, original)| {
             if text == "\0NA" {
                 return interner.intern_string("\0NA");
             }
@@ -886,7 +904,9 @@ pub fn gsub_primitive(
             }
             result.push_str(&text[cursor.min(text.len())..]);
             let _ = replaced;
-            if replacement_is_na && matched_any {
+            if !matched_any {
+                original
+            } else if replacement_is_na {
                 interner.intern_string("\0NA")
             } else {
                 interner.intern_string(&result)

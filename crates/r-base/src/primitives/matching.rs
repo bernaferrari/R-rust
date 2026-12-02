@@ -376,11 +376,11 @@ pub fn pmatch_primitive(
         .unwrap_or(false);
     let xs: Vec<String> = x_vals
         .iter()
-        .map(|s| interner.string_text(*s).to_string())
+        .map(|s| interner.utf8_text(*s).into_owned())
         .collect();
     let table: Vec<String> = table_vals
         .iter()
-        .map(|s| interner.string_text(*s).to_string())
+        .map(|s| interner.utf8_text(*s).into_owned())
         .collect();
     let mut used = vec![false; table.len()];
     let mut result = vec![nomatch; xs.len()];
