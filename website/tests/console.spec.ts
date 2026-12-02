@@ -128,13 +128,14 @@ test("virtual history caps at 500 and submitting returns to the bottom", async (
   })
   await page.goto("/console/")
   const command = page.getByRole("textbox", { name: "R command", exact: true })
+  await command.focus()
+  // The fake worker replies in a microtask between keyboard events. Keep
+  // typing in the focused field as a user would throughout the 501 commands.
   for (let i = 1; i <= 501; i++) {
-    await command.fill(String(i))
-    await command.press("Enter")
-    await expect(
-      page.getByRole("button", { name: "Run command", exact: true })
-    ).toBeVisible()
+    await page.keyboard.insertText(String(i))
+    await page.keyboard.press("Enter")
   }
+  await expect(page.getByRole("log")).toContainText("result 501")
   await expect(page.getByLabel("History count")).toHaveText(
     "500 / 500 commands"
   )
