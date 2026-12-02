@@ -500,6 +500,11 @@ as.matrix.default <- function(x, ...) {
 	      if(!is.null(names(x))) list(names(x), NULL) else NULL)
 }
 
+## GNU's anyNA.data.frame exactly — each column scanned through the
+## primitive lattice exactly as the vapply arrangement composes.
+anyNA.data.frame <- function(x, recursive = FALSE)
+    any(vapply(x, anyNA, NA, USE.NAMES = FALSE))
+
 data.matrix <- function(frame, rownames.force = NA)
 {
     if(!is.data.frame(frame)) return(as.matrix(frame))

@@ -503,15 +503,69 @@ pub fn is_factor(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> bool
 /// Scan any vector for missingness exactly as anyNA — NA integers,
 /// NA-real and NaN doubles, logical NA, the string sentinel.
 pub fn any_na_in_value(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> bool {
+    any_na_scan(heap, interner, value, true)
+}
+
+/// GNU's anyNA scanning lattice exactly: atomic vectors scan
+/// elementwise regardless of recursion; list and pairlist elements
+/// count non-recursively only when the element is itself a scalar
+/// missing value, recursive descent scanning them fully exactly as
+/// do_anyNA arranges.
+pub fn any_na_scan(heap: &Heap, interner: &SymbolInterner, value: ValueId, recursive: bool) -> bool {
     match heap.object(value) {
         Some(RObject::Integer(v)) => v.contains(&r_core::object::NA_INTEGER),
         Some(RObject::Logical(v)) => v.contains(&r_core::object::NA_INTEGER),
         Some(RObject::Real(v)) => v.iter().any(|x| x.is_nan()),
         Some(RObject::String(v)) => v.iter().any(|s| interner.string_text(*s).starts_with('\0')),
         Some(RObject::Complex(v)) => v.iter().any(|c| c.r.is_nan() || c.i.is_nan()),
-        Some(RObject::List(items)) => items
-            .iter()
-            .any(|item| any_na_in_value(heap, interner, *item)),
+        Some(RObject::List(items)) => items.iter().any(|item| {
+            if recursive {
+                any_na_scan(heap, interner, *item, true)
+            } else {
+                scalar_element_na(heap, interner, *item)
+            }
+        }),
+        Some(RObject::Pairlist { .. }) => {
+            // pairlists walk their car chain exactly as GNU's list
+            // lattice arranges — scalar missing elements counting
+            // directly, recursion descending into vector elements.
+            let mut cursor = value;
+            let mut found = false;
+            while let Some(RObject::Pairlist { car, cdr, .. }) = heap.object(cursor) {
+                let item_na = if recursive {
+                    any_na_scan(heap, interner, *car, true)
+                } else {
+                    scalar_element_na(heap, interner, *car)
+                };
+                if item_na {
+                    found = true;
+                    break;
+                }
+                if *cdr == ValueId::NIL {
+                    break;
+                }
+                cursor = *cdr;
+            }
+            found
+        }
+        _ => false,
+    }
+}
+
+/// A list element counts non-recursively only when it is itself a
+/// scalar missing value exactly as GNU's elementwise arrangement
+/// answers — a vector carrying NA inside does not count until
+/// recursion descends into it.
+fn scalar_element_na(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> bool {
+    match heap.object(value) {
+        Some(RObject::Integer(v)) | Some(RObject::Logical(v)) => {
+            v.len() == 1 && v[0] == r_core::object::NA_INTEGER
+        }
+        Some(RObject::Real(v)) => v.len() == 1 && v[0].is_nan(),
+        Some(RObject::String(v)) => {
+            v.len() == 1 && interner.string_text(v[0]).starts_with('\0')
+        }
+        Some(RObject::Complex(v)) => v.len() == 1 && (v[0].r.is_nan() || v[0].i.is_nan()),
         _ => false,
     }
 }

@@ -4194,6 +4194,137 @@ pub(super) fn round_builtin(
     Ok(result)
 }
 
+/// GNU's recursive anyNA descent exactly: nested classed elements
+/// dispatch their anyNA method during the descent exactly as do_anyNA
+/// arranges, the method's answer scanning elementwise for missingness
+/// — an NA answer itself counting as missing — while unclassed
+/// elements scan or descend structurally with TRUE short-circuiting.
+fn anyna_recursive_scan(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    x: ValueId,
+    caller_env: ValueId,
+) -> Result<bool, RSignal> {
+    match heap.object(x) {
+        Some(RObject::List(_)) | Some(RObject::Pairlist { .. }) => {
+            let items: Vec<ValueId> = match heap.object(x) {
+                Some(RObject::List(items)) => items.clone(),
+                _ => {
+                    let mut out = Vec::new();
+                    let mut cursor = x;
+                    while let Some(RObject::Pairlist { car, cdr, .. }) = heap.object(cursor) {
+                        out.push(*car);
+                        if *cdr == ValueId::NIL {
+                            break;
+                        }
+                        cursor = *cdr;
+                    }
+                    out
+                }
+            };
+            for item in items {
+                let classes = class_vector(heap, interner, item);
+                let mut handled = false;
+                if !classes.is_empty() {
+                    for class in &classes {
+                        if let Some(method) = lookup_anyna_method(heap, interner, class, caller_env)
+                        {
+                            let node = heap.alloc(RObject::Pairlist {
+                                car: item,
+                                cdr: ValueId::NIL,
+                                tag: ValueId::NIL,
+                            });
+                            if let Some(RObject::Closure { formals, body, env }) =
+                                heap.object(method).cloned()
+                            {
+                                let applied = r_core::eval::apply_closure_public(
+                                    heap, interner, formals, body, env, node, caller_env,
+                                )?;
+                                let value = force_if_promise(heap, interner, applied)?;
+                                // the method's answer scans elementwise —
+                                // NA in the answer itself counting as
+                                // missing exactly as GNU arranges
+                                if crate::primitives::types::any_na_scan(
+                                    heap, interner, value, true,
+                                ) {
+                                    return Ok(true);
+                                }
+                                handled = true;
+                                break;
+                            }
+                        }
+                    }
+                }
+                if handled {
+                    continue;
+                }
+                if !classes.is_empty() {
+                    // classed element without a method scans its
+                    // underlying structure exactly as the fallback
+                    // arranges
+                    if crate::primitives::types::any_na_scan(heap, interner, item, true) {
+                        return Ok(true);
+                    }
+                    continue;
+                }
+                match heap.object(item) {
+                    Some(RObject::List(_)) | Some(RObject::Pairlist { .. }) => {
+                        if anyna_recursive_scan(heap, interner, item, caller_env)? {
+                            return Ok(true);
+                        }
+                    }
+                    _ => {
+                        if crate::primitives::types::any_na_scan(heap, interner, item, true) {
+                            return Ok(true);
+                        }
+                    }
+                }
+            }
+            Ok(false)
+        }
+        _ => Ok(crate::primitives::types::any_na_scan(heap, interner, x, true)),
+    }
+}
+
+/// The anyNA method lookup exactly as the internal generic arranges —
+/// walking the enclosing chain for the class-named closure.
+fn lookup_anyna_method(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    class: &str,
+    caller_env: ValueId,
+) -> Option<ValueId> {
+    let method_sym = interner.intern_symbol(&format!("anyNA.{class}"));
+    let mut scope = caller_env;
+    loop {
+        let hit = match heap.object(scope) {
+            Some(RObject::Environment {
+                frame: r_core::object::EnvFrame::List(entries),
+                ..
+            }) => entries
+                .iter()
+                .find(|(sym, _)| *sym == method_sym)
+                .map(|(_, b)| b.value),
+            _ => None,
+        };
+        if let Some(mv) = hit {
+            return Some(mv);
+        }
+        let parent = match heap.object(scope) {
+            Some(RObject::Environment { enclos, .. }) => *enclos,
+            _ => break,
+        };
+        if parent == scope || parent == ValueId::NIL {
+            break;
+        }
+        scope = parent;
+    }
+    // the base namespace carries the data.frame method exactly as
+    // GNU's registration arranges — the global chain lookup reaching
+    // it through the session lattice already.
+    None
+}
+
 pub(super) fn anyna_builtin(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
@@ -4384,7 +4515,23 @@ pub(super) fn anyna_builtin(
             );
         }
     }
-    let found = any_na_in_value(heap, interner, x);
+    // GNU's recursive formal exactly: defaulting FALSE, coerced
+    // logically, the first element deciding — list and pairlist
+    // elements counting non-recursively only when the element itself
+    // is scalar missing, recursion descending fully exactly as
+    // do_anyNA arranges.
+    let recursive = if let Some(ri) = slots[1] {
+        let rv = eval(heap, interner, parts[ri].1, caller_env)?;
+        let rv = force_if_promise(heap, interner, rv)?;
+        crate::primitives::coercion::first_as_logical(heap, rv).map(|v| v != 0).unwrap_or(false)
+    } else {
+        false
+    };
+    let found = if recursive {
+        anyna_recursive_scan(heap, interner, x, caller_env)?
+    } else {
+        crate::primitives::types::any_na_scan(heap, interner, x, false)
+    };
     Ok(heap.alloc(RObject::Logical(vec![found as i32])))
 }
 
