@@ -66,11 +66,19 @@ impl Session {
         heap.eval.primitive_lookup = Some(crate::primitives::primitive_id_for_name);
         let mut interner = SymbolInterner::new();
         let global_env = bootstrap_env(&mut heap, &mut interner);
-        Session {
+        let mut session = Self {
             heap,
             interner,
             global_env,
-        }
+        };
+        // Bootstrap evaluates the bundled R sources outside the normal
+        // statement boundary. Reclaim their temporary allocations before
+        // the first user request inherits the configured arena limits.
+        session.heap.arena.gc_requested = true;
+        session
+            .boundary_maintenance(ValueId::NIL, &[])
+            .expect("bootstrap runs without resource limits");
+        session
     }
 
     /// Evaluate R source with GNU's exact script contract: expressions

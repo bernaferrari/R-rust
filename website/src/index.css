@@ -1648,7 +1648,7 @@ footer > div a {
 }
 @media (max-width: 720px) {
   .hero h1 {
-    font-size: clamp(49px, 15vw, 64px);
+    font-size: clamp(40px, 13vw, 64px);
   }
   .hero-actions {
     gap: 15px;
