@@ -613,6 +613,196 @@ pub(super) fn rfilter_native_adapter(
     Ok(values[2])
 }
 
+
+/// The registered dpq lattice exactly as GNU's CALLDEF_MATH-generated
+/// wrappers arrange: numeric arguments coerced elementwise, the answer
+/// length riding the first argument exactly, every other parameter
+/// recycling mod its own length silently, and the tail/log flags reading
+/// their first element as scalar logicals.
+pub(super) enum DpqEntry {
+    D1(fn(f64, f64, i32) -> f64),
+    D2(fn(f64, f64, f64, i32) -> f64),
+    D3(fn(f64, f64, f64, f64, i32) -> f64),
+    Pq1(fn(f64, f64, i32, i32) -> f64),
+    Pq2(fn(f64, f64, f64, i32, i32) -> f64),
+    Pq3(fn(f64, f64, f64, f64, i32, i32) -> f64),
+}
+
+pub(super) fn dpq_entry_for(symbol: &str) -> Option<DpqEntry> {
+    use r_math::dist::{
+        beta, binomial, cauchy, chisq, exponential, f_dist, gamma, geometric, hypergeometric,
+        lnorm, logistic, nbeta, nbinom, nchisq, nf_dist, normal, nt_dist, poisson, t_dist, tukey, uniform, weibull,
+    };
+    use DpqEntry::*;
+    Some(match symbol {
+        "dnorm" => D2(normal::dnorm),
+        "dlnorm" => D2(lnorm::dlnorm),
+        "dlogis" => D2(logistic::dlogis),
+        "dcauchy" => D2(cauchy::dcauchy),
+        "dunif" => D2(uniform::dunif),
+        "dweibull" => D2(weibull::dweibull),
+        "dgamma" => D2(gamma::dgamma),
+        "dbeta" => D2(beta::dbeta),
+        "df" => D2(f_dist::df),
+        "dbinom" => D2(binomial::dbinom),
+        "dnbinom" => D2(nbinom::dnbinom),
+        "dnbinom_mu" => D2(nbinom::dnbinom_mu),
+        "dnchisq" => D2(nchisq::dnchisq),
+        "dnt" => D2(nt_dist::dnt),
+        "dexp" => D1(exponential::dexp),
+        "dchisq" => D1(chisq::dchisq),
+        "dt" => D1(t_dist::dt),
+        "dpois" => D1(poisson::dpois),
+        "dgeom" => D1(geometric::dgeom),
+        "dhyper" => D3(hypergeometric::dhyper),
+        "dnbeta" => D3(nbeta::dnbeta),
+        "dnf" => D3(nf_dist::dnf),
+        "pnorm" => Pq2(normal::pnorm),
+        "qnorm" => Pq2(normal::qnorm),
+        "plnorm" => Pq2(lnorm::plnorm),
+        "qlnorm" => Pq2(lnorm::qlnorm),
+        "plogis" => Pq2(logistic::plogis),
+        "qlogis" => Pq2(logistic::qlogis),
+        "pcauchy" => Pq2(cauchy::pcauchy),
+        "qcauchy" => Pq2(cauchy::qcauchy),
+        "punif" => Pq2(uniform::punif),
+        "qunif" => Pq2(uniform::qunif),
+        "pweibull" => Pq2(weibull::pweibull),
+        "qweibull" => Pq2(weibull::qweibull),
+        "pgamma" => Pq2(gamma::pgamma),
+        "qgamma" => Pq2(gamma::qgamma),
+        "pbeta" => Pq2(beta::pbeta),
+        "qbeta" => Pq2(beta::qbeta),
+        "pf" => Pq2(f_dist::pf),
+        "qf" => Pq2(f_dist::qf),
+        "pbinom" => Pq2(binomial::pbinom),
+        "qbinom" => Pq2(binomial::qbinom),
+        "pnbinom" => Pq2(nbinom::pnbinom),
+        "qnbinom" => Pq2(nbinom::qnbinom),
+        "pnbinom_mu" => Pq2(nbinom::pnbinom_mu),
+        "qnbinom_mu" => Pq2(nbinom::qnbinom_mu),
+        "pnchisq" => Pq2(nchisq::pnchisq),
+        "qnchisq" => Pq2(nchisq::qnchisq),
+        "pnt" => Pq2(nt_dist::pnt),
+        "qnt" => Pq2(nt_dist::qnt),
+        "pexp" => Pq1(exponential::pexp),
+        "qexp" => Pq1(exponential::qexp),
+        "pchisq" => Pq1(chisq::pchisq),
+        "qchisq" => Pq1(chisq::qchisq),
+        "pt" => Pq1(t_dist::pt),
+        "qt" => Pq1(t_dist::qt),
+        "ppois" => Pq1(poisson::ppois),
+        "qpois" => Pq1(poisson::qpois),
+        "pgeom" => Pq1(geometric::pgeom),
+        "qgeom" => Pq1(geometric::qgeom),
+        "phyper" => Pq3(hypergeometric::phyper),
+        "qhyper" => Pq3(hypergeometric::qhyper),
+        "pnbeta" => Pq3(nbeta::pnbeta),
+        "qnbeta" => Pq3(nbeta::qnbeta),
+        "pnf" => Pq3(nf_dist::pnf),
+        "qnf" => Pq3(nf_dist::qnf),
+        "ptukey" => Pq3(tukey::ptukey),
+        "qtukey" => Pq3(tukey::qtukey),
+        _ => return None,
+    })
+}
+
+fn coerce_real_column(heap: &Heap, value: ValueId) -> Result<Vec<f64>, ()> {
+    match heap.object(value) {
+        Some(RObject::Real(items)) => Ok(items.clone()),
+        Some(RObject::Integer(items)) => Ok(items
+            .iter()
+            .map(|item| {
+                if *item == i32::MIN {
+                    f64::NAN
+                } else {
+                    *item as f64
+                }
+            })
+            .collect()),
+        Some(RObject::Logical(items)) => Ok(items
+            .iter()
+            .map(|item| {
+                if *item == i32::MIN {
+                    f64::NAN
+                } else {
+                    *item as f64
+                }
+            })
+            .collect()),
+        _ => Err(()),
+    }
+}
+
+fn scalar_logical_flag(heap: &Heap, value: ValueId) -> i32 {
+    match heap.object(value) {
+        Some(RObject::Logical(items)) => items.first().copied().unwrap_or(0),
+        Some(RObject::Integer(items)) => items.first().copied().unwrap_or(0),
+        Some(RObject::Real(items)) => items
+            .first()
+            .map(|item| if *item == 0.0 { 0 } else { 1 })
+            .unwrap_or(0),
+        _ => 0,
+    }
+}
+
+/// Vectorized adapter for the registered dpq symbols exactly as GNU's
+/// generated math wrappers arrange.
+pub(super) fn dpq_native_adapter(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    values: &[ValueId],
+    entry: DpqEntry,
+) -> EvalResult {
+    let _ = interner;
+    let (nparams, density) = match entry {
+        DpqEntry::D1(_) => (1usize, true),
+        DpqEntry::D2(_) => (2, true),
+        DpqEntry::D3(_) => (3, true),
+        DpqEntry::Pq1(_) => (1, false),
+        DpqEntry::Pq2(_) => (2, false),
+        DpqEntry::Pq3(_) => (3, false),
+    };
+    let expected = 1 + nparams + if density { 1 } else { 2 };
+    if values.len() != expected {
+        return Err(EvalError::Condition(format!(
+            "dpq entry expects {expected} arguments"
+        ))
+        .into());
+    }
+    let mut cols: Vec<Vec<f64>> = Vec::with_capacity(1 + nparams);
+    for value in &values[..1 + nparams] {
+        match coerce_real_column(heap, *value) {
+            Ok(col) => cols.push(col),
+            Err(()) => {
+                return Err(EvalError::TypeError("non-numeric argument").into());
+            }
+        }
+    }
+    let flag_a = scalar_logical_flag(heap, values[1 + nparams]);
+    let flag_b = if density {
+        0
+    } else {
+        scalar_logical_flag(heap, values[2 + nparams])
+    };
+    let n = cols[0].len();
+    let mut out = Vec::with_capacity(n);
+    for i in 0..n {
+        let x = cols[0][i];
+        let pick = |col: usize| cols[col][i % cols[col].len().max(1)];
+        let value = match entry {
+            DpqEntry::D1(f) => f(x, pick(1), flag_a),
+            DpqEntry::D2(f) => f(x, pick(1), pick(2), flag_a),
+            DpqEntry::D3(f) => f(x, pick(1), pick(2), pick(3), flag_a),
+            DpqEntry::Pq1(f) => f(x, pick(1), flag_a, flag_b),
+            DpqEntry::Pq2(f) => f(x, pick(1), pick(2), flag_a, flag_b),
+            DpqEntry::Pq3(f) => f(x, pick(1), pick(2), pick(3), flag_a, flag_b),
+        };
+        out.push(value);
+    }
+    Ok(heap.alloc(RObject::Real(out)))
+}
+
 /// Typed adapter for stats' registered Cdqrls .Call symbol. The numerical
 /// core is the LINPACK dqrls lattice in r-stats; this layer owns only the
 /// GNU object/attribute contract and finite-input diagnostics.
