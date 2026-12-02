@@ -2089,6 +2089,14 @@ fn save_load_closure_roundtrips_environment_identity() {
 }
 
 #[test]
+fn file_path_with_an_empty_component_returns_character_zero() {
+    let mut session = PureSession::new();
+    let script = r#"stopifnot(identical(file.path(character(0), "x"), character()),
+                            identical(file.path("x", NULL), character()))"#;
+    assert_eq!(session.eval_output(script).unwrap(), "");
+}
+
+#[test]
 fn browser_files_roundtrip() {
     let mut session = PureSession::new();
     session.import_file("/data/x.bin", &[1, 2, 3]);

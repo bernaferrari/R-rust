@@ -747,12 +747,15 @@ pub fn file_path_primitive(
         }
         cursor = cdr;
     }
+    if columns.iter().any(Vec::is_empty) {
+        return Ok(heap.alloc(RObject::String(Vec::new())));
+    }
     let width = columns.iter().map(Vec::len).max().unwrap_or(0);
     let mut paths: Vec<r_core::intern::InternedStr> = Vec::with_capacity(width);
     for i in 0..width {
         let pieces: Vec<String> = columns
             .iter()
-            .map(|col| col[i % col.len().max(1)].clone())
+            .map(|col| col[i % col.len()].clone())
             .collect();
         paths.push(interner.intern_string(&pieces.join("/")));
     }
