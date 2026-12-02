@@ -105,7 +105,8 @@ pub fn paste_primitive(
         Some(RObject::List(items)) => items.clone(),
         _ => return Err(EvalError::Condition("invalid first argument".to_string()).into()),
     };
-    let mut sep = String::new();
+    use r_core::intern::{EncMark, InternedStr};
+    let mut sep = None;
     let collapse_index;
     let recycle_index;
     if use_sep {
@@ -121,7 +122,13 @@ pub fn paste_primitive(
                 if text == "\0NA" {
                     return Err(EvalError::Condition("invalid separator".to_string()).into());
                 }
-                text.to_string()
+                if interner.enc_mark(vals[0]) == EncMark::Bytes {
+                    return Err(EvalError::TypeError(
+                        "translating strings with \"bytes\" encoding is not allowed",
+                    )
+                    .into());
+                }
+                Some(vals[0])
             }
             _ => unreachable!(),
         };
@@ -132,7 +139,7 @@ pub fn paste_primitive(
         recycle_index = 2;
     }
     let collapse_value = operands[collapse_index];
-    let collapse: Option<String> = if collapse_value == ValueId::NIL
+    let collapse: Option<InternedStr> = if collapse_value == ValueId::NIL
         || matches!(heap.object(collapse_value), Some(RObject::Nil))
     {
         None
@@ -150,22 +157,24 @@ pub fn paste_primitive(
                         EvalError::Condition("invalid 'collapse' argument".to_string()).into(),
                     );
                 }
-                Some(text.to_string())
+                Some(vals[0])
             }
             _ => unreachable!(),
         }
     };
     let recycle0 =
         gnu_boolean_scalar(heap, interner, operands[recycle_index]).map_err(RSignal::from)?;
-    let empty_result =
-        |heap: &mut Heap, interner: &mut SymbolInterner, collapse: &Option<String>| -> EvalResult {
-            if collapse.is_some() {
-                let empty = interner.intern_string("");
-                Ok(heap.alloc(RObject::String(vec![empty])))
-            } else {
-                Ok(heap.alloc(RObject::String(Vec::new())))
-            }
-        };
+    let empty_result = |heap: &mut Heap,
+                        interner: &mut SymbolInterner,
+                        collapse: &Option<InternedStr>|
+     -> EvalResult {
+        if collapse.is_some() {
+            let empty = interner.intern_string("");
+            Ok(heap.alloc(RObject::String(vec![empty])))
+        } else {
+            Ok(heap.alloc(RObject::String(Vec::new())))
+        }
+    };
     if items.is_empty() {
         return empty_result(heap, interner, &collapse);
     }
@@ -216,27 +225,81 @@ pub fn paste_primitive(
     // no characters, but the separator positions between columns remain —
     // paste(1:3, character(0)) therefore ends each element with sep.
     let mut out = Vec::with_capacity(maxlen);
+    let mut row = Vec::with_capacity(columns.len());
     for i in 0..maxlen {
-        let mut text = String::new();
-        for (j, column) in columns.iter().enumerate() {
-            if !column.is_empty() {
-                text.push_str(interner.string_text(column[i % column.len()]));
-            }
-            if use_sep && j + 1 != columns.len() {
-                text.push_str(&sep);
-            }
-        }
-        out.push(interner.intern_string(&text));
+        row.clear();
+        row.extend(
+            columns
+                .iter()
+                .map(|column| column.get(i % column.len().max(1)).copied()),
+        );
+        out.push(join_paste_row(heap, interner, &row, sep, false)?);
     }
-    if let Some(collapse_sep) = collapse {
-        let joined = out
-            .iter()
-            .map(|s| interner.string_text(*s).to_string())
-            .collect::<Vec<_>>()
-            .join(&collapse_sep);
-        out = vec![interner.intern_string(&joined)];
+    if let Some(separator) = collapse {
+        let row: Vec<_> = out.iter().copied().map(Some).collect();
+        out = vec![join_paste_row(heap, interner, &row, Some(separator), true)?];
     }
     Ok(heap.alloc(RObject::String(out)))
+}
+
+fn join_paste_row(
+    heap: &Heap,
+    interner: &mut SymbolInterner,
+    row: &[Option<r_core::intern::InternedStr>],
+    separator: Option<r_core::intern::InternedStr>,
+    collapse: bool,
+) -> Result<r_core::intern::InternedStr, EvalError> {
+    use r_core::intern::EncMark;
+    let marks = row
+        .iter()
+        .flatten()
+        .copied()
+        .chain(separator.filter(|_| row.len() > 1 || collapse));
+    let mut bytes_mode = false;
+    let mut utf8 = false;
+    let mut known = false;
+    let mut all_known = true;
+    for id in marks {
+        let mark = interner.enc_mark(id);
+        bytes_mode |= mark == EncMark::Bytes;
+        utf8 |= mark == EncMark::Utf8;
+        known |= mark != EncMark::Unknown;
+        all_known &= mark != EncMark::Unknown || interner.string_bytes(id).is_ascii();
+    }
+    let mark = if bytes_mode {
+        EncMark::Bytes
+    } else if utf8 || known && all_known {
+        EncMark::Utf8
+    } else {
+        EncMark::Unknown
+    };
+    let mut bytes = Vec::new();
+    for (index, id) in row.iter().enumerate() {
+        for piece in separator.filter(|_| index != 0).into_iter().chain(*id) {
+            let text;
+            let part = if bytes_mode {
+                interner.string_bytes(piece)
+            } else {
+                text = interner.utf8_text(piece);
+                text.as_bytes()
+            };
+            let length = bytes
+                .len()
+                .checked_add(part.len())
+                .ok_or(EvalError::TypeError("result would exceed 2^31-1 bytes"))?;
+            if length > i32::MAX as usize {
+                return Err(EvalError::TypeError("result would exceed 2^31-1 bytes"));
+            }
+            if length > bytes.capacity() {
+                heap.check_allocation(length, 1)?;
+                bytes
+                    .try_reserve(part.len())
+                    .map_err(|_| EvalError::TypeError("memory limit exceeded"))?;
+            }
+            bytes.extend_from_slice(part);
+        }
+    }
+    Ok(interner.intern_bytes_marked(&bytes, mark))
 }
 
 /// `nchar(x)` — character counts per element, integer output exactly GNU.

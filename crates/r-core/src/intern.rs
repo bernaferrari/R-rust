@@ -171,6 +171,20 @@ impl SymbolInterner {
         self.intern_bytes_marked(text.as_bytes(), mark)
     }
 
+    /// Text in the runtime's UTF-8 locale. Latin-1 maps every byte to its
+    /// Unicode code point. Callers decide whether a bytes-tagged input is legal.
+    pub fn utf8_text(&self, id: InternedStr) -> std::borrow::Cow<'_, str> {
+        if self.enc_mark(id) == EncMark::Latin1 {
+            self.string_bytes(id)
+                .iter()
+                .map(|byte| char::from(*byte))
+                .collect::<String>()
+                .into()
+        } else {
+            self.string_text(id).into()
+        }
+    }
+
     pub fn string_text(&self, id: InternedStr) -> &str {
         match &self.strings[id.0 as usize] {
             StoredStr::Valid(text) => text,

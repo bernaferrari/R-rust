@@ -611,6 +611,11 @@ pub fn file_copy_primitive(
         }
     }
     let overwrite = overwrite.unwrap_or(recursive);
+    if heap.io.browser_files_enabled {
+        let ok =
+            r_core::vfile::browser_copy(heap, &from, &to, recursive, overwrite).unwrap_or(false);
+        return Ok(heap.alloc(RObject::Logical(vec![i32::from(ok)])));
+    }
     let host_from = r_core::path_policy::resolve_host_path(heap.io.path_policy.as_ref(), &from);
     let host_to = r_core::path_policy::resolve_host_path(heap.io.path_policy.as_ref(), &to);
     if let (Some(host_from), Some(host_to)) = (
@@ -726,38 +731,92 @@ pub fn file_rename_primitive(
     Ok(heap.alloc(RObject::Logical(vec![if ok { 1 } else { 0 }])))
 }
 
-/// `file.path(...)` — components joined with the platform separator exactly
-/// as GNU's forward slash on unix.
+/// The internal file.path kernel receives a list of components and a separator.
 pub fn file_path_primitive(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    // GNU: file.path is elementwise over vector inputs with recycling —
-    // each component vector contributes its i-th element to the i-th path.
-    let mut columns: Vec<Vec<String>> = Vec::new();
-    let mut cursor = args;
-    while let Some((car, cdr)) = pairlist_car_cdr(heap, cursor) {
-        let evaluated = eval(heap, interner, car, caller_env)?;
-        let value = force_if_promise(heap, interner, evaluated)?;
-        columns.push(string_vec(heap, interner, value));
-        if cdr == ValueId::NIL {
-            break;
-        }
-        cursor = cdr;
+    use r_core::intern::EncMark;
+    let operands = eval_args(heap, interner, args, caller_env, 2)?;
+    let roots = heap.eval.eval_roots.frame();
+    for operand in &operands {
+        roots.protect(*operand);
     }
-    if columns.iter().any(Vec::is_empty) {
+    let items = match heap.object(operands[0]) {
+        Some(RObject::List(items)) => items.clone(),
+        _ => return Err(EvalError::TypeError("invalid first argument").into()),
+    };
+    if items.is_empty() {
         return Ok(heap.alloc(RObject::String(Vec::new())));
     }
+    let separator = match heap.object(operands[1]) {
+        Some(RObject::String(values))
+            if !values.is_empty() && interner.string_text(values[0]) != "\0NA" =>
+        {
+            interner.string_bytes(values[0]).to_vec()
+        }
+        _ => return Err(EvalError::TypeError("invalid separator").into()),
+    };
+    let mut columns = Vec::with_capacity(items.len());
+    for item in items {
+        let column = if let Some(RObject::Symbol { name, .. }) = heap.object(item) {
+            let text = interner.symbol_name(*name).to_owned();
+            vec![interner.intern_string(&text)]
+        } else if !matches!(heap.object(item), Some(RObject::String(_)))
+            && let Some(coerced) =
+                coerce_s3_method(heap, interner, "as.character", item, caller_env)
+        {
+            match heap.object(coerced) {
+                Some(RObject::String(values)) => values.clone(),
+                _ => {
+                    return Err(EvalError::TypeError(
+                        "non-string argument to .Internal(file.path)",
+                    )
+                    .into());
+                }
+            }
+        } else {
+            strings_of_value(heap, interner, item)?
+        };
+        if column.is_empty() {
+            return Ok(heap.alloc(RObject::String(Vec::new())));
+        }
+        columns.push(column);
+    }
+    if columns
+        .iter()
+        .flatten()
+        .any(|id| interner.enc_mark(*id) == EncMark::Bytes)
+    {
+        return Err(EvalError::TypeError("strings with \"bytes\" encoding are not allowed").into());
+    }
     let width = columns.iter().map(Vec::len).max().unwrap_or(0);
-    let mut paths: Vec<r_core::intern::InternedStr> = Vec::with_capacity(width);
+    let mut paths = Vec::with_capacity(width);
     for i in 0..width {
-        let pieces: Vec<String> = columns
-            .iter()
-            .map(|col| col[i % col.len()].clone())
-            .collect();
-        paths.push(interner.intern_string(&pieces.join("/")));
+        let mut bytes = Vec::new();
+        for (column_index, column) in columns.iter().enumerate() {
+            let id = column[i % column.len()];
+            let text = if interner.string_text(id) == "\0NA" {
+                "NA".into()
+            } else {
+                interner.utf8_text(id)
+            };
+            if column_index != 0 {
+                bytes.extend_from_slice(&separator);
+            }
+            bytes.extend_from_slice(text.as_bytes());
+        }
+        #[cfg(windows)]
+        if matches!(separator.as_slice(), b"/" | b"\\")
+            && bytes.ends_with(&separator)
+            && bytes.len() > 1
+            && !(bytes.len() == 3 && bytes[1] == b':')
+        {
+            bytes.pop();
+        }
+        paths.push(interner.intern_bytes_marked(&bytes, EncMark::Utf8));
     }
     Ok(heap.alloc(RObject::String(paths)))
 }
@@ -1392,6 +1451,13 @@ pub fn open_file_connection(
     } else {
         mode
     };
+    let description = path.clone();
+    let path = if !anonymous && heap.io.browser_files_enabled {
+        r_core::vfile::browser_absolute(heap, &path)
+            .map_err(|_| EvalError::Condition("cannot open the connection".into()))?
+    } else {
+        path
+    };
     let lazy = flavor == "file" && mode.is_empty();
     let readable = mode.starts_with('r') || mode.contains('+');
     let mut read_buf = Vec::new();
@@ -1417,7 +1483,7 @@ pub fn open_file_connection(
         0
     };
     let state = ConnState {
-        description: path.clone(),
+        description,
         path: (!anonymous).then_some(path),
         open: !lazy,
         readable,
@@ -1660,10 +1726,9 @@ fn ensure_file_write_open(heap: &mut Heap, con: ValueId) -> Result<(), EvalError
         return Ok(());
     };
     if heap.io.browser_files_enabled {
-        if !append {
-            heap.io.browser_files.insert(path.clone(), Vec::new());
-        } else {
-            heap.io.browser_files.entry(path.clone()).or_default();
+        if !append || !r_core::vfile::file_exists(heap, &path) {
+            r_core::vfile::write_file(heap, &path, b"")
+                .map_err(|_| EvalError::Condition("cannot open the connection".to_owned()))?;
         }
     } else if !append {
         r_core::vfile::write_file(heap, &path, b"")
@@ -1702,16 +1767,8 @@ fn ensure_file_read_open(heap: &mut Heap, con: ValueId) -> Result<(), EvalError>
     })
     .flatten();
     let Some(path) = needed else { return Ok(()) };
-    let bytes = if heap.io.browser_files_enabled {
-        heap.io
-            .browser_files
-            .get(&path)
-            .cloned()
-            .ok_or_else(|| EvalError::Condition("cannot open the connection".to_string()))?
-    } else {
-        r_core::vfile::read_file(heap, &path)
-            .map_err(|_| EvalError::Condition("cannot open the connection".to_string()))?
-    };
+    let bytes = r_core::vfile::read_file(heap, &path)
+        .map_err(|_| EvalError::Condition("cannot open the connection".to_owned()))?;
     let plain = decompress_transparent(bytes);
     let opened = with_conn(heap, con, |state| {
         state.open = true;

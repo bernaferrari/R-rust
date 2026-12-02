@@ -1,3 +1,6 @@
+mod source;
+pub(super) use source::directory as source_package_directory;
+
 use super::*;
 
 /// asNamespace(ns) — the package's namespace environment exactly as GNU.
@@ -355,9 +358,37 @@ pub fn rport_loadnamespace_primitive(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    let operands = eval_args(heap, interner, args, caller_env, 1)?;
-    let pkg_name = string_operand(heap, interner, operands[0]).unwrap_or_default();
-    load_namespace_impl(heap, interner, &pkg_name)
+    let operands = eval_args_up_to(heap, interner, args, caller_env, 3)?;
+    let pkg_name = operands
+        .first()
+        .and_then(|id| string_operand(heap, interner, *id))
+        .ok_or(EvalError::TypeError("invalid package name"))?;
+    let roots = operands
+        .get(1)
+        .filter(|value| **value != ValueId::NIL)
+        .map(|value| string_vec(heap, interner, *value))
+        .unwrap_or_else(|| heap.packages.lib_paths.clone());
+    let requirement = source::version_requirement(
+        heap,
+        interner,
+        operands.get(2).copied().unwrap_or(ValueId::NIL),
+    )?;
+    source::load_checked(heap, interner, &pkg_name, &roots, requirement.as_ref())
+}
+
+/// Inspect provisioned package versions without evaluating package source.
+pub(super) fn source_package_version(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let operands = eval_args(heap, interner, args, caller_env, 2)?;
+    let name = string_operand(heap, interner, operands[0])
+        .ok_or(EvalError::TypeError("invalid package name"))?;
+    let roots = (operands[1] != ValueId::NIL).then(|| string_vec(heap, interner, operands[1]));
+    let version = source::installed_version(heap, interner, &name, roots.as_deref())?;
+    Ok(heap.alloc(RObject::String(vec![interner.intern_string(&version)])))
 }
 
 /// .Internal(rportAttachNamespace(ns, pos)) — attach a fresh exports copy
@@ -446,70 +477,13 @@ pub fn rport_isnamespaceloaded_primitive(
     ])))
 }
 
-/// library(pkg) / require(pkg) — attach the registered package namespace
-/// into the search path exactly as GNU: spliced directly after .GlobalEnv,
-/// its enclosure becoming whatever the user environment enclosed before —
-/// the very splice attach() performs, with the package namespace as the
-/// spliced environment. The package name arrives as a literal symbol or a
-/// character scalar exactly as GNU's unevaluated package argument does;
-/// require answers TRUE/FALSE rather than erroring when absent.
-/// Filesystem package loading — GNU's source-package shape exactly:
-/// the package's R/ sources evaluate into a fresh namespace enclosing
-/// base in collation order, and the namespace registers exactly as a
-/// baked one does. NAMESPACE export control and lazy-load databases
-/// are the documented gap: every binding lands exported.
-pub fn load_source_package(
+pub(super) fn load_source_package(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
-    pkg_name: &str,
-) -> Option<ValueId> {
-    let base = heap
-        .packages
-        .base_namespace_id
-        .or(heap.packages.base_env_id)?;
-    let mut package_dir = None;
-    for library in heap.packages.lib_paths.clone() {
-        let candidate = std::path::PathBuf::from(library).join(pkg_name);
-        if candidate.join("DESCRIPTION").is_file() {
-            package_dir = Some(candidate);
-            break;
-        }
-    }
-    let r_dir = package_dir?.join("R");
-    let mut sources: Vec<std::path::PathBuf> = std::fs::read_dir(&r_dir)
-        .ok()?
-        .filter_map(|entry| entry.ok())
-        .map(|entry| entry.path())
-        .filter(|path| path.extension().is_some_and(|ext| ext == "R"))
-        .collect();
-    if sources.is_empty() {
-        return None;
-    }
-    sources.sort();
-    let namespace = r_core::env::new_environment(heap, base);
-    for file in sources {
-        let source = std::fs::read_to_string(&file).ok()?;
-        let expressions = r_core::parser::parse_native_expressions(&source, heap, interner).ok()?;
-        for expression in expressions {
-            eval(heap, interner, expression, namespace).ok()?;
-        }
-    }
-    crate::packages::name_environment(heap, interner, namespace, pkg_name);
-    // loadNamespace seals a newly loaded package namespace after its source
-    // population finishes. The transitional synthetic lattice has no separate
-    // imports frame yet, but the namespace/binding lock matrix is GNU's.
-    let _ = r_core::env::lock_all_bindings(heap, namespace);
-    let _ = r_core::env::lock_environment(heap, namespace);
-    heap.register_loaded_namespace(pkg_name, namespace);
-    let runtime = heap
-        .packages
-        .namespace_runtime
-        .entry(pkg_name.to_string())
-        .or_default();
-    if runtime.namespace_env.is_none() {
-        runtime.namespace_env = Some(namespace);
-    }
-    Some(namespace)
+    package: &str,
+) -> EvalResult {
+    let roots = heap.packages.lib_paths.clone();
+    source::load_checked(heap, interner, package, &roots, None)
 }
 
 pub fn library_primitive(
@@ -536,17 +510,29 @@ pub fn library_primitive(
             }
         }
     };
-    let namespace = match load_namespace_impl(heap, interner, &pkg_name) {
+    let roots = heap.packages.lib_paths.clone();
+    let is_builtin = heap.packages.namespace_runtime.contains_key(&pkg_name)
+        && source::directory(heap, &pkg_name, &roots).is_none();
+    let namespace = (|| {
+        if !is_builtin
+            && pkg_name != "grid"
+            && !heap.packages.package_registry.contains_key(&pkg_name)
+            && source::directory(heap, &pkg_name, &roots).is_none()
+        {
+            return Err(
+                EvalError::Condition(format!("there is no package called '{pkg_name}'")).into(),
+            );
+        }
+        source::attach_dependencies(heap, interner, &pkg_name)?;
+        load_namespace_impl(heap, interner, &pkg_name)
+    })();
+    let namespace = match namespace {
         Ok(namespace) => namespace,
         Err(_) if require_form => {
             heap.eval.visible = false;
             return Ok(heap.alloc(RObject::Logical(vec![0])));
         }
-        Err(_) => {
-            return Err(
-                EvalError::Condition(format!("there is no package called '{pkg_name}'")).into(),
-            );
-        }
+        Err(error) => return Err(error),
     };
     let genv = heap.packages.global_env_id.unwrap_or(caller_env);
     let already = search_path_names(heap, interner, genv)
@@ -740,7 +726,23 @@ pub fn source_primitive(
         })?;
     // The directory move surrounds only the evaluation exactly as GNU — the
     // original working directory restoring afterward even through errors.
-    let previous_wd = if chdir {
+    let roots = heap.eval.eval_roots.frame();
+    roots.protect(target_env);
+    for expression in &expressions {
+        roots.protect(*expression);
+    }
+    let browser_wd = if chdir && heap.io.browser_files_enabled {
+        let absolute = r_core::vfile::browser_absolute(heap, &path)
+            .map_err(|_| EvalError::TypeError("cannot change working directory"))?;
+        let (parent, _) = absolute.rsplit_once('/').unwrap_or(("", ""));
+        Some(
+            r_core::vfile::browser_setwd(heap, if parent.is_empty() { "/" } else { parent })
+                .map_err(|_| EvalError::TypeError("cannot change working directory"))?,
+        )
+    } else {
+        None
+    };
+    let previous_wd = if chdir && !heap.io.browser_files_enabled {
         let prior = std::env::current_dir().ok();
         if let Some(parent) = std::path::Path::new(&path).parent()
             && !parent.as_os_str().is_empty()
@@ -766,6 +768,9 @@ pub fn source_primitive(
                 break;
             }
         }
+    }
+    if let Some(prior) = browser_wd {
+        let _ = r_core::vfile::browser_setwd(heap, &prior);
     }
     if let Some(prior) = previous_wd {
         let _ = std::env::set_current_dir(prior);
@@ -796,11 +801,10 @@ pub(super) fn lib_paths_builtin(
         return Ok(heap.alloc(RObject::String(out)));
     }
     let operands = eval_args(heap, interner, args, caller_env, 1)?;
-    for path in string_vec(heap, interner, operands[0]) {
-        if !heap.packages.lib_paths.contains(&path) {
-            heap.packages.lib_paths.insert(0, path);
-        }
-    }
+    let mut paths = string_vec(heap, interner, operands[0]);
+    let mut seen = std::collections::HashSet::new();
+    paths.retain(|path| !path.is_empty() && path != "\0NA" && seen.insert(path.clone()));
+    heap.packages.lib_paths = paths;
     heap.eval.visible = false;
     let out: Vec<r_core::intern::InternedStr> = heap
         .packages
@@ -845,15 +849,7 @@ pub(super) fn system_file_builtin(
         cursor = next;
     }
     let empty = interner.intern_string("");
-    let mut root_match: Option<String> = None;
-    for root in heap.packages.lib_paths.clone() {
-        let candidate = format!("{}/{}", root, package);
-        if std::path::Path::new(&format!("{}/DESCRIPTION", candidate)).exists() {
-            root_match = Some(candidate);
-            break;
-        }
-    }
-    let Some(pkg_root) = root_match else {
+    let Some(pkg_root) = source::directory(heap, &package, &heap.packages.lib_paths) else {
         return Ok(heap.alloc(RObject::String(vec![empty])));
     };
     let pieces: Vec<String> = positional
@@ -864,7 +860,7 @@ pub(super) fn system_file_builtin(
         return Ok(heap.alloc(RObject::String(vec![interner.intern_string(&pkg_root)])));
     }
     let joined = format!("{}/{}", pkg_root, pieces.join("/"));
-    if std::path::Path::new(&joined).exists() {
+    if r_core::vfile::file_exists(heap, &joined) {
         Ok(heap.alloc(RObject::String(vec![interner.intern_string(&joined)])))
     } else {
         Ok(heap.alloc(RObject::String(vec![empty])))

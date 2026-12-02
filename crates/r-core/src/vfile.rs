@@ -14,8 +14,8 @@ use std::io;
 /// the store holds them, NotFound when the store is enabled but misses,
 /// the gated host filesystem otherwise.
 pub fn read_file(heap: &Heap, path: &str) -> io::Result<Vec<u8>> {
-    if let Some(bytes) = heap.io.browser_files.get(path) {
-        return Ok(bytes.clone());
+    if let Some(bytes) = browser_bytes(heap, path) {
+        return Ok(bytes.to_vec());
     }
     if heap.io.browser_files_enabled {
         return Err(io::Error::new(
@@ -42,10 +42,17 @@ pub fn read_to_string(heap: &Heap, path: &str) -> io::Result<String> {
 /// whenever it holds the path or is enabled wholesale, the gated host
 /// filesystem otherwise.
 pub fn write_file(heap: &mut Heap, path: &str, bytes: &[u8]) -> io::Result<()> {
-    if heap.io.browser_files.contains_key(path) || heap.io.browser_files_enabled {
-        heap.io
-            .browser_files
-            .insert(path.to_string(), bytes.to_vec());
+    if heap.io.browser_files_enabled {
+        let key = browser_key(heap, path)?;
+        if !is_directory(heap, parent(&key)) {
+            return Err(io::ErrorKind::NotFound.into());
+        }
+        admit_file(heap, &key, bytes.len())?;
+        heap.io.browser_files.insert(key, bytes.to_vec());
+        return Ok(());
+    }
+    if let Some(file) = heap.io.browser_files.get_mut(path) {
+        *file = bytes.to_vec();
         return Ok(());
     }
     match crate::path_policy::resolve_host_path(heap.io.path_policy.as_ref(), path) {
@@ -59,7 +66,7 @@ pub fn write_file(heap: &mut Heap, path: &str, bytes: &[u8]) -> io::Result<()> {
 
 /// Current length of the virtual or policy-resolved host file.
 pub fn file_len(heap: &Heap, path: &str) -> io::Result<usize> {
-    if let Some(bytes) = heap.io.browser_files.get(path) {
+    if let Some(bytes) = browser_bytes(heap, path) {
         return Ok(bytes.len());
     }
     if heap.io.browser_files_enabled {
@@ -80,19 +87,27 @@ pub fn write_file_at(
     bytes: &[u8],
 ) -> io::Result<usize> {
     if heap.io.browser_files_enabled || heap.io.browser_files.contains_key(path) {
+        let key = if heap.io.browser_files_enabled {
+            browser_key(heap, path)?
+        } else {
+            path.to_owned()
+        };
         let length = file_len(heap, path)?;
         let offset = if append { length } else { offset };
         let end = offset
             .checked_add(bytes.len())
             .ok_or(io::ErrorKind::InvalidInput)?;
         if end > length {
+            if heap.io.browser_files_enabled {
+                admit_file(heap, &key, end)?;
+            }
             heap.check_allocation(end - length, 1)
                 .map_err(|_| io::Error::other("memory limit exceeded"))?;
         }
         let buffer = heap
             .io
             .browser_files
-            .get_mut(path)
+            .get_mut(&key)
             .ok_or(io::ErrorKind::NotFound)?;
         if end > length {
             buffer.try_reserve(end - length).map_err(io::Error::other)?;
@@ -118,11 +133,11 @@ pub fn write_file_at(
 /// Existence exactly as the read contract — virtual hits exist, and
 /// enabled-mode misses do not regardless of what the host holds.
 pub fn file_exists(heap: &Heap, path: &str) -> bool {
+    if heap.io.browser_files_enabled {
+        return browser_bytes(heap, path).is_some() || browser_dir_exists(heap, path);
+    }
     if heap.io.browser_files.contains_key(path) {
         return true;
-    }
-    if heap.io.browser_files_enabled {
-        return false;
     }
     match crate::path_policy::resolve_host_path(heap.io.path_policy.as_ref(), path) {
         Some(host) => std::path::Path::new(&host).exists(),
@@ -133,14 +148,17 @@ pub fn file_exists(heap: &Heap, path: &str) -> bool {
 /// Removal exactly as the write contract — virtual entries drop, and
 /// enabled mode never reaches the host.
 pub fn remove_file(heap: &mut Heap, path: &str) -> io::Result<()> {
+    if heap.io.browser_files_enabled {
+        let key = browser_key(heap, path)?;
+        return heap
+            .io
+            .browser_files
+            .remove(&key)
+            .map(|_| ())
+            .ok_or_else(|| io::ErrorKind::NotFound.into());
+    }
     if heap.io.browser_files.remove(path).is_some() {
         return Ok(());
-    }
-    if heap.io.browser_files_enabled {
-        return Err(io::Error::new(
-            io::ErrorKind::NotFound,
-            "browser file not found",
-        ));
     }
     match crate::path_policy::resolve_host_path(heap.io.path_policy.as_ref(), path) {
         Some(host) => std::fs::remove_file(&host),
@@ -149,4 +167,299 @@ pub fn remove_file(heap: &mut Heap, path: &str) -> io::Result<()> {
             "path refused",
         )),
     }
+}
+
+const MAX_BROWSER_FILES: usize = 128;
+const MAX_BROWSER_DIRECTORIES: usize = 512;
+const MAX_BROWSER_BYTES: usize = 8 * 1024 * 1024;
+
+fn parent(key: &str) -> &str {
+    key.rsplit_once('/').map_or("", |(parent, _)| parent)
+}
+
+fn relative_to<'a>(name: &'a str, directory: &str) -> Option<&'a str> {
+    let relative = if directory.is_empty() {
+        name
+    } else {
+        name.strip_prefix(directory)?.strip_prefix('/')?
+    };
+    (!relative.is_empty()).then_some(relative)
+}
+
+fn browser_key(heap: &Heap, path: &str) -> io::Result<String> {
+    if path.is_empty()
+        || path.len() > crate::support::MAX_BROWSER_FILE_PATH_BYTES
+        || path
+            .bytes()
+            .any(|b| b.is_ascii_control() || b == b'\\' || b == b':')
+    {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let mut parts = Vec::new();
+    if !path.starts_with('/') && !heap.io.browser_cwd.is_empty() {
+        parts.extend(heap.io.browser_cwd.split('/'));
+    }
+    for part in path.split('/') {
+        match part {
+            "" | "." => (),
+            ".." => {
+                if !is_directory(heap, &parts.join("/")) || parts.pop().is_none() {
+                    return Err(io::ErrorKind::NotFound.into());
+                }
+            }
+            _ => parts.push(part),
+        }
+    }
+    let key = parts.join("/");
+    if key.len() > crate::support::MAX_BROWSER_FILE_PATH_BYTES {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    Ok(key)
+}
+
+pub fn browser_bytes<'a>(heap: &'a Heap, path: &str) -> Option<&'a [u8]> {
+    let canonical;
+    let key = if heap.io.browser_files_enabled {
+        canonical = browser_key(heap, path).ok()?;
+        &canonical
+    } else {
+        path
+    };
+    heap.io.browser_files.get(key).map(Vec::as_slice)
+}
+
+fn is_directory(heap: &Heap, key: &str) -> bool {
+    key.is_empty() || key == "tmp" || heap.io.browser_directories.contains(key)
+}
+
+pub fn browser_dir_exists(heap: &Heap, path: &str) -> bool {
+    browser_key(heap, path).is_ok_and(|key| is_directory(heap, &key))
+}
+
+pub fn browser_absolute(heap: &Heap, path: &str) -> io::Result<String> {
+    browser_key(heap, path).map(|key| format!("/{key}"))
+}
+
+pub fn browser_getwd(heap: &Heap) -> String {
+    format!("/{}", heap.io.browser_cwd)
+}
+
+pub fn browser_setwd(heap: &mut Heap, path: &str) -> io::Result<String> {
+    let key = browser_key(heap, path)?;
+    if !is_directory(heap, &key) {
+        return Err(io::ErrorKind::NotFound.into());
+    }
+    let old = browser_getwd(heap);
+    heap.io.browser_cwd = key;
+    Ok(old)
+}
+
+fn missing_directories(heap: &Heap, mut key: &str) -> io::Result<Vec<String>> {
+    let mut missing = Vec::new();
+    while !is_directory(heap, key) {
+        if heap.io.browser_files.contains_key(key) {
+            return Err(io::ErrorKind::AlreadyExists.into());
+        }
+        missing.push(key.to_owned());
+        key = parent(key);
+    }
+    if missing.len() + heap.io.browser_directories.len() > MAX_BROWSER_DIRECTORIES {
+        return Err(io::Error::other("browser directory limit exceeded"));
+    }
+    Ok(missing)
+}
+
+pub fn browser_create_dir(heap: &mut Heap, path: &str, recursive: bool) -> io::Result<()> {
+    let key = browser_key(heap, path)?;
+    let missing = missing_directories(heap, &key)?;
+    if missing.is_empty() {
+        return Err(io::ErrorKind::AlreadyExists.into());
+    }
+    if !recursive && missing.len() != 1 {
+        return Err(io::ErrorKind::NotFound.into());
+    }
+    heap.io.browser_directories.extend(missing);
+    Ok(())
+}
+
+pub fn browser_entries(heap: &Heap, path: &str) -> Vec<(String, bool)> {
+    let Ok(key) = browser_key(heap, path) else {
+        return Vec::new();
+    };
+    heap.io
+        .browser_directories
+        .iter()
+        .map(|name| (name.as_str(), true))
+        .chain(std::iter::once(("tmp", true)))
+        .chain(
+            heap.io
+                .browser_files
+                .keys()
+                .map(|name| (name.as_str(), false)),
+        )
+        .filter_map(|(name, directory)| {
+            relative_to(name, &key).map(|rel| (rel.to_owned(), directory))
+        })
+        .collect()
+}
+
+pub fn browser_unlink(heap: &mut Heap, path: &str, recursive: bool) -> io::Result<()> {
+    let key = browser_key(heap, path)?;
+    if !is_directory(heap, &key) {
+        heap.io.browser_files.remove(&key);
+        return Ok(());
+    }
+    if !recursive
+        || key.is_empty()
+        || key == "tmp"
+        || key == heap.io.browser_cwd
+        || relative_to(&heap.io.browser_cwd, &key).is_some()
+    {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    heap.io
+        .browser_files
+        .retain(|name, _| relative_to(name, &key).is_none());
+    heap.io
+        .browser_directories
+        .retain(|name| name != &key && relative_to(name, &key).is_none());
+    Ok(())
+}
+
+fn admit_file(heap: &Heap, key: &str, length: usize) -> io::Result<()> {
+    if is_directory(heap, key) {
+        return Err(io::ErrorKind::AlreadyExists.into());
+    }
+    let files = &heap.io.browser_files;
+    let existing = files.get(key);
+    let retained = files.values().map(Vec::len).sum::<usize>() - existing.map_or(0, Vec::len);
+    if (existing.is_none() && files.len() >= MAX_BROWSER_FILES)
+        || length > MAX_BROWSER_BYTES.saturating_sub(retained)
+    {
+        return Err(io::Error::other("browser file store limit exceeded"));
+    }
+    Ok(())
+}
+
+/// Preserve uploaded files when an embedder switches to the browser filesystem.
+pub fn enable_browser_files(heap: &mut Heap) {
+    if heap.io.browser_files_enabled {
+        return;
+    }
+    heap.io.browser_files_enabled = true;
+    let mut existing: Vec<_> = std::mem::take(&mut heap.io.browser_files)
+        .into_iter()
+        .collect();
+    existing.sort_unstable_by(|(left, _), (right, _)| left.cmp(right));
+    for (path, bytes) in existing {
+        let Ok(key) = browser_key(heap, &format!("/{path}")) else {
+            continue;
+        };
+        if let Ok(missing) = missing_directories(heap, parent(&key))
+            && !is_directory(heap, &key)
+        {
+            heap.io.browser_directories.extend(missing);
+            heap.io.browser_files.insert(key, bytes);
+        }
+    }
+}
+
+/// Host uploads use root-relative names and provision their parent directories.
+pub fn import_browser_file(heap: &mut Heap, path: &str, bytes: Vec<u8>) -> io::Result<()> {
+    if !heap.io.browser_files_enabled {
+        heap.io.browser_files.insert(path.to_owned(), bytes);
+        return Ok(());
+    }
+    if bytes.len() > crate::support::MAX_BROWSER_FILE_BYTES {
+        return Err(io::Error::other("browser file exceeds upload size limit"));
+    }
+    let key = browser_key(heap, &format!("/{path}"))?;
+    let missing = missing_directories(heap, parent(&key))?;
+    admit_file(heap, &key, bytes.len())?;
+    heap.io.browser_directories.extend(missing);
+    heap.io.browser_files.insert(key, bytes);
+    Ok(())
+}
+
+pub fn browser_copy(
+    heap: &mut Heap,
+    from: &str,
+    to: &str,
+    recursive: bool,
+    overwrite: bool,
+) -> io::Result<bool> {
+    let source = browser_key(heap, from)?;
+    let mut target = browser_key(heap, to)?;
+    let source_is_dir = is_directory(heap, &source);
+    if is_directory(heap, &target) {
+        if source.is_empty() {
+            return Ok(false);
+        }
+        let basename = source.rsplit('/').next().unwrap_or(&source);
+        target = if target.is_empty() {
+            basename.to_owned()
+        } else {
+            format!("{target}/{basename}")
+        };
+    } else if source_is_dir {
+        return Ok(false);
+    }
+    if target == source
+        || relative_to(&target, &source).is_some()
+        || !is_directory(heap, parent(&target))
+    {
+        return Ok(false);
+    }
+    if !source_is_dir {
+        let Some(bytes) = heap.io.browser_files.get(&source) else {
+            return Ok(false);
+        };
+        if !overwrite && heap.io.browser_files.contains_key(&target) {
+            return Ok(false);
+        }
+        admit_file(heap, &target, bytes.len())?;
+        heap.io.browser_files.insert(target, bytes.clone());
+        return Ok(true);
+    }
+    if !recursive {
+        return Ok(false);
+    }
+    let mut entries = browser_entries(heap, from);
+    entries.sort_unstable();
+    let mut success = true;
+    let mut parts = vec![(String::new(), true)];
+    parts.extend(entries);
+    for (relative, directory) in parts {
+        let destination = if relative.is_empty() {
+            target.clone()
+        } else {
+            format!("{target}/{relative}")
+        };
+        if destination.len() > crate::support::MAX_BROWSER_FILE_PATH_BYTES
+            || !is_directory(heap, parent(&destination))
+        {
+            success = false;
+            continue;
+        }
+        if directory {
+            if !is_directory(heap, &destination) {
+                if let Ok(missing) = missing_directories(heap, &destination) {
+                    heap.io.browser_directories.extend(missing);
+                } else {
+                    success = false;
+                }
+            }
+        } else {
+            let key = format!("{source}/{relative}");
+            let bytes = &heap.io.browser_files[&key];
+            if (!overwrite && heap.io.browser_files.contains_key(&destination))
+                || admit_file(heap, &destination, bytes.len()).is_err()
+            {
+                success = false;
+                continue;
+            }
+            heap.io.browser_files.insert(destination, bytes.clone());
+        }
+    }
+    Ok(success)
 }

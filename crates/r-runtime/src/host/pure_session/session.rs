@@ -86,7 +86,7 @@ impl PureSession {
     /// to the host, writes never escape. Host-side imports before or after
     /// enabling are visible to R code immediately.
     pub fn enable_browser_files(&mut self) {
-        self.session.heap.io.browser_files_enabled = true;
+        r_core::vfile::enable_browser_files(&mut self.session.heap);
         // The virtual store is the filesystem in browser mode — host
         // library scan paths are meaningless and the R-visible truth
         // is exactly the empty set the portable profile pins.

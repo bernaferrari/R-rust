@@ -6,6 +6,13 @@ macro_rules! version {
         pub const PACKED_VERSION: u32 = ($major << 16) | ($minor << 8) | $patch;
         pub const MAJOR: &str = stringify!($major);
         pub const MINOR: &str = concat!(stringify!($minor), ".", stringify!($patch));
+        pub const NUMERIC_VERSION: &str = concat!(
+            stringify!($major),
+            ".",
+            stringify!($minor),
+            ".",
+            stringify!($patch)
+        );
         pub const VERSION_STRING: &str = concat!(
             "R version ",
             stringify!($major),

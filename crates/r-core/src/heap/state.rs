@@ -237,6 +237,8 @@ pub struct IoState {
     /// The embedder's virtual file store — browser files persist
     /// bytes by path exactly as the wasm/android hosts consume them.
     pub browser_files: std::collections::HashMap<String, Vec<u8>>,
+    pub browser_directories: std::collections::HashSet<String>,
+    pub browser_cwd: String,
     /// When set, the virtual store IS the filesystem exactly as the
     /// browser facade's contract: reads never fall through to the host,
     /// writes never escape — the confined-session semantics wasm needs.
@@ -291,6 +293,7 @@ pub struct PackageState {
     /// finishes.
     pub loaded_namespace_order: Vec<String>,
     /// Per-package namespace object metadata and lazy database inventory.
+    pub loading_source_packages: std::collections::HashSet<String>,
     pub namespace_runtime: std::collections::HashMap<String, NamespaceRuntime>,
 }
 

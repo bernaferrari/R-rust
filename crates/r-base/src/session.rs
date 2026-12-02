@@ -958,7 +958,17 @@ fn install_internal_wrappers(heap: &mut Heap, interner: &mut SymbolInterner) {
     use r_core::parser::parse_native_expressions;
     const WRAPPERS: &str = "rep_len <- function(x, length.out) .Internal(rep_len(x, length.out))
 rep.int <- function(x, times) .Internal(rep.int(x, times))
-loadNamespace <- function(package, ...) .Internal(rportLoadNamespace(package))
+file.path <- function(..., fsep = \"/\") .Internal(file.path(list(...), fsep))
+loadNamespace <- function(package, lib.loc = NULL, keep.source = getOption(\"keep.source.pkgs\"), partial = FALSE, versionCheck = NULL)
+    .Internal(rportLoadNamespace(package, lib.loc, versionCheck))
+getNamespaceVersion <- function(ns) {
+    ns <- asNamespace(ns)
+    if (isBaseNamespace(ns)) c(version = as.character(getRversion()))
+    else ns[[\".__NAMESPACE__.\"]][[\"spec\"]][\"version\"]
+}
+requireNamespace <- function(package, ..., quietly = FALSE) {
+    tryCatch({ loadNamespace(package, ...); TRUE }, error = function(e) FALSE)
+}
 attachNamespace <- function(ns, pos = 2L, ...) .Internal(rportAttachNamespace(ns, pos))
 loadedNamespaces <- function() .Internal(rportLoadedNamespaces())
 isNamespaceLoaded <- function(name) .Internal(rportIsNamespaceLoaded(name))
@@ -985,6 +995,17 @@ reg.finalizer <- function(e, f, onexit = FALSE) .Internal(reg.finalizer(e, f, on
     };
     for expr in &expressions {
         let _ = eval(heap, interner, *expr, base);
+    }
+    if let Some(utils) = find_namespace_frame(heap, interner, "utils")
+        && let Ok(expressions) = parse_native_expressions(
+            "packageVersion <- function(pkg, lib.loc = NULL) package_version(.Internal(rportPackageVersion(pkg, lib.loc)))",
+            heap,
+            interner,
+        )
+    {
+        for expression in expressions {
+            let _ = eval(heap, interner, expression, utils);
+        }
     }
     // GNU's pbeta is a stats-namespace closure exactly as the package
     // export arranges — the wrapper activation carrying the user's call

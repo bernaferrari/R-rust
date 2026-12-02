@@ -154,11 +154,11 @@ pub use order::{
 };
 
 mod packages;
-use packages::package_not_found_condition;
+use packages::load_source_package;
 pub use packages::{
-    asnamespace_primitive, library_primitive, load_source_package, ns_get_primitive,
-    rport_attachnamespace_primitive, rport_isnamespaceloaded_primitive,
-    rport_loadednamespaces_primitive, rport_loadnamespace_primitive, source_primitive,
+    asnamespace_primitive, library_primitive, ns_get_primitive, rport_attachnamespace_primitive,
+    rport_isnamespaceloaded_primitive, rport_loadednamespaces_primitive,
+    rport_loadnamespace_primitive, source_primitive,
 };
 
 pub(crate) mod printing;
@@ -346,15 +346,15 @@ use primitive_ids::{
     RETURN, REV, REXP, RF_DIST, RGAMMA, RGB_FN, RGB2HSV, RGEOM, RHYPER, RLNORM, RLOGIS, RM,
     RNBINOM, RNGKIND, RNORM, ROUND, ROW_FN, ROW_NAMES, ROW_NAMES_SET, ROWMEANS, ROWNAMES,
     ROWNAMES_ASSIGN, ROWSUMS, RPOIS, RPORT_ATTACHNAMESPACE, RPORT_ISNAMESPACELOADED,
-    RPORT_LOADEDNAMESPACES, RPORT_LOADNAMESPACE, RSMIRNOV, RT, RUG_FN, RUNIF, RWEIBULL, SAMPLE,
-    SAMPLE_INT, SAPPLY, SAVE, SAVE_RDS, SCAN, SD, SEARCH_FN, SEARCHPATHS, SEGMENTS_FN, SEQ,
-    SEQ_ALONG, SEQ_INT, SEQ_LEN, SEQUENCE, SERIALIZE, SET_SEED, SETCLASS, SETDIFF, SETEQUAL,
-    SETERRMESSAGE, SETNAMES, SETWD, SHORT_AND, SHORT_OR, SIGN, SIGNIF, SIN, SINGLE, SINH, SINK,
-    SINK_NUMBER, SINPI, SLOT, SLOTNAMES, SOLVE_FN, SORT, SORT_LIST, SORTED_FPASS, SOURCE,
-    SPLINE_EVAL, SPLINE_FIT, SPLIT, SPRINTF, SQRT, STANDARDGENERIC, STARTSWITH, STDERR_CONN,
-    STDIN_CONN, STDOUT_CONN, STEM, STL_FIT, STOP, STOPIFNOT, STORAGE_MODE, STORAGE_MODE_ASSIGN,
-    STRIPCHART, STRPTIME, STRSPLIT, STRUCTURE, STRWRAP, SUB, SUB_FN, SUBSET, SUBSET_ASSIGN,
-    SUBSET_DF, SUBSET2_ASSIGN, SUBSTITUTE_FN, SUBSTR, SUM, SUMMARY_FN, SUPERASSIGN,
+    RPORT_LOADEDNAMESPACES, RPORT_LOADNAMESPACE, RPORT_PACKAGE_VERSION, RSMIRNOV, RT, RUG_FN,
+    RUNIF, RWEIBULL, SAMPLE, SAMPLE_INT, SAPPLY, SAVE, SAVE_RDS, SCAN, SD, SEARCH_FN, SEARCHPATHS,
+    SEGMENTS_FN, SEQ, SEQ_ALONG, SEQ_INT, SEQ_LEN, SEQUENCE, SERIALIZE, SET_SEED, SETCLASS,
+    SETDIFF, SETEQUAL, SETERRMESSAGE, SETNAMES, SETWD, SHORT_AND, SHORT_OR, SIGN, SIGNIF, SIN,
+    SINGLE, SINH, SINK, SINK_NUMBER, SINPI, SLOT, SLOTNAMES, SOLVE_FN, SORT, SORT_LIST,
+    SORTED_FPASS, SOURCE, SPLINE_EVAL, SPLINE_FIT, SPLIT, SPRINTF, SQRT, STANDARDGENERIC,
+    STARTSWITH, STDERR_CONN, STDIN_CONN, STDOUT_CONN, STEM, STL_FIT, STOP, STOPIFNOT, STORAGE_MODE,
+    STORAGE_MODE_ASSIGN, STRIPCHART, STRPTIME, STRSPLIT, STRUCTURE, STRWRAP, SUB, SUB_FN, SUBSET,
+    SUBSET_ASSIGN, SUBSET_DF, SUBSET2_ASSIGN, SUBSTITUTE_FN, SUBSTR, SUM, SUMMARY_FN, SUPERASSIGN,
     SUPPRESS_MESSAGES, SUPPRESS_WARNINGS, SUPSMU, SVD_FACTOR, SVG_FN, SWITCH, SYS_CALL, SYS_CHMOD,
     SYS_DATE, SYS_FRAME, SYS_FUNCTION, SYS_GETENV, SYS_GETLOCALE, SYS_GETPID, SYS_INFO,
     SYS_LOCALECONV, SYS_NFRAME, SYS_PARENT, SYS_READLINK, SYS_SETENV, SYS_SETLOCALE, SYS_SOURCE,
@@ -960,6 +960,7 @@ fn call_delegated_primitive(
         RAWCONNECTION_VALUE => rawconnectionvalue_primitive(heap, interner, args, caller_env),
         ASNAMESPACE => asnamespace_primitive(heap, interner, args, caller_env),
         RPORT_LOADNAMESPACE => rport_loadnamespace_primitive(heap, interner, args, caller_env),
+        RPORT_PACKAGE_VERSION => packages::source_package_version(heap, interner, args, caller_env),
         RPORT_ATTACHNAMESPACE => rport_attachnamespace_primitive(heap, interner, args, caller_env),
         RPORT_LOADEDNAMESPACES => {
             rport_loadednamespaces_primitive(heap, interner, args, caller_env)
@@ -2274,13 +2275,10 @@ fn call_primitive_cold(
             // as GNU's directory probe — the hit is the package root.
             let operands = eval_args(heap, interner, args, caller_env, 1)?;
             let pkg = string_operand(heap, interner, operands[0]).unwrap_or_default();
-            for root in heap.packages.lib_paths.clone() {
-                let candidate = format!("{}/{}", root, pkg);
-                if std::path::Path::new(&format!("{}/DESCRIPTION", candidate)).exists() {
-                    return Ok(
-                        heap.alloc(RObject::String(vec![interner.intern_string(&candidate)]))
-                    );
-                }
+            if let Some(path) =
+                packages::source_package_directory(heap, &pkg, &heap.packages.lib_paths)
+            {
+                return Ok(heap.alloc(RObject::String(vec![interner.intern_string(&path)])));
             }
             Err(EvalError::Condition(format!("there is no package called '{}'", pkg)).into())
         }
@@ -2882,6 +2880,10 @@ fn call_primitive_cold(
         }
         GETWD => {
             let _ = (args, caller_env);
+            if heap.io.browser_files_enabled {
+                let cwd = r_core::vfile::browser_getwd(heap);
+                return Ok(heap.alloc(RObject::String(vec![interner.intern_string(&cwd)])));
+            }
             let cwd = std::env::current_dir()
                 .map(|p| p.to_string_lossy().to_string())
                 .unwrap_or_else(|_| ".".to_string());
@@ -2890,6 +2892,12 @@ fn call_primitive_cold(
         SETWD => {
             let operands = eval_args(heap, interner, args, caller_env, 1)?;
             let target = string_operand(heap, interner, operands[0]).unwrap_or_default();
+            if heap.io.browser_files_enabled {
+                let cwd = r_core::vfile::browser_setwd(heap, &target)
+                    .map_err(|_| EvalError::TypeError("cannot change working directory"))?;
+                heap.eval.visible = false;
+                return Ok(heap.alloc(RObject::String(vec![interner.intern_string(&cwd)])));
+            }
             let resolved =
                 r_core::path_policy::resolve_host_path(heap.io.path_policy.as_ref(), &target)
                     .unwrap_or(target);
@@ -2995,6 +3003,7 @@ fn call_primitive_cold(
         RAWCONNECTION_VALUE => rawconnectionvalue_primitive(heap, interner, args, caller_env),
         ASNAMESPACE => asnamespace_primitive(heap, interner, args, caller_env),
         RPORT_LOADNAMESPACE => rport_loadnamespace_primitive(heap, interner, args, caller_env),
+        RPORT_PACKAGE_VERSION => packages::source_package_version(heap, interner, args, caller_env),
         RPORT_ATTACHNAMESPACE => rport_attachnamespace_primitive(heap, interner, args, caller_env),
         RPORT_LOADEDNAMESPACES => {
             rport_loadednamespaces_primitive(heap, interner, args, caller_env)
@@ -3267,8 +3276,5 @@ pub fn load_namespace_impl(
     if pkg_name == "grid" {
         return crate::packages::load_grid_namespace(heap, interner);
     }
-    if let Some(namespace) = load_source_package(heap, interner, pkg_name) {
-        return Ok(namespace);
-    }
-    Err(package_not_found_condition(pkg_name))
+    load_source_package(heap, interner, pkg_name)
 }

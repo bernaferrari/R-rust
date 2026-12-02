@@ -578,13 +578,24 @@ pub fn sprintf_primitive(
     }
     // GNU vectorizes the format itself exactly as the conversion inputs —
     // the output width is the maximum length across all of them.
-    let fmts = match heap.object(operands[0]) {
-        Some(RObject::String(vals)) => vals
-            .iter()
-            .map(|v| interner.string_text(*v).to_string())
-            .collect::<Vec<_>>(),
+    use r_core::intern::EncMark;
+    let format_ids = match heap.object(operands[0]) {
+        Some(RObject::String(values)) => values.clone(),
         _ => return Err(EvalError::TypeError("sprintf format must be character").into()),
     };
+    if format_ids
+        .iter()
+        .any(|id| interner.enc_mark(*id) == EncMark::Bytes)
+    {
+        return Err(EvalError::TypeError(
+            "translating strings with \"bytes\" encoding is not allowed",
+        )
+        .into());
+    }
+    let fmts: Vec<_> = format_ids
+        .iter()
+        .map(|id| interner.utf8_text(*id).into_owned())
+        .collect();
     let fmt = fmts.first().cloned().unwrap_or_default();
     let _ = &fmt;
     // The conversion inputs follow the format operand in order. GNU's
@@ -733,9 +744,14 @@ pub fn sprintf_primitive(
         return Err(EvalError::TypeError("arguments cannot be recycled to the same length").into());
     }
     let mut used_inputs = vec![false; inputs.len()];
-    let mut results: Vec<String> = Vec::with_capacity(out_len);
+    let mut results = Vec::with_capacity(out_len);
     for i in 0..out_len {
         let element_fmt = &fmts[i % fmts.len()];
+        let mark = if interner.enc_mark(format_ids[i % fmts.len()]) == EncMark::Utf8
+            || inputs.iter().any(|input| {
+                matches!(heap.object(*input), Some(RObject::String(values))
+                    if !values.is_empty() && interner.enc_mark(values[i % values.len()]) == EncMark::Utf8)
+            }) { EncMark::Utf8 } else { EncMark::Unknown };
         let pieces = parse_format_pieces(element_fmt);
         let mut text = String::new();
         // Sequential conversion arguments advance independently of explicit
@@ -865,11 +881,21 @@ pub fn sprintf_primitive(
                         return Err(EvalError::Condition("unsupported type".to_string()).into());
                     }
                     let _ = numeric_conversion;
+                    if spec.conversion == 's'
+                        && let Some(RObject::String(values)) = heap.object(input)
+                        && !values.is_empty()
+                        && interner.enc_mark(values[i % values.len()]) == EncMark::Bytes
+                    {
+                        return Err(EvalError::TypeError(
+                            "translating strings with \"bytes\" encoding is not allowed",
+                        )
+                        .into());
+                    }
                     text.push_str(&format_spec(heap, interner, &spec, input, i));
                 }
             }
         }
-        results.push(text);
+        results.push(interner.intern_string_marked(&text, mark));
     }
     let unused = used_inputs.iter().filter(|used| !**used).count();
     if unused > 0 {
@@ -880,9 +906,7 @@ pub fn sprintf_primitive(
         };
         signal_warning(heap, interner, &message, caller_env)?;
     }
-    let interned: Vec<r_core::intern::InternedStr> =
-        results.iter().map(|s| interner.intern_string(s)).collect();
-    Ok(heap.alloc(RObject::String(interned)))
+    Ok(heap.alloc(RObject::String(results)))
 }
 
 /// Parse one sprintf format string into interleaved literals and
@@ -1304,7 +1328,7 @@ pub fn format_spec(
                     Some(RObject::Nil) | None => "NULL".to_string(),
                     Some(RObject::String(values)) => values
                         .first()
-                        .map(|v| interner.string_text(*v).to_string())
+                        .map(|v| interner.utf8_text(*v).into_owned())
                         .unwrap_or_default(),
                     Some(RObject::Real(values)) => {
                         r_core::print::format_real(values.first().copied().unwrap_or(0.0))
@@ -1350,11 +1374,11 @@ pub fn format_spec(
                 Some(RObject::String(values)) => values
                     .get(i)
                     .map(|v| {
-                        let text = interner.string_text(*v);
+                        let text = interner.utf8_text(*v);
                         if text == "\0NA" {
                             "NA".to_string()
                         } else {
-                            text.to_string()
+                            text.into_owned()
                         }
                     })
                     .unwrap_or_default(),

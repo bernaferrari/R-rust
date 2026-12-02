@@ -106,8 +106,8 @@ impl WasmRSession {
     pub fn import_file(&mut self, path: String, bytes: Vec<u8>) -> Result<(), JsError> {
         self.with_session(|s| {
             validate_upload_path(&path)?;
-            s.import_file(&path, &bytes);
-            Ok(())
+            s.try_import_file(&path, bytes)
+                .map_err(|error| JsError::new(&error))
         })
     }
 
@@ -148,8 +148,9 @@ impl WasmRSession {
                 .map_err(|_| JsError::new("could not allocate browser file upload"))?;
             data.resize(length as usize, 0);
             view.copy_to(&mut data);
-            session.import_file(&path, &data);
-            Ok(())
+            session
+                .try_import_file(&path, data)
+                .map_err(|error| JsError::new(&error))
         })
     }
     pub fn export_file(&mut self, path: String) -> Result<Vec<u8>, JsError> {

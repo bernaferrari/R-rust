@@ -339,8 +339,20 @@ pub(super) fn unlink_builtin(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    let operands = eval_args(heap, interner, args, caller_env, 1)?;
-    for path in string_vec(heap, interner, operands[0]) {
+    let values = eval_matched_args(
+        heap,
+        interner,
+        args,
+        caller_env,
+        &["x", "recursive", "force", "expand"],
+    )?;
+    let recursive = values[1].is_some_and(|value| logical_scalar(heap, value));
+    let mut failed = false;
+    for path in string_vec(heap, interner, values[0].unwrap_or(ValueId::NIL)) {
+        if heap.io.browser_files_enabled {
+            failed |= r_core::vfile::browser_unlink(heap, &path, recursive).is_err();
+            continue;
+        }
         // The central contract owns removal exactly as the write
         // path arranges — virtual entries drop, enabled mode
         // never escapes to the host. Host directories keep their
@@ -358,7 +370,7 @@ pub(super) fn unlink_builtin(
             }
         }
     }
-    Ok(heap.alloc(RObject::Integer(vec![0])))
+    Ok(heap.alloc(RObject::Integer(vec![i32::from(failed)])))
 }
 
 pub(super) fn dir_create_builtin(
@@ -395,9 +407,7 @@ pub(super) fn dir_create_builtin(
     let mut created = true;
     for path in string_vec(heap, interner, path_arg) {
         if heap.io.browser_files_enabled {
-            // Implied directories need no creation exactly as the
-            // flat keyspace arranges — writing a descendant key
-            // materializes every ancestor.
+            created &= r_core::vfile::browser_create_dir(heap, &path, recursive).is_ok();
             continue;
         }
         let host_path = r_core::path_policy::resolve_host_path(heap.io.path_policy.as_ref(), &path);
@@ -503,46 +513,17 @@ pub(super) fn list_dirs_builtin(
         // as the flat store arranges — every ancestor segment of
         // every key beneath the root is a directory that exists.
         if heap.io.browser_files_enabled {
-            let root_trimmed = root.trim_end_matches('/');
-            let root_prefix = if root_trimmed == "." || root_trimmed.is_empty() {
-                String::new()
-            } else {
-                format!("{root_trimmed}/")
-            };
-            let mut keys: Vec<String> = heap.io.browser_files.keys().cloned().collect();
-            keys.sort();
-            let mut implied: Vec<String> = Vec::new();
-            for key in &keys {
-                if !root_prefix.is_empty() && !key.starts_with(&root_prefix) {
-                    continue;
-                }
-                let remainder = &key[root_prefix.len()..];
-                let segments: Vec<&str> = remainder.split('/').collect();
-                let mut acc = String::new();
-                for seg in &segments[..segments.len().saturating_sub(1)] {
-                    if !acc.is_empty() {
-                        acc.push('/');
-                    }
-                    acc.push_str(seg);
-                    if !implied.contains(&acc) {
-                        implied.push(acc.clone());
-                        if !recursive {
-                            break;
-                        }
-                    }
-                }
-            }
-            for rel in implied {
-                let text = if full_names {
-                    if root_trimmed == "." {
-                        format!("./{rel}")
+            let mut entries = r_core::vfile::browser_entries(heap, root);
+            entries.sort_unstable();
+            for (relative, directory) in entries {
+                if directory && (recursive || !relative.contains('/')) {
+                    let text = if full_names {
+                        format!("{}/{relative}", root.trim_end_matches('/'))
                     } else {
-                        format!("{root_trimmed}/{rel}")
-                    }
-                } else {
-                    rel
-                };
-                out.push(interner.intern_string(&text));
+                        relative
+                    };
+                    out.push(interner.intern_string(&text));
+                }
             }
             continue;
         }
@@ -717,12 +698,8 @@ pub(super) fn file_info_builtin(
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            let virtual_hit = heap.io.browser_files.contains_key(path)
-                || heap
-                    .io
-                    .browser_files
-                    .keys()
-                    .any(|k| k.starts_with(&format!("{}/", path.trim_end_matches('/'))));
+            let virtual_hit = r_core::vfile::browser_bytes(heap, path).is_some()
+                || heap.io.browser_files_enabled && r_core::vfile::browser_dir_exists(heap, path);
             let text = if virtual_hit {
                 // The flat store writes one uniform mode exactly
                 // as its byte semantics arrange — permission bits
@@ -754,20 +731,10 @@ pub(super) fn file_info_builtin(
     let mut dirs = Vec::new();
     for path in &paths {
         if heap.io.browser_files_enabled {
-            // Metadata derives from the keyspace exactly as the
-            // store's shape arranges — size is the byte length,
-            // directories are implied by descent.
-            let trimmed = path.trim_end_matches('/');
-            if let Some(bytes) = heap.io.browser_files.get(path) {
+            if let Some(bytes) = r_core::vfile::browser_bytes(heap, path) {
                 sizes.push(bytes.len() as f64);
                 dirs.push(0);
-            } else if trimmed == "."
-                || heap
-                    .io
-                    .browser_files
-                    .keys()
-                    .any(|k| k.starts_with(&format!("{trimmed}/")))
-            {
+            } else if r_core::vfile::browser_dir_exists(heap, path) {
                 sizes.push(0.0);
                 dirs.push(1);
             } else {
@@ -1005,10 +972,11 @@ pub(super) fn normalize_path_builtin(
             out.push(interner.intern_string("\0NA"));
             continue;
         }
-        if heap.io.browser_files.contains_key(path) {
-            // The flat virtual store is its own canonical form —
-            // no symlink resolution exists inside it.
-            out.push(interner.intern_string(path));
+        if heap.io.browser_files_enabled
+            && r_core::vfile::file_exists(heap, path)
+            && let Ok(canonical) = r_core::vfile::browser_absolute(heap, path)
+        {
+            out.push(interner.intern_string(&canonical));
             continue;
         }
         let host_resolution = if heap.io.browser_files_enabled {
@@ -1080,8 +1048,13 @@ pub(super) fn list_files_builtin(
     let root = lookup("path", 0)
         .and_then(|v| string_operand(heap, interner, v))
         .unwrap_or_else(|| ".".to_string());
-    let root = r_core::path_policy::resolve_host_path(heap.io.path_policy.as_ref(), &root)
-        .unwrap_or_else(|| "\0refused".to_string());
+    let full_names = lookup("full.names", 3).is_some_and(|value| logical_scalar(heap, value));
+    let host_root = if heap.io.browser_files_enabled {
+        String::new()
+    } else {
+        r_core::path_policy::resolve_host_path(heap.io.path_policy.as_ref(), &root)
+            .unwrap_or_else(|| "\0refused".to_owned())
+    };
     let pattern = lookup("pattern", 1).and_then(|v| string_operand(heap, interner, v));
     let all_files = lookup("all.files", 2)
         .map(|v| logical_scalar(heap, v))
@@ -1217,75 +1190,21 @@ pub(super) fn list_files_builtin(
             out.insert(0, ".".to_string());
         }
     };
-    // The flat virtual keyspace enumerates by prefix exactly as
-    // the store's shape arranges: directories are implied by key
-    // structure rather than existing as entries, direct children
-    // are first segments, recursive descent is the full remainder.
     if heap.io.browser_files_enabled {
-        let root_trimmed = root.trim_end_matches('/');
-        let root_prefix = if root_trimmed == "." || root_trimmed.is_empty() {
-            String::new()
-        } else {
-            format!("{root_trimmed}/")
-        };
-        let mut keys: Vec<String> = heap.io.browser_files.keys().cloned().collect();
-        keys.sort();
-        let mut seen_dirs: Vec<String> = Vec::new();
-        for key in &keys {
-            if !root_prefix.is_empty() && !key.starts_with(&root_prefix) {
+        for (relative, directory) in r_core::vfile::browser_entries(heap, &root) {
+            if (!recursive && relative.contains('/'))
+                || (recursive && directory && !include_dirs)
+                || (!all_files && relative.split('/').any(|part| part.starts_with('.')))
+            {
                 continue;
             }
-            if root_prefix.is_empty() && key.starts_with('/') {
-                continue;
-            }
-            let remainder = &key[root_prefix.len()..];
-            if remainder.is_empty() {
-                continue;
-            }
-            if recursive {
-                // Every key below the root lists with its basename
-                // pattern-matched exactly as GNU; implied ancestor
-                // directories list when include.dirs asks.
-                let basename = remainder.rsplit('/').next().unwrap_or(remainder);
-                let hidden = basename.starts_with('.');
-                if (!hidden || all_files) && matches_pattern(basename) {
-                    out.push(remainder.to_string());
-                }
-                if include_dirs && remainder.contains('/') {
-                    let mut acc = String::new();
-                    let segments: Vec<&str> = remainder.split('/').collect();
-                    for seg in &segments[..segments.len() - 1] {
-                        if !acc.is_empty() {
-                            acc.push('/');
-                        }
-                        acc.push_str(seg);
-                        if !seen_dirs.contains(&acc) {
-                            seen_dirs.push(acc.clone());
-                        }
-                    }
-                }
-            } else {
-                let first = remainder.split('/').next().unwrap_or(remainder);
-                let hidden = first.starts_with('.');
-                if (!hidden || all_files)
-                    && matches_pattern(first)
-                    && !out.contains(&first.to_string())
-                {
-                    out.push(first.to_string());
-                }
-            }
-        }
-        if recursive && include_dirs {
-            for dir in seen_dirs {
-                let basename = dir.rsplit('/').next().unwrap_or(&dir);
-                if matches_pattern(basename) && !out.contains(&dir) {
-                    out.push(dir);
-                }
+            if matches_pattern(relative.rsplit('/').next().unwrap_or(&relative)) {
+                out.push(relative);
             }
         }
     } else {
         scan_dir_entries(
-            &root,
+            &host_root,
             "",
             &mut out,
             0,
@@ -1299,6 +1218,11 @@ pub(super) fn list_files_builtin(
     // GNU byte-sorts the entire result — dots, hidden, visible
     // in one ordering exactly as the oracle pins.
     out.sort();
+    if full_names {
+        for entry in &mut out {
+            *entry = format!("{}/{entry}", root.trim_end_matches('/'));
+        }
+    }
     let _ = &mut scan;
     let _ = recursive;
     let interned: Vec<_> = out.iter().map(|s| interner.intern_string(s)).collect();
@@ -1545,22 +1469,11 @@ pub(super) fn dir_exists_builtin(
         .iter()
         .map(|p| {
             if heap.io.browser_files_enabled {
-                // Directories are implied by key structure exactly as
-                // the flat store arranges — a directory exists when
-                // any key descends beneath it, and the root always
-                // exists because the store itself is there.
-                let trimmed = p.trim_end_matches('/');
-                if trimmed == "." || trimmed.is_empty() {
-                    return 1;
-                }
-                let prefix = format!("{trimmed}/");
-                if heap.io.browser_files.keys().any(|k| k.starts_with(&prefix)) {
-                    1
-                } else {
-                    0
-                }
+                i32::from(r_core::vfile::browser_dir_exists(heap, p))
             } else {
-                if std::path::Path::new(p).is_dir() {
+                if r_core::path_policy::resolve_host_path(heap.io.path_policy.as_ref(), p)
+                    .is_some_and(|path| std::path::Path::new(&path).is_dir())
+                {
                     1
                 } else {
                     0

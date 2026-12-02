@@ -855,4 +855,5 @@ pub enum PrimitiveId {
     /// dialog can never complete headlessly, erroring the cancellation
     /// exactly as platform.c arranges.
     FILE_CHOOSE = 9011,
+    RPORT_PACKAGE_VERSION = 9012,
 }
