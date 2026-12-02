@@ -4258,15 +4258,10 @@ fn anyna_recursive_scan(
                 if handled {
                     continue;
                 }
-                if !classes.is_empty() {
-                    // classed element without a method scans its
-                    // underlying structure exactly as the fallback
-                    // arranges
-                    if crate::primitives::types::any_na_scan(heap, interner, item, true) {
-                        return Ok(true);
-                    }
-                    continue;
-                }
+                // GNU's fallback exactly: a classed element without a
+                // dispatching method scans its underlying structure —
+                // container elements still descending exactly as the
+                // recursive arrangement composes.
                 match heap.object(item) {
                     Some(RObject::List(_)) | Some(RObject::Pairlist { .. }) => {
                         if anyna_recursive_scan(heap, interner, item, caller_env)? {
