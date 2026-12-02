@@ -440,21 +440,36 @@ pub fn as_posixlt_primitive(
     match heap.object(operands[0]) {
         Some(RObject::String(_)) => {
             let inputs = string_vec(heap, interner, operands[0]);
-            // GNU's format detection exactly as the character method arranges:
-            // datetime first, date-only second.
-            let mut rows =
-                crate::strptime::strptime_rows(&inputs, &["%Y-%m-%d %H:%M:%S".to_string()], &zone);
-            let mut any = rows.iter().any(|r| r.valid);
-            if !any {
-                rows = crate::strptime::strptime_rows(&inputs, &["%Y-%m-%d".to_string()], &zone);
-                any = rows.iter().any(|r| r.valid);
-            }
-            if !any {
-                rows = crate::strptime::strptime_rows(
-                    &inputs,
-                    &["%Y/%m/%d %H:%M:%S".to_string()],
-                    &zone,
-                );
+            // GNU's tryFormats cascade exactly as as.POSIXlt.character
+            // arranges: each format tried in order, the first one parsing
+            // every non-NA element winning, the full vector then reading
+            // through it with per-element failures answering NA exactly.
+            let formats = [
+                "%Y-%m-%d %H:%M:%OS",
+                "%Y/%m/%d %H:%M:%OS",
+                "%Y-%m-%d %H:%M",
+                "%Y/%m/%d %H:%M",
+                "%Y-%m-%d",
+                "%Y/%m/%d",
+            ];
+            let present: Vec<&String> = inputs
+                .iter()
+                .filter(|input| input.as_str() != "\0NA")
+                .collect();
+            let mut rows = crate::strptime::strptime_rows(
+                &inputs,
+                &[formats[formats.len() - 1].to_string()],
+                &zone,
+            );
+            for format in formats {
+                let probe_inputs: Vec<String> =
+                    present.iter().map(|input| input.to_string()).collect();
+                let probe =
+                    crate::strptime::strptime_rows(&probe_inputs, &[format.to_string()], &zone);
+                if probe.iter().all(|row| row.valid) {
+                    rows = crate::strptime::strptime_rows(&inputs, &[format.to_string()], &zone);
+                    break;
+                }
             }
             // The non-finite literals parse verbatim exactly as the
             // round-trip lattice arranges — Inf, -Inf and NaN reading
@@ -921,20 +936,80 @@ pub(super) fn as_posixct_builtin(
         converted
     } else {
         match heap.object(operands[0]) {
-            Some(RObject::String(values)) => values
-                .iter()
-                .map(|v| {
-                    let text = interner.string_text(*v);
-                    if text == "\0NA" {
-                        f64::from_bits(r_core::object::NA_REAL_BITS)
-                    } else {
-                        match r_core::civil::parse_iso_datetime(text) {
-                            Some(secs) => secs as f64,
-                            None => f64::from_bits(r_core::object::NA_REAL_BITS),
-                        }
+            Some(RObject::String(values)) => {
+                // GNU arranges character input through as.POSIXlt.character's
+                // tryFormats cascade exactly — the first format parsing every
+                // non-NA element winning, per-element failures answering NA.
+                let inputs: Vec<String> = values
+                    .iter()
+                    .map(|v| interner.string_text(*v).to_string())
+                    .collect();
+                let zone = match crate::strptime::session_zone(heap) {
+                    v if !v.is_empty() => v,
+                    _ => "UTC".to_string(),
+                };
+                let formats = [
+                    "%Y-%m-%d %H:%M:%OS",
+                    "%Y/%m/%d %H:%M:%OS",
+                    "%Y-%m-%d %H:%M",
+                    "%Y/%m/%d %H:%M",
+                    "%Y-%m-%d",
+                    "%Y/%m/%d",
+                ];
+                let present: Vec<String> = inputs
+                    .iter()
+                    .filter(|input| input.as_str() != "\0NA")
+                    .cloned()
+                    .collect();
+                let mut rows: Option<Vec<crate::strptime::Broken>> = None;
+                for format in formats {
+                    let probe =
+                        crate::strptime::strptime_rows(&present, &[format.to_string()], &zone);
+                    if !present.is_empty() && probe.iter().all(|row| row.valid) {
+                        rows = Some(crate::strptime::strptime_rows(
+                            &inputs,
+                            &[format.to_string()],
+                            &zone,
+                        ));
+                        break;
                     }
-                })
-                .collect(),
+                }
+                // GNU errors the whole conversion when no tryFormats entry
+                // parses every non-NA element exactly — per-element NA is
+                // never the answer for an ambiguous vector.
+                let rows = match rows {
+                    Some(rows) => rows,
+                    None if present.is_empty() => crate::strptime::strptime_rows(
+                        &inputs,
+                        &["%Y/%m/%d".to_string()],
+                        &zone,
+                    ),
+                    None => {
+                        return Err(EvalError::TypeError(
+                            "character string is not in a standard unambiguous format",
+                        )
+                        .into());
+                    }
+                };
+                rows.iter()
+                    .map(|row| {
+                        if !row.valid {
+                            f64::from_bits(r_core::object::NA_REAL_BITS)
+                        } else {
+                            let days = r_core::civil::days_from_civil(
+                                row.year + 1900,
+                                row.mon as u32 + 1,
+                                row.mday as u32,
+                            );
+                            days as f64 * 86400.0
+                                + row.hour as f64 * 3600.0
+                                + row.min as f64 * 60.0
+                                + row.sec
+                                - row.gmtoff
+                        }
+                    })
+                    .collect()
+            }
             Some(RObject::Real(values)) => values.clone(),
             Some(RObject::Integer(values)) => values
                 .iter()
