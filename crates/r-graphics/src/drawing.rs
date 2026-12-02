@@ -11,10 +11,82 @@ use r_core::intern::SymbolInterner;
 use r_core::object::RObject;
 use r_core::prim::{eval_matched_args_dots, reals_of_value};
 
-/// lines(x, y) — GNU's polyline exactly: x and y recycle against each
-/// other, non-finite points break the line exactly as GPolyline's
-/// segment splitting, and the path strokes in the foreground with no
-/// fill. The simplest drawing primitive — the scene-emission proof.
+/// Coordinates and optional axis labels produced by grDevices::xy.coords.
+pub(crate) struct PlotCoordinates {
+    pub x: Vec<f64>,
+    pub y: Vec<f64>,
+    pub xlab: ValueId,
+    pub ylab: ValueId,
+}
+
+pub(crate) fn plot_coordinates(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    caller_env: ValueId,
+    x: Option<ValueId>,
+    y: Option<ValueId>,
+    labels: Option<(ValueId, ValueId)>,
+) -> Result<PlotCoordinates, RSignal> {
+    let x = x.ok_or(EvalError::Condition(
+        "argument \"x\" is missing, with no default".into(),
+    ))?;
+    let y = y.unwrap_or(ValueId::NIL);
+    // plot() forwards normalized doubles to its glyph primitives.
+    if labels.is_none()
+        && let (Some(RObject::Real(xs)), Some(RObject::Real(ys))) = (heap.object(x), heap.object(y))
+        && xs.len() == ys.len()
+        && heap.get(x).is_some_and(|cell| cell.attrib == ValueId::NIL)
+        && heap.get(y).is_some_and(|cell| cell.attrib == ValueId::NIL)
+    {
+        return Ok(PlotCoordinates {
+            x: xs.clone(),
+            y: ys.clone(),
+            xlab: ValueId::NIL,
+            ylab: ValueId::NIL,
+        });
+    }
+    let symbol = interner.intern_symbol("xy.coords");
+    let binding = heap
+        .packages
+        .package_registry
+        .get("grDevices")
+        .and_then(|ns| r_core::env::lookup_in_frame(heap, *ns, symbol))
+        .ok_or(EvalError::TypeError("grDevices::xy.coords is unavailable"))?;
+    let fun = r_core::eval::force_if_promise(heap, interner, binding.value)?;
+    // The matcher has already evaluated the inputs, including any language
+    // objects supplied as data. Preserve them when the R closure forces x/y.
+    let [x, y] = [x, y].map(|value| {
+        heap.alloc(RObject::Promise {
+            expr: value,
+            env: ValueId::NIL,
+            value,
+        })
+    });
+    let set_lab = heap.alloc(RObject::Logical(vec![i32::from(labels.is_some())]));
+    let (xlab, ylab) = labels.unwrap_or((ValueId::NIL, ValueId::NIL));
+    let args =
+        crate::par::graphics_call_args(heap, interner, &[x, y, xlab, ylab], &[("setLab", set_lab)]);
+    let call = heap.alloc(RObject::Language {
+        car: fun,
+        cdr: args,
+        tag: ValueId::NIL,
+    });
+    let result = r_core::eval::eval(heap, interner, call, caller_env)?;
+    let Some(RObject::List(items)) = heap.object(result) else {
+        return Err(EvalError::TypeError("invalid xy.coords result").into());
+    };
+    let [x, y, xlab, ylab] = items.as_slice() else {
+        return Err(EvalError::TypeError("invalid xy.coords result").into());
+    };
+    Ok(PlotCoordinates {
+        x: reals_of_value(heap, *x)?,
+        y: reals_of_value(heap, *y)?,
+        xlab: *xlab,
+        ylab: *ylab,
+    })
+}
+
+/// Draw a polyline. Non-finite coordinates start a new subpath.
 pub fn lines_primitive(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
@@ -34,14 +106,12 @@ pub fn lines_primitive(
         caller_env,
         &["x", "y", "col", "lty", "lwd"],
     )?;
-    let xs = slots[0]
-        .and_then(|v| reals_of_value(heap, v).ok())
-        .unwrap_or_default();
-    let ys = slots[1]
-        .and_then(|v| reals_of_value(heap, v).ok())
-        .unwrap_or_default();
-    let count = xs.len().max(ys.len());
-    if count == 0 || xs.is_empty() || ys.is_empty() {
+    let roots = heap.eval.eval_roots.frame();
+    for &value in slots.iter().flatten() {
+        roots.protect(value);
+    }
+    let coords = plot_coordinates(heap, interner, caller_env, slots[0], slots[1], None)?;
+    if coords.x.is_empty() {
         return Ok(ValueId::NIL);
     }
     let color = match slots[2] {
@@ -50,9 +120,7 @@ pub fn lines_primitive(
     };
     let mut commands = Vec::new();
     let mut pen_up = true;
-    for i in 0..count {
-        let x = xs[i % xs.len()];
-        let y = ys[i % ys.len()];
+    for (x, y) in coords.x.into_iter().zip(coords.y) {
         if !x.is_finite() || !y.is_finite() {
             pen_up = true;
             continue;
@@ -447,14 +515,12 @@ pub fn points_primitive(
         caller_env,
         &["x", "y", "pch", "col", "cex"],
     )?;
-    let xs = slots[0]
-        .and_then(|v| reals_of_value(heap, v).ok())
-        .unwrap_or_default();
-    let ys = slots[1]
-        .and_then(|v| reals_of_value(heap, v).ok())
-        .unwrap_or_default();
-    let count = xs.len().max(ys.len());
-    if count == 0 || xs.is_empty() || ys.is_empty() {
+    let roots = heap.eval.eval_roots.frame();
+    for &value in slots.iter().flatten() {
+        roots.protect(value);
+    }
+    let coords = plot_coordinates(heap, interner, caller_env, slots[0], slots[1], None)?;
+    if coords.x.is_empty() {
         return Ok(ValueId::NIL);
     }
     // pch resolves per-point with GNU's recycling exactly as col —
@@ -468,6 +534,9 @@ pub fn points_primitive(
         },
         None => vec![1],
     };
+    if pch_values.is_empty() {
+        return Ok(ValueId::NIL);
+    }
     let cex = slots[4]
         .and_then(|v| reals_of_value(heap, v).ok())
         .and_then(|v| v.first().copied())
@@ -482,9 +551,7 @@ pub fn points_primitive(
         _ => vec![10.8, 14.4],
     };
     let radius = (0.5 * cex * cra[0]) as f32;
-    for i in 0..count {
-        let x = xs[i % xs.len()];
-        let y = ys[i % ys.len()];
+    for (i, (x, y)) in coords.x.into_iter().zip(coords.y).enumerate() {
         if !x.is_finite() || !y.is_finite() {
             continue;
         }

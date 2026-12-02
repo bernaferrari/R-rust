@@ -2122,6 +2122,66 @@ fn eval_interactive_renders_drawing_and_skips_arithmetic() {
 }
 
 #[test]
+#[cfg(feature = "renderplot-device")]
+fn interactive_layers_use_xy_coords_across_commands() {
+    let mut split = PureSession::new();
+    let mut combined = PureSession::new();
+    let first = split
+        .eval_interactive("plot(1:2)", 240, 180)
+        .unwrap()
+        .png
+        .unwrap();
+    assert!(
+        split
+            .eval_interactive("2 + 2", 240, 180)
+            .unwrap()
+            .png
+            .is_none()
+    );
+    let lines = split
+        .eval_interactive("lines(2:1, col='red')", 240, 180)
+        .unwrap()
+        .png
+        .unwrap();
+    let explicit = combined
+        .eval_interactive("plot(1:2); lines(1:2, 2:1, col='red')", 240, 180)
+        .unwrap()
+        .png
+        .unwrap();
+    assert!(first != lines, "the one-argument line must draw");
+    assert!(
+        lines == explicit,
+        "split commands must retain the original plot"
+    );
+
+    let points = split
+        .eval_interactive("points(list(x=2:1, y=1:2), col='blue', pch=3)", 240, 180)
+        .unwrap()
+        .png
+        .unwrap();
+    let explicit = combined
+        .eval_interactive("points(2:1, 1:2, col='blue', pch=3)", 240, 180)
+        .unwrap()
+        .png
+        .unwrap();
+    assert!(points != lines && points == explicit);
+    for expr in [
+        "lines(1:2, numeric(0))",
+        "points(1:2, 1)",
+        "plot(1:2, numeric(0))",
+    ] {
+        let error = split
+            .eval_interactive(expr, 240, 180)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("'x' and 'y' lengths differ"),
+            "{expr}: {error}"
+        );
+    }
+}
+
+#[test]
 fn record_scene_captures_owned_operations_and_rejects_blank_evals() {
     let mut session = PureSession::new();
     let scene = session

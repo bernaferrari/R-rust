@@ -2042,12 +2042,31 @@ pub fn plot_primitive(
             "ygap.axis",
         ],
     )?;
-    let mut xs = slots[0]
-        .and_then(|v| reals_of_value(heap, v).ok())
-        .unwrap_or_default();
-    let mut ys = slots[1]
-        .and_then(|v| reals_of_value(heap, v).ok())
-        .unwrap_or_default();
+    let roots = heap.eval.eval_roots.frame();
+    for &value in slots
+        .iter()
+        .flatten()
+        .chain(dots.iter().map(|(_, value)| value))
+    {
+        roots.protect(value);
+    }
+    let [xlab, ylab] = [raw_x, raw_y].map(|expr| match expr {
+        Some(expr) => {
+            let text = interner.intern_string(&r_core::print::deparse(heap, interner, expr));
+            heap.alloc(RObject::String(vec![text]))
+        }
+        None => ValueId::NIL,
+    });
+    let coords = crate::drawing::plot_coordinates(
+        heap,
+        interner,
+        caller_env,
+        slots[0],
+        slots[1],
+        Some((xlab, ylab)),
+    )?;
+    roots.protect(coords.xlab);
+    roots.protect(coords.ylab);
     let plot_type = match slots[2].and_then(|v| match heap.object(v) {
         Some(RObject::String(values)) => {
             values.first().map(|s| interner.string_text(*s).to_string())
@@ -2057,17 +2076,11 @@ pub fn plot_primitive(
         Some(text) => text,
         None => "p".to_string(),
     };
-    // plot(x) with a single vector plots against the index exactly as
-    // GNU's xy.coords default.
-    let single_vector = ys.is_empty() && !xs.is_empty();
-    if single_vector {
-        ys = std::mem::take(&mut xs);
-        xs = (1..=ys.len()).map(|i| i as f64).collect();
-    }
-    let pairs: Vec<(f64, f64)> = xs
+    let pairs: Vec<(f64, f64)> = coords
+        .x
         .iter()
         .copied()
-        .zip(ys.iter().copied())
+        .zip(coords.y.iter().copied())
         .filter(|(x, y)| x.is_finite() && y.is_finite())
         .collect();
     if pairs.is_empty() {
@@ -2102,8 +2115,8 @@ pub fn plot_primitive(
     // construct each call's evaluated arguments directly.
     let xlim = heap.alloc(RObject::Real(vec![xlo, xhi]));
     let ylim = heap.alloc(RObject::Real(vec![ylo, yhi]));
-    let xv = heap.alloc(RObject::Real(pairs.iter().map(|p| p.0).collect::<Vec<_>>()));
-    let yv = heap.alloc(RObject::Real(pairs.iter().map(|p| p.1).collect::<Vec<_>>()));
+    let xv = heap.alloc(RObject::Real(coords.x));
+    let yv = heap.alloc(RObject::Real(coords.y));
     // plot.new()
     plot_new_primitive(heap, interner, ValueId::NIL, caller_env)?;
     // plot.window(xlim, ylim)
@@ -2159,36 +2172,12 @@ pub fn plot_primitive(
     // plot.default. Missing axis labels take xy.coords' simple defaults:
     // the deparsed input expressions, or Index/deparsed-x for plot(x).
     if ann {
-        let x_default = if single_vector {
-            "Index".to_string()
-        } else {
-            raw_x
-                .map(|expr| r_core::print::deparse(heap, interner, expr))
-                .unwrap_or_else(|| "x".to_string())
-        };
-        let y_default = if single_vector {
-            raw_x
-                .map(|expr| r_core::print::deparse(heap, interner, expr))
-                .unwrap_or_else(|| "x".to_string())
-        } else {
-            raw_y
-                .map(|expr| r_core::print::deparse(heap, interner, expr))
-                .unwrap_or_else(|| "y".to_string())
-        };
-        let xlab_value = match slots[9] {
-            Some(value) if value != ValueId::NIL => value,
-            _ => {
-                let text = interner.intern_string(&x_default);
-                heap.alloc(RObject::String(vec![text]))
-            }
-        };
-        let ylab_value = match slots[10] {
-            Some(value) if value != ValueId::NIL => value,
-            _ => {
-                let text = interner.intern_string(&y_default);
-                heap.alloc(RObject::String(vec![text]))
-            }
-        };
+        let xlab_value = slots[9]
+            .filter(|v| *v != ValueId::NIL)
+            .unwrap_or(coords.xlab);
+        let ylab_value = slots[10]
+            .filter(|v| *v != ValueId::NIL)
+            .unwrap_or(coords.ylab);
         let mut title_named: Vec<(&str, ValueId)> =
             vec![("xlab", xlab_value), ("ylab", ylab_value)];
         if let Some(main) = slots[7]
