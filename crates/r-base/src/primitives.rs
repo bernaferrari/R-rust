@@ -369,7 +369,7 @@ use primitive_ids::{
     WRITELINES, XTABS, XTFRM,
 };
 use primitive_ids::{
-    BINCODE, ISLISTFACTOR, PRINT_DEFAULT_INTERNAL, ROWSUM_DF, ROWSUM_MATRIX, SUBSTR_ASSIGN,
+    BINCODE, DFLTSTOP, FILE_CHOOSE, ISLISTFACTOR, PRINT_DEFAULT_INTERNAL, ROWSUM_DF, ROWSUM_MATRIX, SUBSTR_ASSIGN,
 };
 
 /// Invoke a primitive with an unevaluated argument pairlist in the caller's
@@ -1220,6 +1220,41 @@ fn call_primitive_cold(
         LAPPLY | SAPPLY => apply_family(heap, interner, id, args, caller_env),
         UNLIST => unlist_internal_primitive(heap, interner, args, caller_env),
         ISLISTFACTOR => islistfactor_primitive(heap, interner, args, caller_env),
+        FILE_CHOOSE => {
+            // GNU's headless cancellation exactly — the dialog cannot
+            // complete without an interactive session, erroring the
+            // user's cancellation surface verbatim.
+            let _ = eval_args(heap, interner, args, caller_env, 1)?;
+            Err(EvalError::Condition("file choice cancelled".to_string()).into())
+        }
+        DFLTSTOP => {
+            // GNU's do_dfltStop exactly: the carried message signals with
+            // the carried call — NULL settling the call-less rendering
+            // exactly as errorcall_dflt arranges.
+            let operands = eval_args(heap, interner, args, caller_env, 2)?;
+            let text = string_vec(heap, interner, operands[0])
+                .into_iter()
+                .next()
+                .unwrap_or_default();
+            heap.conditions.err_message.clone_from(&text);
+            let carried = operands[1];
+            let bare = carried == ValueId::NIL
+                || matches!(heap.object(carried), Some(RObject::Nil) | None);
+            heap.conditions.error_call = if bare { ValueId::NO_CALL } else { carried };
+            if r_core::apply::has_condition_handlers(heap) {
+                let condition = r_core::apply::make_condition(
+                    heap,
+                    interner,
+                    &text,
+                    if bare { ValueId::NIL } else { carried },
+                    &["simpleError", "error", "condition"],
+                    None,
+                )?;
+                r_core::apply::signal_condition(heap, interner, condition, caller_env)?;
+                heap.conditions.error_signaled = true;
+            }
+            Err(EvalError::Condition(text).into())
+        }
         SEQ_LEN => {
             let operands = eval_args(heap, interner, args, caller_env, 1)?;
             let n = first_real(heap, operands[0])? as i64;
@@ -2087,7 +2122,14 @@ fn call_primitive_cold(
         INTERACTION => factor::interaction_builtin(heap, interner, args, caller_env),
         GCINFO => {
             // Returns the PRIOR state exactly as GNU; NA leaves the state
-            // untouched, logical values set it.
+            // untouched, logical values set it. The missing-argument
+            // surface answers GNU's closure-style phrasing exactly.
+            if args == ValueId::NIL || matches!(heap.object(args), Some(RObject::Nil) | None) {
+                return Err(EvalError::TypeError(
+                    "argument \"verbose\" is missing, with no default",
+                )
+                .into());
+            }
             let operands = eval_args(heap, interner, args, caller_env, 1)?;
             let prior = heap.arena.gcinfo_state;
             if let Some(RObject::Logical(vals)) = heap.object(operands[0]) {
@@ -2271,6 +2313,12 @@ fn call_primitive_cold(
         EXTSOFTVERSION => system::extsoftversion_builtin(heap, interner),
         GCTORTURE => options::gctorture_builtin(heap, interner, args, caller_env),
         GCTORTURE2 => {
+            if args == ValueId::NIL || matches!(heap.object(args), Some(RObject::Nil) | None) {
+                return Err(EvalError::TypeError(
+                    "argument \"step\" is missing, with no default",
+                )
+                .into());
+            }
             let operands = eval_args(heap, interner, args, caller_env, 1)?;
             let prior = heap.arena.gctorture2_step;
             heap.arena.gctorture2_step =

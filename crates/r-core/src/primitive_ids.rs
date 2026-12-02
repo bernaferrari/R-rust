@@ -847,4 +847,12 @@ pub enum PrimitiveId {
     CUMVAR = 9008,
     /// GNU reg.finalizer(e, f, onexit) — weakref-backed object finalizer registration.
     REG_FINALIZER = 9009,
+    /// GNU's internal-only .dfltStop entry — the default stop handler
+    /// signals the carried message with the carried call exactly as
+    /// errors.c arranges, a NULL call settling the bare rendering.
+    DFLTSTOP = 9010,
+    /// GNU's internal-only file.choose entry — the interactive file
+    /// dialog can never complete headlessly, erroring the cancellation
+    /// exactly as platform.c arranges.
+    FILE_CHOOSE = 9011,
 }

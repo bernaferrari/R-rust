@@ -1243,6 +1243,8 @@ pub fn primitive_id_for_name(name: &str) -> Option<PrimitiveId> {
         "sapply" => Some(SAPPLY),
         "unlist" => Some(UNLIST),
         "islistfactor" => Some(ISLISTFACTOR),
+        ".dfltStop" => Some(DFLTSTOP),
+        "file.choose" => Some(FILE_CHOOSE),
         "seq" => Some(SEQ),
         "seq_len" => Some(SEQ_LEN),
         "rep" => Some(REP),

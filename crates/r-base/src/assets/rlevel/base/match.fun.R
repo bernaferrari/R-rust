@@ -22,3 +22,7 @@ char.expand <- function(input, target, nomatch = stop("no match"))
     if(anyNA(y)) eval(nomatch)
     target[y]
 }
+
+# GNU's file.choose wrapper verbatim — the internal answering the
+# headless cancellation surface exactly as platform.c arranges.
+file.choose <- function(new=FALSE) .Internal(file.choose(new))
