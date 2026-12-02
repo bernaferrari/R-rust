@@ -17,5 +17,6 @@ pub use number::{
     format_real_scalar_d,
 };
 pub use value::{
-    format_cat_element, format_cat_real_d, format_value, format_value_with_array_options,
+    encode_character_field, format_cat_element, format_cat_real_d, format_value,
+    format_value_with_array_options,
 };

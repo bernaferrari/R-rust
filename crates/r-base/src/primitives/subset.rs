@@ -973,6 +973,11 @@ pub fn data_frame_matrix_subset(
                         .collect(),
                 ))
             }
+            Some(RObject::List(items)) => heap.alloc(RObject::List(
+                rows.iter()
+                    .map(|&index| items.get(index).copied().unwrap_or(ValueId::NIL))
+                    .collect(),
+            )),
             _ => heap.alloc(RObject::List(Vec::new())),
         };
         // The attribute chain rides exactly as GNU — class/levels/every

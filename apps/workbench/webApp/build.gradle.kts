@@ -97,7 +97,7 @@ val buildRustRuntime by tasks.registering(Exec::class) {
     workingDir(repository)
     inputs.files(
         fileTree(repository.resolve("crates")) {
-            include("**/*.rs", "**/*.R", "**/*.ttf", "**/Cargo.toml")
+            include("**/*.rs", "**/*.R", "**/*.c", "**/*.h", "**/*.ttf", "**/Cargo.toml")
             include("**/assets/**")
             exclude("**/target/**")
         },

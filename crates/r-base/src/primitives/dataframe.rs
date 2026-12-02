@@ -172,37 +172,34 @@ pub fn data_frame_primitive(
             cursor = cdr;
             continue;
         }
-        // Data frame arguments splice columnwise exactly as GNU — untagged
-        // frames contribute their bare column names, tagged frames prefix
-        // each column as tag.name.
-        let is_frame = match get_attrib(heap, interner, value, "class") {
-            Some(c) => string_vec(heap, interner, c)
+        // Frames and named bare lists supply one argument per column.
+        // Classed lists such as I(list(...)) remain single columns.
+        let class = get_attrib(heap, interner, value, "class");
+        let is_frame = class.is_some_and(|id| {
+            string_vec(heap, interner, id)
                 .iter()
-                .any(|s| s == "data.frame"),
-            None => false,
-        };
-        if is_frame {
-            let inner_names = match get_attrib(heap, interner, value, "names") {
-                Some(n) => string_vec(heap, interner, n),
-                None => Vec::new(),
-            };
-            if let Some(RObject::List(items)) = heap.object(value) {
-                let items = items.clone();
-                for (position, item) in items.iter().enumerate() {
-                    let inner = inner_names.get(position).cloned().unwrap_or_default();
-                    let spliced = match &tag_name {
-                        Some(tag) => format!("{tag}.{inner}"),
-                        None => inner,
-                    };
-                    names.push(spliced);
-                    columns.push(*item);
-                }
-                // A zero-column frame still rows the result exactly as
-                // GNU — the row count rides through the hint.
-                if items.is_empty() {
-                    let rows = data_frame_shape(heap, interner, value).map_or(0, |(rows, _)| rows);
-                    row_hint = row_hint.max(rows);
-                }
+                .any(|name| name == "data.frame")
+        });
+        let column_names = get_attrib(heap, interner, value, "names");
+        if let Some(RObject::List(items)) = heap.object(value)
+            && (is_frame || (class.is_none() && column_names.is_some()))
+        {
+            let inner_names = column_names
+                .map(|id| string_vec(heap, interner, id))
+                .unwrap_or_default();
+            for (position, &item) in items.iter().enumerate() {
+                let inner = inner_names.get(position).cloned().unwrap_or_default();
+                let spliced = match &tag_name {
+                    Some(tag) if inner.is_empty() => tag.clone(),
+                    Some(tag) if items.len() > 1 => format!("{tag}.{inner}"),
+                    _ => inner,
+                };
+                names.push(spliced);
+                columns.push(item);
+            }
+            if is_frame && items.is_empty() {
+                let rows = data_frame_shape(heap, interner, value).map_or(0, |(rows, _)| rows);
+                row_hint = row_hint.max(rows);
             }
         } else if let Some(dim_id) = get_attrib(heap, interner, value, "dim")
             && let Some(RObject::Integer(dims)) = heap.object(dim_id)

@@ -1,6 +1,35 @@
 use super::*;
 mod recursive;
 
+/// Prepare escaped fields and their widths before encodeString adds padding.
+pub(super) fn encode_string_fields(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let operands = eval_args(heap, interner, args, caller_env, 2)?;
+    let Some(RObject::String(strings)) = heap.object(operands[0]) else {
+        return Err(EvalError::TypeError("invalid 'x' argument").into());
+    };
+    let quote = match heap.object(operands[1]) {
+        Some(RObject::String(quotes)) => quotes
+            .first()
+            .and_then(|&id| interner.string_text(id).chars().next()),
+        _ => None,
+    };
+    let mut fields = Vec::with_capacity(strings.len());
+    let mut widths = Vec::with_capacity(strings.len());
+    for &id in strings {
+        let (field, width) = r_core::print::encode_character_field(interner, id, quote);
+        fields.push(interner.intern_string(&field));
+        widths.push(width as i32);
+    }
+    let fields = heap.alloc(RObject::String(fields));
+    let widths = heap.alloc(RObject::Integer(widths));
+    Ok(heap.alloc(RObject::List(vec![fields, widths])))
+}
+
 /// GNU's substr<- internal exactly — x/start/stop/value positional. The
 /// replacement overwrites at most stop-start+1 characters rather than
 /// splicing: a shorter value leaves the remaining original characters in

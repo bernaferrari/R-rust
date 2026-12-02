@@ -314,8 +314,8 @@ use primitive_ids::{
     FORMALS, FORMAT, FORMAT_DF, FORMAT_INFO, FORMATC, FUNCTION, GAMMAFN, GC_FN, GC_TIME, GCINFO,
     GCTORTURE, GCTORTURE2, GE, GET, GET_OPTION, GET_RVERSION, GETERRMESSAGE, GETQ0, GETS3METHOD,
     GETTEXT, GETWD, GL, GLOBALENV, GRAY_FN, GRCONVERTX, GRCONVERTY, GREGEXPR, GREP, GREPL, GREY_FN,
-    GRID_FN, GSUB, GT, HCL_FN, HEAD_FN, HEAT_COLORS, HIST, HSV_FN, IDENTICAL, IDENTITY_FN, IDIV,
-    IF, IFELSE, IM_C, IN, INHERITS, INTEGER_CTOR, INTERACTION, ICONV, INTERACTIVE, INTERNAL,
+    GRID_FN, GSUB, GT, HCL_FN, HEAD_FN, HEAT_COLORS, HIST, HSV_FN, ICONV, IDENTICAL, IDENTITY_FN,
+    IDIV, IF, IFELSE, IM_C, IN, INHERITS, INTEGER_CTOR, INTERACTION, INTERACTIVE, INTERNAL,
     INTERRUPTS_SUSPENDED, INTERSECT, INVISIBLE, INVOKE_RESTART, IQR_FN, IS_ARRAY, IS_ATOMIC,
     IS_CALL, IS_CHARACTER_FN, IS_COMPLEX, IS_DATA_FRAME, IS_DOUBLE_FN, IS_ENVIRONMENT,
     IS_EXPRESSION, IS_FACTOR, IS_FINITE, IS_FUNCTION, IS_GENERIC, IS_INFINITE, IS_INTEGER_FN,
@@ -630,6 +630,7 @@ pub fn call_primitive(
                 | PLOT_WINDOW
                 | LINES_FN
                 | RECT_FN
+                | RASTER_IMAGE
                 | POINTS_FN
                 | TEXT_FN
                 | AXIS_FN
@@ -1672,6 +1673,11 @@ fn call_primitive_cold(
                                     };
                                     let old = r_core::eval::jit::set_level(heap, level);
                                     return Ok(heap.alloc(RObject::Integer(vec![old])));
+                                }
+                                "rportEncodeStringFields" => {
+                                    return printing::encode_string_fields(
+                                        heap, interner, inner_args, caller_env,
+                                    );
                                 }
                                 "rportGrid" => {
                                     return r_graphics::grid_device(

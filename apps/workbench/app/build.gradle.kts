@@ -23,7 +23,7 @@ fun registerRustAndroidTask(name: String, release: Boolean, outputDir: Provider<
         if (release) arguments += "--release"
         commandLine("cargo", *arguments.toTypedArray())
         inputs.files(
-            fileTree(repositoryRoot.resolve("crates")) { include("**/*.rs", "**/*.R", "**/*.ttf", "**/Cargo.toml"); exclude("**/target/**") },
+            fileTree(repositoryRoot.resolve("crates")) { include("**/*.rs", "**/*.R", "**/*.c", "**/*.h", "**/*.ttf", "**/Cargo.toml"); exclude("**/target/**") },
             repositoryRoot.resolve("Cargo.toml"),
             repositoryRoot.resolve("Cargo.lock"),
         )

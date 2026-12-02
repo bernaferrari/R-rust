@@ -3,7 +3,7 @@
 
 use crate::heap::Heap;
 use crate::id::ValueId;
-use crate::intern::SymbolInterner;
+use crate::intern::{EncMark, InternedStr, SymbolInterner};
 use crate::object::{NA_INTEGER, RObject};
 use crate::prim::pairlist_parts;
 use crate::unicode_width::display_width;
@@ -43,59 +43,7 @@ fn format_element(
         }
         RObject::Complex(values) => format_complex(values[index]),
         RObject::Raw(values) => format!("{:02x}", values[index]),
-        RObject::String(values) => {
-            let id = values[index];
-            let text = interner.string_text(id);
-            if text == "\0NA" {
-                "NA".to_string()
-            } else if interner.string_is_valid_utf8(id) {
-                // GNU escapes embedded quotes and backslashes inside the
-                // surrounding quotes exactly as print.c does.
-                let escaped = text
-                    .replace('\\', "\\\\")
-                    .replace('"', "\\\"")
-                    .replace('\n', "\\n")
-                    .replace('\t', "\\t")
-                    .replace('\r', "\\r");
-                format!("\"{}\"", escaped)
-            } else {
-                // Invalid byte sequences print byte-wise exactly as GNU's
-                //EncodeString arranges — valid multibyte passages
-                // literally, non-representable bytes as lowercase hex
-                // escapes.
-                let bytes = interner.string_bytes(id);
-                let mut body = String::new();
-                let mut pos = 0usize;
-                while pos < bytes.len() {
-                    let b = bytes[pos];
-                    if b >= 0x80 {
-                        if let Some((scalar, len)) = decode_utf8_unit_print(bytes, pos)
-                            && len >= 2
-                            && scalar >= 0x80
-                        {
-                            body.push_str(
-                                std::str::from_utf8(&bytes[pos..pos + len]).unwrap_or(""),
-                            );
-                            pos += len;
-                            continue;
-                        }
-                        body.push_str(&format!("\\x{:02x}", b));
-                        pos += 1;
-                        continue;
-                    }
-                    match b {
-                        b'\\' => body.push_str("\\\\"),
-                        b'"' => body.push_str("\\\""),
-                        b'\n' => body.push_str("\\n"),
-                        b'\t' => body.push_str("\\t"),
-                        b'\r' => body.push_str("\\r"),
-                        _ => body.push(b as char),
-                    }
-                    pos += 1;
-                }
-                format!("\"{}\"", body)
-            }
-        }
+        RObject::String(values) => encode_character_field(interner, values[index], Some('"')).0,
         _ => "?".to_string(),
     }
 }
@@ -817,17 +765,7 @@ pub fn format_value(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> S
     };
     let na_override = string_option(heap, interner, "na.print");
     let na_text = na_override.as_deref().unwrap_or("NA");
-    let encode_character = |text: &str| -> String {
-        if string_is_na(text) {
-            if let Some(custom) = &na_override {
-                custom.clone()
-            } else {
-                escape_print_string(text, print_quote)
-            }
-        } else {
-            escape_print_string(text, print_quote)
-        }
-    };
+    let mut string_widths = Vec::new();
     let elements: Vec<String> = match object {
         // GNU's printvector discipline exactly: real vectors format
         // through one uniform (width, decimals, scientific) triple
@@ -882,55 +820,15 @@ pub fn format_value(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> S
         RObject::String(values) => values
             .iter()
             .take(n_print)
-            .map(|v| {
-                // GNU's byte-wise print lattice exactly — invalid byte
-                // sequences encoding as lowercase hex escapes byte-by-byte
-                // while valid multibyte passages print literally.
-                if interner.string_is_valid_utf8(*v) {
-                    encode_character(interner.string_text(*v))
-                } else {
-                    let bytes = interner.string_bytes(*v).to_vec();
-                    let mut body = String::new();
-                    let mut pos = 0usize;
-                    while pos < bytes.len() {
-                        let b = bytes[pos];
-                        if b >= 0x80 {
-                            if let Some((scalar, len)) = decode_utf8_unit_print(&bytes, pos)
-                                && len >= 2
-                                && scalar >= 0x80
-                            {
-                                body.push_str(
-                                    std::str::from_utf8(&bytes[pos..pos + len]).unwrap_or(""),
-                                );
-                                pos += len;
-                                continue;
-                            }
-                            body.push_str(&format!("\\x{:02x}", b));
-                            pos += 1;
-                            continue;
-                        }
-                        match b {
-                            0 => body.push_str("\\0"),
-                            7 => body.push_str("\\a"),
-                            8 => body.push_str("\\b"),
-                            9 => body.push_str("\\t"),
-                            10 => body.push_str("\\n"),
-                            11 => body.push_str("\\v"),
-                            12 => body.push_str("\\f"),
-                            13 => body.push_str("\\r"),
-                            b'\\' => body.push_str("\\\\"),
-                            b'"' if print_quote => body.push_str("\\\""),
-                            32..=126 => body.push(b as char),
-                            _ => body.push_str(&format!("\\{:03o}", b)),
-                        }
-                        pos += 1;
+            .map(|&id| {
+                let (text, width) = match &na_override {
+                    Some(custom) if string_is_na(interner.string_text(id)) => {
+                        (custom.clone(), display_width(custom))
                     }
-                    if print_quote {
-                        format!("\"{}\"", body)
-                    } else {
-                        body
-                    }
-                }
+                    _ => encode_character_field(interner, id, print_quote.then_some('"')),
+                };
+                string_widths.push(width);
+                text
             })
             .collect(),
         _ => (0..n_print)
@@ -970,7 +868,13 @@ pub fn format_value(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> S
             })
             .collect(),
     };
-    let width = elements.iter().map(|e| display_width(e)).max().unwrap_or(0);
+    let element_width = |index: usize| {
+        string_widths
+            .get(index)
+            .copied()
+            .unwrap_or_else(|| display_width(&elements[index]))
+    };
+    let width = (0..elements.len()).map(element_width).max().unwrap_or(0);
     // GNU named-vector layout: the names print as a header row over the
     // values, each column right-justified to the wider of name and value,
     // with no [1] tags — the two-row reading is the tell.
@@ -998,12 +902,13 @@ pub fn format_value(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> S
                 .take(n_print)
                 .map(|name| escape_print_string(name, false))
                 .collect();
-            let uniform = elements
-                .iter()
-                .chain(encoded_names.iter())
-                .map(|s| display_width(s))
-                .max()
-                .unwrap_or(0);
+            let uniform = width.max(
+                encoded_names
+                    .iter()
+                    .map(|name| display_width(name))
+                    .max()
+                    .unwrap_or(0),
+            );
             let nperline = (width_opt / (uniform + print_gap).max(1)).max(1);
             let mut pos = 0usize;
             let mut first_band = true;
@@ -1019,8 +924,8 @@ pub fn format_value(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> S
                     out.push_str(&" ".repeat(print_gap));
                 }
                 out.push('\n');
-                for element in &elements[pos..end] {
-                    out.push_str(&" ".repeat(uniform.saturating_sub(display_width(element))));
+                for (i, element) in elements.iter().enumerate().take(end).skip(pos) {
+                    out.push_str(&" ".repeat(uniform.saturating_sub(element_width(i))));
                     out.push_str(element);
                     out.push_str(&" ".repeat(print_gap));
                 }
@@ -1056,9 +961,9 @@ pub fn format_value(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> S
                     // Character vectors print left-adjusted by default, the
                     // terminal padding contributing to the measured width.
                     out.push_str(element);
-                    out.push_str(&" ".repeat(width.saturating_sub(display_width(element))));
+                    out.push_str(&" ".repeat(width.saturating_sub(element_width(i))));
                 } else {
-                    out.push_str(&" ".repeat(width.saturating_sub(display_width(element))));
+                    out.push_str(&" ".repeat(width.saturating_sub(element_width(i))));
                     out.push_str(element);
                 }
                 line_width += increment;
@@ -1185,31 +1090,45 @@ fn numeric_option(heap: &Heap, name: &str) -> Option<f64> {
 }
 
 fn escape_print_string(text: &str, quote: bool) -> String {
+    escape_character_text(text, quote.then_some('"'))
+}
+
+fn escape_character_text(text: &str, quote: Option<char>) -> String {
     if string_is_na(text) {
-        return if quote { "NA" } else { "<NA>" }.to_string();
+        return if quote.is_some() { "NA" } else { "<NA>" }.to_string();
     }
-    use std::fmt::Write;
     let mut escaped = String::with_capacity(text.len());
-    for ch in text.chars() {
-        match ch {
-            '\\' => escaped.push_str("\\\\"),
-            '"' if quote => escaped.push_str("\\\""),
-            '\n' => escaped.push_str("\\n"),
-            '\t' => escaped.push_str("\\t"),
-            '\r' => escaped.push_str("\\r"),
-            '\0' => escaped.push_str("\\0"),
-            '\x07' => escaped.push_str("\\a"),
-            '\x08' => escaped.push_str("\\b"),
-            '\x0b' => escaped.push_str("\\v"),
-            '\x0c' => escaped.push_str("\\f"),
-            c if c.is_ascii_control() => write!(escaped, "\\{:03o}", c as u32).unwrap(),
-            _ => escaped.push(ch),
-        }
+    if let Some(quote) = quote {
+        escaped.push(quote);
     }
-    if quote {
-        format!("\"{escaped}\"")
-    } else {
-        escaped
+    for ch in text.chars() {
+        push_escaped_character(&mut escaped, ch, quote);
+    }
+    if let Some(quote) = quote {
+        escaped.push(quote);
+    }
+    escaped
+}
+
+fn push_escaped_character(body: &mut String, ch: char, quote: Option<char>) {
+    use std::fmt::Write;
+    match ch {
+        '\\' => body.push_str("\\\\"),
+        '\n' => body.push_str("\\n"),
+        '\t' => body.push_str("\\t"),
+        '\r' => body.push_str("\\r"),
+        '\0' => body.push_str("\\0"),
+        '\x07' => body.push_str("\\a"),
+        '\x08' => body.push_str("\\b"),
+        '\x0b' => body.push_str("\\v"),
+        '\x0c' => body.push_str("\\f"),
+        c if c.is_ascii_control() => write!(body, "\\{:03o}", c as u32).unwrap(),
+        c => {
+            if Some(c) == quote {
+                body.push('\\');
+            }
+            body.push(c);
+        }
     }
 }
 
@@ -1243,14 +1162,78 @@ fn decode_utf8_unit_print(bytes: &[u8], pos: usize) -> Option<(u32, usize)> {
     Some((acc, len))
 }
 
-fn encode_string(text: &str, width: usize, quote: bool, right: bool) -> String {
-    let body = escape_print_string(text, quote);
-    let padding = width.saturating_sub(display_width(&body));
-    if right {
-        format!("{}{}", " ".repeat(padding), body)
-    } else {
-        format!("{}{}", body, " ".repeat(padding))
+/// Encode a character field and measure it using the original encoding.
+pub fn encode_character_field(
+    interner: &SymbolInterner,
+    id: InternedStr,
+    quote: Option<char>,
+) -> (String, usize) {
+    use std::fmt::Write;
+    if interner.string_is_valid_utf8(id) {
+        let body = escape_character_text(interner.string_text(id), quote);
+        let width = display_width(&body);
+        return (body, width);
     }
+    let bytes = interner.string_bytes(id);
+    let mut body = String::new();
+    if let Some(quote) = quote {
+        body.push(quote);
+    }
+    let mut pos = 0;
+    while pos < bytes.len() {
+        if let Some((scalar, len)) = decode_utf8_unit_print(bytes, pos) {
+            let ch = char::from_u32(scalar).expect("validated UTF-8 scalar");
+            push_escaped_character(&mut body, ch, quote);
+            pos += len;
+        } else {
+            write!(body, "\\x{:02x}", bytes[pos]).unwrap();
+            pos += 1;
+        }
+    }
+    if let Some(quote) = quote {
+        body.push(quote);
+    }
+    let width = if interner.enc_mark(id) == EncMark::Utf8 {
+        marked_utf8_width(bytes, quote)
+    } else {
+        display_width(&body)
+    };
+    (body, width)
+}
+
+fn marked_utf8_width(bytes: &[u8], quote: Option<char>) -> usize {
+    let mut pos = 0;
+    let mut width = usize::from(quote.is_some()) * 2;
+    let mut unit = String::new();
+    while let Some(&byte) = bytes.get(pos) {
+        if let Some((scalar, len)) = decode_utf8_unit_print(bytes, pos) {
+            let ch = char::from_u32(scalar).expect("validated UTF-8 scalar");
+            unit.clear();
+            push_escaped_character(&mut unit, ch, quote);
+            width += display_width(&unit);
+            pos += len;
+            continue;
+        }
+        // GNU measures UTF-8-marked fields with its historical decoder.
+        // Legacy four-to-six-byte forms can contribute one escape width
+        // even though the renderer must write their individual bytes.
+        let remaining = &bytes[pos..];
+        let len = match byte {
+            0xf0..=0xf7
+                if remaining.get(1..4).is_some_and(|continuations| {
+                    continuations.iter().all(|b| b & 0xc0 == 0x80)
+                }) =>
+            {
+                4
+            }
+            0xf8..=0xfb if remaining.len() >= 5 => 5,
+            0xfc..=0xff if remaining.len() >= 6 => 6,
+            _ => 1,
+        };
+        width += if len == 1 { 4 } else { 10 };
+        pos += len;
+    }
+    width
 }
 
 fn dimnames_full(
@@ -1360,11 +1343,9 @@ fn column_widths_and_params(
             RObject::String(values) => {
                 let mut w = 0usize;
                 for i in 0..nrow {
-                    let text = values
-                        .get(base + i)
-                        .map(|v| interner.string_text(*v))
-                        .unwrap_or("\0NA");
-                    w = w.max(display_width(&escape_print_string(text, quote)));
+                    w = w.max(values.get(base + i).map_or(2, |&id| {
+                        encode_character_field(interner, id, quote.then_some('"')).1
+                    }));
                 }
                 (w, 0, 0)
             }
@@ -1571,19 +1552,25 @@ fn format_gnu_matrix(
                 }
             } else if is_string {
                 out.push_str(&" ".repeat(options.gap));
-                let text = match object {
-                    RObject::String(values) => values
-                        .get(idx)
-                        .map(|v| interner.string_text(*v))
-                        .unwrap_or("\0NA"),
-                    _ => "\0NA",
+                let RObject::String(values) = object else {
+                    unreachable!()
                 };
-                out.push_str(&encode_string(
-                    text,
-                    widths[j],
-                    options.quote,
-                    options.right,
-                ));
+                let (body, width) = values.get(idx).map_or_else(
+                    || {
+                        let body = escape_print_string("\0NA", options.quote);
+                        let width = display_width(&body);
+                        (body, width)
+                    },
+                    |&id| encode_character_field(interner, id, options.quote.then_some('"')),
+                );
+                let pad = " ".repeat(widths[j].saturating_sub(width));
+                if options.right {
+                    out.push_str(&pad);
+                    out.push_str(&body);
+                } else {
+                    out.push_str(&body);
+                    out.push_str(&pad);
+                }
             } else {
                 let cell = match object {
                     RObject::Real(values) => {
