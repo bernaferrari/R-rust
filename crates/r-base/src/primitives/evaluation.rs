@@ -2085,32 +2085,33 @@ pub(super) fn parent_frame_builtin(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    // GNU's parent frame is the environment the invocation was
-    // evaluated in — the calling environment exactly as the
-    // context record carries — not the parent closure's own
-    // execution frame. The distinction is load-bearing inside
-    // local() and eval frames: bindings written into the body's
-    // fresh environment are visible through parent.frame()
-    // precisely because the call happened there. The n argument
-    // walks the calling chain exactly as GNU — each generation
-    // outward is one context's calling environment.
-    let n = {
-        let operands = eval_args(heap, interner, args, caller_env, 1).unwrap_or_default();
-        operands
-            .first()
-            .and_then(|v| match heap.object(*v) {
-                Some(RObject::Real(vals)) => vals.first().map(|x| *x as usize),
-                Some(RObject::Integer(vals)) => vals.first().map(|x| *x as usize),
-                _ => None,
-            })
-            .unwrap_or(1)
+    let operands = eval_args_up_to(heap, interner, args, caller_env, 1)?;
+    let mut n = match operands.first() {
+        None => 1,
+        Some(&value) => {
+            let integer = coerce_integer(heap, interner, value)?;
+            match heap.object(integer) {
+                Some(RObject::Integer(values)) => values.first().copied().unwrap_or(0),
+                _ => 0,
+            }
+        }
     };
-    let len = heap.eval.contexts.len();
-    if len >= n && n >= 1 {
-        Ok(heap.eval.contexts[len - n].callenv)
-    } else {
-        Ok(caller_env)
+    if n < 1 {
+        return Err(EvalError::TypeError("invalid 'n' value").into());
     }
+    // A promise may be forced inside a later function. Start at the environment
+    // evaluating parent.frame(), then follow each activation's recorded caller.
+    let mut env = caller_env;
+    for frame in heap.eval.contexts.iter().rev() {
+        if frame.frame == env {
+            env = frame.callenv;
+            n -= 1;
+            if n == 0 {
+                return Ok(env);
+            }
+        }
+    }
+    Ok(heap.packages.global_env_id.unwrap_or(caller_env))
 }
 
 pub(super) fn cstack_info_builtin(heap: &mut Heap, interner: &mut SymbolInterner) -> EvalResult {
