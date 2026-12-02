@@ -853,7 +853,7 @@ pub fn write_table_primitive(
     let path = bound[1]
         .and_then(|v| string_operand(heap, interner, v))
         .unwrap_or_default();
-    std::fs::write(&path, &text)
+    r_core::vfile::write_file(heap, &path, text.as_bytes())
         .map_err(|e| RSignal::from(EvalError::Condition(format!("cannot write file: {e}"))))?;
     heap.eval.visible = false;
     Ok(ValueId::NIL)

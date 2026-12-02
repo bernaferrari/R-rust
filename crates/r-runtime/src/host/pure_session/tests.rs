@@ -147,8 +147,6 @@ fn execution_deadline_aborts_unbounded_loops() {
         max_alloc_bytes: 0,
         max_arena_nodes: 0,
     });
-    // The deadline recomputes at configuration time; an unbounded loop
-    // exceeds it within milliseconds exactly as a runaway script does.
     let result = session.eval("while (TRUE) 1");
     match result.typed {
         RValue::Error(message) => {
@@ -159,6 +157,7 @@ fn execution_deadline_aborts_unbounded_loops() {
         }
         other => panic!("expected deadline error, got {other:?}"),
     }
+    assert_eq!(session.eval("1 + 1").typed, RValue::Real(Some(2.0)));
 }
 
 #[test]

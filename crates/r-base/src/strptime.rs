@@ -641,6 +641,40 @@ fn last_weekday_of_month(year: i64, month: u32, weekday: i64) -> i64 {
     last - (last_wd - weekday).rem_euclid(7)
 }
 
+const EASTERN_ZONES: &[&str] = &[
+    "America/Montreal",
+    "America/New_York",
+    "America/Toronto",
+    "US/Eastern",
+];
+const CENTRAL_EUROPEAN_ZONES: &[&str] = &[
+    "Europe/Amsterdam",
+    "Europe/Berlin",
+    "Europe/Madrid",
+    "Europe/Paris",
+    "Europe/Rome",
+];
+
+pub(crate) fn portable_zone_names() -> impl Iterator<Item = String> {
+    EASTERN_ZONES
+        .iter()
+        .chain(CENTRAL_EUROPEAN_ZONES)
+        .chain(&[
+            "Etc/GMT",
+            "Etc/UTC",
+            "Etc/Universal",
+            "Etc/Zulu",
+            "GMT",
+            "Pacific/Kiritimati",
+            "UTC",
+            "Universal",
+            "Zulu",
+        ])
+        .map(|zone| (*zone).to_owned())
+        .chain((1..=12).map(|hour| format!("Etc/GMT+{hour}")))
+        .chain((1..=14).map(|hour| format!("Etc/GMT-{hour}")))
+}
+
 /// GNU's zone offset at the instant exactly as the tz database arranges —
 /// the fixed Etc zones carrying their POSIX inversion, the named zones
 /// reading their DST rules: US zones spring forward the second Sunday of
@@ -649,7 +683,7 @@ fn last_weekday_of_month(year: i64, month: u32, weekday: i64) -> i64 {
 /// the EU lattice — the last Sundays of March and October at 01:00 UTC.
 pub fn tz_offset_at(zone: &str, epoch: f64) -> f64 {
     match zone {
-        "America/New_York" | "US/Eastern" | "America/Montreal" | "America/Toronto" => {
+        _ if EASTERN_ZONES.contains(&zone) => {
             if !epoch.is_finite() {
                 return -18000.0;
             }
@@ -665,7 +699,7 @@ pub fn tz_offset_at(zone: &str, epoch: f64) -> f64 {
                 -18000.0
             }
         }
-        "Europe/Berlin" | "Europe/Paris" | "Europe/Rome" | "Europe/Madrid" | "Europe/Amsterdam" => {
+        _ if CENTRAL_EUROPEAN_ZONES.contains(&zone) => {
             if !epoch.is_finite() {
                 return 3600.0;
             }

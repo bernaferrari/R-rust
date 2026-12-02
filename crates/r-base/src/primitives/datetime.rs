@@ -399,6 +399,45 @@ pub fn posixlt_carry_names(
     }
 }
 
+// Choose a common format for the finite strings. GNU recognizes the
+// missing-value sentinel and signed infinities independently of format.
+fn parse_posix_character(
+    inputs: &[String],
+    zone: &str,
+) -> Result<Vec<crate::strptime::Broken>, EvalError> {
+    let formats = [
+        "%Y-%m-%d %H:%M:%OS",
+        "%Y/%m/%d %H:%M:%OS",
+        "%Y-%m-%d %H:%M",
+        "%Y/%m/%d %H:%M",
+        "%Y-%m-%d",
+        "%Y/%m/%d",
+    ];
+    let present: Vec<String> = inputs
+        .iter()
+        .filter(|input| !matches!(input.as_str(), "\0NA" | "Inf" | "-Inf"))
+        .cloned()
+        .collect();
+    for format in formats.map(|format| [format.to_owned()]) {
+        let probe = crate::strptime::strptime_rows(&present, &format, zone);
+        if probe.iter().all(|row| row.valid) {
+            let mut rows = crate::strptime::strptime_rows(inputs, &format, zone);
+            for (row, input) in rows.iter_mut().zip(inputs) {
+                let seconds = match input.as_str() {
+                    "Inf" => f64::INFINITY,
+                    "-Inf" => f64::NEG_INFINITY,
+                    _ => continue,
+                };
+                *row = crate::strptime::broken_from_epoch(seconds);
+            }
+            return Ok(rows);
+        }
+    }
+    Err(EvalError::TypeError(
+        "character string is not in a standard unambiguous format",
+    ))
+}
+
 pub fn as_posixlt_primitive(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
@@ -440,51 +479,7 @@ pub fn as_posixlt_primitive(
     match heap.object(operands[0]) {
         Some(RObject::String(_)) => {
             let inputs = string_vec(heap, interner, operands[0]);
-            // GNU's tryFormats cascade exactly as as.POSIXlt.character
-            // arranges: each format tried in order, the first one parsing
-            // every non-NA element winning, the full vector then reading
-            // through it with per-element failures answering NA exactly.
-            let formats = [
-                "%Y-%m-%d %H:%M:%OS",
-                "%Y/%m/%d %H:%M:%OS",
-                "%Y-%m-%d %H:%M",
-                "%Y/%m/%d %H:%M",
-                "%Y-%m-%d",
-                "%Y/%m/%d",
-            ];
-            let present: Vec<&String> = inputs
-                .iter()
-                .filter(|input| input.as_str() != "\0NA")
-                .collect();
-            let mut rows = crate::strptime::strptime_rows(
-                &inputs,
-                &[formats[formats.len() - 1].to_string()],
-                &zone,
-            );
-            for format in formats {
-                let probe_inputs: Vec<String> =
-                    present.iter().map(|input| input.to_string()).collect();
-                let probe =
-                    crate::strptime::strptime_rows(&probe_inputs, &[format.to_string()], &zone);
-                if probe.iter().all(|row| row.valid) {
-                    rows = crate::strptime::strptime_rows(&inputs, &[format.to_string()], &zone);
-                    break;
-                }
-            }
-            // The non-finite literals parse verbatim exactly as the
-            // round-trip lattice arranges — Inf, -Inf and NaN reading
-            // their bit patterns through the seconds component.
-            for (row, input) in rows.iter_mut().zip(inputs.iter()) {
-                let bits = match input.as_str() {
-                    "Inf" => Some(f64::INFINITY),
-                    "-Inf" => Some(f64::NEG_INFINITY),
-                    "NaN" => Some(f64::NAN),
-                    _ => None,
-                };
-                if let Some(v) = bits {
-                    *row = crate::strptime::broken_from_epoch(v);
-                }
-            }
+            let rows = parse_posix_character(&inputs, &zone)?;
             let assembled = crate::strptime::assemble(heap, interner, &rows, &zone);
             Ok(posixlt_carry_names(heap, interner, assembled, operands[0]))
         }
@@ -627,6 +622,9 @@ pub(super) fn olsonnames_builtin(heap: &mut Heap, interner: &mut SymbolInterner)
                 }
             }
         }
+    }
+    if zones.is_empty() {
+        zones.extend(crate::strptime::portable_zone_names());
     }
     zones.sort();
     zones.dedup();
@@ -977,62 +975,23 @@ pub(super) fn as_posixct_builtin(
     } else {
         match heap.object(operands[0]) {
             Some(RObject::String(values)) => {
-                // GNU arranges character input through as.POSIXlt.character's
-                // tryFormats cascade exactly — the first format parsing every
-                // non-NA element winning, per-element failures answering NA.
                 let inputs: Vec<String> = values
                     .iter()
-                    .map(|v| interner.string_text(*v).to_string())
+                    .map(|v| interner.string_text(*v).to_owned())
                     .collect();
-                let zone = match crate::strptime::session_zone(heap) {
-                    v if !v.is_empty() => v,
-                    _ => "UTC".to_string(),
-                };
-                let formats = [
-                    "%Y-%m-%d %H:%M:%OS",
-                    "%Y/%m/%d %H:%M:%OS",
-                    "%Y-%m-%d %H:%M",
-                    "%Y/%m/%d %H:%M",
-                    "%Y-%m-%d",
-                    "%Y/%m/%d",
-                ];
-                let present: Vec<String> = inputs
-                    .iter()
-                    .filter(|input| input.as_str() != "\0NA")
-                    .cloned()
-                    .collect();
-                let mut rows: Option<Vec<crate::strptime::Broken>> = None;
-                for format in formats {
-                    let probe =
-                        crate::strptime::strptime_rows(&present, &[format.to_string()], &zone);
-                    if !present.is_empty() && probe.iter().all(|row| row.valid) {
-                        rows = Some(crate::strptime::strptime_rows(
-                            &inputs,
-                            &[format.to_string()],
-                            &zone,
-                        ));
-                        break;
-                    }
-                }
-                // GNU errors the whole conversion when no tryFormats entry
-                // parses every non-NA element exactly — per-element NA is
-                // never the answer for an ambiguous vector.
-                let rows = match rows {
-                    Some(rows) => rows,
-                    None if present.is_empty() => {
-                        crate::strptime::strptime_rows(&inputs, &["%Y/%m/%d".to_string()], &zone)
-                    }
-                    None => {
-                        return Err(EvalError::TypeError(
-                            "character string is not in a standard unambiguous format",
-                        )
-                        .into());
+                let zone = if tz_explicit {
+                    tz.clone()
+                } else {
+                    match crate::strptime::session_zone(heap) {
+                        v if !v.is_empty() => v,
+                        _ => "UTC".to_owned(),
                     }
                 };
+                let rows = parse_posix_character(&inputs, &zone)?;
                 rows.iter()
                     .map(|row| {
-                        if !row.valid {
-                            f64::from_bits(r_core::object::NA_REAL_BITS)
+                        if !row.sec.is_finite() {
+                            row.sec
                         } else {
                             let days = r_core::civil::days_from_civil(
                                 row.year + 1900,

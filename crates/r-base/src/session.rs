@@ -312,7 +312,10 @@ impl Session {
         // for the dispatch's duration.
         let roots = self.heap.eval.eval_roots.frame();
         let xsym = self.interner.intern_symbol("x");
-        let mask = roots.protect(r_core::env::new_environment(&mut self.heap, self.global_env));
+        let mask = roots.protect(r_core::env::new_environment(
+            &mut self.heap,
+            self.global_env,
+        ));
         if r_core::env::define(&mut self.heap, mask, xsym, value).is_err() {
             let text = r_core::print::format_value(&self.heap, &self.interner, value);
             self.heap.emit(&text);
@@ -329,12 +332,7 @@ impl Session {
             cdr: ValueId::NIL,
             tag: ValueId::NIL,
         }));
-        crate::primitives::printing::print_builtin(
-            &mut self.heap,
-            &mut self.interner,
-            node,
-            mask,
-        )?;
+        crate::primitives::printing::print_builtin(&mut self.heap, &mut self.interner, node, mask)?;
         Ok(())
     }
 

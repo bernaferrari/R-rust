@@ -90,6 +90,7 @@ impl PureSession {
         let before = heap.graphics.host_surface_progress();
         let saved_cap =
             std::mem::replace(&mut self.session.heap.limits.memory_cap_bytes, canvas_cap);
+        self.begin_evaluation();
         let full = self.session.eval_full(code);
         self.session.heap.limits.memory_cap_bytes = saved_cap;
         let drew = self.session.heap.graphics.host_surface_progress() != before;
@@ -154,6 +155,7 @@ impl PureSession {
         self.session.heap.graphics.clear_scene();
         let saved_cap =
             std::mem::replace(&mut self.session.heap.limits.memory_cap_bytes, canvas_cap);
+        self.begin_evaluation();
         let full = self.session.eval_full(code);
         self.session.heap.limits.memory_cap_bytes = saved_cap;
         // Rasterize before reconciliation exactly as the render contract

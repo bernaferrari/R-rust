@@ -9,6 +9,7 @@ impl PureSession {
     /// facade's define_retained exactly: the value stays live across
     /// collections until the embedder releases it.
     pub fn define_retained(&mut self, code: &str) -> Result<u64, String> {
+        self.begin_evaluation();
         let full = self.session.eval_full(code);
         match (full.error, full.value) {
             (Some(message), _) => Err(message),
@@ -47,6 +48,7 @@ impl PureSession {
         }
         let token = crate::value::roots::RootToken::from_bits(handle);
         self.session.heap.arena.retained_roots.release(token);
+        self.begin_evaluation();
         let full = self.session.eval_full(code);
         match (full.error, full.value) {
             (Some(message), _) => Err(message),
@@ -70,6 +72,7 @@ impl PureSession {
     /// contracts. The value stays live across garbage collections until
     /// remove_handle releases it; R bindings never observe the root.
     pub fn define_handle(&mut self, expr: &str) -> Result<PureValueHandle, String> {
+        self.begin_evaluation();
         let value = self.session.eval_value(expr).map_err(|e| format!("{e}"))?;
         let token = self.session.heap.arena.retained_roots.register(value);
         Ok(PureValueHandle {
@@ -121,6 +124,7 @@ impl PureSession {
     /// survives the write.
     pub fn set_handle(&mut self, handle: &PureValueHandle, expr: &str) -> Result<(), String> {
         let token = self.validate_handle(handle)?;
+        self.begin_evaluation();
         let value = self.session.eval_value(expr).map_err(|e| format!("{e}"))?;
         self.session.heap.arena.retained_roots.replace(token, value);
         Ok(())
@@ -139,6 +143,7 @@ impl PureSession {
             .retained_roots
             .get(token)
             .expect("validated");
+        self.begin_evaluation();
         let global_env = self.session.global_env;
         let heap = &mut self.session.heap;
         let interner = &mut self.session.interner;

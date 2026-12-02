@@ -9,5 +9,7 @@ stopifnot(identical(as.character(value), expected),
           identical(as.character(parts), expected))
 characters <- as.character(parts[c(1, 2, 4, 5)])
 stopifnot(identical(as.numeric(as.POSIXlt(characters, tz = "UTC")),
+                    c(0, NA_real_, -Inf, Inf)),
+          identical(as.numeric(as.POSIXct(characters, tz = "UTC")),
                     c(0, NA_real_, -Inf, Inf)))
 cat("POSIX character conversion preserves missing values\n")

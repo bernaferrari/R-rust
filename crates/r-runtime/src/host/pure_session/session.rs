@@ -110,6 +110,7 @@ impl PureSession {
     /// the typed snapshot of the final value, the numeric scalar view,
     /// and the three output streams exactly as Rscript separates them.
     pub fn eval(&mut self, code: &str) -> RResult {
+        self.begin_evaluation();
         let full = self.session.eval_full(code);
         let typed = match (&full.error, full.value) {
             (Some(message), _) => RValue::Error(message.clone()),
@@ -166,6 +167,7 @@ impl PureSession {
     /// Evaluate and return output exactly as the facade's string eval —
     /// the fire-and-forget shape the CLI's history plumbing consumes.
     pub fn eval_output(&mut self, code: &str) -> Result<String, String> {
+        self.begin_evaluation();
         let full = self.session.eval_full(code);
         match full.error {
             Some(message) => Err(message),
@@ -269,14 +271,7 @@ impl PureSession {
     pub fn set_resource_limits(&mut self, limits: super::values::RResourceLimits) {
         self.max_execution_time_ms = limits.max_execution_time_ms;
         self.session.heap.limits.max_eval_depth = limits.max_eval_depth as usize;
-        self.session.heap.limits.eval_deadline = if limits.max_execution_time_ms == 0 {
-            None
-        } else {
-            Some(
-                web_time::Instant::now()
-                    + std::time::Duration::from_millis(limits.max_execution_time_ms),
-            )
-        };
+        self.session.heap.limits.eval_deadline = None;
         self.session.heap.limits.memory_cap_bytes = if limits.max_alloc_bytes == 0 {
             None
         } else {
@@ -286,6 +281,15 @@ impl PureSession {
             None
         } else {
             Some(limits.max_arena_nodes as usize)
+        };
+    }
+
+    pub(super) fn begin_evaluation(&mut self) {
+        self.session.heap.limits.eval_deadline = if self.max_execution_time_ms == 0 {
+            None
+        } else {
+            web_time::Instant::now()
+                .checked_add(std::time::Duration::from_millis(self.max_execution_time_ms))
         };
     }
 
