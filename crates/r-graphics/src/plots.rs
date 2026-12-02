@@ -40,10 +40,8 @@ pub fn hist_primitive(
     caller_env: ValueId,
 ) -> EvalResult {
     // xname captures the raw expression exactly as deparse1(substitute).
-    let raw_first = match heap.object(args) {
-        Some(RObject::Pairlist { car, .. }) => *car,
-        _ => ValueId::NIL,
-    };
+    let raw = raw_tagged_args(heap, interner, args);
+    let (x_expr, _) = raw_plot_xy_exprs(heap, &raw);
     let (slots, _dots) = eval_matched_args_dots(
         heap,
         interner,
@@ -72,11 +70,9 @@ pub fn hist_primitive(
             "nclass",
         ],
     )?;
-    let xname = if raw_first != ValueId::NIL {
-        r_core::print::deparse(heap, interner, raw_first)
-    } else {
-        "x".to_string()
-    };
+    let xname = x_expr
+        .map(|expr| r_core::print::deparse(heap, interner, expr))
+        .unwrap_or_else(|| "x".to_string());
     let input = slots[0].unwrap_or(ValueId::NIL);
     let xs: Vec<f64> = reals_of_value(heap, input)
         .map_err(RSignal::from)?

@@ -33,3 +33,25 @@ fn namespace_queries_follow_lexical_boundaries_and_export_metadata() {
         .unwrap();
     assert!(result.ends_with("passed"), "{result}");
 }
+
+#[test]
+fn hist_dispatches_in_the_graphics_namespace_and_keeps_the_input_label() {
+    let mut session = PureSession::new();
+    let result = session
+        .eval_output(
+            r#"
+        stopifnot(identical(environment(graphics::hist), asNamespace("graphics")),
+                  identical(get("hist", parent.env(asNamespace("stats"))), graphics::hist))
+        local({
+            hist.sample <- function(x, ...) "custom method"
+            stopifnot(identical(graphics::hist(structure(1, class="sample")), "custom method"))
+        })
+        scores <- c(1, 2, 3)
+        h <- hist(plot=FALSE, x=scores, breaks=c(0, 2, 4))
+        stopifnot(identical(h$xname, "scores"), identical(h$counts, c(2L, 1L)))
+        TRUE
+    "#,
+        )
+        .unwrap();
+    assert!(result.ends_with("[1] TRUE\n"), "{result}");
+}

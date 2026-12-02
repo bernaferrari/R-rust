@@ -1153,7 +1153,14 @@ pub fn link_primitive_namespace_bindings(
             }
             let sym = interner.intern_symbol(name);
             if let Some(binding) = env::lookup_in_frame(heap, base, sym) {
-                let _ = env::define(heap, namespace, sym, binding.value);
+                // The lazy database owns the hist generic. Its default method
+                // uses the native histogram implementation for data and plotting.
+                let target = if *package == "graphics" && *name == "hist" {
+                    interner.intern_symbol("hist.default")
+                } else {
+                    sym
+                };
+                let _ = env::define(heap, namespace, target, binding.value);
             }
         }
     }
