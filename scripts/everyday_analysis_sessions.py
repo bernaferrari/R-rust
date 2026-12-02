@@ -199,10 +199,17 @@ def run_pure_r_package(gnu, native, directory, env, fixture, wasm_module):
     with tarfile.open(archive) as package_archive:
         package_archive.extractall(native_library, filter='data')
 
-    def run(command, library):
+    analysis = fixture / 'analysis.R'
+    # The embedded runner has no Rscript startup and needs its library path supplied.
+    native_analysis = directory / 'native-analysis.R'
+    native_analysis.write_text(
+        f'.libPaths({json.dumps(str(native_library), ensure_ascii=False)})\n'
+        + analysis.read_text(encoding='utf-8'), encoding='utf-8')
+
+    def run(command, library, script):
         package_env = dict(env, R_LIBS=str(library), R_LIBS_USER='', R_LIBS_SITE='')
         return {'output': subprocess.check_output(
-            [*command, fixture / 'analysis.R'], cwd=directory,
+            [*command, script], cwd=directory,
             env=package_env, timeout=300, text=True)}
 
     wasm = json.loads(subprocess.check_output(
@@ -215,8 +222,8 @@ def run_pure_r_package(gnu, native, directory, env, fixture, wasm_module):
         gnu, native, directory, env, fixture, wasm_module, archive)
     if dependency_wasm.pop('wasm_sha256') != wasm_sha256:
         raise ValueError('package dependency checks used a different Wasm module')
-    expected = dict(run(gnu, gnu_library), dependency_output=outputs['gnu'])
-    native_result = dict(run(native, native_library), dependency_output=outputs['native'])
+    expected = dict(run(gnu, gnu_library, analysis), dependency_output=outputs['gnu'])
+    native_result = dict(run(native, native_library, native_analysis), dependency_output=outputs['native'])
     return wasm_sha256, expected, dict(native=native_result, wasm=wasm | dependency_wasm), digest
 
 
