@@ -771,11 +771,11 @@ pub fn gsub_primitive(
                         }
                     }
                     copied = m.end();
+                    last_end = Some(m.end());
                     if op == SUB_FN {
                         break;
                     }
                 }
-                last_end = Some(m.end());
                 if m.start() != m.end() {
                     cursor = m.end()
                 } else if let Some(ch) = text[m.end()..].chars().next() {
