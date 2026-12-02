@@ -66,7 +66,7 @@ jobs:
       matrix:
         include:
           - subject: evaluation semantics
-            filter: value::eval_tests::
+            filter: "value::eval_tests::"
           - subject: host session output and errors
             filter: >-
               host::pure_session::tests::arithmetic_eval_matches_script_semantics
@@ -113,12 +113,11 @@ jobs:
         env:
           MIRIFLAGS: -Zmiri-ignore-leaks -Zmiri-strict-provenance
         run: >-
-          cargo +nightly miri test -p r-runtime --lib --features renderplot-device
+          cargo +nightly miri test -p r-runtime --lib --features renderplot-device -- --test-threads=1
           host::pure_session::tests::graphics_lines_emit_scene_paths
           host::pure_session::tests::graphics_rect_emit_fills_and_recycles
           host::pure_session::tests::graphics_scene_clear_follows_gnu_page_semantics
           host::pure_session::tests::render_with_dimensions_yields_png_only_for_drawing
-          -- --test-threads=1
 
   # The miri-checked-graph matrix was retired with the SEXP world: every
   # subject exercised arena-internal invariants (slab identities, payload
@@ -204,10 +203,9 @@ jobs:
         env:
           MIRIFLAGS: -Zmiri-ignore-leaks -Zmiri-disable-isolation
         run: >-
-          cargo +nightly miri test -p r-runtime --lib --features renderplot-device
+          cargo +nightly miri test -p r-runtime --lib --features renderplot-device -- --test-threads=1
           host::pure_session::tests::scene_snapshot_roundtrips_through_the_engine_codec
           host::pure_session::tests::record_scene_captures_owned_operations_and_rejects_blank_evals
-          -- --test-threads=1
 
   gc-torture:
     name: GC torture stress (exact R oracle)

@@ -49,6 +49,9 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
 
+      - name: Install ripgrep for the safe API audit
+        run: sudo apt-get update && sudo apt-get install -y ripgrep
+
       - name: Check app-facing safe API policy
         run: bash scripts/audit_safe_api.sh
 
@@ -139,6 +142,7 @@ jobs:
         if: always()
         run: >-
           python3 scripts/workspace_execution.py merge --shard-count 9
+          --timeout 4800
           --source-commit "${{ github.sha }}"
           --directory target/workspace-debug-union
       - name: Upload complete workspace result
@@ -531,6 +535,7 @@ jobs:
         if: always()
         shell: bash
         run: |
+          mkdir -p "$RUNNER_TEMP/showcase-evidence"
           if [[ -f "$RUNNER_TEMP/showcase-evidence/runtime-profile.wasm" && -f "$RPORT_WASM_PKG/rust-runtime-optimization.json" ]]; then
             node tests/browser/wasm-workflow-profile.mjs "$RPORT_WASM_PKG" "$RUNNER_TEMP/showcase-evidence/cpu-profiles" "$RUNNER_TEMP/showcase-evidence/runtime-profile.wasm" | tee "$RUNNER_TEMP/showcase-evidence/workflow-profile.jsonl"
           else

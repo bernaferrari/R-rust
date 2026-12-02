@@ -1,6 +1,5 @@
-# Regenerate with the rport runtime itself — the fixtures are native RBG1
-# blobs since the GNU wire format retired: run the same saveRDS calls in an
-# rport host session targeting this directory.
+# Regenerate with the independently installed pinned oracle, not the port:
+# pinned Rscript --vanilla generate.R OUTPUT_DIRECTORY
 arguments <- commandArgs(trailingOnly=TRUE)
 directory <- if(length(arguments)) arguments[[1L]] else "."
 dir.create(directory,recursive=TRUE,showWarnings=FALSE)
