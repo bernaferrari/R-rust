@@ -107,14 +107,21 @@ fn uncancelled_token_lets_evaluation_finish() {
 }
 
 #[test]
-fn depth_limit_catches_infinite_recursion() {
+fn configured_depth_limit_catches_infinite_recursion() {
     let mut session = PureSession::new();
+    // Exercise the expressions ceiling before the independently measured stack limit.
+    session.set_resource_limits(crate::host::values::RResourceLimits {
+        max_eval_depth: 25,
+        max_execution_time_ms: 0,
+        max_alloc_bytes: 0,
+        max_arena_nodes: 0,
+    });
     let result = session.eval("f <- function() f()\nf()");
     match result.typed {
         RValue::Error(message) => {
-            assert!(
-                message.contains("nested too deeply"),
-                "depth error text: {message}"
+            assert_eq!(
+                message,
+                "evaluation nested too deeply: infinite recursion / options(expressions=)?"
             );
         }
         other => panic!("expected depth error, got {other:?}"),
