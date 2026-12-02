@@ -116,7 +116,10 @@ pub struct Tess {
 impl Tess {
     pub fn new(d: usize, n: usize) -> Self {
         let nvmax = 200usize.max(n);
-        let ncmax = nvmax;
+        Self::with_capacity(d, n, nvmax, nvmax)
+    }
+
+    fn with_capacity(d: usize, n: usize, nvmax: usize, ncmax: usize) -> Self {
         let vc = 1usize << d;
         Tess {
             nvmax,
@@ -615,7 +618,7 @@ pub fn ehg128(z: &[f64], d: usize, tess: &Tess, vval: &[f64]) -> f64 {
     }
     // Load the cell-corner values exactly as the vc-cube arranges.
     let vc = tess.vc;
-    let mut g = vec![vec![0.0f64; 257]; 9]; // g(0:8, 256) — corner workspace
+    let mut g = vec![vec![0.0f64; vc + 1]; d + 1];
     for i12 in 1..=vc {
         let cv = tess.cc(i12, j) as usize;
         for i11 in 0..=d {
@@ -1174,13 +1177,34 @@ pub fn direct_fit(
 /// as ehg169 arranges: regenerate the bounding cube corners, then replay the
 /// recorded split dimensions and split values through ehg125. The result is
 /// the connectivity needed by lowese/ehg128 after a loess_ifit grow.
-pub fn rebuild_tess(parameter: &[i32], a: &[i32], xi: &[f64], vert: &[f64]) -> Tess {
-    let d = parameter[0].max(1) as usize;
-    let n = parameter[1].max(1) as usize;
-    let vc = parameter[2].max(1) as usize;
-    let nc = parameter[3].max(1) as usize;
-    let nv = parameter[4].max(1) as usize;
-    let mut tess = Tess::new(d, n);
+pub fn rebuild_tess(parameter: &[i32], a: &[i32], xi: &[f64], vert: &[f64]) -> Option<Tess> {
+    let &[dim, observations, corners, cells, vertices, _, _] = parameter else {
+        return None;
+    };
+    if !(1..=4).contains(&dim)
+        || observations <= 0
+        || corners != 1 << dim
+        || cells <= 0
+        || vertices < corners
+    {
+        return None;
+    }
+    let (d, vc, nc, nv) = (
+        dim as usize,
+        corners as usize,
+        cells as usize,
+        vertices as usize,
+    );
+    if a.len() != nc
+        || xi.len() != nc
+        || vert.len() != 2 * d
+        || nv > vc.checked_add((nc / 2).checked_mul(vc / 2)?)?
+    {
+        return None;
+    }
+    // Only the pruned surface is needed for prediction. ehg125 temporarily
+    // appends up to half a cell's corners before matching existing vertices.
+    let mut tess = Tess::with_capacity(d, observations as usize, nv.checked_add(vc / 2)?, nc);
     // Endpoint vertices exactly as bbox: vertex 1 lower in every coordinate,
     // vertex vc upper in every coordinate.
     for k in 1..=d {
@@ -1204,10 +1228,16 @@ pub fn rebuild_tess(parameter: &[i32], a: &[i32], xi: &[f64], vert: &[f64]) -> T
     }
     let mut mc = 1usize;
     for p in 1..=nc {
-        let ap = a.get(p - 1).copied().unwrap_or(0);
+        let ap = a[p - 1];
+        if p > mc || !(0..=dim).contains(&ap) {
+            return None;
+        }
         tess.a[p] = ap as i64;
-        tess.xi[p] = xi.get(p - 1).copied().unwrap_or(0.0);
+        tess.xi[p] = xi[p - 1];
         if ap != 0 {
+            if nc - mc < 2 {
+                return None;
+            }
             let k = ap as usize;
             mc += 1;
             let lo_child = mc;
@@ -1219,11 +1249,12 @@ pub fn rebuild_tess(parameter: &[i32], a: &[i32], xi: &[f64], vert: &[f64]) -> T
             let ss = 1usize << (d - k);
             let split = tess.xi[p];
             ehg125(&mut tess, p, k, split, r, ss);
+            if tess.nv > nv {
+                return None;
+            }
         }
     }
-    debug_assert_eq!(mc, nc);
-    debug_assert_eq!(tess.nv, nv);
-    tess
+    (mc == nc && tess.nv == nv).then_some(tess)
 }
 
 /// ehg136 direct evaluation with the full leverage rows exactly as the

@@ -292,17 +292,27 @@ pub fn ifit(
     vval: &[f64],
     xeval: &[f64],
     m: usize,
-) -> Vec<f64> {
-    let d = parameter[0].max(1) as usize;
-    let nv = parameter[4].max(1) as usize;
-    let tess = loessf::rebuild_tess(parameter, a, xi, vert);
-    let queries = queries_from_column_major(xeval, m, d);
-    let mut full_vval = vec![0.0; (d + 1) * tess.nvmax];
-    full_vval[..(d + 1) * nv].copy_from_slice(&vval[..(d + 1) * nv]);
-    queries
-        .iter()
-        .map(|q| loessf::ehg128(q, d, &tess, &full_vval))
-        .collect()
+) -> Option<Vec<f64>> {
+    let d = usize::try_from(*parameter.first()?).ok()?;
+    let nv = usize::try_from(*parameter.get(4)?).ok()?;
+    if !(1..=4).contains(&d)
+        || xeval.len() != d.checked_mul(m)?
+        || vval.len() != (d + 1).checked_mul(nv)?
+    {
+        return None;
+    }
+    let tess = loessf::rebuild_tess(parameter, a, xi, vert)?;
+    let mut query = [0.0; 4];
+    Some(
+        (0..m)
+            .map(|i| {
+                for (k, value) in query[..d].iter_mut().enumerate() {
+                    *value = xeval[i + k * m];
+                }
+                loessf::ehg128(&query[..d], d, &tess, vval)
+            })
+            .collect(),
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -467,7 +477,7 @@ mod tests {
             &xeval,
             2,
         );
-        assert_eq!(fit, vec![0.79421369113582474, 0.89488372756747159]);
+        assert_eq!(fit, Some(vec![0.79421369113582474, 0.89488372756747159]));
         let leverage = ise(&y, &x, &xeval, &ones, 0.9, 1, 0.2, 1, 8, 2);
         assert_eq!(
             leverage,

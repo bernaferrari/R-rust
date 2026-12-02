@@ -276,7 +276,10 @@ fn loess_c_native_adapter(
             let vval = real_arg(heap, values, 4);
             let m = int_arg(heap, values, 5).max(0) as usize;
             let xe = real_arg(heap, values, 6);
-            let fit = r_stats::loess_native::ifit(&parameter, &a, &xi, &vert, &vval, &xe, m);
+            let fit = r_stats::loess_native::ifit(&parameter, &a, &xi, &vert, &vval, &xe, m)
+                .ok_or_else(|| {
+                    EvalError::Condition("invalid or corrupted loess object".to_string())
+                })?;
             updates.push((7, replace_real_prefix(heap, values[7], &fit)));
         }
         "loess_ise" => {
