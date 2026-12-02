@@ -14,11 +14,24 @@ test("Unicode regex and immutable code values match GNU in the worker", async ({
   page,
 }) => {
   await page.goto("/console/")
+  const literalBytes = Array.from(
+    readFileSync(
+      new URL(
+        "../../crates/r-runtime/tests/fixtures/gnu-bytecode-string-literals.rds",
+        import.meta.url
+      )
+    )
+  )
   const result = await page.evaluate(
-    async ({ contracts }) => {
+    async ({ contracts, literalBytes }) => {
       const { RRuntime } = await import("/src/runtime/r-runtime.ts")
       const runtime = new RRuntime()
       try {
+        await runtime.importFile("literals.rds", Uint8Array.from(literalBytes))
+        await runtime.run(
+          "functions<-readRDS('literals.rds');invisible(NULL)",
+          "console"
+        )
         const outputs = []
         for (const code of contracts)
           outputs.push((await runtime.run(code, "console")).output)
@@ -28,6 +41,7 @@ test("Unicode regex and immutable code values match GNU in the worker", async ({
       }
     },
     {
+      literalBytes,
       contracts: [
         fixture("bytecode-string-cow-public-contract"),
         fixture("logical-singletons-public-contract"),

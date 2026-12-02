@@ -1,11 +1,4 @@
 import { test, expect } from "@playwright/test"
-// NOTE: the GNU bytecode wire-contract tests that used to live here were
-// retired when the runtime dropped XDR/GNU-stream compatibility in favor of
-// the native RBG1 codec — unserialize() now rejects GNU byte streams by
-// design, so the gnu-bytecode-*.rds fixtures can no longer be loaded in any
-// configuration. Regenerating equivalent coverage requires fresh fixtures
-// serialized from natively compiled closures (compiler::cmpfun) in the RBG1
-// format.
 
 test("match.call preserves S3 source expressions and matches formal arguments", async ({
   page,

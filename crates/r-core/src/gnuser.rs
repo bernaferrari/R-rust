@@ -1425,8 +1425,13 @@ fn read_item_with_flags(
             allocated = Some(id);
             item = Item::Object(id);
         }
-        BCODESXP | ALTREP_SXP | PERSISTSXP | EXTPTRSXP | WEAKREFSXP => {
-            // Bytecode, ALTREP metadata, persistence hooks, external
+        BCODESXP => {
+            let id = read_bytecode(heap, interner, reader, default_env, prim_lookup)?;
+            allocated = Some(id);
+            item = Item::Object(id);
+        }
+        ALTREP_SXP | PERSISTSXP | EXTPTRSXP | WEAKREFSXP => {
+            // ALTREP metadata, persistence hooks, external
             // pointers and weak references have no user-reachable decode
             // in this runtime — the stream is foreign exactly as GNU's
             // unknown-type rejection arranges.
@@ -1564,14 +1569,157 @@ fn read_chain(
     }
 }
 
+/// GNU bytecode has its own grammar for constants and shared language cells.
+/// A work stack handles nested bytecode and long calls without native recursion.
+fn read_bytecode(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    reader: &mut Reader<'_>,
+    default_env: ValueId,
+    prim_lookup: &dyn Fn(&str) -> Option<PrimitiveId>,
+) -> Option<ValueId> {
+    const REP_DEF: u32 = 244;
+    const REP_REF: u32 = 243;
+    const ATTR_LANG: u32 = 240;
+    const ATTR_LIST: u32 = 239;
+    enum Task {
+        Code,
+        Constants {
+            code: Vec<u8>,
+            start: usize,
+            remaining: usize,
+        },
+        Cell,
+        FinishCell(ValueId),
+    }
+    let ref_count = usize::try_from(reader.in_int()?).ok()?;
+    let mut refs = std::collections::HashMap::new();
+    let mut tasks = vec![Task::Code];
+    let mut values = Vec::new();
+    while let Some(task) = tasks.pop() {
+        match task {
+            Task::Code => {
+                let opcodes = read_object_item(heap, interner, reader, default_env, prim_lookup)?;
+                let Some(RObject::Integer(words)) = heap.object(opcodes) else {
+                    return None;
+                };
+                let code = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+                let remaining = usize::try_from(reader.in_int()?).ok()?;
+                tasks.push(Task::Constants {
+                    code,
+                    start: values.len(),
+                    remaining,
+                });
+            }
+            Task::Constants {
+                code,
+                start,
+                remaining: 0,
+            } => {
+                let constants = values.split_off(start);
+                let chunk = crate::object::BytecodeChunk { code, constants };
+                values.push(heap.alloc(RObject::Bytecode(std::rc::Rc::new(chunk))));
+            }
+            Task::Constants {
+                code,
+                start,
+                remaining,
+            } => {
+                tasks.push(Task::Constants {
+                    code,
+                    start,
+                    remaining: remaining - 1,
+                });
+                tasks.push(Task::Cell);
+            }
+            Task::Cell => {
+                let mut kind = reader.in_int()? as u32;
+                if kind == BCODESXP {
+                    tasks.push(Task::Code);
+                    continue;
+                }
+                if kind == REP_REF {
+                    values.push(*refs.get(&reader.in_int()?)?);
+                    continue;
+                }
+                let mut index = None;
+                if kind == REP_DEF {
+                    let slot = reader.in_int()?;
+                    if usize::try_from(slot).ok()? >= ref_count || refs.contains_key(&slot) {
+                        return None;
+                    }
+                    index = Some(slot);
+                    kind = reader.in_int()? as u32;
+                }
+                if matches!(kind, LANGSXP | LISTSXP | ATTR_LANG | ATTR_LIST) {
+                    let attrib = if matches!(kind, ATTR_LANG | ATTR_LIST) {
+                        read_attrib(heap, interner, reader, default_env, prim_lookup)?
+                    } else {
+                        ValueId::NIL
+                    };
+                    let tag = read_object_item(heap, interner, reader, default_env, prim_lookup)?;
+                    let node = if matches!(kind, LANGSXP | ATTR_LANG) {
+                        RObject::Language {
+                            car: ValueId::NIL,
+                            cdr: ValueId::NIL,
+                            tag,
+                        }
+                    } else {
+                        RObject::Pairlist {
+                            car: ValueId::NIL,
+                            cdr: ValueId::NIL,
+                            tag,
+                        }
+                    };
+                    let node = heap.alloc(node);
+                    heap.get_mut(node)?.attrib = attrib;
+                    if let Some(index) = index {
+                        refs.insert(index, node);
+                    }
+                    tasks.extend([Task::FinishCell(node), Task::Cell, Task::Cell]);
+                } else if index.is_some() {
+                    return None;
+                } else {
+                    values.push(read_object_item(
+                        heap,
+                        interner,
+                        reader,
+                        default_env,
+                        prim_lookup,
+                    )?);
+                }
+            }
+            Task::FinishCell(node) => {
+                let tail = values.pop()?;
+                let head = values.pop()?;
+                match &mut heap.get_mut(node)?.body {
+                    RObject::Pairlist { car, cdr, .. } | RObject::Language { car, cdr, .. } => {
+                        *car = head;
+                        *cdr = tail;
+                    }
+                    _ => return None,
+                }
+                values.push(node);
+            }
+        }
+    }
+    values.pop()
+}
+
 /// Link one chain node's tail edge exactly as the node type's layout
 /// arranges — pairlist cdr, closure body, promise expression.
 fn link_chain_tail(heap: &mut Heap, node: ValueId, tail: ValueId) {
+    // GNU stores the source expression in constant zero. Imported closures
+    // execute that expression through the runtime's ordinary JIT entry point.
+    let expr = match heap.object(tail) {
+        Some(RObject::Bytecode(chunk)) => chunk.constants.first().copied().unwrap_or(tail),
+        _ => tail,
+    };
     if let Some(slot) = heap.get_mut(node) {
         match &mut slot.body {
             RObject::Pairlist { cdr, .. } | RObject::Language { cdr, .. } => *cdr = tail,
-            RObject::Closure { body, .. } => *body = tail,
-            RObject::Promise { expr, .. } => *expr = tail,
+            RObject::Closure { body, .. } => *body = expr,
+            RObject::Promise { expr: value, .. } => *value = expr,
             _ => {}
         }
     }
