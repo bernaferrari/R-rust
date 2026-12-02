@@ -1,7 +1,2 @@
-# GNU's selfStart exactly — the classed function with the parameter
-# names lattice.
-selfStart <- function(model, initial, parameters, ...) {
-    structure(model, class = c("selfStart", "function"),
-              initial = initial, pnames = parameters)
-}
-
+# The constructor lattice lives in selfStart.R exactly as upstream's
+# single-file arrangement — nothing further here.

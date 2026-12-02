@@ -110,9 +110,9 @@ pub fn data_frame_shape(
             if len == 2
                 && let Some(RObject::Integer(vals)) = heap.object(rn)
                 && vals[0] == r_core::object::NA_INTEGER
-                && vals[1] < 0
+                && vals[1] != 0
             {
-                count = (-vals[1]) as usize;
+                count = vals[1].unsigned_abs() as usize;
             }
             count
         }

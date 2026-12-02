@@ -4,6 +4,15 @@
 .row_names_info <- function(x,type=1L) .Internal(shortRowNames(x,type))
 
 
+## GNU's row.names lattice exactly as dataframe.R arranges — the generic
+## dispatching to the frame method answering the character rendering of
+## the row.names attribute, the default reading rownames for dimensioned
+## objects.
+row.names <- function(x) UseMethod("row.names")
+row.names.data.frame <- function(x) as.character(attr(x, "row.names"))
+row.names.default <- function(x) if(!is.null(dim(x))) rownames(x)# else NULL
+
+
 ## GNU's xpdrows.data.frame verbatim — the row-expansion lattice padding
 ## each column with its first value's NA exactly as the type arranges.
 xpdrows.data.frame <- function(x, old.rows, new.rows)

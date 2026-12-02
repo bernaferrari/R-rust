@@ -1,9 +1,2 @@
-# GNU's getInitial exactly — the selfStart initial evaluation over the
-# call lattice.
-getInitial <- function(object, data, ...) {
-    init <- attr(object, "initial")
-    if (is.null(init)) stop("no initial values")
-    val <- init(list(), data, NULL)
-    val
-}
-
+# The getInitial lattice lives in selfStart.R exactly as upstream's
+# single-file arrangement — nothing further here.

@@ -413,9 +413,9 @@ pub fn rowcolnames(
                         // literal text "NA" exactly as GNU.
                         let values: Vec<String> = if entries.len() == 2
                             && entries[0] == r_core::object::NA_INTEGER
-                            && entries[1] < 0
+                            && entries[1] != 0
                         {
-                            (1..=(-entries[1])).map(|i| i.to_string()).collect()
+                            (1..=entries[1].unsigned_abs()).map(|i| i.to_string()).collect()
                         } else {
                             entries
                                 .iter()
