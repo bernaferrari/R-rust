@@ -1,16 +1,19 @@
-# GNU's design construction exactly — the intercept column with numeric
-# terms verbatim and factor terms through the treatment-contrast lattice.
+# Build the design for additive numeric terms and unordered treatment contrasts.
 .design.build <- function(terms_list, fenv, n, variables = NULL, intercept = TRUE) {
     X <- if (intercept) matrix(1, n, 1L) else matrix(numeric(), n, 0L)
     cnames <- if (intercept) "(Intercept)" else character()
     assign_vec <- if (intercept) 0L else integer()
-    term_index <- 0
+    term_index <- 0L
+    full_factor <- !intercept
     for (tm in terms_list) {
         txt <- paste(deparse(tm), collapse = " ")
         if (txt == "1") next
         term_index <- term_index + 1
         v <- if (is.null(variables)) eval(tm, fenv) else variables[[txt]]
+        if (NROW(v) != n) stop("variable lengths differ (found for '", txt, "')")
         if (is.character(v)) v <- factor(v)
+        if (is.logical(v) && !is.matrix(v)) v <- factor(v, levels = c(FALSE, TRUE))
+        if (is.ordered(v)) stop("ordered factor contrasts are not supported")
         if (is.factor(v)) {
             # GNU's treatment contrasts exactly — the baseline first level
             # with one dummy column per remaining level
@@ -18,11 +21,19 @@
             codes <- as.integer(v)
             if (length(lv) < 2L)
                 stop("contrasts can be applied only to factors with 2 or more levels")
-            for (li in seq.int(2L, length(lv))) {
+            first_level <- if (full_factor) 1L else 2L
+            full_factor <- FALSE
+            for (li in seq.int(first_level, length(lv))) {
                 X <- cbind(X, as.numeric(codes == li))
                 cnames <- c(cnames, paste0(txt, lv[li]))
                 assign_vec <- c(assign_vec, term_index)
             }
+        } else if (is.matrix(v)) {
+            labels <- colnames(v)
+            if (is.null(labels)) labels <- seq_len(ncol(v))
+            X <- cbind(X, v)
+            cnames <- c(cnames, paste0(txt, labels))
+            assign_vec <- c(assign_vec, rep.int(term_index, ncol(v)))
         } else {
             X <- cbind(X, as.numeric(v))
             cnames <- c(cnames, txt)

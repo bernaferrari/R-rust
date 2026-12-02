@@ -6,59 +6,45 @@ glm.control <- function(epsilon = 1e-8, maxit = 25, trace = FALSE) {
     list(epsilon = epsilon, maxit = maxit, trace = trace)
 }
 
-# GNU's glm exactly for the gaussian family — the iteratively-reweighted
-# solve collapses to the least-squares arrangement in one step.
-glm <- function(formula, family = gaussian, data, weights, subset, na.action, control = glm.control(), ...) {
-    fam <- if (is.function(family)) family() else family
-    fname <- if (is.list(fam) && !is.null(fam$family)) fam$family else "gaussian"
-    if (fname == "gaussian") {
-        fit <- if (missing(data)) lm(formula, ...) else lm(formula, data = data, ...)
-        fit$family <- fam
-        class(fit) <- c("glm", "lm")
-        return(fit)
-    }
-    # GNU's binomial IRLS exactly — the working response and weights
-    # iterating the weighted least-squares solve exactly as glm.fit
-    # arranges, rows missing in the model frame omitting exactly as the
-    # na.action lattice arranges.
-    fenv <- .lm.data.env(attr(formula, ".Environment"), if (missing(data)) NULL else data)
-    y <- eval(formula[[2]], fenv)
-    rhs <- formula[[3]]
-    collect <- function(node) {
-        if (is.call(node) && identical(node[[1]], as.name("+"))) {
-            c(collect(node[[2]]), collect(node[[3]]))
-        } else if (is.call(node) && identical(node[[1]], as.name("-"))) {
-            ## GNU's terms algebra exactly — subtraction removing the
-            ## matching terms from the left side rather than arithmetic.
-            lhs <- collect(node[[2]])
-            drop_keys <- vapply(collect(node[[3]]), function(e) paste(deparse(e), collapse = " "), "")
-            lhs_keys <- vapply(lhs, function(e) paste(deparse(e), collapse = " "), "")
-            lhs[!(lhs_keys %in% drop_keys)]
-        } else list(node)
-    }
-    terms_list <- collect(rhs)
-    built <- .design.build(terms_list, fenv, NROW(y))
-    X <- built$X
-    cnames <- built$cnames
-    colnames(X) <- cnames
-    # The omission lattice exactly — rows missing anywhere in the response
-    # or design dropping before the fit exactly as na.exclude arranges.
-    n <- NROW(y)
-    omit <- integer()
-    for (i in seq_len(n)) {
-        row_missing <- if (is.matrix(y)) any(is.na(y[i, ])) else is.na(y[i])
-        for (j in seq_len(ncol(X))) row_missing <- row_missing || is.na(X[i, j])
-        if (row_missing) omit <- c(omit, i)
-    }
-    keep <- if (length(omit)) setdiff(seq_len(n), omit) else seq_len(n)
-    Xk <- X[keep, , drop = FALSE]
-    yk <- if (is.matrix(y)) y[keep, , drop = FALSE] else y[keep]
-    fit <- glm.fit(x = Xk, y = yk, family = fam, control = control)
-    na_excluded <- if (length(omit)) structure(omit, class = "exclude") else NULL
-    fit$x.matrix <- Xk
+# Model variables, row selection, weights, and offsets share the lm frame.
+glm <- function(formula, family = gaussian, data, weights, subset, na.action,
+                start = NULL, etastart = NULL, mustart = NULL, offset,
+                control = glm.control(), model = TRUE, method = "glm.fit",
+                x = FALSE, y = TRUE, singular.ok = TRUE, contrasts = NULL, ...) {
+    call <- match.call()
+    if (is.character(family)) family <- get(family, mode = "function", envir = parent.frame())
+    if (is.function(family)) family <- family()
+    if (is.null(family$family) || !is.function(family$linkinv)) stop("'family' not recognized")
+    data <- if (missing(data)) NULL else data
+    parsed <- .lm.model.frame(formula, data, as.list(call))
+    frame <- parsed$frame
+    if (identical(method, "model.frame")) return(frame)
+    if (!identical(method, "glm.fit")) stop("custom glm fitting methods are not supported")
+    if (!is.null(contrasts)) stop("custom contrasts are not supported in glm")
+    if (...length()) stop("additional glm options are not supported")
+    response <- frame[[1L]]
+    rows <- row.names(frame)
+    if (is.matrix(response)) rownames(response) <- rows else names(response) <- rows
+    X <- .lm.design(parsed)$X
+    w <- .lm.weights(frame)
+    off <- .lm.offset(frame, parsed$offsets)
+    n <- NROW(response)
+    fit <- glm.fit(X, response,
+                   weights = if (is.null(w)) rep.int(1, n) else w,
+                   start = start, etastart = etastart, mustart = mustart,
+                   offset = if (is.null(off)) rep.int(0, n) else off,
+                   family = family, control = control, intercept = parsed$intercept,
+                   singular.ok = singular.ok)
+    fit$x.matrix <- X
     fit$formula <- formula
-    fit$na.action <- na_excluded
-    fit$terms_rhs <- rhs
+    fit$call <- call
+    fit$terms <- attr(frame, "terms")
+    fit$na.action <- attr(frame, "na.action")
+    fit$offset <- off
+    fit$terms_rhs <- formula[[3L]]
+    if (model) fit$model <- frame
+    if (x) fit$x <- X
+    if (!y) fit$y <- NULL
     class(fit) <- c("glm", "lm")
     fit
 }

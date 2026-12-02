@@ -25,5 +25,9 @@ fn preserves_output_before_a_script_error() {
     let result = run_script(b"cat('before'); stop('selected error')\ncat('after')\n");
     assert!(!result.status.success());
     assert_eq!(result.stdout, b"before");
-    assert!(String::from_utf8(result.stderr).unwrap().contains("selected error"));
+    assert!(
+        String::from_utf8(result.stderr)
+            .unwrap()
+            .contains("selected error")
+    );
 }

@@ -33,7 +33,7 @@ model.response <- function(data, type = "any") {
 
 # GNU's extraction generics exactly as the component lattice arranges.
 if (!exists("weights")) weights <- function(object, ...) UseMethod("weights")
-weights.default <- function(object, ...) object$weights
+weights.default <- function(object, ...) napredict(object$na.action, object$weights)
 formula.default <- function(x, ...) {
     f <- x$formula
     if (is.null(f) && is.null(class(x))) x else f

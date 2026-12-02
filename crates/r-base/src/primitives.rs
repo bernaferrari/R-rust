@@ -2488,42 +2488,18 @@ fn call_primitive_cold(
         TSP => attrib_getter(heap, interner, args, caller_env, "tsp"),
         TSP_ASSIGN => attributes::tsp_assign_builtin(heap, interner, args, caller_env),
         SETNAMES => attributes::setnames_builtin(heap, interner, args, caller_env),
-        IDENTICAL => {
-            let operands = eval_args(heap, interner, args, caller_env, 2)?;
-            let same = structural_identical(heap, interner, operands[0], operands[1]);
-            Ok(heap.alloc(RObject::Logical(vec![if same { 1 } else { 0 }])))
-        }
-        GLOBALENV => {
-            // The .GlobalEnv binding in base resolves to the user env.
-            let sym = interner.intern_symbol(".GlobalEnv");
-            match r_core::env::lookup(heap, caller_env, sym) {
-                Some((_, binding)) => Ok(binding.value),
-                None => Ok(caller_env),
-            }
-        }
-        BASEENV => {
-            // Walking the enclosure chain to its end reaches base exactly
-            // as GNU's baseenv — the last environment before empty.
-            let mut cursor = caller_env;
-            while let Some(RObject::Environment { enclos, .. }) = heap.object(cursor) {
-                let enclosure = *enclos;
-                if enclosure == ValueId::EMPTY_ENV || enclosure == ValueId::NIL {
-                    break;
-                }
-                cursor = enclosure;
-            }
-            Ok(cursor)
-        }
+        IDENTICAL => types::identical_builtin(heap, interner, args, caller_env),
+        GLOBALENV => Ok(heap.packages.global_env_id.unwrap_or(ValueId::GLOBAL_ENV)),
+        BASEENV => Ok(heap.packages.base_env_id.unwrap_or(ValueId::BASE_ENV)),
         ENVIRONMENT_NAME => environment::environment_name_builtin(heap, interner, args, caller_env),
         ENVIRONMENT => environment::environment_builtin(heap, interner, args, caller_env),
         R_VERSION_FN => {
-            // R.Version() returns the shared version list exactly as the
-            // version constant — GNU's function reads the same structure.
-            let sym = interner.intern_symbol("R.version");
-            match r_core::env::lookup(heap, caller_env, sym) {
-                Some((_, binding)) => Ok(binding.value),
-                None => Ok(ValueId::NIL),
-            }
+            let symbol = interner.intern_symbol("R.version");
+            Ok(heap
+                .packages
+                .base_namespace_id
+                .and_then(|base| r_core::env::lookup_in_frame(heap, base, symbol))
+                .map_or(ValueId::NIL, |binding| binding.value))
         }
         GET_RVERSION => {
             // GNU's numeric_version is a list of integer components —

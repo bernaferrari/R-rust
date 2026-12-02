@@ -120,3 +120,5 @@ get.R
 formals.R
 diff.R
 mean.R
+version.R
+row-deduplication.R

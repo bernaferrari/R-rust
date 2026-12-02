@@ -1883,6 +1883,9 @@ fn gnu_real_mean_exact(xs: &[f64]) -> f64 {
     for x in xs {
         total += *x;
     }
+    if total.is_nan() {
+        return total;
+    }
     let finite_total = total.is_finite();
     let mut mean = if finite_total {
         total / n

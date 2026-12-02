@@ -41,6 +41,8 @@ const contracts = [
     '1216_everyday_seeded_resampling',
     '1217_everyday_compressed_table',
     '1218_everyday_multifile_project',
+    '1220_review_statistics',
+    '1221_review_language',
   ].map(name => [
     resolve(root, 'tests/conformance/cases', name + '.R'),
     resolve(root, 'tests/conformance/golden', name + '.out'),

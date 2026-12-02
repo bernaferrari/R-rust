@@ -713,7 +713,9 @@ pub fn bootstrap_env(heap: &mut Heap, interner: &mut SymbolInterner) -> ValueId 
     {
         let major = heap.alloc(RObject::String(vec![interner.intern_string("4")]));
         let minor = heap.alloc(RObject::String(vec![interner.intern_string("4.0")]));
-        let version_list = heap.alloc(RObject::List(vec![major, minor]));
+        let version_list =
+            r_core::prim::named_list(heap, interner, vec![("major", major), ("minor", minor)])
+                .expect("named version list");
         let vsym = interner.intern_symbol("version");
         env::define(heap, base, vsym, version_list).expect("version");
         let rsym = interner.intern_symbol("R.version");

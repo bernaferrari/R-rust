@@ -153,6 +153,105 @@ pub fn structural_identical(
     left: ValueId,
     right: ValueId,
 ) -> bool {
+    identical_with_options(
+        heap,
+        interner,
+        left,
+        right,
+        IdenticalOptions {
+            attrib_as_set: false,
+            single_na: false,
+            ignore_environment: true,
+            ignore_srcref: false,
+            ..IdenticalOptions::default()
+        },
+    )
+}
+
+struct IdenticalOptions {
+    num_eq: bool,
+    single_na: bool,
+    attrib_as_set: bool,
+    ignore_bytecode: bool,
+    ignore_environment: bool,
+    ignore_srcref: bool,
+    extptr_as_ref: bool,
+}
+
+impl Default for IdenticalOptions {
+    fn default() -> Self {
+        Self {
+            num_eq: true,
+            single_na: true,
+            attrib_as_set: true,
+            ignore_bytecode: true,
+            ignore_environment: false,
+            ignore_srcref: true,
+            extptr_as_ref: false,
+        }
+    }
+}
+
+pub(super) fn identical_builtin(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let names = [
+        "x",
+        "y",
+        "num.eq",
+        "single.NA",
+        "attrib.as.set",
+        "ignore.bytecode",
+        "ignore.environment",
+        "ignore.srcref",
+        "extptr.as.ref",
+    ];
+    let values = eval_matched_args(heap, interner, args, caller_env, &names)?;
+    let (Some(left), Some(right)) = (values[0], values[1]) else {
+        return Err(EvalError::TypeError("identical requires two objects").into());
+    };
+    let flag = |index, default| -> Result<bool, RSignal> {
+        if let Some(value) = values[index] {
+            gnu_boolean_scalar(heap, interner, value).map_err(|_| {
+                EvalError::Condition(format!("invalid '{}' value", names[index])).into()
+            })
+        } else {
+            Ok(default)
+        }
+    };
+    let options = IdenticalOptions {
+        num_eq: flag(2, true)?,
+        single_na: flag(3, true)?,
+        attrib_as_set: flag(4, true)?,
+        ignore_bytecode: flag(5, true)?,
+        ignore_environment: flag(6, false)?,
+        ignore_srcref: flag(7, true)?,
+        extptr_as_ref: flag(8, false)?,
+    };
+    let same = identical_with_options(heap, interner, left, right, options);
+    Ok(heap.alloc(RObject::Logical(vec![i32::from(same)])))
+}
+
+fn identical_with_options(
+    heap: &Heap,
+    interner: &SymbolInterner,
+    left: ValueId,
+    right: ValueId,
+    options: IdenticalOptions,
+) -> bool {
+    compare_identical(heap, interner, left, right, &options)
+}
+
+fn compare_identical(
+    heap: &Heap,
+    interner: &SymbolInterner,
+    left: ValueId,
+    right: ValueId,
+    options: &IdenticalOptions,
+) -> bool {
     if left == right {
         return true;
     }
@@ -170,73 +269,52 @@ pub fn structural_identical(
     if is_missing_form(left) && is_missing_form(right) {
         return true;
     }
-    let attrib_identical =
-        |heap: &Heap, interner: &SymbolInterner, a: ValueId, b: ValueId| -> bool {
-            let chain_a = heap.get(a).map(|slot| slot.attrib).unwrap_or(ValueId::NIL);
-            let chain_b = heap.get(b).map(|slot| slot.attrib).unwrap_or(ValueId::NIL);
-            let mut ca = chain_a;
-            let mut cb = chain_b;
-            loop {
-                let pa = match heap.object(ca) {
-                    Some(RObject::Pairlist { car, cdr, tag }) => Some((*car, *cdr, *tag)),
-                    _ => None,
-                };
-                let pb = match heap.object(cb) {
-                    Some(RObject::Pairlist { car, cdr, tag }) => Some((*car, *cdr, *tag)),
-                    _ => None,
-                };
-                match (pa, pb) {
-                    (None, None) => return true,
-                    (Some((va, cda, ta)), Some((vb, cdb, tb))) => {
-                        let na = match heap.object(ta) {
-                            Some(RObject::Symbol { name, .. }) => {
-                                interner.symbol_name(*name).to_string()
-                            }
-                            _ => String::new(),
-                        };
-                        let nb = match heap.object(tb) {
-                            Some(RObject::Symbol { name, .. }) => {
-                                interner.symbol_name(*name).to_string()
-                            }
-                            _ => String::new(),
-                        };
-                        if na != nb || !structural_identical(heap, interner, va, vb) {
-                            return false;
-                        }
-                        ca = cda;
-                        cb = cdb;
-                    }
-                    _ => return false,
-                }
+    let same = |a, b| compare_identical(heap, interner, a, b, options);
+    let left_flags = heap.get(left).map(|slot| slot.flags.s4);
+    let right_flags = heap.get(right).map(|slot| slot.flags.s4);
+    if left_flags != right_flags {
+        return false;
+    }
+    let attributes = |value, ignore_srcref| {
+        let mut current = heap.get(value).map_or(ValueId::NIL, |slot| slot.attrib);
+        let mut attrs = Vec::new();
+        while let Some((entry, next, tag)) = pairlist_parts(heap, current) {
+            if let Some(RObject::Symbol { name, .. }) = heap.object(tag)
+                && !(ignore_srcref && interner.symbol_name(*name) == "srcref")
+            {
+                attrs.push((*name, entry));
             }
-        };
+            current = next;
+        }
+        if options.attrib_as_set {
+            attrs.sort_unstable_by_key(|&(name, _)| interner.symbol_name(name));
+        }
+        attrs
+    };
+    let number_same = |a: f64, b: f64| {
+        if a.is_nan() && b.is_nan() && options.single_na {
+            let is_na =
+                |number: f64| number.to_bits() as u32 == r_core::object::NA_REAL_BITS as u32;
+            is_na(a) == is_na(b)
+        } else if options.num_eq && !a.is_nan() && !b.is_nan() {
+            a == b
+        } else {
+            a.to_bits() == b.to_bits()
+        }
+    };
     let payload_same = match (heap.object(left), heap.object(right)) {
         (Some(RObject::Nil), Some(RObject::Nil)) => true,
         (Some(RObject::Logical(a)), Some(RObject::Logical(b))) => a == b,
         (Some(RObject::Integer(a)), Some(RObject::Integer(b))) => a == b,
         (Some(RObject::Complex(a)), Some(RObject::Complex(b))) => {
             a.len() == b.len()
-                && a.iter().zip(b.iter()).all(|(x, y)| {
-                    let part_same = |u: f64, v: f64| {
-                        if u.is_nan() && v.is_nan() {
-                            u.to_bits() == v.to_bits()
-                        } else {
-                            u == v
-                        }
-                    };
-                    part_same(x.r, y.r) && part_same(x.i, y.i)
-                })
+                && a.iter()
+                    .zip(b)
+                    .all(|(x, y)| number_same(x.r, y.r) && number_same(x.i, y.i))
         }
         (Some(RObject::Raw(a)), Some(RObject::Raw(b))) => a == b,
         (Some(RObject::Real(a)), Some(RObject::Real(b))) => {
-            a.len() == b.len()
-                && a.iter().zip(b.iter()).all(|(x, y)| {
-                    if x.is_nan() && y.is_nan() {
-                        x.to_bits() == y.to_bits()
-                    } else {
-                        x == y
-                    }
-                })
+            a.len() == b.len() && a.iter().zip(b).all(|(&x, &y)| number_same(x, y))
         }
         (Some(RObject::String(a)), Some(RObject::String(b))) => {
             a.len() == b.len()
@@ -245,10 +323,7 @@ pub fn structural_identical(
                     .all(|(x, y)| charsxp_identical(interner, *x, *y))
         }
         (Some(RObject::List(a)), Some(RObject::List(b))) => {
-            a.len() == b.len()
-                && a.iter()
-                    .zip(b.iter())
-                    .all(|(x, y)| structural_identical(heap, interner, *x, *y))
+            a.len() == b.len() && a.iter().zip(b.iter()).all(|(x, y)| same(*x, *y))
         }
         (Some(RObject::Environment { .. }), Some(RObject::Environment { .. })) => left == right,
         // Symbols identity is the interned name exactly as GNU's symbol
@@ -278,31 +353,32 @@ pub fn structural_identical(
                 cdr: db,
                 tag: tb,
             }),
-        ) => {
-            structural_identical(heap, interner, *ca, *cb)
-                && structural_identical(heap, interner, *da, *db)
-                && structural_identical(heap, interner, *ta, *tb)
-        }
+        ) => same(*ca, *cb) && same(*da, *db) && same(*ta, *tb),
         (Some(RObject::Expression(a)), Some(RObject::Expression(b))) => {
-            a.len() == b.len()
-                && a.iter()
-                    .zip(b.iter())
-                    .all(|(x, y)| structural_identical(heap, interner, *x, *y))
+            a.len() == b.len() && a.iter().zip(b.iter()).all(|(x, y)| same(*x, *y))
         }
         (
             Some(RObject::Closure {
                 formals: fa,
                 body: ba,
-                ..
+                env: ea,
             }),
             Some(RObject::Closure {
                 formals: fb,
                 body: bb,
-                ..
+                env: eb,
             }),
         ) => {
-            structural_identical(heap, interner, *fa, *fb)
-                && structural_identical(heap, interner, *ba, *bb)
+            let body = |value| {
+                if options.ignore_bytecode
+                    && let Some(RObject::Bytecode(chunk)) = heap.object(value)
+                    && let Some(expr) = chunk.constants.first()
+                {
+                    return *expr;
+                }
+                value
+            };
+            (options.ignore_environment || ea == eb) && same(*fa, *fb) && same(body(*ba), body(*bb))
         }
         // GNU's identical treats pairlists and lists as the same type —
         // alist output compares equal to as.list(formals(f)) exactly as
@@ -352,7 +428,7 @@ pub fn structural_identical(
             let payload_matches = items.iter().zip(chain_elements.iter()).enumerate().all(
                 |(i, (item, (chain_el, tag)))| {
                     let name_matches = names.get(i).map(|n| n == tag).unwrap_or(tag.is_empty());
-                    name_matches && structural_identical(heap, interner, *item, *chain_el)
+                    name_matches && same(*item, *chain_el)
                 },
             );
             // The tags are the names exactly as GNU's equivalence arranges
@@ -362,9 +438,34 @@ pub fn structural_identical(
             // (empty in the canonical shapes this pins).
             return payload_matches;
         }
+        (Some(RObject::Primitive(a)), Some(RObject::Primitive(b))) => a == b,
+        (Some(RObject::Bytecode(a)), Some(RObject::Bytecode(b))) => {
+            a.code == b.code
+                && a.constants.len() == b.constants.len()
+                && a.constants
+                    .iter()
+                    .zip(&b.constants)
+                    .all(|(&x, &y)| same(x, y))
+        }
+        (Some(RObject::External(a)), Some(RObject::External(b))) if !options.extptr_as_ref => {
+            std::rc::Rc::ptr_eq(a, b)
+                || (a.is::<r_core::object::ExternalPointer>()
+                    && b.is::<r_core::object::ExternalPointer>())
+        }
+        (Some(RObject::S4Object), Some(RObject::S4Object)) => true,
         _ => false,
     };
-    payload_same && attrib_identical(heap, interner, left, right)
+    if !payload_same {
+        return false;
+    }
+    let ignore_srcref =
+        options.ignore_srcref && matches!(heap.object(left), Some(RObject::Closure { .. }));
+    let a = attributes(left, ignore_srcref);
+    let b = attributes(right, ignore_srcref);
+    a.len() == b.len()
+        && a.iter()
+            .zip(&b)
+            .all(|(&(tag_a, value_a), &(tag_b, value_b))| tag_a == tag_b && same(value_a, value_b))
 }
 
 /// Class-membership probe for the is.numeric lattice — true when the

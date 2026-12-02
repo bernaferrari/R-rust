@@ -2,7 +2,10 @@
 as.character.Date <- function(x, ...) {
     days <- unclass(x)
     lt <- as.POSIXlt(days * 86400, tz = "GMT")
-    paste(sprintf("%04d", lt$year + 1900), sprintf("%02d", lt$mon + 1), sprintf("%02d", lt$mday), sep = "-")
+    result <- paste(sprintf("%04d", lt$year + 1900), sprintf("%02d", lt$mon + 1), sprintf("%02d", lt$mday), sep = "-")
+    result[is.na(days)] <- NA_character_
+    names(result) <- names(x)
+    result
 }
 ## GNU's format.Date exactly — the format argument riding strftime
 ## exactly as the arrangement arranges, missing format answering the

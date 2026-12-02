@@ -706,7 +706,9 @@ pub(super) fn as_date_builtin(
                 let candidates = slots[2]
                     .map(|value| string_vec(heap, interner, value))
                     .unwrap_or_else(|| vec!["%Y-%m-%d".to_owned(), "%Y/%m/%d".to_owned()]);
-                let sample = inputs.iter().find(|input| !input.is_empty() && *input != "\0NA");
+                let sample = inputs
+                    .iter()
+                    .find(|input| !input.is_empty() && *input != "\0NA");
                 let Some(sample) = sample else {
                     return date_result(heap, interner, vec![na; inputs.len()]);
                 };
@@ -716,7 +718,7 @@ pub(super) fn as_date_builtin(
                         std::slice::from_ref(format),
                         "UTC",
                     )[0]
-                        .has_date
+                    .has_date
                 });
                 match format {
                     Some(format) => vec![format],

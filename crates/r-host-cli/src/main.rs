@@ -49,9 +49,10 @@ use std::sync::{
 };
 /// Set when SIGINT has been delivered and not yet consumed by the REPL loop.
 static SIGINT_FLAG: AtomicBool = AtomicBool::new(false);
+/// Whether the desktop host is reading and writing to a terminal.
+static INTERACTIVE: AtomicBool = AtomicBool::new(false);
 /// True while user code is being evaluated, so a SIGINT cancels the
 /// evaluation instead of redrawing the prompt.
-static INTERACTIVE: AtomicBool = AtomicBool::new(false);
 static EVAL_IN_PROGRESS: AtomicBool = AtomicBool::new(false);
 /// The token passed to the running evaluation, observed by the signal handler.
 static EVAL_TOKEN: LazyLock<CancellationToken> = LazyLock::new(CancellationToken::new);

@@ -286,6 +286,7 @@ pub fn unique_primitive(
     }
 
     match heap.object(value) {
+        Some(RObject::Nil) => Ok(ValueId::NIL),
         Some(RObject::Real(values)) => {
             dedup!(Real, values, |v: &f64| v.is_nan(), |a: &f64, b: &f64| {
                 // Bitwise equality: NaN payloads compare by bits so
@@ -297,6 +298,14 @@ pub fn unique_primitive(
                     a == b
                 }
             });
+        }
+        Some(RObject::List(values)) => {
+            dedup!(
+                List,
+                values,
+                |_: &ValueId| false,
+                |a: &ValueId, b: &ValueId| { structural_identical(heap, interner, *a, *b) }
+            );
         }
         Some(RObject::Integer(values)) => {
             dedup!(
@@ -912,6 +921,42 @@ pub(super) fn duplicated_builtin(
     }
     if positional.is_empty() {
         return Err(EvalError::TypeError("duplicated requires a vector").into());
+    }
+    if positional[0] == ValueId::NIL {
+        return if id == DUPLICATED {
+            Ok(heap.alloc(RObject::Logical(Vec::new())))
+        } else {
+            Ok(heap.alloc(RObject::Integer(vec![0])))
+        };
+    }
+    if let Some(RObject::List(values)) = heap.object(positional[0]) {
+        let mut duplicated = vec![0; values.len()];
+        let forward = 0..values.len();
+        let mut order: Box<dyn Iterator<Item = usize>> = if from_last {
+            Box::new(forward.rev())
+        } else {
+            Box::new(forward)
+        };
+        let mut seen = Vec::new();
+        for index in &mut order {
+            let value = values[index];
+            if seen
+                .iter()
+                .any(|&previous| structural_identical(heap, interner, previous, value))
+            {
+                if id != DUPLICATED {
+                    return Ok(heap.alloc(RObject::Integer(vec![(index + 1) as i32])));
+                }
+                duplicated[index] = 1;
+            } else {
+                seen.push(value);
+            }
+        }
+        return if id == DUPLICATED {
+            Ok(heap.alloc(RObject::Logical(duplicated)))
+        } else {
+            Ok(heap.alloc(RObject::Integer(vec![0])))
+        };
     }
     // Compare elementwise as text — sufficient for atomic vectors
     // in the corpus exactly as GNU's equality semantics.
