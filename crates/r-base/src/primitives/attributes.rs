@@ -9,6 +9,18 @@ pub fn names_primitive(
     caller_env: ValueId,
 ) -> EvalResult {
     let operands = eval_args(heap, interner, args, caller_env, 1)?;
+    if operands[0] == ValueId::EMPTY_ENV
+        || matches!(heap.object(operands[0]), Some(RObject::Environment { .. }))
+    {
+        let names = r_core::env::frame_symbols(heap, operands[0])
+            .into_iter()
+            .map(|symbol| {
+                let name = interner.symbol_name(symbol).to_owned();
+                interner.intern_string(&name)
+            })
+            .collect();
+        return Ok(heap.alloc(RObject::String(names)));
+    }
     // Language objects carry names as the argument tags exactly as GNU —
     // the leading function position contributes the empty name exactly as
     // the length-of-call lattice arranges.

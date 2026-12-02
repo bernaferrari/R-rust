@@ -115,3 +115,4 @@ dataframe.R
 zzz.part06.R
 serialize.R
 vector.R
+namespace.R

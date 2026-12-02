@@ -1,0 +1,35 @@
+use r_runtime::embed::PureSession;
+
+#[test]
+fn namespace_queries_follow_lexical_boundaries_and_export_metadata() {
+    let mut session = PureSession::new();
+    let result = session
+        .eval_output(
+            r#"
+        ns <- asNamespace("stats")
+        e <- new.env(parent = ns)
+        child <- new.env(parent = e)
+        stopifnot(identical(topenv(), globalenv()),
+                  identical(topenv(child), ns),
+                  identical(topenv(child, e), e),
+                  identical(topenv(emptyenv()), globalenv()),
+                  identical(topenv(baseenv()), baseenv()))
+        e$.packageName <- "building"
+        stopifnot(identical(topenv(child), e))
+        exports <- getNamespaceExports("stats")
+        stopifnot(length(exports) == 465L, identical(exports, getNamespaceExports(ns)),
+                  "is.ts" %in% exports, ".S4methods" %in% getNamespaceExports("methods"))
+        stopifnot(isNamespace(ns), !isNamespace(baseenv()), !isNamespace(e),
+                  is.null(getNamespaceImports("base")),
+                  identical(names(getNamespaceImports(ns)), c("base","graphics","grDevices","utils")))
+        info <- new.env()
+        info$spec <- "building"
+        testns <- new.env(parent = emptyenv())
+        testns$.__NAMESPACE__. <- info
+        stopifnot(isNamespace(testns), identical(topenv(new.env(parent=testns)), testns))
+        cat("passed")
+    "#,
+        )
+        .unwrap();
+    assert!(result.ends_with("passed"), "{result}");
+}

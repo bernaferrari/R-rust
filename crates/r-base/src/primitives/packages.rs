@@ -13,13 +13,95 @@ pub fn asnamespace_primitive(
     caller_env: ValueId,
 ) -> EvalResult {
     let operands = eval_args(heap, interner, args, caller_env, 1)?;
-    let name = string_operand(heap, interner, operands[0]).unwrap_or_default();
+    let name = match heap.object(operands[0]) {
+        Some(RObject::Symbol { name, .. }) => interner.symbol_name(*name).to_owned(),
+        Some(RObject::String(_)) => string_operand(heap, interner, operands[0]).unwrap_or_default(),
+        _ if is_namespace(heap, interner, operands[0]) => return Ok(operands[0]),
+        _ => return Err(EvalError::Condition("not a namespace".into()).into()),
+    };
     match load_namespace_impl(heap, interner, &name) {
         Ok(namespace) => Ok(namespace),
         Err(_) => {
             Err(EvalError::Condition(format!("there is no namespace called '{name}'")).into())
         }
     }
+}
+
+fn namespace_metadata(
+    heap: &Heap,
+    interner: &mut SymbolInterner,
+    env: ValueId,
+    field: &str,
+) -> Option<ValueId> {
+    let info =
+        r_core::env::lookup_in_frame(heap, env, interner.intern_symbol(".__NAMESPACE__."))?.value;
+    r_core::env::lookup_in_frame(heap, info, interner.intern_symbol(field))
+        .map(|binding| binding.value)
+}
+
+pub(super) fn is_namespace(heap: &Heap, interner: &mut SymbolInterner, env: ValueId) -> bool {
+    Some(env) == heap.packages.base_namespace_id
+        || heap.packages.package_registry.values().any(|ns| *ns == env)
+        || matches!(namespace_metadata(heap, interner, env, "spec").and_then(|spec| heap.object(spec)),
+                    Some(RObject::String(names)) if !names.is_empty())
+}
+
+pub(super) fn namespace_exports_env(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let ns = eval_args(heap, interner, args, caller_env, 1)?[0];
+    if let Some(exports) = namespace_metadata(heap, interner, ns, "exports") {
+        return Ok(exports);
+    }
+    // Hand-built packages can keep export metadata directly in the registry.
+    // Packages without a separate exports frame expose their own bindings.
+    Ok(heap
+        .packages
+        .namespace_runtime
+        .values()
+        .find(|runtime| runtime.namespace_env == Some(ns))
+        .and_then(|runtime| runtime.exports_env)
+        .unwrap_or(ns))
+}
+
+// GNU envir.c: stop at the first matching lexical boundary, including a
+// package under construction that already has a local .packageName binding.
+pub(super) fn topenv(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let values = eval_args(heap, interner, args, caller_env, 2)?;
+    let mut env = values[0];
+    if env != ValueId::EMPTY_ENV && !matches!(heap.object(env), Some(RObject::Environment { .. })) {
+        env = caller_env;
+    }
+    let global = heap.packages.global_env_id.unwrap_or(caller_env);
+    let marker = interner.intern_symbol(".packageName");
+    for _ in 0..r_core::env::MAX_CHAIN_DEPTH {
+        if env == ValueId::EMPTY_ENV {
+            return Ok(global);
+        }
+        let package_env = get_attrib(heap, interner, env, "name")
+            .and_then(|attr| heap.object(attr))
+            .is_some_and(|value| matches!(value, RObject::String(names)
+                if names.first().is_some_and(|name| interner.string_text(*name).starts_with("package:"))));
+        if env == values[1]
+            || env == global
+            || Some(env) == heap.packages.base_env_id
+            || package_env
+            || is_namespace(heap, interner, env)
+            || r_core::env::lookup_in_frame(heap, env, marker).is_some()
+        {
+            return Ok(env);
+        }
+        env = r_core::env::enclosure_of(heap, env).unwrap_or(ValueId::EMPTY_ENV);
+    }
+    Err(EvalError::Condition("environment chain is too deep".into()).into())
 }
 
 pub fn ns_get_primitive(

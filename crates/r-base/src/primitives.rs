@@ -1301,6 +1301,24 @@ fn call_primitive_cold(
                         if let Some(RObject::Symbol { name, .. }) = heap.object(*car) {
                             let head = interner.symbol_name(*name).to_string();
                             match head.as_str() {
+                                "isNamespaceEnv" => {
+                                    let ns =
+                                        eval_args(heap, interner, inner_args, caller_env, 1)?[0];
+                                    let result = packages::is_namespace(heap, interner, ns);
+                                    return Ok(
+                                        heap.alloc(RObject::Logical(vec![i32::from(result)]))
+                                    );
+                                }
+                                "topenv" => {
+                                    return packages::topenv(
+                                        heap, interner, inner_args, caller_env,
+                                    );
+                                }
+                                "rportNamespaceExportsEnv" => {
+                                    return packages::namespace_exports_env(
+                                        heap, interner, inner_args, caller_env,
+                                    );
+                                }
                                 "enableJIT" | "rportCompileFunction" => {
                                     let ops = eval_args(heap, interner, inner_args, caller_env, 1)?;
                                     if head == "rportCompileFunction" {
