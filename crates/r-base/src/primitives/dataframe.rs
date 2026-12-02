@@ -223,10 +223,19 @@ pub fn data_frame_primitive(
                         _ => None,
                     })
                     .unwrap_or_default();
-                let flat = reals_of_value(heap, value).unwrap_or_default();
+                let flat = reals_of_value(heap, value).ok();
                 for c in 0..nc {
-                    let chunk: Vec<f64> = flat[c * nr..(c + 1) * nr].to_vec();
-                    let col = heap.alloc(RObject::Real(chunk));
+                    let start = c * nr;
+                    let end = start + nr;
+                    let col = if let Some(flat) = &flat {
+                        let values = flat
+                            .get(start..end)
+                            .ok_or(EvalError::TypeError("invalid matrix dimensions"))?;
+                        heap.alloc(RObject::Real(values.to_vec()))
+                    } else {
+                        let positions = (start..end).collect::<Vec<_>>();
+                        extract_elements(heap, value, &positions)?
+                    };
                     let cname = col_names
                         .get(c)
                         .cloned()
@@ -303,13 +312,18 @@ pub fn build_data_frame(
     columns: Vec<ValueId>,
     names: Vec<String>,
 ) -> EvalResult {
-    let nrows = columns
-        .first()
-        .and_then(|c| vector_length(heap, *c))
-        .unwrap_or(0);
-    for col in &columns {
-        let len = vector_length(heap, *col).unwrap_or(0);
-        if len != nrows {
+    let column_rows = |value| {
+        if let Some(dim) = get_attrib(heap, interner, value, "dim")
+            && let Some(RObject::Integer(dims)) = heap.object(dim)
+            && let Some(&rows) = dims.first()
+        {
+            return rows.max(0) as usize;
+        }
+        vector_length(heap, value).unwrap_or(0)
+    };
+    let nrows = columns.first().copied().map_or(0, column_rows);
+    for &col in &columns {
+        if column_rows(col) != nrows {
             return Err(EvalError::TypeError("columns must share one length").into());
         }
     }

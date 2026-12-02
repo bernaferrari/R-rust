@@ -26,6 +26,10 @@ g <- glm(y ~ 1, weights = c(1, 2, 20), subset = 1:2, offset = c(0, 1, 0))
 cat(sprintf("%.8f", unname(coef(g))),
     paste(sprintf("%.8f", fitted(g)), collapse = ","), "\n")
 
+counts <- data.frame(success = c(1, 2, 3), failure = c(3, 2, 3), x = 1:3)
+g <- glm(cbind(success, failure) ~ x, counts, family = binomial, subset = 1:2)
+cat(paste(sprintf("%.8f", coef(g)), collapse = ","), "\n", sep = "")
+
 cat(mean(c(1, 2, 3, 100), trim = .25),
     mean(c(1, NA, 4, 100), .5, TRUE),
     is.nan(mean(numeric())), is.nan(mean(c(1, NaN))), "\n")

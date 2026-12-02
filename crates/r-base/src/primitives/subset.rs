@@ -788,6 +788,7 @@ pub fn data_frame_matrix_subset(
         match heap.object(evaluated) {
             Some(RObject::Integer(values)) => Ok(values
                 .iter()
+                .filter(|&&value| value != 0)
                 .map(|v| {
                     if *v == r_core::object::NA_INTEGER {
                         usize::MAX
@@ -803,6 +804,7 @@ pub fn data_frame_matrix_subset(
                 .collect()),
             Some(RObject::Real(values)) => Ok(values
                 .iter()
+                .filter(|&&value| value.is_nan() || value.trunc() != 0.0)
                 .map(|v| {
                     if v.is_nan() {
                         usize::MAX
@@ -814,10 +816,11 @@ pub fn data_frame_matrix_subset(
                     }
                 })
                 .collect()),
+            Some(RObject::Logical(values)) if values.is_empty() => Ok(Vec::new()),
             Some(RObject::Logical(values)) => {
                 let mut positions = Vec::new();
                 for i in 0..extent {
-                    let flag = values[i % values.len().max(1)];
+                    let flag = values[i % values.len()];
                     if flag == r_core::object::NA_INTEGER {
                         positions.push(usize::MAX);
                     } else if flag != 0 {
@@ -887,7 +890,35 @@ pub fn data_frame_matrix_subset(
     // Extraction per column: gather the selected rows, NA positions as NA.
     // GNU's attribute preservation exactly — the column's class and levels
     // ride the extraction unchanged, names subsetting along the rows.
-    let mut extract_column = |heap: &mut Heap, source: ValueId, rows: &[usize]| -> ValueId {
+    let mut extract_column = |heap: &mut Heap, source: ValueId, rows: &[usize]| -> EvalResult {
+        let matrix_column = get_attrib(heap, interner, source, "dim")
+            .is_some_and(|dim| vector_length(heap, dim) == Some(2));
+        if matrix_column {
+            let index = heap.alloc(RObject::Integer(
+                rows.iter()
+                    .map(|&row| {
+                        if row >= nrow {
+                            r_core::object::NA_INTEGER
+                        } else {
+                            (row + 1) as i32
+                        }
+                    })
+                    .collect(),
+            ));
+            let keep_shape = heap.alloc(RObject::Logical(vec![0]));
+            let mut result = matrix_subset(
+                heap,
+                interner,
+                vec![source, index, ValueId::MISSING, keep_shape],
+                caller_env,
+            )?;
+            for name in ["class", "levels"] {
+                if let Some(attr) = get_attrib(heap, interner, source, name) {
+                    result = copy_with_attrib(heap, interner, result, name, attr)?;
+                }
+            }
+            return Ok(result);
+        }
         let na_real = f64::from_bits(r_core::object::NA_REAL_BITS);
         let base = match heap.object(source).cloned() {
             Some(RObject::Real(vals)) => heap.alloc(RObject::Real(
@@ -980,12 +1011,12 @@ pub fn data_frame_matrix_subset(
             }
             out = copy_with_attrib(heap, interner, out, &aname, avalue).unwrap_or(out);
         }
-        out
+        Ok(out)
     };
     if cols.len() == 1 && drop && cols[0] != usize::MAX && cols[0] < columns_src.len() {
         // Single surviving column drops to the plain vector exactly as GNU.
         let source = columns_src[cols[0]];
-        return Ok(extract_column(heap, source, &rows));
+        return extract_column(heap, source, &rows);
     }
     let mut columns: Vec<ValueId> = Vec::new();
     let mut names: Vec<String> = Vec::new();
@@ -993,7 +1024,7 @@ pub fn data_frame_matrix_subset(
         if *col == usize::MAX || *col >= columns_src.len() {
             continue;
         }
-        columns.push(extract_column(heap, columns_src[*col], &rows));
+        columns.push(extract_column(heap, columns_src[*col], &rows)?);
         names.push(col_names.get(*col).cloned().unwrap_or_default());
     }
     let frame = build_data_frame(heap, interner, columns, names)?;
