@@ -626,12 +626,19 @@ pub(super) enum DpqEntry {
     Pq1(fn(f64, f64, i32, i32) -> f64),
     Pq2(fn(f64, f64, f64, i32, i32) -> f64),
     Pq3(fn(f64, f64, f64, f64, i32, i32) -> f64),
+    /// Stateful variants threading the session MathState exactly as GNU's
+    /// persistent enumeration caches arrange.
+    Ds1(fn(&mut r_math::state::MathState, f64, f64, i32) -> f64),
+    Ds2(fn(&mut r_math::state::MathState, f64, f64, f64, i32) -> f64),
+    Pqs1(fn(&mut r_math::state::MathState, f64, f64, i32, i32) -> f64),
+    Pqs2(fn(&mut r_math::state::MathState, f64, f64, f64, i32, i32) -> f64),
 }
 
 pub(super) fn dpq_entry_for(symbol: &str) -> Option<DpqEntry> {
     use r_math::dist::{
         beta, binomial, cauchy, chisq, exponential, f_dist, gamma, geometric, hypergeometric,
-        lnorm, logistic, nbeta, nbinom, nchisq, nf_dist, normal, nt_dist, poisson, t_dist, tukey, uniform, weibull,
+        lnorm, logistic, nbeta, nbinom, nchisq, nf_dist, normal, nt_dist, poisson, signrank,
+        t_dist, tukey, uniform, weibull, wilcox,
     };
     use DpqEntry::*;
     Some(match symbol {
@@ -647,6 +654,7 @@ pub(super) fn dpq_entry_for(symbol: &str) -> Option<DpqEntry> {
         "dbinom" => D2(binomial::dbinom),
         "dnbinom" => D2(nbinom::dnbinom),
         "dnbinom_mu" => D2(nbinom::dnbinom_mu),
+        "dwilcox" => Ds2(wilcox::dwilcox),
         "dnchisq" => D2(nchisq::dnchisq),
         "dnt" => D2(nt_dist::dnt),
         "dexp" => D1(exponential::dexp),
@@ -654,6 +662,7 @@ pub(super) fn dpq_entry_for(symbol: &str) -> Option<DpqEntry> {
         "dt" => D1(t_dist::dt),
         "dpois" => D1(poisson::dpois),
         "dgeom" => D1(geometric::dgeom),
+        "dsignrank" => Ds1(signrank::dsignrank),
         "dhyper" => D3(hypergeometric::dhyper),
         "dnbeta" => D3(nbeta::dnbeta),
         "dnf" => D3(nf_dist::dnf),
@@ -681,6 +690,10 @@ pub(super) fn dpq_entry_for(symbol: &str) -> Option<DpqEntry> {
         "qnbinom" => Pq2(nbinom::qnbinom),
         "pnbinom_mu" => Pq2(nbinom::pnbinom_mu),
         "qnbinom_mu" => Pq2(nbinom::qnbinom_mu),
+        "pwilcox" => Pqs2(wilcox::pwilcox),
+        "qwilcox" => Pqs2(wilcox::qwilcox),
+        "psignrank" => Pqs1(signrank::psignrank),
+        "qsignrank" => Pqs1(signrank::qsignrank),
         "pnchisq" => Pq2(nchisq::pnchisq),
         "qnchisq" => Pq2(nchisq::qnchisq),
         "pnt" => Pq2(nt_dist::pnt),
@@ -762,6 +775,8 @@ pub(super) fn dpq_native_adapter(
         DpqEntry::Pq1(_) => (1, false),
         DpqEntry::Pq2(_) => (2, false),
         DpqEntry::Pq3(_) => (3, false),
+        DpqEntry::Ds1(_) | DpqEntry::Pqs1(_) => (1, matches!(entry, DpqEntry::Ds1(_))),
+        DpqEntry::Ds2(_) | DpqEntry::Pqs2(_) => (2, matches!(entry, DpqEntry::Ds2(_))),
     };
     let expected = 1 + nparams + if density { 1 } else { 2 };
     if values.len() != expected {
@@ -797,6 +812,10 @@ pub(super) fn dpq_native_adapter(
             DpqEntry::Pq1(f) => f(x, pick(1), flag_a, flag_b),
             DpqEntry::Pq2(f) => f(x, pick(1), pick(2), flag_a, flag_b),
             DpqEntry::Pq3(f) => f(x, pick(1), pick(2), pick(3), flag_a, flag_b),
+            DpqEntry::Ds1(f) => f(&mut heap.math, x, pick(1), flag_a),
+            DpqEntry::Ds2(f) => f(&mut heap.math, x, pick(1), pick(2), flag_a),
+            DpqEntry::Pqs1(f) => f(&mut heap.math, x, pick(1), flag_a, flag_b),
+            DpqEntry::Pqs2(f) => f(&mut heap.math, x, pick(1), pick(2), flag_a, flag_b),
         };
         out.push(value);
     }
