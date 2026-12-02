@@ -555,6 +555,19 @@ pub fn stopifnot_primitive(
             } else {
                 format!("{} are not all TRUE", deparsed)
             };
+            // GNU's stopifnot attribution exactly: the R-level original
+            // signals through stop inside its own frame, transparent to
+            // the context scan — the error carries the innermost enclosing
+            // closure's call and renders bare at top level exactly as the
+            // oracle's `Error: FALSE is not TRUE` arranges.
+            if heap.conditions.error_call == ValueId::NIL {
+                let scanned = r_core::apply::condition_call(heap, interner);
+                heap.conditions.error_call = if scanned == ValueId::NIL {
+                    ValueId::NO_CALL
+                } else {
+                    scanned
+                };
+            }
             return Err(EvalError::Condition(msg).into());
         }
     }
@@ -752,6 +765,24 @@ pub(super) fn stop_builtin(
         }
     }
     heap.conditions.err_message.clone_from(&text);
+    // GNU's do_stop attribution exactly: the condition carries the
+    // innermost closure's call when call. affirms, the deliberately
+    // call-less NO_CALL when denied — and no closure frames existing at
+    // all settles the same call-less rendering exactly as stop() at the
+    // top level arranges. The settlement precedes the unwind so the
+    // frame scan never re-attributes the user's own condition.
+    if heap.conditions.error_call == ValueId::NIL {
+        let scanned = if show_call {
+            r_core::apply::condition_call(heap, names)
+        } else {
+            ValueId::NIL
+        };
+        heap.conditions.error_call = if scanned == ValueId::NIL {
+            ValueId::NO_CALL
+        } else {
+            scanned
+        };
+    }
     if r_core::apply::has_condition_handlers(heap) {
         let call = if show_call {
             r_core::apply::condition_call(heap, names)

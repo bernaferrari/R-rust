@@ -29,6 +29,9 @@ pub enum EvalError {
     UnboundVariable(String),
     /// GNU: "could not find function" / object is not callable.
     NotCallable,
+    /// GNU: "could not find function \"name\"" — the call-head lookup
+    /// skipping non-callable bindings found nothing applicable.
+    UnboundFunction(String),
     /// GNU: "missing argument" when a required formal is absent.
     MissingArgument(String),
     /// A promise whose forcing recurses into itself — GNU: circularity.
@@ -482,7 +485,10 @@ fn eval_language(
                 Some(value) => value,
                 None => {
                     let label = interner.symbol_name(sym).to_string();
-                    return Err(RSignal::from(EvalError::UnboundVariable(label)));
+                    if heap.conditions.error_call == ValueId::NIL {
+                        heap.conditions.error_call = expr;
+                    }
+                    return Err(RSignal::from(EvalError::UnboundFunction(label)));
                 }
             }
         }
@@ -1207,16 +1213,48 @@ fn call(
             Some(RObject::Symbol { name, .. }) if interner.symbol_name(*name) == ".Internal"
         )
     );
-    // findCall's closure discipline exactly: only closure activations are
-    // function contexts on GNU's stack — primitive invocations claim
-    // nothing, so an error raised by primitive code attributes to the
-    // innermost enclosing closure exactly as stop() inside a function
-    // answers the function's call rather than stop's own.
-    let closure_callee = matches!(heap.object(callee), Some(RObject::Closure { .. }));
+    // GNU's errorcall discipline exactly: the raising frame's own call
+    // attributes the error — a primitive's type error rendering the
+    // primitive invocation exactly as written (`in x + "a"`), a closure's
+    // failure the closure call (`in f()`). The first frame the error
+    // unwinds through wins and nothing overwrites: inner frames sit closer
+    // to the raise exactly as GNU's context scan arranges. Self-attributing
+    // machinery — stop's context-scanned conditionCall, the deliberately
+    // call-less NO_CALL of call.=FALSE, the call-head lookup failure —
+    // settles error_call before the unwind begins, so the gate never
+    // reaches past the oracle's decision. Internal bridge primitives —
+    // the .rbg_ lattice no GNU user can name — claim nothing exactly as
+    // the .Internal transparency arranges: their errors surface at the
+    // enclosing closure's call exactly as GNU's native internals do.
+    // Control-structure invocations are transparent exactly as GNU's
+    // context scan arranges: the brace block, the conditional, the loop
+    // never originate the nested error they propagate, so the rendering
+    // call must never be the composite expression itself. Their own type
+    // errors — the non-logical conditional exactly — self-attribute at
+    // the raise exactly as stop's settlement does.
+    let control_frame = matches!(
+        heap.object(call_expr),
+        Some(RObject::Language { car, .. }) if matches!(
+            heap.object(*car),
+            Some(RObject::Symbol { name, .. }) if matches!(
+                interner.symbol_name(*name),
+                "{" | "(" | "if" | "for" | "while" | "repeat" | "&&" | "||"
+                    | "<-" | "=" | "<<-" | "function" | "return" | "break" | "next"
+            )
+        )
+    );
+    let bridge_frame = matches!(
+        heap.object(call_expr),
+        Some(RObject::Language { car, .. }) if matches!(
+            heap.object(*car),
+            Some(RObject::Symbol { name, .. }) if interner.symbol_name(*name).starts_with(".rbg_")
+        )
+    );
     if let Err(RSignal::Error(_)) = &result
         && heap.conditions.error_call == ValueId::NIL
-        && closure_callee
         && !internal_frame
+        && !bridge_frame
+        && !control_frame
     {
         heap.conditions.error_call = call_expr;
     }

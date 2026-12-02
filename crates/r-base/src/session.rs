@@ -49,6 +49,11 @@ pub struct Session {
     /// The user workspace — evaluation environment for every top-level
     /// expression, enclosed by the primitive-carrying base environment.
     pub global_env: ValueId,
+    /// The composed text of the most recent uncaught error — GNU's
+    /// geterrmessage arrangement exactly: verrorcall_dflt's errbuf
+    /// survives the jump to top level verbatim, hosts reading it for
+    /// their own rendering exactly as Rscript's stderr does.
+    last_uncaught_error: Option<String>,
 }
 
 impl Default for Session {
@@ -70,6 +75,7 @@ impl Session {
             heap,
             interner,
             global_env,
+            last_uncaught_error: None,
         };
         // Bootstrap evaluates the bundled R sources outside the normal
         // statement boundary. Reclaim their temporary allocations before
@@ -280,6 +286,36 @@ impl Session {
         }
     }
 
+    /// The composed uncaught-error text of the most recent boundary
+    /// failure — GNU's geterrmessage arrangement exactly, the host
+    /// rendering the bytes verbatim exactly as Rscript's stderr does.
+    pub fn uncaught_error_text(&self) -> Option<&str> {
+        self.last_uncaught_error.as_deref()
+    }
+
+    /// GNU's verrorcall_dflt composition exactly: an uncaught error
+    /// renders `Error in <deparse1s> : <message>` when a raising call
+    /// attached — the one-line deparse at cutoff sixty exactly as
+    /// deparse1s arranges — and bare `Error: <message>` when none did
+    /// or call.=FALSE deliberately settled NO_CALL. The LONGWARN
+    /// discipline wraps the message onto its own indented line whenever
+    /// the header and first message line together exceed seventy-five
+    /// columns exactly as the oracle's errbuf arranges.
+    fn compose_uncaught_error(&mut self, signal: &RSignal) -> String {
+        let message = render_eval_error(signal);
+        let call = self.heap.conditions.error_call;
+        if call == ValueId::NIL || call == ValueId::NO_CALL {
+            return format!("Error: {message}\n");
+        }
+        let dcall = r_core::print::deparse(&self.heap, &self.interner, call);
+        let first_line = message.split('\n').next().unwrap_or("");
+        if 14 + dcall.len() + first_line.len() > 75 {
+            format!("Error in {dcall} : \n  {message}\n")
+        } else {
+            format!("Error in {dcall} : {message}\n")
+        }
+    }
+
     /// GNU's PrintValueEnv arrangement exactly: functions and classed
     /// objects print through the print generic — PrintObjectS3 binding
     /// the value as x in a mask environment parented to the evaluation
@@ -361,6 +397,11 @@ impl Session {
             let value = match eval(&mut self.heap, &mut self.interner, *expr, self.global_env) {
                 Ok(value) => value,
                 Err(signal) => {
+                    // The uncaught composition precedes the maintenance
+                    // clear exactly as GNU's errbuf arrangement renders
+                    // before the jump — error_call still naming the
+                    // raising frame.
+                    self.last_uncaught_error = Some(self.compose_uncaught_error(&signal));
                     // The error path still collects — reclaiming the
                     // unwound garbage is what lets the next expression
                     // admit again after a budget failure. Finalizer cleanup
@@ -466,6 +507,7 @@ impl Session {
             last = match eval(&mut self.heap, &mut self.interner, *expr, self.global_env) {
                 Ok(value) => value,
                 Err(signal) => {
+                    self.last_uncaught_error = Some(self.compose_uncaught_error(&signal));
                     let _ = self.boundary_maintenance(ValueId::NIL, &expressions);
                     self.drain_finalizers_into_output();
                     return Err(SessionError::Eval(signal));
@@ -554,11 +596,11 @@ impl Session {
                         full.stdout.push_str(&chunk);
                         full.output.push_str(&chunk);
                         self.drain_finalizers_into_full(&mut full);
-                        let text = render_eval_error(&signal);
-                        let line = format!("Error: {text}\n");
-                        full.stderr.push_str(&line);
-                        full.output.push_str(&line);
-                        full.error = Some(text);
+                        let composed = self.compose_uncaught_error(&signal);
+                        self.last_uncaught_error = Some(composed.clone());
+                        full.stderr.push_str(&composed);
+                        full.output.push_str(&composed);
+                        full.error = Some(composed);
                         return full;
                     }
                     let chunk = std::mem::take(&mut self.heap.io.output);
@@ -579,6 +621,12 @@ impl Session {
                     full.visible = self.heap.eval.visible;
                 }
                 Err(signal) => {
+                    // The uncaught composition precedes the maintenance
+                    // clear exactly as GNU's errbuf arrangement renders
+                    // before the jump — error_call still naming the
+                    // raising frame.
+                    let composed = self.compose_uncaught_error(&signal);
+                    self.last_uncaught_error = Some(composed.clone());
                     // Collection still runs — the unwound garbage must
                     // leave the admission measure before the next eval.
                     let _ = self.boundary_maintenance(ValueId::NIL, &expressions);
@@ -587,9 +635,8 @@ impl Session {
                     full.output.push_str(&chunk);
                     self.drain_finalizers_into_full(&mut full);
                     let text = render_eval_error(&signal);
-                    let line = format!("Error: {text}\n");
-                    full.stderr.push_str(&line);
-                    full.output.push_str(&line);
+                    full.stderr.push_str(&composed);
+                    full.output.push_str(&composed);
                     full.error = Some(text);
                     return full;
                 }
@@ -657,6 +704,9 @@ pub fn render_eval_error(signal: &RSignal) -> String {
     match signal {
         RSignal::Error(r_core::eval::EvalError::UnboundVariable(name)) => {
             format!("object '{name}' not found")
+        }
+        RSignal::Error(r_core::eval::EvalError::UnboundFunction(name)) => {
+            format!("could not find function \"{name}\"")
         }
         RSignal::Error(r_core::eval::EvalError::NotCallable) => {
             "attempt to apply non-function".to_string()

@@ -795,7 +795,15 @@ pub fn rowcol_primitive(
             Some(RObject::Integer(v)) => Some(v.clone()),
             _ => None,
         })
-        .ok_or(EvalError::TypeError("a matrix-like object is required"))
+        .ok_or_else(|| {
+            let which = if op == ROW_FN { "row" } else { "col" };
+            // GNU's exact sprintf-attributed text — the invoking
+            // primitive's name completing the message exactly as
+            // do_rowscols arranges.
+            EvalError::Condition(format!(
+                "a matrix-like object is required as argument to '{which}'"
+            ))
+        })
         .map_err(RSignal::from)?;
     let nrow = dims[0] as usize;
     let ncol = if dims.len() > 1 { dims[1] as usize } else { 1 };

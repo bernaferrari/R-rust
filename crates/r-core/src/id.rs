@@ -34,6 +34,11 @@ impl ValueId {
     pub const BASE_ENV: ValueId = ValueId::sentinel(4);
     /// The global environment sentinel; bound to a real heap object per session.
     pub const GLOBAL_ENV: ValueId = ValueId::sentinel(5);
+    /// The no-call-attribution marker — GNU's conditionCall arranging NULL
+    /// for a deliberately call-less error (stop's call.=FALSE exactly): the
+    /// error in flight carries no rendering context, and unwinding frames
+    /// must never overwrite the decision with their own invocation.
+    pub const NO_CALL: ValueId = ValueId::sentinel(6);
 
     const fn sentinel(tag: u32) -> ValueId {
         ValueId {

@@ -28,7 +28,13 @@ fn main() {
     let mut session = r_runtime::value::session::Session::new();
     let (output, failed) = match session.eval_script(&code) {
         Ok(output) => (output, false),
-        Err(error) => (format!("Error: {error}\n"), true),
+        // GNU's errbuf arrangement exactly: the uncaught error's composed
+        // bytes — `Error in <call> : <message>` or the call-less form —
+        // render verbatim exactly as Rscript's stderr does.
+        Err(_) => match session.uncaught_error_text() {
+            Some(text) => (text.to_string(), true),
+            None => ("Error: unexpected evaluation failure\n".to_string(), true),
+        },
     };
     let emitted = if failed {
         io::stderr().lock().write_all(output.as_bytes())

@@ -1784,6 +1784,14 @@ fn call_primitive_cold(
                                         | "radixsort"
                                 )
                             {
+                                // The unknown-internal error attributes to
+                                // the .Internal invocation itself exactly
+                                // as the oracle's `in .Internal(head())`
+                                // arranges — the primitive frame skip for
+                                // internal transparency must not swallow it.
+                                if heap.conditions.error_call == ValueId::NIL {
+                                    heap.conditions.error_call = heap.eval.primitive_call;
+                                }
                                 return Err(EvalError::Condition(format!(
                                     "there is no .Internal function '{head}'"
                                 ))
