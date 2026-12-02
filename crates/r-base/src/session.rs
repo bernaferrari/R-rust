@@ -969,6 +969,11 @@ getNamespaceVersion <- function(ns) {
 requireNamespace <- function(package, ..., quietly = FALSE) {
     tryCatch({ loadNamespace(package, ...); TRUE }, error = function(e) FALSE)
 }
+suppressPackageStartupMessages <- function(expr)
+    withCallingHandlers(expr, packageStartupMessage = function(c) {
+        r <- findRestart(\"muffleMessage\")
+        if (!is.null(r)) invokeRestart(r)
+    })
 attachNamespace <- function(ns, pos = 2L, ...) .Internal(rportAttachNamespace(ns, pos))
 loadedNamespaces <- function() .Internal(rportLoadedNamespaces())
 isNamespaceLoaded <- function(name) .Internal(rportIsNamespaceLoaded(name))
