@@ -12,7 +12,7 @@ import struct
 import zlib
 
 root = Path(__file__).resolve().parents[1]
-output = root / "crates/r-embed/tests/fixtures/native-codec-admission"
+output = root / "crates/r-runtime/tests/fixtures/native-codec-admission"
 output.mkdir(parents=True, exist_ok=True)
 data = b"X\n" + struct.pack(">5i", 2, 0x40700, 0x20300, 24, 2 * 1024 * 1024)
 data += bytes(2 * 1024 * 1024)

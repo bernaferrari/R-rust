@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 if (process.argv.length !== 3) throw new Error('Usage: node nul-error-lifetime.cjs WASM_PACKAGE');
 const { WasmRSession } = require(path.join(path.resolve(process.argv[2]), 'r_wasm.js'));
-const fixture = fs.readFileSync(path.join(__dirname, '../../crates/r-embed/tests/fixtures/nul-error-lifetime-contract.R'), 'utf8');
+const fixture = fs.readFileSync(path.join(__dirname, '../../crates/r-runtime/tests/fixtures/nul-error-lifetime-contract.R'), 'utf8');
 const cases = fixture.split('\n').filter(line => line.startsWith('stopifnot('));
 assert.equal(cases.length, 9);
 let checks = 0;

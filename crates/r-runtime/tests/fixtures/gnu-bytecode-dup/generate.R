@@ -3,4 +3,4 @@
 f <- function(x) NULL
 body(f) <- .Internal(mkCode(as.integer(c(12,20,1,5,44,0,1)), list(quote(x+x),quote(x))))
 stopifnot(identical(f(c(2L,NA_integer_)),c(4L,NA_integer_)))
-saveRDS(f,"crates/r-embed/tests/fixtures/gnu-bytecode-dup/duplicate.rds",version=2,compress=FALSE)
+saveRDS(f,"crates/r-runtime/tests/fixtures/gnu-bytecode-dup/duplicate.rds",version=2,compress=FALSE)

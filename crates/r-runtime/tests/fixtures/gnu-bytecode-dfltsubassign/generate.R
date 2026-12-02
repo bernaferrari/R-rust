@@ -9,7 +9,7 @@
 # Uncompressed XDR version 2 lets tests mutate the opcode without changing
 # retained source.
 library(compiler)
-dir <- "crates/r-embed/tests/fixtures/gnu-bytecode-dfltsubassign"
+dir <- "crates/r-runtime/tests/fixtures/gnu-bytecode-dfltsubassign"
 dir.create(dir, showWarnings = FALSE, recursive = TRUE)
 opts <- list(optimize = 3L)
 empty <- cmpfun(function(x, v) { x[] <- v; x }, options = opts)

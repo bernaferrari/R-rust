@@ -6,7 +6,7 @@
 # Uncompressed XDR version 2 lets tests mutate the opcode without changing
 # retained source.
 library(compiler)
-dir <- "crates/r-embed/tests/fixtures/gnu-bytecode-math1"
+dir <- "crates/r-runtime/tests/fixtures/gnu-bytecode-math1"
 dir.create(dir, showWarnings = FALSE, recursive = TRUE)
 opts <- list(optimize = 3L)
 sinf <- cmpfun(function(x) sin(x), options = opts)

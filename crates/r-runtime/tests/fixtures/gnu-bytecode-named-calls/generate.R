@@ -1,10 +1,10 @@
 #!/usr/bin/env Rscript
 # Regenerate with the pinned GNU R oracle:
 # /Users/bernardoferrari/.cache/rport/r-oracle/bac583951b728e97b9786804d3b4081f0fe18df5/bin/Rscript \
-#   crates/r-embed/tests/fixtures/gnu-bytecode-named-calls/generate.R
+#   crates/r-runtime/tests/fixtures/gnu-bytecode-named-calls/generate.R
 
 library(compiler)
-out <- "crates/r-embed/tests/fixtures/gnu-bytecode-named-calls"
+out <- "crates/r-runtime/tests/fixtures/gnu-bytecode-named-calls"
 dir.create(out, recursive = TRUE, showWarnings = FALSE)
 
 save_fixture <- function(name, body) {

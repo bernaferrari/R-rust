@@ -1,7 +1,7 @@
 # Generate with the pinned GNU R oracle from the repository root:
-# /Users/bernardoferrari/.cache/rport/r-oracle/bac583951b728e97b9786804d3b4081f0fe18df5/bin/Rscript crates/r-embed/tests/fixtures/gnu-red-compiler/generate.R
+# /Users/bernardoferrari/.cache/rport/r-oracle/bac583951b728e97b9786804d3b4081f0fe18df5/bin/Rscript crates/r-runtime/tests/fixtures/gnu-red-compiler/generate.R
 
-out <- "crates/r-embed/tests/fixtures/gnu-red-compiler"
+out <- "crates/r-runtime/tests/fixtures/gnu-red-compiler"
 dir.create(out, recursive = TRUE, showWarnings = FALSE)
 
 f <- compiler::cmpfun(function(x) sqrt(x))

@@ -2,7 +2,7 @@
 # AND1ST/AND2ND/OR1ST/OR2ND are opcodes 88-91. Uncompressed XDR version 2
 # lets tests mutate the instruction stream without changing retained source.
 library(compiler)
-dir <- "crates/r-embed/tests/fixtures/gnu-bytecode-logic"
+dir <- "crates/r-runtime/tests/fixtures/gnu-bytecode-logic"
 fixtures <- list(
     and = cmpfun(function(x, y) x && y),
     or = cmpfun(function(x, y) x || y)

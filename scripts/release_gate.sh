@@ -221,7 +221,7 @@ run scripts/compare_stock_r_performance.sh --quick --check --strict --output-dir
 section "Pure-R package corpus"
 run scripts/pure_r_package_corpus.sh --check --report "$PACKAGE_CORPUS_REPORT_DIR"
 
-# The Android showcase artifact generator was deleted with the r-embed crate
+# The Android showcase artifact generator was deleted with the pre-split embedding crate
 # and has no successor; the gate step is retired rather than left permanently
 # red. Reintroducing showcase verification requires reimplementing the
 # generator on the r-uniffi embedding surface (tracked in beads).

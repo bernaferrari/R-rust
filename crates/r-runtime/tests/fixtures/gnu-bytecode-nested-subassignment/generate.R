@@ -27,7 +27,7 @@ custom <- function() {
 for (nm in c('plain','super','custom')) {
  f<-get(nm); cat('\n',nm,' SOURCE\n');dput(f()); cat(nm,' GNU COMPILED\n');dput(compiler::cmpfun(f)());stopifnot(identical(f(),compiler::cmpfun(f)()))
 }
-out <- "crates/r-embed/tests/fixtures/gnu-bytecode-nested-subassignment"
+out <- "crates/r-runtime/tests/fixtures/gnu-bytecode-nested-subassignment"
 functions <- list(nested=function() x$a[index()]<-rhs(),
                   super=function() x[index()]<<-rhs())
 for (name in names(functions)) {

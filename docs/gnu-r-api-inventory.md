@@ -123,13 +123,12 @@ runtime or GNU behavior proof.
 
 ## Reproducing the Rust resolver inventory
 
-**Post-split availability note:** the resolver producer is currently stale.
-`scripts/generate_rust_native_inventory.py` still targets the deleted monolithic
-`rmath` package and the `mainutils::dotcode::native_inventory` exporter, neither
-of which exists in the current workspace. The commands below therefore document
-the evidence-production contract and historical receipts, not a runnable
-current workflow. A new exporter must be implemented against the post-split
-crates before these counts can be refreshed.
+The post-split producer is current again. It compiles only the ignored
+`native_inventory_export::export_native_registration_inventory` unit test in
+`r-base`, whose static registration inventory comes from the vendored GNU
+registration tables. The exporter records descriptor availability without
+invoking handlers; it does not claim behavior, safety, or dynamic C-ABI
+compatibility. The commands below are the evidence-production contract.
 
 Generate the resolver artifact directly from a validated census:
 
@@ -151,7 +150,7 @@ handlers or R session startup.
 
 The producer authenticates all census inputs, writes the exporter's exact four
 input columns, and runs only the ignored
-`mainutils::dotcode::native_inventory::export_native_registration_inventory`
+`native_inventory_export::export_native_registration_inventory`
 test through the selected source checkout's `scripts/cargo_dev.sh`. It requires
 successful process completion, exactly one completed one-test footer, the exact
 census row count, a Cargo JSON test-executable artifact, and a complete,
@@ -167,11 +166,9 @@ Failed builds, incomplete runs and timeouts retain logs and `failure.json` with
 also retains the runner's marker. Invalid input admission can fail before the
 output directory is created.
 
-The source archive includes workspace Cargo files, workspace crate Rust files
-and Cargo metadata, available workspace Cargo configuration and Rust toolchain
-selectors. On source `fd015216`, this scope contains 674 files, including
-`rust-toolchain.toml`; the earlier manually prepared inventory retained 673 and
-omitted that selector. Existing ancestor/Cargo-home configurations are hashed
+The source archive includes workspace Cargo files, every crate manifest and
+Rust input under `crates/`, available workspace Cargo configuration and Rust
+toolchain selectors. Existing ancestor/Cargo-home configurations are hashed
 separately. The profile records actual Cargo artifact features and compiler
 profile, the selected target, inherited build environment and configuration
 hashes. The `flags` list records inherited `CARGO_ENCODED_RUSTFLAGS` or

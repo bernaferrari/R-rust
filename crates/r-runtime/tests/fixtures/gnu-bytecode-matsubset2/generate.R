@@ -5,7 +5,7 @@
 # Uncompressed XDR version 2 lets tests mutate the opcode without changing
 # retained source.
 library(compiler)
-dir <- "crates/r-embed/tests/fixtures/gnu-bytecode-matsubset2"
+dir <- "crates/r-runtime/tests/fixtures/gnu-bytecode-matsubset2"
 dir.create(dir, showWarnings = FALSE, recursive = TRUE)
 opts <- list(optimize = 3L)
 matsubset2 <- cmpfun(function(x) x[[1L, 1L]], options = opts)

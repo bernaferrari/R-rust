@@ -30,7 +30,7 @@ cd "$CRATE_DIR"
 node smoke.mjs
 
 # Binary-connection coverage for the current artifact. The pre-split fixtures
-# (crates/rmath .../filename-wasm.cjs and .../anonymous-wasm.cjs) validated the
+# (the pre-split runtime filename-wasm.cjs and anonymous-wasm.cjs contracts) validated the
 # virtual file store against R binary connections and per-session isolation.
 # They were deleted with the monolith, so the equivalent coverage is embedded
 # here. The current runtime ports the explicit file() connection surface;

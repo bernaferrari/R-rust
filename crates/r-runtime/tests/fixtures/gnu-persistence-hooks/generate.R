@@ -1,5 +1,5 @@
-dir.create("crates/r-embed/tests/fixtures/gnu-persistence-hooks", recursive = TRUE, showWarnings = FALSE)
-base <- "crates/r-embed/tests/fixtures/gnu-persistence-hooks"
+dir.create("crates/r-runtime/tests/fixtures/gnu-persistence-hooks", recursive = TRUE, showWarnings = FALSE)
+base <- "crates/r-runtime/tests/fixtures/gnu-persistence-hooks"
 e <- new.env()
 e$x <- 7L
 wire <- serialize(e, NULL, refhook = function(x) "token")

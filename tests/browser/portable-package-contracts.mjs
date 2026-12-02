@@ -16,7 +16,7 @@ const { WasmRSession, initSync } = await import(
 initSync({ module: moduleBytes });
 console.log(JSON.stringify({ wasm_sha256: createHash('sha256').update(moduleBytes).digest('hex') }));
 
-const fixtures = resolve(root, 'crates/r-embed/tests/fixtures');
+const fixtures = resolve(root, 'crates/r-runtime/tests/fixtures');
 const contracts = [
   // Check defaults before later contracts intentionally change session options.
   [resolve(fixtures, 'quote-options-contract.R'), resolve(fixtures, 'quote-options-contract.out')],

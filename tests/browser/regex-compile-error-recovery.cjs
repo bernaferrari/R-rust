@@ -5,7 +5,7 @@ const path = require('node:path');
 if (process.argv.length !== 3) throw new Error('Usage: node regex-compile-error-recovery.cjs WASM_PACKAGE');
 const { WasmRSession } = require(path.join(path.resolve(process.argv[2]), 'r_wasm.js'));
 const contracts = ['regex-compile-error-recovery-contract.R', 'regex-empty-fixed-contract.R']
-  .map(name => fs.readFileSync(path.join(__dirname, '../../crates/r-embed/tests/fixtures', name), 'utf8'));
+  .map(name => fs.readFileSync(path.join(__dirname, '../../crates/r-runtime/tests/fixtures', name), 'utf8'));
 let checks = 0;
 for (let generation = 0; generation < 2; generation++) {
   const session = new WasmRSession();

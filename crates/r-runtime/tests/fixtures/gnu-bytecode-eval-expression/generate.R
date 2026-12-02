@@ -1,6 +1,6 @@
 # oracle/r-oracle.json: GNU R bac583951b728e97b9786804d3b4081f0fe18df5
 # R 4.7.0 development, revision 90451. Uncompressed XDR version 2.
-out <- "crates/r-embed/tests/fixtures/gnu-bytecode-eval-expression"
+out <- "crates/r-runtime/tests/fixtures/gnu-bytecode-eval-expression"
 dir.create(out, recursive=TRUE, showWarnings=FALSE)
 f <- function(e) eval(e)
 compiled <- compiler::cmpfun(f)

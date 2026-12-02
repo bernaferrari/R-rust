@@ -1,7 +1,7 @@
 # Generate with Homebrew GNU R 4.6.1 from the repository root:
-# /opt/homebrew/Cellar/r/4.6.1/bin/Rscript crates/r-embed/tests/fixtures/gnu-bytecode-loopcntxt/generate.R
+# /opt/homebrew/Cellar/r/4.6.1/bin/Rscript crates/r-runtime/tests/fixtures/gnu-bytecode-loopcntxt/generate.R
 
-out <- "crates/r-embed/tests/fixtures/gnu-bytecode-loopcntxt"
+out <- "crates/r-runtime/tests/fixtures/gnu-bytecode-loopcntxt"
 dir.create(out, recursive = TRUE, showWarnings = FALSE)
 
 saveRDS(compiler::cmpfun(function(x) {

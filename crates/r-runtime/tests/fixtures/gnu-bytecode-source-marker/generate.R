@@ -4,6 +4,6 @@ f <- compiler::cmpfun(function(x) {
     if (FALSE) C_modelframe
     if (x) 41L else 42L
 })
-saveRDS(f, "crates/r-embed/tests/fixtures/gnu-bytecode-source-marker/branch.rds",
+saveRDS(f, "crates/r-runtime/tests/fixtures/gnu-bytecode-source-marker/branch.rds",
         version = 2, compress = FALSE)
 stopifnot(identical(f(TRUE), 41L), identical(f(FALSE), 42L))

@@ -5,7 +5,7 @@ const path = require('node:path');
 if (process.argv.length !== 3) throw new Error('Usage: node regex-replacement-missing.cjs WASM_PACKAGE');
 const { WasmRSession } = require(path.join(path.resolve(process.argv[2]), 'r_wasm.js'));
 const fixtures = ['regex-replacement-missing-contract.R', 'regex-replacement-case-contract.R', 'regex-unicode-public-contract.R']
-  .map(name => fs.readFileSync(path.join(__dirname, '../../crates/r-embed/tests/fixtures', name), 'utf8'));
+  .map(name => fs.readFileSync(path.join(__dirname, '../../crates/r-runtime/tests/fixtures', name), 'utf8'));
 let checks = 0;
 for (let generation = 0; generation < 2; generation++) {
   const session = new WasmRSession();

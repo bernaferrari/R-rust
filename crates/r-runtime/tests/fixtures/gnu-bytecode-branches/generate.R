@@ -13,7 +13,7 @@ fixtures <- list(
 for (name in names(fixtures)) {
     saveRDS(
         fixtures[[name]],
-        file.path("crates/r-embed/tests/fixtures/gnu-bytecode-branches",
+        file.path("crates/r-runtime/tests/fixtures/gnu-bytecode-branches",
                   paste0(name, ".rds")),
         version = 2,
         compress = FALSE

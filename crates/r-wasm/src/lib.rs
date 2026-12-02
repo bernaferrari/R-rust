@@ -6,7 +6,7 @@
 //! `close`. No UniFFI, no async runtime, and no raw `SEXP` crosses the
 //! boundary — every value is an owned Rust/JS string.
 //!
-//! Console wiring: output capture is session-owned inside `r-embed` (the same
+//! Console wiring: output capture is session-owned inside `r-runtime` (the same
 //! channel the native oracle test uses), so `eval` returns exactly the text a
 //! native embed sees; no JS console callbacks are required.
 //!

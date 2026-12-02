@@ -5,7 +5,7 @@
 # Uncompressed XDR version 2 lets tests mutate the opcode without changing
 # retained source.
 library(compiler)
-dir <- "crates/r-embed/tests/fixtures/gnu-bytecode-subset2-n"
+dir <- "crates/r-runtime/tests/fixtures/gnu-bytecode-subset2-n"
 dir.create(dir, showWarnings = FALSE, recursive = TRUE)
 opts <- list(optimize = 3L)
 subset2_n_const <- cmpfun(function(x) x[[1L, 2L, 3L]], options = opts)

@@ -3,9 +3,8 @@
 Android embedding must not accidentally depend on translated process globals.
 The runtime still contains C-shaped fallback state while the port is being
 sessionized, so each discovered declaration must be classified in
-`docs/android-platform-global-declarations.tsv`. The old file-level
-`docs/android-platform-global-allowlist.tsv` is historical context only; it
-does not approve individual declarations.
+`docs/android-platform-global-declarations.tsv`. An earlier file-level
+allowlist was removed; it never approved individual declarations.
 
 Every reviewed declaration records its source file's SHA-256; editing that file
 invalidates its classifications until reviewed again. This does not track changes

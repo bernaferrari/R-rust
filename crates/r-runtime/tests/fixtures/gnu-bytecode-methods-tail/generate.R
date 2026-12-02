@@ -3,7 +3,7 @@
 # Uncompressed XDR version 2 permits bytecode mutation independent of source.
 # This is the vector/replacement tail of methods::matchSignature, with its
 # already-computed inputs made explicit to avoid unrelated namespace startup.
-out <- "crates/r-embed/tests/fixtures/gnu-bytecode-methods-tail"
+out <- "crates/r-runtime/tests/fixtures/gnu-bytecode-methods-tail"
 dir.create(out, recursive=TRUE, showWarnings=FALSE)
 functions <- list(
  tail=function(anames, which, sigClasses, pkgs) {

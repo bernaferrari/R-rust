@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-const rows = readFileSync(new URL('../../crates/r-embed/tests/fixtures/default-byte-diagnostic-cases.tsv', import.meta.url), 'utf8').trimEnd().split('\n').map(row => row.split('\t'));
+const rows = readFileSync(new URL('../../crates/r-runtime/tests/fixtures/default-byte-diagnostic-cases.tsv', import.meta.url), 'utf8').trimEnd().split('\n').map(row => row.split('\t'));
 assert.equal(rows.length, 13);
 function decode(value) {
   let result = '';

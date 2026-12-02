@@ -18,7 +18,7 @@ import join_gnu_r_api_evidence as evidence
 from run_parity_case import positive_seconds
 
 ROOT = Path(__file__).resolve().parent.parent
-EXPORTER = "mainutils::dotcode::native_inventory::export_native_registration_inventory"
+EXPORTER = "native_inventory_export::export_native_registration_inventory"
 FOOTER = re.compile(r"^test result: ok\. 1 passed; 0 failed; 0 ignored; 0 measured; \d+ filtered out; finished in [0-9.]+s$", re.MULTILINE)
 COUNT = re.compile(r"Exported (\d+) native registration descriptors without invocation")
 
@@ -48,17 +48,18 @@ def git_identity(source: Path, environment: dict[str, str]) -> tuple[str, bool]:
     revision = inspect(["git", "rev-parse", "HEAD"], source, environment)
     require(evidence.COMMIT.fullmatch(revision) is not None, "source revision must be an exact commit")
     status = inspect(["git", "status", "--porcelain", "--untracked-files=all", "--", "Cargo.toml", "Cargo.lock",
-                      ".cargo", "rust-toolchain", "rust-toolchain.toml", "crates/rmath"], source, environment)
+                      ".cargo", "rust-toolchain", "rust-toolchain.toml", "crates"], source, environment)
     return revision, bool(status)
 
 
 def source_files(source: Path) -> list[Path]:
-    required = [source / name for name in ["Cargo.toml", "Cargo.lock", "crates/rmath/Cargo.toml"]]
-    required += list((source / "crates/rmath").rglob("*.rs"))
+    required = [source / name for name in ["Cargo.toml", "Cargo.lock"]]
+    required += list((source / "crates").glob("*/Cargo.toml"))
+    required += list((source / "crates").rglob("*.rs"))
     for name in [".cargo/config.toml", ".cargo/config", "rust-toolchain.toml", "rust-toolchain"]:
         if (source / name).exists():
             required.append(source / name)
-    require(any(path.suffix == ".rs" for path in required), "source tree has no rmath Rust inputs")
+    require(any(path.suffix == ".rs" for path in required), "source tree has no crate Rust inputs")
     for path in required:
         require(path.resolve().is_relative_to(source), "compiled source path escapes source root")
         evidence.digest(path)
@@ -114,10 +115,10 @@ def compiler_artifact(log: str) -> dict:
             continue
         target_data, profile = item.get("target"), item.get("profile")
         require(isinstance(target_data, dict) and isinstance(profile, dict), "malformed compiler artifact metadata")
-        if target_data.get("name") == "rmath" and profile.get("test") is True and item.get("executable"):
+        if target_data.get("name") == "r_base" and profile.get("test") is True and item.get("executable"):
             require(isinstance(item["executable"], str), "compiler artifact executable path is invalid")
             artifacts.append(item)
-    require(len(artifacts) == 1, "probe log must identify exactly one rmath test compiler artifact")
+    require(len(artifacts) == 1, "probe log must identify exactly one r-base test compiler artifact")
     return artifacts[0]
 
 
@@ -129,7 +130,7 @@ def generate(census: Path, output: Path, source_root: Path = ROOT, manifest_path
     output = output.absolute()
     require(not output.is_symlink() and (not output.exists() or (output.is_dir() and not any(output.iterdir()))),
             "output must be a new or empty directory")
-    require(not output.resolve().is_relative_to(source / "crates/rmath"), "output cannot be inside compiled rmath sources")
+    require(not output.resolve().is_relative_to(source / "crates"), "output cannot be inside compiled crate sources")
     manifest, census_provenance, native, _ = evidence.checked_census(census, manifest_path)
     input_identity = (evidence.digest(census / "provenance.json"), evidence.manifest_digest(manifest_path))
     require(bool(native), "native census is empty; exporter cannot establish coverage")
@@ -162,7 +163,7 @@ def generate(census: Path, output: Path, source_root: Path = ROOT, manifest_path
             "\t".join(row[field] for field in evidence.RESOLVER_COLUMNS[:4]) + "\n" for row in native), encoding="utf-8")
         input_digest = evidence.digest(input_path)
         env.update(RPORT_NATIVE_CENSUS_INPUT=str(input_path), RPORT_NATIVE_RESOLVER_OUTPUT=str(output / "resolver.tsv"))
-        command = [str(wrapper), "test", "-p", "rmath", "--lib", "--message-format=json", EXPORTER,
+        command = [str(wrapper), "test", "-p", "r-base", "--lib", "--message-format=json", EXPORTER,
                    "--", "--exact", "--ignored", "--nocapture", "--test-threads=1"]
         bounded = [sys.executable, str(helper), "--timeout", str(timeout), "--timeout-marker",
                    str(output / "timeout.marker"), "--", *command]

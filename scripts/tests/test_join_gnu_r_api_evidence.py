@@ -62,8 +62,8 @@ class SyntheticJoinAdmissionTests(unittest.TestCase):
                                "function_bindings": 1,
                                "files_sha256": {path.name: joiner.digest(path) for path in self.census.iterdir()}}
         self.save_census()
-        for name in ["Cargo.toml", "Cargo.lock", "crates/rmath/Cargo.toml", "crates/rmath/src/lib.rs",
-                     "crates/rmath/build.rs"]:
+        for name in ["Cargo.toml", "Cargo.lock", "crates/r-base/Cargo.toml", "crates/r-base/src/lib.rs",
+                     "crates/r-base/build.rs"]:
             path = self.source / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text("synthetic compiled-source fixture; not compiled\n")
@@ -211,15 +211,15 @@ class SyntheticJoinAdmissionTests(unittest.TestCase):
     def test_tampered_resolver_table_log_and_source_are_rejected(self) -> None:
         for path, pattern in [(self.resolver / "resolver.tsv", "resolver_tsv_sha256 mismatch"),
                               (self.resolver / "probe.log", "probe_log_sha256 mismatch"),
-                              (self.source / "crates/rmath/src/lib.rs", "resolver source hash mismatch")]:
+                              (self.source / "crates/r-base/src/lib.rs", "resolver source hash mismatch")]:
             with self.subTest(path=path):
                 old = path.read_bytes()
                 path.write_bytes(old + b"tamper")
                 self.rejected(pattern)
                 path.write_bytes(old)
 
-    def test_source_manifest_requires_all_compiled_rmath_inputs(self) -> None:
-        del self.resolver_metadata["source_files_sha256"]["crates/rmath/build.rs"]
+    def test_source_manifest_requires_all_compiled_crate_inputs(self) -> None:
+        del self.resolver_metadata["source_files_sha256"]["crates/r-base/build.rs"]
         self.save_resolver()
         self.rejected("omits compiled")
 

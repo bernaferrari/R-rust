@@ -1,4 +1,4 @@
-//! rmath: Rust port of R's core runtime.
+//! Rust port of R's core runtime and host embedding surface.
 //!
 //! This crate is a full Rust port of R's core runtime — parser, evaluator,
 //! SEXP arena and object model, base/stats library slices, and the

@@ -8,6 +8,8 @@ pub mod assets;
 pub mod datasets;
 pub mod lapack;
 pub mod native_inventory;
+#[cfg(test)]
+mod native_inventory_export;
 pub mod packages;
 pub mod primitive_rehoming;
 pub mod primitives;

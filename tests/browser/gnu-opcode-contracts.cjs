@@ -6,7 +6,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 if (process.argv.length !== 3) throw new Error('Usage: node gnu-opcode-contracts.cjs WASM_PACKAGE');
 const { WasmRSession } = require(path.join(path.resolve(process.argv[2]), 'r_wasm.js'));
-const fixtures = path.join(__dirname, '../../crates/r-embed/tests/fixtures');
+const fixtures = path.join(__dirname, '../../crates/r-runtime/tests/fixtures');
 const names = fs.readFileSync(path.join(fixtures, 'gnu-bytecode-getter-call/names.rds'));
 const attr = fs.readFileSync(path.join(fixtures, 'gnu-bytecode-getter-call/attr.rds'));
 const matrix = fs.readFileSync(path.join(fixtures, 'gnu-bytecode-matsubset2/matsubset2.rds'));

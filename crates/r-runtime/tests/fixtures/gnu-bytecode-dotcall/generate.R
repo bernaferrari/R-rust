@@ -2,7 +2,7 @@
 # GNU 4.6.1 compiler emits DOTCALL=119 for unnamed .Call with <= 16 args.
 # Uncompressed XDR v2 lets tests mutate the opcode without changing source.
 library(compiler)
-dir <- "crates/r-embed/tests/fixtures/gnu-bytecode-dotcall"
+dir <- "crates/r-runtime/tests/fixtures/gnu-bytecode-dotcall"
 dir.create(dir, showWarnings = FALSE, recursive = TRUE)
 opts <- list(optimize = 3L)
 saveRDS(

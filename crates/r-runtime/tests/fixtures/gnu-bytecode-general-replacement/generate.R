@@ -14,7 +14,7 @@ expected<-list(
 for(nm in names(probes)){
  a<-probes[[nm]]();b<-compiler::cmpfun(probes[[nm]])();stopifnot(identical(a,b),identical(a,expected[[nm]]));cat(nm,'\n');dput(a)
 }
-out<-'crates/r-embed/tests/fixtures/gnu-bytecode-general-replacement'
+out<-'crates/r-runtime/tests/fixtures/gnu-bytecode-general-replacement'
 functions<-list(nested=function()x[[i()]][j()]<-rhs(), attribute=function()attr(x[[i()]],name())<-rhs(), names=function()names(x[[i()]])<-rhs())
 for(nm in names(functions)){environment(functions[[nm]])<-baseenv();saveRDS(compiler::cmpfun(functions[[nm]]),file.path(out,paste0(nm,'.rds')),version=2,compress=FALSE)}
 cat('Pinned GNU original/cmpfun general replacement oracle passed\n')

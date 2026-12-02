@@ -69,8 +69,8 @@ cd "$ROOT_DIR"
 mkdir -p "$OUTPUT_DIR"
 
 # The embedding performance probe step is removed: its only implementation
-# was the r-embed crate's performance_probe example, and both the crate and
-# the example were deleted when r-embed merged into r-runtime. No successor
+# was the pre-split embedding crate's performance_probe example, and both the crate and
+# the example were deleted when that facade merged into r-runtime. No successor
 # probe exists in the tree. If one is reimplemented, restore the probe step
 # here and the performance-summary artifact listing below.
 if [[ "$RUN_STOCK_R" -eq 1 ]]; then

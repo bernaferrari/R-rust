@@ -1,5 +1,5 @@
 # Run from the repository root with the pinned GNU Rscript.
-directory <- "crates/r-embed/tests/fixtures"
+directory <- "crates/r-runtime/tests/fixtures"
 source(file.path(directory, "loess-native-outputs-input.R"))
 saveRDS(loess_native_outputs(), file.path(directory, "gnu-loess-native-outputs.rds"),
         version = 2, compress = FALSE)

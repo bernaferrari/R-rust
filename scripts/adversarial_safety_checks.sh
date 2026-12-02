@@ -55,7 +55,7 @@ done
 cd "$ROOT_DIR"
 export RPORT_ADVERSARIAL_ITERS="$ITERATIONS"
 
-# The monolithic rmath crate carried these as unit tests. The split crates do
+# The pre-split runtime carried these as unit tests. The split crates do
 # not own a checked-in adversarial target today, so this script materializes a
 # small consumer crate under target/ and tests the public post-split boundary
 # exactly as an embedder reaches it. Keeping the harness here avoids moving

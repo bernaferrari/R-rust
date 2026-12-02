@@ -5,7 +5,7 @@
 # RETURN. Uncompressed XDR version 2 lets tests mutate the opcode without
 # changing retained source.
 library(compiler)
-dir <- "crates/r-embed/tests/fixtures/gnu-bytecode-vecsubassign2"
+dir <- "crates/r-runtime/tests/fixtures/gnu-bytecode-vecsubassign2"
 dir.create(dir, showWarnings = FALSE, recursive = TRUE)
 opts <- list(optimize = 3L)
 vecsubassign2 <- cmpfun(function(x, i, v) { x[[i]] <- v; x }, options = opts)

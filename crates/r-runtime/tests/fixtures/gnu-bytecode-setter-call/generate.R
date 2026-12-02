@@ -8,7 +8,7 @@
 # retained source.
 
 library(compiler)
-dir <- "crates/r-embed/tests/fixtures/gnu-bytecode-setter-call"
+dir <- "crates/r-runtime/tests/fixtures/gnu-bytecode-setter-call"
 dir.create(dir, showWarnings = FALSE, recursive = TRUE)
 opts <- list(optimize = 3L)
 names_set <- cmpfun(function(x, v) { names(x) <- v; x }, options = opts)

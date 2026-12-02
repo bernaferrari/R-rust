@@ -9,15 +9,12 @@ usage() {
     cat <<'USAGE'
 Usage: scripts/pure_r_package_corpus.sh [OPTIONS]
 
-Runs the release-facing pure-R package compatibility corpus. The corpus covers
-Android-style library paths, package metadata discovery, DESCRIPTION metadata
-readers, namespace-only loading, namespace-qualified access,
-Depends, imports/importFrom/exportPattern, source-form package data, explicit
-data environments, package resource/example lookup through system.file(),
-DESCRIPTION Collate source ordering, source-form LazyData, corrupt serialized
-data errors, same-name package isolation across sessions, S4 package code,
-package-visible library paths, and explicit rejection of native/compiled/
-bytecode packages.
+Runs the currently migrated pure-R package smoke corpus. This post-split
+corpus is intentionally narrower than the historical loader matrix: it covers
+baked package inventory, filesystem package loading and evaluation, GNU-shaped
+missing-package errors, and package/compiled-method session reuse. Serialized
+lazy-data, real dependency installation, and remaining package limitations are
+tracked separately and are not claimed here.
 
 Options:
   --check          Fail when any corpus test fails.
@@ -62,7 +59,7 @@ fi
 
 LOG="$REPORT_DIR/cargo-test.log"
 status=0
-if env RUSTFLAGS="$RUSTFLAGS_FOR_BUILD" cargo test -p r-embed pure_r_package_corpus -- --nocapture >"$LOG" 2>&1; then
+if env RUSTFLAGS="$RUSTFLAGS_FOR_BUILD" cargo test -p r-runtime package -- --nocapture >"$LOG" 2>&1; then
     status=0
 else
     status=$?
@@ -79,23 +76,14 @@ log_path = pathlib.Path(sys.argv[2])
 status = int(sys.argv[3])
 
 scenarios = [
-    "installed package metadata and library path discovery",
-    "DESCRIPTION metadata readers through packageVersion() and packageDescription()",
-    "namespace-only loading through requireNamespace(), getNamespace(), and loadedNamespaces()",
-    "namespace-qualified access through pkg::name and pkg:::name",
-    "library() loads pure-R namespaces",
-    "DESCRIPTION Depends package loading and dependency export visibility",
-    "export, S3 method, import, importFrom, and exportPattern directives",
-    "source-form package data listing and loading",
-    "source-form package data loading into an explicit environment",
-    "package resource and example file lookup through system.file()",
-    "DESCRIPTION Collate source ordering for source-form package code",
-    "source-form LazyData exposure through library()",
-    "S4 class creation and slot access from package code",
-    "package-visible Android library paths",
-    "corrupt serialized-data rejection",
-    "explicit native-code, compiled-code, and bytecode package rejection",
-    "same-name package isolation across sessions",
+    "baked package inventory reports the expected base package set",
+    "filesystem pure-R package loads and evaluates",
+    "missing package errors retain the GNU-shaped message",
+    "package and compiled-method contracts share one session",
+]
+limitations = [
+    "serialized lazy-data and bytecode package loading remain open compatibility work",
+    "real dependency installation is tracked outside this smoke corpus",
 ]
 
 report = {
@@ -103,6 +91,7 @@ report = {
     "status": "pass" if status == 0 else "fail",
     "cargo_status": status,
     "scenarios": scenarios,
+    "limitations": limitations,
     "log": str(log_path),
 }
 
@@ -119,6 +108,8 @@ lines = [
     "",
 ]
 lines.extend(f"- {scenario}" for scenario in scenarios)
+lines.extend(["", "## Explicitly Not Claimed", ""])
+lines.extend(f"- {limitation}" for limitation in limitations)
 lines.extend([
     "",
     "## Log",

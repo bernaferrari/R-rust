@@ -12,12 +12,12 @@ class EmbeddedSourcesTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
-        self.assets = self.root / 'crates/rmath/upstream'
+        self.assets = self.root / 'crates/r-runtime/upstream'
         self.asset = self.assets / 'base/R/identity.R'
         self.asset.parent.mkdir(parents=True)
         self.asset.write_bytes(b'identity <- function(x) x\n')
         (self.assets / 'COPYING').write_bytes(b'GNU GPL fixture\n')
-        self.rust = self.root / 'crates/rmath/src/lib.rs'
+        self.rust = self.root / 'crates/r-runtime/src/lib.rs'
         self.rust.parent.mkdir(parents=True)
         self.rust.write_text('const SOURCE: &str = include_str!("../upstream/base/R/identity.R");\n')
         self.manifest = {

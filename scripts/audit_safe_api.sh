@@ -4,7 +4,7 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT_DIR"
 
-# The r-embed facade merged into r-runtime (r_runtime::embed / r_runtime::host),
+# The embedding facade lives in r-runtime (r_runtime::embed / r_runtime::host),
 # so the runtime crate is now the embedding boundary this audit guards.
 APP_CRATES=(crates/r-runtime/src crates/r-uniffi/src crates/r-wasm/src)
 

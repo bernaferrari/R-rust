@@ -53,7 +53,7 @@ async function measure(phase, action) {
   console.log(JSON.stringify({phase,ms:elapsed,cpu_us:usage,state:error?'error':'finished',error,result,profile:file,sampling:samplingSummary(profile)}));
 }
 await measure('instantiate',()=>{initSync({module:moduleBytes});return true;});
-const bytes=readFileSync(resolve(root,'crates/r-embed/tests/fixtures/gnu-bytecode-calls/identity-promise.rds'));
+const bytes=readFileSync(resolve(root,'crates/r-runtime/tests/fixtures/gnu-bytecode-calls/identity-promise.rds'));
 const stream=Buffer.alloc(16);[12,20,0,1].forEach((word,i)=>stream.writeInt32BE(word,i*4));
 const offset=bytes.indexOf(stream);assert.ok(offset>=0);bytes.writeInt32BE(16,offset+4);
 const methods=[

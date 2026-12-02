@@ -12,7 +12,7 @@ initSync({ module });
 
 const caseFile = new URL('../conformance/cases/1219_tools_package_dependencies.R', import.meta.url);
 const outputFile = new URL('../conformance/golden/1219_tools_package_dependencies.out', import.meta.url);
-const s4 = new URL('../../crates/r-embed/tests/fixtures/s4-next-method-public-contract', import.meta.url);
+const s4 = new URL('../../crates/r-runtime/tests/fixtures/s4-next-method-public-contract', import.meta.url);
 const program = readFileSync(caseFile, 'utf8');
 const expected = readFileSync(outputFile, 'utf8');
 const session = new WasmRSession();

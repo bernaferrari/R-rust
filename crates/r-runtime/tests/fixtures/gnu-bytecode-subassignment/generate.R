@@ -1,7 +1,7 @@
 # Pinned GNU R bac583951b728e97b9786804d3b4081f0fe18df5,
 # R 4.7.0 development revision 90451. Uncompressed XDR serialization v2.
 # These base-only functions exercise real GNU subassignment instructions.
-out <- "crates/r-embed/tests/fixtures/gnu-bytecode-subassignment"
+out <- "crates/r-runtime/tests/fixtures/gnu-bytecode-subassignment"
 dir.create(out, recursive=TRUE, showWarnings=FALSE)
 functions <- list(
  single=function(x, rhs, i=1L) x[i] <- rhs,

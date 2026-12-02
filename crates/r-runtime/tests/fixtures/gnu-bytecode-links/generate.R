@@ -1,8 +1,8 @@
 # Generate with the pinned trunk oracle from the repository root:
 # ~/.cache/rport/r-oracle/bac583951b728e97b9786804d3b4081f0fe18df5/bin/Rscript \
-#   crates/r-embed/tests/fixtures/gnu-bytecode-links/generate.R
+#   crates/r-runtime/tests/fixtures/gnu-bytecode-links/generate.R
 
-out <- "crates/r-embed/tests/fixtures/gnu-bytecode-links"
+out <- "crates/r-runtime/tests/fixtures/gnu-bytecode-links"
 dir.create(out, recursive = TRUE, showWarnings = FALSE)
 
 saveRDS(compiler::cmpfun(function(x) (x + 1)),

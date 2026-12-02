@@ -2,7 +2,7 @@
 # AND/OR/NOT are opcodes 57-59. Uncompressed XDR version 2 lets tests mutate
 # the instruction stream without changing retained source.
 library(compiler)
-dir <- "crates/r-embed/tests/fixtures/gnu-bytecode-vector-logic"
+dir <- "crates/r-runtime/tests/fixtures/gnu-bytecode-vector-logic"
 dir.create(dir, showWarnings = FALSE, recursive = TRUE)
 fixtures <- list(
     and = cmpfun(function(x, y) x & y),

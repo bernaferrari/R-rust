@@ -64,7 +64,7 @@ class ProducerAdmissionTests(unittest.TestCase):
         self.assertFalse(result["behavior_assessed"])
         invocation = json.loads(next(line for line in (self.output / "probe.log").read_text().splitlines()
                                      if line.startswith('{"invocation":')))["invocation"]
-        self.assertEqual(invocation, ["test", "-p", "rmath", "--lib", "--message-format=json", producer.EXPORTER,
+        self.assertEqual(invocation, ["test", "-p", "r-base", "--lib", "--message-format=json", producer.EXPORTER,
                                       "--", "--exact", "--ignored", "--nocapture", "--test-threads=1"])
 
     def test_inherited_target_and_flags_are_not_overridden(self) -> None:
@@ -162,7 +162,7 @@ if mode == "failed-build":
     sys.exit(7)
 source = pathlib.Path.cwd()
 if mode == "source-change":
-    (source / "crates/rmath/src/lib.rs").write_text("changed source")
+    (source / "crates/r-base/src/lib.rs").write_text("changed source")
 if mode == "toolchain-change":
     (source / "rust-toolchain.toml").write_text("changed toolchain")
 rows = pathlib.Path(os.environ["RPORT_NATIVE_CENSUS_INPUT"]).read_text().splitlines()[1:]
@@ -178,7 +178,7 @@ pathlib.Path(os.environ["RPORT_NATIVE_RESOLVER_OUTPUT"]).write_text(header + "".
 artifact = source / "synthetic-test-artifact"
 artifact.write_bytes(b"explicit fake test artifact, no runtime semantics")
 if mode != "no-artifact":
-    artifact_metadata = {"reason": "compiler-artifact", "target": None if mode == "malformed-artifact" else {"name": "rmath"},
+    artifact_metadata = {"reason": "compiler-artifact", "target": None if mode == "malformed-artifact" else {"name": "r_base"},
                       "profile": {"test": True, "opt_level": "0"}, "features": ["default"], "executable": str(artifact)}
     print(json.dumps(artifact_metadata))
     if mode == "duplicate-artifact":

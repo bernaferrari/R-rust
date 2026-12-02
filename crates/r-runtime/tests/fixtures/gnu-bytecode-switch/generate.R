@@ -8,11 +8,11 @@ visibility <- compiler::cmpfun(function(x) withVisible(switch(x, a = 1L, 0L)))
 # integration test can mutate the imported instruction words directly.
 saveRDS(
     f,
-    "crates/r-embed/tests/fixtures/gnu-bytecode-switch/switch.rds",
+    "crates/r-runtime/tests/fixtures/gnu-bytecode-switch/switch.rds",
     version = 2,
     compress = FALSE
 )
-saveRDS(numeric, "crates/r-embed/tests/fixtures/gnu-bytecode-switch/numeric.rds", version = 2, compress = FALSE)
-saveRDS(missing, "crates/r-embed/tests/fixtures/gnu-bytecode-switch/missing.rds", version = 2, compress = FALSE)
-saveRDS(fallthrough, "crates/r-embed/tests/fixtures/gnu-bytecode-switch/fallthrough.rds", version = 2, compress = FALSE)
-saveRDS(visibility, "crates/r-embed/tests/fixtures/gnu-bytecode-switch/visibility.rds", version = 2, compress = FALSE)
+saveRDS(numeric, "crates/r-runtime/tests/fixtures/gnu-bytecode-switch/numeric.rds", version = 2, compress = FALSE)
+saveRDS(missing, "crates/r-runtime/tests/fixtures/gnu-bytecode-switch/missing.rds", version = 2, compress = FALSE)
+saveRDS(fallthrough, "crates/r-runtime/tests/fixtures/gnu-bytecode-switch/fallthrough.rds", version = 2, compress = FALSE)
+saveRDS(visibility, "crates/r-runtime/tests/fixtures/gnu-bytecode-switch/visibility.rds", version = 2, compress = FALSE)

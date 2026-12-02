@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 if (process.argv.length !== 3) throw new Error('Usage: node text-publication.cjs WASM_PACKAGE');
 const { WasmRSession } = require(path.join(path.resolve(process.argv[2]), 'r_wasm.js'));
-const fixtures = path.join(__dirname, '../../crates/r-embed/tests/fixtures');
+const fixtures = path.join(__dirname, '../../crates/r-runtime/tests/fixtures');
 for (let generation = 0; generation < 2; generation++) {
   const session = new WasmRSession();
   try {
