@@ -350,6 +350,15 @@ pub fn rowcolnames(
     let dimnames = match get_attrib(heap, interner, operands[0], "dimnames") {
         Some(v) => v,
         None => {
+            // colnames on a data.frame reads the names attribute exactly
+            // as GNU's frame synthesis — plain unclassed lists without
+            // dimnames still read NULL.
+            if !rows
+                && super::dataframe::data_frame_shape(heap, interner, operands[0]).is_some()
+                && let Some(names) = get_attrib(heap, interner, operands[0], "names")
+            {
+                return Ok(names);
+            }
             // data.frames carry row.names instead of dimnames — the rows
             // getter reads it directly exactly as GNU.
             if rows && let Some(v) = get_attrib(heap, interner, operands[0], "row.names") {
