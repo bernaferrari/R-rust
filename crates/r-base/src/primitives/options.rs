@@ -138,6 +138,20 @@ pub fn options_primitive(
                         .into());
                     }
                     heap.alloc(RObject::Integer(vec![digits]))
+                } else if matches!(name.as_str(), "max.print" | "width") {
+                    let maximum = coercion::first_as_integer(heap, value);
+                    if name == "width" && !(10..=10000).contains(&maximum) {
+                        return Err(EvalError::TypeError(
+                            "invalid 'width' parameter, allowed 10...10000",
+                        )
+                        .into());
+                    }
+                    if maximum < 1 {
+                        return Err(
+                            EvalError::TypeError("invalid 'max.print' specification").into()
+                        );
+                    }
+                    heap.alloc(RObject::Integer(vec![maximum]))
                 } else {
                     value
                 };

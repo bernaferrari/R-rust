@@ -335,6 +335,7 @@ pub fn new_s4_primitive(
     result = copy_with_attrib(heap, interner, result, "names", names_obj).map_err(RSignal::from)?;
     let class_obj = heap.alloc(RObject::String(vec![interner.intern_string(&class_name)]));
     result = copy_with_attrib(heap, interner, result, "class", class_obj).map_err(RSignal::from)?;
+    heap.get_mut(result).unwrap().flags.s4 = true;
     Ok(result)
 }
 

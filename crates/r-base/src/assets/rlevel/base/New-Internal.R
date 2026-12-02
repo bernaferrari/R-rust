@@ -273,3 +273,40 @@ textConnection <- function(object, open = "r", local = FALSE,
 }
 
 textConnectionValue <- function(con) .Internal(textConnectionValue(con))
+
+prmatrix <-
+    function (x, rowlab = dn[[1]], collab = dn[[2]],
+              quote = TRUE, right = FALSE,
+              na.print = NULL, ...)
+{
+    x <- as.matrix(x)
+    dn <- dimnames(x)
+    .Internal(prmatrix(x, rowlab, collab, quote, right, na.print))
+}
+
+array <-
+function(data = NA, dim = length(data), dimnames = NULL)
+{
+    ## allow for as.vector.factor (converts to character)
+    if(is.atomic(data) && !is.object(data))
+        return(.Internal(array(data, dim, dimnames)))
+    data <- as.vector(data)
+    ## package rv has an as.vector() method which leave this as a classed list
+    if(is.object(data)) {
+        dim <- as.integer(dim)
+        if (!length(dim)) stop("'dim' cannot be of length 0")
+        vl <- prod(dim)
+        if(length(data) != vl) {
+            ## C code allows long vectors, but rep() does not.
+            if(vl > .Machine$integer.max)
+                stop("'dim' specifies too large an array")
+            data <- rep_len(data, vl)
+        }
+        if(length(dim)) dim(data) <- dim
+        if(is.list(dimnames) && length(dimnames)) dimnames(data) <- dimnames
+        data
+    } else .Internal(array(data, dim, dimnames))
+}
+
+deparse1 <- function(expr, collapse = " ", width.cutoff = 500L, ...)
+    paste(deparse(expr, width.cutoff, ...), collapse = collapse)

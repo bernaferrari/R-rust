@@ -725,7 +725,7 @@ fn populate_exports_environment(
 /// base object such as graphics' `plot` reaches the base namespace while an
 /// ordinary package export keeps the provider namespace's own binding cell
 /// value and lazy promise shape.
-fn resolve_imported_binding(
+pub(crate) fn resolve_imported_binding(
     heap: &Heap,
     interner: &mut SymbolInterner,
     provider_ns: ValueId,

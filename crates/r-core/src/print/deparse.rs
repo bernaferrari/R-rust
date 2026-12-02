@@ -194,7 +194,7 @@ fn deparse_string_literal(text: &str, scalar: bool) -> String {
     }
 }
 
-pub(super) fn deparse_name(text: &str) -> String {
+pub fn deparse_name(text: &str) -> String {
     if is_syntactic_name(text) {
         text.to_string()
     } else {
@@ -206,8 +206,8 @@ pub(super) fn deparse_name(text: &str) -> String {
 /// tokens accumulate until the line passes the cutoff — default 60
 /// exactly as deparse's width.cutoff — then the next comma boundary
 /// emits its space and breaks. Continuation lines carry no indent.
-fn deparse_wrap_cutoff(flat: &str) -> String {
-    if flat.len() <= 60 {
+fn deparse_wrap_cutoff(flat: &str, cutoff: usize) -> String {
+    if flat.len() <= cutoff {
         return flat.to_string();
     }
     let mut out = String::with_capacity(flat.len() + 8);
@@ -244,7 +244,7 @@ fn deparse_wrap_cutoff(flat: &str) -> String {
         }
         out.push(c);
         width += 1;
-        if !in_string && c == ',' && width >= 60 {
+        if !in_string && c == ',' && width >= cutoff {
             let innermost = paren_stack.last().cloned().unwrap_or_default();
             if innermost == "structure" {
                 i += 1;
@@ -287,16 +287,26 @@ pub fn deparse_with_backtick(
     value: ValueId,
     backtick: bool,
 ) -> String {
+    deparse_with_width(heap, interner, value, backtick, 60)
+}
+
+pub fn deparse_with_width(
+    heap: &Heap,
+    interner: &SymbolInterner,
+    value: ValueId,
+    backtick: bool,
+    cutoff: usize,
+) -> String {
     if !backtick && let Some(RObject::Symbol { name, .. }) = heap.object(value) {
         return interner.symbol_name(*name).to_string();
     }
-    deparse(heap, interner, value)
+    deparse_wrap_cutoff(&deparse_attributed(heap, interner, value, 0), cutoff)
 }
 
 fn deparse_at_depth(heap: &Heap, interner: &SymbolInterner, value: ValueId, depth: u32) -> String {
     let flat = deparse_attributed(heap, interner, value, depth);
     if depth == 0 {
-        deparse_wrap_cutoff(&flat)
+        deparse_wrap_cutoff(&flat, 60)
     } else {
         flat
     }

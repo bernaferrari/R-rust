@@ -214,6 +214,8 @@ pub struct IoState {
     /// Output diversion: while a sink file is active every emitted byte
     /// lands there instead of the capture buffer, exactly as GNU's sink().
     pub sink_file: Option<std::fs::File>,
+    pub output_diversions: Vec<(crate::id::ValueId, String)>,
+    pub message_captures: Vec<String>,
     /// Sink depth counter backing sink.number().
     pub sink_depth: i32,
     /// GNU's integer-indexed user-connection table. Entries hold the
@@ -356,34 +358,39 @@ impl IoState {
     /// Emit output bytes: diverted to the sink file while one is active,
     /// the capture buffer otherwise — GNU's sink() diversion point.
     pub fn emit(&mut self, text: &str) {
-        if let Some(file) = &mut self.sink_file {
+        self.emit_channel(text, false);
+    }
+
+    pub fn emit_message(&mut self, text: &str) {
+        self.emit_channel(text, true);
+    }
+
+    fn emit_channel(&mut self, text: &str, message: bool) {
+        let destination = if message {
+            self.message_captures.last_mut()
+        } else {
+            self.output_diversions.last_mut().map(|(_, s)| s)
+        };
+        if destination.is_none()
+            && !message
+            && let Some(file) = &mut self.sink_file
+        {
             use std::io::Write;
             let _ = file.write_all(text.as_bytes());
             return;
         }
-        // The output cap drops emission past the budget — evaluation
-        // continues exactly as the facade's limit contract; the buffer
-        // simply stops growing, the memory protection the embedder needs.
-        if let Some(cap) = self.output_byte_cap {
-            if self.output_bytes_emitted >= cap {
-                self.output_capture_truncated = true;
-                return;
-            }
-            let remaining = cap - self.output_bytes_emitted;
-            if text.len() > remaining {
-                self.output_capture_truncated = true;
-                // Truncate at a character boundary — the budget is bytes,
-                // the buffer is UTF-8.
-                let mut end = remaining.min(text.len());
-                while end > 0 && !text.is_char_boundary(end) {
-                    end -= 1;
-                }
-                self.output.push_str(&text[..end]);
-                self.output_bytes_emitted += end;
-                return;
+        let dest = destination.unwrap_or(&mut self.output);
+        let remaining = self.output_byte_cap.map_or(usize::MAX, |cap| {
+            cap.saturating_sub(self.output_bytes_emitted)
+        });
+        let mut end = text.len().min(remaining);
+        if end < text.len() {
+            self.output_capture_truncated = true;
+            while !text.is_char_boundary(end) {
+                end -= 1;
             }
         }
-        self.output_bytes_emitted += text.len();
-        self.output.push_str(text);
+        self.output_bytes_emitted += end;
+        dest.push_str(&text[..end]);
     }
 }

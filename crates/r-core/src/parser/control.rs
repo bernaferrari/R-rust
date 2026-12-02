@@ -159,7 +159,7 @@ impl<'h, 'i> Parser<'h, 'i> {
 
         self.skip_newlines();
         let body = self.parse_expr()?;
-        let _tok_end = if self.pos > 0 {
+        let tok_end = if self.pos > 0 {
             self.spans
                 .get(self.pos - 1)
                 .map(|&(_, b)| b)
@@ -171,11 +171,12 @@ impl<'h, 'i> Parser<'h, 'i> {
         {
             let fn_sym = self.install_symbol("function");
             let nil = ValueId::NIL;
-            // GNU gram.y: lang4(function, formals, body, R_NilValue) — the
-            // fourth slot carries the srcref when keep.source is on, NULL
-            // otherwise. The native parser never attaches srcrefs, so the
-            // fourth slot is always NIL here.
-            let srcref_cell = self.cons(nil, nil)?;
+            let reference = if self.srcrefs_active() {
+                self.srcref_for_span(tok_start, tok_end)?
+            } else {
+                nil
+            };
+            let srcref_cell = self.cons(reference, nil)?;
             let body_cell = self.cons(body, srcref_cell)?;
             let formals_cell = self.cons(formals, body_cell)?;
             self.lang_cons(fn_sym, formals_cell)

@@ -1,13 +1,8 @@
 ## GNU's .row_names_info exactly — the row-name lattice answering the
 ## names themselves, their character rendering or the row count exactly
 ## as the type switch arranges.
-.row_names_info <- function(x, type = 1L)
-{
-    rn <- attr(x, "row.names")
-    if (type == 0L) rn
-    else if (type == 2L) length(rn)
-    else as.character(rn)
-}
+.row_names_info <- function(x,type=1L) .Internal(shortRowNames(x,type))
+
 
 ## GNU's xpdrows.data.frame verbatim — the row-expansion lattice padding
 ## each column with its first value's NA exactly as the type arranges.
@@ -378,4 +373,154 @@ print.data.frame <-
 		n - n0, "rows ]\n")
     }
     invisible(x)
+}
+
+as.data.frame.list <-
+    function(x, row.names = NULL, optional = FALSE, ...,
+	     cut.names = FALSE, col.names = names(x), fix.empty.names = TRUE,
+             new.names = !missing(col.names),
+             check.names = !optional,
+             stringsAsFactors = FALSE)
+{
+    ## need to protect names in x.
+    if(cut.names) { ## truncate any of more than 256 (or cut.names) bytes:
+	maxL <- if(is.logical(cut.names)) 256L else as.integer(cut.names)
+	if(any(long <- nchar(col.names, "bytes", keepNA = FALSE) > maxL))
+	    col.names[long] <- paste(substr(col.names[long], 1L, maxL - 6L), "...")
+	else cut.names <- FALSE
+    }
+    m <- match(names(formals(data.frame))[-1L],
+	       ## c("row.names", "check.rows", ...., "stringsAsFactors"),
+	       col.names, 0L)
+    if(any.m <- any(m)) col.names[m] <- paste0("..adfl.", col.names[m])
+    if(new.names || any.m || cut.names) names(x) <- col.names
+    ## data.frame() is picky with its 'row.names':
+    alis <- c(list(check.names = check.names, fix.empty.names = fix.empty.names,
+		   stringsAsFactors = stringsAsFactors),
+	      if(!missing(row.names)) list(row.names = row.names))
+    x <- do.call(data.frame, c(x, alis))
+    if(new.names && !check.names && length(names(x)) == length(col.names) &&
+       any(naNm <- is.na(col.names)))
+       names(x)[naNm] <- col.names[naNm]
+    if(any.m) names(x) <- sub("^\\.\\.adfl\\.", "", names(x))
+    x
+}
+
+as.matrix.data.frame <- function (x, rownames.force = NA, ...)
+{
+    dm <- dim(x)
+    rn <- if(rownames.force %in% FALSE) NULL
+	  else if(rownames.force %in% TRUE || .row_names_info(x) > 0L)
+              row.names(x) # else NULL
+    dn <- list(rn, names(x))
+    if(any(dm == 0L))
+	return(array(NA, dim = dm, dimnames = dn))
+    p <- dm[2L] # >= 1
+    pseq <- seq_len(p)
+    n <- dm[1L]
+    X <- unclass(x) # will contain the result;
+    ## the "big question" is if we return a numeric or a character matrix
+    non.numeric <- non.atomic <- FALSE
+    all.logical <- TRUE
+    for (j in pseq) {
+	xj <- X[[j]]
+	if(inherits(xj, "data.frame"))# && ncol(xj) > 1L)
+	    X[[j]] <- xj <- as.matrix(xj)
+        j.logic <- is.logical(xj)
+        if(all.logical && !j.logic) all.logical <- FALSE
+	if(length(levels(xj)) > 0L || !(j.logic || is.numeric(xj) || is.complex(xj))
+	   || (!is.null(cl <- attr(xj, "class")) && # numeric classed objects to format:
+	       any(cl %in% c("Date", "POSIXct", "POSIXlt"))))
+	    non.numeric <- TRUE
+	if(!is.atomic(xj) && !inherits(xj, "POSIXlt"))
+	    non.atomic <- TRUE
+    }
+    if(non.atomic) {
+	for (j in pseq) {
+	    xj <- X[[j]]
+	    if(!is.recursive(xj))
+		X[[j]] <- as.list(as.vector(xj))
+	}
+    } else if(all.logical) {
+        ## do nothing for logical columns if a logical matrix will result.
+    } else if(non.numeric) {
+	for (j in pseq) {
+	    if (is.character(X[[j]]))
+		next
+	    else if(is.logical(xj <- X[[j]]))
+		xj <- as.character(xj) # not format(), takes care of NAs too
+	    else {
+		miss <- is.na(xj)
+		xj <- if(length(levels(xj))) as.vector(xj) else format(xj)
+		is.na(xj) <- miss
+	    }
+            X[[j]] <- xj
+	}
+    }
+    ## These coercions could have changed the number of columns
+    ## (e.g. class "Surv" coerced to character),
+    ## so only now can we compute collabs.
+    collabs <- as.list(dn[[2L]])
+    for (j in pseq) {
+        xj <- X[[j]]
+        dj <- dim(xj)
+        if(length(dj) == 2L && dj[2L] > 0L) { # matrix with > 0 col
+            if(!length(dnj <- colnames(xj))) dnj <- seq_len(dj[2L])
+            collabs[[j]] <-
+                if(length(collabs)) {
+                    if(dj[2L] > 1L)
+                        paste(collabs[[j]], dnj, sep = ".")
+                    else if(is.character(collabs[[j]])) collabs[[j]]
+                    else dnj
+                }
+                else dnj
+        }
+    }
+    nc <- vapply(X, NCOL, numeric(1), USE.NAMES=FALSE)
+    X <- unlist(X, recursive = FALSE, use.names = FALSE)
+    dim(X) <- c(n, length(X)/n)
+    dimnames(X) <- list(dn[[1L]], unlist(collabs[nc > 0], use.names = FALSE))
+    X
+}
+
+as.matrix <- function(x, ...) UseMethod("as.matrix")
+as.matrix.default <- function(x, ...) {
+    if (is.matrix(x)) x
+    else
+	array(x, c(length(x), 1L),
+	      if(!is.null(names(x))) list(names(x), NULL) else NULL)
+}
+
+data.matrix <- function(frame, rownames.force = NA)
+{
+    if(!is.data.frame(frame)) return(as.matrix(frame))
+
+    d <- dim(frame)
+    rn <- if(isFALSE(rownames.force)) NULL
+          else if(isTRUE(rownames.force)) row.names(frame)
+          else if(.row_names_info(frame) <= 0L) NULL
+          else row.names(frame)
+
+    for(i in seq_len(d[2L])) {
+        xi <- frame[[i]]
+        ## at present is.numeric suffices, but let's be cautious
+        if(is.integer(xi) || is.numeric(xi)) next
+        if(is.logical(xi) || is.factor(xi)) {
+            frame[[i]] <- as.integer(xi)
+            next
+        }
+        if(is.character(xi)) {
+            frame[[i]] <- as.integer(factor(xi))
+            next
+        }
+        frame[[i]] <- if(isS4(xi)) methods::as(xi, "numeric") else as.numeric(xi)
+    }
+
+    ## it makes sense to find the type needed first.
+    intOK <- all(unlist(lapply(frame, is.integer)))
+    x <- matrix(if(intOK) NA_integer_ else NA_real_,
+                nrow = d[1L], ncol = d[2L],
+		dimnames = list(rn, names(frame)) )
+    for(i in seq_len(d[2L])) x[, i] <- frame[[i]]
+    x
 }

@@ -286,7 +286,11 @@ pub fn copy_with_attrib(
         });
     }
     let s4 = heap.get(obj).is_some_and(|slot| slot.flags.s4);
-    let copy = heap.alloc(body);
+    let copy = if matches!(body, RObject::Environment { .. }) {
+        obj
+    } else {
+        heap.alloc(body)
+    };
     if let Some(slot) = heap.get_mut(copy) {
         slot.flags.s4 = s4;
         slot.attrib = chain;

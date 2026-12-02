@@ -673,8 +673,8 @@ pub(super) fn message_builtin(
         }
     }
     if heap.conditions.message_suppressed == 0 {
-        heap.emit(&text);
-        heap.emit("\n");
+        heap.io.emit_message(&text);
+        heap.io.emit_message("\n");
     }
     heap.eval.visible = false;
     Ok(ValueId::NIL)
@@ -744,8 +744,9 @@ pub(super) fn stop_builtin(
             heap.conditions.error_signaled = true;
             return Err(EvalError::Condition(text).into());
         }
+        let value = coercion::coerce_character(heap, names, value)?;
         for part in string_vec(heap, names, value) {
-            text.push_str(&part);
+            text.push_str(if part == "\0NA" { "NA" } else { &part });
         }
     }
     heap.conditions.err_message.clone_from(&text);

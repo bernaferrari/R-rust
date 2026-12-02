@@ -286,9 +286,7 @@ pub fn data_frame_primitive(
     if let Some(rn) = row_names_arg
         && let Some(RObject::String(_)) = heap.object(rn)
     {
-        let frame_nrows = get_attrib(heap, interner, frame, "row.names")
-            .and_then(|r| vector_length(heap, r))
-            .unwrap_or(0);
+        let frame_nrows = data_frame_shape(heap, interner, frame).map_or(0, |(n, _)| n);
         if vector_length(heap, rn).unwrap_or(0) == frame_nrows {
             return copy_with_attrib(heap, interner, frame, "row.names", rn).map_err(RSignal::from);
         }
@@ -325,7 +323,11 @@ pub fn build_data_frame(
     // details are visible through attributes(frame).
     let class_obj = heap.alloc(RObject::String(vec![interner.intern_string("data.frame")]));
     let list = copy_with_attrib(heap, interner, list, "class", class_obj).map_err(RSignal::from)?;
-    let rownames: Vec<i32> = (1..=nrows as i32).collect();
+    let rownames = if nrows == 0 {
+        Vec::new()
+    } else {
+        vec![r_core::object::NA_INTEGER, -(nrows as i32)]
+    };
     let rownames_obj = heap.alloc(RObject::Integer(rownames));
     let list =
         copy_with_attrib(heap, interner, list, "row.names", rownames_obj).map_err(RSignal::from)?;

@@ -161,6 +161,58 @@ fn format_list_items(
     }
 }
 
+fn printed_language(heap: &Heap, names: &SymbolInterner, value: ValueId) -> String {
+    let flat = deparse(heap, names, value);
+    if !flat.contains("{  ") {
+        return flat;
+    }
+    let mut text = String::new();
+    let mut quote = None;
+    let mut escaped = false;
+    let mut indent = 0usize;
+    let mut chars = flat.chars().peekable();
+    while let Some(c) = chars.next() {
+        if let Some(delimiter) = quote {
+            text.push(c);
+            if escaped {
+                escaped = false;
+            } else if c == '\\' {
+                escaped = true;
+            } else if c == delimiter {
+                quote = None;
+            }
+            continue;
+        }
+        if matches!(c, '"' | '\'' | '`') {
+            quote = Some(c);
+            text.push(c);
+            continue;
+        }
+        if c == '{' {
+            indent += 1;
+            text.push(c);
+        } else if c == '}' && indent > 0 {
+            indent -= 1;
+            while text.ends_with(' ') {
+                text.pop();
+            }
+            text.push('\n');
+            text.push_str(&"    ".repeat(indent));
+            text.push('}');
+            continue;
+        } else if !(c == ';' && indent > 0) {
+            text.push(c);
+            continue;
+        }
+        while chars.peek() == Some(&' ') {
+            chars.next();
+        }
+        text.push('\n');
+        text.push_str(&"    ".repeat(indent));
+    }
+    text
+}
+
 pub fn format_value(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> String {
     let Some(raw_object) = heap.object(value) else {
         return "NULL".to_string();
@@ -176,7 +228,7 @@ pub fn format_value(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> S
     // Language objects and bare symbols print deparsed — the source
     // reconstruction exactly as GNU's print.language, no [1] prefix.
     if matches!(object, RObject::Language { .. } | RObject::Symbol { .. }) {
-        return deparse(heap, interner, value);
+        return printed_language(heap, interner, value);
     }
     // Expression vectors print inside the expression() wrapper with each
     // element deparsed comma-separated exactly as GNU's print.expression.
@@ -488,7 +540,12 @@ pub fn format_value(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> S
         RObject::List(items) if items.is_empty() && !is_data_frame(heap, interner, value) => {
             // GNU prints the bare empty list as list() exactly — no
             // recursion layout applies to zero elements.
-            let mut out = "list()".to_string();
+            let mut out = if crate::attrib::get_attrib(heap, interner, value, "names").is_some() {
+                "named list()"
+            } else {
+                "list()"
+            }
+            .to_string();
             out.push_str(&format_attribute_blocks(heap, interner, value));
             return out;
         }
@@ -889,7 +946,11 @@ pub fn format_value(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> S
             // GNU's printvector width lattice exactly: line width is
             // measured as printing proceeds rather than pre-divided, the
             // line-start label occupying IndexWidth(n)+2 columns.
-            let labwidth = index_width(n_print.max(1)) + 2;
+            let labwidth = if n_print == 0 {
+                4
+            } else {
+                index_width(n_print) + 2
+            };
             let mut line_width = labwidth;
             let label = format!("[{}]", 1);
             out.push_str(&" ".repeat(labwidth.saturating_sub(label.len())));
@@ -1238,6 +1299,14 @@ fn format_gnu_matrix(
     cn: Option<&str>,
     options: ArrayPrintOptions,
 ) -> String {
+    let maximum = numeric_option(heap, "max.print")
+        .unwrap_or(99999.0)
+        .max(0.0) as usize;
+    let cols_shown = ncol.min(maximum);
+    let mut rows_shown = nrow.min(maximum.checked_div(ncol).unwrap_or(nrow));
+    if cols_shown < ncol && nrow > 0 {
+        rows_shown = rows_shown.max(1);
+    }
     if nrow == 0 && ncol == 0 {
         return "<0 x 0 matrix>\n".to_string();
     }
@@ -1285,7 +1354,7 @@ fn format_gnu_matrix(
         }
         rlabw += lbloff;
     }
-    let (widths, real_params) = column_widths_and_params(
+    let (mut widths, real_params) = column_widths_and_params(
         heap,
         interner,
         object,
@@ -1298,6 +1367,31 @@ fn format_gnu_matrix(
         options.digits,
     );
     let is_string = matches!(object, RObject::String(_));
+    let missing_text = string_option(heap, interner, "na.print").map(|text| {
+        if string_is_na(&text) {
+            "NA".to_owned()
+        } else {
+            text
+        }
+    });
+    let missing = |idx: usize| match object {
+        RObject::Integer(v) | RObject::Logical(v) => v[idx] == NA_INTEGER,
+        RObject::Real(v) => v[idx].to_bits() == crate::object::NA_REAL_BITS,
+        RObject::Complex(v) => {
+            v[idx].r.to_bits() == crate::object::NA_REAL_BITS
+                || v[idx].i.to_bits() == crate::object::NA_REAL_BITS
+        }
+        RObject::String(v) => string_is_na(interner.string_text(v[idx])),
+        _ => false,
+    };
+    if let Some(text) = &missing_text {
+        for (j, width) in widths.iter_mut().enumerate() {
+            if (0..nrow).any(|i| missing(offset + i + j * nrow)) {
+                *width =
+                    (*width).max(display_width(text) + if is_string { 0 } else { options.gap });
+            }
+        }
+    }
     let mut out = String::new();
     if let Some(cn_text) = cn {
         out.push_str(&" ".repeat(rlabw));
@@ -1310,7 +1404,7 @@ fn format_gnu_matrix(
     } else {
         out.push_str(&" ".repeat(rlabw));
     }
-    for j in 0..ncol {
+    for j in 0..cols_shown {
         let header = &headers[j];
         if is_string {
             out.push_str(&" ".repeat(options.gap));
@@ -1328,7 +1422,12 @@ fn format_gnu_matrix(
         }
     }
     let _ = positional_cols;
-    for (i, label) in row_labels.iter().enumerate().take(nrow) {
+    for (i, label) in
+        row_labels
+            .iter()
+            .enumerate()
+            .take(if cols_shown == 0 { nrow } else { rows_shown })
+    {
         out.push('\n');
         if positional_rows {
             out.push_str(&" ".repeat(rlabw.saturating_sub(display_width(label))));
@@ -1338,9 +1437,23 @@ fn format_gnu_matrix(
             out.push_str(label);
             out.push_str(&" ".repeat(rlabw.saturating_sub(display_width(label) + lbloff)));
         }
-        for j in 0..ncol {
+        for j in 0..cols_shown {
             let idx = offset + i + j * nrow;
-            if is_string {
+            if let Some(text) = &missing_text
+                && missing(idx)
+            {
+                if is_string {
+                    out.push_str(&" ".repeat(options.gap));
+                }
+                let padding = widths[j].saturating_sub(display_width(text));
+                if !is_string || options.right {
+                    out.push_str(&" ".repeat(padding));
+                    out.push_str(text);
+                } else {
+                    out.push_str(text);
+                    out.push_str(&" ".repeat(padding));
+                }
+            } else if is_string {
                 out.push_str(&" ".repeat(options.gap));
                 let text = match object {
                     RObject::String(values) => values
@@ -1404,6 +1517,21 @@ fn format_gnu_matrix(
         }
     }
     out.push('\n');
+    if rows_shown < nrow || cols_shown < ncol {
+        let mut omitted = Vec::new();
+        for (count, unit) in [(nrow - rows_shown, "row"), (ncol - cols_shown, "column")] {
+            if count > 0 {
+                omitted.push(format!(
+                    "{count} {unit}{}",
+                    if count == 1 { "" } else { "s" }
+                ));
+            }
+        }
+        out.push_str(&format!(
+            " [ reached 'max' / getOption(\"max.print\") -- omitted {} ]\n",
+            omitted.join(" and ")
+        ));
+    }
     out
 }
 
@@ -1598,7 +1726,7 @@ pub fn format_array_value(
     }
     let dims_usize: Vec<usize> = dims.iter().map(|d| *d as usize).collect();
     let length = atomic_len_for_print(object);
-    if length == 0 || dims_usize.iter().product::<usize>() != length {
+    if (length == 0 && dims_usize.len() != 2) || dims_usize.iter().product::<usize>() != length {
         return None;
     }
     let (labels, dnn) = dimnames_full(heap, interner, value, dims_usize.len());
@@ -2186,7 +2314,11 @@ fn format_factor(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> Stri
         .map(|l| l.len())
         .max()
         .unwrap_or(0);
-    let labwidth = index_width(n_print.max(1)) + 2;
+    let labwidth = if n_print == 0 {
+        4
+    } else {
+        index_width(n_print) + 2
+    };
     let mut line_width = labwidth;
     let mut out = String::new();
     out.push_str(&" ".repeat(labwidth.saturating_sub(3)));

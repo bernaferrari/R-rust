@@ -454,6 +454,9 @@ fn eval_symbol(
                     .ok_or(EvalError::UnboundVariable(label))
                     .map_err(RSignal::from);
             }
+            if label == "..." {
+                return Err(EvalError::TypeError("'...' used in an incorrect context").into());
+            }
             Err(RSignal::from(EvalError::UnboundVariable(label)))
         }
     }

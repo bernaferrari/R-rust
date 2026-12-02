@@ -1000,9 +1000,27 @@ pub fn sink_primitive(
     caller_env: ValueId,
 ) -> EvalResult {
     let operands = eval_args_up_to(heap, interner, args, caller_env, 1)?;
-    if operands.is_empty() {
-        heap.io.sink_file = None;
-        heap.io.sink_depth = 0;
+    if operands.is_empty() || operands[0] == ValueId::NIL {
+        if heap
+            .io
+            .output_diversions
+            .last()
+            .is_some_and(|(con, _)| *con != ValueId::NIL)
+        {
+            let (con, output) = heap.io.output_diversions.pop().unwrap();
+            connection_write(heap, interner, con, output.as_bytes())?;
+            heap.io.sink_depth -= 1;
+        } else {
+            heap.io.sink_file = None;
+            heap.io.sink_depth = 0;
+        }
+        heap.eval.visible = false;
+        return Ok(ValueId::NIL);
+    }
+    if is_connection(heap, operands[0]) || heap.io.browser_files_enabled {
+        heap.io.output_diversions.push((operands[0], String::new()));
+        heap.io.sink_depth += 1;
+        heap.eval.visible = false;
         return Ok(ValueId::NIL);
     }
     let path = string_operand(heap, interner, operands[0]).unwrap_or_default();
@@ -2076,13 +2094,43 @@ pub(super) fn capture_output_builtin(
     // Each argument evaluates in order; everything the evaluation
     // writes to the output buffer drains into the result as one
     // element per line exactly as GNU's sink capture.
-    let start = heap.io.output.len();
-    let raw = raw_args(heap, args);
-    for arg in raw {
-        r_core::eval::eval(heap, interner, arg, caller_env)?;
+    let mut exprs = Vec::new();
+    let mut messages = false;
+    for (expr, tag) in raw_args_tagged(heap, args) {
+        if pairlist_tag_text(heap, interner, tag) == "type" {
+            let kind = force_arg(heap, interner, expr, caller_env)?;
+            let kind = string_operand(heap, interner, kind).unwrap_or_default();
+            if !matches!(kind.as_str(), "output" | "message") {
+                return Err(EvalError::TypeError("invalid capture type").into());
+            }
+            messages = kind == "message";
+        } else {
+            exprs.push(expr);
+        }
     }
-    let captured: String = heap.io.output[start..].to_string();
-    heap.io.output.truncate(start);
+    if messages {
+        heap.io.message_captures.push(String::new());
+    } else {
+        heap.io
+            .output_diversions
+            .push((ValueId::NIL, String::new()));
+    }
+    let result = (|| -> Result<(), RSignal> {
+        for arg in exprs {
+            let value = eval(heap, interner, arg, caller_env)?;
+            if heap.eval.visible {
+                let node = promise_args(heap, &[value], caller_env);
+                printing::print_builtin(heap, interner, node, caller_env)?;
+            }
+        }
+        Ok(())
+    })();
+    let captured = if messages {
+        heap.io.message_captures.pop().unwrap()
+    } else {
+        heap.io.output_diversions.pop().unwrap().1
+    };
+    result?;
     let lines: Vec<r_core::intern::InternedStr> = captured
         .lines()
         .map(|l| interner.intern_string(l))

@@ -1,4 +1,5 @@
 use super::*;
+mod recursive;
 
 /// GNU's substr<- internal exactly — x/start/stop/value positional. The
 /// replacement overwrites at most stop-start+1 characters rather than
@@ -187,31 +188,7 @@ pub fn print_default_internal_primitive(
         && dval != ValueId::NIL
         && print_entry_present(heap, dval)
     {
-        // GNU's character coercion signals the NAs-introduced warning
-        // before the error exactly as asInteger arranges.
-        let is_character = matches!(heap.object(dval), Some(RObject::String(_)));
-        if is_character {
-            signal_warning(heap, interner, "NAs introduced by coercion", caller_env)?;
-        }
-        let as_int = match heap.object(dval) {
-            Some(RObject::Integer(vals)) => {
-                vals.first().copied().unwrap_or(r_core::object::NA_INTEGER)
-            }
-            Some(RObject::Real(vals)) => vals
-                .first()
-                .map(|x| {
-                    if x.is_nan() {
-                        r_core::object::NA_INTEGER
-                    } else {
-                        *x as i32
-                    }
-                })
-                .unwrap_or(r_core::object::NA_INTEGER),
-            Some(RObject::Logical(vals)) => {
-                vals.first().copied().unwrap_or(r_core::object::NA_INTEGER)
-            }
-            _ => r_core::object::NA_INTEGER,
-        };
+        let as_int = printer_integer(heap, interner, dval, caller_env)?;
         if as_int == r_core::object::NA_INTEGER || !(1..=22).contains(&as_int) {
             return Err(EvalError::Condition(format!("invalid printing digits {as_int}")).into());
         }
@@ -352,21 +329,33 @@ pub fn print_default_internal_primitive(
         width_override = Some(width_int as usize);
     }
 
-    let _use_source = print_control_logical(heap, entry(7), true, "useSource")?.unwrap_or(true);
+    let use_source = print_control_logical(heap, entry(7), true, "useSource")?.unwrap_or(true);
 
-    print_default_render(
+    if use_source
+        && matches!(heap.object(source), Some(RObject::Closure { .. }))
+        && let Some(source_text) = closure_source_text(heap, interner, source)
+    {
+        heap.emit(&source_text);
+        heap.emit("\n");
+        heap.eval.visible = false;
+        return Ok(source);
+    }
+    recursive::render(
         heap,
         interner,
         source,
-        digits_override,
-        quote,
-        right,
-        print_gap,
-        na_print,
-        max_print,
-        width_override,
-        true,
-    );
+        caller_env,
+        &recursive::PrintSettings {
+            digits: digits_override,
+            quote,
+            right,
+            gap: print_gap,
+            na: na_print,
+            max: max_print,
+            width: width_override,
+            class_blind: true,
+        },
+    )?;
     heap.eval.visible = false;
     Ok(source)
 }
@@ -2187,7 +2176,12 @@ pub(super) fn deparse1_builtin(
         })
         .map(|v| v != 0 && v != r_core::object::NA_INTEGER)
         .unwrap_or(default_backtick);
-    let text = r_core::print::deparse_with_backtick(heap, interner, operands[0], backtick);
+    let cutoff = tagged("width.cutoff")
+        .or_else(|| positional(1))
+        .and_then(|i| usize::try_from(coercion::first_as_integer(heap, operands[i])).ok())
+        .filter(|n| (20..=500).contains(n))
+        .unwrap_or(60);
+    let text = r_core::print::deparse_with_width(heap, interner, operands[0], backtick, cutoff);
     // GNU's control lattice exactly — the quoteExpressions bit wraps
     // non-atomic language objects in quote() exactly as deparse.c's
     // control arrangement arranges; "all" carries every bit.
@@ -2258,7 +2252,11 @@ pub(super) fn deparse1_builtin(
     } else {
         text
     };
-    Ok(heap.alloc(RObject::String(vec![interner.intern_string(&text)])))
+    Ok(heap.alloc(RObject::String(
+        text.split('\n')
+            .map(|line| interner.intern_string(line))
+            .collect(),
+    )))
 }
 
 pub(super) fn format_builtin(
@@ -2267,74 +2265,7 @@ pub(super) fn format_builtin(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    // GNU's internal genericity exactly — classed input resolving
-    // a format.class method in the caller lattice dispatches the
-    // formatting through the method exactly as UseMethod arranges,
-    // every argument evaluating in the caller frame.
-    let raw_fmt = raw_args(heap, args);
-    // The first argument evaluates exactly once — the class check
-    // and the fall-through share the single forced value exactly
-    // as GNU's promise discipline arranges; re-evaluating would
-    // double the side effects of calls like format(runif(3)).
-    let mut first_value: Option<ValueId> = None;
-    if !raw_fmt.is_empty() {
-        let first = eval(heap, interner, raw_fmt[0], caller_env)?;
-        let source = force_if_promise(heap, interner, first)?;
-        first_value = Some(source);
-        if let Some(class_attr) = get_attrib(heap, interner, source, "class") {
-            let classes = string_vec(heap, interner, class_attr);
-            for cls in classes {
-                let name = format!("format.{cls}");
-                let sym = interner.intern_symbol(&name);
-                if let Some((_, binding)) = r_core::env::lookup(heap, caller_env, sym) {
-                    let method = binding.value;
-                    if matches!(heap.object(method), Some(RObject::Closure { .. })) {
-                        // The argument lattice carries the call's
-                        // tags exactly as the original pairlist
-                        // arranges — named arguments binding by
-                        // name exactly as GNU's dispatch arranges.
-                        let mut tagged: Vec<(ValueId, ValueId)> = Vec::new();
-                        let mut cursor = args;
-                        let mut first = true;
-                        while let Some((car, cdr, tag)) = pairlist_parts(heap, cursor) {
-                            if first {
-                                tagged.push((source, ValueId::NIL));
-                                first = false;
-                            } else {
-                                let v = eval(heap, interner, car, caller_env)?;
-                                tagged.push((force_if_promise(heap, interner, v)?, tag));
-                            }
-                            if cdr == ValueId::NIL {
-                                break;
-                            }
-                            cursor = cdr;
-                        }
-                        let mut node = ValueId::NIL;
-                        for (operand, tag) in tagged.iter().rev() {
-                            node = heap.alloc(RObject::Pairlist {
-                                car: *operand,
-                                cdr: node,
-                                tag: *tag,
-                            });
-                        }
-                        let call = heap.alloc(RObject::Language {
-                            car: method,
-                            cdr: node,
-                            tag: ValueId::NIL,
-                        });
-                        let result = eval(heap, interner, call, caller_env)?;
-                        return force_if_promise(heap, interner, result);
-                    }
-                }
-            }
-        }
-    }
-    // format() on Date-classed input renders ISO exactly as the
-    // print path; other input coerces to character.
-    let operands = match first_value {
-        Some(v) => vec![v],
-        None => eval_args(heap, interner, args, caller_env, 1)?,
-    };
+    let operands = eval_args(heap, interner, args, caller_env, 1)?;
     // GNU's symbolic discipline exactly as format.R: language
     // objects deparse inline while expression vectors render the
     // whole expression() construction as one string.
@@ -2466,6 +2397,7 @@ pub(super) fn format_builtin(
         if let Some(RObject::String(vals)) = heap.object(operands[0]) {
             let vals = vals.clone();
             let mut justify = "left".to_string();
+            let mut na_encode = true;
             let mut width_arg: Option<usize> = None;
             let mut cursor = args;
             let mut pos_seen = 0usize;
@@ -2481,6 +2413,9 @@ pub(super) fn format_builtin(
                     let evaluated = eval(heap, interner, car, caller_env)?;
                     let v = force_if_promise(heap, interner, evaluated)?;
                     match tag_name.as_deref() {
+                        Some("na.encode") => {
+                            na_encode = gnu_boolean_scalar(heap, interner, v)?;
+                        }
                         Some("justify") => {
                             if let Some(RObject::String(jv)) = heap.object(v)
                                 && let Some(&j) = jv.first()
@@ -2524,7 +2459,11 @@ pub(super) fn format_builtin(
                 let width = width_arg.unwrap_or(0).max(natural);
                 let out: Vec<r_core::intern::InternedStr> = texts
                     .iter()
-                    .map(|t| {
+                    .zip(&vals)
+                    .map(|(t, id)| {
+                        if !na_encode && interner.string_text(*id) == "\0NA" {
+                            return *id;
+                        }
                         let len = t.chars().count();
                         let pad = width.saturating_sub(len);
                         let rendered = match justify.as_str() {
@@ -2542,8 +2481,17 @@ pub(super) fn format_builtin(
                 let formatted = heap.alloc(RObject::String(out));
                 return format_preserve_geometry(heap, interner, operands[0], formatted);
             }
-            let out: Vec<r_core::intern::InternedStr> =
-                texts.iter().map(|t| interner.intern_string(t)).collect();
+            let out: Vec<r_core::intern::InternedStr> = texts
+                .iter()
+                .zip(&vals)
+                .map(|(t, id)| {
+                    if !na_encode && interner.string_text(*id) == "\0NA" {
+                        *id
+                    } else {
+                        interner.intern_string(t)
+                    }
+                })
+                .collect();
             let formatted = heap.alloc(RObject::String(out));
             return format_preserve_geometry(heap, interner, operands[0], formatted);
         }
@@ -3088,19 +3036,146 @@ pub(super) fn print_builtin(
             }
         }
     }
-    print_default_render(
+    recursive::render(
         heap,
         interner,
         source,
-        digits_override,
-        quote,
-        right,
-        print_gap,
-        na_print,
-        max_print,
-        width_override,
-        false,
-    );
+        caller_env,
+        &recursive::PrintSettings {
+            digits: digits_override,
+            quote,
+            right,
+            gap: print_gap,
+            na: na_print,
+            max: max_print,
+            width: width_override,
+            class_blind: false,
+        },
+    )?;
     // GNU: print returns its argument invisibly.
     Ok(source)
+}
+
+fn printer_integer(
+    heap: &mut Heap,
+    names: &mut SymbolInterner,
+    value: ValueId,
+    env: ValueId,
+) -> Result<i32, RSignal> {
+    let parsed = match heap.object(value) {
+        Some(RObject::String(v)) => {
+            let text = v.first().map(|x| names.string_text(*x)).unwrap_or("");
+            if text == "\0NA" || text.is_empty() {
+                return Ok(i32::MIN);
+            }
+            match parse_gnu_double(text) {
+                Some(n) => Some(n),
+                None => {
+                    signal_warning(heap, names, "NAs introduced by coercion", env)?;
+                    None
+                }
+            }
+        }
+        _ => first_real(heap, value).ok(),
+    };
+    Ok(parsed
+        .filter(|x| x.is_finite() && *x > i32::MIN as f64 && *x <= i32::MAX as f64)
+        .map_or(i32::MIN, |x| x as i32))
+}
+
+pub(super) fn prmatrix(
+    heap: &mut Heap,
+    names: &mut SymbolInterner,
+    args: ValueId,
+    env: ValueId,
+) -> EvalResult {
+    let vals = eval_args(heap, names, args, env, 6)?;
+    let source = vals[0];
+    let quote = printer_integer(heap, names, vals[3], env)? != 0;
+    let right = printer_integer(heap, names, vals[4], env)? != 0;
+    let na = if vals[5] == ValueId::NIL {
+        None
+    } else {
+        let strings = string_vec(heap, names, vals[5]);
+        Some(
+            strings
+                .into_iter()
+                .next()
+                .ok_or(EvalError::TypeError("invalid 'na.print' specification"))?,
+        )
+    };
+    let mut labels = [ValueId::NIL; 2];
+    let dims = get_attrib(heap, names, source, "dim")
+        .and_then(|d| match heap.object(d) {
+            Some(RObject::Integer(v)) => Some(v.clone()),
+            _ => None,
+        })
+        .ok_or(EvalError::TypeError("a matrix is required"))?;
+    for (i, lab) in labels.iter_mut().enumerate() {
+        let n = vector_length(heap, vals[i + 1]).unwrap_or(0);
+        if n == 0 {
+            continue;
+        }
+        if !matches!(heap.object(vals[i + 1]), Some(RObject::String(_))) {
+            return Err(EvalError::TypeError(if i == 0 {
+                "invalid row labels"
+            } else {
+                "invalid column labels"
+            })
+            .into());
+        }
+        if n < dims[i] as usize {
+            return Err(EvalError::TypeError(if i == 0 {
+                "too few row labels"
+            } else {
+                "too few column labels"
+            })
+            .into());
+        }
+        *lab = vals[i + 1];
+    }
+    let dn = heap.alloc(RObject::List(labels.to_vec()));
+    let display = copy_with_attrib(heap, names, source, "dimnames", dn)?;
+    print_default_render(
+        heap, names, display, None, quote, right, 1, na, None, None, true,
+    );
+    heap.eval.visible = false;
+    Ok(source)
+}
+
+fn closure_source_text(heap: &Heap, names: &mut SymbolInterner, fun: ValueId) -> Option<String> {
+    let reference = get_attrib(heap, names, fun, "srcref")?;
+    let file = get_attrib(heap, names, reference, "srcfile")?;
+    let Some(RObject::Integer(span)) = heap.object(reference) else {
+        return None;
+    };
+    let [first, start, last, end, ..] = span.as_slice() else {
+        return None;
+    };
+    let lines_sym = names.intern_symbol("lines");
+    let id = r_core::env::lookup_in_frame(heap, file, lines_sym)?.value;
+    let Some(RObject::String(lines)) = heap.object(id) else {
+        return None;
+    };
+    let first = usize::try_from(*first).ok()?.checked_sub(1)?;
+    let last = usize::try_from(*last).ok()?.checked_sub(1)?;
+    let mut result = String::new();
+    for (i, line) in lines.get(first..=last)?.iter().enumerate() {
+        let text = names.string_text(*line);
+        let from = if i == 0 {
+            usize::try_from(*start).ok()?.checked_sub(1)?
+        } else {
+            0
+        };
+        let to = if first + i == last {
+            usize::try_from(*end).ok()?
+        } else {
+            text.len()
+        };
+        if i != 0 {
+            result.push('\n');
+        }
+        result.push_str(text.get(from..to)?);
+    }
+    Some(result)
 }

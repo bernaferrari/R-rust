@@ -682,7 +682,7 @@ fn call_delegated_primitive(
         BREAK => Err(RSignal::Break),
         NEXT => Err(RSignal::Next),
         LT | GT | LE | GE | EQ | NE => comparison(heap, interner, id, args, caller_env),
-        FUNCTION => function_form(heap, args, caller_env),
+        FUNCTION => function_form(heap, interner, args, caller_env),
         CONCAT => concat_primitive(heap, interner, args, caller_env),
         SUBSET | DOT_SUBSET => subset_primitive(heap, interner, args, caller_env, id == SUBSET),
         LENGTH => length_primitive(heap, interner, args, caller_env),
@@ -1107,7 +1107,7 @@ fn call_primitive_cold(
         BREAK => Err(RSignal::Break),
         NEXT => Err(RSignal::Next),
         LT | GT | LE | GE | EQ | NE => comparison(heap, interner, id, args, caller_env),
-        FUNCTION => function_form(heap, args, caller_env),
+        FUNCTION => function_form(heap, interner, args, caller_env),
         CONCAT => concat_primitive(heap, interner, args, caller_env),
         SUBSET | DOT_SUBSET => subset_primitive(heap, interner, args, caller_env, id == SUBSET),
         LENGTH => length_primitive(heap, interner, args, caller_env),
@@ -1414,6 +1414,39 @@ fn call_primitive_cold(
                                     return Ok(connections::text_connection_value(
                                         heap, interner, con, false,
                                     )?);
+                                }
+                                "shortRowNames" => {
+                                    let v = eval_args(heap, interner, inner_args, caller_env, 2)?;
+                                    let rn = get_attrib(heap, interner, v[0], "row.names")
+                                        .unwrap_or(ValueId::NIL);
+                                    let kind = coercion::first_as_integer(heap, v[1]);
+                                    if kind == 0 {
+                                        return Ok(rn);
+                                    }
+                                    if kind != 1 && kind != 2 {
+                                        return Err(EvalError::TypeError(
+                                            "invalid 'type' argument",
+                                        )
+                                        .into());
+                                    }
+                                    let n = match heap.object(rn) {
+                                        Some(RObject::Integer(v))
+                                            if v.len() == 2 && v[0] == i32::MIN =>
+                                        {
+                                            v[1]
+                                        }
+                                        _ => vector_length(heap, rn).unwrap_or(0) as i32,
+                                    };
+                                    return Ok(heap.alloc(RObject::Integer(vec![if kind == 2 {
+                                        n.saturating_abs()
+                                    } else {
+                                        n
+                                    }])));
+                                }
+                                "prmatrix" => {
+                                    return printing::prmatrix(
+                                        heap, interner, inner_args, caller_env,
+                                    );
                                 }
                                 "rportMethodsDispatch" => {
                                     let value =

@@ -257,55 +257,24 @@ pub fn array_primitive(
         Some(RObject::Real(vals)) => vals.iter().map(|&v| v as i32).collect(),
         _ => vec![1],
     };
-    let total: usize = dims.iter().map(|&d| d.max(0) as usize).product();
-    // Recycle the data to the dim product exactly as matrix() does.
-    let value = match heap.object(data_arg).cloned() {
-        Some(RObject::Integer(vals)) => {
-            let mut out = Vec::with_capacity(total);
-            for i in 0..total {
-                out.push(if vals.is_empty() {
-                    r_core::object::NA_INTEGER
-                } else {
-                    vals[i % vals.len()]
-                });
-            }
-            heap.alloc(RObject::Integer(out))
+    if data_arg == ValueId::NIL || matches!(heap.object(data_arg), Some(RObject::Nil)) {
+        return Err(EvalError::TypeError("'data' must be of a vector type, was 'NULL'").into());
+    }
+    if dims.is_empty() {
+        return Err(EvalError::TypeError("'dim' cannot be of length 0").into());
+    }
+    let mut total = 1usize;
+    for &d in &dims {
+        if d < 0 {
+            return Err(EvalError::TypeError("negative length vectors are not allowed").into());
         }
-        Some(RObject::Real(vals)) => {
-            let mut out = Vec::with_capacity(total);
-            for i in 0..total {
-                out.push(if vals.is_empty() {
-                    f64::from_bits(r_core::object::NA_REAL_BITS)
-                } else {
-                    vals[i % vals.len()]
-                });
-            }
-            heap.alloc(RObject::Real(out))
-        }
-        Some(RObject::Logical(vals)) => {
-            let mut out = Vec::with_capacity(total);
-            for i in 0..total {
-                out.push(if vals.is_empty() {
-                    r_core::object::NA_INTEGER
-                } else {
-                    vals[i % vals.len()]
-                });
-            }
-            heap.alloc(RObject::Logical(out))
-        }
-        Some(RObject::String(vals)) => {
-            let mut out = Vec::with_capacity(total);
-            for i in 0..total {
-                out.push(if vals.is_empty() {
-                    interner.intern_string("\0NA")
-                } else {
-                    vals[i % vals.len()]
-                });
-            }
-            heap.alloc(RObject::String(out))
-        }
-        _ => heap.alloc(RObject::Logical(vec![r_core::object::NA_INTEGER])),
-    };
+        total = total
+            .checked_mul(d as usize)
+            .ok_or(EvalError::TypeError("'dim' specifies too large an array"))?;
+    }
+    let n = heap.alloc(RObject::Real(vec![total as f64]));
+    let rep_args = promise_args(heap, &[data_arg, n], caller_env);
+    let value = rep_len_primitive(heap, interner, rep_args, caller_env)?;
     let dim_obj = heap.alloc(RObject::Integer(dims));
     let mut result =
         copy_with_attrib(heap, interner, value, "dim", dim_obj).map_err(RSignal::from)?;

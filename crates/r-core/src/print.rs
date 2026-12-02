@@ -11,7 +11,7 @@ mod deparse;
 mod number;
 mod value;
 
-pub use deparse::{deparse, deparse_with_backtick};
+pub use deparse::{deparse, deparse_name, deparse_with_backtick, deparse_with_width};
 pub use number::{
     encode_real, format_complex, format_real, format_real_params, format_real_params_d,
     format_real_scalar_d,

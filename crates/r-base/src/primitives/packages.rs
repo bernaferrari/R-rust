@@ -185,26 +185,18 @@ pub(super) fn namespace_member(
         Some(namespace) => namespace,
         None => load_namespace_impl(heap, interner, &pkg_name)?,
     };
-    let sym = interner.intern_symbol(&member);
-    if !allow_private && pkg_name != "base" {
-        // Baked packages carry GNU exports metadata. Filesystem synthetic
-        // packages do not yet have NAMESPACE parsing; their documented
-        // transitional shape exports every binding, so absence of metadata
-        // must not make every :: access fail.
-        if let Some(exports) = heap
-            .packages
-            .namespace_runtime
-            .get(&pkg_name)
-            .and_then(|runtime| runtime.exports_env)
-            && r_core::env::lookup_in_frame(heap, exports, sym).is_none()
-        {
-            return Err(EvalError::Condition(format!(
-                "'{member}' is not an exported object from 'namespace:{pkg_name}'"
-            ))
-            .into());
-        }
-    }
-    match r_core::env::lookup_in_frame(heap, namespace, sym) {
+    let exports = heap
+        .packages
+        .namespace_runtime
+        .get(&pkg_name)
+        .and_then(|rt| rt.exports_env);
+    let binding = if !allow_private && pkg_name != "base" && exports.is_some() {
+        crate::packages::resolve_imported_binding(heap, interner, namespace, exports, &member)
+    } else {
+        let sym = interner.intern_symbol(&member);
+        r_core::env::lookup_in_frame(heap, namespace, sym)
+    };
+    match binding {
         Some(binding) => force_if_promise(heap, interner, binding.value),
         None => Err(EvalError::Condition(format!(
             "'{member}' is not an exported object from 'namespace:{pkg_name}'"

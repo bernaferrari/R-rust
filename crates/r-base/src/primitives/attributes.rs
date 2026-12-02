@@ -460,6 +460,17 @@ pub fn attr_primitive(
     let name = string_operand(heap, interner, operands[1])
         .ok_or(EvalError::TypeError("attr name must be character"))?;
     match get_attrib(heap, interner, operands[0], &name) {
+        Some(v)
+            if name == "row.names"
+                && matches!(heap.object(v),Some(RObject::Integer(nums)) if nums.len()==2 && nums[0]==i32::MIN) =>
+        {
+            let Some(RObject::Integer(nums)) = heap.object(v) else {
+                unreachable!()
+            };
+            let n = nums[1].saturating_abs();
+            heap.check_allocation((n as usize).saturating_mul(4), 1)?;
+            Ok(heap.alloc(RObject::Integer((1..=n).collect())))
+        }
         Some(v) => Ok(v),
         None => Ok(ValueId::NIL),
     }

@@ -69,13 +69,13 @@ fn gnu_scientific_d(x: f64, digits: i32) -> (bool, i32, i32, bool) {
             break;
         }
     }
-    let mut roundingwidens = false;
     if nsig == 0 && DIGITS > 0 {
         nsig = 1;
         kp += 1;
-        roundingwidens = true;
     }
     let kpower = kp + DIGITS - 1;
+    let right = (digits - kpower).clamp(0, 22) as usize;
+    let roundingwidens = (1..=22).contains(&kpower) && r < TBL[kpower as usize] - 0.5 / TBL[right];
     (neg, kpower, nsig, roundingwidens)
 }
 

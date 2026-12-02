@@ -1,0 +1,207 @@
+use super::*;
+
+pub(super) struct PrintSettings {
+    pub digits: Option<i32>,
+    pub quote: bool,
+    pub right: bool,
+    pub gap: usize,
+    pub na: Option<String>,
+    pub max: Option<usize>,
+    pub width: Option<usize>,
+    pub class_blind: bool,
+}
+
+impl PrintSettings {
+    fn plain(&self, heap: &mut Heap, names: &mut SymbolInterner, value: ValueId) {
+        print_default_render(
+            heap,
+            names,
+            value,
+            self.digits,
+            self.quote,
+            self.right,
+            self.gap,
+            self.na.clone(),
+            self.max,
+            self.width,
+            self.class_blind,
+        )
+    }
+}
+
+fn attributes(heap: &Heap, names: &SymbolInterner, value: ValueId) -> Vec<(String, ValueId)> {
+    let mut out = Vec::new();
+    let mut cell = heap.get(value).map_or(ValueId::NIL, |slot| slot.attrib);
+    while let Some((car, cdr, tag)) = pairlist_parts(heap, cell) {
+        if let Some(RObject::Symbol { name, .. }) = heap.object(tag) {
+            let name = names.symbol_name(*name);
+            if !matches!(name, "names" | "dim" | "dimnames")
+                && !(is_factor(heap, names, value) && matches!(name, "class" | "levels"))
+            {
+                out.push((name.to_owned(), car));
+            }
+        }
+        cell = cdr;
+    }
+    out
+}
+
+fn method(
+    heap: &Heap,
+    names: &mut SymbolInterner,
+    value: ValueId,
+    env: ValueId,
+) -> Option<ValueId> {
+    if heap.get(value).is_some_and(|s| s.flags.s4) {
+        let sym = names.intern_symbol("show");
+        return r_core::env::lookup(heap, env, sym).map(|(_, b)| b.value);
+    }
+    let classes = get_attrib(heap, names, value, "class")?;
+    for class in string_vec(heap, names, classes) {
+        let sym = names.intern_symbol(&format!("print.{class}"));
+        if let Some((_, binding)) = r_core::env::lookup(heap, env, sym) {
+            return Some(binding.value);
+        }
+    }
+    None
+}
+
+fn children(heap: &Heap, names: &SymbolInterner, value: ValueId) -> Vec<(String, ValueId)> {
+    if get_attrib(heap, names, value, "dim").is_some() {
+        return Vec::new();
+    }
+    if let Some(RObject::List(items)) = heap.object(value) {
+        let labels = get_attrib(heap, names, value, "names")
+            .map(|v| string_vec(heap, names, v))
+            .unwrap_or_default();
+        return items
+            .iter()
+            .enumerate()
+            .map(|(i, v)| (label(i, labels.get(i).map(String::as_str)), *v))
+            .collect();
+    }
+    let mut items = Vec::new();
+    let mut cell = value;
+    while let Some((car, cdr, tag)) = pairlist_parts(heap, cell) {
+        let name = match heap.object(tag) {
+            Some(RObject::Symbol { name, .. }) => Some(names.symbol_name(*name)),
+            _ => None,
+        };
+        items.push((label(items.len(), name), car));
+        cell = cdr;
+    }
+    items
+}
+fn label(i: usize, name: Option<&str>) -> String {
+    match name {
+        None | Some("") => format!("[[{}]]", i + 1),
+        Some("\0NA") => "$<NA>".to_owned(),
+        Some(name) => format!("${}", r_core::print::deparse_name(name)),
+    }
+}
+
+fn needs_dispatch(
+    heap: &Heap,
+    names: &mut SymbolInterner,
+    value: ValueId,
+    env: ValueId,
+    seen: &mut std::collections::HashSet<ValueId>,
+) -> bool {
+    if !seen.insert(value) {
+        return false;
+    }
+    attributes(heap, names, value)
+        .into_iter()
+        .chain(children(heap, names, value))
+        .any(|(_, v)| {
+            method(heap, names, v, env).is_some() || needs_dispatch(heap, names, v, env, seen)
+        })
+}
+
+pub(super) fn render(
+    heap: &mut Heap,
+    names: &mut SymbolInterner,
+    value: ValueId,
+    env: ValueId,
+    settings: &PrintSettings,
+) -> Result<(), RSignal> {
+    if !needs_dispatch(
+        heap,
+        names,
+        value,
+        env,
+        &mut std::collections::HashSet::new(),
+    ) {
+        settings.plain(heap, names, value);
+        return Ok(());
+    }
+    render_node(heap, names, value, env, settings, "", false)
+}
+
+fn render_node(
+    heap: &mut Heap,
+    names: &mut SymbolInterner,
+    value: ValueId,
+    env: ValueId,
+    settings: &PrintSettings,
+    prefix: &str,
+    nested: bool,
+) -> Result<(), RSignal> {
+    let roots = heap.eval.eval_roots.frame();
+    roots.protect(value);
+    if nested && let Some(fun) = method(heap, names, value, env) {
+        let fun = force_if_promise(heap, names, fun)?;
+        let args = promise_args(heap, &[value], env);
+        let call = heap.alloc(RObject::Language {
+            car: fun,
+            cdr: args,
+            tag: ValueId::NIL,
+        });
+        eval(heap, names, call, env)?;
+        return Ok(());
+    }
+    let attrs = attributes(heap, names, value);
+    for (_, v) in &attrs {
+        roots.protect(*v);
+    }
+    let items = children(heap, names, value);
+    if items.is_empty() {
+        let mut display = value;
+        if !attrs.is_empty() {
+            let slot = heap.get(value).unwrap();
+            let (body, chain, flags) = (slot.body.clone(), slot.attrib, slot.flags);
+            display = heap.alloc(body);
+            let detached = heap.get_mut(display).unwrap();
+            detached.attrib = chain;
+            detached.flags = flags;
+            for (name, _) in &attrs {
+                display = copy_with_attrib(heap, names, display, name, ValueId::NIL)?;
+            }
+        }
+        settings.plain(heap, names, display);
+    } else {
+        for (label, child) in items {
+            let path = format!("{prefix}{label}");
+            heap.emit(&path);
+            heap.emit("\n");
+            render_node(heap, names, child, env, settings, &path, true)?;
+            heap.emit("\n");
+        }
+    }
+    for (name, original) in attrs {
+        // Clearing the entire attribute chain detaches the tail that this
+        // walk already owns. Changes to a still-attached tail remain visible.
+        let attr = if heap.get(value).is_some_and(|s| s.attrib == ValueId::NIL) {
+            original
+        } else if let Some(v) = get_attrib(heap, names, value, &name) {
+            v
+        } else {
+            continue;
+        };
+        let path = format!("{prefix}attr(,\u{22}{name}\u{22})");
+        heap.emit(&path);
+        heap.emit("\n");
+        render_node(heap, names, attr, env, settings, &path, true)?;
+    }
+    Ok(())
+}

@@ -872,7 +872,10 @@ pub(super) fn as_vector_builtin(
     let raw = raw_args(heap, args);
     let first = eval(heap, interner, raw[0], caller_env)?;
     let first = force_if_promise(heap, interner, first)?;
-    let stripped = heap.alloc(heap.object(first).cloned().unwrap_or(RObject::Nil));
+    let stripped = match heap.object(first) {
+        Some(RObject::Nil) | None => ValueId::NIL,
+        Some(object) => heap.alloc(object.clone()),
+    };
     if let Some(mode_expr) = raw.get(1).copied() {
         let evaluated = eval(heap, interner, mode_expr, caller_env)?;
         let mode_v = force_if_promise(heap, interner, evaluated)?;

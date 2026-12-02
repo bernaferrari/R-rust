@@ -389,18 +389,29 @@ pub fn is_ordered_classed(heap: &Heap, interner: &SymbolInterner, value: ValueId
 /// `function (formals) body` — closure construction. Neither operand
 /// evaluates: the formals pairlist and body expression capture verbatim
 /// alongside the defining environment, exactly GNU's `mkClosure`.
-pub fn function_form(heap: &mut Heap, args: ValueId, caller_env: ValueId) -> EvalResult {
+pub fn function_form(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
     let parts = raw_args(heap, args);
     // The parser emits an optional third environment operand (NIL when
     // absent); explicit environments are outside the migration slice.
     if parts.len() < 2 || parts.len() > 3 {
         return Err(EvalError::UnsupportedForm("function arity").into());
     }
-    Ok(heap.alloc(RObject::Closure {
+    let fun = heap.alloc(RObject::Closure {
         formals: parts[0],
         body: parts[1],
         env: caller_env,
-    }))
+    });
+    if let Some(&srcref) = parts.get(2)
+        && srcref != ValueId::NIL
+    {
+        return Ok(copy_with_attrib(heap, interner, fun, "srcref", srcref)?);
+    }
+    Ok(fun)
 }
 
 /// Evaluate every argument in an internal positional call. GNU's internal
@@ -1518,13 +1529,31 @@ pub(super) fn missing_builtin(
         && let Some(RObject::Symbol { name, .. }) = heap.object(*first)
     {
         let sym = *name;
-        missing = match r_core::env::lookup_in_frame(heap, caller_env, sym) {
-            Some(binding) => {
-                binding.value == ValueId::MISSING
-                    || heap.eval.missing_formals.contains(&(caller_env, sym))
+        let mut frame = caller_env;
+        let mut name = sym;
+        let mut visited = std::collections::HashSet::new();
+        while visited.insert((frame, name)) {
+            let Some(binding) = r_core::env::lookup_in_frame(heap, frame, name) else {
+                break;
+            };
+            if binding.value == ValueId::MISSING
+                || heap.eval.missing_formals.contains(&(frame, name))
+            {
+                missing = true;
+                break;
             }
-            None => false,
-        };
+            let Some(RObject::Promise { expr, env, value }) = heap.object(binding.value) else {
+                break;
+            };
+            if *value != ValueId::UNBOUND {
+                break;
+            }
+            let Some(RObject::Symbol { name: next, .. }) = heap.object(*expr) else {
+                break;
+            };
+            frame = *env;
+            name = *next;
+        }
         // GNU's missing(...) lattice exactly — TRUE exactly when
         // the frame's dots pairlist carries no arguments.
         if sym == interner.intern_symbol("...") {
