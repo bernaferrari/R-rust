@@ -1144,10 +1144,10 @@ pub(super) fn as_environment_builtin(
             }
             // GNU's exact search-list text — the absent item named
             // exactly as do_as_environment arranges.
-            Err(EvalError::Condition(format!(
-                "no item called \"{name}\" on the search list"
-            ))
-            .into())
+            Err(
+                EvalError::Condition(format!("no item called \"{name}\" on the search list"))
+                    .into(),
+            )
         }
     }
 }

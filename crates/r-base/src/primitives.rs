@@ -369,7 +369,8 @@ use primitive_ids::{
     WRITELINES, XTABS, XTFRM,
 };
 use primitive_ids::{
-    BINCODE, DFLTSTOP, FILE_CHOOSE, ISLISTFACTOR, PRINT_DEFAULT_INTERNAL, ROWSUM_DF, ROWSUM_MATRIX, SUBSTR_ASSIGN,
+    BINCODE, DFLTSTOP, FILE_CHOOSE, ISLISTFACTOR, PRINT_DEFAULT_INTERNAL, ROWSUM_DF, ROWSUM_MATRIX,
+    SUBSTR_ASSIGN,
 };
 
 /// Invoke a primitive with an unevaluated argument pairlist in the caller's
@@ -2312,10 +2313,9 @@ fn call_primitive_cold(
         GCTORTURE => options::gctorture_builtin(heap, interner, args, caller_env),
         GCTORTURE2 => {
             if args == ValueId::NIL || matches!(heap.object(args), Some(RObject::Nil) | None) {
-                return Err(EvalError::TypeError(
-                    "argument \"step\" is missing, with no default",
-                )
-                .into());
+                return Err(
+                    EvalError::TypeError("argument \"step\" is missing, with no default").into(),
+                );
             }
             let operands = eval_args(heap, interner, args, caller_env, 1)?;
             let prior = heap.arena.gctorture2_step;
