@@ -4241,12 +4241,12 @@ fn anyna_recursive_scan(
                                     heap, interner, formals, body, env, node, caller_env,
                                 )?;
                                 let value = force_if_promise(heap, interner, applied)?;
-                                // the method's answer scans elementwise —
-                                // NA in the answer itself counting as
-                                // missing exactly as GNU arranges
-                                if crate::primitives::types::any_na_scan(
-                                    heap, interner, value, true,
-                                ) {
+                                // GNU's nested combination exactly: the
+                                // method's answer is the element's own
+                                // missingness verdict — TRUE affirming
+                                // directly, NA itself reading as missing
+                                // evidence exactly as the oracle arranges.
+                                if method_answer_positive(heap, interner, value) {
                                     return Ok(true);
                                 }
                                 handled = true;
@@ -4284,6 +4284,31 @@ fn anyna_recursive_scan(
         }
         _ => Ok(crate::primitives::types::any_na_scan(heap, interner, x, true)),
     }
+}
+
+/// The nested method answer counts positively when any element is TRUE
+/// or itself missing exactly as GNU's recursive combination arranges.
+fn method_answer_positive(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> bool {
+    let logicals: Vec<i32> = match heap.object(value) {
+        Some(RObject::Logical(v)) => v.clone(),
+        Some(RObject::Integer(v)) => v.clone(),
+        Some(RObject::Real(v)) => v
+            .iter()
+            .map(|x| {
+                if x.is_nan() {
+                    r_core::object::NA_INTEGER
+                } else if *x == 0.0 {
+                    0
+                } else {
+                    1
+                }
+            })
+            .collect(),
+        _ => {
+            return crate::primitives::types::any_na_scan(heap, interner, value, true);
+        }
+    };
+    logicals.iter().any(|v| *v != 0)
 }
 
 /// The anyNA method lookup exactly as the internal generic arranges —
