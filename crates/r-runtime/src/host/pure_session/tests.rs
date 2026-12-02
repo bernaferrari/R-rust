@@ -2165,6 +2165,18 @@ fn interactive_layers_use_xy_coords_across_commands() {
         .png
         .unwrap();
     assert!(points != lines && points == explicit);
+    let empty_pch = split
+        .eval_interactive("points(c(1.25,1.75), pch=integer(0))", 240, 180)
+        .unwrap()
+        .png
+        .unwrap();
+    let default_pch = combined
+        .eval_interactive("points(c(1.25,1.75))", 240, 180)
+        .unwrap()
+        .png
+        .unwrap();
+    assert!(empty_pch == default_pch && empty_pch != points);
+
     for expr in [
         "lines(1:2, numeric(0))",
         "points(1:2, 1)",

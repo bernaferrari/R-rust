@@ -526,17 +526,13 @@ pub fn points_primitive(
     // pch resolves per-point with GNU's recycling exactly as col —
     // precomputed so the emission loop holds no borrow across the
     // scene mutation.
-    let pch_values: Vec<i32> = match slots[2] {
-        Some(v) => match heap.object(v) {
-            Some(RObject::Real(values)) => values.iter().map(|x| *x as i32).collect(),
-            Some(RObject::Integer(values)) => values.clone(),
-            _ => vec![1],
-        },
-        None => vec![1],
+    let pch_values: Vec<i32> = match slots[2].and_then(|value| heap.object(value)) {
+        Some(RObject::Real(values)) if !values.is_empty() => {
+            values.iter().map(|x| *x as i32).collect()
+        }
+        Some(RObject::Integer(values)) if !values.is_empty() => values.clone(),
+        _ => vec![1],
     };
-    if pch_values.is_empty() {
-        return Ok(ValueId::NIL);
-    }
     let cex = slots[4]
         .and_then(|v| reals_of_value(heap, v).ok())
         .and_then(|v| v.first().copied())
