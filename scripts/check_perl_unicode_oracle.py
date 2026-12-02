@@ -7,7 +7,7 @@ from pathlib import Path
 import subprocess
 
 ROOT = Path(__file__).resolve().parent.parent
-FIXTURES = ROOT / "crates/r-embed/tests/fixtures"
+FIXTURES = ROOT / "crates/r-runtime/tests/fixtures"
 
 
 def r_string(value):
