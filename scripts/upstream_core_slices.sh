@@ -110,10 +110,11 @@ if [[ "$RUNTIME_PROFILE" == graphics ]]; then
     GRAPHICS_RLIB="$(python3 "$ROOT_DIR/scripts/conformance_cargo_artifact.py" "$REPORT_DIR/library-cargo.json" r_graphics_engine)"
     DEVICE_ARGS+=(--cfg rport_renderplot --extern "r_graphics_engine=$GRAPHICS_RLIB")
 fi
+conformance_link_paths "$REPORT_DIR/library-cargo.json" "$REPORT_DIR/link-paths"
 python3 "$ROOT_DIR/scripts/upstream_execution.py" process \
     --directory "$REPORT_DIR/runner-build" --cwd "$ROOT_DIR" --timeout "$CASE_TIMEOUT" \
     -- rustc --edition=2024 "$ROOT_DIR/tests/conformance/src/main.rs" \
-    -L "dependency=$(conformance_dependency_dir)" --extern "r_runtime=$RUST_RLIB" \
+    "@$REPORT_DIR/link-paths" --extern "r_runtime=$RUST_RLIB" \
     ${DEVICE_ARGS[@]+"${DEVICE_ARGS[@]}"} -o "$RUST_BIN"
 python3 "$ROOT_DIR/scripts/upstream_execution.py" run --root "$ROOT_DIR" \
     --report "$REPORT_DIR" --gnu "$GNU_BIN" --rust "$RUST_BIN" --rlib "$RUST_RLIB"

@@ -203,45 +203,24 @@ if [[ "$RUSTFLAGS_FOR_BUILD" != *"-Awarnings"* ]]; then
     RUSTFLAGS_FOR_BUILD="${RUSTFLAGS_FOR_BUILD:+$RUSTFLAGS_FOR_BUILD }-Awarnings"
 fi
 
-# Build the runtime library and select the exact artifact Cargo emitted,
-# never a timestamp sibling. A scoped subshell owns the receipt cleanup.
-conformance_build_runtime() (
-    local receipt status
-    receipt="$(mktemp "${TMPDIR:-/tmp}/rport-conformance-cargo.XXXXXX")" || exit
-    trap 'rm -f "$receipt"' EXIT
-    if conformance_cargo build -p r-runtime "$@" --message-format=json >"$receipt"; then
-        if [[ -n "${RPORT_CONFORMANCE_CARGO_RECEIPT:-}" ]]; then
-            cp -f "$receipt" "$RPORT_CONFORMANCE_CARGO_RECEIPT"
-        fi
-        python3 "$ROOT_DIR/scripts/conformance_cargo_artifact.py" "$receipt" r_runtime
-    else
-        status=$?
-        cat "$receipt" >&2
-        exit "$status"
-    fi
-)
-
 if [[ "$MODE" != "--regen-goldens" ]]; then
-    echo "INFO: building Rust r-runtime artifact for conformance runner." >&2
-    RUST_RLIB="$(RUSTFLAGS="$RUSTFLAGS_FOR_BUILD" conformance_build_runtime)"
-
-    if [[ -z "$RUST_RLIB" ]]; then
-        echo "ERROR: Rust r-runtime artifact still missing after build." >&2
-        exit 1
-    fi
-
-    # Pin a snapshot copy: concurrent `cargo build` runs by siblings can
-    # mutate/delete the newest rlib mid-suite and skew per-case results.
     RUNNER_TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/rport-conformance-runner.XXXXXX")"
+    trap 'rm -rf "$RUNNER_TMP_DIR"' EXIT
     RUST_BIN="$RUNNER_TMP_DIR/rust_runner"
-    RUST_RLIB_SNAPSHOT="$RUNNER_TMP_DIR/libr_runtime.rlib"
-    cp -f "$RUST_RLIB" "$RUST_RLIB_SNAPSHOT"
-    RUST_RLIB="$RUST_RLIB_SNAPSHOT"
 
-    cleanup_runner() {
-        rm -rf "$RUNNER_TMP_DIR"
+    echo "INFO: building Rust r-runtime artifact for conformance runner." >&2
+    receipt="$RUNNER_TMP_DIR/cargo-build.json"
+    RUSTFLAGS="$RUSTFLAGS_FOR_BUILD" conformance_cargo build -p r-runtime --message-format=json >"$receipt" || {
+        cat "$receipt" >&2
+        exit 1
     }
-    trap cleanup_runner EXIT
+    if [[ -n "${RPORT_CONFORMANCE_CARGO_RECEIPT:-}" ]]; then
+        cp -f "$receipt" "$RPORT_CONFORMANCE_CARGO_RECEIPT"
+    fi
+    emitted="$(python3 "$ROOT_DIR/scripts/conformance_cargo_artifact.py" "$receipt" r_runtime)"
+    RUST_RLIB="$RUNNER_TMP_DIR/libr_runtime.rlib"
+    cp -f "$emitted" "$RUST_RLIB"
+    conformance_link_paths "$receipt" "$RUNNER_TMP_DIR/link-paths"
 
     RESULTS_TSV="$RUNNER_TMP_DIR/results.tsv"
     touch "$RESULTS_TSV"
@@ -250,7 +229,7 @@ if [[ "$MODE" != "--regen-goldens" ]]; then
     EXECUTION_JSON="$RUNNER_TMP_DIR/execution.json"
 
 
-    if ! rustc --edition=2024 "$RUST_RUNNER_SRC" -L dependency="$(conformance_dependency_dir)" --extern r_runtime="$RUST_RLIB" -o "$RUST_BIN" >"$RUNNER_TMP_DIR/rustc.log" 2>&1; then
+    if ! rustc --edition=2024 "$RUST_RUNNER_SRC" "@$RUNNER_TMP_DIR/link-paths" --extern r_runtime="$RUST_RLIB" -o "$RUST_BIN" >"$RUNNER_TMP_DIR/rustc.log" 2>&1; then
         echo "ERROR: failed to compile Rust conformance runner"
         sed 's/^/  rustc | /' "$RUNNER_TMP_DIR/rustc.log"
         exit 1

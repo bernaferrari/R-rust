@@ -52,9 +52,38 @@ def select_artifact(lines, crate="r_runtime", *, shared=False):
     return artifacts.pop()
 
 
+def rustc_search_paths(lines):
+    """Locate transitive Rust and native dependencies in this Cargo build."""
+    paths = set()
+    finished = []
+    for line in lines:
+        if not line.lstrip().startswith("{"):
+            continue
+        message = json.loads(line)
+        reason = message.get("reason")
+        if reason == "compiler-artifact":
+            for name in message["filenames"]:
+                path = Path(name)
+                if path.suffix in {".rlib", ".rmeta", ".so", ".dylib", ".dll"}:
+                    paths.add("dependency=" + str(path.parent))
+        elif reason == "build-script-executed":
+            paths.update(message["linked_paths"])
+        elif reason == "build-finished":
+            finished.append(message.get("success"))
+    if finished != [True] or not any(p.startswith("dependency=") for p in paths):
+        raise ValueError("expected Rust dependency paths from one successful Cargo build")
+    if any("\n" in p or "\r" in p for p in paths):
+        raise ValueError("search path cannot be represented in a rustc argument file")
+    return sorted(paths)
+
+
 def main():
     try:
         with open(sys.argv[1], encoding="utf-8") as stream:
+            if len(sys.argv) == 3 and sys.argv[2] == "--rustc-search-paths":
+                for path in rustc_search_paths(stream):
+                    print("-L" + path)
+                return 0
             artifact = select_artifact(stream, sys.argv[2] if len(sys.argv) > 2 else "r_runtime",
                                        shared="--shared" in sys.argv[3:])
     except (OSError, ValueError, IndexError) as error:

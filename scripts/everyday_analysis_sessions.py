@@ -48,8 +48,9 @@ fi
 conformance_cargo build -p r-runtime "${build_args[@]}" --message-format=json >"$2/cargo-build.json"
 rlib="$(python3 "$ROOT_DIR/scripts/conformance_cargo_artifact.py" "$2/cargo-build.json" r_runtime)"
 cp -f "$rlib" "$2/libr_runtime.rlib"
+conformance_link_paths "$2/cargo-build.json" "$2/link-paths"
 rustc --edition=2024 "$ROOT_DIR/tests/conformance/src/main.rs" \
-    -L dependency="$(conformance_dependency_dir)" \
+    "@$2/link-paths" \
     --extern r_runtime="$2/libr_runtime.rlib" -o "$2/native-r"
 '''
     subprocess.run(['bash', '-c', script, 'build-native-runner', ROOT, directory,

@@ -12,15 +12,6 @@ if [[ -z "${CARGO_TARGET_DIR:-}" ]]; then
     export CARGO_TARGET_DIR="$ROOT_DIR/target/conformance"
 fi
 
-conformance_target_dir() {
-    local configured="${CARGO_TARGET_DIR:-$ROOT_DIR/target}"
-    if [[ "$configured" == /* ]]; then
-        printf '%s' "$configured"
-    else
-        printf '%s/%s' "$ROOT_DIR" "$configured"
-    fi
-}
-
 # Local callers retain the historical debug profile. CI explicitly opts into
 # the existing release profile for repeated full-runtime startup; Cargo config
 # and the user's compilation settings remain untouched.
@@ -42,10 +33,10 @@ conformance_cargo() {
     (cd "$ROOT_DIR" && "$ROOT_DIR/scripts/cargo_dev.sh" "$action" ${options[@]+"${options[@]}"} "$@")
 }
 
-conformance_dependency_dir() {
-    local profile
-    profile="$(conformance_profile)" || return
-    printf '%s/%s/deps' "$(conformance_target_dir)" "$profile"
+# rustc argument files take one argument per line, preserving spaces in paths.
+# Cargo may distribute dependencies across per-crate intermediate directories.
+conformance_link_paths() {
+    python3 "$ROOT_DIR/scripts/conformance_cargo_artifact.py" "$1" --rustc-search-paths >"$2"
 }
 
 # Library selection is deliberate per runner: each build helper captures the

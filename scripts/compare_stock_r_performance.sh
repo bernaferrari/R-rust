@@ -110,7 +110,8 @@ fi
 # the newest rlib mid-benchmark.
 cp -f "$RUST_RLIB" "$RUNNER_TMP_DIR/libr_runtime.rlib"
 
-if ! rustc --edition=2024 "$RUST_RUNNER_SRC" -L dependency="$(conformance_dependency_dir)" --extern r_runtime="$RUNNER_TMP_DIR/libr_runtime.rlib" -o "$RUST_BIN" >"$RUNNER_TMP_DIR/rustc.log" 2>&1; then
+conformance_link_paths "$RUNNER_TMP_DIR/cargo-build.json" "$RUNNER_TMP_DIR/link-paths"
+if ! rustc --edition=2024 "$RUST_RUNNER_SRC" "@$RUNNER_TMP_DIR/link-paths" --extern r_runtime="$RUNNER_TMP_DIR/libr_runtime.rlib" -o "$RUST_BIN" >"$RUNNER_TMP_DIR/rustc.log" 2>&1; then
     echo "ERROR: failed to compile Rust benchmark runner"
     sed 's/^/  rustc | /' "$RUNNER_TMP_DIR/rustc.log"
     exit 1

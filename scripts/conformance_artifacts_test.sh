@@ -12,22 +12,10 @@ source "$SCRIPT_DIR/conformance_artifacts.sh"
 
 [[ "$CARGO_TARGET_DIR" == "$ROOT_DIR/target/conformance" ]]
 
-# A relative target directory resolves against the repository root, never
-# against the caller's working directory.
-CARGO_TARGET_DIR="isolated-target"
-[[ "$(conformance_target_dir)" == "$ROOT_DIR/isolated-target" ]]
-[[ "$(conformance_dependency_dir)" == "$ROOT_DIR/isolated-target/debug/deps" ]]
-
-# Absolute target directories are preserved verbatim.
-CARGO_TARGET_DIR="$TEST_ROOT/absolute-target"
-[[ "$(conformance_target_dir)" == "$CARGO_TARGET_DIR" ]]
-[[ "$(conformance_dependency_dir)" == "$CARGO_TARGET_DIR/debug/deps" ]]
-
 # Profile selection is explicit; only debug and release are admissible.
 [[ "$(conformance_profile)" == debug ]]
 RPORT_CONFORMANCE_PROFILE=release
 [[ "$(conformance_profile)" == release ]]
-[[ "$(conformance_dependency_dir)" == "$CARGO_TARGET_DIR/release/deps" ]]
 RPORT_CONFORMANCE_PROFILE=debug
 
 # Profile selection reaches Cargo as one argument, through the repository
@@ -52,10 +40,6 @@ RPORT_CONFORMANCE_PROFILE=debug
 RPORT_CONFORMANCE_PROFILE=not-a-profile
 if conformance_profile >/dev/null 2>&1; then
     echo "invalid profile accepted" >&2
-    exit 1
-fi
-if conformance_dependency_dir >/dev/null 2>&1; then
-    echo "invalid profile produced a dependency directory" >&2
     exit 1
 fi
 RPORT_CONFORMANCE_PROFILE=debug

@@ -37,8 +37,10 @@ impl<'h, 'i> Parser<'h, 'i> {
 
         let call = if exprs.is_empty() {
             {
+                // GNU parses the empty block as the bare one-element call —
+                // no NIL argument cell, as.list answering length 1 exactly.
                 let brace_sym = self.install_symbol("{");
-                self.lang2(brace_sym, ValueId::NIL)?
+                self.lang_cons(brace_sym, ValueId::NIL)?
             }
         } else if exprs.len() == 1 {
             {

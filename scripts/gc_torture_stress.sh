@@ -45,8 +45,9 @@ fi
 RUST_BIN="$WORK_DIR/rust_runner"
 cp -f "$RUST_RLIB" "$WORK_DIR/libr_runtime.rlib"
 
+conformance_link_paths "$WORK_DIR/cargo-build.json" "$WORK_DIR/link-paths"
 if ! rustc --edition=2024 "$ROOT_DIR/tests/conformance/src/main.rs" \
-    -L dependency="$(conformance_dependency_dir)" \
+    "@$WORK_DIR/link-paths" \
     --extern r_runtime="$WORK_DIR/libr_runtime.rlib" \
     -o "$RUST_BIN" >"$WORK_DIR/rustc.log" 2>&1; then
     echo "ERROR: failed to compile Rust conformance runner"
