@@ -10,8 +10,8 @@ use r_core::id::ValueId;
 use r_core::intern::SymbolInterner;
 use r_core::object::RObject;
 use r_core::prim::{
-    PAR_NAMES, PAR_READONLY, copy_with_attrib, eval_args, logical_scalar, pairlist_parts,
-    parvalue_of, raw_args, reals_of_value,
+    PAR_NAMES, PAR_READONLY, copy_with_attrib, eval_args, eval_matched_args_dots, logical_scalar,
+    pairlist_parts, parvalue_of, raw_args, reals_of_value,
 };
 
 pub fn par_default(name: &str) -> Vec<f64> {
@@ -417,9 +417,20 @@ pub fn plot_window_primitive(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    let operands = eval_args(heap, interner, args, caller_env, 2)?;
-    let xlim = reals_of_value(heap, operands[0]).unwrap_or_default();
-    let ylim = reals_of_value(heap, operands[1]).unwrap_or_default();
+    let (slots, dots) = eval_matched_args_dots(
+        heap,
+        interner,
+        args,
+        caller_env,
+        &["xlim", "ylim", "log", "asp"],
+    )?;
+    let limits = |i: usize| {
+        slots[i]
+            .and_then(|value| reals_of_value(heap, value).ok())
+            .unwrap_or_default()
+    };
+    let xlim = limits(0);
+    let ylim = limits(1);
     if xlim.len() < 2 || ylim.len() < 2 {
         return Err(RSignal::Error(EvalError::TypeError(
             "plot.window requires two-element limits",
@@ -428,6 +439,12 @@ pub fn plot_window_primitive(
     // xaxs/yaxs exactly as GNU: "r" extends each side 4%, "i" keeps
     // the exact limits. The style reads through the par cascade.
     let style = |name: &str| -> String {
+        if let Some(value) = dots_value(&dots, name)
+            && let Some(RObject::String(values)) = heap.object(value)
+            && let Some(&text) = values.first()
+        {
+            return interner.string_text(text).to_owned();
+        }
         match heap.graphics.query(name) {
             Some(r_core::graphics::layout::ParValue::String(text)) => text,
             _ => "r".to_string(),

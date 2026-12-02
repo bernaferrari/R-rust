@@ -2116,7 +2116,11 @@ pub fn plot_primitive(
     // plot.new()
     plot_new_primitive(heap, interner, ValueId::NIL, caller_env)?;
     // plot.window(xlim, ylim)
-    let win_args = graphics_call_args(heap, interner, &[xlim, ylim], &[]);
+    let window_styles: Vec<_> = ["xaxs", "yaxs"]
+        .into_iter()
+        .filter_map(|name| dots_value(&dots, name).map(|value| (name, value)))
+        .collect();
+    let win_args = graphics_call_args(heap, interner, &[xlim, ylim], &window_styles);
     plot_window_primitive(heap, interner, win_args, caller_env)?;
     // The glyph layer exactly as type selects. pch/col/cex ride into
     // points and lty/lwd/col into lines exactly as plot.xy consumes

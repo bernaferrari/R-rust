@@ -516,10 +516,19 @@ impl GraphicsParState {
                     ParValue::Integer(vec![if name == "font.main" { 2 } else { 1 }])
                 }))
             }
-            "lty" => match self.overrides.get("lty") {
-                Some(value) => Some(value.clone()),
-                None => Some(ParValue::String("solid".into())),
-            },
+            "lty" | "xaxs" | "yaxs" | "xaxt" | "yaxt" => {
+                let default = match name {
+                    "lty" => "solid",
+                    "xaxs" | "yaxs" => "r",
+                    _ => "s",
+                };
+                Some(
+                    self.overrides
+                        .get(name)
+                        .cloned()
+                        .unwrap_or_else(|| ParValue::String(default.into())),
+                )
+            }
             _ => {
                 if let Some(value) = self.layout.query(name) {
                     return Some(value);

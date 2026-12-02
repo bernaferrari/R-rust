@@ -40,7 +40,7 @@ pushViewport <- function(..., recording = TRUE) {
 popViewport <- function(n = 1, recording = TRUE) .popViewport(n, TRUE)
 
 .recordingOrigin <- new.env(parent = emptyenv())
-.recordingOrigin$id <- paste(Sys.getpid(), format(Sys.time(), "%OS6"))
+.recordingOrigin$id <- basename(tempfile("grid-recording-"))
 
 .replayGrid <- function(commands, origin) {
     commands <- as.list(commands)

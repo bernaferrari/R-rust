@@ -21,10 +21,7 @@ enum Codec {
 /// folding to "UTF-8", the latin1 spellings sharing one codec, the empty
 /// string answering the native UTF-8 representation rport always uses.
 fn normalize_codec(name: &str) -> Option<Codec> {
-    let lower: String = name
-        .chars()
-        .map(|c| c.to_ascii_lowercase())
-        .collect();
+    let lower: String = name.chars().map(|c| c.to_ascii_lowercase()).collect();
     match lower.as_str() {
         "" | "utf-8" | "utf8" => Some(Codec::Utf8),
         "latin1" | "latin-1" | "iso_8859-1" | "iso8859-1" | "iso-8859-1" | "cp1252" => {
@@ -274,9 +271,7 @@ fn convert_element(
                 if let Some((scalar, clen)) = decode_utf8_unit(input, pos) {
                     if sub == SubMode::Unicode {
                         if scalar < 65536 {
-                            out.extend_from_slice(
-                                format!("<U+{:04X}>", scalar as u16).as_bytes(),
-                            );
+                            out.extend_from_slice(format!("<U+{:04X}>", scalar as u16).as_bytes());
                         } else {
                             out.extend_from_slice(format!("<U+{:04X}>", scalar).as_bytes());
                         }
@@ -393,18 +388,19 @@ pub(super) fn iconv_builtin(
         return Ok(heap.alloc(RObject::List(Vec::new())));
     }
 
-    let scalar_string = |heap: &Heap, interner: &SymbolInterner, v: ValueId, name: &str| -> Result<r_core::intern::InternedStr, RSignal> {
-        match heap.object(v) {
-            Some(RObject::String(vals)) if vals.len() == 1 => Ok(vals[0]),
-            _ => Err(EvalError::Condition(format!("invalid '{}' argument", name)).into()),
-        }
-    };
+    let scalar_string =
+        |heap: &Heap, v: ValueId, name: &str| -> Result<r_core::intern::InternedStr, RSignal> {
+            match heap.object(v) {
+                Some(RObject::String(vals)) if vals.len() == 1 => Ok(vals[0]),
+                _ => Err(EvalError::Condition(format!("invalid '{}' argument", name)).into()),
+            }
+        };
     if operands.len() < 6 {
         return Err(EvalError::TypeError("iconv requires six arguments").into());
     }
-    let from_id = scalar_string(heap, interner, operands[1], "from")?;
-    let to_id = scalar_string(heap, interner, operands[2], "to")?;
-    let sub_id = scalar_string(heap, interner, operands[3], "sub")?;
+    let from_id = scalar_string(heap, operands[1], "from")?;
+    let to_id = scalar_string(heap, operands[2], "to")?;
+    let sub_id = scalar_string(heap, operands[3], "sub")?;
     let mark = logicals_of_value(heap, operands[4])
         .map(|v| v.first().copied().unwrap_or(r_core::object::NA_INTEGER))
         .unwrap_or(r_core::object::NA_INTEGER);
@@ -440,18 +436,10 @@ pub(super) fn iconv_builtin(
     let x_len = match heap.object(x) {
         Some(RObject::String(vals)) => vals.len(),
         Some(RObject::List(items)) => items.len(),
-        _ => {
-            return Err(EvalError::Condition(
-                "'x' must be a character vector".to_string(),
-            )
-            .into())
-        }
+        _ => return Err(EvalError::Condition("'x' must be a character vector".to_string()).into()),
     };
     if !is_raw_list && !matches!(heap.object(x), Some(RObject::String(_))) {
-        return Err(EvalError::Condition(
-            "'x' must be a character vector".to_string(),
-        )
-        .into());
+        return Err(EvalError::Condition("'x' must be a character vector".to_string()).into());
     }
 
     // The output shape exactly as GNU allocates it — character output
@@ -490,7 +478,7 @@ pub(super) fn iconv_builtin(
                         "'x' must be a character vector or a list of NULL or raw vectors"
                             .to_string(),
                     )
-                    .into())
+                    .into());
                 }
             }
         } else {
@@ -542,7 +530,7 @@ pub(super) fn iconv_builtin(
                         },
                         to_text
                     ))
-                    .into())
+                    .into());
                 }
             }
         };
@@ -565,8 +553,7 @@ pub(super) fn iconv_builtin(
                     // can never carry NUL bytes, the diagnostic escaping
                     // the content as EncodeString arranges.
                     if bytes.contains(&0) {
-                        let latin1_marked = mark
-                            && matches!(codecs.1, Codec::Latin1);
+                        let latin1_marked = mark && matches!(codecs.1, Codec::Latin1);
                         let escaped = encode_string_for_nul_diagnostic(&bytes, latin1_marked);
                         // GNU's error-message truncation exactly — the
                         // composed diagnostic never exceeds 999 bytes,

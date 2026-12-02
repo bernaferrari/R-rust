@@ -149,7 +149,7 @@ fn allows_completion(pending: &[u8], line: &[u8]) -> bool {
     let mut quote = None;
     let mut escaped = false;
     let mut comment = false;
-    for &byte in pending.iter().chain([b'\n'].iter()).chain(line) {
+    for &byte in pending.iter().chain(b"\n").chain(line) {
         if comment {
             comment = byte != b'\n';
         } else if let Some(delimiter) = quote {
