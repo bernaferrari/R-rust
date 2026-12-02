@@ -235,6 +235,25 @@ pub fn return_form(
     Err(RSignal::Return(value))
 }
 
+/// break/next at their own evaluation site exactly as GNU's findcontext:
+/// when a loop of the innermost function encloses the jump the raw signal
+/// unwinds to it; otherwise GNU raises 'no loop for break/next, jumping
+/// to top level' right here — an ordinary catchable condition — rather
+/// than letting the jump cross the closure boundary into a caller's loop.
+pub fn loop_jump_or_site_error(heap: &Heap, is_break: bool) -> EvalResult {
+    let boundary = heap.eval.closure_loop_depths.last().copied().unwrap_or(0);
+    if heap.eval.loop_depth > boundary {
+        return Err(if is_break {
+            RSignal::Break
+        } else {
+            RSignal::Next
+        });
+    }
+    Err(RSignal::from(EvalError::Condition(
+        "no loop for break/next, jumping to top level".to_string(),
+    )))
+}
+
 /// `while (test) body` — loops until the test forces false. `break`
 /// unwinds out of the loop entirely; `next` skips to the next iteration.
 /// The loop value is always NIL in GNU.
@@ -254,7 +273,10 @@ pub fn while_form(
         if !truthy(heap, test)? {
             return Ok(ValueId::NIL);
         }
-        match eval(heap, interner, parts[1], caller_env) {
+        heap.eval.loop_depth += 1;
+        let outcome = eval(heap, interner, parts[1], caller_env);
+        heap.eval.loop_depth -= 1;
+        match outcome {
             Err(RSignal::Break) => return Ok(ValueId::NIL),
             Err(RSignal::Next) => continue,
             other => {
@@ -276,7 +298,10 @@ pub fn repeat_form(
         return Err(EvalError::UnsupportedForm("repeat arity").into());
     }
     loop {
-        match eval(heap, interner, parts[0], caller_env) {
+        heap.eval.loop_depth += 1;
+        let outcome = eval(heap, interner, parts[0], caller_env);
+        heap.eval.loop_depth -= 1;
+        match outcome {
             Err(RSignal::Break) => return Ok(ValueId::NIL),
             Err(RSignal::Next) => continue,
             other => {
@@ -313,7 +338,10 @@ pub fn for_form(
     for element in elements {
         r_core::env::define(heap, caller_env, sym, element)
             .map_err(|_| RSignal::Error(EvalError::UnsupportedForm("for define")))?;
-        match eval(heap, interner, parts[2], caller_env) {
+        heap.eval.loop_depth += 1;
+        let outcome = eval(heap, interner, parts[2], caller_env);
+        heap.eval.loop_depth -= 1;
+        match outcome {
             Err(RSignal::Break) => break,
             Err(RSignal::Next) => continue,
             other => {

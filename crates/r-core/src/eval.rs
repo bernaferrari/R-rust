@@ -789,7 +789,9 @@ fn while_form(
         if !truth {
             return Ok(invisible_nil(heap));
         }
+        heap.eval.loop_depth += 1;
         let outcome = eval_checked(heap, interner, parts[1], caller_env, code.as_deref());
+        heap.eval.loop_depth -= 1;
         maybe_collect_at_iteration_boundary(heap, &outcome);
         match outcome {
             Err(RSignal::Break) => return Ok(invisible_nil(heap)),
@@ -814,7 +816,9 @@ fn repeat_form(
     }
     let code = jit::program(heap, interner, parts[0], parts[0], jit::Trigger::Loop);
     loop {
+        heap.eval.loop_depth += 1;
         let outcome = eval_checked(heap, interner, parts[0], caller_env, code.as_deref());
+        heap.eval.loop_depth -= 1;
         maybe_collect_at_iteration_boundary(heap, &outcome);
         match outcome {
             Err(RSignal::Break) => return Ok(invisible_nil(heap)),
@@ -858,7 +862,9 @@ fn for_form(
     for element in elements {
         env::define(heap, caller_env, sym, element)
             .map_err(|_| RSignal::Error(EvalError::UnsupportedForm("for define")))?;
+        heap.eval.loop_depth += 1;
         let outcome = eval_checked(heap, interner, parts[2], caller_env, code.as_deref());
+        heap.eval.loop_depth -= 1;
         maybe_collect_at_iteration_boundary(heap, &outcome);
         match outcome {
             Err(RSignal::Break) => break,
@@ -1430,7 +1436,9 @@ pub fn apply_closure_with_bindings(
     // The closure boundary absorbs a `return` signal — exactly one frame
     // of unwinding — while break/next/errors propagate outward.
     let code = jit::program(heap, interner, closure_id, body, jit::Trigger::Closure);
+    heap.eval.closure_loop_depths.push(heap.eval.loop_depth);
     let result = eval_checked(heap, interner, body, frame, code.as_deref());
+    heap.eval.closure_loop_depths.pop();
     heap.eval.contexts.pop();
     finish_closure_activation(heap, interner, frame, result)
 }
@@ -1498,11 +1506,26 @@ fn finish_closure_activation(
         heap.eval.visible = handler_return_visible.unwrap_or(body_visible);
         return match outcome {
             Err(RSignal::Return(value)) => Ok(value),
-            other => other,
+            other => absorb_loop_jump_at_closure_boundary(other),
         };
     }
     match result {
         Err(RSignal::Return(value)) => Ok(value),
+        other => absorb_loop_jump_at_closure_boundary(other),
+    }
+}
+
+/// GNU's findcontext discipline exactly — a loop jump must match a loop
+/// context within its own function, so break/next can never cross the
+/// closure boundary: any Break/Next signal still in flight when the
+/// activation finishes had no loop of its own, and GNU errors
+/// 'no loop for break/next, jumping to top level' instead of letting the
+/// jump unwind a caller's loop.
+fn absorb_loop_jump_at_closure_boundary(result: EvalResult) -> EvalResult {
+    match result {
+        Err(RSignal::Break | RSignal::Next) => Err(RSignal::from(EvalError::Condition(
+            "no loop for break/next, jumping to top level".to_string(),
+        ))),
         other => other,
     }
 }

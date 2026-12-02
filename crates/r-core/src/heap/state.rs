@@ -137,6 +137,16 @@ pub struct EvalState {
     /// visibility. Closure application inherits the body's final visibility
     /// with no machinery — exactly as GNU.
     pub visible: bool,
+    /// Loop bodies enclosing the current expression — incremented around
+    /// each while/repeat/for body evaluation exactly as GNU's context
+    /// stack grows a loop context per iteration frame.
+    pub loop_depth: usize,
+    /// The loop_depth each active closure activation entered at, innermost
+    /// last — GNU's findcontext boundary exactly: break/next answer from
+    /// this lattice whether a loop of their own function encloses them,
+    /// erroring at their own site when none does rather than unwinding a
+    /// caller's loop.
+    pub closure_loop_depths: Vec<usize>,
     /// The actual call expression of the primitive currently dispatching
     /// — replace/restore across the dispatch exactly as GNU's Rf_printcall
     /// discipline arranges: mathlib warning attribution deparses the
