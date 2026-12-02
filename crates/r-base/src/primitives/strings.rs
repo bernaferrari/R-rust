@@ -1223,7 +1223,13 @@ pub fn strsplit_primitive(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    let slots = eval_matched_args(heap, interner, args, caller_env, &["x", "split", "fixed"])?;
+    let slots = eval_matched_args(
+        heap,
+        interner,
+        args,
+        caller_env,
+        &["x", "split", "fixed", "perl", "useBytes"],
+    )?;
     let texts: Vec<String> = match slots[0].map(|v| heap.object(v)) {
         Some(Some(RObject::String(values))) => values
             .iter()
@@ -1254,6 +1260,18 @@ pub fn strsplit_primitive(
     if texts.is_empty() || splits.is_empty() {
         return Ok(heap.alloc(RObject::List(Vec::new())));
     }
+    let perl = slots[3]
+        .map(|v| gnu_boolean_scalar(heap, interner, v))
+        .transpose()?
+        .unwrap_or(false);
+    let regexes = if perl && !fixed {
+        splits
+            .iter()
+            .map(|s| regex::compile_perl(s, false))
+            .collect::<Result<Vec<_>, _>>()?
+    } else {
+        Vec::new()
+    };
     let n = texts.len().max(splits.len());
     let mut elements: Vec<ValueId> = Vec::new();
     for i in 0..n {
@@ -1261,6 +1279,31 @@ pub fn strsplit_primitive(
         let split = &splits[i % splits.len()];
         let pieces: Vec<String> = if split.is_empty() {
             text.chars().map(|c| c.to_string()).collect()
+        } else if let Some(re) = regexes.get(i % splits.len()) {
+            let mut out = Vec::new();
+            let mut copied = 0;
+            let mut cursor = 0;
+            while cursor < text.len() {
+                let Some(m) = re
+                    .find_from_pos(text.as_str(), cursor)
+                    .map_err(|e| EvalError::Condition(e.to_string()))?
+                else {
+                    break;
+                };
+                if m.start() == m.end() && m.start() == cursor {
+                    let size = text[cursor..].chars().next().unwrap().len_utf8();
+                    out.push(text[copied..cursor + size].to_string());
+                    copied = cursor + size;
+                } else {
+                    out.push(text[copied..m.start()].to_string());
+                    copied = m.end();
+                }
+                cursor = copied;
+            }
+            if copied < text.len() {
+                out.push(text[copied..].to_string())
+            }
+            out
         } else if fixed {
             text.split(split.as_str()).map(|s| s.to_string()).collect()
         } else {

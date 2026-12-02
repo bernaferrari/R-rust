@@ -1,0 +1,20 @@
+use r_runtime::embed::PureSession;
+
+macro_rules! contract {
+    ($test:ident,$fixture:literal) => {
+        #[test]
+        fn $test() {
+            let mut session = PureSession::new();
+            let result = session
+                .eval_output(include_str!(concat!("fixtures/", $fixture, ".R")))
+                .unwrap();
+            assert_eq!(result, include_str!(concat!("fixtures/", $fixture, ".out")));
+        }
+    };
+}
+
+contract!(perl_character_classes, "perl-class-family-contract");
+contract!(grep_selection, "grep-owned-index-contract");
+contract!(empty_matches, "perl-empty-pattern-contract");
+contract!(capture_matrices, "gregexpr-capture-attribution-contract");
+contract!(unicode_and_byte_offsets, "regex-unicode-public-contract");

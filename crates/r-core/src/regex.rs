@@ -22,6 +22,7 @@ enum Node {
     #[allow(dead_code)] // greediness flag — same POSIX-uniform semantics as Star
     Plus(Box<Node>, bool),
     Opt(Box<Node>),
+    Repeat(Box<Node>, usize, usize),
     Concat(Vec<Node>),
     Alt(Vec<Node>),
     Group(Box<Node>),
@@ -80,6 +81,39 @@ fn parse_quantified(chars: &[char], pos: &mut usize) -> Node {
         '?' => {
             *pos += 1;
             Node::Opt(Box::new(atom))
+        }
+        '{' => {
+            let start = *pos;
+            let mut end = start + 1;
+            while chars.get(end).is_some_and(char::is_ascii_digit) {
+                end += 1
+            }
+            let min = chars[start + 1..end]
+                .iter()
+                .collect::<String>()
+                .parse::<usize>();
+            let Ok(min) = min else { return atom };
+            let max = if chars.get(end) == Some(&',') {
+                end += 1;
+                let n = end;
+                while chars.get(end).is_some_and(char::is_ascii_digit) {
+                    end += 1
+                }
+                if n == end {
+                    usize::MAX
+                } else if let Ok(max) = chars[n..end].iter().collect::<String>().parse() {
+                    max
+                } else {
+                    return atom;
+                }
+            } else {
+                min
+            };
+            if chars.get(end) != Some(&'}') || max < min {
+                return atom;
+            }
+            *pos = end + 1;
+            Node::Repeat(Box::new(atom), min, max)
         }
         _ => atom,
     }
@@ -225,20 +259,21 @@ pub fn expand_posix_classes(pattern: &str) -> String {
 }
 
 pub fn regex_search(pattern: &str, text: &str) -> Option<(usize, usize)> {
-    let expanded = expand_posix_classes(pattern);
-    let node = parse_pattern(&expanded);
-    let chars: Vec<char> = text.chars().collect();
-    // Unanchored search tries every start position; anchored patterns pin
-    // at zero through the AnchorStart node itself.
-    for start in 0..=chars.len() {
-        if let Some(end) = match_at(&node, &chars, start) {
-            return Some((start, end));
-        }
-        if start == chars.len() {
-            break;
-        }
+    PosixPattern::new(pattern).find(&text.chars().collect::<Vec<_>>(), 0)
+}
+
+/// A compiled extended regular expression reused for successive matches.
+pub struct PosixPattern(Node);
+
+impl PosixPattern {
+    pub fn new(pattern: &str) -> Self {
+        Self(parse_pattern(&expand_posix_classes(pattern)))
     }
-    None
+
+    pub fn find(&self, chars: &[char], offset: usize) -> Option<(usize, usize)> {
+        (offset..=chars.len())
+            .find_map(|start| match_at(&self.0, chars, start).map(|end| (start, end)))
+    }
 }
 
 /// Greedy recursive matcher with backtracking — returns the end position
@@ -255,46 +290,35 @@ fn match_concat(nodes: &[Node], chars: &[char], pos: usize) -> Option<usize> {
         return Some(pos);
     }
     match &nodes[0] {
-        Node::Star(inner, _) => {
-            // Greedy: consume as many repetitions as possible, backtrack
-            // one at a time until the rest matches.
+        Node::Star(inner, _) | Node::Plus(inner, _) | Node::Repeat(inner, _, _) => {
+            let (min, max) = match &nodes[0] {
+                Node::Plus(_, _) => (1, usize::MAX),
+                Node::Repeat(_, min, max) => (*min, *max),
+                _ => (0, usize::MAX),
+            };
             let mut positions = vec![pos];
             let mut current = pos;
-            loop {
-                match match_single(inner, chars, current) {
-                    Some(next) if next > current => {
-                        positions.push(next);
-                        current = next;
+            let mut count = 0;
+            while count < max {
+                let Some(next) = match_single(inner, chars, current) else {
+                    break;
+                };
+                count += 1;
+                if next == current {
+                    // Further empty repetitions have the same end offset.
+                    if count <= min {
+                        return match_concat(&nodes[1..], chars, current);
                     }
-                    _ => break,
+                    break;
                 }
+                positions.push(next);
+                current = next;
             }
-            for &candidate in positions.iter().rev() {
-                if let Some(end) = match_concat(&nodes[1..], chars, candidate) {
-                    return Some(end);
-                }
-            }
-            None
-        }
-        Node::Plus(inner, _) => {
-            let first = match_single(inner, chars, pos)?;
-            let mut positions = vec![first];
-            let mut current = first;
-            loop {
-                match match_single(inner, chars, current) {
-                    Some(next) if next > current => {
-                        positions.push(next);
-                        current = next;
-                    }
-                    _ => break,
-                }
-            }
-            for &candidate in positions.iter().rev() {
-                if let Some(end) = match_concat(&nodes[1..], chars, candidate) {
-                    return Some(end);
-                }
-            }
-            None
+            positions
+                .get(min..)?
+                .iter()
+                .rev()
+                .find_map(|&end| match_concat(&nodes[1..], chars, end))
         }
         Node::Opt(inner) => {
             if let Some(next) = match_single(inner, chars, pos)
@@ -386,6 +410,7 @@ fn match_single_node(node: &Node, chars: &[char], pos: usize) -> Option<usize> {
             best
         }
         Node::Concat(nodes) => match_concat(nodes, chars, pos),
+        Node::Repeat(..) => match_concat(std::slice::from_ref(node), chars, pos),
         Node::Star(inner, _) => {
             let mut current = pos;
             loop {
