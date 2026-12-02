@@ -58,6 +58,8 @@ pub struct RestartEntry {
 /// One withCallingHandlers entry — a condition-class name and its closure.
 #[derive(Debug, Clone, Copy)]
 pub struct CallingHandlerEntry {
+    pub exit: Option<u64>,
+    pub context_depth: usize,
     pub class_name: crate::intern::InternedStr,
     pub handler: crate::id::ValueId,
 }

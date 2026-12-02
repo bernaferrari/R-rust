@@ -183,9 +183,8 @@ pub struct ConditionState {
     /// The calling-handler chain — withCallingHandlers frames consult at
     /// signal time without unwinding exactly as GNU.
     pub calling_handlers: Vec<CallingHandlerEntry>,
-    /// tryCatch exiting warning handlers — (restart-id, handler closure,
-    /// context depth at registration) exactly as GNU's exiting entries arrange.
-    pub exiting_warning_handlers: Vec<(u64, crate::id::ValueId, usize)>,
+    pub global_handlers: Vec<CallingHandlerEntry>,
+    pub error_signaled: bool,
     /// Fresh restart identity source.
     pub next_restart_id: u64,
     /// Message suppression depth — suppressMessages increments while its
@@ -220,6 +219,8 @@ pub struct IoState {
     /// GNU's integer-indexed user-connection table. Entries hold the
     /// connection-identity external object; indexes 0 through 2 are the
     /// standard terminal connections and never appear here.
+    pub text_connection_targets:
+        std::collections::HashMap<usize, (crate::id::ValueId, crate::intern::SymId)>,
     pub connection_table: Vec<Option<crate::id::ValueId>>,
     /// The embedder's virtual file store — browser files persist
     /// bytes by path exactly as the wasm/android hosts consume them.

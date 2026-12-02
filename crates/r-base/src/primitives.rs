@@ -225,8 +225,8 @@ pub use strings::{
 
 mod subassign;
 pub use subassign::{
-    assign_replacement, replace_s3_dispatch, replacement_writeback, subset_assign_primitive,
-    subset_replace, subset2_assign_primitive,
+    assign_replacement, replace_s3_dispatch, subset_assign_primitive, subset_replace,
+    subset2_assign_primitive,
 };
 
 mod subset;
@@ -1179,19 +1179,7 @@ fn call_primitive_cold(
         }
         ANY | ALL => arithmetic::any_builtin(heap, interner, id, args, caller_env),
         IFELSE => ifelse_primitive(heap, interner, args, caller_env),
-        STOP => {
-            // GNU's stop raises the error condition with the message —
-            // evaluation aborts through the signal channel exactly as a
-            // type error would.
-            let operands = eval_args(heap, interner, args, caller_env, 1).unwrap_or_default();
-            let message = match operands.first().and_then(|v| heap.object(*v)) {
-                Some(RObject::String(values)) if !values.is_empty() => {
-                    interner.string_text(values[0]).to_string()
-                }
-                _ => "stop called".to_string(),
-            };
-            Err(EvalError::Condition(message).into())
-        }
+        STOP => conditions::stop_builtin(heap, interner, args, caller_env, false),
         IN => {
             let operands = eval_args(heap, interner, args, caller_env, 2)?;
             membership_primitive(heap, interner, operands[0], operands[1])
@@ -1375,6 +1363,57 @@ fn call_primitive_cold(
                                     }
                                     heap.get_mut(result).unwrap().flags.s4 = flag;
                                     return Ok(result);
+                                }
+                                "stop" => {
+                                    return conditions::stop_builtin(
+                                        heap, interner, inner_args, caller_env, true,
+                                    );
+                                }
+                                ".signalCondition" => {
+                                    let values =
+                                        eval_args(heap, interner, inner_args, caller_env, 3)?;
+                                    r_core::apply::signal_condition(
+                                        heap, interner, values[0], caller_env,
+                                    )?;
+                                    heap.eval.visible = true;
+                                    return Ok(ValueId::NIL);
+                                }
+                                "rportGlobalHandlers" => {
+                                    let list =
+                                        eval_args(heap, interner, inner_args, caller_env, 1)?[0];
+                                    return conditions::global_handlers(heap, interner, list);
+                                }
+                                "sys.calls" => {
+                                    let mut calls = ValueId::NIL;
+                                    let stack: Vec<_> = heap
+                                        .eval
+                                        .contexts
+                                        .iter()
+                                        .rev()
+                                        .skip(1)
+                                        .map(|ctx| ctx.call)
+                                        .filter(|call| *call != ValueId::NIL)
+                                        .collect();
+                                    for call in stack {
+                                        calls = heap.alloc(RObject::Pairlist {
+                                            car: call,
+                                            cdr: calls,
+                                            tag: ValueId::NIL,
+                                        });
+                                    }
+                                    return Ok(calls);
+                                }
+                                "textConnection" => {
+                                    return connections::text_connection(
+                                        heap, interner, inner_args, caller_env,
+                                    );
+                                }
+                                "textConnectionValue" => {
+                                    let con =
+                                        eval_args(heap, interner, inner_args, caller_env, 1)?[0];
+                                    return Ok(connections::text_connection_value(
+                                        heap, interner, con, false,
+                                    )?);
                                 }
                                 "rportMethodsDispatch" => {
                                     let value =
@@ -1779,7 +1818,7 @@ fn call_primitive_cold(
         NROW_FN | NCOL_FN => matrix::nrow_or_length_builtin(heap, interner, id, args, caller_env),
         SYS_GETPID => {
             // The process id as a length-one integer exactly as GNU.
-            Ok(heap.alloc(RObject::Integer(vec![std::process::id() as i32])))
+            Ok(heap.alloc(RObject::Integer(vec![system::process_id() as i32])))
         }
         OLSONNAMES => datetime::olsonnames_builtin(heap, interner),
         IQR_FN => arithmetic::iqr_builtin(heap, interner, args, caller_env),
@@ -2979,12 +3018,11 @@ fn call_primitive_cold(
         GREP => grep_primitive(heap, interner, args, caller_env, false),
         REGEXPR => regexpr_primitive(heap, interner, args, caller_env),
         TEMPDIR => {
-            // std::env::temp_dir panics on wasm32-unknown-unknown; the
-            // browser store resolves the virtual root instead.
-            #[cfg(target_arch = "wasm32")]
-            let temp = "/tmp".to_owned();
-            #[cfg(not(target_arch = "wasm32"))]
-            let temp = std::env::temp_dir().to_string_lossy().into_owned();
+            let temp = if heap.io.browser_files_enabled {
+                "/tmp".to_owned()
+            } else {
+                system::temporary_directory()
+            };
             let text = interner.intern_string(&temp);
             Ok(heap.alloc(RObject::String(vec![text])))
         }

@@ -316,10 +316,24 @@ fn eval_checked(
     let eval_frame = heap.eval.eval_roots.frame();
     eval_frame.protect(expr);
     eval_frame.protect(env_id);
+    let previous_signal = std::mem::take(&mut heap.conditions.error_signaled);
     let result = match instruction {
         Some(code) => jit::execute(code, heap, interner, env_id),
         None => eval_node(heap, interner, expr, env_id),
     };
+    let result = match result {
+        Err(RSignal::Error(error))
+            if !heap.conditions.error_signaled && crate::apply::has_condition_handlers(heap) =>
+        {
+            crate::apply::signal_eval_error(heap, interner, error, expr, env_id)
+        }
+        other => other,
+    };
+    heap.conditions.error_signaled = previous_signal
+        || (heap.conditions.error_signaled && matches!(result, Err(RSignal::Error(_))));
+    if heap.limits.eval_depth == 1 {
+        heap.conditions.error_signaled = false;
+    }
     heap.limits.eval_depth -= 1;
     result
 }
@@ -545,7 +559,7 @@ fn control_args(heap: &Heap, args: ValueId) -> Vec<ValueId> {
 /// where collection can run — a loop safepoint or an on.exit handler
 /// chain — roots through this one helper, so the coverage question has
 /// exactly one answer.
-fn protect_eval_result_payload(frame: &crate::roots::RootFrame, outcome: &EvalResult) {
+pub(crate) fn protect_eval_result_payload(frame: &crate::roots::RootFrame, outcome: &EvalResult) {
     match outcome {
         Ok(value) | Err(RSignal::Return(value)) => {
             frame.protect(*value);

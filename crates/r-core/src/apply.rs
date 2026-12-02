@@ -35,10 +35,14 @@
 //! the form returns).
 
 use crate::eval::{EvalError, EvalResult, RSignal, apply_closure_public, eval, force_if_promise};
+mod conditions;
 use crate::heap::Heap;
 use crate::id::ValueId;
 use crate::intern::SymbolInterner;
 use crate::object::RObject;
+pub(crate) use conditions::signal_eval_error;
+pub use conditions::{condition_call, has_condition_handlers, make_condition, signal_condition};
+use conditions::{invoke_handler, register_handlers};
 
 /// Defensive ceiling for chain walking — the same bound the evaluator's
 /// own pairlist walks use.
@@ -783,151 +787,42 @@ fn trycatch_extent(
     caller_env: ValueId,
     frame: &crate::roots::RootFrame,
 ) -> EvalResult {
-    // Collect UNEVALUATED operands with tags: the expression is positional
-    // first, handlers arrive tagged by condition class. The entries are
-    // Rust strings plus handles reachable through the rooted args chain.
-    let mut positional: Vec<ValueId> = Vec::new();
-    let mut named: Vec<(String, ValueId)> = Vec::new();
-    let mut cursor = args;
-    while let Some((car, cdr, tag)) = crate::prim::pairlist_parts(heap, cursor) {
-        match heap.object(tag) {
-            Some(RObject::Symbol { name, .. }) => {
-                named.push((interner.symbol_name(*name).to_string(), car));
-            }
-            _ => positional.push(car),
-        }
-        if cdr == ValueId::NIL {
-            break;
-        }
-        cursor = cdr;
-    }
-    let expr = match positional.first() {
-        Some(e) => *e,
-        None => return Err(EvalError::TypeError("tryCatch requires an expression").into()),
-    };
-    // Exiting warning registration exactly as the registry arranges. Once
-    // pushed, the handler rides the heap's intrinsic condition roots across
-    // every collection the guarded expression can reach.
-    let warning_entry = match named.iter().find(|(n, _)| n == "warning").map(|(_, e)| *e) {
-        Some(handler_expr) => {
-            let handler_value = eval(heap, interner, handler_expr, caller_env)?;
-            frame.protect(handler_value);
-            let id = heap.conditions.next_restart_id.max(1);
-            heap.conditions.next_restart_id = id + 1;
-            heap.conditions.exiting_warning_handlers.push((
-                id,
-                handler_value,
-                heap.eval.contexts.len(),
-            ));
-            Some(id)
-        }
-        None => None,
-    };
-    let expr_result = eval(heap, interner, expr, caller_env);
-    if let Some(id) = warning_entry
-        && let Some(pos) = heap
-            .conditions
-            .exiting_warning_handlers
-            .iter()
-            .position(|(eid, _, _)| *eid == id)
-    {
-        heap.conditions.exiting_warning_handlers.remove(pos);
-    }
-    match expr_result {
-        Err(RSignal::RestartInvoke { id, mut args }) if warning_entry == Some(id) => {
-            // The exiting warning handler's outcome answers as the
-            // tryCatch value exactly as GNU's jump into the handler
-            // continuation arranges.
-            Ok(args.pop().unwrap_or(ValueId::NIL))
-        }
-        Ok(value) => Ok(value),
-        Err(RSignal::Error(error)) => {
-            let handler_expr = match named.iter().find(|(n, _)| n == "error").map(|(_, e)| *e) {
-                Some(e) => e,
-                // No matching handler: the condition propagates exactly as
-                // GNU's unwinding continues outward.
-                None => return Err(RSignal::Error(error)),
-            };
-            let message = match &error {
-                EvalError::Condition(text) => text.clone(),
-                EvalError::TypeError(text) => text.to_string(),
-                EvalError::UnboundVariable(name) => format!("object '{name}' not found"),
-                EvalError::MissingArgument(name) => {
-                    format!("argument \"{name}\" is missing, with no default")
-                }
-                other => format!("{other:?}"),
-            };
-            let message_str = heap.alloc(RObject::String(vec![interner.intern_string(&message)]));
-            let raising_call = heap.conditions.error_call;
+    let entries = tagged_entries(heap, interner, args);
+    let (_, expr) = entries
+        .first()
+        .ok_or(EvalError::TypeError("tryCatch requires an expression"))?;
+    let handlers = register_handlers(heap, interner, &entries[1..], caller_env, frame, true)?;
+    let depth = heap.conditions.calling_handlers.len();
+    heap.conditions
+        .calling_handlers
+        .extend_from_slice(&handlers);
+    let result = eval(heap, interner, *expr, caller_env);
+    heap.conditions.calling_handlers.truncate(depth);
+    let outcome = match result {
+        Err(RSignal::RestartInvoke { id, args })
+            if handlers.iter().any(|entry| entry.exit == Some(id)) =>
+        {
             heap.conditions.error_call = ValueId::NIL;
-            let raising_call = if raising_call == ValueId::NIL {
-                synthesize_dotrycatch_call(heap, interner)
-            } else {
-                raising_call
-            };
-            let condition = heap.alloc(RObject::List(vec![message_str, raising_call]));
-            let names_vec = heap.alloc(RObject::String(vec![
-                interner.intern_string("message"),
-                interner.intern_string("call"),
-            ]));
-            let condition =
-                crate::prim::copy_with_attrib(heap, interner, condition, "names", names_vec)
-                    .map_err(RSignal::from)?;
-            let class_vec = heap.alloc(RObject::String(vec![
-                interner.intern_string("simpleError"),
-                interner.intern_string("error"),
-                interner.intern_string("condition"),
-            ]));
-            let condition =
-                crate::prim::copy_with_attrib(heap, interner, condition, "class", class_vec)
-                    .map_err(RSignal::from)?;
-            // The handler expression is user code and can collect long
-            // before the condition is passed to the handler. Until that
-            // application the condition exists only in this Rust local —
-            // root the final object here; its message and call slots are
-            // then reachable through the list's own heap edges.
-            frame.protect(condition);
-            let handler = eval(heap, interner, handler_expr, caller_env)?;
-            frame.protect(handler);
-            let handler = force_if_promise(heap, interner, handler)?;
-            frame.protect(handler);
-            match heap.object(handler) {
-                Some(RObject::Closure { formals, body, env }) => {
-                    let (formals, body, closure_env) = (*formals, *body, *env);
-                    let arg_node = heap.alloc(RObject::Pairlist {
-                        car: condition,
-                        cdr: ValueId::NIL,
-                        tag: ValueId::NIL,
-                    });
-                    apply_closure_public(
-                        heap,
-                        interner,
-                        formals,
-                        body,
-                        closure_env,
-                        arg_node,
-                        caller_env,
-                    )
-                }
-                Some(RObject::Primitive(_)) => {
-                    let arg_node = heap.alloc(RObject::Pairlist {
-                        car: condition,
-                        cdr: ValueId::NIL,
-                        tag: ValueId::NIL,
-                    });
-                    let call = heap.alloc(RObject::Language {
-                        car: handler,
-                        cdr: arg_node,
-                        tag: ValueId::NIL,
-                    });
-                    eval(heap, interner, call, caller_env)
-                }
-                _ => Err(EvalError::TypeError("tryCatch handler must be a function").into()),
-            }
+            let handler = handlers
+                .iter()
+                .find(|entry| entry.exit == Some(id))
+                .unwrap()
+                .handler;
+            invoke_handler(heap, interner, handler, args[0], caller_env)
         }
-        // Control flow is not a condition — break/next/return propagate.
-        Err(signal) => Err(signal),
+        other => other,
+    };
+    if let Some((_, cleanup)) = entries
+        .iter()
+        .skip(1)
+        .find(|(name, _)| name.as_deref() == Some("finally"))
+    {
+        crate::eval::protect_eval_result_payload(frame, &outcome);
+        let visible = heap.eval.visible;
+        eval(heap, interner, *cleanup, caller_env)?;
+        heap.eval.visible = visible;
     }
+    outcome
 }
 
 /// `withCallingHandlers(expr, ...)` — register condition-class handlers
@@ -961,34 +856,15 @@ fn with_calling_handlers_extent(
     frame: &crate::roots::RootFrame,
 ) -> EvalResult {
     let entries = tagged_entries(heap, interner, args);
-    if entries.is_empty() {
-        return Err(EvalError::TypeError("withCallingHandlers requires an expression").into());
-    }
-    let expr = entries[0].1;
-    let depth_before = heap.conditions.calling_handlers.len();
-    // GNU pushes reversed so the innermost-first signal walk fires the
-    // frame's handlers in forward argument order exactly as do_addCondHands.
-    for (tag, car) in entries.iter().skip(1).rev() {
-        let Some(class) = tag else { continue };
-        let handler_evaluated = eval(heap, interner, *car, caller_env)?;
-        let handler = force_if_promise(heap, interner, handler_evaluated)?;
-        frame.protect(handler);
-        heap.conditions
-            .calling_handlers
-            .push(crate::heap::CallingHandlerEntry {
-                class_name: interner.intern_string(class),
-                handler,
-            });
-    }
-    let result = eval(heap, interner, expr, caller_env);
-    heap.conditions.calling_handlers.truncate(depth_before);
-    match result {
-        Ok(value) => {
-            frame.protect(value);
-            force_if_promise(heap, interner, value)
-        }
-        Err(signal) => Err(signal),
-    }
+    let (_, expr) = entries.first().ok_or(EvalError::TypeError(
+        "withCallingHandlers requires an expression",
+    ))?;
+    let handlers = register_handlers(heap, interner, &entries[1..], caller_env, frame, false)?;
+    let depth = heap.conditions.calling_handlers.len();
+    heap.conditions.calling_handlers.extend(handlers);
+    let result = eval(heap, interner, *expr, caller_env);
+    heap.conditions.calling_handlers.truncate(depth);
+    result
 }
 
 /// `withRestarts(expr, ...)` — register tagged restart handlers for the

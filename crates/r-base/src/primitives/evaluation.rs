@@ -120,7 +120,14 @@ pub fn assign_form(
             // Replacement desugar: `x[i] <- v` is the replacement call
             // `x <- `[<-`(x, i, v)` — the evaluator recognizes the target's
             // call shape exactly as GNU's eval does.
-            return assign_replacement(heap, interner, parts[0], parts[1], caller_env);
+            return assign_replacement(
+                heap,
+                interner,
+                parts[0],
+                parts[1],
+                caller_env,
+                super_assign,
+            );
         }
         // GNU's quoted-target form exactly: `">.bar" <- f` assigns the
         // symbol named by the one-element character literal — the idiom
@@ -461,191 +468,7 @@ pub fn trycatch_primitive(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    // Collect UNEVALUATED operands with tags: the expression is positional
-    // first, handlers arrive tagged by condition class.
-    let mut positional: Vec<ValueId> = Vec::new();
-    let mut named: Vec<(String, ValueId)> = Vec::new();
-    let mut cursor = args;
-    while let Some((car, cdr, tag)) = pairlist_parts(heap, cursor) {
-        match heap.object(tag) {
-            Some(RObject::Symbol { name, .. }) => {
-                named.push((interner.symbol_name(*name).to_string(), car));
-            }
-            _ => positional.push(car),
-        }
-        if cdr == ValueId::NIL {
-            break;
-        }
-        cursor = cdr;
-    }
-    let expr = match positional.first() {
-        Some(e) => *e,
-        None => return Err(EvalError::TypeError("tryCatch requires an expression").into()),
-    };
-    // Exiting warning registration exactly as GNU's .addCondHands
-    // arranges: a warning handler entered here catches warnings raised
-    // anywhere inside the expression, the outcome unwinding through the
-    // restart channel. The registration pops on every exit path.
-    let warning_entry = match named.iter().find(|(n, _)| n == "warning").map(|(_, e)| *e) {
-        Some(handler_expr) => {
-            let handler_value = eval(heap, interner, handler_expr, caller_env)?;
-            let id = heap.conditions.next_restart_id.max(1);
-            heap.conditions.next_restart_id = id + 1;
-            heap.conditions.exiting_warning_handlers.push((
-                id,
-                handler_value,
-                heap.eval.contexts.len(),
-            ));
-            Some(id)
-        }
-        None => None,
-    };
-    let expr_result = eval(heap, interner, expr, caller_env);
-    if let Some(id) = warning_entry
-        && let Some(pos) = heap
-            .conditions
-            .exiting_warning_handlers
-            .iter()
-            .position(|(eid, _, _)| *eid == id)
-    {
-        heap.conditions.exiting_warning_handlers.remove(pos);
-    }
-    match expr_result {
-        Err(RSignal::RestartInvoke { id, mut args }) if warning_entry == Some(id) => {
-            // The exiting warning handler's outcome answers as the
-            // tryCatch value exactly as GNU's jump into the handler
-            // continuation arranges.
-            Ok(args.pop().unwrap_or(ValueId::NIL))
-        }
-        Ok(value) => Ok(value),
-        Err(RSignal::Error(error)) => {
-            let handler_expr = match named.iter().find(|(n, _)| n == "error").map(|(_, e)| *e) {
-                Some(e) => e,
-                // No matching handler: the condition propagates exactly as
-                // GNU's unwinding continues outward.
-                None => return Err(RSignal::Error(error)),
-            };
-            let message = match &error {
-                EvalError::Condition(text) => text.clone(),
-                EvalError::TypeError(text) => text.to_string(),
-                EvalError::UnboundVariable(name) => format!("object '{name}' not found"),
-                EvalError::MissingArgument(name) => {
-                    format!("argument \"{name}\" is missing, with no default")
-                }
-                other => format!("{other:?}"),
-            };
-            // The condition object in GNU's shape exactly: message plus
-            // call slots in a named list, classed simpleError/error/
-            // condition so class() and S3 dispatch read it as the
-            // condition it is. The call slot stays NIL until the error
-            // channel carries the raising expression — the documented
-            // condition-call fidelity gap.
-            let message_str = heap.alloc(RObject::String(vec![interner.intern_string(&message)]));
-            let raising_call = heap.conditions.error_call;
-            heap.conditions.error_call = ValueId::NIL;
-            // GNU's doTryCatch attribution exactly: an error raised by
-            // primitive code directly inside the expression — no user
-            // closure claiming it on the unwind — carries the doTryCatch
-            // invocation as its call, exactly as findCall arranges inside
-            // GNU's tryCatchOne machinery where doTryCatch is the
-            // innermost closure frame.
-            let raising_call = if raising_call == ValueId::NIL {
-                let sym = |heap: &mut Heap, interner: &mut SymbolInterner, text: &str| {
-                    let id = interner.intern_symbol(text);
-                    heap.alloc(RObject::Symbol {
-                        name: id,
-                        value: ValueId::NIL,
-                        internal: ValueId::NIL,
-                    })
-                };
-                let node = |heap: &mut Heap, car, cdr| {
-                    heap.alloc(RObject::Pairlist {
-                        car,
-                        cdr,
-                        tag: ValueId::NIL,
-                    })
-                };
-                let do_sym = sym(heap, interner, "doTryCatch");
-                let return_sym = sym(heap, interner, "return");
-                let expr_sym = sym(heap, interner, "expr");
-                let name_sym = sym(heap, interner, "name");
-                let parentenv_sym = sym(heap, interner, "parentenv");
-                let handler_sym = sym(heap, interner, "handler");
-                let return_tail = node(heap, expr_sym, ValueId::NIL);
-                let return_call = heap.alloc(RObject::Language {
-                    car: return_sym,
-                    cdr: return_tail,
-                    tag: ValueId::NIL,
-                });
-                let a4 = node(heap, handler_sym, ValueId::NIL);
-                let a3 = node(heap, parentenv_sym, a4);
-                let a2 = node(heap, name_sym, a3);
-                let a1 = node(heap, return_call, a2);
-                heap.alloc(RObject::Language {
-                    car: do_sym,
-                    cdr: a1,
-                    tag: ValueId::NIL,
-                })
-            } else {
-                raising_call
-            };
-            let condition = heap.alloc(RObject::List(vec![message_str, raising_call]));
-            let names_vec = heap.alloc(RObject::String(vec![
-                interner.intern_string("message"),
-                interner.intern_string("call"),
-            ]));
-            let condition = copy_with_attrib(heap, interner, condition, "names", names_vec)
-                .map_err(RSignal::from)?;
-            let class_vec = heap.alloc(RObject::String(vec![
-                interner.intern_string("simpleError"),
-                interner.intern_string("error"),
-                interner.intern_string("condition"),
-            ]));
-            let condition = copy_with_attrib(heap, interner, condition, "class", class_vec)
-                .map_err(RSignal::from)?;
-            let handler = eval(heap, interner, handler_expr, caller_env)?;
-            let handler = force_if_promise(heap, interner, handler)?;
-            // GNU's handler lattice exactly — any function answers the
-            // condition, primitives dispatching through the eval lattice
-            // exactly as doTryCatch arranges; only non-function values
-            // error.
-            match heap.object(handler) {
-                Some(RObject::Closure { formals, body, env }) => {
-                    let (formals, body, closure_env) = (*formals, *body, *env);
-                    let arg_node = heap.alloc(RObject::Pairlist {
-                        car: condition,
-                        cdr: ValueId::NIL,
-                        tag: ValueId::NIL,
-                    });
-                    r_core::eval::apply_closure_public(
-                        heap,
-                        interner,
-                        formals,
-                        body,
-                        closure_env,
-                        arg_node,
-                        caller_env,
-                    )
-                }
-                Some(RObject::Primitive(_)) => {
-                    let arg_node = heap.alloc(RObject::Pairlist {
-                        car: condition,
-                        cdr: ValueId::NIL,
-                        tag: ValueId::NIL,
-                    });
-                    let call = heap.alloc(RObject::Language {
-                        car: handler,
-                        cdr: arg_node,
-                        tag: ValueId::NIL,
-                    });
-                    eval(heap, interner, call, caller_env)
-                }
-                _ => Err(EvalError::TypeError("tryCatch handler must be a function").into()),
-            }
-        }
-        // Control flow is not a condition — break/next/return propagate.
-        Err(signal) => Err(signal),
-    }
+    r_core::apply::trycatch_form(heap, interner, args, caller_env, heap.eval.primitive_call)
 }
 
 /// pkg::name / pkg:::name — namespace access exactly as GNU: both

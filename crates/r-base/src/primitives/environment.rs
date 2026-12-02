@@ -583,10 +583,24 @@ pub(super) fn lookup_variable(
         Lookup::Exists => Ok(heap.alloc(RObject::Logical(vec![0]))),
         Lookup::Get0 => Ok(values[4]),
         Lookup::Get if required == "any" => Err(EvalError::UnboundVariable(name.to_owned()).into()),
-        Lookup::Get => Err(EvalError::Condition(format!(
-            "object '{name}' of mode '{mode}' was not found"
-        ))
-        .into()),
+        Lookup::Get => {
+            let message = format!("object '{name}' of mode '{mode}' was not found");
+            if r_core::apply::has_condition_handlers(heap) {
+                let name = name.to_owned();
+                let call = r_core::apply::condition_call(heap, interner);
+                let condition = r_core::apply::make_condition(
+                    heap,
+                    interner,
+                    &message,
+                    call,
+                    &["objectNotFoundError", "error", "condition"],
+                    Some((&name, &mode)),
+                )?;
+                r_core::apply::signal_condition(heap, interner, condition, caller_env)?;
+                heap.conditions.error_signaled = true;
+            }
+            Err(EvalError::Condition(message).into())
+        }
     }
 }
 

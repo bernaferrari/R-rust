@@ -9,88 +9,95 @@ pub fn tempfile_primitive(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    // GNU's vectorized arrangement exactly — one path per pattern element,
-    // the fileext trailing each exactly as tempfile arranges.
-    let mut patterns: Vec<String> = Vec::new();
-    let mut fileext = String::new();
-    {
-        let mut cursor = args;
-        for position in 0..100_000 {
-            if cursor == ValueId::NIL {
+    let values = eval_matched_args(
+        heap,
+        interner,
+        args,
+        caller_env,
+        &["pattern", "tmpdir", "fileext"],
+    )?;
+    let default_dir = if heap.io.browser_files_enabled {
+        "/tmp".to_owned()
+    } else {
+        temporary_directory()
+    };
+    let component = |value, default: String, invalid, empty| -> Result<Vec<String>, EvalError> {
+        let Some(value) = value else {
+            return Ok(vec![default]);
+        };
+        if !matches!(heap.object(value), Some(RObject::String(_))) {
+            return Err(EvalError::TypeError(invalid));
+        }
+        let parts = string_vec(heap, interner, value);
+        if parts.is_empty() {
+            return Err(EvalError::TypeError(empty));
+        }
+        Ok(parts)
+    };
+    let patterns = component(
+        values[0],
+        "file".to_owned(),
+        "invalid filename pattern",
+        "no 'pattern'",
+    )?;
+    let directories = component(
+        values[1],
+        default_dir,
+        "invalid 'tempdir' value",
+        "no 'tempdir'",
+    )?;
+    let extensions = component(
+        values[2],
+        String::new(),
+        "invalid file extension",
+        "no 'fileext'",
+    )?;
+    static COUNTER: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let timestamp = web_time::SystemTime::now()
+        .duration_since(web_time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let pid = process_id();
+    let count = patterns.len().max(directories.len()).max(extensions.len());
+    let mut paths = Vec::with_capacity(count);
+    for i in 0..count {
+        let pattern = &patterns[i % patterns.len()];
+        let dir = &directories[i % directories.len()];
+        let extension = &extensions[i % extensions.len()];
+        loop {
+            let sequence = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let file = format!("{pattern}{pid:x}{timestamp:x}{sequence:x}{extension}");
+            let path = std::path::Path::new(dir).join(file);
+            let path = path.to_string_lossy();
+            if !r_core::vfile::file_exists(heap, &path) {
+                paths.push(interner.intern_string(&path));
                 break;
             }
-            let (car, tag, next) = match heap.object(cursor) {
-                Some(RObject::Pairlist { car, tag, cdr, .. }) => (*car, *tag, *cdr),
-                _ => break,
-            };
-            let tag_name = match heap.object(tag) {
-                Some(RObject::Symbol { name, .. }) => Some(interner.symbol_name(*name).to_string()),
-                _ => None,
-            };
-            let evaluated = eval(heap, interner, car, caller_env)?;
-            let evaluated = force_if_promise(heap, interner, evaluated)?;
-            match tag_name.as_deref() {
-                Some("fileext") => {
-                    fileext = string_operand(heap, interner, evaluated).unwrap_or_default();
-                }
-                Some("tmpdir") => {}
-                _ => {
-                    if position == 0 {
-                        patterns = string_vec(heap, interner, evaluated);
-                    }
-                }
-            }
-            cursor = next;
         }
     }
-    if patterns.is_empty() {
-        patterns.push("file".to_string());
-    }
-    let count = patterns.len();
-    static COUNTER: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-    // Browser-file sessions answer virtual paths exactly as the facade's
-    // browser profile does — the virtual store is the filesystem there,
-    // so a host-tempdir path would be a write target R can never use.
-    // Uniqueness rides the same counter; existence checks consult the
-    // virtual store rather than the host.
-    if heap.io.browser_files_enabled {
-        let mut out: Vec<r_core::intern::InternedStr> = Vec::new();
-        while out.len() < count {
-            let n = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            let nanos = web_time::SystemTime::now()
-                .duration_since(web_time::UNIX_EPOCH)
-                .map(|d| d.subsec_nanos())
-                .unwrap_or(0);
-            let key = format!("Rtmpfile{}x{:x}{}{}", std::process::id(), nanos, n, fileext);
-            if !heap.io.browser_files.contains_key(&key) {
-                out.push(interner.intern_string(&key));
-            }
-        }
-        return Ok(heap.alloc(RObject::String(out)));
-    }
+    Ok(heap.alloc(RObject::String(paths)))
+}
+
+pub(super) fn process_id() -> u32 {
     #[cfg(target_arch = "wasm32")]
-    let dir = std::path::PathBuf::from("/tmp");
+    {
+        1
+    } // A browser worker has one isolated process namespace.
     #[cfg(not(target_arch = "wasm32"))]
-    let dir = std::env::temp_dir();
-    let mut out: Vec<r_core::intern::InternedStr> = Vec::new();
-    while out.len() < count {
-        let n = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let nanos = web_time::SystemTime::now()
-            .duration_since(web_time::UNIX_EPOCH)
-            .map(|d| d.subsec_nanos())
-            .unwrap_or(0);
-        let path = dir.join(format!(
-            "Rtmpfile{}x{:x}{}{}",
-            std::process::id(),
-            nanos,
-            n,
-            fileext
-        ));
-        if !path.exists() {
-            out.push(interner.intern_string(&path.to_string_lossy()));
-        }
+    {
+        std::process::id()
     }
-    Ok(heap.alloc(RObject::String(out)))
+}
+
+pub(super) fn temporary_directory() -> String {
+    #[cfg(target_arch = "wasm32")]
+    {
+        "/tmp".to_owned()
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        std::env::temp_dir().to_string_lossy().into_owned()
+    }
 }
 
 /// system.time(expr) — times the raw expression exactly as GNU,

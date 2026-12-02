@@ -238,43 +238,13 @@ pub fn with_calling_handlers_primitive(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    let mut entries: Vec<(Option<String>, ValueId)> = Vec::new();
-    let mut cursor = args;
-    while let Some((car, cdr, tag)) = pairlist_parts(heap, cursor) {
-        let tag_name = match heap.object(tag) {
-            Some(RObject::Symbol { name, .. }) => Some(interner.symbol_name(*name).to_string()),
-            _ => None,
-        };
-        entries.push((tag_name, car));
-        if cdr == ValueId::NIL {
-            break;
-        }
-        cursor = cdr;
-    }
-    if entries.is_empty() {
-        return Err(EvalError::TypeError("withCallingHandlers requires an expression").into());
-    }
-    let expr = entries[0].1;
-    let depth_before = heap.conditions.calling_handlers.len();
-    // GNU pushes reversed so the innermost-first signal walk fires the
-    // frame's handlers in forward argument order exactly as do_addCondHands.
-    for (tag, car) in entries.iter().skip(1).rev() {
-        let Some(class) = tag else { continue };
-        let handler_evaluated = eval(heap, interner, *car, caller_env)?;
-        let handler = force_if_promise(heap, interner, handler_evaluated)?;
-        heap.conditions
-            .calling_handlers
-            .push(r_core::heap::CallingHandlerEntry {
-                class_name: interner.intern_string(class),
-                handler,
-            });
-    }
-    let result = eval(heap, interner, expr, caller_env);
-    heap.conditions.calling_handlers.truncate(depth_before);
-    match result {
-        Ok(value) => force_if_promise(heap, interner, value),
-        Err(signal) => Err(signal),
-    }
+    r_core::apply::with_calling_handlers_form(
+        heap,
+        interner,
+        args,
+        caller_env,
+        heap.eval.primitive_call,
+    )
 }
 
 /// Fire the calling handlers registered for a condition class — the
@@ -324,9 +294,19 @@ pub fn signal_warning_conditional_newline(
     caller_env: ValueId,
     condition_newline: bool,
 ) -> Result<(), RSignal> {
+    warning_with_condition(heap, interner, text, caller_env, condition_newline, None)
+}
+
+fn signal_with_muffle(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    condition: ValueId,
+    caller_env: ValueId,
+    restart: &str,
+) -> Result<bool, RSignal> {
     let id = heap.conditions.next_restart_id.max(1);
     heap.conditions.next_restart_id = id + 1;
-    let object = build_restart_object(heap, interner, "muffleWarning", ValueId::NIL);
+    let object = build_restart_object(heap, interner, restart, ValueId::NIL);
     let depth = heap.conditions.restart_stack.len();
     heap.conditions
         .restart_stack
@@ -335,19 +315,50 @@ pub fn signal_warning_conditional_newline(
             handler: ValueId::NIL,
             object,
         });
-    let fired = fire_calling_handlers_nl(
-        heap,
-        interner,
-        "warning",
-        text,
-        caller_env,
-        condition_newline,
-    );
+    let fired = r_core::apply::signal_condition(heap, interner, condition, caller_env);
     heap.conditions.restart_stack.truncate(depth);
     match fired {
-        Err(RSignal::RestartInvoke { id: invoked, .. }) if invoked == id => return Ok(()),
-        Err(other) => return Err(other),
-        Ok(()) => {}
+        Err(RSignal::RestartInvoke { id: invoked, .. }) if invoked == id => Ok(true),
+        Err(other) => Err(other),
+        Ok(()) => Ok(false),
+    }
+}
+
+fn warning_with_condition(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    text: &str,
+    caller_env: ValueId,
+    condition_newline: bool,
+    original: Option<ValueId>,
+) -> Result<(), RSignal> {
+    if r_core::apply::has_condition_handlers(heap) {
+        let condition = match original {
+            Some(condition) => condition,
+            None => {
+                let call = if heap.conditions.warning_call_override != ValueId::NIL {
+                    heap.conditions.warning_call_override
+                } else {
+                    r_core::apply::condition_call(heap, interner)
+                };
+                let message = if condition_newline {
+                    format!("{text}\n")
+                } else {
+                    text.to_owned()
+                };
+                r_core::apply::make_condition(
+                    heap,
+                    interner,
+                    &message,
+                    call,
+                    &["simpleWarning", "warning", "condition"],
+                    None,
+                )?
+            }
+        };
+        if signal_with_muffle(heap, interner, condition, caller_env, "muffleWarning")? {
+            return Ok(());
+        }
     }
     if heap.conditions.warn_suppressed {
         return Ok(());
@@ -357,42 +368,6 @@ pub fn signal_warning_conditional_newline(
         .unwrap_or(0.0);
     if warn_level >= 2.0 {
         return Err(EvalError::Condition(text.to_string()).into());
-    }
-    // Exiting warning handlers exactly as GNU's exiting entries: the
-    // handler invokes with the condition and the outcome unwinds to the
-    // owning tryCatch frame through the restart channel, abandoning the
-    // expression exactly as the exiting jump arranges. The warning never
-    // defers or prints.
-    if let Some((exit_id, handler, reg_depth)) =
-        heap.conditions.exiting_warning_handlers.last().copied()
-    {
-        // Attribution exactly as findCall arranges: a closure activation
-        // inside the guarded expression answers its own call; primitive
-        // code directly inside answers the doTryCatch synthesis.
-        let call = if heap.conditions.warning_call_override != ValueId::NIL {
-            heap.conditions.warning_call_override
-        } else if heap.eval.contexts.len() > reg_depth {
-            heap.eval
-                .contexts
-                .last()
-                .map(|ctx| ctx.call)
-                .unwrap_or(ValueId::NIL)
-        } else {
-            synthesize_dotrycatch_call(heap, interner)
-        };
-        let condition = build_simple_condition(
-            heap,
-            interner,
-            text,
-            call,
-            &["simpleWarning", "warning", "condition"],
-        )?;
-        let result = invoke_condition_handler(heap, interner, handler, condition, caller_env)?;
-        heap.conditions.exiting_warning_handlers.pop();
-        return Err(RSignal::RestartInvoke {
-            id: exit_id,
-            args: vec![result],
-        });
     }
     if warn_level >= 0.0 {
         // Deferred attribution exactly as PrintWarnings arranges — the
@@ -418,123 +393,6 @@ pub fn signal_warning_conditional_newline(
             .push((text.to_string(), attribution));
     }
     Ok(())
-}
-
-/// The doTryCatch invocation synthesis exactly as GNU's tryCatchOne frame
-/// arranges — primitive-raised conditions inside the guarded expression
-/// attribute to the innermost closure frame GNU would have had.
-fn synthesize_dotrycatch_call(heap: &mut Heap, interner: &mut SymbolInterner) -> ValueId {
-    let sym = |heap: &mut Heap, interner: &mut SymbolInterner, text: &str| {
-        let id = interner.intern_symbol(text);
-        heap.alloc(RObject::Symbol {
-            name: id,
-            value: ValueId::NIL,
-            internal: ValueId::NIL,
-        })
-    };
-    let do_sym = sym(heap, interner, "doTryCatch");
-    let return_sym = sym(heap, interner, "return");
-    let expr_sym = sym(heap, interner, "expr");
-    let name_sym = sym(heap, interner, "name");
-    let parentenv_sym = sym(heap, interner, "parentenv");
-    let handler_sym = sym(heap, interner, "handler");
-    let return_tail = heap.alloc(RObject::Pairlist {
-        car: expr_sym,
-        cdr: ValueId::NIL,
-        tag: ValueId::NIL,
-    });
-    let return_call = heap.alloc(RObject::Language {
-        car: return_sym,
-        cdr: return_tail,
-        tag: ValueId::NIL,
-    });
-    let a4 = heap.alloc(RObject::Pairlist {
-        car: handler_sym,
-        cdr: ValueId::NIL,
-        tag: ValueId::NIL,
-    });
-    let a3 = heap.alloc(RObject::Pairlist {
-        car: parentenv_sym,
-        cdr: a4,
-        tag: ValueId::NIL,
-    });
-    let a2 = heap.alloc(RObject::Pairlist {
-        car: name_sym,
-        cdr: a3,
-        tag: ValueId::NIL,
-    });
-    let a1 = heap.alloc(RObject::Pairlist {
-        car: return_call,
-        cdr: a2,
-        tag: ValueId::NIL,
-    });
-    heap.alloc(RObject::Language {
-        car: do_sym,
-        cdr: a1,
-        tag: ValueId::NIL,
-    })
-}
-
-/// Build a simple condition object exactly as simpleError/simpleWarning
-/// arrange — message and call slots in a named list, classed along the
-/// inheritance chain.
-fn build_simple_condition(
-    heap: &mut Heap,
-    interner: &mut SymbolInterner,
-    text: &str,
-    call: ValueId,
-    classes: &[&str],
-) -> Result<ValueId, RSignal> {
-    let message_obj = heap.alloc(RObject::String(vec![interner.intern_string(text)]));
-    let condition = heap.alloc(RObject::List(vec![message_obj, call]));
-    let names: Vec<_> = ["message", "call"]
-        .iter()
-        .map(|n| interner.intern_string(n))
-        .collect();
-    let names_obj = heap.alloc(RObject::String(names));
-    let condition = copy_with_attrib(heap, interner, condition, "names", names_obj)?;
-    let class_ids: Vec<_> = classes.iter().map(|c| interner.intern_string(c)).collect();
-    let class_obj = heap.alloc(RObject::String(class_ids));
-    Ok(copy_with_attrib(
-        heap, interner, condition, "class", class_obj,
-    )?)
-}
-
-/// Invoke a condition handler closure with the condition exactly as
-/// tryCatchOne's value[[3L]](cond) application arranges.
-fn invoke_condition_handler(
-    heap: &mut Heap,
-    interner: &mut SymbolInterner,
-    handler: ValueId,
-    condition: ValueId,
-    caller_env: ValueId,
-) -> EvalResult {
-    // Transparent-extent rooting exactly as the calling-handler firing
-    // arranges: forcing and application are user-code windows, so the
-    // condition rides a scoped frame across them.
-    let invocation_roots = heap.eval.eval_roots.frame();
-    invocation_roots.protect(condition);
-    invocation_roots.protect(handler);
-    invocation_roots.protect(caller_env);
-    let handler = force_if_promise(heap, interner, handler)?;
-    let (formals, body, closure_env) = match heap.object(handler) {
-        Some(RObject::Closure { formals, body, env }) => (*formals, *body, *env),
-        _ => return Err(EvalError::TypeError("condition handler must be a closure").into()),
-    };
-    let arg_node = heap.alloc(RObject::Pairlist {
-        car: condition,
-        cdr: ValueId::NIL,
-        tag: ValueId::NIL,
-    });
-    r_core::eval::apply_closure_public(
-        heap,
-        interner,
-        formals,
-        body,
-        closure_env,
-        arg_node,
-        caller_env,
-    )
 }
 
 /// GNU's .Deprecated discipline: the deprecation warning signals through
@@ -649,67 +507,21 @@ pub fn fire_calling_handlers_classes_nl(
     caller_env: ValueId,
     condition_newline: bool,
 ) -> Result<(), RSignal> {
-    let inheritable: Vec<&str> = classes.to_vec();
-    let matching: Vec<ValueId> = heap
-        .conditions
-        .calling_handlers
-        .iter()
-        .rev()
-        .filter(|entry| {
-            inheritable
-                .iter()
-                .any(|c| *c == interner.string_text(entry.class_name))
-        })
-        .map(|entry| entry.handler)
-        .collect();
-    if matching.is_empty() {
+    if !r_core::apply::has_condition_handlers(heap) {
         return Ok(());
     }
-    // Build the condition object once — every handler receives the same record.
-    // Attribution exactly as GNU's findCall arranges: the innermost closure
-    // activation's call answers conditionCall — primitive code inside the
-    // activation reading the closure frame's call verbatim.
-    let call_attr = if heap.conditions.warning_call_override != ValueId::NIL {
+    let call = if heap.conditions.warning_call_override != ValueId::NIL {
         heap.conditions.warning_call_override
     } else {
-        heap.eval
-            .contexts
-            .last()
-            .map(|ctx| ctx.call)
-            .unwrap_or(ValueId::NIL)
+        r_core::apply::condition_call(heap, interner)
     };
-    let message_text = if condition_newline {
+    let message = if condition_newline {
         format!("{text}\n")
     } else {
-        text.to_string()
+        text.to_owned()
     };
-    let message_obj = heap.alloc(RObject::String(vec![interner.intern_string(&message_text)]));
-    let condition = heap.alloc(RObject::List(vec![message_obj, call_attr]));
-    let names: Vec<_> = ["message", "call"]
-        .iter()
-        .map(|n| interner.intern_string(n))
-        .collect();
-    let names_obj = heap.alloc(RObject::String(names));
-    let condition = copy_with_attrib(heap, interner, condition, "names", names_obj)?;
-    let classes_vec: Vec<_> = inheritable
-        .iter()
-        .map(|c| interner.intern_string(c))
-        .collect();
-    let class_obj = heap.alloc(RObject::String(classes_vec));
-    let condition = copy_with_attrib(heap, interner, condition, "class", class_obj)?;
-    // The evaluator-transparent rooting discipline exactly as the core's
-    // condition forms arrange: the condition object is this extent's only
-    // heap temporary held across the handler applications — user code whose
-    // loop safepoints can collect once the opaque veto lifts. The handlers
-    // themselves ride the heap's intrinsic calling-handler root table for
-    // the whole firing window, so the scoped frame covers exactly the
-    // record every application must still answer afterwards.
-    let firing_roots = heap.eval.eval_roots.frame();
-    firing_roots.protect(condition);
-    for handler in matching {
-        apply_closure_value(heap, interner, handler, &[condition], caller_env)?;
-    }
-    Ok(())
+    let condition = r_core::apply::make_condition(heap, interner, &message, call, classes, None)?;
+    r_core::apply::signal_condition(heap, interner, condition, caller_env)
 }
 
 /// stopifnot(...) — every argument must be all-TRUE; a passing call returns
@@ -792,6 +604,12 @@ pub(super) fn warning_builtin(
     for expr in &raw {
         let evaluated = eval(heap, interner, *expr, caller_env)?;
         let v = force_if_promise(heap, interner, evaluated)?;
+        if raw.len() == 1 && is_condition(heap, interner, v) {
+            let message = condition_text(heap, interner, v);
+            warning_with_condition(heap, interner, &message, caller_env, false, Some(v))?;
+            heap.eval.visible = false;
+            return Ok(v);
+        }
         for piece in string_vec(heap, interner, v) {
             if piece != "\0NA" {
                 message.push_str(&piece);
@@ -839,7 +657,21 @@ pub(super) fn message_builtin(
     // GNU's simpleMessage carries the newline that message()
     // appends — conditionMessage answers text + "\n" exactly.
     let condition_text = format!("{}\n", text);
-    fire_calling_handlers(heap, interner, "message", &condition_text, caller_env)?;
+    if r_core::apply::has_condition_handlers(heap) {
+        let call = r_core::apply::condition_call(heap, interner);
+        let condition = r_core::apply::make_condition(
+            heap,
+            interner,
+            &condition_text,
+            call,
+            &["simpleMessage", "message", "condition"],
+            None,
+        )?;
+        if signal_with_muffle(heap, interner, condition, caller_env, "muffleMessage")? {
+            heap.eval.visible = false;
+            return Ok(ValueId::NIL);
+        }
+    }
     if heap.conditions.message_suppressed == 0 {
         heap.emit(&text);
         heap.emit("\n");
@@ -874,4 +706,134 @@ pub(super) fn condition_message_builtin(
         }
         _ => Err(EvalError::TypeError("conditionMessage requires a condition").into()),
     }
+}
+
+fn is_condition(heap: &Heap, names: &SymbolInterner, value: ValueId) -> bool {
+    get_attrib(heap, names, value, "class")
+        .is_some_and(|c| string_vec(heap, names, c).iter().any(|s| s == "condition"))
+}
+
+fn condition_text(heap: &Heap, names: &SymbolInterner, value: ValueId) -> String {
+    stats_native::named_list_element(heap, names, value, "message")
+        .and_then(|v| string_operand(heap, names, v))
+        .unwrap_or_default()
+}
+
+pub(super) fn stop_builtin(
+    heap: &mut Heap,
+    names: &mut SymbolInterner,
+    args: ValueId,
+    env: ValueId,
+    internal: bool,
+) -> EvalResult {
+    let mut text = String::new();
+    let mut show_call = true;
+    for (i, (expr, tag)) in raw_args_tagged(heap, args).into_iter().enumerate() {
+        let value = eval(heap, names, expr, env)?;
+        let tag = pairlist_tag_text(heap, names, tag);
+        if (internal && i == 0) || tag == "call." {
+            show_call = gnu_boolean_scalar(heap, names, value)?;
+            continue;
+        }
+        if tag == "domain" {
+            continue;
+        }
+        if is_condition(heap, names, value) {
+            text = condition_text(heap, names, value);
+            r_core::apply::signal_condition(heap, names, value, env)?;
+            heap.conditions.error_signaled = true;
+            return Err(EvalError::Condition(text).into());
+        }
+        for part in string_vec(heap, names, value) {
+            text.push_str(&part);
+        }
+    }
+    heap.conditions.err_message.clone_from(&text);
+    if r_core::apply::has_condition_handlers(heap) {
+        let call = if show_call {
+            r_core::apply::condition_call(heap, names)
+        } else {
+            ValueId::NIL
+        };
+        let condition = r_core::apply::make_condition(
+            heap,
+            names,
+            &text,
+            call,
+            &["simpleError", "error", "condition"],
+            None,
+        )?;
+        r_core::apply::signal_condition(heap, names, condition, env)?;
+        heap.conditions.error_signaled = true;
+    }
+    Err(EvalError::Condition(text).into())
+}
+
+pub(super) fn global_handlers(
+    heap: &mut Heap,
+    names: &mut SymbolInterner,
+    list: ValueId,
+) -> EvalResult {
+    let Some(RObject::List(values)) = heap.object(list) else {
+        return Err(EvalError::TypeError("expected a handler list").into());
+    };
+    let clear = values.as_slice() == [ValueId::NIL];
+    if values.is_empty() || clear {
+        let entries = &heap.conditions.global_handlers;
+        let labels = entries
+            .iter()
+            .rev()
+            .map(|entry| entry.class_name)
+            .collect::<Vec<_>>();
+        let handlers = entries.iter().rev().map(|entry| entry.handler).collect();
+        let mut result = heap.alloc(RObject::List(handlers));
+        if !labels.is_empty() {
+            let labels = heap.alloc(RObject::String(labels));
+            result = copy_with_attrib(heap, names, result, "names", labels)?;
+        }
+        if clear {
+            heap.conditions.global_handlers.clear();
+        }
+        heap.eval.visible = !clear;
+        return Ok(result);
+    }
+    if let [single] = values.as_slice()
+        && matches!(heap.object(*single), Some(RObject::List(_)))
+    {
+        return global_handlers(heap, names, *single);
+    }
+    let labels = get_attrib(heap, names, list, "names")
+        .map(|v| string_vec(heap, names, v))
+        .unwrap_or_default();
+    if labels.len() != values.len() || labels.iter().any(String::is_empty) {
+        return Err(EvalError::TypeError(
+            "condition handlers must be specified with a condition class",
+        )
+        .into());
+    }
+    let values = values.clone();
+    if values.iter().any(|v| {
+        !matches!(
+            heap.object(*v),
+            Some(RObject::Closure { .. } | RObject::Primitive(_))
+        )
+    }) {
+        return Err(EvalError::TypeError("condition handlers must be functions").into());
+    }
+    for (class, handler) in labels.iter().zip(values).rev() {
+        let class_name = names.intern_string(class);
+        heap.conditions
+            .global_handlers
+            .retain(|e| e.class_name != class_name || e.handler != handler);
+        heap.conditions
+            .global_handlers
+            .push(r_core::heap::CallingHandlerEntry {
+                exit: None,
+                context_depth: 0,
+                handler,
+                class_name,
+            });
+    }
+    heap.eval.visible = false;
+    Ok(ValueId::NIL)
 }

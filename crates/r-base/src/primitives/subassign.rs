@@ -1,27 +1,58 @@
 use super::*;
 
-/// The replacement writeback exactly as GNU's nested decomposition: a
-/// symbol target defines directly in the calling environment; a call
-/// target recurses through the inner replacement form, the already-
-/// evaluated value riding as a self-evaluating constant.
-pub fn replacement_writeback(
+fn replacement_writeback(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
     obj_expr: ValueId,
-    sym: Option<r_core::intern::SymId>,
     replaced: ValueId,
     caller_env: ValueId,
+    outer: bool,
 ) -> Result<(), RSignal> {
-    match sym {
-        Some(symbol) => {
-            r_core::env::define(heap, caller_env, symbol, replaced)
-                .map_err(|_| RSignal::Error(EvalError::UnsupportedForm("replacement define")))?;
-            Ok(())
+    match heap.object(obj_expr) {
+        Some(RObject::Symbol { name, .. }) => {
+            let name = *name;
+            let dest = if outer {
+                let parent = r_core::env::enclosure_of(heap, caller_env).unwrap_or(caller_env);
+                r_core::env::lookup(heap, parent, name)
+                    .map(|(env, _)| env)
+                    .ok_or_else(|| {
+                        EvalError::UnboundVariable(interner.symbol_name(name).to_owned())
+                    })?
+            } else {
+                caller_env
+            };
+            r_core::env::define(heap, dest, name, replaced)
+                .map_err(|_| EvalError::TypeError("cannot replace binding"))?;
         }
-        None => {
-            assign_replacement(heap, interner, obj_expr, replaced, caller_env)?;
-            Ok(())
+        _ => {
+            assign_replacement(heap, interner, obj_expr, replaced, caller_env, outer)?;
         }
+    }
+    Ok(())
+}
+
+// In x[i] <<- value, only x is looked up in the enclosing environment.
+// Index expressions (including indices in nested replacement calls) use the caller.
+fn enclosing_object(heap: &mut Heap, expr: ValueId, parent: ValueId) -> ValueId {
+    match heap.object(expr).cloned() {
+        Some(RObject::Language { car, cdr, tag }) => {
+            if let Some((base, rest, label)) = pairlist_parts(heap, cdr) {
+                let base = enclosing_object(heap, base, parent);
+                let cdr = heap.alloc(RObject::Pairlist {
+                    car: base,
+                    cdr: rest,
+                    tag: label,
+                });
+                heap.alloc(RObject::Language { car, cdr, tag })
+            } else {
+                expr
+            }
+        }
+        _ => heap.alloc(RObject::Promise {
+            expr,
+            env: parent,
+            value: ValueId::UNBOUND,
+        }),
     }
 }
 
@@ -35,6 +66,7 @@ pub fn assign_replacement(
     target: ValueId,
     rhs: ValueId,
     caller_env: ValueId,
+    outer: bool,
 ) -> EvalResult {
     let (head, args) = match heap.object(target) {
         Some(RObject::Language { car, cdr, .. }) => (*car, *cdr),
@@ -44,7 +76,7 @@ pub fn assign_replacement(
         Some(RObject::Symbol { name, .. }) => interner.symbol_name(*name).to_string(),
         _ => return Err(EvalError::TypeError("unsupported assignment target").into()),
     };
-    let call_args = raw_args(heap, args);
+    let mut call_args = raw_args(heap, args);
     if call_args.is_empty() {
         return Err(EvalError::UnsupportedForm("replacement arity").into());
     }
@@ -58,6 +90,10 @@ pub fn assign_replacement(
         Some(RObject::Language { .. }) => None,
         _ => return Err(EvalError::TypeError("replacement object must be a symbol").into()),
     };
+    if outer {
+        let parent = r_core::env::enclosure_of(heap, caller_env).unwrap_or(caller_env);
+        call_args[0] = enclosing_object(heap, obj_expr, parent);
+    }
     if head_name == "$" {
         if call_args.len() != 2 {
             return Err(EvalError::UnsupportedForm("dollar replacement arity").into());
@@ -100,7 +136,7 @@ pub fn assign_replacement(
             tag: ValueId::NIL,
         });
         let replaced = dollar_assign_primitive(heap, interner, object_node, caller_env)?;
-        replacement_writeback(heap, interner, obj_expr, sym, replaced, caller_env)?;
+        replacement_writeback(heap, interner, obj_expr, replaced, caller_env, outer)?;
         return Ok(value);
     }
     if head_name == "[" || head_name == "[[" {
@@ -108,15 +144,14 @@ pub fn assign_replacement(
         // dispatches the class method before any specialized arrangement
         // applies, the writeback answering the method's result exactly as
         // applydefine arranges.
-        if let Some(sym) = sym {
+        if sym.is_some() {
             let prefix = if head_name == "[[" { "[[<-." } else { "[<-." };
             let mut dispatch_raw: Vec<ValueId> = call_args.clone();
             dispatch_raw.push(rhs);
             if let Some(dispatched) =
                 replace_s3_dispatch(heap, interner, &dispatch_raw, caller_env, prefix)?
             {
-                r_core::env::define(heap, caller_env, sym, dispatched)
-                    .map_err(|_| RSignal::Error(EvalError::UnsupportedForm("assign define")))?;
+                replacement_writeback(heap, interner, obj_expr, dispatched, caller_env, outer)?;
                 return Ok(dispatched);
             }
         }
@@ -259,10 +294,10 @@ pub fn assign_replacement(
                 if let Some(dn) = get_attrib(heap, interner, object, "dimnames") {
                     let replaced2 = copy_with_attrib(heap, interner, replaced, "dimnames", dn)
                         .map_err(RSignal::from)?;
-                    replacement_writeback(heap, interner, obj_expr, sym, replaced2, caller_env)?;
+                    replacement_writeback(heap, interner, obj_expr, replaced2, caller_env, outer)?;
                     return Ok(value);
                 }
-                replacement_writeback(heap, interner, obj_expr, sym, replaced, caller_env)?;
+                replacement_writeback(heap, interner, obj_expr, replaced, caller_env, outer)?;
                 return Ok(value);
             }
         }
@@ -278,7 +313,7 @@ pub fn assign_replacement(
         let value = force_if_promise(heap, interner, value)?;
         let replaced =
             subset_replace(heap, interner, object, index, value).map_err(RSignal::from)?;
-        replacement_writeback(heap, interner, obj_expr, sym, replaced, caller_env)?;
+        replacement_writeback(heap, interner, obj_expr, replaced, caller_env, outer)?;
         // Replacement assignments evaluate to the assigned value in GNU — the
         // right-hand value, not the whole modified object.
         return Ok(value);
@@ -347,7 +382,7 @@ pub fn assign_replacement(
         });
         let replaced = eval(heap, interner, synthetic, caller_env)?;
         let replaced = force_if_promise(heap, interner, replaced)?;
-        replacement_writeback(heap, interner, obj_expr, sym, replaced, caller_env)?;
+        replacement_writeback(heap, interner, obj_expr, replaced, caller_env, outer)?;
         return Ok(value);
     }
     if head_name == "[[" {
@@ -384,7 +419,7 @@ pub fn assign_replacement(
                         .map_err(RSignal::from)?;
                 }
             }
-            replacement_writeback(heap, interner, obj_expr, sym, rebuilt, caller_env)?;
+            replacement_writeback(heap, interner, obj_expr, rebuilt, caller_env, outer)?;
             return Ok(value);
         }
         return Err(EvalError::TypeError("[[<- requires a list, vector or environment").into());
@@ -420,7 +455,7 @@ pub fn assign_replacement(
             tag: ValueId::NIL,
         });
         let replaced = dollar_assign_primitive(heap, interner, object_node, caller_env)?;
-        replacement_writeback(heap, interner, obj_expr, sym, replaced, caller_env)?;
+        replacement_writeback(heap, interner, obj_expr, replaced, caller_env, outer)?;
         // Replacement assignments evaluate to the right-hand value in GNU.
         return Ok(value);
     }
@@ -461,7 +496,7 @@ pub fn assign_replacement(
         });
         let replaced = eval(heap, interner, call, caller_env)?;
         let replaced = force_if_promise(heap, interner, replaced)?;
-        replacement_writeback(heap, interner, obj_expr, sym, replaced, caller_env)?;
+        replacement_writeback(heap, interner, obj_expr, replaced, caller_env, outer)?;
         let value = eval(heap, interner, rhs, caller_env)?;
         force_if_promise(heap, interner, value)
     }

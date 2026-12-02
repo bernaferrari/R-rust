@@ -6,6 +6,13 @@ use crate::id::ValueId;
 impl Runtime {
     pub(crate) fn extend_intrinsic_roots(&self, out: &mut Vec<ValueId>) {
         self.eval.extend_roots(out);
+        out.extend(self.io.connection_table.iter().flatten().copied());
+        out.extend(
+            self.io
+                .text_connection_targets
+                .values()
+                .map(|(env, _)| *env),
+        );
         self.conditions.extend_roots(out);
         self.packages.extend_roots(out);
         out.extend(self.arena.retained_roots.roots());
@@ -69,11 +76,7 @@ impl ConditionState {
             out.push(entry.object);
         }
         out.extend(self.calling_handlers.iter().map(|entry| entry.handler));
-        out.extend(
-            self.exiting_warning_handlers
-                .iter()
-                .map(|(_, handler, _)| *handler),
-        );
+        out.extend(self.global_handlers.iter().map(|entry| entry.handler));
     }
 }
 

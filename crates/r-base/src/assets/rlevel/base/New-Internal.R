@@ -260,3 +260,16 @@ writeBin <-
 }
 
 alist <- function(...) as.list(sys.call())[-1L]
+
+textConnection <- function(object, open = "r", local = FALSE,
+                           name = deparse1(substitute(object)),
+                           encoding = c("", "bytes", "UTF-8"))
+{
+    env <- if (local) parent.frame() else .GlobalEnv
+    type <- match(match.arg(encoding), c("", "bytes", "UTF-8"))
+    if(!(is.character(name) && length(name) == 1))
+        stop(gettextf("'%s' must be a character string", "name"), domain = NA)
+    .Internal(textConnection(name, object, open, env, type))
+}
+
+textConnectionValue <- function(con) .Internal(textConnectionValue(con))

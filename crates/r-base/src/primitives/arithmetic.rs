@@ -743,8 +743,28 @@ fn comparison_inner(
     op: PrimitiveId,
     args: ValueId,
     caller_env: ValueId,
-    operands: Vec<ValueId>,
+    mut operands: Vec<ValueId>,
 ) -> EvalResult {
+    for operand in &mut operands {
+        let spelling = match heap.object(*operand) {
+            Some(RObject::Symbol { name, .. }) => interner.symbol_name(*name).to_owned(),
+            Some(RObject::Language { .. }) => r_core::print::deparse(heap, interner, *operand),
+            _ => continue,
+        };
+        if !matches!(op, EQ | NE) {
+            let operator = match op {
+                LT => "<",
+                LE => "<=",
+                GT => ">",
+                _ => ">=",
+            };
+            return Err(EvalError::Condition(format!(
+                "comparison ({operator}) is not possible for language types"
+            ))
+            .into());
+        }
+        *operand = heap.alloc(RObject::String(vec![interner.intern_string(&spelling)]));
+    }
     // GNU's Ops.factor routing exactly — comparisons on a factor dispatch
     // to the group method exactly as the class lattice arranges.
     {
