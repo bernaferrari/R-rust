@@ -10,6 +10,8 @@
 //! heap; no legacy machinery participates.
 
 pub mod jit;
+mod match_call;
+pub use match_call::{match_fixed_arguments, reconstruct_call};
 
 use crate::env;
 use crate::heap::{ContextFrame, Heap};
@@ -41,9 +43,6 @@ pub enum EvalError {
     /// carry messages; the migration slice carries the text.
     Condition(String),
 }
-
-/// The pre/post-dots formal split exactly as GNU's argument matching halves it.
-type FormalSplit = (Vec<(SymId, ValueId)>, Vec<(SymId, ValueId)>);
 
 /// Control-flow propagation — the pure-Rust replacement for GNU's longjmp
 /// context system.
@@ -1470,163 +1469,12 @@ fn bind_closure_arguments(
     // Collect supplied arguments: (optional name, expr) in order.
     let arg_list = collect_args(heap, args);
 
-    // GNU's dots split: formals before `...` match exactly then
-    // positionally; formals after it match exact-name only; every argument
-    // unconsumed lands in the dots pairlist in supplied order.
+    let match_call::ArgumentMatches {
+        matched,
+        used_args,
+        dots_position,
+    } = match_call::match_arguments(heap, interner, &formal_list, &arg_list)?;
     let dots_sym = interner.intern_symbol("...");
-    let dots_position = formal_list.iter().position(|(sym, _)| *sym == dots_sym);
-    let (pre_formals, post_formals): FormalSplit = match dots_position {
-        Some(pos) => (formal_list[..pos].to_vec(), formal_list[pos + 1..].to_vec()),
-        None => (formal_list.clone(), Vec::new()),
-    };
-
-    // GNU match.c's three passes exactly: exact tags first across every
-    // non-dots formal, partial prefix matching over unmatched pre-dots
-    // formals only, positional filling last. No evaluation happens during
-    // matching — a malformed invocation errors before any promise runs.
-    // used_args: 0 unused, 1 partial/positional, 2 exact.
-    let mut used_args = vec![0u8; arg_list.len()];
-    let mut matched: Vec<Option<usize>> = vec![None; formal_list.len()];
-
-    // Pass 1 — exact tags. A second exact actual for the same formal is
-    // the multiple-actual error even when dots would otherwise absorb it.
-    let mut nondots: Vec<(usize, SymId)> = pre_formals
-        .iter()
-        .enumerate()
-        .map(|(i, (sym, _))| (i, *sym))
-        .collect();
-    for (ppos, (sym, _)) in post_formals.iter().enumerate() {
-        nondots.push((pre_formals.len() + 1 + ppos, *sym));
-    }
-    for (fpos, sym) in &nondots {
-        let mut found: Option<usize> = None;
-        for (ai, (name, _)) in arg_list.iter().enumerate() {
-            if name == &Some(*sym) {
-                if found.is_some() {
-                    return Err(RSignal::Error(EvalError::Condition(format!(
-                        "formal argument \"{}\" matched by multiple actual arguments",
-                        interner.symbol_name(*sym)
-                    ))));
-                }
-                found = Some(ai);
-            }
-        }
-        if let Some(ai) = found {
-            used_args[ai] = 2;
-            matched[*fpos] = Some(ai);
-        }
-    }
-
-    // Pass 2 — partial prefix matching, unmatched pre-dots formals only:
-    // formals after dots are exact-only exactly as match.c arranges.
-    for (fpos, (sym, _)) in pre_formals.iter().enumerate() {
-        if matched[fpos].is_some() {
-            continue;
-        }
-        let formal_name = interner.symbol_name(*sym).to_string();
-        let mut found: Option<usize> = None;
-        for (ai, (name, _)) in arg_list.iter().enumerate() {
-            if used_args[ai] == 2 {
-                continue;
-            }
-            let Some(tag_sym) = name else { continue };
-            let tag = interner.symbol_name(*tag_sym);
-            if tag.is_empty() || !formal_name.starts_with(tag) {
-                continue;
-            }
-            if used_args[ai] == 1 {
-                return Err(RSignal::Error(EvalError::Condition(format!(
-                    "argument {} matches multiple formal arguments",
-                    ai + 1
-                ))));
-            }
-            if found.is_some() {
-                return Err(RSignal::Error(EvalError::Condition(format!(
-                    "formal argument \"{}\" matched by multiple actual arguments",
-                    interner.symbol_name(*sym)
-                ))));
-            }
-            found = Some(ai);
-        }
-        if let Some(ai) = found {
-            used_args[ai] = 1;
-            matched[fpos] = Some(ai);
-        }
-    }
-
-    // Pass 3 — positional filling over unmatched pre-dots formals with
-    // the untagged unused actuals in supplied order.
-    let mut positional = arg_list
-        .iter()
-        .enumerate()
-        .filter(|(index, (name, _))| used_args[*index] == 0 && name.is_none())
-        .map(|(index, _)| index)
-        .collect::<Vec<_>>()
-        .into_iter();
-    for (fpos, (_, _)) in pre_formals.iter().enumerate() {
-        if matched[fpos].is_some() {
-            continue;
-        }
-        if let Some(ai) = positional.next() {
-            used_args[ai] = 1;
-            matched[fpos] = Some(ai);
-        }
-    }
-
-    // GNU's frame arrangement binds every formal in declaration order
-    // regardless of how it was matched — the order key follows the
-    // formal position so UseMethod's first-formal read answers correctly.
-    let mut ordered: Vec<(usize, SymId, ValueId, Option<usize>)> = Vec::new();
-    let mut remaining: Vec<(usize, SymId, ValueId)> = Vec::new();
-    for (fpos, (sym, default)) in formal_list.iter().enumerate() {
-        if *sym == dots_sym {
-            continue;
-        }
-        match matched[fpos] {
-            Some(ai) => ordered.push((fpos, *sym, arg_list[ai].1, Some(ai))),
-            None => remaining.push((fpos, *sym, *default)),
-        }
-    }
-    for (fpos, sym, default) in &remaining {
-        ordered.push((*fpos, *sym, *default, None));
-    }
-    ordered.sort_by_key(|(fpos, _, _, _)| *fpos);
-
-    // GNU's unused-argument lattice exactly as match.c — with no dots
-    // formal consuming leftovers, every unconsumed argument errors at
-    // match time before the body runs: singular with one, plural with
-    // several, named entries rendering tag = deparsed-expression exactly
-    // as the deparse arrangement arranges.
-    if dots_position.is_none() {
-        let leftover: Vec<String> = arg_list
-            .iter()
-            .enumerate()
-            .filter(|(index, _)| used_args[*index] == 0)
-            .map(|(_, (name, expr))| {
-                // Forwarded promises deparse through their underlying
-                // syntax exactly as GNU's error rendering arranges.
-                let mut syntax = *expr;
-                while let Some(RObject::Promise { expr: inner, .. }) = heap.object(syntax) {
-                    syntax = *inner;
-                }
-                let deparsed = crate::print::deparse(heap, interner, syntax);
-                match name {
-                    Some(sym) => format!("{} = {}", interner.symbol_name(*sym), deparsed),
-                    None => deparsed,
-                }
-            })
-            .collect();
-        if !leftover.is_empty() {
-            let word = if leftover.len() == 1 {
-                "unused argument"
-            } else {
-                "unused arguments"
-            };
-            let message = format!("{} ({})", word, leftover.join(", "));
-            return Err(RSignal::Error(EvalError::Condition(message)));
-        }
-    }
-
     // The invocation's promises exactly once per supplied argument —
     // already-promised cells ride through untouched so forwarding chains
     // never re-evaluate, the same promise serving the binding, the dots
@@ -1644,46 +1492,25 @@ fn bind_closure_arguments(
             }
         })
         .collect();
-    // Bind everything: supplied arguments become promises in the caller's
-    // environment; defaults become promises in the application frame (GNU
-    // evaluates defaults in the closure's own frame).
-    for (fpos, sym, expr, supplied) in ordered {
-        if let Some(index) = supplied {
-            let promise = promises[index];
-            if promise != ValueId::MISSING {
-                env::define(heap, frame, sym, promise)
-                    .map_err(|_| RSignal::Error(EvalError::UnsupportedForm("frame define")))?;
-                continue;
-            }
-            // A supplied-but-missing argument leaves the formal missing
-            // exactly as GNU — the formal's own default binds through the
-            // missing path, missing() answering TRUE.
-            heap.eval.missing_formals.insert((frame, sym));
-            let default = formal_list[fpos].1;
-            let binding = if default == ValueId::MISSING {
-                ValueId::MISSING
-            } else {
-                new_promise(heap, default, frame)
-            };
-            env::define(heap, frame, sym, binding)
-                .map_err(|_| RSignal::Error(EvalError::UnsupportedForm("frame define")))?;
-        } else {
-            // GNU's exact distinction: only the missing sentinel marks a
-            // defaultless formal — the NULL literal is a genuine default
-            // expression, bound as a promise evaluating to NIL exactly as
-            // function(x, scale = NULL) reads scale back as NULL.
-            // The missingness provenance records here exactly as GNU — an
-            // unsupplied formal answers TRUE to missing() regardless of its
-            // default promise.
-            heap.eval.missing_formals.insert((frame, sym));
-            let binding = if expr == ValueId::MISSING {
-                ValueId::MISSING
-            } else {
-                new_promise(heap, expr, frame)
-            };
-            env::define(heap, frame, sym, binding)
-                .map_err(|_| RSignal::Error(EvalError::UnsupportedForm("frame define")))?;
+    // Bind in declaration order. An omitted or explicitly missing actual
+    // uses the default in the function's frame and still satisfies missing().
+    for (position, &(name, default)) in formal_list.iter().enumerate() {
+        if Some(position) == dots_position {
+            continue;
         }
+        let binding = match matched[position].map(|index| promises[index]) {
+            Some(promise) if promise != ValueId::MISSING => promise,
+            _ => {
+                heap.eval.missing_formals.insert((frame, name));
+                if default == ValueId::MISSING {
+                    default
+                } else {
+                    new_promise(heap, default, frame)
+                }
+            }
+        };
+        env::define(heap, frame, name, binding)
+            .map_err(|_| RSignal::Error(EvalError::UnsupportedForm("frame define")))?;
     }
 
     // Dots capture: every argument matching left unconsumed joins the

@@ -258,3 +258,5 @@ writeBin <-
     }
     .Internal(writeBin(object, con, size, swap, useBytes))
 }
+
+alist <- function(...) as.list(sys.call())[-1L]

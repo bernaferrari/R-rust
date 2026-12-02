@@ -1638,133 +1638,47 @@ pub fn language_rebuild(heap: &mut Heap, elements: &[ValueId]) -> ValueId {
     })
 }
 
-/// match.call() — GNU's call reconstruction: the executing closure's
-/// invocation re-rendered with every argument tagged by its formal name,
-/// dots splicing exactly as matchArgs arranges post-bind. Since the frame
-/// already binds arguments under their matched formal names — the exact
-/// matching matchArgs performs — the reconstruction walks formals in
-/// order and reads each binding's unevaluated promise expression.
+/// The defaults refer to the function whose call is being inspected and to
+/// its calling environment, where forwarded dots were originally supplied.
 pub fn matchcall_primitive(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    // expand.dots reads from the tagged arguments; everything else
-    // defaults to the innermost activation exactly as GNU's no-arg form.
-    let mut expand_dots = true;
-    let mut cursor = args;
-    while let Some((car, cdr, tag)) = pairlist_parts(heap, cursor) {
-        if let Some(RObject::Symbol { name, .. }) = heap.object(tag)
-            && interner.symbol_name(*name) == "expand.dots"
-        {
-            let v = eval(heap, interner, car, caller_env)?;
-            let v = force_if_promise(heap, interner, v)?;
-            if let Some(RObject::Logical(vals)) = heap.object(v) {
-                expand_dots = vals.first().copied().unwrap_or(1) != 0;
-            }
-        }
-        if cdr == ValueId::NIL {
-            break;
-        }
-        cursor = cdr;
+    let mut slots = r_core::eval::match_fixed_arguments(
+        heap,
+        interner,
+        args,
+        ["definition", "call", "expand.dots", "envir"],
+    )?;
+    let roots = heap.eval.eval_roots.frame();
+    for value in slots.iter_mut().flatten() {
+        let evaluated = eval(heap, interner, *value, caller_env)?;
+        *value = roots.protect(force_if_promise(heap, interner, evaluated)?);
     }
-    let Some(ctx) = heap.eval.contexts.last() else {
-        return Err(EvalError::TypeError("match.call requires an active call").into());
+    let context = heap
+        .eval
+        .contexts
+        .iter()
+        .rev()
+        .find(|ctx| ctx.frame == caller_env);
+    let definition = slots[0]
+        .filter(|v| *v != ValueId::NIL)
+        .or_else(|| context.map(|c| c.closure))
+        .unwrap_or(ValueId::NIL);
+    let call = slots[1]
+        .or_else(|| context.map(|c| c.call))
+        .unwrap_or(ValueId::NIL);
+    let expand = match slots[2] {
+        Some(value) => coerce_logical_scalar(heap, value)?
+            .ok_or(EvalError::TypeError("invalid 'expand.dots' argument"))?,
+        None => true,
     };
-    let (frame, call, closure) = (ctx.frame, ctx.call, ctx.closure);
-    let formals = match heap.object(closure) {
-        Some(RObject::Closure { formals, .. }) => *formals,
-        _ => return Err(EvalError::TypeError("match.call requires a closure").into()),
-    };
-    let head = match heap.object(call) {
-        Some(RObject::Language { car, .. }) => *car,
-        _ => return Err(EvalError::TypeError("match.call requires a language call").into()),
-    };
-    // The promise expression exactly as GNU's reconstruction renders the
-    // unevaluated argument — already-forced or plain values answer themselves.
-    // Dots forwarding re-wraps the carried promise at each layer, so the
-    // original expression hides under one promise layer per forward —
-    // unwind exactly as GNU's shared-promise splice presents it.
-    let expr_of = |heap: &Heap, v: ValueId| -> ValueId {
-        let mut out = v;
-        for _ in 0..64 {
-            match heap.object(out) {
-                Some(RObject::Promise { expr, .. }) => out = *expr,
-                _ => break,
-            }
-        }
-        out
-    };
-    // Walk formals in order emitting formal-tagged entries for every
-    // binding present in the frame; dots contents append after.
-    let mut entries: Vec<(ValueId, Option<String>)> = Vec::new();
-    let mut fcursor = formals;
-    let dots_sym = interner.intern_symbol("...");
-    while let Some((_fcar, fcdr, ftag)) = pairlist_parts(heap, fcursor) {
-        let fname = match heap.object(ftag) {
-            Some(RObject::Symbol { name, .. }) => interner.symbol_name(*name).to_string(),
-            _ => String::new(),
-        };
-        if fname != "..." {
-            let sym = interner.intern_symbol(&fname);
-            if let Some(binding) = r_core::env::lookup_in_frame(heap, frame, sym)
-                && binding.value != ValueId::MISSING
-            {
-                let expr = expr_of(heap, binding.value);
-                entries.push((expr, Some(fname)));
-            }
-        }
-        if fcdr == ValueId::NIL {
-            break;
-        }
-        fcursor = fcdr;
-    }
-    // Dots contents: expanded they splice with their own tags exactly as
-    // GNU's ExpandDots; the unexpanded form binds the pairlist as one
-    // `...`-tagged entry.
-    let dots_present = r_core::env::lookup_in_frame(heap, frame, dots_sym).is_some();
-    if dots_present {
-        if expand_dots {
-            if let Some(cells) = r_core::eval::dots_cells(heap, interner, frame) {
-                for (cell_car, cell_tag) in cells {
-                    let expr = expr_of(heap, cell_car);
-                    let tag_text = match heap.object(cell_tag) {
-                        Some(RObject::Symbol { name, .. }) => {
-                            let t = interner.symbol_name(*name).to_string();
-                            if t.is_empty() { None } else { Some(t) }
-                        }
-                        _ => None,
-                    };
-                    entries.push((expr, tag_text));
-                }
-            }
-        } else if let Some(binding) = r_core::env::lookup_in_frame(heap, frame, dots_sym) {
-            entries.push((binding.value, Some("...".to_string())));
-        }
-    }
-    // Build the language object: head then the entries in order.
-    let mut chain = ValueId::NIL;
-    for (expr, tag_text) in entries.iter().rev() {
-        let tag = match tag_text {
-            Some(text) => heap.alloc(RObject::Symbol {
-                name: interner.intern_symbol(text),
-                value: ValueId::NIL,
-                internal: ValueId::NIL,
-            }),
-            None => ValueId::NIL,
-        };
-        chain = heap.alloc(RObject::Pairlist {
-            car: *expr,
-            cdr: chain,
-            tag,
-        });
-    }
-    Ok(heap.alloc(RObject::Language {
-        car: head,
-        cdr: chain,
-        tag: ValueId::NIL,
-    }))
+    let env = slots[3]
+        .or_else(|| context.map(|c| c.callenv))
+        .unwrap_or(caller_env);
+    r_core::eval::reconstruct_call(heap, interner, definition, call, expand, env)
 }
 
 pub(super) fn missing_builtin(
@@ -1834,28 +1748,29 @@ pub(super) fn as_call_builtin(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    // The list head becomes the call's function position exactly
-    // as GNU — the remaining elements the argument chain.
-    let operands = eval_args(heap, interner, args, caller_env, 1)?;
-    let items: Vec<ValueId> = match heap.object(operands[0]) {
-        Some(RObject::List(items)) => items.clone(),
-        _ => return Err(EvalError::TypeError("as.call requires a list").into()),
+    let value = eval_args(heap, interner, args, caller_env, 1)?[0];
+    let (head, tail) = match heap.object(value) {
+        Some(RObject::Language { .. }) => return Ok(value),
+        Some(RObject::Pairlist { car, cdr, .. }) => (*car, *cdr),
+        Some(RObject::List(items) | RObject::Expression(items)) => {
+            if items.is_empty() {
+                return Err(EvalError::TypeError("invalid length 0 argument").into());
+            }
+            let chain = named_vector_to_pairlist(heap, interner, value, items.clone());
+            r_core::prim::pairlist_car_cdr(heap, chain)
+                .ok_or(EvalError::TypeError("invalid argument list"))?
+        }
+        Some(RObject::String(_)) => {
+            return Err(EvalError::TypeError(
+                "as.call(<character>) not feasible; consider str2lang(<char.>)",
+            )
+            .into());
+        }
+        _ => return Err(EvalError::TypeError("invalid argument list").into()),
     };
-    if items.is_empty() {
-        return Err(EvalError::TypeError("invalid length 0 argument").into());
-    }
-    let head = items[0];
-    let mut chain = ValueId::NIL;
-    for item in items[1..].iter().rev() {
-        chain = heap.alloc(RObject::Pairlist {
-            car: *item,
-            cdr: chain,
-            tag: ValueId::NIL,
-        });
-    }
     Ok(heap.alloc(RObject::Language {
         car: head,
-        cdr: chain,
+        cdr: tail,
         tag: ValueId::NIL,
     }))
 }
@@ -2004,29 +1919,33 @@ pub(super) fn as_pairlist_builtin(
         Some(RObject::List(vals)) => vals.clone(),
         _ => return Err(EvalError::TypeError("as.pairlist requires a list").into()),
     };
-    let names: Vec<String> = get_attrib(heap, interner, operands[0], "names")
+    Ok(named_vector_to_pairlist(heap, interner, operands[0], items))
+}
+
+fn named_vector_to_pairlist(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    value: ValueId,
+    items: Vec<ValueId>,
+) -> ValueId {
+    let names = get_attrib(heap, interner, value, "names")
         .map(|id| string_vec(heap, interner, id))
         .unwrap_or_default();
     let mut chain = ValueId::NIL;
     for (index, item) in items.iter().enumerate().rev() {
-        let tag = match names.get(index) {
-            Some(n) if !n.is_empty() => {
-                let sym = interner.intern_symbol(&n.clone());
-                heap.alloc(RObject::Symbol {
-                    name: sym,
-                    value: ValueId::NIL,
-                    internal: ValueId::NIL,
-                })
-            }
-            _ => ValueId::NIL,
-        };
+        let tag = names
+            .get(index)
+            .filter(|name| !name.is_empty())
+            .map_or(ValueId::NIL, |name| {
+                pairlist_tag_symbol(heap, interner, name)
+            });
         chain = heap.alloc(RObject::Pairlist {
             car: *item,
             cdr: chain,
             tag,
         });
     }
-    Ok(chain)
+    chain
 }
 
 pub(super) fn on_exit_builtin(
