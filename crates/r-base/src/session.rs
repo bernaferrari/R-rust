@@ -220,6 +220,23 @@ impl Session {
         FinalizerDrain { errors, warnings }
     }
 
+    /// GNU's R_RunExitFinalizers equivalent: at session teardown every
+    /// still-armed `onexit = TRUE` registration runs newest-registration-
+    /// first through the same exactly-once, error-contained drain the
+    /// collector uses. Returns the merged finalizer output and contained
+    /// diagnostics; hosts decide what their teardown output channel is.
+    pub fn run_exit_finalizers(&mut self) -> String {
+        let queued = self.heap.armed_exit_finalizers_newest_first();
+        for (weakref, _key, finalizer) in queued {
+            self.heap
+                .arena
+                .pending_finalizers
+                .push((weakref, finalizer));
+        }
+        self.drain_finalizers_into_output();
+        std::mem::take(&mut self.heap.io.output)
+    }
+
     /// Drain finalizers into the merged output contract used by eval_script
     /// and eval_value. Nonfatal finalizer errors precede the grouped
     /// finalizer warnings, matching GNU's observed stderr ordering.
@@ -822,6 +839,7 @@ unlockBinding <- function(sym, env) .Internal(unlockBinding(sym, env))
 bindingIsLocked <- function(sym, env) .Internal(bindingIsLocked(sym, env))
 makeActiveBinding <- function(sym, fun, env) .Internal(makeActiveBinding(sym, fun, env))
 bindingIsActive <- function(sym, env) .Internal(bindingIsActive(sym, env))
+reg.finalizer <- function(e, f, onexit = FALSE) .Internal(reg.finalizer(e, f, onexit))
 ";
     let Some(base) = heap
         .packages
@@ -2129,6 +2147,39 @@ stopifnot(identical(err, "caught"))
             .1
             .value;
         assert_eq!(seen, key, "the finalizer receives the dying key itself");
+    }
+
+    #[test]
+    fn exit_finalizers_run_newest_first_through_the_r_surface() {
+        let mut session = Session::new();
+        session
+            .eval_script(
+                "e <- new.env()\n\
+                 reg.finalizer(e, function(x) cat('fin1\\n'), onexit=TRUE)\n\
+                 reg.finalizer(e, function(x) cat('fin2\\n'), onexit=TRUE)\n\
+                 f <- new.env()\n\
+                 reg.finalizer(f, function(x) cat('noexit\\n'), onexit=FALSE)",
+            )
+            .expect("registrations");
+        let output = session.run_exit_finalizers();
+        assert_eq!(output, "fin2\nfin1\n", "newest-first, onexit only");
+    }
+
+    #[test]
+    fn exit_finalizer_errors_are_contained_and_later_ones_run() {
+        let mut session = Session::new();
+        session
+            .eval_script(
+                "e <- new.env()\n\
+                 reg.finalizer(e, function(x) cat('ok\\n'), onexit=TRUE)\n\
+                 reg.finalizer(e, function(x) stop('boom'), onexit=TRUE)",
+            )
+            .expect("registrations");
+        let output = session.run_exit_finalizers();
+        assert!(
+            output.contains("ok\n") && output.contains("Error in finalizer: boom"),
+            "contained error plus later finalizer output: {output:?}"
+        );
     }
 
     #[test]

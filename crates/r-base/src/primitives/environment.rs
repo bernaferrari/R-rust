@@ -57,8 +57,9 @@ pub fn invoke_active_write(
 }
 
 /// GNU reg.finalizer(e, f, onexit): register a closure finalizer through the
-/// heap's weak-reference lattice. Registration itself invisibly returns NULL;
-/// collection discovers the dying key and queues the closure exactly once.
+/// heap's weak-reference lattice. Keys are environments or external pointers,
+/// the flag coerces through asLogical's first element, and registration
+/// returns visible NULL exactly as the pinned oracle answers.
 pub fn reg_finalizer_builtin(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
@@ -68,20 +69,47 @@ pub fn reg_finalizer_builtin(
     let operands = eval_args(heap, interner, args, caller_env, 3)?;
     let key = operands[0];
     let finalizer = operands[1];
-    if key == ValueId::NIL {
-        return Err(EvalError::TypeError("finalizer target cannot be NULL").into());
+    if !matches!(
+        heap.object(key),
+        Some(RObject::Environment { .. }) | Some(RObject::External(_))
+    ) {
+        return Err(EvalError::Condition(
+            "first argument must be environment or external pointer".to_string(),
+        )
+        .into());
     }
     if !matches!(heap.object(finalizer), Some(RObject::Closure { .. })) {
-        return Err(EvalError::TypeError("finalizer must be a function").into());
+        return Err(EvalError::Condition("second argument must be a function".to_string()).into());
     }
-    let on_exit = logical_or_na(heap, operands[2]).unwrap_or(false);
+    // GNU's asLogical coercion of the first element: logical/integer/real
+    // coerce, NA of any kind and every non-coercible input errors.
+    let on_exit_value = operands[2];
+    let flag = match heap.object(on_exit_value) {
+        Some(RObject::Logical(vals)) => match vals.first() {
+            Some(&v) if v != r_core::object::NA_INTEGER => Some(v != 0),
+            _ => None,
+        },
+        Some(RObject::Integer(vals)) => match vals.first() {
+            Some(&v) if v != r_core::object::NA_INTEGER => Some(v != 0),
+            _ => None,
+        },
+        Some(RObject::Real(vals)) => match vals.first() {
+            Some(&v) if !v.is_nan() => Some(v != 0.0),
+            _ => None,
+        },
+        _ => None,
+    };
+    let Some(on_exit) = flag else {
+        return Err(
+            EvalError::Condition("third argument must be 'TRUE' or 'FALSE'".to_string()).into(),
+        );
+    };
     heap.alloc(RObject::WeakRef {
         key,
         value: ValueId::NIL,
         finalizer,
         on_exit,
     });
-    heap.eval.visible = false;
     Ok(ValueId::NIL)
 }
 

@@ -34,6 +34,27 @@ impl Heap {
         entries
     }
 
+    /// Every registered weakref with an armed on-exit finalizer, newest
+    /// registration first — exactly the scan GNU's R_RunExitFinalizers
+    /// performs at session teardown. Entries report (weakref, key,
+    /// finalizer); disarming and invocation are the caller's drain
+    /// discipline so exactly-once semantics match collection-time
+    /// finalization.
+    pub fn armed_exit_finalizers_newest_first(&self) -> Vec<(ValueId, ValueId, ValueId)> {
+        self.registered_weakrefs_newest_first()
+            .into_iter()
+            .filter_map(|(weakref, _epoch)| match self.object(weakref) {
+                Some(crate::object::RObject::WeakRef {
+                    key,
+                    finalizer,
+                    on_exit: true,
+                    ..
+                }) if *finalizer != ValueId::NIL => Some((weakref, *key, *finalizer)),
+                _ => None,
+            })
+            .collect()
+    }
+
     /// Remove one registration exactly as GNU unlinks a finalized or swept
     /// weakref from the global chain. Stale entries are harmless no-ops.
     pub fn release_weakref_registration(&mut self, id: ValueId) {

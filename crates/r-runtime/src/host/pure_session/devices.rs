@@ -218,6 +218,12 @@ impl PureSession {
     /// the plot the user opened a device for must not die silently with
     /// the session.
     pub fn close(&mut self) {
+        // GNU's R_RunExitFinalizers teardown: onexit registrations run
+        // before the session dies. Teardown has no output channel exactly
+        // as process exit has no embedder callback, so the merged
+        // finalizer transcript is drained and discarded here — finalizer
+        // side effects are the observable contract.
+        let _ = self.session.run_exit_finalizers();
         let suspended = suspend_file_device(&mut self.session.heap);
         if let Some(device) = suspended.file_device() {
             // Teardown has no error channel exactly as process exit does
