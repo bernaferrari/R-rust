@@ -181,7 +181,12 @@ impl PureSession {
         &mut self,
         code: &str,
     ) -> Result<super::facade::EvalOutput, super::facade::RSessionError> {
-        let result = self.eval(code);
+        Self::into_eval_output(self.eval(code))
+    }
+
+    fn into_eval_output(
+        result: RResult,
+    ) -> Result<super::facade::EvalOutput, super::facade::RSessionError> {
         match result.typed {
             RValue::Error(message) => Err(super::facade::RSessionError::EvalError(message)),
             value => Ok(super::facade::EvalOutput {
@@ -200,8 +205,17 @@ impl PureSession {
         code: &str,
         cancellation: &super::facade::HostCancellationToken,
     ) -> Result<super::facade::EvalOutput, super::facade::RSessionError> {
+        Self::into_eval_output(self.eval_cancellable(code, cancellation))
+    }
+
+    /// Evaluate with cancellation and keep the stdout and stderr streams even on error.
+    pub fn eval_cancellable(
+        &mut self,
+        code: &str,
+        cancellation: &super::facade::HostCancellationToken,
+    ) -> RResult {
         self.session.heap.limits.cancellation = Some(cancellation.shared_flag());
-        let result = self.eval_result(code);
+        let result = self.eval(code);
         self.session.heap.limits.cancellation = None;
         result
     }

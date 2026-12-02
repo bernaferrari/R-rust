@@ -31,20 +31,18 @@ impl CliSession {
     fn is_input_complete(&mut self, code: &str) -> std::result::Result<bool, String> {
         self.session.is_input_complete(code)
     }
-    fn eval_result(
+    fn eval_cancellable(
         &mut self,
         code: &str,
         token: &CancellationToken,
-    ) -> std::result::Result<r_runtime::embed::EvalOutput, String> {
-        self.session
-            .eval_result_cancellable(code, token)
-            .map_err(|e| format!("{e}"))
+    ) -> r_runtime::embed::RResult {
+        self.session.eval_cancellable(code, token)
     }
     fn close(&mut self) {
         self.session.close();
     }
 }
-use std::io::{self, Write};
+use std::io::{self, BufRead, IsTerminal, Write};
 use std::sync::{
     LazyLock,
     atomic::{AtomicBool, Ordering},
@@ -53,6 +51,7 @@ use std::sync::{
 static SIGINT_FLAG: AtomicBool = AtomicBool::new(false);
 /// True while user code is being evaluated, so a SIGINT cancels the
 /// evaluation instead of redrawing the prompt.
+static INTERACTIVE: AtomicBool = AtomicBool::new(false);
 static EVAL_IN_PROGRESS: AtomicBool = AtomicBool::new(false);
 /// The token passed to the running evaluation, observed by the signal handler.
 static EVAL_TOKEN: LazyLock<CancellationToken> = LazyLock::new(CancellationToken::new);
@@ -62,7 +61,7 @@ extern "C" fn handle_sigint(_sig: i32) {
         // Cooperatively cancel the running evaluation; the evaluator observes
         // the token at its next safe point.
         EVAL_TOKEN.cancel();
-    } else {
+    } else if INTERACTIVE.load(Ordering::Relaxed) {
         // At the prompt: abandon the pending input and draw a fresh prompt.
         // Only async-signal-safe calls here; write(2) qualifies, stdio does not.
         // The tty driver has already flushed the pending input queue.
@@ -90,10 +89,24 @@ enum Input {
     Eof,
 }
 
-fn read_input(prompt: &str, completer: &mut dyn FnMut(&str) -> Vec<String>) -> io::Result<Input> {
+fn read_input(
+    interactive: bool,
+    prompt: &str,
+    pending: &str,
+    completer: &mut dyn FnMut(&str) -> Vec<String>,
+) -> io::Result<Input> {
     use std::io::Read as _;
     let stdin = io::stdin();
     let mut lock = stdin.lock();
+    if !interactive {
+        let mut line = String::new();
+        return match lock.read_line(&mut line) {
+            Ok(0) => Ok(Input::Eof),
+            Ok(_) => Ok(Input::Line(line)),
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => Ok(Input::Interrupted),
+            Err(e) => Err(e),
+        };
+    }
     // Raw byte assembly (instead of `read_line`) so a Tab byte (0x09) can be
     // intercepted as a completion request. Input without Tab bytes produces
     // exactly the same `Line` values as `read_line` did.
@@ -114,7 +127,7 @@ fn read_input(prompt: &str, completer: &mut dyn FnMut(&str) -> Vec<String>) -> i
                     buf.push(byte);
                     return Ok(Input::Line(String::from_utf8_lossy(&buf).into_owned()));
                 }
-                if byte == b'\t' {
+                if byte == b'\t' && allows_completion(pending.as_bytes(), &buf) {
                     handle_tab(prompt, &mut buf, completer);
                     continue;
                 }
@@ -124,6 +137,31 @@ fn read_input(prompt: &str, completer: &mut dyn FnMut(&str) -> Vec<String>) -> i
             Err(e) => return Err(e),
         }
     }
+}
+
+/// Completion applies to identifiers outside quoted strings and comments.
+fn allows_completion(pending: &[u8], line: &[u8]) -> bool {
+    let mut quote = None;
+    let mut escaped = false;
+    let mut comment = false;
+    for &byte in pending.iter().chain([b'\n'].iter()).chain(line) {
+        if comment {
+            comment = byte != b'\n';
+        } else if let Some(delimiter) = quote {
+            if escaped {
+                escaped = false;
+            } else if byte == b'\\' {
+                escaped = true;
+            } else if byte == delimiter {
+                quote = None;
+            }
+        } else if matches!(byte, b'\'' | b'"' | b'`') {
+            quote = Some(byte);
+        } else if byte == b'#' {
+            comment = true;
+        }
+    }
+    quote.is_none() && !comment
 }
 
 /// Handle one Tab byte: complete the trailing identifier prefix in `buf`.
@@ -398,6 +436,7 @@ fn r_string_literal(s: &str) -> String {
     out.push('"');
     for c in s.chars() {
         match c {
+            '\\' => out.push_str("\\\\"),
             '"' => out.push_str("\\\""),
             '\n' => out.push_str("\\n"),
             '\r' => out.push_str("\\r"),
@@ -410,9 +449,13 @@ fn r_string_literal(s: &str) -> String {
 }
 
 fn main() -> Result<()> {
-    println!("rport R interpreter (desktop host)");
-    println!("Type R expressions. Enter 'q()' or Ctrl-D to quit.");
-    println!("Ctrl-C clears the current line or cancels the running evaluation.\n");
+    let interactive = io::stdin().is_terminal() && io::stdout().is_terminal();
+    INTERACTIVE.store(interactive, Ordering::Relaxed);
+    if interactive {
+        println!("rport R interpreter (desktop host)");
+        println!("Type R expressions. Enter 'q()' or Ctrl-D to quit.");
+        println!("Ctrl-C clears the current line or cancels the running evaluation.\n");
+    }
 
     install_sigint_handler();
 
@@ -434,18 +477,25 @@ fn main() -> Result<()> {
         } else {
             "+ ".to_string()
         };
-        print!("{prompt}");
-        io::stdout().flush()?;
+        if interactive {
+            print!("{prompt}");
+            io::stdout().flush()?;
+        }
         SIGINT_FLAG.store(false, Ordering::Relaxed);
 
-        let line = match read_input(&prompt, &mut |prefix: &str| {
+        let line = match read_input(interactive, &prompt, &pending, &mut |prefix: &str| {
             // The CLI degrades to static completions on error.
             let mut pool = session.global_binding_names();
             pool.extend(STATIC_COMPLETIONS.iter().map(|s| s.to_string()));
             filter_completions(prefix, &pool)
         })? {
             Input::Eof => {
-                println!();
+                if !pending.is_empty() {
+                    anyhow::bail!("unexpected end of input");
+                }
+                if interactive {
+                    println!();
+                }
                 break;
             }
             Input::Interrupted => {
@@ -493,18 +543,15 @@ fn main() -> Result<()> {
 
         EVAL_TOKEN.reset();
         EVAL_IN_PROGRESS.store(true, Ordering::Relaxed);
-        let result = session.eval_result(&command, &EVAL_TOKEN);
+        let result = session.eval_cancellable(&command, &EVAL_TOKEN);
         EVAL_IN_PROGRESS.store(false, Ordering::Relaxed);
 
-        match result {
-            Ok(output) => {
-                if !output.output.is_empty() {
-                    println!("{}", output.output);
-                }
-            }
-            Err(e) => {
-                eprintln!("Error: {e}");
-            }
+        io::stdout().write_all(result.stdout.as_bytes())?;
+        io::stdout().flush()?;
+        io::stderr().write_all(result.stderr.as_bytes())?;
+        if !interactive && matches!(result.typed, r_runtime::embed::RValue::Error(_)) {
+            session.close();
+            std::process::exit(1);
         }
 
         history.push(command);

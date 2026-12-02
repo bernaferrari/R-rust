@@ -10,7 +10,7 @@ pub use crate::host::InteractiveOutput;
 pub use crate::host::pure_session::{PureResourceLimits, PureRuntimeInfo, PureSession};
 pub use crate::host::{
     AndroidRuntimePaths, EvalOutput, HostCancellationToken as CancellationToken, RArenaStats,
-    RAttribute, RComplexValue, RMetadata, RPackageInfo, RResourceLimits, RRuntimeInfo,
+    RAttribute, RComplexValue, RMetadata, RPackageInfo, RResourceLimits, RResult, RRuntimeInfo,
     RSessionError, RValue, RuntimePaths,
 };
 pub use crate::{MAX_BROWSER_FILE_BYTES, MAX_BROWSER_FILE_PATH_BYTES};
