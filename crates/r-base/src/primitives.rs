@@ -684,8 +684,7 @@ fn call_delegated_primitive(
         LT | GT | LE | GE | EQ | NE => comparison(heap, interner, id, args, caller_env),
         FUNCTION => function_form(heap, args, caller_env),
         CONCAT => concat_primitive(heap, interner, args, caller_env),
-        SUBSET => subset_primitive(heap, interner, args, caller_env),
-        DOT_SUBSET => subset_primitive(heap, interner, args, caller_env),
+        SUBSET | DOT_SUBSET => subset_primitive(heap, interner, args, caller_env, id == SUBSET),
         LENGTH => length_primitive(heap, interner, args, caller_env),
         COLON => colon_primitive(heap, interner, args, caller_env),
         AND | OR => logic_elementwise(heap, interner, id, args, caller_env),
@@ -1110,8 +1109,7 @@ fn call_primitive_cold(
         LT | GT | LE | GE | EQ | NE => comparison(heap, interner, id, args, caller_env),
         FUNCTION => function_form(heap, args, caller_env),
         CONCAT => concat_primitive(heap, interner, args, caller_env),
-        SUBSET => subset_primitive(heap, interner, args, caller_env),
-        DOT_SUBSET => subset_primitive(heap, interner, args, caller_env),
+        SUBSET | DOT_SUBSET => subset_primitive(heap, interner, args, caller_env, id == SUBSET),
         LENGTH => length_primitive(heap, interner, args, caller_env),
         COLON => colon_primitive(heap, interner, args, caller_env),
         PAREN => {
@@ -1317,6 +1315,67 @@ fn call_primitive_cold(
                         if let Some(RObject::Symbol { name, .. }) = heap.object(*car) {
                             let head = interner.symbol_name(*name).to_string();
                             match head.as_str() {
+                                "getNamespaceValue" => {
+                                    let v = eval_args(heap, interner, inner_args, caller_env, 3)?;
+                                    let package = string_operand(heap, interner, v[0])
+                                        .or_else(|| {
+                                            heap.packages.package_registry.iter().find_map(
+                                                |(name, env)| (*env == v[0]).then(|| name.clone()),
+                                            )
+                                        })
+                                        .ok_or(EvalError::TypeError("invalid namespace name"))?;
+                                    let name = string_operand(heap, interner, v[1])
+                                        .ok_or(EvalError::TypeError("invalid member name"))?;
+                                    let public = gnu_boolean_scalar(heap, interner, v[2])?;
+                                    return packages::namespace_member(
+                                        heap, interner, package, name, !public,
+                                    );
+                                }
+                                "setS4Object" => {
+                                    let v = eval_args(heap, interner, inner_args, caller_env, 3)?;
+                                    let flag = gnu_boolean_scalar(heap, interner, v[1])?;
+                                    if heap.get(v[0]).is_some_and(|s| s.flags.s4) == flag {
+                                        return Ok(v[0]);
+                                    }
+                                    let complete = first_real(heap, v[2])? as i32;
+                                    let mut result = v[0];
+                                    if !flag && complete != 0 {
+                                        if matches!(heap.object(result), Some(RObject::S4Object)) {
+                                            if let Some(data) =
+                                                get_attrib(heap, interner, result, ".Data").or_else(
+                                                    || get_attrib(heap, interner, result, ".xData"),
+                                                )
+                                            {
+                                                return Ok(data);
+                                            }
+                                            if complete == 1 {
+                                                return Err(EvalError::TypeError("object does not correspond to a valid S3 object").into());
+                                            }
+                                            return Ok(result);
+                                        }
+                                        let class = get_attrib(heap, interner, result, ".S3Class")
+                                            .unwrap_or(ValueId::NIL);
+                                        result = copy_with_attrib(
+                                            heap, interner, result, "class", class,
+                                        )?;
+                                        result = copy_with_attrib(
+                                            heap,
+                                            interner,
+                                            result,
+                                            ".S3Class",
+                                            ValueId::NIL,
+                                        )?;
+                                    } else {
+                                        let (body, attrib) = heap
+                                            .get(result)
+                                            .map(|s| (s.body.clone(), s.attrib))
+                                            .ok_or(EvalError::TypeError("invalid object"))?;
+                                        result = heap.alloc(body);
+                                        heap.get_mut(result).unwrap().attrib = attrib;
+                                    }
+                                    heap.get_mut(result).unwrap().flags.s4 = flag;
+                                    return Ok(result);
+                                }
                                 "rportMethodsDispatch" => {
                                     let value =
                                         eval_args(heap, interner, inner_args, caller_env, 1)?[0];
@@ -1964,19 +2023,8 @@ fn call_primitive_cold(
             let n = heap.eval.contexts.last().map(|c| c.nargs).unwrap_or(0);
             Ok(heap.alloc(RObject::Integer(vec![n as i32])))
         }
-        SYS_NFRAME => {
-            let n = heap.eval.contexts.len();
-            Ok(heap.alloc(RObject::Integer(vec![n as i32])))
-        }
-        SYS_PARENT => {
-            // GNU's parent frame number exactly — the calling frame's
-            // position in the frame lattice, zero at the top level. The
-            // context stack numbers frames in creation order, dispatch
-            // transparency arranging the method's parent as the generic's
-            // own caller exactly as the callenv lattice records.
-            let n = heap.eval.contexts.len();
-            let answer = if n >= 2 { n as i32 - 1 } else { 0 };
-            Ok(heap.alloc(RObject::Integer(vec![answer])))
+        SYS_NFRAME | SYS_PARENT | SYS_FRAME | SYS_CALL | SYS_FUNCTION => {
+            evaluation::sys_context_builtin(heap, interner, id, args, caller_env)
         }
         MATCHCALL => matchcall_primitive(heap, interner, args, caller_env),
         AS_NAME => {
@@ -1992,12 +2040,6 @@ fn call_primitive_cold(
                 None => Err(EvalError::TypeError("as.name requires a character argument").into()),
             }
         }
-        SYS_CALL => evaluation::sys_call_builtin(heap, interner, args, caller_env),
-        SYS_FRAME => evaluation::sys_frame_builtin(heap, interner, args, caller_env),
-        SYS_FUNCTION => match heap.eval.contexts.last() {
-            Some(ctx) if ctx.closure != ValueId::NIL => Ok(ctx.closure),
-            _ => Ok(ValueId::NIL),
-        },
         PARENT_FRAME => evaluation::parent_frame_builtin(heap, interner, args, caller_env),
         IS_FUNCTION => {
             let operands = eval_args(heap, interner, args, caller_env, 1)?;
@@ -2505,6 +2547,31 @@ fn call_primitive_cold(
                     }
                     ("methods", "R_getClassFromCache") if values.len() == 2 => {
                         s4::get_cached_class(heap, interner, values[0], values[1])
+                    }
+                    ("methods", "R_nextMethodCall") if values.len() == 2 => {
+                        s4::next_method_call(heap, interner, values[0], values[1])
+                    }
+                    ("methods", "R_externalptr_prototype_object") if values.is_empty() => Ok(heap
+                        .alloc(RObject::External(std::rc::Rc::new(
+                            r_core::object::ExternalPointer {
+                                protected: ValueId::NIL,
+                                tag: ValueId::NIL,
+                            },
+                        )))),
+                    ("methods", "R_set_slot") if values.len() == 3 => {
+                        let slot = string_operand(heap, interner, values[1])
+                            .or_else(|| match heap.object(values[1]) {
+                                Some(RObject::Symbol { name, .. }) => {
+                                    Some(interner.symbol_name(*name).to_owned())
+                                }
+                                _ => None,
+                            })
+                            .ok_or(EvalError::TypeError("invalid type or length for slot name"))?;
+                        if slot == ".Data" {
+                            s4::s4_slot_set(heap, interner, values[0], &slot, values[2])
+                        } else {
+                            s4::assign_slot_attribute(heap, interner, values[0], &slot, values[2])
+                        }
                     }
                     ("methods", "R_identC") if values.len() == 2 => {
                         let equal = matches!((heap.object(values[0]), heap.object(values[1])),

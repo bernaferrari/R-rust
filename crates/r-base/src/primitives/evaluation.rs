@@ -2013,70 +2013,74 @@ pub(super) fn on_exit_builtin(
     Ok(ValueId::NIL)
 }
 
-pub(super) fn sys_call_builtin(
+pub(super) fn sys_context_builtin(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
+    id: PrimitiveId,
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    // sys.call(which) — negative or absent indexing reads the
-    // innermost activation exactly as GNU's default.
-    let raw = raw_args(heap, args);
-    let which = match raw.first() {
-        Some(expr) => {
-            let v = eval(heap, interner, *expr, caller_env)?;
-            let v = force_if_promise(heap, interner, v)?;
-            first_real(heap, v).unwrap_or(-1.0) as i64
+    let which = if let Some(expr) = raw_args(heap, args).first() {
+        let value = eval(heap, interner, *expr, caller_env)?;
+        let value = force_if_promise(heap, interner, value)?;
+        let n = first_real(heap, value)?;
+        if !n.is_finite() {
+            return Err(EvalError::TypeError("invalid frame number").into());
         }
-        None => -1,
-    };
-    let len = heap.eval.contexts.len() as i64;
-    let index = if which <= 0 { len + which } else { which };
-    match heap
-        .eval
-        .contexts
-        .get(index.max(0) as usize)
-        .or_else(|| heap.eval.contexts.last())
-    {
-        Some(ctx) => Ok(ctx.call),
-        None => Ok(ValueId::NIL),
-    }
-}
-
-pub(super) fn sys_frame_builtin(
-    heap: &mut Heap,
-    interner: &mut SymbolInterner,
-    args: ValueId,
-    caller_env: ValueId,
-) -> EvalResult {
-    // Frame numbering reads innermost-first at the top exactly as
-    // GNU — sys.frame(sys.nframe()) is the innermost activation.
-    let raw = raw_args(heap, args);
-    let which = match raw.first() {
-        Some(expr) => {
-            let v = eval(heap, interner, *expr, caller_env)?;
-            let v = force_if_promise(heap, interner, v)?;
-            first_real(heap, v).unwrap_or(0.0) as i64
-        }
-        None => 0,
-    };
-    let len = heap.eval.contexts.len() as i64;
-    let index = if which == len {
-        len - 1
-    } else if which < len && which > 0 {
-        which - 1
+        n as i64
     } else {
-        len - 1
+        i64::from(id == SYS_PARENT)
     };
-    match heap
-        .eval
-        .contexts
-        .get(index.max(0) as usize)
-        .or_else(|| heap.eval.contexts.last())
-    {
-        Some(ctx) => Ok(ctx.frame),
-        None => Ok(caller_env),
+    let contexts = &heap.eval.contexts;
+    let depth = contexts
+        .iter()
+        .rposition(|ctx| ctx.frame == caller_env)
+        .map(|i| i + 1)
+        .unwrap_or_else(|| {
+            if Some(caller_env) == heap.packages.global_env_id {
+                0
+            } else {
+                contexts.len()
+            }
+        });
+    if id == SYS_NFRAME {
+        return Ok(heap.alloc(RObject::Integer(vec![depth as i32])));
     }
+    if id == SYS_PARENT {
+        let mut position = depth;
+        for _ in 0..which {
+            if position == 0 {
+                break;
+            }
+            let parent = contexts[position - 1].callenv;
+            position = contexts[..position - 1]
+                .iter()
+                .rposition(|ctx| ctx.frame == parent)
+                .map_or(0, |i| i + 1);
+        }
+        return Ok(heap.alloc(RObject::Integer(vec![position as i32])));
+    }
+    let n = if which < 0 || (which == 0 && id != SYS_FRAME) {
+        depth as i64 + which
+    } else {
+        which
+    };
+    if n < 0 || n > depth as i64 {
+        return Err(EvalError::TypeError("not that many frames on the stack").into());
+    }
+    if n == 0 {
+        return Ok(if id == SYS_FRAME {
+            heap.packages.global_env_id.unwrap_or(caller_env)
+        } else {
+            ValueId::NIL
+        });
+    }
+    let ctx = &contexts[n as usize - 1];
+    Ok(match id {
+        SYS_FRAME => ctx.frame,
+        SYS_CALL => ctx.call,
+        _ => ctx.closure,
+    })
 }
 
 pub(super) fn parent_frame_builtin(

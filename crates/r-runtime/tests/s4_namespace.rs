@@ -77,3 +77,15 @@ fn replacing_a_compiled_closure_body_preserves_formals_and_lexical_scope() {
         )
         .unwrap();
 }
+
+#[test]
+fn primitive_methods_forward_the_original_call_and_missing_arguments() {
+    let mut session = PureSession::new();
+    let output = session
+        .eval_output(include_str!("fixtures/s4-next-method-public-contract.R"))
+        .unwrap();
+    assert_eq!(
+        output,
+        include_str!("fixtures/s4-next-method-public-contract.out")
+    );
+}

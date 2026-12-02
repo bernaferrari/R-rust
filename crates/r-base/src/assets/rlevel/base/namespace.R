@@ -158,3 +158,12 @@ registerS3method <- function(genname, class, method, envir = parent.frame()) {
                        "lengths", "nchar", "rep.int", "rep_len")
 
 .isMethodsDispatchOn <- function(onOff = NULL) .Internal(rportMethodsDispatch(onOff))
+
+getExportedValue <- function(ns, name)
+    .Internal(getNamespaceValue(ns, name, TRUE))
+
+asS4 <- function(object, flag = TRUE, complete = TRUE)
+    .Internal(setS4Object(object, flag, complete))
+
+asS3 <- function(object, flag = TRUE, complete = TRUE)
+    .Internal(setS4Object(object, !as.logical(flag), complete))

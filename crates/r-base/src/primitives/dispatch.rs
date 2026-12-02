@@ -596,7 +596,7 @@ fn nextmethod_primitive_extraction(
         });
     }
     let result = if generic == "[" {
-        subset_primitive(heap, interner, rebuilt, caller_env)?
+        subset_primitive(heap, interner, rebuilt, caller_env, false)?
     } else {
         extract_primitive(heap, interner, rebuilt, caller_env)?
     };

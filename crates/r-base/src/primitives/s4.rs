@@ -12,6 +12,10 @@ pub fn setclass_primitive(
     let mut slots: Vec<(String, String)> = Vec::new();
     let mut contains: Option<String> = None;
     let mut validity: Option<ValueId> = None;
+    let mut where_env = caller_env;
+    let mut explicit_where = false;
+    let mut definition_args = Vec::new();
+    let roots = heap.eval.eval_roots.frame();
     let mut positional = 0usize;
     let mut cursor = args;
     while let Some((car, cdr, tag)) = pairlist_parts(heap, cursor) {
@@ -22,7 +26,16 @@ pub fn setclass_primitive(
         };
         let evaluated = eval(heap, interner, car, caller_env)?;
         let v = force_if_promise(heap, interner, evaluated)?;
+        roots.protect(v);
         match tag_name.as_deref() {
+            Some("where") => {
+                where_env = v;
+                explicit_where = true;
+            }
+            Some(name @ ("prototype" | "version" | "package" | "access" | "sealed")) => {
+                definition_args.push((name.to_string(), v));
+            }
+            Some("Class") => class_name = string_operand(heap, interner, v).unwrap_or_default(),
             Some("slots") => {
                 let types = string_vec(heap, interner, v);
                 let names: Vec<String> = match get_attrib(heap, interner, v, "names") {
@@ -75,6 +88,64 @@ pub fn setclass_primitive(
         }
         cursor = cdr;
     }
+    let slot_types = slots
+        .iter()
+        .map(|(_, ty)| heap.alloc(RObject::String(vec![interner.intern_string(ty)])))
+        .collect();
+    let slot_names = heap.alloc(RObject::String(
+        slots
+            .iter()
+            .map(|(name, _)| interner.intern_string(name))
+            .collect(),
+    ));
+    let slot_list = heap.alloc(RObject::List(slot_types));
+    let slot_list = copy_with_attrib(heap, interner, slot_list, "names", slot_names)?;
+    let supers = heap.alloc(RObject::String(
+        contains.iter().map(|s| interner.intern_string(s)).collect(),
+    ));
+    let name = heap.alloc(RObject::String(vec![interner.intern_string(&class_name)]));
+    let mut params = vec![
+        ("name".into(), name),
+        ("slots".into(), slot_list),
+        ("superClasses".into(), supers),
+    ];
+    if !explicit_where {
+        where_env = packages::top_environment(heap, interner, where_env, ValueId::NIL, caller_env)?;
+    }
+    params.push(("where".into(), where_env));
+    if let Some(value) = validity {
+        params.push(("validity".into(), value));
+    }
+    params.extend(definition_args);
+    let mut call_args = ValueId::NIL;
+    for (name, value) in params.into_iter().rev() {
+        let sym = interner.intern_symbol(&name);
+        let tag = evaluation::name_sym_obj(heap, interner, sym);
+        let car = heap.alloc(RObject::Promise {
+            expr: value,
+            env: caller_env,
+            value,
+        });
+        call_args = heap.alloc(RObject::Pairlist {
+            car,
+            cdr: call_args,
+            tag,
+        });
+    }
+    roots.protect(call_args);
+    let ns = heap.packages.package_registry["methods"];
+    let helper = interner.intern_symbol(".rportClassDefinition");
+    let binding = r_core::env::lookup_in_frame(heap, ns, helper)
+        .ok_or(EvalError::TypeError("missing methods class constructor"))?;
+    let call = heap.alloc(RObject::Language {
+        car: binding.value,
+        cdr: call_args,
+        tag: ValueId::NIL,
+    });
+    let definition = eval(heap, interner, call, caller_env)?;
+    let symbol = interner.intern_symbol(&format!(".__C__{class_name}"));
+    r_core::env::define(heap, where_env, symbol, definition)
+        .map_err(|_| EvalError::TypeError("could not register class definition"))?;
     heap.eval
         .s4_classes
         .insert(class_name.clone(), (slots, contains, validity));
@@ -466,6 +537,25 @@ pub fn s4_slot_get(
 
 /// S4 slot replacement: copy the object's slot list substituting the
 /// named position exactly as GNU's `@<-` reconstruction.
+pub(super) fn assign_slot_attribute(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    obj: ValueId,
+    slot_name: &str,
+    value: ValueId,
+) -> EvalResult {
+    let stored = if value == ValueId::NIL {
+        heap.alloc(RObject::Symbol {
+            name: interner.intern_symbol("\u{1}NULL\u{1}"),
+            value: ValueId::UNBOUND,
+            internal: ValueId::NIL,
+        })
+    } else {
+        value
+    };
+    Ok(copy_with_attrib(heap, interner, obj, slot_name, stored)?)
+}
+
 pub fn s4_slot_set(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
@@ -487,16 +577,7 @@ pub fn s4_slot_set(
             return Ok(result);
         }
         if get_attrib(heap, interner, obj, slot_name).is_some() {
-            let stored = if value == ValueId::NIL {
-                heap.alloc(RObject::Symbol {
-                    name: interner.intern_symbol("\u{1}NULL\u{1}"),
-                    value: ValueId::UNBOUND,
-                    internal: ValueId::NIL,
-                })
-            } else {
-                value
-            };
-            return Ok(copy_with_attrib(heap, interner, obj, slot_name, stored)?);
+            return assign_slot_attribute(heap, interner, obj, slot_name, value);
         }
     }
     let names: Vec<String> = match get_attrib(heap, interner, obj, "names") {
@@ -812,6 +893,96 @@ pub(super) fn get_cached_class(
     Ok(definition)
 }
 
+/// Primitive generics run with the original call and the already-forced first operand.
+pub(super) fn dispatch_primitive(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    id: PrimitiveId,
+    object: ValueId,
+    args: ValueId,
+    caller: ValueId,
+) -> Result<Option<ValueId>, RSignal> {
+    let Some(entry) = heap.eval.primitive_methods.get(&id) else {
+        return Ok(None);
+    };
+    if entry.suppressed
+        || heap.eval.methods_dispatch_disabled
+        || heap.eval.primitive_methods_disabled
+    {
+        return Ok(None);
+    }
+    let Some(generic) = entry.generic else {
+        return Ok(None);
+    };
+    let class =
+        get_attrib(heap, interner, object, "class").and_then(|v| string_operand(heap, interner, v));
+    if !heap.get(object).is_some_and(|slot| slot.flags.s4)
+        && !class.is_some_and(|class| heap.eval.s4_classes.contains_key(&class))
+    {
+        return Ok(None);
+    }
+    let Some(RObject::Closure { formals, body, env }) = heap.object(generic).cloned() else {
+        return Ok(None);
+    };
+    r_core::eval::apply_closure_dispatched(
+        heap,
+        interner,
+        formals,
+        body,
+        env,
+        args,
+        caller,
+        generic,
+        heap.eval.primitive_call,
+    )
+    .map(Some)
+}
+
+fn inheritance_distance(heap: &Heap, class: &str, target: &str) -> Option<usize> {
+    let mut current = class;
+    for distance in 0..=heap.eval.s4_classes.len() {
+        if current == target {
+            return Some(distance);
+        }
+        if current == "integer" && target == "numeric" {
+            return Some(distance + 1);
+        }
+        let Some((_, Some(parent), _)) = heap.eval.s4_classes.get(current) else {
+            break;
+        };
+        current = parent;
+    }
+    (target == "ANY").then_some(usize::MAX)
+}
+
+fn applicable_methods(
+    heap: &Heap,
+    interner: &SymbolInterner,
+    table: ValueId,
+    classes: &[String],
+) -> Vec<ValueId> {
+    let mut candidates = Vec::new();
+    for symbol in r_core::env::frame_symbols(heap, table) {
+        let name = interner.symbol_name(symbol);
+        let signature: Vec<_> = name.split('#').collect();
+        if signature.len() != classes.len() {
+            continue;
+        }
+        let distances: Option<Vec<_>> = classes
+            .iter()
+            .zip(signature)
+            .map(|(class, target)| inheritance_distance(heap, class, target))
+            .collect();
+        if let Some(distances) = distances
+            && let Some(binding) = r_core::env::lookup_in_frame(heap, table, symbol)
+        {
+            candidates.push((distances, name, binding.value));
+        }
+    }
+    candidates.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(b.1)));
+    candidates.into_iter().map(|(_, _, value)| value).collect()
+}
+
 /// Select from the method tables owned by the invoking generic. Its
 /// arguments are already promises and must be forwarded without re-evaluation.
 pub(super) fn standard_generic(
@@ -878,13 +1049,43 @@ pub(super) fn standard_generic(
             break;
         }
     }
+    let candidates = field(heap, interner, ".MTable")
+        .map(|table| applicable_methods(heap, interner, table, &classes))
+        .unwrap_or_default();
     let method = selected
+        .or_else(|| candidates.first().copied())
         .or_else(|| get_attrib(heap, interner, generic, "default"))
         .unwrap_or(ValueId::NIL);
     match heap.object(method).cloned() {
         Some(RObject::Closure { formals, body, env }) => {
-            r_core::eval::apply_closure_method_dispatch(
-                heap, interner, formals, body, env, supplied, caller_env, method, call, callenv,
+            let mut bindings = vec![(interner.intern_symbol(".Method"), method)];
+            for (slot, name) in [
+                ("generic", ".Generic"),
+                ("target", ".target"),
+                ("defined", ".defined"),
+                ("nextMethod", ".nextMethod"),
+            ] {
+                if let Some(value) = get_attrib(heap, interner, method, slot) {
+                    bindings.push((interner.intern_symbol(name), value));
+                }
+            }
+            if get_attrib(heap, interner, method, "nextMethod").is_none()
+                && let Some(next) = candidates.iter().skip_while(|&&m| m != method).nth(1)
+            {
+                bindings.push((interner.intern_symbol(".nextMethod"), *next));
+            }
+            r_core::eval::apply_closure_with_bindings(
+                heap,
+                interner,
+                formals,
+                body,
+                env,
+                supplied,
+                caller_env,
+                call,
+                method,
+                Some(callenv),
+                &bindings,
             )
         }
         Some(RObject::Primitive(id)) => call_primitive(heap, interner, id, supplied, caller_env),
@@ -934,4 +1135,74 @@ pub(super) fn set_primitive_methods(
         _ => return Err(EvalError::Condition(format!("invalid primitive methods code (\"{code}\"): should be \"clear\", \"reset\", \"set\", or \"suppress\"")).into()),
     }
     Ok(values[0])
+}
+
+/// Reconstruct the matched call in the method's own frame, forwarding named
+/// arguments as promises of their formal symbols, including explicit missingness.
+pub(super) fn next_method_call(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    matched: ValueId,
+    frame: ValueId,
+) -> EvalResult {
+    let sym = interner.intern_symbol(".nextMethod");
+    let method = r_core::env::lookup_in_frame(heap, frame, sym)
+        .ok_or(EvalError::TypeError(
+            "'.nextMethod' was not assigned in the frame of the method call",
+        ))?
+        .value;
+    let Some(RObject::Language { cdr, .. }) = heap.object(matched) else {
+        return Err(EvalError::TypeError("expected a matched method call").into());
+    };
+    let mut tail = *cdr;
+    let mut cells = Vec::new();
+    while let Some((expr, rest, tag)) = pairlist_parts(heap, tail) {
+        cells.push((
+            if tag != ValueId::NIL && expr != ValueId::MISSING {
+                tag
+            } else {
+                expr
+            },
+            tag,
+        ));
+        tail = rest;
+    }
+    for (car, tag) in cells.into_iter().rev() {
+        tail = heap.alloc(RObject::Pairlist {
+            car,
+            cdr: tail,
+            tag,
+        });
+    }
+    let primitive = match heap.object(method) {
+        Some(RObject::Primitive(id)) => Some(*id),
+        _ if class_vector(heap, interner, method)
+            .iter()
+            .any(|c| c == "internalDispatchMethod") =>
+        {
+            r_core::env::lookup_in_frame(heap, frame, interner.intern_symbol(".Generic"))
+                .and_then(|b| string_operand(heap, interner, b.value))
+                .and_then(|s| primitive_id_for_name(&s))
+        }
+        _ => None,
+    };
+    let head = if let Some(id) = primitive {
+        heap.alloc(RObject::Primitive(id))
+    } else {
+        evaluation::name_sym_obj(heap, interner, sym)
+    };
+    let call = heap.alloc(RObject::Language {
+        car: head,
+        cdr: tail,
+        tag: ValueId::NIL,
+    });
+    let mut previous = false;
+    if let Some(entry) = primitive.and_then(|id| heap.eval.primitive_methods.get_mut(&id)) {
+        previous = std::mem::replace(&mut entry.suppressed, true);
+    }
+    let result = eval(heap, interner, call, frame);
+    if let Some(entry) = primitive.and_then(|id| heap.eval.primitive_methods.get_mut(&id)) {
+        entry.suppressed = previous;
+    }
+    result
 }

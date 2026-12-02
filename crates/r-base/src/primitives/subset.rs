@@ -160,12 +160,19 @@ pub fn subset_primitive(
     interner: &mut SymbolInterner,
     args: ValueId,
     caller_env: ValueId,
+    dispatch: bool,
 ) -> EvalResult {
     // GNU's internal genericity exactly — classed objects dispatch their
     // `[.class` method before any subscript evaluation, the object itself
     // pre-forced once so dispatch, method invocation and fallback share the
     // same cached evaluation.
     let (prepared_source, args) = prepare_first_operand(heap, interner, args, caller_env)?;
+    if dispatch
+        && let Some(result) =
+            s4::dispatch_primitive(heap, interner, SUBSET, prepared_source, args, caller_env)?
+    {
+        return Ok(result);
+    }
     let raw_count = raw_args(heap, args).len();
     if raw_count >= 2
         && let Some(dispatched) =

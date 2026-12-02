@@ -105,7 +105,16 @@ pub(super) fn topenv(
     caller_env: ValueId,
 ) -> EvalResult {
     let values = eval_args(heap, interner, args, caller_env, 2)?;
-    let mut env = values[0];
+    top_environment(heap, interner, values[0], values[1], caller_env)
+}
+
+pub(super) fn top_environment(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    mut env: ValueId,
+    target: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
     if env != ValueId::EMPTY_ENV && !matches!(heap.object(env), Some(RObject::Environment { .. })) {
         env = caller_env;
     }
@@ -119,7 +128,7 @@ pub(super) fn topenv(
             .and_then(|attr| heap.object(attr))
             .is_some_and(|value| matches!(value, RObject::String(names)
                 if names.first().is_some_and(|name| interner.string_text(*name).starts_with("package:"))));
-        if env == values[1]
+        if env == target
             || env == global
             || Some(env) == heap.packages.base_env_id
             || package_env
@@ -160,6 +169,16 @@ pub fn ns_get_primitive(
             .unwrap_or_default(),
         _ => return Err(EvalError::TypeError(":: requires a name symbol").into()),
     };
+    namespace_member(heap, interner, pkg_name, member, allow_private)
+}
+
+pub(super) fn namespace_member(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    pkg_name: String,
+    member: String,
+    allow_private: bool,
+) -> EvalResult {
     // Namespace access autoloads exactly as GNU's :: contract: the package
     // enters the loaded registry but no package:* environment is attached.
     let namespace = match heap.packages.package_registry.get(&pkg_name).copied() {

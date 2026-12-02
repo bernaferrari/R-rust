@@ -1329,7 +1329,41 @@ fn apply_closure(
     closure_id: ValueId,
     context_callenv: Option<ValueId>,
 ) -> EvalResult {
+    apply_closure_with_bindings(
+        heap,
+        interner,
+        formals,
+        body,
+        closure_env,
+        args,
+        caller_env,
+        call_expr,
+        closure_id,
+        context_callenv,
+        &[],
+    )
+}
+
+/// Activate a dispatched method with its method metadata in the same frame
+/// as the matched formals, where callNextMethod and sys.frame can inspect it.
+#[allow(clippy::too_many_arguments)]
+pub fn apply_closure_with_bindings(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    formals: ValueId,
+    body: ValueId,
+    closure_env: ValueId,
+    args: ValueId,
+    caller_env: ValueId,
+    call_expr: ValueId,
+    closure_id: ValueId,
+    context_callenv: Option<ValueId>,
+    bindings: &[(crate::intern::SymId, ValueId)],
+) -> EvalResult {
     let frame = env::new_environment(heap, closure_env);
+    for &(symbol, value) in bindings {
+        let _ = env::define(heap, frame, symbol, value);
+    }
     // A closure activation owns more state than the heap context records
     // before its body starts (and again after the context pops for on.exit):
     // the fresh frame, the incoming argument chain, and the closure pieces

@@ -19,3 +19,9 @@ is <- function(object, class2) {
     if (missing(class2)) return(extends(class(object)[[1L]]))
     .Internal(is(object, class2))
 }
+
+.rportClassDefinition <- function(name, slots, superClasses, where,
+                                  package = getPackageName(where), ...) {
+    makeClassRepresentation(name, slots, superClasses, where = where,
+                            package = package, ...)
+}
