@@ -53,3 +53,11 @@ cat(tryCatch(anyNA(z), error=function(x) paste("ERR",conditionMessage(x))), "\n"
          ERR method-error \n"
     );
 }
+
+#[test]
+fn original_recursive_dispatch_fixture_matches_pinned_gnu() {
+    let mut session = PureSession::new();
+    let script = include_str!("fixtures/anyna-dispatch/contract.R");
+    let expected = include_str!("fixtures/anyna-dispatch/contract.out");
+    assert_eq!(session.eval_output(script).unwrap(), expected);
+}

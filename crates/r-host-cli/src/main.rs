@@ -67,8 +67,12 @@ extern "C" fn handle_sigint(_sig: i32) {
         // Only async-signal-safe calls here; write(2) qualifies, stdio does not.
         // The tty driver has already flushed the pending input queue.
         let prompt = b"\n> ";
+        #[cfg(windows)]
+        let count = prompt.len() as libc::c_uint;
+        #[cfg(not(windows))]
+        let count = prompt.len();
         unsafe {
-            libc::write(1, prompt.as_ptr().cast(), prompt.len());
+            libc::write(1, prompt.as_ptr().cast(), count);
         }
     }
 }

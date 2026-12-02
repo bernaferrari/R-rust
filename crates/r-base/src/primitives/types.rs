@@ -511,7 +511,12 @@ pub fn any_na_in_value(heap: &Heap, interner: &SymbolInterner, value: ValueId) -
 /// count non-recursively only when the element is itself a scalar
 /// missing value, recursive descent scanning them fully exactly as
 /// do_anyNA arranges.
-pub fn any_na_scan(heap: &Heap, interner: &SymbolInterner, value: ValueId, recursive: bool) -> bool {
+pub fn any_na_scan(
+    heap: &Heap,
+    interner: &SymbolInterner,
+    value: ValueId,
+    recursive: bool,
+) -> bool {
     match heap.object(value) {
         Some(RObject::Integer(v)) => v.contains(&r_core::object::NA_INTEGER),
         Some(RObject::Logical(v)) => v.contains(&r_core::object::NA_INTEGER),
@@ -562,9 +567,7 @@ fn scalar_element_na(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> 
             v.len() == 1 && v[0] == r_core::object::NA_INTEGER
         }
         Some(RObject::Real(v)) => v.len() == 1 && v[0].is_nan(),
-        Some(RObject::String(v)) => {
-            v.len() == 1 && interner.string_text(v[0]).starts_with('\0')
-        }
+        Some(RObject::String(v)) => v.len() == 1 && interner.string_text(v[0]).starts_with('\0'),
         Some(RObject::Complex(v)) => v.len() == 1 && (v[0].r.is_nan() || v[0].i.is_nan()),
         _ => false,
     }

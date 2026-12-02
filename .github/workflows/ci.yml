@@ -40,6 +40,18 @@ jobs:
       - name: rustfmt (workspace)
         run: cargo fmt --check --all
 
+  windows-desktop:
+    name: Windows desktop script I/O
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Verify piped input, output, and error recovery
+        shell: bash
+        run: scripts/desktop_host_smoke.sh
+
   static-audits:
     name: Static safety and platform audits
     runs-on: ubuntu-latest
