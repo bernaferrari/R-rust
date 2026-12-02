@@ -4,6 +4,7 @@
 //! bold-oblique faces. Custom one-face books use that face for every logical
 //! style. Complex-script shaping is not provided here.
 use crate::{FontFace, TextMetrics};
+#[cfg(any(target_arch = "wasm32", test))]
 use std::io::{self, Read};
 use std::sync::{Arc, OnceLock};
 
@@ -20,12 +21,23 @@ pub struct GlyphInkMetrics {
     pub advance_width: f32,
 }
 
+struct FontData {
+    bytes: Arc<Vec<u8>>,
+    metrics: OnceLock<fontdue::Font>,
+}
+
+impl FontData {
+    fn parsed_font(&self) -> &fontdue::Font {
+        self.metrics.get_or_init(|| {
+            fontdue::Font::from_bytes(self.bytes.as_slice(), fontdue::FontSettings::default())
+                .expect("bundled DejaVu Sans is a valid font")
+        })
+    }
+}
+
 #[derive(Clone)]
 pub struct FontBook {
-    bytes: Arc<Vec<u8>>,
-    metrics: Arc<fontdue::Font>,
-    face_bytes: [Arc<Vec<u8>>; 4],
-    face_metrics: [Arc<fontdue::Font>; 4],
+    faces: [Arc<FontData>; 4],
 }
 impl std::fmt::Debug for FontBook {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -34,22 +46,21 @@ impl std::fmt::Debug for FontBook {
 }
 impl FontBook {
     pub fn from_bytes(bytes: Vec<u8>) -> Result<Self, String> {
-        let metrics = fontdue::Font::from_bytes(bytes.clone(), fontdue::FontSettings::default())
+        let metrics = fontdue::Font::from_bytes(bytes.as_slice(), fontdue::FontSettings::default())
             .map_err(|error| error.to_string())?;
-        let bytes = Arc::new(bytes);
-        let metrics = Arc::new(metrics);
+        let face = Arc::new(FontData {
+            bytes: Arc::new(bytes),
+            metrics: OnceLock::from(metrics),
+        });
         Ok(Self {
-            bytes: bytes.clone(),
-            metrics: metrics.clone(),
-            face_bytes: std::array::from_fn(|_| bytes.clone()),
-            face_metrics: std::array::from_fn(|_| metrics.clone()),
+            faces: std::array::from_fn(|_| Arc::clone(&face)),
         })
     }
     pub fn bytes(&self) -> Arc<Vec<u8>> {
-        self.bytes.clone()
+        self.bytes_for_face(FontFace::Plain)
     }
     pub fn glyph_index(&self, ch: char) -> u16 {
-        self.metrics.lookup_glyph_index(ch)
+        self.glyph_index_for_face(ch, FontFace::Plain)
     }
     fn face_index(face: FontFace) -> usize {
         match face {
@@ -60,21 +71,29 @@ impl FontBook {
         }
     }
     pub fn bytes_for_face(&self, face: FontFace) -> Arc<Vec<u8>> {
-        self.face_bytes[Self::face_index(face)].clone()
+        Arc::clone(&self.faces[Self::face_index(face)].bytes)
     }
     pub fn glyph_index_for_face(&self, ch: char, face: FontFace) -> u16 {
-        self.face_metrics[Self::face_index(face)].lookup_glyph_index(ch)
+        self.faces[Self::face_index(face)]
+            .parsed_font()
+            .lookup_glyph_index(ch)
     }
     pub fn advance_width_for_face(&self, ch: char, size: f32, face: FontFace) -> f32 {
-        self.face_metrics[Self::face_index(face)]
+        self.faces[Self::face_index(face)]
+            .parsed_font()
             .metrics(ch, normalized_size(size))
             .advance_width
     }
     pub fn advance_width(&self, ch: char, size: f32) -> f32 {
-        self.metrics.metrics(ch, size).advance_width
+        self.faces[Self::face_index(FontFace::Plain)]
+            .parsed_font()
+            .metrics(ch, size)
+            .advance_width
     }
     pub fn glyph_ink_metrics(&self, ch: char, size: f32) -> GlyphInkMetrics {
-        let m = self.metrics.metrics(ch, normalized_size(size));
+        let m = self.faces[Self::face_index(FontFace::Plain)]
+            .parsed_font()
+            .metrics(ch, normalized_size(size));
         GlyphInkMetrics {
             x_min: m.bounds.xmin,
             y_min: m.bounds.ymin,
@@ -88,7 +107,7 @@ impl FontBook {
         let size = normalized_size(size);
         let mut out = TextMetrics::default();
         let mut has_ink = false;
-        let font = &self.face_metrics[Self::face_index(face)];
+        let font = self.faces[Self::face_index(face)].parsed_font();
         for ch in text.chars().filter(|c| !c.is_control()) {
             let m = font.metrics(ch, size);
             let ink = GlyphInkMetrics {
@@ -115,14 +134,15 @@ impl FontBook {
         }
         out
     }
-    pub fn measure_text(&self, text: &str, size: f32, _face: FontFace) -> TextMetrics {
+    pub fn measure_text(&self, text: &str, size: f32, face: FontFace) -> TextMetrics {
         let size = normalized_size(size);
-        let line = self.face_metrics[Self::face_index(_face)].horizontal_line_metrics(size);
+        let font = self.faces[Self::face_index(face)].parsed_font();
+        let line = font.horizontal_line_metrics(size);
         TextMetrics {
             width: text
                 .chars()
                 .filter(|c| !c.is_control())
-                .map(|c| self.advance_width_for_face(c, size, _face))
+                .map(|c| font.metrics(c, size).advance_width)
                 .sum(),
             ascent: line.map_or(size * 0.8, |m| m.ascent),
             descent: line.map_or(size * 0.2, |m| -m.descent),
@@ -145,6 +165,7 @@ pub fn normalized_size(size: f32) -> f32 {
 
 /// Stream each original face without retaining a second uncompressed archive.
 /// The dictionary and total output are bounded independently of stream headers.
+#[cfg(any(target_arch = "wasm32", test))]
 fn decompress_bundled_fonts(compressed: &[u8], lengths: [usize; 4]) -> io::Result<[Vec<u8>; 4]> {
     let total = lengths
         .into_iter()
@@ -170,22 +191,29 @@ fn decompress_bundled_fonts(compressed: &[u8], lengths: [usize; 4]) -> io::Resul
 pub fn default_font_book() -> &'static FontBook {
     static FONT: OnceLock<FontBook> = OnceLock::new();
     FONT.get_or_init(|| {
+        // Keep the browser download compressed. Native hosts can page the
+        // installed face data directly without decoding XZ on the render thread.
+        #[cfg(target_arch = "wasm32")]
         let bytes = decompress_bundled_fonts(
             include_bytes!("../assets/DejaVuSans.faces.xz"),
             [757_076, 705_684, 635_416, 643_292],
         )
         .expect("bundled archive preserves every original DejaVu font byte");
-        let parse = |bytes: &Vec<u8>| {
-            Arc::new(
-                fontdue::Font::from_bytes(bytes.clone(), fontdue::FontSettings::default())
-                    .expect("bundled DejaVu Sans is a valid font"),
-            )
-        };
+        #[cfg(not(target_arch = "wasm32"))]
+        let bytes = [
+            include_bytes!("../assets/DejaVuSans.ttf").as_slice(),
+            include_bytes!("../assets/DejaVuSans-Bold.ttf").as_slice(),
+            include_bytes!("../assets/DejaVuSans-Oblique.ttf").as_slice(),
+            include_bytes!("../assets/DejaVuSans-BoldOblique.ttf").as_slice(),
+        ]
+        .map(<[u8]>::to_vec);
         FontBook {
-            bytes: Arc::new(bytes[0].clone()),
-            metrics: parse(&bytes[0]),
-            face_bytes: std::array::from_fn(|i| Arc::new(bytes[i].clone())),
-            face_metrics: std::array::from_fn(|i| parse(&bytes[i])),
+            faces: bytes.map(|bytes| {
+                Arc::new(FontData {
+                    bytes: Arc::new(bytes),
+                    metrics: OnceLock::new(),
+                })
+            }),
         }
     })
 }
@@ -196,7 +224,16 @@ mod tests {
     #[test]
     fn bundled_fonts_preserve_original_ttf_bytes_for_all_faces() {
         let book = default_font_book();
-        for (face, original) in [
+        assert!(Arc::ptr_eq(
+            &book.bytes(),
+            &book.bytes_for_face(FontFace::Plain)
+        ));
+        let decoded = decompress_bundled_fonts(
+            include_bytes!("../assets/DejaVuSans.faces.xz"),
+            [757_076, 705_684, 635_416, 643_292],
+        )
+        .unwrap();
+        for ((face, original), from_archive) in [
             (
                 FontFace::Plain,
                 include_bytes!("../assets/DejaVuSans.ttf").as_slice(),
@@ -213,7 +250,11 @@ mod tests {
                 FontFace::BoldItalic,
                 include_bytes!("../assets/DejaVuSans-BoldOblique.ttf").as_slice(),
             ),
-        ] {
+        ]
+        .into_iter()
+        .zip(decoded)
+        {
+            assert_eq!(from_archive, original, "{face:?}");
             let bytes = book.bytes_for_face(face);
             assert_eq!(bytes.as_slice(), original, "{face:?}");
             assert!(Arc::ptr_eq(
