@@ -819,6 +819,7 @@ pub fn primitive_id_for_name(name: &str) -> Option<PrimitiveId> {
         "call" => Some(CALL_FN),
         "charToRaw" => Some(CHAR_TO_RAW),
         "charmatch" => Some(CHARMATCH),
+        "iconv" => Some(ICONV),
         "cumsum" => Some(CUMSUM),
         "cumvar" => Some(CUMVAR),
         "cumprod" => Some(CUMPROD),

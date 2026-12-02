@@ -212,6 +212,7 @@ pub use stats_native::{
     stl_fit_primitive, supsmu_primitive,
 };
 
+mod iconv;
 mod strings;
 use strings::gnu_boolean_scalar;
 pub use strings::{
@@ -314,7 +315,7 @@ use primitive_ids::{
     GCTORTURE, GCTORTURE2, GE, GET, GET_OPTION, GET_RVERSION, GETERRMESSAGE, GETQ0, GETS3METHOD,
     GETTEXT, GETWD, GL, GLOBALENV, GRAY_FN, GRCONVERTX, GRCONVERTY, GREGEXPR, GREP, GREPL, GREY_FN,
     GRID_FN, GSUB, GT, HCL_FN, HEAD_FN, HEAT_COLORS, HIST, HSV_FN, IDENTICAL, IDENTITY_FN, IDIV,
-    IF, IFELSE, IM_C, IN, INHERITS, INTEGER_CTOR, INTERACTION, INTERACTIVE, INTERNAL,
+    IF, IFELSE, IM_C, IN, INHERITS, INTEGER_CTOR, INTERACTION, ICONV, INTERACTIVE, INTERNAL,
     INTERRUPTS_SUSPENDED, INTERSECT, INVISIBLE, INVOKE_RESTART, IQR_FN, IS_ARRAY, IS_ATOMIC,
     IS_CALL, IS_CHARACTER_FN, IS_COMPLEX, IS_DATA_FRAME, IS_DOUBLE_FN, IS_ENVIRONMENT,
     IS_EXPRESSION, IS_FACTOR, IS_FINITE, IS_FUNCTION, IS_GENERIC, IS_INFINITE, IS_INTEGER_FN,
@@ -2091,6 +2092,7 @@ fn call_primitive_cold(
         }
         CALL_FN => evaluation::call_builtin(heap, interner, args, caller_env),
         CHAR_TO_RAW => strings::char_to_raw_builtin(heap, interner, args, caller_env),
+        ICONV => iconv::iconv_builtin(heap, interner, args, caller_env),
         CHARMATCH => strings::charmatch_builtin(heap, interner, args, caller_env),
         CUMSUM | CUMPROD | CUMMIN | CUMMAX | CUMVAR => {
             arithmetic::cumsum_builtin(heap, interner, id, args, caller_env)

@@ -44,10 +44,11 @@ fn format_element(
         RObject::Complex(values) => format_complex(values[index]),
         RObject::Raw(values) => format!("{:02x}", values[index]),
         RObject::String(values) => {
-            let text = interner.string_text(values[index]);
+            let id = values[index];
+            let text = interner.string_text(id);
             if text == "\0NA" {
                 "NA".to_string()
-            } else {
+            } else if interner.string_is_valid_utf8(id) {
                 // GNU escapes embedded quotes and backslashes inside the
                 // surrounding quotes exactly as print.c does.
                 let escaped = text
@@ -57,6 +58,42 @@ fn format_element(
                     .replace('\t', "\\t")
                     .replace('\r', "\\r");
                 format!("\"{}\"", escaped)
+            } else {
+                // Invalid byte sequences print byte-wise exactly as GNU's
+                //EncodeString arranges — valid multibyte passages
+                // literally, non-representable bytes as lowercase hex
+                // escapes.
+                let bytes = interner.string_bytes(id);
+                let mut body = String::new();
+                let mut pos = 0usize;
+                while pos < bytes.len() {
+                    let b = bytes[pos];
+                    if b >= 0x80 {
+                        if let Some((scalar, len)) = decode_utf8_unit_print(bytes, pos)
+                            && len >= 2
+                            && scalar >= 0x80
+                        {
+                            body.push_str(
+                                std::str::from_utf8(&bytes[pos..pos + len]).unwrap_or(""),
+                            );
+                            pos += len;
+                            continue;
+                        }
+                        body.push_str(&format!("\\x{:02x}", b));
+                        pos += 1;
+                        continue;
+                    }
+                    match b {
+                        b'\\' => body.push_str("\\\\"),
+                        b'"' => body.push_str("\\\""),
+                        b'\n' => body.push_str("\\n"),
+                        b'\t' => body.push_str("\\t"),
+                        b'\r' => body.push_str("\\r"),
+                        _ => body.push(b as char),
+                    }
+                    pos += 1;
+                }
+                format!("\"{}\"", body)
             }
         }
         _ => "?".to_string(),
@@ -845,7 +882,56 @@ pub fn format_value(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> S
         RObject::String(values) => values
             .iter()
             .take(n_print)
-            .map(|v| encode_character(interner.string_text(*v)))
+            .map(|v| {
+                // GNU's byte-wise print lattice exactly — invalid byte
+                // sequences encoding as lowercase hex escapes byte-by-byte
+                // while valid multibyte passages print literally.
+                if interner.string_is_valid_utf8(*v) {
+                    encode_character(interner.string_text(*v))
+                } else {
+                    let bytes = interner.string_bytes(*v).to_vec();
+                    let mut body = String::new();
+                    let mut pos = 0usize;
+                    while pos < bytes.len() {
+                        let b = bytes[pos];
+                        if b >= 0x80 {
+                            if let Some((scalar, len)) = decode_utf8_unit_print(&bytes, pos)
+                                && len >= 2
+                                && scalar >= 0x80
+                            {
+                                body.push_str(
+                                    std::str::from_utf8(&bytes[pos..pos + len]).unwrap_or(""),
+                                );
+                                pos += len;
+                                continue;
+                            }
+                            body.push_str(&format!("\\x{:02x}", b));
+                            pos += 1;
+                            continue;
+                        }
+                        match b {
+                            0 => body.push_str("\\0"),
+                            7 => body.push_str("\\a"),
+                            8 => body.push_str("\\b"),
+                            9 => body.push_str("\\t"),
+                            10 => body.push_str("\\n"),
+                            11 => body.push_str("\\v"),
+                            12 => body.push_str("\\f"),
+                            13 => body.push_str("\\r"),
+                            b'\\' => body.push_str("\\\\"),
+                            b'"' if print_quote => body.push_str("\\\""),
+                            32..=126 => body.push(b as char),
+                            _ => body.push_str(&format!("\\{:03o}", b)),
+                        }
+                        pos += 1;
+                    }
+                    if print_quote {
+                        format!("\"{}\"", body)
+                    } else {
+                        body
+                    }
+                }
+            })
             .collect(),
         _ => (0..n_print)
             .map(|i| {
@@ -1125,6 +1211,36 @@ fn escape_print_string(text: &str, quote: bool) -> String {
     } else {
         escaped
     }
+}
+
+/// Strict UTF-8 unit decode for the byte-wise print lattice — the same
+/// validation the converter arranges, rejecting overlongs, surrogates,
+/// and truncation.
+fn decode_utf8_unit_print(bytes: &[u8], pos: usize) -> Option<(u32, usize)> {
+    let b0 = *bytes.get(pos)?;
+    if b0 < 0x80 {
+        return Some((b0 as u32, 1));
+    }
+    let (len, min, mut acc) = if (0xC2..0xE0).contains(&b0) {
+        (2usize, 0x80u32, (b0 & 0x1F) as u32)
+    } else if (0xE0..0xF0).contains(&b0) {
+        (3, 0x800, (b0 & 0x0F) as u32)
+    } else if (0xF0..0xF5).contains(&b0) {
+        (4, 0x10000, (b0 & 0x07) as u32)
+    } else {
+        return None;
+    };
+    for i in 1..len {
+        let cont = *bytes.get(pos + i)?;
+        if (cont & 0xC0) != 0x80 {
+            return None;
+        }
+        acc = (acc << 6) | ((cont & 0x3F) as u32);
+    }
+    if acc < min || (0xD800..0xE000).contains(&acc) || acc > 0x10FFFF {
+        return None;
+    }
+    Some((acc, len))
 }
 
 fn encode_string(text: &str, width: usize, quote: bool, right: bool) -> String {

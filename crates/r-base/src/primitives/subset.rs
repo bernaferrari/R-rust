@@ -2156,6 +2156,24 @@ pub fn extract_positions(
                 .filter_map(|i| values.get(*i).copied())
                 .collect(),
         ),
+        RObject::Raw(values) => RObject::Raw(
+            positions
+                .iter()
+                .filter_map(|i| values.get(*i).copied())
+                .collect(),
+        ),
+        RObject::Complex(values) => RObject::Complex(
+            positions
+                .iter()
+                .filter_map(|i| values.get(*i).copied())
+                .collect(),
+        ),
+        RObject::List(values) => RObject::List(
+            positions
+                .iter()
+                .filter_map(|i| values.get(*i).copied())
+                .collect(),
+        ),
         _ => return Err(EvalError::TypeError("aggregate input type").into()),
     };
     let _ = interner;
