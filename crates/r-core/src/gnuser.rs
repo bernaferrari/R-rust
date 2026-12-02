@@ -82,7 +82,7 @@ const S4_OBJECT_LEVS: u32 = 1 << 4;
 /// The R version the writer claims — the runtime's own compatibility
 /// version exactly as R.version arranges, packed as GNU's R_VERSION:
 /// major * 65536 + minor * 256 + patch.
-pub const WRITER_VERSION: u32 = 4 * 65536 + 4 * 256;
+pub const WRITER_VERSION: u32 = crate::compatibility_target::PACKED_VERSION;
 /// Minimum reader versions exactly as GNU hard-codes them — the version
 /// that introduced each stream format generation.
 const MIN_READER_V2: u32 = 2 * 65536 + 3 * 256;

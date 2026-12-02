@@ -13,6 +13,7 @@ pub mod altrep;
 pub mod apply;
 pub mod attrib;
 pub mod civil;
+pub mod compatibility_target;
 pub mod env;
 pub mod eval;
 pub mod gc;

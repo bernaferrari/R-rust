@@ -2504,7 +2504,9 @@ fn call_primitive_cold(
         GET_RVERSION => {
             // GNU's numeric_version is a list of integer components —
             // typeof reports list exactly as the oracle pins.
-            let component = heap.alloc(RObject::Integer(vec![4, 4, 0]));
+            let component = heap.alloc(RObject::Integer(
+                r_core::compatibility_target::COMPONENTS.to_vec(),
+            ));
             Ok(heap.alloc(RObject::List(vec![component])))
         }
         ARRAY => array_primitive(heap, interner, args, caller_env),

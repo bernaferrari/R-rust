@@ -788,17 +788,20 @@ pub fn bootstrap_env(heap: &mut Heap, interner: &mut SymbolInterner) -> ValueId 
     // version and R.version share one list object — identical() over
     // them is TRUE exactly as GNU's aliased constants.
     {
-        let major = heap.alloc(RObject::String(vec![interner.intern_string("4")]));
-        let minor = heap.alloc(RObject::String(vec![interner.intern_string("4.0")]));
+        let fields = r_core::compatibility_target::FIELDS.map(|(name, text)| {
+            (
+                name,
+                heap.alloc(RObject::String(vec![interner.intern_string(text)])),
+            )
+        });
         let version_list =
-            r_core::prim::named_list(heap, interner, vec![("major", major), ("minor", minor)])
-                .expect("named version list");
+            r_core::prim::named_list(heap, interner, fields.to_vec()).expect("named version list");
         let vsym = interner.intern_symbol("version");
         env::define(heap, base, vsym, version_list).expect("version");
         let rsym = interner.intern_symbol("R.version");
         env::define(heap, base, rsym, version_list).expect("R.version");
         let version_string = heap.alloc(RObject::String(vec![
-            interner.intern_string("R version 4.4.0 (rport)"),
+            interner.intern_string(r_core::compatibility_target::VERSION_STRING),
         ]));
         let vssym = interner.intern_symbol("R.version.string");
         env::define(heap, base, vssym, version_string).expect("R.version.string");
