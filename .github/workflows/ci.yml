@@ -40,6 +40,24 @@ jobs:
       - name: rustfmt (workspace)
         run: cargo fmt --check --all
 
+  static-audits:
+    name: Static safety and platform audits
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Check app-facing safe API policy
+        run: bash scripts/audit_safe_api.sh
+
+      - name: Check Android mutable-global declarations
+        run: bash scripts/check_android_globals.sh
+
+      - name: Test mutable-global scanner behavior
+        run: bash scripts/test_android_global_scanner.sh
+
   clippy:
     name: Clippy
     runs-on: ubuntu-latest

@@ -35,28 +35,27 @@ cd apps/workbench
 ./gradlew :webApp:wasmJsBrowserDevelopmentRun
 ```
 
-R nonlocal control flow uses `catch_unwind`, including errors and `return`.
-The default aborting wasm32 build cannot implement these semantics. The runtime
-build script pins `nightly-2026-08-25`, rebuilds std/panic_unwind, and enables
-`-Cpanic=unwind`. It skips wasm-pack's older bundled optimizer, then processes
-release assets with checksum-pinned Binaryen 133. Optimization preserves the
-input module's declared features; enabling every proposal would introduce
-encodings unsupported by current Node/browser engines. Development and profiling
-builds retain their original assets. The package includes
-`rust-runtime-optimization.json` with exact input/output hashes, sizes, and the
-optimizer hash. Cargo compilation settings and execution budgets are unchanged.
-See the [Rust Wasm target documentation](https://doc.rust-lang.org/rustc/platform-support/wasm32-unknown-unknown.html)
-and [wasm-bindgen unwinding requirements](https://wasm-bindgen.github.io/wasm-bindgen/reference/catch-unwind.html).
-Install the pinned toolchain with rust-src before building:
+R nonlocal control flow uses ordinary `Result<ValueId, RSignal>` values;
+errors, `return`, `break`, and restarts do not unwind through Rust panics.
+The runtime therefore builds for wasm32 with the stock precompiled standard
+library and the default `panic=abort` behavior. The build script pins
+`nightly-2026-08-25` for a reproducible compiler and passes the bounded
+256 MiB memory linker flag. It skips wasm-pack's older bundled optimizer,
+then processes release assets with checksum-pinned Binaryen 133. Optimization
+preserves the input module's declared features; enabling every proposal would
+introduce encodings unsupported by current Node/browser engines. Development
+and profiling builds retain their original assets. The package includes
+`rust-runtime-optimization.json` with exact input/output hashes, sizes, and
+the optimizer hash. Cargo compilation settings and execution budgets are
+unchanged. Install the pinned toolchain and target before building:
 
 ```bash
-rustup toolchain install nightly-2026-08-25 --profile minimal --component rust-src --target wasm32-unknown-unknown
+rustup toolchain install nightly-2026-08-25 --profile minimal --target wasm32-unknown-unknown
 ```
 
-Recent browsers with Wasm exception handling are required. The constructor
-rejects aborting builds rather than allowing a superficially successful arithmetic
-smoke to disguise broken error/return handling. Unexpected Rust panics close
-the session; a fatal Wasm trap resets the worker. Ordinary R errors retain state.
+Unexpected Rust panics still abort the Wasm instance and reset the worker;
+they are implementation bugs rather than the R error channel. Ordinary R
+errors retain state because they are values, not panics.
 
 Gradle builds `r-wasm` through this script with wasm-pack's web target and includes the generated
 module and Wasm asset in the served `rust-runtime/` directory. The release gate
