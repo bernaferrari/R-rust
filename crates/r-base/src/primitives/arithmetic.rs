@@ -15,6 +15,11 @@ pub fn arithmetic(
         && arity == 1
         && let Ok(unary) = eval_args(heap, interner, args, caller_env, 1)
     {
+        if let Some(value) =
+            dispatch::group_method(heap, interner, "Ops", op, args, caller_env, &unary)?
+        {
+            return Ok(value);
+        }
         // GNU's unary Ops.factor routing exactly — the single-operand
         // lattice dispatching exactly as the binary arrangement arranges.
         if is_factor(heap, interner, unary[0]) || is_ordered_classed(heap, interner, unary[0]) {
@@ -93,6 +98,11 @@ pub fn arithmetic(
         };
     }
     let operands = eval_args(heap, interner, args, caller_env, 2)?;
+    if let Some(value) =
+        dispatch::group_method(heap, interner, "Ops", op, args, caller_env, &operands)?
+    {
+        return Ok(value);
+    }
     // GNU's Ops.POSIXt conversion exactly — POSIXlt operands read their
     // instants through the ct conversion exactly as the method arranges,
     // the arithmetic proceeding over POSIXct-classed numerics.
@@ -681,6 +691,11 @@ pub fn comparison(
     let raw = raw_args(heap, args);
     if raw.len() == 2 {
         let operands = eval_args(heap, interner, args, caller_env, 2)?;
+        if let Some(value) =
+            dispatch::group_method(heap, interner, "Ops", op, args, caller_env, &operands)?
+        {
+            return Ok(value);
+        }
         let left = operands[0];
         let right = operands[1];
         let result = comparison_inner(heap, interner, op, args, caller_env, operands)?;
@@ -1363,6 +1378,7 @@ pub fn reduction(
     // reduction input; the tagged na.rm strips NA positions instead of
     // poisoning.
     let mut inputs: Vec<ValueId> = Vec::new();
+    let mut evaluated_args = Vec::new();
     let mut na_rm = false;
     let mut cursor = args;
     while let Some((car, cdr, tag)) = pairlist_parts(heap, cursor) {
@@ -1373,6 +1389,7 @@ pub fn reduction(
         }
         let evaluated = eval(heap, interner, car, caller_env)?;
         let value = force_if_promise(heap, interner, evaluated)?;
+        evaluated_args.push(value);
         let tag_name = match heap.object(tag) {
             Some(RObject::Symbol { name, .. }) => Some(interner.symbol_name(*name).to_string()),
             _ => None,
@@ -1389,6 +1406,17 @@ pub fn reduction(
             break;
         }
         cursor = cdr;
+    }
+    if let Some(value) = dispatch::group_method(
+        heap,
+        interner,
+        "Summary",
+        op,
+        args,
+        caller_env,
+        &evaluated_args,
+    )? {
+        return Ok(value);
     }
     if inputs.is_empty() {
         return Err(EvalError::TypeError("reduction requires input").into());
@@ -1507,6 +1535,11 @@ pub fn math_unary(
     // GNU's Math-group attribute lattice exactly — the input's names ride
     // the result untouched exactly as unary-operator propagation arranges.
     let input = eval_args(heap, interner, args, caller_env, 1)?[0];
+    if let Some(value) =
+        dispatch::group_method(heap, interner, "Math", op, args, caller_env, &[input])?
+    {
+        return Ok(value);
+    }
     let input_names = get_attrib(heap, interner, input, "names");
     let input_dim = get_attrib(heap, interner, input, "dim");
     let input_dimnames = get_attrib(heap, interner, input, "dimnames");
@@ -4692,6 +4725,11 @@ pub(super) fn re_c_builtin(
     caller_env: ValueId,
 ) -> EvalResult {
     let operands = eval_args(heap, interner, args, caller_env, 1)?;
+    if let Some(value) =
+        dispatch::group_method(heap, interner, "Complex", id, args, caller_env, &operands)?
+    {
+        return Ok(value);
+    }
     let vals = as_complex_vec(heap, interner, operands[0]).map_err(RSignal::from)?;
     let out: Vec<f64> = vals
         .iter()
@@ -4725,6 +4763,11 @@ pub(super) fn conj_c_builtin(
     caller_env: ValueId,
 ) -> EvalResult {
     let operands = eval_args(heap, interner, args, caller_env, 1)?;
+    if let Some(value) = dispatch::group_method(
+        heap, interner, "Complex", CONJ_C, args, caller_env, &operands,
+    )? {
+        return Ok(value);
+    }
     let vals = as_complex_vec(heap, interner, operands[0]).map_err(RSignal::from)?;
     let out: Vec<r_core::object::RComplex> = vals
         .iter()

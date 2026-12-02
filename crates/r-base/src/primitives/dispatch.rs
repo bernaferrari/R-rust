@@ -459,6 +459,19 @@ pub fn usemethod_primitive(
         .find(|ctx| ctx.frame == caller_env)
         .map(|ctx| ctx.callenv)
         .unwrap_or(caller_env);
+    let table_sym = interner.intern_symbol(".__S3MethodsTable__.");
+    let method_table = heap
+        .eval
+        .contexts
+        .iter()
+        .rev()
+        .find(|c| c.frame == caller_env)
+        .and_then(|ctx| heap.object(ctx.closure))
+        .and_then(|obj| match obj {
+            RObject::Closure { env, .. } => r_core::env::lookup(heap, *env, table_sym),
+            _ => None,
+        })
+        .map(|(_, binding)| binding.value);
     for (index, class) in candidates.iter().enumerate() {
         let sym = interner.intern_symbol(&format!("{generic}.{class}"));
         let found = r_core::env::lookup(heap, invocation_env, sym)
@@ -466,6 +479,11 @@ pub fn usemethod_primitive(
                 heap.packages
                     .global_env_id
                     .and_then(|genv| r_core::env::lookup(heap, genv, sym))
+            })
+            .or_else(|| {
+                method_table.and_then(|table| {
+                    r_core::env::lookup_in_frame(heap, table, sym).map(|b| (table, b))
+                })
             })
             .or_else(|| r_core::env::lookup(heap, caller_env, sym));
         if let Some((_, binding)) = found {
@@ -603,6 +621,207 @@ fn nextmethod_primitive_extraction(
     Ok(Some(result))
 }
 
+/// Group methods receive the original operand expressions as evaluated promises.
+pub(super) fn group_method(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    group: &str,
+    id: PrimitiveId,
+    args: ValueId,
+    caller: ValueId,
+    operands: &[ValueId],
+) -> Result<Option<ValueId>, RSignal> {
+    if operands
+        .iter()
+        .all(|&v| get_attrib(heap, interner, v, "class").is_none())
+    {
+        return Ok(None);
+    }
+    let Some(&generic) = primitive_names()
+        .iter()
+        .find(|n| primitive_id_for_name(n) == Some(id))
+    else {
+        return Ok(None);
+    };
+    let roots = heap.eval.eval_roots.frame();
+    for &v in operands {
+        roots.protect(v);
+    }
+    let table = heap
+        .packages
+        .base_env_id
+        .and_then(|base| {
+            r_core::env::lookup_in_frame(heap, base, interner.intern_symbol(".__S3MethodsTable__."))
+        })
+        .map(|b| b.value);
+    let count = if group == "Ops" { operands.len() } else { 1 };
+    let mut method_names = vec![String::new(); count];
+    let mut selected = None;
+    for (i, &v) in operands.iter().take(count).enumerate() {
+        let Some(classes) = get_attrib(heap, interner, v, "class") else {
+            continue;
+        };
+        let names = string_vec(heap, interner, classes);
+        let start = heap
+            .eval
+            .group_continuation
+            .filter(|(call_args, _)| *call_args == args)
+            .map_or(0, |(_, last)| {
+                names
+                    .iter()
+                    .position(|s| s == interner.symbol_name(last))
+                    .map_or(names.len(), |i| i + 1)
+            });
+        'classes: for (at, class) in names.iter().enumerate().skip(start) {
+            for prefix in [generic, group] {
+                let name = format!("{prefix}.{class}");
+                let sym = interner.intern_symbol(&name);
+                let binding = r_core::env::lookup(heap, caller, sym)
+                    .map(|(_, b)| b)
+                    .or_else(|| table.and_then(|t| r_core::env::lookup_in_frame(heap, t, sym)));
+                let Some(binding) = binding else { continue };
+                let method = force_if_promise(heap, interner, binding.value)?;
+                if !matches!(heap.object(method), Some(RObject::Closure { .. })) {
+                    continue;
+                }
+                if selected.as_ref().is_some_and(|(m, _)| *m != method) {
+                    return Ok(None);
+                }
+                method_names[i] = name;
+                selected = Some((method, names[at..].to_vec()));
+                break 'classes;
+            }
+        }
+    }
+    let Some((method, classes)) = selected else {
+        return Ok(None);
+    };
+    let Some(RObject::Closure { formals, body, env }) = heap.object(method).cloned() else {
+        unreachable!()
+    };
+    let mut cells = Vec::new();
+    let mut tail = args;
+    for &value in operands {
+        let Some((expr, cdr, tag)) = pairlist_parts(heap, tail) else {
+            return Ok(None);
+        };
+        tail = cdr;
+        let promise = heap.alloc(RObject::Promise {
+            expr,
+            env: caller,
+            value,
+        });
+        cells.push((promise, if group == "Ops" { ValueId::NIL } else { tag }));
+    }
+    for (car, tag) in cells.into_iter().rev() {
+        tail = heap.alloc(RObject::Pairlist {
+            car,
+            cdr: tail,
+            tag,
+        });
+    }
+    let mut bindings = Vec::new();
+    for (name, values) in [
+        (".Generic", vec![generic.to_string()]),
+        (".Group", vec![group.into()]),
+        (".Class", classes),
+        (".Method", method_names),
+    ] {
+        let strings = values.iter().map(|s| interner.intern_string(s)).collect();
+        bindings.push((
+            interner.intern_symbol(name),
+            heap.alloc(RObject::String(strings)),
+        ));
+    }
+    r_core::eval::apply_closure_with_bindings(
+        heap,
+        interner,
+        formals,
+        body,
+        env,
+        tail,
+        caller,
+        heap.eval.primitive_call,
+        method,
+        Some(caller),
+        &bindings,
+    )
+    .map(Some)
+}
+
+fn group_next_method(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    frame: ValueId,
+) -> Result<Option<ValueId>, RSignal> {
+    let local = |heap: &Heap, interner: &mut SymbolInterner, name: &str| {
+        r_core::env::lookup_in_frame(heap, frame, interner.intern_symbol(name)).map(|b| b.value)
+    };
+    let Some(group) = local(heap, interner, ".Group") else {
+        return Ok(None);
+    };
+    if string_operand(heap, interner, group).is_none() {
+        return Ok(None);
+    }
+    let Some(generic) =
+        local(heap, interner, ".Generic").and_then(|v| string_operand(heap, interner, v))
+    else {
+        return Ok(None);
+    };
+    let id = primitive_id_for_name(&generic).ok_or(EvalError::TypeError(
+        "no primitive default for group generic",
+    ))?;
+    let Some(context) = heap.eval.contexts.iter().rev().find(|c| c.frame == frame) else {
+        return Ok(None);
+    };
+    let Some(RObject::Closure { formals, .. }) = heap.object(context.closure) else {
+        return Ok(None);
+    };
+    let mut cursor = *formals;
+    let mut cells = Vec::new();
+    while let Some((_, rest, tag)) = pairlist_parts(heap, cursor) {
+        cursor = rest;
+        let Some(RObject::Symbol { name, .. }) = heap.object(tag) else {
+            continue;
+        };
+        let name = *name;
+        if interner.symbol_name(name) == "..." {
+            if let Some(dots) = r_core::eval::dots_cells(heap, interner, frame) {
+                cells.extend(dots);
+            }
+        } else if !heap.eval.missing_formals.contains(&(frame, name)) {
+            cells.push((
+                tag,
+                if interner.symbol_name(name) == "na.rm" {
+                    tag
+                } else {
+                    ValueId::NIL
+                },
+            ));
+        }
+    }
+    let mut args = ValueId::NIL;
+    for (car, tag) in cells.into_iter().rev() {
+        args = heap.alloc(RObject::Pairlist {
+            car,
+            cdr: args,
+            tag,
+        });
+    }
+    let roots = heap.eval.eval_roots.frame();
+    roots.protect(args);
+    let last = local(heap, interner, ".Class")
+        .and_then(|v| string_operand(heap, interner, v))
+        .unwrap_or_default();
+    let old = heap
+        .eval
+        .group_continuation
+        .replace((args, interner.intern_symbol(&last)));
+    let value = call_primitive_inner(heap, interner, id, args, frame);
+    heap.eval.group_continuation = old;
+    value.map(Some)
+}
+
 /// NextMethod() — dispatch the next class in the active generic's walk,
 /// falling back to `.default` when the class walk exhausts exactly as GNU.
 pub fn nextmethod_primitive(
@@ -610,6 +829,9 @@ pub fn nextmethod_primitive(
     interner: &mut SymbolInterner,
     caller_env: ValueId,
 ) -> EvalResult {
+    if let Some(value) = group_next_method(heap, interner, caller_env)? {
+        return Ok(value);
+    }
     let (generic, object, remaining) = match heap.eval.s3_dispatch.last().cloned() {
         Some(entry) => entry,
         None => {

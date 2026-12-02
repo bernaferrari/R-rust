@@ -634,6 +634,7 @@ pub fn bootstrap_env(heap: &mut Heap, interner: &mut SymbolInterner) -> ValueId 
         for (key, value) in [
             ("width", RObject::Real(vec![80.0])),
             ("digits", RObject::Integer(vec![7])),
+            ("ts.eps", RObject::Real(vec![1e-5])),
             ("warn", RObject::Integer(vec![0])),
             ("scipen", RObject::Integer(vec![0])),
             ("timeout", RObject::Real(vec![60.0])),

@@ -112,6 +112,8 @@ pub struct EvalState {
     pub exit_handlers: std::collections::HashMap<crate::id::ValueId, Vec<crate::id::ValueId>>,
     /// Active S3 dispatch entries — (generic, object, remaining classes) —
     /// pushed by UseMethod/NextMethod exactly as GNU's dispatch context.
+    /// Argument chain and last selected class while NextMethod resumes a group generic.
+    pub group_continuation: Option<(crate::id::ValueId, crate::intern::SymId)>,
     pub s3_dispatch: Vec<(String, crate::id::ValueId, Vec<String>)>,
     /// S4 class registry — name → (ordered slots with types, contains
     /// parent) exactly as GNU's class table.
