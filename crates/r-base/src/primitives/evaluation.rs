@@ -1558,21 +1558,41 @@ pub(super) fn missing_builtin(
         && let Some(RObject::Symbol { name, .. }) = heap.object(*first)
     {
         let sym = *name;
+        let dots = interner.intern_symbol("...");
         let mut frame = caller_env;
         let mut name = sym;
         let mut visited = std::collections::HashSet::new();
         while visited.insert((frame, name)) {
-            let Some(binding) = r_core::env::lookup_in_frame(heap, frame, name) else {
+            let value = if let Some(index) =
+                r_core::eval::parse_dotdot_index(interner.symbol_name(name))
+                    .and_then(|n| n.checked_sub(1))
+            {
+                let Some(binding) = r_core::env::lookup_in_frame(heap, frame, dots) else {
+                    if (frame, name) == (caller_env, sym) {
+                        return Err(EvalError::Condition(
+                            "'missing(...)' did not find an argument".into(),
+                        )
+                        .into());
+                    }
+                    break;
+                };
+                let first = pairlist_parts(heap, binding.value);
+                std::iter::successors(first, |(_, tail, _)| pairlist_parts(heap, *tail))
+                    .nth(index)
+                    .map_or(ValueId::MISSING, |(argument, _, _)| argument)
+            } else if let Some(binding) = r_core::env::lookup_in_frame(heap, frame, name) {
+                binding.value
+            } else {
                 break;
             };
-            if binding.value == ValueId::MISSING
+            if value == ValueId::MISSING
                 || ((frame, name) == (caller_env, sym)
                     && heap.eval.missing_formals.contains(&(frame, name)))
             {
                 missing = true;
                 break;
             }
-            let Some(RObject::Promise { expr, env, value }) = heap.object(binding.value) else {
+            let Some(RObject::Promise { expr, env, value }) = heap.object(value) else {
                 break;
             };
             if *value != ValueId::UNBOUND {
@@ -1586,7 +1606,7 @@ pub(super) fn missing_builtin(
         }
         // GNU's missing(...) lattice exactly — TRUE exactly when
         // the frame's dots pairlist carries no arguments.
-        if sym == interner.intern_symbol("...") {
+        if sym == dots {
             // GNU's missing(...) exactly — the dots cells empty
             // exactly as the frame arrangement arranges.
             missing = match r_core::eval::dots_cells(heap, interner, caller_env) {
