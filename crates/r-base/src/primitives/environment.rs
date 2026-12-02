@@ -183,82 +183,6 @@ pub fn dollar_primitive(
     }
 }
 
-/// `exists(name, envir)` — GNU's chain lookup by default: the binding may
-/// live in the environment or any enclosure. The name arrives as a
-/// one-element character vector exactly as GNU's interface.
-pub fn exists_primitive(
-    heap: &mut Heap,
-    interner: &mut SymbolInterner,
-    args: ValueId,
-    caller_env: ValueId,
-) -> EvalResult {
-    // Tagged walk: the name positional, envir/inherits/mode by name
-    // exactly as GNU's argument list.
-    let mut name_arg = ValueId::NIL;
-    let mut env = caller_env;
-    let mut inherits = true;
-    let mut mode_fn = false;
-    let mut positional = 0usize;
-    let mut cursor = args;
-    while let Some((car, cdr, tag)) = pairlist_parts(heap, cursor) {
-        positional += 1;
-        let tag_name = match heap.object(tag) {
-            Some(RObject::Symbol { name, .. }) => Some(interner.symbol_name(*name).to_string()),
-            _ => None,
-        };
-        let evaluated = eval(heap, interner, car, caller_env)?;
-        let v = force_if_promise(heap, interner, evaluated)?;
-        match tag_name.as_deref() {
-            Some("envir") | Some("where") => env = v,
-            Some("inherits") => {
-                if let Some(RObject::Logical(vals)) = heap.object(v) {
-                    inherits =
-                        vals.is_empty() || (vals[0] != 0 && vals[0] != r_core::object::NA_INTEGER);
-                }
-            }
-            Some("mode") => {
-                if let Some(text) = string_operand(heap, interner, v) {
-                    mode_fn = text == "function";
-                }
-            }
-            _ => {
-                if positional == 1 {
-                    name_arg = v;
-                } else if positional == 2 {
-                    env = v;
-                }
-            }
-        }
-        if cdr == ValueId::NIL {
-            break;
-        }
-        cursor = cdr;
-    }
-    let name = match heap.object(name_arg) {
-        Some(RObject::String(values)) if !values.is_empty() => {
-            interner.string_text(values[0]).to_string()
-        }
-        _ => return Err(EvalError::TypeError("exists requires a character name").into()),
-    };
-    let sym = interner.intern_symbol(&name);
-    let found = if inherits {
-        r_core::env::lookup(heap, env, sym)
-    } else {
-        r_core::env::lookup_in_frame(heap, env, sym).map(|b| (env, b))
-    };
-    // mode="function" filters to closure and primitive bindings exactly as
-    // GNU's mode matching.
-    let found = match (found, mode_fn) {
-        (Some((_, binding)), true) => matches!(
-            heap.object(binding.value),
-            Some(RObject::Closure { .. }) | Some(RObject::Primitive(_))
-        ),
-        (Some(_), false) => true,
-        _ => false,
-    };
-    Ok(heap.alloc(RObject::Logical(vec![found as i32])))
-}
-
 /// `ls(envir)` — sorted binding names of the frame, GNU's ordering. List
 /// frames enumerate; hash frames are outside the object model's slice.
 pub fn ls_primitive(
@@ -576,85 +500,122 @@ pub fn assign_primitive(
     Ok(operands[1])
 }
 
-/// `get(name, envir)` — chain lookup by character name, GNU exactly.
-pub fn get_primitive(
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Lookup {
+    Get,
+    Get0,
+    Exists,
+}
+
+/// The shared internal behind base's get, get0 and exists wrappers.
+pub(super) fn lookup_variable(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
     args: ValueId,
     caller_env: ValueId,
+    operation: Lookup,
 ) -> EvalResult {
-    // GNU's argument lattice exactly — x positional, pos/envir and mode
-    // resolving tagged exactly as the formals arrange, the mode filter
-    // answering GNU's mode() semantics where closures are "function".
-    let operands = eval_args(heap, interner, args, caller_env, 1)?;
-    let name = match heap.object(operands[0]) {
-        Some(RObject::String(values)) if !values.is_empty() => {
-            interner.string_text(values[0]).to_string()
+    let roots = heap.eval.eval_roots.frame();
+    let arity = if operation == Lookup::Get0 { 5 } else { 4 };
+    let values = r_core::prim::eval_args_rooted(heap, interner, args, caller_env, arity, &roots)?;
+    let sym = match heap.object(values[0]) {
+        Some(RObject::Symbol { name, .. }) => *name,
+        Some(RObject::String(names)) if names.len() > 1 => {
+            return Err(EvalError::TypeError("first argument has length > 1").into());
         }
-        _ => return Err(EvalError::TypeError("get requires a character name").into()),
+        Some(RObject::String(names))
+            if names.len() == 1 && !interner.string_text(names[0]).is_empty() =>
+        {
+            let name = interner.string_text(names[0]).to_owned();
+            interner.intern_symbol(&name)
+        }
+        _ => return Err(EvalError::TypeError("invalid first argument").into()),
     };
-    let mut env: Option<ValueId> = None;
-    let mut mode_filter: Option<String> = None;
+    let mut frame = values[1];
+    if frame != ValueId::EMPTY_ENV
+        && !matches!(heap.object(frame), Some(RObject::Environment { .. }))
     {
-        let mut cursor = args;
-        let mut position = 0usize;
-        while let Some((car, cdr, tag)) = pairlist_parts(heap, cursor) {
-            position += 1;
-            let tag_name = match heap.object(tag) {
-                Some(RObject::Symbol { name, .. }) => Some(interner.symbol_name(*name).to_string()),
-                _ => None,
-            };
-            let matches_env = matches!(tag_name.as_deref(), Some("envir") | Some("pos"))
-                || (tag_name.is_none() && position == 2);
-            let matches_mode =
-                tag_name.as_deref() == Some("mode") || (tag_name.is_none() && position == 3);
-            if matches_env {
-                let v = eval(heap, interner, car, caller_env)?;
-                env = Some(force_if_promise(heap, interner, v)?);
-            } else if matches_mode {
-                let v = eval(heap, interner, car, caller_env)?;
-                let v = force_if_promise(heap, interner, v)?;
-                mode_filter = string_operand(heap, interner, v);
-            }
-            if cdr == ValueId::NIL {
-                break;
-            }
-            cursor = cdr;
-        }
+        return Err(EvalError::TypeError("invalid 'envir' argument").into());
     }
-    let env = match env {
-        Some(e) => e,
-        None => caller_env,
+    let mode = string_operand(heap, interner, values[2])
+        .ok_or(EvalError::TypeError("invalid 'mode' argument"))?;
+    let required = match mode.as_str() {
+        "integer" | "double" | "numeric" => "numeric",
+        "closure" | "special" | "builtin" | "function" => "function",
+        "name" => "symbol",
+        "call" => "language",
+        "any" | "NULL" | "symbol" | "pairlist" | "language" | "environment" | "logical"
+        | "complex" | "character" | "list" | "expression" | "raw" | "S4" | "externalptr"
+        | "weakref" | "bytecode" | "promise" | "..." => &mode,
+        _ => return Err(EvalError::Condition(format!("invalid 'mode' argument '{mode}'")).into()),
     };
-    let sym = interner.intern_symbol(&name);
-    match r_core::env::lookup(heap, env, sym) {
-        Some((_, binding)) => {
-            let value = force_if_promise(heap, interner, binding.value)?;
-            // GNU's mode lattice exactly — "function" matching closures
-            // and builtins exactly as mode() arranges, "any" passing all.
-            if let Some(mode) = mode_filter.as_deref()
-                && mode != "any"
-            {
-                let actual = match heap.object(value) {
-                    Some(RObject::Closure { .. }) | Some(RObject::Primitive(_)) => "function",
-                    Some(RObject::String(_)) => "character",
-                    Some(RObject::Real(_)) | Some(RObject::Integer(_)) => "numeric",
-                    Some(RObject::Logical(_)) => "logical",
-                    Some(RObject::List(_)) => "list",
-                    Some(RObject::Nil) => "NULL",
-                    Some(RObject::Symbol { .. }) => "name",
-                    _ => "other",
-                };
-                let matches_mode = actual == mode
-                    || (mode == "function" && actual == "function")
-                    || (mode == "numeric" && (actual == "numeric"));
-                if !matches_mode {
-                    return Err(EvalError::UnboundVariable(name).into());
-                }
+    let inherits = match heap.object(values[3]) {
+        Some(RObject::Integer(v) | RObject::Logical(v)) => v
+            .first()
+            .filter(|n| **n != r_core::object::NA_INTEGER)
+            .map(|n| *n != 0),
+        Some(RObject::Real(v)) => v.first().filter(|n| !n.is_nan()).map(|n| *n != 0.0),
+        _ => None,
+    }
+    .ok_or(EvalError::TypeError("invalid 'inherits' argument"))?;
+    while let Some(RObject::Environment { enclos, .. }) = heap.object(frame) {
+        let parent = *enclos;
+        if let Some(binding) = r_core::env::lookup_in_frame(heap, frame, sym) {
+            if operation == Lookup::Exists && required == "any" {
+                return Ok(heap.alloc(RObject::Logical(vec![1])));
             }
-            Ok(value)
+            let value = read_binding(heap, interner, binding, frame)?;
+            if required == "any" || lookup_mode(heap, value) == required {
+                return Ok(if operation == Lookup::Exists {
+                    heap.alloc(RObject::Logical(vec![1]))
+                } else {
+                    value
+                });
+            }
         }
-        None => Err(EvalError::UnboundVariable(name).into()),
+        if !inherits {
+            break;
+        }
+        frame = parent;
+    }
+    let name = interner.symbol_name(sym);
+    match operation {
+        Lookup::Exists => Ok(heap.alloc(RObject::Logical(vec![0]))),
+        Lookup::Get0 => Ok(values[4]),
+        Lookup::Get if required == "any" => Err(EvalError::UnboundVariable(name.to_owned()).into()),
+        Lookup::Get => Err(EvalError::Condition(format!(
+            "object '{name}' of mode '{mode}' was not found"
+        ))
+        .into()),
+    }
+}
+
+fn lookup_mode(heap: &Heap, value: ValueId) -> &'static str {
+    match heap.object(value) {
+        None | Some(RObject::Nil) => "NULL",
+        Some(RObject::Real(_) | RObject::Integer(_)) => "numeric",
+        Some(RObject::Altrep(provider)) => match provider.logical_type() {
+            r_core::object::AltrepLogicalType::Logical => "logical",
+            r_core::object::AltrepLogicalType::Integer
+            | r_core::object::AltrepLogicalType::Real => "numeric",
+            _ => "unknown",
+        },
+        Some(RObject::Primitive(_) | RObject::Closure { .. }) => "function",
+        Some(RObject::Symbol { .. }) => "symbol",
+        Some(RObject::Pairlist { .. }) => "pairlist",
+        Some(RObject::Language { .. }) => "language",
+        Some(RObject::Environment { .. }) => "environment",
+        Some(RObject::String(_)) => "character",
+        Some(RObject::Logical(_)) => "logical",
+        Some(RObject::Complex(_)) => "complex",
+        Some(RObject::Raw(_)) => "raw",
+        Some(RObject::List(_)) => "list",
+        Some(RObject::Expression(_)) => "expression",
+        Some(RObject::Bytecode(_)) => "bytecode",
+        Some(RObject::External(_)) => "externalptr",
+        Some(RObject::WeakRef { .. }) => "weakref",
+        Some(RObject::Promise { .. }) => "promise",
+        Some(RObject::S4Object) => "S4",
     }
 }
 
@@ -1246,22 +1207,7 @@ pub(super) fn pos_to_env_builtin(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    // Chain position indexing exactly as GNU — position 1 the
-    // user environment.
-    let operands = eval_args(heap, interner, args, caller_env, 1)?;
-    let pos = first_real(heap, operands[0])? as usize;
-    let genv = {
-        let sym = interner.intern_symbol(".GlobalEnv");
-        match r_core::env::lookup(heap, caller_env, sym) {
-            Some((_, binding)) => binding.value,
-            None => caller_env,
-        }
-    };
-    let chain = enclosure_chain(heap, genv);
-    chain
-        .get(pos.saturating_sub(1))
-        .copied()
-        .ok_or(EvalError::TypeError("invalid pos argument").into())
+    as_environment_builtin(heap, interner, args, caller_env)
 }
 
 pub(super) fn lock_binding_builtin(

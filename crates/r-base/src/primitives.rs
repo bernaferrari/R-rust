@@ -89,8 +89,8 @@ mod environment;
 use environment::bind_list_to_env;
 pub use environment::{
     assign_primitive, dollar_assign_primitive, dollar_primitive, enclosure_chain, env_search_name,
-    exists_primitive, find_primitive, get_primitive, invoke_active_write, ls_primitive,
-    parent_env_set, read_binding, search_path_names, with_primitive,
+    find_primitive, invoke_active_write, ls_primitive, parent_env_set, read_binding,
+    search_path_names, with_primitive,
 };
 
 mod evaluation;
@@ -713,12 +713,20 @@ fn call_delegated_primitive(
         UNIQUE => unique_primitive(heap, interner, args, caller_env),
         IFELSE => ifelse_primitive(heap, interner, args, caller_env),
         MATCH => match_primitive(heap, interner, args, caller_env),
-        EXISTS => exists_primitive(heap, interner, args, caller_env),
+        EXISTS => environment::lookup_variable(
+            heap,
+            interner,
+            args,
+            caller_env,
+            environment::Lookup::Exists,
+        ),
         DOLLAR_ASSIGN => dollar_assign_primitive(heap, interner, args, caller_env),
         TRYCATCH => trycatch_primitive(heap, interner, args, caller_env),
         STRUCTURE => structure_primitive(heap, interner, args, caller_env),
         ASSIGN_FN => assign_primitive(heap, interner, args, caller_env),
-        GET => get_primitive(heap, interner, args, caller_env),
+        GET => {
+            environment::lookup_variable(heap, interner, args, caller_env, environment::Lookup::Get)
+        }
         TEMPFILE => tempfile_primitive(heap, interner, args, caller_env),
         WRITELINES => writelines_primitive(heap, interner, args, caller_env),
         READLINES => readlines_primitive(heap, interner, args, caller_env),
@@ -1192,7 +1200,13 @@ fn call_primitive_cold(
         }
         MATCH => match_primitive(heap, interner, args, caller_env),
         NEW_ENV => environment::new_env_builtin(heap, interner, args, caller_env),
-        EXISTS => exists_primitive(heap, interner, args, caller_env),
+        EXISTS => environment::lookup_variable(
+            heap,
+            interner,
+            args,
+            caller_env,
+            environment::Lookup::Exists,
+        ),
         LS => environment::ls_builtin(heap, interner, args, caller_env),
         DOLLAR_ASSIGN => dollar_assign_primitive(heap, interner, args, caller_env),
         CAT => cat_internal_primitive(heap, interner, args, caller_env),
@@ -1215,7 +1229,9 @@ fn call_primitive_cold(
         TYPEOF => types::typeof_builtin(heap, interner, args, caller_env),
         STRUCTURE => structure_primitive(heap, interner, args, caller_env),
         ASSIGN_FN => assign_primitive(heap, interner, args, caller_env),
-        GET => get_primitive(heap, interner, args, caller_env),
+        GET => {
+            environment::lookup_variable(heap, interner, args, caller_env, environment::Lookup::Get)
+        }
         TEMPFILE => tempfile_primitive(heap, interner, args, caller_env),
         WRITELINES => writelines_primitive(heap, interner, args, caller_env),
         READLINES => readlines_primitive(heap, interner, args, caller_env),
@@ -1301,6 +1317,15 @@ fn call_primitive_cold(
                         if let Some(RObject::Symbol { name, .. }) = heap.object(*car) {
                             let head = interner.symbol_name(*name).to_string();
                             match head.as_str() {
+                                "get0" => {
+                                    return environment::lookup_variable(
+                                        heap,
+                                        interner,
+                                        inner_args,
+                                        caller_env,
+                                        environment::Lookup::Get0,
+                                    );
+                                }
                                 "isNamespaceEnv" => {
                                     let ns =
                                         eval_args(heap, interner, inner_args, caller_env, 1)?[0];
@@ -1404,6 +1429,7 @@ fn call_primitive_cold(
                                     let name_v = force_if_promise(heap, interner, name_v)?;
                                     let name =
                                         string_operand(heap, interner, name_v).unwrap_or_default();
+                                    let expr_v = eval(heap, interner, raw_inner[1], caller_env)?;
                                     let eval_env_v =
                                         eval(heap, interner, raw_inner[2], caller_env)?;
                                     let eval_env_v = force_if_promise(heap, interner, eval_env_v)?;
@@ -1412,7 +1438,7 @@ fn call_primitive_cold(
                                     let assign_env_v =
                                         force_if_promise(heap, interner, assign_env_v)?;
                                     let promise = heap.alloc(RObject::Promise {
-                                        expr: raw_inner[1],
+                                        expr: expr_v,
                                         env: eval_env_v,
                                         value: ValueId::UNBOUND,
                                     });
