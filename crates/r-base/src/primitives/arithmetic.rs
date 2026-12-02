@@ -1563,7 +1563,7 @@ pub fn math_unary(
     let input_names = get_attrib(heap, interner, input, "names");
     let input_dim = get_attrib(heap, interner, input, "dim");
     let input_dimnames = get_attrib(heap, interner, input, "dimnames");
-    let mut result = math_unary_inner(heap, interner, op, args, input)?;
+    let mut result = math_unary_inner(heap, interner, op, args, input, caller_env)?;
     // The elementwise lattice preserves extent exactly — dim and dimnames
     // riding alongside names exactly as GNU's Math-group attribute
     // propagation arranges.
@@ -1580,12 +1580,45 @@ pub fn math_unary(
     }
 }
 
+/// GNU's mathlib warning discipline exactly: a NaN produced from
+/// non-NaN input signals "NaNs produced" through the condition system
+/// immediately — calling handlers and tryCatch observe it exactly as
+/// the oracle arranges — the condition's call and deferred attribution
+/// reading the primitive's own invocation reconstructed from its raw
+/// argument syntax exactly as findCall answers it.
+fn signal_nans_produced(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    fname: &str,
+    args: ValueId,
+    caller_env: ValueId,
+) -> Result<(), RSignal> {
+    let fname_sym = heap.alloc(RObject::Symbol {
+        name: interner.intern_symbol(fname),
+        value: ValueId::NIL,
+        internal: ValueId::NIL,
+    });
+    let call = heap.alloc(RObject::Language {
+        car: fname_sym,
+        cdr: args,
+        tag: ValueId::NIL,
+    });
+    crate::primitives::conditions::signal_warning_with_call(
+        heap,
+        interner,
+        "NaNs produced",
+        caller_env,
+        call,
+    )
+}
+
 fn math_unary_inner(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
     op: PrimitiveId,
     args: ValueId,
     input: ValueId,
+    caller_env: ValueId,
 ) -> EvalResult {
     // GNU's complex mathematics exactly: abs answers the modulus as a
     // real vector; sqrt/exp/log evaluate their principal branches in the
@@ -1690,7 +1723,7 @@ fn math_unary_inner(
                     .map(|o| o.is_nan() && o.to_bits() != na_bits)
                     .unwrap_or(false)
         });
-    if produced && !heap.conditions.warn_suppressed {
+    if produced {
         let fname = match op {
             SQRT => "sqrt",
             LOG => "log",
@@ -1708,14 +1741,7 @@ fn math_unary_inner(
             TRUNC => "trunc",
             _ => "abs",
         };
-        let arg_texts: Vec<String> = raw_args(heap, args)
-            .iter()
-            .map(|a| r_core::print::deparse(heap, interner, *a))
-            .collect();
-        heap.conditions.pending_warnings.push((
-            "NaNs produced".to_string(),
-            Some(format!("{}({})", fname, arg_texts.join(", "))),
-        ));
+        signal_nans_produced(heap, interner, fname, args, caller_env)?;
     }
     // GNU type fidelity: abs of an integer vector stays integer; the
     // transcendental functions always produce real.
@@ -2843,7 +2869,7 @@ pub fn trig_unary(
                 .map(|o| o.is_nan() && o.to_bits() != na_bits)
                 .unwrap_or(false)
     });
-    if produced && !heap.conditions.warn_suppressed {
+    if produced {
         let fname = match op {
             GAMMAFN => "gamma",
             LGAMMAFN => "lgamma",
@@ -2861,14 +2887,7 @@ pub fn trig_unary(
             COSH => "cosh",
             _ => "tanh",
         };
-        let arg_texts: Vec<String> = raw_args(heap, args)
-            .iter()
-            .map(|a| r_core::print::deparse(heap, interner, *a))
-            .collect();
-        heap.conditions.pending_warnings.push((
-            "NaNs produced".to_string(),
-            Some(format!("{}({})", fname, arg_texts.join(", "))),
-        ));
+        signal_nans_produced(heap, interner, fname, args, caller_env)?;
     }
     Ok(heap.alloc(RObject::Real(out)))
 }

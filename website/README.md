@@ -1,6 +1,6 @@
 # Rove website
 
-The site is a Vite React app with the R runtime running in a Web Worker through WebAssembly. The 16 gallery examples and their previews use the same runtime as the playground.
+The site is a Vite React app with the R runtime running in a Web Worker through WebAssembly. The 18 gallery examples and their previews use the same runtime as the playground.
 
 Examples run automatically after a 650 ms typing pause. Choose **Run manually** to make edits without executing them; **Run code** (or Cmd/Ctrl+Enter) then runs the current code. Stop terminates the worker and stays stopped until another edit or explicit run. Theme follows the system on first visit and remembers an explicit light/dark choice.
 
@@ -26,9 +26,12 @@ pnpm build
 pnpm test:unit
 pnpm exec playwright install chromium
 pnpm test:e2e
+RPORT_TEST_DIST=1 pnpm test:e2e --workers=1
 ```
 
 `pnpm build` prepares the runtime, builds the client, creates an SSR bundle, and prerenders all seven pages so the same `App` markup is available before hydration. The code editor uses a stable server fallback before loading its interactive client bundle.
+
+The final command serves the built `dist/` on port 4173 and exercises the console, editor, gallery, and mobile layouts in Chromium.
 
 The gallery preview generator needs a running Vite server and Playwright:
 

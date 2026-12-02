@@ -531,6 +531,12 @@ jobs:
         run: |
           # Bound the complete serial suite; individual R requests keep 15s.
           python3 ../scripts/run_parity_case.py --timeout 1200 --timeout-marker "$RUNNER_TEMP/showcase-evidence/browser.timeout" --combined-log "$RUNNER_TEMP/showcase-evidence/browser.log" -- pnpm test:e2e --reporter=line,json
+      - name: Run public console and gallery journeys against the static release
+        working-directory: website
+        env:
+          RPORT_TEST_DIST: "1"
+          PLAYWRIGHT_JSON_OUTPUT_FILE: ${{ runner.temp }}/showcase-evidence/static-release.json
+        run: pnpm test:e2e --reporter=line,json
       - name: Profile unchanged cold and warm Wasm workflows
         if: always()
         shell: bash

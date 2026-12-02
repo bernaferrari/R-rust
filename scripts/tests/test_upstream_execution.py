@@ -574,7 +574,8 @@ class ShellIntegrationTests(unittest.TestCase):
             + "print(json.dumps({'reason':'compiler-artifact','target':{'name':'r_runtime','kind':['rlib']},"
               "'profile':{'test':False},'features':features,'filenames':[str(artifact)]}))\n"
               "if graphics: print(json.dumps({'reason':'compiler-artifact','target':{'name':'r_graphics_engine','kind':['rlib']},"
-              "'profile':{'test':False},'filenames':[str(artifact)]}))\n")
+              "'profile':{'test':False},'filenames':[str(artifact)]}))\n"
+              "print(json.dumps({'reason':'build-finished','success':True}))\n")
         wrapper.chmod(0o755)
         compiler = tools / "rustc"
         compiler.write_text("#!/usr/bin/env python3\nimport sys\nfrom pathlib import Path\n"

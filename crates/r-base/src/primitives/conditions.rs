@@ -367,7 +367,9 @@ fn warning_with_condition(
         .and_then(|v| first_real(heap, v).ok())
         .unwrap_or(0.0);
     if warn_level >= 2.0 {
-        return Err(EvalError::Condition(text.to_string()).into());
+        // GNU's escalation exactly: warn>=2 converts the warning into an
+        // error whose message carries the conversion attribution.
+        return Err(EvalError::Condition(format!("(converted from warning) {text}")).into());
     }
     if warn_level >= 0.0 {
         // Deferred attribution exactly as PrintWarnings arranges — the

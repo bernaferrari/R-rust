@@ -1,6 +1,5 @@
-// Exercise actual Wasm sessions with independent fixtures exactly as native
-// embedding. The gnu-loess-surface.rds fixture is a native RBG1 blob holding
-// an rport loess model plus the GNU oracle's expected predictions. Accept either a bindgen web or nodejs package directory.
+// Exercise actual Wasm sessions with the same independent GNU/public fixtures
+// as native embedding. Accept either a bindgen web or nodejs package directory.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -29,12 +28,8 @@ const independent=new runtime.WasmRSession();
 try {
     independent.import_file('gnu.rds',gnu);
     check(independent,"saved<-readRDS('gnu.rds');max(abs(saved$expected-predict(saved$model,saved$q)))<1e-9");
-    // rport's loess stores its prediction state in `.x`/`.y` rather than
-    // GNU's kd tree, so the corruption probes mutate those components and
-    // confirm the predictions actually move; the pristine re-read after
-    // each mutation is the deep-copy isolation property under test.
-    for(const mutation of ['saved$model[[".y"]][1]<-999','saved$model[[".x"]][1]<-999','saved$model[[".y"]]<-rev(saved$model[[".y"]])']) {
-        check(independent,`saved<-readRDS('gnu.rds');${mutation};max(abs(predict(saved$model,saved$q)-saved$expected))>1e-9`);
+    for(const mutation of ['parameter[1]<-5L','a<-integer(0)','vval<-numeric(0)']) {
+        check(independent,`saved<-readRDS('gnu.rds');saved$model$kd$${mutation};inherits(tryCatch(predict(saved$model,saved$q),error=function(e)e),'error')`);
         check(independent,"saved<-readRDS('gnu.rds');max(abs(saved$expected-predict(saved$model,saved$q)))<1e-9");
     }
 } finally {dispose(independent);}

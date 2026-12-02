@@ -68,6 +68,24 @@ PYJSON
 cp -f "$TEST_ROOT/valid-output" "$TEST_ROOT/receipt"
 [[ "$(admit "$TEST_ROOT/receipt")" == "$expected" ]]
 
+# Cargo can emit each crate into its own intermediate directory. Exercise the
+# same rustc argument file as the runners, including a directory with spaces.
+transitive="$TEST_ROOT/build/leaf crate/hash/out"
+mkdir -p "$transitive"
+echo 'pub fn value() -> u8 { 7 }' > "$TEST_ROOT/leaf.rs"
+rustc --crate-type rlib "$TEST_ROOT/leaf.rs" -o "$transitive/libleaf.rlib"
+echo 'pub fn value() -> u8 { leaf::value() }' > "$TEST_ROOT/parent.rs"
+rustc --edition=2024 --crate-type rlib "$TEST_ROOT/parent.rs" --extern "leaf=$transitive/libleaf.rlib" -o "$TEST_ROOT/libparent.rlib"
+python3 - "$transitive/libleaf.rlib" > "$TEST_ROOT/split.json" <<'PY'
+import json, sys
+print(json.dumps({"reason": "compiler-artifact", "filenames": [sys.argv[1]]}))
+print(json.dumps({"reason": "build-finished", "success": True}))
+PY
+python3 "$SCRIPT_DIR/conformance_cargo_artifact.py" "$TEST_ROOT/split.json" --rustc-search-paths > "$TEST_ROOT/link-paths"
+echo 'fn main() { assert_eq!(parent::value(), 7); }' > "$TEST_ROOT/runner.rs"
+rustc --edition=2024 "$TEST_ROOT/runner.rs" "@$TEST_ROOT/link-paths" --extern "parent=$TEST_ROOT/libparent.rlib" -o "$TEST_ROOT/runner"
+"$TEST_ROOT/runner"
+
 # Duplicate messages for the same artifact are harmless; distinct variants
 # are ambiguous. No-artifact, test/executable and dependency targets cannot win.
 cat "$TEST_ROOT/valid-output" >>"$TEST_ROOT/receipt"
