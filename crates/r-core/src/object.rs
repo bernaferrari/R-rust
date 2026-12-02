@@ -104,6 +104,14 @@ pub struct BytecodeChunk {
     pub constants: Vec<ValueId>,
 }
 
+/// Portable fields of an external pointer. Deserialization preserves the R
+/// objects it references and, like GNU, never restores a process address.
+#[derive(Clone, Copy, Debug)]
+pub struct ExternalPointer {
+    pub protected: ValueId,
+    pub tag: ValueId,
+}
+
 /// One environment binding: the bound value plus the GNU binding metadata.
 ///
 /// Binding flags live here — not on the value object — because locking and
@@ -397,7 +405,11 @@ impl RObject {
                 out.extend(chunk.constants.iter().copied());
             }
             RObject::Altrep(provider) => provider.trace_edges(out),
-            RObject::External(_) => {}
+            RObject::External(payload) => {
+                if let Some(pointer) = payload.downcast_ref::<ExternalPointer>() {
+                    out.extend([pointer.protected, pointer.tag]);
+                }
+            }
             RObject::WeakRef {
                 key,
                 value,

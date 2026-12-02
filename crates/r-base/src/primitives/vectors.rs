@@ -170,76 +170,11 @@ pub fn concat_primitive_inner(
     let has_expression = operands
         .iter()
         .any(|v| matches!(heap.object(*v), Some(RObject::Expression(_))));
-    let has_nonatomic = operands.iter().any(|v| {
-        matches!(
-            heap.object(*v),
-            Some(RObject::Language { .. })
-                | Some(RObject::Symbol { .. })
-                | Some(RObject::Expression(_))
-                | Some(RObject::Pairlist { .. })
-                | Some(RObject::Closure { .. })
-                | Some(RObject::Primitive(_))
-        )
-    });
-    if has_nonatomic && !operands.is_empty() {
-        let mut elements: Vec<ValueId> = Vec::new();
-        for operand in operands.iter() {
-            if *operand == ValueId::NIL {
-                continue;
-            }
-            match heap.object(*operand) {
-                Some(RObject::Nil) => {}
-                Some(RObject::Logical(vals)) => {
-                    for v in vals.clone() {
-                        elements.push(heap.alloc(RObject::Logical(vec![v])));
-                    }
-                }
-                Some(RObject::Integer(vals)) => {
-                    for v in vals.clone() {
-                        elements.push(heap.alloc(RObject::Integer(vec![v])));
-                    }
-                }
-                Some(RObject::Real(vals)) => {
-                    for v in vals.clone() {
-                        elements.push(heap.alloc(RObject::Real(vec![v])));
-                    }
-                }
-                Some(RObject::Complex(vals)) => {
-                    for v in vals.clone() {
-                        elements.push(heap.alloc(RObject::Complex(vec![v])));
-                    }
-                }
-                Some(RObject::String(vals)) => {
-                    for v in vals.clone() {
-                        elements.push(heap.alloc(RObject::String(vec![v])));
-                    }
-                }
-                Some(RObject::Raw(vals)) => {
-                    for v in vals.clone() {
-                        elements.push(heap.alloc(RObject::Raw(vec![v])));
-                    }
-                }
-                Some(RObject::List(items)) | Some(RObject::Expression(items)) => {
-                    for item in items.clone() {
-                        elements.push(item);
-                    }
-                }
-                Some(_) => {
-                    elements.push(*operand);
-                }
-                None => {}
-            }
-        }
-        if has_expression {
-            return Ok(heap.alloc(RObject::Expression(elements)));
-        }
-        return Ok(heap.alloc(RObject::List(elements)));
-    }
     for (operand, tag) in operands.iter().zip(tags.iter()) {
         // GNU's names sources ride per operand: the element names the
         // operand itself carries take precedence, with the call tag
         // filling the unnamed remainder exactly as bind.c arranges.
-        let own_names =
+        let mut own_names =
             get_attrib(heap, interner, *operand, "names").map(|id| match heap.object(id) {
                 Some(RObject::String(vals)) => vals
                     .iter()
@@ -293,10 +228,39 @@ pub fn concat_primitive_inner(
             // A list operand caps the hierarchy exactly as GNU's type
             // lattice arranges — everything concatenates as list elements
             // once any operand is recursive.
-            Some(RObject::List(items)) => {
+            Some(RObject::List(items) | RObject::Expression(items)) => {
                 rank = rank.max(6);
                 operand_lengths.push(items.len());
                 Flat::List(items.clone())
+            }
+            Some(RObject::Pairlist { .. }) => {
+                let mut values = Vec::new();
+                let mut names = Vec::new();
+                let mut node = *operand;
+                while let Some((value, next, tag)) = pairlist_parts(heap, node) {
+                    values.push(value);
+                    names.push(match heap.object(tag) {
+                        Some(RObject::Symbol { name, .. }) => {
+                            interner.symbol_name(*name).to_owned()
+                        }
+                        _ => String::new(),
+                    });
+                    node = next;
+                }
+                own_names = Some(names);
+                rank = 6;
+                operand_lengths.push(values.len());
+                Flat::List(values)
+            }
+            Some(
+                RObject::Language { .. }
+                | RObject::Symbol { .. }
+                | RObject::Closure { .. }
+                | RObject::Primitive(_),
+            ) => {
+                rank = 6;
+                operand_lengths.push(1);
+                Flat::List(vec![*operand])
             }
             _ => {
                 return Err(EvalError::TypeError("c() operands must be atomic vectors").into());
@@ -432,7 +396,11 @@ pub fn concat_primitive_inner(
                     }
                 }
             }
-            let value = heap.alloc(RObject::List(out));
+            let value = heap.alloc(if has_expression {
+                RObject::Expression(out)
+            } else {
+                RObject::List(out)
+            });
             attach_names(heap, interner, value)
         }
         0 => {

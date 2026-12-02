@@ -19,7 +19,7 @@
 use crate::heap::Heap;
 use crate::id::ValueId;
 use crate::intern::{InternedStr, SymbolInterner};
-use crate::object::{EnvFrame, RComplex, RObject};
+use crate::object::{EnvFrame, ExternalPointer, RComplex, RObject};
 
 const MAGIC: &[u8; 4] = b"RBG1";
 const FORMAT_VERSION: u32 = 1;
@@ -43,6 +43,8 @@ const T_LANG: u8 = 12;
 const T_CLOS: u8 = 13;
 const T_ENV: u8 = 14;
 const T_PROM: u8 = 15;
+const T_BUILTIN: u8 = 16;
+const T_SPECIAL: u8 = 17;
 const T_S4: u8 = 18;
 const T_BCODE: u8 = 19;
 const T_GLOBALENV: u8 = 40;
@@ -50,7 +52,9 @@ const T_BASEENV: u8 = 41;
 const T_EMPTYENV: u8 = 42;
 const T_UNBOUND: u8 = 43;
 const T_MISSING: u8 = 44;
+const T_BASENAMESPACE: u8 = 45;
 const T_NAMESPACE: u8 = 46;
+const T_EXTPTR: u8 = 47;
 const T_DOTS: u8 = 48;
 const T_PERSIST_NS: u8 = 50;
 
@@ -110,7 +114,7 @@ fn parse_node(cursor: &mut Cursor<'_>) -> Option<Parsed> {
     let mut data = Vec::new();
     let mut len = 0u32;
     match tag {
-        T_SYM | T_NAMESPACE => {
+        T_SYM | T_NAMESPACE | T_BUILTIN | T_SPECIAL => {
             let n = cursor.u32()? as usize;
             if n > (1 << 24) {
                 return None;
@@ -196,13 +200,18 @@ fn parse_node(cursor: &mut Cursor<'_>) -> Option<Parsed> {
                 refs.push(cursor.u32()?);
             }
         }
+        T_EXTPTR => {
+            for _ in 0..3 {
+                refs.push(cursor.u32()?);
+            }
+        }
         T_ENV => {
             let _ = cursor.u8()?;
             for _ in 0..3 {
                 refs.push(cursor.u32()?);
             }
         }
-        T_GLOBALENV | T_BASEENV | T_EMPTYENV | T_UNBOUND | T_MISSING => {}
+        T_GLOBALENV | T_BASEENV | T_EMPTYENV | T_UNBOUND | T_MISSING | T_BASENAMESPACE => {}
         _ => return None,
     }
     Some(Parsed {
@@ -394,6 +403,12 @@ pub fn decode_payload_with_persistent_resolver(
         ids[idx] = match node.tag {
             T_GLOBALENV => heap.packages.global_env_id.unwrap_or(default_env),
             T_BASEENV => heap.packages.base_env_id.unwrap_or(ValueId::BASE_ENV),
+            T_BASENAMESPACE => heap.packages.base_namespace_id.unwrap_or(default_env),
+            T_BUILTIN | T_SPECIAL => {
+                let name = std::str::from_utf8(&node.data).ok()?;
+                let id = heap.eval.primitive_lookup?(name)?;
+                heap.alloc(RObject::Primitive(id))
+            }
             T_EMPTYENV => ValueId::EMPTY_ENV,
             T_UNBOUND => ValueId::UNBOUND,
             T_MISSING => ValueId::MISSING,
@@ -500,6 +515,10 @@ pub fn decode_payload_with_persistent_resolver(
                 enclos: ValueId::EMPTY_ENV,
             }),
             T_S4 => heap.alloc(RObject::S4Object),
+            T_EXTPTR => heap.alloc(RObject::External(std::rc::Rc::new(ExternalPointer {
+                protected: ValueId::NIL,
+                tag: ValueId::NIL,
+            }))),
             T_PROM => heap.alloc(RObject::Promise {
                 expr: ValueId::NIL,
                 env: default_env,
@@ -525,6 +544,11 @@ pub fn decode_payload_with_persistent_resolver(
     // wire's attrib reference is the head of the attribute pairlist chain.
     for (idx, node) in nodes.iter().enumerate().skip(1) {
         let id = ids[idx];
+        if node.meta & (1 << 4) != 0
+            && let Some(slot) = heap.get_mut(id)
+        {
+            slot.flags.s4 = true;
+        }
         match node.tag {
             T_LGL | T_INT | T_REAL | T_CPLX | T_RAW => {
                 let attrib = ids
@@ -574,6 +598,14 @@ pub fn decode_payload_with_persistent_resolver(
                         _ => {}
                     }
                 }
+            }
+            T_EXTPTR => {
+                let protected = *ids.get(node.refs[0] as usize)?;
+                let tag = *ids.get(node.refs[1] as usize)?;
+                let attrib = *ids.get(node.refs[2] as usize)?;
+                let slot = heap.get_mut(id)?;
+                slot.body = RObject::External(std::rc::Rc::new(ExternalPointer { protected, tag }));
+                slot.attrib = attrib;
             }
             T_S4 => {
                 let attrib = ids
@@ -913,6 +945,12 @@ impl<'h, 'i> GraphWriter<'h, 'i> {
                     self.intern(*expr);
                     self.intern(*v);
                 }
+                RObject::External(payload) => {
+                    if let Some(pointer) = payload.downcast_ref::<ExternalPointer>() {
+                        self.intern(pointer.protected);
+                        self.intern(pointer.tag);
+                    }
+                }
                 RObject::Symbol { .. } => {}
                 RObject::Environment { .. } => {
                     // Environment encoding is deferred: the new world's
@@ -984,6 +1022,7 @@ impl<'h, 'i> GraphWriter<'h, 'i> {
                     return;
                 };
                 let attrib_idx = self.object_index(slot.attrib);
+                let meta = if slot.flags.s4 { 1u32 << 4 } else { 0 };
                 // ALTREP encoding is a read-through-provider operation: the
                 // writer has only &Heap, so expansion cannot happen in place.
                 // Read the provider into a local dense vector and emit exactly
@@ -1007,21 +1046,21 @@ impl<'h, 'i> GraphWriter<'h, 'i> {
                         // Nil beyond the canonical index-0 — unreachable in
                         // practice; encode as the nil reference directly.
                         out.push(T_LIST);
-                        self.push_meta(out);
+                        out.extend_from_slice(&meta.to_le_bytes());
                         for _ in 0..4 {
                             self.push_ref(out, 0);
                         }
                     }
                     RObject::Symbol { name, .. } => {
                         out.push(T_SYM);
-                        self.push_meta(out);
+                        out.extend_from_slice(&meta.to_le_bytes());
                         let text = self.interner.symbol_name(*name);
                         out.extend_from_slice(&(text.len() as u32).to_le_bytes());
                         out.extend_from_slice(text.as_bytes());
                     }
                     RObject::Logical(items) => {
                         out.push(T_LGL);
-                        self.push_meta(out);
+                        out.extend_from_slice(&meta.to_le_bytes());
                         out.extend_from_slice(&(items.len() as u32).to_le_bytes());
                         self.push_ref(out, attrib_idx);
                         for item in items {
@@ -1030,7 +1069,7 @@ impl<'h, 'i> GraphWriter<'h, 'i> {
                     }
                     RObject::Integer(items) => {
                         out.push(T_INT);
-                        self.push_meta(out);
+                        out.extend_from_slice(&meta.to_le_bytes());
                         out.extend_from_slice(&(items.len() as u32).to_le_bytes());
                         self.push_ref(out, attrib_idx);
                         for item in items {
@@ -1039,7 +1078,7 @@ impl<'h, 'i> GraphWriter<'h, 'i> {
                     }
                     RObject::Real(items) => {
                         out.push(T_REAL);
-                        self.push_meta(out);
+                        out.extend_from_slice(&meta.to_le_bytes());
                         out.extend_from_slice(&(items.len() as u32).to_le_bytes());
                         self.push_ref(out, attrib_idx);
                         for item in items {
@@ -1048,7 +1087,7 @@ impl<'h, 'i> GraphWriter<'h, 'i> {
                     }
                     RObject::Complex(items) => {
                         out.push(T_CPLX);
-                        self.push_meta(out);
+                        out.extend_from_slice(&meta.to_le_bytes());
                         out.extend_from_slice(&(items.len() as u32).to_le_bytes());
                         self.push_ref(out, attrib_idx);
                         for item in items {
@@ -1058,7 +1097,7 @@ impl<'h, 'i> GraphWriter<'h, 'i> {
                     }
                     RObject::String(items) => {
                         out.push(T_STR);
-                        self.push_meta(out);
+                        out.extend_from_slice(&meta.to_le_bytes());
                         out.extend_from_slice(&(items.len() as u32).to_le_bytes());
                         self.push_ref(out, attrib_idx);
                         for item in items {
@@ -1068,7 +1107,7 @@ impl<'h, 'i> GraphWriter<'h, 'i> {
                     }
                     RObject::Raw(items) => {
                         out.push(T_RAW);
-                        self.push_meta(out);
+                        out.extend_from_slice(&meta.to_le_bytes());
                         out.extend_from_slice(&(items.len() as u32).to_le_bytes());
                         self.push_ref(out, attrib_idx);
                         out.extend_from_slice(items);
@@ -1076,7 +1115,7 @@ impl<'h, 'i> GraphWriter<'h, 'i> {
                     RObject::List(items) | RObject::Expression(items) => {
                         let is_expr = matches!(body, RObject::Expression(_));
                         out.push(if is_expr { T_EXPR } else { T_VEC });
-                        self.push_meta(out);
+                        out.extend_from_slice(&meta.to_le_bytes());
                         out.extend_from_slice(&(items.len() as u32).to_le_bytes());
                         self.push_ref(out, attrib_idx);
                         for item in items {
@@ -1086,7 +1125,7 @@ impl<'h, 'i> GraphWriter<'h, 'i> {
                     }
                     RObject::Pairlist { car, cdr, tag } => {
                         out.push(T_LIST);
-                        self.push_meta(out);
+                        out.extend_from_slice(&meta.to_le_bytes());
                         self.push_ref(out, self.object_index(*car));
                         self.push_ref(out, self.object_index(*cdr));
                         self.push_ref(out, self.object_index(*tag));
@@ -1094,7 +1133,7 @@ impl<'h, 'i> GraphWriter<'h, 'i> {
                     }
                     RObject::Language { car, cdr, tag } => {
                         out.push(T_LANG);
-                        self.push_meta(out);
+                        out.extend_from_slice(&meta.to_le_bytes());
                         self.push_ref(out, self.object_index(*car));
                         self.push_ref(out, self.object_index(*cdr));
                         self.push_ref(out, self.object_index(*tag));
@@ -1102,7 +1141,7 @@ impl<'h, 'i> GraphWriter<'h, 'i> {
                     }
                     RObject::Closure { formals, body, env } => {
                         out.push(T_CLOS);
-                        self.push_meta(out);
+                        out.extend_from_slice(&meta.to_le_bytes());
                         self.push_ref(out, self.object_index(*env));
                         self.push_ref(out, self.object_index(*formals));
                         self.push_ref(out, self.object_index(*body));
@@ -1114,15 +1153,29 @@ impl<'h, 'i> GraphWriter<'h, 'i> {
                         value: v,
                     } => {
                         out.push(T_PROM);
-                        self.push_meta(out);
+                        out.extend_from_slice(&meta.to_le_bytes());
                         self.push_ref(out, self.object_index(*env));
                         self.push_ref(out, self.object_index(*expr));
                         self.push_ref(out, self.object_index(*v));
                         self.push_ref(out, attrib_idx);
                     }
+                    RObject::External(payload) => {
+                        let pointer = payload
+                            .downcast_ref::<ExternalPointer>()
+                            .copied()
+                            .unwrap_or(ExternalPointer {
+                                protected: ValueId::NIL,
+                                tag: ValueId::NIL,
+                            });
+                        out.push(T_EXTPTR);
+                        out.extend_from_slice(&meta.to_le_bytes());
+                        self.push_ref(out, self.object_index(pointer.protected));
+                        self.push_ref(out, self.object_index(pointer.tag));
+                        self.push_ref(out, attrib_idx);
+                    }
                     RObject::S4Object => {
                         out.push(T_S4);
-                        self.push_meta(out);
+                        out.extend_from_slice(&meta.to_le_bytes());
                         out.extend_from_slice(&0u32.to_le_bytes());
                         self.push_ref(out, attrib_idx);
                     }
@@ -1140,12 +1193,12 @@ impl<'h, 'i> GraphWriter<'h, 'i> {
                             // so a decoded closure lands in the very same
                             // namespace environment rather than a hollow copy.
                             out.push(T_NAMESPACE);
-                            self.push_meta(out);
+                            out.extend_from_slice(&meta.to_le_bytes());
                             out.extend_from_slice(&(package.len() as u32).to_le_bytes());
                             out.extend_from_slice(package.as_bytes());
                         } else {
                             out.push(T_LIST);
-                            self.push_meta(out);
+                            out.extend_from_slice(&meta.to_le_bytes());
                             for _ in 0..4 {
                                 self.push_ref(out, 0);
                             }
@@ -1158,7 +1211,7 @@ impl<'h, 'i> GraphWriter<'h, 'i> {
                         // than corrupting the graph, exactly as the canonical
                         // writer treats unrepresentable objects.
                         out.push(T_LIST);
-                        self.push_meta(out);
+                        out.extend_from_slice(&meta.to_le_bytes());
                         for _ in 0..4 {
                             self.push_ref(out, 0);
                         }

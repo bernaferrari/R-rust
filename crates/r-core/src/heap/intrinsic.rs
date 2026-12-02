@@ -47,6 +47,10 @@ impl EvalState {
                 .values()
                 .filter_map(|(_, _, validity)| *validity),
         );
+        for methods in self.primitive_methods.values() {
+            out.extend(methods.generic);
+            out.extend(methods.table);
+        }
         out.extend(self.debugged.iter().copied());
         out.extend(self.options.iter().map(|(_, value)| *value));
         if let Some(id) = self.options_width_fallback {

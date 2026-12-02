@@ -844,4 +844,5 @@ pub enum PrimitiveId {
     /// carry the primitive object directly, exactly to make user shadowing
     /// impossible.
     LAZY_PACKAGE_VARIABLE = 9007,
+    CUMVAR = 9008,
 }

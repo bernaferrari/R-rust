@@ -326,20 +326,59 @@ pub fn name_environment(
     label: &str,
 ) {
     let value = heap.alloc(RObject::String(vec![interner.intern_string(label)]));
-    let sym = interner.intern_symbol("name");
+    add_environment_attribute(heap, interner, target, "name", value);
+}
+
+fn add_environment_attribute(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    target: ValueId,
+    name: &str,
+    value: ValueId,
+) {
     let tag = heap.alloc(RObject::Symbol {
-        name: sym,
+        name: interner.intern_symbol(name),
         value: ValueId::UNBOUND,
         internal: ValueId::NIL,
     });
-    let chain = heap.alloc(RObject::Pairlist {
+    let prior = heap.get(target).map(|s| s.attrib).unwrap_or(ValueId::NIL);
+    let attrs = heap.alloc(RObject::Pairlist {
         car: value,
-        cdr: ValueId::NIL,
+        cdr: prior,
         tag,
     });
     if let Some(slot) = heap.get_mut(target) {
-        slot.attrib = chain;
+        slot.attrib = attrs;
     }
+}
+
+/// Attach the package's own location. Built-in package paths are stable
+/// identifiers shared by the namespace metadata and each attachment.
+pub(crate) fn name_package_attachment(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    attached: ValueId,
+    namespace: ValueId,
+    name: &str,
+) {
+    name_environment(heap, interner, attached, &format!("package:{name}"));
+    let info = interner.intern_symbol(".__NAMESPACE__.");
+    let path = interner.intern_symbol("path");
+    if let Some(binding) = env::lookup_in_frame(heap, namespace, info)
+        && let Some(location) = env::lookup_in_frame(heap, binding.value, path)
+    {
+        add_environment_attribute(heap, interner, attached, "path", location.value);
+    }
+}
+
+pub(crate) fn builtin_package_path(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    name: &str,
+) -> ValueId {
+    heap.alloc(RObject::String(vec![
+        interner.intern_string(&format!("<builtin:{name}>")),
+    ]))
 }
 
 fn logical_true(heap: &Heap, value: ValueId) -> bool {
@@ -944,6 +983,16 @@ fn populate_s3_methods(
     let Some(matrix) = decode_metadata_asset(heap, interner, asset.s3methods, namespace) else {
         return;
     };
+    if let Some(info) =
+        env::lookup_in_frame(heap, namespace, interner.intern_symbol(".__NAMESPACE__."))
+    {
+        let _ = env::define(
+            heap,
+            info.value,
+            interner.intern_symbol("S3methods"),
+            matrix,
+        );
+    }
     let rows = character_matrix_rows(heap, interner, matrix);
     for row in rows {
         if row.len() < 3 {
@@ -1017,7 +1066,7 @@ fn build_attached_package_environment(
         )
     };
     let attached = env::new_environment(heap, base);
-    name_environment(heap, interner, attached, &format!("package:{package}"));
+    name_package_attachment(heap, interner, attached, namespace, package);
     for alias_sym in env::frame_symbols(heap, exports_env) {
         let alias = interner.symbol_name(alias_sym).to_string();
         let Some(indirection_binding) = env::lookup_in_frame(heap, exports_env, alias_sym) else {
@@ -1234,7 +1283,6 @@ pub fn initialize_baked_package_namespaces(
         let imports = env::new_environment(heap, base);
         name_environment(heap, interner, imports, &format!("imports:{}", asset.name));
         let namespace = env::new_environment(heap, imports);
-        name_environment(heap, interner, namespace, asset.name);
         heap.register_loaded_namespace(asset.name, namespace);
         let Some((variables, references, _compressed)) =
             decode_index_inventory(heap, interner, asset.index, namespace)
@@ -1309,6 +1357,8 @@ pub fn initialize_baked_package_namespaces(
             let _ = env::define(heap, namespace, sym, promise);
         }
         if let Some(metadata) = metadata_env {
+            let path = builtin_package_path(heap, interner, asset.name);
+            let _ = env::define(heap, metadata, interner.intern_symbol("path"), path);
             let exports_sym = interner.intern_symbol("exports");
             let lazydata_sym = interner.intern_symbol("lazydata");
             let exports = env::lookup_in_frame(heap, metadata, exports_sym)

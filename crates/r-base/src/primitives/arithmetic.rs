@@ -4343,6 +4343,36 @@ pub(super) fn cumsum_builtin(
     // cummin/cummax preserve integer type (logical lifts to
     // integer), cumprod is always double.
     let operands = eval_args(heap, interner, args, caller_env, 1)?;
+    if id == CUMVAR {
+        if matches!(heap.object(operands[0]), Some(RObject::Complex(_))) {
+            return Err(EvalError::TypeError("'cumvar' not defined for complex numbers").into());
+        }
+        let input = reals_of_value(heap, operands[0])?;
+        let na = f64::from_bits(r_core::object::NA_REAL_BITS);
+        let mut sum = 0.0;
+        let mut m2 = 0.0;
+        let mut missing = false;
+        let mut out = Vec::with_capacity(input.len());
+        for (i, x) in input.into_iter().enumerate() {
+            missing |= x.to_bits() == r_core::object::NA_REAL_BITS;
+            let n = i as f64 + 1.0;
+            sum += x;
+            let variance = if i == 0 || missing {
+                na
+            } else {
+                let delta = n * x - sum;
+                m2 += delta * delta / (n * i as f64);
+                m2 / i as f64
+            };
+            out.push(variance);
+        }
+        let result = heap.alloc(RObject::Real(out));
+        return if let Some(names) = get_attrib(heap, interner, operands[0], "names") {
+            Ok(copy_with_attrib(heap, interner, result, "names", names)?)
+        } else {
+            Ok(result)
+        };
+    }
     let int_input = matches!(
         heap.object(operands[0]),
         Some(RObject::Integer(_)) | Some(RObject::Logical(_))

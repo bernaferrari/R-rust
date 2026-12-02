@@ -297,40 +297,40 @@ use primitive_ids::{
     COL2RGB, COLMEANS, COLNAMES, COLNAMES_ASSIGN, COLON, COLORS_FN, COLOURS_FN, COLSUMS,
     COMMENT_ASSIGN, COMMENT_FN, COMPLETE_CASES, COMPLEX_CTOR, COMPUTE_RESTARTS, CONCAT,
     CONDITION_CALL, CONDITION_MESSAGE, CONJ_C, COR_FN, COS, COSH, COSPI, CROSSPROD, CSTACK_INFO,
-    CUMMAX, CUMMIN, CUMPROD, CUMSUM, CURVE_FN, CUT, D_DERIV, DATA_FN, DATA_FRAME, DATAMATRIX,
-    DATE_FN, DBETA, DBINOM, DCAUCHY, DCHISQ, DECLARE, DENSITY_FN, DEPARSE1, DERIV, DERIV3, DETACH,
-    DEV_CUR, DEV_OFF, DEXP, DF, DGAMMA, DGEOM, DGET, DHYPER, DIAG, DIFF, DIGAMMA, DIM, DIM_ASSIGN,
-    DIMNAMES, DIMNAMES_ASSIGN, DIR_CREATE, DIR_EXISTS, DIRNAME, DIV, DMULTINOM, DNBINOM, DNORM,
-    DO_CALL, DOLLAR, DOLLAR_ASSIGN, DOT_C, DOT_CALL, DOT_CLASS2, DOT_EXTERNAL, DOT_EXTERNAL2,
-    DOT_FORTRAN, DOT_SUBSET, DOT_SUBSET2, DOTCHART, DOTS_ELT, DOTS_LENGTH, DOTS_NAMES, DPOIS, DPUT,
-    DROP_FN, DROPLEVELS, DT, DUNIF, DUPLICATED, DWEIBULL, EIGEN_GENERAL, EMPTYENV, ENC2NATIVE,
-    ENC2UTF8, ENCODING_ASSIGN, ENCODING_FN, ENDSWITH, ENV_IS_LOCKED, ENVIRONMENT,
-    ENVIRONMENT_ASSIGN, ENVIRONMENT_NAME, EQ, EVAL_FN, EXISTS, EXP, EXPAND_GRID, EXPM1,
-    EXPRESSION_FN, EXTERNAL_GRAPHICS, EXTRACT, EXTSOFTVERSION, FACTOR, FACTORIAL, FFT, FFT_C,
-    FILE_ACCESS, FILE_APPEND, FILE_COPY, FILE_CREATE, FILE_EXISTS, FILE_FN, FILE_INFO, FILE_LINK,
-    FILE_MTIME, FILE_PATH, FILE_REMOVE, FILE_RENAME, FILE_SIZE, FILE_SYMLINK, FILTER_FN, FIND_FN,
-    FIND_PACKAGE, FIND_RESTART, FINDINTERVAL, FIVENUM, FLOOR, FLUSH_FN, FOR, FORCEANDCALL, FORMALS,
-    FORMAT, FORMAT_DF, FORMAT_INFO, FORMATC, FUNCTION, GAMMAFN, GC_FN, GC_TIME, GCINFO, GCTORTURE,
-    GCTORTURE2, GE, GET, GET_OPTION, GET_RVERSION, GETERRMESSAGE, GETQ0, GETS3METHOD, GETTEXT,
-    GETWD, GL, GLOBALENV, GRAY_FN, GRCONVERTX, GRCONVERTY, GREGEXPR, GREP, GREPL, GREY_FN, GRID_FN,
-    GSUB, GT, HCL_FN, HEAD_FN, HEAT_COLORS, HIST, HSV_FN, IDENTICAL, IDENTITY_FN, IDIV, IF, IFELSE,
-    IM_C, IN, INHERITS, INTEGER_CTOR, INTERACTION, INTERACTIVE, INTERNAL, INTERRUPTS_SUSPENDED,
-    INTERSECT, INVISIBLE, INVOKE_RESTART, IQR_FN, IS_ARRAY, IS_ATOMIC, IS_CALL, IS_CHARACTER_FN,
-    IS_COMPLEX, IS_DATA_FRAME, IS_DOUBLE_FN, IS_ENVIRONMENT, IS_EXPRESSION, IS_FACTOR, IS_FINITE,
-    IS_FUNCTION, IS_GENERIC, IS_INFINITE, IS_INTEGER_FN, IS_LANGUAGE, IS_LIST, IS_LOADED,
-    IS_LOGICAL_FN, IS_MATRIX, IS_NA, IS_NAN, IS_NULL, IS_NUMERIC_FN, IS_OBJECT, IS_ORDERED,
-    IS_PAIRLIST, IS_PRIMITIVE, IS_RAW, IS_RECURSIVE, IS_RESTART, IS_S4, IS_S4_TEST, IS_SINGLE,
-    IS_SYMBOL, IS_TRUE, IS_UNSORTED, IS_VECTOR, ISOPEN, KALMAN_FORE, KALMAN_LIKE, KALMAN_SMOOTH,
-    L10N_INFO, LAPPLY, LAYOUT, LBETA, LBFGSB_FIT, LCHOOSE, LE, LENGTH, LENGTH_ASSIGN, LENGTHS,
-    LEVELS, LEVELS_ASSIGN, LFACTORIAL, LGAMMAFN, LIB_PATHS, LIBRARY, LINES_FN, LIST, LIST_DIRS,
-    LIST_FILES, LIST2ENV, LOAD, LOCAL_FN, LOCK_BINDING, LOCK_ENVIRONMENT, LOESS_FN, LOG, LOG1P,
-    LOG2, LOG10, LOGICAL_CTOR, LOGLIN_FIT, LOWESS, LS, LT, MAD, MAKE_ACTIVE_BINDING, MAKE_NAMES,
-    MAKE_UNIQUE, MAP_FN, MAPPLY, MATCH, MATCHARG, MATCHCALL, MATPLOT, MATRIX, MATRIX_MULT, MAX,
-    MAXCOL, MEAN, MEDIAN, MEMORY_PROFILE, MERGE_DF, MESSAGE_FN, METHODS, MIN, MISSING_FN, MOD,
-    MOD_C, MODE_FN, MONTHS, MTEXT, MUL, NA_EXCLUDE, NA_OMIT, NAMES, NAMES_ASSIGN, NARGS, NCHAR,
-    NCOL, NCOL_FN, NE, NEGATE, NEW_ENV, NEW_S4, NEXT, NEXTMETHOD, NGETTEXT, NLM_FIT,
-    NORMALIZE_PATH, NOT, NROW, NROW_FN, NS_GET, NS_GET3, NUMERIC, NZCHAR, OLDCLASS,
-    OLDCLASS_ASSIGN, OLSONNAMES, ON_EXIT, OPTIONS_FN, OR, ORDER_FN, ORDERED_FN, OUTER,
+    CUMMAX, CUMMIN, CUMPROD, CUMSUM, CUMVAR, CURVE_FN, CUT, D_DERIV, DATA_FN, DATA_FRAME,
+    DATAMATRIX, DATE_FN, DBETA, DBINOM, DCAUCHY, DCHISQ, DECLARE, DENSITY_FN, DEPARSE1, DERIV,
+    DERIV3, DETACH, DEV_CUR, DEV_OFF, DEXP, DF, DGAMMA, DGEOM, DGET, DHYPER, DIAG, DIFF, DIGAMMA,
+    DIM, DIM_ASSIGN, DIMNAMES, DIMNAMES_ASSIGN, DIR_CREATE, DIR_EXISTS, DIRNAME, DIV, DMULTINOM,
+    DNBINOM, DNORM, DO_CALL, DOLLAR, DOLLAR_ASSIGN, DOT_C, DOT_CALL, DOT_CLASS2, DOT_EXTERNAL,
+    DOT_EXTERNAL2, DOT_FORTRAN, DOT_SUBSET, DOT_SUBSET2, DOTCHART, DOTS_ELT, DOTS_LENGTH,
+    DOTS_NAMES, DPOIS, DPUT, DROP_FN, DROPLEVELS, DT, DUNIF, DUPLICATED, DWEIBULL, EIGEN_GENERAL,
+    EMPTYENV, ENC2NATIVE, ENC2UTF8, ENCODING_ASSIGN, ENCODING_FN, ENDSWITH, ENV_IS_LOCKED,
+    ENVIRONMENT, ENVIRONMENT_ASSIGN, ENVIRONMENT_NAME, EQ, EVAL_FN, EXISTS, EXP, EXPAND_GRID,
+    EXPM1, EXPRESSION_FN, EXTERNAL_GRAPHICS, EXTRACT, EXTSOFTVERSION, FACTOR, FACTORIAL, FFT,
+    FFT_C, FILE_ACCESS, FILE_APPEND, FILE_COPY, FILE_CREATE, FILE_EXISTS, FILE_FN, FILE_INFO,
+    FILE_LINK, FILE_MTIME, FILE_PATH, FILE_REMOVE, FILE_RENAME, FILE_SIZE, FILE_SYMLINK, FILTER_FN,
+    FIND_FN, FIND_PACKAGE, FIND_RESTART, FINDINTERVAL, FIVENUM, FLOOR, FLUSH_FN, FOR, FORCEANDCALL,
+    FORMALS, FORMAT, FORMAT_DF, FORMAT_INFO, FORMATC, FUNCTION, GAMMAFN, GC_FN, GC_TIME, GCINFO,
+    GCTORTURE, GCTORTURE2, GE, GET, GET_OPTION, GET_RVERSION, GETERRMESSAGE, GETQ0, GETS3METHOD,
+    GETTEXT, GETWD, GL, GLOBALENV, GRAY_FN, GRCONVERTX, GRCONVERTY, GREGEXPR, GREP, GREPL, GREY_FN,
+    GRID_FN, GSUB, GT, HCL_FN, HEAD_FN, HEAT_COLORS, HIST, HSV_FN, IDENTICAL, IDENTITY_FN, IDIV,
+    IF, IFELSE, IM_C, IN, INHERITS, INTEGER_CTOR, INTERACTION, INTERACTIVE, INTERNAL,
+    INTERRUPTS_SUSPENDED, INTERSECT, INVISIBLE, INVOKE_RESTART, IQR_FN, IS_ARRAY, IS_ATOMIC,
+    IS_CALL, IS_CHARACTER_FN, IS_COMPLEX, IS_DATA_FRAME, IS_DOUBLE_FN, IS_ENVIRONMENT,
+    IS_EXPRESSION, IS_FACTOR, IS_FINITE, IS_FUNCTION, IS_GENERIC, IS_INFINITE, IS_INTEGER_FN,
+    IS_LANGUAGE, IS_LIST, IS_LOADED, IS_LOGICAL_FN, IS_MATRIX, IS_NA, IS_NAN, IS_NULL,
+    IS_NUMERIC_FN, IS_OBJECT, IS_ORDERED, IS_PAIRLIST, IS_PRIMITIVE, IS_RAW, IS_RECURSIVE,
+    IS_RESTART, IS_S4, IS_S4_TEST, IS_SINGLE, IS_SYMBOL, IS_TRUE, IS_UNSORTED, IS_VECTOR, ISOPEN,
+    KALMAN_FORE, KALMAN_LIKE, KALMAN_SMOOTH, L10N_INFO, LAPPLY, LAYOUT, LBETA, LBFGSB_FIT, LCHOOSE,
+    LE, LENGTH, LENGTH_ASSIGN, LENGTHS, LEVELS, LEVELS_ASSIGN, LFACTORIAL, LGAMMAFN, LIB_PATHS,
+    LIBRARY, LINES_FN, LIST, LIST_DIRS, LIST_FILES, LIST2ENV, LOAD, LOCAL_FN, LOCK_BINDING,
+    LOCK_ENVIRONMENT, LOESS_FN, LOG, LOG1P, LOG2, LOG10, LOGICAL_CTOR, LOGLIN_FIT, LOWESS, LS, LT,
+    MAD, MAKE_ACTIVE_BINDING, MAKE_NAMES, MAKE_UNIQUE, MAP_FN, MAPPLY, MATCH, MATCHARG, MATCHCALL,
+    MATPLOT, MATRIX, MATRIX_MULT, MAX, MAXCOL, MEAN, MEDIAN, MEMORY_PROFILE, MERGE_DF, MESSAGE_FN,
+    METHODS, MIN, MISSING_FN, MOD, MOD_C, MODE_FN, MONTHS, MTEXT, MUL, NA_EXCLUDE, NA_OMIT, NAMES,
+    NAMES_ASSIGN, NARGS, NCHAR, NCOL, NCOL_FN, NE, NEGATE, NEW_ENV, NEW_S4, NEXT, NEXTMETHOD,
+    NGETTEXT, NLM_FIT, NORMALIZE_PATH, NOT, NROW, NROW_FN, NS_GET, NS_GET3, NUMERIC, NZCHAR,
+    OLDCLASS, OLDCLASS_ASSIGN, OLSONNAMES, ON_EXIT, OPTIONS_FN, OR, ORDER_FN, ORDERED_FN, OUTER,
     PAIRLIST_CTOR, PALETTE_FN, PANSARI, PAR, PAREN, PARENT_ENV, PARENT_ENV_SET, PARENT_FRAME,
     PARSE_FN, PASTE, PASTE0, PATH_EXPAND, PBETA, PBINOM, PCAUCHY, PCHISQ, PCRE_CONFIG, PDF_FN,
     PEXP, PF, PGAMMA, PGEOM, PHYPER, PIE_FN, PIPE_FN, PLOT_FN, PLOT_NEW, PLOT_WINDOW, PMATCH, PMAX,
@@ -1317,6 +1317,38 @@ fn call_primitive_cold(
                         if let Some(RObject::Symbol { name, .. }) = heap.object(*car) {
                             let head = interner.symbol_name(*name).to_string();
                             match head.as_str() {
+                                "rportMethodsDispatch" => {
+                                    let value =
+                                        eval_args(heap, interner, inner_args, caller_env, 1)?[0];
+                                    let prior = !heap.eval.methods_dispatch_disabled;
+                                    if value != ValueId::NIL {
+                                        heap.eval.methods_dispatch_disabled =
+                                            !gnu_boolean_scalar(heap, interner, value)?;
+                                    }
+                                    return Ok(heap.alloc(RObject::Logical(vec![i32::from(prior)])));
+                                }
+                                "as.function.default" => {
+                                    return evaluation::as_function_default(
+                                        heap, interner, inner_args, caller_env,
+                                    );
+                                }
+                                "getRegisteredNamespace" => {
+                                    let value =
+                                        eval_args(heap, interner, inner_args, caller_env, 1)?[0];
+                                    let name = match heap.object(value) {
+                                        Some(RObject::Symbol { name, .. }) => {
+                                            interner.symbol_name(*name).to_owned()
+                                        }
+                                        _ => string_operand(heap, interner, value)
+                                            .ok_or(EvalError::TypeError("bad namespace name"))?,
+                                    };
+                                    return Ok(heap
+                                        .packages
+                                        .package_registry
+                                        .get(&name)
+                                        .copied()
+                                        .unwrap_or(ValueId::NIL));
+                                }
                                 "get0" => {
                                     return environment::lookup_variable(
                                         heap,
@@ -1329,7 +1361,7 @@ fn call_primitive_cold(
                                 "isNamespaceEnv" => {
                                     let ns =
                                         eval_args(heap, interner, inner_args, caller_env, 1)?[0];
-                                    let result = packages::is_namespace(heap, interner, ns);
+                                    let result = packages::is_namespace(heap, interner, ns)?;
                                     return Ok(
                                         heap.alloc(RObject::Logical(vec![i32::from(result)]))
                                     );
@@ -1807,7 +1839,7 @@ fn call_primitive_cold(
         CALL_FN => evaluation::call_builtin(heap, interner, args, caller_env),
         CHAR_TO_RAW => strings::char_to_raw_builtin(heap, interner, args, caller_env),
         CHARMATCH => strings::charmatch_builtin(heap, interner, args, caller_env),
-        CUMSUM | CUMPROD | CUMMIN | CUMMAX => {
+        CUMSUM | CUMPROD | CUMMIN | CUMMAX | CUMVAR => {
             arithmetic::cumsum_builtin(heap, interner, id, args, caller_env)
         }
         COMMENT_FN => {
@@ -1918,11 +1950,12 @@ fn call_primitive_cold(
             // class attribute names a registered S4 class exactly as new()
             // arranges.
             let operands = eval_args(heap, interner, args, caller_env, 1)?;
-            let is_s4 = get_attrib(heap, interner, operands[0], "class")
-                .map(|id| string_vec(heap, interner, id))
-                .unwrap_or_default()
-                .iter()
-                .any(|c| heap.eval.s4_classes.contains_key(c));
+            let is_s4 = heap.get(operands[0]).is_some_and(|s| s.flags.s4)
+                || get_attrib(heap, interner, operands[0], "class")
+                    .map(|id| string_vec(heap, interner, id))
+                    .unwrap_or_default()
+                    .iter()
+                    .any(|c| heap.eval.s4_classes.contains_key(c));
             Ok(heap.alloc(RObject::Logical(vec![is_s4 as i32])))
         }
         NARGS => {
@@ -2068,19 +2101,7 @@ fn call_primitive_cold(
             heap.eval.visible = false;
             Ok(ValueId::NIL)
         }
-        STANDARDGENERIC => {
-            // Outside a generic body this is always the error exactly as
-            // GNU — the corpus never exercises the in-body path.
-            let operands = eval_args(heap, interner, args, caller_env, 1)?;
-            let name = string_vec(heap, interner, operands[0])
-                .into_iter()
-                .next()
-                .unwrap_or_default();
-            Err(EvalError::Condition(format!(
-                "call to standardGeneric(\"{}\") apparently not from the body of that generic function",
-                name
-            )).into())
-        }
+        STANDARDGENERIC => s4::standard_generic(heap, interner, args, caller_env),
         DWEIBULL => dpq_primitive(heap, interner, id, args, caller_env),
         DROP_FN => vectors::drop_builtin(heap, interner, args, caller_env),
         DROPLEVELS => {
@@ -2457,6 +2478,42 @@ fn call_primitive_cold(
                         }
                         Ok(result)
                     }
+                    ("methods", "R_M_setPrimitiveMethods") if values.len() == 5 => {
+                        s4::set_primitive_methods(heap, interner, &values)
+                    }
+                    ("methods", "R_methodsPackageMetaName") if values.len() == 3 => {
+                        let text = |v| match heap.object(v) {
+                            Some(RObject::String(s)) if s.len() == 1 => {
+                                Ok(interner.string_text(s[0]))
+                            }
+                            _ => Err(EvalError::TypeError(
+                                "metadata name must be a single string",
+                            )),
+                        };
+                        let prefix = text(values[0])?;
+                        if prefix.is_empty() {
+                            return Err(EvalError::TypeError("empty metadata prefix").into());
+                        }
+                        let name = text(values[1])?;
+                        let pkg = text(values[2])?;
+                        let key = if pkg.is_empty() {
+                            format!(".__{prefix}__{name}")
+                        } else {
+                            format!(".__{prefix}__{name}:{pkg}")
+                        };
+                        Ok(heap.alloc(RObject::String(vec![interner.intern_string(&key)])))
+                    }
+                    ("methods", "R_getClassFromCache") if values.len() == 2 => {
+                        s4::get_cached_class(heap, interner, values[0], values[1])
+                    }
+                    ("methods", "R_identC") if values.len() == 2 => {
+                        let equal = matches!((heap.object(values[0]), heap.object(values[1])),
+                            (Some(RObject::String(a)), Some(RObject::String(b))) if a.len() == 1 && a == b);
+                        Ok(heap.alloc(RObject::Logical(vec![i32::from(equal)])))
+                    }
+                    ("methods", "R_getGeneric") if values.len() == 4 => {
+                        s4::get_generic(heap, interner, &values)
+                    }
                     ("stats", "pacf1") => pacf1_native_adapter(heap, interner, &values),
                     ("stats", "fft") if values.len() == 2 => {
                         fft_native_adapter(heap, interner, &values)
@@ -2514,7 +2571,11 @@ fn call_primitive_cold(
                     ("tools", "package_dependencies_scan") if values.len() == 1 => {
                         package_dependencies_scan_result(heap, interner, values[0])
                     }
-                    _ => Err(EvalError::TypeError("registered native routine is not wired").into()),
+                    _ => Err(EvalError::Condition(format!(
+                        "registered native routine {}::{} is not wired",
+                        registration.package, registration.symbol
+                    ))
+                    .into()),
                 };
             }
             let routine_id = match heap.object(first) {

@@ -63,6 +63,7 @@ impl Session {
         // The dispatch inversion exactly as the DAG requires: eval in
         // r-core applies primitives without a static reference upward.
         heap.eval.primitive_dispatcher = Some(crate::primitives::call_primitive);
+        heap.eval.primitive_lookup = Some(crate::primitives::primitive_id_for_name);
         let mut interner = SymbolInterner::new();
         let global_env = bootstrap_env(&mut heap, &mut interner);
         Session {
@@ -934,7 +935,19 @@ fn register_baked_packages(heap: &mut Heap, interner: &mut SymbolInterner, base:
     // parents and search-path roles.
     heap.register_loaded_namespace("base", lexical_base);
     let datasets = env::new_environment(heap, lexical_base);
-    name_environment(heap, interner, datasets, "package:datasets");
+    let attached = env::new_environment(heap, base);
+    let info = env::new_environment(heap, ValueId::EMPTY_ENV);
+    let name = heap.alloc(RObject::String(vec![interner.intern_string("datasets")]));
+    let path = crate::packages::builtin_package_path(heap, interner, "datasets");
+    let _ = env::define(heap, info, interner.intern_symbol("spec"), name);
+    let _ = env::define(heap, info, interner.intern_symbol("path"), path);
+    let _ = env::define(
+        heap,
+        datasets,
+        interner.intern_symbol(".__NAMESPACE__."),
+        info,
+    );
+    crate::packages::name_package_attachment(heap, interner, attached, datasets, "datasets");
     // GNU's lazydata arrangement exactly — every pinned dataset binds in
     // the namespace exactly as the lazy-load database arranges, the
     // materialization eager here where the decode is cheap and the
@@ -943,9 +956,17 @@ fn register_baked_packages(heap: &mut Heap, interner: &mut SymbolInterner, base:
         if let Some(value) = crate::datasets::load_dataset(heap, interner, object, datasets) {
             let sym = interner.intern_symbol(object);
             let _ = env::define(heap, datasets, sym, value);
+            let _ = env::define(heap, attached, sym, value);
         }
     }
     heap.register_loaded_namespace("datasets", datasets);
+    let runtime = heap
+        .packages
+        .namespace_runtime
+        .entry("datasets".into())
+        .or_default();
+    runtime.namespace_env = Some(datasets);
+    runtime.attached_env = Some(attached);
 }
 
 /// Attach the printed name exactly as GNU's environment naming — the

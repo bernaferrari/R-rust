@@ -297,22 +297,45 @@ pub fn class_getter(
     caller_env: ValueId,
 ) -> EvalResult {
     let operands = eval_args(heap, interner, args, caller_env, 1)?;
-    if let Some(v) = get_attrib(heap, interner, operands[0], "class") {
-        return Ok(v);
+    Ok(data_class(heap, interner, operands[0]))
+}
+
+pub(super) fn data_class(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    value: ValueId,
+) -> ValueId {
+    if let Some(class) = get_attrib(heap, interner, value, "class") {
+        return class;
     }
-    let implicit = if get_attrib(heap, interner, operands[0], "dim").is_some() {
-        "matrix"
+    let implicit = if let Some(dim) = get_attrib(heap, interner, value, "dim") {
+        if vector_length(heap, dim) == Some(2) {
+            return heap.alloc(RObject::String(vec![
+                interner.intern_string("matrix"),
+                interner.intern_string("array"),
+            ]));
+        }
+        "array"
     } else {
-        match heap.object(operands[0]) {
+        match heap.object(value) {
             Some(RObject::Real(_)) => "numeric",
             Some(RObject::Integer(_)) => "integer",
             Some(RObject::Logical(_)) => "logical",
             Some(RObject::String(_)) => "character",
             Some(RObject::List(_)) => "list",
+            Some(RObject::Raw(_)) => "raw",
+            Some(RObject::Complex(_)) => "complex",
+            Some(RObject::Expression(_)) => "expression",
+            Some(RObject::Symbol { .. }) => "name",
+            Some(RObject::Environment { .. }) => "environment",
+            Some(RObject::Closure { .. } | RObject::Primitive(_)) => "function",
+            Some(RObject::Pairlist { .. }) => "pairlist",
+            Some(RObject::Language { .. }) => "call",
+            Some(RObject::External(_)) => "externalptr",
             _ => "NULL",
         }
     };
-    Ok(heap.alloc(RObject::String(vec![interner.intern_string(implicit)])))
+    heap.alloc(RObject::String(vec![interner.intern_string(implicit)]))
 }
 
 /// rownames/colnames: element one/two of the dimnames attribute.

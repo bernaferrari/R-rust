@@ -6,6 +6,13 @@ use super::{
 };
 use crate::id::ValueId;
 
+#[derive(Debug, Default)]
+pub struct PrimitiveMethods {
+    pub generic: Option<ValueId>,
+    pub table: Option<ValueId>,
+    pub suppressed: bool,
+}
+
 /// Generational slots, garbage collection and live allocation counters.
 #[derive(Debug, Default)]
 pub struct Arena {
@@ -85,6 +92,8 @@ pub struct EvalState {
     pub contexts: Vec<crate::heap::ContextFrame>,
     /// The upper crate's primitive dispatch, installed at session construction.
     pub primitive_dispatcher: Option<PrimitiveDispatcher>,
+    /// Resolve names in serialized builtin and special function records.
+    pub primitive_lookup: Option<fn(&str) -> Option<crate::primitive_ids::PrimitiveId>>,
     /// Primitive activations whose Rust locals the evaluator cannot inspect.
     /// Control forms implemented by the core evaluator stay outside this
     /// count; loop safepoints collect only when it is zero, so opaque
@@ -107,6 +116,10 @@ pub struct EvalState {
     /// S4 class registry — name → (ordered slots with types, contains
     /// parent) exactly as GNU's class table.
     pub s4_classes: S4ClassTable,
+    pub primitive_methods:
+        std::collections::HashMap<crate::primitive_ids::PrimitiveId, PrimitiveMethods>,
+    pub primitive_methods_disabled: bool,
+    pub methods_dispatch_disabled: bool,
     /// Debug-marked closures — the .Internal debug machinery's state.
     pub debugged: std::collections::HashSet<crate::id::ValueId>,
     /// Interrupt suspension flag — GNU's interruptsSuspended state.

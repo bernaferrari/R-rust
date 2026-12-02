@@ -1418,33 +1418,47 @@ pub(super) fn environment_name_builtin(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    let operands = eval_args(heap, interner, args, caller_env, 1)?;
-    // R_GlobalEnv names the user environment exactly as GNU; other
-    // environments report empty.
-    let name_owned: String;
-    let name = {
-        let sym = interner.intern_symbol(".GlobalEnv");
-        let genv = r_core::env::lookup(heap, caller_env, sym).map(|(_, b)| b.value);
-        let attr_name = get_attrib(heap, interner, operands[0], "name")
-            .and_then(|n| string_operand(heap, interner, n));
-        if operands[0] == ValueId::EMPTY_ENV {
-            "R_EmptyEnv"
-        } else if let Some(n) = attr_name {
-            name_owned = n;
-            &name_owned
-        } else if Some(operands[0]) == genv {
-            "R_GlobalEnv"
-        } else {
-            // The chain end is base exactly as GNU's naming.
-            let chain = enclosure_chain(heap, caller_env);
-            if chain.last().copied() == Some(operands[0]) && chain.len() > 1 {
-                "base"
-            } else {
-                ""
+    let value = eval_args(heap, interner, args, caller_env, 1)?[0];
+    let label = if value == ValueId::EMPTY_ENV {
+        "R_EmptyEnv"
+    } else if Some(value) == heap.packages.global_env_id {
+        "R_GlobalEnv"
+    } else if Some(value) == heap.packages.base_env_id
+        || Some(value) == heap.packages.base_namespace_id
+    {
+        "base"
+    } else if matches!(heap.object(value), Some(RObject::Environment { .. })) {
+        let attr = get_attrib(heap, interner, value, "name");
+        if let Some(id) = attr
+            && let Some(RObject::String(names)) = heap.object(id)
+            && let Some(first) = names.first()
+            && interner.string_text(*first).starts_with("package:")
+        {
+            return Ok(heap.alloc(RObject::String(vec![*first])));
+        }
+        if packages::is_namespace(heap, interner, value)? {
+            if let Some(spec) = packages::namespace_spec(heap, interner, value)?
+                && let Some(RObject::String(names)) = heap.object(spec)
+            {
+                return Ok(heap.alloc(RObject::String(vec![names[0]])));
+            }
+            if let Some((name, _)) = heap
+                .packages
+                .package_registry
+                .iter()
+                .find(|(_, ns)| **ns == value)
+            {
+                return Ok(heap.alloc(RObject::String(vec![interner.intern_string(name)])));
             }
         }
+        if let Some(id) = attr {
+            return Ok(id);
+        }
+        ""
+    } else {
+        ""
     };
-    Ok(heap.alloc(RObject::String(vec![interner.intern_string(name)])))
+    Ok(heap.alloc(RObject::String(vec![interner.intern_string(label)])))
 }
 
 pub(super) fn environment_builtin(

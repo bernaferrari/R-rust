@@ -2471,7 +2471,7 @@ pub(super) fn formals_builtin(
             _ => String::new(),
         };
         names.push(name);
-        let item = if car == ValueId::MISSING || car == ValueId::NIL {
+        let item = if car == ValueId::MISSING {
             // The missing default rides as the empty symbol — its
             // typeof reads symbol exactly as GNU's missing marker.
             let empty = interner.intern_symbol("");
@@ -2494,4 +2494,65 @@ pub(super) fn formals_builtin(
         return copy_with_attrib(heap, interner, result, "names", names_vec).map_err(RSignal::from);
     }
     Ok(result)
+}
+
+pub(super) fn as_function_default(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let operands = eval_args(heap, interner, args, caller_env, 2)?;
+    let [list, env] = operands[..] else {
+        unreachable!()
+    };
+    let Some(RObject::List(items)) = heap.object(list) else {
+        return Err(EvalError::TypeError("list argument expected").into());
+    };
+    let items = items.clone();
+    let Some((&body, defaults)) = items.split_last() else {
+        return Err(EvalError::TypeError("argument must have length at least 1").into());
+    };
+    if env != ValueId::EMPTY_ENV && !matches!(heap.object(env), Some(RObject::Environment { .. })) {
+        return Err(EvalError::TypeError("invalid environment").into());
+    }
+    if matches!(
+        heap.object(body),
+        Some(
+            RObject::Closure { .. }
+                | RObject::Primitive(_)
+                | RObject::Environment { .. }
+                | RObject::External(_)
+                | RObject::WeakRef { .. }
+        )
+    ) {
+        return Err(EvalError::TypeError("invalid body for function").into());
+    }
+    let names = attrib_names(heap, interner, list);
+    let mut formals = ValueId::NIL;
+    for (i, &default) in defaults.iter().enumerate().rev() {
+        let name = names
+            .get(i)
+            .filter(|s| !s.is_empty())
+            .ok_or(EvalError::TypeError(
+                "invalid formal argument list for \"as.function\"",
+            ))?;
+        let tag = heap.alloc(RObject::Symbol {
+            name: interner.intern_symbol(name),
+            value: ValueId::UNBOUND,
+            internal: ValueId::NIL,
+        });
+        let default = if matches!(heap.object(default), Some(RObject::Symbol { name, .. }) if interner.symbol_name(*name).is_empty())
+        {
+            ValueId::MISSING
+        } else {
+            default
+        };
+        formals = heap.alloc(RObject::Pairlist {
+            car: default,
+            cdr: formals,
+            tag,
+        });
+    }
+    Ok(heap.alloc(RObject::Closure { formals, body, env }))
 }

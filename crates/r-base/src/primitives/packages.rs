@@ -16,8 +16,13 @@ pub fn asnamespace_primitive(
     let name = match heap.object(operands[0]) {
         Some(RObject::Symbol { name, .. }) => interner.symbol_name(*name).to_owned(),
         Some(RObject::String(_)) => string_operand(heap, interner, operands[0]).unwrap_or_default(),
-        _ if is_namespace(heap, interner, operands[0]) => return Ok(operands[0]),
-        _ => return Err(EvalError::Condition("not a namespace".into()).into()),
+        _ => {
+            return if is_namespace(heap, interner, operands[0])? {
+                Ok(operands[0])
+            } else {
+                Err(EvalError::Condition("not a namespace".into()).into())
+            };
+        }
     };
     match load_namespace_impl(heap, interner, &name) {
         Ok(namespace) => Ok(namespace),
@@ -39,11 +44,35 @@ fn namespace_metadata(
         .map(|binding| binding.value)
 }
 
-pub(super) fn is_namespace(heap: &Heap, interner: &mut SymbolInterner, env: ValueId) -> bool {
-    Some(env) == heap.packages.base_namespace_id
+pub(super) fn namespace_spec(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    env: ValueId,
+) -> Result<Option<ValueId>, RSignal> {
+    let info = interner.intern_symbol(".__NAMESPACE__.");
+    let Some(binding) = r_core::env::lookup_in_frame(heap, env, info) else {
+        return Ok(None);
+    };
+    let info = read_binding(heap, interner, binding, env)?;
+    let Some(spec) = r_core::env::lookup_in_frame(heap, info, interner.intern_symbol("spec"))
+    else {
+        return Ok(None);
+    };
+    let value = read_binding(heap, interner, spec, info)?;
+    Ok(
+        matches!(heap.object(value), Some(RObject::String(items)) if !items.is_empty())
+            .then_some(value),
+    )
+}
+
+pub(super) fn is_namespace(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    env: ValueId,
+) -> Result<bool, RSignal> {
+    Ok(Some(env) == heap.packages.base_namespace_id
         || heap.packages.package_registry.values().any(|ns| *ns == env)
-        || matches!(namespace_metadata(heap, interner, env, "spec").and_then(|spec| heap.object(spec)),
-                    Some(RObject::String(names)) if !names.is_empty())
+        || namespace_spec(heap, interner, env)?.is_some())
 }
 
 pub(super) fn namespace_exports_env(
@@ -94,7 +123,7 @@ pub(super) fn topenv(
             || env == global
             || Some(env) == heap.packages.base_env_id
             || package_env
-            || is_namespace(heap, interner, env)
+            || is_namespace(heap, interner, env)?
             || r_core::env::lookup_in_frame(heap, env, marker).is_some()
         {
             return Ok(env);
@@ -185,7 +214,7 @@ fn build_namespace_attachment(
     parent: ValueId,
 ) -> ValueId {
     let attached = r_core::env::new_environment(heap, parent);
-    crate::packages::name_environment(heap, interner, attached, &format!("package:{pkg_name}"));
+    crate::packages::name_package_attachment(heap, interner, attached, namespace, pkg_name);
     let exports = heap
         .packages
         .namespace_runtime
