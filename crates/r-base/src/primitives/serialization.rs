@@ -214,14 +214,12 @@ pub fn save_primitive(
     if compress {
         bytes = compress_rds_bytes(&bytes, RdsCompression::Gzip).map_err(RSignal::Error)?;
     }
-    let host = r_core::path_policy::resolve_host_path(heap.io.path_policy.as_ref(), &path)
-        .ok_or(EvalError::TypeError("save write failed"))?;
-    std::fs::write(&host, bytes).map_err(|_e| EvalError::TypeError("save write failed"))?;
+    r_core::vfile::write_file(heap, &path, &bytes)
+        .map_err(|_| EvalError::TypeError("save write failed"))?;
     Ok(ValueId::NIL)
 }
 
-/// `load(file, envir)` — decode the RBG1 stream, define every binding in
-/// envir, and return the character vector of names exactly as GNU.
+/// Load a GNU workspace into the specified environment and return its binding names.
 pub fn load_primitive(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
@@ -257,10 +255,8 @@ pub fn load_primitive(
         cursor = cdr;
     }
     let path = file_path.ok_or(EvalError::TypeError("load requires file"))?;
-    let host = r_core::path_policy::resolve_host_path(heap.io.path_policy.as_ref(), &path)
-        .ok_or(EvalError::TypeError("load read failed"))?;
-    let bytes = std::fs::read(&host).map_err(|_e| EvalError::TypeError("load read failed"))?;
-    let _ = envir;
+    let bytes = r_core::vfile::read_file(heap, &path)
+        .map_err(|_| EvalError::TypeError("load read failed"))?;
     let bindings =
         gnu_decode_save(heap, interner, &bytes).ok_or(EvalError::TypeError("bad save file"))?;
     let mut names: Vec<r_core::intern::InternedStr> = Vec::new();
