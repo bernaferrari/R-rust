@@ -15,7 +15,8 @@
 //! ALTREP vectors write as the dense materialization exactly as GNU's
 //! version-2 degradation arranges — a valid version-3 stream carries
 //! ordinary vectors wherever ALTREP metadata is unavailable, and the
-//! dense encoding is the honest content. Bytecode, external pointers
+//! reader recognizes GNU base compact integer sequences and deferred integer
+//! strings. It bounds conversion of deferred names across each input stream. Bytecode, external pointers
 //! and weak references have no user-reachable encoding in this runtime
 //! and degrade to the nil reference exactly as the canonical writer
 //! treats unrepresentable objects.

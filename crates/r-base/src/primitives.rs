@@ -196,14 +196,14 @@ mod stats_native;
 use stats_native::{
     approx_native_adapter, approx_test_native_adapter, arima_css_native_adapter,
     arima_gradtrans_native_adapter, arima_invtrans_native_adapter, arima_like_native_adapter,
-    arima_trans_pars_native_adapter, arima_undo_pars_native_adapter, cdqrls_native_adapter, dpq_entry_for, dpq_native_adapter,
-    cfilter_native_adapter, fft_native_adapter, getq0_native_adapter, getq0bis_native_adapter,
-    invalid_state_argument, kalman_fore_native_adapter, kalman_like_native_adapter,
-    kalman_smooth_native_adapter, mono_fc_native_adapter, mvfft_native_adapter, named_list_element,
-    native_registration_of, nextn_native_adapter, pacf1_native_adapter, rfilter_native_adapter,
-    scalar_numeric_value, spline_coef_native_adapter, spline_eval_native_adapter,
-    spline_eval_primitive, spline_fit_primitive, strict_integer_vector, strict_real_vector,
-    tsconv_native_adapter,
+    arima_trans_pars_native_adapter, arima_undo_pars_native_adapter, cdqrls_native_adapter,
+    cfilter_native_adapter, dpq_entry_for, dpq_native_adapter, fft_native_adapter,
+    getq0_native_adapter, getq0bis_native_adapter, invalid_state_argument,
+    kalman_fore_native_adapter, kalman_like_native_adapter, kalman_smooth_native_adapter,
+    mono_fc_native_adapter, mvfft_native_adapter, named_list_element, native_registration_of,
+    nextn_native_adapter, pacf1_native_adapter, rfilter_native_adapter, scalar_numeric_value,
+    spline_coef_native_adapter, spline_eval_native_adapter, spline_eval_primitive,
+    spline_fit_primitive, strict_integer_vector, strict_real_vector, tsconv_native_adapter,
 };
 pub use stats_native::{
     arima_like_primitive, bincode_primitive, fft_c_primitive, fft_primitive, getq0_primitive,
@@ -1123,9 +1123,7 @@ fn tools_hash_native_adapter(
             }
             Ok(heap.alloc(RObject::String(out)))
         }
-        HashInput::Bad => {
-            Err(EvalError::TypeError("argument 'files' must be character").into())
-        }
+        HashInput::Bad => Err(EvalError::TypeError("argument 'files' must be character").into()),
     }
 }
 
@@ -2805,9 +2803,7 @@ fn call_primitive_cold(
                     }
                     _ if registration.package == "stats" => {
                         match dpq_entry_for(registration.symbol) {
-                            Some(entry) => {
-                                dpq_native_adapter(heap, interner, &values, entry)
-                            }
+                            Some(entry) => dpq_native_adapter(heap, interner, &values, entry),
                             None => Err(EvalError::Condition(format!(
                                 "registered native routine {}::{} is not wired",
                                 registration.package, registration.symbol

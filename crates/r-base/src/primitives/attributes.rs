@@ -298,10 +298,13 @@ pub fn attrib_replacement(
                 return Err(EvalError::Condition(
                     "invalid 'dimnames' given for data frame".to_string(),
                 )
-                .into())
+                .into());
             }
         };
-        let coerce = |heap: &mut Heap, interner: &mut SymbolInterner, value: ValueId| -> Result<ValueId, RSignal> {
+        let coerce = |heap: &mut Heap,
+                      interner: &mut SymbolInterner,
+                      value: ValueId|
+         -> Result<ValueId, RSignal> {
             if matches!(heap.object(value), Some(RObject::String(_))) {
                 Ok(value)
             } else {
@@ -319,10 +322,10 @@ pub fn attrib_replacement(
             )
             .into());
         }
-        let cleared =
-            copy_with_attrib(heap, interner, operands[0], "dimnames", ValueId::NIL).map_err(RSignal::from)?;
-        let with_rows =
-            copy_with_attrib(heap, interner, cleared, "row.names", rows_value).map_err(RSignal::from)?;
+        let cleared = copy_with_attrib(heap, interner, operands[0], "dimnames", ValueId::NIL)
+            .map_err(RSignal::from)?;
+        let with_rows = copy_with_attrib(heap, interner, cleared, "row.names", rows_value)
+            .map_err(RSignal::from)?;
         return copy_with_attrib(heap, interner, with_rows, "names", cols_value)
             .map_err(RSignal::from);
     }
@@ -415,7 +418,9 @@ pub fn rowcolnames(
                             && entries[0] == r_core::object::NA_INTEGER
                             && entries[1] != 0
                         {
-                            (1..=entries[1].unsigned_abs()).map(|i| i.to_string()).collect()
+                            (1..=entries[1].unsigned_abs())
+                                .map(|i| i.to_string())
+                                .collect()
                         } else {
                             entries
                                 .iter()

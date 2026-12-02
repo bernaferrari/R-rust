@@ -813,8 +813,8 @@ impl Dlacn2 {
     fn final_stage(&mut self) -> i32 {
         let n = self.n;
         let mut altsgn = 1.0f64;
-        for i in 0..n {
-            self.x[i] = altsgn * (1.0 + i as f64 / (n - 1) as f64);
+        for (i, value) in self.x.iter_mut().enumerate() {
+            *value = altsgn * (1.0 + i as f64 / (n - 1) as f64);
             altsgn = -altsgn;
         }
         self.kase = 1;

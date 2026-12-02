@@ -63,7 +63,7 @@ fn integer_strings(
     for i in 0..len {
         let value = int_elt(source, i)?;
         strings.push(if value == NA_INTEGER {
-            interner.intern_string("\\0NA")
+            interner.intern_string("\0NA")
         } else {
             interner.intern_string(&value.to_string())
         });
@@ -103,4 +103,31 @@ pub(super) fn read(
     let value = heap.alloc(body);
     heap.get_mut(value)?.attrib = attrib;
     Some(value)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn deferred_integer_names_obey_the_session_budget() {
+        // Pinned GNU R serialize(as.character(3:1), NULL, ascii=TRUE).
+        let stream = b"A\n3\n263936\n197888\n5\nUTF-8\n238\n2\n1\n262153\n15\ndeferred_string\n2\n1\n262153\n4\nbase\n2\n13\n1\n16\n254\n2\n238\n2\n1\n262153\n14\ncompact_intseq\n2\n767\n2\n13\n1\n13\n254\n14\n3\n3\n3\n-1\n254\n13\n1\n0\n254\n";
+        for (budget, allowed) in [(Some(64), false), (None, true)] {
+            let mut heap = Heap::new();
+            let mut strings = SymbolInterner::new();
+            heap.limits.memory_cap_bytes = budget;
+            let restored = decode_rds(&mut heap, &mut strings, stream, ValueId::BASE_ENV, &|_| {
+                None
+            });
+            assert_eq!(restored.is_some(), allowed);
+            if let Some((value, _)) = restored {
+                let Some(RObject::String(names)) = heap.object(value) else {
+                    panic!("expected deferred names")
+                };
+                let names: Vec<_> = names.iter().map(|s| strings.string_text(*s)).collect();
+                assert_eq!(names, ["3", "2", "1"]);
+            }
+        }
+    }
 }

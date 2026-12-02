@@ -953,17 +953,7 @@ impl Zlacn2 {
                     return 0;
                 }
                 self.est = dzsum1(&self.x);
-                for i in 0..n {
-                    let absxi = self.x[i].abs();
-                    if absxi > safmin {
-                        self.x[i] = C64 {
-                            r: self.x[i].r / absxi,
-                            i: self.x[i].i / absxi,
-                        };
-                    } else {
-                        self.x[i] = C64::ONE;
-                    }
-                }
+                self.normalize_signs(safmin);
                 self.kase = 2;
                 self.isave[0] = 2;
                 self.kase
@@ -980,17 +970,7 @@ impl Zlacn2 {
                 if self.est <= estold {
                     return self.final_stage();
                 }
-                for i in 0..n {
-                    let absxi = self.x[i].abs();
-                    if absxi > safmin {
-                        self.x[i] = C64 {
-                            r: self.x[i].r / absxi,
-                            i: self.x[i].i / absxi,
-                        };
-                    } else {
-                        self.x[i] = C64::ONE;
-                    }
-                }
+                self.normalize_signs(safmin);
                 self.kase = 2;
                 self.isave[0] = 4;
                 self.kase
@@ -1023,6 +1003,20 @@ impl Zlacn2 {
         }
     }
 
+    fn normalize_signs(&mut self, safmin: f64) {
+        for value in &mut self.x {
+            let abs = value.abs();
+            *value = if abs > safmin {
+                C64 {
+                    r: value.r / abs,
+                    i: value.i / abs,
+                }
+            } else {
+                C64::ONE
+            };
+        }
+    }
+
     fn unit_column_step(&mut self) -> i32 {
         for xi in self.x.iter_mut() {
             *xi = C64::ZERO;
@@ -1036,8 +1030,8 @@ impl Zlacn2 {
     fn final_stage(&mut self) -> i32 {
         let n = self.n;
         let mut altsgn = 1.0f64;
-        for i in 0..n {
-            self.x[i] = C64 {
+        for (i, value) in self.x.iter_mut().enumerate() {
+            *value = C64 {
                 r: altsgn * (1.0 + i as f64 / (n - 1) as f64),
                 i: 0.0,
             };

@@ -613,7 +613,6 @@ pub(super) fn rfilter_native_adapter(
     Ok(values[2])
 }
 
-
 /// The registered dpq lattice exactly as GNU's CALLDEF_MATH-generated
 /// wrappers arrange: numeric arguments coerced elementwise, the answer
 /// length riding the first argument exactly, every other parameter
@@ -635,12 +634,12 @@ pub(super) enum DpqEntry {
 }
 
 pub(super) fn dpq_entry_for(symbol: &str) -> Option<DpqEntry> {
+    use DpqEntry::*;
     use r_math::dist::{
         beta, binomial, cauchy, chisq, exponential, f_dist, gamma, geometric, hypergeometric,
         lnorm, logistic, nbeta, nbinom, nchisq, nf_dist, normal, nt_dist, poisson, signrank,
         t_dist, tukey, uniform, weibull, wilcox,
     };
-    use DpqEntry::*;
     Some(match symbol {
         "dnorm" => D2(normal::dnorm),
         "dlnorm" => D2(lnorm::dlnorm),
@@ -780,10 +779,7 @@ pub(super) fn dpq_native_adapter(
     };
     let expected = 1 + nparams + if density { 1 } else { 2 };
     if values.len() != expected {
-        return Err(EvalError::Condition(format!(
-            "dpq entry expects {expected} arguments"
-        ))
-        .into());
+        return Err(EvalError::Condition(format!("dpq entry expects {expected} arguments")).into());
     }
     let mut cols: Vec<Vec<f64>> = Vec::with_capacity(1 + nparams);
     for value in &values[..1 + nparams] {

@@ -979,11 +979,9 @@ pub(super) fn as_posixct_builtin(
                 // never the answer for an ambiguous vector.
                 let rows = match rows {
                     Some(rows) => rows,
-                    None if present.is_empty() => crate::strptime::strptime_rows(
-                        &inputs,
-                        &["%Y/%m/%d".to_string()],
-                        &zone,
-                    ),
+                    None if present.is_empty() => {
+                        crate::strptime::strptime_rows(&inputs, &["%Y/%m/%d".to_string()], &zone)
+                    }
                     None => {
                         return Err(EvalError::TypeError(
                             "character string is not in a standard unambiguous format",
