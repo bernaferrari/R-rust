@@ -2940,12 +2940,74 @@ pub(super) fn print_builtin(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    // print.default's internal argument order is exactly
-    // (x, digits, quote, na.print, print.gap, right, max, width,
-    // useSource). The primitive accepts the same positional or
-    // tagged lattice; x evaluates exactly once before generic
-    // dispatch exactly as GNU's promise discipline arranges.
-    let mut x_value: Option<ValueId> = None;
+    let arguments = raw_args_tagged(heap, args);
+    let mut named = arguments.iter().enumerate().filter(|(_, (_, tag))| {
+        matches!(heap.object(*tag), Some(RObject::Symbol { name, .. }) if interner.symbol_name(*name) == "x")
+    });
+    let receiver = named
+        .next()
+        .map(|(index, _)| index)
+        .or_else(|| arguments.iter().position(|(_, tag)| *tag == ValueId::NIL))
+        .ok_or(EvalError::TypeError(
+            "argument \"x\" is missing, with no default",
+        ))?;
+    if named.next().is_some() {
+        return Err(EvalError::TypeError(
+            "formal argument \"x\" matched by multiple actual arguments",
+        )
+        .into());
+    }
+    let expr = arguments[receiver].0;
+    let roots = heap.eval.eval_roots.frame();
+    let value = eval(heap, interner, expr, caller_env)?;
+    let source = roots.protect(force_if_promise(heap, interner, value)?);
+    if let Some(class_attr) = get_attrib(heap, interner, source, "class") {
+        let classes = string_vec(heap, interner, class_attr);
+        for (class_index, cls) in classes.iter().enumerate() {
+            // summaryDefault has a specialist printer in GNU's base
+            // namespace. Until that closure migrates, the classed
+            // fallthrough must not accidentally select print.table:
+            // summaryDefault merely carries table as a secondary
+            // class for layout heritage, and the default lattice
+            // below implements the specialist's exact two-row shape.
+            if cls == "table"
+                && classes[..class_index]
+                    .iter()
+                    .any(|prior| prior == "summaryDefault")
+            {
+                break;
+            }
+            let method_name = format!("print.{cls}");
+            let sym = interner.intern_symbol(&method_name);
+            if let Some((_, binding)) = r_core::env::lookup(heap, caller_env, sym) {
+                let method = binding.value;
+                if matches!(heap.object(method), Some(RObject::Closure { .. })) {
+                    // Forward the original expressions. Only x has been forced to select the method.
+                    let promise = heap.alloc(RObject::Promise {
+                        expr,
+                        env: caller_env,
+                        value: source,
+                    });
+                    let mut node = ValueId::NIL;
+                    for (index, &(car, tag)) in arguments.iter().enumerate().rev() {
+                        node = heap.alloc(RObject::Pairlist {
+                            car: if index == receiver { promise } else { car },
+                            cdr: node,
+                            tag,
+                        });
+                    }
+                    let call = heap.alloc(RObject::Language {
+                        car: method,
+                        cdr: node,
+                        tag: ValueId::NIL,
+                    });
+                    let result = eval(heap, interner, call, caller_env)?;
+                    return force_if_promise(heap, interner, result);
+                }
+            }
+        }
+    }
+
     let mut digits_override: Option<i32> = None;
     let mut quote = true;
     let mut right = false;
@@ -2953,9 +3015,11 @@ pub(super) fn print_builtin(
     let mut na_print: Option<String> = None;
     let mut max_print: Option<usize> = None;
     let mut width_override: Option<usize> = None;
-    let mut positional = 0usize;
-    let mut cursor = args;
-    while let Some((car, cdr, tag)) = pairlist_parts(heap, cursor) {
+    let mut positional = 1usize;
+    for (index, &(car, tag)) in arguments.iter().enumerate() {
+        if index == receiver {
+            continue;
+        }
         let value = eval(heap, interner, car, caller_env)?;
         let value = force_if_promise(heap, interner, value)?;
         let tag_name = match heap.object(tag) {
@@ -2998,12 +3062,9 @@ pub(super) fn print_builtin(
             Some("width") => {
                 width_override = numberish(value).filter(|v| *v >= 1.0).map(|v| v as usize)
             }
-            Some("x") => x_value = Some(value),
             Some(_) => {}
             None => {
-                if positional == 0 {
-                    x_value = Some(value);
-                } else if positional == 1 {
+                if positional == 1 {
                     digits_override = numberish(value).map(|v| (v as i32).clamp(1, 22));
                 } else if positional == 2 {
                     quote = logicalish(value).unwrap_or(true);
@@ -3018,79 +3079,10 @@ pub(super) fn print_builtin(
                 } else if positional == 7 {
                     width_override = numberish(value).filter(|v| *v >= 1.0).map(|v| v as usize);
                 }
-            }
-        }
-        positional += 1;
-        if cdr == ValueId::NIL {
-            break;
-        }
-        cursor = cdr;
-    }
-    let Some(source) = x_value else {
-        return Err(EvalError::TypeError("argument \"x\" is missing, with no default").into());
-    };
-
-    // Internal S3 genericity exactly as GNU's print primitive: a
-    // classed object resolving print.<class> in the caller lattice
-    // evaluates the whole call through that method rather than the
-    // default printer.
-    if let Some(class_attr) = get_attrib(heap, interner, source, "class") {
-        let classes = string_vec(heap, interner, class_attr);
-        for (class_index, cls) in classes.iter().enumerate() {
-            // summaryDefault has a specialist printer in GNU's base
-            // namespace. Until that closure migrates, the classed
-            // fallthrough must not accidentally select print.table:
-            // summaryDefault merely carries table as a secondary
-            // class for layout heritage, and the default lattice
-            // below implements the specialist's exact two-row shape.
-            if cls == "table"
-                && classes[..class_index]
-                    .iter()
-                    .any(|prior| prior == "summaryDefault")
-            {
-                break;
-            }
-            let method_name = format!("print.{cls}");
-            let sym = interner.intern_symbol(&method_name);
-            if let Some((_, binding)) = r_core::env::lookup(heap, caller_env, sym) {
-                let method = binding.value;
-                if matches!(heap.object(method), Some(RObject::Closure { .. })) {
-                    let mut tagged: Vec<(ValueId, ValueId)> = Vec::new();
-                    let mut call_cursor = args;
-                    let mut first = true;
-                    while let Some((car, cdr, tag)) = pairlist_parts(heap, call_cursor) {
-                        if first {
-                            tagged.push((source, ValueId::NIL));
-                            first = false;
-                        } else {
-                            let v = eval(heap, interner, car, caller_env)?;
-                            tagged.push((force_if_promise(heap, interner, v)?, tag));
-                        }
-                        if cdr == ValueId::NIL {
-                            break;
-                        }
-                        call_cursor = cdr;
-                    }
-                    let mut node = ValueId::NIL;
-                    for (operand, tag) in tagged.iter().rev() {
-                        node = heap.alloc(RObject::Pairlist {
-                            car: *operand,
-                            cdr: node,
-                            tag: *tag,
-                        });
-                    }
-                    let call = heap.alloc(RObject::Language {
-                        car: method,
-                        cdr: node,
-                        tag: ValueId::NIL,
-                    });
-                    let result = eval(heap, interner, call, caller_env)?;
-                    return force_if_promise(heap, interner, result);
-                }
+                positional += 1;
             }
         }
     }
-
     print_default_render(
         heap,
         interner,
