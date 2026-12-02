@@ -473,16 +473,11 @@ jobs:
         run: npm install --global yarn@1.22.22
 
       - name: Build and budget the production bundle
+        id: production_bundle
         working-directory: apps/workbench
         env:
           RPORT_WASM_PROFILE_NAMES: ${{ runner.temp }}/showcase-evidence/runtime-profile.wasm
         run: ./gradlew --no-daemon :webApp:checkWasmProductionBundleSize
-
-      - name: Verify original portable package contracts in production Wasm
-        run: |
-          mkdir -p "$RUNNER_TEMP/showcase-evidence"
-          node tests/browser/portable-package-contracts.mjs "$RPORT_WASM_PKG" | tee "$RUNNER_TEMP/showcase-evidence/portable-package-contracts.log"
-          node tests/browser/package-dependencies-contract.mjs "$RPORT_WASM_PKG" | tee "$RUNNER_TEMP/showcase-evidence/package-dependencies-contract.log"
 
       - name: Install browser test dependencies
         id: workbench_chromium
@@ -541,6 +536,18 @@ jobs:
       - name: Exercise the Rust runtime through the browser workbench
         if: ${{ !cancelled() && steps.workbench_chromium.outcome == 'success' }}
         run: node tests/browser/rust-runtime.cjs
+      - name: Verify original portable package contracts in production Wasm
+        if: ${{ !cancelled() && steps.production_bundle.outcome == 'success' }}
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/showcase-evidence"
+          node tests/browser/portable-package-contracts.mjs "$RPORT_WASM_PKG" 2>&1 | tee "$RUNNER_TEMP/showcase-evidence/portable-package-contracts.log"
+      - name: Verify package dependencies in production Wasm
+        if: ${{ !cancelled() && steps.production_bundle.outcome == 'success' }}
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/showcase-evidence"
+          node tests/browser/package-dependencies-contract.mjs "$RPORT_WASM_PKG" 2>&1 | tee "$RUNNER_TEMP/showcase-evidence/package-dependencies-contract.log"
       - name: Profile unchanged cold and warm Wasm workflows
         if: always()
         shell: bash
