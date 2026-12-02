@@ -161,18 +161,7 @@ quasibinomial <- function(link = "logit") {
     }
     structure(list(family = family, link = linktemp, linkfun = stats$linkfun,
         linkinv = stats$linkinv, variance = function(mu) mu * (1 - mu),
-        dev.resids = function(y, mu, wt) {
-            ## GNU's binomial deviance exactly — the saturated lattice
-            ## answering zero at exact fit exactly as the arrangement arranges.
-            dev <- numeric(length(y))
-            for (i in seq_along(y)) {
-                yi <- y[i]; mui <- mu[i]; wi <- wt[i]
-                if (yi > 0) dev[i] <- dev[i] + yi * log(yi/mui)
-                if (yi < 1) dev[i] <- dev[i] + (1 - yi) * log((1 - yi)/(1 - mui))
-                dev[i] <- 2 * wi * dev[i]
-            }
-            dev
-        },
+        dev.resids = function(y, mu, wt) .binomial_dev_resids(y, mu, wt),
         aic = function(y, n, mu, wt, dev) NA,
         mu.eta = stats$mu.eta,
         initialize = expression({
