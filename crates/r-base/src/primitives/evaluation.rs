@@ -1549,8 +1549,9 @@ pub(super) fn missing_builtin(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    // missing(x) inspects the UNEVALUATED symbol — TRUE exactly when
-    // the frame binding is the missing-argument sentinel.
+    // An omitted default is missing in its own frame. A caller forwarding
+    // that default supplies a promise, which may itself point to a missing
+    // argument. Inspect the chain without forcing it.
     let raw = raw_args(heap, args);
     let mut missing = false;
     if let Some(first) = raw.first()
@@ -1565,7 +1566,8 @@ pub(super) fn missing_builtin(
                 break;
             };
             if binding.value == ValueId::MISSING
-                || heap.eval.missing_formals.contains(&(frame, name))
+                || ((frame, name) == (caller_env, sym)
+                    && heap.eval.missing_formals.contains(&(frame, name)))
             {
                 missing = true;
                 break;

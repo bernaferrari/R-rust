@@ -541,6 +541,11 @@ fn reconcile(raw: &Raw, today: i64) -> Broken {
             mon.unwrap() as u32,
             mday.unwrap() as u32,
         );
+        if r_core::civil::civil_from_days(days)
+            != (year.unwrap(), mon.unwrap() as u32, mday.unwrap() as u32)
+        {
+            return invalid;
+        }
         out.wday = r_core::civil::weekday_of(days) as i64;
         let jan1 = r_core::civil::days_from_civil(year.unwrap(), 1, 1);
         out.yday = days - jan1;

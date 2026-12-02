@@ -52,7 +52,8 @@ pub fn parse_iso(text: &str) -> Option<i64> {
     if month == 0 || month > 12 || day == 0 || day > 31 {
         return None;
     }
-    Some(days_from_civil(year, month, day))
+    let days = days_from_civil(year, month, day);
+    (civil_from_days(days) == (year, month, day)).then_some(days)
 }
 
 pub const WEEKDAY_NAMES: [&str; 7] = [

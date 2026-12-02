@@ -119,3 +119,4 @@ namespace.R
 get.R
 formals.R
 diff.R
+mean.R

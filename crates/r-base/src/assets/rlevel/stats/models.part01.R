@@ -1,21 +1,24 @@
 # GNU's design construction exactly — the intercept column with numeric
 # terms verbatim and factor terms through the treatment-contrast lattice.
-.design.build <- function(terms_list, fenv, n) {
-    X <- matrix(1, n, 1)
-    cnames <- "(Intercept)"
-    assign_vec <- 0
+.design.build <- function(terms_list, fenv, n, variables = NULL, intercept = TRUE) {
+    X <- if (intercept) matrix(1, n, 1L) else matrix(numeric(), n, 0L)
+    cnames <- if (intercept) "(Intercept)" else character()
+    assign_vec <- if (intercept) 0L else integer()
     term_index <- 0
     for (tm in terms_list) {
-        txt <- deparse(tm)
+        txt <- paste(deparse(tm), collapse = " ")
         if (txt == "1") next
         term_index <- term_index + 1
-        v <- eval(tm, fenv)
+        v <- if (is.null(variables)) eval(tm, fenv) else variables[[txt]]
+        if (is.character(v)) v <- factor(v)
         if (is.factor(v)) {
             # GNU's treatment contrasts exactly — the baseline first level
             # with one dummy column per remaining level
             lv <- levels(v)
             codes <- as.integer(v)
-            for (li in 2:length(lv)) {
+            if (length(lv) < 2L)
+                stop("contrasts can be applied only to factors with 2 or more levels")
+            for (li in seq.int(2L, length(lv))) {
                 X <- cbind(X, as.numeric(codes == li))
                 cnames <- c(cnames, paste0(txt, lv[li]))
                 assign_vec <- c(assign_vec, term_index)

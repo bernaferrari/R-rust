@@ -1962,7 +1962,6 @@ pub fn stat_primitive(
         .first()
         .copied()
         .ok_or(EvalError::TypeError("statistic requires input"))?;
-    let input_is_real = matches!(heap.object(input), Some(RObject::Real(_)));
     let na_rm = match named
         .iter()
         .find(|(n, _)| n == "na.rm")
@@ -2015,37 +2014,28 @@ pub fn stat_primitive(
             }
         }
     }
-    // GNU's complex mean exactly: the components average independently —
-    // the center of the complex cloud precisely as the arithmetic mean
-    // arranges. var/sd/median stay the errors GNU raises.
-    if op == MEAN
-        && let Some(RObject::Complex(vals)) = heap.object(input)
-    {
-        let vals = vals.clone();
-        if vals.is_empty() {
-            return Ok(heap.alloc(RObject::Complex(Vec::new())));
-        }
-        let any_na = vals.iter().any(|z| z.r.is_nan() || z.i.is_nan());
-        if any_na && !na_rm {
-            let na = f64::from_bits(r_core::object::NA_REAL_BITS);
-            return Ok(heap.alloc(RObject::Complex(vec![r_core::object::RComplex {
-                r: na,
-                i: na,
-            }])));
-        }
-        let kept: Vec<_> = vals
-            .iter()
-            .filter(|z| !(z.r.is_nan() || z.i.is_nan()))
-            .collect();
-        if kept.is_empty() {
-            let na = f64::from_bits(r_core::object::NA_REAL_BITS);
-            return Ok(heap.alloc(RObject::Complex(vec![r_core::object::RComplex {
-                r: na,
-                i: na,
-            }])));
-        }
-        let kept_vals: Vec<_> = kept.iter().map(|z| **z).collect();
-        return Ok(heap.alloc(RObject::Complex(vec![gnu_complex_mean_exact(&kept_vals)])));
+    if op == MEAN {
+        let na_int = r_core::object::NA_INTEGER;
+        let na = f64::from_bits(r_core::object::NA_REAL_BITS);
+        return match heap.object(input) {
+            Some(RObject::Complex(values)) => {
+                let mean = gnu_complex_mean_exact(values);
+                Ok(heap.alloc(RObject::Complex(vec![mean])))
+            }
+            Some(RObject::Real(values)) => {
+                let mean = gnu_real_mean_exact(values);
+                Ok(heap.alloc(RObject::Real(vec![mean])))
+            }
+            Some(RObject::Integer(values) | RObject::Logical(values)) => {
+                let mean = if values.contains(&na_int) {
+                    na
+                } else {
+                    values.iter().map(|&x| f64::from(x)).sum::<f64>() / values.len() as f64
+                };
+                Ok(heap.alloc(RObject::Real(vec![mean])))
+            }
+            _ => Err(EvalError::TypeError("mean requires numeric or logical data").into()),
+        };
     }
     let mut xs = numerics_of(heap, input).map_err(RSignal::from)?;
     let na_real = f64::from_bits(r_core::object::NA_REAL_BITS);
@@ -2058,15 +2048,6 @@ pub fn stat_primitive(
         return Ok(heap.alloc(RObject::Real(vec![na_real])));
     }
     let result = match op {
-        MEAN => {
-            if input_is_real {
-                gnu_real_mean_exact(&xs)
-            } else {
-                // GNU's logical and integer means are the direct sum/n
-                // lattice without real_mean's correction pass.
-                xs.iter().sum::<f64>() / xs.len() as f64
-            }
-        }
         VAR => {
             // GNU's sample variance with the mean-centered two-pass form.
             let mean = xs.iter().sum::<f64>() / xs.len() as f64;
