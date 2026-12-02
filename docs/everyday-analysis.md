@@ -11,6 +11,17 @@ workflow stays in the denominator. A pass requires a measured result, and an
 unmeasured workflow earns no credit. Silent wrong results, crashes and data
 loss in supported workflows block release even when the score is high.
 
+At `42fd3e09`, **14 of 20 workflows (70%)** passed on native Rport and
+production Wasm. Multi-file projects, CSV export and reimport, workspace
+interchange, and the pinned R6 analysis passed on both targets. Three
+workflows failed on both targets. The PDF fixture was rejected because
+`pdf()` did not accept `compress = FALSE`, grid recording could not resolve
+`C_devcontrol`, and the repeatable report failed when `data.frame()` rejected
+a length-one column. The compiled-package, wrangling-package, and
+plotting-package workflows have no measured outcome.
+[Scorecard](ci-checkpoints/everyday-analysis-v1-42fd3e09.json)
+[Browser, upstream and Android results](ci-checkpoints/browser-follow-up-42fd3e09.json)
+
 At `d55ab963`, **17 of 20 workflows (85%)** passed on native Rport and
 production Wasm. The `grid` workflow rendered and inspected 14 PDFs on
 each target. Page counts, labels and rectangle bounds matched pinned GNU

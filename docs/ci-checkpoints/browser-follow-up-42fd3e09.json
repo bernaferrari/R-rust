@@ -1,0 +1,623 @@
+{
+  "source_commit": "42fd3e0990b02bfb02c144ace2c014e62b4244a4",
+  "host": {
+    "system": "Darwin",
+    "architecture": "arm64"
+  },
+  "wasm_optimization": {
+    "schema_version": 1,
+    "binaryen_version": "133",
+    "optimizer_sha256": "81041e09f332df94db1c2009a64d8f3b85f0431a2c920ccd014d3ceebb343402",
+    "arguments": [
+      "-Oz"
+    ],
+    "feature_policy": "preserve input target_features",
+    "input": {
+      "bytes": 34744166,
+      "sha256": "d635f43d45cfca3f7323849a28bb807c291474f961f2dadad51fb6c53a35f2ef"
+    },
+    "output": {
+      "bytes": 32274813,
+      "sha256": "5a18082bdedbfb6bdbaa5cb3f34268575465fd1f2d03f3e3763ca6f4fb49b85f"
+    }
+  },
+  "browser": {
+    "chromium": {
+      "passed": 59,
+      "failed": 3,
+      "failures": [
+        "Package and compiled-method contracts after a runtime reset",
+        "Complete S4 continuation in generations 0 and 1"
+      ],
+      "failure_detail": "The functionNotFoundError and objectNotFoundError condition classes differ from GNU R."
+    },
+    "exact_contracts_passed": [
+      "1218_everyday_multifile_project",
+      "encoding-tag-contract",
+      "file-path-encoding-contract",
+      "perl-class-family-contract",
+      "grep-owned-index-contract",
+      "perl-empty-pattern-contract",
+      "gregexpr-capture-attribution-contract"
+    ],
+    "portable_package_contracts_first_failure": "iconv-raw-contract"
+  },
+  "r6": {
+    "archive_sha256": "59c6eba8b1b912eb7e104f65053235604be853425ee67c152ac4e86a1f2073b4",
+    "expected": {
+      "output": "Loaded R6 2.6.1; analyzed observations with mean 7\n",
+      "dependency_output": "Checked dependency refusals, unused imports, retry and loaded namespace identity\n"
+    },
+    "native": {
+      "output": "Loaded R6 2.6.1; analyzed observations with mean 7\n",
+      "dependency_output": "Checked dependency refusals, unused imports, retry and loaded namespace identity\n"
+    },
+    "wasm": {
+      "output": "Loaded R6 2.6.1; analyzed observations with mean 7\n",
+      "dependency_output": "Checked dependency refusals, unused imports, retry and loaded namespace identity\n"
+    }
+  },
+  "upstream": {
+    "execution": {
+      "inventory_sha256": "f02e91a5502ca14510ed5a96cd9616487052c22bd5f7208cdd466f8e838997e3",
+      "oracle_manifest_sha256": "b2400cc9d83720c794199ebe51856bb88a0aa2e38ee8db276c7c27f04473c679",
+      "case_timeout_seconds": 1800.0,
+      "profile": "release",
+      "runtime": {
+        "cargo_features": [
+          "default",
+          "r-device-android-headless",
+          "renderplot-device"
+        ],
+        "device": {
+          "font": "bundled DejaVu Sans",
+          "height": 504,
+          "name": "renderplot-scene",
+          "output": "owned display list",
+          "width": 504
+        },
+        "gnu_device_policy": "Rscript default device; driver device calls unchanged",
+        "name": "graphics",
+        "numerical_backend": "faer",
+        "package_policy": "native",
+        "top_level_evaluation_mode": "Script"
+      }
+    },
+    "execution_complete": true,
+    "full_inventory_complete": true,
+    "strict_pass": false,
+    "counts": {
+      "fail": 40,
+      "pass": 15,
+      "skip": 30,
+      "xfail": 0,
+      "xpass": 0
+    },
+    "cases": [
+      {
+        "kind": "curated",
+        "case": "001_arith_true_power_ieee.R",
+        "status": "pass",
+        "detail": ""
+      },
+      {
+        "kind": "curated",
+        "case": "002_arith_attributes_complex.R",
+        "status": "pass",
+        "detail": ""
+      },
+      {
+        "kind": "curated",
+        "case": "003_eval_etc_parser_relops.R",
+        "status": "pass",
+        "detail": ""
+      },
+      {
+        "kind": "curated",
+        "case": "004_eval_etc_closure_calls.R",
+        "status": "pass",
+        "detail": ""
+      },
+      {
+        "kind": "curated",
+        "case": "005_conditions_trycatch.R",
+        "status": "pass",
+        "detail": ""
+      },
+      {
+        "kind": "curated",
+        "case": "006_subset_vector_edges.R",
+        "status": "pass",
+        "detail": ""
+      },
+      {
+        "kind": "curated",
+        "case": "007_sequence_rep_apply.R",
+        "status": "pass",
+        "detail": ""
+      },
+      {
+        "kind": "curated",
+        "case": "008_data_frame_factor_table.R",
+        "status": "pass",
+        "detail": ""
+      },
+      {
+        "kind": "curated",
+        "case": "009_any_all_na_list_inputs.R",
+        "status": "pass",
+        "detail": ""
+      },
+      {
+        "kind": "curated",
+        "case": "010_structure_attribute_remap.R",
+        "status": "fail",
+        "detail": "Rust output diverged from stock R"
+      },
+      {
+        "kind": "curated",
+        "case": "011_complex_arithmetic_identities.R",
+        "status": "fail",
+        "detail": "Rust output diverged from stock R"
+      },
+      {
+        "kind": "curated",
+        "case": "012_primitive_accounting_smoke.R",
+        "status": "fail",
+        "detail": "Rust runner exited non-zero"
+      },
+      {
+        "kind": "curated",
+        "case": "013_eval_fns_parse_deparse_smoke.R",
+        "status": "pass",
+        "detail": ""
+      },
+      {
+        "kind": "curated",
+        "case": "014_simple_true_core_vectors.R",
+        "status": "pass",
+        "detail": ""
+      },
+      {
+        "kind": "curated",
+        "case": "015_empty_vector_format_io.R",
+        "status": "pass",
+        "detail": ""
+      },
+      {
+        "kind": "whole",
+        "case": "CRANtools.R",
+        "status": "skip",
+        "detail": "declared skip"
+      },
+      {
+        "kind": "whole",
+        "case": "PCRE.R",
+        "status": "skip",
+        "detail": "declared skip"
+      },
+      {
+        "kind": "whole",
+        "case": "any-all.R",
+        "status": "pass",
+        "detail": ""
+      },
+      {
+        "kind": "whole",
+        "case": "arith-true.R",
+        "status": "fail",
+        "detail": "Rust runner exited non-zero"
+      },
+      {
+        "kind": "whole",
+        "case": "arith.R",
+        "status": "fail",
+        "detail": "Rust output diverged from stock R"
+      },
+      {
+        "kind": "whole",
+        "case": "array-subset.R",
+        "status": "pass",
+        "detail": ""
+      },
+      {
+        "kind": "whole",
+        "case": "classes-methods.R",
+        "status": "fail",
+        "detail": "Rust runner exited non-zero"
+      },
+      {
+        "kind": "whole",
+        "case": "complex.R",
+        "status": "fail",
+        "detail": "Rust runner exited non-zero"
+      },
+      {
+        "kind": "whole",
+        "case": "conditions.R",
+        "status": "fail",
+        "detail": "Rust runner exited non-zero"
+      },
+      {
+        "kind": "whole",
+        "case": "d-p-q-r-tests.R",
+        "status": "fail",
+        "detail": "Rust runner exited non-zero"
+      },
+      {
+        "kind": "whole",
+        "case": "d-p-q-r-tst-2.R",
+        "status": "fail",
+        "detail": "Rust runner exited non-zero"
+      },
+      {
+        "kind": "whole",
+        "case": "datasets.R",
+        "status": "fail",
+        "detail": "Rust output diverged from stock R"
+      },
+      {
+        "kind": "whole",
+        "case": "datetime.R",
+        "status": "fail",
+        "detail": "Rust runner exited non-zero"
+      },
+      {
+        "kind": "whole",
+        "case": "datetime2.R",
+        "status": "fail",
+        "detail": "Rust runner exited non-zero"
+      },
+      {
+        "kind": "whole",
+        "case": "datetime3.R",
+        "status": "fail",
+        "detail": "Rust runner exited non-zero"
+      },
+      {
+        "kind": "whole",
+        "case": "datetime4.R",
+        "status": "fail",
+        "detail": "Rust runner exited non-zero"
+      },
+      {
+        "kind": "whole",
+        "case": "datetime5.R",
+        "status": "fail",
+        "detail": "Rust runner exited non-zero"
+      },
+      {
+        "kind": "whole",
+        "case": "demos.R",
+        "status": "fail",
+        "detail": "Rust output diverged from stock R"
+      },
+      {
+        "kind": "whole",
+        "case": "demos2.R",
+        "status": "fail",
+        "detail": "Rust runner exited non-zero"
+      },
+      {
+        "kind": "whole",
+        "case": "download.file.R",
+        "status": "skip",
+        "detail": "declared skip"
+      },
+      {
+        "kind": "whole",
+        "case": "eval-etc-2.R",
+        "status": "skip",
+        "detail": "declared skip"
+      },
+      {
+        "kind": "whole",
+        "case": "eval-etc.R",
+        "status": "fail",
+        "detail": "Rust runner exited non-zero"
+      },
+      {
+        "kind": "whole",
+        "case": "eval-fns.R",
+        "status": "pass",
+        "detail": ""
+      },
+      {
+        "kind": "whole",
+        "case": "gct-foot.R",
+        "status": "skip",
+        "detail": "declared skip"
+      },
+      {
+        "kind": "whole",
+        "case": "iconv.R",
+        "status": "fail",
+        "detail": "Rust runner exited non-zero"
+      },
+      {
+        "kind": "whole",
+        "case": "iec60559.R",
+        "status": "fail",
+        "detail": "Rust output diverged from stock R"
+      },
+      {
+        "kind": "whole",
+        "case": "internet.R",
+        "status": "skip",
+        "detail": "declared skip"
+      },
+      {
+        "kind": "whole",
+        "case": "internet2.R",
+        "status": "skip",
+        "detail": "declared skip"
+      },
+      {
+        "kind": "whole",
+        "case": "isas-tests.Rin",
+        "status": "skip",
+        "detail": "declared skip"
+      },
+      {
+        "kind": "whole",
+        "case": "lapack.R",
+        "status": "skip",
+        "detail": "declared skip"
+      },
+      {
+        "kind": "whole",
+        "case": "libcurl.R",
+        "status": "skip",
+        "detail": "declared skip"
+      },
+      {
+        "kind": "whole",
+        "case": "lm-tests.R",
+        "status": "fail",
+        "detail": "Rust runner exited non-zero"
+      },
+      {
+        "kind": "whole",
+        "case": "method-dispatch.R",
+        "status": "fail",
+        "detail": "Rust runner exited non-zero"
+      },
+      {
+        "kind": "whole",
+        "case": "misc-devel.R",
+        "status": "skip",
+        "detail": "declared skip"
+      },
+      {
+        "kind": "whole",
+        "case": "no-segfault.Rin",
+        "status": "skip",
+        "detail": "declared skip"
+      },
+      {
+        "kind": "whole",
+        "case": "ok-errors.R",
+        "status": "fail",
+        "detail": "Rust runner exited non-zero"
+      },
+      {
+        "kind": "whole",
+        "case": "p-qbeta-strict-tst.R",
+        "status": "fail",
+        "detail": "Rust output diverged from stock R"
+      },
+      {
+        "kind": "whole",
+        "case": "p-r-random-tests.R",
+        "status": "fail",
+        "detail": "Rust runner exited non-zero"
+      },
+      {
+        "kind": "whole",
+        "case": "primitives.R",
+        "status": "fail",
+        "detail": "Rust runner exited non-zero"
+      },
+      {
+        "kind": "whole",
+        "case": "print-tests.R",
+        "status": "fail",
+        "detail": "Rust runner exited non-zero"
+      },
+      {
+        "kind": "whole",
+        "case": "r-strict-tst.R",
+        "status": "fail",
+        "detail": "Rust output diverged from stock R"
+      },
+      {
+        "kind": "whole",
+        "case": "reg-BLAS.R",
+        "status": "skip",
+        "detail": "declared skip"
+      },
+      {
+        "kind": "whole",
+        "case": "reg-IO.R",
+        "status": "fail",
+        "detail": "Rust output diverged from stock R"
+      },
+      {
+        "kind": "whole",
+        "case": "reg-IO2.R",
+        "status": "skip",
+        "detail": "declared skip"
+      },
+      {
+        "kind": "whole",
+        "case": "reg-S4-examples.R",
+        "status": "skip",
+        "detail": "declared skip"
+      },
+      {
+        "kind": "whole",
+        "case": "reg-S4.R",
+        "status": "fail",
+        "detail": "Rust runner exited non-zero"
+      },
+      {
+        "kind": "whole",
+        "case": "reg-encodings.R",
+        "status": "skip",
+        "detail": "declared skip"
+      },
+      {
+        "kind": "whole",
+        "case": "reg-examples1.R",
+        "status": "skip",
+        "detail": "declared skip"
+      },
+      {
+        "kind": "whole",
+        "case": "reg-examples2.R",
+        "status": "skip",
+        "detail": "declared skip"
+      },
+      {
+        "kind": "whole",
+        "case": "reg-examples3.R",
+        "status": "skip",
+        "detail": "declared skip"
+      },
+      {
+        "kind": "whole",
+        "case": "reg-large.R",
+        "status": "skip",
+        "detail": "declared skip"
+      },
+      {
+        "kind": "whole",
+        "case": "reg-packages.R",
+        "status": "skip",
+        "detail": "declared skip"
+      },
+      {
+        "kind": "whole",
+        "case": "reg-plot-latin1.R",
+        "status": "fail",
+        "detail": "Rust runner exited non-zero"
+      },
+      {
+        "kind": "whole",
+        "case": "reg-plot.R",
+        "status": "skip",
+        "detail": "declared skip"
+      },
+      {
+        "kind": "whole",
+        "case": "reg-tests-1a.R",
+        "status": "fail",
+        "detail": "Rust runner exited non-zero"
+      },
+      {
+        "kind": "whole",
+        "case": "reg-tests-1b.R",
+        "status": "fail",
+        "detail": "Rust runner exited non-zero"
+      },
+      {
+        "kind": "whole",
+        "case": "reg-tests-1c.R",
+        "status": "fail",
+        "detail": "Rust runner exited non-zero"
+      },
+      {
+        "kind": "whole",
+        "case": "reg-tests-1d.R",
+        "status": "fail",
+        "detail": "Rust runner exited non-zero"
+      },
+      {
+        "kind": "whole",
+        "case": "reg-tests-1e.R",
+        "status": "skip",
+        "detail": "declared skip"
+      },
+      {
+        "kind": "whole",
+        "case": "reg-tests-2.R",
+        "status": "skip",
+        "detail": "declared skip"
+      },
+      {
+        "kind": "whole",
+        "case": "reg-tests-3.R",
+        "status": "skip",
+        "detail": "declared skip"
+      },
+      {
+        "kind": "whole",
+        "case": "reg-translation.R",
+        "status": "skip",
+        "detail": "declared skip"
+      },
+      {
+        "kind": "whole",
+        "case": "reg-win.R",
+        "status": "skip",
+        "detail": "declared skip"
+      },
+      {
+        "kind": "whole",
+        "case": "simple-true.R",
+        "status": "fail",
+        "detail": "Rust output diverged from stock R"
+      },
+      {
+        "kind": "whole",
+        "case": "sockets.R",
+        "status": "skip",
+        "detail": "declared skip"
+      },
+      {
+        "kind": "whole",
+        "case": "structure.R",
+        "status": "fail",
+        "detail": "Rust output diverged from stock R"
+      },
+      {
+        "kind": "whole",
+        "case": "test-system.R",
+        "status": "skip",
+        "detail": "declared skip"
+      },
+      {
+        "kind": "whole",
+        "case": "timezone.R",
+        "status": "fail",
+        "detail": "Rust runner exited non-zero"
+      },
+      {
+        "kind": "whole",
+        "case": "utf8-regex.R",
+        "status": "skip",
+        "detail": "declared skip"
+      },
+      {
+        "kind": "whole",
+        "case": "utf8.R",
+        "status": "fail",
+        "detail": "Rust runner exited non-zero"
+      }
+    ]
+  },
+  "android": {
+    "android_api": "36",
+    "apk_sha256": "17b08eb2ac161923153709b850b56737c2db1461a2b9e729c20410421482516e",
+    "instrumentation_sha256": "ff156f198ce1aa8b67e34a7914e1b0b13e3a0c93b0f1569f155edd1683c6b494",
+    "instrumentation_tests_passed": 2,
+    "abi": "arm64-v8a",
+    "passed_checks": [
+      "Activity background and foreground transitions",
+      "Activity recreation",
+      "Cancellation and subsequent evaluation in the same session",
+      "Worker shutdown and fresh-session isolation",
+      "Force-stop and relaunch in a new process"
+    ]
+  }
+}
