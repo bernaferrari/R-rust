@@ -845,4 +845,6 @@ pub enum PrimitiveId {
     /// impossible.
     LAZY_PACKAGE_VARIABLE = 9007,
     CUMVAR = 9008,
+    /// GNU reg.finalizer(e, f, onexit) — weakref-backed object finalizer registration.
+    REG_FINALIZER = 9009,
 }

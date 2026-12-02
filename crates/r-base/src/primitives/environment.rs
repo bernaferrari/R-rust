@@ -56,6 +56,35 @@ pub fn invoke_active_write(
     }
 }
 
+/// GNU reg.finalizer(e, f, onexit): register a closure finalizer through the
+/// heap's weak-reference lattice. Registration itself invisibly returns NULL;
+/// collection discovers the dying key and queues the closure exactly once.
+pub fn reg_finalizer_builtin(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let operands = eval_args(heap, interner, args, caller_env, 3)?;
+    let key = operands[0];
+    let finalizer = operands[1];
+    if key == ValueId::NIL {
+        return Err(EvalError::TypeError("finalizer target cannot be NULL").into());
+    }
+    if !matches!(heap.object(finalizer), Some(RObject::Closure { .. })) {
+        return Err(EvalError::TypeError("finalizer must be a function").into());
+    }
+    let on_exit = logical_or_na(heap, operands[2]).unwrap_or(false);
+    heap.alloc(RObject::WeakRef {
+        key,
+        value: ValueId::NIL,
+        finalizer,
+        on_exit,
+    });
+    heap.eval.visible = false;
+    Ok(ValueId::NIL)
+}
+
 pub fn dollar_primitive(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
