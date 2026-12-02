@@ -36,3 +36,7 @@ crates/r-wasm/pkg/
 /.ruff_cache/
 /oom-*
 /target/bindings/
+
+# Beads / Dolt files (added by bd init)
+.beads/proxieddb/
+*.gate.lock*
