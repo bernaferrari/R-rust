@@ -1331,7 +1331,7 @@ pub fn merge_key_encode(
         }
         Some(RObject::String(values)) => {
             let text = interner.string_text(values[row]);
-            if text == "NA" {
+            if text == "\0NA" {
                 "N".to_string()
             } else {
                 format!("S{}", text)
@@ -1358,7 +1358,18 @@ pub fn merge_primitive(
         args,
         caller_env,
         &[
-            "x", "y", "by", "by.x", "by.y", "all", "all.x", "all.y", "sort", "suffixes",
+            "x",
+            "y",
+            "by",
+            "by.x",
+            "by.y",
+            "all",
+            "all.x",
+            "all.y",
+            "sort",
+            "suffixes",
+            "no.dups",
+            "incomparables",
         ],
     )?;
     let x = positional
@@ -1397,6 +1408,22 @@ pub fn merge_primitive(
     };
     if by_names.is_empty() {
         return Err(EvalError::TypeError("merge: no common columns for natural join").into());
+    }
+    let mut incomparables = std::collections::HashSet::new();
+    if let Some(values) = positional[11]
+        && !matches!(heap.object(values), Some(RObject::Logical(values)) if values.as_slice() == [0])
+        && values != ValueId::NIL
+    {
+        if by_names.len() != 1 {
+            return Err(EvalError::TypeError(
+                "'incomparables' is supported only for merging on a single column",
+            )
+            .into());
+        }
+        incomparables.extend(
+            (0..vector_length(heap, values).unwrap_or(0))
+                .map(|index| merge_key_encode(heap, interner, values, index)),
+        );
     }
     let truth_of = |heap: &Heap, value: Option<ValueId>| -> Option<bool> {
         value.and_then(|v| match heap.object(v) {
@@ -1438,10 +1465,12 @@ pub fn merge_primitive(
     let mut pairs: Vec<(Option<usize>, Option<usize>)> = Vec::new();
     for (xi, xk) in x_keys.iter().enumerate() {
         let mut matched = false;
-        for (yi, yk) in y_keys.iter().enumerate() {
-            if xk == yk {
-                pairs.push((Some(xi), Some(yi)));
-                matched = true;
+        if !incomparables.contains(xk) {
+            for (yi, yk) in y_keys.iter().enumerate() {
+                if xk == yk {
+                    pairs.push((Some(xi), Some(yi)));
+                    matched = true;
+                }
             }
         }
         if !matched && all_x {
@@ -1450,7 +1479,7 @@ pub fn merge_primitive(
     }
     if all_y {
         for (yi, yk) in y_keys.iter().enumerate() {
-            if !x_keys.iter().any(|k| k == yk) {
+            if incomparables.contains(yk) || !x_keys.iter().any(|k| k == yk) {
                 pairs.push((None, Some(yi)));
             }
         }

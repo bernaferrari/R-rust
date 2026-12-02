@@ -19,6 +19,7 @@ else:
     from everyday_report import EXPECTED_FIGURE, FORECASTS, PHASES
 
 ROOT = Path(__file__).resolve().parents[1]
+SOURCE_PACKAGE_WORKFLOWS = ('package-native-code', 'package-wrangling', 'package-plotting')
 
 
 def native_results(paths):
@@ -78,7 +79,8 @@ def session_workflow_results(path, native_policy, wasm_digest):
     provenance = ('source_commit', 'source_sha256', 'oracle_manifest_sha256')
     if (report['schema_version'] != 1
             or workflow not in ('file-round-trip', 'fresh-session-restore', 'pure-r-package',
-                                'base-plot-export', 'grid-layout', 'repeatable-report')
+                                'base-plot-export', 'grid-layout', 'repeatable-report',
+                                *SOURCE_PACKAGE_WORKFLOWS)
             or any(report[name] != native_policy[name] for name in provenance)
             or report['wasm_sha256'] != wasm_digest):
         raise ValueError('session report differs in workflow, source, oracle or Wasm artifact')
@@ -97,6 +99,20 @@ def session_workflow_results(path, native_policy, wasm_digest):
                 or not isinstance(expected.get('dependency_output'), str)
                 or not expected['dependency_output'].strip()):
             raise ValueError('package report must contain the pinned archive digest and both GNU outputs')
+    elif workflow in SOURCE_PACKAGE_WORKFLOWS:
+        spec = json.loads((fixture / 'package.json').read_text())
+        archive = ROOT / 'tests/real-packages/vendor' / spec['archive']
+        if (report['archive_sha256'] != spec['sha256'] or file_digest(archive) != spec['sha256']
+                or len(expected['outputs']) != 2 or not all(expected['outputs'])
+                or expected['outputs'][0] != expected['outputs'][1]):
+            raise ValueError('package report requires the pinned archive and two matching GNU sessions')
+        if 'pdf' in spec:
+            figures = report['package_figures']
+            target = {'pages': 1, 'page_size_points': [504, 288],
+                      'labels': ['Control', 'Treatment', 'Pot', 'Yield'], 'points_in_both_panels': True}
+            if (expected['figures'] != [target] * 2 or set(figures) != {'gnu', 'native', 'wasm'}
+                    or any(len(files) != 2 or not all(map(is_sha256, files)) for files in figures.values())):
+                raise ValueError('plot package report requires both verified figures on every target')
     elif workflow == 'base-plot-export':
         evidence = report['pdf_evidence']
         if (set(evidence) != {'gnu', 'native', 'wasm'}

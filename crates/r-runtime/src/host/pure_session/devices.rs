@@ -235,6 +235,7 @@ impl PureSession {
                 &mut self.session.heap,
                 device.file(),
                 device.kind(),
+                device.file_pages(),
                 device.scene(),
             );
         }
@@ -247,7 +248,13 @@ impl PureSession {
 /// by flushing its untouched pending output at its original geometry.
 fn reconcile_host_file_device(heap: &mut r_core::heap::Heap, suspended: HostDeviceSuspension) {
     if let Some(device) = reconcile_file_device(heap, suspended) {
-        let _ = flush_file_device(heap, device.file(), device.kind(), device.scene());
+        let _ = flush_file_device(
+            heap,
+            device.file(),
+            device.kind(),
+            device.file_pages(),
+            device.scene(),
+        );
     }
 }
 
@@ -259,19 +266,12 @@ fn flush_file_device(
     heap: &mut r_core::heap::Heap,
     file: &str,
     kind: DeviceKind,
+    previous_pages: &[r_graphics_engine::Scene],
     scene: &r_graphics_engine::Scene,
 ) -> Result<(), String> {
-    let bytes = match kind {
-        DeviceKind::Svg => r_graphics_engine::scene_to_svg(scene).into_bytes(),
-        DeviceKind::Png => {
-            render_scene_to_png(scene).ok_or_else(|| "png rasterization failed".to_string())?
-        }
-        DeviceKind::Pdf => {
-            let mut bytes = Vec::new();
-            r_graphics_engine::write_pdf(std::slice::from_ref(scene), &mut bytes)
-                .map_err(|_| "pdf serialization failed".to_string())?;
-            bytes
-        }
-    };
-    r_core::vfile::write_file(heap, file, &bytes).map_err(|_| "cannot open device file".to_string())
+    if let Some(bytes) = r_base::primitives::encode_file_device(kind, previous_pages, scene)? {
+        r_core::vfile::write_file(heap, file, &bytes)
+            .map_err(|_| "cannot open device file".to_string())?;
+    }
+    Ok(())
 }

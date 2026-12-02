@@ -105,6 +105,16 @@ pub fn names_assign_core(
     obj: ValueId,
     value: ValueId,
 ) -> Result<ValueId, EvalError> {
+    let value = if value != ValueId::NIL && !matches!(heap.object(value), Some(RObject::String(_)))
+    {
+        match coerce_character(heap, interner, value) {
+            Ok(value) => value,
+            Err(RSignal::Error(error)) => return Err(error),
+            Err(_) => return Err(EvalError::TypeError("invalid names")),
+        }
+    } else {
+        value
+    };
     // GNU's language-object names exactly: the call's argument tags carry
     // the names — assignment rewrites the pairlist tags in place, the
     // leading function position never taking one.
@@ -166,23 +176,7 @@ pub fn names_assign_core(
             return Ok(rebuilt);
         }
     }
-    // GNU's coercion exactly: names are always character — numeric or
-    // logical values coerce through as.character before attaching, NIL
-    // stripping the attribute as ever.
-    let coerced = if value != ValueId::NIL
-        && !matches!(heap.object(value), Some(RObject::String(_)))
-        && matches!(
-            heap.object(value),
-            Some(RObject::Integer(_)) | Some(RObject::Real(_)) | Some(RObject::Logical(_))
-        ) {
-        match coerce_character(heap, interner, value) {
-            Ok(c) => c,
-            Err(_) => value,
-        }
-    } else {
-        value
-    };
-    copy_with_attrib(heap, interner, obj, "names", coerced)
+    copy_with_attrib(heap, interner, obj, "names", value)
 }
 
 /// `` `names<-` `` as a primitive: positional object and value.

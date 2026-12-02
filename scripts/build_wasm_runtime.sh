@@ -17,6 +17,14 @@ else
     export CARGO_TARGET_DIR="$ROOT_DIR/target/wasm-unwind"
 fi
 export RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }-Clink-arg=--max-memory=268435456"
+# Wasm C objects need an LLVM archiver. Apple's BSD ar omits their symbol index.
+if [[ "$(uname -s)" == Darwin && -z "${AR_wasm32_unknown_unknown:-}" ]]; then
+    if command -v llvm-ar >/dev/null 2>&1; then
+        export AR_wasm32_unknown_unknown=llvm-ar
+    elif [[ -x /opt/homebrew/opt/llvm/bin/llvm-ar ]]; then
+        export AR_wasm32_unknown_unknown=/opt/homebrew/opt/llvm/bin/llvm-ar
+    fi
+fi
 if ! rustup run "$WASM_TOOLCHAIN" rustc --version >/dev/null 2>&1; then
     echo "Install prerequisites: rustup toolchain install $WASM_TOOLCHAIN --profile minimal --target wasm32-unknown-unknown" >&2
     exit 2

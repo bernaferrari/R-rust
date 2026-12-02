@@ -116,7 +116,7 @@ fn native_dll_info(heap: &mut Heap, interner: &mut SymbolInterner, package: &str
     r_core::prim::copy_with_attrib(heap, interner, dll, "class", class).unwrap_or(dll)
 }
 
-fn make_native_symbol_object(
+pub(crate) fn make_native_symbol_object(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
     registration: &NativeRoutineRegistration,
@@ -1424,6 +1424,7 @@ pub(crate) fn load_grid_namespace(
         include_str!("assets/grid/just.R"),
         include_str!("assets/grid/shapes.R"),
         include_str!("assets/grid/trees.R"),
+        include_str!("assets/grid/viewports.R"),
     ] {
         let expressions = r_core::parser::parse_native_expressions(source, heap, interner)
             .map_err(|err| EvalError::Condition(format!("parsing grid: {err}")))?;
@@ -1448,6 +1449,10 @@ pub(crate) fn load_grid_namespace(
         "textGrob",
         "grid.rect",
         "grid.text",
+        "viewport",
+        "pushViewport",
+        "popViewport",
+        "grid.layout",
         "gList",
         "gTree",
         "grobTree",

@@ -1,0 +1,5 @@
+suppressPackageStartupMessages(library(KernSmooth))
+stopifnot(as.character(packageVersion("KernSmooth")) == "2.23.27")
+density <- bkde(c(1, 3, 4, 6, 6, 7), bandwidth = 0.6, gridsize = 41L, range.x = c(0, 9))
+stopifnot(length(density$x) == 41L, length(density$y) == 41L)
+cat(sprintf("%.6f", density$y[c(1, 11, 21, 31, 41)]), sep = "\n")

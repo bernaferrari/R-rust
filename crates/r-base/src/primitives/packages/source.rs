@@ -332,6 +332,7 @@ fn load(
         .filter(|version| components(version).is_some())
         .ok_or(EvalError::TypeError("missing or invalid package Version"))?;
     check_version(package, version, requirement, false)?;
+    let kernsmooth = package == "KernSmooth" && version == "2.23-27";
     for dependency in dependencies(fields.get("Depends")) {
         if dependency.package == "R"
             && let Some((op, required)) = dependency.requirement
@@ -347,9 +348,10 @@ fn load(
             .into());
         }
     }
-    if fields
-        .get("NeedsCompilation")
-        .is_some_and(|value| value.eq_ignore_ascii_case("yes"))
+    if !kernsmooth
+        && fields
+            .get("NeedsCompilation")
+            .is_some_and(|value| value.eq_ignore_ascii_case("yes"))
     {
         return Err(EvalError::Condition(format!(
             "package '{package}' declares NeedsCompilation: yes"
@@ -403,6 +405,24 @@ fn load(
     saved.protect(metadata);
     let exports = env::new_environment(heap, ValueId::EMPTY_ENV);
     saved.protect(exports);
+
+    if kernsmooth {
+        let registration = crate::native_inventory::NativeRoutineRegistration {
+            package: "KernSmooth",
+            binding: "F_linbin",
+            symbol: "linbin",
+            interface: "Fortran",
+            arity: 7,
+        };
+        let binding = crate::packages::make_native_symbol_object(heap, interner, &registration);
+        env::define(
+            heap,
+            namespace,
+            interner.intern_symbol(registration.binding),
+            binding,
+        )
+        .map_err(|_| EvalError::TypeError("cannot define package native routine"))?;
+    }
 
     let spec = heap.alloc(RObject::String(vec![
         interner.intern_string(package),

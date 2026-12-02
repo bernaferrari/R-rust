@@ -139,6 +139,7 @@ pub const GRAPHICS: &[&str] = &[
     "plot.window",
     "points",
     "polygon",
+    "rasterImage",
     "rect",
     "rug",
     "segments",

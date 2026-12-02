@@ -39,6 +39,9 @@ pub struct GraphicsParState {
     /// output exactly as GNU's device bitmap, backend-neutral so
     /// embedders replay onto any target.
     scene: Scene,
+    file_pages: Vec<Scene>,
+    recording_start: Option<usize>,
+    pub grid: GridState,
     /// File-backed device target exactly as GNU's one-active-device
     /// model — svg()/png() set it, dev.off() flushes and clears.
     pub device_file: Option<String>,
@@ -61,7 +64,24 @@ pub struct GraphicsParState {
 pub enum DeviceKind {
     Svg,
     Png,
-    Pdf,
+    Pdf { compress: bool, discard: bool },
+}
+
+#[derive(Debug, Clone)]
+pub struct GridViewport {
+    pub left: f64,
+    pub bottom: f64,
+    pub width: f64,
+    pub height: f64,
+    pub columns: Vec<f64>,
+    pub rows: Vec<f64>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct GridState {
+    pub viewports: Vec<GridViewport>,
+    pub commands: Vec<(String, Vec<u8>)>,
+    pub drawing_operations: usize,
 }
 
 /// Every device-local piece of `GraphicsParState`. Host rendering and file
@@ -77,6 +97,9 @@ struct DeviceStateSnapshot {
     device_width: f64,
     device_height: f64,
     scene: Scene,
+    file_pages: Vec<Scene>,
+    recording_start: Option<usize>,
+    grid: GridState,
     device_file: Option<String>,
     device_kind: DeviceKind,
     page_count: u32,
@@ -108,6 +131,10 @@ impl SuspendedFileDevice {
     /// The pending page exactly as recorded at the device's own geometry.
     pub fn scene(&self) -> &Scene {
         &self.state.scene
+    }
+
+    pub fn file_pages(&self) -> &[Scene] {
+        &self.state.file_pages
     }
 
     fn into_state(self) -> DeviceStateSnapshot {
@@ -198,6 +225,9 @@ impl GraphicsParState {
             device_width: 504.0,
             device_height: 504.0,
             scene: Scene::new(504, 504),
+            file_pages: Vec::new(),
+            recording_start: Some(0),
+            grid: GridState::default(),
             device_file: None,
             device_kind: DeviceKind::Svg,
             page_count: 0,
@@ -217,10 +247,50 @@ impl GraphicsParState {
         &mut self.scene
     }
 
+    pub fn file_pages(&self) -> &[Scene] {
+        &self.file_pages
+    }
+
+    pub fn set_display_list_recording(&mut self, enabled: bool) {
+        if enabled {
+            if self.recording_start.is_none() {
+                self.recording_start = Some(self.scene.operations().len());
+                self.grid.drawing_operations = 0;
+            }
+        } else {
+            self.recording_start = None;
+            self.grid.commands.clear();
+            self.grid.drawing_operations = 0;
+        }
+    }
+
+    pub fn display_list_recording(&self) -> bool {
+        self.recording_start.is_some()
+    }
+
+    pub fn recorded_operations(&self) -> &[DrawOperation] {
+        self.recording_start
+            .and_then(|index| self.scene.operations().get(index..))
+            .unwrap_or_default()
+    }
+
     /// Begin a fresh page exactly as GNU's device clear: the display
     /// list resets with the background clear as its first operation.
     pub fn clear_scene(&mut self) {
-        self.scene.reset();
+        if matches!(self.device_kind, DeviceKind::Pdf { discard: false, .. })
+            && self.device_file.is_some()
+            && !self.scene.operations().is_empty()
+        {
+            let (width, height) = self.scene.dimensions();
+            self.file_pages.push(std::mem::replace(
+                &mut self.scene,
+                Scene::new(width, height),
+            ));
+        } else {
+            self.scene.reset();
+        }
+        self.recording_start = self.recording_start.map(|_| 0);
+        self.grid = GridState::default();
         self.scene.push(DrawOperation::Clear(Color::WHITE));
         self.page_count += 1;
     }
@@ -243,6 +313,9 @@ impl GraphicsParState {
             device_width: self.device_width,
             device_height: self.device_height,
             scene: self.scene.clone(),
+            file_pages: self.file_pages.clone(),
+            recording_start: self.recording_start,
+            grid: self.grid.clone(),
             device_file: self.device_file.clone(),
             device_kind: self.device_kind,
             page_count: self.page_count,
@@ -261,6 +334,9 @@ impl GraphicsParState {
         self.device_width = state.device_width;
         self.device_height = state.device_height;
         self.scene = state.scene;
+        self.file_pages = state.file_pages;
+        self.recording_start = state.recording_start;
+        self.grid = state.grid;
         self.device_file = state.device_file;
         self.device_kind = state.device_kind;
         self.page_count = state.page_count;
@@ -296,6 +372,9 @@ impl GraphicsParState {
         self.set_device_size(width, height);
         self.device_file = Some(filename);
         self.device_kind = kind;
+        self.file_pages.clear();
+        self.recording_start = None;
+        self.frame_started = false;
     }
 
     /// Finish the state half of `dev.off()` after the caller has serialized
@@ -312,6 +391,9 @@ impl GraphicsParState {
             self.restore_device_state(host);
         } else {
             self.set_device_size(504.0, 504.0);
+            self.file_pages.clear();
+            self.recording_start = Some(0);
+            self.frame_started = false;
         }
     }
 
@@ -369,6 +451,8 @@ impl GraphicsParState {
             width.round().max(1.0) as u32,
             height.round().max(1.0) as u32,
         );
+        self.recording_start = self.recording_start.map(|_| 0);
+        self.grid = GridState::default();
     }
 
     pub fn frame_started(&self) -> bool {
@@ -427,6 +511,11 @@ impl GraphicsParState {
             "cex" => Some(ParValue::Real(vec![self.cexbase()])),
             "mex" => Some(ParValue::Real(vec![self.mex()])),
             "lwd" => Some(ParValue::Real(vec![self.real_override("lwd", 1.0)])),
+            "font" | "font.lab" | "font.main" | "font.sub" | "font.axis" => {
+                Some(self.overrides.get(name).cloned().unwrap_or_else(|| {
+                    ParValue::Integer(vec![if name == "font.main" { 2 } else { 1 }])
+                }))
+            }
             "lty" => match self.overrides.get("lty") {
                 Some(value) => Some(value.clone()),
                 None => Some(ParValue::String("solid".into())),

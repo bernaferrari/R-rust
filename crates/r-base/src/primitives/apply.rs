@@ -814,41 +814,36 @@ pub fn mapply_primitive(
         roots.protect(value);
         results.push(value);
     }
-    // USE.NAMES exactly as GNU: the first vector argument supplies the
-    // result names — its own names when present, its character values
-    // when it is a character vector.
-    if use_names && !results.is_empty() && !positional.is_empty() {
-        {
-            let source = positional[0];
-            let direct = get_attrib(heap, interner, source, "names")
-                .map(|id| string_vec(heap, interner, id));
-            let from_chars = match heap.object(source) {
-                Some(RObject::String(vals)) if vals.len() == results.len() => Some(
-                    vals.iter()
-                        .map(|v| interner.string_text(*v).to_string())
-                        .collect::<Vec<String>>(),
-                ),
-                _ => None,
-            };
-            if let Some(names) = direct.or(from_chars)
-                && names.len() == results.len()
-            {
-                let mut named: Vec<ValueId> = Vec::with_capacity(results.len());
-                for element in results.iter() {
-                    named.push(*element);
-                }
-                let list = heap.alloc(RObject::List(named));
-                let name_ids: Vec<_> = names.iter().map(|n| interner.intern_string(n)).collect();
-                let names_obj = heap.alloc(RObject::String(name_ids));
-                return copy_with_attrib(heap, interner, list, "names", names_obj)
-                    .map_err(RSignal::from);
-            }
+    let result_count = results.len();
+    let result = if simplify {
+        simplify_sapply(heap, interner, results)?
+    } else {
+        heap.alloc(RObject::List(results))
+    };
+    if !use_names {
+        return Ok(result);
+    }
+    // Naming applies after simplification and therefore preserves the
+    // atomic vector or matrix produced by uniform results.
+    let source = positional[0];
+    let names = get_attrib(heap, interner, source, "names").or_else(|| {
+        if matches!(heap.object(source), Some(RObject::String(values)) if values.len() == result_count) {
+            Some(source)
+        } else {
+            None
         }
+    });
+    let Some(names) = names.filter(|&names| vector_length(heap, names) == Some(result_count))
+    else {
+        return Ok(result);
+    };
+    roots.protect(result);
+    if get_attrib(heap, interner, result, "dim").is_some() {
+        let dimnames = heap.alloc(RObject::List(vec![ValueId::NIL, names]));
+        return copy_with_attrib(heap, interner, result, "dimnames", dimnames)
+            .map_err(RSignal::from);
     }
-    if simplify {
-        return simplify_sapply(heap, interner, results);
-    }
-    Ok(heap.alloc(RObject::List(results)))
+    copy_with_attrib(heap, interner, result, "names", names).map_err(RSignal::from)
 }
 
 /// Map(f, ...) — GNU's mapply without simplification exactly: the

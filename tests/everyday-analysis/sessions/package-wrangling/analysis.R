@@ -1,0 +1,10 @@
+suppressPackageStartupMessages(library(poorman))
+stopifnot(as.character(packageVersion("poorman")) == "0.2.7")
+sales <- data.frame(store = c("North", "South", "North", "South"),
+                    product = c(1L, 2L, 2L, 1L), qty = c(1L, 3L, 2L, 2L))
+prices <- data.frame(product = c(1L, 2L), price = c(4L, 7L))
+joined <- left_join(sales, prices, by = "product")
+joined <- mutate(joined, revenue = qty * price)
+totals <- suppressWarnings(summarise(group_by(joined, store), total = sum(revenue), .groups = "drop"))
+stopifnot(nrow(joined) == 4L, nrow(totals) == 2L)
+cat(paste(totals$store, totals$total, sep = ":"), sep = "\n")

@@ -1355,6 +1355,14 @@ pub fn substitute_in_tree(
         return expr;
     }
     if let Some(RObject::Language { car, cdr, tag }) = heap.object(expr).cloned() {
+        if cdr == ValueId::NIL
+            && matches!(heap.object(car), Some(RObject::Symbol { name, .. }) if interner.symbol_name(*name) == "...")
+            && r_core::eval::dots_cells(heap, interner, env).is_some()
+        {
+            // substitute(...()) captures the tagged promises as a pairlist.
+            let dots = heap.alloc(RObject::Pairlist { car, cdr, tag });
+            return substitute_in_tree(heap, interner, dots, env);
+        }
         let new_car = substitute_in_tree(heap, interner, car, env);
         let new_cdr = substitute_in_tree(heap, interner, cdr, env);
         return heap.alloc(RObject::Language {

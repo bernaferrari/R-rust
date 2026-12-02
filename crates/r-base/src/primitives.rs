@@ -340,12 +340,12 @@ use primitive_ids::{
     PRINT_DEFERRED_WARNINGS, PROC_TIME, PROD, PROP_TABLE, PSIGAMMA, PSORT, PT, PTUKEY, PUNIF,
     PUSH_BACK_LENGTH, PWEIBULL, QBETA, QBINOM, QCAUCHY, QCHISQ, QEXP, QF, QGAMMA, QGEOM, QHYPER,
     QNBINOM, QNORM, QPOIS, QR_APPLY, QR_FACTOR, QSORT, QT, QUANTILE, QUARTERS, QUNIF, QUOTE,
-    QWEIBULL, R_VERSION_FN, R2DTABLE, RADIXSORT, RAINBOW, RANGE_FN, RANK_FN, RAW_CTOR,
-    RAWCONNECTION, RAWCONNECTION_VALUE, RAWTOCHAR, RBETA, RBIND, RBINOM, RCAUCHY, RCHISQ, RE_C,
-    READ_FWF, READ_RDS, READBIN, READCHAR, READLINES, RECT_FN, REDUCE_FN, REG_FINALIZER, REGEXEC,
-    REGEXPR, RELEVEL, REP, REP_INT, REP_LEN, REPEAT, REQUIRE, RESTART_DESCRIPTION, RETRACEMEM,
-    RETURN, REV, REXP, RF_DIST, RGAMMA, RGB_FN, RGB2HSV, RGEOM, RHYPER, RLNORM, RLOGIS, RM,
-    RNBINOM, RNGKIND, RNORM, ROUND, ROW_FN, ROW_NAMES, ROW_NAMES_SET, ROWMEANS, ROWNAMES,
+    QWEIBULL, R_VERSION_FN, R2DTABLE, RADIXSORT, RAINBOW, RANGE_FN, RANK_FN, RASTER_IMAGE,
+    RAW_CTOR, RAWCONNECTION, RAWCONNECTION_VALUE, RAWTOCHAR, RBETA, RBIND, RBINOM, RCAUCHY, RCHISQ,
+    RE_C, READ_FWF, READ_RDS, READBIN, READCHAR, READLINES, RECT_FN, REDUCE_FN, REG_FINALIZER,
+    REGEXEC, REGEXPR, RELEVEL, REP, REP_INT, REP_LEN, REPEAT, REQUIRE, RESTART_DESCRIPTION,
+    RETRACEMEM, RETURN, REV, REXP, RF_DIST, RGAMMA, RGB_FN, RGB2HSV, RGEOM, RHYPER, RLNORM, RLOGIS,
+    RM, RNBINOM, RNGKIND, RNORM, ROUND, ROW_FN, ROW_NAMES, ROW_NAMES_SET, ROWMEANS, ROWNAMES,
     ROWNAMES_ASSIGN, ROWSUMS, RPOIS, RPORT_ATTACHNAMESPACE, RPORT_ISNAMESPACELOADED,
     RPORT_LOADEDNAMESPACES, RPORT_LOADNAMESPACE, RPORT_PACKAGE_VERSION, RSMIRNOV, RT, RUG_FN,
     RUNIF, RWEIBULL, SAMPLE, SAMPLE_INT, SAPPLY, SAVE, SAVE_RDS, SCAN, SD, SEARCH_FN, SEARCHPATHS,
@@ -930,6 +930,7 @@ fn call_delegated_primitive(
         SVG_FN => svg_primitive(heap, interner, args, caller_env),
         PNG_FN => png_primitive(heap, interner, args, caller_env),
         PDF_FN => pdf_primitive(heap, interner, args, caller_env),
+        RASTER_IMAGE => raster_image_primitive(heap, interner, args, caller_env),
         DEV_OFF => dev_off_primitive(heap, interner, args, caller_env),
         DEV_CUR => dev_cur_primitive(heap, interner, args, caller_env),
         PIE_FN => pie_primitive(heap, interner, args, caller_env),
@@ -3125,10 +3126,20 @@ fn call_primitive_cold(
             }
         }
         EXTERNAL_GRAPHICS => {
-            // A pure-R runtime has no native load table at all, so every
-            // external graphics symbol is genuinely absent from it —
-            // GNU's own error shape for the unregistered case exactly.
             let operands = eval_args(heap, interner, args, caller_env, 1)?;
+            if let Some(registration) = native_registration_of(heap, operands[0])
+                && registration.package == "graphics"
+                && matches!(registration.symbol, "C_strWidth" | "C_strHeight")
+            {
+                let (_, rest, _) = pairlist_parts(heap, args).expect("routine argument evaluated");
+                let operands = eval_args_up_to(heap, interner, rest, caller_env, 5)?;
+                return r_graphics::text_extent(
+                    heap,
+                    interner,
+                    &operands,
+                    registration.symbol == "C_strWidth",
+                );
+            }
             let name = string_operand(heap, interner, operands[0])
                 .unwrap_or_else(|| "unknown".to_string());
             Err(RSignal::Error(EvalError::Condition(format!(

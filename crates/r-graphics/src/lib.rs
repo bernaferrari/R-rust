@@ -11,6 +11,7 @@ mod grid;
 mod par;
 mod plots;
 mod pretty;
+mod raster;
 
 pub use colors::*;
 pub use devices::*;
@@ -19,3 +20,4 @@ pub use grid::grid_device;
 pub use par::*;
 pub use plots::*;
 pub use pretty::*;
+pub use raster::raster_image_primitive;

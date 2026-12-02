@@ -74,8 +74,14 @@ read.table <- function(file, header = FALSE, sep = "", dec = ".", na.strings = "
             columns[[j]] <- col
             next
         }
-        # GNU's inference exactly — integer first, then double, then
-        # character exactly as the type.convert lattice arranges.
+        # Try logical columns before numeric and character columns.
+        present <- raw[!missing_mask]
+        if (all(present %in% c("T", "F", "TRUE", "FALSE"))) {
+            col <- rep(NA, nrows)
+            col[!missing_mask] <- present %in% c("T", "TRUE")
+            columns[[j]] <- col
+            next
+        }
         ints <- suppressWarnings(as.integer(raw[!missing_mask]))
         numd <- suppressWarnings(as.numeric(raw[!missing_mask]))
         is_int <- all(!is.na(ints)) && all(grepl("^[-+]?[0-9]+$", raw[!missing_mask]))

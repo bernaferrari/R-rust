@@ -5,6 +5,51 @@
 //! Non-hosted targets retain the intrinsic fallback so the portable wasm
 //! build keeps compiling; GNU bit-exactness is a hosted-platform contract.
 
+unsafe extern "C" {
+    fn rport_kernsmooth_linbin(
+        values: *const f64,
+        length: u32,
+        lower: f64,
+        upper: f64,
+        count: u32,
+        truncate: i32,
+        bins: *mut f64,
+    );
+}
+
+/// Apply KernSmooth's linear binning kernel to a caller-owned output buffer.
+pub fn kernsmooth_linbin(
+    values: &[f64],
+    lower: f64,
+    upper: f64,
+    truncate: bool,
+    bins: &mut [f64],
+) -> Option<()> {
+    let length = u32::try_from(values.len()).ok()?;
+    let count = u32::try_from(bins.len()).ok()?;
+    if count < 2 || !values.iter().all(|value| value.is_finite()) {
+        return None;
+    }
+    let delta = (upper - lower) / f64::from(count - 1);
+    if !delta.is_finite() || delta <= 0.0 {
+        return None;
+    }
+    // The slice lengths bound every C read and write. The routine keeps
+    // no pointers, and Rust's exclusive borrow prevents output aliasing.
+    unsafe {
+        rport_kernsmooth_linbin(
+            values.as_ptr(),
+            length,
+            lower,
+            upper,
+            count,
+            i32::from(truncate),
+            bins.as_mut_ptr(),
+        )
+    };
+    Some(())
+}
+
 #[cfg(not(any(target_arch = "wasm32", target_os = "windows")))]
 unsafe extern "C" {
     fn tanh(x: f64) -> f64;

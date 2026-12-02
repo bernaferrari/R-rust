@@ -4,11 +4,12 @@
 //! separate r-graphics-engine crate.
 
 use r_core::eval::{EvalError, EvalResult};
+use r_core::graphics::state::DeviceKind;
 use r_core::heap::Heap;
 use r_core::id::ValueId;
 use r_core::intern::SymbolInterner;
 use r_core::object::RObject;
-use r_core::prim::{eval_matched_args, reals_of_value, string_operand};
+use r_core::prim::{eval_matched_args, logical_or_na, reals_of_value, string_operand};
 
 pub use r_graphics_engine::scene_to_svg;
 
@@ -135,11 +136,13 @@ pub fn pdf_primitive(
             "pointsize",
             "bg",
             "fg",
+            "compress",
         ],
     )?;
     let filename = slots[0]
         .and_then(|v| string_operand(heap, interner, v))
         .unwrap_or_else(|| "Rplots.pdf".to_string());
+    let discard = slots[0] == Some(ValueId::NIL);
     // GNU's page geometry in inches at 72 points exactly as the device
     // contract pins — the defaults are the 7x7 inch device square.
     let width = slots[1]
@@ -152,14 +155,53 @@ pub fn pdf_primitive(
         .and_then(|r| r.first().copied())
         .unwrap_or(7.0)
         * 72.0;
+    let compress = slots[9]
+        .filter(|&value| matches!(heap.object(value), Some(RObject::Logical(v)) if v.len() == 1))
+        .map(|value| {
+            logical_or_na(heap, value)
+                .ok_or(EvalError::TypeError("invalid value of 'useCompression'"))
+        })
+        .transpose()?
+        .unwrap_or(true);
     heap.graphics.open_file_device(
         filename,
         width,
         height,
-        r_core::graphics::state::DeviceKind::Pdf,
+        DeviceKind::Pdf { compress, discard },
     );
     heap.eval.visible = false;
     Ok(ValueId::NIL)
+}
+
+pub fn encode_file_device(
+    kind: DeviceKind,
+    previous_pages: &[r_graphics_engine::Scene],
+    scene: &r_graphics_engine::Scene,
+) -> Result<Option<Vec<u8>>, String> {
+    match kind {
+        DeviceKind::Svg => Ok(Some(r_graphics_engine::scene_to_svg(scene).into_bytes())),
+        DeviceKind::Png => render_scene_png(scene)
+            .map(Some)
+            .ok_or_else(|| "png rasterization failed".into()),
+        DeviceKind::Pdf { discard: true, .. } => Ok(None),
+        DeviceKind::Pdf { compress, .. } => {
+            let mut bytes = Vec::new();
+            let pages;
+            let to_write = if previous_pages.is_empty() {
+                std::slice::from_ref(scene)
+            } else {
+                pages = previous_pages
+                    .iter()
+                    .chain(std::iter::once(scene))
+                    .cloned()
+                    .collect::<Vec<_>>();
+                &pages
+            };
+            r_graphics_engine::write_pdf_with_compression(to_write, &mut bytes, compress)
+                .map_err(|error| error.to_string())?;
+            Ok(Some(bytes))
+        }
+    }
 }
 
 /// dev.off() — flushes the scene to the device file exactly as GNU's
@@ -171,37 +213,19 @@ pub fn dev_off_primitive(
     _caller_env: ValueId,
 ) -> EvalResult {
     if let Some(filename) = heap.graphics.device_file.take() {
-        let write_result: Result<(), &'static str> = match heap.graphics.device_kind {
-            r_core::graphics::state::DeviceKind::Svg => {
-                let svg = r_graphics_engine::scene_to_svg(heap.graphics.scene());
-                r_core::vfile::write_file(heap, &filename, svg.as_bytes())
-                    .map_err(|_| "cannot open device file")
-            }
-            r_core::graphics::state::DeviceKind::Png => {
-                match render_scene_png(heap.graphics.scene()) {
-                    Some(png_bytes) => r_core::vfile::write_file(heap, &filename, &png_bytes)
-                        .map_err(|_| "cannot open device file"),
-                    None => Err("png rasterization failed"),
-                }
-            }
-            r_core::graphics::state::DeviceKind::Pdf => {
-                let scene = heap.graphics.scene().clone();
-                let mut bytes: Vec<u8> = Vec::new();
-                if r_graphics_engine::write_pdf(&[scene], &mut bytes).is_err() {
-                    Err("pdf serialization failed")
-                } else {
-                    r_core::vfile::write_file(heap, &filename, &bytes)
-                        .map_err(|_| "cannot open device file")
-                }
-            }
-        };
+        let bytes = encode_file_device(
+            heap.graphics.device_kind,
+            heap.graphics.file_pages(),
+            heap.graphics.scene(),
+        );
         // Device closure is a state transition even when serialization or
         // the output path fails — exactly as GNU's close-then-report
         // discipline. During host rendering this also hands the surface
         // back to the banked embedder device.
         heap.graphics.finish_file_device_close();
-        if let Err(message) = write_result {
-            return Err(EvalError::TypeError(message).into());
+        if let Some(bytes) = bytes.map_err(EvalError::Condition)? {
+            r_core::vfile::write_file(heap, &filename, &bytes)
+                .map_err(|_| EvalError::TypeError("cannot open device file"))?;
         }
     }
     heap.eval.visible = false;
@@ -223,4 +247,97 @@ pub fn dev_cur_primitive(
     };
     heap.eval.visible = true;
     Ok(heap.alloc(RObject::Integer(vec![number])))
+}
+
+pub fn graphics_snapshot(heap: &mut Heap, interner: &mut SymbolInterner) -> EvalResult {
+    let mut bytes = Vec::new();
+    r_graphics_engine::Scene::write_operations(
+        heap.graphics.scene().dimensions(),
+        heap.graphics.recorded_operations(),
+        &mut bytes,
+    )
+    .map_err(|error| EvalError::Condition(error.to_string()))?;
+    heap.check_allocation(bytes.len(), 1)?;
+    let raw = heap.alloc(RObject::Raw(bytes));
+    let mut result = heap.alloc(RObject::List(vec![raw]));
+    if !heap.graphics.grid.commands.is_empty() {
+        let mixed =
+            heap.graphics.grid.drawing_operations != heap.graphics.recorded_operations().len();
+        if mixed {
+            let flag = heap.alloc(RObject::Logical(vec![1]));
+            result = r_core::prim::copy_with_attrib(
+                heap,
+                interner,
+                result,
+                "rport.grid.incomplete",
+                flag,
+            )?;
+        } else {
+            let commands = heap.graphics.grid.commands.clone();
+            let roots = heap.eval.eval_roots.frame();
+            roots.protect(result);
+            let mut tail = ValueId::NIL;
+            for (kind, bytes) in commands.iter().rev() {
+                let command = r_core::rbg1::decode_rds(heap, interner, bytes, ValueId::NIL)
+                    .ok_or(EvalError::TypeError("invalid grid recording command"))?;
+                roots.protect(command);
+                let tag = heap.alloc(RObject::Symbol {
+                    name: interner.intern_symbol(kind),
+                    value: ValueId::UNBOUND,
+                    internal: ValueId::NIL,
+                });
+                tail = heap.alloc(RObject::Pairlist {
+                    car: command,
+                    cdr: tail,
+                    tag,
+                });
+                roots.protect(tail);
+            }
+            result = r_core::prim::copy_with_attrib(
+                heap,
+                interner,
+                result,
+                "rport.grid.commands",
+                tail,
+            )?;
+        }
+    }
+    Ok(result)
+}
+
+pub fn play_graphics_snapshot(
+    heap: &mut Heap,
+    interner: &SymbolInterner,
+    recording: ValueId,
+) -> EvalResult {
+    use r_graphics_engine::{DrawOperation, Scene};
+
+    let invalid = || EvalError::TypeError("invalid recorded plot");
+    let Some(RObject::List(items)) = heap.object(recording) else {
+        return Err(invalid().into());
+    };
+    let [raw] = items.as_slice() else {
+        return Err(invalid().into());
+    };
+    let Some(RObject::Raw(bytes)) = heap.object(*raw) else {
+        return Err(invalid().into());
+    };
+    heap.check_allocation(bytes.len(), 4)?;
+    let scene = Scene::decode(bytes)
+        .map_err(|error| EvalError::Condition(format!("invalid recorded plot: {error}")))?;
+    if scene.dimensions() != heap.graphics.scene().dimensions()
+        && matches!(heap.graphics.device_kind, DeviceKind::Pdf { .. })
+        && r_core::attrib::get_attrib(heap, interner, recording, "rport.grid.incomplete").is_some()
+    {
+        return Err(EvalError::TypeError(
+            "cannot resize a PDF grid recording without complete grid commands",
+        )
+        .into());
+    }
+    if matches!(scene.operations().first(), Some(DrawOperation::Clear(_))) {
+        heap.graphics.clear_scene();
+    }
+    scene.replay_scaled(heap.graphics.scene_mut());
+    heap.eval.visible = false;
+    Ok(ValueId::NIL)
 }

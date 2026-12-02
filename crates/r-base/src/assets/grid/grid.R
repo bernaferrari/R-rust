@@ -39,6 +39,7 @@ grob <- function(..., name = NULL, gp = NULL, vp = NULL, cl = NULL) {
 
 grid.newpage <- function(recording = TRUE, clearGroups = TRUE) {
     .Internal(rportGrid("newpage"))
+    if (recording) .Internal(rportGrid("record", "page", NULL))
     invisible(NULL)
 }
 .param <- function(gp, key, default) {
@@ -47,7 +48,11 @@ grid.newpage <- function(recording = TRUE, clearGroups = TRUE) {
 }
 grid.draw <- function(x, recording = TRUE) {
     if (is.null(x)) return(invisible(NULL))
-    if (!is.null(x$vp)) stop("drawing in a child viewport is unsupported")
+    if (!is.grob(x)) stop("invalid grid object")
+    if (!is.null(x$vp)) {
+        .pushViewport(x$vp, FALSE)
+        on.exit(.popViewport(1, FALSE), add = TRUE)
+    }
     if (inherits(x, "gTree")) {
         if (!is.null(x$gp)) stop("inherited gTree parameters are unsupported")
         for (child in x$children) grid.draw(child, FALSE)
@@ -70,5 +75,6 @@ grid.draw <- function(x, recording = TRUE) {
                                 size, col, x$rot, line))
         } else stop("unsupported grid grob")
     }
+    if (recording) .Internal(rportGrid("record", "draw", x))
     invisible(NULL)
 }

@@ -573,7 +573,7 @@ pub fn points_primitive(
                     ..Default::default()
                 }
             }
-            16 => Path::circle(dx, dy, radius).with_fill(color),
+            16 | 19 => Path::circle(dx, dy, radius).with_fill(color),
             _ => {
                 // 1 and the fallback: open circle — transparent fill,
                 // stroked rim exactly as GNU's default symbol.
@@ -671,6 +671,80 @@ pub fn text_primitive(
         });
     }
     Ok(ValueId::NIL)
+}
+
+/// Measure text with the same font metrics used to draw it on the device.
+pub fn text_extent(
+    heap: &mut Heap,
+    interner: &SymbolInterner,
+    operands: &[ValueId],
+    horizontal: bool,
+) -> EvalResult {
+    use r_core::graphics::layout::ParValue;
+    use r_graphics_engine::{FontFace, default_font_book};
+
+    let [labels, units, cex, font, ..] = operands else {
+        return Err(EvalError::TypeError("invalid text measurement arguments").into());
+    };
+    if *labels == ValueId::NIL {
+        return Ok(heap.alloc(RObject::Real(Vec::new())));
+    }
+    let Some(RObject::String(labels)) = heap.object(*labels) else {
+        return Err(EvalError::TypeError("invalid text measurement labels").into());
+    };
+    let first = |value| {
+        reals_of_value(heap, value)
+            .ok()
+            .and_then(|values| values.first().copied())
+    };
+    let dimension = |name: &str| match heap.graphics.query(name) {
+        Some(ParValue::Real(values)) => values.first().copied(),
+        _ => None,
+    };
+    let cex = first(*cex)
+        .filter(|value| value.is_finite())
+        .or_else(|| dimension("cex"))
+        .unwrap_or(1.0);
+    let size = (12.0 * cex) as f32;
+    let face = match first(*font).unwrap_or(1.0) as u8 {
+        2 => FontFace::Bold,
+        3 => FontFace::Italic,
+        4 => FontFace::BoldItalic,
+        _ => FontFace::Plain,
+    };
+    let axis = usize::from(!horizontal);
+    let regions = heap.graphics.layout.regions();
+    let unit_scale = match first(*units).map(|units| units as i32) {
+        Some(1) => {
+            let limits = match heap.graphics.query("usr") {
+                Some(ParValue::Real(values)) if values.len() == 4 => {
+                    [values[0], values[1], values[2], values[3]]
+                }
+                _ => [0.0, 1.0, 0.0, 1.0],
+            };
+            let span = limits[axis * 2 + 1] - limits[axis * 2];
+            span.abs() / (regions.plot[axis + 2] - regions.plot[axis])
+        }
+        Some(2) => 1.0 / (regions.figure[axis + 2] - regions.figure[axis]),
+        Some(3) => 1.0 / 72.0,
+        _ => return Err(EvalError::TypeError("invalid units").into()),
+    };
+    let measures = labels
+        .iter()
+        .map(|&label| {
+            let label = interner.utf8_text(label);
+            if label.is_empty() || label == "\0NA" {
+                return 0.0;
+            }
+            let metrics = default_font_book().measure_text(&label, size, face);
+            f64::from(if horizontal {
+                metrics.width
+            } else {
+                metrics.ascent + metrics.descent
+            }) * unit_scale
+        })
+        .collect();
+    Ok(heap.alloc(RObject::Real(measures)))
 }
 
 /// Format one tick label exactly as GNU's plain numeric reach: integral

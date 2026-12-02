@@ -16,11 +16,12 @@ import tomllib
 
 from conformance_shards import file_digest, source_identity
 from everyday_grid import EXPECTED_FIGURES, EXPECTED_GRID, EXPECTED_SAFETY, inspect_figure as inspect_grid_figure, inspect_grid
-from everyday_pdf import EXPECTED_SCATTERPLOT, inspect_scatterplot
+from everyday_pdf import EXPECTED_SCATTERPLOT, color_positions, inspect_scatterplot, read_pdf_page
 from everyday_report import EXPECTED_FIGURE, FORECASTS, OUTPUTS, PHASES, inspect_figure
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURES = ROOT / 'tests/everyday-analysis/sessions'
+SOURCE_PACKAGE_WORKFLOWS = ('package-native-code', 'package-wrangling', 'package-plotting')
 
 
 def configure_environment():
@@ -227,6 +228,62 @@ def run_pure_r_package(gnu, native, directory, env, fixture, wasm_module):
     return wasm_sha256, expected, dict(native=native_result, wasm=wasm | dependency_wasm), digest
 
 
+def run_source_package(gnu, native, directory, env, fixture, wasm_module):
+    spec = json.loads((fixture / 'package.json').read_text())
+    archive = ROOT / 'tests/real-packages/vendor' / spec['archive']
+    archive_digest = file_digest(archive)
+    if archive_digest != spec['sha256']:
+        raise ValueError('package archive differs from the workflow fixture')
+    source = directory / 'source'
+    source.mkdir()
+    with tarfile.open(archive) as tar:
+        tar.extractall(source, filter='data')
+    library = directory / 'installed'
+    library.mkdir()
+    r = Path(gnu[0]).resolve().with_name('R')
+    subprocess.run([r, 'CMD', 'INSTALL', '--no-html', '-l', library, archive],
+                   env=env, stdout=sys.stderr, check=True, timeout=300)
+    script = fixture / 'analysis.R'
+    native_script = directory / 'native-analysis.R'
+    native_script.write_text(f'.libPaths({json.dumps(str(source), ensure_ascii=False)})\n'
+                             + script.read_text(encoding='utf-8'), encoding='utf-8')
+    outputs = {side: {'outputs': []} for side in ('gnu', 'native', 'wasm')}
+    artifacts = {}
+    for run in range(2):
+        for side, command, entrypoint in (('gnu', gnu, script), ('native', native, native_script),
+                                          ('wasm', None, None)):
+            work = directory / side / str(run)
+            work.mkdir(parents=True)
+            if command:
+                outputs[side]['outputs'].append(subprocess.check_output(
+                    [*command, entrypoint], cwd=work, text=True, timeout=300,
+                    env=dict(env, R_LIBS=str(library), R_LIBS_USER='', R_LIBS_SITE='')))
+    wasm = json.loads(subprocess.check_output(
+        ['node', ROOT / 'tests/browser/everyday-source-package.mjs', wasm_module,
+         fixture, source, directory / 'wasm'], env=env, text=True, timeout=300))
+    wasm_sha256 = wasm.pop('wasm_sha256')
+    outputs['wasm'] = wasm
+    if 'pdf' in spec:
+        for side in outputs:
+            figures, digests = [], []
+            for run in range(2):
+                pdf = directory / side / str(run) / spec['pdf']
+                page, text, width, image = read_pdf_page(pdf)
+                pixels = color_positions(image, width, (0, 68, 136))
+                figures.append(dict(page, labels=[word for word in ('Control', 'Treatment', 'Pot', 'Yield')
+                                                   if word in text],
+                                    points_in_both_panels=(any(x < width / 2 for x, _ in pixels)
+                                                           and any(x >= width / 2 for x, _ in pixels))))
+                digests.append(file_digest(pdf))
+            outputs[side]['figures'] = figures
+            artifacts[side] = digests
+        expected_figure = dict(pages=1, page_size_points=[504, 288],
+                               labels=['Control', 'Treatment', 'Pot', 'Yield'], points_in_both_panels=True)
+        if outputs['gnu']['figures'] != [expected_figure] * 2:
+            raise ValueError('pinned GNU package did not draw both expected panels')
+    return wasm_sha256, outputs.pop('gnu'), outputs, archive_digest, artifacts
+
+
 def run_plot_export(gnu, native, directory, env, fixture, wasm_module):
     outputs = {}
     evidence = {}
@@ -346,7 +403,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('wasm_package', type=Path)
     parser.add_argument('--workflow', choices=('file-round-trip', 'fresh-session-restore', 'pure-r-package',
-                                               'base-plot-export', 'grid-layout', 'repeatable-report'),
+                                               'base-plot-export', 'grid-layout', 'repeatable-report',
+                                               *SOURCE_PACKAGE_WORKFLOWS),
                         default='file-round-trip')
     args = parser.parse_args()
     rscript = shutil.which('Rscript')
@@ -370,6 +428,7 @@ def main():
         pdf_evidence = None
         report_evidence = None
         grid_evidence = None
+        package_figures = None
         if args.workflow == 'base-plot-export':
             wasm_sha256, expected, outcomes, pdf_evidence = run_plot_export(
                 gnu, native_runner, directory, env, fixture, wasm_module)
@@ -381,6 +440,9 @@ def main():
                 gnu, native_runner, directory, env, fixture, wasm_module)
         elif args.workflow == 'pure-r-package':
             wasm_sha256, expected, outcomes, archive_digest = run_pure_r_package(
+                gnu, native_runner, directory, env, fixture, wasm_module)
+        elif args.workflow in SOURCE_PACKAGE_WORKFLOWS:
+            wasm_sha256, expected, outcomes, archive_digest, package_figures = run_source_package(
                 gnu, native_runner, directory, env, fixture, wasm_module)
         elif args.workflow == 'fresh-session-restore':
             wasm_sha256, expected, outcomes, artifacts = run_workspace(
@@ -410,6 +472,8 @@ def main():
             report['report_evidence'] = report_evidence
         if grid_evidence:
             report['grid_evidence'] = grid_evidence
+        if package_figures:
+            report['package_figures'] = package_figures
         print(json.dumps(report, indent=2))
         return int(any(outcome != expected for outcome in outcomes.values()))
 

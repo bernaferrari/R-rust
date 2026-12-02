@@ -350,6 +350,22 @@ pub fn foreign_interface_stub(
     caller_env: ValueId,
     primitive: PrimitiveId,
 ) -> EvalResult {
+    if primitive == DOT_EXTERNAL {
+        let operands = raw_args(heap, args);
+        if let [routine, flag] = operands.as_slice() {
+            let routine = eval(heap, interner, *routine, caller_env)?;
+            let routine = force_if_promise(heap, interner, routine)?;
+            if native_registration_of(heap, routine).is_some_and(|registration| {
+                registration.package == "grDevices" && registration.symbol == "devcontrol"
+            }) {
+                let flag = eval(heap, interner, *flag, caller_env)?;
+                let flag = gnu_boolean_scalar(heap, interner, flag)?;
+                heap.graphics.set_display_list_recording(flag);
+                heap.eval.visible = false;
+                return Ok(ValueId::NIL);
+            }
+        }
+    }
     if primitive == DOT_EXTERNAL2 {
         let raw = raw_args(heap, args);
         if raw.is_empty() {
@@ -364,6 +380,12 @@ pub fn foreign_interface_stub(
                 values.push(force_if_promise(heap, interner, value)?);
             }
             return match (registration.package, registration.symbol) {
+                ("grDevices", "getSnapshot") if values.is_empty() => {
+                    r_graphics::graphics_snapshot(heap, interner)
+                }
+                ("grDevices", "playSnapshot") if values.len() == 1 => {
+                    r_graphics::play_graphics_snapshot(heap, interner, values[0])
+                }
                 ("stats", "nlm") if values.len() == 11 => {
                     let call_args = value_pairlist(heap, &values);
                     nlm_fit_primitive(heap, interner, call_args, caller_env)
@@ -440,6 +462,19 @@ pub fn foreign_interface_stub(
         if !raw_tagged.is_empty() {
             let first_value = eval(heap, interner, raw_tagged[0].0, caller_env)?;
             let first = force_if_promise(heap, interner, first_value)?;
+            if native_registration_of(heap, first).is_some_and(|registration| {
+                registration.package == "KernSmooth" && registration.symbol == "linbin"
+            }) {
+                let mut values = Vec::new();
+                let roots = heap.eval.eval_roots.frame();
+                for (expr, _) in &raw_tagged[1..] {
+                    let value = eval(heap, interner, *expr, caller_env)?;
+                    let value = force_if_promise(heap, interner, value)?;
+                    roots.protect(value);
+                    values.push(value);
+                }
+                return kernsmooth_linbin(heap, interner, &raw_tagged[1..], &values);
+            }
             if let Some(registration) = native_registration_of(heap, first)
                 && registration.package == "stats"
                 && matches!(registration.symbol, "stl" | "lowesw" | "lowesp")
@@ -473,4 +508,36 @@ pub fn foreign_interface_stub(
         "C"
     };
     Err(EvalError::Condition(format!("{family} symbol name \"{name}\" not in load table")).into())
+}
+
+fn kernsmooth_linbin(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    tagged: &[(ValueId, ValueId)],
+    values: &[ValueId],
+) -> EvalResult {
+    if values.len() != 7 {
+        return Err(EvalError::TypeError("linbin expects 7 arguments").into());
+    }
+    let invalid = || EvalError::TypeError("invalid linbin input");
+    let x = strict_real_vector(heap, values[0]).ok_or_else(invalid)?;
+    let length = int_arg(heap, values, 1);
+    let lower = scalar_real_arg(heap, values, 2);
+    let upper = scalar_real_arg(heap, values, 3);
+    let count = int_arg(heap, values, 4);
+    let truncate = int_arg(heap, values, 5);
+    if length < 0
+        || length as usize != x.len()
+        || count < 2
+        || vector_length(heap, values[6]) != Some(count as usize)
+        || !matches!(truncate, 0 | 1)
+    {
+        return Err(invalid().into());
+    }
+    heap.check_allocation(count as usize, size_of::<f64>())?;
+    let mut result = vec![0.0; count as usize];
+    r_system_math::kernsmooth_linbin(&x, lower, upper, truncate != 0, &mut result)
+        .ok_or_else(invalid)?;
+    let bins = heap.alloc(RObject::Real(result));
+    foreign_copyback_result(heap, interner, tagged, values, &[(6, bins)])
 }

@@ -857,4 +857,5 @@ pub enum PrimitiveId {
     FILE_CHOOSE = 9011,
     RPORT_PACKAGE_VERSION = 9012,
     ICONV = 9013,
+    RASTER_IMAGE = 9020,
 }
