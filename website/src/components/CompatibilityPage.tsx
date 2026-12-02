@@ -1,5 +1,7 @@
 import { ArrowUpRight } from "lucide-react"
+import inventory from "@/compatibility-inventory.json"
 import { pageHref } from "@/pages"
+
 const contracts = [
   [
     "Language & data",
@@ -9,7 +11,7 @@ const contracts = [
   [
     "Statistics",
     "Seeded random distributions, FFT and column-wise mvfft, real QR decomposition with rank detection and Q/R factor extraction and Q/transpose-Q application, linear algebra with faer, LOESS fitting and prediction, and vector Pearson/Spearman correlation.",
-    "Coverage is tested operation by operation; passing examples does not establish every numerical or statistical contract.",
+    "Test coverage varies by function, input class and options. Check the workflow evidence for the combination you plan to use.",
   ],
   [
     "Graphics",
@@ -31,16 +33,10 @@ export function CompatibilityPage() {
   return (
     <article className="compatibility-page">
       <div className="compatibility-summary">
-        <span className="eyebrow">THE SHORT VERSION</span>
-        <h2>
-          A useful R runtime.
-          <br />
-          <em>Still becoming R.</em>
-        </h2>
+        <h2>What you can run in Rove</h2>
         <p>
-          Rove is an experimental Rust port of R. The examples show working
-          contracts you can try today. It is not yet a drop-in replacement for
-          GNU R.
+          Rove is an experimental Rust port of R. Start with the examples or
+          check the workflow evidence before moving an analysis from GNU R.
         </p>
         <a className="text-link" href={pageHref("examples")}>
           Explore working examples <ArrowUpRight size={16} />
@@ -58,8 +54,7 @@ export function CompatibilityPage() {
         ))}
       </div>
       <section className="compatibility-summary">
-        <span className="eyebrow">SAFETY & EVIDENCE</span>
-        <h2>Tested, with boundaries.</h2>
+        <h2>Runtime limits and test evidence</h2>
         <p>
           The embedding API keeps raw interpreter objects out of host code.
           Internal unsafe code still needs wider auditing; bounded Miri and GC
@@ -75,17 +70,24 @@ export function CompatibilityPage() {
           limits.
         </p>
         <p>
-          The checked-in inventory contains 636 curated oracle comparisons, but
-          only 1 of 70 whole upstream files is marked passing; 9 are expected
-          failures and 60 are skipped. Seven packages have selected probes, not
-          complete compatibility. These are coverage declarations, not fresh
-          test results or a percentage of R implemented.
+          The current test inventory has{" "}
+          {inventory.curatedFixtures.toLocaleString("en-US")} curated
+          comparisons and {inventory.packagesWithProbes} packages with selected
+          probes. Of {inventory.wholeDrivers} whole upstream test files,{" "}
+          {inventory.expectedPass} are expected to pass,{" "}
+          {inventory.expectedFailures} are marked as expected failures, and{" "}
+          {inventory.skipped} are skipped.
+        </p>
+        <p>
+          Those counts come from the test plan. The compatibility inventory
+          links to measured results by source revision and target, including
+          historical results from earlier runtime versions.
         </p>
         <a
           className="text-link"
-          href="https://github.com/bernaferrari/R-rust/blob/main/docs/conformance.md"
+          href="https://github.com/bernaferrari/R-rust/blob/main/docs/capability-evidence.md"
         >
-          Read the test contract <ArrowUpRight size={16} />
+          Read test results by revision <ArrowUpRight size={16} />
         </a>
       </section>
     </article>

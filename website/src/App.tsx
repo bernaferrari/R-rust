@@ -448,11 +448,8 @@ export default function App({ page = "home" }: { page?: Page | "missing" }) {
                   superpower.
                 </p>
                 <div className="hero-actions">
-                  <a
-                    className="primary-link"
-                    href={home ? "#playground" : pageHref("editor")}
-                  >
-                    Make something <ArrowRight size={18} />
+                  <a className="primary-link" href={pageHref("editor")}>
+                    Open the R editor <ArrowRight size={18} />
                   </a>
                   <a
                     className="secondary-link"
@@ -477,38 +474,24 @@ export default function App({ page = "home" }: { page?: Page | "missing" }) {
                 </div>
               </div>
               <div className="hero-visual">
-                <div className="plot-window">
-                  <div className="plot-window-top">
-                    <span className="window-dots">
-                      <i />
-                      <i />
-                      <i />
+                <figure className="plot-window">
+                  <a
+                    className="featured-plot"
+                    href={`${pageHref("editor")}?example=loess`}
+                    aria-label="Open the LOESS example in the R editor"
+                  >
+                    <img
+                      src={`${import.meta.env.BASE_URL}examples/loess${dark ? "-dark" : ""}.png`}
+                      width="800"
+                      height="600"
+                      alt="A LOESS curve following noisy observations"
+                      fetchPriority="high"
+                    />
+                    <span className="plot-window-bottom">
+                      Open the LOESS example <ArrowUpRight size={16} />
                     </span>
-                    <span>a_little_less_noise.R</span>
-                    <span className="plot-window-badge">
-                      <span /> MADE WITH R
-                    </span>
-                  </div>
-                  <img
-                    src={`${import.meta.env.BASE_URL}examples/loess${dark ? "-dark" : ""}.png`}
-                    width="800"
-                    height="600"
-                    alt="A LOESS curve following noisy observations, generated with R"
-                    fetchPriority="high"
-                  />
-                  <div className="plot-window-bottom">
-                    <span>80 observations. One good hunch.</span>
-                    <span>loess(y ~ x)</span>
-                  </div>
-                </div>
-                <div className="floating-note">
-                  <span className="note-spark">✳</span>
-                  <span>
-                    Yes, this runs
-                    <br />
-                    <em>in your browser.</em>
-                  </span>
-                </div>
+                  </a>
+                </figure>
               </div>
             </section>
             <div

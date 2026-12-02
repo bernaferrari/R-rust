@@ -745,9 +745,24 @@ platform checks for executable evidence. See `docs/safe-api-audit.md` for the
 owned public API and bounded unsafe implementation, and
 `docs/web-architecture.md` for the Rust browser runtime and its limits.
 '''
-output = root / 'docs/capability-evidence.md'
-if args.check:
-    if not output.exists() or output.read_text() != report:
-        raise SystemExit('Capability inventory is stale; run python3 scripts/capability_report.py')
-else:
-    output.write_text(report)
+website_inventory = {
+    "curatedFixtures": sum(fixtures.values()),
+    "wholeDrivers": len(rows),
+    "expectedPass": upstream["pass"],
+    "expectedFailures": upstream["xfail"],
+    "skipped": upstream["skip"],
+    "packagesWithProbes": len(packages),
+}
+outputs = {
+    root / "docs/capability-evidence.md": report,
+    root / "website/src/compatibility-inventory.json":
+        json.dumps(website_inventory, indent=2) + "\n",
+}
+for output, contents in outputs.items():
+    if args.check:
+        if not output.exists() or output.read_text() != contents:
+            raise SystemExit(
+                f"{output.relative_to(root)} is stale. Run python3 scripts/capability_report.py"
+            )
+    else:
+        output.write_text(contents)
