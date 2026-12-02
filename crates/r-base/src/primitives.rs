@@ -2494,6 +2494,14 @@ fn call_primitive_cold(
                     values.push(force_if_promise(heap, interner, v)?);
                 }
                 return match (registration.package, registration.symbol) {
+                    ("grDevices", "palette" | "palette2") if values.len() == 1 => {
+                        r_graphics::palette_native(
+                            heap,
+                            interner,
+                            values[0],
+                            registration.symbol == "palette2",
+                        )
+                    }
                     ("stats", "cor" | "cov") => {
                         let (value, zero_sd) = r_stats::correlation::native(
                             heap,

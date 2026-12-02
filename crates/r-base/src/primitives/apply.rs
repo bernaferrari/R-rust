@@ -137,7 +137,7 @@ pub fn apply_family(
                 cdr: tail,
                 tag: ValueId::NIL,
             });
-            let applied = r_core::eval::apply_closure_public(
+            let applied = r_core::eval::apply_closure_with_id(
                 heap,
                 interner,
                 formals,
@@ -145,6 +145,7 @@ pub fn apply_family(
                 closure_env,
                 arg_node,
                 caller_env,
+                fun,
             )?;
             let applied = force_if_promise(heap, interner, applied)?;
             results.push(applied);
@@ -397,8 +398,8 @@ pub fn apply_fun_to(
     });
     match heap.object(fun).cloned() {
         Some(RObject::Closure { formals, body, env }) => {
-            let applied = r_core::eval::apply_closure_public(
-                heap, interner, formals, body, env, arg_node, caller_env,
+            let applied = r_core::eval::apply_closure_with_id(
+                heap, interner, formals, body, env, arg_node, caller_env, fun,
             )?;
             force_if_promise(heap, interner, applied)
         }
@@ -464,8 +465,8 @@ pub fn apply_fun_to_extra(
     }
     match heap.object(fun).cloned() {
         Some(RObject::Closure { formals, body, env }) => {
-            let applied = r_core::eval::apply_closure_public(
-                heap, interner, formals, body, env, arg_node, caller_env,
+            let applied = r_core::eval::apply_closure_with_id(
+                heap, interner, formals, body, env, arg_node, caller_env, fun,
             )?;
             force_if_promise(heap, interner, applied)
         }
@@ -509,7 +510,7 @@ pub fn apply_fun_multi(
                 tag: ValueId::NIL,
             });
         }
-        let applied = r_core::eval::apply_closure_public(
+        let applied = r_core::eval::apply_closure_with_id(
             heap,
             interner,
             formals,
@@ -517,6 +518,7 @@ pub fn apply_fun_multi(
             closure_env,
             arg_node,
             caller_env,
+            fun,
         )?;
         return force_if_promise(heap, interner, applied);
     }
@@ -682,6 +684,10 @@ pub fn mapply_primitive(
 ) -> EvalResult {
     // Manual positional walk — the trailing SIMPLIFY/USE.NAMES are
     // named-only exactly as GNU's signature.
+    let roots = heap.eval.eval_roots.frame();
+    let mut fun = None;
+    let mut tags = Vec::new();
+    let mut extra = Vec::new();
     let mut positional: Vec<ValueId> = Vec::new();
     let mut simplify = true;
     let mut use_names = true;
@@ -704,6 +710,7 @@ pub fn mapply_primitive(
         };
         let value = eval(heap, interner, car, caller_env)?;
         let value = force_if_promise(heap, interner, value)?;
+        roots.protect(value);
         match tag_name.as_str() {
             "SIMPLIFY" => {
                 simplify = match heap.object(value) {
@@ -721,35 +728,98 @@ pub fn mapply_primitive(
                     _ => true,
                 };
             }
+            "FUN" => {
+                fun = Some(value);
+            }
+            "MoreArgs" if value != ValueId::NIL => {
+                let Some(RObject::List(items)) = heap.object(value).cloned() else {
+                    return Err(EvalError::TypeError("'MoreArgs' must be a list").into());
+                };
+                let names = get_attrib(heap, interner, value, "names")
+                    .map(|n| string_vec(heap, interner, n))
+                    .unwrap_or_default();
+                for (i, item) in items.into_iter().enumerate() {
+                    let tag = names
+                        .get(i)
+                        .filter(|n| !n.is_empty())
+                        .map(|n| {
+                            let s = interner.intern_symbol(n);
+                            evaluation::name_sym_obj(heap, interner, s)
+                        })
+                        .unwrap_or(ValueId::NIL);
+                    roots.protect(tag);
+                    extra.push((item, tag));
+                }
+            }
             "MoreArgs" => {}
-            _ => positional.push(value),
+            _ => {
+                positional.push(value);
+                tags.push(tag);
+            }
         }
         cursor = next;
     }
-    if positional.len() < 2 {
+    let fun = match fun {
+        Some(fun) => fun,
+        None if !positional.is_empty() => {
+            tags.remove(0);
+            positional.remove(0)
+        }
+        _ => return Err(EvalError::TypeError("argument 'FUN' is missing").into()),
+    };
+    if positional.is_empty() {
         return Ok(heap.alloc(RObject::List(Vec::new())));
     }
-    let fun = positional[0];
-    let vectors: Vec<Vec<ValueId>> = positional[1..]
+    let vectors: Vec<Vec<ValueId>> = positional
         .iter()
         .map(|v| sequence_elements(heap, *v))
         .collect::<Result<_, _>>()?;
+    for row in &vectors {
+        for &value in row {
+            roots.protect(value);
+        }
+    }
     let n = vectors.iter().map(|v| v.len()).max().unwrap_or(0);
     if n == 0 || vectors.iter().any(|v| v.is_empty()) {
         return Ok(heap.alloc(RObject::List(Vec::new())));
     }
     let mut results = Vec::with_capacity(n);
     for i in 0..n {
-        let call_args: Vec<ValueId> = vectors.iter().map(|v| v[i % v.len()]).collect();
-        let applied = apply_fun_multi(heap, interner, fun, &call_args, caller_env)?;
-        results.push(force_if_promise(heap, interner, applied)?);
+        let mut args = ValueId::NIL;
+        for (value, tag) in vectors
+            .iter()
+            .zip(&tags)
+            .map(|(v, &tag)| (v[i % v.len()], tag))
+            .chain(extra.iter().copied())
+            .rev()
+        {
+            let car = heap.alloc(RObject::Promise {
+                expr: value,
+                env: caller_env,
+                value,
+            });
+            args = heap.alloc(RObject::Pairlist {
+                car,
+                cdr: args,
+                tag,
+            });
+        }
+        let call = heap.alloc(RObject::Language {
+            car: fun,
+            cdr: args,
+            tag: ValueId::NIL,
+        });
+        let applied = eval(heap, interner, call, caller_env)?;
+        let value = force_if_promise(heap, interner, applied)?;
+        roots.protect(value);
+        results.push(value);
     }
     // USE.NAMES exactly as GNU: the first vector argument supplies the
     // result names — its own names when present, its character values
     // when it is a character vector.
-    if use_names && !results.is_empty() && positional.len() > 1 {
+    if use_names && !results.is_empty() && !positional.is_empty() {
         {
-            let source = positional[1];
+            let source = positional[0];
             let direct = get_attrib(heap, interner, source, "names")
                 .map(|id| string_vec(heap, interner, id));
             let from_chars = match heap.object(source) {
@@ -1005,6 +1075,19 @@ pub(super) fn apply_builtin(
     // semantics: margin 1 iterates rows, margin 2 columns, each
     // slice passed through FUN column-major.
     let operands = eval_args(heap, interner, args, caller_env, 3)?;
+    let roots = heap.eval.eval_roots.frame();
+    let mut extras = Vec::new();
+    let mut cursor = args;
+    let mut i = 0;
+    while let Some((expr, rest, tag)) = pairlist_parts(heap, cursor) {
+        if i >= 3 {
+            let promise = r_core::eval::new_promise(heap, expr, caller_env);
+            roots.protect(promise);
+            extras.push((promise, tag));
+        }
+        cursor = rest;
+        i += 1;
+    }
     // GNU's object coercion exactly at the apply boundary: a
     // data.frame is dimensioned through its implicit row/column
     // shape, then crosses as.matrix before the slicing lattice
@@ -1104,7 +1187,8 @@ pub(super) fn apply_builtin(
         } else {
             slice
         };
-        let applied = apply_fun_to(heap, interner, operands[2], slice, caller_env)?;
+        let applied = apply_fun_to_extra(heap, interner, operands[2], slice, &extras, caller_env)?;
+        roots.protect(applied);
         results.push(applied);
     }
     // GNU's empty lattice exactly: a zero-length margin evaluates
@@ -1120,7 +1204,7 @@ pub(super) fn apply_builtin(
             Some(RObject::Logical(_)) => heap.alloc(RObject::Logical(Vec::new())),
             _ => heap.alloc(RObject::Real(Vec::new())),
         };
-        let probe = apply_fun_to(heap, interner, operands[2], proto, caller_env)?;
+        let probe = apply_fun_to_extra(heap, interner, operands[2], proto, &extras, caller_env)?;
         if probe == ValueId::NIL {
             return Ok(ValueId::NIL);
         }

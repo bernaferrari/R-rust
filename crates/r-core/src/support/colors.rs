@@ -5,3 +5,7 @@
 mod database;
 
 pub use database::{COLOR_DATA, COLOR_DATA_BASE, ColorDataBaseEntry};
+
+pub const DEFAULT_PALETTE: [&str; 8] = [
+    "black", "#DF536B", "#61D04F", "#2297E6", "#28E2E5", "#CD0BBC", "#F5C710", "gray62",
+];

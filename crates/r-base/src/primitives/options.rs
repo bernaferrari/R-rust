@@ -129,6 +129,18 @@ pub fn options_primitive(
         match tag_name {
             Some(name) if !name.is_empty() => {
                 let value = eval(heap, interner, car, caller_env)?;
+                let value = if name == "digits" {
+                    let digits = coercion::first_as_integer(heap, value);
+                    if !(1..=22).contains(&digits) {
+                        return Err(EvalError::TypeError(
+                            "invalid 'digits' parameter, allowed 1...22",
+                        )
+                        .into());
+                    }
+                    heap.alloc(RObject::Integer(vec![digits]))
+                } else {
+                    value
+                };
                 let old = lookup_option(heap, interner, &name).unwrap_or(ValueId::NIL);
                 previous.push((name.clone(), old));
                 if let Some(slot) = heap.eval.options.iter_mut().find(|(key, _)| *key == name) {

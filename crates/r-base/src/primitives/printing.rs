@@ -263,6 +263,11 @@ pub fn print_default_internal_primitive(
             Some(RObject::Logical(vals)) => {
                 vals.first().copied().unwrap_or(r_core::object::NA_INTEGER)
             }
+            Some(RObject::String(values)) => values
+                .first()
+                .and_then(|s| interner.string_text(*s).trim().parse::<f64>().ok())
+                .filter(|x| x.is_finite())
+                .map_or(r_core::object::NA_INTEGER, |x| x as i32),
             _ => r_core::object::NA_INTEGER,
         };
         if gap_int == r_core::object::NA_INTEGER || gap_int < 0 {

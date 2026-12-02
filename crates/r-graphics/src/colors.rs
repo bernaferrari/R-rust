@@ -9,7 +9,7 @@ use r_core::heap::Heap;
 use r_core::id::ValueId;
 use r_core::intern::SymbolInterner;
 use r_core::object::RObject;
-use r_core::prim::{copy_with_attrib, eval_matched_args, reals_of_value};
+use r_core::prim::{copy_with_attrib, eval_matched_args, reals_of_value, vector_length};
 use r_core::primitive_ids::{CM_COLORS, HEAT_COLORS, RAINBOW, TERRAIN_COLORS, TOPO_COLORS};
 
 /// GNU's hsv2rgb exactly as colors.c — modf in the same fp order,
@@ -251,6 +251,9 @@ pub fn color_ramp_primitive(
 /// colors.c's col2name.
 pub fn resolve_named_color(name: &str) -> Option<(u32, u32, u32, u32)> {
     use r_core::support::colors::COLOR_DATA;
+    if matches!(name, "transparent" | "NA") {
+        return Some((255, 255, 255, 0));
+    }
     if let Some(hex) = name.strip_prefix('#') {
         let digits = hex.len();
         if digits == 6 || digits == 8 {
@@ -311,7 +314,24 @@ pub fn col2rgb_primitive(
 ) -> EvalResult {
     let slots = eval_matched_args(heap, interner, args, caller_env, &["col", "alpha"])?;
     let input = slots[0].unwrap_or(ValueId::NIL);
-    let names = string_vec(heap, interner, input);
+    let names = match heap.object(input) {
+        Some(RObject::Integer(_) | RObject::Real(_)) => reals_of_value(heap, input)?
+            .iter()
+            .map(|n| {
+                if n.is_nan() || *n == 0.0 {
+                    Ok("transparent".to_string())
+                } else if *n < 0.0 {
+                    Err(EvalError::TypeError(
+                        "numerical color values must be positive",
+                    ))
+                } else {
+                    let idx = (*n as usize).saturating_sub(1) % heap.graphics.palette.len();
+                    Ok(heap.graphics.palette[idx].clone())
+                }
+            })
+            .collect::<Result<Vec<_>, _>>()?,
+        _ => string_vec(heap, interner, input),
+    };
     let alpha_flag = slots[1]
         .map(|v| matches!(heap.object(v), Some(RObject::Logical(vals)) if vals.first().copied().unwrap_or(0) != 0))
         .unwrap_or(false);
@@ -365,39 +385,91 @@ pub fn palette_primitive(
     caller_env: ValueId,
 ) -> EvalResult {
     let slots = eval_matched_args(heap, interner, args, caller_env, &["value"])?;
-    let current: Vec<String> = if heap.graphics.palette.is_empty() {
-        [
-            "black", "#DF536B", "#61D04F", "#2297E6", "#28E2E5", "#CD0BBC", "#F5C710", "gray62",
-        ]
-        .iter()
-        .map(|s| s.to_string())
-        .collect()
-    } else {
-        heap.graphics.palette.clone()
-    };
-    let render = |heap: &mut Heap, interner: &mut SymbolInterner, names: &[String]| -> ValueId {
-        let ids: Vec<r_core::intern::InternedStr> =
-            names.iter().map(|n| interner.intern_string(n)).collect();
-        heap.alloc(RObject::String(ids))
-    };
-    match slots[0] {
-        None => {
-            heap.eval.visible = true;
-            Ok(render(heap, interner, &current))
-        }
-        Some(v) if v == ValueId::NIL => {
-            heap.eval.visible = true;
-            Ok(render(heap, interner, &current))
-        }
-        Some(v) => {
-            let replacement = string_vec(heap, interner, v);
-            if !replacement.is_empty() {
-                heap.graphics.palette = replacement;
-            }
-            heap.eval.visible = false;
-            Ok(render(heap, interner, &current))
-        }
+    let value = slots[0].unwrap_or_else(|| heap.alloc(RObject::String(Vec::new())));
+    let result = palette_native(heap, interner, value, false)?;
+    heap.eval.visible = slots[0].is_none();
+    Ok(result)
+}
+
+fn palette_name(color: u32) -> String {
+    let [r, g, b, a] = color.to_le_bytes();
+    if a == 0 {
+        return "transparent".into();
     }
+    if a == 255 {
+        if let Some(entry) = r_core::support::colors::COLOR_DATA
+            .iter()
+            .find(|e| e.code == color)
+        {
+            return String::from_utf8_lossy(entry.name)
+                .trim_end_matches('\0')
+                .to_owned();
+        }
+        return format!("#{r:02X}{g:02X}{b:02X}");
+    }
+    format!("#{r:02X}{g:02X}{b:02X}{a:02X}")
+}
+
+fn palette_code(name: &str) -> Result<u32, EvalError> {
+    let (r, g, b, a) = resolve_named_color(name)
+        .ok_or_else(|| EvalError::Condition(format!("invalid color name '{name}'")))?;
+    Ok(u32::from_le_bytes([r as u8, g as u8, b as u8, a as u8]))
+}
+
+pub fn palette_native(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    value: ValueId,
+    packed: bool,
+) -> EvalResult {
+    let n = vector_length(heap, value).unwrap_or(0);
+    if n > 1024 {
+        return Err(EvalError::TypeError("maximum number of colors is 1024").into());
+    }
+    if packed {
+        let old = heap
+            .graphics
+            .palette
+            .iter()
+            .map(|s| palette_code(s).map(|v| v as i32))
+            .collect::<Result<Vec<_>, _>>()?;
+        if n > 0 {
+            let Some(RObject::Integer(colors)) = heap.object(value) else {
+                return Err(EvalError::TypeError("requires INTSXP argument").into());
+            };
+            heap.graphics.palette = colors.iter().map(|v| palette_name(*v as u32)).collect();
+        }
+        return Ok(heap.alloc(RObject::Integer(old)));
+    }
+    let Some(RObject::String(colors)) = heap.object(value) else {
+        return Err(EvalError::TypeError("invalid argument type").into());
+    };
+    let next = match colors.as_slice() {
+        [] => None,
+        [s] if interner.string_text(*s) == "default" => Some(
+            r_core::support::colors::DEFAULT_PALETTE
+                .iter()
+                .map(|s| s.to_string())
+                .collect(),
+        ),
+        [_] => return Err(EvalError::TypeError("unknown palette (need >= 2 colors)").into()),
+        colors => Some(
+            colors
+                .iter()
+                .map(|v| palette_code(interner.string_text(*v)).map(palette_name))
+                .collect::<Result<Vec<_>, _>>()?,
+        ),
+    };
+    let old = heap
+        .graphics
+        .palette
+        .iter()
+        .map(|s| interner.intern_string(s))
+        .collect();
+    if let Some(colors) = next {
+        heap.graphics.palette = colors
+    }
+    Ok(heap.alloc(RObject::String(old)))
 }
 
 /// GNU's hcl2rgb exactly as colors.c — polar LUV through XYZ to sRGB

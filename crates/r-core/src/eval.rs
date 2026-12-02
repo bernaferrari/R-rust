@@ -1043,7 +1043,15 @@ fn call(
         Some(RObject::Primitive(id)) => *id == crate::primitive_ids::MISSING_FN,
         _ => false,
     };
-    let args = if !literal_name_callee && !missing_callee && args_have_dots(heap, interner, args) {
+    let quoted = matches!(
+        heap.object(callee),
+        Some(RObject::Primitive(crate::primitive_ids::PrimitiveId::QUOTE))
+    );
+    let args = if !literal_name_callee
+        && !quoted
+        && !missing_callee
+        && args_have_dots(heap, interner, args)
+    {
         splice_dots(heap, interner, args, caller_env)
     } else {
         args

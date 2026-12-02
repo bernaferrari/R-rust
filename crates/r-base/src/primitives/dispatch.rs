@@ -290,31 +290,56 @@ fn s3_apply_args_named(
                 .rev()
                 .find(|ctx| ctx.frame == caller_env)
                 .map(|ctx| ctx.callenv);
-            let applied = match generic_callenv {
-                Some(callenv) => r_core::eval::apply_closure_method_dispatch(
-                    heap,
-                    interner,
-                    formals,
-                    body,
-                    env,
-                    arg_node,
-                    caller_env,
-                    method,
-                    dispatch_call,
-                    callenv,
-                )?,
-                None => r_core::eval::apply_closure_dispatched(
-                    heap,
-                    interner,
-                    formals,
-                    body,
-                    env,
-                    arg_node,
-                    caller_env,
-                    method,
-                    dispatch_call,
-                )?,
-            };
+            let mut bindings = Vec::new();
+            if let Some(name) = method_name
+                && let Some((generic, _, rest)) = heap.eval.s3_dispatch.last().cloned()
+            {
+                let method = interner.symbol_name(name).to_owned();
+                let classes = method
+                    .strip_prefix(&format!("{generic}."))
+                    .into_iter()
+                    .filter(|s| *s != "default")
+                    .chain(rest.iter().map(String::as_str))
+                    .map(|s| interner.intern_string(s))
+                    .collect();
+                for (name, values) in [
+                    (".Generic", vec![interner.intern_string(&generic)]),
+                    (".Method", vec![interner.intern_string(&method)]),
+                    (".Class", classes),
+                ] {
+                    bindings.push((
+                        interner.intern_symbol(name),
+                        heap.alloc(RObject::String(values)),
+                    ));
+                }
+                bindings.push((
+                    interner.intern_symbol(".GenericCallEnv"),
+                    generic_callenv.unwrap_or(caller_env),
+                ));
+                if let Some(ctx) = heap
+                    .eval
+                    .contexts
+                    .iter()
+                    .rev()
+                    .find(|c| c.frame == caller_env)
+                    && let Some(RObject::Closure { env, .. }) = heap.object(ctx.closure)
+                {
+                    bindings.push((interner.intern_symbol(".GenericDefEnv"), *env));
+                }
+            }
+            let applied = r_core::eval::apply_closure_with_bindings(
+                heap,
+                interner,
+                formals,
+                body,
+                env,
+                arg_node,
+                caller_env,
+                dispatch_call,
+                method,
+                generic_callenv,
+                &bindings,
+            )?;
             force_if_promise(heap, interner, applied)
         }
         Some(RObject::Primitive(builtin)) => {

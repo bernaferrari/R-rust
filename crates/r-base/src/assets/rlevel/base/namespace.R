@@ -167,3 +167,8 @@ asS4 <- function(object, flag = TRUE, complete = TRUE)
 
 asS3 <- function(object, flag = TRUE, complete = TRUE)
     .Internal(setS4Object(object, !as.logical(flag), complete))
+
+getNamespace <- function(name) {
+    ns <- .Internal(getRegisteredNamespace(name))
+    if (is.null(ns)) loadNamespace(name) else ns
+}

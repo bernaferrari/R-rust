@@ -1540,6 +1540,11 @@ pub fn bincode_primitive(
                 Some(v) => Ok(*v != 0.0),
                 _ => Err(invalid()),
             },
+            Some(RObject::String(vals)) => match vals.first().map(|s| interner.string_text(*s)) {
+                Some("T" | "TRUE" | "True" | "true") => Ok(true),
+                Some("F" | "FALSE" | "False" | "false") => Ok(false),
+                _ => Err(invalid()),
+            },
             _ => Err(invalid()),
         }
     };

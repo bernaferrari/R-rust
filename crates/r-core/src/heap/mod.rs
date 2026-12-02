@@ -159,16 +159,10 @@ impl Runtime {
             },
             ..Self::default()
         };
-        runtime.graphics.palette = vec![
-            "black".to_string(),
-            "#DF536B".to_string(),
-            "#61D04F".to_string(),
-            "#2297E6".to_string(),
-            "#28E2E5".to_string(),
-            "#CD0BBC".to_string(),
-            "#F5C710".to_string(),
-            "gray62".to_string(),
-        ];
+        runtime.graphics.palette = crate::support::colors::DEFAULT_PALETTE
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
         runtime
     }
 
