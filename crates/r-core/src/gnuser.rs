@@ -20,6 +20,8 @@
 //! and degrade to the nil reference exactly as the canonical writer
 //! treats unrepresentable objects.
 
+mod altrep;
+
 use crate::heap::Heap;
 use crate::id::ValueId;
 use crate::intern::{EncMark, InternedStr, SymbolInterner};
@@ -947,6 +949,7 @@ enum Item {
 }
 
 struct Reader<'a> {
+    string_expansion_remaining: usize,
     bytes: &'a [u8],
     pos: usize,
     format: WireFormat,
@@ -1430,8 +1433,12 @@ fn read_item_with_flags(
             allocated = Some(id);
             item = Item::Object(id);
         }
-        ALTREP_SXP | PERSISTSXP | EXTPTRSXP | WEAKREFSXP => {
-            // ALTREP metadata, persistence hooks, external
+        ALTREP_SXP => {
+            return altrep::read(heap, interner, reader, default_env, prim_lookup)
+                .map(Item::Object);
+        }
+        PERSISTSXP | EXTPTRSXP | WEAKREFSXP => {
+            // Persistence hooks, external
             // pointers and weak references have no user-reachable decode
             // in this runtime — the stream is foreign exactly as GNU's
             // unknown-type rejection arranges.
@@ -1833,6 +1840,10 @@ pub fn decode_rds(
         _ => return None,
     };
     let mut reader = Reader {
+        // Native callers also need a finite limit for deferred string vectors.
+        string_expansion_remaining: heap.limits.memory_cap_bytes.map_or(1 << 20, |cap| {
+            (cap.saturating_sub(heap.payload_bytes()) / 64).min(1 << 20)
+        }),
         bytes,
         pos,
         format,
@@ -1874,6 +1885,7 @@ mod tests {
             let bytes = [u32::MAX, high, low].map(u32::to_be_bytes).concat();
             let length = usize::try_from((u64::from(high) << 32) | u64::from(low)).ok();
             let mut reader = Reader {
+                string_expansion_remaining: 0,
                 bytes: &bytes,
                 pos: 0,
                 format: WireFormat::Xdr,
