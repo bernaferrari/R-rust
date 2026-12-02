@@ -11,6 +11,10 @@ enum Codec {
     Utf8,
     Latin1,
     Ascii,
+    /// ASCII with GNU's //TRANSLIT suffix — unconvertible scalars map
+    /// through the transliteration table before failing exactly as
+    /// libiconv arranges.
+    AsciiTranslit,
     Utf16LE,
     Utf16BE,
     Utf32LE,
@@ -28,6 +32,7 @@ fn normalize_codec(name: &str) -> Option<Codec> {
             Some(Codec::Latin1)
         }
         "ascii" | "us-ascii" => Some(Codec::Ascii),
+        "ascii//translit" | "us-ascii//translit" => Some(Codec::AsciiTranslit),
         "utf-16le" | "utf16le" | "ucs-2le" => Some(Codec::Utf16LE),
         "utf-16be" | "utf16be" | "ucs-2be" => Some(Codec::Utf16BE),
         "utf-32le" | "utf32le" | "ucs-4le" => Some(Codec::Utf32LE),
@@ -53,7 +58,7 @@ fn decode_unit(codec: Codec, bytes: &[u8], pos: usize) -> Option<(u32, usize)> {
     match codec {
         Codec::Utf8 => decode_utf8_unit(bytes, pos),
         Codec::Latin1 => bytes.get(pos).map(|b| (*b as u32, 1)),
-        Codec::Ascii => match bytes.get(pos) {
+        Codec::Ascii | Codec::AsciiTranslit => match bytes.get(pos) {
             Some(b) if *b < 0x80 => Some((*b as u32, 1)),
             _ => None,
         },
@@ -101,6 +106,105 @@ fn decode_unit(codec: Codec, bytes: &[u8], pos: usize) -> Option<(u32, usize)> {
             }
         }
     }
+}
+
+/// GNU libiconv's latin1-supplement transliteration exactly as the
+/// oracle renders it — accent prefixes and all, unmapped scalars
+/// failing exactly as the untransliterable lattice arranges.
+fn translit_latin1(scalar: u32) -> Option<&'static str> {
+    Some(match scalar {
+        0xA0 => " ",
+        0xA1 => "!",
+        0xA2 => "c",
+        0xA3 => "lb",
+        0xA5 => "yen",
+        0xA6 => "|",
+        0xA7 => "SS",
+        0xA8 => "\"",
+        0xA9 => "(c)",
+        0xAA => "a",
+        0xAB => "<<",
+        0xAC => "not",
+        0xAD => "-",
+        0xAE => "(R)",
+        0xB0 => "^0",
+        0xB1 => "+/-",
+        0xB2 => "^2",
+        0xB3 => "^3",
+        0xB4 => "'",
+        0xB5 => "u",
+        0xB6 => "P",
+        0xB7 => ".",
+        0xB8 => ",",
+        0xB9 => "^1",
+        0xBA => "o",
+        0xBB => ">>",
+        0xC0 => "`A",
+        0xC1 => "'A",
+        0xC2 => "^A",
+        0xC3 => "~A",
+        0xC4 => "\"A",
+        0xC5 => "A",
+        0xC6 => "AE",
+        0xC7 => "C",
+        0xC8 => "`E",
+        0xC9 => "'E",
+        0xCA => "^E",
+        0xCB => "\"E",
+        0xCC => "`I",
+        0xCD => "'I",
+        0xCE => "^I",
+        0xCF => "\"I",
+        0xD0 => "D",
+        0xD1 => "~N",
+        0xD2 => "`O",
+        0xD3 => "'O",
+        0xD4 => "^O",
+        0xD5 => "~O",
+        0xD6 => "\"O",
+        0xD7 => "x",
+        0xD8 => "O",
+        0xD9 => "`U",
+        0xDA => "'U",
+        0xDB => "^U",
+        0xDC => "\"U",
+        0xDD => "'Y",
+        0xDE => "Th",
+        0xDF => "ss",
+        0xE0 => "`a",
+        0xE1 => "'a",
+        0xE2 => "^a",
+        0xE3 => "~a",
+        0xE4 => "\"a",
+        0xE5 => "a",
+        0xE6 => "ae",
+        0xE7 => "c",
+        0xE8 => "`e",
+        0xE9 => "'e",
+        0xEA => "^e",
+        0xEB => "\"e",
+        0xEC => "`i",
+        0xED => "'i",
+        0xEE => "^i",
+        0xEF => "\"i",
+        0xF0 => "d",
+        0xF1 => "~n",
+        0xF2 => "`o",
+        0xF3 => "'o",
+        0xF4 => "^o",
+        0xF5 => "~o",
+        0xF6 => "\"o",
+        0xF7 => ":",
+        0xF8 => "o",
+        0xF9 => "`u",
+        0xFA => "'u",
+        0xFB => "^u",
+        0xFC => "\"u",
+        0xFD => "'y",
+        0xFE => "th",
+        0xFF => "\"y",
+        _ => return None,
+    })
 }
 
 /// Strict UTF-8 unit decode — rejecting overlongs, surrogates, and
@@ -152,6 +256,17 @@ fn encode_unit(codec: Codec, scalar: u32, out: &mut Vec<u8>) -> bool {
         Codec::Ascii => {
             if scalar <= 0x7F {
                 out.push(scalar as u8);
+                true
+            } else {
+                false
+            }
+        }
+        Codec::AsciiTranslit => {
+            if scalar <= 0x7F {
+                out.push(scalar as u8);
+                true
+            } else if let Some(mapped) = translit_latin1(scalar) {
+                out.extend_from_slice(mapped.as_bytes());
                 true
             } else {
                 false
