@@ -605,7 +605,7 @@ fn nextmethod_primitive_extraction(
     generic: &str,
     caller_env: ValueId,
 ) -> Result<Option<ValueId>, RSignal> {
-    if generic != "[" && generic != "[[" {
+    if generic != "[" && generic != "[[" && generic != "[<-" && generic != "[[<-" {
         return Ok(None);
     }
     let supplied = heap
@@ -634,8 +634,18 @@ fn nextmethod_primitive_extraction(
         return Ok(None);
     };
     let first = force_if_promise(heap, interner, first_cell)?;
-    let stripped =
-        copy_with_attrib(heap, interner, first, "class", ValueId::NIL).map_err(RSignal::from)?;
+    // GNU's extraction/replacement asymmetry exactly: extraction subsets
+    // drop the class with the object structure, while replacement must
+    // observe the intact host — do_subassign's default arrangement
+    // preserves the attributes across element assignment, so the
+    // replacement walk keeps the object whole and answers the default
+    // lattice directly rather than re-entering the dispatching entry.
+    let replacement = generic == "[<-" || generic == "[[<-";
+    let stripped = if replacement {
+        first
+    } else {
+        copy_with_attrib(heap, interner, first, "class", ValueId::NIL).map_err(RSignal::from)?
+    };
     // Never install the bare object as the call argument: a classed
     // language object would evaluate as a call on the recursive path. The
     // pre-forced promise is a transparent value cell exactly as GNU's
@@ -653,10 +663,66 @@ fn nextmethod_primitive_extraction(
             tag,
         });
     }
-    let result = if generic == "[" {
-        subset_primitive(heap, interner, rebuilt, caller_env, false)?
-    } else {
-        extract_primitive(heap, interner, rebuilt, caller_env)?
+    let result = match generic {
+        "[" => subset_primitive(heap, interner, rebuilt, caller_env, false)?,
+        "[[" => extract_primitive(heap, interner, rebuilt, caller_env)?,
+        _ => {
+            let operands = eval_args_up_to(heap, interner, rebuilt, caller_env, 3)?;
+            if operands.len() < 3 {
+                return Err(EvalError::TypeError("replacement requires three arguments").into());
+            }
+            let object = force_if_promise(heap, interner, operands[0])?;
+            let index_v = force_if_promise(heap, interner, operands[1])?;
+            let value = force_if_promise(heap, interner, operands[2])?;
+            let mut out = if generic == "[<-" {
+                subset_replace(heap, interner, object, index_v, value)
+                    .map_err(RSignal::from)?
+            } else {
+                // [[<- — the single-element default arrangement reaches
+                // the same lattice through the unclassed host exactly as
+                // do_subassign2 arranges.
+                let bare = copy_with_attrib(heap, interner, object, "class", ValueId::NIL)
+                    .map_err(RSignal::from)?;
+                let node3 = {
+                    let mut node = heap.alloc(RObject::Pairlist {
+                        car: value,
+                        cdr: ValueId::NIL,
+                        tag: ValueId::NIL,
+                    });
+                    node = heap.alloc(RObject::Pairlist {
+                        car: index_v,
+                        cdr: node,
+                        tag: ValueId::NIL,
+                    });
+                    heap.alloc(RObject::Pairlist {
+                        car: bare,
+                        cdr: node,
+                        tag: ValueId::NIL,
+                    })
+                };
+                let inner = subset2_assign_primitive(heap, interner, node3, caller_env)?;
+                // The single-replacement lattice preserving the host's
+                // attributes exactly as do_subassign2's default arranges.
+                let mut restored = inner;
+                for aname in ["tsp", "class", "levels"] {
+                    if get_attrib(heap, interner, restored, aname).is_none()
+                        && let Some(avalue) = get_attrib(heap, interner, object, aname)
+                    {
+                        restored = copy_with_attrib(heap, interner, restored, aname, avalue)
+                            .unwrap_or(restored);
+                    }
+                }
+                return Ok(Some(restored));
+            };
+            for aname in ["tsp", "levels", "class"] {
+                if get_attrib(heap, interner, out, aname).is_none()
+                    && let Some(avalue) = get_attrib(heap, interner, object, aname)
+                {
+                    out = copy_with_attrib(heap, interner, out, aname, avalue).unwrap_or(out);
+                }
+            }
+            out
+        }
     };
     Ok(Some(result))
 }

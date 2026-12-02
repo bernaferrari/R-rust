@@ -521,12 +521,19 @@ pub fn replace_s3_dispatch(
         None => return Ok(None),
     };
     let classes = string_vec(heap, interner, class_attr);
-    for cls in classes {
+    for (index, cls) in classes.iter().enumerate() {
         let name = format!("{prefix}{cls}");
         let sym = interner.intern_symbol(&name);
         if let Some((_, binding)) = r_core::env::lookup(heap, caller_env, sym) {
             let method = binding.value;
             if matches!(heap.object(method), Some(RObject::Closure { .. })) {
+                // GNU's replacement-time internal genericity exactly — the
+                // method runs with the same dispatch state UseMethod would
+                // have pushed, NextMethod walking the remaining class
+                // suffixes exactly as the subset lattice arranges.
+                let generic = prefix.strip_suffix('.').unwrap_or(prefix).to_string();
+                let remaining = classes[index + 1..].to_vec();
+                heap.eval.s3_dispatch.push((generic, source, remaining));
                 let mut operands: Vec<ValueId> = vec![source];
                 for expr in &raw[1..] {
                     let v = eval(heap, interner, *expr, caller_env)?;
@@ -563,8 +570,9 @@ pub fn replace_s3_dispatch(
                     cdr: node,
                     tag: ValueId::NIL,
                 });
-                let result = eval(heap, interner, call, caller_env)?;
-                return Ok(Some(force_if_promise(heap, interner, result)?));
+                let result = eval(heap, interner, call, caller_env);
+                heap.eval.s3_dispatch.pop();
+                return Ok(Some(force_if_promise(heap, interner, result?)?));
             }
         }
     }

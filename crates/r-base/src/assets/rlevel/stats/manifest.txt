@@ -245,6 +245,7 @@ contrast.part02.R
 distn.part04.R
 nafns.part06.R
 na.ts.R
+ts-subset.R
 diffinv.part03.R
 fft.R
 distn.part05.R
