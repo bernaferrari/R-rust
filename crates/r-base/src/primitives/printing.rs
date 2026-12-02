@@ -2887,7 +2887,7 @@ pub(super) fn format_builtin(
     }
 }
 
-pub(super) fn print_builtin(
+pub(crate) fn print_builtin(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
     args: ValueId,

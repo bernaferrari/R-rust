@@ -161,7 +161,7 @@ pub use packages::{
     rport_loadednamespaces_primitive, rport_loadnamespace_primitive, source_primitive,
 };
 
-mod printing;
+pub(crate) mod printing;
 use printing::format_real_vector_params;
 pub use printing::{
     BinArgs, ConvSpec, coerce_s3_method, format_spec, formatc_primitive, parse_format_pieces,

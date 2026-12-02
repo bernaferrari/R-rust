@@ -272,6 +272,64 @@ impl Session {
         }
     }
 
+    /// GNU's PrintValueEnv arrangement exactly: functions and classed
+    /// objects print through the print generic — PrintObjectS3 binding
+    /// the value as x in a mask environment parented to the evaluation
+    /// environment and evaluating print(x) there, user print methods
+    /// dispatching through the enclosing chain exactly as UseMethod
+    /// arranges. Everything else prints structurally, the PrintValueRec
+    /// fast path GNU reserves for unclassed values.
+    fn auto_print_value(&mut self, value: ValueId) -> Result<(), RSignal> {
+        let object_bit = r_core::attrib::get_attrib(&self.heap, &self.interner, value, "class")
+            .is_some()
+            || matches!(
+                self.heap.object(value),
+                Some(RObject::Closure { .. })
+                    | Some(RObject::Primitive(_))
+                    | Some(RObject::S4Object)
+            );
+        if !object_bit {
+            let text = r_core::print::format_value(&self.heap, &self.interner, value);
+            self.heap.emit(&text);
+            self.heap.emit("\n");
+            return Ok(());
+        }
+        // The mask arrangement is PrintObjectS3 verbatim: x binds the
+        // value in a fresh environment parented to the evaluation
+        // environment, print(x) evaluating there so method lookup
+        // reaches the user's global definitions exactly as GNU's
+        // auto-printing dispatches them. The mask, symbol, and call
+        // node are Rust locals invisible to the collector — print
+        // dispatch evaluates arbitrary user closures — so each roots
+        // for the dispatch's duration.
+        let roots = self.heap.eval.eval_roots.frame();
+        let xsym = self.interner.intern_symbol("x");
+        let mask = roots.protect(r_core::env::new_environment(&mut self.heap, self.global_env));
+        if r_core::env::define(&mut self.heap, mask, xsym, value).is_err() {
+            let text = r_core::print::format_value(&self.heap, &self.interner, value);
+            self.heap.emit(&text);
+            self.heap.emit("\n");
+            return Ok(());
+        }
+        let xobj = roots.protect(self.heap.alloc(RObject::Symbol {
+            name: xsym,
+            value: ValueId::UNBOUND,
+            internal: ValueId::NIL,
+        }));
+        let node = roots.protect(self.heap.alloc(RObject::Pairlist {
+            car: xobj,
+            cdr: ValueId::NIL,
+            tag: ValueId::NIL,
+        }));
+        crate::primitives::printing::print_builtin(
+            &mut self.heap,
+            &mut self.interner,
+            node,
+            mask,
+        )?;
+        Ok(())
+    }
+
     /// evaluate in order against the shared global environment, visible
     /// results auto-print, and deferred warnings flush after each
     /// expression's output. The first error aborts the remaining script.
@@ -316,10 +374,11 @@ impl Session {
             // Primitive writes (cat/print/writeLines) and auto-printed
             // values interleave in evaluation order exactly as GNU's
             // stdout does — both append to the one output buffer.
-            if self.heap.eval.visible {
-                let text = r_core::print::format_value(&self.heap, &self.interner, value);
-                self.heap.emit(&text);
-                self.heap.emit("\n");
+            if self.heap.eval.visible
+                && let Err(signal) = self.auto_print_value(value)
+            {
+                self.drain_finalizers_into_output();
+                return Err(SessionError::Eval(signal));
             }
             // Parse-time literal warnings keyed to this expression join
             // the deferred channel exactly as GNU's per-expression
@@ -479,10 +538,22 @@ impl Session {
                     // Primitive writes accumulate in the output buffer; the
                     // auto-printed value joins them before the chunk is
                     // lifted — the interleave is evaluation order exactly.
-                    if self.heap.eval.visible {
-                        let text = r_core::print::format_value(&self.heap, &self.interner, value);
-                        self.heap.emit(&text);
-                        self.heap.emit("\n");
+                    let print_signal = if self.heap.eval.visible {
+                        self.auto_print_value(value).err()
+                    } else {
+                        None
+                    };
+                    if let Some(signal) = print_signal {
+                        let chunk = std::mem::take(&mut self.heap.io.output);
+                        full.stdout.push_str(&chunk);
+                        full.output.push_str(&chunk);
+                        self.drain_finalizers_into_full(&mut full);
+                        let text = render_eval_error(&signal);
+                        let line = format!("Error: {text}\n");
+                        full.stderr.push_str(&line);
+                        full.output.push_str(&line);
+                        full.error = Some(text);
+                        return full;
                     }
                     let chunk = std::mem::take(&mut self.heap.io.output);
                     full.stdout.push_str(&chunk);
