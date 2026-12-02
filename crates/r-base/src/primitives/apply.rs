@@ -245,7 +245,10 @@ pub fn simplify_sapply(
         let all_logi = results
             .iter()
             .all(|r| matches!(heap.object(*r), Some(RObject::Logical(vals)) if vals.len() == n));
-        if all_int || all_real || all_str || all_logi {
+        let all_raw = results
+            .iter()
+            .all(|r| matches!(heap.object(*r), Some(RObject::Raw(vals)) if vals.len() == n));
+        if all_int || all_real || all_str || all_logi || all_raw {
             let matrix = if all_int {
                 let mut flat: Vec<i32> = Vec::with_capacity(n * count);
                 for r in &results {
@@ -276,6 +279,16 @@ pub fn simplify_sapply(
                     }
                 }
                 heap.alloc(RObject::String(flat))
+            } else if all_raw {
+                let mut flat: Vec<u8> = Vec::with_capacity(n * count);
+                for r in &results {
+                    if let Some(RObject::Raw(vals)) = heap.object(*r) {
+                        for v in vals {
+                            flat.push(*v);
+                        }
+                    }
+                }
+                heap.alloc(RObject::Raw(flat))
             } else {
                 let mut flat: Vec<i32> = Vec::with_capacity(n * count);
                 for r in &results {
@@ -296,6 +309,7 @@ pub fn simplify_sapply(
         Integer,
         Real,
         String,
+        Raw,
     }
     let mut kind: Option<Kind> = None;
     for result in &results {
@@ -304,6 +318,7 @@ pub fn simplify_sapply(
             Some(RObject::Integer(v)) if v.len() == 1 => Kind::Integer,
             Some(RObject::Real(v)) if v.len() == 1 => Kind::Real,
             Some(RObject::String(v)) if v.len() == 1 => Kind::String,
+            Some(RObject::Raw(v)) if v.len() == 1 => Kind::Raw,
             _ => return Ok(heap.alloc(RObject::List(results))),
         };
         match (&kind, &this) {
@@ -312,6 +327,10 @@ pub fn simplify_sapply(
             (Some(Kind::Integer), Kind::Integer) => {}
             (Some(Kind::Real), Kind::Real) => {}
             (Some(Kind::String), Kind::String) => {}
+            (Some(Kind::Raw), Kind::Raw) => {}
+            (Some(Kind::Raw), _) | (_, Kind::Raw) => {
+                return Ok(heap.alloc(RObject::List(results)));
+            }
             // Character mixtures dominate — GNU coerces to character when
             // any result is character.
             (Some(Kind::String), _) | (_, Kind::String) => kind = Some(Kind::String),
@@ -351,6 +370,16 @@ pub fn simplify_sapply(
                 }
             }
             Ok(heap.alloc(RObject::String(out)))
+        }
+        Some(Kind::Raw) => {
+            let mut out = Vec::new();
+            for result in results {
+                match heap.object(result) {
+                    Some(RObject::Raw(v)) => out.push(v[0]),
+                    _ => return Err(EvalError::TypeError("simplify kind drift").into()),
+                }
+            }
+            Ok(heap.alloc(RObject::Raw(out)))
         }
         _ => {
             let mut out = Vec::new();

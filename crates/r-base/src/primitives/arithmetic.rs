@@ -788,6 +788,42 @@ fn comparison_inner(
             }
         }
     }
+
+    // GNU's raw comparison exactly — byte vectors compare elementwise as
+    // unsigned integers across all six operators exactly as relop.c
+    // arranges, the usual recycling discipline applying.
+    if matches!(heap.object(operands[0]), Some(RObject::Raw(_)))
+        && matches!(heap.object(operands[1]), Some(RObject::Raw(_)))
+    {
+        let lefts = match heap.object(operands[0]) {
+            Some(RObject::Raw(v)) => v.clone(),
+            _ => Vec::new(),
+        };
+        let rights = match heap.object(operands[1]) {
+            Some(RObject::Raw(v)) => v.clone(),
+            _ => Vec::new(),
+        };
+        let len = lefts.len().max(rights.len());
+        if len == 0 || lefts.is_empty() || rights.is_empty() {
+            return Ok(heap.alloc(RObject::Logical(vec![])));
+        }
+        let out: Vec<i32> = (0..len)
+            .map(|i| {
+                let a = lefts[i % lefts.len()];
+                let b = rights[i % rights.len()];
+                let result = match op {
+                    LT => a < b,
+                    GT => a > b,
+                    LE => a <= b,
+                    GE => a >= b,
+                    EQ => a == b,
+                    _ => a != b,
+                };
+                result as i32
+            })
+            .collect();
+        return Ok(heap.alloc(RObject::Logical(out)));
+    }
     // difftime operands compare through their seconds conversion —
     // magnitudes in mixed units order exactly as GNU's time lattice.
     let operands = {
@@ -1173,8 +1209,40 @@ fn comparison_inner(
                     _ => string_vec(heap, interner, v),
                 }
             };
-        let lefts = coerce_strings(heap, interner, operands[0]);
-        let rights = coerce_strings(heap, interner, operands[1]);
+        // GNU's encoding-aware comparison exactly — latin1-marked content
+        // decoding byte-wise and UTF-8 parsing natively, so one text in
+        // two encodings compares equal exactly as relop.c arranges. The
+        // canonical form is the translated Unicode text; untranslatable
+        // invalid sequences keep their raw bytes exactly as the exact
+        // fallback arranges.
+        let canonicalize = |heap: &Heap, interner: &SymbolInterner, v: ValueId, coerced: Vec<String>| -> Vec<String> {
+            match heap.object(v) {
+                Some(RObject::String(vals)) => vals
+                    .iter()
+                    .map(|id| {
+                        let bytes = interner.string_bytes(*id);
+                        if bytes == b"\0NA" {
+                            return "\0NA".to_string();
+                        }
+                        let mark = interner.enc_mark(*id);
+                        match mark {
+                            r_core::intern::EncMark::Latin1 => {
+                                bytes.iter().map(|b| *b as char).collect()
+                            }
+                            _ => match std::str::from_utf8(bytes) {
+                                Ok(text) => text.to_string(),
+                                Err(_) => String::from_utf8_lossy(bytes).into_owned(),
+                            },
+                        }
+                    })
+                    .collect(),
+                _ => coerced,
+            }
+        };
+        let left_coerced = coerce_strings(heap, interner, operands[0]);
+        let right_coerced = coerce_strings(heap, interner, operands[1]);
+        let lefts = canonicalize(heap, interner, operands[0], left_coerced);
+        let rights = canonicalize(heap, interner, operands[1], right_coerced);
         let len = lefts.len().max(rights.len());
         if len == 0 || lefts.is_empty() || rights.is_empty() {
             // GNU's zero-length discipline exactly: an empty operand

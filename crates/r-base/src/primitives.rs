@@ -1086,6 +1086,36 @@ fn sha256_hex(bytes: &[u8]) -> String {
 /// single hex string; a character argument hashes each file's bytes,
 /// unreadable or missing paths answering NA exactly as the fopen failure
 /// lattice arranges.
+/// tools' nonASCII registration exactly as text.c arranges — a logical
+/// vector marking the elements carrying any byte past the ASCII range,
+/// NA answering FALSE.
+fn tools_nonascii_native_adapter(
+    heap: &mut Heap,
+    interner: &SymbolInterner,
+    values: &[ValueId],
+) -> EvalResult {
+    if values.len() != 1 {
+        return Err(EvalError::TypeError("nonASCII expects 1 argument").into());
+    }
+    let vals = match heap.object(values[0]) {
+        Some(RObject::String(vals)) => vals.clone(),
+        _ => {
+            return Err(EvalError::Condition("invalid input".to_string()).into());
+        }
+    };
+    let out: Vec<i32> = vals
+        .iter()
+        .map(|id| {
+            let bytes = interner.string_bytes(*id);
+            if bytes == b"\0NA" {
+                return 0;
+            }
+            bytes.iter().any(|b| *b > 127) as i32
+        })
+        .collect();
+    Ok(heap.alloc(RObject::Logical(out)))
+}
+
 fn tools_hash_native_adapter(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
@@ -2835,6 +2865,9 @@ fn call_primitive_cold(
                     }
                     ("tools", "Rsha256") if values.len() == 1 => {
                         tools_hash_native_adapter(heap, interner, &values, true)
+                    }
+                    ("tools", "nonASCII") if values.len() == 1 => {
+                        tools_nonascii_native_adapter(heap, interner, &values)
                     }
                     _ if registration.package == "stats" => {
                         match dpq_entry_for(registration.symbol) {
