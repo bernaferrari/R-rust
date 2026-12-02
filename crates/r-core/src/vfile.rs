@@ -57,6 +57,64 @@ pub fn write_file(heap: &mut Heap, path: &str, bytes: &[u8]) -> io::Result<()> {
     }
 }
 
+/// Current length of the virtual or policy-resolved host file.
+pub fn file_len(heap: &Heap, path: &str) -> io::Result<usize> {
+    if let Some(bytes) = heap.io.browser_files.get(path) {
+        return Ok(bytes.len());
+    }
+    if heap.io.browser_files_enabled {
+        return Err(io::ErrorKind::NotFound.into());
+    }
+    let host = crate::path_policy::resolve_host_path(heap.io.path_policy.as_ref(), path)
+        .ok_or(io::ErrorKind::PermissionDenied)?;
+    usize::try_from(std::fs::metadata(host)?.len()).map_err(io::Error::other)
+}
+
+/// Overwrite at an offset, or append to the current end of the backing file.
+/// Return the position immediately after the write, including any zero-filled gap.
+pub fn write_file_at(
+    heap: &mut Heap,
+    path: &str,
+    offset: usize,
+    append: bool,
+    bytes: &[u8],
+) -> io::Result<usize> {
+    if heap.io.browser_files_enabled || heap.io.browser_files.contains_key(path) {
+        let length = file_len(heap, path)?;
+        let offset = if append { length } else { offset };
+        let end = offset
+            .checked_add(bytes.len())
+            .ok_or(io::ErrorKind::InvalidInput)?;
+        if end > length {
+            heap.check_allocation(end - length, 1)
+                .map_err(|_| io::Error::other("memory limit exceeded"))?;
+        }
+        let buffer = heap
+            .io
+            .browser_files
+            .get_mut(path)
+            .ok_or(io::ErrorKind::NotFound)?;
+        if end > length {
+            buffer.try_reserve(end - length).map_err(io::Error::other)?;
+            buffer.resize(end, 0);
+        }
+        buffer[offset..end].copy_from_slice(bytes);
+        return Ok(end);
+    }
+    use std::io::{Seek, SeekFrom, Write};
+    let host = crate::path_policy::resolve_host_path(heap.io.path_policy.as_ref(), path)
+        .ok_or(io::ErrorKind::PermissionDenied)?;
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .append(append)
+        .open(host)?;
+    if !append {
+        file.seek(SeekFrom::Start(offset as u64))?;
+    }
+    file.write_all(bytes)?;
+    usize::try_from(file.stream_position()?).map_err(io::Error::other)
+}
+
 /// Existence exactly as the read contract — virtual hits exist, and
 /// enabled-mode misses do not regardless of what the host holds.
 pub fn file_exists(heap: &Heap, path: &str) -> bool {

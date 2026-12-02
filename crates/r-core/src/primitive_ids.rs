@@ -817,6 +817,9 @@ pub enum PrimitiveId {
     RPORT_ATTACHNAMESPACE = 772,
     RPORT_LOADEDNAMESPACES = 773,
     RPORT_ISNAMESPACELOADED = 774,
+    SEEK_CONNECTION = 780,
+    IS_SEEKABLE = 781,
+    SUMMARY_CONNECTION = 782,
     ALIST = 695,
     /// GNU's internal-only islistfactor entry — reachable through .Internal's
     /// table exactly as apply.c arranges, never bound as a baseenv primitive.

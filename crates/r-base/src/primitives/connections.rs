@@ -132,9 +132,9 @@ pub fn cat_internal_primitive(
             return Err(EvalError::Condition("cannot write to this connection".to_string()).into());
         }
         if index >= 3 {
-            let state = with_conn(heap, file, |state| (state.open, state.readable));
+            let state = with_conn(heap, file, |state| (state.open, state.writable()));
             match state {
-                Some((true, true)) => {
+                Some((true, false)) => {
                     return Err(EvalError::Condition(
                         "cannot write to this connection".to_string(),
                     )
@@ -320,7 +320,7 @@ pub fn writelines_primitive(
     let lines = string_vec(heap, interner, text_arg);
     let mut content = String::new();
     for line in &lines {
-        content.push_str(line);
+        content.push_str(if line == "\0NA" { "NA" } else { line });
         content.push_str(&sep);
     }
     // Connection objects write through the shared state; path strings
@@ -445,9 +445,23 @@ pub fn readlines_primitive(
             if !state.open {
                 return None;
             }
+            if !state.readable {
+                return None;
+            }
+            state.begin_read();
             let rest = &state.read_buf[state.cursor.min(state.read_buf.len())..];
-            let text = String::from_utf8_lossy(rest).to_string();
-            state.cursor = state.read_buf.len();
+            let count = match n_limit {
+                Some(0) => 0,
+                Some(n) => rest
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, b)| **b == b'\n')
+                    .nth(n - 1)
+                    .map_or(rest.len(), |(i, _)| i + 1),
+                None => rest.len(),
+            };
+            let text = String::from_utf8_lossy(&rest[..count]).into_owned();
+            state.cursor += count;
             Some(text)
         });
         match taken {
@@ -1158,6 +1172,7 @@ pub fn scan_primitive(
 pub struct ConnCell(pub std::cell::RefCell<ConnState>);
 
 pub struct ConnState {
+    description: String,
     /// The backing path for file connections — raw connections carry no
     /// path at all, their bytes live in the in-memory buffer. Pipe
     /// connections carry the command text here.
@@ -1166,6 +1181,7 @@ pub struct ConnState {
     pub readable: bool,
     pub read_buf: Vec<u8>,
     pub cursor: usize,
+    positions: FilePositions,
     /// GNU's connection flavor — file/raw/pipe behavior differs even when
     /// the byte buffer shape is shared.
     pub kind: ConnKind,
@@ -1176,6 +1192,31 @@ pub struct ConnState {
     /// Buffered payload for write pipes. rport materializes the pipe at
     /// close rather than streaming bytes into the child incrementally.
     pub pipe_buf: Vec<u8>,
+}
+
+#[derive(Default)]
+struct FilePositions {
+    read: usize,
+    write: usize,
+    writing: bool,
+}
+
+impl ConnState {
+    pub(super) fn writable(&self) -> bool {
+        !self.readable || self.mode.contains('+')
+    }
+
+    pub(super) fn begin_read(&mut self) {
+        if self.kind == ConnKind::File && self.positions.writing {
+            self.positions.write = self.cursor;
+            self.cursor = self.positions.read;
+            self.positions.writing = false;
+        }
+    }
+
+    fn binary(&self) -> bool {
+        self.kind == ConnKind::Raw || self.mode.ends_with('b')
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1304,6 +1345,14 @@ pub fn file_primitive(
         .get(1)
         .and_then(|v| string_operand(heap, interner, *v))
         .unwrap_or_default();
+    if path.is_empty() && !matches!(mode.as_str(), "" | "w+" | "w+b") {
+        signal_warning(
+            heap,
+            interner,
+            r#"file("") only supports open = "w+" and open = "w+b": using the former"#,
+            caller_env,
+        )?;
+    }
     heap.eval.visible = true;
     open_file_connection(heap, interner, path, mode, "file")
 }
@@ -1315,63 +1364,47 @@ pub fn open_file_connection(
     mode: String,
     flavor: &str,
 ) -> EvalResult {
-    let readable = mode.starts_with('r');
-    // GNU file connections are lazy: construction registers the object
-    // without touching the backing file; first use materializes the mode.
-    // URL-like flavors retain eager content capture in this migration
-    // slice because their bytes cannot be re-fetched by path operations.
-    let lazy = flavor == "file" && mode.is_empty();
-    let mut open_now = !lazy;
-    let mut read_buf = Vec::new();
-    let path = if heap.io.browser_files_enabled {
-        if !lazy {
-            if readable {
-                match heap.io.browser_files.get(&path) {
-                    Some(bytes) => read_buf = bytes.clone(),
-                    None => {
-                        return Err(RSignal::from(EvalError::Condition(format!(
-                            "cannot open the connection to '{path}'"
-                        ))));
-                    }
-                }
-            } else if !mode.starts_with('a') {
-                heap.io.browser_files.insert(path.clone(), Vec::new());
-            }
-        }
-        path
+    let anonymous = flavor == "file" && path.is_empty();
+    let mode = if anonymous && mode != "w+b" {
+        "w+".to_owned()
     } else {
-        let resolved = r_core::path_policy::resolve_host_path(heap.io.path_policy.as_ref(), &path)
-            .ok_or_else(|| {
-                RSignal::from(EvalError::Condition(format!(
-                    "cannot open the connection to '{path}'"
-                )))
-            })?;
-        if !lazy {
-            if readable {
-                let bytes = r_core::vfile::read_file(heap, &resolved).map_err(|_| {
-                    RSignal::from(EvalError::Condition(
-                        "cannot open the connection".to_string(),
-                    ))
-                })?;
-                read_buf = decompress_transparent(bytes);
-            } else if !mode.starts_with('a') {
-                let _ = r_core::vfile::write_file(heap, &resolved, b"");
-            }
-        }
-        resolved
+        mode
     };
-    // GNU file("", ...) refers to stdin rather than a filesystem path;
-    // keep ordinary empty-open modes closed while treating the special
-    // input path as open exactly as the terminal-like contract expects.
-    if lazy && path.is_empty() && readable {
-        open_now = true;
+    let lazy = flavor == "file" && mode.is_empty();
+    let readable = mode.starts_with('r') || mode.contains('+');
+    let mut read_buf = Vec::new();
+    if !anonymous && !lazy {
+        let existing_append = mode.starts_with('a') && r_core::vfile::file_exists(heap, &path);
+        if mode.starts_with('r') || existing_append && readable {
+            let bytes = r_core::vfile::read_file(heap, &path)
+                .map_err(|_| EvalError::Condition("cannot open the connection".into()))?;
+            read_buf = if mode.starts_with('r') && !mode.contains('+') {
+                decompress_transparent(bytes)
+            } else {
+                bytes
+            };
+        } else if !existing_append {
+            r_core::vfile::write_file(heap, &path, &[])
+                .map_err(|_| EvalError::Condition("cannot open the connection".into()))?;
+        }
     }
+    let write = if mode.starts_with('a') {
+        r_core::vfile::file_len(heap, &path)
+            .map_err(|_| EvalError::Condition("cannot open the connection".into()))?
+    } else {
+        0
+    };
     let state = ConnState {
-        path: Some(path),
-        open: open_now,
+        description: path.clone(),
+        path: (!anonymous).then_some(path),
+        open: !lazy,
         readable,
         read_buf,
         cursor: 0,
+        positions: FilePositions {
+            write,
+            ..Default::default()
+        },
         kind: ConnKind::File,
         mode,
         pipe_buf: Vec::new(),
@@ -1435,11 +1468,13 @@ pub fn pipe_primitive(
         Vec::new()
     };
     let state = ConnState {
+        description: command.clone(),
         path: Some(command),
         open: true,
         readable,
         read_buf,
         cursor: 0,
+        positions: FilePositions::default(),
         kind: ConnKind::Pipe,
         mode,
         pipe_buf: Vec::new(),
@@ -1480,29 +1515,31 @@ pub fn isopen_primitive(
     let mode_query = positional
         .get(1)
         .and_then(|v| string_operand(heap, interner, *v));
-    let direction = |readable: bool| -> bool {
+    let direction = |readable: bool, writable: bool| -> bool {
         if let Some(code) = rw_code {
             return match code {
                 1 => readable,
-                2 => !readable,
+                2 => writable,
                 _ => true,
             };
         }
         match mode_query.as_deref() {
             Some("r") | Some("read") => readable,
-            Some("w") | Some("write") | Some("a") | Some("append") => !readable,
+            Some("w") | Some("write") | Some("a") | Some("append") => writable,
             _ => true,
         }
     };
     if let Some(index) = connection_index(heap, positional[0])
         && index < 3
     {
-        let answer = direction(index == 0);
+        let answer = direction(index == 0, index != 0);
         return Ok(heap.alloc(RObject::Logical(vec![answer as i32])));
     }
-    match with_conn(heap, positional[0], |state| (state.open, state.readable)) {
-        Some((open, readable)) => {
-            let answer = open && direction(readable);
+    match with_conn(heap, positional[0], |state| {
+        (state.open, state.readable, state.writable())
+    }) {
+        Some((open, readable, writable)) => {
+            let answer = open && direction(readable, writable);
             Ok(heap.alloc(RObject::Logical(vec![answer as i32])))
         }
         _ => Err(EvalError::TypeError("invalid connection").into()),
@@ -1692,77 +1729,77 @@ pub fn connection_write(
         return r_core::vfile::write_file(heap, &path, bytes)
             .map_err(|_| EvalError::TypeError("invalid connection"));
     }
-    // The cell borrow stays narrow: raw writes complete inside it, file
-    // writes extract the target path and mutate outside the borrow exactly
-    // as the ownership discipline requires.
-    enum Target {
-        Done,
-        File(String),
-    }
-    let outcome = with_conn(heap, con, |state| {
-        if !state.open {
-            return Err(EvalError::TypeError("invalid connection"));
-        }
-        if state.readable {
+    let virtual_fs = heap.io.browser_files_enabled;
+    let target = with_conn(heap, con, |state| -> Result<_, EvalError> {
+        if !state.open || !state.writable() {
             return Err(EvalError::TypeError("cannot write to this connection"));
         }
-        match state.kind {
-            ConnKind::Raw => {
-                // Raw connections write at the cursor exactly as GNU —
-                // overwriting buffered bytes up to its length, extending
-                // only when the write runs past the end.
-                let end = match state.cursor.checked_add(bytes.len()) {
-                    Some(e) => e,
-                    None => {
-                        return Err(EvalError::Condition("write position overflow".to_string()));
-                    }
-                };
-                if end > state.read_buf.len() {
-                    state.read_buf.resize(end, 0);
-                }
-                state.read_buf[state.cursor..end].copy_from_slice(bytes);
-                state.cursor = end;
-                Ok(Target::Done)
-            }
-            ConnKind::Pipe => {
-                state.pipe_buf.extend_from_slice(bytes);
-                Ok(Target::Done)
-            }
-            ConnKind::File => match &state.path {
-                Some(path) => Ok(Target::File(path.clone())),
-                None => Err(EvalError::TypeError("invalid connection")),
-            },
+        if state.kind == ConnKind::Pipe {
+            state.pipe_buf.extend_from_slice(bytes);
+            return Ok(None);
         }
-    });
-    let target = match outcome {
-        Some(Ok(t)) => t,
-        Some(Err(e)) => return Err(e),
-        None => return Err(EvalError::TypeError("invalid connection")),
+        let file = state.kind == ConnKind::File;
+        let append = file && state.mode.starts_with('a');
+        let pos = if file && !state.positions.writing {
+            state.positions.write
+        } else {
+            state.cursor
+        };
+        let buffered = state.path.is_none() || state.readable;
+        let start = if append && buffered {
+            r_core::vfile::file_len(heap, &state.description)
+                .map_err(|e| EvalError::Condition(e.to_string()))?
+        } else {
+            pos
+        };
+        let end = start
+            .checked_add(bytes.len())
+            .ok_or(EvalError::TypeError("write position overflow"))?;
+        if buffered && end > state.read_buf.len() && !bytes.is_empty() {
+            if file
+                && state.path.is_none()
+                && virtual_fs
+                && end > r_core::support::MAX_BROWSER_FILE_BYTES
+            {
+                return Err(EvalError::TypeError("file exceeds browser file size limit"));
+            }
+            let extra = end - state.read_buf.len();
+            heap.check_allocation(extra, 1)?;
+            state
+                .read_buf
+                .try_reserve(extra)
+                .map_err(|_| EvalError::TypeError("file is too large"))?;
+        }
+        Ok(Some((state.path.clone(), pos, append, buffered)))
+    })
+    .ok_or(EvalError::TypeError("invalid connection"))??;
+    let Some((path, pos, append, buffered)) = target else {
+        return Ok(());
     };
-    match target {
-        Target::Done => Ok(()),
-        Target::File(path) => {
-            if heap.io.browser_files_enabled || heap.io.browser_files.contains_key(&path) {
-                heap.io
-                    .browser_files
-                    .entry(path)
-                    .or_default()
-                    .extend_from_slice(bytes);
-                Ok(())
-            } else {
-                // state.path was resolved through the policy gate at open —
-                // appends inherit the enforcement exactly as documented.
-                use std::io::Write;
-                std::fs::OpenOptions::new()
-                    .append(true)
-                    .open(&path)
-                    .and_then(|mut f| f.write_all(bytes))
-                    .map_err(|e| {
-                        EvalError::Condition(format!("cannot write to the connection: {e}"))
-                    })
-            }
-        }
+    if bytes.is_empty() {
+        return Ok(());
     }
+    let end = if let Some(path) = path {
+        r_core::vfile::write_file_at(heap, &path, pos, append, bytes)
+            .map_err(|e| EvalError::Condition(e.to_string()))?
+    } else {
+        pos + bytes.len()
+    };
+    with_conn(heap, con, |state| {
+        if state.kind == ConnKind::File && !state.positions.writing {
+            state.positions.read = state.cursor;
+            state.positions.writing = true;
+        }
+        state.cursor = end;
+        if !buffered {
+            return;
+        }
+        if end > state.read_buf.len() {
+            state.read_buf.resize(end, 0);
+        }
+        state.read_buf[end - bytes.len()..end].copy_from_slice(bytes);
+    });
+    Ok(())
 }
 
 /// writeChar(object, con, nchars, eos) — raw bytes through the connection
@@ -1835,8 +1872,9 @@ pub fn readchar_primitive(
             if !state.open {
                 return None;
             }
-            let start = state.cursor;
-            let end = (start + n).min(state.read_buf.len());
+            state.begin_read();
+            let start = state.cursor.min(state.read_buf.len());
+            let end = start.saturating_add(n).min(state.read_buf.len());
             let slice = state.read_buf[start..end].to_vec();
             state.cursor = end;
             Some(slice)
@@ -1920,7 +1958,7 @@ pub fn rawconnectionvalue_primitive(
         if !state.open {
             return Outcome::Closed;
         }
-        if state.path.is_some() {
+        if state.kind != ConnKind::Raw {
             return Outcome::NotRaw;
         }
         if state.readable {
@@ -1953,7 +1991,14 @@ pub fn rawconnection_primitive(
     let operands = eval_args_up_to(heap, interner, args, caller_env, 2)?;
     // The object must be a raw vector exactly as GNU requires — anything
     // else is the invalid-raw error rather than a quietly empty buffer.
-    let bytes = match heap.object(operands[0]) {
+    let object = *operands
+        .first()
+        .ok_or(EvalError::TypeError("invalid 'raw' argument"))?;
+    let description = raw_args(heap, args)
+        .first()
+        .map(|expr| r_core::print::deparse(heap, interner, *expr))
+        .unwrap_or_default();
+    let bytes = match heap.object(object) {
         Some(RObject::Raw(vals)) => vals.clone(),
         _ => return Err(EvalError::TypeError("invalid 'raw' argument").into()),
     };
@@ -1982,11 +2027,13 @@ pub fn rawconnection_primitive(
     let readable = direction == 'r';
     let cursor = if direction == 'a' { bytes.len() } else { 0 };
     let state = ConnState {
+        description,
         path: None,
         open: true,
         readable,
         read_buf: bytes,
         cursor,
+        positions: FilePositions::default(),
         kind: ConnKind::Raw,
         mode,
         pipe_buf: Vec::new(),
@@ -1996,153 +2043,10 @@ pub fn rawconnection_primitive(
     make_connection_object(heap, interner, cell, "rawConnection").map_err(RSignal::from)
 }
 
-/// writeBin(object, con, size, endian) — typed binary serialization
-/// exactly as GNU: integers little/big-endian at size, doubles IEEE, raw
-/// verbatim. The raw-vector form returns the bytes instead of writing.
-pub fn writebin_primitive(
-    heap: &mut Heap,
-    interner: &mut SymbolInterner,
-    args: ValueId,
-    caller_env: ValueId,
-) -> EvalResult {
-    let (positional, named) = collect_bin_args(heap, interner, args, caller_env)?;
-    if positional.len() < 2 {
-        heap.eval.visible = false;
-        return Ok(ValueId::NIL);
-    }
-    let size = scalar_usize(heap, named.get("size").or_else(|| positional.get(2)), 4);
-    let little = named
-        .get("endian")
-        .and_then(|v| string_operand(heap, interner, *v))
-        .map(|e| e != "big")
-        .unwrap_or(true);
-    let mut bytes: Vec<u8> = Vec::new();
-    match heap.object(positional[0]) {
-        Some(RObject::Integer(vals)) => {
-            for v in vals {
-                let raw = v.to_le_bytes();
-                let ordered: Vec<u8> = if little {
-                    raw.to_vec()
-                } else {
-                    raw.iter().rev().copied().collect()
-                };
-                bytes.extend_from_slice(&ordered[..size.min(4)]);
-            }
-        }
-        Some(RObject::Real(vals)) => {
-            for v in vals {
-                let raw = v.to_le_bytes();
-                let ordered: Vec<u8> = if little {
-                    raw.to_vec()
-                } else {
-                    raw.iter().rev().copied().collect()
-                };
-                bytes.extend_from_slice(&ordered[..size.min(8)]);
-            }
-        }
-        Some(RObject::Raw(vals)) => bytes.extend_from_slice(vals),
-        _ => {}
-    }
-    // The raw-vector connection form returns bytes exactly as GNU.
-    if matches!(heap.object(positional[1]), Some(RObject::Raw(_))) {
-        heap.eval.visible = true;
-        return Ok(heap.alloc(RObject::Raw(bytes)));
-    }
-    connection_write(heap, interner, positional[1], &bytes).map_err(RSignal::from)?;
-    heap.eval.visible = false;
-    Ok(ValueId::NIL)
-}
-
-/// readBin(con, what, n, size, endian, signed) — typed binary reads
-/// exactly as GNU: the connection cursor advances per element, the
-/// raw-vector form reads from offset zero.
-pub fn readbin_primitive(
-    heap: &mut Heap,
-    interner: &mut SymbolInterner,
-    args: ValueId,
-    caller_env: ValueId,
-) -> EvalResult {
-    let (positional, named) = collect_bin_args(heap, interner, args, caller_env)?;
-    if positional.len() < 3 {
-        return Err(EvalError::TypeError("readBin requires con, what, n").into());
-    }
-    let n = scalar_usize(heap, positional.get(2), 1);
-    let size = scalar_usize(heap, named.get("size").or_else(|| positional.get(3)), 4);
-    let little = named
-        .get("endian")
-        .and_then(|v| string_operand(heap, interner, *v))
-        .map(|e| e != "big")
-        .unwrap_or(true);
-    // Source bytes: the connection cursor or the raw vector verbatim.
-    let (bytes, is_conn) = if is_connection(heap, positional[0]) {
-        let taken = with_conn(heap, positional[0], |state| {
-            if !state.open {
-                return Vec::new();
-            }
-            let start = state.cursor;
-            let end = (start + n * size).min(state.read_buf.len());
-            let slice = state.read_buf[start..end].to_vec();
-            state.cursor = end;
-            slice
-        });
-        (taken.unwrap_or_default(), true)
-    } else if let Some(RObject::Raw(vals)) = heap.object(positional[0]) {
-        (vals.clone(), false)
-    } else {
-        (Vec::new(), false)
-    };
-    let _ = is_conn;
-    // The what argument is a prototype — its type decides decoding.
-    let kind_integer = matches!(
-        heap.object(positional[1]),
-        Some(RObject::Integer(_)) | Some(RObject::Logical(_))
-    );
-    let kind_raw = matches!(heap.object(positional[1]), Some(RObject::Raw(_)));
-    let kind_real = matches!(heap.object(positional[1]), Some(RObject::Real(_)));
-    if kind_raw {
-        let out: Vec<u8> = bytes.iter().take(n).copied().collect();
-        return Ok(heap.alloc(RObject::Raw(out)));
-    }
-    if kind_integer {
-        let mut out: Vec<i32> = Vec::new();
-        for chunk in bytes.chunks(size).take(n) {
-            if chunk.len() < size {
-                break;
-            }
-            let mut buf = [0u8; 4];
-            let fill = chunk.len().min(4);
-            if little {
-                buf[..fill].copy_from_slice(&chunk[..fill]);
-            } else {
-                for (i, b) in chunk[..fill].iter().enumerate() {
-                    buf[3 - i] = *b;
-                }
-            }
-            out.push(i32::from_le_bytes(buf));
-        }
-        return Ok(heap.alloc(RObject::Integer(out)));
-    }
-    if kind_real {
-        let mut out: Vec<f64> = Vec::new();
-        for chunk in bytes.chunks(size).take(n) {
-            if chunk.len() < size {
-                break;
-            }
-            let mut buf = [0u8; 8];
-            let fill = chunk.len().min(8);
-            if little {
-                buf[..fill].copy_from_slice(&chunk[..fill]);
-            } else {
-                for (i, b) in chunk[..fill].iter().enumerate() {
-                    buf[7 - i] = *b;
-                }
-            }
-            out.push(f64::from_le_bytes(buf));
-        }
-        return Ok(heap.alloc(RObject::Real(out)));
-    }
-    Ok(heap.alloc(RObject::Raw(bytes)))
-}
+mod binary;
+pub use binary::{readbin_primitive, writebin_primitive};
+mod position;
+pub(super) use position::{connection_summary, is_seekable, seek};
 
 pub(super) fn capture_output_builtin(
     heap: &mut Heap,

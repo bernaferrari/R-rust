@@ -205,3 +205,56 @@ cat <- function(..., file = "", sep = " ", fill = FALSE,
         }
     .Internal(cat(list(...), file, sep, fill, labels, append))
 }
+
+## GNU base/R/connections.R
+isSeekable <- function(con)
+    .Internal(isSeekable(con))
+
+seek <- function(con, ...)
+    UseMethod("seek")
+
+seek.connection <- function(con, where = NA, origin = "start", rw = "", ...)
+{
+    origin <- pmatch(origin, c("start", "current", "end"))
+    rw <- pmatch(rw, c("read", "write"), 0L)
+    if(is.na(origin))
+        stop("'origin' must be one of 'start', 'current' or 'end'")
+    .Internal(seek(con, as.double(where), origin, rw))
+}
+
+summary.connection <- function(object, ...)
+    .Internal(summary.connection(object))
+
+readBin <- function(con, what, n = 1L, size = NA_integer_, signed = TRUE,
+                    endian = .Platform$endian)
+{
+    if (!endian %in% c("big", "little", "swap"))
+        stop("invalid 'endian' argument")
+    if(is.character(con)) {
+        con <- file(con, "rb")
+        on.exit(close(con))
+    }
+    swap <- endian != .Platform$endian
+    if(!is.character(what) || is.na(what) ||
+       length(what) != 1L || ## hence length(what) == 1:
+       !any(what == c("numeric", "double", "integer", "int", "logical",
+	    "complex", "character", "raw")))
+	what <- typeof(what)
+    .Internal(readBin(con, what, n, size, signed, swap))
+}
+
+writeBin <-
+    function(object, con, size = NA_integer_, endian = .Platform$endian,
+             useBytes = FALSE)
+{
+    if (!endian %in% c("big", "little", "swap"))
+        stop("invalid 'endian' argument")
+    swap <- endian != .Platform$endian
+    if(!is.vector(object) || mode(object) == "list")
+        stop("can only write vector objects")
+    if(is.character(con)) {
+        con <- file(con, "wb")
+        on.exit(close(con))
+    }
+    .Internal(writeBin(object, con, size, swap, useBytes))
+}

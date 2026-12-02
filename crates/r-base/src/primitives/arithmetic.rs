@@ -3337,16 +3337,8 @@ pub fn summary_primitive(
         let method_sym = interner.intern_symbol(&format!("summary.{class}"));
         let mut scope = caller_env;
         loop {
-            let found = match heap.object(scope) {
-                Some(RObject::Environment {
-                    frame: r_core::object::EnvFrame::List(entries),
-                    ..
-                }) => entries
-                    .iter()
-                    .find(|(sym, _)| *sym == method_sym)
-                    .map(|(_, b)| b.value),
-                _ => None,
-            };
+            let found =
+                r_core::env::lookup_in_frame(heap, scope, method_sym).map(|binding| binding.value);
             if let Some(method_value) = found {
                 let forced = force_if_promise(heap, interner, method_value)?;
                 if matches!(heap.object(forced), Some(RObject::Closure { .. })) {

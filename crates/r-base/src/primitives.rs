@@ -541,6 +541,7 @@ pub fn call_primitive(
     // and eval in the propagation exceptions.
     if result.is_ok()
         && id != INTERNAL
+        && id != WRITEBIN
         && id != RNGKIND
         && id != EVAL_FN
         && id != LOCAL_FN
@@ -605,7 +606,6 @@ pub fn call_primitive(
                 | WRITECHAR
                 | SETCLASS
                 | STOPIFNOT
-                | WRITEBIN
                 | ATTACH
                 | DETACH
                 | LOCK_BINDING
@@ -1593,6 +1593,11 @@ fn call_primitive_cold(
         }
         SUBSTR => strings::substr_builtin(heap, interner, args, caller_env),
         FILE_FN => file_primitive(heap, interner, args, caller_env),
+        PrimitiveId::SEEK_CONNECTION => connections::seek(heap, interner, args, caller_env),
+        PrimitiveId::IS_SEEKABLE => connections::is_seekable(heap, interner, args, caller_env),
+        PrimitiveId::SUMMARY_CONNECTION => {
+            connections::connection_summary(heap, interner, args, caller_env)
+        }
         ISOPEN => isopen_primitive(heap, interner, args, caller_env),
         CLOSE_FN => close_primitive(heap, interner, args, caller_env),
         FLUSH_FN => {

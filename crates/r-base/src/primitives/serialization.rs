@@ -722,6 +722,7 @@ fn read_frame_from_connection(
         if !state.readable {
             return Read::WriteOnly;
         }
+        state.begin_read();
         let start = state.cursor.min(state.read_buf.len());
         let rest = &state.read_buf[start..];
         if rest.is_empty() {
@@ -866,7 +867,7 @@ pub fn serialize_primitive(
             if !state.open {
                 return Err(EvalError::TypeError("invalid connection"));
             }
-            if state.readable {
+            if !state.writable() {
                 return Err(EvalError::TypeError(
                     "cannot write to a read-mode connection",
                 ));
