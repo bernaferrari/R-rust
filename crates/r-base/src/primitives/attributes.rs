@@ -285,6 +285,47 @@ pub fn attrib_replacement(
     attr: &str,
 ) -> EvalResult {
     let operands = eval_args(heap, interner, args, caller_env, 2)?;
+    // GNU's dimnames<-.data.frame discipline exactly — the frame never
+    // carries the dimnames attribute; the assignment decomposes into
+    // row.names and names, each element coerced as.character first.
+    if attr == "dimnames" && data_frame_shape(heap, interner, operands[0]).is_some() {
+        let Some((nrow, ncol)) = data_frame_shape(heap, interner, operands[0]) else {
+            unreachable!()
+        };
+        let elements = match heap.object(operands[1]) {
+            Some(RObject::List(items)) if items.len() == 2 => items.clone(),
+            _ => {
+                return Err(EvalError::Condition(
+                    "invalid 'dimnames' given for data frame".to_string(),
+                )
+                .into())
+            }
+        };
+        let coerce = |heap: &mut Heap, interner: &mut SymbolInterner, value: ValueId| -> Result<ValueId, RSignal> {
+            if matches!(heap.object(value), Some(RObject::String(_))) {
+                Ok(value)
+            } else {
+                let texts = strings_of_value(heap, interner, value).map_err(RSignal::from)?;
+                Ok(heap.alloc(RObject::String(texts)))
+            }
+        };
+        let rows_value = coerce(heap, interner, elements[0])?;
+        let cols_value = coerce(heap, interner, elements[1])?;
+        let rows_len = vector_length(heap, rows_value).unwrap_or(0);
+        let cols_len = vector_length(heap, cols_value).unwrap_or(0);
+        if rows_len != nrow || cols_len != ncol {
+            return Err(EvalError::Condition(
+                "invalid 'dimnames' given for data frame".to_string(),
+            )
+            .into());
+        }
+        let cleared =
+            copy_with_attrib(heap, interner, operands[0], "dimnames", ValueId::NIL).map_err(RSignal::from)?;
+        let with_rows =
+            copy_with_attrib(heap, interner, cleared, "row.names", rows_value).map_err(RSignal::from)?;
+        return copy_with_attrib(heap, interner, with_rows, "names", cols_value)
+            .map_err(RSignal::from);
+    }
     copy_with_attrib(heap, interner, operands[0], attr, operands[1]).map_err(RSignal::from)
 }
 
@@ -436,6 +477,26 @@ pub fn rowcolnames_assign(
             heap.alloc(RObject::String(texts))
         };
         return copy_with_attrib(heap, interner, operands[0], "row.names", value)
+            .map_err(RSignal::from);
+    }
+    // colnames<- on a data.frame writes the names attribute exactly as
+    // GNU's synchronization discipline arranges — the frame's column
+    // labels live in names alone, dimnames never materializing.
+    if !rows && data_frame_shape(heap, interner, operands[0]).is_some() {
+        if matches!(heap.object(operands[1]), Some(RObject::Nil)) {
+            return copy_with_attrib(heap, interner, operands[0], "names", ValueId::NIL)
+                .map_err(RSignal::from);
+        }
+        let texts = if matches!(heap.object(operands[1]), Some(RObject::String(_))) {
+            None
+        } else {
+            Some(strings_of_value(heap, interner, operands[1]).map_err(RSignal::from)?)
+        };
+        let value = match texts {
+            Some(texts) => heap.alloc(RObject::String(texts)),
+            None => operands[1],
+        };
+        return copy_with_attrib(heap, interner, operands[0], "names", value)
             .map_err(RSignal::from);
     }
     let index = if rows { 0 } else { 1 };
