@@ -553,8 +553,13 @@ pub fn replace_s3_dispatch(
                         tag,
                     });
                 }
+                let head = heap.alloc(RObject::Symbol {
+                    name: sym,
+                    value: ValueId::NIL,
+                    internal: ValueId::NIL,
+                });
                 let call = heap.alloc(RObject::Language {
-                    car: method,
+                    car: head,
                     cdr: node,
                     tag: ValueId::NIL,
                 });

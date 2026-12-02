@@ -57,8 +57,18 @@ pub fn try_method_dispatch(
                             tag: *tag,
                         });
                     }
+                    // GNU's applyMethod arrangement exactly: the visible
+                    // call head stays the method-name symbol — error
+                    // attribution and match.call reading `print.zz(x)`
+                    // exactly as the oracle deparses — while the closure
+                    // itself answers the application.
+                    let head = heap.alloc(RObject::Symbol {
+                        name: sym,
+                        value: ValueId::NIL,
+                        internal: ValueId::NIL,
+                    });
                     let call = heap.alloc(RObject::Language {
-                        car: method,
+                        car: head,
                         cdr: node,
                         tag: ValueId::NIL,
                     });
@@ -100,8 +110,13 @@ pub fn try_method_dispatch(
                         tag: *tag,
                     });
                 }
+                let head = heap.alloc(RObject::Symbol {
+                    name: default_sym,
+                    value: ValueId::NIL,
+                    internal: ValueId::NIL,
+                });
                 let call = heap.alloc(RObject::Language {
-                    car: method,
+                    car: head,
                     cdr: node,
                     tag: ValueId::NIL,
                 });
@@ -745,6 +760,7 @@ pub(super) fn group_method(
             tag,
         });
     }
+    let winning_name = method_names.iter().find(|n| !n.is_empty()).cloned();
     let mut bindings = Vec::new();
     for (name, values) in [
         (".Generic", vec![generic.to_string()]),
@@ -758,6 +774,25 @@ pub(super) fn group_method(
             heap.alloc(RObject::String(strings)),
         ));
     }
+    // GNU's applyMethod arrangement exactly: the visible call carries the
+    // dispatched method's own name over the original argument expressions —
+    // error attribution deparssing `Math.factor(factor("a"))` exactly as
+    // the oracle arranges — while the closure answers the application.
+    let visible = if let Some(winning) = winning_name {
+        let winning_sym = interner.intern_symbol(&winning);
+        let head = heap.alloc(RObject::Symbol {
+            name: winning_sym,
+            value: ValueId::NIL,
+            internal: ValueId::NIL,
+        });
+        heap.alloc(RObject::Language {
+            car: head,
+            cdr: args,
+            tag: ValueId::NIL,
+        })
+    } else {
+        heap.eval.primitive_call
+    };
     r_core::eval::apply_closure_with_bindings(
         heap,
         interner,
@@ -766,7 +801,7 @@ pub(super) fn group_method(
         env,
         tail,
         caller,
-        heap.eval.primitive_call,
+        visible,
         method,
         Some(caller),
         &bindings,

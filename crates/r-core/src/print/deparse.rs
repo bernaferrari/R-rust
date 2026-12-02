@@ -499,6 +499,15 @@ fn deparse_elements(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> V
 }
 
 fn deparse_base(heap: &Heap, interner: &SymbolInterner, value: ValueId, depth: u32) -> String {
+    // Promises deparse as their source expression exactly as GNU's call
+    // lattice arranges — method dispatch forwarding carries the forced
+    // promise in the visible call, and the original symbol answers the
+    // attribution rendering `print.zz(x)` exactly as the oracle deparses.
+    if let Some(RObject::Promise { expr, .. }) = heap.object(value) {
+        let expr = *expr;
+        return deparse_at_depth(heap, interner, expr, depth + 1);
+    }
+
     // S4 objects deparse as their constructing new() call exactly as GNU —
     // class name first, slots in definition order with deparsed values.
     if let Some(class_text) = s4_class_of(heap, interner, value)

@@ -141,8 +141,13 @@ pub fn extract_s3_dispatch(
                 // The original argument chain rides the method call
                 // exactly as GNU arranges — the object pre-forced, the
                 // subscripts lazy with their tags untouched.
+                let head = heap.alloc(RObject::Symbol {
+                    name: sym,
+                    value: ValueId::NIL,
+                    internal: ValueId::NIL,
+                });
                 let call = heap.alloc(RObject::Language {
-                    car: method,
+                    car: head,
                     cdr: args,
                     tag: ValueId::NIL,
                 });

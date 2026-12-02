@@ -513,13 +513,22 @@ pub fn coerce_s3_method(
             }
         }
         if let Some(method) = found {
+            let _ = method;
             let arg_node = heap.alloc(RObject::Pairlist {
                 car: x,
                 cdr: ValueId::NIL,
                 tag: ValueId::NIL,
             });
+            // GNU's applyMethod arrangement exactly: the visible call
+            // head stays the method-name symbol — error attribution
+            // deparssing `print.zz(x)` exactly as the oracle arranges.
+            let head = heap.alloc(RObject::Symbol {
+                name: sym,
+                value: ValueId::NIL,
+                internal: ValueId::NIL,
+            });
             let call = heap.alloc(RObject::Language {
-                car: method,
+                car: head,
                 cdr: arg_node,
                 tag: ValueId::NIL,
             });
@@ -2949,8 +2958,17 @@ pub(crate) fn print_builtin(
                             tag,
                         });
                     }
+                    // GNU's applyMethod arrangement exactly: the visible
+                    // call head stays the method-name symbol, error
+                    // attribution deparssing `print.zz(x)` exactly as the
+                    // oracle arranges.
+                    let head = heap.alloc(RObject::Symbol {
+                        name: sym,
+                        value: ValueId::NIL,
+                        internal: ValueId::NIL,
+                    });
                     let call = heap.alloc(RObject::Language {
-                        car: method,
+                        car: head,
                         cdr: node,
                         tag: ValueId::NIL,
                     });

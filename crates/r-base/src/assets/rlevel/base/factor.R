@@ -1,3 +1,10 @@
+# GNU's Math/Summary factor methods exactly — the group generic's own
+# name completing the error exactly as the stop lattice arranges.
+Math.factor <- function(x, ...)
+    stop(sprintf("%s not meaningful for factors", sQuote(.Generic)))
+Summary.factor <- function(..., na.rm)
+    stop(sprintf("%s not meaningful for factors", sQuote(.Generic)))
+
 # GNU's Ops.factor exactly — arithmetic warns and yields NA exactly as
 # the not-meaningful lattice arranges, equality compares the labels
 # exactly as the character arrangement arranges.
