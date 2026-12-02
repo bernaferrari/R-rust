@@ -223,3 +223,31 @@ file_path_sans_ext <- function(x, compression = FALSE) {
     ifelse(grepl("^(.*[^.]+.*)[.]([[:alnum:]]+)$", basename(x)),
         sub("[.]([[:alnum:]]+)$", "", x), x)
 }
+
+## GNU's md5sum verbatim exactly as tools/R/md5.R arranges — the files
+## and bytes arguments mutually exclusive, the raw-buffer branch hashing
+## in memory exactly as the registered routine arranges.
+md5sum <- function(files, bytes) {
+    if (!missing(files) && !missing(bytes))
+        stop("'files' and 'bytes' are mutually exclusive")
+    if (!missing(bytes)) {
+        if (!is.raw(bytes)) stop("'bytes' must be a raw vector")
+        .Call(C_Rmd5, bytes)
+    } else {
+        files <- path.expand(files)
+        structure(.Call(C_Rmd5, files), names=files)
+    }
+}
+
+## GNU's sha256sum verbatim exactly as tools/R/sha256.R arranges.
+sha256sum <- function(files, bytes) {
+    if (!missing(files) && !missing(bytes))
+        stop("'files' and 'bytes' are mutually exclusive")
+    if (!missing(bytes)) {
+        if (!is.raw(bytes)) stop("'bytes' must be a raw vector")
+        .Call(C_Rsha256, bytes)
+    } else {
+        files <- path.expand(files)
+        structure(.Call(C_Rsha256, files), names=files)
+    }
+}

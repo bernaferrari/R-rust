@@ -1052,6 +1052,83 @@ pub fn call_primitive_inner(
     call_primitive_cold(heap, interner, id, args, caller_env)
 }
 
+/// Lowercase hex digest helpers for tools' registered hash routines —
+/// the pure-Rust md5/sha256 arrangements exactly as GNU's C streams
+/// compute them.
+fn md5_hex(bytes: &[u8]) -> String {
+    use md5::Digest;
+    let mut hasher = md5::Md5::new();
+    hasher.update(bytes);
+    hasher
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    use sha2::Digest;
+    let mut hasher = sha2::Sha256::new();
+    hasher.update(bytes);
+    hasher
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+/// Typed adapter for tools' registered Rmd5/Rsha256 .Call symbols exactly
+/// as GNU's arrangement: a raw argument hashes the buffer itself into a
+/// single hex string; a character argument hashes each file's bytes,
+/// unreadable or missing paths answering NA exactly as the fopen failure
+/// lattice arranges.
+fn tools_hash_native_adapter(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    values: &[ValueId],
+    sha256: bool,
+) -> EvalResult {
+    if values.len() != 1 {
+        return Err(EvalError::TypeError("hash routines expect 1 argument").into());
+    }
+    let hash: fn(&[u8]) -> String = if sha256 { sha256_hex } else { md5_hex };
+    enum HashInput {
+        Buffer(Vec<u8>),
+        Files(Vec<r_core::intern::InternedStr>),
+        Bad,
+    }
+    let input = match heap.object(values[0]) {
+        Some(RObject::Raw(bytes)) => HashInput::Buffer(bytes.clone()),
+        Some(RObject::String(vals)) => HashInput::Files(vals.clone()),
+        _ => HashInput::Bad,
+    };
+    match input {
+        HashInput::Buffer(bytes) => {
+            let text = interner.intern_string(&hash(&bytes));
+            Ok(heap.alloc(RObject::String(vec![text])))
+        }
+        HashInput::Files(vals) => {
+            let na = interner_na_string(heap, interner);
+            let mut out = Vec::with_capacity(vals.len());
+            for v in vals {
+                let path = interner.string_text(v).to_string();
+                if path == "\0NA" {
+                    out.push(na);
+                    continue;
+                }
+                match r_core::vfile::read_file(heap, &path) {
+                    Ok(bytes) => out.push(interner.intern_string(&hash(&bytes))),
+                    Err(_) => out.push(na),
+                }
+            }
+            Ok(heap.alloc(RObject::String(out)))
+        }
+        HashInput::Bad => {
+            Err(EvalError::TypeError("argument 'files' must be character").into())
+        }
+    }
+}
+
 #[inline(never)]
 fn package_dependencies_scan_result(
     heap: &mut Heap,
@@ -2719,6 +2796,12 @@ fn call_primitive_cold(
                     ("stats", "TSconv") => tsconv_native_adapter(heap, interner, &values),
                     ("tools", "package_dependencies_scan") if values.len() == 1 => {
                         package_dependencies_scan_result(heap, interner, values[0])
+                    }
+                    ("tools", "Rmd5") if values.len() == 1 => {
+                        tools_hash_native_adapter(heap, interner, &values, false)
+                    }
+                    ("tools", "Rsha256") if values.len() == 1 => {
+                        tools_hash_native_adapter(heap, interner, &values, true)
                     }
                     _ => Err(EvalError::Condition(format!(
                         "registered native routine {}::{} is not wired",
