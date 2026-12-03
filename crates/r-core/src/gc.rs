@@ -233,7 +233,6 @@ pub fn collect(heap: &mut Heap, roots: &RootSet<'_>) -> GcOutcome {
     // ---------- sweep ----------
     heap.retain_sequence_sums(|id| is_marked(&marks, id));
     let mut collected = 0usize;
-    let mut surviving = 0usize;
     // Freed payload accumulates outside the loop — the slot borrow and the
     // heap-wide accounting can't overlap, and one subtraction after the
     // walk is the same measure either way.
@@ -241,7 +240,6 @@ pub fn collect(heap: &mut Heap, roots: &RootSet<'_>) -> GcOutcome {
     let mut swept_weakrefs = Vec::new();
     for (index, generation) in marks.into_iter().enumerate() {
         if generation != 0 {
-            surviving += 1;
             continue;
         }
         let state = &mut heap.arena.slots[index];
@@ -255,6 +253,7 @@ pub fn collect(heap: &mut Heap, roots: &RootSet<'_>) -> GcOutcome {
                 generation,
                 next_free: heap.arena.free_head,
             };
+            heap.arena.atomic_leaf_generations[index] = 0;
             heap.arena.free_head = Some(index as u32);
             heap.dec_live();
             collected += 1;
@@ -265,6 +264,7 @@ pub fn collect(heap: &mut Heap, roots: &RootSet<'_>) -> GcOutcome {
     }
     heap.dec_payload(freed_payload);
     crate::eval::jit::after_sweep(heap);
+    let surviving = heap.live_count();
     heap.note_collection(surviving);
 
     GcOutcome {
@@ -315,7 +315,28 @@ fn mark_reachable(
         if let RObject::WeakRef { key, value, .. } = &slot.body {
             weak_edges.push((*key, *value));
         }
-        slot.body.trace_edges(worklist);
+        match &slot.body {
+            // Plain atomic children have no edges to enqueue. The packed
+            // generation table lets large lists mark them without loading
+            // their slots. Other children take the ordinary trace path.
+            RObject::List(items) | RObject::Expression(items) => {
+                for &item in items {
+                    let Some(index) = item.slot_index() else {
+                        continue;
+                    };
+                    let Some(mark) = marks.get_mut(index) else {
+                        continue;
+                    };
+                    let generation = heap.arena.atomic_leaf_generations[index];
+                    if generation != 0 && generation == item.generation() {
+                        *mark = generation;
+                    } else if *mark == 0 {
+                        worklist.push(item);
+                    }
+                }
+            }
+            body => body.trace_edges(worklist),
+        }
     }
 }
 
@@ -370,6 +391,54 @@ mod tests {
         assert!(heap.is_live(fresh));
         assert!(!heap.is_live(garbage), "stale handle must stay invalid");
         assert_ne!(garbage, fresh);
+    }
+
+    #[test]
+    fn list_children_keep_attributes_added_after_allocation() {
+        let mut heap = Heap::new();
+        let child = heap.alloc(RObject::Integer(vec![1]));
+        let list = heap.alloc(RObject::List(vec![child]));
+        let stack = RootStack::new();
+        let table = RootTable::new();
+        let roots = RootSet {
+            stack: &stack,
+            table: &table,
+            extra: &[list],
+        };
+        assert_eq!(collect(&mut heap, &roots).surviving, 2);
+
+        let attr_value = heap.alloc(RObject::String(Vec::new()));
+        let attribute = heap.alloc(RObject::Pairlist {
+            car: attr_value,
+            cdr: ValueId::NIL,
+            tag: ValueId::NIL,
+        });
+        heap.get_mut(child).unwrap().attrib = attribute;
+        assert_eq!(collect(&mut heap, &roots).surviving, 4);
+        assert!(heap.is_live(attr_value));
+    }
+
+    #[test]
+    fn stale_list_child_cannot_mark_reused_atomic_slot() {
+        let mut heap = Heap::new();
+        let list = heap.alloc(RObject::List(Vec::new()));
+        let stale = heap.alloc(RObject::Real(vec![1.0]));
+        let stack = RootStack::new();
+        let table = RootTable::new();
+        let roots = RootSet {
+            stack: &stack,
+            table: &table,
+            extra: &[list],
+        };
+        assert_eq!(collect(&mut heap, &roots).collected, 1);
+        let fresh = heap.alloc(RObject::Real(vec![2.0]));
+        assert_eq!(stale.slot_index(), fresh.slot_index());
+        let Some(RObject::List(items)) = heap.object_mut(list) else {
+            panic!("rooted list must be live");
+        };
+        items.push(stale);
+        assert_eq!(collect(&mut heap, &roots).collected, 1);
+        assert!(!heap.is_live(fresh));
     }
 
     #[test]

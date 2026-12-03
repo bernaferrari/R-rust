@@ -17,6 +17,9 @@ pub struct PrimitiveMethods {
 #[derive(Debug, Default)]
 pub struct Arena {
     pub(crate) slots: Vec<SlotState>,
+    /// A nonzero generation identifies a live atomic slot with no edges.
+    /// Mutable access clears the entry before attributes or type can change.
+    pub(crate) atomic_leaf_generations: Vec<u32>,
     /// Exact sequence summaries for dense vectors built by a range producer.
     pub(super) sequence_sums: std::collections::HashMap<ValueId, f64>,
     pub(crate) package_reachability: Option<crate::gc::PackageReachability>,

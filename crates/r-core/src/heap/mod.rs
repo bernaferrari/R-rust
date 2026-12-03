@@ -199,6 +199,7 @@ impl Runtime {
                 {
                     self.arena.package_reachability = None;
                 }
+                self.arena.atomic_leaf_generations[index] = 0;
                 if matches!(slot.body, RObject::Integer(_) | RObject::Real(_)) {
                     self.arena.sequence_sums.remove(&id);
                 }

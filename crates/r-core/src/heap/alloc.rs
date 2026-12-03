@@ -24,6 +24,15 @@ impl Heap {
         {
             self.limits.node_cap_tripped = true;
         }
+        let atomic_leaf = matches!(
+            body,
+            RObject::Logical(_)
+                | RObject::Integer(_)
+                | RObject::Real(_)
+                | RObject::Complex(_)
+                | RObject::String(_)
+                | RObject::Raw(_)
+        );
         let id = match self.arena.free_head {
             Some(free_index) => {
                 let slot_entry = &mut self.arena.slots[free_index as usize];
@@ -38,6 +47,8 @@ impl Heap {
                 // slot are invalidated.
                 let generation = generation.wrapping_add(1).max(1);
                 *slot_entry = SlotState::Occupied(Slot::new(generation, body));
+                self.arena.atomic_leaf_generations[free_index as usize] =
+                    if atomic_leaf { generation } else { 0 };
                 self.arena.free_head = next_free;
                 self.arena.live_count += 1;
                 self.arena.peak_live_count = self.arena.peak_live_count.max(self.arena.live_count);
@@ -50,6 +61,9 @@ impl Heap {
                 self.arena
                     .slots
                     .push(SlotState::Occupied(Slot::new(generation, body)));
+                self.arena
+                    .atomic_leaf_generations
+                    .push(if atomic_leaf { generation } else { 0 });
                 self.arena.live_count += 1;
                 self.arena.peak_live_count = self.arena.peak_live_count.max(self.arena.live_count);
                 ValueId::new(slot_index, generation)
