@@ -486,7 +486,7 @@ pub fn rewrite_bytecode_bodies(heap: &mut Heap, root: ValueId) {
 /// placeholder. The conversion invariant is that the record root is the
 /// five-field list lazyload's envhook consumes: bindings, enclosure,
 /// attributes, isS4, locked.
-fn install_reference_record(
+pub(crate) fn install_reference_record(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
     environment: ValueId,
@@ -595,6 +595,9 @@ pub fn load_package_variable(
     package: &str,
     name: &str,
 ) -> Option<ValueId> {
+    if let Some(value) = crate::lazyload::load_database_variable(heap, interner, package, name) {
+        return Some(value);
+    }
     let (offset, size) = heap
         .packages
         .namespace_runtime

@@ -281,6 +281,7 @@ pub fn data_primitive(
 ) -> EvalResult {
     let mut names: Vec<String> = Vec::new();
     let mut envir = caller_env;
+    let mut package_filter: Option<String> = None;
     let mut cursor = args;
     while let Some((car, cdr, tag)) = pairlist_parts(heap, cursor) {
         let tag_name = match heap.object(tag) {
@@ -290,6 +291,10 @@ pub fn data_primitive(
         if tag_name.as_deref() == Some("envir") {
             let evaluated = eval(heap, interner, car, caller_env)?;
             envir = force_if_promise(heap, interner, evaluated)?;
+        } else if tag_name.as_deref() == Some("package") {
+            let evaluated = eval(heap, interner, car, caller_env)?;
+            let value = force_if_promise(heap, interner, evaluated)?;
+            package_filter = string_operand(heap, interner, value);
         } else {
             // Bare symbols carry their name exactly as save() captures —
             // character vectors contribute every element, GNU's list
@@ -316,8 +321,39 @@ pub fn data_primitive(
     }
     let mut loaded: Vec<r_core::intern::InternedStr> = Vec::new();
     for name in &names {
-        let value = crate::datasets::load_dataset(heap, interner, name, caller_env)
-            .ok_or(RSignal::Error(EvalError::TypeError("dataset not found")))?;
+        // Installed packages expose lazydata through the namespace metadata
+        // environment exactly as attachNamespace's dimpenv lattice arranges.
+        // Promise bindings force through the same hidden database fetch used
+        // by ordinary package objects; the baked datasets catalog remains the
+        // fallback for the base distribution's converted assets.
+        let mut value = None;
+        let packages: Vec<String> = if let Some(package) = &package_filter {
+            vec![package.clone()]
+        } else {
+            heap.packages.package_registry.keys().cloned().collect()
+        };
+        for package in packages {
+            let Some(data_env) = heap
+                .packages
+                .namespace_runtime
+                .get(&package)
+                .and_then(|runtime| runtime.lazydata_env)
+            else {
+                continue;
+            };
+            let sym = interner.intern_symbol(name);
+            if let Some(binding) = r_core::env::lookup_in_frame(heap, data_env, sym) {
+                value = force_if_promise(heap, interner, binding.value).ok();
+                if value.is_some() {
+                    break;
+                }
+            }
+        }
+        let value = match value {
+            Some(value) => value,
+            None => crate::datasets::load_dataset(heap, interner, name, caller_env)
+                .ok_or(RSignal::Error(EvalError::TypeError("dataset not found")))?,
+        };
         let sym = interner.intern_symbol(name);
         r_core::env::define(heap, envir, sym, value)
             .map_err(|_| RSignal::Error(EvalError::TypeError("cannot add binding")))?;

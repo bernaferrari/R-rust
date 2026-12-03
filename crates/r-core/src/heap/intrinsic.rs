@@ -103,6 +103,9 @@ impl PackageState {
             out.extend(runtime.s3methods_env);
             out.extend(runtime.attached_env);
             out.extend(runtime.reference_envs.values().copied());
+            for database in &runtime.lazy_databases {
+                out.extend(database.reference_envs.values().copied());
+            }
         }
     }
 }

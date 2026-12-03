@@ -256,6 +256,22 @@ fn build_namespace_attachment(
             }
         }
     }
+    // attachNamespace copies lazydata bindings into the search-path
+    // environment after exports exactly as GNU's importIntoEnv(dimpenv)
+    // step arranges. Copying the binding object preserves the hidden fetch
+    // promise; it must not force the database merely to attach the package.
+    let lazydata = heap
+        .packages
+        .namespace_runtime
+        .get(pkg_name)
+        .and_then(|runtime| runtime.lazydata_env);
+    if let Some(data_env) = lazydata {
+        for sym in r_core::env::frame_symbols(heap, data_env) {
+            if let Some(binding) = r_core::env::lookup_in_frame(heap, data_env, sym) {
+                let _ = r_core::env::define(heap, attached, sym, binding.value);
+            }
+        }
+    }
     attached
 }
 

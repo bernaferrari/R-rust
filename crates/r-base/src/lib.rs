@@ -7,6 +7,7 @@
 pub mod assets;
 pub mod datasets;
 pub mod lapack;
+pub mod lazyload;
 pub mod native_inventory;
 #[cfg(test)]
 mod native_inventory_export;

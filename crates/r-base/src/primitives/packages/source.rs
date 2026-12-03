@@ -401,9 +401,9 @@ fn load(
     saved.protect(imports);
     let namespace = env::new_environment(heap, imports);
     saved.protect(namespace);
-    let metadata = env::new_environment(heap, ValueId::EMPTY_ENV);
+    let mut metadata = env::new_environment(heap, ValueId::EMPTY_ENV);
     saved.protect(metadata);
-    let exports = env::new_environment(heap, ValueId::EMPTY_ENV);
+    let mut exports = env::new_environment(heap, ValueId::EMPTY_ENV);
     saved.protect(exports);
 
     if kernsmooth {
@@ -446,6 +446,33 @@ fn load(
             .map_err(|_| EvalError::TypeError("cannot define namespace metadata"))?;
     }
 
+    let use_lazy_database = crate::lazyload::has_code_database(heap, dir, package);
+    if use_lazy_database {
+        // GNU registers the namespace before unserializing package objects:
+        // closure environments cross as NAMESPACESXP self references and must
+        // resolve to this in-progress identity rather than a fresh substitute.
+        heap.register_loaded_namespace(package, namespace);
+        if let Err(message) = crate::lazyload::install_namespace_database(
+            heap,
+            interner,
+            package,
+            namespace,
+            dir,
+            exports,
+        )
+        .map(|(loaded_metadata, loaded_exports, _)| {
+            metadata = loaded_metadata;
+            exports = loaded_exports;
+        }) {
+            heap.packages.package_registry.remove(package);
+            heap.packages
+                .loaded_namespace_order
+                .retain(|name| name != package);
+            heap.packages.namespace_runtime.remove(package);
+            return Err(EvalError::Condition(message).into());
+        }
+    }
+
     if let Some(directives) = &directives {
         let requirements = dependencies(fields.get("Imports"));
         for (provider, names) in &directives.imports {
@@ -478,7 +505,7 @@ fn load(
             }
         }
     }
-    for file in files {
+    for file in files.iter().filter(|_| !use_lazy_database) {
         let text = vfile::read_to_string(heap, &format!("{r_dir}/{file}")).map_err(|error| {
             EvalError::Condition(format!("cannot read package source {file}: {error}"))
         })?;
@@ -512,15 +539,14 @@ fn load(
         let _ = env::lock_all_bindings(heap, frame);
         let _ = env::lock_environment(heap, frame);
     }
-    heap.packages.namespace_runtime.insert(
-        package.to_owned(),
-        r_core::heap::NamespaceRuntime {
-            namespace_env: Some(namespace),
-            imports_env: Some(imports),
-            exports_env: directives.is_some().then_some(exports),
-            ..Default::default()
-        },
-    );
+    let runtime = heap
+        .packages
+        .namespace_runtime
+        .entry(package.to_owned())
+        .or_default();
+    runtime.namespace_env = Some(namespace);
+    runtime.imports_env = Some(imports);
+    runtime.exports_env = directives.is_some().then_some(exports);
     heap.register_loaded_namespace(package, namespace);
     Ok(namespace)
 }

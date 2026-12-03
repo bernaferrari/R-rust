@@ -67,6 +67,47 @@ pub struct CallingHandlerEntry {
     pub handler: crate::id::ValueId,
 }
 
+/// One key in a GNU lazy-load database's persistent-reference inventory.
+/// Most environments serialize as one eager five-field record. Source-file
+/// environments can split large text fields into independently lazy records
+/// exactly as tools:::makeLazyLoad's eagerKey/lazyKeys lattice arranges.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LazyReferenceKey {
+    Eager(u32, u32),
+    Split {
+        eager: (u32, u32),
+        lazy: std::collections::HashMap<String, (u32, u32)>,
+    },
+}
+
+/// Where one GNU lazy-load database's record bytes live. All reads go
+/// through the session vfile lattice; no database object owns host file
+/// descriptors, so browser sessions use exactly the same representation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LazyDatabaseBacking {
+    SessionFile(String),
+}
+
+/// Runtime state for one on-disk GNU `.rdx`/`.rdb` database. Unlike the
+/// baked RBG1 conversion inventory this record preserves reference keys at
+/// database granularity: `env::1` keys in code, sysdata and lazydata
+/// databases are independent namespaces of persistent object identities.
+#[derive(Debug, Default)]
+pub struct LazyDatabaseState {
+    pub backing: Option<LazyDatabaseBacking>,
+    /// GNU's compression integer: zero uncompressed, one zlib with the
+    /// system-independent length header, two bzip2, three raw LZMA2.
+    pub compressed: i32,
+    pub variables: std::collections::HashMap<String, (u32, u32)>,
+    pub references: std::collections::HashMap<String, LazyReferenceKey>,
+    /// Hidden fetch records for split source-file environments. Keys are
+    /// internal tokens, never binding names; values are ordinary database
+    /// offset/size pairs.
+    pub lazy_entries: std::collections::HashMap<String, (u32, u32)>,
+    pub reference_envs: std::collections::HashMap<String, ValueId>,
+    pub materialized_references: std::collections::HashSet<String>,
+}
+
 /// Runtime state for one baked/loaded package namespace. The registry
 /// value is the namespace environment itself; this side table carries
 /// the GNU namespace object's auxiliary environment identities and the
@@ -92,6 +133,9 @@ pub struct NamespaceRuntime {
     /// placeholder cache arranges.
     pub materialized_references: std::collections::HashSet<String>,
     pub references_materialized: bool,
+    /// GNU on-disk databases attached to this namespace — the package code
+    /// database first, with sysdata/lazydata databases appended when present.
+    pub lazy_databases: Vec<LazyDatabaseState>,
 }
 
 /// The object heap: a flat slot vector with a free list. All access goes

@@ -38,6 +38,34 @@ pub fn read_to_string(heap: &Heap, path: &str) -> io::Result<String> {
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
 }
 
+/// Read one bounded byte range at an offset exactly as GNU's lazy database
+/// seek/read arrangement. Browser stores slice their resident bytes; host
+/// files use one positioned read through the same path-policy gate rather
+/// than loading the database wholesale.
+pub fn read_file_at(heap: &Heap, path: &str, offset: usize, len: usize) -> io::Result<Vec<u8>> {
+    if let Some(bytes) = browser_bytes(heap, path) {
+        let end = offset.checked_add(len).ok_or(io::ErrorKind::InvalidInput)?;
+        return bytes
+            .get(offset..end)
+            .map(<[u8]>::to_vec)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::UnexpectedEof, "short browser file"));
+    }
+    if heap.io.browser_files_enabled {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            "browser file not found",
+        ));
+    }
+    use std::io::{Read, Seek, SeekFrom};
+    let host = crate::path_policy::resolve_host_path(heap.io.path_policy.as_ref(), path)
+        .ok_or(io::ErrorKind::PermissionDenied)?;
+    let mut file = std::fs::File::open(host)?;
+    file.seek(SeekFrom::Start(u64::try_from(offset).map_err(io::Error::other)?))?;
+    let mut out = vec![0; len];
+    file.read_exact(&mut out)?;
+    Ok(out)
+}
+
 /// Write one path exactly as the facade's contract: the virtual store
 /// whenever it holds the path or is enabled wholesale, the gated host
 /// filesystem otherwise.
