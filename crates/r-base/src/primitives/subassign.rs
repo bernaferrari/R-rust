@@ -25,7 +25,14 @@ fn replacement_writeback(
                 .map_err(|_| EvalError::TypeError("cannot replace binding"))?;
         }
         _ => {
-            assign_replacement(heap, interner, obj_expr, replaced, caller_env, outer)?;
+            // The inner setter receives the outer setter's value as data, even
+            // when that value is a call or symbol.
+            let value = heap.alloc(RObject::Promise {
+                expr: replaced,
+                env: caller_env,
+                value: replaced,
+            });
+            assign_replacement(heap, interner, obj_expr, value, caller_env, outer)?;
         }
     }
     Ok(())
