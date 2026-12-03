@@ -392,37 +392,14 @@ impl Session {
             self.heap.emit("\n");
             return Ok(());
         }
-        // The mask arrangement is PrintObjectS3 verbatim: x binds the
-        // value in a fresh environment parented to the evaluation
-        // environment, print(x) evaluating there so method lookup
-        // reaches the user's global definitions exactly as GNU's
-        // auto-printing dispatches them. The mask, symbol, and call
-        // node are Rust locals invisible to the collector — print
-        // dispatch evaluates arbitrary user closures — so each roots
-        // for the dispatch's duration.
-        let roots = self.heap.eval.eval_roots.frame();
-        let xsym = self.interner.intern_symbol("x");
-        let mask = roots.protect(r_core::env::new_environment(
+        // PrintObjectS3's mask arrangement lives in the printing lattice so
+        // every auto-printing host uses the same base-generic invocation.
+        crate::primitives::printing::print_value_through_base_print(
             &mut self.heap,
+            &mut self.interner,
+            value,
             self.global_env,
-        ));
-        if r_core::env::define(&mut self.heap, mask, xsym, value).is_err() {
-            let text = r_core::print::format_value(&self.heap, &self.interner, value);
-            self.heap.emit(&text);
-            self.heap.emit("\n");
-            return Ok(());
-        }
-        let xobj = roots.protect(self.heap.alloc(RObject::Symbol {
-            name: xsym,
-            value: ValueId::UNBOUND,
-            internal: ValueId::NIL,
-        }));
-        let node = roots.protect(self.heap.alloc(RObject::Pairlist {
-            car: xobj,
-            cdr: ValueId::NIL,
-            tag: ValueId::NIL,
-        }));
-        crate::primitives::printing::print_builtin(&mut self.heap, &mut self.interner, node, mask)?;
+        )?;
         Ok(())
     }
 
@@ -3112,6 +3089,80 @@ local({
         session
             .eval_script(script)
             .expect("closure environment printing regression");
+    }
+
+    #[test]
+    fn print_ts_dispatch_and_calendar_layout_match_gnu() {
+        let mut session = Session::new();
+        let script = r#"
+stopifnot(!is.primitive(print))
+q <- capture.output(print(ts(1:10, start = c(1959, 2), frequency = 4)))
+stopifnot(identical(q, c(
+'     Qtr1 Qtr2 Qtr3 Qtr4',
+'1959         1    2    3',
+'1960    4    5    6    7',
+'1961    8    9   10     '
+)))
+short <- capture.output(print(ts(1:3, start = c(1959, 2), frequency = 4)))
+stopifnot(identical(short, c(
+'     Qtr2 Qtr3 Qtr4',
+'1959    1    2    3'
+)))
+monthly <- capture.output(print(ts(1:8, start = c(1959, 3), frequency = 12)))
+stopifnot(identical(monthly, c(
+'     Mar Apr May Jun Jul Aug Sep Oct',
+'1959   1   2   3   4   5   6   7   8'
+)))
+plain <- capture.output(print(ts(1:10, start = c(1959, 2), frequency = 4), calendar = FALSE))
+stopifnot(identical(plain, c(
+'Time Series:',
+'Start = c(1959, 2) ',
+'End = c(1961, 3) ',
+'Frequency = 4 ',
+' [1]  1  2  3  4  5  6  7  8  9 10'
+)))
+annual <- capture.output(print(ts(1:5, start = 2001, frequency = 1)))
+stopifnot(identical(annual, c(
+'Time Series:',
+'Start = 2001 ',
+'End = 2005 ',
+'Frequency = 1 ',
+'[1] 1 2 3 4 5'
+)))
+m <- ts(matrix(1:12, ncol = 2), start = c(1959, 2), frequency = 4)
+stopifnot(identical(class(m), c('mts', 'ts', 'matrix', 'array')))
+stopifnot(identical(colnames(m), c('Series 1', 'Series 2')))
+mm <- capture.output(print(m))
+stopifnot(identical(mm, c(
+'        Series 1 Series 2',
+'1959 Q2        1        7',
+'1959 Q3        2        8',
+'1959 Q4        3        9',
+'1960 Q1        4       10',
+'1960 Q2        5       11',
+'1960 Q3        6       12'
+)))
+print.foo <- function(x, ...) cat('foo method\n')
+stopifnot(identical(capture.output(print(structure(1, class = 'foo'))), 'foo method'))
+stopifnot(identical(capture.output(ts(1:3, start = c(1959, 2), frequency = 4)), short))
+print.ts <- 42
+stopifnot(identical(capture.output(print(ts(1:3, start = c(1959, 2), frequency = 4))), short))
+rm(print.ts)
+print <- function(x, ...) cat('hijack\n')
+stopifnot(inherits(try(.Primitive('print'), silent = TRUE), 'try-error'))
+stopifnot(identical(capture.output(ts(1:3, start = c(1959, 2), frequency = 4)), short))
+"#;
+        session
+            .eval_script(script)
+            .expect("print.ts dispatch regression");
+
+        let autoprint = session
+            .eval_script("ts(1:3, start = c(1959, 2), frequency = 4)\n")
+            .expect("ts autoprint");
+        assert_eq!(
+            autoprint, "     Qtr2 Qtr3 Qtr4\n1959    1    2    3\n",
+            "autoprint did not dispatch through print.ts: {autoprint:?}"
+        );
     }
 
     #[test]

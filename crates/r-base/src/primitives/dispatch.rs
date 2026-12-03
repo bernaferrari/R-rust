@@ -477,6 +477,39 @@ pub fn plot_generic(
     Ok(result)
 }
 
+/// GNU findFunInEnvRange's function lookup over one environment chain:
+/// a non-function binding does not mask a method farther out or in the
+/// registered-methods table; the walk simply continues past it.
+fn lookup_method_function_in_chain(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    start: ValueId,
+    sym: r_core::intern::SymId,
+) -> Result<Option<ValueId>, RSignal> {
+    let mut cursor = start;
+    for _ in 0..r_core::env::MAX_CHAIN_DEPTH {
+        if cursor == ValueId::EMPTY_ENV || cursor.is_sentinel() {
+            break;
+        }
+        if let Some(binding) = r_core::env::lookup_in_frame(heap, cursor, sym)
+            && binding.value != ValueId::UNBOUND
+        {
+            let value = force_if_promise(heap, interner, binding.value)?;
+            if matches!(
+                heap.object(value),
+                Some(RObject::Closure { .. }) | Some(RObject::Primitive(_))
+            ) {
+                return Ok(Some(value));
+            }
+        }
+        match heap.object(cursor) {
+            Some(RObject::Environment { enclos, .. }) => cursor = *enclos,
+            _ => break,
+        }
+    }
+    Ok(None)
+}
+
 /// UseMethod(generic, object) — walk the object's class vector for
 /// `<generic>.<class>` in the method-lookup chain, fall back to `.default`,
 /// and apply with dispatch state pushed for NextMethod exactly as GNU.
@@ -538,20 +571,23 @@ pub fn usemethod_primitive(
         .map(|(_, binding)| binding.value);
     for (index, class) in candidates.iter().enumerate() {
         let sym = interner.intern_symbol(&format!("{generic}.{class}"));
-        let found = r_core::env::lookup(heap, invocation_env, sym)
-            .or_else(|| {
-                heap.packages
-                    .global_env_id
-                    .and_then(|genv| r_core::env::lookup(heap, genv, sym))
-            })
-            .or_else(|| {
-                method_table.and_then(|table| {
-                    r_core::env::lookup_in_frame(heap, table, sym).map(|b| (table, b))
-                })
-            })
-            .or_else(|| r_core::env::lookup(heap, caller_env, sym));
-        if let Some((_, binding)) = found {
-            let method = force_if_promise(heap, interner, binding.value)?;
+        let mut found = lookup_method_function_in_chain(heap, interner, invocation_env, sym)?;
+        if found.is_none()
+            && let Some(genv) = heap.packages.global_env_id
+            && genv != invocation_env
+        {
+            found = lookup_method_function_in_chain(heap, interner, genv, sym)?;
+        }
+        if found.is_none() {
+            found = method_table.and_then(|table| {
+                r_core::env::lookup_in_frame(heap, table, sym).map(|binding| binding.value)
+            });
+        }
+        if found.is_none() {
+            found = lookup_method_function_in_chain(heap, interner, caller_env, sym)?;
+        }
+        if let Some(method) = found {
+            let method = force_if_promise(heap, interner, method)?;
             let remaining: Vec<String> = if index < classes.len() {
                 classes[index + 1..].to_vec()
             } else {

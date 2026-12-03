@@ -2184,8 +2184,7 @@ pub(super) fn capture_output_builtin(
         for arg in exprs {
             let value = eval(heap, interner, arg, caller_env)?;
             if heap.eval.visible {
-                let node = promise_args(heap, &[value], caller_env);
-                printing::print_builtin(heap, interner, node, caller_env)?;
+                printing::print_value_through_base_print(heap, interner, value, caller_env)?;
             }
         }
         Ok(())

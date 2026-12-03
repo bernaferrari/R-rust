@@ -1,3 +1,5 @@
+print <- function(x, ...) UseMethod("print")
+
 print.default <- function(x, digits = NULL, quote = TRUE, na.print = NULL,
                           print.gap = NULL, right = FALSE, max = NULL,
 			  width = NULL,

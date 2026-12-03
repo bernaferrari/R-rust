@@ -1,10 +1,14 @@
 # GNU's ts machinery exactly — the tsp attribute lattice carrying start,
 # end and frequency with the class marker.
 ts <- function(data = NA, start = 1, end = numeric(), frequency = 1,
-               deltat = 1, ts.eps = getOption("ts.eps"), class = "ts", names) {
+               deltat = 1, ts.eps = getOption("ts.eps"),
+               class = if (nseries > 1) c("mts", "ts", "matrix", "array") else "ts",
+               names = if (!is.null(dimnames(data))) colnames(data)
+                       else paste("Series", seq(nseries))) {
     if (is.matrix(data)) {
         nseries <- ncol(data)
         ndata <- nrow(data)
+        dimnames(data) <- list(NULL, names)
     } else {
         nseries <- 1
         ndata <- length(data)
@@ -20,10 +24,10 @@ ts <- function(data = NA, start = 1, end = numeric(), frequency = 1,
     if (missing(end)) end <- start + (ndata - 1) / frequency
     else if (missing(start)) start <- end - (ndata - 1) / frequency
     attr(data, "tsp") <- c(start, end, frequency)
-    ## GNU's mts arrangement exactly — matrix series carry the mts class
-    ## exactly as the lattice arranges.
-    if (nseries > 1) class <- c("mts", "ts")
-    attr(data, "class") <- class
+    ## GNU's class lattice exactly — matrix series default through the
+    ## mts/ts/matrix/array chain, explicit class = NULL or "none" suppressing
+    ## the attribute exactly as the constructor arranges.
+    if (!is.null(class) && class[[1]] != "none") attr(data, "class") <- class
     data
 }
 is.ts <- function(x) inherits(x, "ts") && length(x) > 0

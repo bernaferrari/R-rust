@@ -2967,6 +2967,55 @@ pub(super) fn format_builtin(
     }
 }
 
+/// Invoke base's print generic on an already-computed value through GNU's
+/// PrintObjectS3 mask arrangement. The function object is resolved from the
+/// base namespace rather than spelled as a user-visible symbol, so rebinding
+/// `print` in the workspace does not hijack auto-printing or capture.output,
+/// while S3 method lookup still begins in the mask and reaches user methods.
+pub fn print_value_through_base_print(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    value: ValueId,
+    caller_env: ValueId,
+) -> Result<(), RSignal> {
+    let roots = heap.eval.eval_roots.frame();
+    let print_sym = interner.intern_symbol("print");
+    let base = heap
+        .packages
+        .base_namespace_id
+        .or(heap.packages.base_env_id)
+        .ok_or(EvalError::UnboundFunction("print".to_string()))?;
+    let print_fun = r_core::env::lookup(heap, base, print_sym)
+        .map(|(_, binding)| binding.value)
+        .filter(|fun| matches!(heap.object(*fun), Some(RObject::Closure { .. })))
+        .ok_or(EvalError::UnboundFunction("print".to_string()))?;
+    roots.protect(print_fun);
+
+    let xsym = interner.intern_symbol("x");
+    let mask = roots.protect(r_core::env::new_environment(heap, caller_env));
+    r_core::env::define(heap, mask, xsym, value)
+        .map_err(|_| EvalError::UnboundVariable("x".to_string()))?;
+    let xobj = roots.protect(heap.alloc(RObject::Symbol {
+        name: xsym,
+        value: ValueId::UNBOUND,
+        internal: ValueId::NIL,
+    }));
+    let node = roots.protect(heap.alloc(RObject::Pairlist {
+        car: xobj,
+        cdr: ValueId::NIL,
+        tag: ValueId::NIL,
+    }));
+    let call = roots.protect(heap.alloc(RObject::Language {
+        car: print_fun,
+        cdr: node,
+        tag: ValueId::NIL,
+    }));
+    eval(heap, interner, call, mask)?;
+    let nil = ValueId::NIL;
+    let _ = r_core::env::define(heap, mask, xsym, nil);
+    Ok(())
+}
+
 pub(crate) fn print_builtin(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
