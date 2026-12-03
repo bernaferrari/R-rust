@@ -455,6 +455,88 @@ fn format_supsmu_trace(event: r_stats::supsmu::TraceEvent) -> String {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
+fn rcont2_c_native_adapter(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    tagged: &[(ValueId, ValueId)],
+    values: &[ValueId],
+    caller_env: ValueId,
+) -> EvalResult {
+    const SYMBOL: &str = "rcont2";
+    if values.len() != 8 {
+        return Err(incorrect_foreign_count(SYMBOL, values.len(), 8));
+    }
+
+    // rcont.c's registered object is unusual: nrow, ncol and ntotal are
+    // scalar ints BY VALUE in the public typed C-callable ABI, while the
+    // remaining five slots are arrays. Ordinary .C pointer marshalling is
+    // therefore not the operative GNU contract; this boundary admits the
+    // scalar-value typed surface explicitly instead of projecting pointers.
+    let nrow = foreign_dimension(heap, values, 0, SYMBOL, 2)?;
+    let ncol = foreign_dimension(heap, values, 1, SYMBOL, 2)?;
+    let nrowt = foreign_integer_arg(heap, values, 2, SYMBOL)?;
+    let ncolt = foreign_integer_arg(heap, values, 3, SYMBOL)?;
+    let ntotal = foreign_scalar_integer(heap, values, 4, SYMBOL)?;
+    if ntotal < 0 {
+        return Err(EvalError::Condition(
+            "rcont2 argument 5 dimension must be at least 0".to_string(),
+        )
+        .into());
+    }
+    let total = ntotal as usize;
+    let fact = foreign_real_arg(heap, values, 5, SYMBOL)?;
+    let mut jwork = foreign_integer_arg(heap, values, 6, SYMBOL)?;
+    let mut matrix = foreign_integer_arg(heap, values, 7, SYMBOL)?;
+    require_foreign_length(SYMBOL, 2, nrowt.len(), nrow)?;
+    require_foreign_length(SYMBOL, 3, ncolt.len(), ncol)?;
+    require_foreign_length(SYMBOL, 5, fact.len(), total + 1)?;
+    require_foreign_length(SYMBOL, 6, jwork.len(), ncol - 1)?;
+    let cells = nrow.checked_mul(ncol).ok_or_else(|| {
+        EvalError::Condition("rcont2 table size overflow".to_string())
+    })?;
+    require_foreign_length(SYMBOL, 7, matrix.len(), cells)?;
+    let valid_margins = |margins: &[i32]| {
+        margins.iter().all(|&x| x >= 0)
+            && margins.iter().map(|&x| x as i64).sum::<i64>() == ntotal as i64
+    };
+    if !valid_margins(&nrowt[..nrow]) || !valid_margins(&ncolt[..ncol]) {
+        return Err(EvalError::Condition(
+            "rcont2 margins must be non-negative and sum to total".to_string(),
+        )
+        .into());
+    }
+    if fact[..=total].iter().any(|value| !value.is_finite()) {
+        return Err(EvalError::Condition(
+            "rcont2 factorial values must be finite".to_string(),
+        )
+        .into());
+    }
+
+    r_stats::import_random_seed(heap, interner, caller_env)?;
+    {
+        let mut uniforms = || heap.rng.unif();
+        r_stats::rcont2(
+            &mut uniforms,
+            nrow,
+            ncol,
+            &nrowt[..nrow],
+            &ncolt[..ncol],
+            ntotal,
+            &fact,
+            &mut jwork,
+            &mut matrix,
+        );
+    }
+    r_stats::sync_random_seed(heap, interner, caller_env);
+
+    let updates = [
+        (6, integer_copyback(heap, values[6], jwork)),
+        (7, integer_copyback(heap, values[7], matrix)),
+    ];
+    foreign_copyback_result(heap, interner, tagged, values, &updates)
+}
+
 fn holtwinters_c_native_adapter(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
@@ -651,27 +733,6 @@ fn pppred_fortran_native_adapter(
         (4, real_copyback(heap, values[4], scratch)),
     ];
     foreign_copyback_result(heap, interner, tagged, values, &updates)
-}
-
-fn setppr_fortran_native_adapter(
-    heap: &mut Heap,
-    interner: &mut SymbolInterner,
-    tagged: &[(ValueId, ValueId)],
-    values: &[ValueId],
-) -> EvalResult {
-    const SYMBOL: &str = "setppr";
-    if values.len() != 6 {
-        return Err(incorrect_foreign_count(SYMBOL, values.len(), 6));
-    }
-    let span = foreign_scalar_real(heap, values, 0, SYMBOL)?;
-    let alpha = foreign_scalar_real(heap, values, 1, SYMBOL)?;
-    let optlevel = foreign_scalar_integer(heap, values, 2, SYMBOL)?;
-    let ism = foreign_scalar_integer(heap, values, 3, SYMBOL)?;
-    let df = foreign_scalar_real(heap, values, 4, SYMBOL)?;
-    let gcvpen = foreign_scalar_real(heap, values, 5, SYMBOL)?;
-    heap.stats_fortran_common
-        .setppr(span, alpha, optlevel, ism, df, gcvpen);
-    foreign_copyback_result(heap, interner, tagged, values, &[])
 }
 
 fn setsmu_fortran_native_adapter(
@@ -1199,6 +1260,7 @@ pub fn foreign_interface_stub(
                         | "loess_ise"
                         | "HoltWinters"
                         | "multi_burg"
+                        | "rcont2"
                 )
             {
                 let (native_tagged, naok) =
@@ -1216,6 +1278,15 @@ pub fn foreign_interface_stub(
                 }
                 if registration.symbol == "multi_burg" {
                     return multi_burg_c_native_adapter(heap, interner, &native_tagged, &values);
+                }
+                if registration.symbol == "rcont2" {
+                    return rcont2_c_native_adapter(
+                        heap,
+                        interner,
+                        &native_tagged,
+                        &values,
+                        caller_env,
+                    );
                 }
                 return loess_c_native_adapter(
                     heap,
@@ -1249,7 +1320,7 @@ pub fn foreign_interface_stub(
                 && registration.package == "stats"
                 && matches!(
                     registration.symbol,
-                    "stl" | "lowesw" | "lowesp" | "pppred" | "supsmu" | "setsmu" | "setppr"
+                    "stl" | "lowesw" | "lowesp" | "pppred" | "supsmu" | "setsmu"
                 )
             {
                 let (native_tagged, naok) =
@@ -1273,9 +1344,6 @@ pub fn foreign_interface_stub(
                 }
                 if registration.symbol == "setsmu" {
                     return setsmu_fortran_native_adapter(heap, interner, &native_tagged, &values);
-                }
-                if registration.symbol == "setppr" {
-                    return setppr_fortran_native_adapter(heap, interner, &native_tagged, &values);
                 }
                 return loess_fortran_native_adapter(
                     heap,
