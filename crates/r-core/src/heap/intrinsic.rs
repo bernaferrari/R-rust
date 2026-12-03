@@ -36,7 +36,7 @@ impl Runtime {
 
 impl EvalState {
     fn extend_roots(&self, out: &mut Vec<ValueId>) {
-        out.extend(self.eval_roots.roots());
+        self.eval_roots.extend_roots(out);
         out.push(self.primitive_call);
         out.extend(self.group_continuation.map(|(args, _)| args));
         for context in &self.contexts {

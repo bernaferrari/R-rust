@@ -33,79 +33,26 @@ pub fn collect(heap: &mut Heap, roots: &RootSet<'_>) -> GcOutcome {
     // ---------- strong mark ----------
     let mut worklist: Vec<ValueId> = Vec::new();
     heap.extend_intrinsic_roots(&mut worklist);
-    worklist.extend(roots.stack.roots());
+    roots.stack.extend_roots(&mut worklist);
     worklist.extend(roots.table.roots());
     worklist.extend(roots.extra.iter().copied());
 
-    let mut scratch: Vec<ValueId> = Vec::new();
-    while let Some(id) = worklist.pop() {
-        if id.is_sentinel() {
-            continue;
-        }
-        let marked = match heap.get_mut(id) {
-            Some(slot) => {
-                if slot.gc_mark {
-                    continue;
-                }
-                slot.gc_mark = true;
-                true
-            }
-            None => false,
-        };
-        if !marked {
-            continue;
-        }
-        // Collect edges without holding the mutable borrow.
-        if let Some(slot) = heap.get(id) {
-            scratch.clear();
-            if slot.attrib != ValueId::NIL {
-                scratch.push(slot.attrib);
-            }
-            slot.body.trace_edges(&mut scratch);
-            worklist.extend(scratch.iter().copied());
-        }
-    }
+    let mut weak_edges = Vec::new();
+    mark_reachable(heap, &mut worklist, &mut weak_edges);
 
     // ---------- weak-reference fixpoint ----------
     // A weakref's value becomes strongly reachable when its key is reachable.
-    // Iterate because values can themselves hold keys of other weakrefs.
+    // Only reachable weakrefs participate. Tracing a value can discover
+    // further weakrefs or keep their keys alive, so repeat to a fixpoint.
     loop {
         let mut progress = false;
-        let weakrefs: Vec<(ValueId, ValueId, ValueId)> = heap
-            .arena
-            .slots
-            .iter()
-            .enumerate()
-            .filter_map(|(index, state)| {
-                if let SlotState::Occupied(slot) = state
-                    && slot.gc_mark
-                    && let RObject::WeakRef { key, value, .. } = &slot.body
-                {
-                    return Some((ValueId::new(index as u32, slot.generation), *key, *value));
-                }
-                None
-            })
-            .collect();
-        for (_, key, value) in weakrefs {
-            let key_live = key.is_sentinel() || heap.get(key).map(|s| s.gc_mark).unwrap_or(false);
-            if key_live
-                && let Some(slot) = heap.get_mut(value)
-                && !slot.gc_mark
-            {
-                slot.gc_mark = true;
+        for index in 0..weak_edges.len() {
+            let (key, value) = weak_edges[index];
+            let key_live = key.is_sentinel() || heap.get(key).is_some_and(|slot| slot.gc_mark);
+            if key_live && heap.get(value).is_some_and(|slot| !slot.gc_mark) {
+                worklist.push(value);
+                mark_reachable(heap, &mut worklist, &mut weak_edges);
                 progress = true;
-                // Trace the newly-marked value's own edges.
-                if let Some(slot) = heap.get(value) {
-                    scratch.clear();
-                    if slot.attrib != ValueId::NIL {
-                        scratch.push(slot.attrib);
-                    }
-                    slot.body.trace_edges(&mut scratch);
-                    worklist.extend(scratch.iter().copied());
-                    while let Some(id) = worklist.pop() {
-                        mark_deep(heap, id, &mut worklist, &mut scratch);
-                    }
-                }
             }
         }
         if !progress {
@@ -169,10 +116,8 @@ pub fn collect(heap: &mut Heap, roots: &RootSet<'_>) -> GcOutcome {
         // chain forwarding: the temporary mark does not participate in the
         // weak-value fixpoint, but the key object remains valid until the
         // boundary drain protects and invokes with it.
-        let mut resurrection_worklist = vec![key];
-        while let Some(id) = resurrection_worklist.pop() {
-            mark_deep(heap, id, &mut resurrection_worklist, &mut scratch);
-        }
+        worklist.push(key);
+        mark_reachable(heap, &mut worklist, &mut weak_edges);
         if let Some(RObject::WeakRef {
             value,
             finalizer: weakref_finalizer,
@@ -229,38 +174,28 @@ pub fn collect(heap: &mut Heap, roots: &RootSet<'_>) -> GcOutcome {
     }
 }
 
-/// Iterative deep-mark helper shared by the strong pass and the weakref
-/// fixpoint; bounded by the heap size since marks are idempotent.
-fn mark_deep(
+/// Drain strong edges with generation-checked access. Save weak edges at
+/// discovery so the fixpoint does not have to scan the arena.
+fn mark_reachable(
     heap: &mut Heap,
-    id: ValueId,
     worklist: &mut Vec<ValueId>,
-    scratch: &mut Vec<ValueId>,
+    weak_edges: &mut Vec<(ValueId, ValueId)>,
 ) {
-    if id.is_sentinel() {
-        return;
-    }
-    let newly = match heap.get_mut(id) {
-        Some(slot) => {
-            if slot.gc_mark {
-                false
-            } else {
-                slot.gc_mark = true;
-                true
-            }
+    while let Some(id) = worklist.pop() {
+        let Some(slot) = heap.get_mut(id) else {
+            continue;
+        };
+        if slot.gc_mark {
+            continue;
         }
-        None => false,
-    };
-    if !newly {
-        return;
-    }
-    if let Some(slot) = heap.get(id) {
-        scratch.clear();
+        slot.gc_mark = true;
         if slot.attrib != ValueId::NIL {
-            scratch.push(slot.attrib);
+            worklist.push(slot.attrib);
         }
-        slot.body.trace_edges(scratch);
-        worklist.extend(scratch.iter().copied());
+        if let RObject::WeakRef { key, value, .. } = &slot.body {
+            weak_edges.push((*key, *value));
+        }
+        slot.body.trace_edges(worklist);
     }
 }
 
@@ -428,6 +363,41 @@ mod tests {
         assert!(heap.is_live(weakref));
         assert!(heap.is_live(value));
         assert!(heap.is_live(finalizer));
+    }
+
+    #[test]
+    fn marked_weak_value_can_reveal_an_unregistered_weakref() {
+        let mut heap = Heap::new();
+        let outer_key = heap.alloc(RObject::Real(vec![1.0]));
+        let inner_key = heap.alloc(RObject::Real(vec![2.0]));
+        let inner_value = heap.alloc(RObject::Real(vec![3.0]));
+        let inner = heap.alloc(RObject::WeakRef {
+            key: ValueId::NIL,
+            value: inner_value,
+            finalizer: ValueId::NIL,
+            on_exit: false,
+        });
+        if let Some(RObject::WeakRef { key, .. }) = heap.object_mut(inner) {
+            *key = inner_key;
+        }
+        let outer_value = heap.alloc(RObject::List(vec![inner, inner_key]));
+        heap.alloc(RObject::WeakRef {
+            key: outer_key,
+            value: outer_value,
+            finalizer: ValueId::NIL,
+            on_exit: false,
+        });
+        let (stack, table, _) = fixture(&heap);
+        let outcome = collect(
+            &mut heap,
+            &RootSet {
+                stack: &stack,
+                table: &table,
+                extra: &[outer_key],
+            },
+        );
+        assert!(outcome.pending_finalizers.is_empty());
+        assert!(heap.is_live(inner_value));
     }
 
     #[test]

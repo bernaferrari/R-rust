@@ -40,13 +40,18 @@ impl RootStack {
         // Collect eagerly: the iterator cannot borrow the RefCell across
         // collection-time mutation points without risking a borrow panic
         // if a finalizer evaluation roots new temporaries mid-trace.
-        let snapshot: Vec<ValueId> = self
-            .frames
-            .borrow()
-            .iter()
-            .flat_map(|frame| frame.iter().copied())
-            .collect();
+        let mut snapshot = Vec::new();
+        self.extend_roots(&mut snapshot);
         snapshot.into_iter()
+    }
+
+    pub(crate) fn extend_roots(&self, out: &mut Vec<ValueId>) {
+        out.extend(
+            self.frames
+                .borrow()
+                .iter()
+                .flat_map(|frame| frame.iter().copied()),
+        );
     }
 
     pub fn frame_depth(&self) -> usize {
