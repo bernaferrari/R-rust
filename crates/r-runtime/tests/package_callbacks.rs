@@ -34,3 +34,25 @@ fn unlist_coerces_to_the_result_type_and_preserves_requested_names() {
         .unwrap();
     assert_eq!(output, "ok\n");
 }
+
+#[test]
+fn sampling_validates_inputs_before_drawing_and_matches_gnu_rng_state() {
+    let mut session = PureSession::new();
+    assert_eq!(
+        session
+            .eval_output(include_str!("fixtures/sample-condition-contract.R"))
+            .unwrap(),
+        include_str!("fixtures/sample-condition-contract.out")
+    );
+    session
+        .eval_output(
+            r#"
+        set.seed(17)
+        stopifnot(identical(sample.int(20L, 2L), c(18L, 8L)))
+        set.seed(17)
+        stopifnot(identical(sample.int(1e12, 3L, useHash=TRUE),
+                            c(764368353249, 950939650543, 714829529238)))
+    "#,
+        )
+        .unwrap();
+}

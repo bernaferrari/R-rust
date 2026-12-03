@@ -33,6 +33,7 @@ pub use attributes::{
 };
 
 mod coercion;
+mod sampling;
 pub use coercion::{
     alloc_homogeneous, coerce_character, coerce_integer, coerce_logical, coerce_real,
     unify_slice_elements,
@@ -198,12 +199,12 @@ use stats_native::{
     arima_gradtrans_native_adapter, arima_invtrans_native_adapter, arima_like_native_adapter,
     arima_trans_pars_native_adapter, arima_undo_pars_native_adapter, cdqrls_native_adapter,
     cfilter_native_adapter, dpq_entry_for, dpq_native_adapter, fft_native_adapter,
-    getq0_native_adapter, getq0bis_native_adapter,
-    kalman_fore_native_adapter, kalman_like_native_adapter, kalman_smooth_native_adapter,
-    mono_fc_native_adapter, mvfft_native_adapter, named_list_element, native_registration_of,
-    nextn_native_adapter, pacf1_native_adapter, rfilter_native_adapter, scalar_numeric_value,
-    spline_coef_native_adapter, spline_eval_native_adapter, spline_eval_primitive,
-    spline_fit_primitive, strict_integer_vector, strict_real_vector, tsconv_native_adapter,
+    getq0_native_adapter, getq0bis_native_adapter, kalman_fore_native_adapter,
+    kalman_like_native_adapter, kalman_smooth_native_adapter, mono_fc_native_adapter,
+    mvfft_native_adapter, named_list_element, native_registration_of, nextn_native_adapter,
+    pacf1_native_adapter, rfilter_native_adapter, scalar_numeric_value, spline_coef_native_adapter,
+    spline_eval_native_adapter, spline_eval_primitive, spline_fit_primitive, strict_integer_vector,
+    strict_real_vector, tsconv_native_adapter,
 };
 pub use stats_native::{
     arima_like_primitive, bincode_primitive, fft_c_primitive, fft_primitive, getq0_primitive,
@@ -1815,6 +1816,15 @@ fn call_primitive_cold(
                                     }
                                     heap.eval.visible = false;
                                     return Ok(ValueId::NIL);
+                                }
+                                "sample" | "sample2" => {
+                                    return sampling::sample(
+                                        heap,
+                                        interner,
+                                        inner_args,
+                                        caller_env,
+                                        head == "sample2",
+                                    );
                                 }
                                 "warning" => {
                                     // GNU's internal contract exactly:
