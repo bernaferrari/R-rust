@@ -46,39 +46,70 @@ fn stl_fortran_native_adapter(
     tagged: &[(ValueId, ValueId)],
     values: &[ValueId],
 ) -> EvalResult {
+    const SYMBOL: &str = "stl";
     if values.len() != 17 {
-        return Err(EvalError::TypeError("stl expects 17 arguments").into());
+        return Err(incorrect_foreign_count(SYMBOL, values.len(), 17));
     }
-    let x = strict_real_vector(heap, values[0]).ok_or_else(invalid_state_argument)?;
-    let scalar = |index: usize| first_as_integer(heap, values[index]);
-    let np = scalar(2).max(0) as usize;
-    let ns = scalar(3).max(0) as usize;
-    let nt = scalar(4).max(0) as usize;
-    let nl = scalar(5).max(0) as usize;
-    let isdeg = scalar(6);
-    let itdeg = scalar(7);
-    let ildeg = scalar(8);
-    let nsjump = scalar(9).max(0) as usize;
-    let ntjump = scalar(10).max(0) as usize;
-    let nljump = scalar(11).max(0) as usize;
-    let ni = scalar(12).max(0) as usize;
-    let no = scalar(13).max(0) as usize;
-    let (weights, seasonal, trend) = r_stats::stl::stl(
-        &x, np, ns, nt, nl, isdeg, itdeg, ildeg, nsjump, ntjump, nljump, ni, no,
+    // Pinned stl.c's actual ABI is one double series, thirteen integer
+    // control scalars, and three double output vectors. The registration
+    // metadata has no parameterTypes, so reject every other shape before
+    // numerical invocation rather than projecting caller memory unsafely.
+    let x = foreign_real_arg(heap, values, 0, SYMBOL)?;
+    let n = foreign_dimension(heap, values, 1, SYMBOL, 1)?;
+    require_foreign_length(SYMBOL, 0, x.len(), n)?;
+    let scalar = |index: usize| foreign_scalar_integer(heap, values, index, SYMBOL);
+    let np = scalar(2)?.max(0) as usize;
+    let ns = scalar(3)?.max(0) as usize;
+    let nt = scalar(4)?.max(0) as usize;
+    let nl = scalar(5)?.max(0) as usize;
+    let isdeg = scalar(6)?;
+    let itdeg = scalar(7)?;
+    let ildeg = scalar(8)?;
+    for index in [9, 10, 11] {
+        if scalar(index)? < 1 {
+            return Err(EvalError::Condition(format!(
+                "stl argument {} dimension must be at least 1",
+                index + 1
+            ))
+            .into());
+        }
+    }
+    let nsjump = scalar(9)? as usize;
+    let ntjump = scalar(10)? as usize;
+    let nljump = scalar(11)? as usize;
+    let ni = foreign_dimension(heap, values, 12, SYMBOL, 0)?;
+    let no = foreign_dimension(heap, values, 13, SYMBOL, 0)?;
+    let mut rw = foreign_real_arg(heap, values, 14, SYMBOL)?;
+    let mut seasonal = foreign_real_arg(heap, values, 15, SYMBOL)?;
+    let mut trend = foreign_real_arg(heap, values, 16, SYMBOL)?;
+    for (index, actual) in [(14, rw.len()), (15, seasonal.len()), (16, trend.len())] {
+        require_foreign_length(SYMBOL, index, actual, n)?;
+    }
+
+    let (weights, season_out, trend_out) = r_stats::stl::stl(
+        &x[..n],
+        np,
+        ns,
+        nt,
+        nl,
+        isdeg,
+        itdeg,
+        ildeg,
+        nsjump,
+        ntjump,
+        nljump,
+        ni,
+        no,
     );
-    let mut result: Vec<ValueId> = values.to_vec();
-    result[14] = heap.alloc(RObject::Real(weights));
-    result[15] = heap.alloc(RObject::Real(seasonal));
-    result[16] = heap.alloc(RObject::Real(trend));
-    let names: Vec<_> = tagged
-        .iter()
-        .map(|(_, tag)| interner.intern_string(&pairlist_tag_text(heap, interner, *tag)))
-        .collect();
-    let list = heap.alloc(RObject::List(result));
-    let names_id = heap.alloc(RObject::String(names));
-    let list = copy_with_attrib(heap, interner, list, "names", names_id).map_err(RSignal::from)?;
-    heap.eval.visible = false;
-    Ok(list)
+    rw[..n].copy_from_slice(&weights);
+    seasonal[..n].copy_from_slice(&season_out[..n]);
+    trend[..n].copy_from_slice(&trend_out[..n]);
+    let updates = [
+        (14, real_copyback(heap, values[14], rw)),
+        (15, real_copyback(heap, values[15], seasonal)),
+        (16, real_copyback(heap, values[16], trend)),
+    ];
+    foreign_copyback_result(heap, interner, tagged, values, &updates)
 }
 
 fn foreign_copyback_result(

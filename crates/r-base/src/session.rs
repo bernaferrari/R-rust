@@ -2798,6 +2798,30 @@ stopifnot(identical(zp$jump, c(s = 1L, t = 1L, l = 1L)))
 stopifnot(identical(zp$inner, 1L), identical(zp$outer, 6L))
 stopifnot(identical(conditionMessage(tryCatch(stl(xp, s.window = 7, s.degree = 2), error = function(e) e)),
     "s.degree must be 0 or 1"))
+## The registered entry consumes exactly n series elements and copy-backs
+## only the first n output elements; caller tails are unread and preserved.
+xpre <- c(as.double(rep(1:4, 3)), 901, 902, 903)
+rw0 <- c(double(12), 991, 992, 993); se0 <- rw0; tr0 <- rw0
+zp <- .Fortran(cs, xpre, 12L, 4L, 7L, 5L, 5L, 1L, 1L, 1L,
+    1L, 1L, 1L, 2L, 0L, weights = rw0, seasonal = se0, trend = tr0)
+stopifnot(identical(zp$weights[13:15], c(991, 992, 993)))
+stopifnot(identical(zp$seasonal[13:15], c(991, 992, 993)))
+stopifnot(identical(zp$trend[13:15], c(991, 992, 993)))
+stopifnot(identical(sprintf("%.17e", zp$seasonal[1:3]),
+    c("-1.50000000000000022e+00", "-4.99999999999999944e-01",
+      "5.00000000000000555e-01")))
+stopifnot(identical(conditionMessage(tryCatch(.Fortran(cs, as.double(1:4)),
+    error = function(e) e)),
+    "Incorrect number of arguments (1), expecting 17 for 'stl'"))
+badtype <- tryCatch(.Fortran(cs, as.double(1:4), as.double(4), 4L, 7L, 5L, 5L,
+    1L, 1L, 1L, 1L, 1L, 1L, 2L, 0L, double(4), double(4), double(4)),
+    error = function(e) e)
+stopifnot(identical(conditionMessage(badtype), "stl argument 2 must be an integer vector"))
+badshape <- tryCatch(.Fortran(cs, as.double(1:4), 4L, 4L, 7L, 5L, 5L,
+    1L, 1L, 1L, 1L, 1L, 1L, 2L, 0L, double(3), double(4), double(4)),
+    error = function(e) e)
+stopifnot(identical(conditionMessage(badshape),
+    "stl argument 15 needs at least 4 elements, received 3"))
 "#;
         session
             .eval_script(script)
