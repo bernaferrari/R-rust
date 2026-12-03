@@ -4,6 +4,96 @@ use std::collections::{HashMap, HashSet};
 
 use super::*;
 
+fn seed_type_name(object: Option<&RObject>) -> &'static str {
+    match object {
+        Some(RObject::Nil) | None => "NULL",
+        Some(RObject::Logical(_)) => "logical",
+        Some(RObject::Integer(_)) => "integer",
+        Some(RObject::Real(_)) => "double",
+        Some(RObject::Complex(_)) => "complex",
+        Some(RObject::String(_)) => "character",
+        Some(RObject::Raw(_)) => "raw",
+        Some(RObject::List(_)) => "list",
+        Some(RObject::Expression(_)) => "expression",
+        Some(RObject::Closure { .. }) => "closure",
+        Some(RObject::Environment { .. }) => "environment",
+        Some(RObject::Symbol { .. }) => "symbol",
+        Some(RObject::Pairlist { .. }) => "pairlist",
+        Some(RObject::Language { .. }) => "language",
+        Some(RObject::Promise { .. }) => "promise",
+        _ => "unknown",
+    }
+}
+
+fn invalid_seed_warning(
+    heap: &Heap,
+    interner: &mut SymbolInterner,
+) -> Option<String> {
+    let (global, sym) = r_core::rng::seed_binding(heap, interner)?;
+    let binding = r_core::env::lookup_in_frame(heap, global, sym)?;
+    let object = heap.object(binding.value);
+    let Some(RObject::Integer(values)) = object else {
+        return Some(format!(
+            "'.Random.seed' is not an integer vector but of type '{}', so ignored",
+            seed_type_name(object)
+        ));
+    };
+    let kinds = values.first().copied().unwrap_or(r_core::object::NA_INTEGER);
+    if kinds == r_core::object::NA_INTEGER || kinds < 0 {
+        return Some("'.Random.seed[1]' is not a valid integer, so ignored".to_string());
+    }
+    let generator = kinds.rem_euclid(100);
+    let normal = (kinds / 100).rem_euclid(100);
+    let sample_kind = (kinds / 10000).rem_euclid(10);
+    let binom_kind = (kinds / 100000).rem_euclid(10);
+    if normal > 5 || sample_kind > 1 || binom_kind > 1 {
+        return Some(
+            "'.Random.seed[1]' is not a valid Normal | Sample | Binom type, so ignored"
+                .to_string(),
+        );
+    }
+    // A length-one header is GNU's reseed-on-first-use form. Accept every
+    // valid GNU generator ordinal there even when this runtime's full lattice
+    // importer supports only Wichmann-Hill and Mersenne-Twister; no lattice
+    // is read before the later PutRNGstate replaces the header.
+    if values.len() == 1 && matches!(generator, 0..=7) {
+        return None;
+    }
+    // This runtime implements Wichmann-Hill and Mersenne-Twister full state
+    // lattices. Other legacy ordinals are GNU-valid but cannot round-trip
+    // here, so treat their full lattices as corrupt rather than refusing the
+    // otherwise valid sample call.
+    if !matches!(generator, 0 | 3) {
+        return Some("'.Random.seed[1]' is not a valid RNG kind so ignored".to_string());
+    }
+    None
+}
+
+/// GetRNGstate's position inside GNU do_sample: scalar size/replace shape
+/// validates first, then the workspace seed imports before population, size,
+/// probability, or draw validation. Corrupt seed headers consequently repair
+/// and write a valid lattice even when the sample call subsequently errors.
+fn import_sample_rng_state(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    env: ValueId,
+) -> Result<(), RSignal> {
+    if let Some(message) = invalid_seed_warning(heap, interner) {
+        // GNU signals this warning before the invalid-header fallback runs;
+        // warn>=2 therefore escapes before any state repair, while a muffled
+        // or deferred warning still reaches Randomize/PutRNGstate below.
+        signal_warning(heap, interner, &message, env)?;
+        // Randomize is clock-dependent in GNU. The portable runtime uses its
+        // deterministic uninitialized Mersenne lattice instead; structurally
+        // the same full-length valid .Random.seed is written before sampling
+        // validation continues.
+        heap.rng = r_core::rng::PureRng::default();
+        r_core::rng::sync_random_seed(heap, interner);
+        return Ok(());
+    }
+    import_random_seed(heap, interner, env)
+}
+
 pub(super) fn sample(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
@@ -36,6 +126,7 @@ pub(super) fn sample(
     };
     let weighted =
         probability != ValueId::NIL && !matches!(heap.object(probability), Some(RObject::Nil));
+    import_sample_rng_state(heap, interner, env)?;
     let read = |value| match heap.object(value) {
         Some(RObject::String(text)) => text
             .first()
@@ -101,7 +192,6 @@ pub(super) fn sample(
         },
     )?;
 
-    import_random_seed(heap, interner, env)?;
     let result = if weighted {
         let probability = coerce_real(heap, interner, probability)?;
         let Some(RObject::Real(probability)) = heap.object(probability) else {
