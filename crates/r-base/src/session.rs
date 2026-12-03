@@ -2590,6 +2590,24 @@ stopifnot(identical(conditionMessage(tryCatch(stl(xp, s.window = 7, s.degree = 2
     }
 
     #[test]
+    fn math_group_preserves_gnu_attribute_chains() {
+        let mut session = Session::new();
+        let script = r#"
+x <- ts(1:12, frequency = 12)
+for (z in list(log10(x), sin(x), sign(x), round(x, 1), signif(x, 2))) {
+    stopifnot(inherits(z, "ts"), identical(frequency(z), 12))
+}
+y <- structure(1:3, foo = "bar", names = c("a", "b", "c"))
+for (z in list(abs(y), round(y), atan2(y, 2), beta(y, c(2, 3, 4)))) {
+    stopifnot(identical(attr(z, "foo"), "bar"), identical(names(z), c("a", "b", "c")))
+}
+"#;
+        session
+            .eval_script(script)
+            .expect("Math group attribute regression");
+    }
+
+    #[test]
     fn stats_fft_filter_native_oracle_regression() {
         let mut session = Session::new();
         let script = r#"

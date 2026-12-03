@@ -1736,6 +1736,53 @@ pub fn reduction_fold(
     Ok(heap.alloc(RObject::Real(vec![result])))
 }
 
+/// GNU's SHALLOW_DUPLICATE_ATTRIB arrangement exactly — the result carries
+/// the input's entire attribute chain: names, dim, dimnames, class, tsp,
+/// and every custom attribute ride through the mathematical transformation
+/// exactly as the oracle's math1/math2/do_abs epilogues arrange. rport's
+/// attribute chains are persistent — writes rebuild the chain node-by-node
+/// exactly as copy_with_attrib arranges — so sharing the chain reads
+/// exactly as GNU's shallow duplication, neither side's later attribute
+/// writes disturbing the other.
+pub(crate) fn shallow_duplicate_attrib(
+    heap: &mut Heap,
+    result: ValueId,
+    source: ValueId,
+) -> ValueId {
+    let chain = heap
+        .get(source)
+        .map(|slot| slot.attrib)
+        .unwrap_or(ValueId::NIL);
+    if chain != ValueId::NIL
+        && let Some(slot) = heap.get_mut(result)
+    {
+        slot.attrib = chain;
+    }
+    result
+}
+
+/// GNU's math2 attribute arrangement exactly — the result carries the
+/// entire attribute chain of whichever operand matches the recycled output
+/// length, ties favoring the first operand exactly as FINISH_Math2's
+/// `n == na` precedence arranges.
+pub(crate) fn math2_attrib(
+    heap: &mut Heap,
+    result: ValueId,
+    sa: ValueId,
+    sb: ValueId,
+    n: usize,
+    na: usize,
+    nb: usize,
+) -> ValueId {
+    if n == na {
+        shallow_duplicate_attrib(heap, result, sa)
+    } else if n == nb {
+        shallow_duplicate_attrib(heap, result, sb)
+    } else {
+        result
+    }
+}
+
 /// Elementwise unary math — `sqrt`/`exp`/`log`/`abs` over real-coerced
 /// inputs. NA inputs yield NA outputs; domain behavior matches IEEE, which
 /// is what GNU inherits from libm.
@@ -1746,32 +1793,17 @@ pub fn math_unary(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    // GNU's Math-group attribute lattice exactly — the input's names ride
-    // the result untouched exactly as unary-operator propagation arranges.
+    // GNU's Math-group attribute lattice exactly — the input's whole
+    // attribute chain rides the result untouched exactly as math1's
+    // SHALLOW_DUPLICATE_ATTRIB epilogue arranges.
     let input = eval_args(heap, interner, args, caller_env, 1)?[0];
     if let Some(value) =
         dispatch::group_method(heap, interner, "Math", op, args, caller_env, &[input])?
     {
         return Ok(value);
     }
-    let input_names = get_attrib(heap, interner, input, "names");
-    let input_dim = get_attrib(heap, interner, input, "dim");
-    let input_dimnames = get_attrib(heap, interner, input, "dimnames");
-    let mut result = math_unary_inner(heap, interner, op, args, input, caller_env)?;
-    // The elementwise lattice preserves extent exactly — dim and dimnames
-    // riding alongside names exactly as GNU's Math-group attribute
-    // propagation arranges.
-    if let Some(d) = input_dim {
-        result = copy_with_attrib(heap, interner, result, "dim", d).map_err(RSignal::from)?;
-    }
-    if let Some(dn) = input_dimnames {
-        result = copy_with_attrib(heap, interner, result, "dimnames", dn).map_err(RSignal::from)?;
-    }
-    if let Some(nm) = input_names {
-        copy_with_attrib(heap, interner, result, "names", nm).map_err(RSignal::from)
-    } else {
-        Ok(result)
-    }
+    let result = math_unary_inner(heap, interner, op, args, input, caller_env)?;
+    Ok(shallow_duplicate_attrib(heap, result, input))
 }
 
 /// GNU's mathlib warning discipline exactly: a NaN produced from
@@ -1974,19 +2006,7 @@ fn math_unary_inner(
             .collect();
         return Ok(heap.alloc(RObject::Integer(ints)));
     }
-    let result = heap.alloc(RObject::Real(out));
-    // GNU's Math.ts arrangement exactly — the group method preserves the
-    // series lattice: class and tsp ride through the transformation.
-    if let Some(tsp) = get_attrib(heap, interner, input, "tsp") {
-        let mut stamped =
-            copy_with_attrib(heap, interner, result, "tsp", tsp).map_err(RSignal::from)?;
-        if let Some(cls) = get_attrib(heap, interner, input, "class") {
-            stamped =
-                copy_with_attrib(heap, interner, stamped, "class", cls).map_err(RSignal::from)?;
-        }
-        return Ok(stamped);
-    }
-    Ok(result)
+    Ok(heap.alloc(RObject::Real(out)))
 }
 
 /// `x[[i]]` — exact extraction of a single element. Unlike `[`, extraction
@@ -2631,7 +2651,16 @@ pub fn sign_primitive(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
+    // GNU's do_math1 case 4 exactly — sign is a member of the Math group
+    // lattice: the group method dispatches first, the input's entire
+    // attribute chain riding the result exactly as math1's
+    // SHALLOW_DUPLICATE_ATTRIB epilogue arranges.
     let operands = eval_args(heap, interner, args, caller_env, 1)?;
+    if let Some(value) =
+        dispatch::group_method(heap, interner, "Math", SIGN, args, caller_env, &operands)?
+    {
+        return Ok(value);
+    }
     let values = numeric_vector(heap, operands[0]);
     let out: Vec<f64> = values
         .iter()
@@ -2647,7 +2676,8 @@ pub fn sign_primitive(
             }
         })
         .collect();
-    Ok(heap.alloc(RObject::Real(out)))
+    let result = heap.alloc(RObject::Real(out));
+    Ok(shallow_duplicate_attrib(heap, result, operands[0]))
 }
 
 /// seq.int — GNU's three forms relevant here: (from, to, by) stepped
@@ -2944,6 +2974,11 @@ pub fn pminmax_primitive(
     Ok(heap.alloc(RObject::Real(out)))
 }
 
+/// sin/cos/tan and the log10/log2/gamma family — GNU's do_math1 and
+/// do_log1arg arrangement exactly: the Math group dispatches first, the
+/// elementwise computation answering over real-coerced or complex inputs,
+/// the input's entire attribute chain riding the result exactly as
+/// SHALLOW_DUPLICATE_ATTRIB arranges.
 pub fn trig_unary(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
@@ -2953,6 +2988,11 @@ pub fn trig_unary(
 ) -> EvalResult {
     use r_core::object::{NA_REAL_BITS, RComplex};
     let operands = eval_args(heap, interner, args, caller_env, 1)?;
+    if let Some(value) =
+        dispatch::group_method(heap, interner, "Math", op, args, caller_env, &operands)?
+    {
+        return Ok(value);
+    }
     if let Some(RObject::Complex(vals)) = heap.object(operands[0]) {
         let na = f64::from_bits(NA_REAL_BITS);
         let out: Vec<RComplex> = vals
@@ -3014,7 +3054,10 @@ pub fn trig_unary(
                 }
             })
             .collect();
-        return Ok(heap.alloc(RObject::Complex(out)));
+        let result = heap.alloc(RObject::Complex(out));
+        // GNU's complex_math1 epilogue exactly — the input's attribute
+        // chain riding the complex result exactly as the real path.
+        return Ok(shallow_duplicate_attrib(heap, result, operands[0]));
     }
     let values = reals_of_value(heap, operands[0]).map_err(RSignal::from)?;
     let out: Vec<f64> = values
@@ -3089,7 +3132,8 @@ pub fn trig_unary(
         };
         signal_nans_produced(heap, interner, fname, args, caller_env)?;
     }
-    Ok(heap.alloc(RObject::Real(out)))
+    let result = heap.alloc(RObject::Real(out));
+    Ok(shallow_duplicate_attrib(heap, result, operands[0]))
 }
 
 /// atan2/beta/lbeta/choose/lchoose — GNU's two-argument elementwise
@@ -3225,7 +3269,19 @@ pub fn math2_primitive(
                     &mut heap.math.warnings,
                 );
             }
-            return Ok(heap.alloc(RObject::Complex(out)));
+            // GNU's complex_math2 attribute arrangement exactly — the
+            // recycled output length selecting the operand chain it
+            // matches, ties favoring the first operand.
+            let result = heap.alloc(RObject::Complex(out));
+            return Ok(math2_attrib(
+                heap,
+                result,
+                operands[0],
+                operands[1],
+                n,
+                xs.len(),
+                ys.len(),
+            ));
         }
     }
     // GNU's isNumeric gate exactly — logical, integer, and real operands
@@ -3246,8 +3302,16 @@ pub fn math2_primitive(
     }
     let xs = reals_of_value(heap, operands[0]).map_err(RSignal::from)?;
     let ys = reals_of_value(heap, operands[1]).map_err(RSignal::from)?;
+    // GNU's SETUP_Math2 empty lattice exactly — either operand empty
+    // answering the empty real vector, the first operand's attribute
+    // chain riding only when the first operand itself is empty.
     if xs.is_empty() || ys.is_empty() {
-        return Ok(heap.alloc(RObject::Real(Vec::new())));
+        let result = heap.alloc(RObject::Real(Vec::new()));
+        return Ok(if xs.is_empty() {
+            shallow_duplicate_attrib(heap, result, operands[0])
+        } else {
+            result
+        });
     }
     let na_bits = r_core::object::NA_REAL_BITS;
     let n = xs.len().max(ys.len());
@@ -3286,7 +3350,18 @@ pub fn math2_primitive(
             }
         })
         .collect();
-    Ok(heap.alloc(RObject::Real(out)))
+    // GNU's FINISH_Math2 arrangement exactly — the recycled output length
+    // selecting the operand chain it matches, ties favoring the first.
+    let result = heap.alloc(RObject::Real(out));
+    Ok(math2_attrib(
+        heap,
+        result,
+        operands[0],
+        operands[1],
+        n,
+        xs.len(),
+        ys.len(),
+    ))
 }
 
 /// `complex(length.out, real, imaginary)` — zeros by default exactly as
@@ -4298,25 +4373,67 @@ pub(super) fn round_builtin(
     if operands.is_empty() {
         return Err(EvalError::TypeError("round requires an argument").into());
     }
+    // GNU's do_Math2 arrangement exactly — the rounding family are members
+    // of the Math group lattice, the group method dispatching before the
+    // default computation answers exactly as DispatchGroup arranges.
+    if let Some(value) =
+        dispatch::group_method(heap, interner, "Math", id, args, caller_env, &operands)?
+    {
+        return Ok(value);
+    }
+    // GNU's digits lattice exactly as do_Math2 arranges: absent, the
+    // default answers; present but empty errors immediately; non-numeric
+    // raises the mathematical-function message exactly as math2's gate.
+    let default_digits = if id == ROUND { 0.0 } else { 6.0 };
     let digits_vec: Vec<f64> = if operands.len() > 1 {
         match reals_of_value(heap, operands[1]) {
-            Ok(vals) if !vals.is_empty() => vals.clone(),
-            _ => vec![if id == ROUND { 0.0 } else { 6.0 }],
+            Ok(vals) => {
+                if vals.is_empty() {
+                    return Err(EvalError::TypeError("invalid second argument of length 0").into());
+                }
+                vals.clone()
+            }
+            Err(_) => {
+                return Err(
+                    EvalError::TypeError("non-numeric argument to mathematical function").into(),
+                );
+            }
         }
     } else {
-        vec![if id == ROUND { 0.0 } else { 6.0 }]
+        vec![default_digits]
     };
-    let _digits = digits_vec[0];
+    let x_numeric = matches!(
+        heap.object(operands[0]),
+        Some(RObject::Integer(_)) | Some(RObject::Real(_)) | Some(RObject::Logical(_))
+    );
+    let x_complex = matches!(heap.object(operands[0]), Some(RObject::Complex(_)));
+    if !x_numeric && !x_complex {
+        return Err(EvalError::TypeError("non-numeric argument to mathematical function").into());
+    }
     // GNU's complex rounding exactly as complex.c: round answers
     // z_rround — ties-even at the digit position per part, digits
     // recycling per element — while signif answers z_prec, both
     // parts scaling by the element's shared maximum magnitude
     // before the significant-digit rounding.
+    // The absent-digits lattice reads as GNU's defaulted scalar — a
+    // length-one constant carrying no attributes exactly as do_Math2's
+    // SETCADR arranges.
+    let sb = operands.get(1).copied().unwrap_or(ValueId::NIL);
     if let Some(RObject::Complex(vals)) = heap.object(operands[0]) {
-        let out: Vec<r_core::object::RComplex> = vals
-            .iter()
-            .enumerate()
-            .map(|(index, z)| {
+        let vals = vals.clone();
+        // GNU's complex_math2 empty lattice exactly — either operand
+        // empty answering the bare empty vector, no attribute chain
+        // riding exactly as the early return arranges.
+        if vals.is_empty() {
+            return Ok(heap.alloc(RObject::Complex(Vec::new())));
+        }
+        // GNU's complex_math2 recycling exactly — both operands recycling
+        // in lockstep to the longer extent exactly as MOD_ITERATE2
+        // arranges, no multiplicity warning exactly as math2.
+        let out_len = vals.len().max(digits_vec.len());
+        let out: Vec<r_core::object::RComplex> = (0..out_len)
+            .map(|index| {
+                let z = vals[index % vals.len()];
                 let el_digits = digits_vec[index % digits_vec.len()];
                 if z.r.is_nan() || z.i.is_nan() {
                     return r_core::object::RComplex { r: z.r, i: z.i };
@@ -4359,53 +4476,54 @@ pub(super) fn round_builtin(
             })
             .collect();
         let result = heap.alloc(RObject::Complex(out));
-        // GNU's arithmetic attribute discipline exactly: the
-        // rounding family preserves the input's attributes —
-        // structure(z, foo) rounding with foo intact.
-        let attrib = heap
-            .get(operands[0])
-            .map(|slot| slot.attrib)
-            .unwrap_or(ValueId::NIL);
-        if attrib != ValueId::NIL
-            && let Some(slot) = heap.get_mut(result)
-        {
-            slot.attrib = attrib;
-        }
-        return Ok(result);
+        return Ok(math2_attrib(
+            heap,
+            result,
+            operands[0],
+            sb,
+            out_len,
+            vals.len(),
+            digits_vec.len(),
+        ));
     }
     let values = reals_of_value(heap, operands[0]).map_err(RSignal::from)?;
-    let out: Vec<f64> = values
-        .iter()
-        .enumerate()
-        .map(|(index, v)| {
+    // GNU's SETUP_Math2 empty arrangement exactly — the empty input
+    // answering the empty vector with its own attribute chain.
+    if values.is_empty() {
+        let result = heap.alloc(RObject::Real(Vec::new()));
+        return Ok(shallow_duplicate_attrib(heap, result, operands[0]));
+    }
+    // GNU's math2 recycling exactly — both operands recycling in lockstep
+    // to the longer extent exactly as MOD_ITERATE2 arranges.
+    let out_len = values.len().max(digits_vec.len());
+    let out: Vec<f64> = (0..out_len)
+        .map(|index| {
+            let v = values[index % values.len()];
             let el_digits = digits_vec[index % digits_vec.len()];
             if id == ROUND {
                 if v.is_nan() || !v.is_finite() {
-                    *v
+                    v
                 } else {
-                    round_half_even(*v, el_digits as i32)
+                    round_half_even(v, el_digits as i32)
                 }
             } else {
                 // fprec handles its own NaN/Inf discipline — the
                 // digits operand's NA propagating through the IEEE
                 // addition exactly as GNU.
-                signif_digits(*v, el_digits)
+                signif_digits(v, el_digits)
             }
         })
         .collect();
     let result = heap.alloc(RObject::Real(out));
-    // GNU's attribute discipline exactly as the complex path —
-    // the rounding family preserves input attributes.
-    let attrib = heap
-        .get(operands[0])
-        .map(|slot| slot.attrib)
-        .unwrap_or(ValueId::NIL);
-    if attrib != ValueId::NIL
-        && let Some(slot) = heap.get_mut(result)
-    {
-        slot.attrib = attrib;
-    }
-    Ok(result)
+    Ok(math2_attrib(
+        heap,
+        result,
+        operands[0],
+        sb,
+        out_len,
+        values.len(),
+        digits_vec.len(),
+    ))
 }
 
 // A classed value falls back to its is.na method when anyNA dispatch does
@@ -5148,6 +5266,14 @@ pub(super) fn log_builtin(
     let arity = raw_args(heap, args).len();
     if arity >= 2 {
         let operands = eval_args(heap, interner, args, caller_env, arity)?;
+        // GNU's do_log arrangement exactly — classed operands dispatch
+        // the Math group before the default math2 computation answers,
+        // exactly as the general path arranges.
+        if let Some(value) =
+            dispatch::group_method(heap, interner, "Math", id, args, caller_env, &operands)?
+        {
+            return Ok(value);
+        }
         let xs = match reals_of_value(heap, operands[0]) {
             Ok(v) => v,
             Err(_) => {
@@ -5164,14 +5290,34 @@ pub(super) fn log_builtin(
                 )));
             }
         };
+        // GNU's SETUP_Math2 empty lattice exactly — either operand empty
+        // answering the empty real vector, the first operand's attribute
+        // chain riding only when the first operand itself is empty.
         if xs.is_empty() || bs.is_empty() {
-            return Ok(heap.alloc(RObject::Real(Vec::new())));
+            let result = heap.alloc(RObject::Real(Vec::new()));
+            return Ok(if xs.is_empty() {
+                shallow_duplicate_attrib(heap, result, operands[0])
+            } else {
+                result
+            });
         }
         let out_len = xs.len().max(bs.len());
         let out: Vec<f64> = (0..out_len)
             .map(|i| xs[i % xs.len()].ln() / bs[i % bs.len()].ln())
             .collect();
-        return Ok(heap.alloc(RObject::Real(out)));
+        let result = heap.alloc(RObject::Real(out));
+        // GNU's FINISH_Math2 arrangement exactly — the recycled output
+        // length selecting the attribute chain it matches, ties favoring
+        // the first operand.
+        return Ok(math2_attrib(
+            heap,
+            result,
+            operands[0],
+            operands[1],
+            out_len,
+            xs.len(),
+            bs.len(),
+        ));
     }
     math_unary(heap, interner, id, args, caller_env)
 }
