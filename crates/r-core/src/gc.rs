@@ -6,6 +6,8 @@
 //! references are resolved in a fixpoint pass after the strong mark; dead
 //! keys queue their finalizers for the runtime to invoke after collection.
 
+use std::collections::HashSet;
+
 use crate::heap::{Heap, SlotState};
 use crate::id::ValueId;
 use crate::object::RObject;
@@ -28,6 +30,83 @@ pub struct RootSet<'a> {
     pub extra: &'a [ValueId],
 }
 
+/// Strong reachability from the permanent base package roots. Every
+/// cached edge lives in a slot that can only change through mutable heap
+/// access, which invalidates this snapshot. Dynamic edge sources are
+/// roots for the ordinary trace each time.
+#[derive(Debug)]
+pub(crate) struct BaseReachability {
+    anchors: [Option<ValueId>; 2],
+    marks: Vec<u32>,
+    frontier: HashSet<ValueId>,
+}
+
+impl BaseReachability {
+    pub(crate) fn contains(&self, id: ValueId) -> bool {
+        is_marked(&self.marks, id)
+    }
+
+    fn extend(heap: &mut Heap, marks: &mut [u32], worklist: &mut Vec<ValueId>) {
+        let anchors = [heap.packages.base_env_id, heap.packages.base_namespace_id];
+        if anchors == [None, None] {
+            heap.arena.base_reachability = None;
+            return;
+        }
+
+        if let Some(cache) = &heap.arena.base_reachability
+            && cache.anchors == anchors
+        {
+            marks[..cache.marks.len()].copy_from_slice(&cache.marks);
+            worklist.extend(cache.frontier.iter().copied());
+            return;
+        }
+
+        let mut frontier = HashSet::new();
+        let mut base_roots = anchors.into_iter().flatten().collect();
+        mark_reachable(heap, marks, &mut base_roots, &mut Vec::new(), |id, body| {
+            let dynamic = match body {
+                // In particular, .GlobalEnv is reachable from base. Its
+                // bindings and parent must be traced anew on every round.
+                RObject::Environment { .. } => !anchors.contains(&Some(id)),
+                // Weak reachability depends on the entire graph. Providers
+                // may change edges through shared interior state.
+                RObject::WeakRef { .. } | RObject::Altrep(_) | RObject::External(_) => true,
+                RObject::Nil
+                | RObject::Symbol { .. }
+                | RObject::Pairlist { .. }
+                | RObject::Language { .. }
+                | RObject::Closure { .. }
+                | RObject::Promise { .. }
+                | RObject::Primitive(_)
+                | RObject::Logical(_)
+                | RObject::Integer(_)
+                | RObject::Real(_)
+                | RObject::Complex(_)
+                | RObject::String(_)
+                | RObject::Raw(_)
+                | RObject::List(_)
+                | RObject::Expression(_)
+                | RObject::Bytecode(_)
+                | RObject::S4Object => false,
+            };
+            if dynamic {
+                frontier.insert(id);
+            }
+            dynamic
+        });
+        worklist.extend(frontier.iter().copied());
+        let len = marks
+            .iter()
+            .rposition(|&mark| mark != 0)
+            .map_or(0, |i| i + 1);
+        heap.arena.base_reachability = Some(Self {
+            anchors,
+            marks: marks[..len].to_vec(),
+            frontier,
+        });
+    }
+}
+
 /// Run a full mark-and-sweep collection.
 pub fn collect(heap: &mut Heap, roots: &RootSet<'_>) -> GcOutcome {
     // ---------- strong mark ----------
@@ -40,8 +119,11 @@ pub fn collect(heap: &mut Heap, roots: &RootSet<'_>) -> GcOutcome {
     // Keep marks contiguous. Duplicate edges can be rejected without reading
     // the much larger object slots, and the sweep can skip intact objects.
     let mut marks = vec![0; heap.arena.slots.len()];
+    BaseReachability::extend(heap, &mut marks, &mut worklist);
     let mut weak_edges = Vec::new();
-    mark_reachable(heap, &mut marks, &mut worklist, &mut weak_edges);
+    mark_reachable(heap, &mut marks, &mut worklist, &mut weak_edges, |_, _| {
+        false
+    });
 
     // ---------- weak-reference fixpoint ----------
     // A weakref's value becomes strongly reachable when its key is reachable.
@@ -54,7 +136,9 @@ pub fn collect(heap: &mut Heap, roots: &RootSet<'_>) -> GcOutcome {
             let key_live = key.is_sentinel() || is_marked(&marks, key);
             if key_live && !is_marked(&marks, value) && heap.get(value).is_some() {
                 worklist.push(value);
-                mark_reachable(heap, &mut marks, &mut worklist, &mut weak_edges);
+                mark_reachable(heap, &mut marks, &mut worklist, &mut weak_edges, |_, _| {
+                    false
+                });
                 progress = true;
             }
         }
@@ -120,7 +204,9 @@ pub fn collect(heap: &mut Heap, roots: &RootSet<'_>) -> GcOutcome {
         // weak-value fixpoint, but the key object remains valid until the
         // boundary drain protects and invokes with it.
         worklist.push(key);
-        mark_reachable(heap, &mut marks, &mut worklist, &mut weak_edges);
+        mark_reachable(heap, &mut marks, &mut worklist, &mut weak_edges, |_, _| {
+            false
+        });
         if let Some(RObject::WeakRef {
             value,
             finalizer: weakref_finalizer,
@@ -193,6 +279,7 @@ fn mark_reachable(
     marks: &mut [u32],
     worklist: &mut Vec<ValueId>,
     weak_edges: &mut Vec<(ValueId, ValueId)>,
+    mut defer: impl FnMut(ValueId, &RObject) -> bool,
 ) {
     while let Some(id) = worklist.pop() {
         let Some(mark) = id.slot_index().and_then(|index| marks.get_mut(index)) else {
@@ -206,6 +293,9 @@ fn mark_reachable(
         let Some(slot) = heap.get(id) else {
             continue;
         };
+        if defer(id, &slot.body) {
+            continue;
+        }
         *mark = id.generation();
         if slot.attrib != ValueId::NIL {
             worklist.push(slot.attrib);
@@ -268,6 +358,51 @@ mod tests {
         assert!(heap.is_live(fresh));
         assert!(!heap.is_live(garbage), "stale handle must stay invalid");
         assert_ne!(garbage, fresh);
+    }
+
+    #[test]
+    fn cached_base_traces_changed_frontiers_and_invalidates_edited_slots() {
+        let mut heap = Heap::new();
+        let cached_value = heap.alloc(RObject::Integer(vec![1]));
+        let cached_list = heap.alloc(RObject::List(vec![cached_value]));
+        let old_binding = heap.alloc(RObject::Integer(vec![2]));
+        let global = crate::env::new_environment(&mut heap, ValueId::EMPTY_ENV);
+        let base = crate::env::new_environment(&mut heap, ValueId::EMPTY_ENV);
+        let mut interner = crate::intern::SymbolInterner::new();
+        let x = interner.intern_symbol("x");
+        crate::env::define(&mut heap, base, x, cached_list).unwrap();
+        crate::env::define(&mut heap, base, interner.intern_symbol("global"), global).unwrap();
+        crate::env::define(&mut heap, global, x, old_binding).unwrap();
+        heap.packages.base_env_id = Some(base);
+        let (stack, table, extra) = fixture(&heap);
+        let roots = RootSet {
+            stack: &stack,
+            table: &table,
+            extra: &extra,
+        };
+        collect(&mut heap, &roots);
+
+        let new_binding = heap.alloc(RObject::Integer(vec![3]));
+        crate::env::define(&mut heap, global, x, new_binding).unwrap();
+        assert!(heap.arena.base_reachability.is_some());
+        collect(&mut heap, &roots);
+        assert!(heap.is_live(new_binding));
+        assert!(!heap.is_live(old_binding));
+
+        let replacement = heap.alloc(RObject::Integer(vec![4]));
+        let Some(RObject::List(items)) = heap.object_mut(cached_list) else {
+            panic!("cached list must be live");
+        };
+        items[0] = replacement;
+        assert!(heap.arena.base_reachability.is_none());
+        collect(&mut heap, &roots);
+        assert!(heap.is_live(replacement));
+        assert!(!heap.is_live(cached_value));
+
+        heap.packages.base_env_id = None;
+        collect(&mut heap, &roots);
+        assert!(!heap.is_live(replacement));
+        assert!(!heap.is_live(new_binding));
     }
 
     #[test]

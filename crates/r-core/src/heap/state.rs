@@ -16,7 +16,8 @@ pub struct PrimitiveMethods {
 /// Generational slots, garbage collection and live allocation counters.
 #[derive(Debug, Default)]
 pub struct Arena {
-    pub slots: Vec<SlotState>,
+    pub(crate) slots: Vec<SlotState>,
+    pub(crate) base_reachability: Option<crate::gc::BaseReachability>,
     pub free_head: Option<u32>,
     pub(super) live_count: usize,
     /// High-water mark of simultaneously live slots since the last reset —

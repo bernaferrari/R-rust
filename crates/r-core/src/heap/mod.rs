@@ -190,7 +190,17 @@ impl Runtime {
     pub fn get_mut(&mut self, id: ValueId) -> Option<&mut Slot> {
         let index = id.slot_index()?;
         match self.arena.slots.get_mut(index)? {
-            SlotState::Occupied(slot) if slot.generation == id.generation() => Some(slot),
+            SlotState::Occupied(slot) if slot.generation == id.generation() => {
+                if self
+                    .arena
+                    .base_reachability
+                    .as_ref()
+                    .is_some_and(|cache| cache.contains(id))
+                {
+                    self.arena.base_reachability = None;
+                }
+                Some(slot)
+            }
             _ => None,
         }
     }
