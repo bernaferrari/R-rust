@@ -281,6 +281,12 @@ pub fn hist_primitive(
             }
         }
     }
+    if counts.iter().sum::<i32>() < n as i32 {
+        return Err(EvalError::Condition(
+            "some 'x' not counted; maybe 'breaks' do not span range of 'x'".to_string(),
+        )
+        .into());
+    }
     let density: Vec<f64> = counts
         .iter()
         .enumerate()

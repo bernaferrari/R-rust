@@ -38,6 +38,36 @@ enum StoredStr {
     Invalid(Rc<[u8]>, Rc<str>),
 }
 
+/// Decode R's latin1 marking exactly as GNU's UTF-8 translation arranges.
+/// The C1 range follows the Windows-1252 supplement; bytes undefined there
+/// render as GNU's visible `<xx>` sequences rather than control characters.
+pub fn latin1_byte_is_defined(byte: u8) -> bool {
+    !matches!(byte, 0x81 | 0x8d | 0x8f | 0x90 | 0x9d)
+}
+
+pub fn latin1_bytes_text(bytes: &[u8]) -> String {
+    const CP1252: [Option<char>; 32] = [
+        Some('€'), None, Some('‚'), Some('ƒ'), Some('„'), Some('…'), Some('†'), Some('‡'),
+        Some('ˆ'), Some('‰'), Some('Š'), Some('‹'), Some('Œ'), None, Some('Ž'), None,
+        None, Some('‘'), Some('’'), Some('“'), Some('”'), Some('•'), Some('–'), Some('—'),
+        Some('˜'), Some('™'), Some('š'), Some('›'), Some('œ'), None, Some('ž'), Some('Ÿ'),
+    ];
+    let mut out = String::new();
+    for &byte in bytes {
+        match byte {
+            0x80..=0x9f => {
+                if let Some(mapped) = CP1252[(byte - 0x80) as usize] {
+                    out.push(mapped);
+                } else {
+                    out.push_str(&format!("<{byte:02x}>"));
+                }
+            }
+            _ => out.push(char::from(byte)),
+        }
+    }
+    out
+}
+
 #[derive(Debug, Default)]
 pub struct SymbolInterner {
     symbols: Vec<Rc<str>>,
@@ -171,15 +201,12 @@ impl SymbolInterner {
         self.intern_bytes_marked(text.as_bytes(), mark)
     }
 
-    /// Text in the runtime's UTF-8 locale. Latin-1 maps every byte to its
-    /// Unicode code point. Callers decide whether a bytes-tagged input is legal.
+    /// Text in the runtime's UTF-8 locale. R's latin1 translation uses the
+    /// Windows-1252 supplement in the C1 range, rendering undefined bytes in
+    /// GNU's `<xx>` notation. Callers decide whether a bytes-tagged input is legal.
     pub fn utf8_text(&self, id: InternedStr) -> std::borrow::Cow<'_, str> {
         if self.enc_mark(id) == EncMark::Latin1 {
-            self.string_bytes(id)
-                .iter()
-                .map(|byte| char::from(*byte))
-                .collect::<String>()
-                .into()
+            latin1_bytes_text(self.string_bytes(id)).into()
         } else {
             self.string_text(id).into()
         }

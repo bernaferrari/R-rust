@@ -1713,7 +1713,24 @@ pub fn bincode_primitive(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
+    let argc = raw_args(heap, args).len();
+    if argc != 4 {
+        return Err(EvalError::Condition(format!(
+            "{argc} argument{} passed to .Internal(bincode) which requires 4",
+            if argc == 1 { "" } else { "s" }
+        ))
+        .into());
+    }
     let operands = eval_args(heap, interner, args, caller_env, 4)?;
+    // GNU probes the long-vector representation before coercion; NULL
+    // reaches that probe as the long-vector error rather than the later
+    // short-breaks validation.
+    if matches!(heap.object(operands[1]), Some(RObject::Nil) | None) {
+        return Err(EvalError::Condition(
+            "long vector 'breaks' is not supported".to_string(),
+        )
+        .into());
+    }
     let x_obj = coerce_real(heap, interner, operands[0])?;
     let breaks_obj = coerce_real(heap, interner, operands[1])?;
     let xs = match heap.object(x_obj) {

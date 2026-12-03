@@ -793,6 +793,16 @@ pub fn file_path_primitive(
         let mut bytes = Vec::new();
         for (column_index, column) in columns.iter().enumerate() {
             let id = column[i % column.len()];
+            if interner.enc_mark(id) == EncMark::Latin1 {
+                let original = interner.string_bytes(id);
+                if original.iter().any(|byte| !r_core::intern::latin1_byte_is_defined(*byte)) {
+                    return Err(EvalError::Condition(format!(
+                        "unable to translate '{}' to UTF-8",
+                        r_core::intern::latin1_bytes_text(original)
+                    ))
+                    .into());
+                }
+            }
             let text = if interner.string_text(id) == "\0NA" {
                 "NA".into()
             } else {
