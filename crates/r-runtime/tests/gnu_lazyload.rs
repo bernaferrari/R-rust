@@ -2,14 +2,18 @@ use r_runtime::embed::PureSession;
 
 fn fixture_files() -> Vec<(&'static str, &'static [u8])> {
     vec![
-        ("DESCRIPTION", include_bytes!("fixtures/gnu-lazyload-tiny/DESCRIPTION")),
-        ("NAMESPACE", include_bytes!("fixtures/gnu-lazyload-tiny/NAMESPACE")),
-        ("R/tinygnu.rdx", include_bytes!("fixtures/gnu-lazyload-tiny/R/tinygnu.rdx")),
-        ("R/tinygnu.rdb", include_bytes!("fixtures/gnu-lazyload-tiny/R/tinygnu.rdb")),
-        ("R/sysdata.rdx", include_bytes!("fixtures/gnu-lazyload-tiny/R/sysdata.rdx")),
-        ("R/sysdata.rdb", include_bytes!("fixtures/gnu-lazyload-tiny/R/sysdata.rdb")),
-        ("data/Rdata.rdx", include_bytes!("fixtures/gnu-lazyload-tiny/data/Rdata.rdx")),
-        ("data/Rdata.rdb", include_bytes!("fixtures/gnu-lazyload-tiny/data/Rdata.rdb")),
+        ("tinygnu/DESCRIPTION", include_bytes!("fixtures/gnu-lazyload-tiny/DESCRIPTION")),
+        ("tinygnu/NAMESPACE", include_bytes!("fixtures/gnu-lazyload-tiny/NAMESPACE")),
+        ("tinygnu/R/tinygnu.rdx", include_bytes!("fixtures/gnu-lazyload-tiny/R/tinygnu.rdx")),
+        ("tinygnu/R/tinygnu.rdb", include_bytes!("fixtures/gnu-lazyload-tiny/R/tinygnu.rdb")),
+        ("tinygnu/R/sysdata.rdx", include_bytes!("fixtures/gnu-lazyload-tiny/R/sysdata.rdx")),
+        ("tinygnu/R/sysdata.rdb", include_bytes!("fixtures/gnu-lazyload-tiny/R/sysdata.rdb")),
+        ("tinygnu/data/Rdata.rdx", include_bytes!("fixtures/gnu-lazyload-tiny/data/Rdata.rdx")),
+        ("tinygnu/data/Rdata.rdb", include_bytes!("fixtures/gnu-lazyload-tiny/data/Rdata.rdb")),
+        ("tinydep/DESCRIPTION", include_bytes!("fixtures/gnu-lazyload-tiny/tinydep/DESCRIPTION")),
+        ("tinydep/NAMESPACE", include_bytes!("fixtures/gnu-lazyload-tiny/tinydep/NAMESPACE")),
+        ("tinydep/R/tinydep.rdx", include_bytes!("fixtures/gnu-lazyload-tiny/tinydep/R/tinydep.rdx")),
+        ("tinydep/R/tinydep.rdb", include_bytes!("fixtures/gnu-lazyload-tiny/tinydep/R/tinydep.rdb")),
     ]
 }
 
@@ -25,14 +29,13 @@ fn unique_root(label: &str) -> std::path::PathBuf {
 }
 
 fn write_host_fixture(root: &std::path::Path) -> std::path::PathBuf {
-    let package = root.join("library").join("tinygnu");
-    for directory in [package.join("R"), package.join("data")] {
-        std::fs::create_dir_all(directory).expect("fixture directory");
-    }
+    let library = root.join("library");
     for (name, bytes) in fixture_files() {
-        std::fs::write(package.join(name), bytes).expect("fixture file");
+        let path = library.join(name);
+        std::fs::create_dir_all(path.parent().expect("fixture parent")).expect("fixture directory");
+        std::fs::write(path, bytes).expect("fixture file");
     }
-    root.join("library")
+    library
 }
 
 fn validation_script(library: &str) -> String {
@@ -40,16 +43,23 @@ fn validation_script(library: &str) -> String {
         r#"
 .libPaths("{library}")
 library(tinygnu)
+gctorture(TRUE)
 stopifnot(make_pair(2) == 42)
+stopifnot(tinygnu:::delayed_value == 42)
 stopifnot(identical(pair_data$values, c(1, 2, 3)), identical(pair_data$label, "tiny"))
 stopifnot(identical(get_peer_marker(1), "two"), identical(get_peer_marker(2), "one"))
 stopifnot(identical(tinygnu:::e1$peer$peer, tinygnu:::e1))
 stopifnot(identical(environment(make_pair), asNamespace("tinygnu")))
 stopifnot(environmentIsLocked(asNamespace("tinygnu")))
+srcref <- attr(make_pair, "srcref")
+stopifnot(identical(class(srcref), "srcref"), is.environment(attr(srcref, "srcfile")))
 stopifnot(secret_sum() == 3)
 stopifnot(exists("public_data"), identical(public_data, c(10L, 20L, 30L)))
 data(public_data, package = "tinygnu")
 stopifnot(identical(public_data, c(10L, 20L, 30L)))
+library(tinydep)
+stopifnot(double_pair(2) == 84)
+gctorture(FALSE)
 cat("gnu-lazyload-ok")
 "#
     )
@@ -95,7 +105,7 @@ fn gnu_lazyload_reads_every_database_byte_through_browser_vfile() {
     let mut session = PureSession::new();
     session.enable_browser_files();
     for (name, bytes) in fixture_files() {
-        session.import_file(&format!("/lib/tinygnu/{name}"), bytes);
+        session.import_file(&format!("/lib/{name}"), bytes);
     }
     let output = session
         .eval_output(&validation_script("/lib"))

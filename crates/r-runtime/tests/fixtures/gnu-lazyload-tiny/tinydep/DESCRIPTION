@@ -1,0 +1,13 @@
+Package: tinydep
+Type: Package
+Title: Tiny Dependent GNU Lazyload Fixture
+Version: 0.1.0
+Author: R-port tests
+Maintainer: R-port tests <nobody@example.com>
+Description: Tiny dependent pure-R package used to validate GNU lazyload imports.
+License: MIT
+Encoding: UTF-8
+Imports: tinygnu
+LazyData: true
+ByteCompile: yes
+Built: R 4.7.0; ; 2026-12-03 23:03:03 UTC; unix

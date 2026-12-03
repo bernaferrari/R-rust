@@ -622,3 +622,59 @@ pub(crate) fn install_namespace_database(
     }
     Ok((metadata, exports, lazydata))
 }
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+
+    fn enveloped(payload: &[u8], codec: u8, compressed: &[u8]) -> Vec<u8> {
+        let mut out = (payload.len() as u32).to_be_bytes().to_vec();
+        out.push(codec);
+        out.extend_from_slice(compressed);
+        out
+    }
+
+    #[test]
+    fn lazy_record_compression_lattice_covers_zlib_bzip2_lzma2_and_stored_fallbacks() {
+        let payload = b"X\nserialized-payload-with-repetition repetition repetition";
+        let mut encoder = flate2::write::ZlibEncoder::new(
+            Vec::new(),
+            flate2::Compression::default(),
+        );
+        encoder.write_all(payload).expect("zlib write");
+        let zlib = encoder.finish().expect("zlib finish");
+        let mut zrecord = (payload.len() as u32).to_be_bytes().to_vec();
+        zrecord.extend_from_slice(&zlib);
+        assert_eq!(decompress_record(&zrecord, 1).as_deref(), Some(payload.as_slice()));
+        // Type 2/3 share the five-byte length+codec envelope.
+        let mut bz = bzip2::write::BzEncoder::new(Vec::new(), bzip2::Compression::new(9));
+        bz.write_all(payload).expect("bzip2 write");
+        let bz = bz.finish().expect("bzip2 finish");
+        assert_eq!(
+            decompress_record(&enveloped(payload, b'2', &bz), 2).as_deref(),
+            Some(payload.as_slice())
+        );
+
+        let mut lzma = lzma_rust2::Lzma2Writer::new(
+            Vec::new(),
+            lzma_rust2::Lzma2Options::with_preset(6),
+        );
+        lzma.write_all(payload).expect("lzma2 write");
+        let lzma = lzma.finish().expect("lzma2 finish");
+        assert_eq!(
+            decompress_record(&enveloped(payload, b'Z', &lzma), 3).as_deref(),
+            Some(payload.as_slice())
+        );
+
+        // Compression writers may decline expansion and store plaintext after
+        // a type-zero marker in both the bzip2 and xz lattice generations.
+        for compressed in [2, 3] {
+            assert_eq!(
+                decompress_record(&enveloped(payload, b'0', payload), compressed).as_deref(),
+                Some(payload.as_slice())
+            );
+        }
+    }
+}
