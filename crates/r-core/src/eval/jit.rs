@@ -13,6 +13,8 @@ use crate::primitive_ids::{self as ids, PrimitiveId};
 
 mod scalar;
 
+pub(crate) use scalar::NumericCallback;
+
 const CACHE_SLOTS: usize = 512;
 const MAX_BLOCK: usize = 64;
 

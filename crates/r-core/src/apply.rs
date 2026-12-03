@@ -525,32 +525,53 @@ fn lapply_extent(
     // through the rooted head from the moment each application returns.
     let results_list = heap.alloc(RObject::List(vec![ValueId::NIL; count]));
     frame.protect(results_list);
+    let mut numeric_callback = None;
     for index in 0..count {
-        let element = plan.extract(heap, interner, index);
-        let applied = if let Some((formals, body, closure_env)) = closure_parts {
-            let forced = heap.alloc(RObject::Promise {
-                expr: element,
-                env: caller_env,
-                value: element,
-            });
-            let arg_node = heap.alloc(RObject::Pairlist {
-                car: forced,
-                cdr: extra_tail,
-                tag: ValueId::NIL,
-            });
-            let applied = crate::eval::apply_closure_with_id(
-                heap,
-                interner,
-                formals,
-                body,
-                closure_env,
-                arg_node,
-                caller_env,
-                fun,
-            )?;
-            force_if_promise(heap, interner, applied)?
+        // Give the ordinary activation its first call, including promise
+        // forcing, before reading the bindings for the batch.
+        if index == 1
+            && matches!(
+                plan,
+                ElementPlan::AtomicInteger(_) | ElementPlan::AtomicReal(_)
+            )
+        {
+            numeric_callback =
+                crate::eval::jit::NumericCallback::prepare(heap, interner, fun, extra_tail);
+        }
+        let applied = if let Some(result) = numeric_callback
+            .as_ref()
+            .and_then(|callback| callback.execute(heap, x, index))
+        {
+            result
         } else {
-            apply_fun_to_extra(heap, interner, fun, element, extra_tail, caller_env)?
+            // The fallback can run user code and change any guarded binding.
+            numeric_callback = None;
+            let element = plan.extract(heap, interner, index);
+            if let Some((formals, body, closure_env)) = closure_parts {
+                let forced = heap.alloc(RObject::Promise {
+                    expr: element,
+                    env: caller_env,
+                    value: element,
+                });
+                let arg_node = heap.alloc(RObject::Pairlist {
+                    car: forced,
+                    cdr: extra_tail,
+                    tag: ValueId::NIL,
+                });
+                let applied = crate::eval::apply_closure_with_id(
+                    heap,
+                    interner,
+                    formals,
+                    body,
+                    closure_env,
+                    arg_node,
+                    caller_env,
+                    fun,
+                )?;
+                force_if_promise(heap, interner, applied)?
+            } else {
+                apply_fun_to_extra(heap, interner, fun, element, extra_tail, caller_env)?
+            }
         };
         // The store lands before the safepoint exactly as the rooting
         // contract requires: after this write the result is heap-reachable

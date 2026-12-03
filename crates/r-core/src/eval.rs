@@ -282,15 +282,7 @@ fn eval_deadline_exceeded(heap: &Heap) -> bool {
         .is_some_and(|deadline| web_time::Instant::now() >= deadline)
 }
 
-// Both execution modes share depth, GC rooting, deadline and cancellation checks.
-#[inline]
-fn eval_checked(
-    heap: &mut Heap,
-    interner: &mut SymbolInterner,
-    expr: ValueId,
-    env_id: ValueId,
-    instruction: Option<&jit::Instruction>,
-) -> EvalResult {
+fn eval_entry_guard(heap: &mut Heap) -> Result<(), RSignal> {
     // Cooperative cancellation: the host's token polls at every recursive
     // entry — a relaxed atomic load, nanoseconds against the tree walk —
     // so SIGINT unwinds long evaluation exactly as the legacy world's
@@ -336,6 +328,19 @@ fn eval_checked(
             "arena node limit exceeded".to_string(),
         )));
     }
+    Ok(())
+}
+
+// Both execution modes share depth, GC rooting, deadline and cancellation checks.
+#[inline]
+fn eval_checked(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    expr: ValueId,
+    env_id: ValueId,
+    instruction: Option<&jit::Instruction>,
+) -> EvalResult {
+    eval_entry_guard(heap)?;
     heap.limits.eval_depth += 1;
     // Every active evaluation pair is a root exactly as GNU's RCNTXT
     // expression/environment pair is. The frame owns a clone of the heap's

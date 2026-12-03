@@ -12,6 +12,115 @@ pub(super) mod integer_loop;
 
 const MAX_DEPTH: usize = 4;
 
+/// A scalar closure whose successful execution cannot run user code. The
+/// operands and operators stay valid across GC, which only queues finalizers.
+pub(crate) struct NumericCallback {
+    expression: CallbackExpression,
+    depth: usize,
+}
+
+enum CallbackExpression {
+    Input,
+    Literal(Number),
+    Binary(PrimitiveId, Box<[Self; 2]>),
+}
+
+#[derive(Clone, Copy)]
+struct CallbackBindings {
+    input: SymId,
+    extra: Option<(SymId, Number)>,
+}
+
+impl CallbackBindings {
+    fn shadows(self, name: SymId) -> bool {
+        self.input == name || self.extra.is_some_and(|(extra, _)| extra == name)
+    }
+}
+
+impl NumericCallback {
+    pub(crate) fn prepare(
+        heap: &Heap,
+        names: &SymbolInterner,
+        fun: ValueId,
+        extra_args: ValueId,
+    ) -> Option<Self> {
+        let jit = &heap.eval.jit;
+        if jit.disable_bytecode || (jit.level < 2 && !jit.explicit.contains_key(&fun)) {
+            return None;
+        }
+        let &RObject::Closure { formals, body, env } = heap.object(fun)? else {
+            return None;
+        };
+        let (_, tail, tag) = pairlist_parts(heap, formals)?;
+        let input = formal_name(heap, names, tag)?;
+        let extra = if extra_args == ValueId::NIL && tail == ValueId::NIL {
+            None
+        } else {
+            // The only forwarded shape handled here has one exact name
+            // match and one positional match. Inspect the shared promise's
+            // value after the first application, without triggering a force.
+            let (_, remaining_formals, formal_tag) = pairlist_parts(heap, tail)?;
+            let (argument, remaining_args, argument_tag) = pairlist_parts(heap, extra_args)?;
+            let name = formal_name(heap, names, formal_tag)?;
+            if remaining_formals != ValueId::NIL
+                || remaining_args != ValueId::NIL
+                || name == input
+                || name != formal_name(heap, names, argument_tag)?
+            {
+                return None;
+            }
+            let &RObject::Promise { value, .. } = heap.object(argument)? else {
+                return None;
+            };
+            Some((name, Number::read(heap, value)?))
+        };
+        let ResultExpression { expression, depth } = ResultExpression::lower(heap, names, body)?;
+        Some(Self {
+            expression: expression.bind_callback(heap, env, CallbackBindings { input, extra })?,
+            depth,
+        })
+    }
+
+    pub(crate) fn execute(
+        &self,
+        heap: &mut Heap,
+        source: ValueId,
+        index: usize,
+    ) -> Option<ValueId> {
+        // Let the ordinary activation report resource failures in its context.
+        if heap.limits.eval_depth + self.depth > super::super::eval_depth_ceiling(heap) {
+            return None;
+        }
+        super::super::eval_entry_guard(heap).ok()?;
+        let input = match heap.object(source)? {
+            RObject::Integer(values) => {
+                let value = *values.get(index)?;
+                (value != NA_INTEGER).then_some(Number::Integer(value))?
+            }
+            RObject::Real(values) => {
+                let value = *values.get(index)?;
+                value.is_finite().then_some(Number::Real(value))?
+            }
+            _ => return None,
+        };
+        let result = self.expression.evaluate(input)?;
+        heap.eval.visible = true;
+        Some(result.allocate(heap))
+    }
+}
+
+impl CallbackExpression {
+    fn evaluate(&self, input: Number) -> Option<Number> {
+        match self {
+            Self::Input => Some(input),
+            Self::Literal(value) => Some(*value),
+            Self::Binary(op, args) => args[0]
+                .evaluate(input)?
+                .binary(*op, args[1].evaluate(input)?),
+        }
+    }
+}
+
 #[derive(Debug)]
 pub(super) struct Assignment {
     target: SymId,
@@ -138,6 +247,42 @@ impl Expression {
         }
     }
 
+    fn bind_callback(
+        &self,
+        heap: &Heap,
+        env: ValueId,
+        bindings: CallbackBindings,
+    ) -> Option<CallbackExpression> {
+        match self {
+            Self::Literal(value) => Some(CallbackExpression::Literal(*value)),
+            Self::Variable(name) if *name == bindings.input => Some(CallbackExpression::Input),
+            Self::Variable(name) => {
+                let captured = match bindings.extra {
+                    Some((extra, value)) if *name == extra => value,
+                    _ => read_binding(heap, env, *name)?,
+                };
+                Some(CallbackExpression::Literal(captured))
+            }
+            Self::Group(name, inner)
+                if !bindings.shadows(*name) && has_primitive(heap, env, *name, ids::PAREN) =>
+            {
+                inner.bind_callback(heap, env, bindings)
+            }
+            Self::Binary(name, op, args)
+                if !bindings.shadows(*name) && has_primitive(heap, env, *name, *op) =>
+            {
+                Some(CallbackExpression::Binary(
+                    *op,
+                    Box::new([
+                        args[0].bind_callback(heap, env, bindings)?,
+                        args[1].bind_callback(heap, env, bindings)?,
+                    ]),
+                ))
+            }
+            _ => None,
+        }
+    }
+
     fn read(&self, heap: &Heap, env: ValueId) -> Option<Number> {
         match self {
             Self::Literal(number) => Some(*number),
@@ -208,6 +353,13 @@ impl Number {
         };
         value.is_finite().then_some(Self::Real(value))
     }
+}
+
+fn formal_name(heap: &Heap, names: &SymbolInterner, tag: ValueId) -> Option<SymId> {
+    let &RObject::Symbol { name, .. } = heap.object(tag)? else {
+        return None;
+    };
+    (!matches!(names.symbol_name(name), "..." | "")).then_some(name)
 }
 
 fn read_binding(heap: &Heap, env: ValueId, name: SymId) -> Option<Number> {

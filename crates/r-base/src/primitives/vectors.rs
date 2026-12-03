@@ -788,8 +788,49 @@ pub fn unlist_primitive(
     // one list level and yields a list whose nested lists stay intact.
     // Names concatenate outer.inner with dots, positional indices gluing
     // bare exactly as GNU's name construction.
-    if !matches!(heap.object(value), Some(RObject::List(_))) {
+    let Some(list) = heap.get(value) else {
         return Ok(value);
+    };
+    let RObject::List(items) = &list.body else {
+        return Ok(value);
+    };
+    // Flat homogeneous scalar lists need neither the coercion lattice nor
+    // the name walk. Preserve NA/NaN payloads by copying the stored scalars.
+    if (!use_names || list.attrib == ValueId::NIL)
+        && let Some(first) = items.first().and_then(|item| heap.object(*item))
+    {
+        fn collect_scalars<T>(
+            heap: &Heap,
+            items: &[ValueId],
+            use_names: bool,
+            scalar: impl Fn(&RObject) -> Option<T>,
+        ) -> Option<Vec<T>> {
+            let mut values = Vec::with_capacity(items.len());
+            for &item in items {
+                let slot = heap.get(item)?;
+                if use_names && slot.attrib != ValueId::NIL {
+                    return None;
+                }
+                values.push(scalar(&slot.body)?);
+            }
+            Some(values)
+        }
+        let flat = match first {
+            RObject::Integer(_) => collect_scalars(heap, items, use_names, |object| match object {
+                RObject::Integer(values) if values.len() == 1 => values.first().copied(),
+                _ => None,
+            })
+            .map(RObject::Integer),
+            RObject::Real(_) => collect_scalars(heap, items, use_names, |object| match object {
+                RObject::Real(values) if values.len() == 1 => values.first().copied(),
+                _ => None,
+            })
+            .map(RObject::Real),
+            _ => None,
+        };
+        if let Some(flat) = flat {
+            return Ok(heap.alloc(flat));
+        }
     }
     struct Scalar {
         rank: u8,
