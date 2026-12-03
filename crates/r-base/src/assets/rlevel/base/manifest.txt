@@ -6,6 +6,7 @@ eval.part02.R
 zzz.R
 utils.part02.R
 New-Internal.R
+dput.R
 zapsmall.R
 New-Internal.part02.R
 ifelse.R

@@ -976,38 +976,98 @@ pub(super) fn dput_builtin(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    // dput writes the deparsed construction to the file (or the
-    // output buffer when no file is given) and returns its input
-    // invisibly exactly as GNU.
-    let operands = eval_args(heap, interner, args, caller_env, 2)
-        .unwrap_or_else(|_| eval_args(heap, interner, args, caller_env, 1).unwrap_or_default());
-    if operands.is_empty() {
-        return Err(EvalError::TypeError("dput requires an object").into());
-    }
-    let text = r_core::print::deparse(heap, interner, operands[0]);
-    if operands.len() >= 2 {
-        let path = match heap.object(operands[1]) {
-            Some(RObject::String(vals)) if !vals.is_empty() => {
-                interner.string_text(vals[0]).to_string()
-            }
-            _ => String::new(),
+    // GNU's do_dput exactly as deparse.c arranges — the .Internal arity
+    // is exactly three, the count measuring the raw pairlist before any
+    // evaluation exactly as Rf_checkArityCall arranges.
+    let raw = raw_args(heap, args);
+    if raw.len() != 3 {
+        let count = raw.len();
+        let message = if count == 1 {
+            format!("{count} argument passed to .Internal(dput) which requires 3")
+        } else {
+            format!("{count} arguments passed to .Internal(dput) which requires 3")
         };
-        if !path.is_empty() {
-            r_core::vfile::write_file(heap, &path, format!("{text}\n").as_bytes()).map_err(
-                |e| {
-                    RSignal::from(EvalError::TypeError(Box::leak(
-                        format!("cannot open file: {e}").into_boxed_str(),
-                    )))
-                },
-            )?;
-            heap.eval.visible = false;
-            return Ok(operands[0]);
+        return Err(EvalError::Condition(message).into());
+    }
+    let x = eval(heap, interner, raw[0], caller_env)?;
+    let x = force_if_promise(heap, interner, x)?;
+    let file = eval(heap, interner, raw[1], caller_env)?;
+    let file = force_if_promise(heap, interner, file)?;
+    let opts_value = eval(heap, interner, raw[2], caller_env)?;
+    let opts_value = force_if_promise(heap, interner, opts_value)?;
+    // NULL control answers the plain SHOWATTRIBUTES bit exactly as
+    // do_dput's isNull arm arranges.
+    let opts = if matches!(heap.object(opts_value), Some(RObject::Nil) | None) {
+        r_core::print::SHOWATTRIBUTES
+    } else {
+        match heap.object(opts_value) {
+            Some(RObject::Integer(vals)) if vals.len() == 1 => vals[0] as u32,
+            Some(RObject::Real(vals)) if vals.len() == 1 && vals[0].is_finite() => vals[0] as u32,
+            _ => r_core::print::SHOWATTRIBUTES,
+        }
+    };
+    // GNU deparses before validating the file exactly as do_dput orders
+    // it. A closure deparses through a duplicate whose environment pins
+    // to the global environment — the original keeps its birth
+    // environment untouched exactly as SET_CLOENV on the copy arranges.
+    let deparsed = {
+        let target = if let Some(RObject::Closure { formals, body, .. }) = heap.object(x) {
+            let formals = *formals;
+            let body = *body;
+            let global = heap.packages.global_env_id.unwrap_or(x);
+            heap.alloc(RObject::Closure {
+                formals,
+                body,
+                env: global,
+            })
+        } else {
+            x
+        };
+        let guard = r_core::print::set_deparse_control(opts);
+        let text = r_core::print::deparse(heap, interner, target);
+        drop(guard);
+        text
+    };
+    if !crate::primitives::factor::class_contains(heap, interner, file, "connection") {
+        return Err(EvalError::Condition(
+            "'file' must be a character string or connection".to_string(),
+        )
+        .into());
+    }
+    let lines: Vec<String> = deparsed.split('\n').map(|line| line.to_string()).collect();
+    let payload = lines
+        .iter()
+        .map(|line| format!("{line}\n"))
+        .collect::<String>();
+    let index = match heap.object(file) {
+        Some(RObject::Integer(vals)) if vals.len() == 1 => vals[0],
+        _ => -1,
+    };
+    if index == 1 {
+        // Stdout writes through the session capture stream exactly as
+        // every terminal write arranges.
+        heap.emit(&payload);
+    } else {
+        // GNU's wasopen lattice exactly as do_dput arranges: a closed
+        // connection opens in write mode for the write and closes again
+        // afterward, while an already-open connection keeps its state.
+        let was_open = crate::primitives::connections::with_conn(heap, file, |state| state.open)
+            .unwrap_or(false);
+        crate::primitives::connections::connection_write(
+            heap,
+            interner,
+            file,
+            payload.as_bytes(),
+        )
+        .map_err(RSignal::from)?;
+        if !was_open {
+            crate::primitives::connections::with_conn(heap, file, |state| {
+                state.open = false;
+            });
         }
     }
-    heap.emit(&text);
-    heap.emit("\n");
     heap.eval.visible = false;
-    Ok(operands[0])
+    Ok(x)
 }
 
 pub(super) fn dget_builtin(

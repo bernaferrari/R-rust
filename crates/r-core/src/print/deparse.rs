@@ -8,13 +8,347 @@ use crate::object::RObject;
 
 use super::number::format_real_scalar_d;
 
-/// GNU's deparse digit lattice exactly as deparse.c: R_print.digits pins
-/// to DBL_DIG — 15 significant digits — for the whole deparse walk, each
-/// real element formatting through the per-element formatReal/EncodeReal0
-/// arrangement at that precision. The shared scalar machinery carries the
-/// correctly-rounded digit generation subnormal magnitudes require.
-fn deparse_real(v: f64) -> String {
+/// GNU's deparse control bit lattice exactly as Defn.h arranges — the
+/// integer .deparseOpts(control) computes, each bit governing one
+/// rendering decision inside vector2buff/attr1.
+pub const KEEPINTEGER: u32 = 1;
+pub const QUOTEEXPRESSIONS: u32 = 2;
+pub const SHOWATTRIBUTES: u32 = 4;
+pub const USESOURCE: u32 = 8;
+pub const WARNINCOMPLETE: u32 = 16;
+pub const DELAYPROMISES: u32 = 32;
+pub const KEEPNA: u32 = 64;
+pub const S_COMPAT: u32 = 128;
+pub const HEXNUMERIC: u32 = 256;
+pub const DIGITS17: u32 = 512;
+pub const NICE_NAMES: u32 = 1024;
+
+/// The control the public deparse()/dput() defaults arrange —
+/// keepNA + keepInteger + niceNames + showAttributes exactly as the
+/// formals pin. Every rendering entry that never threads an explicit
+/// control reads this default.
+pub const DEFAULT_DEPARSE_OPTS: u32 = KEEPINTEGER | SHOWATTRIBUTES | KEEPNA | NICE_NAMES;
+
+thread_local! {
+    /// The scoped control exactly as deparse.c's LocalParseData opts
+    /// arranges — the lattice points read it, the public entries install
+    /// it for the duration of one top-level walk. Deparsing never
+    /// evaluates user code, so the guard's restore covers every exit.
+    static CONTROL: std::cell::Cell<u32> = const { std::cell::Cell::new(DEFAULT_DEPARSE_OPTS) };
+}
+
+/// The currently installed control bits.
+pub fn deparse_control() -> u32 {
+    CONTROL.with(|c| c.get())
+}
+
+/// RAII restore exactly as the LocalParseData discipline arranges —
+/// nested entries reinstate the caller's control when the walk ends.
+pub struct DeparseControlGuard(u32);
+
+impl Drop for DeparseControlGuard {
+    fn drop(&mut self) {
+        CONTROL.with(|c| c.set(self.0));
+    }
+}
+
+/// Install a control for the enclosing walk, returning the guard whose
+/// drop restores the caller's control.
+pub fn set_deparse_control(opts: u32) -> DeparseControlGuard {
+    CONTROL.with(|c| {
+        let old = c.replace(opts);
+        DeparseControlGuard(old)
+    })
+}
+
+/// The control-aware real formatter: finite values render through %a
+/// for hexNumeric and %.17g for digits17 exactly as vector2buff arranges,
+/// non-finite values falling to the ordinary encoding either way.
+fn deparse_real_opts(v: f64, opts: u32) -> String {
+    if v.is_finite() {
+        if opts & HEXNUMERIC != 0 {
+            return format_hex_float(v);
+        }
+        if opts & DIGITS17 != 0 {
+            return format_g17(v);
+        }
+    }
     format_real_scalar_d(v, 15)
+}
+
+/// C99's %a hex-float rendering exactly as glibc arranges — 0x1.8p+0 for
+/// 1.5: the leading hex digit one for normal values, thirteen hex digits
+/// of trailing precision with trailing zeros trimmed, the binary exponent
+/// decimal after p.
+fn format_hex_float(v: f64) -> String {
+    if v == 0.0 {
+        return if v.is_sign_negative() {
+            "-0x0p+0".to_string()
+        } else {
+            "0x0p+0".to_string()
+        };
+    }
+    let bits = v.to_bits();
+    let sign = if bits >> 63 != 0 { "-" } else { "" };
+    let exp_bits = ((bits >> 52) & 0x7ff) as i64;
+    let mantissa = bits & ((1u64 << 52) - 1);
+    let (lead, exponent, fraction) = if exp_bits == 0 {
+        // Subnormal: leading digit zero, exponent -1022 exactly as %a arranges.
+        (0u64, -1022i64, mantissa)
+    } else {
+        (1u64, exp_bits - 1023, mantissa)
+    };
+    // The thirteen hex digits of the 52-bit fraction, trailing zeros
+    // trimmed exactly as the default %a precision arranges.
+    let mut digits = String::new();
+    for shift in (0..13).rev() {
+        let nibble = (fraction >> (shift * 4)) & 0xf;
+        digits.push(char::from_digit(nibble as u32, 16).unwrap());
+    }
+    let trimmed = digits.trim_end_matches('0');
+    let frac_part = if trimmed.is_empty() {
+        String::new()
+    } else {
+        format!(".{trimmed}")
+    };
+    format!("{sign}0x{lead}{frac_part}p{exponent:+}")
+}
+
+/// C's %.17g rendering — 17 significant digits, trailing zeros trimmed,
+/// the exponent form engaging outside [1e-4, 1e17) exactly as printf arranges.
+fn format_g17(v: f64) -> String {
+    // Rust's {:e} and fixed formatting never reproduce %g directly, so
+    // compose through the scientific rendering at precision 16 and reflow.
+    let abs = v.abs();
+    if abs != 0.0 && (abs < 1e-4 || abs >= 1e17) {
+        let sci = format!("{:.*e}", 16, v);
+        // Rust renders 1.0000000000000000e0 — trim trailing zeros in the
+        // mantissa exactly as %g arranges, and shape the exponent as e+00.
+        let (mantissa, exponent) = sci.split_once('e').unwrap();
+        let mantissa = if mantissa.contains('.') {
+            mantissa.trim_end_matches('0').trim_end_matches('.')
+        } else {
+            mantissa
+        };
+        let exp_value: i64 = exponent.parse().unwrap();
+        format!("{}e{}{:02}", mantissa, if exp_value < 0 { "-" } else { "+" }, exp_value.abs())
+    } else {
+        // Fixed notation at up to 17 significant digits, trailing zeros
+        // trimmed. The significant-digit count prices the leading zeros
+        // exactly as %g arranges.
+        let digits_before = if abs >= 1.0 {
+            abs.log10().floor() as i32 + 1
+        } else if abs == 0.0 {
+            1
+        } else {
+            0
+        };
+        let decimals = (17 - digits_before).max(0) as usize;
+        let fixed = format!("{:.*}", decimals, v);
+        if fixed.contains('.') {
+            fixed.trim_end_matches('0').trim_end_matches('.').to_string()
+        } else {
+            fixed
+        }
+    }
+}
+
+/// GNU's ISNA exactly — the pinned NA bit pattern, NaN remaining a
+/// distinct non-missing value exactly as R_ext/Arith.h arranges.
+fn real_is_na(v: f64) -> bool {
+    v.to_bits() == crate::object::NA_REAL_BITS
+}
+
+/// GNU's integer-element lattice exactly as vector2buff arranges: the
+/// typed NA constant prints only when every element is missing, the L
+/// suffix rides keepInteger unless S_compatible strips it, and the
+/// S_compatible lattice wraps the construction in as.integer(). The
+/// boolean answers whether the surround applies.
+fn deparse_int_elements(vals: &[i32], opts: u32) -> (bool, Vec<String>) {
+    let add_l = opts & KEEPINTEGER != 0 && opts & S_COMPAT == 0;
+    let mut all_na = (opts & KEEPNA != 0) || add_l;
+    for &v in vals {
+        if v != crate::object::NA_INTEGER {
+            all_na = false;
+            break;
+        }
+    }
+    let surround = opts & KEEPINTEGER != 0 && opts & S_COMPAT != 0;
+    let all_na = all_na && opts & S_COMPAT == 0;
+    let elements = vals
+        .iter()
+        .map(|&v| {
+            if v == crate::object::NA_INTEGER {
+                if all_na {
+                    "NA_integer_".to_string()
+                } else {
+                    "NA".to_string()
+                }
+            } else if add_l {
+                format!("{v}L")
+            } else {
+                format!("{v}")
+            }
+        })
+        .collect();
+    (surround, elements)
+}
+
+/// GNU's real-element lattice exactly as vector2buff arranges — the
+/// typed NA_real_ prints only when every element is missing (NaN never
+/// counting as missing), the S_compatible lattice wrapping in as.double.
+fn deparse_real_elements(vals: &[f64], opts: u32) -> (bool, Vec<String>) {
+    let mut all_na = opts & KEEPNA != 0;
+    if opts & KEEPNA != 0 {
+        for &v in vals {
+            if !real_is_na(v) {
+                all_na = false;
+                break;
+            }
+        }
+    }
+    let surround = all_na && opts & S_COMPAT != 0;
+    let all_na = all_na && opts & S_COMPAT == 0;
+    let elements = vals
+        .iter()
+        .map(|&v| {
+            if real_is_na(v) {
+                if all_na {
+                    "NA_real_".to_string()
+                } else {
+                    "NA".to_string()
+                }
+            } else if v.is_nan() {
+                "NaN".to_string()
+            } else {
+                deparse_real_opts(v, opts)
+            }
+        })
+        .collect();
+    (surround, elements)
+}
+
+/// GNU's string-element lattice exactly as vector2buff arranges — the
+/// typed NA_character_ prints only when every element is missing, the
+/// S_compatible lattice wrapping in as.character. The interned missing
+/// sentinel carries NUL-prefixed bytes exactly as the string literal
+/// helper reads them.
+fn deparse_string_elements(texts: &[&str], opts: u32) -> (bool, Vec<String>) {
+    let mut all_na = opts & KEEPNA != 0;
+    if opts & KEEPNA != 0 {
+        for text in texts {
+            if *text != "\0NA" {
+                all_na = false;
+                break;
+            }
+        }
+    }
+    let surround = all_na && opts & S_COMPAT != 0;
+    let all_na = all_na && opts & S_COMPAT == 0;
+    let elements = texts
+        .iter()
+        .map(|text| {
+            if *text == "\0NA" {
+                if all_na {
+                    "NA_character_".to_string()
+                } else {
+                    "NA".to_string()
+                }
+            } else {
+                format!("\"{}\"", deparse_escape_string(text))
+            }
+        })
+        .collect();
+    (surround, elements)
+}
+
+/// GNU's complex-element lattice exactly as vector2buff arranges — the
+/// typed NA_complex_ prints only when every element is fully missing,
+/// partially-missing and non-finite elements render through the
+/// complex(real=, imaginary=) constructor, finite elements carrying
+/// their sign-joined digits exactly as EncodeComplex arranges.
+fn deparse_complex_elements(vals: &[crate::object::RComplex], opts: u32) -> (bool, Vec<String>) {
+    let na = crate::object::NA_REAL_BITS;
+    let mut all_na = opts & KEEPNA != 0;
+    if opts & KEEPNA != 0 {
+        for z in vals {
+            if !(z.r.to_bits() == na) && !(z.i.to_bits() == na) {
+                all_na = false;
+                break;
+            }
+        }
+    }
+    let surround = all_na && opts & S_COMPAT != 0;
+    let all_na = all_na && opts & S_COMPAT == 0;
+    let elements = vals
+        .iter()
+        .map(|z| {
+            let real_na = z.r.to_bits() == na;
+            let imag_na = z.i.to_bits() == na;
+            if real_na && imag_na {
+                if all_na {
+                    "NA_complex_".to_string()
+                } else {
+                    "NA".to_string()
+                }
+            } else if z.r.is_nan() || !z.i.is_finite() {
+                // GNU's EncodeNonFiniteComplexElement exactly — the
+                // constructor carries each part through its own real
+                // encoding, NA printing as NA and NaN as NaN.
+                let re = if real_na {
+                    "NA".to_string()
+                } else if z.r.is_nan() {
+                    "NaN".to_string()
+                } else {
+                    deparse_real_opts(z.r, opts)
+                };
+                let im = if imag_na {
+                    "NA".to_string()
+                } else if z.i.is_nan() {
+                    "NaN".to_string()
+                } else if z.i == f64::INFINITY {
+                    "Inf".to_string()
+                } else if z.i == f64::NEG_INFINITY {
+                    "-Inf".to_string()
+                } else {
+                    deparse_real_opts(z.i, opts)
+                };
+                format!("complex(real={re}, imaginary={im})")
+            } else if opts & HEXNUMERIC != 0 && z.r.is_finite() && z.i.is_finite() {
+                format!("{} + {}i", format_hex_float(z.r), format_hex_float(z.i))
+            } else if z.r.is_infinite() {
+                let re = if z.r == f64::INFINITY { "Inf" } else { "-Inf" };
+                let sign = if z.i < 0.0 { "-" } else { "+" };
+                format!(
+                    "{re}{sign}{}i",
+                    super::number::format_real_scalar_d(z.i.abs(), 15)
+                )
+            } else {
+                let sign = if z.i < 0.0 { "-" } else { "+" };
+                format!(
+                    "{}{sign}{}i",
+                    deparse_real_opts(z.r, opts),
+                    deparse_real_opts(z.i.abs(), opts)
+                )
+            }
+        })
+        .collect();
+    (surround, elements)
+}
+
+/// GNU's c()/surround assembly exactly as vector2buff arranges — length
+/// one prints bare unless the S_compatible surround or a nice-names
+/// construction forces the constructor, longer vectors always wrapping.
+fn assemble_atomic(parts: &[String], surround: Option<&str>, need_c: bool) -> String {
+    let inner = if need_c {
+        format!("c({})", parts.join(", "))
+    } else {
+        parts.join(", ")
+    };
+    match surround {
+        Some(wrapper) => format!("{wrapper}({inner})"),
+        None => inner,
+    }
 }
 
 /// Deparse a language object into R source text exactly as GNU's
@@ -176,22 +510,6 @@ fn deparse_escape_string(text: &str) -> String {
         .replace('\u{a}', "\u{5c}n")
         .replace('\u{9}', "\u{5c}t")
         .replace('\u{d}', "\u{5c}r")
-}
-
-/// GNU's keepNA string lattice: the missing-string sentinel never deparses
-/// as its interior NUL-prefixed bytes. A scalar answers the typed constant
-/// NA_character_, while an element inside a c() construction answers the
-/// missing-value literal NA exactly as deparse.c arranges.
-fn deparse_string_literal(text: &str, scalar: bool) -> String {
-    if text == "\0NA" {
-        if scalar {
-            "NA_character_".to_string()
-        } else {
-            "NA".to_string()
-        }
-    } else {
-        format!("\"{}\"", deparse_escape_string(text))
-    }
 }
 
 pub fn deparse_name(text: &str) -> String {
@@ -403,6 +721,36 @@ fn deparse_attributed(
     if !atomic || entries.is_empty() || s4_class_of(heap, interner, value).is_some() {
         return deparse_base(heap, interner, value, depth);
     }
+    // GNU's control matrix exactly as deparse.c documents it:
+    //   niceNames + showAttributes — every attribute but srcref, names
+    //     inlining when usable;
+    //   !niceNames + showAttributes — structure() for everything, names
+    //     never inlining;
+    //   niceNames + !showAttributes — no attributes but names, the names
+    //     inlining even when malformed;
+    //   !niceNames + !showAttributes — nothing, not even names.
+    let opts = deparse_control();
+    let nice_names = opts & NICE_NAMES != 0;
+    let show_attr = opts & SHOWATTRIBUTES != 0;
+    if !nice_names && !show_attr {
+        // Neither bit — nothing prints, not even names, exactly as the
+        // !NN && !SA matrix entry arranges.
+        return deparse_base_ignoring_names(heap, interner, value, depth);
+    }
+    // srcref never surfaces in the construction exactly as attr2 arranges.
+    entries.retain(|(name, _)| name != "srcref");
+    if entries.is_empty() {
+        return deparse_base(heap, interner, value, depth);
+    }
+    let names_of = |names_id: crate::id::ValueId| -> Vec<String> {
+        match heap.object(names_id) {
+            Some(RObject::String(vals)) => vals
+                .iter()
+                .map(|v| interner.string_text(*v).to_string())
+                .collect(),
+            _ => Vec::new(),
+        }
+    };
     let inline_named = |names: Vec<String>| -> Option<String> {
         let elems = if let Some(RObject::List(items)) = heap.object(value) {
             items
@@ -443,45 +791,90 @@ fn deparse_attributed(
         };
         Some(format!("{}({})", ctor, parts.join(", ")))
     };
+    // niceNames without showAttributes — names inline even when malformed
+    // exactly as attr1's OK_NAMES-without-show_attr arm arranges, every
+    // remaining attribute dropping out of the construction entirely.
+    if !show_attr {
+        if let Some((_, names_id)) = entries.iter().find(|(n, _)| n == "names") {
+            let names = names_of(*names_id);
+            if let Some(inline) = inline_named(names) {
+                return inline;
+            }
+        }
+        return deparse_base(heap, interner, value, depth);
+    }
+    // GNU's STR_names lattice exactly as vector2buff arranges: integer
+    // sequences and empty vectors can never carry names inside their
+    // construction, so the names print through structure() even when
+    // niceNames is on. The sequence compaction exactly mirrors
+    // deparse_base's colon lattice.
+    let forced_structure_names = match heap.object(value) {
+        Some(RObject::Integer(vals)) if vals.len() >= 2 => {
+            vals.iter().all(|&v| v != crate::object::NA_INTEGER)
+                && vals
+                    .windows(2)
+                    .all(|w| w[1] - w[0] == 1 || w[1] - w[0] == -1)
+                && vals
+                    .windows(2)
+                    .map(|w| w[1] - w[0])
+                    .collect::<std::collections::HashSet<_>>()
+                    .len()
+                    == 1
+        }
+        Some(RObject::Real(vals)) if vals.is_empty() => true,
+        Some(RObject::Integer(vals)) if vals.is_empty() => true,
+        Some(RObject::Logical(vals)) if vals.is_empty() => true,
+        Some(RObject::String(vals)) if vals.is_empty() => true,
+        Some(RObject::Complex(vals)) if vals.is_empty() => true,
+        Some(RObject::Raw(vals)) if vals.is_empty() => true,
+        Some(RObject::List(items)) if items.is_empty() => true,
+        _ => false,
+    };
+    // GNU's usable_nice_names exactly — no missing names, never the
+    // c() keywords recursive/use.names on atomic vectors, and never an
+    // entirely empty name vector.
+    let usable_names = |names: &[String]| -> bool {
+        if names.is_empty() || names.iter().all(|n| n.is_empty()) {
+            return false;
+        }
+        let is_atomic = !matches!(heap.object(value), Some(RObject::List(_)));
+        names.iter().all(|n| {
+            n != "\0NA" && (!is_atomic || (n != "recursive" && n != "use.names"))
+        })
+    };
     // Names-only chains inline into their c()/list() construction exactly
     // as GNU when every name is representable there. A missing name cannot
     // label an element, so that lattice falls through to structure() with
     // the names attribute deparsed as data rather than inventing a NUL-
     // byte backtick label.
     let only_names = entries.iter().all(|(n, _)| n == "names");
-    if only_names {
-        let names: Vec<String> = match heap.object(entries[0].1) {
-            Some(RObject::String(vals)) => vals
-                .iter()
-                .map(|v| interner.string_text(*v).to_string())
-                .collect(),
-            _ => Vec::new(),
-        };
-        if let Some(inline) = inline_named(names) {
+    if only_names && nice_names && !forced_structure_names {
+        let names = names_of(entries[0].1);
+        if usable_names(&names) && let Some(inline) = inline_named(names) {
             return inline;
         }
     }
     // GNU's absorption lattice exactly — representable names never print
     // among the trailing structure arguments, the base rendering carrying
     // them inline exactly as c()/list() arrange. Unrepresentable (missing)
-    // names stay a trailing attribute instead.
+    // names stay a trailing attribute instead. niceNames off never
+    // absorbs exactly as the !NN && SA matrix entry arranges.
     let mut names_absorbed = false;
-    let base = if let Some((_, names_id)) = entries.iter().find(|(n, _)| n == "names") {
-        let names: Vec<String> = match heap.object(*names_id) {
-            Some(RObject::String(vals)) => vals
-                .iter()
-                .map(|v| interner.string_text(*v).to_string())
-                .collect(),
-            _ => Vec::new(),
-        };
-        if let Some(inline) = inline_named(names) {
+    let base = if nice_names && !forced_structure_names
+        && let Some((_, names_id)) = entries.iter().find(|(n, _)| n == "names")
+    {
+        let names = names_of(*names_id);
+        if usable_names(&names) && let Some(inline) = inline_named(names) {
             names_absorbed = true;
             inline
         } else {
             deparse_base_ignoring_names(heap, interner, value, depth)
         }
     } else {
-        deparse_base(heap, interner, value, depth)
+        // The names never print twice — the structure() arguments carry
+        // them as data exactly as GNU's trailing attribute lattice
+        // arranges, so the base construction itself ignores them.
+        deparse_base_ignoring_names(heap, interner, value, depth)
     };
     let mut parts: Vec<String> = vec![base];
     for (name, attr_value) in &entries {
@@ -497,18 +890,10 @@ fn deparse_attributed(
 /// Element-wise deparse of an atomic vector for the named-inline
 /// construction — scalar renderings exactly as GNU's c() entries.
 fn deparse_elements(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> Vec<String> {
+    let opts = deparse_control();
     match heap.object(value) {
-        Some(RObject::Real(vals)) => vals.iter().map(|v| deparse_real(*v)).collect(),
-        Some(RObject::Integer(vals)) => vals
-            .iter()
-            .map(|&v| {
-                if v == crate::object::NA_INTEGER {
-                    "NA_integer_".to_string()
-                } else {
-                    format!("{v}L")
-                }
-            })
-            .collect(),
+        Some(RObject::Real(vals)) => deparse_real_elements(vals, opts).1,
+        Some(RObject::Integer(vals)) => deparse_int_elements(vals, opts).1,
         Some(RObject::Logical(vals)) => vals
             .iter()
             .map(|&v| {
@@ -521,10 +906,11 @@ fn deparse_elements(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> V
                 }
             })
             .collect(),
-        Some(RObject::String(vals)) => vals
-            .iter()
-            .map(|v| deparse_string_literal(interner.string_text(*v), false))
-            .collect(),
+        Some(RObject::String(vals)) => {
+            let texts: Vec<&str> = vals.iter().map(|v| interner.string_text(*v)).collect();
+            deparse_string_elements(&texts, opts).1
+        }
+        Some(RObject::Complex(vals)) => deparse_complex_elements(vals, opts).1,
         _ => Vec::new(),
     }
 }
@@ -884,13 +1270,15 @@ fn deparse_base(heap: &Heap, interner: &SymbolInterner, value: ValueId, depth: u
                 .collect();
             format!("{}({})", deparse_name(&op_text), rendered.join(", "))
         }
-        Some(RObject::Real(vals)) if vals.len() == 1 => deparse_real(vals[0]),
+        Some(RObject::Real(vals)) if vals.len() == 1 => {
+            let opts = deparse_control();
+            let (surround, parts) = deparse_real_elements(vals, opts);
+            assemble_atomic(&parts, surround.then_some("as.double"), false)
+        }
         Some(RObject::Integer(vals)) if vals.len() == 1 => {
-            if vals[0] == crate::object::NA_INTEGER {
-                "NA_integer_".to_string()
-            } else {
-                format!("{}L", vals[0])
-            }
+            let opts = deparse_control();
+            let (surround, parts) = deparse_int_elements(vals, opts);
+            assemble_atomic(&parts, surround.then_some("as.integer"), false)
         }
         Some(RObject::Logical(vals)) if vals.len() == 1 => {
             if vals[0] == crate::object::NA_INTEGER {
@@ -902,7 +1290,15 @@ fn deparse_base(heap: &Heap, interner: &SymbolInterner, value: ValueId, depth: u
             }
         }
         Some(RObject::String(vals)) if vals.len() == 1 => {
-            deparse_string_literal(interner.string_text(vals[0]), true)
+            let opts = deparse_control();
+            let text = interner.string_text(vals[0]);
+            let (surround, parts) = deparse_string_elements(&[text], opts);
+            assemble_atomic(&parts, surround.then_some("as.character"), false)
+        }
+        Some(RObject::Complex(vals)) if vals.len() == 1 => {
+            let opts = deparse_control();
+            let (surround, parts) = deparse_complex_elements(vals, opts);
+            assemble_atomic(&parts, surround.then_some("as.complex"), false)
         }
         // Zero-length atomic vectors deparse through their typed
         // constructor exactly as GNU — integer(0), numeric(0) — the
@@ -920,8 +1316,9 @@ fn deparse_base(heap: &Heap, interner: &SymbolInterner, value: ValueId, depth: u
         // Multi-element atomic vectors deparse to their c() construction
         // exactly as GNU — each element rendering through the scalar forms.
         Some(RObject::Real(vals)) if !vals.is_empty() => {
-            let parts: Vec<String> = vals.iter().map(|v| deparse_real(*v)).collect();
-            format!("c({})", parts.join(", "))
+            let opts = deparse_control();
+            let (surround, parts) = deparse_real_elements(vals, opts);
+            assemble_atomic(&parts, surround.then_some("as.double"), true)
         }
         Some(RObject::Integer(vals)) if !vals.is_empty() => {
             // GNU's consecutive-sequence compaction exactly: integer
@@ -941,17 +1338,9 @@ fn deparse_base(heap: &Heap, interner: &SymbolInterner, value: ValueId, depth: u
             if consecutive {
                 format!("{}:{}", vals[0], vals[vals.len() - 1])
             } else {
-                let parts: Vec<String> = vals
-                    .iter()
-                    .map(|&v| {
-                        if v == crate::object::NA_INTEGER {
-                            "NA_integer_".to_string()
-                        } else {
-                            format!("{}L", v)
-                        }
-                    })
-                    .collect();
-                format!("c({})", parts.join(", "))
+                let opts = deparse_control();
+                let (surround, parts) = deparse_int_elements(vals, opts);
+                assemble_atomic(&parts, surround.then_some("as.integer"), true)
             }
         }
         Some(RObject::Logical(vals)) if !vals.is_empty() => {
@@ -970,11 +1359,15 @@ fn deparse_base(heap: &Heap, interner: &SymbolInterner, value: ValueId, depth: u
             format!("c({})", parts.join(", "))
         }
         Some(RObject::String(vals)) if !vals.is_empty() => {
-            let parts: Vec<String> = vals
-                .iter()
-                .map(|v| deparse_string_literal(interner.string_text(*v), false))
-                .collect();
-            format!("c({})", parts.join(", "))
+            let opts = deparse_control();
+            let texts: Vec<&str> = vals.iter().map(|v| interner.string_text(*v)).collect();
+            let (surround, parts) = deparse_string_elements(&texts, opts);
+            assemble_atomic(&parts, surround.then_some("as.character"), true)
+        }
+        Some(RObject::Complex(vals)) if !vals.is_empty() => {
+            let opts = deparse_control();
+            let (surround, parts) = deparse_complex_elements(vals, opts);
+            assemble_atomic(&parts, surround.then_some("as.complex"), true)
         }
         // Generic vectors deparse through their list() construction
         // exactly as GNU — each element deparsed comma-separated, NULL
@@ -999,8 +1392,89 @@ fn deparse_base(heap: &Heap, interner: &SymbolInterner, value: ValueId, depth: u
                 .collect();
             format!("list({})", parts.join(", "))
         }
+        // GNU's CLOSXP lattice exactly as deparse.c arranges: `function (`
+        // then the formals with their defaults, the closing `) ` carrying
+        // its trailing space, a line break, then the body — brace bodies
+        // expanding one statement per indented line. The environment
+        // never surfaces exactly as the deparse lattice arranges; only
+        // print.c's PrintClosure appends it.
+        Some(RObject::Closure { formals, body, .. }) => {
+            let mut formal_parts: Vec<String> = Vec::new();
+            let mut cursor = *formals;
+            for _ in 0..10_000 {
+                if cursor == crate::id::ValueId::NIL {
+                    break;
+                }
+                match heap.object(cursor) {
+                    Some(RObject::Pairlist { car, cdr, tag }) => {
+                        let name = match heap.object(*tag) {
+                            Some(RObject::Symbol { name, .. }) => {
+                                interner.symbol_name(*name).to_string()
+                            }
+                            _ => String::new(),
+                        };
+                        let is_missing = *car == crate::id::ValueId::MISSING
+                            || matches!(heap.object(*car), Some(RObject::Nil))
+                            || matches!(heap.object(*car), Some(RObject::Symbol { name, .. }) if interner.symbol_name(*name).is_empty());
+                        if is_missing {
+                            formal_parts.push(deparse_name(&name));
+                        } else {
+                            formal_parts.push(format!(
+                                "{} = {}",
+                                deparse_name(&name),
+                                deparse_at_depth(heap, interner, *car, depth + 1)
+                            ));
+                        }
+                        cursor = *cdr;
+                    }
+                    _ => break,
+                }
+            }
+            format!(
+                "function ({}) \n{}",
+                formal_parts.join(", "),
+                deparse_closure_body(heap, interner, *body, depth)
+            )
+        }
+        // GNU's environment rendering exactly as deparse.c arranges — the
+        // placeholder never reconstructs, the sourceable flag dropping.
+        Some(RObject::Environment { .. }) => "<environment>".to_string(),
         _ => "?".to_string(),
     }
+}
+
+/// The closure-body rendering exactly as deparse.c's writeline lattice
+/// arranges — a brace block breaks one statement per line at four-space
+/// indentation, any other body deparsing flat after the signature line.
+fn deparse_closure_body(heap: &Heap, interner: &SymbolInterner, body: ValueId, depth: u32) -> String {
+    if let Some(RObject::Language { car, cdr, .. }) = heap.object(body)
+        && let Some(RObject::Symbol { name, .. }) = heap.object(*car)
+        && interner.symbol_name(*name) == "{"
+    {
+        let mut items: Vec<ValueId> = Vec::new();
+        let mut cursor = *cdr;
+        for _ in 0..100_000 {
+            if cursor == ValueId::NIL {
+                break;
+            }
+            match heap.object(cursor) {
+                Some(RObject::Pairlist { car, cdr, .. }) => {
+                    items.push(*car);
+                    cursor = *cdr;
+                }
+                _ => break,
+            }
+        }
+        if items.is_empty() {
+            return "{ }".to_string();
+        }
+        let rendered: Vec<String> = items
+            .iter()
+            .map(|item| deparse_at_depth(heap, interner, *item, depth + 1))
+            .collect();
+        return format!("{{\n    {}\n}}", rendered.join("\n    "));
+    }
+    deparse_at_depth(heap, interner, body, depth + 1)
 }
 
 /// The object's class when it names a registered S4 class — the slice's
