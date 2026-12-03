@@ -247,6 +247,11 @@ impl GraphicsParState {
         &mut self.scene
     }
 
+    /// A file or host capture can receive graphics during this evaluation.
+    pub fn has_active_device(&self) -> bool {
+        self.device_file.is_some() || self.host_boundary.is_some()
+    }
+
     pub fn file_pages(&self) -> &[Scene] {
         &self.file_pages
     }

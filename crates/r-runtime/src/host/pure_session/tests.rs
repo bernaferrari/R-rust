@@ -2250,6 +2250,38 @@ fn render_with_dimensions_yields_png_only_for_drawing() {
     );
 }
 
+#[test]
+#[cfg(feature = "renderplot-device")]
+fn host_capture_records_raster_plots_and_replays_after_serialization() {
+    let mut source = PureSession::new();
+    source.enable_browser_files();
+    source
+        .render_with_dimensions(
+            r#"par(mar=c(0, 0, 0, 0), xaxs="i", yaxs="i")
+               plot.new()
+               plot.window(c(0, 1), c(0, 1))
+               dev.control(displaylist="enable")
+               rasterImage(matrix(c("red", "blue"), 2, 1), 0, 0, 1, 1)
+               saveRDS(recordPlot(), "recorded.rds")"#,
+            96,
+            96,
+        )
+        .expect("capture device records through the public R API");
+    let recording = source.export_file("recorded.rds").expect("recording bytes");
+    assert_eq!(
+        source.eval_output("unname(dev.cur())").unwrap().trim(),
+        "[1] 1"
+    );
+
+    let mut target = PureSession::new();
+    target.enable_browser_files();
+    target.import_file("recorded.rds", &recording);
+    let replay = target
+        .render_with_dimensions("replayPlot(readRDS('recorded.rds'))", 120, 120)
+        .expect("fresh session replays the raster");
+    assert_eq!(png_dimensions(&replay), (120, 120));
+}
+
 #[cfg(feature = "renderplot-device")]
 fn png_dimensions(png: &[u8]) -> (u32, u32) {
     assert_eq!(&png[1..4], b"PNG", "not a png stream");

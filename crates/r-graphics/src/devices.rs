@@ -232,15 +232,14 @@ pub fn dev_off_primitive(
     Ok(heap.alloc(RObject::Integer(vec![1])))
 }
 
-/// dev.cur() — the active device number: 2 when a file device is
-/// open exactly as GNU's null-device-plus-one, 1 otherwise.
+/// The active device number, including the temporary host capture device.
 pub fn dev_cur_primitive(
     heap: &mut Heap,
     _interner: &mut SymbolInterner,
     _args: ValueId,
     _caller_env: ValueId,
 ) -> EvalResult {
-    let number = if heap.graphics.device_file.is_some() {
+    let number = if heap.graphics.has_active_device() {
         2
     } else {
         1
