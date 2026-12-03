@@ -58,6 +58,35 @@ Treat the ratios as local directional measurements. They include process
 startup, parsing, evaluation, and printing, so they are useful for Android-style
 embedding work but not a replacement for lower-level profiler runs.
 
+## Guarded callbacks and scalar flattening at `107b5100`
+
+| Warmed workload | Pinned GNU R | ARM before | ARM after | Production Wasm before | Production Wasm after |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Apply and flatten 15,000 numeric callback results | 10.22 ms | 11.03 ms | 1.42 ms | 14.39 ms | 2.48 ms |
+| Apply and flatten with a forwarded named argument | 7.94 ms | 13.51 ms | 0.86 ms | 19.44 ms | 2.39 ms |
+| Apply 15,000 numeric callbacks | 6.08 ms | 6.24 ms | 0.65 ms | 14.79 ms | 3.01 ms |
+| Flatten one 15,000-result list | 0.70 ms | 1.20 ms | 0.14 ms | 1.90 ms | 1.30 ms |
+| Flatten the same list 16 times in one request | 4.54 ms | 7.51 ms | 0.71 ms | 8.49 ms | 2.05 ms |
+| Flatten 20,000 previously boxed real values | 0.57 ms | 0.90 ms | 0.41 ms | 1.42 ms | 0.91 ms |
+
+The baseline is `6619f653`. All timed output matched GNU R.
+Each median uses 24 samples on an Apple M2 Max. The Wasm timings include
+the host's per-request processing, which matters for a single `unlist()`.
+
+GNU R's `do_lapply` reuses its callback call structure. Rove starts with an
+ordinary callback activation, then verifies the operators and captured numeric
+values used by a bounded scalar expression. Successful iterations allocate only
+the result. An exceptional operand or resource limit resumes the ordinary
+evaluator at the same index. Collection still runs at its usual boundaries.
+`unlist()` copies flat homogeneous integer and real scalars directly when no
+name processing is needed.
+
+The candidate passed 371 scoped release tests, Clippy with warnings denied,
+62 Chromium tests, and 20 everyday workflows on both targets. The complete
+GNU upstream inventory stayed at 16 passes, 39 failures, and 30 skips.
+The portable Wasm suite kept the same 144 of 168 passing cases per generation.
+[Benchmark and verification receipt](ci-checkpoints/guarded-apply-and-unlist-107b5100.json)
+
 ## Reductions and callbacks at `6619f653`
 
 | Warmed workload | Pinned GNU R | ARM before | ARM after | Production Wasm before | Production Wasm after |
@@ -96,7 +125,7 @@ The benchmark includes statement-boundary processing on Wasm.
 For fresh sessions, the median of scalar requests 6 through 29 rose
 from 0.28 ms to 0.72 ms. Requests 97 through 120 took about 0.24 ms
 on both builds. This early latency is tracked in `rport-2pc4u`.
-The remaining callback work is tracked in `rport-3p6uo`.
+The callback follow-up is recorded in the guarded callbacks checkpoint above.
 
 The candidate passed 381 scoped release tests, Clippy
 with warnings denied, 62 Chromium tests, and all 20 everyday workflows
