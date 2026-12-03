@@ -173,7 +173,7 @@ pub struct EvalState {
 #[derive(Debug, Default)]
 pub struct ConditionState {
     /// The last error message — GNU's geterrmessage/seterrmessage state.
-    pub err_message: String,
+    pub err_message: Vec<u8>,
     /// Deferred warning texts — GNU's end-of-task warning queue. The harness
     /// drains this into `Warning message:` blocks after each top-level task.
     pub pending_warnings: Vec<(String, Option<String>)>,

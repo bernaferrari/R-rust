@@ -202,10 +202,7 @@ fn error_warning_length(heap: &Heap) -> usize {
 /// the prefix inside a multibyte sequence. Invalid bytes already inside
 /// the prefix remain verbatim; only the truncation boundary retreats.
 fn byte_error_prefix_len(bytes: &[u8], limit: usize) -> usize {
-    if bytes.len() <= limit {
-        return bytes.len();
-    }
-    let mut end = limit;
+    let mut end = bytes.len().min(limit);
     while end > 0 {
         let last = bytes[end - 1];
         if last.is_ascii() {
@@ -242,8 +239,19 @@ fn byte_error_prefix_len(bytes: &[u8], limit: usize) -> usize {
 
 fn truncate_byte_error(heap: &Heap, bytes: &[u8]) -> Vec<u8> {
     let budget = error_warning_length(heap).saturating_sub(1);
-    let end = byte_error_prefix_len(bytes, budget);
+    let end = if bytes.len() > budget {
+        byte_error_prefix_len(bytes, budget)
+    } else {
+        bytes.len()
+    };
     bytes[..end].to_vec()
+}
+
+/// The backing errbuf stores bytes, including invalid bytes in the middle
+/// of a message. Its public setter trims incomplete trailing UTF-8.
+pub fn set_error_message_bytes(heap: &mut Heap, bytes: &[u8]) {
+    let end = byte_error_prefix_len(bytes, 8191);
+    heap.conditions.err_message = bytes[..end].to_vec();
 }
 
 pub(crate) fn signal_eval_error(
@@ -256,6 +264,10 @@ pub(crate) fn signal_eval_error(
         heap.conditions.error_call
     } else {
         condition_call(heap, names)
+    };
+    let owned_bytes = match &error {
+        EvalError::ByteCondition(bytes) => Some(truncate_byte_error(heap, bytes)),
+        _ => None,
     };
     let condition = match &error {
         error if let Some((class, message)) = error.stack_overflow() => make_condition(
@@ -287,9 +299,9 @@ pub(crate) fn signal_eval_error(
             &["objectNotFoundError", "error", "condition"],
             Some((name, "any")),
         )?,
-        EvalError::ByteCondition(bytes) => {
-            let bytes = truncate_byte_error(heap, bytes);
-            let message_id = names.intern_bytes(&bytes);
+        EvalError::ByteCondition(_) => {
+            let bytes = owned_bytes.as_deref().unwrap_or_default();
+            let message_id = names.intern_bytes(bytes);
             make_condition_with_message_id(
                 heap,
                 names,
@@ -318,7 +330,17 @@ pub(crate) fn signal_eval_error(
             )?
         }
     };
-    signal_condition(heap, names, condition, env)?;
+    if let Some(bytes) = &owned_bytes {
+        heap.conditions.err_message.clone_from(bytes);
+    }
+    let outcome = signal_condition(heap, names, condition, env);
+    if let Some(bytes) = owned_bytes
+        && (outcome.is_ok()
+            || matches!(&outcome, Err(RSignal::RestartInvoke { args, .. }) if args.as_slice() == [condition]))
+    {
+        heap.conditions.err_message = bytes;
+    }
+    outcome?;
     heap.conditions.error_signaled = true;
     Err(error.into())
 }

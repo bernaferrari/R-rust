@@ -41,7 +41,10 @@ use crate::id::ValueId;
 use crate::intern::SymbolInterner;
 use crate::object::RObject;
 pub(crate) use conditions::signal_eval_error;
-pub use conditions::{condition_call, has_condition_handlers, make_condition, signal_condition};
+pub use conditions::{
+    condition_call, has_condition_handlers, make_condition, set_error_message_bytes,
+    signal_condition,
+};
 use conditions::{invoke_handler, register_handlers};
 
 /// Defensive ceiling for chain walking — the same bound the evaluator's

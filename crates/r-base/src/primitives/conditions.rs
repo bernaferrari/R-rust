@@ -376,25 +376,25 @@ fn warning_with_condition(
         // innermost closure frame's call deparsed once, rendering as the
         // `In f() :` prefix at end-of-task.
         let attribution = if heap.conditions.warning_call_override != ValueId::NIL {
-            Some(r_core::print::deparse(
-                heap,
-                interner,
-                heap.conditions.warning_call_override,
+            Some(
+                r_core::print::deparse(heap, interner, heap.conditions.warning_call_override)
+                    .split('\n')
+                    .next()
+                    .unwrap_or("")
+                    .to_string(),
             )
-            .split('\n')
-            .next()
-            .unwrap_or("")
-            .to_string())
         } else {
             heap.eval.contexts.last().and_then(|ctx| {
                 if ctx.call == ValueId::NIL {
                     None
                 } else {
-                    Some(r_core::print::deparse(heap, interner, ctx.call)
-                    .split('\n')
-                    .next()
-                    .unwrap_or("")
-                    .to_string())
+                    Some(
+                        r_core::print::deparse(heap, interner, ctx.call)
+                            .split('\n')
+                            .next()
+                            .unwrap_or("")
+                            .to_string(),
+                    )
                 }
             })
         };
@@ -446,11 +446,13 @@ pub fn signal_deprecated_warning(
         if ctx.call == ValueId::NIL {
             None
         } else {
-            Some(r_core::print::deparse(heap, interner, ctx.call)
+            Some(
+                r_core::print::deparse(heap, interner, ctx.call)
                     .split('\n')
                     .next()
                     .unwrap_or("")
-                    .to_string())
+                    .to_string(),
+            )
         }
     });
     heap.conditions
@@ -776,7 +778,7 @@ pub(super) fn stop_builtin(
             text.push_str(if part == "\0NA" { "NA" } else { &part });
         }
     }
-    heap.conditions.err_message.clone_from(&text);
+    heap.conditions.err_message = text.as_bytes().to_vec();
     // GNU's do_stop attribution exactly: the condition carries the
     // innermost closure's call when call. affirms, the deliberately
     // call-less NO_CALL when denied — and no closure frames existing at

@@ -1321,7 +1321,7 @@ fn call_primitive_cold(
                 .into_iter()
                 .next()
                 .unwrap_or_default();
-            heap.conditions.err_message.clone_from(&text);
+            heap.conditions.err_message = text.as_bytes().to_vec();
             let carried = operands[1];
             let bare = carried == ValueId::NIL
                 || matches!(heap.object(carried), Some(RObject::Nil) | None);
@@ -2591,13 +2591,26 @@ fn call_primitive_cold(
         }
         BINDTEXTDOMAIN => system::bindtextdomain_builtin(heap, interner, args, caller_env),
         GETERRMESSAGE => {
-            let text = heap.conditions.err_message.clone();
-            Ok(heap.alloc(RObject::String(vec![interner.intern_string(&text)])))
+            let text = interner.intern_bytes(&heap.conditions.err_message);
+            Ok(heap.alloc(RObject::String(vec![text])))
         }
         SETERRMESSAGE => {
             let operands = eval_args(heap, interner, args, caller_env, 1)?;
-            heap.conditions.err_message =
-                string_operand(heap, interner, operands[0]).unwrap_or_default();
+            let Some(RObject::String(text)) = heap.object(operands[0]) else {
+                return Err(
+                    EvalError::TypeError("error message must be a character string").into(),
+                );
+            };
+            let [text] = text.as_slice() else {
+                return Err(
+                    EvalError::TypeError("error message must be a character string").into(),
+                );
+            };
+            let bytes = interner.string_bytes(*text);
+            r_core::apply::set_error_message_bytes(
+                heap,
+                if bytes == b"\0NA" { b"NA" } else { bytes },
+            );
             Ok(ValueId::NIL)
         }
         INTERRUPTS_SUSPENDED => {
