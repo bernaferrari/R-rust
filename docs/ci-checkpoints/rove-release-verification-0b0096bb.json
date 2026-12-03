@@ -1,0 +1,278 @@
+{
+  "source_commit": "0b0096bb86b310080f84c958d01f17f1b8fc0e73",
+  "gnu_r_source_commit": "bac583951b728e97b9786804d3b4081f0fe18df5",
+  "wasm_sha256": "4185ac383a971b2b6931d7f1ae4a19a23319cf1562d09e79f78933339aff06ba",
+  "workflows": {
+    "totals": {
+      "native": {
+        "pass": 20,
+        "fail": 0,
+        "unmeasured": 0,
+        "percent_verified": 100.0
+      },
+      "wasm": {
+        "pass": 20,
+        "fail": 0,
+        "unmeasured": 0,
+        "percent_verified": 100.0
+      }
+    },
+    "scorecard": "everyday-analysis-v1-0b0096bb.json",
+    "native_standalone_report_sha256": "8ed97b5e462745a6a1817d242e5e4335662f26d19004a72497fbabdfbf1572eb",
+    "session_report_sha256": {
+      "base-plot-export": "7c437fcf2dae4866f4c534869fddf5421e3bb86d6e3c81690c1142698832662c",
+      "file-round-trip": "d8a4d6db39c871402f8c4c3aeaf9fbf6927cb300f80fc65fcdf89756d798d4f9",
+      "fresh-session-restore": "79fd06fe89853f895f59ceac860cead0f3215bb2d54f66404f79d312eba54235",
+      "grid-layout": "1464746242c02eaf107b16b97284a3037fbae9fe120ea4c525c10c8b61f57253",
+      "package-native-code": "b8f4dab648394efa438198856ad684ea559c4e358cf727ec16f182adb848e7f3",
+      "package-plotting": "8caf4febd202a2027c47a2a4007a36d9ba69b21c955ae666109cf02f9815d7e3",
+      "package-wrangling": "a7a4977c5af59e610e67cea0aa72296efdd1e6054e2599025d17a1aee2dcb869",
+      "pure-r-package": "6d521cc033c168e5a3fa984e0a39c0c2143b7a75390bb5f665d17ea39c5fb6dc",
+      "repeatable-report": "4bcd5d25c34cffb4a0556110c06e12cfb440c632afefce38b68c24980b7909db"
+    }
+  },
+  "upstream": {
+    "complete": true,
+    "totals": {
+      "pass": 19,
+      "fail": 36,
+      "skip": 30
+    },
+    "failed": [
+      {
+        "kind": "curated",
+        "case": "010_structure_attribute_remap.R",
+        "detail": "Rust output diverged from stock R"
+      },
+      {
+        "kind": "curated",
+        "case": "012_primitive_accounting_smoke.R",
+        "detail": "Rust runner exited non-zero"
+      },
+      {
+        "kind": "whole",
+        "case": "arith-true.R",
+        "detail": "Rust output diverged from stock R"
+      },
+      {
+        "kind": "whole",
+        "case": "arith.R",
+        "detail": "Rust output diverged from stock R"
+      },
+      {
+        "kind": "whole",
+        "case": "classes-methods.R",
+        "detail": "Rust runner exited non-zero"
+      },
+      {
+        "kind": "whole",
+        "case": "complex.R",
+        "detail": "Rust runner exited non-zero"
+      },
+      {
+        "kind": "whole",
+        "case": "conditions.R",
+        "detail": "Rust runner exited non-zero"
+      },
+      {
+        "kind": "whole",
+        "case": "d-p-q-r-tests.R",
+        "detail": "Rust runner exited non-zero"
+      },
+      {
+        "kind": "whole",
+        "case": "d-p-q-r-tst-2.R",
+        "detail": "Rust runner exited non-zero"
+      },
+      {
+        "kind": "whole",
+        "case": "datasets.R",
+        "detail": "Rust output diverged from stock R"
+      },
+      {
+        "kind": "whole",
+        "case": "datetime.R",
+        "detail": "Rust output diverged from stock R"
+      },
+      {
+        "kind": "whole",
+        "case": "datetime2.R",
+        "detail": "Rust runner exited non-zero"
+      },
+      {
+        "kind": "whole",
+        "case": "datetime3.R",
+        "detail": "Rust runner exited non-zero"
+      },
+      {
+        "kind": "whole",
+        "case": "datetime4.R",
+        "detail": "Rust runner exited non-zero"
+      },
+      {
+        "kind": "whole",
+        "case": "datetime5.R",
+        "detail": "Rust runner exited non-zero"
+      },
+      {
+        "kind": "whole",
+        "case": "demos.R",
+        "detail": "Rust output diverged from stock R"
+      },
+      {
+        "kind": "whole",
+        "case": "demos2.R",
+        "detail": "Rust runner exited non-zero"
+      },
+      {
+        "kind": "whole",
+        "case": "eval-etc.R",
+        "detail": "Rust runner exited non-zero"
+      },
+      {
+        "kind": "whole",
+        "case": "iconv.R",
+        "detail": "Rust runner exited non-zero"
+      },
+      {
+        "kind": "whole",
+        "case": "lm-tests.R",
+        "detail": "Rust runner exited non-zero"
+      },
+      {
+        "kind": "whole",
+        "case": "method-dispatch.R",
+        "detail": "Rust runner exited non-zero"
+      },
+      {
+        "kind": "whole",
+        "case": "ok-errors.R",
+        "detail": "Rust runner exited non-zero"
+      },
+      {
+        "kind": "whole",
+        "case": "p-qbeta-strict-tst.R",
+        "detail": "Rust output diverged from stock R"
+      },
+      {
+        "kind": "whole",
+        "case": "p-r-random-tests.R",
+        "detail": "Rust runner exited non-zero"
+      },
+      {
+        "kind": "whole",
+        "case": "primitives.R",
+        "detail": "Rust runner exited non-zero"
+      },
+      {
+        "kind": "whole",
+        "case": "print-tests.R",
+        "detail": "Rust runner exited non-zero"
+      },
+      {
+        "kind": "whole",
+        "case": "r-strict-tst.R",
+        "detail": "Rust output diverged from stock R"
+      },
+      {
+        "kind": "whole",
+        "case": "reg-IO.R",
+        "detail": "Rust output diverged from stock R"
+      },
+      {
+        "kind": "whole",
+        "case": "reg-S4.R",
+        "detail": "Rust runner exited non-zero"
+      },
+      {
+        "kind": "whole",
+        "case": "reg-plot-latin1.R",
+        "detail": "Rust runner exited non-zero"
+      },
+      {
+        "kind": "whole",
+        "case": "reg-tests-1a.R",
+        "detail": "Rust runner exited non-zero"
+      },
+      {
+        "kind": "whole",
+        "case": "reg-tests-1b.R",
+        "detail": "Rust runner exited non-zero"
+      },
+      {
+        "kind": "whole",
+        "case": "reg-tests-1c.R",
+        "detail": "Rust runner exited non-zero"
+      },
+      {
+        "kind": "whole",
+        "case": "reg-tests-1d.R",
+        "detail": "Rust runner exited non-zero"
+      },
+      {
+        "kind": "whole",
+        "case": "structure.R",
+        "detail": "Rust runner exited non-zero"
+      },
+      {
+        "kind": "whole",
+        "case": "utf8.R",
+        "detail": "Rust runner exited non-zero"
+      }
+    ]
+  },
+  "chromium": {
+    "passed": 62,
+    "failed": 0
+  },
+  "workspace": {
+    "passed": 642,
+    "failed": 0,
+    "ignored": 4
+  },
+  "portable_wasm": {
+    "generations": [
+      {
+        "generation": 0,
+        "contracts_passed": 165,
+        "contracts_executed": 168
+      },
+      {
+        "generation": 1,
+        "contracts_passed": 165,
+        "contracts_executed": 168
+      }
+    ],
+    "failed_contracts": [
+      "gnu-compiled-source-edit-contract.R",
+      "internal-dput-contract.R",
+      "s3-methods-public-contract.R"
+    ],
+    "file_import": [
+      {
+        "generation": 0,
+        "browser_file_import_checks": 7
+      },
+      {
+        "generation": 1,
+        "browser_file_import_checks": 7
+      }
+    ],
+    "separate_failure": "default byte diagnostics"
+  },
+  "android": {
+    "api": 36,
+    "abi": "arm64-v8a",
+    "app_sha256": "2e5e9a28667e93c657c22e3968d1daf5c7fba4bb4fb11a5b9d97e59e922432d7",
+    "test_app_sha256": "ff156f198ce1aa8b67e34a7914e1b0b13e3a0c93b0f1569f155edd1683c6b494",
+    "lifecycle_tests_passed": 2,
+    "launch_pids": [
+      4857,
+      4915
+    ]
+  },
+  "clippy": {
+    "status": "fail",
+    "detail": "21 warnings with -D warnings in r-stats integration constants, Burg model comparisons, and supsmu span clamping."
+  }
+}

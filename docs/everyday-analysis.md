@@ -11,6 +11,15 @@ workflow stays in the denominator. A pass requires a measured result, and an
 unmeasured workflow earns no credit. Silent wrong results, crashes and data
 loss in supported workflows block release even when the score is high.
 
+At `0b0096bb`, all **20 workflows** passed on native ARM and production
+Wasm against pinned GNU R. Restoring lazy `ifelse()` branch evaluation and
+routing extrema warnings through R condition handlers restored the tinyplot
+transcript. Both native and Wasm exported and verified both faceted PDFs.
+The scorecard also checked workspace interchange, R6, the compiled KernSmooth
+routine, the grouped poorman join, and the report rebuild.
+[Workflow scorecard](ci-checkpoints/everyday-analysis-v1-0b0096bb.json)
+[Release verification](ci-checkpoints/rove-release-verification-0b0096bb.json)
+
 At `81f9c32c`, all **20 workflows** passed again on native Rport and
 production Wasm. The build also passed 62 Chromium tests, 370 release
 tests across the four affected crates, and Clippy. Each of the 85 upstream
