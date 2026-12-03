@@ -1211,9 +1211,23 @@ fn subset_replace_core(
                     .collect();
                 heap.alloc(RObject::Complex(out))
             }
-            // Character widening exactly as GNU: NA logicals read the NA
-            // string sentinel, every other entry deparsing its printed form.
-            (Some(RObject::Logical(v)), 4) | (Some(RObject::Integer(v)), 4) => {
+            // Character widening exactly as GNU: logicals use their
+            // TRUE/FALSE spellings rather than the integer codes, while NA
+            // of either input type reads the NA string sentinel.
+            (Some(RObject::Logical(v)), 4) => {
+                let out: Vec<r_core::intern::InternedStr> = v
+                    .iter()
+                    .map(|x| {
+                        if *x == na_int {
+                            interner.intern_string("\0NA")
+                        } else {
+                            interner.intern_string(if *x != 0 { "TRUE" } else { "FALSE" })
+                        }
+                    })
+                    .collect();
+                heap.alloc(RObject::String(out))
+            }
+            (Some(RObject::Integer(v)), 4) => {
                 let out: Vec<r_core::intern::InternedStr> = v
                     .iter()
                     .map(|x| {

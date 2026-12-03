@@ -832,25 +832,52 @@ pub fn resize_vector(
     value: ValueId,
     target: usize,
 ) -> Result<ValueId, RSignal> {
-    let _ = interner;
     macro_rules! resize {
-        ($variant:ident) => {
+        ($variant:ident, $empty:expr) => {
             if let Some(RObject::$variant(vals)) = heap.object(value) {
-                if vals.len() != target && !vals.is_empty() {
-                    let out: Vec<_> = (0..target).map(|i| vals[i % vals.len()].clone()).collect();
-                    return Ok(heap.alloc(RObject::$variant(out)));
-                }
-                if vals.len() != target {
+                if vals.len() == target {
                     return Ok(value);
                 }
+                if vals.is_empty() {
+                    return Ok(heap.alloc(RObject::$variant(vec![$empty; target])));
+                }
+                let out: Vec<_> = (0..target).map(|i| vals[i % vals.len()].clone()).collect();
+                return Ok(heap.alloc(RObject::$variant(out)));
             }
         };
     }
-    resize!(Integer);
-    resize!(Real);
-    resize!(Logical);
-    resize!(String);
-    resize!(Raw);
+    resize!(Integer, r_core::object::NA_INTEGER);
+    resize!(Logical, r_core::object::NA_INTEGER);
+    resize!(Real, f64::from_bits(r_core::object::NA_REAL_BITS));
+    resize!(String, interner.intern_string("\0NA"));
+    resize!(Raw, 0u8);
+    resize!(
+        Complex,
+        r_core::object::RComplex {
+            r: f64::from_bits(r_core::object::NA_REAL_BITS),
+            i: f64::from_bits(r_core::object::NA_REAL_BITS)
+        }
+    );
+    if let Some(RObject::List(vals)) = heap.object(value) {
+        if vals.len() == target {
+            return Ok(value);
+        }
+        if vals.is_empty() {
+            return Ok(heap.alloc(RObject::List(vec![ValueId::NIL; target])));
+        }
+        let out: Vec<_> = (0..target).map(|i| vals[i % vals.len()]).collect();
+        return Ok(heap.alloc(RObject::List(out)));
+    }
+    if let Some(RObject::Expression(vals)) = heap.object(value) {
+        if vals.len() == target {
+            return Ok(value);
+        }
+        if vals.is_empty() {
+            return Ok(heap.alloc(RObject::Expression(vec![ValueId::NIL; target])));
+        }
+        let out: Vec<_> = (0..target).map(|i| vals[i % vals.len()]).collect();
+        return Ok(heap.alloc(RObject::Expression(out)));
+    }
     Ok(value)
 }
 
