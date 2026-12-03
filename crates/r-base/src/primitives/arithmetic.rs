@@ -328,41 +328,7 @@ pub fn arithmetic(
         (a, b) => {
             let left_reals = a.into_reals();
             let right_reals = b.into_reals();
-            let folded = fold_recycled(&left_reals, &right_reals, |x, y| {
-                let result = match op {
-                    ADD => x + y,
-                    SUB => x - y,
-                    MUL => x * y,
-                    POW => {
-                        // GNU's power edges precede the libm call: a zero
-                        // exponent or unit base yields exactly 1 even for
-                        // NA, NaN, and infinite operands.
-                        if y == 0.0 || x == 1.0 { 1.0 } else { x.powf(y) }
-                    }
-                    IDIV => (x / y).floor(),
-                    MOD => {
-                        if y == 0.0 {
-                            f64::NAN
-                        } else {
-                            // GNU's fmod semantics: sign follows the dividend.
-                            x - y * (x / y).trunc()
-                        }
-                    }
-                    _ => x / y,
-                };
-                // Hardware NaN canonicalization destroys the NA payload, so
-                // GNU's NA survival is explicit: an NA operand poisons any
-                // NaN result back to NA; genuine NaN production (Inf-Inf,
-                // 0/0) keeps the canonical quiet NaN exactly as GNU does.
-                if result.is_nan()
-                    && (x.to_bits() == r_core::object::NA_REAL_BITS
-                        || y.to_bits() == r_core::object::NA_REAL_BITS)
-                {
-                    f64::from_bits(r_core::object::NA_REAL_BITS)
-                } else {
-                    result
-                }
-            });
+            let folded = fold_real_arithmetic(op, &left_reals, &right_reals);
             let result = heap.alloc(RObject::Real(folded));
             // GNU's datetime arithmetic discipline: the classed operand's
             // attribute chain wins regardless of position, and each class
@@ -557,7 +523,7 @@ pub fn propagate_attributes(
     // chains never inflating the result.
     let result_len = vector_length(heap, result).unwrap_or(0);
     if let Some(names) = get_attrib(heap, interner, result, "names")
-        && let Some(RObject::String(vals)) = heap.object(names).cloned()
+        && let Some(RObject::String(vals)) = heap.object(names)
         && vals.len() > result_len
     {
         let truncated: Vec<_> = vals.iter().take(result_len).copied().collect();
@@ -687,6 +653,41 @@ pub fn fold_numeric<T: Copy>(
     f: impl Fn(T, T) -> T,
 ) -> Result<Vec<T>, EvalError> {
     Ok(fold_recycled(&a, &b, f))
+}
+
+fn fold_real_arithmetic(op: PrimitiveId, a: &[f64], b: &[f64]) -> Vec<f64> {
+    match op {
+        ADD => fold_real(a, b, |x, y| x + y),
+        SUB => fold_real(a, b, |x, y| x - y),
+        MUL => fold_real(a, b, |x, y| x * y),
+        POW => fold_real(a, b, |x, y| {
+            // The zero-exponent and unit-base cases precede NA propagation.
+            if y == 0.0 || x == 1.0 { 1.0 } else { x.powf(y) }
+        }),
+        IDIV => fold_real(a, b, |x, y| (x / y).floor()),
+        MOD => fold_real(a, b, |x, y| {
+            if y == 0.0 {
+                f64::NAN
+            } else {
+                x - y * (x / y).trunc()
+            }
+        }),
+        _ => fold_real(a, b, |x, y| x / y),
+    }
+}
+
+fn fold_real(a: &[f64], b: &[f64], operation: impl Fn(f64, f64) -> f64) -> Vec<f64> {
+    use r_core::object::NA_REAL_BITS;
+    fold_recycled(a, b, |x, y| {
+        let result = operation(x, y);
+        // A hardware NaN can lose the incoming NA payload. Restore it
+        // only when an NA operand contributed to a NaN result.
+        if result.is_nan() & ((x.to_bits() == NA_REAL_BITS) | (y.to_bits() == NA_REAL_BITS)) {
+            f64::from_bits(NA_REAL_BITS)
+        } else {
+            result
+        }
+    })
 }
 
 /// Recycle an operand only where its length demands it. Equal-length and
@@ -1581,12 +1582,12 @@ pub fn reduction_fold(
     if let Some(RObject::Integer(values)) | Some(RObject::Logical(values)) =
         heap.object(operands[0])
     {
-        let mut values = values.clone();
+        let mut values = Cow::Borrowed(values.as_slice());
         if values.contains(&r_core::object::NA_INTEGER) {
             if !na_rm {
                 return Ok(heap.alloc(RObject::Integer(vec![r_core::object::NA_INTEGER])));
             }
-            values.retain(|v| *v != r_core::object::NA_INTEGER);
+            values.to_mut().retain(|v| *v != r_core::object::NA_INTEGER);
         }
         // GNU's empty-extreme lattice exactly — na.rm stripping every
         // element answering the real infinity exactly as the arrangement
@@ -1611,28 +1612,32 @@ pub fn reduction_fold(
         };
         return Ok(heap.alloc(RObject::Integer(vec![result])));
     }
-    let mut values = reals_of_value(heap, operands[0]).map_err(RSignal::from)?;
+    let mut values = match heap.object(operands[0]) {
+        Some(RObject::Real(values)) => Cow::Borrowed(values.as_slice()),
+        _ => Cow::Owned(reals_of_value(heap, operands[0]).map_err(RSignal::from)?),
+    };
     if values.iter().any(|v| v.is_nan()) {
         if !na_rm {
             return Ok(heap.alloc(RObject::Real(vec![f64::from_bits(
                 r_core::object::NA_REAL_BITS,
             )])));
         }
-        values.retain(|v| !v.is_nan());
+        values.to_mut().retain(|v| !v.is_nan());
     }
-    // GNU's empty-extreme warning exactly as the arrangement arranges.
-    if values.is_empty() && (op == MIN || op == MAX) {
-        heap.conditions.pending_warnings.push((
-            "no non-missing arguments to max; returning -Inf".to_string(),
-            None,
-        ));
-    }
+    let empty_extreme = values.is_empty() && matches!(op, MIN | MAX);
     let result = match op {
         SUM => values.iter().sum(),
         PROD => values.iter().product(),
         MIN => values.iter().copied().fold(f64::INFINITY, f64::min),
         _ => values.iter().copied().fold(f64::NEG_INFINITY, f64::max),
     };
+    // GNU's empty-extreme warning exactly as the arrangement arranges.
+    if empty_extreme {
+        heap.conditions.pending_warnings.push((
+            "no non-missing arguments to max; returning -Inf".to_string(),
+            None,
+        ));
+    }
     Ok(heap.alloc(RObject::Real(vec![result])))
 }
 

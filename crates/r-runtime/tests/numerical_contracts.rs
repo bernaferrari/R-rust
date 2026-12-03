@@ -25,6 +25,15 @@ use r_runtime::embed::PureSession;
 use r_runtime::host::RValue;
 use r_runtime::nmath::dist::beta::{dbeta_inner, pbeta_inner, qbeta_inner};
 
+#[test]
+fn real_vector_loops_preserve_signed_zero_attributes_and_missing_values() {
+    let mut session = PureSession::new();
+    let output = session
+        .eval_output(include_str!("fixtures/real-vector-arithmetic.R"))
+        .unwrap();
+    assert_eq!(output, "ok\n");
+}
+
 // ===========================================================================
 // qbeta / pbeta / dbeta: tail behavior, d/p/q identity, extremes, endpoints
 // ===========================================================================
