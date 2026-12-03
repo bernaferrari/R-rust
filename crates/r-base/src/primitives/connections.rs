@@ -329,6 +329,24 @@ pub fn writelines_primitive(
 
 /// `readLines(con)`: the file's lines as a character vector, trailing
 /// newline not producing a spurious empty final element — GNU exactly.
+// Text files can use CR, LF, or a single CRLF as the line terminator.
+fn text_line_records(mut bytes: &[u8]) -> impl Iterator<Item = (&[u8], usize)> {
+    std::iter::from_fn(move || {
+        if bytes.is_empty() {
+            return None;
+        }
+        let end = bytes.iter().position(|b| matches!(b, b'\r' | b'\n'));
+        let line = &bytes[..end.unwrap_or(bytes.len())];
+        let consumed = match end {
+            Some(index) if bytes[index..].starts_with(b"\r\n") => index + 2,
+            Some(index) => index + 1,
+            None => bytes.len(),
+        };
+        bytes = &bytes[consumed..];
+        Some((line, consumed))
+    })
+}
+
 pub fn readlines_primitive(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
@@ -435,13 +453,10 @@ pub fn readlines_primitive(
             state.begin_read();
             let rest = &state.read_buf[state.cursor.min(state.read_buf.len())..];
             let count = match n_limit {
-                Some(0) => 0,
-                Some(n) => rest
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, b)| **b == b'\n')
-                    .nth(n - 1)
-                    .map_or(rest.len(), |(i, _)| i + 1),
+                Some(n) => text_line_records(rest)
+                    .take(n)
+                    .map(|(_, consumed)| consumed)
+                    .sum(),
                 None => rest.len(),
             };
             let text = String::from_utf8_lossy(&rest[..count]).into_owned();
@@ -464,20 +479,21 @@ pub fn readlines_primitive(
             })
             .map_err(|_| RSignal::Error(EvalError::TypeError("readLines: cannot open file")))?
     };
-    let mut lines: Vec<String> = content
-        .split('\n')
-        .map(|line| {
-            if skip_nul {
-                line.chars().filter(|c| *c != '\0').collect()
+    let mut incomplete = false;
+    let lines = text_line_records(content.as_bytes())
+        .take(n_limit.unwrap_or(usize::MAX))
+        .map(|(bytes, consumed)| {
+            incomplete = bytes.len() == consumed;
+            let line = std::str::from_utf8(bytes).expect("line boundaries are ASCII");
+            let text = if skip_nul {
+                line.replace('\0', "")
             } else {
                 line.split('\0').next().unwrap_or("").to_string()
-            }
+            };
+            interner.intern_string(&text)
         })
         .collect();
-    if lines.last().map(|l| l.as_str()) == Some("") {
-        lines.pop();
-    }
-    if warn_incomplete && !content.is_empty() && !content.ends_with('\n') {
+    if warn_incomplete && incomplete {
         let where_ = description.unwrap_or_default();
         signal_warning(
             heap,
@@ -486,12 +502,7 @@ pub fn readlines_primitive(
             caller_env,
         )?;
     }
-    if let Some(n) = n_limit {
-        lines.truncate(n);
-    }
-    let interned: Vec<r_core::intern::InternedStr> =
-        lines.iter().map(|l| interner.intern_string(l)).collect();
-    Ok(heap.alloc(RObject::String(interned)))
+    Ok(heap.alloc(RObject::String(lines)))
 }
 
 /// `file.exists(paths)` — elementwise existence probe.

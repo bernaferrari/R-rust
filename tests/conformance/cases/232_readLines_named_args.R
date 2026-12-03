@@ -4,3 +4,13 @@ print(readLines(f, warn = FALSE))
 cat("beta\ngamma\n", file = f)
 print(readLines(f, n = 1, warn = FALSE))
 
+
+mixed_endings <- tempfile()
+cat("first\rsecond\r\n\nlast", file=mixed_endings)
+stopifnot(identical(readLines(mixed_endings, n=3), c("first", "second", "")))
+con <- file(mixed_endings, open="rt")
+stopifnot(identical(readLines(con, n=2), c("first", "second")))
+stopifnot(identical(readLines(con, n=1), ""))
+stopifnot(identical(readLines(con, warn=FALSE), "last"))
+close(con)
+invisible(unlink(mixed_endings))

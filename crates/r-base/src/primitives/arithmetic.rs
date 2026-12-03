@@ -1215,7 +1215,11 @@ fn comparison_inner(
         // canonical form is the translated Unicode text; untranslatable
         // invalid sequences keep their raw bytes exactly as the exact
         // fallback arranges.
-        let canonicalize = |heap: &Heap, interner: &SymbolInterner, v: ValueId, coerced: Vec<String>| -> Vec<String> {
+        let canonicalize = |heap: &Heap,
+                            interner: &SymbolInterner,
+                            v: ValueId,
+                            coerced: Vec<String>|
+         -> Vec<String> {
             match heap.object(v) {
                 Some(RObject::String(vals)) => vals
                     .iter()
@@ -1694,23 +1698,40 @@ fn math_unary_inner(
     // principal logarithm, sqrt the half-angle form.
     if let Some(RObject::Complex(vals)) = heap.object(input) {
         let vals = vals.clone();
+        let na = f64::from_bits(r_core::object::NA_REAL_BITS);
+        let is_na = |z: &r_core::object::RComplex| {
+            z.r.to_bits() == r_core::object::NA_REAL_BITS
+                || z.i.to_bits() == r_core::object::NA_REAL_BITS
+        };
         if op == ABS {
             let out: Vec<f64> = vals
                 .iter()
-                .map(|z| (z.r * z.r + z.i * z.i).sqrt())
+                .map(|z| if is_na(z) { na } else { z.r.hypot(z.i) })
                 .collect();
             return Ok(heap.alloc(RObject::Real(out)));
         }
-        let na = f64::from_bits(r_core::object::NA_REAL_BITS);
         let out: Vec<r_core::object::RComplex> = vals
             .iter()
             .map(|z| {
-                if z.r.is_nan() || z.i.is_nan() {
+                if is_na(z) {
                     r_core::object::RComplex { r: na, i: na }
                 } else {
                     match op {
                         EXP => {
                             let m = z.r.exp();
+                            if z.i == 0.0 || z.r == f64::NEG_INFINITY {
+                                return r_core::object::RComplex {
+                                    r: m * if z.i.is_finite() { z.i.cos() } else { 1.0 },
+                                    i: if z.i.is_finite() {
+                                        0.0f64.copysign(z.i.sin())
+                                    } else {
+                                        0.0
+                                    },
+                                };
+                            }
+                            if z.r == f64::INFINITY && !z.i.is_finite() {
+                                return r_core::object::RComplex { r: m, i: f64::NAN };
+                            }
                             r_core::object::RComplex {
                                 r: m * z.i.cos(),
                                 i: m * z.i.sin(),
@@ -3418,9 +3439,7 @@ pub(super) fn complex_ctor(
         return Ok(heap.alloc(RObject::Complex(out)));
     }
     let _ = (saw_real, saw_imag);
-    if length_out == 0 {
-        length_out = real_vals.len().max(imag_vals.len());
-    }
+    length_out = length_out.max(real_vals.len()).max(imag_vals.len());
     heap.check_allocation(length_out, 16)?;
     let out: Vec<RComplex> = (0..length_out)
         .map(|i| RComplex {
