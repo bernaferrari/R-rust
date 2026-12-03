@@ -1448,7 +1448,7 @@ fn subset_replace_core(
                     let mut parts = Vec::with_capacity(vlen);
                     for i in 0..vlen {
                         parts.push(
-                            extract_elements(heap, value, &[i])
+                            extract_elements(heap, interner, value, &[i])
                                 .map_err(|_e| EvalError::TypeError("element extract"))?,
                         );
                     }

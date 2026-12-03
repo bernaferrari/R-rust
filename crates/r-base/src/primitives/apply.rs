@@ -1245,13 +1245,15 @@ pub(super) fn apply_builtin(
                     | RObject::String(_)
             )
         ) {
-            extract_elements(heap, x, &positions)?
+            extract_elements(heap, interner, x, &positions)?
         } else if positions.is_empty() {
             heap.alloc(RObject::Logical(Vec::new()))
         } else {
             let elements = positions
                 .iter()
-                .map(|&position| extract_elements(heap, x, &[position]).unwrap_or(ValueId::NIL))
+                .map(|&position| {
+                    extract_elements(heap, interner, x, &[position]).unwrap_or(ValueId::NIL)
+                })
                 .collect();
             unify_slice_elements(heap, interner, elements)
         };

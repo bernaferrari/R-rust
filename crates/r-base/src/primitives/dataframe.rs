@@ -233,7 +233,7 @@ pub fn data_frame_primitive(
                         heap.alloc(RObject::Real(values.to_vec()))
                     } else {
                         let positions = (start..end).collect::<Vec<_>>();
-                        extract_elements(heap, value, &positions)?
+                        extract_elements(heap, interner, value, &positions)?
                     };
                     let cname = col_names
                         .get(c)
@@ -1111,7 +1111,7 @@ fn as_data_frame_table_value(
     };
     let len = vector_length(heap, x).unwrap_or(0);
     let positions: Vec<usize> = (0..len).collect();
-    let freq = extract_elements(heap, x, &positions).map_err(RSignal::from)?;
+    let freq = extract_elements(heap, interner, x, &positions).map_err(RSignal::from)?;
     columns.push(freq);
     let mut names: Vec<String> = get_attrib(heap, interner, grid, "names")
         .map(|id| string_vec(heap, interner, id))
@@ -1237,7 +1237,7 @@ pub fn as_data_frame_primitive(
         let mut names: Vec<String> = Vec::new();
         for c in 0..nc {
             let positions: Vec<usize> = (0..nr).map(|r| c * nr + r).collect();
-            let column = extract_elements(heap, x, &positions).map_err(RSignal::from)?;
+            let column = extract_elements(heap, interner, x, &positions).map_err(RSignal::from)?;
             columns.push(column);
             names.push(
                 col_texts
@@ -1523,7 +1523,7 @@ pub fn merge_primitive(
                            row: Option<usize>|
      -> ValueId {
         match row {
-            Some(r) => extract_elements(heap, column, &[r])
+            Some(r) => extract_elements(heap, interner, column, &[r])
                 .map_err(|_| ())
                 .unwrap_or(ValueId::NIL),
             None => na_column_like(heap, interner, column, 1),
@@ -2027,15 +2027,16 @@ pub fn expand_grid_primitive(
             }
             indices
         };
-        let mut col_value = extract_elements(heap, *input, &indices).unwrap_or_else(|_| match heap
-            .object(*input)
-        {
-            Some(RObject::Real(_)) => heap.alloc(RObject::Real(Vec::new())),
-            Some(RObject::Integer(_)) => heap.alloc(RObject::Integer(Vec::new())),
-            Some(RObject::Logical(_)) => heap.alloc(RObject::Logical(Vec::new())),
-            Some(RObject::String(_)) => heap.alloc(RObject::String(Vec::new())),
-            _ => heap.alloc(RObject::List(Vec::new())),
-        });
+        let mut col_value =
+            extract_elements(heap, interner, *input, &indices).unwrap_or_else(|_| {
+                match heap.object(*input) {
+                    Some(RObject::Real(_)) => heap.alloc(RObject::Real(Vec::new())),
+                    Some(RObject::Integer(_)) => heap.alloc(RObject::Integer(Vec::new())),
+                    Some(RObject::Logical(_)) => heap.alloc(RObject::Logical(Vec::new())),
+                    Some(RObject::String(_)) => heap.alloc(RObject::String(Vec::new())),
+                    _ => heap.alloc(RObject::List(Vec::new())),
+                }
+            });
         // The factor surface survives the replication exactly as GNU's
         // factor subsetting arranges; names and dimensions do not ride.
         for attr_name in ["levels", "class"] {
@@ -2312,8 +2313,8 @@ pub fn bind_primitive(
                 for (j, entry) in column_entries.iter_mut().enumerate() {
                     let flat = row * ncol + j;
                     if flat < len {
-                        let cell =
-                            extract_elements(heap, *operand, &[flat]).map_err(RSignal::from)?;
+                        let cell = extract_elements(heap, interner, *operand, &[flat])
+                            .map_err(RSignal::from)?;
                         entry.push(cell);
                     }
                 }

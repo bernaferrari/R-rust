@@ -2018,7 +2018,11 @@ pub(super) fn outer_builtin(
         }
         // rep(X, each = nY) and rep(Y, times = nX) exactly as
         // GNU's vectorized arrangement — X varies slowest.
-        let rep_each = |heap: &mut Heap, v: ValueId, each: usize| -> Result<ValueId, RSignal> {
+        let rep_each = |heap: &mut Heap,
+                        interner: &mut SymbolInterner,
+                        v: ValueId,
+                        each: usize|
+         -> Result<ValueId, RSignal> {
             let n = vector_length(heap, v).unwrap_or(0);
             let mut idx: Vec<usize> = Vec::with_capacity(n * each);
             for i in 0..n {
@@ -2026,9 +2030,13 @@ pub(super) fn outer_builtin(
                     idx.push(i);
                 }
             }
-            extract_elements(heap, v, &idx).map_err(RSignal::from)
+            extract_elements(heap, interner, v, &idx).map_err(RSignal::from)
         };
-        let rep_times = |heap: &mut Heap, v: ValueId, times: usize| -> Result<ValueId, RSignal> {
+        let rep_times = |heap: &mut Heap,
+                         interner: &mut SymbolInterner,
+                         v: ValueId,
+                         times: usize|
+         -> Result<ValueId, RSignal> {
             let n = vector_length(heap, v).unwrap_or(0);
             let mut idx: Vec<usize> = Vec::with_capacity(n * times);
             for _ in 0..times {
@@ -2036,13 +2044,13 @@ pub(super) fn outer_builtin(
                     idx.push(i);
                 }
             }
-            extract_elements(heap, v, &idx).map_err(RSignal::from)
+            extract_elements(heap, interner, v, &idx).map_err(RSignal::from)
         };
         // GNU's arrangement exactly: X cycles times=nY down the
         // column-major lanes while Y repeats each=nX across —
         // flat position i + (j-1)*nX pairing x[i] with y[j].
-        let big_x = rep_times(heap, xv, ylen)?;
-        let big_y = rep_each(heap, yv, xlen)?;
+        let big_x = rep_times(heap, interner, xv, ylen)?;
+        let big_y = rep_each(heap, interner, yv, xlen)?;
         // GNU's match.fun error exactly: a string naming no
         // function reports the mode-qualified lookup failure.
         if let Some(name) = &fun_name {

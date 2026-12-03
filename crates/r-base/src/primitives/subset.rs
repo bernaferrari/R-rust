@@ -514,7 +514,7 @@ fn subset_array_dimnames(
         let part = if positions.is_empty() || source_part == ValueId::NIL {
             ValueId::NIL
         } else {
-            extract_elements(heap, source_part, positions).map_err(RSignal::from)?
+            extract_elements(heap, interner, source_part, positions).map_err(RSignal::from)?
         };
         parts.push(part);
     }
@@ -691,7 +691,7 @@ fn array_subset_nd(
         }
         positions.push(if missing { usize::MAX } else { linear });
     }
-    let extracted = extract_elements(heap, object, &positions).map_err(RSignal::from)?;
+    let extracted = extract_elements(heap, interner, object, &positions).map_err(RSignal::from)?;
 
     let dim_values: Vec<i32> = selections
         .iter()
@@ -1355,7 +1355,7 @@ pub fn matrix_subset(
             }
         }
     }
-    let extracted = extract_elements(heap, object, &positions).map_err(RSignal::from)?;
+    let extracted = extract_elements(heap, interner, object, &positions).map_err(RSignal::from)?;
     // GNU's drop argument exactly: drop = FALSE preserves the matrix shape
     // regardless of unit extents, the default dropping discarding them.
     let drop_arg = if raw.len() >= 4 {
@@ -1590,7 +1590,7 @@ pub fn subset_impl(
                 }
                 positions.push(if row_na { usize::MAX } else { linear });
             }
-            return extract_elements(heap, source, &positions).map_err(RSignal::from);
+            return extract_elements(heap, interner, source, &positions).map_err(RSignal::from);
         }
     }
     // data.frame single-index subsetting selects COLUMNS, not elements —
@@ -1798,7 +1798,7 @@ pub fn subset_impl(
             .collect(),
     };
 
-    let extracted = extract_elements(heap, source, &positions).map_err(RSignal::from)?;
+    let extracted = extract_elements(heap, interner, source, &positions).map_err(RSignal::from)?;
     // GNU fidelity: `[` carries the names of selected elements across —
     // positional and named subsetting alike. One-dimensional arrays read
     // their sole dimnames margin as the vector names exactly as VectorSubset
@@ -1901,6 +1901,7 @@ fn language_from_subset_list(
 /// type; usize::MAX positions yield the type's NA element.
 pub fn extract_elements(
     heap: &mut Heap,
+    interner: &mut SymbolInterner,
     source: ValueId,
     positions: &[usize],
 ) -> Result<ValueId, EvalError> {
@@ -1946,12 +1947,14 @@ pub fn extract_elements(
     }
     match heap.object(source) {
         Some(RObject::String(values)) => {
-            let na_text = values.first().copied();
+            // GNU's NA_character_ sentinel is independent of the source
+            // vector's first element — including when the source is empty.
+            let na_text = interner.intern_string("\0NA");
             let out: Vec<_> = positions
                 .iter()
                 .map(|p| {
                     if *p == usize::MAX || *p >= values.len() {
-                        na_text.unwrap_or(r_core::intern::InternedStr(0))
+                        na_text
                     } else {
                         values[*p]
                     }
