@@ -29,11 +29,24 @@ pub enum EnvError {
 /// value is the unbound sentinel is treated as absent, matching GNU.
 pub fn lookup_in_frame(heap: &Heap, env: ValueId, sym: SymId) -> Option<Binding> {
     let frame = frame_of(heap, env)?;
-    let binding = frame.get_binding(sym)?;
-    if binding.value == ValueId::UNBOUND {
+    bound_value(frame, sym)
+}
+
+fn bound_value(frame: &EnvFrame, sym: SymId) -> Option<Binding> {
+    frame
+        .get_binding(sym)
+        .filter(|binding| binding.value != ValueId::UNBOUND)
+}
+
+pub(crate) fn lookup_step(
+    heap: &Heap,
+    env: ValueId,
+    sym: SymId,
+) -> Option<(Option<Binding>, ValueId)> {
+    let RObject::Environment { frame, enclos, .. } = heap.object(env)? else {
         return None;
-    }
-    Some(binding)
+    };
+    Some((bound_value(frame, sym), *enclos))
 }
 
 /// Chain lookup — GNU's `findVar` with `inherits = TRUE`.
@@ -49,10 +62,11 @@ pub fn lookup(heap: &Heap, env: ValueId, sym: SymId) -> Option<(ValueId, Binding
         if cursor == ValueId::EMPTY_ENV || cursor.is_sentinel() {
             return None;
         }
-        if let Some(binding) = lookup_in_frame(heap, cursor, sym) {
+        let (binding, parent) = lookup_step(heap, cursor, sym)?;
+        if let Some(binding) = binding {
             return Some((cursor, binding));
         }
-        cursor = enclosure_of(heap, cursor)?;
+        cursor = parent;
     }
     None
 }

@@ -418,7 +418,6 @@ fn eval_symbol(
     sym: SymId,
     env_id: ValueId,
 ) -> EvalResult {
-    let label = interner.symbol_name(sym).to_string();
     heap.eval.visible = true;
     match env::lookup(heap, env_id, sym) {
         Some((found_env, binding)) => {
@@ -429,7 +428,9 @@ fn eval_symbol(
             if binding.value == ValueId::MISSING
                 && heap.eval.missing_formals.contains(&(found_env, sym))
             {
-                return Err(RSignal::from(EvalError::MissingArgument(label.clone())));
+                return Err(RSignal::from(EvalError::MissingArgument(
+                    interner.symbol_name(sym).to_owned(),
+                )));
             }
             if binding.active {
                 // GNU's active-binding read: the stored closure fires
@@ -461,6 +462,7 @@ fn eval_symbol(
             }
         }
         None => {
+            let label = interner.symbol_name(sym).to_owned();
             // `..N` reads the Nth dots element directly — GNU's
             // positional dots access resolved at lookup time.
             if let Some(index) = parse_dotdot_index(&label) {
@@ -966,7 +968,10 @@ pub(crate) fn lookup_callable(
         if cursor == ValueId::EMPTY_ENV || cursor.is_sentinel() {
             return Ok(None);
         }
-        if let Some(binding) = env::lookup_in_frame(heap, cursor, sym)
+        let Some((binding, mut parent)) = env::lookup_step(heap, cursor, sym) else {
+            return Ok(None);
+        };
+        if let Some(binding) = binding
             && !binding.active
         {
             let candidate = match heap.object(binding.value) {
@@ -975,7 +980,14 @@ pub(crate) fn lookup_callable(
                     let forced = force_if_promise(heap, interner, binding.value)?;
                     match heap.object(forced) {
                         Some(RObject::Closure { .. }) | Some(RObject::Primitive(_)) => Some(forced),
-                        _ => None,
+                        _ => {
+                            // A forced promise can change the enclosure.
+                            let Some(next) = env::enclosure_of(heap, cursor) else {
+                                return Ok(None);
+                            };
+                            parent = next;
+                            None
+                        }
                     }
                 }
                 _ => None,
@@ -984,10 +996,7 @@ pub(crate) fn lookup_callable(
                 return Ok(Some(value));
             }
         }
-        match env::enclosure_of(heap, cursor) {
-            Some(parent) => cursor = parent,
-            None => return Ok(None),
-        }
+        cursor = parent;
     }
     Ok(None)
 }
@@ -1054,13 +1063,12 @@ fn splice_dots(
 
 /// Whether this argument pairlist carries a bare `...` cell — the cheap
 /// scan that keeps the splice machinery cold.
-fn args_have_dots(heap: &Heap, interner: &mut SymbolInterner, args: ValueId) -> bool {
-    let dots_sym = interner.intern_symbol("...");
+fn args_have_dots(heap: &Heap, interner: &SymbolInterner, args: ValueId) -> bool {
     let mut cursor = args;
     for _ in 0..MAX_LIST_LENGTH {
         match heap.object(cursor) {
             Some(RObject::Pairlist { car, cdr, .. }) => {
-                if matches!(heap.object(*car), Some(RObject::Symbol { name, .. }) if *name == dots_sym)
+                if matches!(heap.object(*car), Some(RObject::Symbol { name, .. }) if interner.symbol_name(*name) == "...")
                 {
                     return true;
                 }

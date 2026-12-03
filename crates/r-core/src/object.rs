@@ -4,7 +4,7 @@
 use crate::id::ValueId;
 use crate::intern::{InternedStr, SymId};
 use std::any::Any;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::rc::Rc;
 
 /// Complex number payload matching R's `Rcomplex`.
@@ -138,7 +138,8 @@ impl Binding {
 #[derive(Debug, Default, Clone)]
 pub struct OrderedBindings {
     entries: Vec<(SymId, Binding)>,
-    positions: BTreeMap<SymId, usize>,
+    // Keep the table header out of small activation frames.
+    positions: Option<Box<HashMap<SymId, usize>>>,
 }
 
 impl OrderedBindings {
@@ -149,10 +150,9 @@ impl OrderedBindings {
     }
 
     fn position(&self, sym: SymId) -> Option<usize> {
-        if self.positions.is_empty() {
-            self.entries.iter().position(|(key, _)| *key == sym)
-        } else {
-            self.positions.get(&sym).copied()
+        match &self.positions {
+            Some(positions) => positions.get(&sym).copied(),
+            None => self.entries.iter().position(|(key, _)| *key == sym),
         }
     }
 
@@ -164,24 +164,26 @@ impl OrderedBindings {
 
         let position = self.entries.len();
         self.entries.push((sym, binding));
-        if !self.positions.is_empty() {
-            self.positions.insert(sym, position);
+        if let Some(positions) = &mut self.positions {
+            positions.insert(sym, position);
         } else if self.entries.len() == Self::INDEX_THRESHOLD {
-            self.positions.extend(
+            self.positions = Some(Box::new(
                 self.entries
                     .iter()
                     .enumerate()
-                    .map(|(position, (sym, _))| (*sym, position)),
-            );
+                    .map(|(position, (sym, _))| (*sym, position))
+                    .collect(),
+            ));
         }
     }
 
     fn remove(&mut self, sym: SymId) -> Option<Binding> {
         let position = self.position(sym)?;
         let (_, binding) = self.entries.remove(position);
-        if self.positions.remove(&sym).is_some() {
+        if let Some(positions) = &mut self.positions {
+            positions.remove(&sym);
             for (offset, (sym, _)) in self.entries[position..].iter().enumerate() {
-                self.positions.insert(*sym, position + offset);
+                positions.insert(*sym, position + offset);
             }
         }
         Some(binding)
@@ -252,7 +254,7 @@ impl EnvFrame {
             EnvFrame::Empty => {
                 *self = EnvFrame::List(OrderedBindings {
                     entries: vec![(sym, binding)],
-                    positions: BTreeMap::new(),
+                    positions: None,
                 });
             }
             EnvFrame::List(bindings) => bindings.insert(sym, binding),
