@@ -903,9 +903,36 @@ pub fn rawtochar_primitive(
     let x = operands[0];
     let bytes = match heap.object(x) {
         Some(RObject::Raw(b)) => b.clone(),
-        _ => return Err(EvalError::TypeError("rawToChar requires a raw vector").into()),
+        _ => {
+            return Err(
+                EvalError::Condition("argument 'x' must be a raw vector".to_string()).into(),
+            );
+        }
     };
-    let multiple = matches!(heap.object(operands[1]), Some(RObject::Logical(vals)) if vals.first().copied().unwrap_or(0) != 0);
+    let multiple_value = operands[1];
+    let multiple_len = vector_length(heap, multiple_value).unwrap_or(0);
+    let multiple = match heap.object(multiple_value) {
+        Some(RObject::Logical(vals)) | Some(RObject::Integer(vals)) if multiple_len == 1 => {
+            if vals[0] == r_core::object::NA_INTEGER {
+                None
+            } else {
+                Some(vals[0] != 0)
+            }
+        }
+        Some(RObject::Real(vals)) if multiple_len == 1 => {
+            if vals[0].is_nan() {
+                None
+            } else {
+                Some(vals[0] != 0.0)
+            }
+        }
+        _ => None,
+    };
+    let Some(multiple) = multiple else {
+        return Err(
+            EvalError::Condition("argument 'multiple' must be TRUE or FALSE".to_string()).into(),
+        );
+    };
     if multiple {
         // GNU's multiple lattice exactly — each nonzero byte one string,
         // zero bytes mapping to the empty string.
