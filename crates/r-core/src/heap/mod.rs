@@ -13,6 +13,7 @@ mod roots;
 mod state;
 pub use state::{
     Arena, ConditionState, EvalState, IoState, OutputDiversion, PackageState, ResourceLimits,
+    StatsFortranCommon,
 };
 
 pub use alloc::payload_estimate;
@@ -140,6 +141,10 @@ pub struct Runtime {
     /// rbinom.c/rpois.c/rgamma.c/rbeta.c/rhyper.c and the signrank/wilcox
     /// distribution caches, owned by the session instead of thread-locals.
     pub math: r_math::state::MathState,
+    /// Session-owned statistics Fortran COMMON control state. This record is
+    /// plain numeric data and owns no arena objects, so collection neither
+    /// traces nor invalidates it.
+    pub stats_fortran_common: StatsFortranCommon,
 }
 
 /// Historical public name used by evaluator and host APIs.

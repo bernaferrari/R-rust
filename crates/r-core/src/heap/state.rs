@@ -13,6 +13,101 @@ pub struct PrimitiveMethods {
     pub suppressed: bool,
 }
 
+/// Session-owned statistics Fortran COMMON state. GNU keeps these values in
+/// linker-shared `/pprpar/`, `/pprz01/`, `/spsmooth/`, `/spans/` and
+/// `/consts/` blocks. They are plain numeric control data — never object
+/// ownership — so the pure runtime stores them outside the arena where GC is
+/// irrelevant, with one copy per session exactly as a process-local COMMON
+/// block arranged in GNU.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct StatsFortranCommon {
+    // /pprpar/
+    pub ifl: i32,
+    pub lf: i32,
+    pub span: f64,
+    pub alpha: f64,
+    pub big: f64,
+    // /pprz01/
+    pub conv: f64,
+    pub maxit: i32,
+    pub mitone: i32,
+    pub cutmin: f64,
+    pub fdel: f64,
+    pub cjeps: f64,
+    pub mitcj: i32,
+    // /spsmooth/
+    pub df: f64,
+    pub gcvpen: f64,
+    pub ismethod: i32,
+    pub trace: bool,
+    // /spans/ and /consts/; no registered entry mutates these, but keeping
+    // them in the same session-owned record makes the COMMON ownership explicit.
+    pub supsmu_spans: [f64; 3],
+    pub supsmu_big: f64,
+    pub supsmu_sml: f64,
+    pub supsmu_eps: f64,
+}
+
+impl Default for StatsFortranCommon {
+    fn default() -> Self {
+        Self {
+            ifl: 6,
+            lf: 2,
+            span: 0.0,
+            alpha: 0.0,
+            big: 1.0e20,
+            conv: 0.005,
+            maxit: 20,
+            mitone: 20,
+            cutmin: 0.1,
+            fdel: 0.02,
+            cjeps: 0.001,
+            mitcj: 1,
+            df: 4.0,
+            gcvpen: 1.0,
+            ismethod: 0,
+            trace: false,
+            supsmu_spans: [0.05, 0.2, 0.5],
+            supsmu_big: 1.0e20,
+            supsmu_sml: 1.0e-7,
+            supsmu_eps: 1.0e-3,
+        }
+    }
+}
+
+impl StatsFortranCommon {
+    /// ppr.f's `setsmu`: reset only the smoothing method and trace switch;
+    /// the PPR span/bass/optlevel and spline controls deliberately survive.
+    pub fn setsmu(&mut self, trace: i32) {
+        self.ismethod = 0;
+        self.trace = trace != 0;
+    }
+
+    /// ppr.f's `setppr`: negative method encodes tracing as `-(ism + 1)`.
+    pub fn setppr(
+        &mut self,
+        span: f64,
+        alpha: f64,
+        optlevel: i32,
+        ism: i32,
+        df: f64,
+        gcvpen: f64,
+    ) {
+        self.span = span;
+        self.lf = optlevel;
+        self.alpha = alpha;
+        if ism >= 0 {
+            self.ismethod = ism;
+            self.trace = false;
+        } else {
+            self.ismethod = -(ism + 1);
+            self.trace = true;
+        }
+        self.df = df;
+        self.gcvpen = gcvpen;
+    }
+}
+
 /// Generational slots, garbage collection and live allocation counters.
 #[derive(Debug, Default)]
 pub struct Arena {

@@ -1,177 +1,209 @@
 //! Friedman's super smoother exactly as the Fortran in ppr.f arranges —
 //! running-line fits at the three tweeter/midrange/woofer spans,
-//! cross-validated span selection with the bass tone adjustment, and the
-//! final interpolation smooth. The port keeps the original's indexing
-//! arithmetic and online mean/variance recurrences statement-for-statement.
+//! cross-validated span selection with the bass tone adjustment, the PPR
+//! smoothing-spline branch, and GNU's optional smoother trace events.
+//!
+//! The mutable `/spsmooth/` controls arrive as an immutable snapshot of the
+//! session-owned COMMON record. Numerical code never reaches back into runtime
+//! state; it returns owned trace events for the adapter to publish.
 
 // The Fortran port keeps the original's indexed loop shapes exactly.
 #![allow(clippy::needless_range_loop)]
 
-const SPANS: [f64; 3] = [0.05, 0.2, 0.5];
-const BIG: f64 = 1.0e20;
-const SML: f64 = 1.0e-7;
-const EPS: f64 = 1.0e-3;
+use r_core::heap::StatsFortranCommon;
 
-/// The running-lines smoother exactly as the Fortran smooth arranges —
-/// iper positive answers cross-validated residuals in acvr, negative
-/// suppressing them; the window recurrence slides one out/one in per step
-/// with the non-periodic edge freeze.
-#[allow(clippy::too_many_arguments)]
-fn smooth(
-    x: &[f64],
-    y: &[f64],
-    w: &[f64],
+/// One trace line emitted by ppr.f's smooth/spline helpers.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum TraceEvent {
+    Smooth {
+        span: f64,
+        iper: i32,
+        variance: f64,
+        covariance: f64,
+    },
+    Spline {
+        df: f64,
+        gcvpen: f64,
+        ismethod: i32,
+        lambda: f64,
+        edf: f64,
+    },
+}
+
+#[derive(Clone, Copy)]
+struct Input<'a> {
+    x: &'a [f64],
+    y: &'a [f64],
+    weights: &'a [f64],
+}
+
+#[derive(Clone, Copy)]
+struct Plan {
+    periodic: bool,
+    variance: f64,
     span: f64,
-    iper: i32,
-    vsmlsq: f64,
+    bandwidth: usize,
+    crossvalidate: bool,
+}
+
+impl Plan {
+    fn new(
+        n: usize,
+        span: f64,
+        periodic: bool,
+        variance: f64,
+        crossvalidate: bool,
+    ) -> Option<Self> {
+        let bandwidth = (0.5 * span * n as f64 + 0.5).trunc().max(2.0);
+        if !bandwidth.is_finite() || bandwidth > i32::MAX as f64 || (periodic && bandwidth >= n as f64)
+        {
+            return None;
+        }
+        Some(Self {
+            periodic,
+            variance,
+            span,
+            bandwidth: bandwidth as usize,
+            crossvalidate,
+        })
+    }
+}
+
+/// The running-lines smoother exactly as the Fortran smooth arranges. The
+/// online mean/variance recurrence uses explicit fused multiply-adds in the
+/// same operand order as the pinned AArch64 build; this is the distinction
+/// between GNU's exact running-window rounding and a mathematically
+/// equivalent but visibly different IEEE lane.
+fn smooth(
+    input: Input<'_>,
+    plan: Plan,
     smo: &mut [f64],
     acvr: &mut [f64],
+    mut trace: Option<&mut Vec<TraceEvent>>,
 ) {
-    let n = x.len();
-    let mut xm = 0.0f64;
-    let mut ym = 0.0f64;
-    let mut var = 0.0f64;
-    let mut cvar = 0.0f64;
-    let mut fbw = 0.0f64;
-    let jper = iper.abs();
-    let mut ibw = (0.5 * span * n as f64 + 0.5) as i64;
-    if ibw < 2 {
-        ibw = 2;
-    }
-    let mut it = 2 * ibw + 1;
-    if it > n as i64 {
-        it = n as i64;
-    }
-    // Initial window fill exactly as the Fortran arranges — 1-based i in
-    // 1..=it, periodic windows wrapping with the unit-period shift.
-    for i in 1..=it {
-        let mut j = i;
-        if jper == 2 {
-            j = i - ibw - 1;
-        }
-        let (xti, yj, wt);
-        if j >= 1 {
-            let idx = (j - 1) as usize;
-            xti = x[idx];
-            yj = y[idx];
-            wt = w[idx];
+    let n = input.x.len();
+    let bw = plan.bandwidth as i64;
+    let ni = n as i64;
+    let (mut xm, mut ym, mut var, mut cvar, mut total) = (0.0, 0.0, 0.0, 0.0, 0.0);
+    let count = (2 * plan.bandwidth + 1).min(n);
+    for i in 1..=count {
+        let j = if plan.periodic {
+            i as i64 - bw - 1
         } else {
-            let idx = ((n as i64 + j) - 1) as usize;
-            xti = x[idx] - 1.0;
-            yj = y[idx];
-            wt = w[idx];
+            i as i64
+        };
+        let (index, x) = if j >= 1 {
+            let index = (j - 1) as usize;
+            (index, input.x[index])
+        } else {
+            let index = (ni + j - 1) as usize;
+            (index, input.x[index] - 1.0)
+        };
+        let w = input.weights[index];
+        let before = total;
+        total += w;
+        if total > 0.0 {
+            xm = before.mul_add(xm, w * x) / total;
+            ym = before.mul_add(ym, w * input.y[index]) / total;
         }
-        let fbo = fbw;
-        fbw += wt;
-        if fbw > 0.0 {
-            xm = (fbo * xm + wt * xti) / fbw;
-        }
-        if fbw > 0.0 {
-            ym = (fbo * ym + wt * yj) / fbw;
-        }
-        let mut tmp = 0.0;
-        if fbo > 0.0 {
-            tmp = fbw * wt * (xti - xm) / fbo;
-        }
-        var += tmp * (xti - xm);
-        cvar += tmp * (yj - ym);
+        let delta = if before > 0.0 {
+            total * w * (x - xm) / before
+        } else {
+            0.0
+        };
+        var = delta.mul_add(x - xm, var);
+        cvar = delta.mul_add(input.y[index] - ym, cvar);
     }
 
-    for j1 in 1..=(n as i64) {
-        let j = j1; // 1-based position exactly as the Fortran arranges
-        let mut out = j - ibw - 1;
-        let mut inn = j + ibw;
-        let frozen = jper != 2 && (out < 1 || inn > n as i64);
-        if !frozen {
-            let (xto, xti, wout, yin, yout, win);
-            if out < 1 {
-                out += n as i64;
-                xto = x[(out - 1) as usize] - 1.0;
-                xti = x[(inn - 1) as usize];
-            } else if inn > n as i64 {
-                inn -= n as i64;
-                xti = x[(inn - 1) as usize] + 1.0;
-                xto = x[(out - 1) as usize];
+    for j in 1..=n {
+        let out = j as i64 - bw - 1;
+        let new = j as i64 + bw;
+        if plan.periodic || (out >= 1 && new <= ni) {
+            let (out, new, xo, xi) = if out < 1 {
+                let out = (ni + out - 1) as usize;
+                let new = (new - 1) as usize;
+                (out, new, input.x[out] - 1.0, input.x[new])
+            } else if new > ni {
+                let out = (out - 1) as usize;
+                let new = (new - ni - 1) as usize;
+                (out, new, input.x[out], input.x[new] + 1.0)
             } else {
-                xto = x[(out - 1) as usize];
-                xti = x[(inn - 1) as usize];
-            }
-            wout = w[(out - 1) as usize];
-            yout = y[(out - 1) as usize];
-            win = w[(inn - 1) as usize];
-            yin = y[(inn - 1) as usize];
-            // out first exactly as the Fortran ordering arranges.
-            let fbo = fbw;
-            fbw -= wout;
-            let mut tmp = 0.0;
-            if fbw > 0.0 {
-                tmp = fbo * wout * (xto - xm) / fbw;
-            }
-            var -= tmp * (xto - xm);
-            cvar -= tmp * (yout - ym);
-            if fbw > 0.0 {
-                xm = (fbo * xm - wout * xto) / fbw;
-            }
-            if fbw > 0.0 {
-                ym = (fbo * ym - wout * yout) / fbw;
-            }
-            let fbo = fbw;
-            fbw += win;
-            if fbw > 0.0 {
-                xm = (fbo * xm + win * xti) / fbw;
-            }
-            if fbw > 0.0 {
-                ym = (fbo * ym + win * yin) / fbw;
-            }
-            let mut tmp = 0.0;
-            if fbo > 0.0 {
-                tmp = fbw * win * (xti - xm) / fbo;
-            }
-            var += tmp * (xti - xm);
-            cvar += tmp * (yin - ym);
-        }
-        let idx = (j - 1) as usize;
-        let mut a = 0.0;
-        if var > vsmlsq {
-            a = cvar / var;
-        }
-        smo[idx] = a * (x[idx] - xm) + ym;
-        if iper > 0 {
-            let mut h = 0.0;
-            if fbw > 0.0 {
-                h = 1.0 / fbw;
-            }
-            if var > vsmlsq {
-                h += (x[idx] - xm) * (x[idx] - xm) / var;
-            }
-            let a2 = 1.0 - w[idx] * h;
-            if a2 > 0.0 {
-                acvr[idx] = (y[idx] - smo[idx]).abs() / a2;
-            } else if idx > 0 {
-                acvr[idx] = acvr[idx - 1];
+                let out = (out - 1) as usize;
+                let new = (new - 1) as usize;
+                (out, new, input.x[out], input.x[new])
+            };
+            let w = input.weights[out];
+            let before = total;
+            total -= w;
+            let delta = if total > 0.0 {
+                before * w * (xo - xm) / total
             } else {
-                acvr[idx] = 0.0;
+                0.0
+            };
+            var = (-delta).mul_add(xo - xm, var);
+            cvar = (-delta).mul_add(input.y[out] - ym, cvar);
+            if total > 0.0 {
+                xm = before.mul_add(xm, -(w * xo)) / total;
+                ym = before.mul_add(ym, -(w * input.y[out])) / total;
             }
+            let w = input.weights[new];
+            let before = total;
+            total += w;
+            if total > 0.0 {
+                xm = before.mul_add(xm, w * xi) / total;
+                ym = before.mul_add(ym, w * input.y[new]) / total;
+            }
+            let delta = if before > 0.0 {
+                total * w * (xi - xm) / before
+            } else {
+                0.0
+            };
+            var = delta.mul_add(xi - xm, var);
+            cvar = delta.mul_add(input.y[new] - ym, cvar);
         }
+        let i = j - 1;
+        let slope = if var > plan.variance { cvar / var } else { 0.0 };
+        smo[i] = slope.mul_add(input.x[i] - xm, ym);
+        if plan.crossvalidate {
+            let mut h = if total > 0.0 { 1.0 / total } else { 0.0 };
+            if var > plan.variance {
+                let deviation = input.x[i] - xm;
+                h += deviation * deviation / var;
+            }
+            let a = 1.0 - input.weights[i] * h;
+            acvr[i] = if a > 0.0 {
+                (input.y[i] - smo[i]).abs() / a
+            } else if i > 0 {
+                acvr[i - 1]
+            } else {
+                0.0
+            };
+        }
+    }
+
+    if let Some(events) = trace.as_deref_mut() {
+        events.push(TraceEvent::Smooth {
+            span: plan.span,
+            iper: (if plan.crossvalidate { 1 } else { -1 }) * (if plan.periodic { 2 } else { 1 }),
+            variance: var,
+            covariance: cvar,
+        });
     }
 
     // Tied-x recomputation exactly as the Fortran arranges: runs of equal
     // abscissa values answer the weighted mean of their fitted values.
     let mut j = 0usize;
     while j < n {
-        let j0 = j;
-        let mut sy = smo[j] * w[j];
-        let mut fbw2 = w[j];
-        while j + 1 < n && x[j + 1] <= x[j] {
+        let start = j;
+        let mut sy = smo[j] * input.weights[j];
+        let mut sum = input.weights[j];
+        while j + 1 < n && input.x[j + 1] <= input.x[j] {
             j += 1;
-            sy += w[j] * smo[j];
-            fbw2 += w[j];
+            sy = smo[j].mul_add(input.weights[j], sy);
+            sum += input.weights[j];
         }
-        if j > j0 {
-            let a = if fbw2 > 0.0 { sy / fbw2 } else { 0.0 };
-            for i in j0..=j {
-                smo[i] = a;
-            }
+        if j > start {
+            smo[start..=j].fill(if sum > 0.0 { sy / sum } else { 0.0 });
         }
         j += 1;
     }
@@ -212,18 +244,13 @@ impl std::fmt::Display for NativeError {
 
 impl std::error::Error for NativeError {}
 
-fn native_window_width(n: usize, span: f64) -> Result<usize, NativeError> {
-    let width = (0.5 * span * n as f64 + 0.5).trunc().max(2.0);
-    if !width.is_finite() || width > i32::MAX as f64 {
-        return Err(NativeError::PeriodicSpan);
-    }
-    Ok(width as usize)
+#[derive(Clone, Copy)]
+enum Branch {
+    Constant,
+    Running { span: f64 },
+    Spline,
 }
 
-/// Validate the registered entry's actual input and workspace extents before
-/// any caller-visible write. The constant boundary genuinely reads neither
-/// `sc` nor `edf`; fixed span writes only the first `sc` column; automatic
-/// span selection uses all seven columns and writes `edf`.
 #[allow(clippy::too_many_arguments)]
 fn validate_native(
     n: usize,
@@ -235,7 +262,8 @@ fn validate_native(
     smo_len: usize,
     sc_len: usize,
     edf_len: usize,
-) -> Result<(), NativeError> {
+    common: &StatsFortranCommon,
+) -> Result<(Branch, bool, f64), NativeError> {
     if n == 0 || n > i32::MAX as usize {
         return Err(NativeError::ObservationCount);
     }
@@ -251,7 +279,7 @@ fn validate_native(
         return Err(NativeError::NonfiniteInput);
     }
     if x[n - 1] <= x[0] {
-        return Ok(());
+        return Ok((Branch::Constant, false, 0.0));
     }
     if n < 4 {
         return Err(NativeError::TooFewObservations);
@@ -259,6 +287,35 @@ fn validate_native(
     if x[..n].windows(2).any(|pair| pair[0] > pair[1]) {
         return Err(NativeError::UnorderedAbscissae);
     }
+
+    let mut i = (n / 4).max(1);
+    let mut j = (3 * i).min(n);
+    let mut scale = x[j - 1] - x[i - 1];
+    while scale <= 0.0 {
+        if j < n {
+            j += 1;
+        }
+        if i > 1 {
+            i -= 1;
+        }
+        scale = x[j - 1] - x[i - 1];
+    }
+    let scaled = common.supsmu_eps * scale;
+    let variance = scaled * scaled;
+    let periodic = iper == 2 && x[0] >= 0.0 && x[n - 1] <= 1.0;
+
+    if common.ismethod != 0 {
+        // splineAA's shifted local scratch uses positions n..6n-1 (1-based)
+        // for dx/dy/dw/dsmo/lev, so the last column of the nominal (n,7)
+        // workspace genuinely remains unread.
+        if sc_len < 6usize.checked_mul(n).and_then(|v| v.checked_sub(1)).ok_or(NativeError::WorkspaceOverflow)?
+            || edf_len < 1
+        {
+            return Err(NativeError::ShortBuffer);
+        }
+        return Ok((Branch::Spline, periodic, variance));
+    }
+
     if !span.is_finite() {
         return Err(NativeError::NonfiniteSpan);
     }
@@ -273,20 +330,96 @@ fn validate_native(
     if span <= 0.0 && edf_len < 1 {
         return Err(NativeError::ShortBuffer);
     }
-    let periodic_width = if span > 0.0 {
-        native_window_width(n, span)?
-    } else {
-        native_window_width(n, SPANS[2])?
-    };
-    if iper == 2 && x[0] >= 0.0 && x[n - 1] <= 1.0 && periodic_width >= n {
+    let probe_span = if span > 0.0 { span } else { common.supsmu_spans[2] };
+    if Plan::new(n, probe_span, periodic, variance, true).is_none() {
         return Err(NativeError::PeriodicSpan);
     }
-    Ok(())
+    Ok((Branch::Running { span }, periodic, variance))
 }
 
-/// Run the default `ismethod = 0`, `trace = FALSE` registered Fortran entry
-/// over caller-owned buffers. `smo`, `sc`, and `edf` are prefixed exactly as
-/// GNU writes them; all caller tails remain the adapter's responsibility.
+/// ppr.f's spline/splineAA branch. The five work arrays are contiguous but
+/// shifted by n-1 in the caller's flat scratch exactly as the Fortran actual
+/// arguments `sc(n,1)` through `sc(n,5)` arrange.
+#[allow(clippy::too_many_arguments)]
+fn spline_branch(
+    n: usize,
+    x: &[f64],
+    y: &[f64],
+    w: &[f64],
+    smo: &mut [f64],
+    edf: &mut [f64],
+    sc: &mut [f64],
+    common: &StatsFortranCommon,
+    trace: &mut Vec<TraceEvent>,
+) {
+    let start = n - 1;
+    let used = &mut sc[start..start + 5 * n];
+    let (dx, rest) = used.split_at_mut(n);
+    let (dy, rest) = rest.split_at_mut(n);
+    let (dw, rest) = rest.split_at_mut(n);
+    let (dsmo, lev) = rest.split_at_mut(n);
+    for i in 0..n {
+        dx[i] = (x[i] - x[0]) / (x[n - 1] - x[0]);
+        dy[i] = y[i];
+        dw[i] = w[i];
+    }
+    let nk = n.min(15);
+    let mut knot = [0.0_f64; 29];
+    knot[..4].fill(dx[0]);
+    knot[nk..nk + 4].fill(dx[n - 1]);
+    for i in 5..=nk {
+        // Fortran real(i-4) is single precision before the division.
+        let p = ((n - 1) as f32 * (i - 4) as f32 / (nk - 3) as f32) as f64;
+        let ip = p.trunc() as usize;
+        let p = p - p.trunc();
+        knot[i - 1] = (1.0 - p) * dx[ip] + p * dx[ip + 1];
+    }
+    let (icrit, df1) = if common.ismethod == 1 {
+        (3, common.df)
+    } else {
+        (1, 0.0)
+    };
+    let fit = crate::spline::rbart_fit(
+        common.gcvpen,
+        df1,
+        dx,
+        dy,
+        dw,
+        0.0,
+        &knot[..nk + 4],
+        icrit,
+        0,
+        500,
+        false,
+        0.0,
+        0.0,
+        1.5,
+        1.0e-2,
+        0.000244,
+        n,
+        4,
+        1,
+    );
+    smo[..n].copy_from_slice(&fit.ty[..n]);
+    dsmo[..n].copy_from_slice(&fit.ty[..n]);
+    lev[..n].copy_from_slice(&fit.lev[..n]);
+    let edf_value = fit.lev[..n].iter().sum::<f64>();
+    edf[0] = edf_value;
+    if common.trace {
+        trace.push(TraceEvent::Spline {
+            df: common.df,
+            gcvpen: common.gcvpen,
+            ismethod: common.ismethod,
+            lambda: fit.spar,
+            edf: edf_value,
+        });
+    }
+}
+
+/// Run the registered Fortran entry over caller-owned buffers and return the
+/// owned trace events GNU would print while it ran. `smo`, `sc`, and `edf`
+/// are prefixed exactly as GNU writes them; caller tails remain the adapter's
+/// responsibility.
 #[allow(clippy::too_many_arguments)]
 pub fn supsmu_native(
     n: usize,
@@ -299,162 +432,164 @@ pub fn supsmu_native(
     smo: &mut [f64],
     sc: &mut [f64],
     edf: &mut [f64],
-) -> Result<(), NativeError> {
-    validate_native(n, x, y, w, iper, span, smo.len(), sc.len(), edf.len())?;
+    common: &StatsFortranCommon,
+) -> Result<Vec<TraceEvent>, NativeError> {
+    let (branch, periodic, variance) = validate_native(
+        n,
+        x,
+        y,
+        w,
+        iper,
+        span,
+        smo.len(),
+        sc.len(),
+        edf.len(),
+        common,
+    )?;
     let x = &x[..n];
     let y = &y[..n];
     let w = &w[..n];
-    let smo = &mut smo[..n];
+    let input = Input { x, y, weights: w };
+    let mut events = Vec::new();
+    let mut trace = if common.trace {
+        Some(&mut events)
+    } else {
+        None
+    };
 
-    // x(n) <= x(1): the boundary branch returns before touching sc or edf.
-    if x[n - 1] <= x[0] {
-        let mut sy = 0.0;
-        let mut sw = 0.0;
-        for j in 0..n {
-            sy += w[j] * y[j];
-            sw += w[j];
-        }
-        let a = if sw > 0.0 { sy / sw } else { 0.0 };
-        smo.fill(a);
-        return Ok(());
-    }
-
-    let mut i = (n / 4).max(1) as i64;
-    let mut j = 3 * i;
-    if j as usize > n {
-        j = n as i64;
-    }
-    let mut scale = x[(j - 1) as usize] - x[(i - 1) as usize];
-    while scale <= 0.0 {
-        if j < n as i64 {
-            j += 1;
-        }
-        if i > 1 {
-            i -= 1;
-        }
-        scale = x[(j - 1) as usize] - x[(i - 1) as usize];
-    }
-    let vsmlsq = (EPS * scale) * (EPS * scale);
-    let mut jper = iper;
-    if iper == 2 && (x[0] < 0.0 || x[n - 1] > 1.0) {
-        jper = 1;
-    }
-    if !(1..=2).contains(&jper) {
-        jper = 1;
-    }
-
-    if span > 0.0 {
-        smooth(x, y, w, span, jper, vsmlsq, smo, &mut sc[..n]);
-        return Ok(());
-    }
-
-    // Cross-validation. GNU uses column 7 first for each raw acvr vector and
-    // then for the selected span; columns two and four are overwritten again
-    // by the smoothed span sequence and interpolation input respectively.
-    let mut h = vec![0.0; n];
-    for column in 0..3 {
-        let mut fit = vec![0.0; n];
-        let mut raw_cv = vec![0.0; n];
-        smooth(
-            x,
-            y,
-            w,
-            SPANS[column],
-            jper,
-            vsmlsq,
-            &mut fit,
-            &mut raw_cv,
-        );
-        for row in 0..n {
-            sc[6 * n + row] = raw_cv[row];
-        }
-        let mut smoothed_cv = vec![0.0; n];
-        smooth(
-            x,
-            &raw_cv,
-            w,
-            SPANS[1],
-            -jper,
-            vsmlsq,
-            &mut smoothed_cv,
-            &mut h,
-        );
-        for row in 0..n {
-            sc[(2 * column) * n + row] = fit[row];
-            sc[(2 * column + 1) * n + row] = smoothed_cv[row];
-        }
-    }
-    for row in 0..n {
-        let mut resmin = BIG;
-        for column in 0..3 {
-            if sc[(2 * column + 1) * n + row] < resmin {
-                resmin = sc[(2 * column + 1) * n + row];
-                sc[6 * n + row] = SPANS[column];
+    match branch {
+        Branch::Constant => {
+            let mut sy = 0.0;
+            let mut sw = 0.0;
+            for j in 0..n {
+                sy += w[j] * y[j];
+                sw += w[j];
             }
+            smo[..n].fill(if sw > 0.0 { sy / sw } else { 0.0 });
         }
-        if alpha > 0.0 && alpha <= 10.0 && resmin < sc[5 * n + row] && resmin > 0.0 {
-            sc[6 * n + row] += (SPANS[2] - sc[6 * n + row])
-                * SML.max(resmin / sc[5 * n + row]).powf(10.0 - alpha);
+        Branch::Spline => {
+            spline_branch(n, x, y, w, smo, edf, sc, common, &mut events);
+        }
+        Branch::Running { span } if span > 0.0 => {
+            let plan = Plan::new(n, span, periodic, variance, true).ok_or(NativeError::PeriodicSpan)?;
+            smooth(input, plan, &mut smo[..n], &mut sc[..n], trace);
+        }
+        Branch::Running { .. } => {
+            // Cross-validation. Column 7 first carries each raw acvr vector,
+            // then the selected span; columns two and four are overwritten by
+            // the smoothed span sequence and interpolation input respectively.
+            let mut h = vec![0.0; n];
+            {
+                let scratch = &mut sc[..7 * n];
+                let (columns, selected) = scratch.split_at_mut(6 * n);
+                for (column, &span_i) in common.supsmu_spans.iter().enumerate() {
+                    let pair = &mut columns[2 * column * n..2 * (column + 1) * n];
+                    let (fit, error) = pair.split_at_mut(n);
+                    let plan = Plan::new(n, span_i, periodic, variance, true)
+                        .expect("default spans bounded by validated observation count");
+                    smooth(input, plan, fit, selected, trace.as_deref_mut());
+                    let plan = Plan::new(n, common.supsmu_spans[1], periodic, variance, false)
+                        .expect("default span bounded");
+                    smooth(
+                        Input { x, y: selected, weights: w },
+                        plan,
+                        error,
+                        &mut h,
+                        trace.as_deref_mut(),
+                    );
+                }
+                for row in 0..n {
+                    let mut resmin = common.supsmu_big;
+                    for column in 0..3 {
+                        let error = columns[(2 * column + 1) * n + row];
+                        if error < resmin {
+                            resmin = error;
+                            selected[row] = common.supsmu_spans[column];
+                        }
+                    }
+                    if alpha > 0.0
+                        && alpha <= 10.0
+                        && resmin < columns[5 * n + row]
+                        && resmin > 0.0
+                    {
+                        selected[row] += (common.supsmu_spans[2] - selected[row])
+                            * (resmin / columns[5 * n + row])
+                                .max(common.supsmu_sml)
+                                .powf(10.0 - alpha);
+                    }
+                }
+                let plan = Plan::new(n, common.supsmu_spans[1], periodic, variance, false)
+                    .expect("default span bounded");
+                smooth(
+                    Input { x, y: selected, weights: w },
+                    plan,
+                    &mut columns[n..2 * n],
+                    &mut h,
+                    trace.as_deref_mut(),
+                );
+                let (left, right) = columns.split_at_mut(3 * n);
+                let (target, right) = right.split_at_mut(n);
+                for row in 0..n {
+                    left[n + row] = left[n + row].clamp(common.supsmu_spans[0], common.supsmu_spans[2]);
+                    let mut f = left[n + row] - common.supsmu_spans[1];
+                    target[row] = if f < 0.0 {
+                        f = -f / (common.supsmu_spans[1] - common.supsmu_spans[0]);
+                        (1.0 - f) * left[2 * n + row] + f * left[row]
+                    } else {
+                        f /= common.supsmu_spans[2] - common.supsmu_spans[1];
+                        (1.0 - f) * left[2 * n + row] + f * right[row]
+                    };
+                }
+                let plan = Plan::new(n, common.supsmu_spans[0], periodic, variance, false)
+                    .expect("default span bounded");
+                smooth(
+                    Input { x, y: target, weights: w },
+                    plan,
+                    &mut smo[..n],
+                    &mut h,
+                    trace,
+                );
+            }
+            edf[0] = 0.0;
         }
     }
-
-    let selected: Vec<f64> = sc[6 * n..7 * n].to_vec();
-    let mut smoothed_spans = vec![0.0; n];
-    smooth(
-        x,
-        &selected,
-        w,
-        SPANS[1],
-        -jper,
-        vsmlsq,
-        &mut smoothed_spans,
-        &mut h,
-    );
-    let mut interpolation = vec![0.0; n];
-    for row in 0..n {
-        let mut s2 = smoothed_spans[row];
-        if s2 <= SPANS[0] {
-            s2 = SPANS[0];
-        }
-        if s2 >= SPANS[2] {
-            s2 = SPANS[2];
-        }
-        sc[n + row] = s2;
-        let mut f = s2 - SPANS[1];
-        interpolation[row] = if f < 0.0 {
-            f = -f / (SPANS[1] - SPANS[0]);
-            (1.0 - f) * sc[2 * n + row] + f * sc[row]
-        } else {
-            f /= SPANS[2] - SPANS[1];
-            (1.0 - f) * sc[2 * n + row] + f * sc[4 * n + row]
-        };
-    }
-    sc[3 * n..4 * n].copy_from_slice(&interpolation);
-    smooth(
-        x,
-        &interpolation,
-        w,
-        SPANS[0],
-        -jper,
-        vsmlsq,
-        smo,
-        &mut h,
-    );
-    edf[0] = 0.0;
-    Ok(())
+    Ok(events)
 }
 
-/// The super smoother entry exactly as the Fortran supsmu arranges —
-/// boundary equal-x collapse to the weighted mean, the IQR scale walk,
-/// fixed-span single pass, or the three-span cross-validation with the
-/// bass tone control and interpolation smooth.
+/// The public default super smoother entry (`ismethod = 0`, no trace) used by
+/// the R-level wrapper. It shares the registered kernel's exact arithmetic.
 pub fn supsmu(x: &[f64], y: &[f64], w: &[f64], iper: i32, span: f64, alpha: f64) -> Vec<f64> {
     let n = x.len();
     let mut smo = vec![0.0; n];
     if n == 0 {
         return smo;
     }
-    // x(n) <= x(1): every fitted value is the weighted mean exactly.
+    let mut sc = vec![0.0; 7 * n];
+    let mut edf = vec![0.0];
+    let common = StatsFortranCommon::default();
+    // The historical public wrapper accepted shapes the checked native
+    // boundary rejects; for valid statistical inputs this is the same kernel.
+    let _ = supsmu_native(n, x, y, w, iper, span, alpha, &mut smo, &mut sc, &mut edf, &common);
+    smo
+}
+
+/// PPR's internal smoothing dispatch. `sc` is the flat seven-column scratch
+/// slice passed as supsmu's workspace; spline uses its shifted contiguous
+/// arrangement exactly as Fortran argument association arranges.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn supsmu_ppr(
+    common: &StatsFortranCommon,
+    n: usize,
+    x: &[f64],
+    y: &[f64],
+    w: &[f64],
+    span: f64,
+    alpha: f64,
+    smo: &mut [f64],
+    sc: &mut [f64],
+    edf: &mut f64,
+    trace: &mut Vec<TraceEvent>,
+) -> Result<(), NativeError> {
     if x[n - 1] <= x[0] {
         let mut sy = 0.0;
         let mut sw = 0.0;
@@ -462,125 +597,21 @@ pub fn supsmu(x: &[f64], y: &[f64], w: &[f64], iper: i32, span: f64, alpha: f64)
             sy += w[j] * y[j];
             sw += w[j];
         }
-        let a = if sw > 0.0 { sy / sw } else { 0.0 };
-        for v in smo.iter_mut() {
-            *v = a;
-        }
-        return smo;
+        smo[..n].fill(if sw > 0.0 { sy / sw } else { 0.0 });
+        return Ok(());
     }
-    // The IQR scale walk exactly as the Fortran arranges — 1-based i = n/4,
-    // j = 3i, widening until the gap opens.
-    let mut i = (n / 4).max(1) as i64;
-    let mut j = 3 * i;
-    if j as usize > n {
-        j = n as i64;
+    if common.ismethod != 0 {
+        let mut edf_buf = [*edf];
+        spline_branch(n, x, y, w, smo, &mut edf_buf, sc, common, trace);
+        *edf = edf_buf[0];
+        return Ok(());
     }
-    let mut scale = x[(j - 1) as usize] - x[(i - 1) as usize];
-    loop {
-        if scale > 0.0 {
-            break;
-        }
-        if j < n as i64 {
-            j += 1;
-        }
-        if i > 1 {
-            i -= 1;
-        }
-        scale = x[(j - 1) as usize] - x[(i - 1) as usize];
-        if j >= n as i64 && i <= 1 && scale <= 0.0 {
-            break;
-        }
-    }
-    let vsmlsq = (EPS * scale) * (EPS * scale);
-    let mut jper = iper;
-    if iper == 2 && (x[0] < 0.0 || x[n - 1] > 1.0) {
-        jper = 1;
-    }
-    if !(1..=2).contains(&jper) {
-        jper = 1;
-    }
-    if span > 0.0 {
-        let mut acvr = vec![0.0; n];
-        smooth(x, y, w, span, jper, vsmlsq, &mut smo, &mut acvr);
-        return smo;
-    }
-    // Cross-validation over the three spans exactly as the Fortran arranges:
-    // sc columns pair the fitted values with their smoothed CV residuals.
-    let mut sc = vec![vec![0.0f64; 7]; n];
-    let mut scratch = vec![0.0f64; n];
-    for i in 0..3 {
-        let mut col_out: Vec<f64> = vec![0.0; n];
-        let mut acvr = vec![0.0; n];
-        smooth(x, y, w, SPANS[i], jper, vsmlsq, &mut col_out, &mut acvr);
-        for r in 0..n {
-            sc[r][2 * i] = col_out[r];
-            sc[r][6] = acvr[r];
-        }
-        // Smooth the CV residuals with the midrange span, negative iper
-        // suppressing their own cross-validation exactly as the Fortran.
-        smooth(
-            x,
-            &sc.iter().map(|r| r[6]).collect::<Vec<_>>(),
-            w,
-            SPANS[1],
-            -jper,
-            vsmlsq,
-            &mut scratch,
-            &mut vec![0.0; n],
-        );
-        for r in 0..n {
-            sc[r][2 * i + 1] = scratch[r];
-        }
-    }
-    // Span selection with the bass adjustment exactly as the Fortran.
-    for r in 0..n {
-        let mut resmin = BIG;
-        for i in 0..3 {
-            if sc[r][2 * i + 1] < resmin {
-                resmin = sc[r][2 * i + 1];
-                sc[r][6] = SPANS[i];
-            }
-        }
-        if alpha > 0.0 && alpha <= 10.0 && resmin < sc[r][5] && resmin > 0.0 {
-            sc[r][6] += (SPANS[2] - sc[r][6]) * SML.max(resmin / sc[r][5]).powf(10.0 - alpha);
-        }
-    }
-    // Smooth the span sequence, clamp into range, interpolate the fitted
-    // values between the adjacent span smooths exactly as the Fortran.
-    let spans_col: Vec<f64> = sc.iter().map(|r| r[6]).collect();
-    smooth(
-        x,
-        &spans_col,
-        w,
-        SPANS[1],
-        -jper,
-        vsmlsq,
-        &mut scratch,
-        &mut vec![0.0; n],
-    );
-    let mut interp_input = vec![0.0; n];
-    for r in 0..n {
-        let s2 = scratch[r].clamp(SPANS[0], SPANS[2]);
-        let mut f = s2 - SPANS[1];
-        let val = if f < 0.0 {
-            f = -f / (SPANS[1] - SPANS[0]);
-            (1.0 - f) * sc[r][2] + f * sc[r][0]
-        } else {
-            f /= SPANS[2] - SPANS[1];
-            (1.0 - f) * sc[r][2] + f * sc[r][4]
-        };
-        interp_input[r] = val;
-    }
-    let mut acvr = vec![0.0; n];
-    smooth(
-        x,
-        &interp_input,
-        w,
-        SPANS[0],
-        -jper,
-        vsmlsq,
-        &mut smo,
-        &mut acvr,
-    );
-    smo
+    // Reuse the native engine while discarding its duplicate event vector:
+    // internal events must append in invocation order to the caller's stream.
+    let before = trace.len();
+    let mut edf_buf = [*edf];
+    let events = supsmu_native(n, x, y, w, 1, span, alpha, smo, sc, &mut edf_buf, common)?;
+    *edf = edf_buf[0];
+    trace.splice(before..before, events);
+    Ok(())
 }

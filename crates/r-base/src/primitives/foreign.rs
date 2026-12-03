@@ -366,6 +366,95 @@ fn real_copyback(heap: &mut Heap, source: ValueId, data: Vec<f64>) -> ValueId {
     out
 }
 
+/// C printf's `%g` significant-digit layout for the small set of finite and
+/// non-finite values the Fortran trace helpers can print. Rust's scientific
+/// formatter supplies the correctly rounded significant digits; the layout
+/// below applies C's exponent threshold, zero trimming, and two-digit exponent.
+fn format_c_g(value: f64, precision: usize) -> String {
+    if value.is_nan() {
+        return "nan".to_string();
+    }
+    if value.is_infinite() {
+        return if value.is_sign_negative() { "-inf" } else { "inf" }.to_string();
+    }
+    if value == 0.0 {
+        return if value.is_sign_negative() { "-0" } else { "0" }.to_string();
+    }
+    let precision = precision.max(1);
+    let rendered = format!("{:.*e}", precision - 1, value);
+    let Some((mantissa, exponent)) = rendered.split_once('e') else {
+        return rendered;
+    };
+    let exponent: i32 = exponent.parse().unwrap_or(0);
+    let negative = mantissa.starts_with('-');
+    let mantissa = mantissa.trim_start_matches(['-', '+']);
+    let mut digits: String = mantissa.bytes().filter(|&b| b != b'.').map(char::from).collect();
+    while digits.len() > 1 && digits.ends_with('0') {
+        digits.pop();
+    }
+    let sign = if negative { "-" } else { "" };
+    if exponent < -4 || exponent >= precision as i32 {
+        let mut out = String::new();
+        out.push_str(sign);
+        out.push(digits.as_bytes()[0] as char);
+        if digits.len() > 1 {
+            out.push('.');
+            out.push_str(&digits[1..]);
+        }
+        out.push_str(&format!("e{exponent:+03}"));
+        out
+    } else {
+        let decimal = exponent + 1;
+        if decimal <= 0 {
+            format!("{sign}0.{}{digits}", "0".repeat((-decimal) as usize))
+        } else if decimal as usize >= digits.len() {
+            format!("{sign}{digits}{}", "0".repeat(decimal as usize - digits.len()))
+        } else {
+            let split = decimal as usize;
+            format!("{sign}{}.{}", &digits[..split], &digits[split..])
+        }
+    }
+}
+
+fn padded(text: String, width: usize) -> String {
+    if text.len() >= width {
+        text
+    } else {
+        format!("{}{}", " ".repeat(width - text.len()), text)
+    }
+}
+
+fn format_supsmu_trace(event: r_stats::supsmu::TraceEvent) -> String {
+    match event {
+        r_stats::supsmu::TraceEvent::Smooth {
+            span,
+            iper,
+            variance,
+            covariance,
+        } => format!(
+            "smooth(span={}, iper={:+2}) -> (var, cvar) = ({}, {})\n",
+            padded(format_c_g(span, 6), 4),
+            iper,
+            format_c_g(variance, 6),
+            format_c_g(covariance, 6)
+        ),
+        r_stats::supsmu::TraceEvent::Spline {
+            df,
+            gcvpen,
+            ismethod,
+            lambda,
+            edf,
+        } => format!(
+            "spline(df={}, g.pen={}, ismeth.={:+2}) -> (lambda, edf) = ({}, {})\n",
+            padded(format_c_g(df, 3), 5),
+            padded(format_c_g(gcvpen, 6), 11),
+            ismethod,
+            format_c_g(lambda, 7),
+            padded(format!("{edf:.2}"), 5)
+        ),
+    }
+}
+
 fn holtwinters_c_native_adapter(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
@@ -564,6 +653,21 @@ fn pppred_fortran_native_adapter(
     foreign_copyback_result(heap, interner, tagged, values, &updates)
 }
 
+fn setsmu_fortran_native_adapter(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    tagged: &[(ValueId, ValueId)],
+    values: &[ValueId],
+) -> EvalResult {
+    const SYMBOL: &str = "setsmu";
+    if values.len() != 1 {
+        return Err(incorrect_foreign_count(SYMBOL, values.len(), 1));
+    }
+    let trace = foreign_scalar_integer(heap, values, 0, SYMBOL)?;
+    heap.stats_fortran_common.setsmu(trace);
+    foreign_copyback_result(heap, interner, tagged, values, &[])
+}
+
 fn supsmu_fortran_native_adapter(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
@@ -586,9 +690,11 @@ fn supsmu_fortran_native_adapter(
     // edf. GNU-valid constant neighbors may therefore pass zero-length unused
     // scalar slots; nonconstant data still requires genuine scalars.
     let constant_boundary = x[n - 1] <= x[0];
+    let spline_boundary = !constant_boundary && heap.stats_fortran_common.ismethod != 0;
+    let controls_unread = constant_boundary || spline_boundary;
     let integer_control = |index: usize| -> Result<i32, RSignal> {
         let data = foreign_integer_arg(heap, values, index, SYMBOL)?;
-        if data.is_empty() && constant_boundary {
+        if data.is_empty() && controls_unread {
             Ok(0)
         } else {
             require_foreign_length(SYMBOL, index, data.len(), 1)?;
@@ -597,7 +703,7 @@ fn supsmu_fortran_native_adapter(
     };
     let real_control = |index: usize| -> Result<f64, RSignal> {
         let data = foreign_real_arg(heap, values, index, SYMBOL)?;
-        if data.is_empty() && constant_boundary {
+        if data.is_empty() && controls_unread {
             Ok(0.0)
         } else {
             require_foreign_length(SYMBOL, index, data.len(), 1)?;
@@ -607,7 +713,7 @@ fn supsmu_fortran_native_adapter(
     let iper = integer_control(4)?;
     let span = real_control(5)?;
     let alpha_data = foreign_real_arg(heap, values, 6, SYMBOL)?;
-    let alpha = if alpha_data.is_empty() && (constant_boundary || span > 0.0) {
+    let alpha = if alpha_data.is_empty() && (controls_unread || span > 0.0) {
         0.0
     } else {
         require_foreign_length(SYMBOL, 6, alpha_data.len(), 1)?;
@@ -620,10 +726,14 @@ fn supsmu_fortran_native_adapter(
         require_foreign_length(SYMBOL, index, actual, n)?;
     }
 
-    r_stats::supsmu::supsmu_native(
-        n, &x, &y, &w, iper, span, alpha, &mut smo, &mut sc, &mut edf,
+    let common = heap.stats_fortran_common;
+    let trace_events = r_stats::supsmu::supsmu_native(
+        n, &x, &y, &w, iper, span, alpha, &mut smo, &mut sc, &mut edf, &common,
     )
     .map_err(|error| EvalError::Condition(error.to_string()))?;
+    for event in trace_events {
+        heap.emit(&format_supsmu_trace(event));
+    }
 
     let updates = [
         (7, real_copyback(heap, values[7], smo)),
@@ -1118,7 +1228,7 @@ pub fn foreign_interface_stub(
                 && registration.package == "stats"
                 && matches!(
                     registration.symbol,
-                    "stl" | "lowesw" | "lowesp" | "pppred" | "supsmu"
+                    "stl" | "lowesw" | "lowesp" | "pppred" | "supsmu" | "setsmu"
                 )
             {
                 let (native_tagged, naok) =
@@ -1139,6 +1249,9 @@ pub fn foreign_interface_stub(
                 }
                 if registration.symbol == "supsmu" {
                     return supsmu_fortran_native_adapter(heap, interner, &native_tagged, &values);
+                }
+                if registration.symbol == "setsmu" {
+                    return setsmu_fortran_native_adapter(heap, interner, &native_tagged, &values);
                 }
                 return loess_fortran_native_adapter(
                     heap,
