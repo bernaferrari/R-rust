@@ -303,7 +303,38 @@ pub fn deparse_with_width(
     deparse_wrap_cutoff(&deparse_attributed(heap, interner, value, 0), cutoff)
 }
 
+/// The consumption one deparse level can add below the deepest guard
+/// check — the chain from deparse_at_depth through the attributed and
+/// operand walkers down to the next entry. Deparse recurses natively per
+/// nesting level exactly as the evaluator does per evaluation level, so
+/// machine-generated deep input — a thousand-level arithmetic chain
+/// surfacing in an error's call context — must degrade rather than
+/// overflow the host thread: the error composition the depth-2000
+/// flatarith crash took deparsed the offending call outside every eval
+/// budget. GNU never faces the shape because its own error rendering
+/// reads the same measured C stack; here the funnel measures the
+/// thread's real remainder and truncates exactly as the parser's
+/// measured guard treats machine-generated deep input. Depths this
+/// shallow never fire for realistic input — the reserve prices dozens of
+/// levels below the last passing checkpoint — so the corpus lattice is
+/// untouched. Debug frames in the walker chain measure several KiB per
+/// nesting level; release frames slim to a fraction.
+#[cfg(debug_assertions)]
+const DEPARSE_STACK_RESERVE: usize = 192 * 1024;
+#[cfg(not(debug_assertions))]
+const DEPARSE_STACK_RESERVE: usize = 24 * 1024;
+
 fn deparse_at_depth(heap: &Heap, interner: &SymbolInterner, value: ValueId, depth: u32) -> String {
+    // The measured-stack guard exactly as eval's CStackThreshold
+    // arrangement: when the thread's remainder can no longer price one
+    // more level's worst segment, the deep tail degrades to an ellipsis
+    // rather than crashing the host. Width-cut renderings — the error
+    // composition's cutoff-sixty call — discard the truncated tail either
+    // way, and deep-enough input to fire here is machine-generated
+    // exactly as the parser's guard arranges.
+    if depth > 0 && stacker::remaining_stack().is_some_and(|r| r < DEPARSE_STACK_RESERVE) {
+        return "...".to_string();
+    }
     let flat = deparse_attributed(heap, interner, value, depth);
     if depth == 0 {
         deparse_wrap_cutoff(&flat, 60)
