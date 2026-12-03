@@ -154,7 +154,7 @@ pub fn factor_primitive(
     // from the data.
     let mut tagged_levels: Option<Vec<String>> = None;
     let mut labels_arg: Option<Vec<String>> = None;
-    let mut ordered = false;
+    let mut ordered = is_ordered_classed(heap, interner, operands[0]);
     // GNU's exclude semantics exactly: the tagged argument lists values
     // removed from the level set, NA excluded by default. exclude absent
     // NA — the empty string, NULL — and missing values materialize as an
@@ -275,7 +275,19 @@ pub fn factor_primitive(
             // input has already passed through its label lattice and keeps
             // the character ordering path here.
             let unclassed_atomic = get_attrib(heap, interner, operands[0], "class").is_none();
-            let mut ls: Vec<String> = if unclassed_atomic {
+            let mut ls: Vec<String> = if is_factor(heap, interner, operands[0])
+                && let Some(levels) = get_attrib(heap, interner, operands[0], "levels")
+            {
+                // GNU orders a factor by its codes before converting to
+                // labels. Refactoring can drop unused levels without
+                // reordering the ones still present.
+                let present: std::collections::HashSet<&str> =
+                    texts.iter().map(String::as_str).collect();
+                string_vec(heap, interner, levels)
+                    .into_iter()
+                    .filter(|level| level != "\0NA" && present.contains(level.as_str()))
+                    .collect()
+            } else if unclassed_atomic {
                 match heap.object(operands[0]) {
                     Some(RObject::Integer(values)) => {
                         let mut raw: Vec<i32> = values
@@ -394,7 +406,11 @@ pub fn factor_primitive(
         .iter()
         .map(|label| interner.intern_string(label))
         .collect();
-    finish_factor(heap, interner, codes, labels, ordered)
+    let factor = finish_factor(heap, interner, codes, labels, ordered)?;
+    if let Some(names) = get_attrib(heap, interner, operands[0], "names") {
+        return Ok(copy_with_attrib(heap, interner, factor, "names", names)?);
+    }
+    Ok(factor)
 }
 
 fn finish_factor(
