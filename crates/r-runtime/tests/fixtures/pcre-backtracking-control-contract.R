@@ -35,6 +35,10 @@ local({
         identical(grepl("a+(*COMMIT:X)b", "aacaab", perl = TRUE), FALSE)
     )
     expect_match("a+(*COMMIT)b", "xxaab", 3L, 3L)
+    stopifnot(identical(
+        grepl("(*NO_START_OPT)(*COMMIT)abc", "xyzabc", perl = TRUE),
+        FALSE
+    ))
 
     stopifnot(
         identical(grepl("a+(*PRUNE)b", "aacaab", perl = TRUE), TRUE),

@@ -29,6 +29,7 @@ enum StartupVerb {
     BackslashRUnicode,
     NotEmpty,
     NotEmptyAtStart,
+    NoStartOpt,
     Ignored,
 }
 
@@ -75,6 +76,7 @@ struct Startup {
     backslash_r_anycrlf: bool,
     not_empty: bool,
     not_empty_atstart: bool,
+    no_start_opt: bool,
 }
 
 fn limited_startup_verb(rest: &str, name: &str) -> Option<usize> {
@@ -103,7 +105,7 @@ fn startup_verb(rest: &str) -> Option<(usize, StartupVerb)> {
         ("(*BSR_ANYCRLF)", StartupVerb::BackslashRAnyCrLf),
         ("(*BSR_UNICODE)", StartupVerb::BackslashRUnicode),
         ("(*NO_AUTO_POSSESS)", StartupVerb::Ignored),
-        ("(*NO_START_OPT)", StartupVerb::Ignored),
+        ("(*NO_START_OPT)", StartupVerb::NoStartOpt),
         ("(*NO_DOTSTAR_ANCHOR)", StartupVerb::Ignored),
         ("(*NO_JIT)", StartupVerb::Ignored),
         ("(*NOTEMPTY)", StartupVerb::NotEmpty),
@@ -195,6 +197,7 @@ fn startup_settings(source: &str) -> Startup {
         backslash_r_anycrlf: false,
         not_empty: false,
         not_empty_atstart: false,
+        no_start_opt: false,
     };
     while let Some((len, verb)) = startup_verb(&source[settings.end..]) {
         match verb {
@@ -205,6 +208,7 @@ fn startup_settings(source: &str) -> Startup {
             StartupVerb::BackslashRUnicode => settings.backslash_r_anycrlf = false,
             StartupVerb::NotEmpty => settings.not_empty = true,
             StartupVerb::NotEmptyAtStart => settings.not_empty_atstart = true,
+            StartupVerb::NoStartOpt => settings.no_start_opt = true,
             StartupVerb::Ignored => {}
         }
         settings.end += len;
@@ -1056,6 +1060,20 @@ pub(super) fn rewrite_controls(source: &str) -> Option<ControlRewrite> {
     if top_level_alternation
         || top_level_inline_flags
         || tokens.iter().any(|token| token.depth != 0)
+    {
+        return None;
+    }
+
+    // PCRE's start-of-match optimization can skip a leading COMMIT entirely at
+    // positions where the first consuming atom cannot start. Emulating that
+    // optimizer would require reproducing PCRE's first-byte analysis, so the
+    // compositional implementation supports the explicit NO_START_OPT lattice
+    // and leaves the optimized leading-COMMIT spelling unsupported.
+    let startup = startup_settings(source);
+    if !startup.no_start_opt
+        && tokens.iter().any(|token| {
+            token.kind == ControlVerb::Commit && token.start == startup.end
+        })
     {
         return None;
     }
