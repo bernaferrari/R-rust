@@ -199,6 +199,9 @@ impl Runtime {
                 {
                     self.arena.package_reachability = None;
                 }
+                if matches!(slot.body, RObject::Integer(_) | RObject::Real(_)) {
+                    self.arena.sequence_sums.remove(&id);
+                }
                 Some(slot)
             }
             _ => None,

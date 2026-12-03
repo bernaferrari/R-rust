@@ -646,6 +646,11 @@ pub fn colon_primitive(
     // and in int range — literal storage type (double) is irrelevant.
     let from_int = from.fract() == 0.0 && from.abs() <= i32::MAX as f64;
     let to_int = to.fract() == 0.0 && to.abs() <= i32::MAX as f64;
+    if from_int && to_int {
+        let sequence = r_core::altrep::CompactSeq::int_range(from as i32, to as i32)
+            .expect("endpoints are nonmissing integers in range");
+        return heap.alloc_integer_sequence(sequence).map_err(RSignal::from);
+    }
     let mut out = Vec::new();
     if from <= to {
         let mut x = from;
@@ -660,13 +665,7 @@ pub fn colon_primitive(
             x -= 1.0;
         }
     }
-    if from_int && to_int {
-        Ok(heap.alloc(RObject::Integer(
-            out.into_iter().map(|x| x as i32).collect(),
-        )))
-    } else {
-        Ok(heap.alloc(RObject::Real(out)))
-    }
+    Ok(heap.alloc(RObject::Real(out)))
 }
 
 /// `numeric(n)`/`integer(n)`/`logical(n)` — zero/FALSE-filled vectors of

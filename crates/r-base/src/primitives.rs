@@ -1296,8 +1296,10 @@ fn call_primitive_cold(
             if n < 0 {
                 return Err(EvalError::TypeError("seq_len requires non-negative").into());
             }
-            let out: Vec<i32> = (1..=n as i32).collect();
-            Ok(heap.alloc(RObject::Integer(out)))
+            let last = n as i32;
+            let sequence = r_core::altrep::CompactSeq::new(last.max(0) as usize, 1, 1)
+                .expect("sequence fits in the integer range");
+            heap.alloc_integer_sequence(sequence).map_err(RSignal::from)
         }
         SEQ => seq_primitive(heap, interner, args, caller_env),
         REP => rep_dispatch(heap, interner, args, caller_env),
@@ -3100,8 +3102,10 @@ fn call_primitive_cold(
         SEQ_ALONG => {
             let operands = eval_args(heap, interner, args, caller_env, 1)?;
             let len = vector_length(heap, operands[0]).unwrap_or(0);
-            let out: Vec<i32> = (1..=len as i32).collect();
-            Ok(heap.alloc(RObject::Integer(out)))
+            let last = len as i32;
+            let sequence = r_core::altrep::CompactSeq::new(last.max(0) as usize, 1, 1)
+                .expect("sequence fits in the integer range");
+            heap.alloc_integer_sequence(sequence).map_err(RSignal::from)
         }
         SEQ_INT => seq_int_primitive(heap, interner, args, caller_env),
         SCAN => scan_primitive(heap, interner, args, caller_env),

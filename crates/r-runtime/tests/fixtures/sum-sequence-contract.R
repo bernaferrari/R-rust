@@ -1,0 +1,12 @@
+r <- seq_len(100000L)
+x <- as.double(r)
+stopifnot(identical(sum(r), 5000050000), identical(sum(x), 5000050000))
+stopifnot(identical(sum(1000L:-1000L), 0L))
+stopifnot(identical(sum(c(2147483647L, 1L)), 2147483648))
+x[2L] <- 17
+stopifnot(identical(sum(x), 5000050015), identical(sum(r), 5000050000))
+stopifnot(identical(sum(c(4, -3, 1)), 2), identical(1 / sum(-0.0), Inf))
+stopifnot(is.nan(sum(c(1, NaN))), is.nan(sum(c(Inf, -Inf))))
+stopifnot(is.na(sum(c(NaN, NA_real_))), !is.nan(sum(c(NaN, NA_real_))))
+stopifnot(identical(sum(c(NA_real_, NaN, 5), na.rm = TRUE), 5))
+cat("ok\n")

@@ -61,6 +61,29 @@ impl CompactSeq {
         CompactSeq::new(len, first, if first <= last { 1 } else { -1 })
     }
 
+    pub(crate) fn length(&self) -> usize {
+        self.len
+    }
+
+    pub(crate) fn integer_values(&self) -> Vec<i32> {
+        if self.len == 0 {
+            return Vec::new();
+        }
+        let last =
+            (i64::from(self.first) + (self.len as i64 - 1) * i64::from(self.increment)) as i32;
+        if self.increment == 1 {
+            (self.first..=last).collect()
+        } else {
+            (last..=self.first).rev().collect()
+        }
+    }
+
+    pub(crate) fn sum(&self) -> f64 {
+        // GNU's compact sequence sum uses the length and endpoint sum.
+        let len = self.len as f64;
+        (len / 2.0) * (2.0 * f64::from(self.first) + f64::from(self.increment) * (len - 1.0))
+    }
+
     pub fn first(&self) -> i32 {
         self.first
     }
@@ -77,6 +100,10 @@ impl AltrepProvider for CompactSeq {
 
     fn logical_type(&self) -> AltrepLogicalType {
         AltrepLogicalType::Integer
+    }
+
+    fn materialize(&self) -> Option<RObject> {
+        Some(RObject::Integer(self.integer_values()))
     }
 
     fn elt_int(&self, index: usize) -> Option<i32> {

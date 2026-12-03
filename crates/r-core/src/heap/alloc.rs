@@ -61,6 +61,55 @@ impl Heap {
         id
     }
 
+    /// Construct the ordinary dense vector and retain its closed-form sum.
+    pub fn alloc_integer_sequence(
+        &mut self,
+        sequence: crate::altrep::CompactSeq,
+    ) -> Result<ValueId, crate::eval::EvalError> {
+        self.check_allocation(sequence.length(), size_of::<i32>())?;
+        let values = sequence.integer_values();
+        // A short vector is cheaper to fold than to track in the heap table.
+        let summary = (values.len() >= 64).then(|| sequence.sum());
+        let id = self.alloc(RObject::Integer(values));
+        if let Some(sum) = summary {
+            self.arena.sequence_sums.insert(id, sum);
+        }
+        Ok(id)
+    }
+
+    /// Real widening of a known integer sequence is exact. Real-to-real
+    /// coercion copies its values and can carry the same summary.
+    pub fn widen_known_sequence(
+        &mut self,
+        source: ValueId,
+    ) -> Result<Option<ValueId>, crate::eval::EvalError> {
+        let (Some(sum), Some(body)) = (self.sequence_sum(source), self.object(source)) else {
+            return Ok(None);
+        };
+        let values = match body {
+            RObject::Integer(values) => {
+                self.check_allocation(values.len(), size_of::<f64>())?;
+                values.iter().map(|&v| f64::from(v)).collect()
+            }
+            RObject::Real(values) => {
+                self.check_allocation(values.len(), size_of::<f64>())?;
+                values.clone()
+            }
+            _ => return Ok(None),
+        };
+        let id = self.alloc(RObject::Real(values));
+        self.arena.sequence_sums.insert(id, sum);
+        Ok(Some(id))
+    }
+
+    pub fn sequence_sum(&self, id: ValueId) -> Option<f64> {
+        self.arena.sequence_sums.get(&id).copied()
+    }
+
+    pub(crate) fn retain_sequence_sums(&mut self, mut is_live: impl FnMut(ValueId) -> bool) {
+        self.arena.sequence_sums.retain(|&id, _| is_live(id));
+    }
+
     /// True when the handle currently addresses a live object.
     /// Live object count for stats reporting exactly as gc() surfaces.
     pub fn live_object_count(&self) -> usize {

@@ -472,6 +472,9 @@ pub fn coerce_integer(
 /// as.numeric/as.double coercion — the real lattice exactly as GNU: logical
 /// and integer lift directly, strings parse with NA fallback.
 pub fn coerce_real(heap: &mut Heap, interner: &mut SymbolInterner, value: ValueId) -> EvalResult {
+    if let Some(result) = heap.widen_known_sequence(value)? {
+        return Ok(result);
+    }
     let out: Vec<f64> = match heap.object(value) {
         Some(RObject::Real(values)) => values.clone(),
         Some(RObject::Integer(values)) | Some(RObject::Logical(values)) => values

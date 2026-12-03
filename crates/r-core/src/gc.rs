@@ -231,6 +231,7 @@ pub fn collect(heap: &mut Heap, roots: &RootSet<'_>) -> GcOutcome {
     }
 
     // ---------- sweep ----------
+    heap.retain_sequence_sums(|id| is_marked(&marks, id));
     let mut collected = 0usize;
     let mut surviving = 0usize;
     // Freed payload accumulates outside the loop — the slot borrow and the

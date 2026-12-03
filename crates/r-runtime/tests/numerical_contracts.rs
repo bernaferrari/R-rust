@@ -34,6 +34,15 @@ fn real_vector_loops_preserve_signed_zero_attributes_and_missing_values() {
     assert_eq!(output, "ok\n");
 }
 
+#[test]
+fn sum_preserves_sequence_values_and_gnu_missing_and_overflow_rules() {
+    let mut session = PureSession::new();
+    let output = session
+        .eval_output(include_str!("fixtures/sum-sequence-contract.R"))
+        .unwrap();
+    assert_eq!(output, "ok\n");
+}
+
 // ===========================================================================
 // qbeta / pbeta / dbeta: tail behavior, d/p/q identity, extremes, endpoints
 // ===========================================================================

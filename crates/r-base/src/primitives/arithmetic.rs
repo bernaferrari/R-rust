@@ -1571,12 +1571,94 @@ pub fn concat_vectors(heap: &mut Heap, inputs: &[ValueId]) -> Result<ValueId, Ev
     Ok(heap.alloc(RObject::Real(out)))
 }
 
+/// GNU accumulates integer inputs in a wider type and promotes results
+/// outside the nonmissing R integer range to double.
+fn integer_sum_result(sum: i128) -> RObject {
+    if let Ok(sum) = i32::try_from(sum)
+        && sum != r_core::object::NA_INTEGER
+    {
+        RObject::Integer(vec![sum])
+    } else {
+        RObject::Real(vec![sum as f64])
+    }
+}
+
+fn sum_integer(values: &[i32], na_rm: bool) -> RObject {
+    use r_core::object::NA_INTEGER;
+
+    if !na_rm && values.contains(&NA_INTEGER) {
+        return RObject::Integer(vec![NA_INTEGER]);
+    }
+    // Any u32-sized vector of i32s has a sum that fits in i64.
+    let len = values.len();
+    fn total(iter: impl Iterator<Item = i32>, len: usize) -> i128 {
+        if len <= u32::MAX as usize {
+            i128::from(iter.map(i64::from).sum::<i64>())
+        } else {
+            iter.map(i128::from).sum()
+        }
+    }
+    let iter = values.iter().copied();
+    integer_sum_result(if na_rm {
+        total(iter.filter(|&value| value != NA_INTEGER), len)
+    } else {
+        total(iter, len)
+    })
+}
+
+fn sum_real(values: &[f64], na_rm: bool) -> RObject {
+    use r_core::object::NA_REAL_BITS;
+
+    let iter = values.iter().copied();
+    let sum = if na_rm {
+        iter.filter(|value| !value.is_nan())
+            .fold(0.0, |acc, value| acc + value)
+    } else {
+        iter.fold(0.0, |acc, value| acc + value)
+    };
+    // Ordinary vectors need only the ordered fold. When it produces NaN,
+    // an input carrying R's missing-value payload takes precedence.
+    let sum = if !na_rm
+        && sum.is_nan()
+        && values
+            .iter()
+            .any(|value| value.is_nan() && value.to_bits() as u32 == NA_REAL_BITS as u32)
+    {
+        f64::from_bits(NA_REAL_BITS)
+    } else {
+        sum
+    };
+    RObject::Real(vec![sum])
+}
+
+fn sum_vector(heap: &Heap, input: ValueId, na_rm: bool) -> Result<RObject, EvalError> {
+    let sequence_sum = heap.sequence_sum(input);
+    Ok(match heap.object(input) {
+        Some(RObject::Integer(values) | RObject::Logical(values)) => match sequence_sum {
+            Some(sum) if sum < f64::from(-i32::MAX) || sum > f64::from(i32::MAX) => {
+                RObject::Real(vec![sum])
+            }
+            Some(sum) => RObject::Integer(vec![sum as i32]),
+            None => sum_integer(values, na_rm),
+        },
+        Some(RObject::Real(values)) => match sequence_sum {
+            Some(sum) => RObject::Real(vec![sum]),
+            None => sum_real(values, na_rm),
+        },
+        _ => sum_real(&reals_of_value(heap, input)?, na_rm),
+    })
+}
+
 pub fn reduction_fold(
     heap: &mut Heap,
     op: PrimitiveId,
     operands: &[ValueId],
     na_rm: bool,
 ) -> EvalResult {
+    if op == SUM {
+        let result = sum_vector(heap, operands[0], na_rm)?;
+        return Ok(heap.alloc(result));
+    }
     // GNU type fidelity: integer/logical inputs fold in integer arithmetic
     // for sum/prod and preserve type for min/max; real inputs fold in real.
     if let Some(RObject::Integer(values)) | Some(RObject::Logical(values)) =
@@ -1605,7 +1687,6 @@ pub fn reduction_fold(
             return Ok(heap.alloc(RObject::Real(vec![extreme])));
         }
         let result: i32 = match op {
-            SUM => values.iter().copied().fold(0i32, |a, b| a.wrapping_add(b)),
             PROD => values.iter().copied().fold(1i32, |a, b| a.wrapping_mul(b)),
             MIN => values.iter().copied().fold(i32::MAX, i32::min),
             _ => values.iter().copied().fold(i32::MIN, i32::max),
@@ -1626,7 +1707,6 @@ pub fn reduction_fold(
     }
     let empty_extreme = values.is_empty() && matches!(op, MIN | MAX);
     let result = match op {
-        SUM => values.iter().sum(),
         PROD => values.iter().product(),
         MIN => values.iter().copied().fold(f64::INFINITY, f64::min),
         _ => values.iter().copied().fold(f64::NEG_INFINITY, f64::max),

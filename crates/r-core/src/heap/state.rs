@@ -17,6 +17,8 @@ pub struct PrimitiveMethods {
 #[derive(Debug, Default)]
 pub struct Arena {
     pub(crate) slots: Vec<SlotState>,
+    /// Exact sequence summaries for dense vectors built by a range producer.
+    pub(super) sequence_sums: std::collections::HashMap<ValueId, f64>,
     pub(crate) package_reachability: Option<crate::gc::PackageReachability>,
     pub free_head: Option<u32>,
     pub(super) live_count: usize,
