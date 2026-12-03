@@ -52,4 +52,18 @@ units <- function(x) attr(x, "units")
     x
 }
 
+## "Math": some methods should work; the other ones are meaningless :
+Math.difftime <- function (x, ...)
+{
+    switch(.Generic,
+           "abs" =, "sign" =, "floor" =, "ceiling" =, "trunc" =,
+           "round" =, "signif" = {
+               units <- attr(x, "units")
+               .difftime(NextMethod(), units)
+           },
+           ### otherwise :
+           stop(gettextf("'%s' not defined for \"difftime\" objects", .Generic),
+                domain = NA))
+}
+
 

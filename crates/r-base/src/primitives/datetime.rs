@@ -916,6 +916,21 @@ pub(super) fn as_posixct_builtin(
         }
         cursor = cdr;
     }
+    // GNU's as.POSIXct.default arrangement exactly: an already-POSIXct
+    // input with tz missing is the identical object, no reconstruction
+    // and no timezone reset.
+    if !tz_explicit && is_posixct_classed(heap, interner, operands[0]) {
+        return Ok(operands[0]);
+    }
+    // GNU's as.POSIXct.POSIXlt arrangement exactly: the input's first
+    // tzone supplies the conversion zone when the tz argument is missing.
+    if !tz_explicit && is_posixlt_classed(heap, interner, operands[0])
+        && let Some(tzone) = get_attrib(heap, interner, operands[0], "tzone")
+        && let Some(RObject::String(zones)) = heap.object(tzone)
+        && let Some(first) = zones.first()
+    {
+        tz = interner.string_text(*first).to_string();
+    }
     // POSIXlt input converts through the broken-down components
     // exactly as mktime arranges: the civil date plus the clock
     // time, with the timezone fixed at the GMT/UTC lattice the

@@ -964,6 +964,16 @@ pub fn matcharg_primitive(
     }
     let inputs: Vec<String> = match bound[0] {
         Some(v) => {
+            // GNU's type gate precedes every matching branch exactly:
+            // only NULL (the first-choice arrangement) or an actual
+            // character vector enters pmatch — numeric input never
+            // coerces through as.character here.
+            if !matches!(heap.object(v), Some(RObject::Nil) | Some(RObject::String(_))) {
+                return Err(EvalError::Condition(
+                    "'arg' must be NULL or a character vector".to_string(),
+                )
+                .into());
+            }
             let vals = strings_of_value(heap, interner, v).map_err(RSignal::from)?;
             vals.iter()
                 .map(|s| interner.string_text(*s).to_string())
