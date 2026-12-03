@@ -12,6 +12,25 @@ pub fn strings_of_value(
     if is_factor(heap, interner, value)
         && let Some(levels_id) = get_attrib(heap, interner, value, "levels")
     {
+        if let (Some(RObject::Integer(codes)), Some(RObject::String(levels))) =
+            (heap.object(value), heap.object(levels_id))
+            && levels
+                .iter()
+                .all(|&level| interner.string_bytes(level).is_ascii())
+        {
+            let missing = interner.intern_string("NA");
+            return Ok(codes
+                .iter()
+                .map(|&code| {
+                    usize::try_from(code)
+                        .ok()
+                        .and_then(|code| code.checked_sub(1))
+                        .and_then(|index| levels.get(index))
+                        .copied()
+                        .unwrap_or(missing)
+                })
+                .collect());
+        }
         let levels = string_vec(heap, interner, levels_id);
         if let Some(RObject::Integer(codes)) = heap.object(value) {
             return Ok(codes
@@ -219,6 +238,17 @@ pub fn paste_primitive(
     }
     if maxlen == 0 {
         return empty_result(heap, interner, &collapse);
+    }
+
+    if collapse.is_none()
+        && let [column] = columns.as_slice()
+        && column
+            .iter()
+            .all(|&item| interner.string_bytes(item).is_ascii())
+    {
+        // A single ASCII column has no separators or encoding conversions.
+        // Missing values have already been rendered as "NA".
+        return Ok(heap.alloc(RObject::String(columns.pop().unwrap())));
     }
 
     // GNU recycles nonzero columns silently. A zero-length column contributes
