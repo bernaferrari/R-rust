@@ -1,7 +1,7 @@
 # Performance And Memory Report
 
-Performance is tracked with representative embedding workloads, not only tiny
-math microbenchmarks. The current probe covers:
+The current performance report compares R scripts with GNU R and measures
+the Android shared library. The earlier embedding probe covered:
 
 - session startup
 - scalar evaluator loops
@@ -26,8 +26,8 @@ scripts/performance_report.sh --check
 
 Artifacts are written to:
 
-- `target/performance/performance-summary.md`
-- `target/performance/performance-summary.json`
+- `target/performance/stock-r/stock-r-performance-summary.md`
+- `target/performance/stock-r/stock-r-performance-summary.json`
 - `target/performance/android-artifact-size.md`
 - `target/performance/android-artifact-size.json`
 
@@ -58,13 +58,38 @@ Treat the ratios as local directional measurements. They include process
 startup, parsing, evaluation, and printing, so they are useful for Android-style
 embedding work but not a replacement for lower-level profiler runs.
 
-## Current Local Snapshot
+## GNU R comparison at `fb3a4bb7`
 
-This snapshot was produced with:
+The release build and the pinned GNU R oracle both produced the expected
+outputs on a Apple M2 Max under macOS. In the eight short command-line
+cases, Rust used 0.49–0.90× GNU R's median elapsed time. The
+fresh-process scalar case took 64.7 ms in Rust and 126.3 ms in GNU R.
+Each measurement includes launching the process.
 
-```bash
-scripts/performance_report.sh --quick --check
-```
+The warmed comparisons reuse one session per runtime. They alternate
+measurement order and check every output. GNU R uses its default JIT.
+
+| Workload | GNU R median | Rust median | Rust / GNU R |
+| --- | ---: | ---: | ---: |
+| 50,000-iteration R loop | 3.11 ms | 142.08 ms | 45.7× |
+| 15,000 closure calls via `lapply()` | 4.37 ms | 31.89 ms | 7.3× |
+| 250,000-value vector arithmetic | 0.81 ms | 7.63 ms | 9.4× |
+| 20,000-row grouped `aggregate()` | 3.69 ms | 10.56 ms | 2.9× |
+| 150 × 150 cross-product | 1.47 ms | 2.32 ms | 1.6× |
+
+Turning off GNU R's JIT narrowed the scalar loop gap to 14.2×.
+A four-second sample of the Rust loop recorded
+`EnvFrame::get_binding` as the leaf frame in 841 of 1,596 samples.
+A safe Rust implementation can index large frames while preserving
+binding enumeration order. Lookups must still honor shadowing, active and
+locked bindings, and promise evaluation. Every optimized path needs the
+same pinned GNU R output checks and the existing runtime safety gates.
+[Benchmark receipt](ci-checkpoints/gnu-r-performance-fb3a4bb7.json)
+
+## Historical embedding snapshot
+
+The former embedding probe collected these measurements. The current
+report uses the stock-R comparison and Android artifact-size checks.
 
 | Workload | Category | Iterations | Avg ms | Arena nodes | Arena bytes | Output bytes |
 | --- | --- | ---: | ---: | ---: | ---: | ---: |

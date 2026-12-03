@@ -1,0 +1,830 @@
+{
+  "candidate": "fb3a4bb75ae87d6e70414a6b6e683aa50a49e8f3",
+  "chip": "Apple M2 Max",
+  "measurement_context": "Local wall-clock measurements with the two candidate Miri host checks active.",
+  "cold_reproduction": "RPORT_CONFORMANCE_PROFILE=release scripts/compare_stock_r_performance.sh --iterations 12 --strict --check",
+  "cold_source": "Repository stock R comparison harness, elapsed time includes startup, evaluation and printing.",
+  "cold": {
+    "iterations": 12,
+    "host": {
+      "system": "Darwin",
+      "machine": "arm64",
+      "python": "3.15.2"
+    },
+    "stock_r": "Rscript (R) version 4.7.0 Under development (unstable) (2026-08-27 r90451)",
+    "cases": [
+      {
+        "case": "startup_scalar",
+        "parity": true,
+        "stock_c_r": {
+          "iterations": 12,
+          "avg_ms": 126.37139941656035,
+          "min_ms": 118.62308300078439,
+          "max_ms": 137.31345800078998,
+          "median_ms": 126.34733349932503,
+          "avg_rss_bytes": 67268608,
+          "max_rss_bytes": 68321280
+        },
+        "rust_port": {
+          "iterations": 12,
+          "avg_ms": 99.30328816653855,
+          "min_ms": 62.73337499987974,
+          "max_ms": 478.4277920007298,
+          "median_ms": 64.68074999975215,
+          "avg_rss_bytes": 56149333,
+          "max_rss_bytes": 59195392
+        },
+        "rust_vs_stock_avg_ratio": 0.7858050842596378,
+        "stock_output": "[1] 2",
+        "rust_output": "[1] 2"
+      },
+      {
+        "case": "vector_summary",
+        "parity": true,
+        "stock_c_r": {
+          "iterations": 12,
+          "avg_ms": 124.13678824941599,
+          "min_ms": 121.1658329993952,
+          "max_ms": 128.15895799940336,
+          "median_ms": 123.53845849884237,
+          "avg_rss_bytes": 67616768,
+          "max_rss_bytes": 68370432
+        },
+        "rust_port": {
+          "iterations": 12,
+          "avg_ms": 113.41948591689288,
+          "min_ms": 107.81150000002526,
+          "max_ms": 143.62333300050523,
+          "median_ms": 110.63039550026588,
+          "avg_rss_bytes": 56939861,
+          "max_rss_bytes": 60014592
+        },
+        "rust_vs_stock_avg_ratio": 0.9136653808781497,
+        "stock_output": "[1] 50005000    10000        1    10000",
+        "rust_output": "[1] 50005000    10000        1    10000"
+      },
+      {
+        "case": "vector_arithmetic",
+        "parity": true,
+        "stock_c_r": {
+          "iterations": 12,
+          "avg_ms": 125.50004149989036,
+          "min_ms": 119.38645800000813,
+          "max_ms": 143.04845799961186,
+          "median_ms": 123.72922849954193,
+          "avg_rss_bytes": 67117056,
+          "max_rss_bytes": 68206592
+        },
+        "rust_port": {
+          "iterations": 12,
+          "avg_ms": 65.4094030833221,
+          "min_ms": 63.56324999978824,
+          "max_ms": 72.83866699981445,
+          "median_ms": 64.7212710000531,
+          "avg_rss_bytes": 56332288,
+          "max_rss_bytes": 58310656
+        },
+        "rust_vs_stock_avg_ratio": 0.5211902904699777,
+        "stock_output": "[1]     20000 600030000       300     60000",
+        "rust_output": "[1]     20000 600030000       300     60000"
+      },
+      {
+        "case": "matrix_transpose",
+        "parity": true,
+        "stock_c_r": {
+          "iterations": 12,
+          "avg_ms": 125.97171516699746,
+          "min_ms": 120.17220800044015,
+          "max_ms": 135.32654200025718,
+          "median_ms": 125.66947900086234,
+          "avg_rss_bytes": 67115690,
+          "max_rss_bytes": 67977216
+        },
+        "rust_port": {
+          "iterations": 12,
+          "avg_ms": 64.33043733310721,
+          "min_ms": 63.24387500171724,
+          "max_ms": 65.36995799979195,
+          "median_ms": 64.34552049995546,
+          "avg_rss_bytes": 56635392,
+          "max_rss_bytes": 59523072
+        },
+        "rust_vs_stock_avg_ratio": 0.510673663908013,
+        "stock_output": "[1]   50   40    2 4010",
+        "rust_output": "[1]   50   40    2 4010"
+      },
+      {
+        "case": "closure_lapply",
+        "parity": true,
+        "stock_c_r": {
+          "iterations": 12,
+          "avg_ms": 131.39133316629645,
+          "min_ms": 125.57812500017462,
+          "max_ms": 134.5066659996519,
+          "median_ms": 131.60195799991925,
+          "avg_rss_bytes": 75172522,
+          "max_rss_bytes": 75956224
+        },
+        "rust_port": {
+          "iterations": 12,
+          "avg_ms": 64.94250358309728,
+          "min_ms": 63.711457998579135,
+          "max_ms": 66.51483299901884,
+          "median_ms": 64.7544374996869,
+          "avg_rss_bytes": 55241386,
+          "max_rss_bytes": 59441152
+        },
+        "rust_vs_stock_avg_ratio": 0.4942677878220651,
+        "stock_output": "[1]     2 10001 40001",
+        "rust_output": "[1]     2 10001 40001"
+      },
+      {
+        "case": "data_frame_with",
+        "parity": true,
+        "stock_c_r": {
+          "iterations": 12,
+          "avg_ms": 127.7409272499123,
+          "min_ms": 120.99941700034833,
+          "max_ms": 146.60391700090258,
+          "median_ms": 126.23974999951315,
+          "avg_rss_bytes": 67745109,
+          "max_rss_bytes": 69189632
+        },
+        "rust_port": {
+          "iterations": 12,
+          "avg_ms": 64.86113199995695,
+          "min_ms": 63.743083001099876,
+          "max_ms": 65.79995799984317,
+          "median_ms": 64.93274999957066,
+          "avg_rss_bytes": 56931669,
+          "max_rss_bytes": 60030976
+        },
+        "rust_vs_stock_avg_ratio": 0.5077552934390609,
+        "stock_output": "[1] 200\n[1] 80200\n[1] 100.5",
+        "rust_output": "[1] 200\n[1] 80200\n[1] 100.5"
+      },
+      {
+        "case": "condition_handling",
+        "parity": true,
+        "stock_c_r": {
+          "iterations": 12,
+          "avg_ms": 125.68008675013213,
+          "min_ms": 123.71908299974166,
+          "max_ms": 129.87866700132145,
+          "median_ms": 125.58431249999558,
+          "avg_rss_bytes": 66823509,
+          "max_rss_bytes": 67796992
+        },
+        "rust_port": {
+          "iterations": 12,
+          "avg_ms": 66.50236808294115,
+          "min_ms": 64.14674999905401,
+          "max_ms": 72.61520900101459,
+          "median_ms": 65.19233299968619,
+          "avg_rss_bytes": 55143082,
+          "max_rss_bytes": 60194816
+        },
+        "rust_vs_stock_avg_ratio": 0.5291400555376465,
+        "stock_output": "[1] \"boom\"",
+        "rust_output": "[1] \"boom\""
+      },
+      {
+        "case": "numeric_edges",
+        "parity": true,
+        "stock_c_r": {
+          "iterations": 12,
+          "avg_ms": 123.80674291671312,
+          "min_ms": 120.77970800055482,
+          "max_ms": 126.33891599944036,
+          "median_ms": 123.82266650001839,
+          "avg_rss_bytes": 67021482,
+          "max_rss_bytes": 68108288
+        },
+        "rust_port": {
+          "iterations": 12,
+          "avg_ms": 64.45313900000353,
+          "min_ms": 63.56391699955566,
+          "max_ms": 65.6013339994388,
+          "median_ms": 64.38189599975885,
+          "avg_rss_bytes": 56097450,
+          "max_rss_bytes": 59949056
+        },
+        "rust_vs_stock_avg_ratio": 0.5205947388775282,
+        "stock_output": "[1]  Inf -Inf  NaN\n[1] NaN  NA Inf Inf",
+        "rust_output": "[1]  Inf -Inf  NaN\n[1] NaN  NA Inf Inf"
+      }
+    ],
+    "failures": []
+  },
+  "warm": {
+    "candidate": "fb3a4bb75ae87d6e70414a6b6e683aa50a49e8f3",
+    "host": "Darwin arm64",
+    "gnu_r": "R Under development (unstable) (2026-08-27 r90451)",
+    "gnu_default_jit": 3,
+    "gnu_blas": "libRblas.dylib",
+    "method": "One persistent session per runtime with identical setup and request programs. Three discarded warmups, eleven paired measurements per case, alternating runtime order. Round trip includes input and output, parsing and evaluation. Compare every result before using latency.",
+    "ready_scalar_is_transport_control": true,
+    "setup": [
+      "loop_kernel <- function(n) { total <- 0; for (i in seq_len(n)) total <- total + (i %% 13L); total }; cat(\"ok\\n\")",
+      "square_plus_one <- function(i) i * i + 1; cat(\"ok\\n\")",
+      "v <- as.double(seq_len(250000L)); cat(\"ok\\n\")",
+      "m <- matrix(as.double(seq_len(22500L) %% 17L), 150L); cat(\"ok\\n\")",
+      "d <- data.frame(group = seq_len(20000L) %% 20L, value = seq_len(20000L)); cat(\"ok\\n\")"
+    ],
+    "workload_programs": {
+      "ready_scalar": "cat(1 + 1, \"\\n\")",
+      "scalar_loop_50000": "cat(loop_kernel(50000L), \"\\n\")",
+      "lapply_closure_15000": "cat(sum(unlist(lapply(seq_len(15000L), square_plus_one))), \"\\n\")",
+      "vector_arithmetic_250000": "y <- v * 1.5 + v; cat(length(y), sum(y), y[123L], \"\\n\")",
+      "grouped_aggregate_20000": "tab <- aggregate(value ~ group, d, sum); cat(nrow(tab), sum(tab$value), tab$value[1L], \"\\n\")",
+      "crossprod_150_by_150": "cat(sum(crossprod(m)), \"\\n\")"
+    },
+    "cases": {
+      "ready_scalar": {
+        "parity": true,
+        "output": "2",
+        "statistics": {
+          "GNU": {
+            "median_ms": 0.031667,
+            "min_ms": 0.015791,
+            "max_ms": 0.065833
+          },
+          "Rust": {
+            "median_ms": 0.044042,
+            "min_ms": 0.022,
+            "max_ms": 0.085125
+          }
+        },
+        "samples_ms": {
+          "GNU": [
+            0.018083,
+            0.020542,
+            0.020584,
+            0.015791,
+            0.043166,
+            0.039959,
+            0.052,
+            0.030208,
+            0.041708,
+            0.065833,
+            0.031667
+          ],
+          "Rust": [
+            0.028333,
+            0.024125,
+            0.022,
+            0.03875,
+            0.046125,
+            0.085125,
+            0.077542,
+            0.070583,
+            0.079125,
+            0.044042,
+            0.038333
+          ]
+        },
+        "rust_over_gnu": 1.3907853601541036
+      },
+      "scalar_loop_50000": {
+        "parity": true,
+        "output": "299991",
+        "statistics": {
+          "GNU": {
+            "median_ms": 3.110125,
+            "min_ms": 2.86475,
+            "max_ms": 5.11125
+          },
+          "Rust": {
+            "median_ms": 142.084167,
+            "min_ms": 125.134208,
+            "max_ms": 259.170166
+          }
+        },
+        "samples_ms": {
+          "GNU": [
+            3.110125,
+            3.997833,
+            2.924583,
+            3.57325,
+            3.0435,
+            3.767,
+            3.005,
+            2.9145,
+            3.696625,
+            2.86475,
+            5.11125
+          ],
+          "Rust": [
+            134.045459,
+            141.992417,
+            144.304042,
+            143.264042,
+            125.931125,
+            142.084167,
+            259.170166,
+            126.568166,
+            125.134208,
+            192.016583,
+            161.849041
+          ]
+        },
+        "rust_over_gnu": 45.684391141835135
+      },
+      "lapply_closure_15000": {
+        "parity": true,
+        "output": "1.125113e+12",
+        "statistics": {
+          "GNU": {
+            "median_ms": 4.373583,
+            "min_ms": 4.131791,
+            "max_ms": 7.103625
+          },
+          "Rust": {
+            "median_ms": 31.894166,
+            "min_ms": 31.605333,
+            "max_ms": 41.821542
+          }
+        },
+        "samples_ms": {
+          "GNU": [
+            7.103625,
+            4.182542,
+            4.140541,
+            5.406792,
+            4.207,
+            5.993583,
+            4.258458,
+            6.241583,
+            4.131791,
+            5.507833,
+            4.373583
+          ],
+          "Rust": [
+            31.783208,
+            33.269667,
+            31.894166,
+            31.861125,
+            41.821542,
+            32.047166,
+            31.739666,
+            32.1535,
+            31.605333,
+            41.761625,
+            31.701833
+          ]
+        },
+        "rust_over_gnu": 7.292457008361336
+      },
+      "vector_arithmetic_250000": {
+        "parity": true,
+        "output": "250000 78125312500 307.5",
+        "statistics": {
+          "GNU": {
+            "median_ms": 0.813417,
+            "min_ms": 0.762416,
+            "max_ms": 0.878458
+          },
+          "Rust": {
+            "median_ms": 7.625083,
+            "min_ms": 1.253791,
+            "max_ms": 9.295166
+          }
+        },
+        "samples_ms": {
+          "GNU": [
+            0.794375,
+            0.762416,
+            0.876125,
+            0.779958,
+            0.813583,
+            0.763291,
+            0.878458,
+            0.858125,
+            0.813417,
+            0.810541,
+            0.820667
+          ],
+          "Rust": [
+            8.048917,
+            1.753875,
+            9.295166,
+            1.392,
+            8.469917,
+            1.253791,
+            7.625083,
+            1.313625,
+            7.955375,
+            1.43675,
+            7.844583
+          ]
+        },
+        "rust_over_gnu": 9.374137742387976
+      },
+      "grouped_aggregate_20000": {
+        "parity": true,
+        "output": "20 200010000 10010000",
+        "statistics": {
+          "GNU": {
+            "median_ms": 3.693917,
+            "min_ms": 3.370083,
+            "max_ms": 7.361708
+          },
+          "Rust": {
+            "median_ms": 10.561583,
+            "min_ms": 10.289083,
+            "max_ms": 17.092666
+          }
+        },
+        "samples_ms": {
+          "GNU": [
+            3.953125,
+            7.361708,
+            5.470333,
+            3.372375,
+            3.693917,
+            3.580417,
+            3.623458,
+            3.370083,
+            3.700875,
+            3.442959,
+            4.518667
+          ],
+          "Rust": [
+            10.54775,
+            17.012459,
+            10.289083,
+            10.39325,
+            16.490417,
+            10.4985,
+            10.391458,
+            17.092666,
+            10.561583,
+            11.005583,
+            16.745959
+          ]
+        },
+        "rust_over_gnu": 2.8591825425422392
+      },
+      "crossprod_150_by_150": {
+        "parity": true,
+        "output": "215945037",
+        "statistics": {
+          "GNU": {
+            "median_ms": 1.4665,
+            "min_ms": 1.367917,
+            "max_ms": 2.297875
+          },
+          "Rust": {
+            "median_ms": 2.321958,
+            "min_ms": 1.839125,
+            "max_ms": 8.913458
+          }
+        },
+        "samples_ms": {
+          "GNU": [
+            1.446083,
+            1.367917,
+            2.297875,
+            1.576583,
+            1.460625,
+            1.4665,
+            1.397667,
+            1.376334,
+            1.647167,
+            1.603291,
+            1.629042
+          ],
+          "Rust": [
+            2.321958,
+            2.134125,
+            1.867209,
+            2.509875,
+            4.928542,
+            4.926708,
+            2.00525,
+            1.839125,
+            1.85975,
+            2.397542,
+            8.913458
+          ]
+        },
+        "rust_over_gnu": 1.5833331060347768
+      }
+    },
+    "driver_sha256": {
+      "driver.R": "f146f2d9a8fcf19c1be89c820f13e68a93baf37edfe9df7829aa6398af4ac627",
+      "driver.rs": "fbb0fd9650505a61245cd25cd2916e069fffaf9141b46b2cf7fc1046c17fbb66"
+    }
+  },
+  "warm_gnu_jit_disabled": {
+    "candidate": "fb3a4bb75ae87d6e70414a6b6e683aa50a49e8f3",
+    "host": "Darwin arm64",
+    "gnu_r": "R Under development (unstable) (2026-08-27 r90451)",
+    "gnu_default_jit": 0,
+    "gnu_blas": "libRblas.dylib",
+    "method": "One persistent session per runtime with identical setup and request programs. Three discarded warmups, eleven paired measurements per case, alternating runtime order. Round trip includes input and output, parsing and evaluation. Compare every result before using latency.",
+    "ready_scalar_is_transport_control": true,
+    "setup": [
+      "loop_kernel <- function(n) { total <- 0; for (i in seq_len(n)) total <- total + (i %% 13L); total }; cat(\"ok\\n\")",
+      "square_plus_one <- function(i) i * i + 1; cat(\"ok\\n\")",
+      "v <- as.double(seq_len(250000L)); cat(\"ok\\n\")",
+      "m <- matrix(as.double(seq_len(22500L) %% 17L), 150L); cat(\"ok\\n\")",
+      "d <- data.frame(group = seq_len(20000L) %% 20L, value = seq_len(20000L)); cat(\"ok\\n\")"
+    ],
+    "workload_programs": {
+      "ready_scalar": "cat(1 + 1, \"\\n\")",
+      "scalar_loop_50000": "cat(loop_kernel(50000L), \"\\n\")",
+      "lapply_closure_15000": "cat(sum(unlist(lapply(seq_len(15000L), square_plus_one))), \"\\n\")",
+      "vector_arithmetic_250000": "y <- v * 1.5 + v; cat(length(y), sum(y), y[123L], \"\\n\")",
+      "grouped_aggregate_20000": "tab <- aggregate(value ~ group, d, sum); cat(nrow(tab), sum(tab$value), tab$value[1L], \"\\n\")",
+      "crossprod_150_by_150": "cat(sum(crossprod(m)), \"\\n\")"
+    },
+    "cases": {
+      "ready_scalar": {
+        "parity": true,
+        "output": "2",
+        "statistics": {
+          "GNU": {
+            "median_ms": 0.066208,
+            "min_ms": 0.024458,
+            "max_ms": 0.173792
+          },
+          "Rust": {
+            "median_ms": 0.077459,
+            "min_ms": 0.02575,
+            "max_ms": 0.553875
+          }
+        },
+        "samples_ms": {
+          "GNU": [
+            0.024458,
+            0.031875,
+            0.066208,
+            0.046584,
+            0.046542,
+            0.173792,
+            0.072041,
+            0.055833,
+            0.102708,
+            0.073125,
+            0.071458
+          ],
+          "Rust": [
+            0.02575,
+            0.553875,
+            0.101875,
+            0.026292,
+            0.027666,
+            0.116375,
+            0.077458,
+            0.079792,
+            0.135666,
+            0.077459,
+            0.059459
+          ]
+        },
+        "rust_over_gnu": 1.1699341469308844
+      },
+      "scalar_loop_50000": {
+        "parity": true,
+        "output": "299991",
+        "statistics": {
+          "GNU": {
+            "median_ms": 10.380875,
+            "min_ms": 7.824083,
+            "max_ms": 13.18475
+          },
+          "Rust": {
+            "median_ms": 147.070292,
+            "min_ms": 131.102417,
+            "max_ms": 183.485333
+          }
+        },
+        "samples_ms": {
+          "GNU": [
+            9.616792,
+            13.18475,
+            12.634584,
+            8.701125,
+            10.457708,
+            10.433209,
+            7.824083,
+            8.383334,
+            12.912417,
+            10.380875,
+            9.199209
+          ],
+          "Rust": [
+            147.222583,
+            147.070292,
+            136.230916,
+            146.905708,
+            150.784583,
+            148.369875,
+            142.854083,
+            131.102417,
+            141.790833,
+            183.485333,
+            154.170541
+          ]
+        },
+        "rust_over_gnu": 14.167427312244874
+      },
+      "lapply_closure_15000": {
+        "parity": true,
+        "output": "1.125113e+12",
+        "statistics": {
+          "GNU": {
+            "median_ms": 7.087417,
+            "min_ms": 5.064917,
+            "max_ms": 23.652458
+          },
+          "Rust": {
+            "median_ms": 40.307167,
+            "min_ms": 32.664833,
+            "max_ms": 53.970875
+          }
+        },
+        "samples_ms": {
+          "GNU": [
+            5.064917,
+            6.658,
+            6.252875,
+            7.931458,
+            7.087417,
+            8.172583,
+            9.675584,
+            9.169125,
+            6.295042,
+            23.652458,
+            6.661333
+          ],
+          "Rust": [
+            48.92075,
+            35.522,
+            33.441083,
+            32.664833,
+            44.963958,
+            38.498875,
+            40.307167,
+            42.757083,
+            44.225042,
+            53.970875,
+            35.041209
+          ]
+        },
+        "rust_over_gnu": 5.687144837110615
+      },
+      "vector_arithmetic_250000": {
+        "parity": true,
+        "output": "250000 78125312500 307.5",
+        "statistics": {
+          "GNU": {
+            "median_ms": 1.306459,
+            "min_ms": 0.763708,
+            "max_ms": 1.845667
+          },
+          "Rust": {
+            "median_ms": 7.837625,
+            "min_ms": 1.256666,
+            "max_ms": 13.493917
+          }
+        },
+        "samples_ms": {
+          "GNU": [
+            1.331292,
+            0.841625,
+            1.401,
+            1.275917,
+            0.938916,
+            0.763708,
+            1.564292,
+            1.845667,
+            1.403,
+            1.306459,
+            1.1365
+          ],
+          "Rust": [
+            7.946167,
+            1.802542,
+            7.837625,
+            3.47225,
+            13.493917,
+            1.256666,
+            9.072292,
+            2.711459,
+            13.039083,
+            6.931542,
+            8.21775
+          ]
+        },
+        "rust_over_gnu": 5.999135832046777
+      },
+      "grouped_aggregate_20000": {
+        "parity": true,
+        "output": "20 200010000 10010000",
+        "statistics": {
+          "GNU": {
+            "median_ms": 5.077708,
+            "min_ms": 4.062041,
+            "max_ms": 7.197333
+          },
+          "Rust": {
+            "median_ms": 13.646917,
+            "min_ms": 10.421708,
+            "max_ms": 21.715292
+          }
+        },
+        "samples_ms": {
+          "GNU": [
+            5.695584,
+            4.062041,
+            7.197333,
+            5.077708,
+            4.949,
+            6.000167,
+            4.491625,
+            7.195791,
+            5.217542,
+            4.967375,
+            4.3295
+          ],
+          "Rust": [
+            11.16375,
+            21.715292,
+            11.522042,
+            11.795417,
+            20.336666,
+            14.90125,
+            13.646917,
+            21.402125,
+            11.427417,
+            10.421708,
+            16.538083
+          ]
+        },
+        "rust_over_gnu": 2.6876135847118423
+      },
+      "crossprod_150_by_150": {
+        "parity": true,
+        "output": "215945037",
+        "statistics": {
+          "GNU": {
+            "median_ms": 1.515833,
+            "min_ms": 1.453083,
+            "max_ms": 2.745625
+          },
+          "Rust": {
+            "median_ms": 1.923708,
+            "min_ms": 1.849083,
+            "max_ms": 8.691
+          }
+        },
+        "samples_ms": {
+          "GNU": [
+            1.453083,
+            1.584958,
+            1.740375,
+            2.745625,
+            1.4885,
+            1.515833,
+            1.455208,
+            1.47025,
+            1.678667,
+            2.089209,
+            1.481334
+          ],
+          "Rust": [
+            1.923708,
+            2.964542,
+            2.8685,
+            1.902667,
+            2.769416,
+            1.89575,
+            1.849083,
+            4.283416,
+            1.868417,
+            1.87225,
+            8.691
+          ]
+        },
+        "rust_over_gnu": 1.269076474783172
+      }
+    },
+    "driver_sha256": {
+      "driver.R": "f146f2d9a8fcf19c1be89c820f13e68a93baf37edfe9df7829aa6398af4ac627",
+      "driver.rs": "fbb0fd9650505a61245cd25cd2916e069fffaf9141b46b2cf7fc1046c17fbb66"
+    }
+  },
+  "warm_driver_source": {
+    "driver.R": "local({\n    input <- file(\"stdin\", \"r\")\n    on.exit(close(input))\n    cat(\"ready\\n\")\n    flush(stdout())\n    repeat {\n        request <- readLines(input, n = 1L, warn = FALSE)\n        if (!length(request)) break\n        eval(parse(text = request), envir = .GlobalEnv)\n        flush(stdout())\n    }\n})\n",
+    "driver.rs": "use r_runtime::value::session::Session;\nuse std::io::{self, BufRead, Write};\n\nfn main() -> Result<(), Box<dyn std::error::Error>> {\n    let stdin = io::stdin().lock();\n    let mut stdout = io::stdout().lock();\n    let mut session = Session::new();\n\n    writeln!(stdout, \"ready\")?;\n    stdout.flush()?;\n    for query in stdin.lines() {\n        let query = query?;\n        match session.eval_script(&query) {\n            Ok(result) => writeln!(stdout, \"{}\", result.trim())?,\n            Err(_) => return Err(session.uncaught_error_text().unwrap_or(\"R evaluation failed\").into()),\n        }\n        stdout.flush()?;\n    }\n    Ok(())\n}\n",
+    "measure.py": "from pathlib import Path\nimport hashlib\nimport json\nimport os\nimport platform\nimport statistics\nimport subprocess\nimport time\n\nwork = Path(__file__).resolve().parent\nrscript = Path.home() / '.cache/rport/r-oracle/bac583951b728e97b9786804d3b4081f0fe18df5/bin/Rscript'\ncommands = dict(\n    GNU=[str(rscript), '--vanilla', str(work/'driver.R')],\n    Rust=[str(work/'rust_driver')],\n)\nsetup = [\n    'loop_kernel <- function(n) { total <- 0; for (i in seq_len(n)) total <- total + (i %% 13L); total }; cat(\"ok\\\\n\")',\n    'square_plus_one <- function(i) i * i + 1; cat(\"ok\\\\n\")',\n    'v <- as.double(seq_len(250000L)); cat(\"ok\\\\n\")',\n    'm <- matrix(as.double(seq_len(22500L) %% 17L), 150L); cat(\"ok\\\\n\")',\n    'd <- data.frame(group = seq_len(20000L) %% 20L, value = seq_len(20000L)); cat(\"ok\\\\n\")',\n]\ncases = {\n    'ready_scalar': 'cat(1 + 1, \"\\\\n\")',\n    'scalar_loop_50000': 'cat(loop_kernel(50000L), \"\\\\n\")',\n    'lapply_closure_15000': 'cat(sum(unlist(lapply(seq_len(15000L), square_plus_one))), \"\\\\n\")',\n    'vector_arithmetic_250000': 'y <- v * 1.5 + v; cat(length(y), sum(y), y[123L], \"\\\\n\")',\n    'grouped_aggregate_20000': 'tab <- aggregate(value ~ group, d, sum); cat(nrow(tab), sum(tab$value), tab$value[1L], \"\\\\n\")',\n    'crossprod_150_by_150': 'cat(sum(crossprod(m)), \"\\\\n\")',\n}\nprocesses = {}\ntry:\n    for runtime, command in commands.items():\n        error_log = (work/f'{runtime}.stderr').open('w')\n        process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,\n                                   stderr=error_log, encoding='utf-8', bufsize=1)\n        processes[runtime] = process\n        assert process.stdout.readline().strip() == \"ready\", runtime\n\n    def evaluate(runtime, code):\n        proc = processes[runtime]\n        start = time.perf_counter_ns()\n        proc.stdin.write(code+'\\n')\n        proc.stdin.flush()\n        output = proc.stdout.readline()\n        duration = (time.perf_counter_ns() - start) / 1_000_000\n        if not output:\n            raise RuntimeError(f'{runtime} closed its output for {code!r}')\n        return output.strip(), duration\n\n    for command in setup:\n        for runtime in commands:\n            assert evaluate(runtime, command)[0] == \"ok\"\n\n    results = {}\n    for case, code in cases.items():\n        answer, _ = evaluate('GNU', code)\n        actual, _ = evaluate('Rust', code)\n        if answer != actual:\n            results[case] = {'parity': False, 'gnu_output': answer, 'rust_output': actual}\n            print(case, results[case], flush=True)\n            continue\n        samples = {runtime: [] for runtime in commands}\n        for run in range(14):\n            order = list(commands)\n            if run % 2:\n                order.reverse()\n            for runtime in order:\n                output, elapsed = evaluate(runtime, code)\n                assert output == answer, (case, run, runtime, answer, output)\n                if run >= 3:\n                    samples[runtime].append(elapsed)\n        stats = {\n            runtime: {'median_ms': statistics.median(times), 'min_ms': min(times), 'max_ms': max(times)}\n            for runtime, times in samples.items()\n        }\n        results[case] = dict(parity=True, output=answer, statistics=stats, samples_ms=samples,\n                             rust_over_gnu=stats['Rust']['median_ms']/stats['GNU']['median_ms'])\n        print(case, stats, results[case]['rust_over_gnu'], flush=True)\n\n    settings = subprocess.check_output([rscript, '--vanilla', '-e',\n        'cat(R.version.string, \"\\\\n\"); cat(compiler::enableJIT(-1L), \"\\\\n\"); cat(extSoftVersion()[[\"BLAS\"]], \"\\\\n\")'],\n        text=True).splitlines()\n    report = {\n        'candidate': subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip(),\n        'host': f'{platform.system()} {platform.machine()}',\n        'gnu_r': settings[0].strip(),\n        'gnu_default_jit': int(settings[1].strip()),\n        'gnu_blas': settings[2].strip(),\n        'method': 'One persistent session per runtime with identical setup and request programs. Three discarded warmups, eleven paired measurements per case, alternating runtime order. Round trip includes input and output, parsing and evaluation. Compare every result before using latency.',\n        'ready_scalar_is_transport_control': True,\n        'setup': setup, 'workload_programs': cases, 'cases': results,\n        'driver_sha256': {name: hashlib.sha256((work/name).read_bytes()).hexdigest() for name in ('driver.R','driver.rs')},\n    }\n    (work/('warm-performance-summary-no-jit.json' if os.environ.get('R_ENABLE_JIT')=='0' else 'warm-performance-summary.json')).write_text(json.dumps(report, indent=2)+'\\n')\nfinally:\n    for proc in processes.values():\n        proc.stdin.close()\n        proc.wait(timeout=5)\n"
+  },
+  "scalar_loop_profile": {
+    "duration_seconds": 4,
+    "period_milliseconds": 2,
+    "main_thread_samples": 1596,
+    "env_frame_get_binding_leaf_samples": 841
+  }
+}
