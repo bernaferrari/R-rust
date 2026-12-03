@@ -775,10 +775,8 @@ pub fn islistfactor_primitive(
     Ok(heap.alloc(RObject::Logical(vec![answer as i32])))
 }
 
-/// `unlist(x)` — recursive flattening to the common atomic type, GNU's
-/// type-hierarchy shape: any real promotes to real, integer/logical
-/// mixtures promote to integer. The slice covers numeric flattening;
-/// string mixtures are future work.
+/// Flatten a list to the common atomic type. With recursion disabled,
+/// preserve nested lists below the first level.
 pub fn unlist_primitive(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
@@ -794,19 +792,17 @@ pub fn unlist_primitive(
     if !matches!(heap.object(value), Some(RObject::List(_))) {
         return Ok(value);
     }
+    struct Scalar {
+        rank: u8,
+        int: i32,
+        real: f64,
+        imag: f64,
+        text: String,
+        name: String,
+    }
     enum Leaf {
-        Scalar {
-            rank: u8,
-            int: i32,
-            real: f64,
-            imag: f64,
-            text: String,
-            name: String,
-        },
-        Intact {
-            value: ValueId,
-            name: String,
-        },
+        Scalar(Scalar),
+        Intact { value: ValueId, name: String },
     }
     fn rank_of(heap: &Heap, v: ValueId) -> u8 {
         match heap.object(v) {
@@ -826,6 +822,7 @@ pub fn unlist_primitive(
         prefix: &str,
         depth: usize,
         recursive: bool,
+        use_names: bool,
         out: &mut Vec<Leaf>,
         crossed_list: &mut bool,
     ) {
@@ -833,13 +830,15 @@ pub fn unlist_primitive(
             *crossed_list = true;
         }
         if let Some(RObject::List(items)) = heap.object(value) {
-            let names = get_attrib(heap, interner, value, "names")
-                .map(|id| string_vec(heap, interner, id))
-                .unwrap_or_default();
-            for (i, item) in items.clone().iter().enumerate() {
-                let outer = names.get(i).cloned().unwrap_or_default();
+            let names = if use_names {
+                r_core::attrib::attrib_names(heap, interner, value)
+            } else {
+                Vec::new()
+            };
+            for (i, item) in items.iter().enumerate() {
+                let outer = names.get(i).map(String::as_str).unwrap_or("");
                 let item_prefix = if prefix.is_empty() {
-                    outer.clone()
+                    outer.to_owned()
                 } else if outer.is_empty() {
                     prefix.to_string()
                 } else {
@@ -854,6 +853,7 @@ pub fn unlist_primitive(
                             &item_prefix,
                             depth + 1,
                             recursive,
+                            use_names,
                             out,
                             crossed_list,
                         );
@@ -869,17 +869,19 @@ pub fn unlist_primitive(
                 if len == 0 {
                     continue;
                 }
-                let inner_names = get_attrib(heap, interner, *item, "names")
-                    .map(|id| string_vec(heap, interner, id))
-                    .unwrap_or_default();
+                let inner_names = if use_names {
+                    r_core::attrib::attrib_names(heap, interner, *item)
+                } else {
+                    Vec::new()
+                };
                 let rank = rank_of(heap, *item);
                 for k in 0..len {
-                    let inner = inner_names.get(k).cloned().unwrap_or_default();
+                    let inner = inner_names.get(k).map(String::as_str).unwrap_or("");
                     let name = if len == 1 || !inner.is_empty() {
                         if inner.is_empty() {
                             item_prefix.clone()
                         } else if item_prefix.is_empty() {
-                            inner.clone()
+                            inner.to_owned()
                         } else {
                             format!("{item_prefix}.{inner}")
                         }
@@ -896,11 +898,11 @@ pub fn unlist_primitive(
                             } else {
                                 v as f64
                             };
-                            (v, r, 0.0, v.to_string())
+                            (v, r, 0.0, String::new())
                         }
                         Some(RObject::Real(vals)) => {
                             let v = vals.get(k).copied().unwrap_or(f64::NAN);
-                            (0, v, 0.0, r_core::print::format_real(v))
+                            (0, v, 0.0, String::new())
                         }
                         Some(RObject::String(vals)) => {
                             let s = vals
@@ -911,22 +913,22 @@ pub fn unlist_primitive(
                         }
                         Some(RObject::Complex(vals)) => {
                             let z = vals.get(k).copied().unwrap_or_default();
-                            (0, z.r, z.i, r_core::print::format_complex(z))
+                            (0, z.r, z.i, String::new())
                         }
                         Some(RObject::Raw(vals)) => {
                             let v = vals.get(k).copied().unwrap_or(0);
-                            (v as i32, v as f64, 0.0, format!("{v}"))
+                            (v as i32, v as f64, 0.0, String::new())
                         }
                         _ => (0, f64::NAN, 0.0, String::new()),
                     };
-                    out.push(Leaf::Scalar {
+                    out.push(Leaf::Scalar(Scalar {
                         rank,
                         int,
                         real,
                         imag: im,
                         text,
                         name,
-                    });
+                    }));
                 }
             }
         }
@@ -940,28 +942,26 @@ pub fn unlist_primitive(
         "",
         0,
         recursive,
+        use_names,
         &mut leaves,
         &mut crossed_list,
     );
     // recursive=FALSE atomizes exactly like recursive=TRUE when no sublist
     // boundary was crossed — the shallow shape only appears once list
     // structure actually participates, exactly as GNU.
-    if !recursive && !crossed_list {
-        return unlist_primitive(heap, interner, value, true, use_names);
-    }
-    if !recursive {
+    if !recursive && crossed_list {
         let mut items = Vec::new();
         let mut names = Vec::new();
         for leaf in &leaves {
             match leaf {
-                Leaf::Scalar {
+                Leaf::Scalar(Scalar {
                     rank,
                     int,
                     real,
                     text,
                     name,
                     ..
-                } => {
+                }) => {
                     let scalar = match rank {
                         3 => heap.alloc(RObject::Real(vec![*real])),
                         5 => heap.alloc(RObject::String(vec![interner.intern_string(text)])),
@@ -993,54 +993,50 @@ pub fn unlist_primitive(
         }
         return Ok(result);
     }
-    let mut top_rank = 0u8;
-    let mut names = Vec::new();
-    let mut ints = Vec::new();
-    let mut reals = Vec::new();
-    let mut imags = Vec::new();
-    let mut texts = Vec::new();
-    for leaf in &leaves {
-        match leaf {
-            Leaf::Scalar {
-                rank,
-                int,
-                real,
-                imag,
-                text,
-                name,
-            } => {
-                top_rank = top_rank.max(*rank);
-                ints.push(*int);
-                reals.push(*real);
-                imags.push(*imag);
-                texts.push(text.clone());
-                names.push(name.clone());
-            }
-            Leaf::Intact { .. } => {}
+    let scalars = leaves.iter().filter_map(|leaf| match leaf {
+        Leaf::Scalar(scalar) => Some(scalar),
+        Leaf::Intact { .. } => None,
+    });
+    let top_rank = scalars.clone().map(|scalar| scalar.rank).max().unwrap_or(0);
+    let result = match top_rank {
+        5 => {
+            // Numeric leaves need text only when a character leaf promotes the result.
+            let values = scalars
+                .clone()
+                .map(|scalar| {
+                    let text = match scalar.rank {
+                        1 | 2 => scalar.int.to_string(),
+                        3 => r_core::print::format_real(scalar.real),
+                        4 => r_core::print::format_complex(r_core::object::RComplex {
+                            r: scalar.real,
+                            i: scalar.imag,
+                        }),
+                        _ => return interner.intern_string(&scalar.text),
+                    };
+                    interner.intern_string(&text)
+                })
+                .collect();
+            heap.alloc(RObject::String(values))
         }
-    }
-    let result = if top_rank >= 5 {
-        let interned: Vec<r_core::intern::InternedStr> =
-            texts.iter().map(|s| interner.intern_string(s)).collect();
-        heap.alloc(RObject::String(interned))
-    } else if top_rank >= 4 {
-        // Complex promotion: real parts ride from the numeric leaves exactly
-        // as GNU's coercion — logicals and integers contribute their value,
-        // complex leaves their own real part.
-        let zs: Vec<r_core::object::RComplex> = reals
-            .iter()
-            .zip(imags.iter())
-            .map(|(&r, &i)| r_core::object::RComplex { r, i })
-            .collect();
-        heap.alloc(RObject::Complex(zs))
-    } else if top_rank >= 3 {
-        heap.alloc(RObject::Real(reals))
-    } else {
-        heap.alloc(RObject::Integer(ints))
+        4 => heap.alloc(RObject::Complex(
+            scalars
+                .clone()
+                .map(|scalar| r_core::object::RComplex {
+                    r: scalar.real,
+                    i: scalar.imag,
+                })
+                .collect(),
+        )),
+        3 => heap.alloc(RObject::Real(
+            scalars.clone().map(|scalar| scalar.real).collect(),
+        )),
+        _ => heap.alloc(RObject::Integer(
+            scalars.clone().map(|scalar| scalar.int).collect(),
+        )),
     };
-    if use_names && names.iter().any(|n| !n.is_empty()) {
-        let interned: Vec<r_core::intern::InternedStr> =
-            names.iter().map(|s| interner.intern_string(s)).collect();
+    let names = scalars.map(|scalar| scalar.name.as_str());
+    if use_names && names.clone().any(|n| !n.is_empty()) {
+        let interned = names.map(|name| interner.intern_string(name)).collect();
         let names_vec = heap.alloc(RObject::String(interned));
         copy_with_attrib(heap, interner, result, "names", names_vec).map_err(RSignal::from)
     } else {

@@ -1,0 +1,8 @@
+x <- list(outer = list(inner = c(a = 1.5, b = 2)), last = 3L)
+stopifnot(identical(unlist(x), c(outer.inner.a = 1.5, outer.inner.b = 2, last = 3)))
+stopifnot(identical(unlist(x, use.names = FALSE), c(1.5, 2, 3)))
+stopifnot(identical(unlist(list(1L, c(2L, 3L)), recursive = FALSE), 1:3))
+stopifnot(identical(unlist(list(1L, 2.5, 3 + 4i)), c(1, 2.5, 3 + 4i)))
+stopifnot(identical(unlist(list(1L, 2.5, 3 + 4i, "x")), c("1", "2.5", "3+4i", "x")))
+stopifnot(identical(unlist(list(NA_real_, NaN, -Inf)), c(NA_real_, NaN, -Inf)))
+cat("ok\n")

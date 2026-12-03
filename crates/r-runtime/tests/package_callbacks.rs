@@ -25,3 +25,12 @@ fn palette_updates_are_atomic_and_numeric_colours_use_the_current_palette() {
         .unwrap();
     assert_eq!(output, include_str!("fixtures/palette-public-contract.out"));
 }
+
+#[test]
+fn unlist_coerces_to_the_result_type_and_preserves_requested_names() {
+    let mut session = PureSession::new();
+    let output = session
+        .eval_output(include_str!("fixtures/unlist-coercion.R"))
+        .unwrap();
+    assert_eq!(output, "ok\n");
+}
