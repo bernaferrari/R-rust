@@ -61,6 +61,67 @@ pub fn set_deparse_control(opts: u32) -> DeparseControlGuard {
     })
 }
 
+/// Structural layout markers embedded in the flat rendering exactly as
+/// deparse.c's writeline/indent state machine arranges. They never
+/// survive into the emitted text: the width-cut post-processor expands
+/// them into newlines and indentation while tracking the same len/indent
+/// counter GNU threads through one pass. Control bytes never appear in
+/// deparsed content — string literals escape them — so the markers are
+/// unambiguous in the flat stream.
+const LAYOUT_INC: char = '\u{1}';
+const LAYOUT_DEC: char = '\u{2}';
+const LAYOUT_NL: char = '\u{3}';
+
+thread_local! {
+    /// GNU's incurly/inlist counters exactly as LocalParseData arranges —
+    /// incurly counting the enclosing brace blocks, inlist the enclosing
+    /// call argument lists. The if-layout decision reads them together:
+    /// a breakable if is one inside a curly and outside any call's args.
+    static LAYOUT: std::cell::Cell<(u32, u32)> = const { std::cell::Cell::new((0, 0)) };
+}
+
+fn layout_incurly() -> bool {
+    LAYOUT.with(|c| c.get().0 > 0)
+}
+
+fn layout_inlist() -> bool {
+    LAYOUT.with(|c| c.get().1 > 0)
+}
+
+/// RAII counter exactly as the indentation-discipline pairing arranges —
+/// entering the section increments, leaving it decrements, panic-safe.
+struct LayoutGuard(bool);
+
+impl LayoutGuard {
+    fn curly() -> LayoutGuard {
+        LAYOUT.with(|c| {
+            let (curly, list) = c.get();
+            c.set((curly + 1, list));
+        });
+        LayoutGuard(true)
+    }
+    fn inlist() -> LayoutGuard {
+        LAYOUT.with(|c| {
+            let (curly, list) = c.get();
+            c.set((curly, list + 1));
+        });
+        LayoutGuard(false)
+    }
+}
+
+impl Drop for LayoutGuard {
+    fn drop(&mut self) {
+        LAYOUT.with(|c| {
+            let (curly, list) = c.get();
+            if self.0 {
+                c.set((curly.saturating_sub(1), list));
+            } else {
+                c.set((curly, list.saturating_sub(1)));
+            }
+        });
+    }
+}
+
 /// The control-aware real formatter: finite values render through %a
 /// for hexNumeric and %.17g for digits17 exactly as vector2buff arranges,
 /// non-finite values falling to the ordinary encoding either way.
@@ -525,7 +586,8 @@ pub fn deparse_name(text: &str) -> String {
 /// exactly as deparse's width.cutoff — then the next comma boundary
 /// emits its space and breaks. Continuation lines carry no indent.
 fn deparse_wrap_cutoff(flat: &str, cutoff: usize) -> String {
-    if flat.len() <= cutoff {
+    let has_markers = flat.contains([LAYOUT_INC, LAYOUT_DEC, LAYOUT_NL]);
+    if flat.len() <= cutoff && !has_markers {
         return flat.to_string();
     }
     let mut out = String::with_capacity(flat.len() + 8);
@@ -533,19 +595,61 @@ fn deparse_wrap_cutoff(flat: &str, cutoff: usize) -> String {
     let mut in_string = false;
     let chars: Vec<char> = flat.chars().collect();
     let mut i = 0usize;
-    // GNU's indentation discipline exactly as deparse.c arranges: a
-    // break inside a call's argument list — linebreak() in args2buff —
-    // indents the continuation one level of four spaces, while a break
-    // inside a vector's c() construction — writeline() in vec2buff —
-    // carries no indentation of its own. The paren stack tracks the
-    // innermost enclosing construction to tell the two commas apart.
-    // GNU's construction lattice exactly — the opener's identifier
-    // riding the paren stack: c( vectors break without indentation,
-    // structure( attribute commas never breaking exactly as deparse.c's
-    // attribute loop arranges.
-    let mut paren_stack: Vec<String> = Vec::new();
+    // GNU's indentation state machine exactly as deparse.c arranges —
+    // printtab2buff's four-space levels through the fourth, two spaces
+    // per level beyond. The structural markers drive the same indent
+    // counter the width-breaking shares, so a brace nested inside a
+    // broken frame indents from the frame's level exactly as GNU's
+    // single-pass layout arranges.
+    fn indent_width(level: usize) -> usize {
+        4 * level.min(4) + 2 * level.saturating_sub(4)
+    }
+    let mut indent_level = 0usize;
+    // GNU's frame lattice exactly: vec2buff/args2buff increment the
+    // indent once per frame on the first width break — the increment
+    // sticking until the frame closes — while vector2buff's c()
+    // construction breaks at the current indent without incrementing
+    // and structure( attribute commas never break at all. Bare parens
+    // and ordinary calls share the incrementing frame shape.
+    #[derive(Clone, Copy, PartialEq)]
+    enum Frame {
+        Inc,
+        CVec,
+        Structure,
+    }
+    let mut paren_stack: Vec<(Frame, bool)> = Vec::new();
+    // GNU's lazy indentation exactly as printtab2buff arranges: writeline
+    // ends the line but the indentation prints only when the next text
+    // does — after whatever indent adjustments intervene — so a pending
+    // flag defers the padding to the first real character of the line.
+    let mut pending_indent = false;
     while i < chars.len() {
         let c = chars[i];
+        if !in_string && c == LAYOUT_INC {
+            indent_level += 1;
+            i += 1;
+            continue;
+        }
+        if !in_string && c == LAYOUT_DEC {
+            indent_level = indent_level.saturating_sub(1);
+            i += 1;
+            continue;
+        }
+        if !in_string && (c == LAYOUT_NL || c == '\n') {
+            out.push('\n');
+            width = 0;
+            pending_indent = true;
+            i += 1;
+            continue;
+        }
+        if pending_indent {
+            let padding = indent_width(indent_level);
+            for _ in 0..padding {
+                out.push(' ');
+            }
+            width = padding;
+            pending_indent = false;
+        }
         if c == '"' {
             in_string = !in_string;
         }
@@ -556,24 +660,39 @@ fn deparse_wrap_cutoff(flat: &str, cutoff: usize) -> String {
                 .take_while(|ch| ch.is_alphanumeric() || *ch == '.' || *ch == '_')
                 .collect();
             let before: String = before.chars().rev().collect();
-            paren_stack.push(before);
+            let frame = if before == "c" {
+                Frame::CVec
+            } else if before == "structure" {
+                Frame::Structure
+            } else {
+                Frame::Inc
+            };
+            paren_stack.push((frame, false));
         } else if !in_string && c == ')' {
             // GNU's vec2buff writeline exactly: the length check fires
             // after every vector ELEMENT — including the last — so a
             // c() construction over the cutoff breaks before its closing
             // paren, the construction's remainder landing on the new
-            // unindented line.
-            if width >= cutoff && paren_stack.last().is_some_and(|inner| inner == "c") {
+            // line at the frame's indent exactly as GNU's unincremented
+            // writeline arranges.
+            if width >= cutoff && paren_stack.last().is_some_and(|(frame, _)| *frame == Frame::CVec)
+            {
                 out.push('\n');
                 width = 0;
+                pending_indent = true;
             }
-            paren_stack.pop();
+            if let Some((frame, broken)) = paren_stack.pop()
+                && frame == Frame::Inc
+                && broken
+            {
+                indent_level = indent_level.saturating_sub(1);
+            }
         }
         out.push(c);
         width += 1;
         if !in_string && c == ',' && width >= cutoff {
-            let innermost = paren_stack.last().cloned().unwrap_or_default();
-            if innermost == "structure" {
+            let innermost = paren_stack.last().copied();
+            if innermost.is_some_and(|(frame, _)| frame == Frame::Structure) {
                 i += 1;
                 continue;
             }
@@ -582,14 +701,21 @@ fn deparse_wrap_cutoff(flat: &str, cutoff: usize) -> String {
             if i + 1 < chars.len() && chars[i + 1] == ' ' {
                 out.push(' ');
                 i += 1;
+                width += 1;
+            }
+            if let Some((frame, broken)) = paren_stack.last_mut() {
+                // GNU's linebreak exactly: the first break in a vec2buff
+                // or args2buff frame raises the indent one level, the
+                // level persisting until the frame closes; c() vectors
+                // break at the current indent without raising it.
+                if *frame == Frame::Inc && !*broken {
+                    *broken = true;
+                    indent_level += 1;
+                }
             }
             out.push('\n');
-            if innermost == "c" {
-                width = 0;
-            } else {
-                out.push_str("    ");
-                width = 4;
-            }
+            width = 0;
+            pending_indent = true;
         }
         i += 1;
     }
@@ -1034,22 +1160,74 @@ fn deparse_base(heap: &Heap, interner: &SymbolInterner, value: ValueId, depth: u
             // the loop forms carry their headers verbatim.
             if op_text == "if" && (items.len() == 2 || items.len() == 3) {
                 let cond = deparse_at_depth(heap, interner, items[0], depth + 1);
-                let yes = deparse_at_depth(heap, interner, items[1], depth + 1);
-                if items.len() == 3 {
-                    let no = deparse_at_depth(heap, interner, items[2], depth + 1);
-                    return format!("if ({}) {} else {}", cond, yes, no);
+                // GNU's PP_IF layout exactly as deparse.c arranges: inside
+                // a brace block and outside any call's argument list the
+                // branches break onto their own indented lines, a brace
+                // branch absorbing the break through its own layout; in
+                // every other context the whole form renders inline.
+                let breakable = layout_incurly() && !layout_inlist();
+                let brace_body = |item: crate::id::ValueId| -> bool {
+                    match heap.object(item) {
+                        Some(RObject::Language { car, .. }) => match heap.object(*car) {
+                            Some(RObject::Symbol { name, .. }) => {
+                                interner.symbol_name(*name) == "{"
+                            }
+                            _ => false,
+                        },
+                        _ => false,
+                    }
+                };
+                let lookahead = brace_body(items[1]);
+                if !breakable {
+                    let yes = deparse_at_depth(heap, interner, items[1], depth + 1);
+                    if items.len() == 3 {
+                        let no = deparse_at_depth(heap, interner, items[2], depth + 1);
+                        return format!("if ({}) {} else {}", cond, yes, no);
+                    }
+                    return format!("if ({}) {}", cond, yes);
                 }
-                return format!("if ({}) {}", cond, yes);
+                // The breakable lattice exactly: `) ` then the line break
+                // and one indent level before a non-brace branch, the
+                // else keyword opening its own line at the curly's level.
+                let mut out = format!("if ({cond}) ");
+                if !lookahead {
+                    out.push(LAYOUT_NL);
+                    out.push(LAYOUT_INC);
+                }
+                out.push_str(&deparse_at_depth(heap, interner, items[1], depth + 1));
+                if items.len() == 3 {
+                    out.push(LAYOUT_NL);
+                    if !lookahead {
+                        out.push(LAYOUT_DEC);
+                    }
+                    out.push_str("else ");
+                    out.push_str(&deparse_at_depth(heap, interner, items[2], depth + 1));
+                } else if !lookahead {
+                    out.push(LAYOUT_DEC);
+                }
+                return out;
             }
             if op_text == "{" {
+                // GNU's PP_CURLY exactly as deparse.c arranges: the brace
+                // always breaks — one statement per line at one deeper
+                // indent level, the closing brace returning to the
+                // enclosing level. Width never enters the decision.
                 if items.is_empty() {
-                    return "{ }".to_string();
+                    return format!("{{{LAYOUT_INC}{LAYOUT_NL}{LAYOUT_DEC}}}");
                 }
-                let parts: Vec<String> = items
-                    .iter()
-                    .map(|item| deparse_at_depth(heap, interner, *item, depth + 1))
-                    .collect();
-                return format!("{{  {} }}", parts.join("; "));
+                let mut out = String::from("{");
+                out.push(LAYOUT_INC);
+                out.push(LAYOUT_NL);
+                for item in &items {
+                    let guard = LayoutGuard::curly();
+                    let rendered = deparse_at_depth(heap, interner, *item, depth + 1);
+                    drop(guard);
+                    out.push_str(&rendered);
+                    out.push(LAYOUT_NL);
+                }
+                out.push(LAYOUT_DEC);
+                out.push('}');
+                return out;
             }
             if op_text == "while" && items.len() == 2 {
                 return format!(
@@ -1260,23 +1438,31 @@ fn deparse_base(heap: &Heap, interner: &SymbolInterner, value: ValueId, depth: u
                     .collect();
                 return format!("{{{}}}", inner.join("; "));
             }
-            let rendered: Vec<String> = items
-                .iter()
-                .enumerate()
-                .map(|(i, v)| {
-                    // Tagged arguments render name = value exactly as GNU's
-                    // deparse of a call object.
-                    let value_text = if *v == crate::id::ValueId::MISSING {
-                        String::new()
-                    } else {
-                        deparse_at_depth(heap, interner, *v, depth + 1)
-                    };
-                    match item_tags.get(i).cloned().flatten() {
-                        Some(tag) => format!("{} = {}", deparse_name(&tag), value_text),
-                        None => value_text,
-                    }
-                })
-                .collect();
+            let rendered: Vec<String> = {
+                // GNU's inlist discipline exactly as PP_FUNCALL arranges —
+                // control forms inside a call's argument list never break
+                // onto their own lines, even inside a brace block.
+                let guard = LayoutGuard::inlist();
+                let rendered: Vec<String> = items
+                    .iter()
+                    .enumerate()
+                    .map(|(i, v)| {
+                        // Tagged arguments render name = value exactly as GNU's
+                        // deparse of a call object.
+                        let value_text = if *v == crate::id::ValueId::MISSING {
+                            String::new()
+                        } else {
+                            deparse_at_depth(heap, interner, *v, depth + 1)
+                        };
+                        match item_tags.get(i).cloned().flatten() {
+                            Some(tag) => format!("{} = {}", deparse_name(&tag), value_text),
+                            None => value_text,
+                        }
+                    })
+                    .collect();
+                drop(guard);
+                rendered
+            };
             format!("{}({})", deparse_name(&op_text), rendered.join(", "))
         }
         Some(RObject::Real(vals)) if vals.len() == 1 => {
@@ -1440,8 +1626,9 @@ fn deparse_base(heap: &Heap, interner: &SymbolInterner, value: ValueId, depth: u
                 }
             }
             format!(
-                "function ({}) \n{}",
+                "function ({}) {}{}",
                 formal_parts.join(", "),
+                LAYOUT_NL,
                 deparse_closure_body(heap, interner, *body, depth)
             )
         }
@@ -1453,36 +1640,10 @@ fn deparse_base(heap: &Heap, interner: &SymbolInterner, value: ValueId, depth: u
 }
 
 /// The closure-body rendering exactly as deparse.c's writeline lattice
-/// arranges — a brace block breaks one statement per line at four-space
-/// indentation, any other body deparsing flat after the signature line.
+/// arranges — the general control-form layout carries brace blocks one
+/// statement per indented line, the signature's line break already
+/// emitted exactly as the CLOSXP case arranges.
 fn deparse_closure_body(heap: &Heap, interner: &SymbolInterner, body: ValueId, depth: u32) -> String {
-    if let Some(RObject::Language { car, cdr, .. }) = heap.object(body)
-        && let Some(RObject::Symbol { name, .. }) = heap.object(*car)
-        && interner.symbol_name(*name) == "{"
-    {
-        let mut items: Vec<ValueId> = Vec::new();
-        let mut cursor = *cdr;
-        for _ in 0..100_000 {
-            if cursor == ValueId::NIL {
-                break;
-            }
-            match heap.object(cursor) {
-                Some(RObject::Pairlist { car, cdr, .. }) => {
-                    items.push(*car);
-                    cursor = *cdr;
-                }
-                _ => break,
-            }
-        }
-        if items.is_empty() {
-            return "{ }".to_string();
-        }
-        let rendered: Vec<String> = items
-            .iter()
-            .map(|item| deparse_at_depth(heap, interner, *item, depth + 1))
-            .collect();
-        return format!("{{\n    {}\n}}", rendered.join("\n    "));
-    }
     deparse_at_depth(heap, interner, body, depth + 1)
 }
 

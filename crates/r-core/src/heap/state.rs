@@ -78,6 +78,15 @@ pub struct Arena {
     /// the queue is empty in practice; the execution contract lands with
     /// the constructor surface.
     pub pending_finalizers: Vec<(crate::id::ValueId, crate::id::ValueId)>,
+    /// Imported GNU compiled closure → its bytecode object. GNU stores the
+    /// byte-compiled body in the closure's body slot directly; the pure world
+    /// executes the source expression carried in constant zero instead, so
+    /// the association lives here exactly as a body-slot shadow — the
+    /// collector keeps the bytecode alive while its closure is reachable and
+    /// drops the entry when the closure dies, reproducing the reachability
+    /// GNU's body edge arranges. `compiler::disassemble` reads the original
+    /// opcode and constant lattice back through this table.
+    pub(crate) compiled_bodies: std::collections::HashMap<ValueId, ValueId>,
     /// Registration order for live weak references, newest-first ordering
     /// reproducing GNU's head-inserted weakref chain when several keys die
     /// in one collection. Handles are generation-checked, so slot reuse can

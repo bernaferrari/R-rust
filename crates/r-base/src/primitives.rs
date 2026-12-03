@@ -31,6 +31,8 @@ pub use attributes::{
     structure_primitive,
 };
 
+mod bytecode;
+
 mod coercion;
 mod sampling;
 pub use coercion::{
@@ -1716,6 +1718,16 @@ fn call_primitive_cold(
                                 }
                                 "rportNamespaceExportsEnv" => {
                                     return packages::namespace_exports_env(
+                                        heap, interner, inner_args, caller_env,
+                                    );
+                                }
+                                "bodyCode" => {
+                                    return bytecode::body_code_internal(
+                                        heap, interner, inner_args, caller_env,
+                                    );
+                                }
+                                "disassemble" => {
+                                    return bytecode::disassemble_internal(
                                         heap, interner, inner_args, caller_env,
                                     );
                                 }

@@ -124,6 +124,39 @@ impl Heap {
         self.arena.sequence_sums.retain(|&id, _| is_live(id));
     }
 
+    /// Record the imported compiled closure's bytecode object exactly as
+    /// GNU's body slot arranges — deserialization shadows the executable
+    /// source expression into the closure body while the original opcode
+    /// lattice stays reachable through this association.
+    pub fn register_compiled_body(&mut self, closure: ValueId, bytecode: ValueId) {
+        self.arena.compiled_bodies.insert(closure, bytecode);
+    }
+
+    /// The bytecode object an imported compiled closure was deserialized
+    /// from, exactly as GNU's `BODY(closure)` answers the BCODESXP body.
+    pub fn compiled_body(&self, closure: ValueId) -> Option<ValueId> {
+        self.arena.compiled_bodies.get(&closure).copied()
+    }
+
+    /// Drop the compiled-body association — GNU's body replacement and
+    /// environment assignment both decompile the closure, and the pure
+    /// world mirrors that by construction since replacement builds a fresh
+    /// closure object; in-place mutations withdraw the association here.
+    pub fn withdraw_compiled_body(&mut self, closure: ValueId) {
+        self.arena.compiled_bodies.remove(&closure);
+    }
+
+    pub(crate) fn retain_compiled_bodies(&mut self, mut is_live: impl FnMut(ValueId) -> bool) {
+        self.arena.compiled_bodies.retain(|&id, _| is_live(id));
+    }
+
+    pub(crate) fn compiled_body_entries(&self) -> impl Iterator<Item = (ValueId, ValueId)> + '_ {
+        self.arena
+            .compiled_bodies
+            .iter()
+            .map(|(&closure, &bytecode)| (closure, bytecode))
+    }
+
     /// True when the handle currently addresses a live object.
     /// Live object count for stats reporting exactly as gc() surfaces.
     pub fn live_object_count(&self) -> usize {

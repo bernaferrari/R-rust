@@ -625,6 +625,9 @@ pub(super) fn typeof_builtin(
         Some(RObject::Language { .. }) => "language",
         Some(RObject::Promise { .. }) => "promise",
         Some(RObject::Primitive(_)) => "builtin",
+        // GNU's BCODESXP answers "bytecode" exactly as the compiler
+        // package's compiledness probe arranges.
+        Some(RObject::Bytecode(_)) => "bytecode",
         _ => "unknown",
     };
     Ok(heap.alloc(RObject::String(vec![interner.intern_string(type_name)])))

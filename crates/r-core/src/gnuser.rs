@@ -1720,17 +1720,29 @@ fn read_bytecode(
 fn link_chain_tail(heap: &mut Heap, node: ValueId, tail: ValueId) {
     // GNU stores the source expression in constant zero. Imported closures
     // execute that expression through the runtime's ordinary JIT entry point.
+    // The bytecode object itself stays associated with the closure exactly
+    // as GNU's body slot arranges: compiler::disassemble reads the original
+    // opcode and constant lattice back, and the collector keeps it alive
+    // while the closure is reachable.
     let expr = match heap.object(tail) {
         Some(RObject::Bytecode(chunk)) => chunk.constants.first().copied().unwrap_or(tail),
         _ => tail,
     };
+    let bytecode_tail = matches!(heap.object(tail), Some(RObject::Bytecode(_)));
+    let mut compiled_closure = false;
     if let Some(slot) = heap.get_mut(node) {
         match &mut slot.body {
             RObject::Pairlist { cdr, .. } | RObject::Language { cdr, .. } => *cdr = tail,
-            RObject::Closure { body, .. } => *body = expr,
+            RObject::Closure { body, .. } => {
+                *body = expr;
+                compiled_closure = bytecode_tail;
+            }
             RObject::Promise { expr: value, .. } => *value = expr,
             _ => {}
         }
+    }
+    if compiled_closure {
+        heap.register_compiled_body(node, tail);
     }
 }
 
