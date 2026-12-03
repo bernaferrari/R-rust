@@ -58,6 +58,47 @@ Treat the ratios as local directional measurements. They include process
 startup, parsing, evaluation, and printing, so they are useful for Android-style
 embedding work but not a replacement for lower-level profiler runs.
 
+## Collector, callbacks, and list flattening at `77a64ea0`
+
+| Warmed workload | Pinned GNU R | ARM before | ARM after | Production Wasm before | Production Wasm after |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Flatten 20,000 real scalars | 0.69 ms | 10.18 ms | 1.11 ms | 16.36 ms | 5.77 ms |
+| Apply and flatten 15,000 closure results | 7.77 ms | 20.47 ms | 14.69 ms | 42.61 ms | 30.95 ms |
+| Accumulate 50,000 loop iterations | 5.11 ms | 0.89 ms | 0.86 ms | 11.07 ms | 7.23 ms |
+| Arithmetic on 250,000 real values | 0.94 ms | 4.15 ms | 4.05 ms | 13.14 ms | 10.55 ms |
+| Group and summarize 20,000 rows | 4.82 ms | 13.67 ms | 16.11 ms | 24.37 ms | 20.11 ms |
+| Cross-product of a 150 × 150 matrix | 1.57 ms | 2.49 ms | 2.29 ms | 9.06 ms | 7.70 ms |
+
+These paired median CPU times compare `77a64ea0` with `785fd5db`
+on an Apple M2 Max. All timed outputs matched pinned GNU R. Each runtime
+reused its session for 5 warmups and 24 timed samples per workload.
+
+The baseline profile showed a full arena scan for weak references after
+tracing roots and repeated numeric formatting beneath `unlist()`. The
+collector records weak references during marking and retains its finalizer
+ordering and budget checks. Unary positional closures skip general argument
+matching and still bind ordinary lazy promises. List flattening converts
+elements only to the final output type.
+
+A ready scalar evaluation with browser resource caps on native ARM took
+6.55 ms before and 4.72 ms after.
+The same workload took 5.37 ms before and 3.76 ms after in Wasm.
+Fresh Wasm sessions with the compiled module loaded took
+80.77 ms before and 71.23 ms after.
+The native grouped summary varied by session workload. A 64-sample repeat
+in fresh sessions dedicated to grouping took 17.60 ms before
+and 16.44 ms after.
+
+Statement-boundary collection remains the largest cost in the sampled
+250,000-value arithmetic workload. Follow-up is tracked in rport-a98jf.
+
+The candidate passed both GNU R regression fixtures on native and
+production Wasm, 374 affected release tests, all 62 Chromium tests,
+and all 20 everyday workflows on both targets. The full pinned upstream
+inventory recorded 16 passes, 39 failures, and 30 skips.
+The portable suite passed 144 of 168 contracts in each of two generations.
+[Benchmark and verification receipt](ci-checkpoints/collector-and-callback-performance-77a64ea0.json)
+
 ## Integer scalar loops at `636c7471`
 
 | Warmed 50,000-iteration workload | Native ARM before | Native ARM after | Production Wasm before | Production Wasm after |
