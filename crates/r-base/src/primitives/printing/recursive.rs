@@ -9,6 +9,10 @@ pub(super) struct PrintSettings {
     pub max: Option<usize>,
     pub width: Option<usize>,
     pub class_blind: bool,
+    /// Source text selected by print.default's useSource control for the
+    /// root closure, kept separate because the scalar formatter has no
+    /// useSource parameter.
+    pub root_source_text: Option<String>,
 }
 
 impl PrintSettings {
@@ -130,13 +134,21 @@ pub(super) fn render(
     env: ValueId,
     settings: &PrintSettings,
 ) -> Result<(), RSignal> {
-    if !needs_dispatch(
-        heap,
-        names,
-        value,
-        env,
-        &mut std::collections::HashSet::new(),
-    ) {
+    // The scalar formatter prints attributes for vector-like objects, but
+    // closures return before the attribute lattice. Walk those closures here
+    // so GNU's printAttributes surface still appears after PrintClosure.
+    let closure_attributes = matches!(heap.object(value), Some(RObject::Closure { .. }))
+        && !attributes(heap, names, value).is_empty();
+    if settings.root_source_text.is_none()
+        && !closure_attributes
+        && !needs_dispatch(
+            heap,
+            names,
+            value,
+            env,
+            &mut std::collections::HashSet::new(),
+        )
+    {
         settings.plain(heap, names, value);
         return Ok(());
     }
@@ -183,7 +195,12 @@ fn render_node(
                 display = copy_with_attrib(heap, names, display, name, ValueId::NIL)?;
             }
         }
-        settings.plain(heap, names, display);
+        if !nested && let Some(source_text) = &settings.root_source_text {
+            heap.emit(source_text);
+            heap.emit("\n");
+        } else {
+            settings.plain(heap, names, display);
+        }
     } else {
         for (label, child) in items {
             let path = format!("{prefix}{label}");

@@ -25,6 +25,11 @@ local({
     print(any(grepl("retained source comment",
                    capture.output(print.function(compiled, useSource=FALSE)), fixed=TRUE)))
     print(compiled(4))
+    attr(f, "print_key") <- "present"
+    for (useSource in c(TRUE, FALSE)) {
+        print(any(grepl("print_key", capture.output(print.function(f, useSource=useSource)),
+                        fixed=TRUE)))
+    }
     x <- data.frame(number=c(1.25, NA, 300), text=c("a", "long", NA),
                     row.names=c("first", "second", "third"))
     for (method in list(print.data.frame, compiler::cmpfun(print.data.frame))) {

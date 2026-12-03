@@ -20,6 +20,8 @@
 [1] TRUE
 [1] FALSE
 [1] 5
+[1] TRUE
+[1] TRUE
        number text
 first    1.25    a
 second     NA long

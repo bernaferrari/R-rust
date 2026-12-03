@@ -380,15 +380,12 @@ pub fn print_default_internal_primitive(
 
     let use_source = print_control_logical(heap, interner, entry(7), "useSource")?.unwrap_or(true);
 
-    if use_source
-        && matches!(heap.object(source), Some(RObject::Closure { .. }))
-        && let Some(source_text) = closure_source_text(heap, interner, source)
-    {
-        heap.emit(&source_text);
-        heap.emit("\n");
-        heap.eval.visible = false;
-        return Ok(source);
-    }
+    let root_source_text =
+        if use_source && matches!(heap.object(source), Some(RObject::Closure { .. })) {
+            closure_source_text(heap, interner, source)
+        } else {
+            None
+        };
     recursive::render(
         heap,
         interner,
@@ -403,6 +400,7 @@ pub fn print_default_internal_primitive(
             max: max_print,
             width: width_override,
             class_blind: true,
+            root_source_text,
         },
     )?;
     heap.eval.visible = false;
@@ -3141,6 +3139,7 @@ pub(crate) fn print_builtin(
             max: max_print,
             width: width_override,
             class_blind: false,
+            root_source_text: None,
         },
     )?;
     // GNU: print returns its argument invisibly.
