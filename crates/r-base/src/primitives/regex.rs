@@ -42,16 +42,79 @@ fn validate_tre_pattern(
 /// fancy-regex cannot encode in the pattern itself.
 pub(super) struct PerlRegex {
     regex: fancy_regex::Regex,
+    control: Option<CompiledControl>,
     not_empty_atstart: bool,
 }
 
+struct CompiledControl {
+    probes: Vec<fancy_regex::Regex>,
+    actions: Vec<perl_dialect::FlatControlAction>,
+}
+
 impl PerlRegex {
+    fn next_position(text: &str, pos: usize) -> Option<usize> {
+        text[pos..]
+            .chars()
+            .next()
+            .map(|ch| pos + ch.len_utf8())
+    }
+
+    fn controlled_captures_from_pos<'t>(
+        &self,
+        control: &CompiledControl,
+        text: &'t str,
+        pos: usize,
+    ) -> fancy_regex::Result<Option<fancy_regex::Captures<'t, str>>> {
+        let mut at = pos;
+        loop {
+            let input = fancy_regex::RegexInput::new(text).from_pos(at).anchored(true);
+            if let Some(captures) = self.regex.captures_input(input)? {
+                return Ok(Some(captures));
+            }
+
+            let mut triggered = None;
+            for index in (0..control.actions.len()).rev() {
+                let probe_input = fancy_regex::RegexInput::new(text).from_pos(at).anchored(true);
+                if let Some(captures) = control.probes[index].captures_input(probe_input)? {
+                    triggered = captures
+                        .get(0)
+                        .map(|marker| (index, marker.end()));
+                    break;
+                }
+            }
+            let next = Self::next_position(text, at);
+            match triggered.map(|(index, end)| (control.actions[index], end)) {
+                Some((perl_dialect::FlatControlAction::Commit, _)) => return Ok(None),
+                Some((perl_dialect::FlatControlAction::Skip, end)) if end > at => at = end,
+                _ => {
+                    let Some(next_at) = next else { return Ok(None) };
+                    at = next_at;
+                }
+            }
+            if at > text.len() {
+                return Ok(None);
+            }
+        }
+    }
+
+    fn raw_captures_from_pos<'t>(
+        &self,
+        text: &'t str,
+        pos: usize,
+    ) -> fancy_regex::Result<Option<fancy_regex::Captures<'t, str>>> {
+        if let Some(control) = &self.control {
+            self.controlled_captures_from_pos(control, text, pos)
+        } else {
+            self.regex.captures_from_pos(text, pos)
+        }
+    }
+
     pub(super) fn captures_from_pos<'t>(
         &self,
         text: &'t str,
         pos: usize,
     ) -> fancy_regex::Result<Option<fancy_regex::Captures<'t, str>>> {
-        let result = self.regex.captures_from_pos(text, pos)?;
+        let result = self.raw_captures_from_pos(text, pos)?;
         if self.not_empty_atstart
             && let Some(caps) = result.as_ref()
             && let Some(m) = caps.get(0)
@@ -65,7 +128,7 @@ impl PerlRegex {
             let Some(ch) = text[pos..].chars().next() else {
                 return Ok(None);
             };
-            return self.regex.captures_from_pos(text, pos + ch.len_utf8());
+            return self.raw_captures_from_pos(text, pos + ch.len_utf8());
         }
         Ok(result)
     }
@@ -120,13 +183,18 @@ fn compile_perl_with_report(
 pub(super) fn compile_perl(pattern: &str, ignore_case: bool) -> Result<PerlRegex, RSignal> {
     regex_workspace_guard(pattern)?;
     let invalid = || EvalError::Condition(format!("invalid regular expression '{pattern}'"));
-    let source = perl_dialect::prepare(pattern, ignore_case).map_err(|msg| {
-        if msg.contains("memory limit") {
-            EvalError::Condition(msg.into())
-        } else {
-            invalid()
-        }
-    })?;
+    let rewritten = perl_dialect::rewrite_controls(pattern);
+    let rewritten_source = rewritten.as_ref().map_or(pattern, |rewrite| rewrite.source.as_str());
+    let prepare_source = |source: &str| {
+        perl_dialect::prepare(source, ignore_case).map_err(|msg| {
+            if msg.contains("memory limit") {
+                EvalError::Condition(msg.into())
+            } else {
+                invalid()
+            }
+        })
+    };
+    let source = prepare_source(rewritten_source)?;
     let build = |source: &str, not_empty: bool| {
         let mut builder = fancy_regex::RegexBuilder::new(source);
         builder.case_insensitive(ignore_case);
@@ -136,6 +204,23 @@ pub(super) fn compile_perl(pattern: &str, ignore_case: bool) -> Result<PerlRegex
         builder.build()
     };
     let not_empty = perl_dialect::not_empty(pattern);
+    let control = if let Some(rewrite) = rewritten {
+        if rewrite.actions.is_empty() {
+            None
+        } else {
+            let mut probes = Vec::with_capacity(rewrite.probes.len());
+            for probe in &rewrite.probes {
+                let probe_source = prepare_source(probe)?;
+                probes.push(build(&probe_source, false).map_err(|_| invalid())?);
+            }
+            Some(CompiledControl {
+                probes,
+                actions: rewrite.actions,
+            })
+        }
+    } else {
+        None
+    };
     let built = match build(&source, not_empty) {
         Err(fancy_regex::Error::CompileError(error))
             if matches!(
@@ -154,6 +239,7 @@ pub(super) fn compile_perl(pattern: &str, ignore_case: bool) -> Result<PerlRegex
     built
         .map(|regex| PerlRegex {
             regex,
+            control,
             not_empty_atstart: perl_dialect::not_empty_atstart(pattern),
         })
         .map_err(|_| invalid().into())

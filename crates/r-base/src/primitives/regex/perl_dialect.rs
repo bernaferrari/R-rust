@@ -33,6 +33,41 @@ enum StartupVerb {
 }
 
 #[derive(Clone, Copy)]
+enum AlphaAssertion {
+    PositiveLookahead,
+    NegativeLookahead,
+    PositiveLookbehind,
+    NegativeLookbehind,
+}
+
+fn alpha_assertion_verb(rest: &str) -> Option<(usize, AlphaAssertion)> {
+    let fixed = [
+        ("(*positive_lookahead:", AlphaAssertion::PositiveLookahead),
+        ("(*negative_lookahead:", AlphaAssertion::NegativeLookahead),
+        ("(*positive_lookbehind:", AlphaAssertion::PositiveLookbehind),
+        ("(*negative_lookbehind:", AlphaAssertion::NegativeLookbehind),
+        ("(*pla:", AlphaAssertion::PositiveLookahead),
+        ("(*nla:", AlphaAssertion::NegativeLookahead),
+        ("(*plb:", AlphaAssertion::PositiveLookbehind),
+        ("(*nlb:", AlphaAssertion::NegativeLookbehind),
+    ];
+    fixed.into_iter().find_map(|(text, kind)| {
+        rest.starts_with(text).then_some((text.len(), kind))
+    })
+}
+
+impl AlphaAssertion {
+    fn opener(self) -> &'static str {
+        match self {
+            Self::PositiveLookahead => "(?=",
+            Self::NegativeLookahead => "(?!",
+            Self::PositiveLookbehind => "(?<=",
+            Self::NegativeLookbehind => "(?<!",
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
 struct Startup {
     end: usize,
     ucp: bool,
@@ -87,20 +122,69 @@ fn startup_verb(rest: &str) -> Option<(usize, StartupVerb)> {
     None
 }
 
-fn backtracking_control_verb_len(rest: &str) -> Option<usize> {
-    for text in [
-        "(*FAIL)",
-        "(*F)",
-        "(*ACCEPT)",
-        "(*COMMIT)",
-        "(*SKIP)",
-        "(*PRUNE)",
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum ControlVerb {
+    Fail,
+    Accept,
+    Commit,
+    Skip,
+    Prune,
+    Then,
+    Mark,
+}
+
+/// Parse one of PCRE's upper-case backtracking-control verbs. In the default
+/// verb-name syntax the name is every byte up to the first closing
+/// parenthesis; an empty optional name is exactly the same as no name.
+fn control_verb_parts(rest: &str) -> Option<(usize, ControlVerb, Option<&str>)> {
+    let bytes = rest.as_bytes();
+    for (name, kind) in [
+        ("ACCEPT", ControlVerb::Accept),
+        ("COMMIT", ControlVerb::Commit),
+        ("PRUNE", ControlVerb::Prune),
+        ("THEN", ControlVerb::Then),
+        ("MARK", ControlVerb::Mark),
+        ("FAIL", ControlVerb::Fail),
+        ("SKIP", ControlVerb::Skip),
+        ("F", ControlVerb::Fail),
     ] {
-        if rest.starts_with(text) {
-            return Some(text.len());
+        let prefix = format!("(*{name}");
+        if !rest.starts_with(&prefix) {
+            continue;
+        }
+        let name_end = prefix.len();
+        if bytes.get(name_end) == Some(&b')') {
+            return (kind != ControlVerb::Mark).then_some((name_end + 1, kind, None));
+        }
+        if bytes.get(name_end) == Some(&b':') {
+            let close = bytes[name_end + 1..]
+                .iter()
+                .position(|b| *b == b')')
+                .map(|p| name_end + 1 + p)?;
+            if kind != ControlVerb::Mark || close > name_end + 1 {
+                let name = (close > name_end + 1).then_some(&rest[name_end + 1..close]);
+                return Some((close + 1, kind, name));
+            }
+        }
+    }
+    if rest.starts_with("(*:") {
+        let close = bytes[3..]
+            .iter()
+            .position(|b| *b == b')')
+            .map(|p| 3 + p)?;
+        if close > 3 {
+            return Some((close + 1, ControlVerb::Mark, Some(&rest[3..close])));
         }
     }
     None
+}
+
+fn control_verb(rest: &str) -> Option<(usize, ControlVerb)> {
+    control_verb_parts(rest).map(|(len, kind, _)| (len, kind))
+}
+
+fn backtracking_control_verb_len(rest: &str) -> Option<usize> {
+    control_verb(rest).map(|(len, _)| len)
 }
 
 fn startup_settings(source: &str) -> Startup {
@@ -265,8 +349,13 @@ fn walk(source: &str, caseless: bool, mut emit: impl FnMut(&str)) -> Result<(), 
                     stack[depth] = flags;
                 }
                 depth += 1;
-                emit("(");
-                at += 1;
+                if let Some((len, assertion)) = alpha_assertion_verb(&source[at..]) {
+                    emit(assertion.opener());
+                    at += len;
+                } else {
+                    emit("(");
+                    at += 1;
+                }
             }
             b')' => {
                 if depth != 0 {
@@ -400,6 +489,17 @@ pub(super) fn diagnose(source: &str) -> Option<(String, usize)> {
             },
             b'(' => {
                 if bytes[i..].starts_with(b"(*") {
+                    if let Some((verb_len, _assertion)) = alpha_assertion_verb(&source[i..]) {
+                        // PCRE's alphabetic assertion spellings are alternatives
+                        // to the `(?=`, `(?!`, `(?<=`, and `(?<!` openers. The
+                        // assertion contents, not the verb name, are the group
+                        // body that follows the colon.
+                        depth += 1;
+                        i += verb_len;
+                        repeatable = false;
+                        just_quantified = false;
+                        continue;
+                    }
                     if let Some(verb_len) = backtracking_control_verb_len(&source[i..]) {
                         // These zero-width backtracking controls are understood
                         // by the fancy-regex backend. They are neither captures
@@ -409,16 +509,75 @@ pub(super) fn diagnose(source: &str) -> Option<(String, usize)> {
                         just_quantified = false;
                         continue;
                     }
+                    if bytes[i..].starts_with(b"(*MARK)")
+                        || bytes[i..].starts_with(b"(*MARK:)")
+                        || bytes[i..].starts_with(b"(*:)")
+                    {
+                        let close = bytes[i + 2..]
+                            .iter()
+                            .position(|b| *b == b')')
+                            .map_or(len, |p| i + 2 + p);
+                        return Some(("(*MARK) must have an argument".into(), close));
+                    }
+                    if bytes.get(i + 2).is_some_and(|byte| byte.is_ascii_lowercase()) {
+                        // A lower-case verb opening is in PCRE's alpha-assertion
+                        // namespace. When the spelling is not one of the valid
+                        // assertion openers, PCRE reports at the first colon when
+                        // one is present; otherwise it reports just after the
+                        // character that terminated the would-be verb name (in
+                        // particular, just after the closing parenthesis).
+                        let close = bytes[i + 2..]
+                            .iter()
+                            .position(|b| *b == b')')
+                            .map_or(len, |p| i + 2 + p);
+                        let colon = bytes[i + 2..close]
+                            .iter()
+                            .position(|b| *b == b':')
+                            .map(|p| i + 2 + p);
+                        if let Some(colon) = colon {
+                            return Some(("(*alpha_assertion) not recognized".into(), colon));
+                        }
+                        let mut end_name = i + 2;
+                        while end_name < len
+                            && (bytes[end_name].is_ascii_alphanumeric() || bytes[end_name] == b'_')
+                        {
+                            end_name += 1;
+                        }
+                        let offset = if end_name < len { end_name + 1 } else { len };
+                        return Some(("(*alpha_assertion) not recognized".into(), offset));
+                    }
                     // Every other parenthesized-star construction is PCRE's
                     // verb syntax. Start-up verbs were consumed before the scan;
                     // anywhere else, and any malformed or unknown spelling, PCRE
                     // reports the verb itself rather than treating `*` as a
-                    // quantifier.
+                    // quantifier. The one empty spelling `(*)` is not a verb at
+                    // all in PCRE's grammar; the star is diagnosed as a bare
+                    // quantifier instead.
+                    if bytes.get(i + 2) == Some(&b')') {
+                        return Some((
+                            "quantifier does not follow a repeatable item".into(),
+                            i + 2,
+                        ));
+                    }
                     let close = bytes[i + 2..]
                         .iter()
                         .position(|b| *b == b')')
                         .map_or(len, |p| i + 2 + p);
-                    return Some(("(*VERB) not recognized or malformed".into(), close));
+                    let colon = bytes[i + 2..close]
+                        .iter()
+                        .position(|b| *b == b':')
+                        .map(|p| i + 2 + p);
+                    if let Some(colon) = colon {
+                        return Some(("(*VERB) not recognized or malformed".into(), colon));
+                    }
+                    let mut end_name = i + 2;
+                    while end_name < len
+                        && (bytes[end_name].is_ascii_alphanumeric() || bytes[end_name] == b'_')
+                    {
+                        end_name += 1;
+                    }
+                    let offset = if end_name < len { end_name } else { len };
+                    return Some(("(*VERB) not recognized or malformed".into(), offset));
                 }
                 if bytes[i..].starts_with(b"(?#") {
                     let mut j = i + 3;
@@ -675,6 +834,295 @@ fn scan_class(bytes: &[u8], start: usize) -> Result<usize, (String, usize)> {
         }
     }
     Err(("missing terminating ] for character class".into(), len))
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum FlatControlAction {
+    Commit,
+    Skip,
+    Prune,
+    Then,
+}
+
+#[derive(Debug)]
+pub(super) struct ControlRewrite {
+    pub(super) source: String,
+    pub(super) probes: Vec<String>,
+    pub(super) actions: Vec<FlatControlAction>,
+}
+
+#[derive(Debug)]
+struct ScannedControl {
+    start: usize,
+    end: usize,
+    kind: ControlVerb,
+    name: Option<String>,
+    depth: usize,
+}
+
+fn scan_controls(source: &str) -> (Vec<ScannedControl>, bool, bool) {
+    let bytes = source.as_bytes();
+    let mut tokens = Vec::new();
+    let mut i = startup_settings(source).end;
+    let mut depth = 0usize;
+    let mut top_level_alternation = false;
+    let mut top_level_inline_flags = false;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\\' => {
+                if bytes.get(i + 1) == Some(&b'Q') {
+                    let (_, next) = quote_end(source, i + 2);
+                    i = next;
+                } else {
+                    i = scalar_end(source, (i + 1).min(source.len().saturating_sub(1)));
+                }
+            }
+            b'[' => {
+                i = scan_class(bytes, i).unwrap_or(source.len());
+            }
+            b'(' => {
+                if source[i..].starts_with("(?#") {
+                    i = source[i + 3..]
+                        .find(')')
+                        .map_or(source.len(), |n| i + 3 + n + 1);
+                    continue;
+                }
+                if let Some((end, kind, name)) = control_verb_parts(&source[i..]) {
+                    tokens.push(ScannedControl {
+                        start: i,
+                        end: i + end,
+                        kind,
+                        name: name.map(str::to_owned),
+                        depth,
+                    });
+                    i += end;
+                    continue;
+                }
+                if let Some((_, scoped, _)) = parse_flags(source, i, Flags::new(false))
+                    && !scoped
+                    && depth == 0
+                {
+                    top_level_inline_flags = true;
+                }
+                depth += 1;
+                i += 1;
+            }
+            b')' => {
+                depth = depth.saturating_sub(1);
+                i += 1;
+            }
+            b'|' => {
+                top_level_alternation |= depth == 0;
+                i += 1;
+            }
+            _ => i = scalar_end(source, i),
+        }
+    }
+    (tokens, top_level_alternation, top_level_inline_flags)
+}
+
+fn copy_range_excluding_controls(
+    output: &mut String,
+    source: &str,
+    start: usize,
+    end: usize,
+    tokens: &[ScannedControl],
+) {
+    let mut cursor = start;
+    for token in tokens
+        .iter()
+        .filter(|token| token.start >= start && token.start < end)
+    {
+        if cursor < token.start {
+            output.push_str(&source[cursor..token.start]);
+        }
+        // Control verbs have no consuming pattern text of their own. Once
+        // their search effect has been encoded by the layout, the verb itself
+        // is omitted; MARK spelling is likewise omitted because R exposes no
+        // mark metadata.
+        cursor = token.end.max(cursor);
+    }
+    if cursor < end {
+        output.push_str(&source[cursor..end]);
+    }
+}
+
+fn rewrite_fail_marks(source: &str, tokens: &[ScannedControl]) -> String {
+    let mut output = String::with_capacity(source.len());
+    let mut cursor = 0;
+    for token in tokens {
+        output.push_str(&source[cursor..token.start]);
+        if token.kind == ControlVerb::Fail {
+            output.push_str("(*FAIL)");
+        }
+        cursor = token.end;
+    }
+    output.push_str(&source[cursor..]);
+    output
+}
+
+fn barrier_layout(
+    source: &str,
+    tokens: &[ScannedControl],
+    barriers: &[usize],
+    upto: Option<usize>,
+) -> String {
+    let startup = startup_settings(source).end;
+    let mut output = String::with_capacity(source.len() + barriers.len() * 5);
+    output.push_str(&source[..startup]);
+    let mut cursor = startup;
+    let count = upto.map_or(barriers.len(), |n| n + 1);
+    for &token_index in barriers.iter().take(count) {
+        let token = &tokens[token_index];
+        output.push_str("(?>");
+        copy_range_excluding_controls(&mut output, source, cursor, token.start, tokens);
+        output.push(')');
+        cursor = token.end;
+    }
+    if upto.is_none() {
+        copy_range_excluding_controls(&mut output, source, cursor, source.len(), tokens);
+    }
+    output
+}
+
+fn rewrite_accept(
+    source: &str,
+    tokens: &[ScannedControl],
+    first_accept: usize,
+) -> String {
+    let startup = startup_settings(source).end;
+    let first = &tokens[first_accept];
+    let mut prefix = String::new();
+    copy_range_excluding_controls(&mut prefix, source, startup, first.start, tokens);
+    let mut suffix = String::new();
+    copy_range_excluding_controls(&mut suffix, source, first.end, source.len(), tokens);
+    let mut output = String::with_capacity(source.len() + 10);
+    output.push_str(&source[..startup]);
+    output.push_str("(?:");
+    output.push_str(&prefix);
+    output.push_str("|(?!)");
+    output.push_str(&suffix);
+    output.push(')');
+    output
+}
+
+/// Rewrite the backtracking-control subset whose observable PCRE semantics are
+/// compositional in a flat concatenation. In that subset a control verb is an
+/// irrevocable checkpoint: atomicizing the fragment to its left is exactly the
+/// backtracking restriction, while the compiled probe prefixes let the caller
+/// observe which checkpoint was reached for COMMIT/SKIP search control.
+/// Nested alternations, subroutines, and assertions are deliberately left
+/// untouched rather than approximated.
+pub(super) fn rewrite_controls(source: &str) -> Option<ControlRewrite> {
+    let (mut tokens, top_level_alternation, top_level_inline_flags) = scan_controls(source);
+    if tokens.is_empty() {
+        return None;
+    }
+
+    // A named SKIP with no MARK of the same name is ignored by PCRE. Removing
+    // it is exact. A matching MARK needs the backtracking-path name lattice,
+    // which is outside the compositional subset.
+    let mark_names: Vec<String> = tokens
+        .iter()
+        .filter_map(|token| {
+            (token.kind == ControlVerb::Mark)
+                .then(|| token.name.clone())
+                .flatten()
+        })
+        .collect();
+    for token in &mut tokens {
+        if token.kind == ControlVerb::Skip
+            && let Some(name) = token.name.as_deref()
+        {
+            if mark_names.iter().any(|mark| mark == name) {
+                return None;
+            }
+            token.kind = ControlVerb::Mark;
+            token.name = None;
+        }
+    }
+
+    if tokens
+        .iter()
+        .all(|token| matches!(token.kind, ControlVerb::Fail | ControlVerb::Mark))
+    {
+        return Some(ControlRewrite {
+            source: rewrite_fail_marks(source, &tokens),
+            probes: Vec::new(),
+            actions: Vec::new(),
+        });
+    }
+
+    if top_level_alternation
+        || top_level_inline_flags
+        || tokens.iter().any(|token| token.depth != 0)
+    {
+        return None;
+    }
+    for token in &tokens {
+        let next = source.as_bytes().get(token.end);
+        if matches!(next, Some(b'?' | b'*' | b'+' | b'{')) {
+            return None;
+        }
+    }
+
+    if let Some(first_accept) = tokens
+        .iter()
+        .position(|token| token.kind == ControlVerb::Accept)
+    {
+        if !tokens
+            .iter()
+            .all(|token| matches!(token.kind, ControlVerb::Accept | ControlVerb::Mark))
+        {
+            return None;
+        }
+        return Some(ControlRewrite {
+            source: rewrite_accept(source, &tokens, first_accept),
+            probes: Vec::new(),
+            actions: Vec::new(),
+        });
+    }
+
+    if !tokens.iter().all(|token| {
+        matches!(
+            token.kind,
+            ControlVerb::Commit | ControlVerb::Skip | ControlVerb::Prune | ControlVerb::Then | ControlVerb::Mark
+        )
+    }) {
+        return None;
+    }
+    let barriers: Vec<usize> = tokens
+        .iter()
+        .enumerate()
+        .filter_map(|(index, token)| {
+            matches!(
+                token.kind,
+                ControlVerb::Commit | ControlVerb::Skip | ControlVerb::Prune | ControlVerb::Then
+            )
+            .then_some(index)
+        })
+        .collect();
+    if barriers.is_empty() {
+        return None;
+    }
+    let actions = barriers
+        .iter()
+        .map(|&index| match tokens[index].kind {
+            ControlVerb::Commit => FlatControlAction::Commit,
+            ControlVerb::Skip => FlatControlAction::Skip,
+            ControlVerb::Prune => FlatControlAction::Prune,
+            ControlVerb::Then => FlatControlAction::Then,
+            _ => unreachable!(),
+        })
+        .collect();
+    let probes = (0..barriers.len())
+        .map(|index| barrier_layout(source, &tokens, &barriers, Some(index)))
+        .collect();
+    Some(ControlRewrite {
+        source: barrier_layout(source, &tokens, &barriers, None),
+        probes,
+        actions,
+    })
 }
 
 pub(super) fn not_empty(source: &str) -> bool {
