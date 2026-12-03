@@ -127,16 +127,10 @@ pub fn pdf_primitive(
         args,
         caller_env,
         &[
-            "file",
-            "width",
-            "height",
-            "family",
-            "title",
-            "fonts",
-            "pointsize",
-            "bg",
-            "fg",
-            "compress",
+            "file", "width", "height", "onefile", "family", "title", "fonts", "version",
+            "paper", "encoding", "bg", "fg", "pointsize", "pagecentre", "colormodel",
+            "useDingbats", "useKerning", "fillOddEven", "compress", "timestamp", "producer",
+            "author",
         ],
     )?;
     let filename = slots[0]
@@ -155,7 +149,7 @@ pub fn pdf_primitive(
         .and_then(|r| r.first().copied())
         .unwrap_or(7.0)
         * 72.0;
-    let compress = slots[9]
+    let compress = slots[18]
         .filter(|&value| matches!(heap.object(value), Some(RObject::Logical(v)) if v.len() == 1))
         .map(|value| {
             logical_or_na(heap, value)
