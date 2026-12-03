@@ -58,6 +58,52 @@ Treat the ratios as local directional measurements. They include process
 startup, parsing, evaluation, and printing, so they are useful for Android-style
 embedding work but not a replacement for lower-level profiler runs.
 
+## Package collection and real vector arithmetic at `32897ece`
+
+| Warmed workload | Pinned GNU R | ARM before | ARM after | Production Wasm before | Production Wasm after |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Arithmetic on 250,000 real values | 1.21 ms | 3.38 ms | 1.90 ms | 9.87 ms | 2.50 ms |
+| Same arithmetic in one top-level expression | 1.03 ms | 3.35 ms | 1.64 ms | 5.08 ms | 1.58 ms |
+| Arithmetic on 250,000 named values | 0.78 ms | 0.91 ms | 0.77 ms | 7.29 ms | 2.68 ms |
+| Sum 250,000 real values | 0.11 ms | 0.54 ms | 0.48 ms | 5.14 ms | 1.25 ms |
+| Group and summarize 20,000 rows | 6.43 ms | 17.02 ms | 15.90 ms | 23.22 ms | 13.30 ms |
+| Cross-product of a 150 × 150 matrix | 1.96 ms | 3.05 ms | 2.70 ms | 7.98 ms | 3.96 ms |
+| Apply and flatten 15,000 closure results | 7.60 ms | 16.00 ms | 16.42 ms | 34.54 ms | 30.56 ms |
+| Accumulate 50,000 loop iterations | 5.66 ms | 1.48 ms | 1.58 ms | 8.02 ms | 4.26 ms |
+
+These are paired median CPU times on an Apple M2 Max against
+`c3218d10`. Every timed result matched pinned GNU R.
+The same vector script is timed with two top-level statements and one.
+With browser resource caps applied on native ARM, the two-statement
+case went from 11.45 ms to 3.02 ms.
+
+Collection marks live slots in a compact generation table. A reusable
+trace covers strongly reachable package objects and is discarded before
+a cached slot can be mutated. Each collection traces the global frame,
+other mutable environments, providers, and weak references from that
+snapshot. The cached roots are checked against the current package roots,
+including after namespace registration and removal.
+
+Real arithmetic selects its operator before the element loop. Reductions
+borrow ordinary input vectors, and arithmetic borrows names while
+checking whether they need to be truncated.
+
+With the Wasm module already loaded, a fresh session and scalar evaluation
+went from 67.00 ms to 66.64 ms.
+A scalar evaluation in a reused Wasm session went from
+4.32 ms to 0.61 ms. The standalone wide sum took 1.25 ms in Wasm
+and 0.11 ms in GNU R. The remaining reduction cost is tracked in
+`rport-rjzn5`.
+
+The candidate passed 377 affected release tests,
+Clippy with warnings denied, all 62 Chromium tests,
+and all 20 everyday workflows on both targets. The upstream inventory
+recorded 16 passes, 39 failures, and 30 skips.
+The portable Wasm suite passed 144 of 168 contracts
+in each generation. Each upstream and portable case matched its
+baseline status.
+[Benchmark and verification receipt](ci-checkpoints/gc-and-vector-performance-32897ece.json)
+
 ## Collector, callbacks, and list flattening at `77a64ea0`
 
 | Warmed workload | Pinned GNU R | ARM before | ARM after | Production Wasm before | Production Wasm after |
