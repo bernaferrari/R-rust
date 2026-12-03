@@ -241,6 +241,29 @@ format.POSIXlt <- function(x, format = "", tz = "", ...) {
     out
 }
 
+## keep in sync with print.Date() in dates.R, exactly as GNU arranges.
+## rport measures a POSIXlt by its time lattice here because the primitive
+## length surface still reports the underlying eleven-component list.
+print.POSIXct <-
+print.POSIXlt <- function(x, tz = "", usetz = TRUE, max = NULL,
+                          digits = getOption("digits.secs"), ...)
+{
+    if(is.null(max)) max <- getOption("max.print", 9999L)
+    FORM <- if(missing(tz))
+             function(z) format(z,        usetz=usetz, digits=digits)
+        else function(z) format(z, tz=tz, usetz=usetz, digits=digits)
+    n <- if(inherits(x, "POSIXlt")) length(x$sec) else length(x)
+    if(max < n) {
+        print(FORM(x[seq_len(max)]), max=max+1, ...)
+        cat(" [ reached 'max' / getOption(\"max.print\") -- omitted",
+            n - max, 'entries ]\n')
+    } else if(n)
+        print(FORM(x), max = max, ...)
+    else
+        cat(class(x)[1L], "of length 0\n")
+    invisible(x)
+}
+
 
 # GNU's is.na.POSIXlt exactly — missingness mapping through the POSIXct
 # conversion exactly as datetime.R arranges, the row-level mask answering

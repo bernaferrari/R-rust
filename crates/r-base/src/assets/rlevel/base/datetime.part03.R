@@ -45,6 +45,26 @@ as.difftime <- function(tim, format = "%X", units = "auto", tz = "UTC") {
     .difftime(tim, units = units)
 }
 
+# GNU's print.difftime exactly — an empty elapsed vector announces its
+# class, arrays and multi-element vectors print their unclassed payload
+# beneath the plural units header, and the scalar lattice reads as one
+# "Time difference of" sentence.
+print.difftime <- function(x, digits = getOption("digits"), ...)
+{
+    if(!length(x))
+        cat(class(x)[1L], "of length 0\n")
+    else if(is.array(x) || length(x) > 1L) {
+        cat("Time differences in ", attr(x, "units"), "\n", sep = "")
+        y <- unclass(x); attr(y, "units") <- NULL
+        print(y, digits=digits, ...)
+    }
+    else
+        cat("Time difference of ", format(unclass(x), digits = digits), " ",
+            attr(x, "units"), "\n", sep = "")
+
+    invisible(x)
+}
+
 # GNU's units accessor exactly.
 units <- function(x) attr(x, "units")
 `units<-` <- function(x, value) {
