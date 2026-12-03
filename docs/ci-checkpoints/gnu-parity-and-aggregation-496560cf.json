@@ -1,0 +1,3003 @@
+{
+  "source_commit": "496560cf08baed4845d4fb47bea501dc90204fed",
+  "baseline_commit": "f12e7175a61c0f462dfa91fb72b2024bfb7dff15",
+  "gnu_r_source_commit": "bac583951b728e97b9786804d3b4081f0fe18df5",
+  "platform": "Apple M2 Max arm64, macOS, Node 24.22.3, Binaryen 133",
+  "grouped_aggregation": {
+    "native_and_gnu": {
+      "setup": "d <- data.frame(group=seq_len(20000L) %% 20L, value=seq_len(20000L)); cat(\"ok\\n\")",
+      "cases": {
+        "grouped_aggregate_20000": {
+          "code": "tab <- aggregate(value ~ group, d, sum); cat(nrow(tab), sum(tab$value), tab$value[1L], \"\\n\")",
+          "expected": "20 200010000 10010000",
+          "samples_ms": {
+            "gnu": [
+              6.639958333333368,
+              6.798083333333324,
+              7.728666666666669,
+              9.878583333333324,
+              7.319666666666677,
+              7.328333333333347,
+              6.0770416666666165,
+              3.8574583333333976,
+              3.305250000000001,
+              7.783416666666653,
+              7.030958333333274,
+              7.704458333333378,
+              7.318958333333342,
+              7.679833333333306,
+              7.61595833333331,
+              8.027083333333394,
+              7.391416666666601,
+              8.867083333333369,
+              5.373583333333329,
+              6.320333333333338,
+              3.896416666666653,
+              3.5917499999999905,
+              3.462958333333347,
+              5.784333333333336
+            ],
+            "base": [
+              15.809458333333367,
+              16.28049999999999,
+              18.845625000000013,
+              20.001291666666646,
+              15.75179166666669,
+              16.202625000000012,
+              17.417749999999955,
+              11.884708333333322,
+              14.709458333333316,
+              16.160291666666694,
+              18.14358333333331,
+              17.444958333333375,
+              14.077583333333337,
+              20.042750000000012,
+              13.682458333333273,
+              15.521541666666678,
+              15.381458333333342,
+              14.60766666666666,
+              18.11958333333331,
+              13.649083333333351,
+              19.888124999999945,
+              17.476708333333363,
+              20.050708333333432,
+              14.898791666666625
+            ],
+            "candidate": [
+              6.546166666666693,
+              7.439458333333306,
+              4.7590000000000146,
+              7.816458333333344,
+              10.153166666666664,
+              7.023458333333338,
+              4.34604166666665,
+              8.740208333333356,
+              5.820750000000004,
+              4.3121249999999804,
+              9.259625,
+              8.85041666666666,
+              4.201875000000001,
+              6.317041666666682,
+              6.23170833333333,
+              4.6577916666666965,
+              9.164124999999956,
+              6.032708333333346,
+              7.908166666666659,
+              4.760749999999973,
+              4.235291666666683,
+              8.591666666666697,
+              6.268166666666616,
+              7.104333333333386
+            ]
+          },
+          "median_ms": {
+            "gnu": 7.174958333333308,
+            "base": 16.181458333333353,
+            "candidate": 6.431604166666688
+          }
+        }
+      }
+    },
+    "production_wasm": {
+      "grouped_aggregate_20000": {
+        "samples_ms": {
+          "base": [
+            10.592,
+            16.268,
+            17.749,
+            11.297,
+            16.256,
+            13.302,
+            15.472,
+            15.326,
+            14.636,
+            11.463,
+            11.47,
+            12.379,
+            13.088,
+            11.703,
+            12.278,
+            10.437,
+            12.893,
+            17.726,
+            12.841,
+            10.71,
+            11.135,
+            15.671,
+            10.114,
+            10.309
+          ],
+          "local": [
+            5.931,
+            6.483,
+            6.019,
+            5.332,
+            7.267,
+            6.855,
+            8.601,
+            5.859,
+            6.467,
+            6.826,
+            5.937,
+            9.076,
+            6.594,
+            5.97,
+            5.793,
+            5.223,
+            6.58,
+            6.728,
+            7.766,
+            6.092,
+            9.003,
+            10.011,
+            7.844,
+            8.498
+          ]
+        },
+        "median_ms": {
+          "base": 12.61,
+          "local": 6.587
+        }
+      }
+    }
+  },
+  "fresh_wasm": {
+    "method": "16 paired fresh sessions per build, compiled module reused. The medians for request ranges use the median of each session’s median.",
+    "scalar_output": "2",
+    "node_medians_ms": {
+      "base": {
+        "cpu_ms": {
+          "constructor": 76.15950000000001,
+          "first": 0.438,
+          "requests_6_to_29": 0.26475000000000004,
+          "requests_97_to_120": 0.34725
+        },
+        "wall_ms": {
+          "constructor": 116.65306250000003,
+          "first": 0.4993955000002188,
+          "requests_6_to_29": 0.2671460000000252,
+          "requests_97_to_120": 0.36546900000007554
+        }
+      },
+      "local": {
+        "cpu_ms": {
+          "constructor": 71.4215,
+          "first": 0.3955,
+          "requests_6_to_29": 0.2615,
+          "requests_97_to_120": 0.24225
+        },
+        "wall_ms": {
+          "constructor": 97.31858349999993,
+          "first": 0.40037499999994,
+          "requests_6_to_29": 0.2627500000000964,
+          "requests_97_to_120": 0.24287499999968531
+        }
+      }
+    },
+    "chromium_elapsed_medians_ms": {
+      "base": {
+        "constructor": 51.1000000089407,
+        "first": 0.3999999910593033,
+        "requests_6_to_29": 0.20000000298023224,
+        "requests_97_to_120": 0.20000000298023224
+      },
+      "local": {
+        "constructor": 50.649999998509884,
+        "first": 0.29999999701976776,
+        "requests_6_to_29": 0.20000000298023224,
+        "requests_97_to_120": 0.20000000298023224
+      }
+    }
+  },
+  "portable_wasm": {
+    "baseline": {
+      "wasm_sha256": "9206b0c6a05648594445704e5ef6838d8b70ceede8bac5e4b74a30766b2d5947",
+      "generations": [
+        {
+          "generation": 0,
+          "contracts_passed": 152,
+          "contracts_executed": 168
+        },
+        {
+          "generation": 1,
+          "contracts_passed": 152,
+          "contracts_executed": 168
+        }
+      ],
+      "failed_contracts": [
+        "arima0-public-contract.R",
+        "byte-diagnostic-contract.R",
+        "correlation-public-contract.R",
+        "gnu-compiled-source-edit-contract.R",
+        "internal-dput-contract.R",
+        "nul-error-lifetime-contract.R",
+        "path-error-ownership-contract.R",
+        "public-case-conversion-contract.R",
+        "regex-compile-error-recovery-contract.R",
+        "regex-replacement-case-contract.R",
+        "s3-methods-public-contract.R",
+        "s4-cache-new-contract.R",
+        "sample-condition-contract.R",
+        "text-publication-contract.R",
+        "tools-portable-package-contract.R",
+        "try-byte-diagnostic-contract.R"
+      ],
+      "additional_checks_failed": [
+        "browser file import",
+        "default byte diagnostics"
+      ],
+      "browser_file_import": []
+    },
+    "candidate": {
+      "wasm_sha256": "86f3f77422ae98d4a370146050f9a994a7d13215aaafeaf1edca6a4f183d399f",
+      "generations": [
+        {
+          "generation": 0,
+          "contracts_passed": 165,
+          "contracts_executed": 168
+        },
+        {
+          "generation": 1,
+          "contracts_passed": 165,
+          "contracts_executed": 168
+        }
+      ],
+      "failed_contracts": [
+        "gnu-compiled-source-edit-contract.R",
+        "internal-dput-contract.R",
+        "s3-methods-public-contract.R"
+      ],
+      "additional_checks_failed": [
+        "default byte diagnostics"
+      ],
+      "browser_file_import": [
+        {
+          "generation": 0,
+          "browser_file_import_checks": 7
+        },
+        {
+          "generation": 1,
+          "browser_file_import_checks": 7
+        }
+      ]
+    }
+  },
+  "chromium": {
+    "passed": 62,
+    "failed": 0
+  },
+  "workspace": {
+    "passed": 640,
+    "failed": 0,
+    "ignored": 4,
+    "completed": true
+  },
+  "clippy": {
+    "status": "fail",
+    "observed_on": "51b4c632c94a306f53bfbfcc4a6ec909bd0ba5c2",
+    "details": "21 warnings with warnings denied in unchanged r-stats modules integrate.rs, mar_multi_burg/algebra.rs, and supsmu.rs"
+  },
+  "android": {
+    "api": 36,
+    "abi": "arm64-v8a",
+    "app_sha256": "f85f425d5a3d6eb6069542c94cd84950a2ad9af3e209d714adfba69d3ed24fac",
+    "test_app_sha256": "ff156f198ce1aa8b67e34a7914e1b0b13e3a0c93b0f1569f155edd1683c6b494",
+    "tests_passed": 2,
+    "tests": [
+      "workbenchReturnsToForegroundAndRecreates",
+      "cancelledEvaluationRecoversAndShutdownIsolatesTheNextSession"
+    ],
+    "launch_pids": [
+      4294,
+      4505
+    ]
+  },
+  "upstream": {
+    "baseline": {
+      "source_commit": "f12e7175a61c0f462dfa91fb72b2024bfb7dff15",
+      "complete": true,
+      "totals": {
+        "pass": 17,
+        "fail": 38,
+        "skip": 30
+      }
+    },
+    "candidate": {
+      "source_commit": "496560cf08baed4845d4fb47bea501dc90204fed",
+      "complete": true,
+      "totals": {
+        "pass": 17,
+        "fail": 38,
+        "skip": 30
+      },
+      "cases": [
+        {
+          "case": "001_arith_true_power_ieee.R",
+          "status": "pass",
+          "detail": ""
+        },
+        {
+          "case": "002_arith_attributes_complex.R",
+          "status": "pass",
+          "detail": ""
+        },
+        {
+          "case": "003_eval_etc_parser_relops.R",
+          "status": "pass",
+          "detail": ""
+        },
+        {
+          "case": "004_eval_etc_closure_calls.R",
+          "status": "pass",
+          "detail": ""
+        },
+        {
+          "case": "005_conditions_trycatch.R",
+          "status": "pass",
+          "detail": ""
+        },
+        {
+          "case": "006_subset_vector_edges.R",
+          "status": "pass",
+          "detail": ""
+        },
+        {
+          "case": "007_sequence_rep_apply.R",
+          "status": "pass",
+          "detail": ""
+        },
+        {
+          "case": "008_data_frame_factor_table.R",
+          "status": "pass",
+          "detail": ""
+        },
+        {
+          "case": "009_any_all_na_list_inputs.R",
+          "status": "pass",
+          "detail": ""
+        },
+        {
+          "case": "010_structure_attribute_remap.R",
+          "status": "fail",
+          "detail": "Rust output diverged from stock R"
+        },
+        {
+          "case": "011_complex_arithmetic_identities.R",
+          "status": "pass",
+          "detail": ""
+        },
+        {
+          "case": "012_primitive_accounting_smoke.R",
+          "status": "fail",
+          "detail": "Rust runner exited non-zero"
+        },
+        {
+          "case": "013_eval_fns_parse_deparse_smoke.R",
+          "status": "pass",
+          "detail": ""
+        },
+        {
+          "case": "014_simple_true_core_vectors.R",
+          "status": "pass",
+          "detail": ""
+        },
+        {
+          "case": "015_empty_vector_format_io.R",
+          "status": "pass",
+          "detail": ""
+        },
+        {
+          "case": "CRANtools.R",
+          "status": "skip",
+          "detail": "declared skip"
+        },
+        {
+          "case": "PCRE.R",
+          "status": "skip",
+          "detail": "declared skip"
+        },
+        {
+          "case": "any-all.R",
+          "status": "pass",
+          "detail": ""
+        },
+        {
+          "case": "arith-true.R",
+          "status": "fail",
+          "detail": "Rust output diverged from stock R"
+        },
+        {
+          "case": "arith.R",
+          "status": "fail",
+          "detail": "Rust output diverged from stock R"
+        },
+        {
+          "case": "array-subset.R",
+          "status": "pass",
+          "detail": ""
+        },
+        {
+          "case": "classes-methods.R",
+          "status": "fail",
+          "detail": "Rust runner exited non-zero"
+        },
+        {
+          "case": "complex.R",
+          "status": "fail",
+          "detail": "Rust output diverged from stock R"
+        },
+        {
+          "case": "conditions.R",
+          "status": "fail",
+          "detail": "Rust runner exited non-zero"
+        },
+        {
+          "case": "d-p-q-r-tests.R",
+          "status": "fail",
+          "detail": "Rust runner exited non-zero"
+        },
+        {
+          "case": "d-p-q-r-tst-2.R",
+          "status": "fail",
+          "detail": "Rust runner exited non-zero"
+        },
+        {
+          "case": "datasets.R",
+          "status": "fail",
+          "detail": "Rust output diverged from stock R"
+        },
+        {
+          "case": "datetime.R",
+          "status": "fail",
+          "detail": "Rust output diverged from stock R"
+        },
+        {
+          "case": "datetime2.R",
+          "status": "fail",
+          "detail": "Rust runner exited non-zero"
+        },
+        {
+          "case": "datetime3.R",
+          "status": "fail",
+          "detail": "Rust runner exited non-zero"
+        },
+        {
+          "case": "datetime4.R",
+          "status": "fail",
+          "detail": "Rust runner exited non-zero"
+        },
+        {
+          "case": "datetime5.R",
+          "status": "fail",
+          "detail": "Rust runner exited non-zero"
+        },
+        {
+          "case": "demos.R",
+          "status": "fail",
+          "detail": "Rust output diverged from stock R"
+        },
+        {
+          "case": "demos2.R",
+          "status": "fail",
+          "detail": "Rust runner exited non-zero"
+        },
+        {
+          "case": "download.file.R",
+          "status": "skip",
+          "detail": "declared skip"
+        },
+        {
+          "case": "eval-etc-2.R",
+          "status": "skip",
+          "detail": "declared skip"
+        },
+        {
+          "case": "eval-etc.R",
+          "status": "fail",
+          "detail": "Rust runner exited non-zero"
+        },
+        {
+          "case": "eval-fns.R",
+          "status": "pass",
+          "detail": ""
+        },
+        {
+          "case": "gct-foot.R",
+          "status": "skip",
+          "detail": "declared skip"
+        },
+        {
+          "case": "iconv.R",
+          "status": "fail",
+          "detail": "Rust runner exited non-zero"
+        },
+        {
+          "case": "iec60559.R",
+          "status": "fail",
+          "detail": "Rust output diverged from stock R"
+        },
+        {
+          "case": "internet.R",
+          "status": "skip",
+          "detail": "declared skip"
+        },
+        {
+          "case": "internet2.R",
+          "status": "skip",
+          "detail": "declared skip"
+        },
+        {
+          "case": "isas-tests.Rin",
+          "status": "skip",
+          "detail": "declared skip"
+        },
+        {
+          "case": "lapack.R",
+          "status": "skip",
+          "detail": "declared skip"
+        },
+        {
+          "case": "libcurl.R",
+          "status": "skip",
+          "detail": "declared skip"
+        },
+        {
+          "case": "lm-tests.R",
+          "status": "fail",
+          "detail": "Rust runner exited non-zero"
+        },
+        {
+          "case": "method-dispatch.R",
+          "status": "fail",
+          "detail": "Rust runner exited non-zero"
+        },
+        {
+          "case": "misc-devel.R",
+          "status": "skip",
+          "detail": "declared skip"
+        },
+        {
+          "case": "no-segfault.Rin",
+          "status": "skip",
+          "detail": "declared skip"
+        },
+        {
+          "case": "ok-errors.R",
+          "status": "fail",
+          "detail": "Rust runner exited non-zero"
+        },
+        {
+          "case": "p-qbeta-strict-tst.R",
+          "status": "fail",
+          "detail": "Rust output diverged from stock R"
+        },
+        {
+          "case": "p-r-random-tests.R",
+          "status": "fail",
+          "detail": "Rust runner exited non-zero"
+        },
+        {
+          "case": "primitives.R",
+          "status": "fail",
+          "detail": "Rust runner exited non-zero"
+        },
+        {
+          "case": "print-tests.R",
+          "status": "fail",
+          "detail": "Rust runner exited non-zero"
+        },
+        {
+          "case": "r-strict-tst.R",
+          "status": "fail",
+          "detail": "Rust output diverged from stock R"
+        },
+        {
+          "case": "reg-BLAS.R",
+          "status": "skip",
+          "detail": "declared skip"
+        },
+        {
+          "case": "reg-IO.R",
+          "status": "fail",
+          "detail": "Rust output diverged from stock R"
+        },
+        {
+          "case": "reg-IO2.R",
+          "status": "skip",
+          "detail": "declared skip"
+        },
+        {
+          "case": "reg-S4-examples.R",
+          "status": "skip",
+          "detail": "declared skip"
+        },
+        {
+          "case": "reg-S4.R",
+          "status": "fail",
+          "detail": "Rust runner exited non-zero"
+        },
+        {
+          "case": "reg-encodings.R",
+          "status": "skip",
+          "detail": "declared skip"
+        },
+        {
+          "case": "reg-examples1.R",
+          "status": "skip",
+          "detail": "declared skip"
+        },
+        {
+          "case": "reg-examples2.R",
+          "status": "skip",
+          "detail": "declared skip"
+        },
+        {
+          "case": "reg-examples3.R",
+          "status": "skip",
+          "detail": "declared skip"
+        },
+        {
+          "case": "reg-large.R",
+          "status": "skip",
+          "detail": "declared skip"
+        },
+        {
+          "case": "reg-packages.R",
+          "status": "skip",
+          "detail": "declared skip"
+        },
+        {
+          "case": "reg-plot-latin1.R",
+          "status": "fail",
+          "detail": "Rust runner exited non-zero"
+        },
+        {
+          "case": "reg-plot.R",
+          "status": "skip",
+          "detail": "declared skip"
+        },
+        {
+          "case": "reg-tests-1a.R",
+          "status": "fail",
+          "detail": "Rust runner exited non-zero"
+        },
+        {
+          "case": "reg-tests-1b.R",
+          "status": "fail",
+          "detail": "Rust runner exited non-zero"
+        },
+        {
+          "case": "reg-tests-1c.R",
+          "status": "fail",
+          "detail": "Rust runner exited non-zero"
+        },
+        {
+          "case": "reg-tests-1d.R",
+          "status": "fail",
+          "detail": "Rust runner exited non-zero"
+        },
+        {
+          "case": "reg-tests-1e.R",
+          "status": "skip",
+          "detail": "declared skip"
+        },
+        {
+          "case": "reg-tests-2.R",
+          "status": "skip",
+          "detail": "declared skip"
+        },
+        {
+          "case": "reg-tests-3.R",
+          "status": "skip",
+          "detail": "declared skip"
+        },
+        {
+          "case": "reg-translation.R",
+          "status": "skip",
+          "detail": "declared skip"
+        },
+        {
+          "case": "reg-win.R",
+          "status": "skip",
+          "detail": "declared skip"
+        },
+        {
+          "case": "simple-true.R",
+          "status": "pass",
+          "detail": ""
+        },
+        {
+          "case": "sockets.R",
+          "status": "skip",
+          "detail": "declared skip"
+        },
+        {
+          "case": "structure.R",
+          "status": "fail",
+          "detail": "Rust runner exited non-zero"
+        },
+        {
+          "case": "test-system.R",
+          "status": "skip",
+          "detail": "declared skip"
+        },
+        {
+          "case": "timezone.R",
+          "status": "fail",
+          "detail": "Rust output diverged from stock R"
+        },
+        {
+          "case": "utf8-regex.R",
+          "status": "skip",
+          "detail": "declared skip"
+        },
+        {
+          "case": "utf8.R",
+          "status": "fail",
+          "detail": "Rust runner exited non-zero"
+        }
+      ]
+    },
+    "parenthesis_followup": {
+      "source_commit": "374f7df08654e825132b30fabc83f5c9e90d2509",
+      "complete": true,
+      "totals": {
+        "pass": 19,
+        "fail": 36,
+        "skip": 30
+      },
+      "cases": [
+        {
+          "case": "001_arith_true_power_ieee.R",
+          "status": "pass",
+          "detail": ""
+        },
+        {
+          "case": "002_arith_attributes_complex.R",
+          "status": "pass",
+          "detail": ""
+        },
+        {
+          "case": "003_eval_etc_parser_relops.R",
+          "status": "pass",
+          "detail": ""
+        },
+        {
+          "case": "004_eval_etc_closure_calls.R",
+          "status": "pass",
+          "detail": ""
+        },
+        {
+          "case": "005_conditions_trycatch.R",
+          "status": "pass",
+          "detail": ""
+        },
+        {
+          "case": "006_subset_vector_edges.R",
+          "status": "pass",
+          "detail": ""
+        },
+        {
+          "case": "007_sequence_rep_apply.R",
+          "status": "pass",
+          "detail": ""
+        },
+        {
+          "case": "008_data_frame_factor_table.R",
+          "status": "pass",
+          "detail": ""
+        },
+        {
+          "case": "009_any_all_na_list_inputs.R",
+          "status": "pass",
+          "detail": ""
+        },
+        {
+          "case": "010_structure_attribute_remap.R",
+          "status": "fail",
+          "detail": "Rust output diverged from stock R"
+        },
+        {
+          "case": "011_complex_arithmetic_identities.R",
+          "status": "pass",
+          "detail": ""
+        },
+        {
+          "case": "012_primitive_accounting_smoke.R",
+          "status": "fail",
+          "detail": "Rust runner exited non-zero"
+        },
+        {
+          "case": "013_eval_fns_parse_deparse_smoke.R",
+          "status": "pass",
+          "detail": ""
+        },
+        {
+          "case": "014_simple_true_core_vectors.R",
+          "status": "pass",
+          "detail": ""
+        },
+        {
+          "case": "015_empty_vector_format_io.R",
+          "status": "pass",
+          "detail": ""
+        },
+        {
+          "case": "CRANtools.R",
+          "status": "skip",
+          "detail": "declared skip"
+        },
+        {
+          "case": "PCRE.R",
+          "status": "skip",
+          "detail": "declared skip"
+        },
+        {
+          "case": "any-all.R",
+          "status": "pass",
+          "detail": ""
+        },
+        {
+          "case": "arith-true.R",
+          "status": "fail",
+          "detail": "Rust output diverged from stock R"
+        },
+        {
+          "case": "arith.R",
+          "status": "fail",
+          "detail": "Rust output diverged from stock R"
+        },
+        {
+          "case": "array-subset.R",
+          "status": "pass",
+          "detail": ""
+        },
+        {
+          "case": "classes-methods.R",
+          "status": "fail",
+          "detail": "Rust runner exited non-zero"
+        },
+        {
+          "case": "complex.R",
+          "status": "fail",
+          "detail": "Rust output diverged from stock R"
+        },
+        {
+          "case": "conditions.R",
+          "status": "fail",
+          "detail": "Rust runner exited non-zero"
+        },
+        {
+          "case": "d-p-q-r-tests.R",
+          "status": "fail",
+          "detail": "Rust runner exited non-zero"
+        },
+        {
+          "case": "d-p-q-r-tst-2.R",
+          "status": "fail",
+          "detail": "Rust runner exited non-zero"
+        },
+        {
+          "case": "datasets.R",
+          "status": "fail",
+          "detail": "Rust output diverged from stock R"
+        },
+        {
+          "case": "datetime.R",
+          "status": "fail",
+          "detail": "Rust output diverged from stock R"
+        },
+        {
+          "case": "datetime2.R",
+          "status": "fail",
+          "detail": "Rust runner exited non-zero"
+        },
+        {
+          "case": "datetime3.R",
+          "status": "fail",
+          "detail": "Rust runner exited non-zero"
+        },
+        {
+          "case": "datetime4.R",
+          "status": "fail",
+          "detail": "Rust runner exited non-zero"
+        },
+        {
+          "case": "datetime5.R",
+          "status": "fail",
+          "detail": "Rust runner exited non-zero"
+        },
+        {
+          "case": "demos.R",
+          "status": "fail",
+          "detail": "Rust output diverged from stock R"
+        },
+        {
+          "case": "demos2.R",
+          "status": "fail",
+          "detail": "Rust runner exited non-zero"
+        },
+        {
+          "case": "download.file.R",
+          "status": "skip",
+          "detail": "declared skip"
+        },
+        {
+          "case": "eval-etc-2.R",
+          "status": "skip",
+          "detail": "declared skip"
+        },
+        {
+          "case": "eval-etc.R",
+          "status": "fail",
+          "detail": "Rust runner exited non-zero"
+        },
+        {
+          "case": "eval-fns.R",
+          "status": "pass",
+          "detail": ""
+        },
+        {
+          "case": "gct-foot.R",
+          "status": "skip",
+          "detail": "declared skip"
+        },
+        {
+          "case": "iconv.R",
+          "status": "fail",
+          "detail": "Rust runner exited non-zero"
+        },
+        {
+          "case": "iec60559.R",
+          "status": "pass",
+          "detail": ""
+        },
+        {
+          "case": "internet.R",
+          "status": "skip",
+          "detail": "declared skip"
+        },
+        {
+          "case": "internet2.R",
+          "status": "skip",
+          "detail": "declared skip"
+        },
+        {
+          "case": "isas-tests.Rin",
+          "status": "skip",
+          "detail": "declared skip"
+        },
+        {
+          "case": "lapack.R",
+          "status": "skip",
+          "detail": "declared skip"
+        },
+        {
+          "case": "libcurl.R",
+          "status": "skip",
+          "detail": "declared skip"
+        },
+        {
+          "case": "lm-tests.R",
+          "status": "fail",
+          "detail": "Rust runner exited non-zero"
+        },
+        {
+          "case": "method-dispatch.R",
+          "status": "fail",
+          "detail": "Rust runner exited non-zero"
+        },
+        {
+          "case": "misc-devel.R",
+          "status": "skip",
+          "detail": "declared skip"
+        },
+        {
+          "case": "no-segfault.Rin",
+          "status": "skip",
+          "detail": "declared skip"
+        },
+        {
+          "case": "ok-errors.R",
+          "status": "fail",
+          "detail": "Rust runner exited non-zero"
+        },
+        {
+          "case": "p-qbeta-strict-tst.R",
+          "status": "fail",
+          "detail": "Rust output diverged from stock R"
+        },
+        {
+          "case": "p-r-random-tests.R",
+          "status": "fail",
+          "detail": "Rust runner exited non-zero"
+        },
+        {
+          "case": "primitives.R",
+          "status": "fail",
+          "detail": "Rust runner exited non-zero"
+        },
+        {
+          "case": "print-tests.R",
+          "status": "fail",
+          "detail": "Rust runner exited non-zero"
+        },
+        {
+          "case": "r-strict-tst.R",
+          "status": "fail",
+          "detail": "Rust output diverged from stock R"
+        },
+        {
+          "case": "reg-BLAS.R",
+          "status": "skip",
+          "detail": "declared skip"
+        },
+        {
+          "case": "reg-IO.R",
+          "status": "fail",
+          "detail": "Rust output diverged from stock R"
+        },
+        {
+          "case": "reg-IO2.R",
+          "status": "skip",
+          "detail": "declared skip"
+        },
+        {
+          "case": "reg-S4-examples.R",
+          "status": "skip",
+          "detail": "declared skip"
+        },
+        {
+          "case": "reg-S4.R",
+          "status": "fail",
+          "detail": "Rust runner exited non-zero"
+        },
+        {
+          "case": "reg-encodings.R",
+          "status": "skip",
+          "detail": "declared skip"
+        },
+        {
+          "case": "reg-examples1.R",
+          "status": "skip",
+          "detail": "declared skip"
+        },
+        {
+          "case": "reg-examples2.R",
+          "status": "skip",
+          "detail": "declared skip"
+        },
+        {
+          "case": "reg-examples3.R",
+          "status": "skip",
+          "detail": "declared skip"
+        },
+        {
+          "case": "reg-large.R",
+          "status": "skip",
+          "detail": "declared skip"
+        },
+        {
+          "case": "reg-packages.R",
+          "status": "skip",
+          "detail": "declared skip"
+        },
+        {
+          "case": "reg-plot-latin1.R",
+          "status": "fail",
+          "detail": "Rust runner exited non-zero"
+        },
+        {
+          "case": "reg-plot.R",
+          "status": "skip",
+          "detail": "declared skip"
+        },
+        {
+          "case": "reg-tests-1a.R",
+          "status": "fail",
+          "detail": "Rust runner exited non-zero"
+        },
+        {
+          "case": "reg-tests-1b.R",
+          "status": "fail",
+          "detail": "Rust runner exited non-zero"
+        },
+        {
+          "case": "reg-tests-1c.R",
+          "status": "fail",
+          "detail": "Rust runner exited non-zero"
+        },
+        {
+          "case": "reg-tests-1d.R",
+          "status": "fail",
+          "detail": "Rust runner exited non-zero"
+        },
+        {
+          "case": "reg-tests-1e.R",
+          "status": "skip",
+          "detail": "declared skip"
+        },
+        {
+          "case": "reg-tests-2.R",
+          "status": "skip",
+          "detail": "declared skip"
+        },
+        {
+          "case": "reg-tests-3.R",
+          "status": "skip",
+          "detail": "declared skip"
+        },
+        {
+          "case": "reg-translation.R",
+          "status": "skip",
+          "detail": "declared skip"
+        },
+        {
+          "case": "reg-win.R",
+          "status": "skip",
+          "detail": "declared skip"
+        },
+        {
+          "case": "simple-true.R",
+          "status": "pass",
+          "detail": ""
+        },
+        {
+          "case": "sockets.R",
+          "status": "skip",
+          "detail": "declared skip"
+        },
+        {
+          "case": "structure.R",
+          "status": "fail",
+          "detail": "Rust runner exited non-zero"
+        },
+        {
+          "case": "test-system.R",
+          "status": "skip",
+          "detail": "declared skip"
+        },
+        {
+          "case": "timezone.R",
+          "status": "pass",
+          "detail": ""
+        },
+        {
+          "case": "utf8-regex.R",
+          "status": "skip",
+          "detail": "declared skip"
+        },
+        {
+          "case": "utf8.R",
+          "status": "fail",
+          "detail": "Rust runner exited non-zero"
+        }
+      ]
+    }
+  },
+  "everyday_analysis": {
+    "native_cases": {
+      "1208_everyday_csv_summary": {
+        "gnu": {
+          "status": "pass",
+          "exit_code": 0
+        },
+        "native": {
+          "status": "pass",
+          "exit_code": 0
+        }
+      },
+      "1209_everyday_model_persistence": {
+        "gnu": {
+          "status": "pass",
+          "exit_code": 0
+        },
+        "native": {
+          "status": "pass",
+          "exit_code": 0
+        }
+      },
+      "1210_everyday_categorical_analysis": {
+        "gnu": {
+          "status": "pass",
+          "exit_code": 0
+        },
+        "native": {
+          "status": "pass",
+          "exit_code": 0
+        }
+      },
+      "1211_everyday_calendar_analysis": {
+        "gnu": {
+          "status": "pass",
+          "exit_code": 0
+        },
+        "native": {
+          "status": "pass",
+          "exit_code": 0
+        }
+      },
+      "1216_everyday_seeded_resampling": {
+        "gnu": {
+          "status": "pass",
+          "exit_code": 0
+        },
+        "native": {
+          "status": "pass",
+          "exit_code": 0
+        }
+      },
+      "1213_everyday_binomial_model": {
+        "gnu": {
+          "status": "pass",
+          "exit_code": 0
+        },
+        "native": {
+          "status": "pass",
+          "exit_code": 0
+        }
+      },
+      "1212_everyday_missing_data_cleaning": {
+        "gnu": {
+          "status": "pass",
+          "exit_code": 0
+        },
+        "native": {
+          "status": "pass",
+          "exit_code": 0
+        }
+      },
+      "1217_everyday_compressed_table": {
+        "gnu": {
+          "status": "pass",
+          "exit_code": 0
+        },
+        "native": {
+          "status": "pass",
+          "exit_code": 0
+        }
+      },
+      "1214_everyday_matrix_analysis": {
+        "gnu": {
+          "status": "pass",
+          "exit_code": 0
+        },
+        "native": {
+          "status": "pass",
+          "exit_code": 0
+        }
+      },
+      "1215_everyday_seasonal_forecast": {
+        "gnu": {
+          "status": "pass",
+          "exit_code": 0
+        },
+        "native": {
+          "status": "pass",
+          "exit_code": 0
+        }
+      },
+      "1218_everyday_multifile_project": {
+        "gnu": {
+          "status": "pass",
+          "exit_code": 0
+        },
+        "native": {
+          "status": "pass",
+          "exit_code": 0
+        }
+      }
+    },
+    "wasm_cases": [
+      {
+        "generation": 0,
+        "contracts_passed": 11,
+        "contracts_executed": 11
+      },
+      {
+        "generation": 1,
+        "contracts_passed": 11,
+        "contracts_executed": 11
+      }
+    ],
+    "sessions": {
+      "base-plot-export": {
+        "schema_version": 1,
+        "source_commit": "496560cf08baed4845d4fb47bea501dc90204fed",
+        "source_sha256": "c12932db6398812d508e63ab3d60ab6c4e0199f06313aafaa54ba080244b892f",
+        "wasm_sha256": "86f3f77422ae98d4a370146050f9a994a7d13215aaafeaf1edca6a4f183d399f",
+        "oracle_manifest_sha256": "b2400cc9d83720c794199ebe51856bb88a0aa2e38ee8db276c7c27f04473c679",
+        "workflow": "base-plot-export",
+        "fixture_sha256": {
+          "plot.R": "535bcfd6067563e0ad4065a2bac872be5a55df23dff9ae361060796dc65c34b1",
+          "safety.R": "73a60a7e7762d8d6ac7d305c11262492be85883ca3efceb911b26d03d1243a87"
+        },
+        "expected": {
+          "output": "Exported a layered scatterplot with the same plot limits\n",
+          "pages": 1,
+          "page_size_points": [
+            432,
+            288
+          ],
+          "labels": [
+            "Weekly observations",
+            "Observations",
+            "Week",
+            "Observed",
+            "Linear fit"
+          ],
+          "data_points_visible": true,
+          "fit_visible": true,
+          "reference_visible": true,
+          "axes_visible": true
+        },
+        "native": {
+          "output": "Exported a layered scatterplot with the same plot limits\n",
+          "pages": 1,
+          "page_size_points": [
+            432,
+            288
+          ],
+          "labels": [
+            "Weekly observations",
+            "Observations",
+            "Week",
+            "Observed",
+            "Linear fit"
+          ],
+          "data_points_visible": true,
+          "fit_visible": true,
+          "reference_visible": true,
+          "axes_visible": true
+        },
+        "wasm": {
+          "output": "Exported a layered scatterplot with the same plot limits\n",
+          "pages": 1,
+          "page_size_points": [
+            432,
+            288
+          ],
+          "labels": [
+            "Weekly observations",
+            "Observations",
+            "Week",
+            "Observed",
+            "Linear fit"
+          ],
+          "data_points_visible": true,
+          "fit_visible": true,
+          "reference_visible": true,
+          "axes_visible": true
+        },
+        "pdf_evidence": {
+          "gnu": {
+            "pdf_sha256": "a3d2d1fc2ad1fa7efd0b18eed0f8600bbce9124202ba3e418579a8364a0aa6b5",
+            "pdf_bytes": 14377,
+            "pixel_counts": {
+              "data_points": 5,
+              "fit_pixels": 302,
+              "reference_pixels": 112,
+              "horizontal_axis_pixels": 350,
+              "vertical_axis_pixels": 161
+            }
+          },
+          "native": {
+            "pdf_sha256": "16db80ca26deff1ccbab239b9f01710312639ca1628ef16844f75bd4fff067d3",
+            "pdf_bytes": 389257,
+            "pixel_counts": {
+              "data_points": 5,
+              "fit_pixels": 472,
+              "reference_pixels": 170,
+              "horizontal_axis_pixels": 350,
+              "vertical_axis_pixels": 161
+            },
+            "preserved_sha256": "16db80ca26deff1ccbab239b9f01710312639ca1628ef16844f75bd4fff067d3"
+          },
+          "wasm": {
+            "pdf_sha256": "16db80ca26deff1ccbab239b9f01710312639ca1628ef16844f75bd4fff067d3",
+            "pdf_bytes": 389257,
+            "pixel_counts": {
+              "data_points": 5,
+              "fit_pixels": 472,
+              "reference_pixels": 170,
+              "horizontal_axis_pixels": 350,
+              "vertical_axis_pixels": 161
+            },
+            "preserved_sha256": "16db80ca26deff1ccbab239b9f01710312639ca1628ef16844f75bd4fff067d3"
+          }
+        }
+      },
+      "file-round-trip": {
+        "schema_version": 1,
+        "source_commit": "496560cf08baed4845d4fb47bea501dc90204fed",
+        "source_sha256": "c12932db6398812d508e63ab3d60ab6c4e0199f06313aafaa54ba080244b892f",
+        "wasm_sha256": "86f3f77422ae98d4a370146050f9a994a7d13215aaafeaf1edca6a4f183d399f",
+        "oracle_manifest_sha256": "b2400cc9d83720c794199ebe51856bb88a0aa2e38ee8db276c7c27f04473c679",
+        "workflow": "file-round-trip",
+        "fixture_sha256": {
+          "import.R": "4b7b1bfa911490a6d0823c7e048dc4bf8a122ebc8890b1d8f8477999a2df79f3",
+          "input.csv": "1e4ede5c5106fc419f00554d850b68cbe65e41f676ae1b112274bdc99657d531",
+          "reload.R": "8fcfff57516982ec2573f246be7720edf612310af013b6d84db8ab8711d628c6"
+        },
+        "expected": {
+          "outputs": [
+            "Exported site means from imported measurements\n",
+            "Fresh session read both exported site means\n"
+          ],
+          "export_sha256": "44bc21a1539e9af7b732754d55d5191e6fc9bb4607b3d7aca61e349078894e40"
+        },
+        "native": {
+          "outputs": [
+            "Exported site means from imported measurements\n",
+            "Fresh session read both exported site means\n"
+          ],
+          "export_sha256": "44bc21a1539e9af7b732754d55d5191e6fc9bb4607b3d7aca61e349078894e40"
+        },
+        "wasm": {
+          "outputs": [
+            "Exported site means from imported measurements\n",
+            "Fresh session read both exported site means\n"
+          ],
+          "export_sha256": "44bc21a1539e9af7b732754d55d5191e6fc9bb4607b3d7aca61e349078894e40"
+        }
+      },
+      "fresh-session-restore": {
+        "schema_version": 1,
+        "source_commit": "496560cf08baed4845d4fb47bea501dc90204fed",
+        "source_sha256": "c12932db6398812d508e63ab3d60ab6c4e0199f06313aafaa54ba080244b892f",
+        "wasm_sha256": "86f3f77422ae98d4a370146050f9a994a7d13215aaafeaf1edca6a4f183d399f",
+        "oracle_manifest_sha256": "b2400cc9d83720c794199ebe51856bb88a0aa2e38ee8db276c7c27f04473c679",
+        "workflow": "fresh-session-restore",
+        "fixture_sha256": {
+          "reload.R": "9d8c9c9d16c3505530c8af92d571a9a0a6a8d7f31d3890b6447ff80ef8813a3a",
+          "save.R": "65333869ec9d1005ae7dfed9c520861871e18c2aa19bfc5ba707dce300ea2980"
+        },
+        "expected": {
+          "saved": "Saved observations and fitted model\n",
+          "restored": {
+            "gnu": "Fresh session reproduced the saved model predictions\n",
+            "native": "Fresh session reproduced the saved model predictions\n",
+            "wasm": "Fresh session reproduced the saved model predictions\n"
+          }
+        },
+        "wasm": {
+          "saved": "Saved observations and fitted model\n",
+          "restored": {
+            "gnu": "Fresh session reproduced the saved model predictions\n",
+            "native": "Fresh session reproduced the saved model predictions\n",
+            "wasm": "Fresh session reproduced the saved model predictions\n"
+          }
+        },
+        "gnu": {
+          "saved": "Saved observations and fitted model\n",
+          "restored": {
+            "gnu": "Fresh session reproduced the saved model predictions\n",
+            "native": "Fresh session reproduced the saved model predictions\n",
+            "wasm": "Fresh session reproduced the saved model predictions\n"
+          }
+        },
+        "native": {
+          "saved": "Saved observations and fitted model\n",
+          "restored": {
+            "gnu": "Fresh session reproduced the saved model predictions\n",
+            "native": "Fresh session reproduced the saved model predictions\n",
+            "wasm": "Fresh session reproduced the saved model predictions\n"
+          }
+        },
+        "workspace_sha256": {
+          "gnu": "017876573b6bce532654e0a0c7e05040233f0c5dc00037978ceb788f47163766",
+          "native": "dc72cd0fd29aac66cf4d527aa1883df36bfea497500df05ff0e813ef43f53439",
+          "wasm": "dc72cd0fd29aac66cf4d527aa1883df36bfea497500df05ff0e813ef43f53439"
+        }
+      },
+      "grid-layout": {
+        "schema_version": 1,
+        "source_commit": "496560cf08baed4845d4fb47bea501dc90204fed",
+        "source_sha256": "c12932db6398812d508e63ab3d60ab6c4e0199f06313aafaa54ba080244b892f",
+        "wasm_sha256": "86f3f77422ae98d4a370146050f9a994a7d13215aaafeaf1edca6a4f183d399f",
+        "oracle_manifest_sha256": "b2400cc9d83720c794199ebe51856bb88a0aa2e38ee8db276c7c27f04473c679",
+        "workflow": "grid-layout",
+        "fixture_sha256": {
+          "absolute.R": "24eb837dd64ee030cf4f72e3e42082fa1e3b4fb4f90af26ebe4a3b09d81eee53",
+          "paging.R": "b51a81d70d2718e1da8fc93fcc4ba71d1f3fd3ef82fa07b6625b7b8537cb00e3",
+          "plot.R": "ccc23925a63a308c5faa14cb64892a742cdb6bc38b7b06eb6795d2b8acb532af",
+          "recording.R": "3ab3ab0590831e555020552c9759b09cd5516d0f514290c13db3106527dde266",
+          "restore.R": "f31bb0abb04246cd2c4ed7cbb5f6b8e22e3312a5981ab34c0d451caa3c47b7b5",
+          "safety.R": "cd3246ebf2b6ec0683d66780fa5b1a9389f38708de072bc61b2fff3ec6ef0a48"
+        },
+        "expected": {
+          "figures": {
+            "plot/panels.pdf": {
+              "page_size_points": [
+                432,
+                288
+              ],
+              "pages": [
+                {
+                  "text": "Control panel Treatment panel",
+                  "blank": false,
+                  "rectangles": [
+                    [
+                      40,
+                      68,
+                      185,
+                      195
+                    ],
+                    [
+                      247,
+                      68,
+                      392,
+                      195
+                    ]
+                  ]
+                }
+              ]
+            },
+            "plot/panels-live.pdf": {
+              "page_size_points": [
+                576,
+                360
+              ],
+              "pages": [
+                {
+                  "text": "Control panel Treatment panel",
+                  "blank": false,
+                  "rectangles": [
+                    [
+                      53,
+                      85,
+                      247,
+                      243
+                    ],
+                    [
+                      329,
+                      85,
+                      523,
+                      243
+                    ]
+                  ]
+                }
+              ]
+            },
+            "plot/panels-replay.pdf": {
+              "page_size_points": [
+                576,
+                360
+              ],
+              "pages": [
+                {
+                  "text": "",
+                  "blank": true,
+                  "rectangles": []
+                },
+                {
+                  "text": "Control panel Treatment panel",
+                  "blank": false,
+                  "rectangles": [
+                    [
+                      53,
+                      85,
+                      247,
+                      243
+                    ],
+                    [
+                      329,
+                      85,
+                      523,
+                      243
+                    ]
+                  ]
+                }
+              ]
+            },
+            "plot/panels-restored.pdf": {
+              "page_size_points": [
+                576,
+                360
+              ],
+              "pages": [
+                {
+                  "text": "Control panel Treatment panel",
+                  "blank": false,
+                  "rectangles": [
+                    [
+                      53,
+                      85,
+                      247,
+                      243
+                    ],
+                    [
+                      329,
+                      85,
+                      523,
+                      243
+                    ]
+                  ]
+                }
+              ]
+            },
+            "absolute/source.pdf": {
+              "page_size_points": [
+                432,
+                288
+              ],
+              "pages": [
+                {
+                  "text": "Fixed text",
+                  "blank": false,
+                  "rectangles": [
+                    [
+                      47,
+                      90,
+                      83,
+                      112
+                    ]
+                  ]
+                }
+              ]
+            },
+            "absolute/replay.pdf": {
+              "page_size_points": [
+                576,
+                360
+              ],
+              "pages": [
+                {
+                  "text": "",
+                  "blank": true,
+                  "rectangles": []
+                },
+                {
+                  "text": "Fixed text",
+                  "blank": false,
+                  "rectangles": [
+                    [
+                      47,
+                      115,
+                      83,
+                      137
+                    ]
+                  ]
+                }
+              ]
+            },
+            "recording/source.pdf": {
+              "page_size_points": [
+                504,
+                504
+              ],
+              "pages": [
+                {
+                  "text": "After inhibit With recording Before recording",
+                  "blank": false,
+                  "rectangles": []
+                }
+              ]
+            },
+            "recording/with.pdf": {
+              "page_size_points": [
+                576,
+                360
+              ],
+              "pages": [
+                {
+                  "text": "Destination",
+                  "blank": false,
+                  "rectangles": []
+                },
+                {
+                  "text": "With recording",
+                  "blank": false,
+                  "rectangles": []
+                }
+              ]
+            },
+            "recording/without.pdf": {
+              "page_size_points": [
+                576,
+                360
+              ],
+              "pages": [
+                {
+                  "text": "Destination",
+                  "blank": false,
+                  "rectangles": []
+                }
+              ]
+            },
+            "recording/inhibited.pdf": {
+              "page_size_points": [
+                576,
+                360
+              ],
+              "pages": [
+                {
+                  "text": "Destination",
+                  "blank": false,
+                  "rectangles": []
+                }
+              ]
+            },
+            "paging/grob-viewport.pdf": {
+              "page_size_points": [
+                576,
+                360
+              ],
+              "pages": [
+                {
+                  "text": "Marker",
+                  "blank": false,
+                  "rectangles": []
+                }
+              ]
+            },
+            "paging/unrecorded-push.pdf": {
+              "page_size_points": [
+                576,
+                360
+              ],
+              "pages": [
+                {
+                  "text": "",
+                  "blank": true,
+                  "rectangles": []
+                },
+                {
+                  "text": "Marker",
+                  "blank": false,
+                  "rectangles": []
+                }
+              ]
+            },
+            "paging/unrecorded-page.pdf": {
+              "page_size_points": [
+                576,
+                360
+              ],
+              "pages": [
+                {
+                  "text": "Marker",
+                  "blank": false,
+                  "rectangles": []
+                }
+              ]
+            },
+            "paging/late-push.pdf": {
+              "page_size_points": [
+                576,
+                360
+              ],
+              "pages": [
+                {
+                  "text": "Marker",
+                  "blank": false,
+                  "rectangles": []
+                },
+                {
+                  "text": "Marker",
+                  "blank": false,
+                  "rectangles": []
+                }
+              ]
+            }
+          },
+          "font_sizes_preserved": true
+        },
+        "native": {
+          "figures": {
+            "plot/panels.pdf": {
+              "page_size_points": [
+                432,
+                288
+              ],
+              "pages": [
+                {
+                  "text": "Control panel Treatment panel",
+                  "blank": false,
+                  "rectangles": [
+                    [
+                      40,
+                      68,
+                      185,
+                      195
+                    ],
+                    [
+                      247,
+                      68,
+                      392,
+                      195
+                    ]
+                  ]
+                }
+              ]
+            },
+            "plot/panels-live.pdf": {
+              "page_size_points": [
+                576,
+                360
+              ],
+              "pages": [
+                {
+                  "text": "Control panel Treatment panel",
+                  "blank": false,
+                  "rectangles": [
+                    [
+                      53,
+                      85,
+                      247,
+                      243
+                    ],
+                    [
+                      329,
+                      85,
+                      523,
+                      243
+                    ]
+                  ]
+                }
+              ]
+            },
+            "plot/panels-replay.pdf": {
+              "page_size_points": [
+                576,
+                360
+              ],
+              "pages": [
+                {
+                  "text": "",
+                  "blank": true,
+                  "rectangles": []
+                },
+                {
+                  "text": "Control panel Treatment panel",
+                  "blank": false,
+                  "rectangles": [
+                    [
+                      53,
+                      85,
+                      247,
+                      243
+                    ],
+                    [
+                      329,
+                      85,
+                      523,
+                      243
+                    ]
+                  ]
+                }
+              ]
+            },
+            "plot/panels-restored.pdf": {
+              "page_size_points": [
+                576,
+                360
+              ],
+              "pages": [
+                {
+                  "text": "Control panel Treatment panel",
+                  "blank": false,
+                  "rectangles": [
+                    [
+                      53,
+                      85,
+                      247,
+                      243
+                    ],
+                    [
+                      329,
+                      85,
+                      523,
+                      243
+                    ]
+                  ]
+                }
+              ]
+            },
+            "absolute/source.pdf": {
+              "page_size_points": [
+                432,
+                288
+              ],
+              "pages": [
+                {
+                  "text": "Fixed text",
+                  "blank": false,
+                  "rectangles": [
+                    [
+                      47,
+                      90,
+                      83,
+                      112
+                    ]
+                  ]
+                }
+              ]
+            },
+            "absolute/replay.pdf": {
+              "page_size_points": [
+                576,
+                360
+              ],
+              "pages": [
+                {
+                  "text": "",
+                  "blank": true,
+                  "rectangles": []
+                },
+                {
+                  "text": "Fixed text",
+                  "blank": false,
+                  "rectangles": [
+                    [
+                      47,
+                      115,
+                      83,
+                      137
+                    ]
+                  ]
+                }
+              ]
+            },
+            "recording/source.pdf": {
+              "page_size_points": [
+                504,
+                504
+              ],
+              "pages": [
+                {
+                  "text": "After inhibit With recording Before recording",
+                  "blank": false,
+                  "rectangles": []
+                }
+              ]
+            },
+            "recording/with.pdf": {
+              "page_size_points": [
+                576,
+                360
+              ],
+              "pages": [
+                {
+                  "text": "Destination",
+                  "blank": false,
+                  "rectangles": []
+                },
+                {
+                  "text": "With recording",
+                  "blank": false,
+                  "rectangles": []
+                }
+              ]
+            },
+            "recording/without.pdf": {
+              "page_size_points": [
+                576,
+                360
+              ],
+              "pages": [
+                {
+                  "text": "Destination",
+                  "blank": false,
+                  "rectangles": []
+                }
+              ]
+            },
+            "recording/inhibited.pdf": {
+              "page_size_points": [
+                576,
+                360
+              ],
+              "pages": [
+                {
+                  "text": "Destination",
+                  "blank": false,
+                  "rectangles": []
+                }
+              ]
+            },
+            "paging/grob-viewport.pdf": {
+              "page_size_points": [
+                576,
+                360
+              ],
+              "pages": [
+                {
+                  "text": "Marker",
+                  "blank": false,
+                  "rectangles": []
+                }
+              ]
+            },
+            "paging/unrecorded-push.pdf": {
+              "page_size_points": [
+                576,
+                360
+              ],
+              "pages": [
+                {
+                  "text": "",
+                  "blank": true,
+                  "rectangles": []
+                },
+                {
+                  "text": "Marker",
+                  "blank": false,
+                  "rectangles": []
+                }
+              ]
+            },
+            "paging/unrecorded-page.pdf": {
+              "page_size_points": [
+                576,
+                360
+              ],
+              "pages": [
+                {
+                  "text": "Marker",
+                  "blank": false,
+                  "rectangles": []
+                }
+              ]
+            },
+            "paging/late-push.pdf": {
+              "page_size_points": [
+                576,
+                360
+              ],
+              "pages": [
+                {
+                  "text": "Marker",
+                  "blank": false,
+                  "rectangles": []
+                },
+                {
+                  "text": "Marker",
+                  "blank": false,
+                  "rectangles": []
+                }
+              ]
+            }
+          },
+          "font_sizes_preserved": true
+        },
+        "wasm": {
+          "figures": {
+            "plot/panels.pdf": {
+              "page_size_points": [
+                432,
+                288
+              ],
+              "pages": [
+                {
+                  "text": "Control panel Treatment panel",
+                  "blank": false,
+                  "rectangles": [
+                    [
+                      40,
+                      68,
+                      185,
+                      195
+                    ],
+                    [
+                      247,
+                      68,
+                      392,
+                      195
+                    ]
+                  ]
+                }
+              ]
+            },
+            "plot/panels-live.pdf": {
+              "page_size_points": [
+                576,
+                360
+              ],
+              "pages": [
+                {
+                  "text": "Control panel Treatment panel",
+                  "blank": false,
+                  "rectangles": [
+                    [
+                      53,
+                      85,
+                      247,
+                      243
+                    ],
+                    [
+                      329,
+                      85,
+                      523,
+                      243
+                    ]
+                  ]
+                }
+              ]
+            },
+            "plot/panels-replay.pdf": {
+              "page_size_points": [
+                576,
+                360
+              ],
+              "pages": [
+                {
+                  "text": "",
+                  "blank": true,
+                  "rectangles": []
+                },
+                {
+                  "text": "Control panel Treatment panel",
+                  "blank": false,
+                  "rectangles": [
+                    [
+                      53,
+                      85,
+                      247,
+                      243
+                    ],
+                    [
+                      329,
+                      85,
+                      523,
+                      243
+                    ]
+                  ]
+                }
+              ]
+            },
+            "plot/panels-restored.pdf": {
+              "page_size_points": [
+                576,
+                360
+              ],
+              "pages": [
+                {
+                  "text": "Control panel Treatment panel",
+                  "blank": false,
+                  "rectangles": [
+                    [
+                      53,
+                      85,
+                      247,
+                      243
+                    ],
+                    [
+                      329,
+                      85,
+                      523,
+                      243
+                    ]
+                  ]
+                }
+              ]
+            },
+            "absolute/source.pdf": {
+              "page_size_points": [
+                432,
+                288
+              ],
+              "pages": [
+                {
+                  "text": "Fixed text",
+                  "blank": false,
+                  "rectangles": [
+                    [
+                      47,
+                      90,
+                      83,
+                      112
+                    ]
+                  ]
+                }
+              ]
+            },
+            "absolute/replay.pdf": {
+              "page_size_points": [
+                576,
+                360
+              ],
+              "pages": [
+                {
+                  "text": "",
+                  "blank": true,
+                  "rectangles": []
+                },
+                {
+                  "text": "Fixed text",
+                  "blank": false,
+                  "rectangles": [
+                    [
+                      47,
+                      115,
+                      83,
+                      137
+                    ]
+                  ]
+                }
+              ]
+            },
+            "recording/source.pdf": {
+              "page_size_points": [
+                504,
+                504
+              ],
+              "pages": [
+                {
+                  "text": "After inhibit With recording Before recording",
+                  "blank": false,
+                  "rectangles": []
+                }
+              ]
+            },
+            "recording/with.pdf": {
+              "page_size_points": [
+                576,
+                360
+              ],
+              "pages": [
+                {
+                  "text": "Destination",
+                  "blank": false,
+                  "rectangles": []
+                },
+                {
+                  "text": "With recording",
+                  "blank": false,
+                  "rectangles": []
+                }
+              ]
+            },
+            "recording/without.pdf": {
+              "page_size_points": [
+                576,
+                360
+              ],
+              "pages": [
+                {
+                  "text": "Destination",
+                  "blank": false,
+                  "rectangles": []
+                }
+              ]
+            },
+            "recording/inhibited.pdf": {
+              "page_size_points": [
+                576,
+                360
+              ],
+              "pages": [
+                {
+                  "text": "Destination",
+                  "blank": false,
+                  "rectangles": []
+                }
+              ]
+            },
+            "paging/grob-viewport.pdf": {
+              "page_size_points": [
+                576,
+                360
+              ],
+              "pages": [
+                {
+                  "text": "Marker",
+                  "blank": false,
+                  "rectangles": []
+                }
+              ]
+            },
+            "paging/unrecorded-push.pdf": {
+              "page_size_points": [
+                576,
+                360
+              ],
+              "pages": [
+                {
+                  "text": "",
+                  "blank": true,
+                  "rectangles": []
+                },
+                {
+                  "text": "Marker",
+                  "blank": false,
+                  "rectangles": []
+                }
+              ]
+            },
+            "paging/unrecorded-page.pdf": {
+              "page_size_points": [
+                576,
+                360
+              ],
+              "pages": [
+                {
+                  "text": "Marker",
+                  "blank": false,
+                  "rectangles": []
+                }
+              ]
+            },
+            "paging/late-push.pdf": {
+              "page_size_points": [
+                576,
+                360
+              ],
+              "pages": [
+                {
+                  "text": "Marker",
+                  "blank": false,
+                  "rectangles": []
+                },
+                {
+                  "text": "Marker",
+                  "blank": false,
+                  "rectangles": []
+                }
+              ]
+            }
+          },
+          "font_sizes_preserved": true
+        },
+        "grid_evidence": {
+          "gnu": {
+            "absolute/replay.pdf": {
+              "sha256": "fa08745d019f9aa6ba291774643d3fc58b3beee98923c5c8b5ff23f3d72f3965",
+              "bytes": 4293
+            },
+            "absolute/source.pdf": {
+              "sha256": "65379942242690e0901d6d9e3c377b9e9c29ed8790d970496cf647bff4a63872",
+              "bytes": 4073
+            },
+            "paging/grob-viewport.pdf": {
+              "sha256": "ac517a079d14518960e542150b912b7d9e1f64bf56b794b50643634165df9161",
+              "bytes": 4048
+            },
+            "paging/late-push.pdf": {
+              "sha256": "eadda38f5860335c0126393e5a5b68e758a0f6131a3e0ff7157e9e0f8d3f8016",
+              "bytes": 4357
+            },
+            "paging/unrecorded-page.pdf": {
+              "sha256": "2d5a85305d32eb7aa1fbd167ebe580fa95b390f89c661284aa1afd6d2c5203f2",
+              "bytes": 4047
+            },
+            "paging/unrecorded-push.pdf": {
+              "sha256": "420f0a277a7a2af79d159703ee9e0552131e40fde0bc854b343abd2557ac5180",
+              "bytes": 4268
+            },
+            "plot/panels-live.pdf": {
+              "sha256": "2ebdf4081b8de4d987da729024cafe67991145ad66c5a0d5cc5e8b04cf6f3aee",
+              "bytes": 4118
+            },
+            "plot/panels-replay.pdf": {
+              "sha256": "b6ae2853dee6ee330e4091751a25069bce89b776c5cf366780667ed33261686f",
+              "bytes": 4339
+            },
+            "plot/panels-restored.pdf": {
+              "sha256": "2ebdf4081b8de4d987da729024cafe67991145ad66c5a0d5cc5e8b04cf6f3aee",
+              "bytes": 4118
+            },
+            "plot/panels.pdf": {
+              "sha256": "8ed5040040f465ea8ab74bd2e5ea18cb22ee5c92ea463fa01feeb32490235856",
+              "bytes": 4116
+            },
+            "recording/inhibited.pdf": {
+              "sha256": "3e4091e8b0adf5e8713411aae539eb454e70ed43de9e314bcccc1e3eec035e0d",
+              "bytes": 4035
+            },
+            "recording/source.pdf": {
+              "sha256": "23ff23d717c1e9bfe93260b1fde83072e9bac6b4fc856e4aabdc16bea7500225",
+              "bytes": 4098
+            },
+            "recording/with.pdf": {
+              "sha256": "c45912395b5091a9b2dcfa47b037229390c0eec70e678dbff448d60bfc5075da",
+              "bytes": 4337
+            },
+            "recording/without.pdf": {
+              "sha256": "3e4091e8b0adf5e8713411aae539eb454e70ed43de9e314bcccc1e3eec035e0d",
+              "bytes": 4035
+            }
+          },
+          "native": {
+            "absolute/replay.pdf": {
+              "sha256": "a8d2adbd84d4a3c3de68808027a3c030be04a79045a994915922f59b17230ecc",
+              "bytes": 384876
+            },
+            "absolute/source.pdf": {
+              "sha256": "41303f643fafbe115b1060dd916491859809b20d6689ebee183b910d4a561359",
+              "bytes": 384567
+            },
+            "paging/grob-viewport.pdf": {
+              "sha256": "188523f7300fac495b9e9897de6eb0d91e3c2945a4874c3371311958aec91711",
+              "bytes": 384454
+            },
+            "paging/late-push.pdf": {
+              "sha256": "e224c75323783e2734e522498f1a14342480da8440a62dc91b2d639fe62a154a",
+              "bytes": 384829
+            },
+            "paging/unrecorded-page.pdf": {
+              "sha256": "188523f7300fac495b9e9897de6eb0d91e3c2945a4874c3371311958aec91711",
+              "bytes": 384454
+            },
+            "paging/unrecorded-push.pdf": {
+              "sha256": "3bf99cfde76a219b3a2cc1428e5e67054b216fc1f3b4f69c6f072c08a445b023",
+              "bytes": 384780
+            },
+            "plot/panels-live.pdf": {
+              "sha256": "9f522190e97bfdb6a6346a6bf8b35b945a68708470537a824c26760456295cf0",
+              "bytes": 384782
+            },
+            "plot/panels-replay.pdf": {
+              "sha256": "c401f189f60dd1c865689957ec7f58e9a3604622af27014823e775247447c601",
+              "bytes": 385089
+            },
+            "plot/panels-restored.pdf": {
+              "sha256": "9f522190e97bfdb6a6346a6bf8b35b945a68708470537a824c26760456295cf0",
+              "bytes": 384782
+            },
+            "plot/panels.pdf": {
+              "sha256": "3c233c18d13f4e3e61b272f9bc696beb73007e0523e52eb0b64047f3e7fbab7a",
+              "bytes": 384778
+            },
+            "recording/inhibited.pdf": {
+              "sha256": "5e6fc9607abf820ccbf88100bb5c3cce356739f598d077b6d861671e9bafa956",
+              "bytes": 384539
+            },
+            "recording/source.pdf": {
+              "sha256": "e32e47a06053baee219169dc82a800d3d55b0a274dfd8abb3aa802d9672b1926",
+              "bytes": 384824
+            },
+            "recording/with.pdf": {
+              "sha256": "86b1836a2dec040831ecae5364ade3303899d59832780eb31a9613c415d9dd5f",
+              "bytes": 385118
+            },
+            "recording/without.pdf": {
+              "sha256": "5e6fc9607abf820ccbf88100bb5c3cce356739f598d077b6d861671e9bafa956",
+              "bytes": 384539
+            },
+            "safety/safety.pdf": {
+              "sha256": "d4c2d2e1702df8c12e3766614acbccb39d75e53b6a15d65c4f22fcd7e285e257",
+              "bytes": 384780
+            }
+          },
+          "wasm": {
+            "absolute/replay.pdf": {
+              "sha256": "a8d2adbd84d4a3c3de68808027a3c030be04a79045a994915922f59b17230ecc",
+              "bytes": 384876
+            },
+            "absolute/source.pdf": {
+              "sha256": "41303f643fafbe115b1060dd916491859809b20d6689ebee183b910d4a561359",
+              "bytes": 384567
+            },
+            "paging/grob-viewport.pdf": {
+              "sha256": "188523f7300fac495b9e9897de6eb0d91e3c2945a4874c3371311958aec91711",
+              "bytes": 384454
+            },
+            "paging/late-push.pdf": {
+              "sha256": "e224c75323783e2734e522498f1a14342480da8440a62dc91b2d639fe62a154a",
+              "bytes": 384829
+            },
+            "paging/unrecorded-page.pdf": {
+              "sha256": "188523f7300fac495b9e9897de6eb0d91e3c2945a4874c3371311958aec91711",
+              "bytes": 384454
+            },
+            "paging/unrecorded-push.pdf": {
+              "sha256": "3bf99cfde76a219b3a2cc1428e5e67054b216fc1f3b4f69c6f072c08a445b023",
+              "bytes": 384780
+            },
+            "plot/panels-live.pdf": {
+              "sha256": "9f522190e97bfdb6a6346a6bf8b35b945a68708470537a824c26760456295cf0",
+              "bytes": 384782
+            },
+            "plot/panels-replay.pdf": {
+              "sha256": "c401f189f60dd1c865689957ec7f58e9a3604622af27014823e775247447c601",
+              "bytes": 385089
+            },
+            "plot/panels-restored.pdf": {
+              "sha256": "9f522190e97bfdb6a6346a6bf8b35b945a68708470537a824c26760456295cf0",
+              "bytes": 384782
+            },
+            "plot/panels.pdf": {
+              "sha256": "3c233c18d13f4e3e61b272f9bc696beb73007e0523e52eb0b64047f3e7fbab7a",
+              "bytes": 384778
+            },
+            "recording/inhibited.pdf": {
+              "sha256": "5e6fc9607abf820ccbf88100bb5c3cce356739f598d077b6d861671e9bafa956",
+              "bytes": 384539
+            },
+            "recording/source.pdf": {
+              "sha256": "e32e47a06053baee219169dc82a800d3d55b0a274dfd8abb3aa802d9672b1926",
+              "bytes": 384824
+            },
+            "recording/with.pdf": {
+              "sha256": "86b1836a2dec040831ecae5364ade3303899d59832780eb31a9613c415d9dd5f",
+              "bytes": 385118
+            },
+            "recording/without.pdf": {
+              "sha256": "5e6fc9607abf820ccbf88100bb5c3cce356739f598d077b6d861671e9bafa956",
+              "bytes": 384539
+            },
+            "safety/safety.pdf": {
+              "sha256": "d4c2d2e1702df8c12e3766614acbccb39d75e53b6a15d65c4f22fcd7e285e257",
+              "bytes": 384780
+            }
+          }
+        }
+      },
+      "package-native-code": {
+        "schema_version": 1,
+        "source_commit": "496560cf08baed4845d4fb47bea501dc90204fed",
+        "source_sha256": "c12932db6398812d508e63ab3d60ab6c4e0199f06313aafaa54ba080244b892f",
+        "wasm_sha256": "86f3f77422ae98d4a370146050f9a994a7d13215aaafeaf1edca6a4f183d399f",
+        "oracle_manifest_sha256": "b2400cc9d83720c794199ebe51856bb88a0aa2e38ee8db276c7c27f04473c679",
+        "workflow": "package-native-code",
+        "fixture_sha256": {
+          "analysis.R": "33b412c3d55cd5888e3e777c3ac799cadce6c5d4f61e70e1f51ebb2ceba70396",
+          "package.json": "3bd538325a498cd3193253cc96ba9f1f657857bb3e0f45f457f714e7392d3401"
+        },
+        "expected": {
+          "outputs": [
+            "0.028482\n0.066367\n0.094032\n0.203583\n0.000468\n",
+            "0.028482\n0.066367\n0.094032\n0.203583\n0.000468\n"
+          ]
+        },
+        "native": {
+          "outputs": [
+            "0.028482\n0.066367\n0.094032\n0.203583\n0.000468\n",
+            "0.028482\n0.066367\n0.094032\n0.203583\n0.000468\n"
+          ]
+        },
+        "wasm": {
+          "outputs": [
+            "0.028482\n0.066367\n0.094032\n0.203583\n0.000468\n",
+            "0.028482\n0.066367\n0.094032\n0.203583\n0.000468\n"
+          ]
+        },
+        "archive_sha256": "d501066a63959bee97d1ce7c556cb90862b3261fa6fc1c3cf8e5b2cdea2cc70d"
+      },
+      "package-plotting": {
+        "schema_version": 1,
+        "source_commit": "496560cf08baed4845d4fb47bea501dc90204fed",
+        "source_sha256": "c12932db6398812d508e63ab3d60ab6c4e0199f06313aafaa54ba080244b892f",
+        "wasm_sha256": "86f3f77422ae98d4a370146050f9a994a7d13215aaafeaf1edca6a4f183d399f",
+        "oracle_manifest_sha256": "b2400cc9d83720c794199ebe51856bb88a0aa2e38ee8db276c7c27f04473c679",
+        "workflow": "package-plotting",
+        "fixture_sha256": {
+          "analysis.R": "70ef427e84fa101ab154225349e36863b1cfd0030f2db32d86805e86b6108a25",
+          "package.json": "54f555cbd71efc9565b3c6bb9220ddd5d4132438217abf148f2cd088605e7174"
+        },
+        "expected": {
+          "outputs": [
+            "Exported two field trial facets\n",
+            "Exported two field trial facets\n"
+          ],
+          "figures": [
+            {
+              "pages": 1,
+              "page_size_points": [
+                504,
+                288
+              ],
+              "labels": [
+                "Control",
+                "Treatment",
+                "Pot",
+                "Yield"
+              ],
+              "points_in_both_panels": true
+            },
+            {
+              "pages": 1,
+              "page_size_points": [
+                504,
+                288
+              ],
+              "labels": [
+                "Control",
+                "Treatment",
+                "Pot",
+                "Yield"
+              ],
+              "points_in_both_panels": true
+            }
+          ]
+        },
+        "native": {
+          "outputs": [
+            "Warning message:\nno non-missing arguments to max; returning -Inf\nExported two field trial facets\n",
+            "Warning message:\nno non-missing arguments to max; returning -Inf\nExported two field trial facets\n"
+          ],
+          "figures": [
+            {
+              "pages": 1,
+              "page_size_points": [
+                504,
+                288
+              ],
+              "labels": [
+                "Control",
+                "Treatment",
+                "Pot",
+                "Yield"
+              ],
+              "points_in_both_panels": true
+            },
+            {
+              "pages": 1,
+              "page_size_points": [
+                504,
+                288
+              ],
+              "labels": [
+                "Control",
+                "Treatment",
+                "Pot",
+                "Yield"
+              ],
+              "points_in_both_panels": true
+            }
+          ]
+        },
+        "wasm": {
+          "outputs": [
+            "Exported two field trial facets\n",
+            "Exported two field trial facets\n"
+          ],
+          "figures": [
+            {
+              "pages": 1,
+              "page_size_points": [
+                504,
+                288
+              ],
+              "labels": [
+                "Control",
+                "Treatment",
+                "Pot",
+                "Yield"
+              ],
+              "points_in_both_panels": true
+            },
+            {
+              "pages": 1,
+              "page_size_points": [
+                504,
+                288
+              ],
+              "labels": [
+                "Control",
+                "Treatment",
+                "Pot",
+                "Yield"
+              ],
+              "points_in_both_panels": true
+            }
+          ]
+        },
+        "archive_sha256": "c77235f244f2431d63cfc744135d8c0eeb82aa8859989fcd31c920932c327545",
+        "package_figures": {
+          "gnu": [
+            "8063cd3c18513159fd8817064df99eb4a0b811191278552a23cfb48712dff820",
+            "7463263d09f13f8713cd7859160c89cdcd89e23b0070f24527c3e2de3a4b2cc9"
+          ],
+          "native": [
+            "c231e9be62b27d9a6383d7894584c550914f62a0e74d95e9668906b9fc4493c6",
+            "c231e9be62b27d9a6383d7894584c550914f62a0e74d95e9668906b9fc4493c6"
+          ],
+          "wasm": [
+            "c231e9be62b27d9a6383d7894584c550914f62a0e74d95e9668906b9fc4493c6",
+            "c231e9be62b27d9a6383d7894584c550914f62a0e74d95e9668906b9fc4493c6"
+          ]
+        }
+      },
+      "package-wrangling": {
+        "schema_version": 1,
+        "source_commit": "496560cf08baed4845d4fb47bea501dc90204fed",
+        "source_sha256": "c12932db6398812d508e63ab3d60ab6c4e0199f06313aafaa54ba080244b892f",
+        "wasm_sha256": "86f3f77422ae98d4a370146050f9a994a7d13215aaafeaf1edca6a4f183d399f",
+        "oracle_manifest_sha256": "b2400cc9d83720c794199ebe51856bb88a0aa2e38ee8db276c7c27f04473c679",
+        "workflow": "package-wrangling",
+        "fixture_sha256": {
+          "analysis.R": "3ba3f6d8572985181af6481283634b3434ce0df7d0b7bc4700ff66a1e2b39ca6",
+          "package.json": "c5df93b228272a2c6992ed66e045a15ae381d433c73d7a840c4c4d4ae0758cbc"
+        },
+        "expected": {
+          "outputs": [
+            "North:18\nSouth:29\n",
+            "North:18\nSouth:29\n"
+          ]
+        },
+        "native": {
+          "outputs": [
+            "North:18\nSouth:29\n",
+            "North:18\nSouth:29\n"
+          ]
+        },
+        "wasm": {
+          "outputs": [
+            "North:18\nSouth:29\n",
+            "North:18\nSouth:29\n"
+          ]
+        },
+        "archive_sha256": "089418293cdfde3b46bf53e891a3a8ad924d953a1a7e5ae981de54ebde62b4aa"
+      },
+      "pure-r-package": {
+        "schema_version": 1,
+        "source_commit": "496560cf08baed4845d4fb47bea501dc90204fed",
+        "source_sha256": "c12932db6398812d508e63ab3d60ab6c4e0199f06313aafaa54ba080244b892f",
+        "wasm_sha256": "86f3f77422ae98d4a370146050f9a994a7d13215aaafeaf1edca6a4f183d399f",
+        "oracle_manifest_sha256": "b2400cc9d83720c794199ebe51856bb88a0aa2e38ee8db276c7c27f04473c679",
+        "workflow": "pure-r-package",
+        "fixture_sha256": {
+          "analysis.R": "317f4ea7e0b631fd12b5030062fca3c29ce755d24db103192bb9b038103e10c9",
+          "dependencies.R": "c3fd096c8e25ef568f80dce67161a15d6bab1d13dd425c3530d69e87431eaddc"
+        },
+        "expected": {
+          "output": "Loaded R6 2.6.1; analyzed observations with mean 7\n",
+          "dependency_output": "Checked dependency refusals, unused imports, retry and loaded namespace identity\n"
+        },
+        "native": {
+          "output": "Loaded R6 2.6.1; analyzed observations with mean 7\n",
+          "dependency_output": "Checked dependency refusals, unused imports, retry and loaded namespace identity\n"
+        },
+        "wasm": {
+          "output": "Loaded R6 2.6.1; analyzed observations with mean 7\n",
+          "dependency_output": "Checked dependency refusals, unused imports, retry and loaded namespace identity\n"
+        },
+        "archive_sha256": "59c6eba8b1b912eb7e104f65053235604be853425ee67c152ac4e86a1f2073b4"
+      },
+      "repeatable-report": {
+        "schema_version": 1,
+        "source_commit": "496560cf08baed4845d4fb47bea501dc90204fed",
+        "source_sha256": "c12932db6398812d508e63ab3d60ab6c4e0199f06313aafaa54ba080244b892f",
+        "wasm_sha256": "86f3f77422ae98d4a370146050f9a994a7d13215aaafeaf1edca6a4f183d399f",
+        "oracle_manifest_sha256": "b2400cc9d83720c794199ebe51856bb88a0aa2e38ee8db276c7c27f04473c679",
+        "workflow": "repeatable-report",
+        "fixture_sha256": {
+          "initial.csv": "f1e973bd17f0ce810e7cde8a9a7a2cb3cea01a065a3506375b822ade6ee249a4",
+          "rebuild.csv": "1b7b0dd12539383f9f5e9f9ed5fe0e3394e5dd1c5c33c23e3232d3352e1474a5",
+          "report.R": "2226ef2284a2f842ace90dd223b3b2b72503343a42dd5a85f53479c17bce0485",
+          "run.R": "11148c5006de64818a5cce7c29d969f3bd959b0fabdf37c20a9f152586cea8cf"
+        },
+        "expected": {
+          "initial": {
+            "output": "",
+            "forecasts": [
+              "16.75",
+              "20.25"
+            ],
+            "html_sha256": "4ae9c7791db817a61f7358d6be52f2cdf9a695c77eebeda68a1c6e39868e3f78",
+            "table_sha256": "02d1b7d32f591bec7d2469535a8049a11599c58500615b1f186783044177ed1a",
+            "figure": {
+              "pages": 1,
+              "page_size_points": [
+                432,
+                288
+              ],
+              "labels": [
+                "Field trial",
+                "Manure applied",
+                "Crop yield"
+              ],
+              "visible_points": [
+                4,
+                4
+              ],
+              "visible_fit_samples": [
+                3,
+                3
+              ]
+            }
+          },
+          "rebuild": {
+            "output": "",
+            "forecasts": [
+              "19",
+              "24"
+            ],
+            "html_sha256": "34bf857fb3ab3fafa88dc305c3ae4648394b13ea5bd5f17a40d756c6b17bdf7f",
+            "table_sha256": "35ed21caf5a3e217659ba78f2add711a09189b367fffabde2390346b3c161463",
+            "figure": {
+              "pages": 1,
+              "page_size_points": [
+                432,
+                288
+              ],
+              "labels": [
+                "Field trial",
+                "Manure applied",
+                "Crop yield"
+              ],
+              "visible_points": [
+                4,
+                4
+              ],
+              "visible_fit_samples": [
+                3,
+                3
+              ]
+            }
+          }
+        },
+        "native": {
+          "initial": {
+            "output": "",
+            "forecasts": [
+              "16.75",
+              "20.25"
+            ],
+            "html_sha256": "4ae9c7791db817a61f7358d6be52f2cdf9a695c77eebeda68a1c6e39868e3f78",
+            "table_sha256": "02d1b7d32f591bec7d2469535a8049a11599c58500615b1f186783044177ed1a",
+            "figure": {
+              "pages": 1,
+              "page_size_points": [
+                432,
+                288
+              ],
+              "labels": [
+                "Field trial",
+                "Manure applied",
+                "Crop yield"
+              ],
+              "visible_points": [
+                4,
+                4
+              ],
+              "visible_fit_samples": [
+                3,
+                3
+              ]
+            }
+          },
+          "rebuild": {
+            "output": "",
+            "forecasts": [
+              "19",
+              "24"
+            ],
+            "html_sha256": "34bf857fb3ab3fafa88dc305c3ae4648394b13ea5bd5f17a40d756c6b17bdf7f",
+            "table_sha256": "35ed21caf5a3e217659ba78f2add711a09189b367fffabde2390346b3c161463",
+            "figure": {
+              "pages": 1,
+              "page_size_points": [
+                432,
+                288
+              ],
+              "labels": [
+                "Field trial",
+                "Manure applied",
+                "Crop yield"
+              ],
+              "visible_points": [
+                4,
+                4
+              ],
+              "visible_fit_samples": [
+                3,
+                3
+              ]
+            }
+          }
+        },
+        "wasm": {
+          "initial": {
+            "output": "",
+            "forecasts": [
+              "16.75",
+              "20.25"
+            ],
+            "html_sha256": "4ae9c7791db817a61f7358d6be52f2cdf9a695c77eebeda68a1c6e39868e3f78",
+            "table_sha256": "02d1b7d32f591bec7d2469535a8049a11599c58500615b1f186783044177ed1a",
+            "figure": {
+              "pages": 1,
+              "page_size_points": [
+                432,
+                288
+              ],
+              "labels": [
+                "Field trial",
+                "Manure applied",
+                "Crop yield"
+              ],
+              "visible_points": [
+                4,
+                4
+              ],
+              "visible_fit_samples": [
+                3,
+                3
+              ]
+            }
+          },
+          "rebuild": {
+            "output": "",
+            "forecasts": [
+              "19",
+              "24"
+            ],
+            "html_sha256": "34bf857fb3ab3fafa88dc305c3ae4648394b13ea5bd5f17a40d756c6b17bdf7f",
+            "table_sha256": "35ed21caf5a3e217659ba78f2add711a09189b367fffabde2390346b3c161463",
+            "figure": {
+              "pages": 1,
+              "page_size_points": [
+                432,
+                288
+              ],
+              "labels": [
+                "Field trial",
+                "Manure applied",
+                "Crop yield"
+              ],
+              "visible_points": [
+                4,
+                4
+              ],
+              "visible_fit_samples": [
+                3,
+                3
+              ]
+            }
+          }
+        },
+        "report_evidence": {
+          "gnu": {
+            "initial": {
+              "pdf_sha256": "0a56484f341cfb45beff79a1a05fe95d12b20f535f7839e58551419bcde2c575",
+              "raster_sha256": "40fa03ef5d8615f87360ee7ea22d756cecc77262125e3740092d2d2a74a9d862",
+              "pdf_bytes": 5124
+            },
+            "rebuild": {
+              "pdf_sha256": "06d9cb8b901cc5605e9297a12981bbf94632894eb19de2d575b1da59416523f3",
+              "raster_sha256": "accff224cb71de20181dc9176e3ef73efaaba4c4d8bc52f56fa0a5c74151a312",
+              "pdf_bytes": 5113
+            }
+          },
+          "native": {
+            "initial": {
+              "pdf_sha256": "b8c451b5d0dc85df3111fcf790b02ddec795c6a5d6fb1fbc57d3b30be25d8882",
+              "raster_sha256": "8582855bf8fbad4e43267dfb51b4ecb31235205a3001ac72d108d173a5e5be68",
+              "pdf_bytes": 386084
+            },
+            "rebuild": {
+              "pdf_sha256": "23600d80fb7262a0c3425a496470ad068c4dba4a3552e4b89e791240e146527d",
+              "raster_sha256": "263af7e063d22756d4a8221bfd17341200d789c3171bbe87ab918ad623c6c315",
+              "pdf_bytes": 386066
+            }
+          },
+          "wasm": {
+            "initial": {
+              "pdf_sha256": "b8c451b5d0dc85df3111fcf790b02ddec795c6a5d6fb1fbc57d3b30be25d8882",
+              "raster_sha256": "8582855bf8fbad4e43267dfb51b4ecb31235205a3001ac72d108d173a5e5be68",
+              "pdf_bytes": 386084
+            },
+            "rebuild": {
+              "pdf_sha256": "23600d80fb7262a0c3425a496470ad068c4dba4a3552e4b89e791240e146527d",
+              "raster_sha256": "263af7e063d22756d4a8221bfd17341200d789c3171bbe87ab918ad623c6c315",
+              "pdf_bytes": 386066
+            }
+          }
+        }
+      }
+    }
+  }
+}

@@ -58,6 +58,29 @@ Treat the ratios as local directional measurements. They include process
 startup, parsing, evaluation, and printing, so they are useful for Android-style
 embedding work but not a replacement for lower-level profiler runs.
 
+## Grouped aggregation at `496560cf0`
+
+The 20,000-row, 20-group `aggregate(value ~ group, d, sum)` workload
+matched pinned GNU R on native ARM and production Wasm. Rove now assigns each
+row to its group in one pass and reuses typed factor codes and interned ASCII
+labels. The ordinary path still handles classed values, arbitrary encodings,
+and method dispatch.
+
+| Runtime | Baseline `f12e7175a` | `496560cf0` | Speedup |
+| --- | ---: | ---: | ---: |
+| Native ARM | 16.18 ms | 6.43 ms | 2.52× |
+| Production Wasm in Node | 12.61 ms | 6.59 ms | 1.91× |
+
+Pinned GNU R took 7.17 ms in the paired native run. The table reports median
+thread or process CPU time on an Apple M2 Max. These ratios describe this
+workload.
+
+Fresh Wasm sessions in Node took 76.16 ms before and 71.42 ms after in
+constructor CPU time. Requests 6 through 29 used 0.265 ms and 0.262 ms.
+In Chromium, median elapsed time for that range was 0.20 ms on both builds.
+These runs reuse the compiled module and compare against `f12e7175a`.
+[Benchmark and verification receipt](ci-checkpoints/gnu-parity-and-aggregation-496560cf.json)
+
 ## Standalone Wasm list flattening at `38889351`
 
 | 15,000-result workload | Old Wasm | Previous Wasm | Current Wasm | Speedup over old |
