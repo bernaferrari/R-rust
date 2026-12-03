@@ -58,6 +58,31 @@ Treat the ratios as local directional measurements. They include process
 startup, parsing, evaluation, and printing, so they are useful for Android-style
 embedding work but not a replacement for lower-level profiler runs.
 
+## Startup and evaluation improvements at `cf028ef8`
+
+Large environment frames now index binding positions while retaining
+insertion order. The build expands the 108 bundled datasets once. Every
+expanded frame matched the original packed record byte for byte, and
+each session still materializes its own R objects.
+
+| Workload | Before | After |
+| --- | ---: | ---: |
+| Native process startup and scalar expression | 66.6 ms | 61.8 ms |
+| Native warmed 50,000-iteration loop | 134.8 ms | 71.2 ms |
+| Native warmed 15,000 closures | 36.1 ms | 25.9 ms |
+| Production Wasm fresh session and scalar expression | 179.7 ms | 171.6 ms |
+| Production Wasm warmed 50,000-iteration loop | 394.3 ms | 229.2 ms |
+| Production Wasm warmed 15,000 closures | 105.5 ms | 68.9 ms |
+
+The before build is `fb3a4bb7`. The table shows median elapsed time on
+an Apple M2 Max. The fresh Wasm measurement reuses the compiled module,
+and its median thread CPU time fell from 92.1 ms to
+83.3 ms. Under gzip level 9, the production Wasm
+asset grew by 19,992 bytes. In a separate paired comparison of the
+warmed scalar loop, pinned GNU R took 4.39 ms and Rust took
+81.60 ms.
+[Performance and verification receipt](ci-checkpoints/runtime-performance-cf028ef8.json)
+
 ## GNU R comparison at `fb3a4bb7`
 
 The release build and the pinned GNU R oracle both produced the expected

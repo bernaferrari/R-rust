@@ -11,6 +11,19 @@ workflow stays in the denominator. A pass requires a measured result, and an
 unmeasured workflow earns no credit. Silent wrong results, crashes and data
 loss in supported workflows block release even when the score is high.
 
+At `cf028ef8`, all **20 workflows** passed on native Rport and production
+Wasm again. All 62 Chromium tests and 13 production preview tests passed.
+The workspace passed 587 tests with four ignored. Both Android lifecycle
+tests passed on arm64 API 36 and relaunch reached the foreground in a new
+process. Native and Wasm produced the expected raster pixels before and
+after serialized replay.
+
+Upstream recorded the same 16 passes, 39 failures, and 30 declared skips.
+Across both portable Wasm generations, 144 of 168 R contracts passed.
+The same two auxiliary checks also failed.
+[Scorecard](ci-checkpoints/everyday-analysis-v1-cf028ef8.json)
+[Performance and verification receipt](ci-checkpoints/runtime-performance-cf028ef8.json)
+
 At `fb3a4bb7`, all **20 workflows** passed again on native Rport and
 production Wasm. This candidate includes the deparse recursion guard.
 It also matches GNU R's complex printing contract. The full portable
