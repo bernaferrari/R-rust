@@ -344,6 +344,70 @@ fn loess_fortran_native_adapter(
 }
 
 
+fn integrate_dqagi_native_adapter(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    values: &[ValueId],
+) -> EvalResult {
+    if values.len() != 7 {
+        return Err(EvalError::TypeError("call_dqagi expects 7 arguments").into());
+    }
+    let closure = values[0];
+    let rho = values[1];
+    let bound = scalar_numeric_value(heap, values[2]);
+    let inf = first_as_integer(heap, values[3]);
+    let epsabs = scalar_numeric_value(heap, values[4]);
+    let epsrel = scalar_numeric_value(heap, values[5]);
+    let limit = first_as_integer(heap, values[6]).max(0) as usize;
+
+    let outcome = {
+        let mut integrand = |xs: &mut [f64]| -> Result<(), String> {
+            let xv = heap.alloc(RObject::Real(xs.to_vec()));
+            let cell = heap.alloc(RObject::Pairlist {
+                car: xv,
+                cdr: ValueId::NIL,
+                tag: ValueId::NIL,
+            });
+            let call = heap.alloc(RObject::Language {
+                car: closure,
+                cdr: cell,
+                tag: ValueId::NIL,
+            });
+            let result = eval(heap, interner, call, rho)
+                .map_err(|_| "integrand evaluation error".to_string())?;
+            let vals = reals_of_value(heap, result)
+                .map_err(|_| "evaluation of function gave a result of wrong type".to_string())?;
+            if vals.len() != xs.len() {
+                return Err("evaluation of function gave a result of wrong length".to_string());
+            }
+            if vals.iter().any(|v| !v.is_finite()) {
+                return Err("non-finite function value".to_string());
+            }
+            xs.copy_from_slice(&vals);
+            Ok(())
+        };
+        match r_stats::integrate::rdqagi(&mut integrand, bound, inf, epsabs, epsrel, limit) {
+            Ok(outcome) => outcome,
+            Err(message) => return Err(EvalError::Condition(message).into()),
+        }
+    };
+
+    let value = heap.alloc(RObject::Real(vec![outcome.value]));
+    let abs_error = heap.alloc(RObject::Real(vec![outcome.abs_error]));
+    let subdivisions = heap.alloc(RObject::Integer(vec![outcome.subdivisions]));
+    let ierr = heap.alloc(RObject::Integer(vec![outcome.ierr]));
+    named_list(
+        heap,
+        interner,
+        vec![
+            ("value", value),
+            ("abs.error", abs_error),
+            ("subdivisions", subdivisions),
+            ("ierr", ierr),
+        ],
+    )
+}
+
 fn integrate_dqags_native_adapter(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
@@ -438,6 +502,14 @@ pub fn foreign_interface_stub(
                         values.push(force_if_promise(heap, interner, value)?);
                     }
                     return integrate_dqags_native_adapter(heap, interner, &values);
+                }
+                if registration.package == "stats" && registration.symbol == "call_dqagi" {
+                    let mut values = Vec::new();
+                    for expr in &operands[1..] {
+                        let value = eval(heap, interner, *expr, caller_env)?;
+                        values.push(force_if_promise(heap, interner, value)?);
+                    }
+                    return integrate_dqagi_native_adapter(heap, interner, &values);
                 }
             }
         }

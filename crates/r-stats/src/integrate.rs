@@ -601,6 +601,453 @@ fn rdqagse(
     })
 }
 
+/// 15-point transformed Gauss-Kronrod rule, operation-for-operation
+/// from `rdqk15i`. The infinite range is mapped onto (0,1); doubly
+/// infinite integration evaluates the reflected half as a second batch.
+fn rdqk15i(
+    f: &mut Integrand<'_>,
+    boun: f64,
+    inf: i32,
+    a: f64,
+    b: f64,
+) -> Result<(f64, f64, f64, f64), String> {
+    const WG: [f64; 8] = [
+        0.0,
+        0.129_484_966_168_869_693_270_611_432_679_082,
+        0.0,
+        0.279_705_391_489_276_667_901_467_771_423_78,
+        0.0,
+        0.381_830_050_505_118_944_950_369_775_488_975,
+        0.0,
+        0.417_959_183_673_469_387_755_102_040_816_327,
+    ];
+    const XGK: [f64; 8] = [
+        0.991_455_371_120_812_639_206_854_697_526_329,
+        0.949_107_912_342_758_524_526_189_684_047_851,
+        0.864_864_423_359_769_072_789_712_788_640_926,
+        0.741_531_185_599_394_439_863_864_773_280_788,
+        0.586_087_235_467_691_130_294_144_838_258_73,
+        0.405_845_151_377_397_166_906_606_412_076_961,
+        0.207_784_955_007_898_467_600_689_403_773_245,
+        0.0,
+    ];
+    const WGK: [f64; 8] = [
+        0.022_935_322_010_529_224_963_732_008_058_97,
+        0.063_092_092_629_978_553_290_700_663_189_204,
+        0.104_790_010_322_250_183_839_876_322_541_518,
+        0.140_653_259_715_525_918_745_189_590_510_238,
+        0.169_004_726_639_267_902_826_583_426_598_55,
+        0.190_350_578_064_785_409_913_256_402_421_014,
+        0.204_432_940_075_298_892_414_161_999_234_649,
+        0.209_482_141_084_727_828_012_999_174_891_714,
+    ];
+
+    let epmach = f64::EPSILON;
+    let uflow = f64::MIN_POSITIVE;
+    let dinf = f64::from(inf.min(1));
+    let centr = (a + b) * 0.5;
+    let hlgth = (b - a) * 0.5;
+
+    let mut vec = [0.0; 15];
+    let mut vec2 = [0.0; 15];
+    let mut tabsc1 = boun + dinf * (1.0 - centr) / centr;
+    vec[0] = tabsc1;
+    if inf == 2 {
+        vec2[0] = -tabsc1;
+    }
+    for j in 1..=7 {
+        let absc = hlgth * XGK[j - 1];
+        let absc1 = centr - absc;
+        let absc2 = centr + absc;
+        tabsc1 = boun + dinf * (1.0 - absc1) / absc1;
+        let tabsc2 = boun + dinf * (1.0 - absc2) / absc2;
+        vec[(j << 1) - 1] = tabsc1;
+        vec[j * 2] = tabsc2;
+        if inf == 2 {
+            vec2[(j << 1) - 1] = -tabsc1;
+            vec2[j * 2] = -tabsc2;
+        }
+    }
+    f(&mut vec)?;
+    if inf == 2 {
+        f(&mut vec2)?;
+    }
+
+    let mut fval1 = vec[0];
+    if inf == 2 {
+        fval1 += vec2[0];
+    }
+    let fc = fval1 / centr / centr;
+    let mut resg = WG[7] * fc;
+    let mut resk = WGK[7] * fc;
+    let mut resabs = resk.abs();
+    let mut fv1 = [0.0; 7];
+    let mut fv2 = [0.0; 7];
+    for j in 1..=7 {
+        let absc = hlgth * XGK[j - 1];
+        let absc1 = centr - absc;
+        let absc2 = centr + absc;
+        let mut fval1 = vec[(j << 1) - 1];
+        let mut fval2 = vec[j * 2];
+        if inf == 2 {
+            fval1 += vec2[(j << 1) - 1];
+            fval2 += vec2[j * 2];
+        }
+        fval1 = fval1 / absc1 / absc1;
+        fval2 = fval2 / absc2 / absc2;
+        fv1[j - 1] = fval1;
+        fv2[j - 1] = fval2;
+        let fsum = fval1 + fval2;
+        resg = WG[j - 1].mul_add(fsum, resg);
+        resk = WGK[j - 1].mul_add(fsum, resk);
+        resabs = WGK[j - 1].mul_add(fval1.abs() + fval2.abs(), resabs);
+    }
+    let reskh = resk * 0.5;
+    let mut resasc = WGK[7] * (fc - reskh).abs();
+    for j in 1..=7 {
+        resasc = WGK[j - 1].mul_add((fv1[j - 1] - reskh).abs() + (fv2[j - 1] - reskh).abs(), resasc);
+    }
+    let result = resk * hlgth;
+    resasc *= hlgth;
+    resabs *= hlgth;
+    let mut abserr = ((resk - resg) * hlgth).abs();
+    if resasc != 0.0 && abserr != 0.0 {
+        abserr = resasc * fmin2(1.0, (abserr * 200.0 / resasc).powf(1.5));
+    }
+    if resabs > uflow / (epmach * 50.0) {
+        abserr = fmax2(epmach * 50.0 * resabs, abserr);
+    }
+    Ok((result, abserr, resabs, resasc))
+}
+
+/// Globally adaptive infinite-interval integration with extrapolation,
+/// transliterated from `rdqagie` onto the one-based lattice used by the
+/// finite-interval port above.
+#[allow(clippy::cognitive_complexity)]
+fn rdqagie(
+    f: &mut Integrand<'_>,
+    bound: f64,
+    inf: i32,
+    epsabs: f64,
+    epsrel: f64,
+    limit: usize,
+) -> Result<DqagsOutcome, String> {
+    let epmach = f64::EPSILON;
+    let uflow = f64::MIN_POSITIVE;
+    let oflow = f64::MAX;
+    let mut alist = vec![0.0; limit + 1];
+    let mut blist = vec![0.0; limit + 1];
+    let mut rlist = vec![0.0; limit + 1];
+    let mut elist = vec![0.0; limit + 1];
+    let mut iord = vec![0usize; limit + 1];
+
+    let mut ier = 0;
+    let mut result = 0.0;
+    let mut abserr = 0.0;
+    let mut last: usize;
+    alist[1] = 0.0;
+    blist[1] = 1.0;
+    rlist[1] = 0.0;
+    elist[1] = 0.0;
+    iord[1] = 0;
+    if epsabs <= 0.0 && epsrel < fmax2(epmach * 50.0, 5e-29) {
+        return Ok(DqagsOutcome {
+            value: result,
+            abs_error: abserr,
+            neval: 0,
+            ierr: 6,
+            subdivisions: 0,
+        });
+    }
+
+    // inf == 2 integrates (-Inf,0) and (0,Inf) together through the
+    // reflected second evaluation batch; otherwise the finite bound
+    // anchors the transformation exactly as GNU arranges.
+    let boun = if inf == 2 { 0.0 } else { bound };
+    let (first_result, first_abserr, defabs, resabs_initial) = rdqk15i(f, boun, inf, 0.0, 1.0)?;
+    result = first_result;
+    abserr = first_abserr;
+    last = 1;
+    rlist[1] = result;
+    elist[1] = abserr;
+    iord[1] = 1;
+    let dres = result.abs();
+    let mut errbnd = fmax2(epsabs, epsrel * dres);
+    if abserr <= epmach * 100.0 * defabs && abserr > errbnd {
+        ier = 2;
+    }
+    if limit == 1 {
+        ier = 1;
+    }
+    if ier != 0 || (abserr <= errbnd && abserr != resabs_initial) || abserr == 0.0 {
+        let mut neval = last as i32 * 30 - 15;
+        if inf == 2 {
+            neval <<= 1;
+        }
+        let out_ier = if ier > 2 { ier - 1 } else { ier };
+        return Ok(DqagsOutcome {
+            value: result,
+            abs_error: abserr,
+            neval,
+            ierr: out_ier,
+            subdivisions: last as i32,
+        });
+    }
+
+    let mut rlist2 = vec![0.0; 55];
+    let mut res3la = vec![0.0; 4];
+    rlist2[1] = result;
+    let mut errmax = abserr;
+    let mut maxerr = 1usize;
+    let mut area = result;
+    let mut errsum = abserr;
+    abserr = oflow;
+    let mut nrmax = 1usize;
+    let mut nres = 0usize;
+    let mut ktmin = 0i32;
+    let mut numrl2 = 2usize;
+    let mut extrap = false;
+    let mut noext = false;
+    let mut ierro = 0i32;
+    let mut iroff1 = 0i32;
+    let mut iroff2 = 0i32;
+    let mut iroff3 = 0i32;
+    let ksgn = if dres >= (1.0 - epmach * 50.0) * defabs { 1 } else { -1 };
+    let mut correc = 0.0;
+    let mut erlarg = 0.0;
+    let mut ertest = 0.0;
+    let mut small = 0.0;
+    let mut compute_global = false;
+
+    last = 2;
+    while last <= limit {
+        let a1 = alist[maxerr];
+        let b1 = (alist[maxerr] + blist[maxerr]) * 0.5;
+        let a2 = b1;
+        let b2 = blist[maxerr];
+        let erlast = errmax;
+        let (area1, error1, _resabs, defab1) = rdqk15i(f, boun, inf, a1, b1)?;
+        let (area2, error2, _resabs2, defab2) = rdqk15i(f, boun, inf, a2, b2)?;
+
+        let area12 = area1 + area2;
+        let erro12 = error1 + error2;
+        errsum = errsum + erro12 - errmax;
+        area = area + area12 - rlist[maxerr];
+        if !(defab1 == error1 || defab2 == error2) {
+            if (rlist[maxerr] - area12).abs() <= area12.abs() * 1e-5 && erro12 >= errmax * 0.99 {
+                if extrap {
+                    iroff2 += 1;
+                } else {
+                    iroff1 += 1;
+                }
+            }
+            if last > 10 && erro12 > errmax {
+                iroff3 += 1;
+            }
+        }
+        rlist[maxerr] = area1;
+        rlist[last] = area2;
+        errbnd = fmax2(epsabs, epsrel * area.abs());
+
+        if iroff1 + iroff2 >= 10 || iroff3 >= 20 {
+            ier = 2;
+        }
+        if iroff2 >= 5 {
+            ierro = 3;
+        }
+        if last == limit {
+            ier = 1;
+        }
+        if fmax2(a1.abs(), b2.abs()) <= (epmach * 100.0 + 1.0) * (a2.abs() + uflow * 1e3) {
+            ier = 4;
+        }
+
+        if error2 <= error1 {
+            alist[last] = a2;
+            blist[maxerr] = b1;
+            blist[last] = b2;
+            elist[maxerr] = error1;
+            elist[last] = error2;
+        } else {
+            alist[maxerr] = a2;
+            alist[last] = a1;
+            blist[last] = b1;
+            rlist[maxerr] = area2;
+            rlist[last] = area1;
+            elist[maxerr] = error2;
+            elist[last] = error1;
+        }
+
+        rdqpsrt(limit, last, &mut maxerr, &mut errmax, &elist, &mut iord, &mut nrmax);
+        if errsum <= errbnd {
+            compute_global = true;
+            break;
+        }
+        if ier != 0 {
+            break;
+        }
+        if last == 2 {
+            small = 0.375;
+            erlarg = errsum;
+            ertest = errbnd;
+            rlist2[2] = area;
+            last += 1;
+            continue;
+        }
+        if noext {
+            last += 1;
+            continue;
+        }
+
+        erlarg -= erlast;
+        if (b1 - a1).abs() > small {
+            erlarg += erro12;
+        }
+        if !extrap {
+            if (blist[maxerr] - alist[maxerr]).abs() > small {
+                last += 1;
+                continue;
+            }
+            extrap = true;
+            nrmax = 2;
+        }
+
+        let mut retry_same_last = false;
+        if ierro != 3 && erlarg > ertest {
+            let id = nrmax;
+            let mut jupbnd = last;
+            if last > limit / 2 + 2 {
+                jupbnd = limit + 3 - last;
+            }
+            for _k in id..=jupbnd {
+                maxerr = iord[nrmax];
+                errmax = elist[maxerr];
+                if (blist[maxerr] - alist[maxerr]).abs() > small {
+                    retry_same_last = true;
+                    break;
+                }
+                nrmax += 1;
+            }
+        }
+        if retry_same_last {
+            last += 1;
+            continue;
+        }
+
+        numrl2 += 1;
+        rlist2[numrl2] = area;
+        let mut reseps = 0.0;
+        let mut abseps = 0.0;
+        rdqelg(&mut numrl2, &mut rlist2, &mut reseps, &mut abseps, &mut res3la, &mut nres);
+        ktmin += 1;
+        if ktmin > 5 && abserr < errsum * 0.001 {
+            ier = 5;
+        }
+        if abseps < abserr {
+            ktmin = 0;
+            abserr = abseps;
+            result = reseps;
+            correc = erlarg;
+            ertest = fmax2(epsabs, epsrel * reseps.abs());
+            if abserr <= ertest {
+                break;
+            }
+        }
+        if numrl2 == 1 {
+            noext = true;
+        }
+        if ier == 5 {
+            break;
+        }
+        maxerr = iord[1];
+        errmax = elist[maxerr];
+        nrmax = 1;
+        extrap = false;
+        small *= 0.5;
+        erlarg = errsum;
+        last += 1;
+    }
+
+    // GNU's goto lattice exactly: convergence failure and divergence
+    // testing only run when the global-sum jump was not already taken;
+    // area == zero exits directly without the divergence test.
+    let mut test_divergence = false;
+    if abserr == oflow || compute_global {
+        compute_global = true;
+    } else if ier + ierro == 0 {
+        test_divergence = true;
+    } else {
+        if ierro == 3 {
+            abserr += correc;
+        }
+        if ier == 0 {
+            ier = 3;
+        }
+        if result == 0.0 || area == 0.0 {
+            if abserr > errsum {
+                compute_global = true;
+            } else if area != 0.0 {
+                test_divergence = true;
+            }
+        } else if abserr / result.abs() > errsum / area.abs() {
+            compute_global = true;
+        } else {
+            test_divergence = true;
+        }
+    }
+
+    if test_divergence
+        && !(ksgn == -1 && fmax2(result.abs(), area.abs()) <= defabs * 0.01)
+        && (0.01 > result / area || result / area > 100.0 || errsum > area.abs())
+    {
+        ier = 6;
+    }
+    if compute_global {
+        result = 0.0;
+        for k in 1..=last {
+            result += rlist[k];
+        }
+        abserr = errsum;
+    }
+
+    let mut neval = last as i32 * 30 - 15;
+    if inf == 2 {
+        neval <<= 1;
+    }
+    if ier > 2 {
+        ier -= 1;
+    }
+    Ok(DqagsOutcome {
+        value: result,
+        abs_error: abserr,
+        neval,
+        ierr: ier,
+        subdivisions: last as i32,
+    })
+}
+
+/// GNU `Rdqagi` infinite-interval entry point. `inf` is 1 for
+/// (bound,+Inf), -1 for (-Inf,bound), and 2 for the doubly infinite line.
+pub fn rdqagi(
+    f: &mut Integrand<'_>,
+    bound: f64,
+    inf: i32,
+    epsabs: f64,
+    epsrel: f64,
+    limit: usize,
+) -> Result<DqagsOutcome, String> {
+    if limit < 1 {
+        return Ok(DqagsOutcome {
+            value: 0.0,
+            abs_error: 0.0,
+            neval: 0,
+            ierr: 6,
+            subdivisions: 0,
+        });
+    }
+    rdqagie(f, bound, inf, epsabs, epsrel, limit)
+}
+
 /// GNU `Rdqags` finite-interval entry point.
 pub fn rdqags(
     f: &mut Integrand<'_>,
@@ -660,5 +1107,45 @@ mod tests {
         });
         assert!((invsqrt.value - 2.0).abs() < 1e-12, "{invsqrt:?}");
         assert_eq!(invsqrt.ierr, 0);
+    }
+
+    #[test]
+    fn infinite_ranges_follow_quadpack_dqagi_shape() {
+        let tol = f64::EPSILON.powf(0.25);
+        let positive = rdqagi(
+            &mut |xs: &mut [f64]| {
+                for x in xs {
+                    *x = (-*x).exp();
+                }
+                Ok(())
+            },
+            0.0,
+            1,
+            tol,
+            tol,
+            100,
+        )
+        .unwrap();
+        assert!((positive.value - 1.0).abs() < 1e-8, "{positive:?}");
+        assert_eq!(positive.subdivisions, 3);
+        assert_eq!(positive.ierr, 0);
+
+        let negative = rdqagi(
+            &mut |xs: &mut [f64]| {
+                for x in xs {
+                    *x = x.exp();
+                }
+                Ok(())
+            },
+            0.0,
+            -1,
+            tol,
+            tol,
+            100,
+        )
+        .unwrap();
+        assert!((negative.value - 1.0).abs() < 1e-8, "{negative:?}");
+        assert_eq!(negative.subdivisions, 3);
+        assert_eq!(negative.ierr, 0);
     }
 }

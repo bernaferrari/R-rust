@@ -1,6 +1,5 @@
-# GNU's integrate wrapper. Finite ranges ride the registered QUADPACK
-# dqags kernel exactly; infinite ranges retain rport's bounded fallback
-# until the dqagi registration is ported.
+# GNU's integrate wrapper exactly — finite ranges ride the registered
+# QUADPACK dqags kernel and infinite ranges the registered dqagi kernel.
 integrate <- function(f, lower, upper, ..., subdivisions = 100L,
                       rel.tol = .Machine$double.eps^.25,
                       abs.tol = rel.tol, stop.on.error = TRUE,
@@ -21,19 +20,21 @@ integrate <- function(f, lower, upper, ..., subdivisions = 100L,
             limit = limit)
     } else {
         if(is.na(lower) || is.na(upper)) stop("a limit is NA or NaN")
-        feval <- function(x) vapply(x, function(xi) f(xi, ...), numeric(1))
-        n <- 2 * subdivisions
         if (is.finite(lower)) {
-            xs <- lower + (0:n) / n
-            vals <- feval(ifelse(xs == 0, lower, lower + 1/xs))
+            inf <- 1L
+            bound <- lower
         } else if (is.finite(upper)) {
-            xs <- (0:n) / n
-            vals <- feval(ifelse(xs == 0, upper, upper - 1/xs))
+            inf <- -1L
+            bound <- upper
         } else {
-            xs <- (0:n) / n
-            vals <- feval(ifelse(xs == 0, 0, sign(xs) / xs))
+            inf <- 2L
+            bound <- 0.0
         }
-        wk <- list(value = NA_real_, abs.error = NA_real_, subdivisions = subdivisions, ierr = 1L)
+        wk <- .External(C_call_dqagi,
+            ff, rho = environment(),
+            as.double(bound), inf,
+            as.double(abs.tol), as.double(rel.tol),
+            limit = limit)
     }
     res <- wk[c("value", "abs.error", "subdivisions")]
     res$message <-
