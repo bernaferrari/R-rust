@@ -1638,11 +1638,15 @@ fn bind_closure_arguments(
         let promise = supplied_promise(heap, expr, caller_env);
         env::define(heap, frame, name, promise)
             .map_err(|_| RSignal::Error(EvalError::UnsupportedForm("frame define")))?;
-        let supplied = heap.alloc(RObject::Pairlist {
-            car: promise,
-            cdr: ValueId::NIL,
-            tag: ValueId::NIL,
-        });
+        let supplied = if promise == expr {
+            args
+        } else {
+            heap.alloc(RObject::Pairlist {
+                car: promise,
+                cdr: ValueId::NIL,
+                tag: ValueId::NIL,
+            })
+        };
         return Ok((supplied, 1));
     }
     // Collect formal parameters: (name, default-expr) pairs in order.

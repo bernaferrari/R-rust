@@ -4599,10 +4599,11 @@ pub(super) fn anyna_builtin(
             let mut found_method = None;
             loop {
                 let hit = match heap.object(scope) {
-                    Some(RObject::Environment {
-                        frame: frame @ r_core::object::EnvFrame::List(_),
-                        ..
-                    }) => frame.get(method_sym),
+                    Some(RObject::Environment { frame, .. })
+                        if frame.ordered_bindings().is_some() =>
+                    {
+                        frame.get(method_sym)
+                    }
                     _ => None,
                 };
                 if let Some(mv) = hit {

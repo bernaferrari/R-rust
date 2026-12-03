@@ -29,3 +29,12 @@ fn missing_follows_forwarded_promises_and_dots_without_forcing() {
         include_str!("fixtures/missing-forwarding/controls.out")
     );
 }
+
+#[test]
+fn callback_frames_keep_captured_arguments_and_lazy_forwarding() {
+    let mut session = PureSession::new();
+    let output = session
+        .eval_output(include_str!("fixtures/shared-apply-arguments.R"))
+        .unwrap();
+    assert_eq!(output, "ok\n");
+}

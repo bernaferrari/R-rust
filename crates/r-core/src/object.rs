@@ -275,15 +275,27 @@ impl OrderedBindings {
 pub enum EnvFrame {
     #[default]
     Empty,
+    Single((SymId, Binding)),
     List(OrderedBindings),
     Hash(HashMap<SymId, Binding>),
 }
 
 impl EnvFrame {
+    /// Ordered frame entries, including the inline single-binding case.
+    pub fn ordered_bindings(&self) -> Option<&[(SymId, Binding)]> {
+        match self {
+            EnvFrame::Empty => Some(&[]),
+            EnvFrame::Single(entry) => Some(std::slice::from_ref(entry)),
+            EnvFrame::List(bindings) => Some(bindings.as_slice()),
+            EnvFrame::Hash(_) => None,
+        }
+    }
+
     /// Lock every binding in the frame — lockEnvironment(bindings=TRUE).
     pub fn lock_all(&mut self) {
         match self {
             EnvFrame::Empty => {}
+            EnvFrame::Single((_, binding)) => binding.locked = true,
             EnvFrame::List(bindings) => {
                 for (_, binding) in &mut bindings.entries {
                     binding.locked = true;
@@ -305,7 +317,8 @@ impl EnvFrame {
     /// environment semantics actually dispatch on.
     pub fn get_binding(&self, sym: SymId) -> Option<Binding> {
         match self {
-            EnvFrame::Empty => None,
+            EnvFrame::Single((name, binding)) if *name == sym => Some(*binding),
+            EnvFrame::Empty | EnvFrame::Single(_) => None,
             EnvFrame::List(bindings) => {
                 let position = bindings.position(sym)?;
                 Some(bindings.entries[position].1)
@@ -316,6 +329,7 @@ impl EnvFrame {
 
     pub(crate) fn get_binding_mut(&mut self, sym: SymId) -> Option<&mut Binding> {
         match self {
+            EnvFrame::Single((name, binding)) => (*name == sym).then_some(binding),
             EnvFrame::Empty => None,
             EnvFrame::List(bindings) => {
                 let position = bindings.position(sym)?;
@@ -331,9 +345,11 @@ impl EnvFrame {
 
     pub fn insert_binding(&mut self, sym: SymId, binding: Binding) {
         match self {
-            EnvFrame::Empty => {
+            EnvFrame::Empty => *self = EnvFrame::Single((sym, binding)),
+            EnvFrame::Single((name, current)) if *name == sym => *current = binding,
+            EnvFrame::Single(entry) => {
                 *self = EnvFrame::List(OrderedBindings {
-                    entries: vec![(sym, binding)],
+                    entries: vec![*entry, (sym, binding)],
                     positions: None,
                 });
             }
@@ -350,7 +366,12 @@ impl EnvFrame {
 
     pub fn remove_binding(&mut self, sym: SymId) -> Option<Binding> {
         match self {
-            EnvFrame::Empty => None,
+            EnvFrame::Single((name, binding)) if *name == sym => {
+                let binding = *binding;
+                *self = EnvFrame::Empty;
+                Some(binding)
+            }
+            EnvFrame::Empty | EnvFrame::Single(_) => None,
             EnvFrame::List(bindings) => bindings.remove(sym),
             EnvFrame::Hash(map) => map.remove(&sym),
         }
@@ -360,6 +381,7 @@ impl EnvFrame {
     pub fn trace_edges(&self, out: &mut Vec<ValueId>) {
         match self {
             EnvFrame::Empty => {}
+            EnvFrame::Single((_, binding)) => out.push(binding.value),
             EnvFrame::List(bindings) => {
                 out.extend(bindings.as_slice().iter().map(|(_, binding)| binding.value));
             }

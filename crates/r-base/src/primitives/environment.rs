@@ -251,9 +251,9 @@ pub fn ls_primitive(
 ) -> EvalResult {
     let mut names: Vec<String> = Vec::new();
     if let Some(RObject::Environment { frame, .. }) = heap.object(env)
-        && let r_core::object::EnvFrame::List(bindings) = frame
+        && let Some(bindings) = frame.ordered_bindings()
     {
-        for (sym, _) in bindings.as_slice() {
+        for (sym, _) in bindings {
             names.push(interner.symbol_name(*sym).to_string());
         }
     }

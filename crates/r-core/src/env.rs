@@ -81,14 +81,6 @@ pub fn frame_symbols(heap: &Heap, env: ValueId) -> Vec<SymId> {
     };
     if let RObject::Environment { frame, .. } = &slot.body {
         match frame {
-            crate::object::EnvFrame::Empty => {}
-            crate::object::EnvFrame::List(entries) => {
-                for (sym, binding) in entries.as_slice() {
-                    if binding.value != ValueId::UNBOUND {
-                        out.push(*sym);
-                    }
-                }
-            }
             crate::object::EnvFrame::Hash(map) => {
                 let mut pairs: Vec<(SymId, bool)> = map
                     .iter()
@@ -98,6 +90,13 @@ pub fn frame_symbols(heap: &Heap, env: ValueId) -> Vec<SymId> {
                 for (sym, live) in pairs {
                     if live {
                         out.push(sym);
+                    }
+                }
+            }
+            ordered => {
+                for (sym, binding) in ordered.ordered_bindings().unwrap_or_default() {
+                    if binding.value != ValueId::UNBOUND {
+                        out.push(*sym);
                     }
                 }
             }

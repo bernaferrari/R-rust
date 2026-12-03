@@ -340,7 +340,7 @@ fn apply_fun_to_extra(
     interner: &mut SymbolInterner,
     fun: ValueId,
     arg: ValueId,
-    extras: &[(ValueId, ValueId)],
+    extra_tail: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
     let forced = heap.alloc(RObject::Promise {
@@ -350,43 +350,9 @@ fn apply_fun_to_extra(
     });
     let arg_node = heap.alloc(RObject::Pairlist {
         car: forced,
-        cdr: ValueId::NIL,
+        cdr: extra_tail,
         tag: ValueId::NIL,
     });
-    for (value, tag) in extras {
-        // Lazy extras arrive as unforced promises and ride into the call
-        // untouched exactly as GNU's ... forwarding; plain values get the
-        // pre-forced wrapper.
-        let forced_extra = if matches!(heap.object(*value), Some(RObject::Promise { .. })) {
-            *value
-        } else {
-            heap.alloc(RObject::Promise {
-                expr: *value,
-                env: caller_env,
-                value: *value,
-            })
-        };
-        let node = heap.alloc(RObject::Pairlist {
-            car: forced_extra,
-            cdr: ValueId::NIL,
-            tag: *tag,
-        });
-        // append at the end of the chain
-        let mut cursor = arg_node;
-        for _ in 0..MAX_LIST_LENGTH {
-            let next = match heap.object(cursor) {
-                Some(RObject::Pairlist { cdr, .. }) => *cdr,
-                _ => break,
-            };
-            if next == ValueId::NIL {
-                break;
-            }
-            cursor = next;
-        }
-        if let Some(RObject::Pairlist { cdr, .. }) = heap.object_mut(cursor) {
-            *cdr = node;
-        }
-    }
     match heap.object(fun).cloned() {
         Some(RObject::Closure { formals, body, env }) => {
             let applied =
@@ -528,6 +494,17 @@ fn lapply_extent(
             cursor = next;
         }
     }
+    // Each callback gets its own primary argument. The forwarded tag
+    // cells and promises are shared across iterations.
+    let mut extra_tail = ValueId::NIL;
+    for (promise, tag) in extra_nodes.into_iter().rev() {
+        extra_tail = heap.alloc(RObject::Pairlist {
+            car: promise,
+            cdr: extra_tail,
+            tag,
+        });
+    }
+    frame.protect(extra_tail);
     // Validate and measure the input upfront — the type error fires before
     // any application exactly as the eager lattice arranged — then extract
     // lazily per element.
@@ -556,17 +533,9 @@ fn lapply_extent(
                 env: caller_env,
                 value: element,
             });
-            let mut tail = ValueId::NIL;
-            for (extra, etag) in extra_nodes.iter().rev() {
-                tail = heap.alloc(RObject::Pairlist {
-                    car: *extra,
-                    cdr: tail,
-                    tag: *etag,
-                });
-            }
             let arg_node = heap.alloc(RObject::Pairlist {
                 car: forced,
-                cdr: tail,
+                cdr: extra_tail,
                 tag: ValueId::NIL,
             });
             let applied = apply_closure_public(
@@ -580,7 +549,7 @@ fn lapply_extent(
             )?;
             force_if_promise(heap, interner, applied)?
         } else {
-            apply_fun_to_extra(heap, interner, fun, element, &extra_nodes, caller_env)?
+            apply_fun_to_extra(heap, interner, fun, element, extra_tail, caller_env)?
         };
         // The store lands before the safepoint exactly as the rooting
         // contract requires: after this write the result is heap-reachable

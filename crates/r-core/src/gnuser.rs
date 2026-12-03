@@ -855,13 +855,13 @@ impl<'h, 'i> Writer<'h, 'i> {
         // in frame order the chain is exactly what a heap pairlist of the
         // same bindings produces: flags, tag, value, then the tail cell.
         let entries: Vec<(crate::intern::SymId, ValueId)> = match frame {
-            EnvFrame::Empty => Vec::new(),
-            EnvFrame::List(entries) => entries
-                .as_slice()
+            EnvFrame::Hash(map) => map
                 .iter()
                 .map(|(sym, binding)| (*sym, binding.value))
                 .collect(),
-            EnvFrame::Hash(map) => map
+            ordered => ordered
+                .ordered_bindings()
+                .unwrap_or_default()
                 .iter()
                 .map(|(sym, binding)| (*sym, binding.value))
                 .collect(),
