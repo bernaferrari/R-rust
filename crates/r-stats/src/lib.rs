@@ -36,6 +36,7 @@ pub mod optimnm;
 pub mod optimsann;
 pub mod ppr_predict;
 pub mod qr;
+pub mod smart;
 pub mod spline;
 pub mod splines;
 pub mod starma;

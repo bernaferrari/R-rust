@@ -735,6 +735,115 @@ fn pppred_fortran_native_adapter(
     foreign_copyback_result(heap, interner, tagged, values, &updates)
 }
 
+fn smart_fortran_native_adapter(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    tagged: &[(ValueId, ValueId)],
+    values: &[ValueId],
+) -> EvalResult {
+    const SYMBOL: &str = "smart";
+    if values.len() != 16 {
+        return Err(incorrect_foreign_count(SYMBOL, values.len(), 16));
+    }
+
+    // ppr.f's actual ABI is five integer dimensions, four double input
+    // vectors, then the packed model/workspace extents and buffers. GNU's
+    // registration carries no parameterTypes; these types come from the
+    // pinned Fortran definition.
+    let m = foreign_dimension(heap, values, 0, SYMBOL, 1)?;
+    let mu = foreign_dimension(heap, values, 1, SYMBOL, 1)?;
+    let p = foreign_dimension(heap, values, 2, SYMBOL, 1)?;
+    let q = foreign_dimension(heap, values, 3, SYMBOL, 1)?;
+    let n = foreign_dimension(heap, values, 4, SYMBOL, 1)?;
+    if mu > m {
+        return Err(EvalError::Condition(
+            "number of ppr terms exceeds max.terms".to_string(),
+        )
+        .into());
+    }
+    let w = foreign_real_arg(heap, values, 5, SYMBOL)?;
+    let x = foreign_real_arg(heap, values, 6, SYMBOL)?;
+    let y = foreign_real_arg(heap, values, 7, SYMBOL)?;
+    let ww = foreign_real_arg(heap, values, 8, SYMBOL)?;
+    let mut smod = foreign_real_arg(heap, values, 9, SYMBOL)?;
+    let nsmod = foreign_dimension(heap, values, 10, SYMBOL, 0)?;
+    let mut sp = foreign_real_arg(heap, values, 11, SYMBOL)?;
+    let nsp = foreign_dimension(heap, values, 12, SYMBOL, 0)?;
+    let mut dp = foreign_real_arg(heap, values, 13, SYMBOL)?;
+    let ndp = foreign_dimension(heap, values, 14, SYMBOL, 0)?;
+    let mut edf = foreign_real_arg(heap, values, 15, SYMBOL)?;
+
+    let multiply = |left: usize, right: usize| {
+        left.checked_mul(right)
+            .ok_or_else(|| EvalError::Condition("native dimension product overflow".to_string()))
+    };
+    let add = |left: usize, right: usize| {
+        left.checked_add(right)
+            .ok_or_else(|| EvalError::Condition("native dimension sum overflow".to_string()))
+    };
+    require_foreign_length(SYMBOL, 5, w.len(), n)?;
+    require_foreign_length(SYMBOL, 6, x.len(), multiply(p, n)?)?;
+    require_foreign_length(SYMBOL, 7, y.len(), multiply(q, n)?)?;
+    require_foreign_length(SYMBOL, 8, ww.len(), q)?;
+    let smod_need = add(
+        q + 7 + multiply(m, add(add(p, q)?, multiply(2, n)?)?)?,
+        15.min(m + 1),
+    )?;
+    require_foreign_length(SYMBOL, 9, smod.len(), smod_need)?;
+    require_foreign_length(SYMBOL, 10, nsmod, smod_need)?;
+    let sp_need = add(add(add(multiply(q, n)?, multiply(15, n)?)?, q)?, multiply(3, p)?)?;
+    require_foreign_length(SYMBOL, 11, sp.len(), sp_need)?;
+    require_foreign_length(SYMBOL, 12, nsp, sp_need)?;
+    let dp_need = add(p * (p + 1) / 2, multiply(6, p)?)?;
+    require_foreign_length(SYMBOL, 13, dp.len(), dp_need)?;
+    require_foreign_length(SYMBOL, 14, ndp, dp_need)?;
+    require_foreign_length(SYMBOL, 15, edf.len(), m)?;
+    for (index, data) in [(5, &w), (6, &x), (7, &y), (8, &ww)] {
+        if data.iter().any(|value| !value.is_finite()) {
+            return Err(EvalError::Condition(format!(
+                "smart argument {} must contain only finite values",
+                index + 1
+            ))
+            .into());
+        }
+    }
+
+    let settings = heap.stats_fortran_common;
+    r_stats::smart::smart(
+        settings, m, mu, p, q, n, &w, &x, &y, &ww, &mut smod, &mut sp, &mut dp, &mut edf,
+    )
+    .map_err(|error| EvalError::Condition(error))?;
+
+    let updates = [
+        (9, real_copyback(heap, values[9], smod)),
+        (11, real_copyback(heap, values[11], sp)),
+        (13, real_copyback(heap, values[13], dp)),
+        (15, real_copyback(heap, values[15], edf)),
+    ];
+    foreign_copyback_result(heap, interner, tagged, values, &updates)
+}
+
+fn setppr_fortran_native_adapter(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    tagged: &[(ValueId, ValueId)],
+    values: &[ValueId],
+) -> EvalResult {
+    const SYMBOL: &str = "setppr";
+    if values.len() != 6 {
+        return Err(incorrect_foreign_count(SYMBOL, values.len(), 6));
+    }
+    let span = foreign_scalar_real(heap, values, 0, SYMBOL)?;
+    let alpha = foreign_scalar_real(heap, values, 1, SYMBOL)?;
+    let optlevel = foreign_scalar_integer(heap, values, 2, SYMBOL)?;
+    let ism = foreign_scalar_integer(heap, values, 3, SYMBOL)?;
+    let df = foreign_scalar_real(heap, values, 4, SYMBOL)?;
+    let gcvpen = foreign_scalar_real(heap, values, 5, SYMBOL)?;
+    heap.stats_fortran_common
+        .setppr(span, alpha, optlevel, ism, df, gcvpen);
+    foreign_copyback_result(heap, interner, tagged, values, &[])
+}
+
 fn setsmu_fortran_native_adapter(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
@@ -1320,7 +1429,7 @@ pub fn foreign_interface_stub(
                 && registration.package == "stats"
                 && matches!(
                     registration.symbol,
-                    "stl" | "lowesw" | "lowesp" | "pppred" | "supsmu" | "setsmu"
+                    "stl" | "lowesw" | "lowesp" | "pppred" | "supsmu" | "setsmu" | "setppr" | "smart"
                 )
             {
                 let (native_tagged, naok) =
@@ -1344,6 +1453,12 @@ pub fn foreign_interface_stub(
                 }
                 if registration.symbol == "setsmu" {
                     return setsmu_fortran_native_adapter(heap, interner, &native_tagged, &values);
+                }
+                if registration.symbol == "setppr" {
+                    return setppr_fortran_native_adapter(heap, interner, &native_tagged, &values);
+                }
+                if registration.symbol == "smart" {
+                    return smart_fortran_native_adapter(heap, interner, &native_tagged, &values);
                 }
                 return loess_fortran_native_adapter(
                     heap,
