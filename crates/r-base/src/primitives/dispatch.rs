@@ -179,13 +179,35 @@ pub fn s3_apply(
     // reference into the generic frame, so promises chain rather than
     // re-evaluate and the method's formals re-match by name and position
     // exactly as if the method had been called in the generic's place.
-    let frame_entries: Vec<r_core::intern::SymId> = match heap.object(caller_env) {
-        Some(RObject::Environment {
-            frame: r_core::object::EnvFrame::List(entries),
-            ..
-        }) => entries.iter().map(|(sym, _)| *sym).collect(),
-        _ => Vec::new(),
-    };
+    let matched_closure = heap
+        .eval
+        .contexts
+        .iter()
+        .rev()
+        .find(|context| context.frame == caller_env)
+        .and_then(|context| heap.object(context.closure));
+    let frame_entries: Vec<r_core::intern::SymId> =
+        if let Some(RObject::Closure { formals, .. }) = matched_closure {
+            // Only formal bindings become arguments. A method frame also
+            // holds dispatch metadata, temporary locals and on.exit state.
+            let mut entries = Vec::new();
+            let mut cursor = *formals;
+            while let Some((_, next, tag)) = pairlist_parts(heap, cursor) {
+                if let Some(RObject::Symbol { name, .. }) = heap.object(tag) {
+                    entries.push(*name);
+                }
+                cursor = next;
+            }
+            entries
+        } else {
+            match heap.object(caller_env) {
+                Some(RObject::Environment {
+                    frame: r_core::object::EnvFrame::List(entries),
+                    ..
+                }) => entries.iter().map(|(sym, _)| *sym).collect(),
+                _ => Vec::new(),
+            }
+        };
     // The dots contents splice into the forwarded arguments exactly as
     // GNU arranges: the method re-matches the generic's original arguments,
     // so names absorbed into `...` by the generic reach the method's own
@@ -675,8 +697,7 @@ fn nextmethod_primitive_extraction(
             let index_v = force_if_promise(heap, interner, operands[1])?;
             let value = force_if_promise(heap, interner, operands[2])?;
             let mut out = if generic == "[<-" {
-                subset_replace(heap, interner, object, index_v, value)
-                    .map_err(RSignal::from)?
+                subset_replace(heap, interner, object, index_v, value).map_err(RSignal::from)?
             } else {
                 // [[<- — the single-element default arrangement reaches
                 // the same lattice through the unclassed host exactly as
