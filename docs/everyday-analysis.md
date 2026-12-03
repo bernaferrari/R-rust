@@ -11,6 +11,22 @@ workflow stays in the denominator. A pass requires a measured result, and an
 unmeasured workflow earns no credit. Silent wrong results, crashes and data
 loss in supported workflows block release even when the score is high.
 
+At `fb3a4bb7`, all **20 workflows** passed again on native Rport and
+production Wasm. This candidate includes the deparse recursion guard.
+It also matches GNU R's complex printing contract. The full portable
+Wasm suite ran all 168 contracts in each of two fresh generations.
+Both generations passed 144 contracts and failed the same 24. The separate
+default byte-diagnostic and browser filename-length checks also failed in
+both generations.
+
+The complete upstream inventory recorded 16 passes, 39 failures, and 30
+declared skips. The complex arithmetic slice recovered. The whole
+`complex.R`, `reg-IO.R`, and `structure.R` drivers progressed past the
+repaired behavior and still show independent transcript differences.
+[Scorecard](ci-checkpoints/everyday-analysis-v1-fb3a4bb7.json)
+[Release verification](ci-checkpoints/rove-release-signoff-fb3a4bb7.json)
+[Upstream triage](ci-checkpoints/upstream-triage-fb3a4bb7.md)
+
 At `e028b4a1`, **20 of 20 workflows (100%)** passed on native Rport and
 production Wasm against pinned GNU R. The original PDF, grid, and report
 scripts passed their artifact checks. The PDF preserved the previous file

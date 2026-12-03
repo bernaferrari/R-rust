@@ -1,0 +1,1057 @@
+{
+  "source_commit": "fb3a4bb75ae87d6e70414a6b6e683aa50a49e8f3",
+  "recursion_fix": "c23add434",
+  "host": {
+    "system": "Darwin",
+    "architecture": "arm64"
+  },
+  "wasm_optimization": {
+    "schema_version": 1,
+    "binaryen_version": "133",
+    "optimizer_sha256": "81041e09f332df94db1c2009a64d8f3b85f0431a2c920ccd014d3ceebb343402",
+    "arguments": [
+      "-Oz"
+    ],
+    "feature_policy": "preserve input target_features",
+    "input": {
+      "bytes": 34980273,
+      "sha256": "dff2731b6daa36953cb3297bf365c07c57ae2b8d39a5759a207a6947ab300d82"
+    },
+    "output": {
+      "bytes": 32462500,
+      "sha256": "65ca713bf9a3cf03df91e911d7d82c713230960094b9048f505a0df0aa15e08b"
+    }
+  },
+  "chromium": {
+    "expected": 62,
+    "unexpected": 0,
+    "flaky": 0,
+    "skipped": 0
+  },
+  "chromium_production_preview": {
+    "expected": 13,
+    "unexpected": 0,
+    "flaky": 0,
+    "skipped": 0
+  },
+  "portable_wasm": {
+    "generations": [
+      {
+        "generation": 1,
+        "passed": 144,
+        "failed": 24,
+        "failed_contracts": [
+          "tools-portable-package-contract",
+          "correlation-public-contract",
+          "bincode-public-contract",
+          "arima0-public-contract",
+          "sample-condition-contract",
+          "s3-methods-public-contract",
+          "internal-dput-contract",
+          "s4-cache-new-contract",
+          "gnu-compiled-source-edit-contract",
+          "try-condition-caller-context-contract",
+          "try-condition-call-public-contract",
+          "text-publication-contract",
+          "regex-replacement-case-contract",
+          "regex-replacement-missing-contract",
+          "regex-compile-error-recovery-contract",
+          "regex-empty-fixed-contract",
+          "public-case-conversion-contract",
+          "raw-to-char-contract",
+          "declared-latin1-contract",
+          "byte-diagnostic-contract",
+          "nul-error-lifetime-contract",
+          "try-byte-diagnostic-contract",
+          "try-construction-contract",
+          "path-error-ownership-contract"
+        ],
+        "failed_additional_checks": [
+          "default byte diagnostics",
+          "browser file import"
+        ]
+      },
+      {
+        "generation": 2,
+        "passed": 144,
+        "failed": 24,
+        "failed_contracts": [
+          "tools-portable-package-contract",
+          "correlation-public-contract",
+          "bincode-public-contract",
+          "arima0-public-contract",
+          "sample-condition-contract",
+          "s3-methods-public-contract",
+          "internal-dput-contract",
+          "s4-cache-new-contract",
+          "gnu-compiled-source-edit-contract",
+          "try-condition-caller-context-contract",
+          "try-condition-call-public-contract",
+          "text-publication-contract",
+          "regex-replacement-case-contract",
+          "regex-replacement-missing-contract",
+          "regex-compile-error-recovery-contract",
+          "regex-empty-fixed-contract",
+          "public-case-conversion-contract",
+          "raw-to-char-contract",
+          "declared-latin1-contract",
+          "byte-diagnostic-contract",
+          "nul-error-lifetime-contract",
+          "try-byte-diagnostic-contract",
+          "try-construction-contract",
+          "path-error-ownership-contract"
+        ],
+        "failed_additional_checks": [
+          "default byte diagnostics",
+          "browser file import"
+        ]
+      }
+    ],
+    "aggregate_failure_count": 52,
+    "complex_print_matches_fixture": true
+  },
+  "native_pinned_oracle_checks": {
+    "232_readLines_named_args": {
+      "gnu_stdout_sha256": "ee91cbdb3634b82e0611ffd4ce3b3b12202696edd8a7e8107dd5b6fb94bdf680",
+      "native_stdout_sha256": "ee91cbdb3634b82e0611ffd4ce3b3b12202696edd8a7e8107dd5b6fb94bdf680",
+      "byte_exact_comparison_required": false
+    },
+    "544_complex_constructor_format_str_parity": {
+      "gnu_stdout_sha256": "69b18427ab70e2b007be11c870a373f50d76c0651f78de2d37133595073730ad",
+      "native_stdout_sha256": "69b18427ab70e2b007be11c870a373f50d76c0651f78de2d37133595073730ad",
+      "byte_exact_comparison_required": false
+    },
+    "complex-print-public-contract": {
+      "gnu_stdout_sha256": "649c8d0cfd629d4f3de1cba47eb693fe1f395e6db1b3e81f589fbb85efc98e12",
+      "native_stdout_sha256": "649c8d0cfd629d4f3de1cba47eb693fe1f395e6db1b3e81f589fbb85efc98e12",
+      "byte_exact_comparison_required": true
+    }
+  },
+  "raster_replay": {
+    "native-live": {
+      "dimensions": [
+        96,
+        96
+      ],
+      "rgba_rgb_channels": [
+        [
+          255,
+          0,
+          0
+        ],
+        [
+          0,
+          255,
+          0
+        ],
+        [
+          0,
+          0,
+          255
+        ],
+        [
+          255,
+          255,
+          255
+        ]
+      ],
+      "sha256": "07f4011ab7a881e3ff3f4db424e9dd37f10e07a1115e41f052c132f8e91e2e81"
+    },
+    "native-replayed": {
+      "dimensions": [
+        120,
+        120
+      ],
+      "rgba_rgb_channels": [
+        [
+          255,
+          0,
+          0
+        ],
+        [
+          0,
+          255,
+          0
+        ],
+        [
+          0,
+          0,
+          255
+        ],
+        [
+          255,
+          255,
+          255
+        ]
+      ],
+      "sha256": "53d3c67f695d6e9cd20469854b6110b7d41fbf286eebebfcab01f1a458337a95"
+    },
+    "wasm-live": {
+      "dimensions": [
+        96,
+        96
+      ],
+      "rgba_rgb_channels": [
+        [
+          255,
+          0,
+          0
+        ],
+        [
+          0,
+          255,
+          0
+        ],
+        [
+          0,
+          0,
+          255
+        ],
+        [
+          255,
+          255,
+          255
+        ]
+      ],
+      "sha256": "07f4011ab7a881e3ff3f4db424e9dd37f10e07a1115e41f052c132f8e91e2e81"
+    },
+    "wasm-replayed": {
+      "dimensions": [
+        120,
+        120
+      ],
+      "rgba_rgb_channels": [
+        [
+          255,
+          0,
+          0
+        ],
+        [
+          0,
+          255,
+          0
+        ],
+        [
+          0,
+          0,
+          255
+        ],
+        [
+          255,
+          255,
+          255
+        ]
+      ],
+      "sha256": "53d3c67f695d6e9cd20469854b6110b7d41fbf286eebebfcab01f1a458337a95"
+    }
+  },
+  "miri": {
+    "test": "host_capture_records_raster_plots_and_replays_after_serialization",
+    "profile": "release",
+    "tool": "rustc 1.102.0-nightly (f5cedb83a 2026-11-07)",
+    "command": "RUSTUP_TOOLCHAIN=nightly scripts/cargo_dev.sh miri test --release -p r-runtime --features renderplot-device --lib host_capture_records_raster_plots_and_replays_after_serialization",
+    "engine_control": {
+      "test": "records_and_scales_image_affine_transform",
+      "status": "pass",
+      "log_sha256": "bec2da9984f91366e87281d080e9e3bc516f6e614d425f7b3fb8a6be214ac4a4"
+    },
+    "status": "incomplete",
+    "result": null,
+    "log_sha256": "4a3a05441e17f7f68e809ef08815d574f875fe4371acb8f7453f346e1affe57b"
+  },
+  "upstream": {
+    "execution": {
+      "case_locale_policy": {
+        "default": "C",
+        "overrides": {
+          "whole/reg-plot-latin1.R": "en_US.ISO8859-1"
+        }
+      },
+      "case_timeout_seconds": 1800.0,
+      "inventory_sha256": "f02e91a5502ca14510ed5a96cd9616487052c22bd5f7208cdd466f8e838997e3",
+      "normalization": "core-v1:original-tr-sed-awk-pipeline",
+      "normalizer_policy": {
+        "locale": {
+          "LANG": "C",
+          "LC_ALL": "C",
+          "LC_CTYPE": "C"
+        },
+        "platform": {
+          "machine": "arm64",
+          "system": "Darwin"
+        },
+        "tools": {
+          "awk": {
+            "path": "/usr/bin/awk",
+            "sha256": "310e75b917c4d346cecb6ffab9ca88507870242347a6cf0110eef4aa73b6f809"
+          },
+          "bash": {
+            "path": "/bin/bash",
+            "sha256": "e0236611691e8bca51b778405812219ff7b64b52057c12538f298dfcdab81e39"
+          },
+          "sed": {
+            "path": "/usr/bin/sed",
+            "sha256": "bb4f47044b12a07b599e1f48123e468d0882d8ee14cc033b1b59707cf02f5b58"
+          },
+          "tr": {
+            "path": "/usr/bin/tr",
+            "sha256": "4363262b04f2aeb2081bb1e7326dbe3b204847deec27073d3fe97aa25b49b927"
+          }
+        }
+      },
+      "oracle_manifest_sha256": "b2400cc9d83720c794199ebe51856bb88a0aa2e38ee8db276c7c27f04473c679",
+      "pinned_oracle_required": true,
+      "profile": "release",
+      "runtime": {
+        "cargo_features": [
+          "default",
+          "r-device-android-headless",
+          "renderplot-device"
+        ],
+        "device": {
+          "font": "bundled DejaVu Sans",
+          "height": 504,
+          "name": "renderplot-scene",
+          "output": "owned display list",
+          "width": 504
+        },
+        "gnu_device_policy": "Rscript default device; driver device calls unchanged",
+        "name": "graphics",
+        "numerical_backend": "faer",
+        "package_policy": "native",
+        "top_level_evaluation_mode": "Script"
+      },
+      "rustflags": "-Awarnings",
+      "schema_version": 1,
+      "source_commit": "fb3a4bb75ae87d6e70414a6b6e683aa50a49e8f3",
+      "source_sha256": "71aa5e1fa2d126899ec5d9874bdb03ee52091d5a84a0fb1eda4db90d83133653",
+      "strict": true
+    },
+    "full_inventory_complete": true,
+    "baseline_commit": "e028b4a10bcf03b3111a7ee5d35cd72b6da577c3",
+    "baseline_counts": {
+      "fail": 40,
+      "pass": 15,
+      "skip": 30,
+      "xfail": 0,
+      "xpass": 0
+    },
+    "strict_pass": false,
+    "counts": {
+      "fail": 39,
+      "pass": 16,
+      "skip": 30,
+      "xfail": 0,
+      "xpass": 0
+    },
+    "changed_statuses": {
+      "011_complex_arithmetic_identities.R": {
+        "baseline": "fail",
+        "candidate": "pass"
+      }
+    },
+    "cases": [
+      {
+        "kind": "curated",
+        "case": "001_arith_true_power_ieee.R",
+        "status": "pass",
+        "detail": "",
+        "owner": "-",
+        "reason": "-"
+      },
+      {
+        "kind": "curated",
+        "case": "002_arith_attributes_complex.R",
+        "status": "pass",
+        "detail": "",
+        "owner": "-",
+        "reason": "-"
+      },
+      {
+        "kind": "curated",
+        "case": "003_eval_etc_parser_relops.R",
+        "status": "pass",
+        "detail": "",
+        "owner": "-",
+        "reason": "-"
+      },
+      {
+        "kind": "curated",
+        "case": "004_eval_etc_closure_calls.R",
+        "status": "pass",
+        "detail": "",
+        "owner": "-",
+        "reason": "-"
+      },
+      {
+        "kind": "curated",
+        "case": "005_conditions_trycatch.R",
+        "status": "pass",
+        "detail": "",
+        "owner": "-",
+        "reason": "-"
+      },
+      {
+        "kind": "curated",
+        "case": "006_subset_vector_edges.R",
+        "status": "pass",
+        "detail": "",
+        "owner": "-",
+        "reason": "-"
+      },
+      {
+        "kind": "curated",
+        "case": "007_sequence_rep_apply.R",
+        "status": "pass",
+        "detail": "",
+        "owner": "-",
+        "reason": "-"
+      },
+      {
+        "kind": "curated",
+        "case": "008_data_frame_factor_table.R",
+        "status": "pass",
+        "detail": "",
+        "owner": "-",
+        "reason": "-"
+      },
+      {
+        "kind": "curated",
+        "case": "009_any_all_na_list_inputs.R",
+        "status": "pass",
+        "detail": "",
+        "owner": "-",
+        "reason": "-"
+      },
+      {
+        "kind": "curated",
+        "case": "010_structure_attribute_remap.R",
+        "status": "fail",
+        "detail": "Rust output diverged from stock R",
+        "owner": "-",
+        "reason": "-"
+      },
+      {
+        "kind": "curated",
+        "case": "011_complex_arithmetic_identities.R",
+        "status": "pass",
+        "detail": "",
+        "owner": "-",
+        "reason": "-"
+      },
+      {
+        "kind": "curated",
+        "case": "012_primitive_accounting_smoke.R",
+        "status": "fail",
+        "detail": "Rust runner exited non-zero",
+        "owner": "-",
+        "reason": "-"
+      },
+      {
+        "kind": "curated",
+        "case": "013_eval_fns_parse_deparse_smoke.R",
+        "status": "pass",
+        "detail": "",
+        "owner": "-",
+        "reason": "-"
+      },
+      {
+        "kind": "curated",
+        "case": "014_simple_true_core_vectors.R",
+        "status": "pass",
+        "detail": "",
+        "owner": "-",
+        "reason": "-"
+      },
+      {
+        "kind": "curated",
+        "case": "015_empty_vector_format_io.R",
+        "status": "pass",
+        "detail": "",
+        "owner": "-",
+        "reason": "-"
+      },
+      {
+        "kind": "whole",
+        "case": "CRANtools.R",
+        "status": "skip",
+        "detail": "declared skip",
+        "owner": "rport-2gpp.2",
+        "reason": "requires installed package metadata and CRAN repository tooling"
+      },
+      {
+        "kind": "whole",
+        "case": "PCRE.R",
+        "status": "skip",
+        "detail": "declared skip",
+        "owner": "rport-2gpp.1",
+        "reason": "requires the complete upstream PCRE and base-regex surface"
+      },
+      {
+        "kind": "whole",
+        "case": "any-all.R",
+        "status": "pass",
+        "detail": "",
+        "owner": "-",
+        "reason": "-"
+      },
+      {
+        "kind": "whole",
+        "case": "arith-true.R",
+        "status": "fail",
+        "detail": "Rust runner exited non-zero",
+        "owner": "-",
+        "reason": "-"
+      },
+      {
+        "kind": "whole",
+        "case": "arith.R",
+        "status": "fail",
+        "detail": "Rust output diverged from stock R",
+        "owner": "-",
+        "reason": "-"
+      },
+      {
+        "kind": "whole",
+        "case": "array-subset.R",
+        "status": "pass",
+        "detail": "",
+        "owner": "-",
+        "reason": "-"
+      },
+      {
+        "kind": "whole",
+        "case": "classes-methods.R",
+        "status": "fail",
+        "detail": "Rust runner exited non-zero",
+        "owner": "-",
+        "reason": "-"
+      },
+      {
+        "kind": "whole",
+        "case": "complex.R",
+        "status": "fail",
+        "detail": "Rust output diverged from stock R",
+        "owner": "-",
+        "reason": "-"
+      },
+      {
+        "kind": "whole",
+        "case": "conditions.R",
+        "status": "fail",
+        "detail": "Rust runner exited non-zero",
+        "owner": "-",
+        "reason": "-"
+      },
+      {
+        "kind": "whole",
+        "case": "d-p-q-r-tests.R",
+        "status": "fail",
+        "detail": "Rust runner exited non-zero",
+        "owner": "-",
+        "reason": "-"
+      },
+      {
+        "kind": "whole",
+        "case": "d-p-q-r-tst-2.R",
+        "status": "fail",
+        "detail": "Rust runner exited non-zero",
+        "owner": "-",
+        "reason": "-"
+      },
+      {
+        "kind": "whole",
+        "case": "datasets.R",
+        "status": "fail",
+        "detail": "Rust output diverged from stock R",
+        "owner": "-",
+        "reason": "-"
+      },
+      {
+        "kind": "whole",
+        "case": "datetime.R",
+        "status": "fail",
+        "detail": "Rust runner exited non-zero",
+        "owner": "-",
+        "reason": "-"
+      },
+      {
+        "kind": "whole",
+        "case": "datetime2.R",
+        "status": "fail",
+        "detail": "Rust runner exited non-zero",
+        "owner": "-",
+        "reason": "-"
+      },
+      {
+        "kind": "whole",
+        "case": "datetime3.R",
+        "status": "fail",
+        "detail": "Rust runner exited non-zero",
+        "owner": "-",
+        "reason": "-"
+      },
+      {
+        "kind": "whole",
+        "case": "datetime4.R",
+        "status": "fail",
+        "detail": "Rust runner exited non-zero",
+        "owner": "-",
+        "reason": "-"
+      },
+      {
+        "kind": "whole",
+        "case": "datetime5.R",
+        "status": "fail",
+        "detail": "Rust runner exited non-zero",
+        "owner": "-",
+        "reason": "-"
+      },
+      {
+        "kind": "whole",
+        "case": "demos.R",
+        "status": "fail",
+        "detail": "Rust output diverged from stock R",
+        "owner": "-",
+        "reason": "-"
+      },
+      {
+        "kind": "whole",
+        "case": "demos2.R",
+        "status": "fail",
+        "detail": "Rust runner exited non-zero",
+        "owner": "-",
+        "reason": "-"
+      },
+      {
+        "kind": "whole",
+        "case": "download.file.R",
+        "status": "skip",
+        "detail": "declared skip",
+        "owner": "rport-2gpp.4",
+        "reason": "requires hermetic network and download-method adapters"
+      },
+      {
+        "kind": "whole",
+        "case": "eval-etc-2.R",
+        "status": "skip",
+        "detail": "declared skip",
+        "owner": "rport-2gpp.1",
+        "reason": "requires complete evaluator introspection and call-context behavior"
+      },
+      {
+        "kind": "whole",
+        "case": "eval-etc.R",
+        "status": "fail",
+        "detail": "Rust runner exited non-zero",
+        "owner": "-",
+        "reason": "-"
+      },
+      {
+        "kind": "whole",
+        "case": "eval-fns.R",
+        "status": "pass",
+        "detail": "",
+        "owner": "-",
+        "reason": "-"
+      },
+      {
+        "kind": "whole",
+        "case": "gct-foot.R",
+        "status": "skip",
+        "detail": "declared skip",
+        "owner": "rport-2gpp.5",
+        "reason": "requires the upstream GC-torture prelude and timing normalization"
+      },
+      {
+        "kind": "whole",
+        "case": "iconv.R",
+        "status": "fail",
+        "detail": "Rust runner exited non-zero",
+        "owner": "-",
+        "reason": "-"
+      },
+      {
+        "kind": "whole",
+        "case": "iec60559.R",
+        "status": "fail",
+        "detail": "Rust output diverged from stock R",
+        "owner": "-",
+        "reason": "-"
+      },
+      {
+        "kind": "whole",
+        "case": "internet.R",
+        "status": "skip",
+        "detail": "declared skip",
+        "owner": "rport-2gpp.4",
+        "reason": "requires hermetic internet capability and proxy behavior"
+      },
+      {
+        "kind": "whole",
+        "case": "internet2.R",
+        "status": "skip",
+        "detail": "declared skip",
+        "owner": "rport-2gpp.4",
+        "reason": "requires hermetic HTTP server and URL-connection behavior"
+      },
+      {
+        "kind": "whole",
+        "case": "isas-tests.Rin",
+        "status": "skip",
+        "detail": "declared skip",
+        "owner": "rport-2gpp.5",
+        "reason": "requires configure-time substitution and the complete internal type-predicate suite"
+      },
+      {
+        "kind": "whole",
+        "case": "lapack.R",
+        "status": "skip",
+        "detail": "declared skip",
+        "owner": "rport-2gpp.2",
+        "reason": "requires complete LAPACK routines and exact numerical contracts"
+      },
+      {
+        "kind": "whole",
+        "case": "libcurl.R",
+        "status": "skip",
+        "detail": "declared skip",
+        "owner": "rport-2gpp.4",
+        "reason": "requires hermetic libcurl multi-download and network behavior"
+      },
+      {
+        "kind": "whole",
+        "case": "lm-tests.R",
+        "status": "fail",
+        "detail": "Rust runner exited non-zero",
+        "owner": "-",
+        "reason": "-"
+      },
+      {
+        "kind": "whole",
+        "case": "method-dispatch.R",
+        "status": "fail",
+        "detail": "Rust runner exited non-zero",
+        "owner": "-",
+        "reason": "-"
+      },
+      {
+        "kind": "whole",
+        "case": "misc-devel.R",
+        "status": "skip",
+        "detail": "declared skip",
+        "owner": "rport-2gpp.4",
+        "reason": "requires localhost sockets and host connection edge behavior"
+      },
+      {
+        "kind": "whole",
+        "case": "no-segfault.Rin",
+        "status": "skip",
+        "detail": "declared skip",
+        "owner": "rport-2gpp.5",
+        "reason": "requires configure-time substitution and isolated fatal-error stress execution"
+      },
+      {
+        "kind": "whole",
+        "case": "ok-errors.R",
+        "status": "fail",
+        "detail": "Rust runner exited non-zero",
+        "owner": "-",
+        "reason": "-"
+      },
+      {
+        "kind": "whole",
+        "case": "p-qbeta-strict-tst.R",
+        "status": "fail",
+        "detail": "Rust output diverged from stock R",
+        "owner": "-",
+        "reason": "-"
+      },
+      {
+        "kind": "whole",
+        "case": "p-r-random-tests.R",
+        "status": "fail",
+        "detail": "Rust runner exited non-zero",
+        "owner": "-",
+        "reason": "-"
+      },
+      {
+        "kind": "whole",
+        "case": "primitives.R",
+        "status": "fail",
+        "detail": "Rust runner exited non-zero",
+        "owner": "-",
+        "reason": "-"
+      },
+      {
+        "kind": "whole",
+        "case": "print-tests.R",
+        "status": "fail",
+        "detail": "Rust runner exited non-zero",
+        "owner": "-",
+        "reason": "-"
+      },
+      {
+        "kind": "whole",
+        "case": "r-strict-tst.R",
+        "status": "fail",
+        "detail": "Rust output diverged from stock R",
+        "owner": "-",
+        "reason": "-"
+      },
+      {
+        "kind": "whole",
+        "case": "reg-BLAS.R",
+        "status": "skip",
+        "detail": "declared skip",
+        "owner": "rport-2gpp.2",
+        "reason": "requires complete BLAS backend and numerical error contracts"
+      },
+      {
+        "kind": "whole",
+        "case": "reg-IO.R",
+        "status": "fail",
+        "detail": "Rust output diverged from stock R",
+        "owner": "-",
+        "reason": "-"
+      },
+      {
+        "kind": "whole",
+        "case": "reg-IO2.R",
+        "status": "skip",
+        "detail": "declared skip",
+        "owner": "rport-2gpp.4",
+        "reason": "requires complete file-system and connection edge behavior"
+      },
+      {
+        "kind": "whole",
+        "case": "reg-S4-examples.R",
+        "status": "skip",
+        "detail": "declared skip",
+        "owner": "rport-2gpp.2",
+        "reason": "requires installed methods examples and complete S4 dispatch"
+      },
+      {
+        "kind": "whole",
+        "case": "reg-S4.R",
+        "status": "fail",
+        "detail": "Rust runner exited non-zero",
+        "owner": "-",
+        "reason": "-"
+      },
+      {
+        "kind": "whole",
+        "case": "reg-encodings.R",
+        "status": "skip",
+        "detail": "declared skip",
+        "owner": "rport-2gpp.4",
+        "reason": "requires platform encoding tables and locale matrices"
+      },
+      {
+        "kind": "whole",
+        "case": "reg-examples1.R",
+        "status": "skip",
+        "detail": "declared skip",
+        "owner": "rport-2gpp.2",
+        "reason": "requires installed base package examples and datasets"
+      },
+      {
+        "kind": "whole",
+        "case": "reg-examples2.R",
+        "status": "skip",
+        "detail": "declared skip",
+        "owner": "rport-2gpp.2",
+        "reason": "requires installed package examples and namespace machinery"
+      },
+      {
+        "kind": "whole",
+        "case": "reg-examples3.R",
+        "status": "skip",
+        "detail": "declared skip",
+        "owner": "rport-2gpp.2",
+        "reason": "requires installed package examples, graphics, and datasets"
+      },
+      {
+        "kind": "whole",
+        "case": "reg-large.R",
+        "status": "skip",
+        "detail": "declared skip",
+        "owner": "rport-2gpp.5",
+        "reason": "requires memory-intensive long-vector and allocation stress support"
+      },
+      {
+        "kind": "whole",
+        "case": "reg-packages.R",
+        "status": "skip",
+        "detail": "declared skip",
+        "owner": "rport-2gpp.2",
+        "reason": "requires source and binary package installation and loading"
+      },
+      {
+        "kind": "whole",
+        "case": "reg-plot-latin1.R",
+        "status": "fail",
+        "detail": "Rust runner exited non-zero",
+        "owner": "-",
+        "reason": "-"
+      },
+      {
+        "kind": "whole",
+        "case": "reg-plot.R",
+        "status": "skip",
+        "detail": "declared skip",
+        "owner": "rport-2gpp.3",
+        "reason": "requires complete graphics, grid, device, and PDF comparison behavior"
+      },
+      {
+        "kind": "whole",
+        "case": "reg-tests-1a.R",
+        "status": "fail",
+        "detail": "Rust runner exited non-zero",
+        "owner": "-",
+        "reason": "-"
+      },
+      {
+        "kind": "whole",
+        "case": "reg-tests-1b.R",
+        "status": "fail",
+        "detail": "Rust runner exited non-zero",
+        "owner": "-",
+        "reason": "-"
+      },
+      {
+        "kind": "whole",
+        "case": "reg-tests-1c.R",
+        "status": "fail",
+        "detail": "Rust runner exited non-zero",
+        "owner": "-",
+        "reason": "-"
+      },
+      {
+        "kind": "whole",
+        "case": "reg-tests-1d.R",
+        "status": "fail",
+        "detail": "Rust runner exited non-zero",
+        "owner": "-",
+        "reason": "-"
+      },
+      {
+        "kind": "whole",
+        "case": "reg-tests-1e.R",
+        "status": "skip",
+        "detail": "declared skip",
+        "owner": "rport-2gpp.5",
+        "reason": "requires broad parser, evaluator, ALTREP, and long-vector regression parity"
+      },
+      {
+        "kind": "whole",
+        "case": "reg-tests-2.R",
+        "status": "skip",
+        "detail": "declared skip",
+        "owner": "rport-2gpp.5",
+        "reason": "requires broad long-tail base runtime regression parity"
+      },
+      {
+        "kind": "whole",
+        "case": "reg-tests-3.R",
+        "status": "skip",
+        "detail": "declared skip",
+        "owner": "rport-2gpp.5",
+        "reason": "requires broad long-tail package, compiler, and runtime regression parity"
+      },
+      {
+        "kind": "whole",
+        "case": "reg-translation.R",
+        "status": "skip",
+        "detail": "declared skip",
+        "owner": "rport-2gpp.4",
+        "reason": "requires gettext catalogs and deterministic locale translation behavior"
+      },
+      {
+        "kind": "whole",
+        "case": "reg-win.R",
+        "status": "skip",
+        "detail": "declared skip",
+        "owner": "rport-2gpp.4",
+        "reason": "requires a Windows execution matrix and Windows host interfaces"
+      },
+      {
+        "kind": "whole",
+        "case": "simple-true.R",
+        "status": "fail",
+        "detail": "Rust output diverged from stock R",
+        "owner": "-",
+        "reason": "-"
+      },
+      {
+        "kind": "whole",
+        "case": "sockets.R",
+        "status": "skip",
+        "detail": "declared skip",
+        "owner": "rport-2gpp.4",
+        "reason": "requires hermetic server, client, and parallel socket behavior"
+      },
+      {
+        "kind": "whole",
+        "case": "structure.R",
+        "status": "fail",
+        "detail": "Rust output diverged from stock R",
+        "owner": "-",
+        "reason": "-"
+      },
+      {
+        "kind": "whole",
+        "case": "test-system.R",
+        "status": "skip",
+        "detail": "declared skip",
+        "owner": "rport-2gpp.4",
+        "reason": "requires hermetic process execution and platform shell behavior"
+      },
+      {
+        "kind": "whole",
+        "case": "timezone.R",
+        "status": "fail",
+        "detail": "Rust runner exited non-zero",
+        "owner": "-",
+        "reason": "-"
+      },
+      {
+        "kind": "whole",
+        "case": "utf8-regex.R",
+        "status": "skip",
+        "detail": "declared skip",
+        "owner": "rport-2gpp.4",
+        "reason": "requires complete UTF-8 regex and locale behavior"
+      },
+      {
+        "kind": "whole",
+        "case": "utf8.R",
+        "status": "fail",
+        "detail": "Rust runner exited non-zero",
+        "owner": "-",
+        "reason": "-"
+      }
+    ]
+  },
+  "workspace": {
+    "passed": 586,
+    "failed": 0,
+    "ignored": 4,
+    "failures": [],
+    "clippy_passed": true
+  },
+  "android": {
+    "api": 36,
+    "abi": "arm64-v8a",
+    "app_sha256": "4c4f683d206cfa657e6a904102e52ad95f7333415793e1bac0f1fe13d2208fe9",
+    "test_app_sha256": "ff156f198ce1aa8b67e34a7914e1b0b13e3a0c93b0f1569f155edd1683c6b494",
+    "tests": [
+      "cancelledEvaluationRecoversAndShutdownIsolatesTheNextSession",
+      "workbenchReturnsToForegroundAndRecreates"
+    ],
+    "launch": {
+      "launch": "6013",
+      "relaunch": "6065"
+    }
+  }
+}
