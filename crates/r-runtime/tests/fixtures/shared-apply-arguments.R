@@ -18,4 +18,5 @@ e$y <- 4L
 stopifnot(identical(ls(e), c("x", "y")), identical(e$x, 3L))
 rm(x, y, envir = e)
 stopifnot(identical(ls(e), character()))
+stopifnot(identical(rev(1:3), 3:1))
 cat("ok\n")

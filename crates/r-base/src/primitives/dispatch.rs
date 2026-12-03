@@ -201,10 +201,12 @@ pub fn s3_apply(
             entries
         } else {
             match heap.object(caller_env) {
-                Some(RObject::Environment {
-                    frame: r_core::object::EnvFrame::List(entries),
-                    ..
-                }) => entries.as_slice().iter().map(|(sym, _)| *sym).collect(),
+                Some(RObject::Environment { frame, .. }) => frame
+                    .ordered_bindings()
+                    .unwrap_or_default()
+                    .iter()
+                    .map(|(sym, _)| *sym)
+                    .collect(),
                 _ => Vec::new(),
             }
         };
@@ -390,10 +392,10 @@ fn s3_apply_args_named(
 /// exactly as GNU's first-formal rule for single-argument generics.
 pub fn first_frame_value(heap: &Heap, env: ValueId) -> Option<ValueId> {
     match heap.object(env) {
-        Some(RObject::Environment {
-            frame: r_core::object::EnvFrame::List(entries),
-            ..
-        }) => entries.as_slice().first().map(|(_, binding)| binding.value),
+        Some(RObject::Environment { frame, .. }) => frame
+            .ordered_bindings()?
+            .first()
+            .map(|(_, binding)| binding.value),
         _ => None,
     }
 }
