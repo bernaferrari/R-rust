@@ -92,6 +92,19 @@ fn correlation_and_arima_keep_matrix_names() {
 }
 
 #[test]
+fn subsetting_argument_names_survive_model_call_deparse() {
+    let mut session = PureSession::new();
+    session
+        .eval_output(
+            r#"
+        stopifnot(identical(deparse(quote(xm[, 1, drop = FALSE])), "xm[, 1, drop = FALSE]"))
+        stopifnot(identical(deparse(quote(xm[[1, exact = FALSE]])), "xm[[1, exact = FALSE]]"))
+    "#,
+        )
+        .unwrap();
+}
+
+#[test]
 fn split_preserves_factor_level_and_input_order_when_bucketing() {
     let mut session = PureSession::new();
     session

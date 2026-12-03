@@ -715,7 +715,14 @@ fn deparse_base(heap: &Heap, interner: &SymbolInterner, value: ValueId, depth: u
                 let target = deparse_at_depth(heap, interner, items[0], depth + 1);
                 let indices: Vec<String> = items[1..]
                     .iter()
-                    .map(|item| missing_or_empty(heap, interner, *item))
+                    .enumerate()
+                    .map(|(offset, item)| {
+                        let text = missing_or_empty(heap, interner, *item);
+                        match item_tags.get(offset + 1).cloned().flatten() {
+                            Some(tag) => format!("{} = {}", deparse_name(&tag), text),
+                            None => text,
+                        }
+                    })
                     .collect();
                 return format!("{}[{}]", target, indices.join(", "));
             }
@@ -723,7 +730,14 @@ fn deparse_base(heap: &Heap, interner: &SymbolInterner, value: ValueId, depth: u
                 let target = deparse_at_depth(heap, interner, items[0], depth + 1);
                 let indices: Vec<String> = items[1..]
                     .iter()
-                    .map(|item| missing_or_empty(heap, interner, *item))
+                    .enumerate()
+                    .map(|(offset, item)| {
+                        let text = missing_or_empty(heap, interner, *item);
+                        match item_tags.get(offset + 1).cloned().flatten() {
+                            Some(tag) => format!("{} = {}", deparse_name(&tag), text),
+                            None => text,
+                        }
+                    })
                     .collect();
                 return format!("{}[[{}]]", target, indices.join(", "));
             }
