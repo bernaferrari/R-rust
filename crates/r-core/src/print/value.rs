@@ -48,48 +48,6 @@ fn format_element(
     }
 }
 
-/// Format a vector as print's output text — `[1]` prefix, space-separated
-/// elements, one line. Multi-line width wrapping is outside the slice;
-/// conformance vectors are short enough that the single-line shape covers
-/// them.
-/// Render the attribute chain as GNU's attr(,"name") blocks — insertion
-/// order, each value formatted inline exactly as print.default does.
-fn format_attributes(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> String {
-    let attrib = heap
-        .get(value)
-        .map(|slot| slot.attrib)
-        .unwrap_or(crate::id::ValueId::NIL);
-    let mut out = String::new();
-    let mut cursor = attrib;
-    for _ in 0..1000 {
-        if cursor == crate::id::ValueId::NIL {
-            break;
-        }
-        match heap.object(cursor) {
-            Some(RObject::Pairlist { car, cdr, tag }) => {
-                let name = match heap.object(*tag) {
-                    Some(RObject::Symbol { name, .. }) => deparse_name(interner.symbol_name(*name)),
-                    _ => String::new(),
-                };
-                // GNU's printAttributes suppresses structural names and all
-                // source metadata regardless of the useSource control.
-                if !name.is_empty()
-                    && !matches!(
-                        name.as_str(),
-                        "names" | "comment" | "srcref" | "wholeSrcref" | "srcfile"
-                    )
-                {
-                    let rendered = format_value(heap, interner, *car);
-                    out.push_str(&format!("attr(,\"{}\")\n{}\n", name, rendered));
-                }
-                cursor = *cdr;
-            }
-            _ => break,
-        }
-    }
-    out.trim_end().to_string()
-}
-
 /// GNU's recursive list-print lattice exactly — nested list elements
 /// print their components under the combined header path, `$name` for
 /// named entries and `[[i]]` for positional ones exactly as
@@ -146,7 +104,7 @@ fn format_list_items(
                 out.push('\n');
             }
             None => {
-                out.push_str(&format_value(heap, interner, *item));
+                out.push_str(&format_value_in_context(heap, interner, *item, &header));
                 out.push_str("\n\n");
             }
         }
@@ -206,6 +164,27 @@ fn printed_language(heap: &Heap, names: &SymbolInterner, value: ValueId) -> Stri
 }
 
 pub fn format_value(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> String {
+    format_value_in_context(heap, interner, value, "")
+}
+
+/// Print one value under GNU print.c's tagbuf context. The context is the
+/// accumulated list/attribute path exactly as tagbuf arranges: list headers
+/// extend it with `$name`/`[[i]]`, and attribute headers extend it only when
+/// the inherited context already names an attribute (its trailing `)` is the
+/// signal printAttributes uses). Attributes of ordinary list elements start
+/// from an empty context exactly as printAttributes' reset rule arranges.
+fn format_value_in_context(
+    heap: &Heap,
+    interner: &SymbolInterner,
+    value: ValueId,
+    tag_context: &str,
+) -> String {
+    // The empty environment is a sentinel rather than a heap object; GNU's
+    // ENVSXP case still prints it through EncodeEnvironment exactly as every
+    // heap-backed environment does.
+    if value == ValueId::EMPTY_ENV {
+        return "<environment: R_EmptyEnv>".to_string();
+    }
     let Some(raw_object) = heap.object(value) else {
         return "NULL".to_string();
     };
@@ -538,7 +517,12 @@ pub fn format_value(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> S
                 "list()"
             }
             .to_string();
-            out.push_str(&format_attribute_blocks(heap, interner, value));
+            out.push_str(&format_attribute_blocks_in_context(
+                heap,
+                interner,
+                value,
+                tag_context,
+            ));
             return out;
         }
         RObject::List(items) => {
@@ -557,14 +541,26 @@ pub fn format_value(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> S
                 _ => None,
             });
             let mut out = String::new();
-            format_list_items(heap, interner, items, names_vec.as_deref(), "", &mut out);
+            format_list_items(
+                heap,
+                interner,
+                items,
+                names_vec.as_deref(),
+                tag_context,
+                &mut out,
+            );
             // GNU's trailing lattice exactly — element blocks end with
             // their blank line; exactly one trailing newline drops here
             // since the print lattice supplies the final one.
             if out.ends_with('\n') {
                 out.pop();
             }
-            out.push_str(&format_attribute_blocks(heap, interner, value));
+            out.push_str(&format_attribute_blocks_in_context(
+                heap,
+                interner,
+                value,
+                tag_context,
+            ));
             return out;
         }
         RObject::Pairlist { .. } => {
@@ -591,18 +587,37 @@ pub fn format_value(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> S
             }
             let names: Vec<String> = tags.iter().map(|t| t.clone().unwrap_or_default()).collect();
             let mut out = String::new();
-            format_list_items(heap, interner, &items, Some(&names), "", &mut out);
+            format_list_items(
+                heap,
+                interner,
+                &items,
+                Some(&names),
+                tag_context,
+                &mut out,
+            );
             if out.ends_with('\n') {
                 out.pop();
             }
-            out.push_str(&format_attribute_blocks(heap, interner, value));
+            out.push_str(&format_attribute_blocks_in_context(
+                heap,
+                interner,
+                value,
+                tag_context,
+            ));
             return out;
         }
         RObject::Closure { formals, body, env } => {
             return format_closure(heap, interner, *formals, *body, *env);
         }
         RObject::Environment { .. } => {
-            return encode_environment(heap, interner, value);
+            let mut out = encode_environment(heap, interner, value);
+            out.push_str(&format_attribute_blocks_in_context(
+                heap,
+                interner,
+                value,
+                tag_context,
+            ));
+            return out;
         }
         _ => return "<object>".to_string(),
     };
@@ -650,12 +665,13 @@ pub fn format_value(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> S
             _ => "NULL".to_string(),
         };
         // Attributes print after the empty shape exactly as GNU's
-        // attr-bearing vectors — the chain walks in insertion order.
-        let attrs = format_attributes(heap, interner, value);
+        // attr-bearing vectors — the chain walks in insertion order under
+        // the same recursive tagbuf lattice as every other object.
+        let attrs = format_attribute_blocks_in_context(heap, interner, value, tag_context);
         if attrs.is_empty() {
             return base;
         }
-        return format!("{base}\n{attrs}");
+        return format!("{base}{attrs}");
     }
     // Arrays and matrices lay out through GNU's printarray.c lattice:
     // per-column formatReal parameters, dimnames corner labels, and slice
@@ -680,7 +696,12 @@ pub fn format_value(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> S
             .unwrap_or(7);
         if let Some(text) = format_array_value(heap, interner, value, object, &dim, options) {
             let mut text = text;
-            text.push_str(&format_attribute_blocks(heap, interner, value));
+            text.push_str(&format_attribute_blocks_in_context(
+                heap,
+                interner,
+                value,
+                tag_context,
+            ));
             return text;
         }
     }
@@ -992,7 +1013,12 @@ pub fn format_value(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> S
     }
     // GNU attribute blocks: every attribute the layout itself did not
     // consume prints as attr(,"name") followed by its own formatted body.
-    out.push_str(&format_attribute_blocks(heap, interner, value));
+    out.push_str(&format_attribute_blocks_in_context(
+        heap,
+        interner,
+        value,
+        tag_context,
+    ));
     out
 }
 
@@ -1000,6 +1026,20 @@ pub fn format_value(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> S
 /// order, skipping the attributes the value layout consumes structurally
 /// (names/dim/dimnames, and class/levels on factors).
 fn format_attribute_blocks(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> String {
+    format_attribute_blocks_in_context(heap, interner, value, "")
+}
+
+/// GNU print.c's recursive attribute lattice under one tagbuf context.
+/// Attribute names concatenate when the inherited context is itself an
+/// attribute — `attr(,"foo")attr(,"bar")` — while attributes reached
+/// through a list element discard that list path exactly as
+/// printAttributes' non-`)` reset arranges.
+fn format_attribute_blocks_in_context(
+    heap: &Heap,
+    interner: &SymbolInterner,
+    value: ValueId,
+    tag_context: &str,
+) -> String {
     let chain = heap
         .get(value)
         .map(|slot| slot.attrib)
@@ -1008,6 +1048,11 @@ fn format_attribute_blocks(heap: &Heap, interner: &SymbolInterner, value: ValueI
         return String::new();
     }
     let factor = is_factor(heap, interner, value);
+    let inherited = if tag_context.is_empty() || tag_context.ends_with(')') {
+        tag_context
+    } else {
+        ""
+    };
     let mut out = String::new();
     let mut cursor = chain;
     while let Some((car, cdr, tag)) = pairlist_parts(heap, cursor) {
@@ -1020,8 +1065,11 @@ fn format_attribute_blocks(heap: &Heap, interner: &SymbolInterner, value: ValueI
             "names" | "dim" | "dimnames" | "comment" | "srcref" | "wholeSrcref" | "srcfile"
         ) || (factor && matches!(name.as_str(), "class" | "levels"));
         if !consumed && !name.is_empty() {
-            out.push_str(&format!("\nattr(,\"{name}\")\n"));
-            out.push_str(&format_value(heap, interner, car));
+            let label = format!("{inherited}attr(,\"{name}\")");
+            out.push('\n');
+            out.push_str(&label);
+            out.push('\n');
+            out.push_str(&format_value_in_context(heap, interner, car, &label));
         }
         if cdr == ValueId::NIL {
             break;
@@ -2595,5 +2643,49 @@ mod tests {
             matches!(heap.object(id), Some(RObject::Altrep(_))),
             "printing is read-only and must not expand the heap object"
         );
+    }
+
+    #[test]
+    fn empty_environment_prints_its_canonical_label() {
+        let heap = Heap::new();
+        let interner = SymbolInterner::new();
+
+        assert_eq!(
+            format_value(&heap, &interner, ValueId::EMPTY_ENV),
+            "<environment: R_EmptyEnv>"
+        );
+    }
+
+    #[test]
+    fn environment_attributes_recurse_through_gnus_tagbuf_lattice() {
+        let mut heap = Heap::new();
+        let mut interner = SymbolInterner::new();
+        let real = |heap: &mut Heap, value: f64| heap.alloc(RObject::Real(vec![value]));
+
+        let bar_value = real(&mut heap, 3.0);
+        let inner = real(&mut heap, 2.0);
+        let inner = crate::prim::copy_with_attrib(&mut heap, &mut interner, inner, "bar", bar_value)
+            .expect("inner attribute");
+        let foo = heap.alloc(RObject::List(vec![inner]));
+        let foo_names = heap.alloc(RObject::String(vec![interner.intern_string("a")]));
+        let foo = crate::prim::copy_with_attrib(&mut heap, &mut interner, foo, "names", foo_names)
+            .expect("list names");
+
+        let baz_value = real(&mut heap, 5.0);
+        let own = real(&mut heap, 4.0);
+        let own = crate::prim::copy_with_attrib(&mut heap, &mut interner, own, "baz", baz_value)
+            .expect("own attribute");
+
+        let env = crate::env::new_environment(&mut heap, ValueId::EMPTY_ENV);
+        let env = crate::prim::copy_with_attrib(&mut heap, &mut interner, env, "foo", foo)
+            .expect("foo attribute");
+        let env = crate::prim::copy_with_attrib(&mut heap, &mut interner, env, "own", own)
+            .expect("own attribute");
+
+        let label = encode_environment(&heap, &interner, env);
+        let expected = format!(
+            "{label}\nattr(,\"foo\")\nattr(,\"foo\")$a\n[1] 2\nattr(,\"bar\")\n[1] 3\n\nattr(,\"own\")\n[1] 4\nattr(,\"own\")attr(,\"baz\")\n[1] 5"
+        );
+        assert_eq!(format_value(&heap, &interner, env), expected);
     }
 }
