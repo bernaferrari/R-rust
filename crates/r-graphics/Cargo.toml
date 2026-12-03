@@ -14,3 +14,6 @@ renderplot-device = ["dep:r-device-android-headless"]
 r-core = { path = "../r-core" }
 r-graphics-engine = { path = "../r-graphics-engine" }
 r-device-android-headless = { path = "../r-device-android-headless", optional = true }
+
+[dev-dependencies]
+png = "0.18.1"

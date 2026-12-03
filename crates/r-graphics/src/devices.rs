@@ -385,6 +385,21 @@ mod tests {
             transform: [64.0, 0.0, 0.0, 32.0, 0.0, 0.0],
             interpolate: false,
         }));
+        #[cfg(feature = "renderplot-device")]
+        {
+            let png = render_scene_png(scene).expect("replayed raster renders");
+            let mut reader = png::Decoder::new(std::io::Cursor::new(png))
+                .read_info()
+                .unwrap();
+            let mut pixels = vec![0; reader.output_buffer_size().unwrap()];
+            let image = reader.next_frame(&mut pixels).unwrap();
+            assert_eq!((image.width, image.height), (64, 64));
+            assert_eq!(image.color_type, png::ColorType::Rgba);
+            for (y, color) in [(16, [255, 0, 0, 255]), (48, [0, 0, 255, 255])] {
+                let start = (y * 64 + 32) * 4;
+                assert_eq!(&pixels[start..start + 4], color);
+            }
+        }
         assert!(reconcile_file_device(&mut target, capture).is_none());
     }
 }

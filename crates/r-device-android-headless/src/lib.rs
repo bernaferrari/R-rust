@@ -73,10 +73,22 @@ impl VelloRenderer {
             );
         }
         let (width, height) = (width as u16, height as u16);
+        // Miri cannot interpret every NEON intrinsic selected by Vello on ARM.
+        #[cfg(miri)]
+        let context = RenderContext::new_with(
+            width,
+            height,
+            vello_cpu::RenderSettings {
+                level: fearless_simd::Level::fallback(),
+                ..Default::default()
+            },
+        );
+        #[cfg(not(miri))]
+        let context = RenderContext::new(width, height);
         Ok(Self {
             width,
             height,
-            context: RenderContext::new(width, height),
+            context,
             resources: Resources::new(),
             font: Some(FontBook::default()),
             clipped: false,

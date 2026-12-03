@@ -11,6 +11,9 @@ png = "0.18.1"
 
 r-graphics-engine = { path = "../r-graphics-engine" }
 
+[target.'cfg(miri)'.dependencies]
+fearless_simd = { version = "0.4.1", features = ["force_support_fallback"] }
+
 [target.'cfg(target_os = "android")'.dependencies]
 log = "0.4"
 

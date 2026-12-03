@@ -1697,6 +1697,7 @@ dependencies = [
 name = "r-device-android-headless"
 version = "0.1.0"
 dependencies = [
+ "fearless_simd",
  "log",
  "png",
  "r-graphics-engine",
@@ -1726,6 +1727,7 @@ checksum = "f8dcc9c7d52a811697d2151c701e0d08956f92b0e24136cf4cf27b57a6a0d9bf"
 name = "r-graphics"
 version = "0.1.0"
 dependencies = [
+ "png",
  "r-core",
  "r-device-android-headless",
  "r-graphics-engine",
@@ -2488,8 +2490,6 @@ dependencies = [
 [[package]]
 name = "vello_cpu"
 version = "0.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ace506ca414548966fcf3c283be94eb1cad8254de488791ee698bf438b0890a9"
 dependencies = [
  "bytemuck",
  "glifo",
