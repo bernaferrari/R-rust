@@ -2589,6 +2589,86 @@ stopifnot(identical(sprintf("%.17e", ad$y),
     }
 
     #[test]
+    fn stats_holtwinters_native_oracle_regression() {
+        let mut session = Session::new();
+        let script = r#"
+hw <- get("C_HoltWinters", asNamespace("stats"))
+level0 <- structure(double(9), dim = c(3L, 3L), foo = "kept")
+trend0 <- double(9)
+season0 <- double(12)
+z <- .C(hw, as.double(1:12), 12L, .3, .1, .2, 5L, 1L, 4L, 1L, 1L,
+    2, 1, double(4), SSE = 0, level = level0, trend = trend0, seasonal = season0)
+stopifnot(identical(length(z), 17L))
+stopifnot(identical(paste(names(z), collapse = "|"),
+    "|||||||||||||SSE|level|trend|seasonal"))
+stopifnot(identical(sprintf("%.17e", z$SSE), "6.78200046714108939e+00"))
+stopifnot(identical(sprintf("%.17e", z$level),
+    c("2.00000000000000000e+00", "3.59999999999999964e+00",
+      "5.06200000000000028e+00", "6.41353999999999935e+00",
+      "7.67721180000000025e+00", "8.78746570599999899e+00",
+      "9.89033946901999883e+00", "1.09811053190633992e+01",
+      "1.20575098025218761e+01")))
+stopifnot(identical(sprintf("%.17e", z$seasonal[5:8]),
+    c("2.80000000000000082e-01", "1.87599999999999961e-01",
+      "1.17292000000000132e-01", "6.45576399999999578e-02")))
+stopifnot(identical(dim(z$level), c(3L, 3L)), identical(attr(z$level, "foo"), "kept"))
+stopifnot(identical(level0, structure(double(9), dim = c(3L, 3L), foo = "kept")))
+
+## The multiplicative branch and its pinned fused multiply-add ordering.
+xm <- c(2, 2.7, 3.4, 4.1, 4.8, 5.5, 6.2, 6.9, 7.6, 8.3, 9, 9.7)
+zm <- .C(hw, xm, 12L, .3, .1, .2, 5L, 0L, 4L, 1L, 1L,
+    2, 1, c(1.1, .9, 1.2, .8), SSE = 0, level = double(9),
+    trend = double(9), seasonal = double(12), NAOK = TRUE, DUP = TRUE,
+    PACKAGE = "stats")
+stopifnot(identical(sprintf("%.17e", zm$SSE), "2.16258618605065074e+01"))
+stopifnot(identical(sprintf("%.17e", zm$level[1:4]),
+    c("2.00000000000000000e+00", "3.40909090909090873e+00",
+      "4.94833333333333236e+00", "5.77735303030302916e+00")))
+stopifnot(identical(sprintf("%.17e", zm$seasonal[5:8]),
+    c("1.16160000000000019e+00", "9.42297069720444691e-01",
+      "1.17463116300770021e+00", "8.27071813276796131e-01")))
+stopifnot(identical(length(zm), 17L))
+
+## Conditional unread buffers still participate exactly as GNU's copies:
+## trend is not initialized when dotrend is zero, but the level recurrence
+## reads the copied first value; untouched output tails survive copy-back.
+zt <- .C(hw, as.double(1:12), 12L, .3, .1, .2, 5L, 1L, 4L, 0L, 1L,
+    2, 1, double(4), SSE = 0, level = double(9), trend = rep(9, 9),
+    seasonal = double(12))
+stopifnot(identical(sprintf("%.17e", zt$level[1:3]),
+    c("2.00000000000000000e+00", "9.19999999999999929e+00",
+      "1.45399999999999991e+01")))
+stopifnot(identical(zt$trend, rep(9, 9)))
+
+## GNU's control arguments are controls rather than native arguments, and
+## the default NAOK=FALSE admission scan has its exact error text.
+xn <- as.double(1:12); xn[2] <- NA
+nak <- tryCatch(.C(hw, xn, 12L, .3, .1, .2, 5L, 1L, 4L, 1L, 1L,
+    2, 1, double(4), SSE = 0, level = double(9), trend = double(9),
+    seasonal = double(12)), error = function(e) e)
+stopifnot(identical(conditionMessage(nak), "NA/NaN/Inf in foreign function call (arg 1)"))
+okna <- .C(hw, xn, 12L, .3, .1, .2, 5L, 1L, 4L, 1L, 1L,
+    2, 1, double(4), SSE = 0, level = double(9), trend = double(9),
+    seasonal = double(12), NAOK = TRUE)
+stopifnot(identical(okna$SSE, z$SSE))
+count <- tryCatch(.C(hw, as.double(1)), error = function(e) e)
+stopifnot(identical(conditionMessage(count),
+    "Incorrect number of arguments (1), expecting 17 for 'HoltWinters'"))
+typed <- tryCatch(.C(hw, as.double(1:12), as.double(12), .3, .1, .2,
+    5L, 1L, 4L, 1L, 1L, 2, 1, double(4), SSE = 0, level = double(9),
+    trend = double(9), seasonal = double(12)), error = function(e) e)
+stopifnot(identical(conditionMessage(typed), "HoltWinters argument 2 must be an integer vector"))
+shape <- tryCatch(.C(hw, as.double(1:12), 12L, .3, .1, .2,
+    5L, 1L, 4L, 1L, 1L, 2, 1, double(4), SSE = 0, level = double(1),
+    trend = double(9), seasonal = double(12)), error = function(e) e)
+stopifnot(identical(conditionMessage(shape), "HoltWinters level needs at least 9 elements, received 1"))
+"#;
+        session
+            .eval_script(script)
+            .expect("stats HoltWinters native oracle regression");
+    }
+
+    #[test]
     fn stats_stl_native_oracle_regression() {
         let mut session = Session::new();
         let script = r#"

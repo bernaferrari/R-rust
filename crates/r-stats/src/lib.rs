@@ -16,6 +16,7 @@ pub mod correlation;
 pub mod cpoly;
 pub mod deriv;
 pub mod fftc;
+pub mod holtwinters;
 pub mod integrate;
 /// Density/distribution family over nmath's pure-Rust cores — GNU's exact
 /// positional+named argument resolution with scalar parameter defaults,

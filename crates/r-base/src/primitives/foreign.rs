@@ -158,6 +158,263 @@ fn string_arg(heap: &Heap, interner: &SymbolInterner, values: &[ValueId], index:
         .unwrap_or_default()
 }
 
+fn dotcode_naok_value(heap: &Heap, value: ValueId) -> Result<bool, RSignal> {
+    let invalid = || -> RSignal { EvalError::Condition("invalid 'naok' value".to_string()).into() };
+    match heap.object(value) {
+        Some(RObject::Logical(values)) => match values.first().copied() {
+            Some(x) if x != r_core::object::NA_INTEGER => Ok(x != 0),
+            _ => Err(invalid()),
+        },
+        Some(RObject::Integer(values)) => match values.first().copied() {
+            Some(x) if x != r_core::object::NA_INTEGER => Ok(x != 0),
+            _ => Err(invalid()),
+        },
+        Some(RObject::Real(values)) => match values.first().copied() {
+            Some(x) if !x.is_nan() => Ok(x != 0.0),
+            _ => Err(invalid()),
+        },
+        _ => Err(invalid()),
+    }
+}
+
+/// Remove GNU's `.C`/`.Fortran` control arguments after evaluating them for
+/// side effects. `NAOK` governs the atomic missing/non-finite admission scan;
+/// `DUP` and `PACKAGE` are control-only and never reach the registration's
+/// argument count or copy-back result.
+fn strip_dotcode_controls(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    tagged: &[(ValueId, ValueId)],
+    caller_env: ValueId,
+) -> Result<(Vec<(ValueId, ValueId)>, bool), RSignal> {
+    let mut native = Vec::with_capacity(tagged.len());
+    let mut naok = false;
+    for &(expr, tag) in tagged {
+        let name = pairlist_tag_text(heap, interner, tag);
+        if matches!(name.as_str(), "NAOK" | "DUP" | "PACKAGE") {
+            let value = eval(heap, interner, expr, caller_env)?;
+            let value = force_if_promise(heap, interner, value)?;
+            if name == "NAOK" {
+                naok = dotcode_naok_value(heap, value)?;
+            }
+        } else {
+            native.push((expr, tag));
+        }
+    }
+    Ok((native, naok))
+}
+
+fn check_dotcode_na(heap: &Heap, values: &[ValueId]) -> Result<(), RSignal> {
+    for (index, &value) in values.iter().enumerate() {
+        match heap.object(value) {
+            Some(RObject::Logical(items)) | Some(RObject::Integer(items))
+                if items.iter().any(|&x| x == r_core::object::NA_INTEGER) =>
+            {
+                return Err(EvalError::Condition(format!(
+                    "NAs in foreign function call (arg {})",
+                    index + 1
+                ))
+                .into());
+            }
+            Some(RObject::Real(items)) if items.iter().any(|x| !x.is_finite()) => {
+                return Err(EvalError::Condition(format!(
+                    "NA/NaN/Inf in foreign function call (arg {})",
+                    index + 1
+                ))
+                .into());
+            }
+            Some(RObject::Complex(items))
+                if items.iter().any(|z| !z.r.is_finite() || !z.i.is_finite()) =>
+            {
+                return Err(EvalError::Condition(format!(
+                    "complex NA/NaN/Inf in foreign function call (arg {})",
+                    index + 1
+                ))
+                .into());
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+fn incorrect_foreign_count(symbol: &str, actual: usize, expected: usize) -> RSignal {
+    EvalError::Condition(format!(
+        "Incorrect number of arguments ({actual}), expecting {expected} for '{symbol}'"
+    ))
+    .into()
+}
+
+fn foreign_type_error(symbol: &str, index: usize, expected: &str) -> RSignal {
+    EvalError::Condition(format!(
+        "{symbol} argument {} must be {expected}",
+        index + 1
+    ))
+    .into()
+}
+
+fn foreign_real_arg(
+    heap: &Heap,
+    values: &[ValueId],
+    index: usize,
+    symbol: &str,
+) -> Result<Vec<f64>, RSignal> {
+    strict_real_vector(heap, values[index])
+        .ok_or_else(|| foreign_type_error(symbol, index, "a double vector"))
+}
+
+fn foreign_integer_arg(
+    heap: &Heap,
+    values: &[ValueId],
+    index: usize,
+    symbol: &str,
+) -> Result<Vec<i32>, RSignal> {
+    strict_integer_vector(heap, values[index])
+        .ok_or_else(|| foreign_type_error(symbol, index, "an integer vector"))
+}
+
+fn require_foreign_length(
+    symbol: &str,
+    index: usize,
+    actual: usize,
+    needed: usize,
+) -> Result<(), RSignal> {
+    if actual < needed {
+        return Err(EvalError::Condition(format!(
+            "{symbol} argument {} needs at least {needed} elements, received {actual}",
+            index + 1
+        ))
+        .into());
+    }
+    Ok(())
+}
+
+fn foreign_scalar_integer(
+    heap: &Heap,
+    values: &[ValueId],
+    index: usize,
+    symbol: &str,
+) -> Result<i32, RSignal> {
+    let data = foreign_integer_arg(heap, values, index, symbol)?;
+    require_foreign_length(symbol, index, data.len(), 1)?;
+    Ok(data[0])
+}
+
+fn foreign_scalar_real(
+    heap: &Heap,
+    values: &[ValueId],
+    index: usize,
+    symbol: &str,
+) -> Result<f64, RSignal> {
+    let data = foreign_real_arg(heap, values, index, symbol)?;
+    require_foreign_length(symbol, index, data.len(), 1)?;
+    Ok(data[0])
+}
+
+fn foreign_dimension(
+    heap: &Heap,
+    values: &[ValueId],
+    index: usize,
+    symbol: &str,
+    lower: i32,
+) -> Result<usize, RSignal> {
+    let value = foreign_scalar_integer(heap, values, index, symbol)?;
+    if value < lower {
+        return Err(EvalError::Condition(format!(
+            "{symbol} argument {} dimension must be at least {lower}",
+            index + 1
+        ))
+        .into());
+    }
+    Ok(value as usize)
+}
+
+fn real_copyback(heap: &mut Heap, source: ValueId, data: Vec<f64>) -> ValueId {
+    let out = heap.alloc(RObject::Real(data));
+    copy_shallow_attributes(heap, source, out);
+    out
+}
+
+fn holtwinters_c_native_adapter(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    tagged: &[(ValueId, ValueId)],
+    values: &[ValueId],
+) -> EvalResult {
+    const SYMBOL: &str = "HoltWinters";
+    if values.len() != 17 {
+        return Err(incorrect_foreign_count(SYMBOL, values.len(), 17));
+    }
+
+    // Check the complete ABI shape before constructing any output. GNU's
+    // registration exposes no parameterTypes, so these types come from the
+    // pinned HoltWinters.c definition rather than caller conventions.
+    let x = foreign_real_arg(heap, values, 0, SYMBOL)?;
+    let xl = foreign_dimension(heap, values, 1, SYMBOL, 0)?;
+    require_foreign_length(SYMBOL, 0, x.len(), xl)?;
+    let alpha = foreign_scalar_real(heap, values, 2, SYMBOL)?;
+    let beta = foreign_scalar_real(heap, values, 3, SYMBOL)?;
+    let gamma = foreign_scalar_real(heap, values, 4, SYMBOL)?;
+    let start_time = foreign_dimension(heap, values, 5, SYMBOL, 1)?;
+    let additive = foreign_scalar_integer(heap, values, 6, SYMBOL)? == 1;
+    let period = foreign_dimension(heap, values, 7, SYMBOL, 0)?;
+    let trend = foreign_scalar_integer(heap, values, 8, SYMBOL)? == 1;
+    let seasonal = foreign_scalar_integer(heap, values, 9, SYMBOL)? == 1;
+    let initial_level = foreign_scalar_real(heap, values, 10, SYMBOL)?;
+    let initial_trend = foreign_scalar_real(heap, values, 11, SYMBOL)?;
+    let seed = foreign_real_arg(heap, values, 12, SYMBOL)?;
+    let mut sse_values = foreign_real_arg(heap, values, 13, SYMBOL)?;
+    require_foreign_length(SYMBOL, 13, sse_values.len(), 1)?;
+    let mut level_values = foreign_real_arg(heap, values, 14, SYMBOL)?;
+    let mut trend_values = foreign_real_arg(heap, values, 15, SYMBOL)?;
+    let mut season_values = foreign_real_arg(heap, values, 16, SYMBOL)?;
+
+    let parameters = r_stats::holtwinters::Parameters {
+        alpha,
+        beta,
+        gamma,
+        start_time,
+        period,
+        additive,
+        trend,
+        seasonal,
+    };
+    parameters
+        .validate(r_stats::holtwinters::Lengths {
+            x: xl,
+            seed: seed.len(),
+            level: level_values.len(),
+            trend: trend_values.len(),
+            season: season_values.len(),
+        })
+        .map_err(|error| EvalError::Condition(error.to_string()))?;
+
+    r_stats::holtwinters::filter(
+        &x[..xl],
+        parameters,
+        r_stats::holtwinters::Initial {
+            level: initial_level,
+            trend: initial_trend,
+            season: &seed,
+        },
+        r_stats::holtwinters::Output {
+            sse: &mut sse_values[0],
+            level: &mut level_values,
+            trend: &mut trend_values,
+            season: &mut season_values,
+        },
+    )
+    .map_err(|error| EvalError::Condition(error.to_string()))?;
+
+    let updates = [
+        (13, real_copyback(heap, values[13], sse_values)),
+        (14, real_copyback(heap, values[14], level_values)),
+        (15, real_copyback(heap, values[15], trend_values)),
+        (16, real_copyback(heap, values[16], season_values)),
+    ];
+    foreign_copyback_result(heap, interner, tagged, values, &updates)
+}
+
 fn loess_c_native_adapter(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
@@ -342,7 +599,6 @@ fn loess_fortran_native_adapter(
     }
     foreign_copyback_result(heap, interner, tagged, values, &updates)
 }
-
 
 fn integrate_dqagi_native_adapter(
     heap: &mut Heap,
@@ -587,18 +843,31 @@ pub fn foreign_interface_stub(
                 && registration.package == "stats"
                 && matches!(
                     registration.symbol,
-                    "loess_raw" | "loess_dfit" | "loess_dfitse" | "loess_ifit" | "loess_ise"
+                    "loess_raw"
+                        | "loess_dfit"
+                        | "loess_dfitse"
+                        | "loess_ifit"
+                        | "loess_ise"
+                        | "HoltWinters"
                 )
             {
+                let (native_tagged, naok) =
+                    strip_dotcode_controls(heap, interner, &raw_tagged[1..], caller_env)?;
                 let mut values = Vec::new();
-                for (expr, _) in &raw_tagged[1..] {
+                for (expr, _) in &native_tagged {
                     let value = eval(heap, interner, *expr, caller_env)?;
                     values.push(force_if_promise(heap, interner, value)?);
+                }
+                if !naok {
+                    check_dotcode_na(heap, &values)?;
+                }
+                if registration.symbol == "HoltWinters" {
+                    return holtwinters_c_native_adapter(heap, interner, &native_tagged, &values);
                 }
                 return loess_c_native_adapter(
                     heap,
                     interner,
-                    &raw_tagged[1..],
+                    &native_tagged,
                     &values,
                     registration.symbol,
                 );
@@ -627,18 +896,23 @@ pub fn foreign_interface_stub(
                 && registration.package == "stats"
                 && matches!(registration.symbol, "stl" | "lowesw" | "lowesp")
             {
+                let (native_tagged, naok) =
+                    strip_dotcode_controls(heap, interner, &raw_tagged[1..], caller_env)?;
                 let mut values = Vec::new();
-                for (expr, _) in &raw_tagged[1..] {
+                for (expr, _) in &native_tagged {
                     let value = eval(heap, interner, *expr, caller_env)?;
                     values.push(force_if_promise(heap, interner, value)?);
                 }
+                if !naok {
+                    check_dotcode_na(heap, &values)?;
+                }
                 if registration.symbol == "stl" {
-                    return stl_fortran_native_adapter(heap, interner, &raw_tagged[1..], &values);
+                    return stl_fortran_native_adapter(heap, interner, &native_tagged, &values);
                 }
                 return loess_fortran_native_adapter(
                     heap,
                     interner,
-                    &raw_tagged[1..],
+                    &native_tagged,
                     &values,
                     registration.symbol,
                 );
