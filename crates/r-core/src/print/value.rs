@@ -10,8 +10,8 @@ use crate::unicode_width::display_width;
 
 use super::deparse::{deparse, deparse_name};
 use super::number::{
-    decimals_used, encode_real, fixed_exact, format_complex, format_real, format_real_params_d,
-    format_real_scalar_d,
+    decimals_used, encode_real, fixed_exact, format_complex, format_complex_scalar_d, format_real,
+    format_real_params_d, format_real_scalar_d,
 };
 
 /// One element's display text — the per-type shapes GNU's print uses.
@@ -925,9 +925,24 @@ pub fn format_value(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> S
                 }
                 out.push('\n');
                 for (i, element) in elements.iter().enumerate().take(end).skip(pos) {
-                    out.push_str(&" ".repeat(uniform.saturating_sub(element_width(i))));
-                    out.push_str(element);
-                    out.push_str(&" ".repeat(print_gap));
+                    if let RObject::Complex(values) = object {
+                        // Complex values use component widths, with the
+                        // name width applied to missing values only.
+                        if i != pos {
+                            out.push_str(&" ".repeat(print_gap));
+                        }
+                        let z = values[i];
+                        if z.r.to_bits() == crate::object::NA_REAL_BITS
+                            || z.i.to_bits() == crate::object::NA_REAL_BITS
+                        {
+                            out.push_str(&" ".repeat(uniform.saturating_sub(element_width(i))));
+                        }
+                        out.push_str(element);
+                    } else {
+                        out.push_str(&" ".repeat(uniform.saturating_sub(element_width(i))));
+                        out.push_str(element);
+                        out.push_str(&" ".repeat(print_gap));
+                    }
                 }
                 pos = end;
             }
@@ -2177,17 +2192,18 @@ fn format_data_frame(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> 
 }
 
 pub fn format_cat_element(
-    _heap: &Heap,
     interner: &SymbolInterner,
     value: &RObject,
     index: usize,
+    digits: i32,
 ) -> String {
     let Some(object_read) = crate::altrep::read_object(value) else {
         return "?".to_string();
     };
     let value = object_read.as_object();
+    let digits = digits.max(1);
     match value {
-        RObject::Real(values) => format_real(values[index]),
+        RObject::Real(values) => format_real_scalar_d(values[index], digits),
         RObject::Integer(values) | RObject::Logical(values) => {
             let v = values[index];
             if v == NA_INTEGER {
@@ -2210,29 +2226,11 @@ pub fn format_cat_element(
                 text.to_string()
             }
         }
-        RObject::Complex(values) => {
-            let z = values[index];
-            // GNU's sign discipline exactly: the separator answers the
-            // imaginary rendering's own leading minus — negative zero
-            // never drawing one, just as format_real renders it bare.
-            let im = format_real(z.i);
-            let sign = if im.starts_with('-') { "" } else { "+" };
-            format!("{}{}{}i", format_real(z.r), sign, im)
-        }
+        RObject::Complex(values) => format_complex_scalar_d(values[index], digits),
+        RObject::Symbol { name, .. } => interner.symbol_name(*name).to_string(),
         RObject::Raw(values) => format!("{:02x}", values[index]),
         _ => "?".to_string(),
     }
-}
-
-/// GNU's cat numeric coercion exactly — the as.character lattice at the
-/// session digits: significant-digit rounding through the %g window,
-/// scientific outside [-4, digits), trailing zeros trimming exactly as
-/// the coercion arranges.
-pub fn format_cat_real_d(v: f64, digits: i32) -> String {
-    // GNU's cat coercion exactly — formatReal's width comparison deciding
-    // notation exactly as format.c arranges, fixed width winning ties
-    // exactly as the strict-inequality arrangement arranges.
-    format_real_scalar_d(v, digits.max(1))
 }
 
 fn is_difftime(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> bool {

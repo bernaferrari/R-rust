@@ -16,22 +16,6 @@ fn cat_object_type_name(object: Option<&RObject>) -> &'static str {
     }
 }
 
-/// Format one atomic cat element exactly as EncodeElement0 at the session
-/// digits setting; symbols print their printname exactly as GNU cat.
-fn cat_element_text(
-    heap: &Heap,
-    interner: &SymbolInterner,
-    object: &RObject,
-    index: usize,
-    digits: i32,
-) -> String {
-    match object {
-        RObject::Real(values) => r_core::print::format_cat_real_d(values[index], digits),
-        RObject::Symbol { name, .. } => interner.symbol_name(*name).to_string(),
-        _ => r_core::print::format_cat_element(heap, interner, object, index),
-    }
-}
-
 /// GNU do_cat exactly: `.Internal(cat(list(...), file, sep, fill, labels,
 /// append))`. The separator lattice, object separators for zero-length
 /// non-NULL objects, fill wrapping, labels, and the terminal newline all
@@ -228,7 +212,7 @@ pub fn cat_internal_primitive(
             ))
             .into());
         }
-        let mut p = cat_element_text(heap, interner, &object, 0, digits);
+        let mut p = r_core::print::format_cat_element(interner, &object, 0, digits);
         let mut w = p.chars().count();
         let mut sepw = sep_width(ntot);
         if iobj > 0 && width + w + sepw > pwidth {
@@ -241,7 +225,7 @@ pub fn cat_internal_primitive(
             width += w + sepw;
             if i + 1 < n {
                 output.push_str(sep_at(ntot));
-                p = cat_element_text(heap, interner, &object, i + 1, digits);
+                p = r_core::print::format_cat_element(interner, &object, i + 1, digits);
                 w = p.chars().count();
                 sepw = sep_width(ntot);
                 if width + w + sepw > pwidth {

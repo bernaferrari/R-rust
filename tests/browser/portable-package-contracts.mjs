@@ -132,33 +132,52 @@ const contracts = [
 ];
 
 const temporaryNames = new Set();
+const failures = [];
 for (let generation = 0; generation < 2; generation++) {
   const session = new WasmRSession();
+  let passed = 0;
+  const check = (name, action) => {
+    try {
+      action();
+      return true;
+    } catch (error) {
+      failures.push(new Error(`generation=${generation}, ${name}`, { cause: error }));
+      return false;
+    }
+  };
   try {
     for (const [source, expected] of contracts) {
       const started = performance.now();
-      try {
+      const matched = check(source, () => {
         assert.equal(session.eval_checked(readFileSync(source, 'utf8')),
-          readFileSync(expected, 'utf8'), `generation=${generation}, source=${source}`);
-        console.log(JSON.stringify({ phase: 'public-contract', generation, source,
-          elapsed_ms: performance.now() - started, status: 'pass' }));
-      } catch (error) {
-        console.log(JSON.stringify({ phase: 'public-contract', generation, source,
-          elapsed_ms: performance.now() - started, status: 'fail' }));
-        throw new Error(`generation=${generation}, source=${source}`, { cause: error });
-      }
-      assert.equal(session.eval_checked('1 + 1'), '[1] 2\n');
+          readFileSync(expected, 'utf8'));
+      });
+      const recovered = check(`recovery after ${source}`, () => {
+        assert.equal(session.eval_checked('1 + 1'), '[1] 2\n');
+      });
+      if (matched && recovered) passed++;
+      console.log(JSON.stringify({ phase: 'public-contract', generation, source,
+        elapsed_ms: performance.now() - started, status: matched && recovered ? 'pass' : 'fail' }));
     }
-    const defaultChecks = runDefaultByteDiagnostics(session, generation);
-    console.log(JSON.stringify({ generation, default_byte_diagnostic_checks: defaultChecks }));
-    const importChecks = binaryAdmission.checkImportBoundaries(session);
-    console.log(JSON.stringify({ generation, browser_file_import_checks: importChecks }));
-    const name = session.eval_checked("tempfile(pattern='rport',fileext='.tmp')");
-    assert.equal(temporaryNames.has(name), false, 'Uncreated names must remain distinct across fresh sessions');
-    temporaryNames.add(name);
-    console.log(JSON.stringify({ generation, contracts_passed: contracts.length }));
+    check('default byte diagnostics', () => {
+      const defaultChecks = runDefaultByteDiagnostics(session, generation);
+      console.log(JSON.stringify({ generation, default_byte_diagnostic_checks: defaultChecks }));
+    });
+    check('browser file import', () => {
+      const importChecks = binaryAdmission.checkImportBoundaries(session);
+      console.log(JSON.stringify({ generation, browser_file_import_checks: importChecks }));
+    });
+    check('temporary paths across fresh sessions', () => {
+      const name = session.eval_checked("tempfile(pattern='rport',fileext='.tmp')");
+      assert.equal(temporaryNames.has(name), false, 'Uncreated names must remain distinct across fresh sessions');
+      temporaryNames.add(name);
+    });
+    console.log(JSON.stringify({ generation, contracts_passed: passed, contracts_executed: contracts.length }));
   } finally {
     session.close();
     session.free();
   }
+}
+if (failures.length > 0) {
+  throw new AggregateError(failures, `${failures.length} portable package checks failed`);
 }

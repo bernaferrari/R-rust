@@ -288,22 +288,18 @@ fn scientific_parts(v: f64) -> (i32, i32, i32) {
 /// sign, magnitude, trailing i exactly as GNU's complex printing; an NA
 /// in either part renders the whole element NA.
 pub fn format_complex(z: crate::object::RComplex) -> String {
+    format_complex_scalar_d(z, 7)
+}
+
+pub(super) fn format_complex_scalar_d(z: crate::object::RComplex, digits: i32) -> String {
     if z.r.to_bits() == crate::object::NA_REAL_BITS || z.i.to_bits() == crate::object::NA_REAL_BITS
     {
         return "NA".to_string();
     }
-    let sign = if z.i.is_sign_negative() && !z.i.is_nan() {
-        "-"
-    } else {
-        "+"
-    };
-    format!(
-        "{}{}{}{}",
-        format_real(z.r),
-        sign,
-        format_real(z.i.abs()),
-        "i"
-    )
+    let sign = if z.i < 0.0 { "-" } else { "+" };
+    let real = format_real_scalar_d(z.r, digits);
+    let imag = format_real_scalar_d(z.i.abs(), digits);
+    format!("{real}{sign}{imag}i")
 }
 
 /// GNU's fixed-vs-scientific decision exactly as formatReal: fixed
