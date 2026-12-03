@@ -200,7 +200,11 @@ pub fn grep_primitive(
     }
     let compiled = if perl && !fixed {
         Some(compile_perl_with_report(
-            heap, interner, &pattern_raw, ignore_case, caller_env,
+            heap,
+            interner,
+            &pattern_raw,
+            ignore_case,
+            caller_env,
         )?)
     } else {
         None
@@ -562,9 +566,7 @@ pub fn regexec_primitive(
     // the effective arrangement rather than the flag.
     let all_ascii = pattern.is_ascii() && texts.iter().all(|t| t.is_ascii());
     let use_bytes_flag = use_bytes_flag0 || all_ascii;
-    if !fixed
-        && let Err(error) = r_core::regex::validate_posix_ere(&pattern)
-    {
+    if !fixed && let Err(error) = r_core::regex::validate_posix_ere(&pattern) {
         return Err(EvalError::Condition(format!("regcomp error: '{}'", error.reason())).into());
     }
     let escaped_pattern = if fixed {
@@ -582,6 +584,15 @@ pub fn regexec_primitive(
         pattern.clone()
     };
     let compiled = fancy_regex::Regex::new(&escaped_pattern).ok();
+    // POSIX capture positions are a leftmost-longest property, not merely a
+    // leftmost-first search artifact. Use the capture-instrumented POSIX
+    // engine for the syntax it implements; the fancy engine remains the
+    // compatibility fallback for TRE extensions and for defensive matcher
+    // state overflow.
+    let posix = (!fixed
+        && r_core::regex::capture_engine_supports(&pattern)
+        && !(use_bytes_flag0 && !all_ascii))
+        .then(|| r_core::regex::PosixPattern::new(&pattern));
     let mut entries: Vec<ValueId> = Vec::new();
     for text in &texts {
         if text == "\0NA" {
@@ -609,10 +620,35 @@ pub fn regexec_primitive(
                 .position(|b| *b >= boff)
                 .unwrap_or(chars.len())
         };
-        let caps = compiled
-            .as_ref()
-            .and_then(|re| re.captures(text).ok().flatten());
-        let group_count = caps
+        // Normalize both engines to byte-offset capture spans. The POSIX
+        // matcher reports character positions; the byte prefix table is the
+        // exact inverse in either reporting mode.
+        let mut capture_spans: Option<Vec<Option<(usize, usize)>>> = None;
+        let mut use_fancy = posix.is_none();
+        if let Some(re) = &posix {
+            match re.find_captures(&chars, 0) {
+                Ok(Some(found)) => {
+                    let mut spans = Vec::with_capacity(found.captures.len());
+                    for span in found.captures {
+                        spans.push(span.map(|(start, end)| (byte_prefix[start], byte_prefix[end])));
+                    }
+                    capture_spans = Some(spans);
+                }
+                Ok(None) => {}
+                Err(_) => use_fancy = true,
+            }
+        }
+        if use_fancy {
+            capture_spans = compiled
+                .as_ref()
+                .and_then(|re| re.captures(text).ok().flatten())
+                .map(|caps| {
+                    (0..caps.len())
+                        .map(|g| caps.get(g).map(|m| (m.start(), m.end())))
+                        .collect()
+                });
+        }
+        let group_count = capture_spans
             .as_ref()
             .map(|c| c.len().saturating_sub(1))
             .unwrap_or(0);
@@ -625,16 +661,16 @@ pub fn regexec_primitive(
                 (cs as i32 + 1, (ce - cs) as i32)
             }
         };
-        let (pos, len, mut cap_starts, mut cap_lens) = match &caps {
+        let (pos, len, mut cap_starts, mut cap_lens) = match &capture_spans {
             Some(caps) => {
-                let whole = caps.get(0).map(|m| (m.start(), m.end())).unwrap_or((0, 0));
+                let whole = caps.first().copied().flatten().unwrap_or((0, 0));
                 let (pos, len) = convert(whole.0, whole.1);
                 let mut cs: Vec<i32> = Vec::new();
                 let mut cl: Vec<i32> = Vec::new();
                 for g in 1..=group_count {
-                    match caps.get(g) {
-                        Some(m) => {
-                            let (gp, gl) = convert(m.start(), m.end());
+                    match caps.get(g).copied().flatten() {
+                        Some((start, end)) => {
+                            let (gp, gl) = convert(start, end);
                             cs.push(gp);
                             cl.push(gl);
                         }

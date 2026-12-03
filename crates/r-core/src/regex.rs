@@ -25,23 +25,28 @@ enum Node {
     Repeat(Box<Node>, usize, usize),
     Concat(Vec<Node>),
     Alt(Vec<Node>),
-    Group(Box<Node>),
+    /// A capturing group. The index is the POSIX subexpression number,
+    /// assigned in opening-parenthesis order; index zero is the whole match.
+    Group(Box<Node>, usize),
     AnchorStart,
     AnchorEnd,
 }
 
-/// Parse a pattern string into the node tree.
-fn parse_pattern(pattern: &str) -> Node {
+/// Parse a pattern string into the node tree, returning the tree and the
+/// number of capturing groups.
+fn parse_pattern(pattern: &str) -> (Node, usize) {
     let chars: Vec<char> = pattern.chars().collect();
     let mut pos = 0usize;
-    parse_alternation(&chars, &mut pos)
+    let mut next_group = 1usize;
+    let node = parse_alternation(&chars, &mut pos, &mut next_group);
+    (node, next_group - 1)
 }
 
-fn parse_alternation(chars: &[char], pos: &mut usize) -> Node {
-    let mut branches = vec![parse_concat(chars, pos)];
+fn parse_alternation(chars: &[char], pos: &mut usize, next_group: &mut usize) -> Node {
+    let mut branches = vec![parse_concat(chars, pos, next_group)];
     while *pos < chars.len() && chars[*pos] == '|' {
         *pos += 1;
-        branches.push(parse_concat(chars, pos));
+        branches.push(parse_concat(chars, pos, next_group));
     }
     if branches.len() == 1 {
         branches.pop().unwrap()
@@ -50,10 +55,10 @@ fn parse_alternation(chars: &[char], pos: &mut usize) -> Node {
     }
 }
 
-fn parse_concat(chars: &[char], pos: &mut usize) -> Node {
+fn parse_concat(chars: &[char], pos: &mut usize, next_group: &mut usize) -> Node {
     let mut nodes = Vec::new();
     while *pos < chars.len() && chars[*pos] != '|' && chars[*pos] != ')' {
-        nodes.push(parse_quantified(chars, pos));
+        nodes.push(parse_quantified(chars, pos, next_group));
     }
     if nodes.len() == 1 {
         nodes.pop().unwrap()
@@ -62,8 +67,8 @@ fn parse_concat(chars: &[char], pos: &mut usize) -> Node {
     }
 }
 
-fn parse_quantified(chars: &[char], pos: &mut usize) -> Node {
-    let atom = parse_atom(chars, pos);
+fn parse_quantified(chars: &[char], pos: &mut usize, next_group: &mut usize) -> Node {
+    let atom = parse_atom(chars, pos, next_group);
     if *pos >= chars.len() {
         return atom;
     }
@@ -128,18 +133,20 @@ fn consume_question(chars: &[char], pos: &mut usize) -> bool {
     }
 }
 
-fn parse_atom(chars: &[char], pos: &mut usize) -> Node {
+fn parse_atom(chars: &[char], pos: &mut usize, next_group: &mut usize) -> Node {
     if *pos >= chars.len() {
         return Node::Concat(vec![]);
     }
     match chars[*pos] {
         '(' => {
             *pos += 1;
-            let inner = parse_alternation(chars, pos);
+            let group = *next_group;
+            *next_group += 1;
+            let inner = parse_alternation(chars, pos, next_group);
             if *pos < chars.len() && chars[*pos] == ')' {
                 *pos += 1;
             }
-            Node::Group(Box::new(inner))
+            Node::Group(Box::new(inner), group)
         }
         '[' => {
             *pos += 1;
@@ -209,11 +216,27 @@ fn parse_atom(chars: &[char], pos: &mut usize) -> Node {
                         ranges: vec![('0', '9')],
                         chars: vec![],
                     },
+                    'D' => Node::Class {
+                        negate: true,
+                        ranges: vec![('0', '9')],
+                        chars: vec![],
+                    },
                     'w' => Node::Class {
                         negate: false,
                         ranges: vec![('a', 'z'), ('A', 'Z'), ('0', '9')],
                         chars: vec!['_'],
                     },
+                    'W' => Node::Class {
+                        negate: true,
+                        ranges: vec![('a', 'z'), ('A', 'Z'), ('0', '9')],
+                        chars: vec!['_'],
+                    },
+                    't' => Node::Char('\t'),
+                    'n' => Node::Char('\n'),
+                    'r' => Node::Char('\r'),
+                    'f' => Node::Char('\x0c'),
+                    'a' => Node::Char('\x07'),
+                    'e' => Node::Char('\x1b'),
                     _ => Node::Char(c),
                 }
             } else {
@@ -263,16 +286,24 @@ pub fn regex_search(pattern: &str, text: &str) -> Option<(usize, usize)> {
 }
 
 /// A compiled extended regular expression reused for successive matches.
-pub struct PosixPattern(Node);
+pub struct PosixPattern {
+    node: Node,
+    group_count: usize,
+}
 
 impl PosixPattern {
     pub fn new(pattern: &str) -> Self {
-        Self(parse_pattern(&expand_posix_classes(pattern)))
+        let (node, group_count) = parse_pattern(&expand_posix_classes(pattern));
+        Self { node, group_count }
     }
 
     pub fn find(&self, chars: &[char], offset: usize) -> Option<(usize, usize)> {
         (offset..=chars.len())
-            .find_map(|start| match_at(&self.0, chars, start).map(|end| (start, end)))
+            .find_map(|start| match_at(&self.node, chars, start).map(|end| (start, end)))
+    }
+
+    pub fn group_count(&self) -> usize {
+        self.group_count
     }
 }
 
@@ -337,7 +368,7 @@ fn match_concat(nodes: &[Node], chars: &[char], pos: usize) -> Option<usize> {
 
 fn match_single(node: &Node, chars: &[char], pos: usize) -> Option<usize> {
     match node {
-        Node::Group(inner) => match_at(inner, chars, pos),
+        Node::Group(inner, _) => match_at(inner, chars, pos),
         Node::Alt(branches) => {
             // POSIX leftmost-longest across branches.
             let mut best: Option<usize> = None;
@@ -399,7 +430,7 @@ fn match_single_node(node: &Node, chars: &[char], pos: usize) -> Option<usize> {
                 None
             }
         }
-        Node::Group(inner) => match_at(inner, chars, pos),
+        Node::Group(inner, _) => match_at(inner, chars, pos),
         Node::Alt(branches) => {
             let mut best: Option<usize> = None;
             for branch in branches {
@@ -437,6 +468,498 @@ fn match_single_node(node: &Node, chars: &[char], pos: usize) -> Option<usize> {
             None => Some(pos),
         },
     }
+}
+
+/// Capture spans in character coordinates. Index zero is the whole match;
+/// indices one and higher are POSIX parenthesized subexpressions.
+pub type CaptureSpans = Vec<Option<(usize, usize)>>;
+
+/// A leftmost-longest match with POSIX capture positions.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PosixCaptureMatch {
+    pub start: usize,
+    pub end: usize,
+    pub captures: CaptureSpans,
+}
+
+/// The capture matcher deliberately bounds its state space. On overflow the
+/// caller can fall back to the less precise leftmost-first engine instead of
+/// turning a valid regexp into a runtime error.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CaptureSearchOverflow;
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct CaptureState {
+    end: usize,
+    captures: CaptureSpans,
+}
+
+const MAX_CAPTURE_STATES: usize = 4096;
+
+fn push_capture_state(
+    states: &mut Vec<CaptureState>,
+    seen: &mut std::collections::HashSet<CaptureState>,
+    state: CaptureState,
+) -> Result<(), CaptureSearchOverflow> {
+    if seen.insert(state.clone()) {
+        if states.len() >= MAX_CAPTURE_STATES {
+            return Err(CaptureSearchOverflow);
+        }
+        states.push(state);
+    }
+    Ok(())
+}
+
+fn capture_state(end: usize, captures: &CaptureSpans) -> CaptureState {
+    CaptureState {
+        end,
+        captures: captures.clone(),
+    }
+}
+
+/// Enumerate the reachable end positions and capture states for `node` at
+/// `pos`. Repetition capture overwriting makes the distinct-state space far
+/// smaller than the parse space even though the underlying grammar is highly
+/// ambiguous; the explicit cap is a safety valve for pathological cases.
+fn match_capture_node(
+    node: &Node,
+    chars: &[char],
+    pos: usize,
+    captures: &CaptureSpans,
+) -> Result<Vec<CaptureState>, CaptureSearchOverflow> {
+    match node {
+        Node::Char(c) => Ok(if pos < chars.len() && chars[pos] == *c {
+            vec![capture_state(pos + 1, captures)]
+        } else {
+            Vec::new()
+        }),
+        Node::Any => Ok(if pos < chars.len() {
+            vec![capture_state(pos + 1, captures)]
+        } else {
+            Vec::new()
+        }),
+        Node::Class {
+            negate,
+            ranges,
+            chars: class_chars,
+        } => {
+            if pos >= chars.len() {
+                return Ok(Vec::new());
+            }
+            let c = chars[pos];
+            let inside =
+                class_chars.contains(&c) || ranges.iter().any(|(lo, hi)| c >= *lo && c <= *hi);
+            Ok(if inside != *negate {
+                vec![capture_state(pos + 1, captures)]
+            } else {
+                Vec::new()
+            })
+        }
+        Node::AnchorStart => Ok(if pos == 0 {
+            vec![capture_state(pos, captures)]
+        } else {
+            Vec::new()
+        }),
+        Node::AnchorEnd => Ok(if pos == chars.len() {
+            vec![capture_state(pos, captures)]
+        } else {
+            Vec::new()
+        }),
+        Node::Concat(nodes) => match_capture_concat(nodes, chars, pos, captures),
+        Node::Alt(branches) => {
+            let mut states = Vec::new();
+            let mut seen = std::collections::HashSet::new();
+            let mut prior_branch_ends = std::collections::HashSet::new();
+            for branch in branches {
+                let branch_states = match_capture_node(branch, chars, pos, captures)?;
+                let mut this_branch_ends = std::collections::HashSet::new();
+                for state in branch_states {
+                    this_branch_ends.insert(state.end);
+                    // POSIX alternation is longest-first, but when two
+                    // branches cover exactly the same span the earlier branch
+                    // wins regardless of capture participation inside the
+                    // later branch.
+                    if !prior_branch_ends.contains(&state.end) {
+                        push_capture_state(&mut states, &mut seen, state)?;
+                    }
+                }
+                prior_branch_ends.extend(this_branch_ends);
+            }
+            Ok(states)
+        }
+        Node::Group(inner, group) => {
+            // A new participation of an outer group is also a new opportunity
+            // for every nested group. Captures from a previous iteration do
+            // not leak into an iteration where the nested group is absent.
+            let mut entry = captures.clone();
+            reset_nested_captures(inner, &mut entry);
+            let inner_states = match_capture_node(inner, chars, pos, &entry)?;
+            let mut states = Vec::new();
+            let mut seen = std::collections::HashSet::new();
+            for mut state in inner_states {
+                if *group < state.captures.len() {
+                    state.captures[*group] = Some((pos, state.end));
+                }
+                push_capture_state(&mut states, &mut seen, state)?;
+            }
+            Ok(states)
+        }
+        Node::Star(inner, _) => {
+            match_capture_repetition(inner, 0, usize::MAX, false, chars, pos, captures)
+        }
+        Node::Plus(inner, _) => {
+            match_capture_repetition(inner, 1, usize::MAX, false, chars, pos, captures)
+        }
+        Node::Opt(inner) => match_capture_repetition(inner, 0, 1, true, chars, pos, captures),
+        Node::Repeat(inner, min, max) => {
+            match_capture_repetition(inner, *min, *max, *max != usize::MAX, chars, pos, captures)
+        }
+    }
+}
+
+fn reset_nested_captures(node: &Node, captures: &mut CaptureSpans) {
+    match node {
+        Node::Group(inner, group) => {
+            if *group < captures.len() {
+                captures[*group] = None;
+            }
+            reset_nested_captures(inner, captures);
+        }
+        Node::Star(inner, _)
+        | Node::Plus(inner, _)
+        | Node::Opt(inner)
+        | Node::Repeat(inner, ..) => {
+            reset_nested_captures(inner, captures);
+        }
+        Node::Concat(nodes) | Node::Alt(nodes) => {
+            for node in nodes {
+                reset_nested_captures(node, captures);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn match_capture_concat(
+    nodes: &[Node],
+    chars: &[char],
+    pos: usize,
+    captures: &CaptureSpans,
+) -> Result<Vec<CaptureState>, CaptureSearchOverflow> {
+    let mut states = vec![capture_state(pos, captures)];
+    for node in nodes {
+        let mut next = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        for state in &states {
+            for ending in match_capture_node(node, chars, state.end, &state.captures)? {
+                push_capture_state(&mut next, &mut seen, ending)?;
+            }
+        }
+        states = next;
+        if states.is_empty() {
+            break;
+        }
+    }
+    Ok(states)
+}
+
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct RepetitionState {
+    end: usize,
+    captures: CaptureSpans,
+    empty_locked: bool,
+    lengths: Vec<usize>,
+}
+
+fn push_repetition_state(
+    states: &mut Vec<RepetitionState>,
+    seen: &mut std::collections::HashSet<RepetitionState>,
+    state: RepetitionState,
+) -> Result<(), CaptureSearchOverflow> {
+    if seen.insert(state.clone()) {
+        if states.len() >= MAX_CAPTURE_STATES {
+            return Err(CaptureSearchOverflow);
+        }
+        states.push(state);
+    }
+    Ok(())
+}
+
+fn match_capture_repetition(
+    inner: &Node,
+    min: usize,
+    max: usize,
+    finite_bounded: bool,
+    chars: &[char],
+    pos: usize,
+    captures: &CaptureSpans,
+) -> Result<Vec<CaptureState>, CaptureSearchOverflow> {
+    let initial = RepetitionState {
+        end: pos,
+        captures: captures.clone(),
+        empty_locked: false,
+        lengths: Vec::new(),
+    };
+    let mut current = vec![initial];
+    let mut raw = Vec::new();
+    let mut raw_seen = std::collections::HashSet::new();
+    let mut count = 0usize;
+
+    loop {
+        if count >= min {
+            for state in &current {
+                push_repetition_state(&mut raw, &mut raw_seen, state.clone())?;
+            }
+        }
+        if count >= max || current.is_empty() {
+            break;
+        }
+
+        let mut next = Vec::new();
+        let mut next_seen = std::collections::HashSet::new();
+        for state in &current {
+            for outcome in match_capture_node(inner, chars, state.end, &state.captures)? {
+                let width = outcome.end - state.end;
+                let mut lengths = state.lengths.clone();
+                if finite_bounded {
+                    lengths.push(width);
+                }
+                if width == 0 {
+                    // Empty iterations terminate the productive part of a
+                    // repetition. They are still needed for a lower bound
+                    // (`(a?){2}`) and one initial empty iteration is needed
+                    // so a repeated nullable group can capture the null
+                    // string rather than not participating at all.
+                    let needed = count + 1 <= min;
+                    let initial_optional = count == 0 && min == 0 && !state.empty_locked;
+                    if needed || initial_optional {
+                        push_repetition_state(
+                            &mut next,
+                            &mut next_seen,
+                            RepetitionState {
+                                end: outcome.end,
+                                captures: outcome.captures,
+                                empty_locked: true,
+                                lengths,
+                            },
+                        )?;
+                    }
+                } else if !state.empty_locked {
+                    push_repetition_state(
+                        &mut next,
+                        &mut next_seen,
+                        RepetitionState {
+                            end: outcome.end,
+                            captures: outcome.captures,
+                            empty_locked: false,
+                            lengths,
+                        },
+                    )?;
+                }
+            }
+        }
+        current = next;
+        count += 1;
+    }
+
+    if !finite_bounded {
+        let mut states = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        for state in raw {
+            push_capture_state(
+                &mut states,
+                &mut seen,
+                CaptureState {
+                    end: state.end,
+                    captures: state.captures,
+                },
+            )?;
+        }
+        return Ok(states);
+    }
+
+    // TRE expands counted repetitions before matching. The observable effect
+    // is that, for one repeated span, the greatest iteration count wins and
+    // equal-count decompositions are greedier in their earlier iterations.
+    // Keep only those dominant decompositions for each end position.
+    let mut dominant: Vec<(usize, Vec<usize>, Vec<RepetitionState>)> = Vec::new();
+    for state in raw {
+        let key = state.lengths.clone();
+        if let Some((_, best_key, states)) =
+            dominant.iter_mut().find(|(end, _, _)| *end == state.end)
+        {
+            match key
+                .len()
+                .cmp(&best_key.len())
+                .then_with(|| key.cmp(best_key))
+            {
+                std::cmp::Ordering::Greater => {
+                    *best_key = key;
+                    states.clear();
+                    states.push(state);
+                }
+                std::cmp::Ordering::Equal => states.push(state),
+                std::cmp::Ordering::Less => {}
+            }
+        } else {
+            dominant.push((state.end, key, vec![state]));
+        }
+    }
+
+    let mut states = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for (_, _, group) in dominant {
+        for state in group {
+            push_capture_state(
+                &mut states,
+                &mut seen,
+                CaptureState {
+                    end: state.end,
+                    captures: state.captures,
+                },
+            )?;
+        }
+    }
+    Ok(states)
+}
+
+fn capture_span_key(span: Option<(usize, usize)>) -> (usize, usize, usize) {
+    match span {
+        // A null string is longer than no match at all; longer spans win,
+        // and a later span wins the repeated-capture tie.
+        Some((start, end)) => (1, end - start, start),
+        None => (0, 0, 0),
+    }
+}
+
+fn compare_capture_spans(a: &CaptureSpans, b: &CaptureSpans) -> std::cmp::Ordering {
+    for group in 1..a.len().max(b.len()) {
+        let ordering = capture_span_key(a.get(group).copied().flatten())
+            .cmp(&capture_span_key(b.get(group).copied().flatten()));
+        if ordering != std::cmp::Ordering::Equal {
+            return ordering;
+        }
+    }
+    std::cmp::Ordering::Equal
+}
+
+fn capture_match_at(
+    node: &Node,
+    chars: &[char],
+    start: usize,
+    group_count: usize,
+) -> Result<Option<(usize, CaptureSpans)>, CaptureSearchOverflow> {
+    let captures = vec![None; group_count + 1];
+    let states = match_capture_node(node, chars, start, &captures)?;
+    let Some(max_end) = states.iter().map(|state| state.end).max() else {
+        return Ok(None);
+    };
+    let best = states
+        .iter()
+        .filter(|state| state.end == max_end)
+        .max_by(|a, b| compare_capture_spans(&a.captures, &b.captures));
+    Ok(best.map(|state| (state.end, state.captures.clone())))
+}
+
+impl PosixPattern {
+    /// Leftmost-longest search with POSIX capture positions. Character
+    /// positions are used throughout; callers perform any byte conversion
+    /// their interface requires.
+    pub fn find_captures(
+        &self,
+        chars: &[char],
+        offset: usize,
+    ) -> Result<Option<PosixCaptureMatch>, CaptureSearchOverflow> {
+        for start in offset..=chars.len() {
+            let Some((end, mut captures)) =
+                capture_match_at(&self.node, chars, start, self.group_count)?
+            else {
+                continue;
+            };
+            captures[0] = Some((start, end));
+            return Ok(Some(PosixCaptureMatch {
+                start,
+                end,
+                captures,
+            }));
+        }
+        Ok(None)
+    }
+}
+
+/// Whether the pure-Rust capture matcher implements every construct in this
+/// pattern. TRE extensions whose semantics differ materially (backreferences,
+/// minimal repetitions, approximate repetitions, `(?...)` forms and numeric
+/// escapes) deliberately fall back to the previous engine.
+pub fn capture_engine_supports(pattern: &str) -> bool {
+    let chars: Vec<char> = pattern.chars().collect();
+    let mut i = 0usize;
+    let mut in_class = false;
+    let mut class_first = false;
+    while i < chars.len() {
+        let c = chars[i];
+        if in_class {
+            if c == ']' && !class_first {
+                in_class = false;
+            } else if class_first {
+                class_first = false;
+            }
+            i += 1;
+            continue;
+        }
+        match c {
+            '[' => {
+                in_class = true;
+                class_first = true;
+                i += 1;
+            }
+            '\\' => {
+                let Some(escaped) = chars.get(i + 1).copied() else {
+                    return true; // validation reports the trailing escape first
+                };
+                if escaped.is_ascii_digit() || matches!(escaped, 'x' | 'Q') {
+                    return false;
+                }
+                i += 2;
+            }
+            '(' => {
+                if chars.get(i + 1) == Some(&'?') {
+                    return false;
+                }
+                i += 1;
+            }
+            '*' | '+' | '?' => {
+                if chars.get(i + 1) == Some(&'?') {
+                    return false;
+                }
+                i += 1;
+            }
+            '{' => {
+                let mut end = i + 1;
+                while chars.get(end).is_some_and(char::is_ascii_digit) {
+                    end += 1;
+                }
+                if end == i + 1 {
+                    return false;
+                }
+                if chars.get(end) == Some(&',') {
+                    end += 1;
+                    while chars.get(end).is_some_and(char::is_ascii_digit) {
+                        end += 1;
+                    }
+                }
+                if chars.get(end) != Some(&'}') {
+                    return false;
+                }
+                if chars.get(end + 1) == Some(&'?') {
+                    return false;
+                }
+                i = end + 1;
+            }
+            _ => i += 1,
+        }
+    }
+    true
 }
 
 /// TRE's POSIX compile-time diagnostic lattice. The discriminants mirror
@@ -894,7 +1417,37 @@ impl TreSyntaxParser<'_> {
 
 #[cfg(test)]
 mod tests {
-    use crate::regex::regex_search;
+    use crate::regex::{PosixPattern, regex_search};
+
+    fn captures(pattern: &str, text: &str) -> Vec<Option<(usize, usize)>> {
+        let chars: Vec<char> = text.chars().collect();
+        PosixPattern::new(pattern)
+            .find_captures(&chars, 0)
+            .unwrap()
+            .map(|found| found.captures)
+            .unwrap_or_default()
+    }
+
+    #[test]
+    fn posix_nested_repetition_captures() {
+        assert_eq!(
+            captures("((ab|[c-e]){1,3})+", "ababecab"),
+            vec![Some((0, 8)), Some((4, 8)), Some((6, 8))]
+        );
+        assert_eq!(captures("(a|aa)*", "aaa"), vec![Some((0, 3)), Some((1, 3))]);
+        assert_eq!(
+            captures("(ba(na)*s )*", "bananas bas "),
+            vec![Some((0, 12)), Some((8, 12)), None]
+        );
+        assert_eq!(
+            captures("(a|aa){1,3}", "aaaa"),
+            vec![Some((0, 4)), Some((3, 4))]
+        );
+        assert_eq!(
+            captures("((a)?){2,}", "a"),
+            vec![Some((0, 1)), Some((1, 1)), None]
+        );
+    }
 
     #[test]
     fn regex_core_surface() {
