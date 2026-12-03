@@ -304,7 +304,12 @@ impl Session {
     fn compose_uncaught_error(&mut self, signal: &RSignal) -> String {
         let message = render_eval_error(signal);
         let call = self.heap.conditions.error_call;
-        if call == ValueId::NIL || call == ValueId::NO_CALL {
+        // GNU's prebuilt stack conditions carry no call. Deparsing a deeply
+        // nested error call here could exhaust the stack after the guard ran.
+        if matches!(signal, RSignal::Error(error) if error.stack_overflow().is_some())
+            || call == ValueId::NIL
+            || call == ValueId::NO_CALL
+        {
             return format!("Error: {message}\n");
         }
         let dcall = r_core::print::deparse(&self.heap, &self.interner, call);
@@ -702,6 +707,9 @@ fn format_warning_block(pending: &[(String, Option<String>)]) -> String {
 /// the "Error" prefix, exactly as `stop()` users and the runtime produce it.
 pub fn render_eval_error(signal: &RSignal) -> String {
     match signal {
+        RSignal::Error(error) if let Some((_, message)) = error.stack_overflow() => {
+            message.to_string()
+        }
         RSignal::Error(r_core::eval::EvalError::UnboundVariable(name)) => {
             format!("object '{name}' not found")
         }

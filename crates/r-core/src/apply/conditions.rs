@@ -182,6 +182,14 @@ pub(crate) fn signal_eval_error(
         condition_call(heap, names)
     };
     let condition = match &error {
+        error if let Some((class, message)) = error.stack_overflow() => make_condition(
+            heap,
+            names,
+            message,
+            ValueId::NIL,
+            &[class, "stackOverflowError", "error", "condition"],
+            None,
+        )?,
         EvalError::UnboundFunction(name) => make_condition(
             heap,
             names,

@@ -36,6 +36,8 @@ pub enum EvalError {
     MissingArgument(String),
     /// A promise whose forcing recurses into itself — GNU: circularity.
     RecursiveForcing,
+    NodeStackOverflow,
+    ExpressionStackOverflow,
     /// The form is outside the migrated subset; shrinks to zero as the
     /// migration completes.
     UnsupportedForm(&'static str),
@@ -45,6 +47,19 @@ pub enum EvalError {
     /// A user-raised condition through `stop()` — GNU's error objects
     /// carry messages; the migration slice carries the text.
     Condition(String),
+}
+
+impl EvalError {
+    pub fn stack_overflow(&self) -> Option<(&'static str, &'static str)> {
+        match self {
+            Self::NodeStackOverflow => Some(("nodeStackOverflowError", "node stack overflow")),
+            Self::ExpressionStackOverflow => Some((
+                "expressionStackOverflowError",
+                "evaluation nested too deeply: infinite recursion / options(expressions=)?",
+            )),
+            _ => None,
+        }
+    }
 }
 
 /// Control-flow propagation — the pure-Rust replacement for GNU's longjmp
@@ -220,9 +235,7 @@ fn eval_stack_guard(heap: &mut Heap) -> Result<(), RSignal> {
         heap.limits.eval_stack_high_water = usage;
     }
     if usage + EVAL_STACK_RESERVE > effective_stack_budget(heap) {
-        return Err(RSignal::from(EvalError::Condition(
-            "node stack overflow".to_string(),
-        )));
+        return Err(EvalError::NodeStackOverflow.into());
     }
     Ok(())
 }
@@ -275,9 +288,7 @@ fn eval_checked(
         heap.limits.max_eval_depth
     };
     if heap.limits.eval_depth >= ceiling {
-        return Err(RSignal::from(EvalError::Condition(
-            "evaluation nested too deeply: infinite recursion / options(expressions=)?".to_string(),
-        )));
+        return Err(EvalError::ExpressionStackOverflow.into());
     }
     // GNU's measured C-stack ceiling — R_CStackLimit in shape, the host
     // thread's survival in authority. The expressions counter cannot see
