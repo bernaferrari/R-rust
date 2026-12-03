@@ -11,6 +11,14 @@ workflow stays in the denominator. A pass requires a measured result, and an
 unmeasured workflow earns no credit. Silent wrong results, crashes and data
 loss in supported workflows block release even when the score is high.
 
+At `1ba0deb5`, all **20 workflows** passed on native Rport and production
+Wasm. Chromium passed 62 browser tests and 13 production preview tests.
+The workspace passed 591 tests with four ignored. Native ARM and ARM
+Miri passed PNG rendering and pixel checks after raster serialization and
+replay. The pinned upstream inventory recorded 16 passes, 39 failures,
+and 30 skips.
+[ARM performance and verification receipt](ci-checkpoints/arm-renderer-performance-1ba0deb5.json)
+
 At `cf028ef8`, all **20 workflows** passed on native Rport and production
 Wasm again. All 62 Chromium tests and 13 production preview tests passed.
 The workspace passed 587 tests with four ignored. Both Android lifecycle

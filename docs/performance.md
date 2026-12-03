@@ -58,6 +58,33 @@ Treat the ratios as local directional measurements. They include process
 startup, parsing, evaluation, and printing, so they are useful for Android-style
 embedding work but not a replacement for lower-level profiler runs.
 
+## Evaluator performance on ARM at `1ba0deb5`
+
+Sampling the release evaluator showed time in allocation, temporary GC
+roots, and class attribute lookups. Small root frames now hold handles
+inline. Arithmetic reads directly from existing numeric buffers, and
+integer loops box each value as the loop reaches it.
+
+| Workload | Native before | Native after | Wasm before | Wasm after |
+| --- | ---: | ---: | ---: | ---: |
+| Warmed 50,000-iteration loop | 87.52 ms | 57.90 ms | 145.00 ms | 115.70 ms |
+| Warmed 15,000 closure calls | 31.39 ms | 22.57 ms | 51.84 ms | 41.40 ms |
+| Warmed 250,000-value arithmetic | 6.98 ms | 4.43 ms | 16.01 ms | 15.58 ms |
+| Warmed 20,000-row grouped summary | 14.61 ms | 10.67 ms | 27.78 ms | 24.77 ms |
+| Break at the first of 100,000 integer values | 1.65 ms | 0.057 ms | 18.30 ms | 13.12 ms |
+
+The table shows median CPU time on an Apple M2 Max against `cf028ef8`.
+Each timed result matched pinned GNU R. The warmed scalar loop took
+4.16 ms in GNU R, making native Rport 13.9× slower for that workload.
+Native cold startup took 76.44 ms before and 76.38 ms after. The fresh
+Wasm session took 80.29 ms before and 83.84 ms after.
+
+On production Wasm, a loop that exits after the first of 250,000 integer
+values now completes under the default arena node cap. The baseline
+reached the cap preparing the loop. The receipt includes the programs,
+CPU and elapsed time samples, and paired GNU R results.
+[ARM performance and verification receipt](ci-checkpoints/arm-renderer-performance-1ba0deb5.json)
+
 ## Startup and evaluation improvements at `cf028ef8`
 
 Large environment frames now index binding positions while retaining
