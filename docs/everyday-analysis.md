@@ -11,6 +11,33 @@ workflow stays in the denominator. A pass requires a measured result, and an
 unmeasured workflow earns no credit. Silent wrong results, crashes and data
 loss in supported workflows block release even when the score is high.
 
+At `e028b4a1`, **20 of 20 workflows (100%)** passed on native Rport and
+production Wasm against pinned GNU R. The original PDF, grid, and report
+scripts passed their artifact checks. The PDF preserved the previous file
+after a rejected raster export. The grid figures kept their expected labels
+and geometry after serialized replay. The report rebuilt the same HTML
+and CSV in fresh sessions after a measurement changed.
+
+Three real packages ran twice per target. KernSmooth 2.23-27 evaluated a
+kernel density through its compiled linear binning routine. poorman 0.2.7
+joined prices and grouped the resulting revenue. tinyplot 0.8.1 exported
+a PDF with both labeled panels and plotted points. The pinned R6 2.6.1,
+multi-file project, and workspace interchange workflows also passed.
+
+On the same candidate, all 62 Chromium tests passed. Native and Wasm
+matched the expected raster pixels before and after replay in fresh
+sessions. The workspace suite passed 586 tests with 4 ignored, and
+workspace Clippy passed with warnings denied. Both Android lifecycle tests
+passed on arm64 API 36. A separate force-stop and relaunch reached the
+foreground in a new process.
+
+The complete upstream inventory recorded 15 passes, 40 failures, and 30
+declared skips. The portable Wasm runner passed the encoding contracts,
+then stopped at complex-number formatting. These results keep broader
+GNU R parity open.
+[Scorecard](ci-checkpoints/everyday-analysis-v1-e028b4a1.json)
+[Release verification](ci-checkpoints/rove-release-signoff-e028b4a1.json)
+
 At `42fd3e09`, **14 of 20 workflows (70%)** passed on native Rport and
 production Wasm. Multi-file projects, CSV export and reimport, workspace
 interchange, and the pinned R6 analysis passed on both targets. Three
