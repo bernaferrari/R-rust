@@ -1,6 +1,35 @@
 use r_runtime::embed::PureSession;
 
 #[test]
+fn compiled_scalar_assignment_preserves_r_semantics() {
+    let mut session = PureSession::new();
+    assert_eq!(
+        session
+            .eval_output(include_str!("fixtures/compiled-scalar-assignment.R"))
+            .unwrap(),
+        "ok\n"
+    );
+    // Rport resolves compiled operators dynamically, including a mask
+    // installed after cmpfun has built the arithmetic instruction.
+    let output = session
+        .eval_output(
+            r#"
+f <- compiler::cmpfun(function() {
+    x <- 1L
+    x <- x + (x %% 13L)
+    x
+})
+stopifnot(identical(f(), 2L))
+`%%` <- function(x, y) 8L
+stopifnot(identical(f(), 9L))
+cat("ok\n")
+"#,
+        )
+        .unwrap();
+    assert_eq!(output, "ok\n");
+}
+
+#[test]
 fn compiled_closures_preserve_promises_dispatch_and_source_when_levels_change() {
     let mut s = PureSession::new();
     let output = s.eval_output(

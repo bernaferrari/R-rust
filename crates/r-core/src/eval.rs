@@ -259,6 +259,14 @@ pub fn eval(
     eval_checked(heap, interner, expr, env_id, None)
 }
 
+fn eval_depth_ceiling(heap: &Heap) -> usize {
+    if heap.limits.max_eval_depth == 0 {
+        500
+    } else {
+        heap.limits.max_eval_depth
+    }
+}
+
 // Both execution modes share depth, GC rooting, deadline and cancellation checks.
 #[inline]
 fn eval_checked(
@@ -282,12 +290,7 @@ fn eval_checked(
     // GNU's nested-too-deeply ceiling — options(expressions=) in shape,
     // the host's resource limit in authority. Zero configures the GNU
     // default of 500 exactly as the facade's resource contract pins.
-    let ceiling = if heap.limits.max_eval_depth == 0 {
-        500
-    } else {
-        heap.limits.max_eval_depth
-    };
-    if heap.limits.eval_depth >= ceiling {
+    if heap.limits.eval_depth >= eval_depth_ceiling(heap) {
         return Err(EvalError::ExpressionStackOverflow.into());
     }
     // GNU's measured C-stack ceiling — R_CStackLimit in shape, the host
@@ -1234,69 +1237,46 @@ fn call(
         }
         _ => Err(EvalError::NotCallable.into()),
     };
-    // conditionCall fidelity — GNU's context stack answers the raising
-    // frame's call: attach this call when the error originates here
-    // (no inner frame claimed it), and never overwrite as the error
-    // unwinds through outer frames. Control flow is not a condition
-    // and attaches nothing.
-    // .Internal frames are transparent exactly as GNU's context stack
-    // arranges — the internal bridge is not a visible calling frame, so
-    // errors unwinding through it claim nothing and the user-level call
-    // answers conditionCall. Without this transparency the wrapper
-    // closures' inner formals would shadow the user's own invocation.
-    let internal_frame = matches!(
-        heap.object(call_expr),
-        Some(RObject::Language { car, .. }) if matches!(
-            heap.object(*car),
-            Some(RObject::Symbol { name, .. }) if interner.symbol_name(*name) == ".Internal"
-        )
-    );
-    // GNU's errorcall discipline exactly: the raising frame's own call
-    // attributes the error — a primitive's type error rendering the
-    // primitive invocation exactly as written (`in x + "a"`), a closure's
-    // failure the closure call (`in f()`). The first frame the error
-    // unwinds through wins and nothing overwrites: inner frames sit closer
-    // to the raise exactly as GNU's context scan arranges. Self-attributing
-    // machinery — stop's context-scanned conditionCall, the deliberately
-    // call-less NO_CALL of call.=FALSE, the call-head lookup failure —
-    // settles error_call before the unwind begins, so the gate never
-    // reaches past the oracle's decision. Internal bridge primitives —
-    // the .rbg_ lattice no GNU user can name — claim nothing exactly as
-    // the .Internal transparency arranges: their errors surface at the
-    // enclosing closure's call exactly as GNU's native internals do.
-    // Control-structure invocations are transparent exactly as GNU's
-    // context scan arranges: the brace block, the conditional, the loop
-    // never originate the nested error they propagate, so the rendering
-    // call must never be the composite expression itself. Their own type
-    // errors — the non-logical conditional exactly — self-attribute at
-    // the raise exactly as stop's settlement does.
-    let control_frame = matches!(
-        heap.object(call_expr),
-        Some(RObject::Language { car, .. }) if matches!(
-            heap.object(*car),
-            Some(RObject::Symbol { name, .. }) if matches!(
-                interner.symbol_name(*name),
-                "{" | "(" | "if" | "for" | "while" | "repeat" | "&&" | "||"
-                    | "<-" | "=" | "<<-" | "function" | "return" | "break" | "next"
-            )
-        )
-    );
-    let bridge_frame = matches!(
-        heap.object(call_expr),
-        Some(RObject::Language { car, .. }) if matches!(
-            heap.object(*car),
-            Some(RObject::Symbol { name, .. }) if interner.symbol_name(*name).starts_with(".rbg_")
-        )
-    );
-    if let Err(RSignal::Error(_)) = &result
-        && heap.conditions.error_call == ValueId::NIL
-        && !internal_frame
-        && !bridge_frame
-        && !control_frame
-    {
-        heap.conditions.error_call = call_expr;
+    if matches!(result, Err(RSignal::Error(_))) && heap.conditions.error_call == ValueId::NIL {
+        attribute_error_call(heap, interner, call_expr);
     }
     result
+}
+
+// The innermost visible call claims an unattributed error. Control forms
+// and internal bridges leave attribution to an enclosing user call.
+#[cold]
+#[inline(never)]
+fn attribute_error_call(heap: &mut Heap, interner: &SymbolInterner, call: ValueId) {
+    if let Some(RObject::Language { car, .. }) = heap.object(call)
+        && let Some(RObject::Symbol { name, .. }) = heap.object(*car)
+    {
+        let name = interner.symbol_name(*name);
+        if name.starts_with(".rbg_")
+            || matches!(
+                name,
+                ".Internal"
+                    | "{"
+                    | "("
+                    | "if"
+                    | "for"
+                    | "while"
+                    | "repeat"
+                    | "&&"
+                    | "||"
+                    | "<-"
+                    | "="
+                    | "<<-"
+                    | "function"
+                    | "return"
+                    | "break"
+                    | "next"
+            )
+        {
+            return;
+        }
+    }
+    heap.conditions.error_call = call;
 }
 
 /// Apply a closure: match arguments to formals as lazy promises, then

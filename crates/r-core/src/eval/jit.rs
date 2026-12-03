@@ -11,6 +11,8 @@ use crate::intern::{SymId, SymbolInterner};
 use crate::object::RObject;
 use crate::primitive_ids::{self as ids, PrimitiveId};
 
+mod scalar;
+
 const CACHE_SLOTS: usize = 512;
 const MAX_BLOCK: usize = 64;
 
@@ -72,6 +74,7 @@ enum Op {
 enum Action {
     Dispatch,
     Block(Box<[Instruction]>),
+    Assign(scalar::Assignment),
     Folded(Arithmetic, f64),
     Scalar(Arithmetic, Operand, Operand),
 }
@@ -191,6 +194,8 @@ fn compile(heap: &Heap, names: &SymbolInterner, source: ValueId, block: bool) ->
                 let label = names.symbol_name(name);
                 let action = if block && label == "{" {
                     block_steps(heap, names, args).map(Action::Block)
+                } else if label == "<-" {
+                    scalar::Assignment::lower(heap, names, args).map(Action::Assign)
                 } else {
                     arithmetic(heap, label, args)
                 };
@@ -369,6 +374,12 @@ pub(super) fn execute(
                     heap.eval.visible = true;
                     Ok(heap.alloc(RObject::Real(vec![*v])))
                 }
+                Action::Assign(assignment) if primitive == Some(ids::ASSIGN) => {
+                    match assignment.execute(heap, env) {
+                        Some(value) => Ok(value),
+                        None => call(heap, names, callee, *args, env, code.source),
+                    }
+                }
                 Action::Scalar(op, l, r)
                     if Some(op.primitive()) == primitive
                         && let (Some((lv, lp)), Some((rv, rp))) =
@@ -486,5 +497,46 @@ mod tests {
         let answer = eval_checked(&mut heap, &mut names, expr, frame, Some(&code)).unwrap();
         assert_eq!(number(&heap, answer), Some(8.0));
         assert!(super::super::eval(&mut heap, &mut names, expr, frame).is_err());
+    }
+
+    #[test]
+    fn compiled_scalar_assignment_evaluates_nested_arithmetic() {
+        let mut heap = Heap::new();
+        let mut names = SymbolInterner::new();
+        let frame = env::new_environment(&mut heap, ValueId::EMPTY_ENV);
+        for (name, id) in [
+            ("<-", ids::ASSIGN),
+            ("+", ids::ADD),
+            ("(", ids::PAREN),
+            ("%%", ids::MOD),
+        ] {
+            let function = heap.alloc(RObject::Primitive(id));
+            env::define(&mut heap, frame, names.intern_symbol(name), function).unwrap();
+        }
+        let total = names.intern_symbol("total");
+        let initial = heap.alloc(RObject::Real(vec![5.0]));
+        env::define(&mut heap, frame, total, initial).unwrap();
+        let i = heap.alloc(RObject::Integer(vec![29]));
+        env::define(&mut heap, frame, names.intern_symbol("i"), i).unwrap();
+        let expr = parse_native_expressions("total <- total + (i %% 13L)", &mut heap, &mut names)
+            .unwrap()[0];
+
+        let code = compile(&heap, &names, expr, false);
+        let answer = eval_checked(&mut heap, &mut names, expr, frame, Some(&code)).unwrap();
+        assert_eq!(number(&heap, answer), Some(8.0));
+        assert_eq!(
+            env::lookup_in_frame(&heap, frame, total).unwrap().value,
+            answer
+        );
+        assert!(!heap.eval.visible);
+
+        // Four nested RHS nodes cannot run under a three-frame budget.
+        // The fallback needs a dispatcher and must leave the binding alone.
+        heap.limits.max_eval_depth = 3;
+        assert!(eval_checked(&mut heap, &mut names, expr, frame, Some(&code)).is_err());
+        assert_eq!(
+            env::lookup_in_frame(&heap, frame, total).unwrap().value,
+            answer
+        );
     }
 }
