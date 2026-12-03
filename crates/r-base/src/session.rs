@@ -1296,6 +1296,15 @@ pub fn sync_dot_options(heap: &mut Heap, interner: &mut SymbolInterner) {
 mod tests {
     use super::Session;
 
+    #[test]
+    fn parentheses_make_assignment_and_invisible_values_visible() {
+        let mut session = Session::new();
+        let full = session.eval_full("(x <- 42L); (invisible(x)); { invisible(x) }");
+        assert_eq!(full.error, None);
+        assert_eq!(full.stdout, "[1] 42\n[1] 42\n");
+        assert!(!full.visible);
+    }
+
     /// GNU's UseMethod rematching exactly — the method re-matches the
     /// caller's original arguments in supplied order with original tags,
     /// the generic's locals never leaking and every argument evaluating

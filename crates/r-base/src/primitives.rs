@@ -540,9 +540,9 @@ pub fn call_primitive(
     // the central discipline must not override what the wrapped call set.
     // eval propagates the evaluated expression's own visibility exactly
     // as .Internal does — the inner answer decides, not the wrapper.
-    // Braces and parens propagate the final inner visibility exactly as
-    // GNU — `{ invisible(1) }` returns invisibly — so they join .Internal
-    // and eval in the propagation exceptions.
+    // Braces propagate the final inner visibility, including an
+    // invisible result. Parentheses evaluate their operand and print the
+    // returned value like an ordinary builtin.
     if result.is_ok()
         && id != INTERNAL
         && id != WRITEBIN
@@ -550,7 +550,6 @@ pub fn call_primitive(
         && id != EVAL_FN
         && id != LOCAL_FN
         && id != BRACE
-        && id != PAREN
         && id != IF
         && id != SERIALIZE
         && id != SUPPRESS_WARNINGS
