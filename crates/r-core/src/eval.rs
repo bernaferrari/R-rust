@@ -847,9 +847,9 @@ fn repeat_form(
     }
 }
 
-/// `for (var in seq) body`. The not-yet-iterated element vector is the
-/// canonical Rust-local temporary that makes naive loop GC unsound; it is
-/// precisely the state the root frame below exists to protect.
+/// `for (var in seq) body`. Integer payloads are copied before the body
+/// can change the source and boxed only when an iteration uses them.
+/// Sequences of heap handles keep all pending values rooted across GC.
 fn for_form(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
@@ -866,17 +866,36 @@ fn for_form(
     };
     let seq = eval(heap, interner, parts[1], caller_env)?;
     let seq = force_if_promise(heap, interner, seq)?;
-    let elements = sequence_elements(heap, seq)?;
-    let element_roots = heap.eval.eval_roots.frame();
-    for element in &elements {
-        element_roots.protect(*element);
+    enum IterationValues {
+        Integers(Vec<i32>),
+        References(Vec<ValueId>),
     }
-    if elements.is_empty() {
+    let (elements, len, _reference_roots) = if let Some(RObject::Integer(values)) = heap.object(seq)
+    {
+        (
+            IterationValues::Integers(values.clone()),
+            values.len(),
+            None,
+        )
+    } else {
+        let elements = sequence_elements(heap, seq)?;
+        let roots = heap.eval.eval_roots.frame();
+        for &value in &elements {
+            roots.protect(value);
+        }
+        let len = elements.len();
+        (IterationValues::References(elements), len, Some(roots))
+    };
+    if len == 0 {
         env::define(heap, caller_env, sym, ValueId::NIL)
             .map_err(|_| RSignal::Error(EvalError::UnsupportedForm("for define")))?;
     }
     let code = jit::program(heap, interner, parts[2], parts[2], jit::Trigger::Loop);
-    for element in elements {
+    for index in 0..len {
+        let element = match &elements {
+            IterationValues::Integers(values) => heap.alloc(RObject::Integer(vec![values[index]])),
+            IterationValues::References(values) => values[index],
+        };
         env::define(heap, caller_env, sym, element)
             .map_err(|_| RSignal::Error(EvalError::UnsupportedForm("for define")))?;
         heap.eval.loop_depth += 1;

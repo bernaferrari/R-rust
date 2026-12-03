@@ -173,8 +173,7 @@ fn long_loop_allocation_peak_plateaus() {
     // must plateau in occupancy as iteration count scales, because the
     // loop-iteration safepoint collects mid-evaluation. The protocol
     // measures the high-water marks over a 25k/50k/100k scaling series
-    // — while-loops, never for-loops, whose per-element retention is
-    // inherent — and asserts the 100k peak stays within slack of the
+    // in a while-loop and asserts the 100k peak stays within slack of the
     // 50k peak while mid-evaluation collections scale with the work.
     let mut peaks_live = Vec::new();
     let mut peaks_payload = Vec::new();
@@ -334,10 +333,8 @@ fn promise_survives_loop_collection_before_forcing() {
 
 #[test]
 fn for_loop_sequence_elements_survive_collection() {
-    // The canonical hole: the not-yet-iterated element vector exists
-    // only as a Rust local — here the sequence itself is a temporary
-    // no environment ever references, so only the evaluator's root
-    // frame keeps the elements live across body-loop collections.
+    // The input is a temporary. Body-loop collections must preserve
+    // its iteration values even when no environment binds the input.
     let mut session = PureSession::new();
     let result = session.eval(&format!(
         "total <- 0\nfor (x in 1:400) {{ {}; total <- total + x }}\ntotal",
@@ -348,10 +345,44 @@ fn for_loop_sequence_elements_survive_collection() {
         "typed: {:?}",
         result.typed
     );
-    // sum(1:400) == 80200 — and every element must be the exact
-    // length-one vector the sequence exploded into, never a swept or
-    // recycled slot.
+    // Each binding must still receive the original integer payload.
     assert_eq!(result.value, 80200.0, "typed: {:?}", result.typed);
+}
+
+#[test]
+fn for_loop_integer_snapshot_survives_source_changes() {
+    let mut session = PureSession::new();
+    let result = session.eval(
+        r#"
+input <- c(1L, 2L, 3L)
+seen <- integer(3)
+i <- 0L
+for (x in input) {
+    i <- i + 1L
+    seen[i] <- x
+    input[3] <- 99L
+}
+stopifnot(identical(seen, c(1L, 2L, 3L)), identical(x, 3L))
+sum(seen)
+"#,
+    );
+    assert_eq!(result.value, 6.0);
+}
+
+#[test]
+fn for_loop_boxes_only_visited_integers_under_a_node_budget() {
+    let mut session = PureSession::new();
+    session.eval("input <- integer(100000L)");
+    session.set_resource_limits(crate::host::values::RResourceLimits {
+        max_eval_depth: 0,
+        max_execution_time_ms: 0,
+        max_alloc_bytes: 0,
+        max_arena_nodes: u64::try_from(session.heap_live_nodes() + 1000).unwrap(),
+    });
+    assert_eq!(
+        session.eval_output("for (x in input) break; x").unwrap(),
+        "[1] 0\n"
+    );
 }
 
 #[test]

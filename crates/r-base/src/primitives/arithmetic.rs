@@ -1,4 +1,5 @@
 use super::*;
+use std::borrow::Cow;
 
 pub fn arithmetic(
     heap: &mut Heap,
@@ -10,9 +11,9 @@ pub fn arithmetic(
     // Unary forms: `+x` is the identity, `-x` negates — GNU folds both into
     // the same primitive as the binary operators. Arity is decided by the
     // call's actual operand count, not by successful prefix extraction.
-    let arity = raw_args(heap, args).len();
     if matches!(op, ADD | SUB)
-        && arity == 1
+        && let Some(RObject::Pairlist { cdr, .. }) = heap.object(args)
+        && !matches!(heap.object(*cdr), Some(RObject::Pairlist { .. }))
         && let Ok(unary) = eval_args(heap, interner, args, caller_env, 1)
     {
         if let Some(value) =
@@ -36,12 +37,6 @@ pub fn arithmetic(
                 return routed;
             }
         }
-        // Unary negation of a classed timespan keeps the chain —
-        // -difftime negates the value and preserves units exactly as
-        // GNU's unary method.
-        let _classed = is_difftime_classed(heap, interner, unary[0])
-            || is_date_classed(heap, interner, unary[0])
-            || is_posixct_classed(heap, interner, unary[0]);
         if let Some(RObject::Complex(vals)) = heap.object(unary[0]) {
             let folded: Vec<r_core::object::RComplex> = vals
                 .iter()
@@ -67,11 +62,12 @@ pub fn arithmetic(
                 "invalid argument to unary operator",
             )));
         }
-        let operand = numeric_operands(heap, unary[0]).map_err(RSignal::from)?;
+        let operand = numeric_input(heap, unary[0]).map_err(RSignal::from)?;
         return match operand {
-            Numeric::Integer(values) => {
+            NumericInput::Integer(values) => {
                 let folded = values
-                    .into_iter()
+                    .iter()
+                    .copied()
                     .map(|v| {
                         if v == r_core::object::NA_INTEGER || op == ADD {
                             v
@@ -85,9 +81,10 @@ pub fn arithmetic(
                     heap, interner, unary[0], unary[0], bare,
                 ))
             }
-            Numeric::Real(values) => {
+            NumericInput::Real(values) => {
                 let folded = values
-                    .into_iter()
+                    .iter()
+                    .copied()
                     .map(|v| if op == ADD { v } else { -v })
                     .collect();
                 let bare = heap.alloc(RObject::Real(folded));
@@ -98,8 +95,11 @@ pub fn arithmetic(
         };
     }
     let operands = eval_args(heap, interner, args, caller_env, 2)?;
-    if let Some(value) =
-        dispatch::group_method(heap, interner, "Ops", op, args, caller_env, &operands)?
+    let left_classed = get_attrib(heap, interner, operands[0], "class").is_some();
+    let right_classed = get_attrib(heap, interner, operands[1], "class").is_some();
+    if (left_classed || right_classed)
+        && let Some(value) =
+            dispatch::group_method(heap, interner, "Ops", op, args, caller_env, &operands)?
     {
         return Ok(value);
     }
@@ -107,9 +107,10 @@ pub fn arithmetic(
     // instants through the ct conversion exactly as the method arranges,
     // the arithmetic proceeding over POSIXct-classed numerics.
     let mut operands = operands;
-    for operand in &mut operands {
+    for (operand, classed) in operands.iter_mut().zip([left_classed, right_classed]) {
         let original = *operand;
-        if is_posixlt_classed(heap, interner, original)
+        if classed
+            && is_posixlt_classed(heap, interner, original)
             && let Some(epochs) = posixlt_to_epochs(heap, interner, original)
         {
             // Names ride the conversion exactly as the attribute
@@ -150,9 +151,10 @@ pub fn arithmetic(
     // to the group method exactly as the class lattice arranges, the call
     // carrying the raw expressions exactly as the attribution arranges.
     {
-        let left_factor = is_factor(heap, interner, operands[0])
-            || is_ordered_classed(heap, interner, operands[0]);
-        let right_factor = operands.len() > 1
+        let left_factor = left_classed
+            && (is_factor(heap, interner, operands[0])
+                || is_ordered_classed(heap, interner, operands[0]));
+        let right_factor = right_classed
             && (is_factor(heap, interner, operands[1])
                 || is_ordered_classed(heap, interner, operands[1]));
         if left_factor || right_factor {
@@ -177,21 +179,21 @@ pub fn arithmetic(
             }
         }
     }
-    let left_date = is_date_classed(heap, interner, operands[0]);
-    let right_date = is_date_classed(heap, interner, operands[1]);
-    let left_posix = is_posixct_classed(heap, interner, operands[0]);
-    let right_posix = is_posixct_classed(heap, interner, operands[1]);
-    let left_dt = is_difftime_classed(heap, interner, operands[0]);
-    let right_dt = is_difftime_classed(heap, interner, operands[1]);
+    let left_date = left_classed && is_date_classed(heap, interner, operands[0]);
+    let right_date = right_classed && is_date_classed(heap, interner, operands[1]);
+    let left_posix = left_classed && is_posixct_classed(heap, interner, operands[0]);
+    let right_posix = right_classed && is_posixct_classed(heap, interner, operands[1]);
+    let left_dt = left_classed && is_difftime_classed(heap, interner, operands[0]);
+    let right_dt = right_classed && is_difftime_classed(heap, interner, operands[1]);
     let left_dt_units = if left_dt {
         difftime_units(heap, interner, operands[0])
     } else {
-        "secs".to_string()
+        String::new()
     };
     let right_dt_units = if right_dt {
         difftime_units(heap, interner, operands[1])
     } else {
-        "secs".to_string()
+        String::new()
     };
     // Convert a difftime operand into the given unit count, as a bare
     // numeric — the class sheds exactly as the method dispatch does.
@@ -211,12 +213,12 @@ pub fn arithmetic(
         // The finer unit wins — the smaller seconds-per-unit exactly as
         // GNU's mixed-unit conversion.
         if unit_seconds(&left_dt_units) <= unit_seconds(&right_dt_units) {
-            left_dt_units.clone()
+            left_dt_units.as_str()
         } else {
-            right_dt_units.clone()
+            right_dt_units.as_str()
         }
     } else {
-        "secs".to_string()
+        "secs"
     };
     let operands = {
         let mut ops = operands;
@@ -240,7 +242,7 @@ pub fn arithmetic(
                     ops[1] = c;
                 }
             } else if dt_pair {
-                let target = unit_seconds(&dt_pair_units);
+                let target = unit_seconds(dt_pair_units);
                 let c0 = convert_difftime(heap, interner, ops[0], target);
                 ops[0] = c0;
                 let c1 = convert_difftime(heap, interner, ops[1], target);
@@ -256,12 +258,12 @@ pub fn arithmetic(
     if complex_involved {
         return complex_arithmetic(heap, interner, op, operands[0], operands[1]);
     }
-    let left = numeric_operands(heap, operands[0]).map_err(RSignal::from)?;
-    let right = numeric_operands(heap, operands[1]).map_err(RSignal::from)?;
+    let left = numeric_input(heap, operands[0]).map_err(RSignal::from)?;
+    let right = numeric_input(heap, operands[1]).map_err(RSignal::from)?;
     match (left, right) {
-        (Numeric::Integer(a), Numeric::Integer(b)) if op != DIV && op != POW => {
+        (NumericInput::Integer(a), NumericInput::Integer(b)) if op != DIV && op != POW => {
             if op == IDIV {
-                let folded = fold_numeric(a, b, op, |x, y| {
+                let folded = fold_recycled(a, b, |x, y| {
                     // GNU integer division truncates; division by zero or
                     // the INT_MIN/-1 overflow yields NA exactly.
                     if y == 0 || x == r_core::object::NA_INTEGER || y == r_core::object::NA_INTEGER
@@ -270,8 +272,7 @@ pub fn arithmetic(
                     } else {
                         x.checked_div(y).unwrap_or(r_core::object::NA_INTEGER)
                     }
-                })
-                .map_err(RSignal::from)?;
+                });
                 let result = heap.alloc(RObject::Integer(folded));
                 return Ok(propagate_attributes(
                     heap,
@@ -281,7 +282,7 @@ pub fn arithmetic(
                     result,
                 ));
             }
-            let folded = fold_numeric(a, b, op, |x, y| match op {
+            let folded = fold_recycled(a, b, |x, y| match op {
                 ADD => {
                     // GNU checks integer overflow: out-of-range results
                     // become NA with a warning rather than wrapping.
@@ -314,8 +315,7 @@ pub fn arithmetic(
                         x.checked_mul(y).unwrap_or(r_core::object::NA_INTEGER)
                     }
                 }
-            })
-            .map_err(RSignal::from)?;
+            });
             let result = heap.alloc(RObject::Integer(folded));
             Ok(propagate_attributes(
                 heap,
@@ -326,9 +326,9 @@ pub fn arithmetic(
             ))
         }
         (a, b) => {
-            let left_reals = as_reals(a);
-            let right_reals = as_reals(b);
-            let folded = fold_numeric(left_reals, right_reals, op, |x, y| {
+            let left_reals = a.into_reals();
+            let right_reals = b.into_reals();
+            let folded = fold_recycled(&left_reals, &right_reals, |x, y| {
                 let result = match op {
                     ADD => x + y,
                     SUB => x - y,
@@ -362,14 +362,13 @@ pub fn arithmetic(
                 } else {
                     result
                 }
-            })
-            .map_err(RSignal::from)?;
+            });
             let result = heap.alloc(RObject::Real(folded));
             // GNU's datetime arithmetic discipline: the classed operand's
             // attribute chain wins regardless of position, and each class
             // pair follows its exact method matrix.
-            let left_date = is_date_classed(heap, interner, operands[0]);
-            let right_date = is_date_classed(heap, interner, operands[1]);
+            let left_date = left_classed && is_date_classed(heap, interner, operands[0]);
+            let right_date = right_classed && is_date_classed(heap, interner, operands[1]);
             let result = if (left_date && !right_date) || (left_posix && !right_posix) {
                 propagate_attributes(heap, interner, operands[0], operands[0], result)
             } else if (right_date && !left_date) || (right_posix && !left_posix) {
@@ -404,9 +403,8 @@ pub fn arithmetic(
             }
             if dt_pair {
                 let class = heap.alloc(RObject::String(vec![interner.intern_string("difftime")]));
-                let units = heap.alloc(RObject::String(vec![
-                    interner.intern_string(&dt_pair_units),
-                ]));
+                let units =
+                    heap.alloc(RObject::String(vec![interner.intern_string(dt_pair_units)]));
                 let stripped = strip_all_attributes(heap, result);
                 let with_class = copy_with_attrib(heap, interner, stripped, "class", class)
                     .map_err(RSignal::from)?;
@@ -414,13 +412,13 @@ pub fn arithmetic(
                     .map_err(RSignal::from);
             }
             if (left_dt || right_dt) && matches!(op, MUL | DIV) {
-                let (units_text, _) = if left_dt {
-                    (left_dt_units.clone(), 0)
+                let units_text = if left_dt {
+                    &left_dt_units
                 } else {
-                    (right_dt_units.clone(), 1)
+                    &right_dt_units
                 };
                 let class = heap.alloc(RObject::String(vec![interner.intern_string("difftime")]));
-                let units = heap.alloc(RObject::String(vec![interner.intern_string(&units_text)]));
+                let units = heap.alloc(RObject::String(vec![interner.intern_string(units_text)]));
                 let stripped = strip_all_attributes(heap, result);
                 let with_class = copy_with_attrib(heap, interner, stripped, "class", class)
                     .map_err(RSignal::from)?;
@@ -627,58 +625,82 @@ pub fn parse_gnu_double(text: &str) -> Option<f64> {
     t.parse::<f64>().ok()
 }
 
-pub fn numeric_operands(heap: &Heap, value: ValueId) -> Result<Numeric, EvalError> {
+enum NumericInput<'a> {
+    Integer(&'a [i32]),
+    Real(&'a [f64]),
+}
+
+impl<'a> NumericInput<'a> {
+    fn into_reals(self) -> Cow<'a, [f64]> {
+        match self {
+            NumericInput::Real(values) => Cow::Borrowed(values),
+            NumericInput::Integer(values) => Cow::Owned(integer_reals(values)),
+        }
+    }
+}
+
+fn numeric_input(heap: &Heap, value: ValueId) -> Result<NumericInput<'_>, EvalError> {
     match heap.object(value) {
-        // GNU's NULL arithmetic exactly: the empty object contributes an
-        // empty numeric vector, so NULL + NULL is numeric(0) and
-        // NULL == NULL is logical(0) rather than a type error.
-        Some(RObject::Nil) | None if value == ValueId::NIL => Ok(Numeric::Integer(Vec::new())),
-        Some(RObject::Integer(values)) => Ok(Numeric::Integer(values.clone())),
-        Some(RObject::Real(values)) => Ok(Numeric::Real(values.clone())),
-        Some(RObject::Logical(values)) => Ok(Numeric::Integer(values.clone())),
+        // NULL participates as an empty numeric vector.
+        Some(RObject::Nil) | None if value == ValueId::NIL => Ok(NumericInput::Integer(&[])),
+        Some(RObject::Integer(values) | RObject::Logical(values)) => {
+            Ok(NumericInput::Integer(values))
+        }
+        Some(RObject::Real(values)) => Ok(NumericInput::Real(values)),
         _ => Err(EvalError::TypeError(
             "non-numeric argument to binary operator",
         )),
     }
 }
 
+pub fn numeric_operands(heap: &Heap, value: ValueId) -> Result<Numeric, EvalError> {
+    Ok(match numeric_input(heap, value)? {
+        NumericInput::Integer(values) => Numeric::Integer(values.to_vec()),
+        NumericInput::Real(values) => Numeric::Real(values.to_vec()),
+    })
+}
+
+fn integer_reals(values: &[i32]) -> Vec<f64> {
+    values
+        .iter()
+        .map(|&value| {
+            if value == r_core::object::NA_INTEGER {
+                f64::from_bits(r_core::object::NA_REAL_BITS)
+            } else {
+                f64::from(value)
+            }
+        })
+        .collect()
+}
+
 pub fn as_reals(numeric: Numeric) -> Vec<f64> {
     match numeric {
         Numeric::Real(values) => values,
-        Numeric::Integer(values) => values
-            .into_iter()
-            .map(|v| {
-                if v == r_core::object::NA_INTEGER {
-                    f64::from_bits(r_core::object::NA_REAL_BITS)
-                } else {
-                    v as f64
-                }
-            })
-            .collect(),
+        Numeric::Integer(values) => integer_reals(&values),
     }
 }
 
-/// Elementwise binary fold with GNU recycling: the longer length must be a
-/// multiple of the shorter; length-one operands recycle silently.
 pub fn fold_numeric<T: Copy>(
     a: Vec<T>,
     b: Vec<T>,
     _op: PrimitiveId,
     f: impl Fn(T, T) -> T,
 ) -> Result<Vec<T>, EvalError> {
-    // GNU recycles the shorter operand regardless of multiplicity — the
-    // non-multiple case only raises a warning — and a zero-length operand
-    // yields a zero-length result outright.
-    if a.is_empty() || b.is_empty() {
-        return Ok(Vec::new());
+    Ok(fold_recycled(&a, &b, f))
+}
+
+/// Recycle an operand only where its length demands it. Equal-length and
+/// scalar-vector operations can walk straight through the contiguous slices.
+fn fold_recycled<T: Copy>(a: &[T], b: &[T], f: impl Fn(T, T) -> T) -> Vec<T> {
+    match (a, b) {
+        ([], _) | (_, []) => Vec::new(),
+        ([x], ys) => ys.iter().map(|&y| f(*x, y)).collect(),
+        (xs, [y]) => xs.iter().map(|&x| f(x, *y)).collect(),
+        (xs, ys) if xs.len() == ys.len() => xs.iter().zip(ys).map(|(&x, &y)| f(x, y)).collect(),
+        (xs, ys) => (0..xs.len().max(ys.len()))
+            .map(|i| f(xs[i % xs.len()], ys[i % ys.len()]))
+            .collect(),
     }
-    // Operand order is significant — subtraction, division, modulo and
-    // power are non-commutative, so each side indexes into its own vector
-    // with independent recycling exactly as GNU.
-    let len = a.len().max(b.len());
-    Ok((0..len)
-        .map(|i| f(a[i % a.len()], b[i % b.len()]))
-        .collect())
 }
 
 pub fn comparison(

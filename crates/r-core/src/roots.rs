@@ -2,6 +2,7 @@
 //! Unified rooting: scoped evaluation roots and stable host handles.
 
 use crate::id::ValueId;
+use smallvec::SmallVec;
 
 /// A scoped stack of root frames for evaluator temporaries.
 ///
@@ -13,7 +14,7 @@ use crate::id::ValueId;
 /// bug. This replaces the manual `PROTECT`/`UNPROTECT` protocol.
 #[derive(Debug, Default, Clone)]
 pub struct RootStack {
-    frames: std::rc::Rc<std::cell::RefCell<Vec<Vec<ValueId>>>>,
+    frames: std::rc::Rc<std::cell::RefCell<Vec<SmallVec<[ValueId; 8]>>>>,
 }
 
 impl RootStack {
@@ -27,7 +28,7 @@ impl RootStack {
     /// is exactly the shape mid-evaluation collection needs under safe Rust.
     pub fn frame(&self) -> RootFrame {
         let mut frames = self.frames.borrow_mut();
-        frames.push(Vec::new());
+        frames.push(SmallVec::new());
         RootFrame {
             stack: self.clone(),
             depth: frames.len(),
@@ -280,6 +281,23 @@ mod tests {
         );
         drop(outer);
         assert_eq!(stack.frame_depth(), 0);
+    }
+
+    #[test]
+    fn spilled_frame_keeps_its_roots_when_an_inner_frame_closes() {
+        let stack = RootStack::new();
+        let outer = stack.frame();
+        let values: Vec<_> = (1..=16).map(|index| ValueId::new(index, 1)).collect();
+        {
+            let inner = stack.frame();
+            inner.protect(ValueId::new(17, 1));
+            for &value in &values {
+                outer.protect(value);
+            }
+        }
+        assert_eq!(stack.roots().collect::<Vec<_>>(), values);
+        drop(outer);
+        assert_eq!(stack.roots().count(), 0);
     }
 
     #[test]

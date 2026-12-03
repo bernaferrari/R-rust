@@ -1689,6 +1689,7 @@ dependencies = [
  "libm",
  "r-graphics-engine",
  "r-math",
+ "smallvec",
  "stacker",
  "web-time",
 ]
