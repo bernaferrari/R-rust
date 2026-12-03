@@ -340,3 +340,51 @@ pub fn play_graphics_snapshot(
     heap.eval.visible = false;
     Ok(ValueId::NIL)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use r_core::gnuser::{WireFormat, decode_rds, encode_rds};
+    use r_core::graphics::state::{reconcile_file_device, suspend_file_device};
+    use r_graphics_engine::{DrawOperation, RasterImage};
+
+    #[test]
+    fn host_surface_raster_recording_outlives_source_heap() {
+        let image = RasterImage::new(1, 2, vec![255, 0, 0, 255, 0, 0, 255, 255]).unwrap();
+        let bytes = {
+            let mut source = Heap::new();
+            let mut symbols = SymbolInterner::new();
+            let capture = suspend_file_device(&mut source);
+            source.graphics.set_device_size(32.0, 32.0);
+            source.graphics.clear_scene();
+            source.graphics.scene_mut().push(DrawOperation::DrawImage {
+                image: image.clone(),
+                transform: [32.0, 0.0, 0.0, 16.0, 0.0, 0.0],
+                interpolate: false,
+            });
+
+            let recording = graphics_snapshot(&mut source, &mut symbols).unwrap();
+            let bytes = encode_rds(&source, &symbols, recording, WireFormat::Xdr, 3, &|_| None);
+            assert!(reconcile_file_device(&mut source, capture).is_none());
+            bytes
+        };
+
+        let mut target = Heap::new();
+        let mut symbols = SymbolInterner::new();
+        let capture = suspend_file_device(&mut target);
+        target.graphics.set_device_size(64.0, 64.0);
+        let (recording, consumed) =
+            decode_rds(&mut target, &mut symbols, &bytes, ValueId::NIL, &|_| None).unwrap();
+        assert_eq!(consumed, bytes.len());
+        play_graphics_snapshot(&mut target, &symbols, recording).unwrap();
+
+        let scene = target.graphics.host_surface_scene();
+        assert_eq!(scene.dimensions(), (64, 64));
+        assert!(scene.operations().contains(&DrawOperation::DrawImage {
+            image,
+            transform: [64.0, 0.0, 0.0, 32.0, 0.0, 0.0],
+            interpolate: false,
+        }));
+        assert!(reconcile_file_device(&mut target, capture).is_none());
+    }
+}
