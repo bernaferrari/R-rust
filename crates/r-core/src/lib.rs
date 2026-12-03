@@ -14,6 +14,7 @@ pub mod apply;
 pub mod attrib;
 pub mod civil;
 pub mod compatibility_target;
+pub mod diagnostic;
 pub mod env;
 pub mod eval;
 pub mod gc;

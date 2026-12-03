@@ -302,23 +302,33 @@ impl Session {
     /// discipline wraps the message onto its own indented line whenever
     /// the header and first message line together exceed seventy-five
     /// columns exactly as the oracle's errbuf arranges.
+    ///
+    /// The composition is byte-oriented end to end exactly as GNU's
+    /// errbuf arrangement: the message bytes truncate through the
+    /// Rvsnprintf budget lattice before the width measure, invalid bytes
+    /// poison the multibyte width scan exactly as mbstowcs failure
+    /// arranges, and the composed bytes land back in the session errbuf
+    /// where geterrmessage reads them. The returned text is the host
+    /// Unicode projection of those bytes — invalid bytes escape as
+    /// literal `\xNN` sequences rather than replacement characters.
     fn compose_uncaught_error(&mut self, signal: &RSignal) -> String {
-        let message = render_eval_error(signal);
+        let message_bytes: Vec<u8> = match signal {
+            RSignal::Error(r_core::eval::EvalError::ByteCondition(bytes)) => bytes.clone(),
+            _ => render_eval_error(signal).into_bytes(),
+        };
         let call = self.heap.conditions.error_call;
         // GNU's prebuilt stack conditions carry no call. Deparsing a deeply
         // nested error call here could exhaust the stack after the guard ran.
-        if matches!(signal, RSignal::Error(error) if error.stack_overflow().is_some())
+        let bare = matches!(signal, RSignal::Error(error) if error.stack_overflow().is_some())
             || call == ValueId::NIL
-            || call == ValueId::NO_CALL
-        {
-            return format!("Error: {message}\n");
-        }
+            || call == ValueId::NO_CALL;
         // errors.c renders the condition through Rvsnprintf with the
         // warning.length budget before attaching the call. In the default
         // 1000-byte arrangement the formatted message keeps exactly 991
         // bytes: warning.length + 1, less the nine-byte "Error in " head,
-        // less snprintf's NUL byte. Truncation is byte-oriented and never
-        // splits a UTF-8 sequence.
+        // less snprintf's NUL byte. Truncation is byte-oriented; the
+        // multibyte tail strip runs only when the content genuinely
+        // overflowed the buffer exactly as Rvsnprintf_mbcs arranges.
         let warning_length = crate::primitives::lookup_option(
             &self.heap,
             &mut self.interner,
@@ -330,44 +340,74 @@ impl Session {
         })
         .unwrap_or(1000)
         .clamp(100, 8170) as usize;
-        let msg_size = warning_length.min(8192) + 1;
-        let message_budget = msg_size.saturating_sub(9).saturating_sub(1);
-        let message = if message.len() > message_budget {
-            let mut end = message_budget;
-            while !message.is_char_boundary(end) {
-                end -= 1;
+        let msg_len = warning_length.min(8192) + 1;
+        let head_len = if bare { 7 } else { 9 };
+        let size = msg_len.saturating_sub(head_len);
+        let message = r_core::diagnostic::vsnprintf_sized_bytes(&message_bytes, size);
+        let mut composed: Vec<u8> = Vec::new();
+        let mut dcall_text = String::new();
+        if bare {
+            composed.extend_from_slice(b"Error: ");
+        } else {
+            // deparse1s is the first line of the cutoff-sixty deparse, not the
+            // whole multiline rendering. This is why long calls lose arguments
+            // after the first line break in GNU's attribution.
+            let deparsed = r_core::print::deparse(&self.heap, &self.interner, call);
+            dcall_text = deparsed.split('\n').next().unwrap_or("").to_string();
+            composed.extend_from_slice(format!("Error in {dcall_text} : ").as_bytes());
+            // errors.c measures the first line through wd() in a multibyte
+            // locale: invalid bytes fail mbstowcs wholesale, answering -1,
+            // so a message carrying them never triggers the wrap.
+            let first_end = message
+                .iter()
+                .position(|&byte| byte == b'\n')
+                .unwrap_or(message.len());
+            let msgline1 = r_core::diagnostic::gnu_diagnostic_width(&message[..first_end]);
+            let dwidth = r_core::diagnostic::gnu_diagnostic_width(dcall_text.as_bytes());
+            if 14 + dwidth + msgline1 > 75 {
+                composed.extend_from_slice(b"\n  ");
             }
-            message[..end].to_string()
-        } else {
-            message
-        };
-        // deparse1s is the first line of the cutoff-sixty deparse, not the
-        // whole multiline rendering. This is why long calls lose arguments
-        // after the first line break in GNU's attribution.
-        let deparsed = r_core::print::deparse(&self.heap, &self.interner, call);
-        let dcall = deparsed.split('\n').next().unwrap_or("");
-        let first_line = message.split('\n').next().unwrap_or("");
-        let mut rendered = if 14 + dcall.len() + first_line.len() > 75 {
-            format!("Error in {dcall} : \n  {message}\n")
-        } else {
-            format!("Error in {dcall} : {message}\n")
-        };
-        let error_head = dcall
-            .split(|c: char| c == '(' || c.is_whitespace())
-            .next()
-            .unwrap_or("");
-        let mut traceback = self.heap.conditions.error_traceback.clone();
-        if !error_head.is_empty() && traceback.last().map(String::as_str) != Some(error_head) {
-            traceback.push(error_head.to_string());
         }
-        if !traceback.is_empty()
-            && !(traceback.len() == 1 && traceback[0] == error_head)
-        {
-            rendered.push_str("Calls: ");
-            rendered.push_str(&traceback.join(" -> "));
-            rendered.push('\n');
+        composed.extend_from_slice(&message);
+        if composed.last() != Some(&b'\n') {
+            composed.push(b'\n');
         }
-        rendered
+        // R_ConciseTraceback joins the errbuf only when showErrorCalls
+        // affirms exactly as errors.c gates the append; the option
+        // defaults affirmative exactly as GNU's startup arrangement.
+        let show_calls = crate::primitives::lookup_option(
+            &self.heap,
+            &mut self.interner,
+            "showErrorCalls",
+        )
+        .and_then(|value| match self.heap.object(value) {
+            Some(RObject::Logical(v)) => v.first().copied(),
+            _ => None,
+        })
+        .map(|v| v != 0 && v != r_core::object::NA_INTEGER)
+        .unwrap_or(true);
+        if !bare && show_calls {
+            let error_head = dcall_text
+                .split(|c: char| c == '(' || c.is_whitespace())
+                .next()
+                .unwrap_or("");
+            let mut traceback = self.heap.conditions.error_traceback.clone();
+            if !error_head.is_empty() && traceback.last().map(String::as_str) != Some(error_head) {
+                traceback.push(error_head.to_string());
+            }
+            if !traceback.is_empty()
+                && !(traceback.len() == 1 && traceback[0] == error_head)
+            {
+                composed.extend_from_slice(b"Calls: ");
+                composed.extend_from_slice(traceback.join(" -> ").as_bytes());
+                composed.push(b'\n');
+            }
+        }
+        // GNU's uncaught rendering writes back over the errbuf exactly as
+        // verrorcall_dflt arranges — geterrmessage answers the composed
+        // bytes, call attribution and traceback included.
+        self.heap.conditions.err_message.clone_from(&composed);
+        r_core::diagnostic::escape_diagnostic_bytes(&composed)
     }
 
     /// GNU's PrintValueEnv arrangement exactly: functions and classed
@@ -770,7 +810,11 @@ pub fn render_eval_error(signal: &RSignal) -> String {
         }
         RSignal::Error(r_core::eval::EvalError::Condition(message)) => message.clone(),
         RSignal::Error(r_core::eval::EvalError::ByteCondition(bytes)) => {
-            String::from_utf8_lossy(bytes).into_owned()
+            // The host projection escapes invalid bytes explicitly exactly
+            // as the printing lattice arranges — replacement characters
+            // would destroy the offending input the diagnostic exists to
+            // show.
+            r_core::diagnostic::escape_diagnostic_bytes(bytes)
         }
         // Control-flow signals reaching top level are evaluator bugs in
         // disguise; surface them readably rather than panicking.

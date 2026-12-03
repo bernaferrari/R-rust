@@ -1315,22 +1315,25 @@ fn call_primitive_cold(
         DFLTSTOP => {
             // GNU's do_dfltStop exactly: the carried message signals with
             // the carried call — NULL settling the call-less rendering
-            // exactly as errorcall_dflt arranges.
+            // exactly as errorcall_dflt arranges. The message rides the
+            // errbuf byte-exactly, invalid UTF-8 included.
             let operands = eval_args(heap, interner, args, caller_env, 2)?;
-            let text = string_vec(heap, interner, operands[0])
-                .into_iter()
-                .next()
-                .unwrap_or_default();
-            heap.conditions.err_message = text.as_bytes().to_vec();
+            let bytes = match heap.object(operands[0]) {
+                Some(RObject::String(vals)) if !vals.is_empty() => {
+                    interner.string_bytes(vals[0]).to_vec()
+                }
+                _ => Vec::new(),
+            };
+            heap.conditions.err_message.clone_from(&bytes);
             let carried = operands[1];
             let bare = carried == ValueId::NIL
                 || matches!(heap.object(carried), Some(RObject::Nil) | None);
             heap.conditions.error_call = if bare { ValueId::NO_CALL } else { carried };
             if r_core::apply::has_condition_handlers(heap) {
-                let condition = r_core::apply::make_condition(
+                let condition = r_core::apply::make_condition_bytes(
                     heap,
                     interner,
-                    &text,
+                    &bytes,
                     if bare { ValueId::NIL } else { carried },
                     &["simpleError", "error", "condition"],
                     None,
@@ -1338,7 +1341,11 @@ fn call_primitive_cold(
                 r_core::apply::signal_condition(heap, interner, condition, caller_env)?;
                 heap.conditions.error_signaled = true;
             }
-            Err(EvalError::Condition(text).into())
+            Err(match std::str::from_utf8(&bytes) {
+                Ok(text) => EvalError::Condition(text.to_string()),
+                Err(_) => EvalError::ByteCondition(bytes),
+            }
+            .into())
         }
         SEQ_LEN => {
             let operands = eval_args(heap, interner, args, caller_env, 1)?;

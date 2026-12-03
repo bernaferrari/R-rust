@@ -18,3 +18,18 @@ pub fn display_width(text: &str) -> usize {
         })
         .sum()
 }
+
+/// wcwidth of one scalar in GNU's UTF-8 locale exactly — None when the
+/// character is unprintable precisely as wcwidth's -1 arranges, so a
+/// wcswidth-style measure over a run containing it fails wholesale.
+pub fn print_columns(ch: char) -> Option<usize> {
+    match ch {
+        '\0' => Some(0),
+        c if (c as u32) < 0x20 => None,
+        c if (0x7f..0xa0).contains(&(c as u32)) => None,
+        ' '..='~' => Some(1),
+        c if contains(tables::WIDE, c as u32) => Some(2),
+        c if contains(tables::ZERO, c as u32) => Some(0),
+        _ => Some(1),
+    }
+}

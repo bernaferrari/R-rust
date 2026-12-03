@@ -748,6 +748,32 @@ fn condition_text(heap: &Heap, names: &SymbolInterner, value: ValueId) -> String
         .unwrap_or_default()
 }
 
+/// The byte-oriented message extraction exactly as GNU's
+/// conditionMessage-arranged errbuf content carries it: the condition's
+/// own bytes verbatim, invalid UTF-8 included — never the lossy display
+/// projection.
+fn condition_message_bytes(heap: &Heap, names: &SymbolInterner, value: ValueId) -> Vec<u8> {
+    stats_native::named_list_element(heap, names, value, "message")
+        .and_then(|v| match heap.object(v) {
+            Some(RObject::String(vals)) if !vals.is_empty() => {
+                Some(names.string_bytes(vals[0]).to_vec())
+            }
+            _ => None,
+        })
+        .unwrap_or_default()
+}
+
+/// GNU's error-object channel exactly: valid UTF-8 messages ride the text
+/// variant exactly as before, while bytes that are not valid UTF-8 own
+/// the byte-carrying variant so the boundary rendering escapes them
+/// explicitly rather than flattening through replacement characters.
+fn stop_error_signal(bytes: Vec<u8>) -> EvalError {
+    match std::str::from_utf8(&bytes) {
+        Ok(text) => EvalError::Condition(text.to_string()),
+        Err(_) => EvalError::ByteCondition(bytes),
+    }
+}
+
 pub(super) fn stop_builtin(
     heap: &mut Heap,
     names: &mut SymbolInterner,
@@ -755,7 +781,7 @@ pub(super) fn stop_builtin(
     env: ValueId,
     internal: bool,
 ) -> EvalResult {
-    let mut text = String::new();
+    let mut text_bytes: Vec<u8> = Vec::new();
     let mut show_call = true;
     for (i, (expr, tag)) in raw_args_tagged(heap, args).into_iter().enumerate() {
         let value = eval(heap, names, expr, env)?;
@@ -768,17 +794,41 @@ pub(super) fn stop_builtin(
             continue;
         }
         if is_condition(heap, names, value) {
-            text = condition_text(heap, names, value);
+            let bytes = condition_message_bytes(heap, names, value);
+            // GNU's stop closure forwards conditionCall to .dfltStop
+            // exactly: the uncaught rendering attributes the condition's
+            // own call rather than the stop invocation, a NULL call
+            // settling the deliberately call-less form. The settlement
+            // precedes the unwind so the frame scan never re-attributes
+            // the user's own condition.
+            heap.conditions.error_call =
+                match stats_native::named_list_element(heap, names, value, "call") {
+                    Some(call)
+                        if call != ValueId::NIL
+                            && !matches!(heap.object(call), Some(RObject::Nil) | None) =>
+                    {
+                        call
+                    }
+                    _ => ValueId::NO_CALL,
+                };
             r_core::apply::signal_condition(heap, names, value, env)?;
             heap.conditions.error_signaled = true;
-            return Err(EvalError::Condition(text).into());
+            return Err(stop_error_signal(bytes).into());
         }
         let value = coercion::coerce_character(heap, names, value)?;
-        for part in string_vec(heap, names, value) {
-            text.push_str(if part == "\0NA" { "NA" } else { &part });
+        if let Some(RObject::String(parts)) = heap.object(value) {
+            let parts = parts.clone();
+            for part in parts {
+                let bytes = names.string_bytes(part);
+                if bytes == b"\0NA" {
+                    text_bytes.extend_from_slice(b"NA");
+                } else {
+                    text_bytes.extend_from_slice(bytes);
+                }
+            }
         }
     }
-    heap.conditions.err_message = text.as_bytes().to_vec();
+    heap.conditions.err_message.clone_from(&text_bytes);
     // GNU's do_stop attribution exactly: the condition carries the
     // innermost closure's call when call. affirms, the deliberately
     // call-less NO_CALL when denied — and no closure frames existing at
@@ -803,10 +853,10 @@ pub(super) fn stop_builtin(
         } else {
             ValueId::NIL
         };
-        let condition = r_core::apply::make_condition(
+        let condition = r_core::apply::make_condition_bytes(
             heap,
             names,
-            &text,
+            &text_bytes,
             call,
             &["simpleError", "error", "condition"],
             None,
@@ -814,7 +864,7 @@ pub(super) fn stop_builtin(
         r_core::apply::signal_condition(heap, names, condition, env)?;
         heap.conditions.error_signaled = true;
     }
-    Err(EvalError::Condition(text).into())
+    Err(stop_error_signal(text_bytes).into())
 }
 
 pub(super) fn global_handlers(

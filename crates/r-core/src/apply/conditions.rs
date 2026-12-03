@@ -75,6 +75,22 @@ pub fn make_condition(
     make_condition_with_message_id(heap, names, message_id, call, classes, lookup)
 }
 
+/// The byte-oriented constructor exactly as make_condition arranges over
+/// text, interning the message bytes directly so a condition carrying
+/// invalid UTF-8 round-trips through conditionMessage and charToRaw
+/// verbatim rather than flattening through a lossy display string.
+pub fn make_condition_bytes(
+    heap: &mut Heap,
+    names: &mut SymbolInterner,
+    bytes: &[u8],
+    call: ValueId,
+    classes: &[&str],
+    lookup: Option<(&str, &str)>,
+) -> EvalResult {
+    let message_id = names.intern_bytes(bytes);
+    make_condition_with_message_id(heap, names, message_id, call, classes, lookup)
+}
+
 fn make_condition_with_message_id(
     heap: &mut Heap,
     names: &mut SymbolInterner,

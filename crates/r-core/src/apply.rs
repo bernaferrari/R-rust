@@ -42,8 +42,8 @@ use crate::intern::SymbolInterner;
 use crate::object::RObject;
 pub(crate) use conditions::signal_eval_error;
 pub use conditions::{
-    condition_call, has_condition_handlers, make_condition, set_error_message_bytes,
-    signal_condition,
+    condition_call, has_condition_handlers, make_condition, make_condition_bytes,
+    set_error_message_bytes, signal_condition,
 };
 use conditions::{invoke_handler, register_handlers};
 
