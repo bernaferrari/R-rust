@@ -5,19 +5,10 @@
 //! Non-hosted targets retain the intrinsic fallback so the portable wasm
 //! build keeps compiling; GNU bit-exactness is a hosted-platform contract.
 
-unsafe extern "C" {
-    fn rport_kernsmooth_linbin(
-        values: *const f64,
-        length: u32,
-        lower: f64,
-        upper: f64,
-        count: u32,
-        truncate: i32,
-        bins: *mut f64,
-    );
-}
-
 /// Apply KernSmooth's linear binning kernel to a caller-owned output buffer.
+///
+/// This is a safe Rust translation of linbin.f from KernSmooth 2.23-27.
+/// Copyright (C) 1995 M. P. Wand. Unlimited use and distribution.
 pub fn kernsmooth_linbin(
     values: &[f64],
     lower: f64,
@@ -25,29 +16,86 @@ pub fn kernsmooth_linbin(
     truncate: bool,
     bins: &mut [f64],
 ) -> Option<()> {
-    let length = u32::try_from(values.len()).ok()?;
-    let count = u32::try_from(bins.len()).ok()?;
+    let count = bins.len();
     if count < 2 || !values.iter().all(|value| value.is_finite()) {
         return None;
     }
-    let delta = (upper - lower) / f64::from(count - 1);
+    let delta = (upper - lower) / (count - 1) as f64;
     if !delta.is_finite() || delta <= 0.0 {
         return None;
     }
-    // The slice lengths bound every C read and write. The routine keeps
-    // no pointers, and Rust's exclusive borrow prevents output aliasing.
-    unsafe {
-        rport_kernsmooth_linbin(
-            values.as_ptr(),
-            length,
-            lower,
-            upper,
-            count,
-            i32::from(truncate),
-            bins.as_mut_ptr(),
-        )
-    };
+
+    bins.fill(0.0);
+    let countf = count as f64;
+    for &value in values {
+        let location = (value - lower) / delta + 1.0;
+        if location >= 1.0 && location < countf {
+            let index = location as usize;
+            let fraction = location - index as f64;
+            bins[index - 1] += 1.0 - fraction;
+            bins[index] += fraction;
+        } else if !truncate {
+            bins[if location < 1.0 { 0 } else { count - 1 }] += 1.0;
+        }
+    }
     Some(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::kernsmooth_linbin;
+
+    #[test]
+    fn linbin_splits_mass_between_neighboring_bins() {
+        let mut bins = [99.0; 5];
+        assert_eq!(
+            kernsmooth_linbin(&[0.375], 0.0, 1.0, true, &mut bins),
+            Some(())
+        );
+        assert_eq!(bins, [0.0, 0.5, 0.5, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn linbin_places_exact_grid_points_in_their_bin() {
+        let mut bins = [0.0; 5];
+        assert_eq!(
+            kernsmooth_linbin(&[0.5], 0.0, 1.0, true, &mut bins),
+            Some(())
+        );
+        assert_eq!(bins, [0.0, 0.0, 1.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn linbin_truncates_or_accumulates_outside_values() {
+        let mut truncated = [0.0; 5];
+        assert_eq!(
+            kernsmooth_linbin(&[-1.0, 2.0], 0.0, 1.0, true, &mut truncated),
+            Some(())
+        );
+        assert_eq!(truncated, [0.0; 5]);
+
+        let mut kept = [0.0; 5];
+        assert_eq!(
+            kernsmooth_linbin(&[-1.0, 2.0], 0.0, 1.0, false, &mut kept),
+            Some(())
+        );
+        assert_eq!(kept, [1.0, 0.0, 0.0, 0.0, 1.0]);
+    }
+
+    #[test]
+    fn linbin_rejects_invalid_input_without_touching_bins() {
+        let mut bins = [7.0; 5];
+        assert_eq!(kernsmooth_linbin(&[0.4], 1.0, 1.0, true, &mut bins), None);
+        assert_eq!(
+            kernsmooth_linbin(&[f64::NAN], 0.0, 1.0, true, &mut bins),
+            None
+        );
+        assert_eq!(
+            kernsmooth_linbin(&[0.4], 0.0, 1.0, true, &mut bins[..1]),
+            None
+        );
+        assert_eq!(bins, [7.0; 5]);
+    }
 }
 
 #[cfg(not(any(target_arch = "wasm32", target_os = "windows")))]

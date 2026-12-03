@@ -1787,9 +1787,6 @@ dependencies = [
 [[package]]
 name = "r-system-math"
 version = "0.1.0"
-dependencies = [
- "cc",
-]
 
 [[package]]
 name = "r-uniffi"

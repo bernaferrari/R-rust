@@ -5,6 +5,3 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 description = "Audited adapters for native numerical routines"
-
-[build-dependencies]
-cc = "1"
