@@ -1167,13 +1167,53 @@ pub(super) fn methods_builtin(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    // GNU scans the search path for generic.method names — the
-    // slice's registry is the runtime's known S3 method table.
-    let operands = eval_args(heap, interner, args, caller_env, 1).unwrap_or_default();
-    let generic = operands
-        .first()
-        .and_then(|v| string_operand(heap, interner, *v))
-        .unwrap_or_default();
+    // GNU's utils::methods scan exactly as the search-path lattice
+    // arranges: generic.function matches `<generic>.` prefixes, class
+    // matches `.\<class\>` suffixes, over every function binding visible
+    // in the enclosure chain from the user environment through base.
+    // The runtime additionally unions the S3 registry exactly as GNU's
+    // registered-method table contributes entries the scan-path listing
+    // cannot see.
+    let mut generic: Option<String> = None;
+    let mut class: Option<String> = None;
+    let mut positional = 0usize;
+    let mut cursor = args;
+    while let Some((car, cdr, tag)) = pairlist_parts(heap, cursor) {
+        positional += 1;
+        let tag_name = match heap.object(tag) {
+            Some(RObject::Symbol { name, .. }) => Some(interner.symbol_name(*name).to_string()),
+            _ => None,
+        };
+        let evaluated = eval(heap, interner, car, caller_env)?;
+        let v = force_if_promise(heap, interner, evaluated)?;
+        let text = if v == ValueId::NIL {
+            None
+        } else {
+            string_operand(heap, interner, v)
+        };
+        match tag_name.as_deref() {
+            Some("generic.function") => generic = text,
+            Some("class") => class = text,
+            _ if positional == 1 => {
+                if generic.is_none() {
+                    generic = text;
+                }
+            }
+            _ if positional == 2 => {
+                if class.is_none() {
+                    class = text;
+                }
+            }
+            _ => {}
+        }
+        if cdr == ValueId::NIL {
+            break;
+        }
+        cursor = cdr;
+    }
+    // The hard registry exactly as the runtime's known S3 method table —
+    // entries the byte-compiled base closures provide even before the
+    // environment scan reaches them.
     const KNOWN: &[&str] = &[
         "print.default",
         "print.data.frame",
@@ -1221,11 +1261,56 @@ pub(super) fn methods_builtin(
         "unique.default",
         "t.default",
     ];
-    let prefix = format!("{}.", generic);
-    let out: Vec<r_core::intern::InternedStr> = KNOWN
+    let matches = |name: &str| -> bool {
+        if let Some(cls) = class.as_deref() {
+            // GNU's class scan matches the `.class` suffix exactly as the
+            // methods-by-class grep arranges.
+            name.len() > cls.len() + 1 && name.ends_with(cls) && {
+                let idx = name.len() - cls.len() - 1;
+                name.as_bytes()[idx] == b'.'
+            }
+        } else if let Some(g) = generic.as_deref() {
+            name.len() > g.len() + 1 && name.starts_with(g) && {
+                name.as_bytes()[g.len()] == b'.'
+            }
+        } else {
+            false
+        }
+    };
+    let mut found: Vec<String> = KNOWN
         .iter()
-        .filter(|m| m.starts_with(&prefix))
-        .map(|m| interner.intern_string(m))
+        .filter(|m| matches(m))
+        .map(|m| m.to_string())
         .collect();
+    // The search-path scan — every environment in the enclosure chain
+    // from the user environment, function bindings matching the pattern
+    // exactly as GNU's per-environment listing arranges. Bindings still
+    // riding as lazy promises count through their unforced object only
+    // when the closure already materialized — forcing arbitrary lazy
+    // bindings would evaluate package data exactly unlike GNU's scan,
+    // which sees the closure objects directly.
+    let genv = heap.packages.global_env_id.unwrap_or(caller_env);
+    for env in super::environment::enclosure_chain(heap, genv) {
+        if let Some(RObject::Environment { frame, .. }) = heap.object(env)
+            && let Some(bindings) = frame.ordered_bindings()
+        {
+            for (sym, binding) in bindings {
+                let name = interner.symbol_name(*sym).to_string();
+                if !matches(&name) {
+                    continue;
+                }
+                let is_function = matches!(
+                    heap.object(binding.value),
+                    Some(RObject::Closure { .. }) | Some(RObject::Primitive(_))
+                );
+                if is_function && !found.contains(&name) {
+                    found.push(name);
+                }
+            }
+        }
+    }
+    found.sort();
+    let out: Vec<r_core::intern::InternedStr> =
+        found.iter().map(|m| interner.intern_string(m)).collect();
     Ok(heap.alloc(RObject::String(out)))
 }

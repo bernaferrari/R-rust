@@ -1517,9 +1517,9 @@ fn call_primitive_cold(
                                                 |(name, env)| (*env == v[0]).then(|| name.clone()),
                                             )
                                         })
-                                        .ok_or(EvalError::TypeError("invalid namespace name"))?;
+                                        .ok_or(EvalError::TypeError("bad namespace name"))?;
                                     let name = string_operand(heap, interner, v[1])
-                                        .ok_or(EvalError::TypeError("invalid member name"))?;
+                                        .ok_or(EvalError::TypeError("bad variable name"))?;
                                     let public = gnu_boolean_scalar(heap, interner, v[2])?;
                                     return packages::namespace_member(
                                         heap, interner, package, name, !public,

@@ -627,9 +627,16 @@ pub fn format_value(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> S
         let extents: Vec<String> = dim.iter().map(|d| d.to_string()).collect();
         return format!("< table of extent {} >", extents.join(" x "));
     }
-    if length == 0 {
+    if length == 0
+        && dim_attribute(heap, interner, value).is_none_or(|d| {
+            d.is_empty() || d.iter().map(|x| *x as usize).product::<usize>() != 0 || d.len() < 2
+        })
+    {
         // GNU prefixes "named" when the empty vector carries a names
         // attribute exactly as print.default's empty-shape rendering.
+        // Zero-extent ARRAYS of rank two and beyond skip this shape
+        // entirely — printArray lays out their empty slices with slice
+        // headers and column labels exactly as printarray.c arranges.
         let named = crate::attrib::get_attrib(heap, interner, value, "names").is_some();
         let prefix = if named { "named " } else { "" };
         let base = match object {
@@ -1838,7 +1845,7 @@ pub fn format_array_value(
     }
     let dims_usize: Vec<usize> = dims.iter().map(|d| *d as usize).collect();
     let length = atomic_len_for_print(object);
-    if (length == 0 && dims_usize.len() != 2) || dims_usize.iter().product::<usize>() != length {
+    if (length == 0 && dims_usize.len() < 2) || dims_usize.iter().product::<usize>() != length {
         return None;
     }
     let (labels, dnn) = dimnames_full(heap, interner, value, dims_usize.len());

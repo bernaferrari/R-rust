@@ -558,6 +558,15 @@ fn deparse_wrap_cutoff(flat: &str, cutoff: usize) -> String {
             let before: String = before.chars().rev().collect();
             paren_stack.push(before);
         } else if !in_string && c == ')' {
+            // GNU's vec2buff writeline exactly: the length check fires
+            // after every vector ELEMENT — including the last — so a
+            // c() construction over the cutoff breaks before its closing
+            // paren, the construction's remainder landing on the new
+            // unindented line.
+            if width >= cutoff && paren_stack.last().is_some_and(|inner| inner == "c") {
+                out.push('\n');
+                width = 0;
+            }
             paren_stack.pop();
         }
         out.push(c);

@@ -204,10 +204,13 @@ pub fn data_frame_primitive(
         } else if let Some(dim_id) = get_attrib(heap, interner, value, "dim")
             && let Some(RObject::Integer(dims)) = heap.object(dim_id)
             && dims.len() == 2
+            && !class_vector(heap, interner, value).iter().any(|c| c == "AsIs")
         {
             // GNU's matrix splice exactly — the columns split
             // columnwise, a zero-column matrix contributing only
-            // its row count.
+            // its row count. The AsIs wrapper exempts the matrix
+            // entirely exactly as I() arranges — the whole matrix
+            // rides in as one column keeping its dim and class.
             let (nr, nc) = (dims[0] as usize, dims[1].max(0) as usize);
             row_hint = row_hint.max(nr);
             if nc > 0 {

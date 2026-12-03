@@ -1,5 +1,18 @@
 summary.default <- function (object, ..., digits, quantile.type = 7)
 {
+    ## GNU's forwarding lattice exactly — factors and matrices hand off
+    ## to their own summaries before the atomic lattice runs, the AsIs
+    ## matrix reaching summary.matrix through this branch exactly as
+    ## the classless default dispatch arranges.
+    if (is.factor(object))
+        return(summary.factor(object, ...))
+    else if (is.matrix(object)) {
+        if (missing(digits))
+            return(summary.matrix(object, quantile.type = quantile.type,
+                ...))
+        else return(summary.matrix(object, digits = digits, quantile.type = quantile.type,
+            ...))
+    }
     value <- if (is.logical(object))
         c(Mode = "logical", {
             tb <- table(object, exclude = NULL)

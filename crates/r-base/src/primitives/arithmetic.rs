@@ -3749,6 +3749,36 @@ pub fn summary_primitive(
         }
     }
 
+    // GNU's summary.default forwarding exactly — a matrix reaching the
+    // default computation hands off to summary.matrix through the
+    // closure exactly as the base lattice arranges, the AsIs wrapper
+    // riding along precisely because no summary.AsIs exists.
+    let is_matrix = get_attrib(heap, interner, value, "dim").is_some_and(|dim_id| {
+        matches!(heap.object(dim_id), Some(RObject::Integer(dims)) if dims.len() == 2)
+    });
+    if is_matrix {
+        let method_sym = interner.intern_symbol("summary.matrix");
+        if let Some((_, binding)) = r_core::env::lookup(heap, caller_env, method_sym) {
+            let method = force_if_promise(heap, interner, binding.value)?;
+            if let Some(RObject::Closure { formals, body, env }) = heap.object(method).cloned() {
+                let promise = heap.alloc(RObject::Promise {
+                    expr: value,
+                    env: caller_env,
+                    value,
+                });
+                let arg_node = heap.alloc(RObject::Pairlist {
+                    car: promise,
+                    cdr: ValueId::NIL,
+                    tag: ValueId::NIL,
+                });
+                let applied = r_core::eval::apply_closure_public(
+                    heap, interner, formals, body, env, arg_node, caller_env,
+                )?;
+                return force_if_promise(heap, interner, applied);
+            }
+        }
+    }
+
     let names_attr = |heap: &mut Heap,
                       interner: &mut SymbolInterner,
                       target: ValueId,
