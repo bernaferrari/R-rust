@@ -2892,6 +2892,23 @@ fn call_primitive_cold(
                         };
                         Ok(heap.alloc(RObject::String(vec![interner.intern_string(&key)])))
                     }
+                    ("methods", "do_substitute_direct") if values.len() == 2 => {
+                        // GNU accepts a named list, pairlist, or frame and
+                        // substitutes symbols directly against it. The tree
+                        // walker already implements the named-list/frame
+                        // lattice used by substituteDirect; other inputs are
+                        // the native routine's invalid-list error.
+                        if matches!(
+                            heap.object(values[1]),
+                            Some(RObject::List(_))
+                                | Some(RObject::Pairlist { .. })
+                                | Some(RObject::Environment { .. })
+                        ) {
+                            Ok(substitute_in_tree(heap, interner, values[0], values[1]))
+                        } else {
+                            Err(EvalError::Condition("invalid list for substitution".to_string()).into())
+                        }
+                    }
                     ("methods", "new_object") if values.len() == 1 => {
                         s4::new_from_definition(heap, interner, values[0])
                     }
