@@ -21,11 +21,18 @@ pub fn names_primitive(
             .collect();
         return Ok(heap.alloc(RObject::String(names)));
     }
-    // Language objects carry names as the argument tags exactly as GNU —
-    // the leading function position contributes the empty name exactly as
-    // the length-of-call lattice arranges.
-    if let Some(RObject::Language { cdr, .. }) = heap.object(operands[0]).cloned() {
-        let mut out: Vec<r_core::intern::InternedStr> = vec![interner.intern_string("")];
+    // Language objects carry names as node tags exactly as GNU. Ordinary
+    // parsed calls leave the head untagged, but subsetting can promote an
+    // argument into the head position with its tag intact; `names<-` can
+    // tag the head directly as well. When every tag is empty the names
+    // attribute is absent rather than a vector of empty strings.
+    if let Some(RObject::Language { cdr, tag, .. }) = heap.object(operands[0]).cloned() {
+        let mut texts: Vec<String> = Vec::new();
+        let head_text = match heap.object(tag) {
+            Some(RObject::Symbol { name, .. }) => interner.symbol_name(*name).to_string(),
+            _ => String::new(),
+        };
+        texts.push(head_text);
         let mut cursor = cdr;
         for _ in 0..100_000 {
             if cursor == ValueId::NIL {
@@ -39,12 +46,19 @@ pub fn names_primitive(
                         }
                         _ => String::new(),
                     };
-                    out.push(interner.intern_string(&text));
+                    texts.push(text);
                     cursor = *next;
                 }
                 _ => break,
             }
         }
+        if texts.iter().all(|text| text.is_empty()) {
+            return Ok(ValueId::NIL);
+        }
+        let out: Vec<r_core::intern::InternedStr> = texts
+            .iter()
+            .map(|text| interner.intern_string(text))
+            .collect();
         return Ok(heap.alloc(RObject::String(out)));
     }
     // Pairlists carry their names as node tags rather than an attribute
@@ -115,11 +129,12 @@ pub fn names_assign_core(
     } else {
         value
     };
-    // GNU's language-object names exactly: the call's argument tags carry
-    // the names — assignment rewrites the pairlist tags in place, the
-    // leading function position never taking one.
+    // GNU's language-object names exactly: the call's node tags carry the
+    // names — assignment rewrites the pairlist tags in place, including the
+    // head node's tag. The head tag has no rendering effect in a normal
+    // call, but it is observable through names() and survives subsetting.
     if value != ValueId::NIL
-        && let Some(RObject::Language { car, cdr, tag }) = heap.object(obj).cloned()
+        && let Some(RObject::Language { car, cdr, .. }) = heap.object(obj).cloned()
     {
         let names_vec: Vec<String> = match heap.object(value) {
             Some(RObject::String(vals)) => vals
@@ -144,34 +159,37 @@ pub fn names_assign_core(
                     _ => break,
                 }
             }
-            // Rebuild the chain with tags assigned positionally exactly
-            // as GNU — the names vector's first element names the head
-            // position which never carries a tag; argument positions
-            // read names shifted by one.
-            let mut chain = ValueId::NIL;
-            for (pos, (cell_car, cell_next)) in cells.iter().enumerate().rev() {
-                let _ = cell_next;
-                let name = names_vec.get(pos + 1).cloned().unwrap_or_default();
-                let tag_value = if name.is_empty() {
+            // Rebuild the chain with tags assigned positionally exactly as
+            // GNU — names[1] tags the head node and argument positions read
+            // names shifted by one. Missing or NA entries are untagged.
+            let tag_for = |heap: &mut Heap, interner: &mut SymbolInterner, position: usize| {
+                let name = names_vec.get(position).map_or("", String::as_str);
+                if name.is_empty() || name == "\0NA" {
                     ValueId::NIL
                 } else {
-                    let sym = interner.intern_symbol(&name);
+                    let sym = interner.intern_symbol(name);
                     heap.alloc(RObject::Symbol {
                         name: sym,
                         value: ValueId::UNBOUND,
                         internal: ValueId::NIL,
                     })
-                };
+                }
+            };
+            let mut chain = ValueId::NIL;
+            for (pos, (cell_car, cell_next)) in cells.iter().enumerate().rev() {
+                let _ = cell_next;
+                let cell_tag = tag_for(heap, interner, pos + 1);
                 chain = heap.alloc(RObject::Pairlist {
                     car: *cell_car,
                     cdr: chain,
-                    tag: tag_value,
+                    tag: cell_tag,
                 });
             }
+            let head_tag = tag_for(heap, interner, 0);
             let rebuilt = heap.alloc(RObject::Language {
                 car,
                 cdr: chain,
-                tag,
+                tag: head_tag,
             });
             return Ok(rebuilt);
         }

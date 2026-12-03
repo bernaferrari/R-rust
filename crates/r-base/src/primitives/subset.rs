@@ -1637,13 +1637,56 @@ pub fn subset_impl(
             .collect();
         return build_data_frame(heap, interner, selected, selected_names);
     }
-    // Language objects index through their pairlist decomposition
-    // exactly as GNU — the head and argument cars answering as list
-    // elements, the result a plain list of the selection.
+    // Language objects index through their pairlist decomposition exactly
+    // as GNU: the call becomes a generic vector whose names are the call's
+    // node tags, vector subsetting runs on that form, and the selected
+    // elements become a language object again. The first selected element
+    // is therefore the new call head even when it was originally an
+    // argument — the slightly odd `10(scal = 3)` shape GNU exposes for
+    // `match.call()[c("Asym", "scal")]`.
     if matches!(heap.object(source), Some(RObject::Language { .. })) {
         let elements = language_elements(heap, source);
+        let mut tag_texts: Vec<String> = Vec::with_capacity(elements.len());
+        if let Some(RObject::Language { cdr, tag, .. }) = heap.object(source).cloned() {
+            let head_name = match heap.object(tag) {
+                Some(RObject::Symbol { name, .. }) => interner.symbol_name(*name).to_string(),
+                _ => String::new(),
+            };
+            tag_texts.push(head_name);
+            let mut cursor = cdr;
+            for _ in 0..100_000 {
+                if cursor == ValueId::NIL {
+                    break;
+                }
+                match heap.object(cursor) {
+                    Some(RObject::Pairlist { tag, cdr: next, .. }) => {
+                        let text = match heap.object(*tag) {
+                            Some(RObject::Symbol { name, .. }) => {
+                                interner.symbol_name(*name).to_string()
+                            }
+                            _ => String::new(),
+                        };
+                        tag_texts.push(text);
+                        cursor = *next;
+                    }
+                    _ => break,
+                }
+            }
+        }
         let list_form = heap.alloc(RObject::List(elements));
-        return subset_impl(heap, interner, list_form, index);
+        let list_form = if tag_texts.iter().any(|name| !name.is_empty()) {
+            let interned: Vec<_> = tag_texts
+                .iter()
+                .map(|name| interner.intern_string(name))
+                .collect();
+            let names_obj = heap.alloc(RObject::String(interned));
+            copy_with_attrib(heap, interner, list_form, "names", names_obj)
+                .map_err(RSignal::from)?
+        } else {
+            list_form
+        };
+        let selected = subset_impl(heap, interner, list_form, index)?;
+        return language_from_subset_list(heap, interner, selected).map_err(RSignal::from);
     }
     let source_length = vector_length(heap, source)
         .ok_or(EvalError::TypeError("subscript requires a vector"))
@@ -1727,7 +1770,10 @@ pub fn subset_impl(
                         .iter()
                         .map(|wanted| {
                             let wanted_text = interner.string_text(*wanted);
-                            match names_vec.iter().position(|n| n == wanted_text) {
+                            match names_vec
+                                .iter()
+                                .position(|n| !n.is_empty() && n != "\0NA" && n == wanted_text)
+                            {
                                 Some(position) => position,
                                 None => usize::MAX,
                             }
@@ -1794,6 +1840,63 @@ pub fn subset_impl(
     Ok(extracted)
 }
 
+/// Rebuild the language object GNU produces after subsetting the generic
+/// vector form of a call. Tags are the selected names with missing names
+/// canonicalized to untagged nodes; a zero-length selection is NULL because
+/// GNU's `allocLang(0)` has no head node at all.
+fn language_from_subset_list(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    selected: ValueId,
+) -> Result<ValueId, EvalError> {
+    let Some(RObject::List(items)) = heap.object(selected).cloned() else {
+        return Err(EvalError::TypeError(
+            "language subset requires a list result",
+        ));
+    };
+    if items.is_empty() {
+        return Ok(ValueId::NIL);
+    }
+    let selected_names: Vec<String> = match get_attrib(heap, interner, selected, "names") {
+        Some(names_id) => match heap.object(names_id) {
+            Some(RObject::String(entries)) => entries
+                .iter()
+                .map(|entry| interner.string_text(*entry).to_string())
+                .collect(),
+            _ => Vec::new(),
+        },
+        None => Vec::new(),
+    };
+    let tag_at = |heap: &mut Heap, interner: &mut SymbolInterner, position: usize| {
+        let name = selected_names.get(position).map_or("", String::as_str);
+        if name.is_empty() || name == "\0NA" {
+            ValueId::NIL
+        } else {
+            let symbol = interner.intern_symbol(name);
+            heap.alloc(RObject::Symbol {
+                name: symbol,
+                value: ValueId::UNBOUND,
+                internal: ValueId::NIL,
+            })
+        }
+    };
+    let mut chain = ValueId::NIL;
+    for position in (1..items.len()).rev() {
+        let tag = tag_at(heap, interner, position);
+        chain = heap.alloc(RObject::Pairlist {
+            car: items[position],
+            cdr: chain,
+            tag,
+        });
+    }
+    let head_tag = tag_at(heap, interner, 0);
+    Ok(heap.alloc(RObject::Language {
+        car: items[0],
+        cdr: chain,
+        tag: head_tag,
+    }))
+}
+
 /// Extract positions from an atomic vector into a fresh vector of the same
 /// type; usize::MAX positions yield the type's NA element.
 pub fn extract_elements(
@@ -1857,15 +1960,19 @@ pub fn extract_elements(
             Ok(heap.alloc(RObject::String(out)))
         }
         Some(RObject::List(values)) => {
-            // List out-of-range positions are NULL elements in GNU's [[;
-            // the migration slice rejects them rather than fabricate.
-            if positions
+            // GNU's `[` extraction for generic vectors keeps the selected
+            // width exactly: NA and out-of-range positions are NULL
+            // elements rather than errors or dropped positions.
+            let out: Vec<_> = positions
                 .iter()
-                .any(|p| *p == usize::MAX || *p >= values.len())
-            {
-                return Err(EvalError::TypeError("list subscript out of bounds"));
-            }
-            let out: Vec<_> = positions.iter().map(|p| values[*p]).collect();
+                .map(|p| {
+                    if *p == usize::MAX || *p >= values.len() {
+                        ValueId::NIL
+                    } else {
+                        values[*p]
+                    }
+                })
+                .collect();
             Ok(heap.alloc(RObject::List(out)))
         }
         Some(RObject::Expression(values)) => {
