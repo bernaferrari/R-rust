@@ -196,11 +196,11 @@ impl TreeBuilder {
         intervals.sort_unstable();
         let mut merged: Vec<(u32, u32)> = Vec::new();
         for (lo, hi) in intervals {
-            if let Some((_, last_hi)) = merged.last_mut() {
-                if lo <= last_hi.saturating_add(1) {
-                    *last_hi = (*last_hi).max(hi);
-                    continue;
-                }
+            if let Some((_, last_hi)) = merged.last_mut()
+                && lo <= last_hi.saturating_add(1)
+            {
+                *last_hi = (*last_hi).max(hi);
+                continue;
             }
             merged.push((lo, hi));
         }
@@ -220,7 +220,7 @@ impl TreeBuilder {
 
         complements
             .into_iter()
-            .filter_map(|(lo, hi)| {
+            .flat_map(|(lo, hi)| {
                 // Rust's char domain excludes the surrogate half-open range.
                 // Split complement ranges around it rather than constructing
                 // invalid scalar values.
@@ -233,12 +233,8 @@ impl TreeBuilder {
                 if hi > SURROGATE_END {
                     pieces.push((lo.max(SURROGATE_END + 1), hi));
                 }
-                if lo >= SURROGATE_START && hi <= SURROGATE_END {
-                    pieces.clear();
-                }
-                Some(pieces)
+                pieces
             })
-            .flatten()
             .filter_map(|(lo, hi)| {
                 let lo = char::from_u32(lo)?;
                 let hi = char::from_u32(hi)?;

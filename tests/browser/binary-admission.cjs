@@ -8,13 +8,18 @@ function checkImportBoundaries(session) {
   buffer[1] = 42;
   session.import_file('binary/full.bin', buffer.subarray(1, maxFileBytes + 1));
   assert.throws(() => session.import_file('binary/full.bin', buffer), /byte limit/);
-  assert.throws(() => session.import_file('x'.repeat(256), buffer.subarray(0, 1)), /relative paths/);
+  const maxPath = 'x/'.repeat(2047) + 'xy';
+  session.import_file(maxPath, buffer.subarray(1, 2));
+  assert.deepEqual(session.export_file(maxPath), Uint8Array.of(42));
+  assert.throws(() => session.import_file(maxPath + 'z', buffer.subarray(1, 2)), /relative paths/);
+  assert.deepEqual(session.export_file(maxPath), Uint8Array.of(42));
+  session.remove_file(maxPath);
   const full = session.export_file('binary/full.bin');
   assert.equal(full.length, maxFileBytes);
   assert.equal(full[0], 42);
   assert.equal(full[maxFileBytes - 1], 0);
   session.remove_file('binary/full.bin');
-  return 5;
+  return 7;
 }
 
 function checkConnectionSnapshots(session) {
