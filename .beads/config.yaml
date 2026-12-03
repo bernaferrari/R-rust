@@ -54,12 +54,14 @@
 # Disabled by default; enable only when an integration needs fresh .beads/issues.jsonl.
 # Use relative paths under .beads/ for JSONL import/export filenames.
 export:
-  auto: true
-  path: issues.jsonl
-  interval: 60s
-  git-add: false
+    auto: true
+    path: issues.jsonl
+    interval: 60s
+    git-add: false
 import:
-  path: issues.jsonl
+    path: issues.jsonl
+sync:
+    remote: "git+ssh://git@github.com/bernaferrari/R-rust.git"
 
 # Integration settings (access with 'bd config get/set')
 # Non-secret keys (stored in the database):
