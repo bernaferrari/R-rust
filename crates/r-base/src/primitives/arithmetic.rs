@@ -282,41 +282,47 @@ pub fn arithmetic(
                     result,
                 ));
             }
-            let folded = fold_recycled(a, b, |x, y| match op {
-                ADD => {
-                    // GNU checks integer overflow: out-of-range results
-                    // become NA with a warning rather than wrapping.
-                    if x == r_core::object::NA_INTEGER || y == r_core::object::NA_INTEGER {
-                        r_core::object::NA_INTEGER
-                    } else {
-                        x.checked_add(y).unwrap_or(r_core::object::NA_INTEGER)
-                    }
+            use r_core::object::NA_INTEGER;
+
+            let mut overflowed = false;
+            let folded = fold_recycled(a, b, |x, y| {
+                if x == NA_INTEGER || y == NA_INTEGER {
+                    return NA_INTEGER;
                 }
-                SUB => {
-                    if x == r_core::object::NA_INTEGER || y == r_core::object::NA_INTEGER {
-                        r_core::object::NA_INTEGER
-                    } else {
-                        x.checked_sub(y).unwrap_or(r_core::object::NA_INTEGER)
-                    }
+                if op == MOD {
+                    return if y == 0 { NA_INTEGER } else { x % y };
                 }
-                MOD => {
-                    // GNU: integer modulo, division by zero yields NA.
-                    if y == 0 || x == r_core::object::NA_INTEGER || y == r_core::object::NA_INTEGER
-                    {
-                        r_core::object::NA_INTEGER
-                    } else {
-                        x % y
-                    }
-                }
-                _ => {
-                    if x == r_core::object::NA_INTEGER || y == r_core::object::NA_INTEGER {
-                        r_core::object::NA_INTEGER
-                    } else {
-                        x.checked_mul(y).unwrap_or(r_core::object::NA_INTEGER)
-                    }
+                let value = match op {
+                    ADD => x.checked_add(y),
+                    SUB => x.checked_sub(y),
+                    _ => x.checked_mul(y),
+                };
+                // INT_MIN is reserved for NA, including when the machine
+                // operation reaches it without reporting overflow.
+                if let Some(value) = value
+                    && value != NA_INTEGER
+                {
+                    value
+                } else {
+                    overflowed = true;
+                    NA_INTEGER
                 }
             });
             let result = heap.alloc(RObject::Integer(folded));
+            if overflowed {
+                let frame = heap.eval.eval_roots.frame();
+                frame.protect(operands[0]);
+                frame.protect(operands[1]);
+                frame.protect(result);
+                let call = heap.eval.primitive_call;
+                crate::primitives::conditions::signal_warning_with_call(
+                    heap,
+                    interner,
+                    "NAs produced by integer overflow",
+                    caller_env,
+                    call,
+                )?;
+            }
             Ok(propagate_attributes(
                 heap,
                 interner,
@@ -692,7 +698,7 @@ fn fold_real(a: &[f64], b: &[f64], operation: impl Fn(f64, f64) -> f64) -> Vec<f
 
 /// Recycle an operand only where its length demands it. Equal-length and
 /// scalar-vector operations can walk straight through the contiguous slices.
-fn fold_recycled<T: Copy>(a: &[T], b: &[T], f: impl Fn(T, T) -> T) -> Vec<T> {
+fn fold_recycled<T: Copy>(a: &[T], b: &[T], mut f: impl FnMut(T, T) -> T) -> Vec<T> {
     match (a, b) {
         ([], _) | (_, []) => Vec::new(),
         ([x], ys) => ys.iter().map(|&y| f(*x, y)).collect(),

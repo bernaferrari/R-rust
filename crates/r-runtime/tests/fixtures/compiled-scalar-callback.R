@@ -20,12 +20,39 @@ environment(active) <- e
 active <- compiler::cmpfun(active)
 stopifnot(identical(lapply(1:4, active), list(6L, 7L, 8L, 9L)), shift_reads >= 4L)
 
-# Overflow must fall back at its own index, after the preceding result.
+# An overflowing callback must signal at its own index. A calling
+# handler can change what subsequent iterations read.
 offset <- 1L
 f <- compiler::cmpfun(function(x) x * x + offset)
-stopifnot(identical(suppressWarnings(lapply(c(1L, 2L, 50000L, 3L), f)),
-                    list(2L, 5L, NA_integer_, 10L)))
-offset <- 10L
+overflow <- character()
+result <- withCallingHandlers(lapply(c(1L, 2L, 50000L, 3L), f),
+  warning = function(w) {
+    stopifnot(inherits(w, "simpleWarning"))
+    overflow <<- c(overflow, conditionMessage(w))
+    offset <<- 10L
+    invokeRestart("muffleWarning")
+  })
+stopifnot(identical(result, list(2L, 5L, NA_integer_, 19L)),
+          identical(overflow, "NAs produced by integer overflow"))
+
+limit <- .Machine$integer.max
+check_overflow <- function(expr, expected, count = 1L) {
+  messages <- character()
+  result <- withCallingHandlers(expr, warning = function(w) {
+    stopifnot(is.call(conditionCall(w)))
+    messages <<- c(messages, conditionMessage(w))
+    invokeRestart("muffleWarning")
+  })
+  stopifnot(identical(result, expected),
+            identical(messages, rep("NAs produced by integer overflow", count)))
+}
+check_overflow(limit + 1L, NA_integer_)
+check_overflow(-limit - 1L, NA_integer_)
+check_overflow(c(limit, 2L, NA_integer_, limit) + c(1L, 2L), c(NA_integer_, 4L, NA_integer_, NA_integer_))
+check_overflow(c(-limit, 5L, -limit) - 1L, c(NA_integer_, 4L, NA_integer_))
+check_overflow(c(50000L, 50000L, 1L) * 50000L, c(NA_integer_, NA_integer_, 50000L))
+check_overflow(NA_integer_ + limit, NA_integer_, count = 0L)
+check_overflow(NA_integer_ * 50000L, NA_integer_, count = 0L)
 
 stopifnot(identical(lapply(c(1, 2, NA_real_, NaN, Inf), function(x) x*x + 1),
                     list(2, 5, NA_real_, NaN, Inf)))
