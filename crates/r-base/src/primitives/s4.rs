@@ -415,6 +415,48 @@ pub fn slot_primitive(
     s4_slot_get(heap, interner, operands[0], &slot_name)
 }
 
+/// The registered S4 class named by the object's explicit class attribute.
+fn registered_s4_class(heap: &Heap, interner: &SymbolInterner, obj: ValueId) -> Option<String> {
+    let class_id = get_attrib(heap, interner, obj, "class")?;
+    let class_name = match heap.object(class_id) {
+        Some(RObject::String(vals)) if !vals.is_empty() => {
+            interner.string_text(vals[0]).to_string()
+        }
+        _ => return None,
+    };
+    heap.eval
+        .s4_classes
+        .contains_key(&class_name)
+        .then_some(class_name)
+}
+
+/// Slot order for rport's positional S4 representation. Objects constructed
+/// for classes that do not contain list store slot values in list positions
+/// ordered exactly as `s4_all_slots`; their names attribute is representation
+/// metadata, not automatically a user-visible slot value. Classes containing
+/// list instead spread the data payload across those positions, so their
+/// elements are not a positional slot layout.
+fn positional_slot_names(heap: &Heap, obj: ValueId, class_name: &str) -> Option<Vec<String>> {
+    if s4_inherits(heap, class_name, "list") {
+        return None;
+    }
+    let slots: Vec<String> = s4_all_slots(heap, class_name)
+        .into_iter()
+        .map(|(name, _)| name)
+        .collect();
+    match heap.object(obj) {
+        Some(RObject::List(items)) if items.len() == slots.len() => Some(slots),
+        _ => None,
+    }
+}
+
+fn names_attribute_strings(heap: &Heap, interner: &SymbolInterner, obj: ValueId) -> Vec<String> {
+    match get_attrib(heap, interner, obj, "names") {
+        Some(names) => string_vec(heap, interner, names),
+        None => Vec::new(),
+    }
+}
+
 /// S4 slot extraction: the object's slot list is a named list — position
 /// lookup exactly as the class definition orders it.
 pub fn s4_slot_get(
@@ -423,16 +465,30 @@ pub fn s4_slot_get(
     obj: ValueId,
     slot_name: &str,
 ) -> EvalResult {
+    let registered_class = registered_s4_class(heap, interner, obj);
+    let positional_slots = registered_class
+        .as_deref()
+        .and_then(|class_name| positional_slot_names(heap, obj, class_name));
+    let names_attribute = names_attribute_strings(heap, interner, obj);
+    // The positional representation historically labels its elements with
+    // the slot order in the names attribute. GNU stores slots as attributes,
+    // but that names vector is metadata here: unless it has been replaced by
+    // a genuine names attribute, it must not answer slot(object, "names").
+    let internal_names_metadata = positional_slots
+        .as_ref()
+        .is_some_and(|slots| slots.as_slice() == names_attribute.as_slice());
     if heap.get(obj).is_some_and(|s| s.flags.s4) {
         if let Some(value) = get_attrib(heap, interner, obj, slot_name) {
-            return Ok(
-                if matches!(heap.object(value), Some(RObject::Symbol { name, .. }) if interner.symbol_name(*name) == "\u{1}NULL\u{1}")
-                {
-                    ValueId::NIL
-                } else {
-                    value
-                },
-            );
+            if !(slot_name == "names" && internal_names_metadata) {
+                return Ok(
+                    if matches!(heap.object(value), Some(RObject::Symbol { name, .. }) if interner.symbol_name(*name) == "\u{1}NULL\u{1}")
+                    {
+                        ValueId::NIL
+                    } else {
+                        value
+                    },
+                );
+            }
         }
         if slot_name == ".Data"
             && let Some(RObject::Closure { .. }) = heap.object(obj)
@@ -464,6 +520,18 @@ pub fn s4_slot_get(
             let payload = heap.alloc(RObject::List(cloned));
             return Ok(payload);
         }
+    }
+    // Positional S4 objects resolve through the class definition rather
+    // than their names metadata. This keeps a true slot named "names"
+    // distinct from the representation labels and keeps ordinary slots
+    // available even after a user replaces the names attribute exactly as
+    // GNU's attribute-backed storage permits.
+    if let Some(slot_order) = &positional_slots
+        && let Some(position) = slot_order.iter().position(|name| name == slot_name)
+        && let Some(RObject::List(items)) = heap.object(obj)
+        && let Some(value) = items.get(position)
+    {
+        return Ok(*value);
     }
     // GNU's object lattice exactly — slot extraction serving only
     // S4-classed objects exactly as the arrangement arranges, plain
@@ -561,6 +629,14 @@ pub fn s4_slot_set(
     slot_name: &str,
     value: ValueId,
 ) -> EvalResult {
+    let registered_class = registered_s4_class(heap, interner, obj);
+    let positional_slots = registered_class
+        .as_deref()
+        .and_then(|class_name| positional_slot_names(heap, obj, class_name));
+    let names_attribute = names_attribute_strings(heap, interner, obj);
+    let internal_names_metadata = positional_slots
+        .as_ref()
+        .is_some_and(|slots| slots.as_slice() == names_attribute.as_slice());
     if heap.get(obj).is_some_and(|s| s.flags.s4) {
         if slot_name == ".Data" {
             let body = heap
@@ -574,14 +650,38 @@ pub fn s4_slot_set(
             slot.flags.s4 = true;
             return Ok(result);
         }
-        if get_attrib(heap, interner, obj, slot_name).is_some() {
+        if get_attrib(heap, interner, obj, slot_name).is_some()
+            && !(slot_name == "names" && internal_names_metadata)
+        {
             return assign_slot_attribute(heap, interner, obj, slot_name, value);
         }
     }
-    let names: Vec<String> = match get_attrib(heap, interner, obj, "names") {
-        Some(n) => string_vec(heap, interner, n),
-        None => Vec::new(),
-    };
+    if slot_name == "names"
+        && positional_slots
+            .as_ref()
+            .is_some_and(|slot_order| slot_order.iter().any(|n| n == "names"))
+    {
+        return assign_slot_attribute(heap, interner, obj, slot_name, value);
+    }
+    if let Some(slot_order) = &positional_slots
+        && let Some(pos) = slot_order.iter().position(|n| n == slot_name)
+        && let Some(RObject::List(items)) = heap.object(obj)
+    {
+        let mut items = items.clone();
+        if pos < items.len() {
+            items[pos] = value;
+            let chain = heap
+                .get(obj)
+                .map(|slot| slot.attrib)
+                .unwrap_or(ValueId::NIL);
+            let result = heap.alloc(RObject::List(items));
+            if let Some(slot) = heap.get_mut(result) {
+                slot.attrib = chain;
+            }
+            return Ok(result);
+        }
+    }
+    let names: Vec<String> = names_attribute;
     if let Some(RObject::List(items)) = heap.object(obj) {
         let mut items = items.clone();
         if let Some(pos) = names.iter().position(|n| n == slot_name)
