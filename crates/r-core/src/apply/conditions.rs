@@ -301,7 +301,7 @@ pub(crate) fn signal_eval_error(
         )?,
         EvalError::ByteCondition(_) => {
             let bytes = owned_bytes.as_deref().unwrap_or_default();
-            let message_id = names.intern_bytes(bytes);
+            let message_id = names.intern_bytes_marked(bytes, crate::intern::EncMark::Unknown);
             make_condition_with_message_id(
                 heap,
                 names,

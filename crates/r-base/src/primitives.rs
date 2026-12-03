@@ -2591,7 +2591,10 @@ fn call_primitive_cold(
         }
         BINDTEXTDOMAIN => system::bindtextdomain_builtin(heap, interner, args, caller_env),
         GETERRMESSAGE => {
-            let text = interner.intern_bytes(&heap.conditions.err_message);
+            let text = interner.intern_bytes_marked(
+                &heap.conditions.err_message,
+                r_core::intern::EncMark::Unknown,
+            );
             Ok(heap.alloc(RObject::String(vec![text])))
         }
         SETERRMESSAGE => {
