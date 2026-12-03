@@ -1113,12 +1113,23 @@ pub fn seq_primitive(
         }
         cursor = cdr;
     }
+    // GNU's argument matching exactly as the closure lattice arranges:
+    // exact tags win first, then a tag that prefixes exactly one formal
+    // matches partially — seq(-pi, pi, len = 8) reaches length.out
+    // exactly as GNU — while ambiguous prefixes match nothing.
     let lookup = |name: &str, position: usize| -> Option<ValueId> {
-        named
+        if let Some(hit) = named.iter().find(|(n, _)| n == name).map(|(_, v)| *v) {
+            return Some(hit);
+        }
+        let partials: Vec<ValueId> = named
             .iter()
-            .find(|(n, _)| n == name)
+            .filter(|(n, _)| name.starts_with(n.as_str()) && n.len() < name.len())
             .map(|(_, v)| *v)
-            .or_else(|| positional.get(position).copied())
+            .collect();
+        if partials.len() == 1 {
+            return Some(partials[0]);
+        }
+        positional.get(position).copied()
     };
     let from = lookup("from", 0).ok_or(EvalError::TypeError("seq requires from"))?;
     // GNU's seq.Date/seq.POSIXt dispatch: a character `by` on classed
@@ -1451,12 +1462,23 @@ pub fn rep_dispatch_inner(
         }
         cursor = cdr;
     }
+    // GNU's argument matching exactly as the closure lattice arranges:
+    // exact tags win first, then a tag that prefixes exactly one formal
+    // matches partially — seq(-pi, pi, len = 8) reaches length.out
+    // exactly as GNU — while ambiguous prefixes match nothing.
     let lookup = |name: &str, position: usize| -> Option<ValueId> {
-        named
+        if let Some(hit) = named.iter().find(|(n, _)| n == name).map(|(_, v)| *v) {
+            return Some(hit);
+        }
+        let partials: Vec<ValueId> = named
             .iter()
-            .find(|(n, _)| n == name)
+            .filter(|(n, _)| name.starts_with(n.as_str()) && n.len() < name.len())
             .map(|(_, v)| *v)
-            .or_else(|| positional.get(position).copied())
+            .collect();
+        if partials.len() == 1 {
+            return Some(partials[0]);
+        }
+        positional.get(position).copied()
     };
     let source = match lookup("x", 0) {
         Some(v) => v,
@@ -2354,12 +2376,23 @@ pub(super) fn gl_builtin(
         }
         cursor = next;
     }
+    // GNU's argument matching exactly as the closure lattice arranges:
+    // exact tags win first, then a tag that prefixes exactly one formal
+    // matches partially — seq(-pi, pi, len = 8) reaches length.out
+    // exactly as GNU — while ambiguous prefixes match nothing.
     let lookup = |name: &str, position: usize| -> Option<ValueId> {
-        named
+        if let Some(hit) = named.iter().find(|(n, _)| n == name).map(|(_, v)| *v) {
+            return Some(hit);
+        }
+        let partials: Vec<ValueId> = named
             .iter()
-            .find(|(n, _)| n == name)
+            .filter(|(n, _)| name.starts_with(n.as_str()) && n.len() < name.len())
             .map(|(_, v)| *v)
-            .or_else(|| positional.get(position).copied())
+            .collect();
+        if partials.len() == 1 {
+            return Some(partials[0]);
+        }
+        positional.get(position).copied()
     };
     // GNU's validation matrix exactly: negative or missing counts
     // error with the parameter-specific texts before construction.

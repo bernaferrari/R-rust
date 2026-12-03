@@ -23,8 +23,10 @@ utf8ToInt <- function(x) {
     }
     as.integer(out)
 }
-intToUtf8 <- function(x, multiple = FALSE) {
+intToUtf8 <- function(x, multiple = FALSE, allow_surrogate_pairs = FALSE) {
     enc_one <- function(cp) {
+        if (is.na(cp) || cp < 0 || cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF))
+            return(NA_character_)
         if (cp < 128) {
             rawToChar(as.raw(cp))
         } else if (cp < 2048) {
@@ -36,7 +38,33 @@ intToUtf8 <- function(x, multiple = FALSE) {
         }
     }
     if (multiple) {
+        if (allow_surrogate_pairs)
+            warning("allow_surrogate_pairs = TRUE is incompatible with multiple = TRUE and will be ignored")
         return(vapply(as.integer(x), enc_one, character(1)))
     }
-    paste(vapply(as.integer(x), enc_one, character(1)), collapse = "")
+    xs <- as.integer(x)
+    ## GNU's single-string mode: surrogate pairs combine when the flag
+    ## allows exactly as utf8.c arranges, and any invalid scalar voids
+    ## the whole string.
+    cps <- xs
+    if (allow_surrogate_pairs && length(cps) >= 2) {
+        out <- integer(0)
+        i <- 1L
+        while (i <= length(cps)) {
+            cp <- cps[i]
+            if (!is.na(cp) && cp >= 0xD800 && cp <= 0xDBFF &&
+                i < length(cps) && !is.na(cps[i + 1]) &&
+                cps[i + 1] >= 0xDC00 && cps[i + 1] <= 0xDFFF) {
+                out <- c(out, 0x10000 + (cp - 0xD800) * 1024 + (cps[i + 1] - 0xDC00))
+                i <- i + 2L
+            } else {
+                out <- c(out, cp)
+                i <- i + 1L
+            }
+        }
+        cps <- out
+    }
+    pieces <- vapply(cps, enc_one, character(1))
+    if (any(is.na(pieces))) return(NA_character_)
+    paste(pieces, collapse = "")
 }
