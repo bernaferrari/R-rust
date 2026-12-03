@@ -32,3 +32,6 @@ sha2 = "0.11"
 getrandom = { version = "0.4", features = ["wasm_js"] }
 fancy-regex = "0.19"
 hashbrown.workspace = true
+
+[build-dependencies]
+lzma-rust2 = { version = "0.21", default-features = false, features = ["std"] }
