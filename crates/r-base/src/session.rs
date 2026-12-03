@@ -2829,6 +2829,88 @@ stopifnot(identical(conditionMessage(badshape),
     }
 
     #[test]
+    fn stats_pppred_native_oracle_regression() {
+        let mut session = Session::new();
+        let script = r#"
+cp <- get("C_pppred", asNamespace("stats"))
+model <- c(
+    2,2,2,6,2,
+    .125,-.25,1.5,
+    .999107042882139,.123456789123456,-.375125125125,.777777777777777,
+    .600000000000001,-.4000000000000004,.2500000000000002,.8999999999999999,
+    -1.07688629413251,-1.18120551531693,-1.28844043071873,-1.35641138647845,
+    -1.36013773136577,-1.28280038068625,
+    .0144356792709859,.130170066960689,.252898692279257,.377878748175369,
+    .500299502860849,.61542743761507,
+    -1,-.2,0,.7,2,3.5,
+    -2,-.5,0,1,1.5,4,
+    902.5)
+x <- c(-.75,-.2,.1,1.25, .5,-.3,.8,1.1, 901.25)
+y0 <- structure(rep(3.5, 9), dim = c(3L, 3L), foo = "kept")
+sc0 <- structure(rep(7.75, 13), foo = "scratch")
+z <- .Fortran(cp, np = as.integer(c(4L, 991L)), x = x, smod = model,
+    y = y0, sc = sc0, NAOK = TRUE, DUP = TRUE, PACKAGE = "stats")
+stopifnot(identical(paste(names(z), collapse = "|"), "np|x|smod|y|sc"))
+stopifnot(identical(sprintf("%a", z$y),
+    c("-0x1.825c68c9ba528p-1", "-0x1.b4fd2a63bafc2p-1",
+      "-0x1.dc04009678443p-1", "-0x1.f81aa540baf83p-1",
+      "0x1.c009406f1f4b4p-1", "0x1.7d55b69bb8d9fp-1",
+      "0x1.f30cbc94dcee7p-1", "0x1.f17f49d742584p-1",
+      "0x1.cp+1")))
+stopifnot(identical(sprintf("%a", z$sc),
+    c("0x1.199999999999ap+0", "0x1.0cccccccccccdp+1", "0x1.8p+1",
+      "0x1.0666666666666p+2", "0x1.4666666666666p+2", "0x1.8666666666666p+2",
+      "0x1.d907412ea5a0cp-7", "0x1.0a969aa41d43cp-3",
+      "0x1.02f7dff2298cep-2", "0x1.82f2a58511075p-2",
+      "0x1.002741a5fc1c8p-1", "0x1.3b194e1b3c511p-1", "0x1.fp+2")))
+stopifnot(identical(sprintf("%a", z$smod[length(z$smod)]), "0x1.c34p+9"))
+stopifnot(identical(dim(z$y), c(3L, 3L)), identical(attr(z$y, "foo"), "kept"))
+stopifnot(identical(attr(z$sc, "foo"), "scratch"))
+stopifnot(identical(y0, structure(rep(3.5, 9), dim = c(3L, 3L), foo = "kept")))
+
+## GNU's CACM347 permutation temporaries truncate most fractional parts but
+## leave the exact tied-projection lattice and both output tails intact.
+mt <- c(1,1,1,6,1,0,1,1,1,20,0,10,21,1,11,2,0,1,2,0,1,902.5)
+xt <- c(-1,0,.5,1,1.5,2,3,901.25)
+zt <- .Fortran(cp, as.integer(c(7L, 991L)), xt, mt, rep(3.5, 8), rep(7.75, 13))
+stopifnot(identical(sprintf("%a", zt[[4]]),
+    c("0x0p+0", "0x0p+0", "0x1.6p+2", "0x1.4p+3", "0x1p+4",
+      "0x1.4p+4", "0x1.4p+4", "0x1.cp+1")))
+stopifnot(identical(sprintf("%a", zt[[3]][10:21]),
+    c("0x0p+0", "0x1p+0", "0x1.4p+3", "0x1.6p+3", "0x1.5p+4", "0x1.4p+4",
+      "0x0p+0", "0x0p+0", "0x1p+0", "0x1p+0", "0x1p+1", "0x1p+1")))
+stopifnot(identical(sprintf("%a", zt[[5]]),
+    c("0x1p+1", "0x1.4p+2", "0x1.8p+1", "0x1.8p+2", "0x1.0666666666666p+2",
+      "0x1p+0", "0x1.4p+4", "0x0p+0", "0x1.4p+3", "0x1.5p+4",
+      "0x1p+0", "0x1.6p+3", "0x1.fp+2")))
+
+## A zero-term packed model reads neither x nor the sorting workspace, exactly
+## as GNU's shortened-constant-model neighbor does.
+zz <- .Fortran(cp, 5L, double(), c(1,1,1,24,0,3,1,902.5), rep(3.5, 6), double())
+stopifnot(identical(zz[[4]], c(3,3,3,3,3,3.5)))
+stopifnot(identical(length(zz[[2]]), 0L), identical(length(zz[[5]]), 0L))
+
+mnna <- mt; mnna[10] <- NA
+naerr <- tryCatch(.Fortran(cp, 7L, xt, mnna, rep(3.5, 8), rep(7.75, 13)),
+    error = function(e) e)
+stopifnot(identical(conditionMessage(naerr), "NA/NaN/Inf in foreign function call (arg 3)"))
+count <- tryCatch(.Fortran(cp, 4L), error = function(e) e)
+stopifnot(identical(conditionMessage(count),
+    "Incorrect number of arguments (1), expecting 5 for 'pppred'"))
+badtype <- tryCatch(.Fortran(cp, as.double(4), xt, mt, rep(3.5, 8), rep(7.75, 13)),
+    error = function(e) e)
+stopifnot(identical(conditionMessage(badtype), "pppred argument 1 must be an integer vector"))
+badshape <- tryCatch(.Fortran(cp, 7L, xt, mt, double(), rep(7.75, 13)),
+    error = function(e) e)
+stopifnot(identical(conditionMessage(badshape),
+    "pppred argument 4 needs at least 7 elements, received 0"))
+"#;
+        session
+            .eval_script(script)
+            .expect("stats pppred native oracle regression");
+    }
+
+    #[test]
     fn math_group_preserves_gnu_attribute_chains() {
         let mut session = Session::new();
         let script = r#"

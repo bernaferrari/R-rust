@@ -521,6 +521,49 @@ fn multi_burg_c_native_adapter(
     foreign_copyback_result(heap, interner, tagged, values, &updates)
 }
 
+fn pppred_fortran_native_adapter(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    tagged: &[(ValueId, ValueId)],
+    values: &[ValueId],
+) -> EvalResult {
+    const SYMBOL: &str = "pppred";
+    if values.len() != 5 {
+        return Err(incorrect_foreign_count(SYMBOL, values.len(), 5));
+    }
+
+    // ppr.f's actual ABI is an integer prediction count followed by four
+    // double vectors. Registration metadata carries no parameterTypes, so
+    // enforce the source-derived types before any slice can be projected.
+    let np = foreign_dimension(heap, values, 0, SYMBOL, 0)?;
+    let x = foreign_real_arg(heap, values, 1, SYMBOL)?;
+    let mut model = foreign_real_arg(heap, values, 2, SYMBOL)?;
+    let mut y = foreign_real_arg(heap, values, 3, SYMBOL)?;
+    let mut scratch = foreign_real_arg(heap, values, 4, SYMBOL)?;
+
+    let shape = r_stats::ppr_predict::Shape::read(&model)
+        .map_err(|error| EvalError::Condition(error.to_string()))?;
+    let multiply = |left: usize, right: usize| {
+        left.checked_mul(right)
+            .ok_or_else(|| EvalError::Condition("packed PPR model extent overflow".to_string()))
+    };
+    require_foreign_length(SYMBOL, 3, y.len(), multiply(np, shape.responses)?)?;
+    if shape.used > 0 {
+        require_foreign_length(SYMBOL, 1, x.len(), multiply(np, shape.predictors)?)?;
+        require_foreign_length(SYMBOL, 4, scratch.len(), multiply(2, shape.observations)?)?;
+    }
+
+    r_stats::ppr_predict::predict(np, &x, &mut model, &mut y, &mut scratch)
+        .map_err(|error| EvalError::Condition(error.to_string()))?;
+
+    let updates = [
+        (2, real_copyback(heap, values[2], model)),
+        (3, real_copyback(heap, values[3], y)),
+        (4, real_copyback(heap, values[4], scratch)),
+    ];
+    foreign_copyback_result(heap, interner, tagged, values, &updates)
+}
+
 fn loess_c_native_adapter(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
@@ -1004,7 +1047,7 @@ pub fn foreign_interface_stub(
             }
             if let Some(registration) = native_registration_of(heap, first)
                 && registration.package == "stats"
-                && matches!(registration.symbol, "stl" | "lowesw" | "lowesp")
+                && matches!(registration.symbol, "stl" | "lowesw" | "lowesp" | "pppred")
             {
                 let (native_tagged, naok) =
                     strip_dotcode_controls(heap, interner, &raw_tagged[1..], caller_env)?;
@@ -1018,6 +1061,9 @@ pub fn foreign_interface_stub(
                 }
                 if registration.symbol == "stl" {
                     return stl_fortran_native_adapter(heap, interner, &native_tagged, &values);
+                }
+                if registration.symbol == "pppred" {
+                    return pppred_fortran_native_adapter(heap, interner, &native_tagged, &values);
                 }
                 return loess_fortran_native_adapter(
                     heap,
