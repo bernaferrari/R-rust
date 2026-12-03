@@ -65,5 +65,30 @@
       "cases_per_generation": 168,
       "statuses_match_collector_checkpoint": true
     }
+  },
+  "integrated_recheck": {
+    "source_commit": "b92c9060b629ac66ac9a0ae6a418d926928723bf",
+    "wasm_sha256": "1a842e617a5247315a39169d62dd7f70de069aa030ec3eeb2b421664534225a9",
+    "native_callback_tests_passed": 8,
+    "native_and_production_wasm_integer_matrix": "match",
+    "production_wasm_callback_fixtures_and_limit_recovery": "pass",
+    "standalone_wasm_benchmark": {
+      "isolated": {
+        "timings_ms": {
+          "old": 1.1905000000000001,
+          "previous": 0.5715,
+          "candidate": 0.4935
+        },
+        "speedup_over_old": 2.4123606889564337
+      },
+      "suite": {
+        "timings_ms": {
+          "old": 1.2805,
+          "previous": 0.852,
+          "candidate": 0.548
+        },
+        "speedup_over_old": 2.336678832116788
+      }
+    }
   }
 }
