@@ -653,6 +653,27 @@ fn pppred_fortran_native_adapter(
     foreign_copyback_result(heap, interner, tagged, values, &updates)
 }
 
+fn setppr_fortran_native_adapter(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    tagged: &[(ValueId, ValueId)],
+    values: &[ValueId],
+) -> EvalResult {
+    const SYMBOL: &str = "setppr";
+    if values.len() != 6 {
+        return Err(incorrect_foreign_count(SYMBOL, values.len(), 6));
+    }
+    let span = foreign_scalar_real(heap, values, 0, SYMBOL)?;
+    let alpha = foreign_scalar_real(heap, values, 1, SYMBOL)?;
+    let optlevel = foreign_scalar_integer(heap, values, 2, SYMBOL)?;
+    let ism = foreign_scalar_integer(heap, values, 3, SYMBOL)?;
+    let df = foreign_scalar_real(heap, values, 4, SYMBOL)?;
+    let gcvpen = foreign_scalar_real(heap, values, 5, SYMBOL)?;
+    heap.stats_fortran_common
+        .setppr(span, alpha, optlevel, ism, df, gcvpen);
+    foreign_copyback_result(heap, interner, tagged, values, &[])
+}
+
 fn setsmu_fortran_native_adapter(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
@@ -1228,7 +1249,7 @@ pub fn foreign_interface_stub(
                 && registration.package == "stats"
                 && matches!(
                     registration.symbol,
-                    "stl" | "lowesw" | "lowesp" | "pppred" | "supsmu" | "setsmu"
+                    "stl" | "lowesw" | "lowesp" | "pppred" | "supsmu" | "setsmu" | "setppr"
                 )
             {
                 let (native_tagged, naok) =
@@ -1252,6 +1273,9 @@ pub fn foreign_interface_stub(
                 }
                 if registration.symbol == "setsmu" {
                     return setsmu_fortran_native_adapter(heap, interner, &native_tagged, &values);
+                }
+                if registration.symbol == "setppr" {
+                    return setppr_fortran_native_adapter(heap, interner, &native_tagged, &values);
                 }
                 return loess_fortran_native_adapter(
                     heap,
