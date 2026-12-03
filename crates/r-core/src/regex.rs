@@ -617,6 +617,19 @@ fn match_capture_node(
     }
 }
 
+fn node_nullable(node: &Node) -> bool {
+    match node {
+        Node::Char(_) | Node::Any | Node::Class { .. } => false,
+        Node::AnchorStart | Node::AnchorEnd => true,
+        Node::Concat(nodes) => nodes.iter().all(node_nullable),
+        Node::Alt(nodes) => nodes.iter().any(node_nullable),
+        Node::Group(inner, _) => node_nullable(inner),
+        Node::Star(..) | Node::Opt(_) => true,
+        Node::Plus(inner, _) => node_nullable(inner),
+        Node::Repeat(inner, min, _) => *min == 0 || node_nullable(inner),
+    }
+}
+
 fn reset_nested_captures(node: &Node, captures: &mut CaptureSpans) {
     match node {
         Node::Group(inner, group) => {
@@ -668,6 +681,8 @@ struct RepetitionState {
     end: usize,
     captures: CaptureSpans,
     empty_locked: bool,
+    optional_productive: bool,
+    productive_any: bool,
     lengths: Vec<usize>,
 }
 
@@ -698,12 +713,20 @@ fn match_capture_repetition(
         end: pos,
         captures: captures.clone(),
         empty_locked: false,
+        optional_productive: false,
+        productive_any: false,
         lengths: Vec::new(),
     };
     let mut current = vec![initial];
     let mut raw = Vec::new();
     let mut raw_seen = std::collections::HashSet::new();
     let mut count = 0usize;
+    // Width sequences are only ordering evidence for counted repetitions
+    // and expanded lower bounds. Direct `*`/`+` loops leave all capture
+    // decompositions visible; retaining a width vector there would only
+    // split otherwise identical capture states and can trip the search cap
+    // on long inputs.
+    let track_lengths = finite_bounded || min >= 2;
 
     loop {
         if count >= min {
@@ -721,18 +744,47 @@ fn match_capture_repetition(
             for outcome in match_capture_node(inner, chars, state.end, &state.captures)? {
                 let width = outcome.end - state.end;
                 let mut lengths = state.lengths.clone();
-                if finite_bounded {
+                if track_lengths {
                     lengths.push(width);
                 }
+                let required = count < min;
                 if width == 0 {
                     // Empty iterations terminate the productive part of a
-                    // repetition. They are still needed for a lower bound
-                    // (`(a?){2}`) and one initial empty iteration is needed
-                    // so a repeated nullable group can capture the null
-                    // string rather than not participating at all.
-                    let needed = count + 1 <= min;
-                    let initial_optional = count == 0 && min == 0 && !state.empty_locked;
-                    if needed || initial_optional {
+                    // repetition. Required copies may be empty regardless of
+                    // earlier empty copies (`(a?){2}` on the empty string).
+                    // In an unbounded optional suffix, however, TRE admits a
+                    // trailing empty iteration only in the expanded-copy
+                    // frontier cases described below; after productive suffix
+                    // iterations the empty iteration is suppressed as a
+                    // loop-cutoff hazard. This distinction is visible in
+                    // capture resets: `((a)?){2,}` resets on "aa" but not on
+                    // "aaa".
+                    let productive_total = if track_lengths {
+                        state.lengths.iter().filter(|width| **width != 0).count()
+                    } else {
+                        usize::from(state.productive_any)
+                    };
+                    let admit = if required {
+                        true
+                    } else if max == usize::MAX {
+                        // A one-copy unbounded repetition is TRE's iterative
+                        // `+`/`{1,}` form and suppresses the trailing empty
+                        // iteration after progress. Lower bounds of two or
+                        // more are expanded copies followed by a star; that
+                        // star exposes one empty iteration when the required
+                        // copies have only just consumed the input, but not
+                        // after the optional suffix itself has progressed.
+                        if state.optional_productive {
+                            false
+                        } else if min <= 1 {
+                            productive_total == 0
+                        } else {
+                            productive_total <= min
+                        }
+                    } else {
+                        true
+                    };
+                    if admit && (!state.empty_locked || count + 1 <= min) {
                         push_repetition_state(
                             &mut next,
                             &mut next_seen,
@@ -740,6 +792,8 @@ fn match_capture_repetition(
                                 end: outcome.end,
                                 captures: outcome.captures,
                                 empty_locked: true,
+                                optional_productive: state.optional_productive,
+                                productive_any: state.productive_any,
                                 lengths,
                             },
                         )?;
@@ -752,6 +806,8 @@ fn match_capture_repetition(
                             end: outcome.end,
                             captures: outcome.captures,
                             empty_locked: false,
+                            optional_productive: state.optional_productive || !required,
+                            productive_any: true,
                             lengths,
                         },
                     )?;
@@ -762,7 +818,56 @@ fn match_capture_repetition(
         count += 1;
     }
 
-    if !finite_bounded {
+    // Repetition width sequences are the part of TRE's expansion order that
+    // survives after capture overwriting. Unbounded repetitions are greedy in
+    // their earliest iteration; a trailing empty iteration is an extension of
+    // the sequence. Counted repetitions of a non-nullable atom additionally
+    // prefer using more expanded copies when input can be divided among them,
+    // while nullable atoms already expose their expansion order through the
+    // widths themselves.
+    let inner_nullable = node_nullable(inner);
+    // Zero/one-copy unbounded repetitions behave like TRE's direct `*`/`+`
+    // loops: all iteration decompositions remain visible to POSIX submatch
+    // comparison. Lower bounds of two or more are expanded copies and expose
+    // the same count preference as bounded repetitions. Nullable repeated
+    // atoms are an exception once two copies are required: their first copy
+    // is itself greedy, so width order dominates instead of being reshuffled
+    // merely to increase the copy count.
+    let count_first = min >= 1 && (!inner_nullable || min == 1);
+    let compare_lengths = |a: &[usize], b: &[usize]| {
+        if count_first {
+            let positive_a = a.iter().filter(|width| **width != 0).count();
+            let positive_b = b.iter().filter(|width| **width != 0).count();
+            let ordering = positive_a.cmp(&positive_b);
+            if ordering != std::cmp::Ordering::Equal {
+                return ordering;
+            }
+        }
+        for (width_a, width_b) in a.iter().zip(b.iter()) {
+            let ordering = width_a.cmp(width_b);
+            if ordering != std::cmp::Ordering::Equal {
+                return ordering;
+            }
+        }
+        match a.len().cmp(&b.len()) {
+            std::cmp::Ordering::Equal => std::cmp::Ordering::Equal,
+            std::cmp::Ordering::Greater => {
+                if finite_bounded {
+                    std::cmp::Ordering::Less
+                } else {
+                    std::cmp::Ordering::Greater
+                }
+            }
+            std::cmp::Ordering::Less => {
+                if finite_bounded {
+                    std::cmp::Ordering::Greater
+                } else {
+                    std::cmp::Ordering::Less
+                }
+            }
+        }
+    };
+    if !finite_bounded && min <= 1 {
         let mut states = Vec::new();
         let mut seen = std::collections::HashSet::new();
         for state in raw {
@@ -778,21 +883,13 @@ fn match_capture_repetition(
         return Ok(states);
     }
 
-    // TRE expands counted repetitions before matching. The observable effect
-    // is that, for one repeated span, the greatest iteration count wins and
-    // equal-count decompositions are greedier in their earlier iterations.
-    // Keep only those dominant decompositions for each end position.
     let mut dominant: Vec<(usize, Vec<usize>, Vec<RepetitionState>)> = Vec::new();
     for state in raw {
         let key = state.lengths.clone();
         if let Some((_, best_key, states)) =
             dominant.iter_mut().find(|(end, _, _)| *end == state.end)
         {
-            match key
-                .len()
-                .cmp(&best_key.len())
-                .then_with(|| key.cmp(best_key))
-            {
+            match compare_lengths(&key, best_key) {
                 std::cmp::Ordering::Greater => {
                     *best_key = key;
                     states.clear();
@@ -1446,6 +1543,33 @@ mod tests {
         assert_eq!(
             captures("((a)?){2,}", "a"),
             vec![Some((0, 1)), Some((1, 1)), None]
+        );
+    }
+
+    #[test]
+    fn posix_repetition_expansion_capture_lattice() {
+        // A required nullable copy captures the empty string and clears its
+        // nested capture.
+        assert_eq!(
+            captures("((a)*){2,}", "aa"),
+            vec![Some((0, 2)), Some((2, 2)), None]
+        );
+        // The optional star suffix exposes that empty final copy when the
+        // required copies exactly consume the input...
+        assert_eq!(
+            captures("((a)?){2,}", "aa"),
+            vec![Some((0, 2)), Some((2, 2)), None]
+        );
+        // ...but not after the suffix itself has consumed another iteration.
+        assert_eq!(
+            captures("((a)?){2,}", "aaa"),
+            vec![Some((0, 3)), Some((2, 3)), Some((2, 3))]
+        );
+        // Expanded lower bounds divide input across copies before capture
+        // length ties are considered.
+        assert_eq!(
+            captures("((a|aa)){2,}", "aaaa"),
+            vec![Some((0, 4)), Some((3, 4)), Some((3, 4))]
         );
     }
 
