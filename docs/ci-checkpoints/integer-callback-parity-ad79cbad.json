@@ -1,0 +1,69 @@
+{
+  "schema_version": 1,
+  "source_commit": "ad79cbadc360445189d9b530ae143ac01b700e14",
+  "overflow_warning_commit": "d6adbc8da4a19480bc944fb16373a85481651d76",
+  "gnu_r_commit": "bac583951b728e97b9786804d3b4081f0fe18df5",
+  "signed_integer_matrix": {
+    "operand_pairs": 768,
+    "oracle_output_sha256": "5bbabb1de141b339a5ab40262e319873855e509298c49d2c6a4553a8173a9dd5",
+    "native_and_production_wasm": "match"
+  },
+  "overflow": {
+    "compiled_callback_warning_handler_and_environment_mutation": "pass",
+    "warn_2_escalation_and_suppression": "pass"
+  },
+  "standalone_wasm_benchmark": {
+    "reference": "wasm-standalone-unlist-38889351.json",
+    "engine_sha256": {
+      "old": "7aab9f5c24ec8f5d4a8f3016c5f2527ebe6aec140a6377a6400852cdb2d447f6",
+      "previous": "3bf6fd2265cffb1ab2dd53bb31065439f1317288e5efd3ef56a726e84911c7d6",
+      "candidate": "1c89a2d06d8cbce663cea0e686d4f5e1e1cc39dce9db19b7348b157e2c498af3"
+    },
+    "measured_samples_per_case": 36,
+    "warmups_per_case": 9,
+    "recheck": {
+      "isolated": {
+        "timings_ms": {
+          "old": 1.1280000000000001,
+          "previous": 0.5435000000000001,
+          "candidate": 0.5165
+        },
+        "speedup_over_old": 2.1839303000968058
+      },
+      "suite": {
+        "timings_ms": {
+          "old": 1.366,
+          "previous": 0.953,
+          "candidate": 0.57
+        },
+        "speedup_over_old": 2.396491228070176
+      }
+    }
+  },
+  "verification": {
+    "scoped_release_rust": {
+      "passed": 373,
+      "failed": 0,
+      "ignored": 3
+    },
+    "clippy_all_targets_deny_warnings": "pass",
+    "chromium": 62,
+    "everyday": {
+      "native": 20,
+      "wasm": 20
+    },
+    "upstream": {
+      "status_counts": {
+        "pass": 17,
+        "fail": 38,
+        "skip": 30
+      },
+      "changes_from_collector_checkpoint": []
+    },
+    "portable_wasm": {
+      "passed_per_generation": 144,
+      "cases_per_generation": 168,
+      "statuses_match_collector_checkpoint": true
+    }
+  }
+}
