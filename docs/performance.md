@@ -58,6 +58,35 @@ Treat the ratios as local directional measurements. They include process
 startup, parsing, evaluation, and printing, so they are useful for Android-style
 embedding work but not a replacement for lower-level profiler runs.
 
+## Standalone Wasm list flattening at `38889351`
+
+| 15,000-result workload | Old Wasm | Previous Wasm | Current Wasm | Speedup over old |
+| --- | ---: | ---: | ---: | ---: |
+| Single flatten in an isolated warmed session | 1.075 ms | 0.504 ms | 0.477 ms | 2.25× |
+| Single flatten after other workloads | 1.444 ms | 0.971 ms | 0.596 ms | 2.42× |
+| Sixteen flattens in one request after other workloads | 7.476 ms | 1.780 ms | 1.299 ms | 5.75× |
+
+The old baseline is `6619f653` and the previous build is `107b51004`.
+All timed output matches pinned GNU R. The callback results are created
+before timing. Each value is the median of three runs of 36 paired
+production-Wasm CPU samples.
+
+GNU R's `do_unlist` selects the result type and fills a typed vector.
+Rove already copied plain scalar values directly, but its bounded sessions
+traced each retained boxed result at the statement boundary. Collection
+and edge tracing were 1,562 of 2,316 samples in the pre-change Wasm profile.
+The collector now marks plain atomic list children from generation metadata
+without reading their full slots. Mutable access clears the entry so a later
+attribute or type change receives the ordinary trace. This uses four bytes
+of metadata per arena slot. Collection timing and admission checks are
+preserved.
+
+The candidate passed 373 scoped release tests, Clippy with warnings
+denied, 62 Chromium tests, and all 20 everyday workflows on both targets.
+The concurrent `seq()` fix moved the upstream `simple-true.R` driver to
+passing. The other upstream statuses and all portable Wasm statuses stayed
+the same. [Benchmark and verification receipt](ci-checkpoints/wasm-standalone-unlist-38889351.json)
+
 ## Guarded callbacks and scalar flattening at `107b5100`
 
 | Warmed workload | Pinned GNU R | ARM before | ARM after | Production Wasm before | Production Wasm after |
