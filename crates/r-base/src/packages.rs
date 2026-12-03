@@ -628,6 +628,17 @@ pub fn make_lazy_variable_promise(
 ) -> ValueId {
     let primitive = heap.alloc(RObject::Primitive(crate::primitives::LAZY_PACKAGE_VARIABLE));
     let package_value = heap.alloc(RObject::String(vec![interner.intern_string(package)]));
+    lazy_variable_promise(heap, interner, primitive, package_value, name, namespace)
+}
+
+fn lazy_variable_promise(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    primitive: ValueId,
+    package_value: ValueId,
+    name: &str,
+    namespace: ValueId,
+) -> ValueId {
     let name_value = heap.alloc(RObject::String(vec![interner.intern_string(name)]));
     let tail = heap.alloc(RObject::Pairlist {
         car: name_value,
@@ -1330,6 +1341,9 @@ pub fn initialize_baked_package_namespaces(
     // Pass 3: install variable bindings. Namespace metadata and the methods
     // table are persistent environments and bind eagerly; every ordinary
     // variable receives the hidden fetch promise.
+    let promise_roots = heap.eval.eval_roots.frame();
+    let loader = promise_roots
+        .protect(heap.alloc(RObject::Primitive(crate::primitives::LAZY_PACKAGE_VARIABLE)));
     for asset in PACKAGE_ASSETS {
         let Some(namespace) = heap.packages.package_registry.get(asset.name).copied() else {
             continue;
@@ -1345,6 +1359,7 @@ pub fn initialize_baked_package_namespaces(
         // the .__NAMESPACE__. variable itself rather than guessing a key.
         let metadata_env = load_package_variable(heap, interner, asset.name, ".__NAMESPACE__.")
             .filter(|value| matches!(heap.object(*value), Some(RObject::Environment { .. })));
+        let package = heap.alloc(RObject::String(vec![interner.intern_string(asset.name)]));
         for name in variable_names {
             let sym = interner.intern_symbol(&name);
             if name == ".__NAMESPACE__."
@@ -1353,7 +1368,7 @@ pub fn initialize_baked_package_namespaces(
                 let _ = env::define(heap, namespace, sym, metadata);
                 continue;
             }
-            let promise = make_lazy_variable_promise(heap, interner, asset.name, &name, namespace);
+            let promise = lazy_variable_promise(heap, interner, loader, package, &name, namespace);
             let _ = env::define(heap, namespace, sym, promise);
         }
         if let Some(metadata) = metadata_env {

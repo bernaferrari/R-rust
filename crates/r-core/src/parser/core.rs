@@ -36,53 +36,38 @@ impl<'h, 'i> Parser<'h, 'i> {
                 break;
             }
         }
-        let mut inside_group = Vec::with_capacity(tokens.len());
         let mut inside_nest = Vec::with_capacity(tokens.len());
         let mut group_opener: Vec<Option<usize>> = Vec::with_capacity(tokens.len());
-        let mut depth = 0usize;
-        let mut nest_stack: Vec<bool> = Vec::new();
-        let mut opener_stack: Vec<usize> = Vec::new();
+        let mut groups: Vec<(usize, bool)> = Vec::new();
         for (idx, tok) in tokens.iter().enumerate() {
-            inside_group.push(depth > 0);
-            inside_nest.push(nest_stack.last().copied().unwrap_or(false));
-            group_opener.push(opener_stack.last().copied());
+            let group = groups.last().copied();
+            inside_nest.push(group.is_some_and(|(_, nested)| nested));
+            group_opener.push(group.map(|(position, _)| position));
             match tok {
                 Token::LParen | Token::LBracket => {
-                    opener_stack.push(idx);
-                    depth += 1;
-                    nest_stack.push(true);
+                    groups.push((idx, true));
                 }
                 Token::LBrace => {
-                    opener_stack.push(idx);
-                    depth += 1;
-                    nest_stack.push(false);
+                    groups.push((idx, false));
                 }
                 Token::LDoubleBracket => {
-                    opener_stack.push(idx);
-                    opener_stack.push(idx);
-                    depth += 2;
-                    nest_stack.push(true);
-                    nest_stack.push(true);
+                    groups.extend([(idx, true); 2]);
                 }
                 Token::RParen | Token::RBracket | Token::RBrace => {
-                    opener_stack.pop();
-                    depth = depth.saturating_sub(1);
-                    nest_stack.pop();
+                    groups.pop();
                 }
                 _ => {}
             }
         }
-        let source_chars: Vec<char> = input.chars().collect();
         Parser {
             tokens,
             spans,
-            source: source_chars,
+            source: lexer.into_chars(),
             pos: 0,
             heap,
             interner,
             placeholder: ValueId::NIL,
             have_pipebind,
-            inside_group,
             inside_nest,
             group_opener,
             token_literal_warnings,

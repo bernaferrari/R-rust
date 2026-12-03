@@ -109,6 +109,10 @@ impl Lexer {
         }
     }
 
+    pub(super) fn into_chars(self) -> Vec<char> {
+        self.chars
+    }
+
     pub fn warn_literal(&mut self, message: &str) {
         self.pending_literal_warnings.push(message.to_string());
     }
