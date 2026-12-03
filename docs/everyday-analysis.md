@@ -11,6 +11,12 @@ workflow stays in the denominator. A pass requires a measured result, and an
 unmeasured workflow earns no credit. Silent wrong results, crashes and data
 loss in supported workflows block release even when the score is high.
 
+At `81f9c32c`, all **20 workflows** passed again on native Rport and
+production Wasm. The build also passed 62 Chromium tests, 370 release
+tests across the four affected crates, and Clippy. Each of the 85 upstream
+cases had the same result as at `1ba0deb5`.
+[Benchmark and verification receipt](ci-checkpoints/wasm-startup-and-scalar-loop-81f9c32c.json)
+
 At `1ba0deb5`, all **20 workflows** passed on native Rport and production
 Wasm. Chromium passed 62 browser tests and 13 production preview tests.
 The workspace passed 591 tests with four ignored. Native ARM and ARM

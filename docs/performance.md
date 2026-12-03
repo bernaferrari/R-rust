@@ -58,6 +58,30 @@ Treat the ratios as local directional measurements. They include process
 startup, parsing, evaluation, and printing, so they are useful for Android-style
 embedding work but not a replacement for lower-level profiler runs.
 
+## Wasm startup and scalar loops at `81f9c32c`
+
+| Workload | Previous build | Current build |
+| --- | ---: | ---: |
+| Fresh production Wasm session | 60.55 ms | 58.86 ms |
+| Warmed 50,000-iteration loop on native ARM | 46.86 ms | 26.98 ms |
+| Warmed 50,000-iteration loop in production Wasm | 141.56 ms | 65.27 ms |
+
+The table shows paired median CPU times on an Apple M2 Max against
+`1ba0deb5`. With the module loaded, each fresh Wasm measurement creates
+a session, evaluates a scalar expression and closes the session. The
+earlier `cf028ef8` startup build took 60.46 ms in that same run. Bootstrap
+reuses the lexer's character buffer and shares immutable constants among
+lazy package promises within each session.
+
+GNU R took 4.67 ms with its default JIT and 11.10 ms with JIT off. Its
+bytecode has dedicated loop and variable instructions. Rport's compiler
+previously sent the assignment and nested arithmetic through ordinary
+calls. It now executes bounded scalar assignments directly when the
+operators and bindings allow it. Dense symbol ranges use a direct
+binding index. A sample of the optimized loop still shows time in
+binding lookup, scalar expression evaluation and garbage collection.
+[Benchmark and verification receipt](ci-checkpoints/wasm-startup-and-scalar-loop-81f9c32c.json)
+
 ## Evaluator performance on ARM at `1ba0deb5`
 
 Sampling the release evaluator showed time in allocation, temporary GC
