@@ -257,7 +257,29 @@
     },
     "status": "incomplete",
     "result": null,
-    "log_sha256": "4a3a05441e17f7f68e809ef08815d574f875fe4371acb8f7453f346e1affe57b"
+    "log_sha256": "4a3a05441e17f7f68e809ef08815d574f875fe4371acb8f7453f346e1affe57b",
+    "focused_miri_host_replay": {
+      "source_commit": "2156e31f88f6656014aff2fbdc36ab4437e8376e",
+      "test": "host_surface_raster_recording_outlives_source_heap",
+      "command": "RUSTUP_TOOLCHAIN=nightly scripts/cargo_dev.sh miri test --release -p r-graphics --lib host_surface_raster_recording_outlives_source_heap",
+      "scope": "Host surface capture, graphics snapshot, version-3 RDS encoding, source heap drop, replay onto a fresh larger host surface, RGBA samples and device reconciliation.",
+      "status": "pass",
+      "miri_log_sha256": "5a0fff63a6d4150e5436bb45b52925aa370c18ab2a214b69c74cd4af9b4f85ad",
+      "native_log_sha256": "2e140a083a4863f37d601514c7590e0e57dd89ac10eb05a097a27cc1b36edb5e"
+    },
+    "full_session_miri_renderer": {
+      "status": "stopped_after_focused_renderer_reproduction",
+      "miri_arm_full_session_log_sha256": "28ec0c2dba28896662eaa489caccf2331078901ed58074bb7aee1ebbae3a3d91",
+      "renderer_followup": "rport-v5meb",
+      "arm_renderer": {
+        "reason": "Miri does not implement llvm.aarch64.neon.ushl.v8i16 used by fearless_simd through Vello",
+        "log_sha256": "a36768e8a61686aeb0efc4b3c8f5ebe0272fc8109c6ca6420dd323f6e538822d"
+      },
+      "x86_scalar_renderer": {
+        "reason": "Vello CPU 0.2.0 copy_solid called bytemuck::cast_slice_mut<u8, u32> on a scratch slice that triggered the alignment panic",
+        "log_sha256": "da5760529ce95ad501921a89f644defafa2fca11e71368d6270d40891e52988b"
+      }
+    }
   },
   "upstream": {
     "execution": {
