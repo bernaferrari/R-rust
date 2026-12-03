@@ -60,6 +60,20 @@ impl Default for PureSession {
     }
 }
 
+fn limit_result_output(mut output: String, limit: Option<usize>) -> String {
+    if let Some(limit) = limit
+        && output.len() > limit
+    {
+        let mut boundary = limit;
+        while !output.is_char_boundary(boundary) {
+            boundary -= 1;
+        }
+        output.truncate(boundary);
+        output.push_str("\n[result output truncated by runtime limit]");
+    }
+    output
+}
+
 impl PureSession {
     pub fn new() -> Self {
         // std::env::temp_dir panics on wasm32-unknown-unknown; browser
@@ -135,25 +149,11 @@ impl PureSession {
             (None, None) => RValue::Null,
         };
         let value = typed.numeric_scalar_value();
-        let mut display = full.output;
-        // The display truncation pass exactly as the facade's result
-        // budget — the transcript itself fits the embedder's budget or
-        // it ends at the boundary with the truncation marker.
-        if let Some(limit) = self.result_limit
-            && display.len() > limit
-        {
-            let mut boundary = limit;
-            while !display.is_char_boundary(boundary) {
-                boundary -= 1;
-            }
-            display.truncate(boundary);
-            display.push_str("\n[result output truncated by runtime limit]");
-        }
         RResult {
             value,
             typed,
-            output: display,
-            stdout: full.stdout,
+            output: limit_result_output(full.output, self.result_limit),
+            stdout: limit_result_output(full.stdout, self.result_limit),
             stderr: full.stderr,
         }
     }
