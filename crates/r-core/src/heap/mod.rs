@@ -11,7 +11,9 @@ mod intrinsic;
 mod pressure;
 mod roots;
 mod state;
-pub use state::{Arena, ConditionState, EvalState, IoState, PackageState, ResourceLimits};
+pub use state::{
+    Arena, ConditionState, EvalState, IoState, OutputDiversion, PackageState, ResourceLimits,
+};
 
 pub use alloc::payload_estimate;
 pub use altrep::AltrepMaterializeError;

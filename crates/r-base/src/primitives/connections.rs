@@ -795,7 +795,10 @@ pub fn file_path_primitive(
             let id = column[i % column.len()];
             if interner.enc_mark(id) == EncMark::Latin1 {
                 let original = interner.string_bytes(id);
-                if original.iter().any(|byte| !r_core::intern::latin1_byte_is_defined(*byte)) {
+                if original
+                    .iter()
+                    .any(|byte| !r_core::intern::latin1_byte_is_defined(*byte))
+                {
                     return Err(EvalError::Condition(format!(
                         "unable to translate '{}' to UTF-8",
                         r_core::intern::latin1_bytes_text(original)
@@ -1066,17 +1069,31 @@ pub fn sink_primitive(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    let operands = eval_args_up_to(heap, interner, args, caller_env, 1)?;
-    if operands.is_empty() || operands[0] == ValueId::NIL {
+    let operands = bind_formals(
+        heap,
+        interner,
+        args,
+        caller_env,
+        &["file", "append", "type", "split"],
+    )?;
+    let file = operands[0].unwrap_or(ValueId::NIL);
+    let append = operands[1].is_some_and(|arg| logical_scalar(heap, arg));
+    let split = operands[3].is_some_and(|arg| logical_scalar(heap, arg));
+    if file == ValueId::NIL {
         if heap
             .io
             .output_diversions
             .last()
-            .is_some_and(|(con, _)| *con != ValueId::NIL)
+            .is_some_and(|out| out.connection != ValueId::NIL)
         {
-            let (con, output) = heap.io.output_diversions.pop().unwrap();
-            connection_write(heap, interner, con, output.as_bytes())?;
+            let destination = heap.io.output_diversions.pop().unwrap();
             heap.io.sink_depth -= 1;
+            connection_write(
+                heap,
+                interner,
+                destination.connection,
+                destination.text.as_bytes(),
+            )?;
         } else {
             heap.io.sink_file = None;
             heap.io.sink_depth = 0;
@@ -1084,14 +1101,38 @@ pub fn sink_primitive(
         heap.eval.visible = false;
         return Ok(ValueId::NIL);
     }
-    if is_connection(heap, operands[0]) || heap.io.browser_files_enabled {
-        heap.io.output_diversions.push((operands[0], String::new()));
+    if is_connection(heap, file) || heap.io.browser_files_enabled {
+        let file = if is_connection(heap, file) {
+            file
+        } else {
+            let path = string_operand(heap, interner, file)
+                .ok_or(EvalError::TypeError("invalid sink file"))?;
+            open_file_connection(
+                heap,
+                interner,
+                path,
+                if append { "a" } else { "w" }.into(),
+                "file",
+            )?
+        };
+        heap.io
+            .output_diversions
+            .push(r_core::heap::OutputDiversion {
+                connection: file,
+                text: String::new(),
+                split,
+            });
         heap.io.sink_depth += 1;
         heap.eval.visible = false;
         return Ok(ValueId::NIL);
     }
-    let path = string_operand(heap, interner, operands[0]).unwrap_or_default();
-    let file = std::fs::File::create(&path)
+    let path = string_operand(heap, interner, file).unwrap_or_default();
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .append(append)
+        .truncate(!append)
+        .open(&path)
         .map_err(|e| RSignal::from(EvalError::Condition(format!("cannot open sink file: {e}"))))?;
     heap.io.sink_file = Some(file);
     heap.io.sink_depth = 1;
@@ -2159,27 +2200,52 @@ pub(super) fn capture_output_builtin(
     // Each argument evaluates in order; everything the evaluation
     // writes to the output buffer drains into the result as one
     // element per line exactly as GNU's sink capture.
+    let roots = heap.eval.eval_roots.frame();
     let mut exprs = Vec::new();
     let mut messages = false;
+    let mut file = ValueId::NIL;
+    let mut append = false;
+    let mut split = false;
     for (expr, tag) in raw_args_tagged(heap, args) {
-        if pairlist_tag_text(heap, interner, tag) == "type" {
-            let kind = force_arg(heap, interner, expr, caller_env)?;
-            let kind = string_operand(heap, interner, kind).unwrap_or_default();
-            if !matches!(kind.as_str(), "output" | "message") {
-                return Err(EvalError::TypeError("invalid capture type").into());
+        match pairlist_tag_text(heap, interner, tag).as_str() {
+            "type" => {
+                let kind = force_arg(heap, interner, expr, caller_env)?;
+                let kind = string_operand(heap, interner, kind).unwrap_or_default();
+                if !matches!(kind.as_str(), "output" | "message") {
+                    return Err(EvalError::TypeError("invalid capture type").into());
+                }
+                messages = kind == "message";
             }
-            messages = kind == "message";
-        } else {
-            exprs.push(expr);
+            "file" => {
+                file = force_arg(heap, interner, expr, caller_env)?;
+                roots.protect(file);
+            }
+            "append" => {
+                let flag = force_arg(heap, interner, expr, caller_env)?;
+                append = logical_scalar(heap, flag);
+            }
+            "split" => {
+                let flag = force_arg(heap, interner, expr, caller_env)?;
+                split = logical_scalar(heap, flag);
+            }
+            _ => exprs.push(expr),
         }
     }
-    if messages {
+    let index = if messages {
+        let index = heap.io.message_captures.len();
         heap.io.message_captures.push(String::new());
+        index
     } else {
+        let index = heap.io.output_diversions.len();
         heap.io
             .output_diversions
-            .push((ValueId::NIL, String::new()));
-    }
+            .push(r_core::heap::OutputDiversion {
+                connection: ValueId::NIL,
+                text: String::new(),
+                split,
+            });
+        index
+    };
     let result = (|| -> Result<(), RSignal> {
         for arg in exprs {
             let value = eval(heap, interner, arg, caller_env)?;
@@ -2190,10 +2256,35 @@ pub(super) fn capture_output_builtin(
         Ok(())
     })();
     let captured = if messages {
-        heap.io.message_captures.pop().unwrap()
+        heap.io.message_captures.remove(index)
+    } else if index < heap.io.output_diversions.len() {
+        heap.io.output_diversions.remove(index).text
     } else {
-        heap.io.output_diversions.pop().unwrap().1
+        String::new()
     };
+    if file != ValueId::NIL {
+        let written = if is_connection(heap, file) {
+            connection_write(heap, interner, file, captured.as_bytes())
+        } else if let Some(path) = string_operand(heap, interner, file) {
+            let written = if append {
+                r_core::vfile::write_file_at(heap, &path, 0, true, captured.as_bytes()).map(|_| ())
+            } else {
+                r_core::vfile::write_file(heap, &path, captured.as_bytes())
+            };
+            written.map_err(|error| {
+                EvalError::Condition(format!("cannot open sink file: {error}")).into()
+            })
+        } else {
+            Err(
+                EvalError::TypeError("'file' must be NULL, a character string or a connection")
+                    .into(),
+            )
+        };
+        result?;
+        written?;
+        heap.eval.visible = false;
+        return Ok(ValueId::NIL);
+    }
     result?;
     let lines: Vec<r_core::intern::InternedStr> = captured
         .lines()

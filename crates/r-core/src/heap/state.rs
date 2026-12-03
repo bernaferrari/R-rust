@@ -215,6 +215,13 @@ pub struct ConditionState {
 
 /// Session console, connections, filesystem and process environment.
 #[derive(Debug, Default)]
+pub struct OutputDiversion {
+    pub connection: ValueId,
+    pub text: String,
+    pub split: bool,
+}
+
+#[derive(Debug, Default)]
 pub struct IoState {
     /// The process umask shadow GNU's Sys.umask mutates — applied
     /// explicitly at file/dir creation since the test harness shares the
@@ -235,7 +242,7 @@ pub struct IoState {
     /// Output diversion: while a sink file is active every emitted byte
     /// lands there instead of the capture buffer, exactly as GNU's sink().
     pub sink_file: Option<std::fs::File>,
-    pub output_diversions: Vec<(crate::id::ValueId, String)>,
+    pub output_diversions: Vec<OutputDiversion>,
     pub message_captures: Vec<String>,
     /// Sink depth counter backing sink.number().
     pub sink_depth: i32,
@@ -390,31 +397,37 @@ impl IoState {
     }
 
     fn emit_channel(&mut self, text: &str, message: bool) {
-        let destination = if message {
-            self.message_captures.last_mut()
-        } else {
-            self.output_diversions.last_mut().map(|(_, s)| s)
-        };
-        if destination.is_none()
-            && !message
-            && let Some(file) = &mut self.sink_file
-        {
-            use std::io::Write;
-            let _ = file.write_all(text.as_bytes());
-            return;
-        }
-        let dest = destination.unwrap_or(&mut self.output);
-        let remaining = self.output_byte_cap.map_or(usize::MAX, |cap| {
+        let mut remaining = self.output_byte_cap.map_or(usize::MAX, |cap| {
             cap.saturating_sub(self.output_bytes_emitted)
         });
-        let mut end = text.len().min(remaining);
-        if end < text.len() {
-            self.output_capture_truncated = true;
-            while !text.is_char_boundary(end) {
-                end -= 1;
+        let truncated = &mut self.output_capture_truncated;
+        let mut append = |dest: &mut String| {
+            let mut end = text.len().min(remaining);
+            if end < text.len() {
+                *truncated = true;
+                while !text.is_char_boundary(end) {
+                    end -= 1;
+                }
+            }
+            remaining -= end;
+            self.output_bytes_emitted += end;
+            dest.push_str(&text[..end]);
+        };
+        if message {
+            append(self.message_captures.last_mut().unwrap_or(&mut self.output));
+            return;
+        }
+        for destination in self.output_diversions.iter_mut().rev() {
+            append(&mut destination.text);
+            if !destination.split {
+                return;
             }
         }
-        self.output_bytes_emitted += end;
-        dest.push_str(&text[..end]);
+        if let Some(file) = &mut self.sink_file {
+            use std::io::Write;
+            let _ = file.write_all(text.as_bytes());
+        } else {
+            append(&mut self.output);
+        }
     }
 }

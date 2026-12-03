@@ -6,7 +6,12 @@ use crate::id::ValueId;
 impl Runtime {
     pub(crate) fn extend_intrinsic_roots(&self, out: &mut Vec<ValueId>) {
         self.eval.extend_roots(out);
-        out.extend(self.io.output_diversions.iter().map(|(con, _)| *con));
+        out.extend(
+            self.io
+                .output_diversions
+                .iter()
+                .map(|destination| destination.connection),
+        );
         out.extend(self.io.connection_table.iter().flatten().copied());
         out.extend(
             self.io
