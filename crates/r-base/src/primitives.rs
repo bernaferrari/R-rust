@@ -17,9 +17,8 @@ pub use arithmetic::{
     concat_vectors, cospi_exact, droplevels_impl, eval_args_up_to, fold_numeric, is_na_primitive,
     lgamma1p, logic_elementwise, logic_not, logic_short_circuit, logicals_of_value, math_unary,
     math2_primitive, numeric_operands, numerics_of, parse_gnu_double, pminmax_primitive,
-    propagate_attributes, range_primitive, reduction, reduction_fold, round_half_even,
-    seq_int_primitive, sign_primitive, sinpi_exact, stat_primitive, summary_primitive, tanpi_exact,
-    trig_unary,
+    propagate_attributes, range_primitive, reduction, round_half_even, seq_int_primitive,
+    sign_primitive, sinpi_exact, stat_primitive, summary_primitive, tanpi_exact, trig_unary,
 };
 
 mod attributes;

@@ -1507,6 +1507,7 @@ pub fn reduction(
     // GNU's variadic shape: every unlabeled argument concatenates into the
     // reduction input; the tagged na.rm strips NA positions instead of
     // poisoning.
+    let roots = heap.eval.eval_roots.frame();
     let mut inputs: Vec<ValueId> = Vec::new();
     let mut evaluated_args = Vec::new();
     let mut na_rm = false;
@@ -1519,6 +1520,7 @@ pub fn reduction(
         }
         let evaluated = eval(heap, interner, car, caller_env)?;
         let value = force_if_promise(heap, interner, evaluated)?;
+        roots.protect(value);
         evaluated_args.push(value);
         let tag_name = match heap.object(tag) {
             Some(RObject::Symbol { name, .. }) => Some(interner.symbol_name(*name).to_string()),
@@ -1548,11 +1550,12 @@ pub fn reduction(
     )? {
         return Ok(value);
     }
-    if inputs.is_empty() {
-        return Err(EvalError::TypeError("reduction requires input").into());
-    }
-    let combined = concat_vectors(heap, &inputs).map_err(RSignal::from)?;
-    reduction_fold(heap, op, &[combined], na_rm)
+    let combined = if inputs.is_empty() {
+        heap.alloc(RObject::Logical(Vec::new()))
+    } else {
+        concat_vectors(heap, &inputs)?
+    };
+    reduction_fold(heap, interner, op, combined, na_rm, caller_env)
 }
 
 /// Concatenate vectors exactly as `c()` — same-type fast path, numeric
@@ -1664,21 +1667,21 @@ fn sum_vector(heap: &Heap, input: ValueId, na_rm: bool) -> Result<RObject, EvalE
     })
 }
 
-pub fn reduction_fold(
+fn reduction_fold(
     heap: &mut Heap,
+    interner: &mut SymbolInterner,
     op: PrimitiveId,
-    operands: &[ValueId],
+    input: ValueId,
     na_rm: bool,
+    caller_env: ValueId,
 ) -> EvalResult {
     if op == SUM {
-        let result = sum_vector(heap, operands[0], na_rm)?;
+        let result = sum_vector(heap, input, na_rm)?;
         return Ok(heap.alloc(result));
     }
     // GNU type fidelity: integer/logical inputs fold in integer arithmetic
     // for sum/prod and preserve type for min/max; real inputs fold in real.
-    if let Some(RObject::Integer(values)) | Some(RObject::Logical(values)) =
-        heap.object(operands[0])
-    {
+    if let Some(RObject::Integer(values)) | Some(RObject::Logical(values)) = heap.object(input) {
         let mut values = Cow::Borrowed(values.as_slice());
         if values.contains(&r_core::object::NA_INTEGER) {
             if !na_rm {
@@ -1690,10 +1693,7 @@ pub fn reduction_fold(
         // element answering the real infinity exactly as the arrangement
         // arranges, the warning riding the no-non-missing condition.
         if values.is_empty() && (op == MIN || op == MAX) {
-            heap.conditions.pending_warnings.push((
-                "no non-missing arguments to max; returning -Inf".to_string(),
-                None,
-            ));
+            warn_empty_extreme(heap, interner, op, caller_env)?;
             let extreme = if op == MIN {
                 f64::INFINITY
             } else {
@@ -1708,9 +1708,9 @@ pub fn reduction_fold(
         };
         return Ok(heap.alloc(RObject::Integer(vec![result])));
     }
-    let mut values = match heap.object(operands[0]) {
+    let mut values = match heap.object(input) {
         Some(RObject::Real(values)) => Cow::Borrowed(values.as_slice()),
-        _ => Cow::Owned(reals_of_value(heap, operands[0]).map_err(RSignal::from)?),
+        _ => Cow::Owned(reals_of_value(heap, input).map_err(RSignal::from)?),
     };
     if values.iter().any(|v| v.is_nan()) {
         if !na_rm {
@@ -1728,12 +1728,24 @@ pub fn reduction_fold(
     };
     // GNU's empty-extreme warning exactly as the arrangement arranges.
     if empty_extreme {
-        heap.conditions.pending_warnings.push((
-            "no non-missing arguments to max; returning -Inf".to_string(),
-            None,
-        ));
+        warn_empty_extreme(heap, interner, op, caller_env)?;
     }
     Ok(heap.alloc(RObject::Real(vec![result])))
+}
+
+fn warn_empty_extreme(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    op: PrimitiveId,
+    caller_env: ValueId,
+) -> Result<(), RSignal> {
+    let message = if op == MIN {
+        "no non-missing arguments to min; returning Inf"
+    } else {
+        "no non-missing arguments to max; returning -Inf"
+    };
+    let call = heap.eval.primitive_call;
+    super::conditions::signal_warning_with_call(heap, interner, message, caller_env, call)
 }
 
 /// GNU's SHALLOW_DUPLICATE_ATTRIB arrangement exactly — the result carries

@@ -64,6 +64,17 @@ local({
                   identical(getOption("rport.warning.probe"), 2L))
     })
     stopifnot(is.null(getOption("rport.warning.probe")))
+    for (f in list(min, max)) {
+        want <- if (identical(f, min)) Inf else -Inf
+        seen <- FALSE
+        value <- withCallingHandlers(f(numeric()), warning = function(w) {
+            seen <<- startsWith(conditionMessage(w), "no non-missing arguments")
+            invokeRestart("muffleWarning")
+        })
+        stopifnot(seen, identical(value, want),
+                  identical(suppressWarnings(f()), want),
+                  identical(suppressWarnings(f(NA_integer_, na.rm = TRUE)), want))
+    }
     stopifnot(identical(suppressWarnings(9L), 9L), identical(suppressMessages(10L), 10L))
     TRUE
 })
