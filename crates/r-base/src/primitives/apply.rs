@@ -103,9 +103,12 @@ pub fn apply_family(
                         _ => {}
                     }
                 }
-                let evaluated = eval(heap, interner, car, caller_env)?;
-                let evaluated = force_if_promise(heap, interner, evaluated)?;
-                extra_nodes.push((evaluated, tag));
+                let promise = if matches!(heap.object(car), Some(RObject::Promise { .. })) {
+                    car
+                } else {
+                    r_core::eval::new_promise(heap, car, caller_env)
+                };
+                extra_nodes.push((promise, tag));
             }
             cursor = next;
         }

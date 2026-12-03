@@ -480,7 +480,8 @@ fn lapply_extent(
     // application behind the element exactly as lapply's ... arranges,
     // their tags carrying the named matching lattice. lapply consumes no
     // trailing formals of its own: the simplify/USE.NAMES tag lattice is
-    // sapply's alone, so every trailing operand evaluates and forwards.
+    // sapply's alone. Keep the arguments lazy so the callback can
+    // capture their expressions or evaluate them in its own data mask.
     let mut extra_nodes: Vec<(ValueId, ValueId)> = Vec::new();
     {
         let mut cursor = args;
@@ -495,10 +496,13 @@ fn lapply_extent(
             };
             position += 1;
             if position > 2 {
-                let evaluated = eval(heap, interner, car, caller_env)?;
-                let evaluated = force_if_promise(heap, interner, evaluated)?;
-                frame.protect(evaluated);
-                extra_nodes.push((evaluated, tag));
+                let promise = if matches!(heap.object(car), Some(RObject::Promise { .. })) {
+                    car
+                } else {
+                    crate::eval::new_promise(heap, car, caller_env)
+                };
+                frame.protect(promise);
+                extra_nodes.push((promise, tag));
             }
             cursor = next;
         }

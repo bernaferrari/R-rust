@@ -1285,6 +1285,17 @@ pub fn rep_dispatch(
         }
         cursor = cdr;
     }
+    if result == ValueId::NIL {
+        if length_out.is_some_and(|length| length > 0) {
+            signal_warning(
+                heap,
+                interner,
+                "'x' is NULL so the result will be NULL",
+                caller_env,
+            )?;
+        }
+        return Ok(ValueId::NIL);
+    }
     let result = match length_out {
         Some(target) => resize_vector(heap, interner, result, target)?,
         None => result,
@@ -1415,6 +1426,9 @@ pub fn rep_dispatch_inner(
         Some(v) => v,
         None => return Err(EvalError::TypeError("rep requires input").into()),
     };
+    if source == ValueId::NIL {
+        return Ok(ValueId::NIL);
+    }
     let each = match lookup("each", 2) {
         Some(v) => first_real(heap, v).map_err(RSignal::from)? as usize,
         None => 1,
