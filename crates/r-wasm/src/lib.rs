@@ -211,6 +211,9 @@ impl WasmRSession {
     }
 
     /// Evaluate, rejecting the JavaScript promise when R reports an error.
+    /// The checked boundary returns Rscript's stdout lane exactly as the
+    /// portable contract goldens arrange; deferred warnings remain stderr
+    /// diagnostics rather than contaminating machine-compared output.
     pub fn eval_checked(&mut self, code: &str) -> Result<String, JsError> {
         self.with_session(|session| {
             let result = session.eval(code);
@@ -218,7 +221,7 @@ impl WasmRSession {
                 r_runtime::embed::RValue::Error(message) => {
                     Err(JsError::new(&format!("Error: {message}")))
                 }
-                _ => Ok(result.output),
+                _ => Ok(result.stdout),
             }
         })
     }
