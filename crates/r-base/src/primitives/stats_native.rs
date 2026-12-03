@@ -796,11 +796,19 @@ pub(super) fn dpq_native_adapter(
     } else {
         scalar_logical_flag(heap, values[2 + nparams])
     };
-    let n = cols[0].len();
+    // GNU SETUP_MathN: every parameter recycles against the longest
+    // operand rather than truncating to x's length; any zero-length
+    // operand makes the answer zero-length.
+    if cols.iter().any(|col| col.is_empty()) {
+        return Ok(heap.alloc(RObject::Real(Vec::new())));
+    }
+    let n = cols.iter().map(Vec::len).max().unwrap_or(0);
     let mut out = Vec::with_capacity(n);
+    let mut produced_nan = false;
     for i in 0..n {
-        let x = cols[0][i];
-        let pick = |col: usize| cols[col][i % cols[col].len().max(1)];
+        let x = cols[0][i % cols[0].len()];
+        let pick = |col: usize| cols[col][i % cols[col].len()];
+        let input_nan = (0..=nparams).any(|col| pick(col).is_nan());
         let value = match entry {
             DpqEntry::D1(f) => f(x, pick(1), flag_a),
             DpqEntry::D2(f) => f(x, pick(1), pick(2), flag_a),
@@ -813,9 +821,28 @@ pub(super) fn dpq_native_adapter(
             DpqEntry::Pqs1(f) => f(&mut heap.math, x, pick(1), flag_a, flag_b),
             DpqEntry::Pqs2(f) => f(&mut heap.math, x, pick(1), pick(2), flag_a, flag_b),
         };
+        if value.is_nan() && !input_nan {
+            produced_nan = true;
+        }
         out.push(value);
     }
-    Ok(heap.alloc(RObject::Real(out)))
+    if produced_nan {
+        r_math::error::warn_nans_produced_to(&mut heap.math.warnings);
+    }
+    let result = heap.alloc(RObject::Real(out));
+    // FINISH_MathN copies attributes from the operand whose length is the
+    // common recycled length; the conformance surface observes names.
+    let mut result = result;
+    for (index, col) in cols.iter().enumerate() {
+        if col.len() == n
+            && let Some(names) = get_attrib(heap, interner, values[index], "names")
+        {
+            result = copy_with_attrib(heap, interner, result, "names", names)
+                .map_err(RSignal::from)?;
+            break;
+        }
+    }
+    Ok(result)
 }
 
 /// Typed adapter for stats' registered Cdqrls .Call symbol. The numerical

@@ -518,7 +518,7 @@ pub fn call_primitive(
             heap.object(call),
             Some(RObject::Language { car, .. }) if matches!(
                 heap.object(*car),
-                Some(RObject::Symbol { name, .. }) if interner.symbol_name(*name) == ".Internal"
+                Some(RObject::Symbol { name, .. }) if matches!(interner.symbol_name(*name), ".Internal" | ".Call")
             )
         ) {
             heap.eval.contexts
@@ -531,7 +531,7 @@ pub fn call_primitive(
                             heap.object(*c),
                             Some(RObject::Language { car, .. }) if matches!(
                                 heap.object(*car),
-                                Some(RObject::Symbol { name, .. }) if interner.symbol_name(*name) == ".Internal"
+                                Some(RObject::Symbol { name, .. }) if matches!(interner.symbol_name(*name), ".Internal" | ".Call")
                             )
                         )
                 })
