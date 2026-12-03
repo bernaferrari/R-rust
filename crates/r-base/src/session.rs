@@ -452,7 +452,10 @@ impl Session {
             // REPL — after the visible result prints.
             if !self.heap.conditions.pending_warnings.is_empty() {
                 let pending = std::mem::take(&mut self.heap.conditions.pending_warnings);
-                self.heap.io.output.push_str(&format_warning_block(&pending));
+                self.heap
+                    .io
+                    .output
+                    .push_str(&format_warning_block(&pending));
             }
             // Finalizers are boundary cleanup after the statement's own
             // value printing and warning flush, so their output never
@@ -2597,6 +2600,8 @@ y <- structure(1:3, foo = "bar", names = c("a", "b", "c"))
 for (z in list(abs(y), round(y), atan2(y, 2), beta(y, c(2, 3, 4)))) {
     stopifnot(identical(attr(z, "foo"), "bar"), identical(names(z), c("a", "b", "c")))
 }
+stopifnot(inherits(try(sign(1+1i), silent = TRUE), "try-error"))
+stopifnot(inherits(try(sign("x"), silent = TRUE), "try-error"))
 "#;
         session
             .eval_script(script)

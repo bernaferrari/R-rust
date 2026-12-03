@@ -2661,6 +2661,19 @@ pub fn sign_primitive(
     {
         return Ok(value);
     }
+    // GNU's validation lattice exactly as do_math1 arranges — complex
+    // operands refuse through the cmathfuns gate, non-numeric operands
+    // raising the mathematical-function message verbatim.
+    if matches!(heap.object(operands[0]), Some(RObject::Complex(_))) {
+        return Err(EvalError::TypeError("unimplemented complex function").into());
+    }
+    let sign_valid = matches!(
+        heap.object(operands[0]),
+        Some(RObject::Integer(_)) | Some(RObject::Real(_)) | Some(RObject::Logical(_))
+    );
+    if !sign_valid {
+        return Err(EvalError::TypeError("non-numeric argument to mathematical function").into());
+    }
     let values = numeric_vector(heap, operands[0]);
     let out: Vec<f64> = values
         .iter()
