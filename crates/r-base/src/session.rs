@@ -2384,6 +2384,20 @@ stopifnot(isTRUE(all.equal(psignrank(sx,3),cumsum(dsignrank(sx,3)), tolerance=64
     }
 
     #[test]
+    fn integrate_finite_range_uses_registered_quadpack_kernel() {
+        let mut session = Session::new();
+        let script = r#"
+ii <- integrate(dbeta, 0, 1, 0.8, 0.5, ncp=1000)
+stopifnot(identical(ii$subdivisions, 10L), abs(ii$value - 1) < 3e-7)
+sv <- integrate(function(x) 1/sqrt(x), 0, 1)
+stopifnot(identical(sv$subdivisions, 6L), abs(sv$value - 2) < 1e-12)
+"#;
+        session
+            .eval_script(script)
+            .expect("integrate QUADPACK regression");
+    }
+
+    #[test]
     fn stats_spline_native_oracle_regression() {
         let mut session = Session::new();
         let script = r#"

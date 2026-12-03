@@ -343,6 +343,71 @@ fn loess_fortran_native_adapter(
     foreign_copyback_result(heap, interner, tagged, values, &updates)
 }
 
+
+fn integrate_dqags_native_adapter(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    values: &[ValueId],
+) -> EvalResult {
+    if values.len() != 7 {
+        return Err(EvalError::TypeError("call_dqags expects 7 arguments").into());
+    }
+    let closure = values[0];
+    let rho = values[1];
+    let lower = scalar_numeric_value(heap, values[2]);
+    let upper = scalar_numeric_value(heap, values[3]);
+    let epsabs = scalar_numeric_value(heap, values[4]);
+    let epsrel = scalar_numeric_value(heap, values[5]);
+    let limit = first_as_integer(heap, values[6]).max(0) as usize;
+
+    let outcome = {
+        let mut integrand = |xs: &mut [f64]| -> Result<(), String> {
+            let xv = heap.alloc(RObject::Real(xs.to_vec()));
+            let cell = heap.alloc(RObject::Pairlist {
+                car: xv,
+                cdr: ValueId::NIL,
+                tag: ValueId::NIL,
+            });
+            let call = heap.alloc(RObject::Language {
+                car: closure,
+                cdr: cell,
+                tag: ValueId::NIL,
+            });
+            let result = eval(heap, interner, call, rho)
+                .map_err(|_| "integrand evaluation error".to_string())?;
+            let vals = reals_of_value(heap, result)
+                .map_err(|_| "evaluation of function gave a result of wrong type".to_string())?;
+            if vals.len() != xs.len() {
+                return Err("evaluation of function gave a result of wrong length".to_string());
+            }
+            if vals.iter().any(|v| !v.is_finite()) {
+                return Err("non-finite function value".to_string());
+            }
+            xs.copy_from_slice(&vals);
+            Ok(())
+        };
+        match r_stats::integrate::rdqags(&mut integrand, lower, upper, epsabs, epsrel, limit) {
+            Ok(outcome) => outcome,
+            Err(message) => return Err(EvalError::Condition(message).into()),
+        }
+    };
+
+    let value = heap.alloc(RObject::Real(vec![outcome.value]));
+    let abs_error = heap.alloc(RObject::Real(vec![outcome.abs_error]));
+    let subdivisions = heap.alloc(RObject::Integer(vec![outcome.subdivisions]));
+    let ierr = heap.alloc(RObject::Integer(vec![outcome.ierr]));
+    named_list(
+        heap,
+        interner,
+        vec![
+            ("value", value),
+            ("abs.error", abs_error),
+            ("subdivisions", subdivisions),
+            ("ierr", ierr),
+        ],
+    )
+}
+
 pub fn foreign_interface_stub(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
@@ -352,17 +417,28 @@ pub fn foreign_interface_stub(
 ) -> EvalResult {
     if primitive == DOT_EXTERNAL {
         let operands = raw_args(heap, args);
-        if let [routine, flag] = operands.as_slice() {
-            let routine = eval(heap, interner, *routine, caller_env)?;
-            let routine = force_if_promise(heap, interner, routine)?;
-            if native_registration_of(heap, routine).is_some_and(|registration| {
-                registration.package == "grDevices" && registration.symbol == "devcontrol"
-            }) {
-                let flag = eval(heap, interner, *flag, caller_env)?;
-                let flag = gnu_boolean_scalar(heap, interner, flag)?;
-                heap.graphics.set_display_list_recording(flag);
-                heap.eval.visible = false;
-                return Ok(ValueId::NIL);
+        if !operands.is_empty() {
+            let routine_value = eval(heap, interner, operands[0], caller_env)?;
+            let routine = force_if_promise(heap, interner, routine_value)?;
+            if let Some(registration) = native_registration_of(heap, routine) {
+                if registration.package == "grDevices"
+                    && registration.symbol == "devcontrol"
+                    && operands.len() == 2
+                {
+                    let flag = eval(heap, interner, operands[1], caller_env)?;
+                    let flag = gnu_boolean_scalar(heap, interner, flag)?;
+                    heap.graphics.set_display_list_recording(flag);
+                    heap.eval.visible = false;
+                    return Ok(ValueId::NIL);
+                }
+                if registration.package == "stats" && registration.symbol == "call_dqags" {
+                    let mut values = Vec::new();
+                    for expr in &operands[1..] {
+                        let value = eval(heap, interner, *expr, caller_env)?;
+                        values.push(force_if_promise(heap, interner, value)?);
+                    }
+                    return integrate_dqags_native_adapter(heap, interner, &values);
+                }
             }
         }
     }
