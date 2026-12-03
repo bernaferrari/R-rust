@@ -1297,6 +1297,20 @@ mod tests {
     use super::Session;
 
     #[test]
+    fn ifelse_forces_only_selected_branches_and_keeps_test_attributes() {
+        let mut session = Session::new();
+        let full = session.eval_full(r#"
+stopifnot(identical(ifelse(TRUE, 3L, stop("unused")), 3L),
+          identical(ifelse(FALSE, stop("unused"), "selected"), "selected"),
+          identical(ifelse(NA, stop("unused"), stop("unused")), NA),
+          identical(ifelse(logical(), stop("unused"), stop("unused")), logical()),
+          identical(ifelse(c(a = TRUE, b = NA, c = FALSE), 1L, 2L),
+                    c(a = 1L, b = NA_integer_, c = 2L)))
+"#);
+        assert_eq!(full.error, None);
+    }
+
+    #[test]
     fn parentheses_make_assignment_and_invisible_values_visible() {
         let mut session = Session::new();
         let full = session.eval_full("(x <- 42L); (invisible(x)); { invisible(x) }");
