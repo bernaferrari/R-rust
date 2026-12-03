@@ -11,22 +11,175 @@ use classes::class;
 use flags::{Flags, flags_text, parse_flags};
 use lexical::{letter_property, quote_end, quoted, scalar_end};
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Newline {
+    Lf,
+    Cr,
+    CrLf,
+    AnyCrLf,
+    Any,
+}
+
+#[derive(Clone, Copy)]
+enum StartupVerb {
+    Ucp,
+    Utf,
+    Newline(Newline),
+    BackslashRAnyCrLf,
+    BackslashRUnicode,
+    NotEmpty,
+    NotEmptyAtStart,
+    Ignored,
+}
+
+#[derive(Clone, Copy)]
+struct Startup {
+    end: usize,
+    ucp: bool,
+    newline: Newline,
+    backslash_r_anycrlf: bool,
+    not_empty: bool,
+    not_empty_atstart: bool,
+}
+
+fn limited_startup_verb(rest: &str, name: &str) -> Option<usize> {
+    let after_star = rest.strip_prefix("(*")?;
+    let after_name = after_star.strip_prefix(name)?;
+    let after_equals = after_name.strip_prefix('=')?;
+    let digits = after_equals
+        .as_bytes()
+        .iter()
+        .take_while(|byte| byte.is_ascii_digit())
+        .count();
+    (digits > 0 && after_equals.as_bytes().get(digits) == Some(&b')'))
+        .then_some(2 + name.len() + 1 + digits + 1)
+}
+
+fn startup_verb(rest: &str) -> Option<(usize, StartupVerb)> {
+    let fixed = [
+        ("(*UCP)", StartupVerb::Ucp),
+        ("(*UTF)", StartupVerb::Utf),
+        ("(*UTF8)", StartupVerb::Utf),
+        ("(*CR)", StartupVerb::Newline(Newline::Cr)),
+        ("(*LF)", StartupVerb::Newline(Newline::Lf)),
+        ("(*CRLF)", StartupVerb::Newline(Newline::CrLf)),
+        ("(*ANYCRLF)", StartupVerb::Newline(Newline::AnyCrLf)),
+        ("(*ANY)", StartupVerb::Newline(Newline::Any)),
+        ("(*BSR_ANYCRLF)", StartupVerb::BackslashRAnyCrLf),
+        ("(*BSR_UNICODE)", StartupVerb::BackslashRUnicode),
+        ("(*NO_AUTO_POSSESS)", StartupVerb::Ignored),
+        ("(*NO_START_OPT)", StartupVerb::Ignored),
+        ("(*NO_DOTSTAR_ANCHOR)", StartupVerb::Ignored),
+        ("(*NO_JIT)", StartupVerb::Ignored),
+        ("(*NOTEMPTY)", StartupVerb::NotEmpty),
+        ("(*NOTEMPTY_ATSTART)", StartupVerb::NotEmptyAtStart),
+    ];
+    for (text, verb) in fixed {
+        if rest.starts_with(text) {
+            return Some((text.len(), verb));
+        }
+    }
+    for name in ["LIMIT_MATCH", "LIMIT_DEPTH", "LIMIT_RECURSION"] {
+        if let Some(len) = limited_startup_verb(rest, name) {
+            return Some((len, StartupVerb::Ignored));
+        }
+    }
+    None
+}
+
+fn backtracking_control_verb_len(rest: &str) -> Option<usize> {
+    for text in [
+        "(*FAIL)",
+        "(*F)",
+        "(*ACCEPT)",
+        "(*COMMIT)",
+        "(*SKIP)",
+        "(*PRUNE)",
+    ] {
+        if rest.starts_with(text) {
+            return Some(text.len());
+        }
+    }
+    None
+}
+
+fn startup_settings(source: &str) -> Startup {
+    let mut settings = Startup {
+        end: 0,
+        ucp: false,
+        newline: Newline::Lf,
+        backslash_r_anycrlf: false,
+        not_empty: false,
+        not_empty_atstart: false,
+    };
+    while let Some((len, verb)) = startup_verb(&source[settings.end..]) {
+        match verb {
+            StartupVerb::Ucp => settings.ucp = true,
+            StartupVerb::Utf => {}
+            StartupVerb::Newline(newline) => settings.newline = newline,
+            StartupVerb::BackslashRAnyCrLf => settings.backslash_r_anycrlf = true,
+            StartupVerb::BackslashRUnicode => settings.backslash_r_anycrlf = false,
+            StartupVerb::NotEmpty => settings.not_empty = true,
+            StartupVerb::NotEmptyAtStart => settings.not_empty_atstart = true,
+            StartupVerb::Ignored => {}
+        }
+        settings.end += len;
+    }
+    settings
+}
+
+fn dot_atom(newline: Newline) -> &'static str {
+    match newline {
+        Newline::Lf => ".",
+        Newline::Cr => r"[^\r]",
+        // A CRLF newline is indivisible: either half matches when it is
+        // lone, but neither half is dot-matchable in a CRLF pair.
+        Newline::CrLf => r"(?:\r(?!\n)|(?<!\r)\n|[^\r\n])",
+        Newline::AnyCrLf => r"[^\r\n]",
+        Newline::Any => r"[^\r\n\x0b\x0c\x85\u{2028}\u{2029}]",
+    }
+}
+
+fn multiline_start(newline: Newline) -> &'static str {
+    match newline {
+        Newline::Lf => "^",
+        Newline::Cr => r"(?:\A|(?<=\r))",
+        Newline::CrLf => r"(?:\A|(?<=\r\n))",
+        Newline::AnyCrLf => r"(?:\A|(?<=\n)|(?<=\r)(?!\n))",
+        Newline::Any => r"(?:\A|(?<=\n)|(?<=\r)(?!\n)|(?<=[\x0b\x0c\x85\u{2028}\u{2029}]))",
+    }
+}
+
+fn multiline_end(newline: Newline) -> &'static str {
+    match newline {
+        Newline::Lf => "$",
+        Newline::Cr => r"(?=\r|\z)",
+        Newline::CrLf => r"(?=\r\n|\z)",
+        Newline::AnyCrLf => r"(?:(?=\r)|(?<!\r)(?=\n)|(?=\z))",
+        Newline::Any => r"(?:(?=\r)|(?<!\r)(?=\n)|(?=[\x0b\x0c\x85\u{2028}\u{2029}])|(?=\z))",
+    }
+}
+
+fn final_end(newline: Newline) -> &'static str {
+    match newline {
+        Newline::Lf => r"(?=\n?\z)",
+        Newline::Cr => r"(?=\r?\z)",
+        Newline::CrLf => r"(?=(?:\r\n)?\z)",
+        Newline::AnyCrLf => r"(?:(?=\r\n\z)|(?=\r(?!\n)\z)|(?<!\r)(?=\n\z)|(?=\z))",
+        Newline::Any => {
+            r"(?:(?=\r\n\z)|(?=\r(?!\n)\z)|(?<!\r)(?=\n\z)|(?=[\x0b\x0c\x85\u{2028}\u{2029}]\z)|(?=\z))"
+        }
+    }
+}
+
 fn walk(source: &str, caseless: bool, mut emit: impl FnMut(&str)) -> Result<(), &'static str> {
     let mut flags = Flags::new(caseless);
     let mut stack = Vec::new();
     let mut depth = 0;
-    let mut at = 0;
-    let mut ucp = false;
-    loop {
-        if source[at..].starts_with("(*UCP)") {
-            ucp = true;
-            at += 6;
-        } else if source[at..].starts_with("(*UTF)") {
-            at += 6;
-        } else {
-            break;
-        }
-    }
+    let startup = startup_settings(source);
+    let mut at = startup.end;
+    let ucp = startup.ucp;
+    let newline = startup.newline;
     while at < source.len() {
         let bytes = source.as_bytes();
         if flags.extended() && bytes[at] == b'#' {
@@ -79,7 +232,13 @@ fn walk(source: &str, caseless: bool, mut emit: impl FnMut(&str)) -> Result<(), 
                     at = next;
                     continue;
                 }
-                if let Some((kind, negative)) = Kind::escape(escape) {
+                if escape == b'R' {
+                    if startup.backslash_r_anycrlf {
+                        emit(r"(?>\r\n|[\r\n])");
+                    } else {
+                        emit(r"(?>\r\n|[\r\n\x0b\x0c\x85\u{2028}\u{2029}])");
+                    }
+                } else if let Some((kind, negative)) = Kind::escape(escape) {
                     set(
                         kind,
                         negative,
@@ -95,6 +254,10 @@ fn walk(source: &str, caseless: bool, mut emit: impl FnMut(&str)) -> Result<(), 
                 at = scalar_end(source, at + 1);
             }
             b'[' => at = class(source, at, ucp, flags, &mut emit)?,
+            b'.' if !flags.dotall() => {
+                emit(dot_atom(newline));
+                at += 1;
+            }
             b'(' => {
                 if depth == stack.len() {
                     stack.push(flags);
@@ -113,8 +276,20 @@ fn walk(source: &str, caseless: bool, mut emit: impl FnMut(&str)) -> Result<(), 
                 emit(")");
                 at += 1;
             }
-            b'$' if !flags.multiline() => {
-                emit(r"(?=\n?\z)");
+            b'^' if newline != Newline::Lf => {
+                if flags.multiline() {
+                    emit(multiline_start(newline));
+                } else {
+                    emit(r"\A");
+                }
+                at += 1;
+            }
+            b'$' => {
+                if flags.multiline() {
+                    emit(multiline_end(newline));
+                } else {
+                    emit(final_end(newline));
+                }
                 at += 1;
             }
             _ => {
@@ -137,7 +312,11 @@ fn walk(source: &str, caseless: bool, mut emit: impl FnMut(&str)) -> Result<(), 
 pub(super) fn diagnose(source: &str) -> Option<(String, usize)> {
     let bytes = source.as_bytes();
     let len = bytes.len();
-    let mut i = 0usize;
+    // PCRE's leading start-up verbs are compile-time settings, not capture
+    // groups or repeatable atoms. The dialect rewrite below consumes the same
+    // prefix; the diagnostic scanner must do so as well, otherwise the `*` is
+    // misread as a quantifier without a preceding item.
+    let mut i = startup_settings(source).end;
     let mut depth = 0usize;
     let mut captures = 0usize;
     let mut repeatable = false;
@@ -177,7 +356,10 @@ pub(super) fn diagnose(source: &str) -> Option<(String, usize)> {
                     }
                     if j < len && bytes[j] == b'}' {
                         if digits == 0 {
-                            return Some(("digits missing after \\x or in \\x{} or \\o{} or \\N{U+}".into(), len));
+                            return Some((
+                                "digits missing after \\x or in \\x{} or \\o{} or \\N{U+}".into(),
+                                len,
+                            ));
                         }
                         i = j + 1;
                     } else {
@@ -186,12 +368,21 @@ pub(super) fn diagnose(source: &str) -> Option<(String, usize)> {
                                 .iter()
                                 .position(|b| *b == b'}')
                                 .map_or(len, |p| j + p);
-                            return Some(("non-hex character in \\x{} (closing brace missing?)".into(), close));
+                            return Some((
+                                "non-hex character in \\x{} (closing brace missing?)".into(),
+                                close,
+                            ));
                         }
                         if digits == 0 {
-                            return Some(("digits missing after \\x or in \\x{} or \\o{} or \\N{U+}".into(), len));
+                            return Some((
+                                "digits missing after \\x or in \\x{} or \\o{} or \\N{U+}".into(),
+                                len,
+                            ));
                         }
-                        return Some(("non-hex character in \\x{} (closing brace missing?)".into(), len));
+                        return Some((
+                            "non-hex character in \\x{} (closing brace missing?)".into(),
+                            len,
+                        ));
                     }
                 } else {
                     i += 2;
@@ -199,17 +390,36 @@ pub(super) fn diagnose(source: &str) -> Option<(String, usize)> {
                 repeatable = true;
                 just_quantified = false;
             }
-            b'[' => {
-                match scan_class(bytes, i) {
-                    Ok(end) => {
-                        i = end;
-                        repeatable = true;
-                        just_quantified = false;
-                    }
-                    Err(error) => return Some(error),
+            b'[' => match scan_class(bytes, i) {
+                Ok(end) => {
+                    i = end;
+                    repeatable = true;
+                    just_quantified = false;
                 }
-            }
+                Err(error) => return Some(error),
+            },
             b'(' => {
+                if bytes[i..].starts_with(b"(*") {
+                    if let Some(verb_len) = backtracking_control_verb_len(&source[i..]) {
+                        // These zero-width backtracking controls are understood
+                        // by the fancy-regex backend. They are neither captures
+                        // nor repeatable atoms.
+                        i += verb_len;
+                        repeatable = false;
+                        just_quantified = false;
+                        continue;
+                    }
+                    // Every other parenthesized-star construction is PCRE's
+                    // verb syntax. Start-up verbs were consumed before the scan;
+                    // anywhere else, and any malformed or unknown spelling, PCRE
+                    // reports the verb itself rather than treating `*` as a
+                    // quantifier.
+                    let close = bytes[i + 2..]
+                        .iter()
+                        .position(|b| *b == b')')
+                        .map_or(len, |p| i + 2 + p);
+                    return Some(("(*VERB) not recognized or malformed".into(), close));
+                }
                 if bytes[i..].starts_with(b"(?#") {
                     let mut j = i + 3;
                     while j < len && bytes[j] != b')' {
@@ -237,7 +447,9 @@ pub(super) fn diagnose(source: &str) -> Option<(String, usize)> {
                         continue;
                     }
                     let mut j = i + 2;
-                    while j < len && matches!(bytes[j], b'i' | b'm' | b's' | b'x' | b'U' | b'J' | b'-') {
+                    while j < len
+                        && matches!(bytes[j], b'i' | b'm' | b's' | b'x' | b'U' | b'J' | b'-')
+                    {
                         j += 1;
                     }
                     if j > i + 2 && bytes.get(j) == Some(&b')') {
@@ -259,7 +471,10 @@ pub(super) fn diagnose(source: &str) -> Option<(String, usize)> {
                     } else if bytes[i..].starts_with(b"?<=") || bytes[i..].starts_with(b"?<!") {
                         depth += 1;
                         i += 3;
-                    } else if bytes[i..].starts_with(b"?<") || bytes[i..].starts_with(b"?P<") || bytes[i..].starts_with(b"?'") {
+                    } else if bytes[i..].starts_with(b"?<")
+                        || bytes[i..].starts_with(b"?P<")
+                        || bytes[i..].starts_with(b"?'")
+                    {
                         captures += 1;
                         depth += 1;
                         i += 2;
@@ -306,7 +521,10 @@ pub(super) fn diagnose(source: &str) -> Option<(String, usize)> {
                     continue;
                 };
                 if !repeatable || just_quantified {
-                    return Some(("quantifier does not follow a repeatable item".into(), close + 1));
+                    return Some((
+                        "quantifier does not follow a repeatable item".into(),
+                        close + 1,
+                    ));
                 }
                 if max.is_some_and(|m| m > 65535) || min > 65535 {
                     return Some(("number too big in {} quantifier".into(), close));
@@ -349,7 +567,9 @@ fn parse_braced_quantifier(bytes: &[u8], start: usize) -> Option<(usize, u32, Op
         let begin = *i;
         let mut value: u64 = 0;
         while *i < len && bytes[*i].is_ascii_digit() {
-            value = value.saturating_mul(10).saturating_add((bytes[*i] - b'0') as u64);
+            value = value
+                .saturating_mul(10)
+                .saturating_add((bytes[*i] - b'0') as u64);
             *i += 1;
         }
         (*i != begin).then_some(value.min(u64::from(u32::MAX)) as u32)
@@ -390,8 +610,18 @@ fn scan_class(bytes: &[u8], start: usize) -> Result<usize, (String, usize)> {
                     let name = &bytes[i + 2..end];
                     let known = matches!(
                         name,
-                        b"alnum" | b"alpha" | b"blank" | b"cntrl" | b"digit" | b"graph"
-                            | b"lower" | b"print" | b"punct" | b"space" | b"upper" | b"xdigit"
+                        b"alnum"
+                            | b"alpha"
+                            | b"blank"
+                            | b"cntrl"
+                            | b"digit"
+                            | b"graph"
+                            | b"lower"
+                            | b"print"
+                            | b"punct"
+                            | b"space"
+                            | b"upper"
+                            | b"xdigit"
                     ) || name.is_empty();
                     if !known {
                         let close = bytes[start + 1..]
@@ -416,7 +646,10 @@ fn scan_class(bytes: &[u8], start: usize) -> Result<usize, (String, usize)> {
                     .iter()
                     .rposition(|b| *b == b']')
                     .map_or(len, |p| i + 1 + p);
-                return Err(("POSIX collating elements are not supported".into(), outer_close));
+                return Err((
+                    "POSIX collating elements are not supported".into(),
+                    outer_close,
+                ));
             }
             c => {
                 if i + 2 < len && bytes[i + 1] == b'-' && bytes[i + 2] != b']' {
@@ -442,6 +675,14 @@ fn scan_class(bytes: &[u8], start: usize) -> Result<usize, (String, usize)> {
         }
     }
     Err(("missing terminating ] for character class".into(), len))
+}
+
+pub(super) fn not_empty(source: &str) -> bool {
+    startup_settings(source).not_empty
+}
+
+pub(super) fn not_empty_atstart(source: &str) -> bool {
+    startup_settings(source).not_empty_atstart
 }
 
 pub(super) fn prepare(source: &str, caseless: bool) -> Result<String, &'static str> {

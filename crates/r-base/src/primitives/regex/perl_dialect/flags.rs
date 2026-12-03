@@ -31,6 +31,9 @@ impl Flags {
     pub(super) fn multiline(self) -> bool {
         self.m
     }
+    pub(super) fn dotall(self) -> bool {
+        self.s
+    }
     pub(super) fn extended_more(self) -> bool {
         self.more
     }

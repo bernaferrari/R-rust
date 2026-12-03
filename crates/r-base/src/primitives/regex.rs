@@ -38,6 +38,66 @@ fn validate_tre_pattern(
     }
 }
 
+/// Compiled Perl matcher plus the startup-verb match-time arrangement that
+/// fancy-regex cannot encode in the pattern itself.
+pub(super) struct PerlRegex {
+    regex: fancy_regex::Regex,
+    not_empty_atstart: bool,
+}
+
+impl PerlRegex {
+    pub(super) fn captures_from_pos<'t>(
+        &self,
+        text: &'t str,
+        pos: usize,
+    ) -> fancy_regex::Result<Option<fancy_regex::Captures<'t, str>>> {
+        let result = self.regex.captures_from_pos(text, pos)?;
+        if self.not_empty_atstart
+            && let Some(caps) = result.as_ref()
+            && let Some(m) = caps.get(0)
+            && m.start() == pos
+            && m.end() == pos
+        {
+            // PCRE2_NOTEMPTY_ATSTART rejects only an empty match beginning
+            // exactly at the requested start offset. The match engine then
+            // retries one input character later; an empty match at that later
+            // position is acceptable.
+            let Some(ch) = text[pos..].chars().next() else {
+                return Ok(None);
+            };
+            return self.regex.captures_from_pos(text, pos + ch.len_utf8());
+        }
+        Ok(result)
+    }
+
+    pub(super) fn find_from_pos<'t>(
+        &self,
+        text: &'t str,
+        pos: usize,
+    ) -> fancy_regex::Result<Option<fancy_regex::Match<'t>>> {
+        let result = self.regex.find_from_pos(text, pos)?;
+        if self.not_empty_atstart
+            && let Some(m) = result
+            && m.start() == pos
+            && m.end() == pos
+        {
+            let Some(ch) = text[pos..].chars().next() else {
+                return Ok(None);
+            };
+            return self.regex.find_from_pos(text, pos + ch.len_utf8());
+        }
+        Ok(result)
+    }
+
+    pub(super) fn is_match(&self, text: &str) -> fancy_regex::Result<bool> {
+        self.captures_from_pos(text, 0).map(|caps| caps.is_some())
+    }
+
+    pub(super) fn capture_names(&self) -> fancy_regex::CaptureNames<'_> {
+        self.regex.capture_names()
+    }
+}
+
 /// Compile a Perl pattern with GNU's PCRE2 diagnostic surface. The
 /// warning carries PCRE's reason and the suffix at its error offset; the
 /// error itself deliberately omits the reason exactly as grep.c arranges.
@@ -47,7 +107,7 @@ fn compile_perl_with_report(
     pattern: &str,
     ignore_case: bool,
     caller_env: ValueId,
-) -> Result<fancy_regex::Regex, RSignal> {
+) -> Result<PerlRegex, RSignal> {
     if let Some((reason, offset)) = perl_dialect::diagnose(pattern) {
         let at = pattern.get(offset..).unwrap_or("");
         let warning = format!("PCRE pattern compilation error\n\t'{reason}'\n\tat '{at}'");
@@ -57,10 +117,7 @@ fn compile_perl_with_report(
     compile_perl(pattern, ignore_case)
 }
 
-pub(super) fn compile_perl(
-    pattern: &str,
-    ignore_case: bool,
-) -> Result<fancy_regex::Regex, RSignal> {
+pub(super) fn compile_perl(pattern: &str, ignore_case: bool) -> Result<PerlRegex, RSignal> {
     regex_workspace_guard(pattern)?;
     let invalid = || EvalError::Condition(format!("invalid regular expression '{pattern}'"));
     let source = perl_dialect::prepare(pattern, ignore_case).map_err(|msg| {
@@ -70,9 +127,35 @@ pub(super) fn compile_perl(
             invalid()
         }
     })?;
-    fancy_regex::RegexBuilder::new(&source)
-        .case_insensitive(ignore_case)
-        .build()
+    let build = |source: &str, not_empty: bool| {
+        let mut builder = fancy_regex::RegexBuilder::new(source);
+        builder.case_insensitive(ignore_case);
+        if not_empty {
+            builder.find_not_empty(true);
+        }
+        builder.build()
+    };
+    let not_empty = perl_dialect::not_empty(pattern);
+    let built = match build(&source, not_empty) {
+        Err(fancy_regex::Error::CompileError(error))
+            if matches!(
+                error.as_ref(),
+                fancy_regex::CompileError::PatternCanNeverMatch
+            ) =>
+        {
+            // PCRE accepts an always-empty NOTEMPTY pattern as a valid regex
+            // that simply never matches. fancy-regex refuses that degenerate
+            // combination at compile time, so make the never-matching control
+            // flow explicit instead of misreporting the pattern as invalid.
+            build(&format!("{source}(*FAIL)"), false)
+        }
+        result => result,
+    };
+    built
+        .map(|regex| PerlRegex {
+            regex,
+            not_empty_atstart: perl_dialect::not_empty_atstart(pattern),
+        })
         .map_err(|_| invalid().into())
 }
 
