@@ -253,7 +253,7 @@ pub fn ls_primitive(
     if let Some(RObject::Environment { frame, .. }) = heap.object(env)
         && let r_core::object::EnvFrame::List(bindings) = frame
     {
-        for (sym, _) in bindings {
+        for (sym, _) in bindings.as_slice() {
             names.push(interner.symbol_name(*sym).to_string());
         }
     }

@@ -204,7 +204,7 @@ pub fn s3_apply(
                 Some(RObject::Environment {
                     frame: r_core::object::EnvFrame::List(entries),
                     ..
-                }) => entries.iter().map(|(sym, _)| *sym).collect(),
+                }) => entries.as_slice().iter().map(|(sym, _)| *sym).collect(),
                 _ => Vec::new(),
             }
         };
@@ -393,7 +393,7 @@ pub fn first_frame_value(heap: &Heap, env: ValueId) -> Option<ValueId> {
         Some(RObject::Environment {
             frame: r_core::object::EnvFrame::List(entries),
             ..
-        }) => entries.first().map(|(_, binding)| binding.value),
+        }) => entries.as_slice().first().map(|(_, binding)| binding.value),
         _ => None,
     }
 }

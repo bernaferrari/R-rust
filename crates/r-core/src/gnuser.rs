@@ -857,6 +857,7 @@ impl<'h, 'i> Writer<'h, 'i> {
         let entries: Vec<(crate::intern::SymId, ValueId)> = match frame {
             EnvFrame::Empty => Vec::new(),
             EnvFrame::List(entries) => entries
+                .as_slice()
                 .iter()
                 .map(|(sym, binding)| (*sym, binding.value))
                 .collect(),
