@@ -1118,6 +1118,55 @@ fn tools_nonascii_native_adapter(
     Ok(heap.alloc(RObject::Logical(out)))
 }
 
+fn tools_split_string(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    string: ValueId,
+    delimiters: ValueId,
+) -> EvalResult {
+    let read = |value| match heap.object(value) {
+        Some(RObject::String(values)) if values.len() == 1 => Ok(values[0]),
+        _ => Err(EvalError::TypeError(
+            "first arg must be a single character string",
+        )),
+    };
+    let string = read(string)?;
+    let delimiters = read(delimiters)?;
+    let bytes = interner.string_bytes(string);
+    let delims = interner.string_bytes(delimiters);
+    if bytes == b"\0NA" || delims == b"\0NA" {
+        let missing = interner.intern_string("\0NA");
+        return Ok(heap.alloc(RObject::String(vec![missing])));
+    }
+    let mut spans = Vec::new();
+    let mut start = 0;
+    for (index, byte) in bytes.iter().enumerate() {
+        if delims.contains(byte) {
+            if index > start {
+                spans.push((start..index, false));
+            }
+            spans.push((index..index + 1, true));
+            start = index + 1;
+        }
+    }
+    if start < bytes.len() {
+        spans.push((start..bytes.len(), false));
+    }
+    let mark = interner.enc_mark(string);
+    let bytes = bytes.to_vec();
+    let result = spans
+        .into_iter()
+        .map(|(span, delimiter)| {
+            if delimiter {
+                interner.intern_bytes(&bytes[span])
+            } else {
+                interner.intern_bytes_marked(&bytes[span], mark)
+            }
+        })
+        .collect();
+    Ok(heap.alloc(RObject::String(result)))
+}
+
 fn tools_hash_native_adapter(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
@@ -2795,6 +2844,19 @@ fn call_primitive_cold(
                         };
                         Ok(heap.alloc(RObject::String(vec![interner.intern_string(&key)])))
                     }
+                    ("methods", "new_object") if values.len() == 1 => {
+                        s4::new_from_definition(heap, interner, values[0])
+                    }
+                    ("methods", "R_methods_test_MAKE_CLASS" | "R_methods_test_NEW")
+                        if values.len() == 1 =>
+                    {
+                        let definition = s4::call_get_class(heap, interner, values[0])?;
+                        if registration.symbol == "R_methods_test_NEW" {
+                            s4::new_from_definition(heap, interner, definition)
+                        } else {
+                            Ok(definition)
+                        }
+                    }
                     ("methods", "R_getClassFromCache") if values.len() == 2 => {
                         s4::get_cached_class(heap, interner, values[0], values[1])
                     }
@@ -2893,6 +2955,9 @@ fn call_primitive_cold(
                     }
                     ("tools", "Rsha256") if values.len() == 1 => {
                         tools_hash_native_adapter(heap, interner, &values, true)
+                    }
+                    ("tools", "splitString") if values.len() == 2 => {
+                        tools_split_string(heap, interner, values[0], values[1])
                     }
                     ("tools", "nonASCII") if values.len() == 1 => {
                         tools_nonascii_native_adapter(heap, interner, &values)

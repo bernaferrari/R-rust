@@ -526,12 +526,9 @@ pub fn s4_slot_get(
         Some(RObject::Environment { .. }) => "environment",
         _ => "NULL",
     };
-    Err(EvalError::TypeError(Box::leak(
-        format!(
-            "cannot get a slot (\"{}\") from an object of type \"{}\"",
-            slot_name, type_name
-        )
-        .into_boxed_str(),
+    Err(EvalError::Condition(format!(
+        "cannot get a slot (\"{}\") from an object of type \"{}\"",
+        slot_name, type_name
     ))
     .into())
 }
@@ -858,6 +855,75 @@ fn baked_class(
         .transpose()
 }
 
+/// Construct a fresh object from the registered class prototype.
+pub(super) fn new_from_definition(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    definition: ValueId,
+) -> EvalResult {
+    let is_virtual = s4_slot_get(heap, interner, definition, "virtual")?;
+    let class = s4_slot_get(heap, interner, definition, "className")?;
+    if first_as_logical(heap, is_virtual) != Some(0) {
+        let name = string_operand(heap, interner, class).unwrap_or_default();
+        return Err(EvalError::Condition(format!(
+            "trying to generate an object from a virtual class (\"{name}\")"
+        ))
+        .into());
+    }
+    let prototype = s4_slot_get(heap, interner, definition, "prototype")?;
+    let Some(slot) = heap.get(prototype) else {
+        return Ok(prototype);
+    };
+    if matches!(
+        slot.body,
+        RObject::Environment { .. } | RObject::External(_) | RObject::Symbol { .. }
+    ) {
+        return Ok(prototype);
+    }
+    if matches!(slot.body, RObject::S4Object)
+        || get_attrib(heap, interner, class, "package").is_some()
+    {
+        let result = copy_with_attrib(heap, interner, prototype, "class", class)?;
+        if let Some(slot) = heap.get_mut(result) {
+            slot.flags.s4 = true;
+        }
+        return Ok(result);
+    }
+    let (body, attrib, flags) = (slot.body.clone(), slot.attrib, slot.flags);
+    let result = heap.alloc(body);
+    if let Some(slot) = heap.get_mut(result) {
+        slot.attrib = attrib;
+        slot.flags = flags;
+    }
+    Ok(result)
+}
+
+pub(super) fn call_get_class(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    class: ValueId,
+) -> EvalResult {
+    let ns = heap
+        .packages
+        .package_registry
+        .get("methods")
+        .copied()
+        .ok_or(EvalError::TypeError("methods namespace is missing"))?;
+    let name = interner.intern_symbol("getClass");
+    let car = evaluation::name_sym_obj(heap, interner, name);
+    let cdr = heap.alloc(RObject::Pairlist {
+        car: class,
+        cdr: ValueId::NIL,
+        tag: ValueId::NIL,
+    });
+    let call = heap.alloc(RObject::Language {
+        car,
+        cdr,
+        tag: ValueId::NIL,
+    });
+    eval(heap, interner, call, ns)
+}
+
 pub(super) fn get_cached_class(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
@@ -876,6 +942,9 @@ pub(super) fn get_cached_class(
     let Some(name) = names.first() else {
         return Ok(ValueId::NIL);
     };
+    if table == ValueId::NIL {
+        return Err(EvalError::TypeError("use of NULL environment is defunct").into());
+    }
     let text = interner.string_text(*name).to_owned();
     let sym = interner.intern_symbol(&text);
     let Some(binding) = r_core::env::lookup_in_frame(heap, table, sym) else {
