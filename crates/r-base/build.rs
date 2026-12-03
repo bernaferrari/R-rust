@@ -1,5 +1,6 @@
 use std::collections::BTreeSet;
 use std::env;
+use std::fmt::Write;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -89,9 +90,85 @@ fn concatenate_package(fragment_dir: &Path, output_dir: &Path, package: &str, ou
         .unwrap_or_else(|error| panic!("failed to write {}: {error}", output.display()));
 }
 
+#[path = "src/assets/datasets/records.rs"]
+mod datasets;
+
+/// Inflate one lazy record: u32 big-endian uncompressed length, the 'Z'
+/// lzma2 marker, then the raw lzma2 stream. Plain '0' records pass through
+/// exactly as the canonical container's expansion fallback arranges.
+fn inflate_dataset_record(slice: &[u8]) -> Option<Vec<u8>> {
+    let prefix = slice.get(..4)?;
+    let expected = u32::from_be_bytes(prefix.try_into().ok()?) as usize;
+    let marker = *slice.get(4)?;
+    let data = slice.get(5..)?;
+    if marker == b'0' {
+        return Some(data.get(..expected)?.to_vec());
+    }
+    if marker != b'Z' {
+        return None;
+    }
+    // The dictionary derives from the expected output length exactly as
+    // the canonical reader sizes it — no valid match refers farther back
+    // than the complete output.
+    let dictionary = expected
+        .checked_next_power_of_two()
+        .unwrap_or(usize::MAX)
+        .clamp(4096, 8 * 1024 * 1024) as u32;
+    let mut decoder = lzma_rust2::Lzma2Stream::new(dictionary);
+    let mut out: Vec<u8> = Vec::with_capacity(expected);
+    let mut chunk = [0u8; 8192];
+    let mut input = data;
+    loop {
+        let result = decoder
+            .process(input, &mut chunk, lzma_rust2::Action::Finish)
+            .ok()?;
+        out.extend_from_slice(&chunk[..result.bytes_produced]);
+        if out.len() > expected {
+            return None;
+        }
+        input = &input[result.bytes_consumed..];
+        if result.status == lzma_rust2::Status::StreamEnd {
+            return if out.len() == expected {
+                Some(out)
+            } else {
+                None
+            };
+        }
+        if result.bytes_consumed == 0 && result.bytes_produced == 0 {
+            return None;
+        }
+    }
+}
+
+fn expand_dataset_frames(output_dir: &Path) {
+    println!("cargo:rerun-if-changed=src/assets/datasets/records.rs");
+    println!("cargo:rerun-if-changed=src/assets/datasets/Rdata.rdb");
+
+    let mut output = Vec::new();
+    let mut bounds = String::from("&[\n");
+    for &(name, offset, size) in datasets::OBJECTS {
+        let offset = offset as usize;
+        let end = offset.checked_add(size as usize).expect("dataset range");
+        let record = datasets::DATABASE
+            .get(offset..end)
+            .unwrap_or_else(|| panic!("invalid range for dataset {name}"));
+        let frame = inflate_dataset_record(record)
+            .filter(|bytes| bytes.starts_with(b"RBG1"))
+            .unwrap_or_else(|| panic!("invalid compressed frame for dataset {name}"));
+
+        let start = output.len();
+        output.extend_from_slice(&frame);
+        writeln!(bounds, "    ({start}, {}),", output.len()).unwrap();
+    }
+    bounds.push_str("]\n");
+    fs::write(output_dir.join("dataset-frames.rbg"), output).expect("write dataset frames");
+    fs::write(output_dir.join("dataset-frame-bounds.rs"), bounds).expect("write dataset ranges");
+}
+
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     let output_dir = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo did not provide OUT_DIR"));
+    expand_dataset_frames(&output_dir);
     let rlevel = Path::new("src/assets/rlevel");
     for (package, output_name) in [
         ("base", "base.R"),
