@@ -9,7 +9,7 @@ use r_core::heap::Heap;
 use r_core::id::ValueId;
 use r_core::intern::SymbolInterner;
 use r_core::object::RObject;
-use r_core::prim::{eval_matched_args_dots, reals_of_value};
+use r_core::prim::{eval_matched_args_dots, reals_of_value, string_operand};
 
 /// Coordinates and optional axis labels produced by grDevices::xy.coords.
 pub(crate) struct PlotCoordinates {
@@ -673,21 +673,44 @@ pub fn text_primitive(
     Ok(ValueId::NIL)
 }
 
-/// Measure text with the same font metrics used to draw it on the device.
+/// Measure text with the font metrics selected for the active vector device.
+///
+/// GNU's PostScript/PDF devices use their AFM tables rather than the raster
+/// renderer's bundled DejaVu faces.  The portable runtime follows that split:
+/// scene rendering still has one deterministic drawing font, while string
+/// measurement admits the standard PostScript families through the embedded
+/// AFM metrics.
 pub fn text_extent(
     heap: &mut Heap,
     interner: &SymbolInterner,
     operands: &[ValueId],
     horizontal: bool,
 ) -> EvalResult {
-    use r_core::graphics::layout::ParValue;
-    use r_graphics_engine::{FontFace, default_font_book};
+    text_extent_with_family(heap, interner, operands, None, horizontal)
+}
 
-    let [labels, units, cex, font, ..] = operands else {
+pub fn text_extent_with_family(
+    heap: &mut Heap,
+    interner: &SymbolInterner,
+    operands: &[ValueId],
+    family_override: Option<ValueId>,
+    horizontal: bool,
+) -> EvalResult {
+    use r_core::graphics::layout::ParValue;
+    use r_graphics_engine::FontFace;
+    use r_graphics_engine::afm::{PostScriptFamily, measure_postscript_text, measure_symbol_text};
+
+    let [labels, units, cex, font, vfont, ..] = operands else {
         return Err(EvalError::TypeError("invalid text measurement arguments").into());
     };
     if *labels == ValueId::NIL {
         return Ok(heap.alloc(RObject::Real(Vec::new())));
+    }
+    if *vfont != ValueId::NIL {
+        return Err(EvalError::TypeError(
+            "Hershey font metrics are not supported by the portable device",
+        )
+        .into());
     }
     let Some(RObject::String(labels)) = heap.object(*labels) else {
         return Err(EvalError::TypeError("invalid text measurement labels").into());
@@ -699,18 +722,40 @@ pub fn text_extent(
     };
     let dimension = |name: &str| match heap.graphics.query(name) {
         Some(ParValue::Real(values)) => values.first().copied(),
+        Some(ParValue::Integer(values)) => values.first().map(|value| f64::from(*value)),
         _ => None,
     };
     let cex = first(*cex)
-        .filter(|value| value.is_finite())
+        .filter(|value| value.is_finite() && *value > 0.0)
         .or_else(|| dimension("cex"))
         .unwrap_or(1.0);
-    let size = (12.0 * cex) as f32;
-    let face = match first(*font).unwrap_or(1.0) as u8 {
+    let pointsize = dimension("ps").unwrap_or(12.0);
+    let size = (pointsize * cex) as f32;
+    let font_number = first(*font).unwrap_or_else(|| dimension("font").unwrap_or(1.0)) as i32;
+    if !(1..=5).contains(&font_number) {
+        return Err(EvalError::TypeError("unsupported font for portable string metrics").into());
+    }
+    let face = match font_number {
         2 => FontFace::Bold,
         3 => FontFace::Italic,
         4 => FontFace::BoldItalic,
         _ => FontFace::Plain,
+    };
+    let family_name = family_override
+        .filter(|value| *value != ValueId::NIL)
+        .and_then(|value| string_operand(heap, interner, value))
+        .or_else(|| match heap.graphics.query("family") {
+            Some(ParValue::String(text)) => Some(text),
+            _ => None,
+        })
+        .unwrap_or_else(|| "Helvetica".to_string());
+    let family = if font_number == 5 {
+        PostScriptFamily::Symbol
+    } else {
+        let normalized = if family_name.is_empty() { "Helvetica" } else { family_name.as_str() };
+        PostScriptFamily::parse(normalized).ok_or(EvalError::TypeError(
+            "unsupported font family for portable string metrics",
+        ))?
     };
     let axis = usize::from(!horizontal);
     let regions = heap.graphics.layout.regions();
@@ -729,19 +774,27 @@ pub fn text_extent(
         Some(3) => 1.0 / 72.0,
         _ => return Err(EvalError::TypeError("invalid units").into()),
     };
+    let lineheight = dimension("lheight").unwrap_or(1.0);
+    let extra_line = lineheight * pointsize * cex * 1.2;
     let measures = labels
         .iter()
         .map(|&label| {
             let label = interner.utf8_text(label);
-            if label.is_empty() || label == "\0NA" {
+            if label.is_empty() || label == " NA" {
                 return 0.0;
             }
-            let metrics = default_font_book().measure_text(&label, size, face);
-            f64::from(if horizontal {
-                metrics.width
+            let metrics = if font_number == 5 {
+                measure_symbol_text(&label, size)
             } else {
-                metrics.ascent + metrics.descent
-            }) * unit_scale
+                measure_postscript_text(&label, family, face, size, true)
+            };
+            let points = if horizontal {
+                f64::from(metrics.width)
+            } else {
+                let lines = label.bytes().filter(|byte| *byte == b'\n').count() as f64;
+                f64::from(metrics.ascent) + lines * extra_line
+            };
+            points * unit_scale
         })
         .collect();
     Ok(heap.alloc(RObject::Real(measures)))

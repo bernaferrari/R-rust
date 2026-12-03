@@ -173,6 +173,83 @@ pub fn pdf_primitive(
     Ok(ValueId::NIL)
 }
 
+/// postscript() — opens GNU's Type-1 PostScript file device.  The primitive
+/// accepts the user-level arguments directly (the baked grDevices wrapper is
+/// superseded by the portable primitive, exactly as pdf() already is), keeping
+/// the geometry contract in inches at 72 device units per inch.
+pub fn postscript_primitive(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    use r_graphics_engine::afm::PostScriptFamily;
+    let slots = eval_matched_args(
+        heap,
+        interner,
+        args,
+        caller_env,
+        &[
+            "file", "onefile", "family", "title", "fonts", "encoding", "bg", "fg",
+            "width", "height", "horizontal", "pointsize", "paper", "pagecentre",
+            "print.it", "command", "colormodel", "useKerning", "fillOddEven",
+        ],
+    )?;
+    let onefile = slots[1]
+        .map(|value| logical_or_na(heap, value).unwrap_or(true))
+        .unwrap_or(true);
+    let family_name = slots[2]
+        .and_then(|value| string_operand(heap, interner, value))
+        .unwrap_or_else(|| "Helvetica".to_string());
+    let family = PostScriptFamily::parse(&family_name).ok_or(EvalError::TypeError(
+        "unsupported font family for postscript() device",
+    ))?;
+    let paper = slots[12]
+        .and_then(|value| string_operand(heap, interner, value))
+        .unwrap_or_else(|| "a4".to_string());
+    let horizontal = slots[10]
+        .map(|value| logical_or_na(heap, value).unwrap_or(true))
+        .unwrap_or(true);
+    let filename = slots[0]
+        .and_then(|value| string_operand(heap, interner, value))
+        .unwrap_or_else(|| if onefile { "Rplots.ps" } else { "Rplot%03d.ps" }.to_string());
+    let mut width = slots[8]
+        .and_then(|v| reals_of_value(heap, v).ok())
+        .and_then(|r| r.first().copied())
+        .unwrap_or(0.0);
+    let mut height = slots[9]
+        .and_then(|v| reals_of_value(heap, v).ok())
+        .and_then(|r| r.first().copied())
+        .unwrap_or(0.0);
+    if width <= 0.0 || height <= 0.0 {
+        let (paper_width, paper_height) = match paper.as_str() {
+            "letter" => (8.5, 11.0),
+            "legal" => (8.5, 14.0),
+            "executive" => (7.25, 10.5),
+            "special" => (7.0, 7.0),
+            _ => (8.27, 11.69),
+        };
+        width = paper_width;
+        height = paper_height;
+    }
+    if horizontal {
+        std::mem::swap(&mut width, &mut height);
+    }
+    heap.graphics.open_file_device(
+        filename,
+        width * 72.0,
+        height * 72.0,
+        DeviceKind::PostScript {
+            family,
+            horizontal,
+            onefile,
+            paper_special: paper == "special",
+        },
+    );
+    heap.eval.visible = false;
+    Ok(ValueId::NIL)
+}
+
 pub fn encode_file_device(
     kind: DeviceKind,
     previous_pages: &[r_graphics_engine::Scene],
@@ -200,6 +277,35 @@ pub fn encode_file_device(
             r_graphics_engine::write_pdf_with_compression(to_write, &mut bytes, compress)
                 .map_err(|error| error.to_string())?;
             Ok(Some(bytes))
+        }
+        DeviceKind::PostScript {
+            family,
+            horizontal,
+            onefile,
+            paper_special,
+        } => {
+            let pages;
+            let to_write = if previous_pages.is_empty() {
+                std::slice::from_ref(scene)
+            } else {
+                pages = previous_pages
+                    .iter()
+                    .chain(std::iter::once(scene))
+                    .cloned()
+                    .collect::<Vec<_>>();
+                &pages
+            };
+            r_graphics_engine::ps::write_postscript(
+                to_write,
+                r_graphics_engine::ps::PostScriptOptions {
+                    family,
+                    horizontal,
+                    onefile,
+                    paper: if paper_special { "special" } else { "a4" },
+                },
+            )
+            .map(Some)
+            .map_err(|error| error.to_string())
         }
     }
 }

@@ -6,6 +6,7 @@
 use super::layout::{LayoutResult, LayoutState, ParValue, Regions};
 use crate::heap::Heap;
 use r_graphics_engine::{Color, DrawOperation, Scene};
+use r_graphics_engine::afm::PostScriptFamily;
 use std::collections::BTreeMap;
 
 /// GNU's default logical values — the small set the fixtures read.
@@ -65,6 +66,12 @@ pub enum DeviceKind {
     Svg,
     Png,
     Pdf { compress: bool, discard: bool },
+    PostScript {
+        family: PostScriptFamily,
+        horizontal: bool,
+        onefile: bool,
+        paper_special: bool,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -282,7 +289,7 @@ impl GraphicsParState {
     /// Begin a fresh page exactly as GNU's device clear: the display
     /// list resets with the background clear as its first operation.
     pub fn clear_scene(&mut self) {
-        if matches!(self.device_kind, DeviceKind::Pdf { discard: false, .. })
+        if matches!(self.device_kind, DeviceKind::Pdf { discard: false, .. } | DeviceKind::PostScript { .. })
             && self.device_file.is_some()
             && !self.scene.operations().is_empty()
         {

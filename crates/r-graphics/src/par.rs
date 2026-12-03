@@ -21,7 +21,8 @@ pub fn par_default(name: &str) -> Vec<f64> {
         "las" | "adj" | "ann" | "ask" | "err" | "font" | "lty" | "new" | "pty" | "smo" | "xlog"
         | "ylog" | "xpd" => vec![0.0],
         "cex" | "cex.axis" | "cex.lab" | "cex.main" | "cex.sub" | "crt" | "lheight" | "ljoin"
-        | "mkh" | "ps" | "tck" => vec![1.0],
+        | "mkh" | "tck" => vec![1.0],
+        "ps" => vec![12.0],
         "mex" | "font.axis" | "font.lab" | "font.main" | "font.sub" | "lwd" | "pch" => vec![1.0],
         "mfrow" | "mfcol" => vec![1.0, 1.0],
         "mfg" => vec![1.0, 1.0, 1.0, 1.0],
@@ -399,6 +400,16 @@ pub fn plot_new_primitive(
     if clear {
         heap.graphics.clear_scene();
     }
+    // GClip installs the current plot region as the base clipping path on
+    // every new plot frame.  Scene rectangles keep the portable y-down
+    // device coordinates; vector backends perform their own inversion.
+    let plot = heap.graphics.layout.regions().plot;
+    heap.graphics.scene_mut().push(r_graphics_engine::DrawOperation::Clip(Some([
+        plot[0] as f32,
+        plot[1] as f32,
+        plot[2] as f32,
+        plot[3] as f32,
+    ])));
     Ok(ValueId::NIL)
 }
 

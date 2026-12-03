@@ -5,7 +5,9 @@
 use serde::{Deserialize, Serialize};
 use std::vec::Vec;
 
+pub mod afm;
 pub mod font;
+pub mod ps;
 pub use font::{FontBook, default_font_book};
 
 /// An owned straight-alpha RGBA8 image.

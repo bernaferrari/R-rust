@@ -335,7 +335,7 @@ use primitive_ids::{
     NGETTEXT, NLM_FIT, NORMALIZE_PATH, NOT, NROW, NROW_FN, NS_GET, NS_GET3, NUMERIC, NZCHAR,
     OLDCLASS, OLDCLASS_ASSIGN, OLSONNAMES, ON_EXIT, OPTIONS_FN, OR, ORDER_FN, ORDERED_FN, OUTER,
     PAIRLIST_CTOR, PALETTE_FN, PANSARI, PAR, PAREN, PARENT_ENV, PARENT_ENV_SET, PARENT_FRAME,
-    PARSE_FN, PASTE, PASTE0, PATH_EXPAND, PBETA, PBINOM, PCAUCHY, PCHISQ, PCRE_CONFIG, PDF_FN,
+    PARSE_FN, PASTE, PASTE0, PATH_EXPAND, PBETA, PBINOM, PCAUCHY, PCHISQ, PCRE_CONFIG, PDF_FN, POSTSCRIPT_FN,
     PEXP, PF, PGAMMA, PGEOM, PHYPER, PIE_FN, PIPE_FN, PLOT_FN, PLOT_NEW, PLOT_WINDOW, PMATCH, PMAX,
     PMIN, PNBINOM, PNG_FN, PNORM, POINTS_FN, POLYGON_FN, POLYROOT, POS_TO_ENV, POW, PPOIS,
     PREDICT_FN, PRETTY_FN, PRETTYNUM, PRIMITIVE_FN, PRIMTRACE, PRIMUNTRACE, PRINT,
@@ -580,6 +580,7 @@ pub fn call_primitive(
         && id != SVG_FN
         && id != PNG_FN
         && id != PDF_FN
+        && id != POSTSCRIPT_FN
         && id != DEV_OFF
         && id != PIE_FN
         && id != STRIPCHART
@@ -941,6 +942,7 @@ fn call_delegated_primitive(
         SVG_FN => svg_primitive(heap, interner, args, caller_env),
         PNG_FN => png_primitive(heap, interner, args, caller_env),
         PDF_FN => pdf_primitive(heap, interner, args, caller_env),
+        POSTSCRIPT_FN => postscript_primitive(heap, interner, args, caller_env),
         RASTER_IMAGE => raster_image_primitive(heap, interner, args, caller_env),
         DEV_OFF => dev_off_primitive(heap, interner, args, caller_env),
         DEV_CUR => dev_cur_primitive(heap, interner, args, caller_env),
@@ -3142,6 +3144,7 @@ fn call_primitive_cold(
         SVG_FN => svg_primitive(heap, interner, args, caller_env),
         PNG_FN => png_primitive(heap, interner, args, caller_env),
         PDF_FN => pdf_primitive(heap, interner, args, caller_env),
+        POSTSCRIPT_FN => postscript_primitive(heap, interner, args, caller_env),
         DEV_OFF => dev_off_primitive(heap, interner, args, caller_env),
         DEV_CUR => dev_cur_primitive(heap, interner, args, caller_env),
         PIE_FN => pie_primitive(heap, interner, args, caller_env),
@@ -3325,11 +3328,40 @@ fn call_primitive_cold(
                 && matches!(registration.symbol, "C_strWidth" | "C_strHeight")
             {
                 let (_, rest, _) = pairlist_parts(heap, args).expect("routine argument evaluated");
-                let operands = eval_args_up_to(heap, interner, rest, caller_env, 5)?;
-                return r_graphics::text_extent(
+                // The five leading arguments are positional in GNU's external
+                // interface; `family` arrives through the trailing dots as a
+                // tagged graphics parameter.  Preserve that tag instead of
+                // truncating the external argument window.
+                let mut operands = Vec::new();
+                let mut family = None;
+                let mut cursor = rest;
+                while let Some((car, cdr, tag)) = pairlist_parts(heap, cursor) {
+                    if car == ValueId::MISSING {
+                        break;
+                    }
+                    let evaluated = eval(heap, interner, car, caller_env)?;
+                    let value = force_if_promise(heap, interner, evaluated)?;
+                    let tagged_family = matches!(heap.object(tag), Some(RObject::Symbol { name, .. }) if interner.symbol_name(*name) == "family");
+                    if tagged_family {
+                        family = Some(value);
+                    } else if operands.len() < 5 {
+                        operands.push(value);
+                    }
+                    if cdr == ValueId::NIL {
+                        break;
+                    }
+                    cursor = cdr;
+                }
+                if operands.len() != 5 {
+                    return Err(RSignal::Error(EvalError::UnsupportedForm(
+                        "wrong argument count",
+                    )));
+                }
+                return r_graphics::text_extent_with_family(
                     heap,
                     interner,
                     &operands,
+                    family,
                     registration.symbol == "C_strWidth",
                 );
             }

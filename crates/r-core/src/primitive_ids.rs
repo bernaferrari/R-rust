@@ -858,4 +858,6 @@ pub enum PrimitiveId {
     RPORT_PACKAGE_VERSION = 9012,
     ICONV = 9013,
     RASTER_IMAGE = 9020,
+    /// grDevices postscript() device constructor.
+    POSTSCRIPT_FN = 9021,
 }
