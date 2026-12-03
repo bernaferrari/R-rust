@@ -47,6 +47,10 @@ pub enum EvalError {
     /// A user-raised condition through `stop()` — GNU's error objects
     /// carry messages; the migration slice carries the text.
     Condition(String),
+    /// An error message owning bytes that are not necessarily valid UTF-8.
+    /// GNU's `%s` diagnostics can carry the offending input verbatim; this
+    /// variant keeps those bytes intact until condition construction.
+    ByteCondition(Vec<u8>),
 }
 
 impl EvalError {

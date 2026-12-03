@@ -724,16 +724,13 @@ pub fn case_transform_primitive(
             match std::str::from_utf8(bytes) {
                 Ok(valid) => valid.to_owned(),
                 Err(_) => {
-                    // utf8towcs reports the original input inside the
-                    // diagnostic. Full byte ownership of that condition is
-                    // implemented by the byte-diagnostic layer; the public
-                    // shape begins with `invalid input` and ends in the
-                    // utf8towcs attribution exactly as GNU.
-                    let lossy = String::from_utf8_lossy(bytes);
-                    return Err(EvalError::Condition(format!(
-                        "invalid input '{lossy}' in 'utf8towcs'"
-                    ))
-                    .into());
+                    // utf8towcs formats the offending input with `%s` —
+                    // the bytes ride the condition verbatim, including the
+                    // invalid sequence itself.
+                    let mut message = b"invalid input '".to_vec();
+                    message.extend_from_slice(bytes);
+                    message.extend_from_slice(b"' in 'utf8towcs'");
+                    return Err(EvalError::ByteCondition(message).into());
                 }
             }
         };
