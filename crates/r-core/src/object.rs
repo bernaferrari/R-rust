@@ -512,27 +512,25 @@ impl RObject {
             RObject::Symbol {
                 value, internal, ..
             } => {
-                out.push(*value);
-                out.push(*internal);
+                if !value.is_sentinel() {
+                    out.push(*value);
+                }
+                if !internal.is_sentinel() {
+                    out.push(*internal);
+                }
             }
             RObject::Pairlist { car, cdr, tag } | RObject::Language { car, cdr, tag } => {
-                out.push(*car);
-                out.push(*cdr);
-                out.push(*tag);
+                out.extend_from_slice(&[*car, *cdr, *tag]);
             }
             RObject::Closure { formals, body, env } => {
-                out.push(*formals);
-                out.push(*body);
-                out.push(*env);
+                out.extend_from_slice(&[*formals, *body, *env]);
             }
             RObject::Environment { frame, enclos } => {
                 frame.trace_edges(out);
                 out.push(*enclos);
             }
             RObject::Promise { expr, env, value } => {
-                out.push(*expr);
-                out.push(*env);
-                out.push(*value);
+                out.extend_from_slice(&[*expr, *env, *value]);
             }
             RObject::Logical(_)
             | RObject::Integer(_)
@@ -581,12 +579,10 @@ pub struct ObjectFlags {
     pub env_locked: bool,
 }
 
-/// One heap slot: generation counter for stale-handle rejection, mark bit
-/// for collection, attribute edge, and the typed payload.
+/// One heap slot: generation, object flags, attribute edge, and payload.
 #[derive(Debug)]
 pub struct Slot {
     pub generation: u32,
-    pub gc_mark: bool,
     pub flags: ObjectFlags,
     pub attrib: ValueId,
     pub body: RObject,
@@ -596,7 +592,6 @@ impl Slot {
     pub fn new(generation: u32, body: RObject) -> Slot {
         Slot {
             generation,
-            gc_mark: false,
             flags: ObjectFlags::default(),
             attrib: ValueId::NIL,
             body,

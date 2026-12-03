@@ -37,8 +37,11 @@ pub fn collect(heap: &mut Heap, roots: &RootSet<'_>) -> GcOutcome {
     worklist.extend(roots.table.roots());
     worklist.extend(roots.extra.iter().copied());
 
+    // Keep marks contiguous. Duplicate edges can be rejected without reading
+    // the much larger object slots, and the sweep can skip intact objects.
+    let mut marks = vec![0; heap.arena.slots.len()];
     let mut weak_edges = Vec::new();
-    mark_reachable(heap, &mut worklist, &mut weak_edges);
+    mark_reachable(heap, &mut marks, &mut worklist, &mut weak_edges);
 
     // ---------- weak-reference fixpoint ----------
     // A weakref's value becomes strongly reachable when its key is reachable.
@@ -48,10 +51,10 @@ pub fn collect(heap: &mut Heap, roots: &RootSet<'_>) -> GcOutcome {
         let mut progress = false;
         for index in 0..weak_edges.len() {
             let (key, value) = weak_edges[index];
-            let key_live = key.is_sentinel() || heap.get(key).is_some_and(|slot| slot.gc_mark);
-            if key_live && heap.get(value).is_some_and(|slot| !slot.gc_mark) {
+            let key_live = key.is_sentinel() || is_marked(&marks, key);
+            if key_live && !is_marked(&marks, value) && heap.get(value).is_some() {
                 worklist.push(value);
-                mark_reachable(heap, &mut worklist, &mut weak_edges);
+                mark_reachable(heap, &mut marks, &mut worklist, &mut weak_edges);
                 progress = true;
             }
         }
@@ -75,7 +78,7 @@ pub fn collect(heap: &mut Heap, roots: &RootSet<'_>) -> GcOutcome {
         let Some(slot) = heap.get(weakref) else {
             continue;
         };
-        if !slot.gc_mark {
+        if !is_marked(&marks, weakref) {
             continue;
         }
         let RObject::WeakRef { key, finalizer, .. } = &slot.body else {
@@ -84,7 +87,7 @@ pub fn collect(heap: &mut Heap, roots: &RootSet<'_>) -> GcOutcome {
         if *key == ValueId::NIL {
             continue;
         }
-        let key_live = key.is_sentinel() || heap.get(*key).map(|s| s.gc_mark).unwrap_or(false);
+        let key_live = key.is_sentinel() || is_marked(&marks, *key);
         if !key_live {
             finalizing.push((weakref, *key, *finalizer));
         }
@@ -117,7 +120,7 @@ pub fn collect(heap: &mut Heap, roots: &RootSet<'_>) -> GcOutcome {
         // weak-value fixpoint, but the key object remains valid until the
         // boundary drain protects and invokes with it.
         worklist.push(key);
-        mark_reachable(heap, &mut worklist, &mut weak_edges);
+        mark_reachable(heap, &mut marks, &mut worklist, &mut weak_edges);
         if let Some(RObject::WeakRef {
             value,
             finalizer: weakref_finalizer,
@@ -138,26 +141,25 @@ pub fn collect(heap: &mut Heap, roots: &RootSet<'_>) -> GcOutcome {
     // walk is the same measure either way.
     let mut freed_payload = 0usize;
     let mut swept_weakrefs = Vec::new();
-    for index in 0..heap.arena.slots.len() {
+    for (index, generation) in marks.into_iter().enumerate() {
+        if generation != 0 {
+            surviving += 1;
+            continue;
+        }
         let state = &mut heap.arena.slots[index];
         if let SlotState::Occupied(slot) = state {
-            if slot.gc_mark {
-                slot.gc_mark = false;
-                surviving += 1;
-            } else {
-                let generation = slot.generation;
-                if matches!(slot.body, RObject::WeakRef { .. }) {
-                    swept_weakrefs.push(ValueId::new(index as u32, generation));
-                }
-                freed_payload += crate::heap::payload_estimate(&slot.body);
-                *state = SlotState::Free {
-                    generation,
-                    next_free: heap.arena.free_head,
-                };
-                heap.arena.free_head = Some(index as u32);
-                heap.dec_live();
-                collected += 1;
+            let generation = slot.generation;
+            if matches!(slot.body, RObject::WeakRef { .. }) {
+                swept_weakrefs.push(ValueId::new(index as u32, generation));
             }
+            freed_payload += crate::heap::payload_estimate(&slot.body);
+            *state = SlotState::Free {
+                generation,
+                next_free: heap.arena.free_head,
+            };
+            heap.arena.free_head = Some(index as u32);
+            heap.dec_live();
+            collected += 1;
         }
     }
     for weakref in swept_weakrefs {
@@ -174,21 +176,37 @@ pub fn collect(heap: &mut Heap, roots: &RootSet<'_>) -> GcOutcome {
     }
 }
 
+/// A nonzero mark is the generation of the live object visited in this
+/// collection. A mark on a reused slot does not keep an old weak key alive.
+fn is_marked(marks: &[u32], id: ValueId) -> bool {
+    id.generation() != 0
+        && id
+            .slot_index()
+            .and_then(|index| marks.get(index))
+            .is_some_and(|&generation| generation == id.generation())
+}
+
 /// Drain strong edges with generation-checked access. Save weak edges at
 /// discovery so the fixpoint does not have to scan the arena.
 fn mark_reachable(
-    heap: &mut Heap,
+    heap: &Heap,
+    marks: &mut [u32],
     worklist: &mut Vec<ValueId>,
     weak_edges: &mut Vec<(ValueId, ValueId)>,
 ) {
     while let Some(id) = worklist.pop() {
-        let Some(slot) = heap.get_mut(id) else {
+        let Some(mark) = id.slot_index().and_then(|index| marks.get_mut(index)) else {
             continue;
         };
-        if slot.gc_mark {
+        if *mark != 0 {
+            // A matching generation was already traced. Other generations
+            // attached to this index are stale for the entire collection.
             continue;
         }
-        slot.gc_mark = true;
+        let Some(slot) = heap.get(id) else {
+            continue;
+        };
+        *mark = id.generation();
         if slot.attrib != ValueId::NIL {
             worklist.push(slot.attrib);
         }
@@ -250,6 +268,43 @@ mod tests {
         assert!(heap.is_live(fresh));
         assert!(!heap.is_live(garbage), "stale handle must stay invalid");
         assert_ne!(garbage, fresh);
+    }
+
+    #[test]
+    fn marked_slot_does_not_keep_a_stale_weak_key_alive() {
+        let mut heap = Heap::new();
+        let stale_key = heap.alloc(RObject::S4Object);
+        let (stack, table, extra) = fixture(&heap);
+        collect(
+            &mut heap,
+            &RootSet {
+                stack: &stack,
+                table: &table,
+                extra: &extra,
+            },
+        );
+        let live_key = heap.alloc(RObject::S4Object);
+        assert_eq!(live_key.slot_index(), stale_key.slot_index());
+        let value = heap.alloc(RObject::Integer(vec![42]));
+        let weak = heap.alloc(RObject::WeakRef {
+            key: stale_key,
+            value,
+            finalizer: ValueId::NIL,
+            on_exit: false,
+        });
+
+        let outcome = collect(
+            &mut heap,
+            &RootSet {
+                stack: &stack,
+                table: &table,
+                extra: &[weak, live_key],
+            },
+        );
+        assert_eq!(outcome.collected, 1);
+        assert_eq!(outcome.surviving, 2);
+        assert!(heap.is_live(live_key));
+        assert!(!heap.is_live(value));
     }
 
     #[test]
