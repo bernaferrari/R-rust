@@ -27,6 +27,7 @@ pub mod lm;
 pub mod loess_native;
 pub mod loessf;
 pub mod loglin;
+pub mod mar_multi_burg;
 pub mod nlm;
 pub mod optimbfgs;
 pub mod optimcg;

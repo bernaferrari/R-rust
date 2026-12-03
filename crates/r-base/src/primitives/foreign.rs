@@ -415,6 +415,81 @@ fn holtwinters_c_native_adapter(
     foreign_copyback_result(heap, interner, tagged, values, &updates)
 }
 
+fn integer_copyback(heap: &mut Heap, source: ValueId, data: Vec<i32>) -> ValueId {
+    let out = heap.alloc(RObject::Integer(data));
+    copy_shallow_attributes(heap, source, out);
+    out
+}
+
+fn multi_burg_c_native_adapter(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    tagged: &[(ValueId, ValueId)],
+    values: &[ValueId],
+) -> EvalResult {
+    const SYMBOL: &str = "multi_burg";
+    if values.len() != 11 {
+        return Err(incorrect_foreign_count(SYMBOL, values.len(), 11));
+    }
+
+    // The registration object carries no parameterTypes; every type and
+    // dimension below is taken from pinned mAR.c's actual definition.
+    let n = foreign_dimension(heap, values, 0, SYMBOL, 1)?;
+    let mut x = foreign_real_arg(heap, values, 1, SYMBOL)?;
+    let max_order = foreign_dimension(heap, values, 2, SYMBOL, 0)?;
+    let series = foreign_dimension(heap, values, 3, SYMBOL, 1)?;
+    let mut coef = foreign_real_arg(heap, values, 4, SYMBOL)?;
+    let mut pacf = foreign_real_arg(heap, values, 5, SYMBOL)?;
+    let mut var = foreign_real_arg(heap, values, 6, SYMBOL)?;
+    let mut aic = foreign_real_arg(heap, values, 7, SYMBOL)?;
+    let mut order = foreign_integer_arg(heap, values, 8, SYMBOL)?;
+    require_foreign_length(SYMBOL, 8, order.len(), 1)?;
+    let use_aic = foreign_scalar_integer(heap, values, 9, SYMBOL)? != 0;
+    let vmethod = foreign_scalar_integer(heap, values, 10, SYMBOL)?;
+    // GNU passes *vmethod into burg0 even for order zero, but burg0 reads the
+    // value only inside the partial-correlation loop. Preserve that edge.
+    let method = if max_order > 0 { vmethod } else { 0 };
+    let parameters = r_stats::mar_multi_burg::Parameters {
+        n,
+        series,
+        max_order,
+        use_aic,
+        method,
+    };
+    let (data, cube, lags) = parameters
+        .lengths()
+        .map_err(|error| EvalError::Condition(error.to_string()))?;
+    require_foreign_length(SYMBOL, 1, x.len(), data)?;
+    for index in [4, 5, 6] {
+        let actual = match index {
+            4 => coef.len(),
+            5 => pacf.len(),
+            _ => var.len(),
+        };
+        require_foreign_length(SYMBOL, index, actual, cube)?;
+    }
+    require_foreign_length(SYMBOL, 7, aic.len(), lags)?;
+
+    let output = r_stats::mar_multi_burg::fit(parameters, &x[..data], &pacf[..cube])
+        .map_err(|error| EvalError::Condition(error.to_string()))?;
+    x[..output.residuals.len()].copy_from_slice(&output.residuals);
+    coef[..output.coefficients.len()].copy_from_slice(&output.coefficients);
+    pacf[..output.partial.len()].copy_from_slice(&output.partial);
+    var[..output.variance.len()].copy_from_slice(&output.variance);
+    aic[..output.aic.len()].copy_from_slice(&output.aic);
+    order[0] = output.order;
+
+    let updates = [
+        (1, real_copyback(heap, values[1], x)),
+        (4, real_copyback(heap, values[4], coef)),
+        (5, real_copyback(heap, values[5], pacf)),
+        (6, real_copyback(heap, values[6], var)),
+        (7, real_copyback(heap, values[7], aic)),
+        (8, integer_copyback(heap, values[8], order)),
+    ];
+    foreign_copyback_result(heap, interner, tagged, values, &updates)
+}
+
 fn loess_c_native_adapter(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
@@ -849,6 +924,7 @@ pub fn foreign_interface_stub(
                         | "loess_ifit"
                         | "loess_ise"
                         | "HoltWinters"
+                        | "multi_burg"
                 )
             {
                 let (native_tagged, naok) =
@@ -863,6 +939,9 @@ pub fn foreign_interface_stub(
                 }
                 if registration.symbol == "HoltWinters" {
                     return holtwinters_c_native_adapter(heap, interner, &native_tagged, &values);
+                }
+                if registration.symbol == "multi_burg" {
+                    return multi_burg_c_native_adapter(heap, interner, &native_tagged, &values);
                 }
                 return loess_c_native_adapter(
                     heap,

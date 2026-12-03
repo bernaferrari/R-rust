@@ -2669,6 +2669,82 @@ stopifnot(identical(conditionMessage(shape), "HoltWinters level needs at least 9
     }
 
     #[test]
+    fn stats_multi_burg_native_oracle_regression() {
+        let mut session = Session::new();
+        let script = r#"
+mb <- get("C_multi_burg", asNamespace("stats"))
+numeq <- function(x, y, tol = 1e-13) length(x) == length(y) && max(abs(x - y)) < tol
+x1 <- c(1,-2,3,.5,-1,4,2,-3,1.5,0,2.5,-.5)
+z <- .C(mb, 12L, resid = as.double(x1), 2L, 1L,
+    coefs = rep(55.5, 3), pacf = rep(66.5, 3), var = rep(77.5, 3),
+    aic = rep(88.5, 3), order = 99L, 0L, 1L)
+stopifnot(identical(sprintf("%.17e", z$coefs),
+    c("1.00000000000000000e+00", "3.42725664939107832e-01",
+      "2.16966556012594874e-01")))
+stopifnot(identical(sprintf("%.17e", z$pacf),
+    c("6.65000000000000000e+01", "-2.81622911694510702e-01",
+      "-2.16966556012594874e-01")))
+stopifnot(identical(sprintf("%.17e", z$var),
+    c("4.41666666666666696e+00", "4.06637436560511745e+00",
+      "3.87495188072040886e+00")))
+stopifnot(identical(sprintf("%.17e", z$aic),
+    c("1.78246231651694593e+01", "1.88330213981310379e+01",
+      "2.02543989381952443e+01")))
+stopifnot(identical(z$order, 2L))
+stopifnot(identical(sprintf("%.17e", z$resid[3:6]),
+    c("2.53151522613437940e+00", "1.09424388279213392e+00",
+      "-1.77737499492661488e-01", "3.76575761306718970e+00")))
+stopifnot(identical(z$resid[1:2], c(0, 0)))
+
+## Sentinels beyond the native extents survive copy-back, including the
+## unread first PACF cuboid face that GNU never initializes.
+zs <- .C(mb, 12L, resid = c(as.double(x1), 901.25, 902.5), 2L, 1L,
+    coefs = c(rep(55.5, 3), 903), pacf = c(rep(66.5, 3), 904),
+    var = c(rep(77.5, 3), 905), aic = c(rep(88.5, 3), 906),
+    order = c(99L, 98L), 1L, 1L)
+stopifnot(identical(zs$resid[13:14], c(901.25, 902.5)))
+stopifnot(identical(zs$coefs[4], 903), identical(zs$pacf[4], 904))
+stopifnot(identical(zs$var[4], 905), identical(zs$aic[4], 906))
+stopifnot(identical(zs$order, c(0L, 98L)), identical(zs$pacf[1], 66.5))
+
+## The multivariate Burg solve agrees with the pinned GNU neighbor; dense
+## Householder arithmetic is compared numerically because the C compilation
+## contracts a few floating operations differently by instruction selection.
+xm <- c(1,-.5,2,.3,-1,1.5,0,.7,-.2,.9, .2,1,-.3,1.2,.5,-.8,1.7,.1,-.4,.6)
+zm <- .C(mb, 10L, resid = as.double(xm), 2L, 2L,
+    coefs = double(12), pacf = double(12), var = double(12),
+    aic = double(3), order = integer(1), 1L, 1L)
+stopifnot(identical(zm$order, 2L))
+stopifnot(numeq(zm$coefs[5:12], c(.4194719519278076, -.6005906072977849,
+    -.8079965300194567, .3745500568284361, .2528040142083884,
+    -.5589894740709417, -.2443391587925382, .4206357756342279), 2e-14))
+stopifnot(numeq(zm$aic, c(-4.167904989231057, -9.886374145523503,
+    -9.977840225743108), 2e-13))
+
+## Order zero never reads the variance-method value inside burg0.
+z0 <- .C(mb, 10L, resid = as.double(xm), 0L, 2L,
+    coefs = double(4), pacf = double(4), var = double(4),
+    aic = double(1), order = integer(1), 1L, 99L)
+stopifnot(identical(z0$order, 0L), identical(z0$coefs, c(1,0,0,1)))
+errm <- tryCatch(.C(mb, 10L, resid = as.double(xm), 1L, 2L,
+    coefs = double(8), pacf = double(8), var = double(8),
+    aic = double(2), order = integer(1), 1L, 99L), error = function(e) e)
+stopifnot(identical(conditionMessage(errm), "Invalid vmethod"))
+count <- tryCatch(.C(mb, 12L), error = function(e) e)
+stopifnot(identical(conditionMessage(count),
+    "Incorrect number of arguments (1), expecting 11 for 'multi_burg'"))
+shape <- tryCatch(.C(mb, 12L, resid = as.double(x1), 2L, 1L,
+    coefs = double(2), pacf = double(3), var = double(3),
+    aic = double(3), order = integer(1), 1L, 1L), error = function(e) e)
+stopifnot(identical(conditionMessage(shape),
+    "multi_burg argument 5 needs at least 3 elements, received 2"))
+"#;
+        session
+            .eval_script(script)
+            .expect("stats multi_burg native oracle regression");
+    }
+
+    #[test]
     fn stats_stl_native_oracle_regression() {
         let mut session = Session::new();
         let script = r#"
