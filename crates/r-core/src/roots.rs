@@ -77,10 +77,14 @@ impl RootFrame {
     /// exactly the use-after-close hole the frame discipline exists to
     /// prevent.
     pub fn protect(&self, id: ValueId) -> ValueId {
+        self.protect_all(&[id]);
+        id
+    }
+
+    pub(crate) fn protect_all(&self, ids: &[ValueId]) {
         let mut frames = self.stack.frames.borrow_mut();
         assert!(frames.len() >= self.depth, "frame guard outlives its frame");
-        frames[self.depth - 1].push(id);
-        id
+        frames[self.depth - 1].extend_from_slice(ids);
     }
 }
 

@@ -1,6 +1,15 @@
 use r_runtime::embed::PureSession;
 
 #[test]
+fn unary_closure_preserves_promises_and_the_supplied_argument_context() {
+    let mut session = PureSession::new();
+    let output = session
+        .eval_output(include_str!("fixtures/unary-closure-call.R"))
+        .unwrap();
+    assert_eq!(output, "ok\n");
+}
+
+#[test]
 fn calls_match_formals_and_preserve_unevaluated_expressions() {
     let mut session = PureSession::new();
     let output = session

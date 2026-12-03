@@ -342,8 +342,7 @@ fn eval_checked(
     // root stack, so safe Rust can keep it open across the mutable heap
     // reborrow below; it closes on normal, error, and panic unwinding.
     let eval_frame = heap.eval.eval_roots.frame();
-    eval_frame.protect(expr);
-    eval_frame.protect(env_id);
+    eval_frame.protect_all(&[expr, env_id]);
     let previous_signal = std::mem::take(&mut heap.conditions.error_signaled);
     let result = match instruction {
         Some(code) => jit::execute(code, heap, interner, env_id),
@@ -1481,14 +1480,16 @@ pub fn apply_closure_with_bindings(
     // for the whole application; the frame's bindings and the context entry
     // supply the finer-grained object graph from there.
     let application_roots = heap.eval.eval_roots.frame();
-    application_roots.protect(frame);
-    application_roots.protect(formals);
-    application_roots.protect(body);
-    application_roots.protect(closure_env);
-    application_roots.protect(args);
-    application_roots.protect(caller_env);
-    application_roots.protect(call_expr);
-    application_roots.protect(closure_id);
+    application_roots.protect_all(&[
+        frame,
+        formals,
+        body,
+        closure_env,
+        args,
+        caller_env,
+        call_expr,
+        closure_id,
+    ]);
 
     // Argument matching, promise construction, and binding all complete
     // before the body evaluation begins and never recurse themselves, so
@@ -1625,6 +1626,25 @@ fn bind_closure_arguments(
     caller_env: ValueId,
     frame: ValueId,
 ) -> Result<(ValueId, usize), RSignal> {
+    // One positional actual for an ordinary unary closure has a unique
+    // match. Keep the ordinary promise and caller-order context chain.
+    if let Some((_, ValueId::NIL, formal)) = crate::prim::pairlist_parts(heap, formals)
+        && let Some((expr, ValueId::NIL, ValueId::NIL)) = crate::prim::pairlist_parts(heap, args)
+        && expr != ValueId::MISSING
+        && let Some(RObject::Symbol { name, .. }) = heap.object(formal)
+        && interner.symbol_name(*name) != "..."
+    {
+        let name = *name;
+        let promise = supplied_promise(heap, expr, caller_env);
+        env::define(heap, frame, name, promise)
+            .map_err(|_| RSignal::Error(EvalError::UnsupportedForm("frame define")))?;
+        let supplied = heap.alloc(RObject::Pairlist {
+            car: promise,
+            cdr: ValueId::NIL,
+            tag: ValueId::NIL,
+        });
+        return Ok((supplied, 1));
+    }
     // Collect formal parameters: (name, default-expr) pairs in order.
     let formal_list = collect_formals(heap, formals);
     // Collect supplied arguments: (optional name, expr) in order.
@@ -1643,15 +1663,7 @@ fn bind_closure_arguments(
     // evaluation discipline arranges.
     let promises: Vec<ValueId> = arg_list
         .iter()
-        .map(|(_, expr)| {
-            if *expr == ValueId::MISSING {
-                ValueId::MISSING
-            } else if matches!(heap.object(*expr), Some(RObject::Promise { .. })) {
-                *expr
-            } else {
-                new_promise(heap, *expr, caller_env)
-            }
-        })
+        .map(|(_, expr)| supplied_promise(heap, *expr, caller_env))
         .collect();
     // Bind in declaration order. An omitted or explicitly missing actual
     // uses the default in the function's frame and still satisfies missing().
@@ -1720,6 +1732,14 @@ fn bind_closure_arguments(
         }
     }
     Ok((supplied, arg_list.len()))
+}
+
+fn supplied_promise(heap: &mut Heap, expr: ValueId, caller_env: ValueId) -> ValueId {
+    if expr == ValueId::MISSING || matches!(heap.object(expr), Some(RObject::Promise { .. })) {
+        expr
+    } else {
+        new_promise(heap, expr, caller_env)
+    }
 }
 
 /// Flatten a pairlist chain into its cells in order, each as (car, tag).
