@@ -2367,6 +2367,23 @@ stopifnot(identical(err, "caught"))
     }
 
     #[test]
+    fn wilcox_signrank_public_wrappers_use_registered_nmath_kernels() {
+        let mut session = Session::new();
+        let script = r#"
+stopifnot(identical(pwilcox(c(-1,0,1),1,1), c(0,0.5,1)))
+stopifnot(identical(dwilcox(c(-1,0,1,2),1,2), c(0,1/3,1/3,1/3)))
+x <- -1:(3*4+1)
+stopifnot(isTRUE(all.equal(pwilcox(x,3,4),cumsum(dwilcox(x,3,4)), tolerance=64*.Machine$double.eps)))
+stopifnot(identical(qwilcox(c(.1,.5,1),1,1), c(0,0,1)))
+sx <- -1:7
+stopifnot(isTRUE(all.equal(psignrank(sx,3),cumsum(dsignrank(sx,3)), tolerance=64*.Machine$double.eps)))
+"#;
+        session
+            .eval_script(script)
+            .expect("wilcox/signrank registered-kernel regression");
+    }
+
+    #[test]
     fn stats_spline_native_oracle_regression() {
         let mut session = Session::new();
         let script = r#"
