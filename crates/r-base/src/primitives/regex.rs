@@ -830,6 +830,154 @@ pub fn regexec_primitive(
     Ok(heap.alloc(RObject::List(entries)))
 }
 
+fn regex_scalar_operand_id(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    value: ValueId,
+    label: &str,
+    caller_env: ValueId,
+) -> Result<r_core::intern::InternedStr, RSignal> {
+    let vals = match heap.object(value) {
+        Some(RObject::String(vals)) => vals.clone(),
+        _ => Vec::new(),
+    };
+    if vals.is_empty() {
+        return Err(EvalError::Condition(format!("invalid '{label}' argument")).into());
+    }
+    if vals.len() > 1 {
+        signal_warning(
+            heap,
+            interner,
+            &format!("argument '{label}' has length > 1 and only the first element will be used"),
+            caller_env,
+        )?;
+    }
+    Ok(vals[0])
+}
+
+fn bytes_as_regex_text(bytes: &[u8]) -> String {
+    bytes.iter().map(|&b| char::from(b)).collect()
+}
+
+fn mapped_index(mapped: &str, byte_pos: usize) -> usize {
+    mapped[..byte_pos].chars().count()
+}
+
+fn expand_perl_replacement_bytes(
+    replacement: &[u8],
+    subject: &[u8],
+    mapped: &str,
+    caps: &fancy_regex::Captures<'_, str>,
+    out: &mut Vec<u8>,
+) {
+    let mut mode = None;
+    let mut index = 0;
+    while index < replacement.len() {
+        let byte = replacement[index];
+        index += 1;
+        if byte != b'\\' {
+            out.push(byte);
+            continue;
+        }
+        let Some(&escaped) = replacement.get(index) else {
+            break;
+        };
+        index += 1;
+        match escaped {
+            b'U' | b'L' => mode = Some(escaped),
+            b'E' => mode = None,
+            d @ b'1'..=b'9' => {
+                if let Some(group) = caps.get((d - b'0') as usize) {
+                    let start = mapped_index(mapped, group.start());
+                    let end = mapped_index(mapped, group.end());
+                    let capture = &subject[start..end];
+                    match mode {
+                        Some(b'U') => out.extend(capture.iter().map(u8::to_ascii_uppercase)),
+                        Some(b'L') => out.extend(capture.iter().map(u8::to_ascii_lowercase)),
+                        _ => out.extend_from_slice(capture),
+                    }
+                }
+            }
+            // PCRE's replacement adjuster copies any other escaped byte
+            // verbatim and drops a terminal backslash.
+            other => out.push(other),
+        }
+    }
+}
+
+fn perl_bytes_substitute(
+    interner: &mut SymbolInterner,
+    re: &PerlRegex,
+    replacement_id: r_core::intern::InternedStr,
+    originals: &[r_core::intern::InternedStr],
+    op: PrimitiveId,
+) -> Result<Vec<r_core::intern::InternedStr>, RSignal> {
+    let replacement = interner.string_bytes(replacement_id).to_vec();
+    let replacement_missing = replacement == b"\0NA";
+    let mut out = Vec::with_capacity(originals.len());
+    for &original in originals {
+        let subject = interner.string_bytes(original).to_vec();
+        if subject == b"\0NA" {
+            out.push(original);
+            continue;
+        }
+        let mapped = bytes_as_regex_text(&subject);
+        let mut result = Vec::with_capacity(subject.len());
+        let mut copied = 0usize;
+        let mut cursor = 0usize;
+        let mut last_end = None;
+        let mut missing = false;
+        while cursor <= mapped.len() {
+            let Some(caps) = re
+                .captures_from_pos(&mapped, cursor)
+                .map_err(|e| EvalError::Condition(e.to_string()))?
+            else {
+                break;
+            };
+            let m = caps.get(0).unwrap();
+            let start = mapped_index(&mapped, m.start());
+            let end = mapped_index(&mapped, m.end());
+            if Some(end) != last_end {
+                if replacement_missing {
+                    missing = true;
+                    break;
+                }
+                result.extend_from_slice(&subject[copied..start]);
+                expand_perl_replacement_bytes(
+                    &replacement,
+                    &subject,
+                    &mapped,
+                    &caps,
+                    &mut result,
+                );
+                copied = end;
+                last_end = Some(end);
+                if op == SUB_FN {
+                    break;
+                }
+            }
+            if m.start() != m.end() {
+                cursor = m.end();
+            } else if let Some(ch) = mapped[m.end()..].chars().next() {
+                cursor = m.end() + ch.len_utf8();
+            } else {
+                break;
+            }
+        }
+        result.extend_from_slice(&subject[copied..]);
+        out.push(if missing {
+            interner.intern_bytes(b"\0NA")
+        } else if last_end.is_none() {
+            original
+        } else {
+            // useBytes substitution answers in the native/unknown byte
+            // encoding even when the result happens to be valid UTF-8.
+            interner.intern_bytes_marked(&result, r_core::intern::EncMark::Unknown)
+        });
+    }
+    Ok(out)
+}
+
 /// `gsub(pattern, replacement, x)` — every match replaced per element
 /// exactly as GNU's global substitution; sub replaces only the first.
 /// Translate POSIX character-class interiors for the fancy engine —
@@ -887,8 +1035,11 @@ pub fn gsub_primitive(
     caller_env: ValueId,
 ) -> EvalResult {
     let operands = eval_args(heap, interner, args, caller_env, 7)?;
-    let pattern_raw = regex_scalar_operand(heap, interner, operands[0], "pattern", caller_env)?;
-    let replacement = regex_scalar_operand(heap, interner, operands[1], "replacement", caller_env)?;
+    let pattern_id = regex_scalar_operand_id(heap, interner, operands[0], "pattern", caller_env)?;
+    let replacement_id =
+        regex_scalar_operand_id(heap, interner, operands[1], "replacement", caller_env)?;
+    let pattern_raw = interner.utf8_text(pattern_id).into_owned();
+    let replacement = interner.utf8_text(replacement_id).into_owned();
     let ignore_case = gnu_boolean_scalar(heap, interner, operands[3]).map_err(RSignal::from)?;
     let perl = gnu_boolean_scalar(heap, interner, operands[4]).map_err(RSignal::from)?;
     let fixed = gnu_boolean_scalar(heap, interner, operands[5]).map_err(RSignal::from)?;
@@ -923,6 +1074,21 @@ pub fn gsub_primitive(
         return Err(EvalError::Condition("zero-length pattern".to_string()).into());
     }
     if perl && !fixed {
+        if use_bytes {
+            let pattern_bytes = interner.string_bytes(pattern_id).to_vec();
+            let regex_text = bytes_as_regex_text(&pattern_bytes);
+            let re = compile_perl(&regex_text, ignore_case)?;
+            let out = perl_bytes_substitute(
+                interner,
+                &re,
+                replacement_id,
+                &originals,
+                op,
+            )?;
+            let value = heap.alloc(RObject::String(out));
+            copy_shallow_attributes(heap, operands[2], value);
+            return Ok(value);
+        }
         let re = compile_perl_with_report(heap, interner, &pattern_raw, ignore_case, caller_env)?;
         let mut out = Vec::with_capacity(texts.len());
         for (text, original) in texts.iter().zip(&originals) {
@@ -962,12 +1128,32 @@ pub fn gsub_primitive(
                             Some(d @ '1'..='9') => {
                                 if let Some(group) = caps.get(d.to_digit(10).unwrap() as usize) {
                                     match mode {
-                                        Some('U') => result.extend(
-                                            group.as_str().chars().flat_map(char::to_uppercase),
-                                        ),
-                                        Some('L') => result.extend(
-                                            group.as_str().chars().flat_map(char::to_lowercase),
-                                        ),
+                                        Some('U') => {
+                                            if use_bytes {
+                                                result.extend(
+                                                    group.as_str().chars().map(|c| {
+                                                        c.to_ascii_uppercase()
+                                                    }),
+                                                );
+                                            } else {
+                                                result.extend(group.as_str().chars().map(
+                                                    r_core::unicode_case::simple_uppercase,
+                                                ));
+                                            }
+                                        }
+                                        Some('L') => {
+                                            if use_bytes {
+                                                result.extend(
+                                                    group.as_str().chars().map(|c| {
+                                                        c.to_ascii_lowercase()
+                                                    }),
+                                                );
+                                            } else {
+                                                result.extend(group.as_str().chars().map(
+                                                    r_core::unicode_case::simple_lowercase,
+                                                ));
+                                            }
+                                        }
                                         _ => result.push_str(group.as_str()),
                                     }
                                 }
@@ -1092,12 +1278,11 @@ pub fn gsub_primitive(
                                                 expanded.push_str(text);
                                             }
                                         }
-                                        Some('\\') => expanded.push('\\'),
-                                        Some(other) => {
-                                            expanded.push('\\');
-                                            expanded.push(other);
-                                        }
-                                        None => expanded.push('\\'),
+                                        // string_adj copies the escaped byte
+                                        // verbatim for every non-digit escape;
+                                        // a trailing backslash drops away.
+                                        Some(other) => expanded.push(other),
+                                        None => {},
                                     }
                                 } else {
                                     expanded.push(ch);
