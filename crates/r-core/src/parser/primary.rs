@@ -20,14 +20,16 @@ impl<'h, 'i> Parser<'h, 'i> {
                 self.advance();
                 {
                     let sym = self.install_symbol("break");
-                    self.lang2(sym, ValueId::NIL)
+                    // gram.y leaves loop-control jumps as zero-argument
+                    // LANGSXP nodes: length(quote(break)) is exactly one.
+                    self.lang_cons(sym, ValueId::NIL)
                 }
             }
             Token::KwNext => {
                 self.advance();
                 {
                     let sym = self.install_symbol("next");
-                    self.lang2(sym, ValueId::NIL)
+                    self.lang_cons(sym, ValueId::NIL)
                 }
             }
             // Block: { expr; expr; ... }

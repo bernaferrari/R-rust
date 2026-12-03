@@ -1196,8 +1196,10 @@ fn deparse_base(heap: &Heap, interner: &SymbolInterner, value: ValueId, depth: u
         }
         Some(RObject::Language { car, cdr, .. }) => {
             let op_text = match heap.object(*car) {
-                Some(RObject::Symbol { name, .. }) => interner.symbol_name(*name).to_string(),
-                _ => return deparse_at_depth(heap, interner, *car, depth + 1),
+                Some(RObject::Symbol { name, .. }) => {
+                    Some(interner.symbol_name(*name).to_string())
+                }
+                _ => None,
             };
             // Collect the argument expressions in order.
             let mut items: Vec<ValueId> = Vec::new();
@@ -1223,15 +1225,49 @@ fn deparse_base(heap: &Heap, interner: &SymbolInterner, value: ValueId, depth: u
                     _ => break,
                 }
             }
-            // rport's parser carries the zero-argument loop-control forms
-            // with one NIL placeholder cell. Print.c's surface never shows
-            // that implementation detail: a parsed break/next deparses as
-            // the bare keyword exactly as GNU's zero-argument LANGSXP does.
-            if matches!(op_text.as_str(), "break" | "next")
-                && items.len() == 1
-                && (items[0] == ValueId::NIL
-                    || matches!(heap.object(items[0]), Some(RObject::Nil)))
-            {
+            let render_call_items = |items: &[ValueId], item_tags: &[Option<String>]| {
+                // GNU's inlist discipline exactly as PP_FUNCALL arranges —
+                // control forms inside a call's argument list never break
+                // onto their own lines, even inside a brace block.
+                let guard = LayoutGuard::inlist();
+                let rendered: Vec<String> = items
+                    .iter()
+                    .enumerate()
+                    .map(|(i, v)| {
+                        // Tagged arguments render name = value exactly as GNU's
+                        // deparse of a call object.
+                        let value_text = if *v == crate::id::ValueId::MISSING {
+                            String::new()
+                        } else {
+                            deparse_at_depth(heap, interner, *v, depth + 1)
+                        };
+                        match item_tags.get(i).cloned().flatten() {
+                            Some(tag) => format!("{} = {}", deparse_name(&tag), value_text),
+                            None => value_text,
+                        }
+                    })
+                    .collect();
+                drop(guard);
+                rendered
+            };
+            if op_text.is_none() {
+                // A non-symbol function position is itself a language object.
+                // GNU parenthesizes that head and still renders the call's
+                // argument list: quote(break(NULL)) is `(break)(NULL)`.
+                let head = deparse_at_depth(heap, interner, *car, depth + 1);
+                return format!(
+                    "({})({})",
+                    head,
+                    render_call_items(&items, &item_tags).join(", ")
+                );
+            }
+            let op_text = op_text.expect("symbol-headed language object");
+            // A symbol-headed loop-control form deparses as the bare jump
+            // keyword regardless of any machine-constructed argument cells.
+            // Parsed forms are genuinely zero-argument LANGSXP nodes; GNU's
+            // deparse.c applies the same keyword surface to constructed
+            // break/next calls too, never rendering their arguments.
+            if matches!(op_text.as_str(), "break" | "next") {
                 return op_text;
             }
             // GNU's control-flow forms exactly as deparse.c's PP sheets:
@@ -1523,31 +1559,7 @@ fn deparse_base(heap: &Heap, interner: &SymbolInterner, value: ValueId, depth: u
                     .collect();
                 return format!("{{{}}}", inner.join("; "));
             }
-            let rendered: Vec<String> = {
-                // GNU's inlist discipline exactly as PP_FUNCALL arranges —
-                // control forms inside a call's argument list never break
-                // onto their own lines, even inside a brace block.
-                let guard = LayoutGuard::inlist();
-                let rendered: Vec<String> = items
-                    .iter()
-                    .enumerate()
-                    .map(|(i, v)| {
-                        // Tagged arguments render name = value exactly as GNU's
-                        // deparse of a call object.
-                        let value_text = if *v == crate::id::ValueId::MISSING {
-                            String::new()
-                        } else {
-                            deparse_at_depth(heap, interner, *v, depth + 1)
-                        };
-                        match item_tags.get(i).cloned().flatten() {
-                            Some(tag) => format!("{} = {}", deparse_name(&tag), value_text),
-                            None => value_text,
-                        }
-                    })
-                    .collect();
-                drop(guard);
-                rendered
-            };
+            let rendered = render_call_items(&items, &item_tags);
             format!("{}({})", deparse_name(&op_text), rendered.join(", "))
         }
         Some(RObject::Real(vals)) if vals.len() == 1 => {
@@ -1757,6 +1769,32 @@ mod tests {
         crate::parser::parse_native_expressions(source, heap, interner)
             .expect("test source parses")
             .remove(0)
+    }
+
+    #[test]
+    fn break_and_next_parse_as_zero_argument_keyword_forms() {
+        for keyword in ["break", "next"] {
+            let mut heap = Heap::new();
+            let mut interner = SymbolInterner::new();
+            let expr = parse_one(keyword, &mut heap, &mut interner);
+            let Some(RObject::Language { cdr, .. }) = heap.object(expr) else {
+                panic!("loop control parses as a language object");
+            };
+            assert_eq!(*cdr, ValueId::NIL);
+            assert_eq!(crate::prim::vector_length(&heap, expr), Some(1));
+            assert_eq!(deparse(&heap, &interner, expr), keyword);
+
+            let empty_call = parse_one(&format!("{keyword}()"), &mut heap, &mut interner);
+            assert_eq!(crate::prim::vector_length(&heap, empty_call), Some(1));
+            assert_eq!(deparse(&heap, &interner, empty_call), format!("({keyword})()"));
+
+            let null_call = parse_one(&format!("{keyword}(NULL)"), &mut heap, &mut interner);
+            assert_eq!(crate::prim::vector_length(&heap, null_call), Some(2));
+            assert_eq!(
+                deparse(&heap, &interner, null_call),
+                format!("({keyword})(NULL)")
+            );
+        }
     }
 
     #[test]
