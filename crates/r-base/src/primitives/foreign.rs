@@ -809,10 +809,15 @@ fn smart_fortran_native_adapter(
     }
 
     let settings = heap.stats_fortran_common;
-    r_stats::smart::smart(
+    let mut trace_events = Vec::new();
+    let result = r_stats::smart::smart(
         settings, m, mu, p, q, n, &w, &x, &y, &ww, &mut smod, &mut sp, &mut dp, &mut edf,
-    )
-    .map_err(|error| EvalError::Condition(error))?;
+        &mut trace_events,
+    );
+    for event in trace_events {
+        heap.emit(&format_supsmu_trace(event));
+    }
+    result.map_err(EvalError::Condition)?;
 
     let updates = [
         (9, real_copyback(heap, values[9], smod)),

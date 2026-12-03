@@ -5,6 +5,7 @@
 
 #![allow(clippy::needless_range_loop)]
 
+use crate::supsmu::TraceEvent;
 use r_core::heap::StatsFortranCommon as Common;
 
 /// Split `buf` into consecutive disjoint mutable slices of the given lengths.
@@ -45,6 +46,7 @@ pub fn smart(
     sp: &mut [f64],
     dp: &mut [f64],
     edf: &mut [f64],
+    trace: &mut Vec<TraceEvent>,
 ) -> Result<(), String> {
     smod[0] = m as f64;
     smod[1] = p as f64;
@@ -83,7 +85,7 @@ pub fn smart(
     };
     let lm = smart1(
         &mut par, m, mu, p, q, n, w, x, y, ww, yb, &mut ys[0], a, b, f, t, asr, r, sc, bt, g, dp,
-        edf,
+        edf, trace,
     )?;
     smod[4] = lm as f64; // flm
     Ok(())
@@ -116,6 +118,7 @@ fn smart1(
     g: &mut [f64],
     dp: &mut [f64],
     edf: &mut [f64],
+    trace: &mut Vec<TraceEvent>,
 ) -> Result<usize, String> {
     let qn = q * n;
     let mut sw = 0.0;
@@ -155,11 +158,12 @@ fn smart1(
     }
     // subfit adds up to m terms one at a time.
     let mut lm = subfit(
-        par, m, p, q, n, w, sw, x, r, ww, a, b, f, t, asr, sc, bt, g, dp, edf,
+        par, m, p, q, n, w, sw, x, r, ww, a, b, f, t, asr, sc, bt, g, dp, edf, trace,
     )?;
     if par.lf > 0 {
         fulfit(
             par, lm, par.lf, p, q, n, w, sw, x, r, ww, a, b, f, t, asr, sc, bt, g, dp, edf,
+            trace,
         )?;
     }
     loop {
@@ -216,6 +220,7 @@ fn smart1(
         lm -= 1;
         fulfit(
             par, lm, par.lf, p, q, n, w, sw, x, r, ww, a, b, f, t, asr, sc, bt, g, dp, edf,
+            trace,
         )?;
     }
     Ok(lm)
@@ -248,6 +253,7 @@ fn subfit(
     g: &mut [f64],
     dp: &mut [f64],
     edf: &mut [f64],
+    trace: &mut Vec<TraceEvent>,
 ) -> Result<usize, String> {
     let mut lm = 0usize;
     asr[0] = par.big;
@@ -267,7 +273,8 @@ fn subfit(
             let mut edf0 = edf[0];
             let (scw, gw) = (&mut sc[..13 * n], &mut g[..2 * p]);
             onetrm(
-                par, 0, p, q, n, w, sw, x, r, ww, ac, bc, fc, tc, &mut asr0, scw, gw, dp, &mut edf0,
+                par, 0, p, q, n, w, sw, x, r, ww, ac, bc, fc, tc, &mut asr0, scw, gw, dp,
+                &mut edf0, trace,
             )?;
             asr[0] = asr0;
             edf[0] = edf0;
@@ -288,6 +295,7 @@ fn subfit(
             par.ifl = 0;
             fulfit(
                 par, lm, 1, p, q, n, w, sw, x, r, ww, a, b, f, t, asr, sc, bt, g, dp, edf,
+                trace,
             )?;
             par.ifl = iflsv;
         }
@@ -322,6 +330,7 @@ fn fulfit(
     g: &mut [f64],
     dp: &mut [f64],
     edf: &mut [f64],
+    trace: &mut Vec<TraceEvent>,
 ) -> Result<(), String> {
     if lbf <= 0 {
         return Ok(());
@@ -376,6 +385,7 @@ fn fulfit(
                     gws,
                     dp,
                     &mut edf_lp,
+                    trace,
                 )?;
                 edf[lp] = edf_lp;
             }
@@ -438,6 +448,7 @@ fn onetrm(
     g: &mut [f64],
     dp: &mut [f64],
     edf: &mut f64,
+    trace: &mut Vec<TraceEvent>,
 ) -> Result<(), String> {
     let mut iter = 0i32;
     *asr = par.big;
@@ -453,7 +464,7 @@ fn onetrm(
             sc[12 * n + j] = s; // sc(j,13)
         }
         let ist = std::cmp::max(jfl, iter - 1);
-        oneone(par, ist, p, n, w, sw, x, a, f, t, asr, sc, g, dp, edf)?;
+        oneone(par, ist, p, n, w, sw, x, a, f, t, asr, sc, g, dp, edf, trace)?;
         for i in 0..q {
             let mut s = 0.0;
             for j in 0..n {
@@ -465,8 +476,16 @@ fn onetrm(
         for i in 0..q {
             let mut s = 0.0;
             for j in 0..n {
-                let e = y[j * q + i] - b[i] * f[j];
-                s += w[j] * e * e;
+                // GNU's pinned AArch64 build emits fmsub for the residual,
+                // rounds the square, then contracts the weighted addition:
+                //   fmsub e, b, f, y
+                //   fmul  e2, e, e
+                //   fmadd s, w, e2, s
+                // Keep those three roundings explicit; otherwise the final
+                // asr/gof lattice drifts by one ulp even when b and f agree.
+                let e = (-b[i]).mul_add(f[j], y[j * q + i]);
+                let square = e * e;
+                s = w[j].mul_add(square, s);
             }
             *asr += ww[i] * s / sw;
         }
@@ -495,6 +514,7 @@ fn oneone(
     g: &mut [f64],
     dp: &mut [f64],
     edf: &mut f64,
+    trace: &mut Vec<TraceEvent>,
 ) -> Result<(), String> {
     let sml = 1.0 / par.big;
     if ist <= 0 {
@@ -586,6 +606,7 @@ fn oneone(
                     &mut c12[..],
                     &mut c4_c10[..],
                     edf,
+                    trace,
                 )?;
             }
             s = 0.0;
@@ -1072,25 +1093,10 @@ fn supsmu_ppr(
     smo: &mut [f64],
     sc: &mut [f64],
     edf: &mut f64,
+    trace: &mut Vec<TraceEvent>,
 ) -> Result<(), String> {
-    // SMART training trace propagation is deliberately not part of the pure
-    // numerical kernel yet; dropping this owned event buffer keeps the numeric
-    // boundary free of runtime or callback loans.
-    let mut trace_events = Vec::new();
-    crate::supsmu::supsmu_ppr(
-        par,
-        n,
-        x,
-        y,
-        w,
-        par.span,
-        par.alpha,
-        smo,
-        sc,
-        edf,
-        &mut trace_events,
-    )
-    .map_err(|error| error.to_string())
+    crate::supsmu::supsmu_ppr(par, n, x, y, w, par.span, par.alpha, smo, sc, edf, trace)
+        .map_err(|error| error.to_string())
 }
 
 // ---------------------------------------------------------------------------
@@ -1239,6 +1245,47 @@ pub(crate) fn sort(v: &mut [f64], a: &mut [f64], ii: usize, jj: usize) {
                 v[k] = vt;
             },
             _ => unreachable!(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pinned_simple_probe_is_bit_exact_and_forwards_trace_events() {
+        let (m, mu, p, q, n) = (1, 1, 1, 1, 5);
+        let w = vec![1.0; n];
+        let x: Vec<f64> = (1..=n).map(|value| value as f64).collect();
+        let y = vec![1.1, 1.9, 3.2, 3.8, 5.1];
+        let ww = vec![1.0; q];
+        let mut smod = vec![0.0; 22];
+        let mut sp = vec![0.0; 84];
+        let mut dp = vec![0.0; 7];
+        let mut edf = vec![0.0; m];
+        let mut common = Common::default();
+        common.setppr(0.0, 0.0, 2, -1, 5.0, 1.0);
+        let mut trace = Vec::new();
+
+        smart(
+            common, m, mu, p, q, n, &w, &x, &y, &ww, &mut smod, &mut sp, &mut dp, &mut edf,
+            &mut trace,
+        )
+        .expect("pinned SMART probe");
+
+        assert_eq!(smod[6].to_bits(), 0x3ff6_85e9_4031_9fac); // ys
+        assert_eq!(smod[19].to_bits(), 0x3f86_1df8_c3f4_02e8); // asr(1)
+        assert_eq!(smod[20].to_bits(), 0x3f86_1df8_c3f4_02e8); // asr(2)
+        assert_eq!(trace.len(), 16);
+        let spans = [0.05, 0.2, 0.2, 0.2, 0.5, 0.2, 0.2, 0.05];
+        let ipers = [1, -1, 1, -1, 1, -1, -1, -1];
+        for (index, event) in trace.iter().enumerate() {
+            let TraceEvent::Smooth { span, iper, .. } = event else {
+                panic!("supsmu dispatch must emit smooth events");
+            };
+            assert_eq!(*span, spans[index % spans.len()]);
+            assert_eq!(*iper, ipers[index % ipers.len()]);
         }
     }
 }
