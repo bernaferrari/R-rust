@@ -208,6 +208,146 @@ pub fn unique_primitive(
         cursor = cdr;
     }
 
+    // GNU's unique.matrix/unique.array arrangement exactly as duplicated.R
+    // arranges — unclassed dimmed input deduplicating along the first
+    // margin, the surviving rows subset with drop = FALSE so dimensions
+    // and the dimnames lattice ride exactly as the matrix method arranges.
+    if get_attrib(heap, interner, value, "class").is_none()
+        && let Some(dimv) = get_attrib(heap, interner, value, "dim")
+    {
+        let dims: Vec<i32> = match heap.object(dimv) {
+            Some(RObject::Integer(d)) => d.clone(),
+            _ => Vec::new(),
+        };
+        if !dims.is_empty() && dims.iter().all(|&d| d >= 0) {
+            let nrow = dims[0] as usize;
+            let total: usize = dims.iter().map(|&d| d as usize).product();
+            if nrow > 0 && total >= nrow && total % nrow == 0 {
+                let row_len = total / nrow;
+                macro_rules! rowdedup {
+                    ($variant:ident, $values:expr, $eq:expr) => {{
+                        let values: &Vec<_> = $values;
+                        if values.len() == total {
+                            let eq = $eq;
+                            let mut keep: Vec<usize> = Vec::new();
+                            let order: Vec<usize> = if from_last {
+                                (0..nrow).rev().collect()
+                            } else {
+                                (0..nrow).collect()
+                            };
+                            let mut representatives: Vec<usize> = Vec::new();
+                            for &i in &order {
+                                // Reverse iteration encounters last rows
+                                // first exactly as duplicated's fromLast
+                                // arranges — output ordering restoring the
+                                // original positions either way.
+                                let duplicate = representatives.iter().any(|&r| {
+                                    (0..row_len).all(|k| {
+                                        eq(&values[r + nrow * k], &values[i + nrow * k])
+                                    })
+                                });
+                                if !duplicate {
+                                    keep.push(i);
+                                    representatives.push(i);
+                                }
+                            }
+                            keep.sort_unstable();
+                            let mut out: Vec<_> = Vec::with_capacity(keep.len() * row_len);
+                            for k in 0..row_len {
+                                for &i in &keep {
+                                    out.push(values[i + nrow * k].clone());
+                                }
+                            }
+                            let result = heap.alloc(RObject::$variant(out));
+                            let mut newdims: Vec<i32> = vec![keep.len() as i32];
+                            newdims.extend_from_slice(&dims[1..]);
+                            let dim_obj = heap.alloc(RObject::Integer(newdims));
+                            let mut result = copy_with_attrib(
+                                heap, interner, result, "dim", dim_obj,
+                            )
+                            .unwrap_or(result);
+                            // GNU's dimnames lattice exactly as the
+                            // drop = FALSE subset arranges — the first
+                            // margin's names thinning to the survivors,
+                            // the remaining margins riding untouched.
+                            if let Some(dnv) =
+                                get_attrib(heap, interner, value, "dimnames")
+                                && let Some(RObject::List(parts)) =
+                                    heap.object(dnv).cloned()
+                                && !parts.is_empty()
+                            {
+                                let mut newparts: Vec<ValueId> = Vec::new();
+                                let mut rownames_ok = true;
+                                for (idx, part) in parts.iter().enumerate() {
+                                    if idx == 0 && *part != ValueId::NIL {
+                                        match heap.object(*part) {
+                                            Some(RObject::String(rn)) => {
+                                                let kept: Vec<_> = keep
+                                                    .iter()
+                                                    .filter(|&&i| i < rn.len())
+                                                    .map(|&i| rn[i])
+                                                    .collect();
+                                                if kept.len() == keep.len() {
+                                                    newparts.push(heap.alloc(RObject::String(kept)));
+                                                } else {
+                                                    newparts.push(*part);
+                                                }
+                                            }
+                                            _ => {
+                                                rownames_ok = false;
+                                                newparts.push(*part);
+                                            }
+                                        }
+                                    } else {
+                                        newparts.push(*part);
+                                    }
+                                }
+                                let _ = rownames_ok;
+                                let dn_obj = heap.alloc(RObject::List(newparts));
+                                if let Ok(v) = copy_with_attrib(
+                                    heap, interner, result, "dimnames", dn_obj,
+                                ) {
+                                    result = v;
+                                }
+                            }
+                            return Ok(result);
+                        }
+                    }};
+                }
+                match heap.object(value) {
+                    Some(RObject::Real(values)) => {
+                        rowdedup!(Real, values, |a: &f64, b: &f64| {
+                            if a.is_nan() && b.is_nan() {
+                                a.to_bits() == b.to_bits()
+                            } else {
+                                a == b
+                            }
+                        });
+                    }
+                    Some(RObject::Integer(values)) => {
+                        rowdedup!(Integer, values, |a: &i32, b: &i32| a == b);
+                    }
+                    Some(RObject::Logical(values)) => {
+                        rowdedup!(Logical, values, |a: &i32, b: &i32| a == b);
+                    }
+                    Some(RObject::String(values)) => {
+                        rowdedup!(
+                            String,
+                            values,
+                            |a: &r_core::intern::InternedStr, b: &r_core::intern::InternedStr| a == b
+                        );
+                    }
+                    Some(RObject::List(values)) => {
+                        rowdedup!(List, values, |a: &ValueId, b: &ValueId| {
+                            structural_identical(heap, interner, *a, *b)
+                        });
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
     // Generic dedup over an indexable equality relation — keeps the first
     /// (or last, then re-ordered) occurrence per equivalence class.
     macro_rules! dedup {

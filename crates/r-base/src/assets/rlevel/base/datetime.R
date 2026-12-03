@@ -241,3 +241,8 @@ format.POSIXlt <- function(x, format = "", tz = "", ...) {
     out
 }
 
+
+# GNU's is.na.POSIXlt exactly — missingness mapping through the POSIXct
+# conversion exactly as datetime.R arranges, the row-level mask answering
+# one logical per entry rather than the component lattice.
+is.na.POSIXlt <- function(x) is.na(as.POSIXct(x))

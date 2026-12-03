@@ -359,7 +359,7 @@ const NA_F: f64 = f64::from_bits(r_core::object::NA_REAL_BITS);
 /// Reconcile one row exactly as GNU's post-scan logic arranges: range
 /// validation, %j filling, week reconciliation, weekday/day-of-year
 /// derivation, and the zone-offset conversion.
-fn reconcile(raw: &Raw, today: i64) -> Broken {
+fn reconcile(raw: &Raw, today: i64, warnings: &mut Vec<String>) -> Broken {
     let mut invalid = Broken {
         sec: NA_F,
         min: NA_I,
@@ -426,15 +426,41 @@ fn reconcile(raw: &Raw, today: i64) -> Broken {
     }
 
     // %j fills month and day exactly as glibc arranges, the leap-year
-    // boundary deciding the maximum.
+    // boundary deciding the maximum. GNU's warning lattice exactly as
+    // Rstrptime.h arranges — the year-bearing day-of-year parse beyond
+    // the leap-aware maximum warning once per row exactly as the
+    // scan-time arrangement arranges, month and day left unfilled only
+    // when both already rode the input.
     if let (Some(y), Some(j)) = (year, raw.yday) {
-        if j < 1 || j > days_in_year(y) {
-            return invalid;
+        let both_present = raw.mon.is_some() && raw.mday.is_some();
+        if !both_present && raw.wday.is_none() && j > days_in_year(y) {
+            warnings.push(format!("day-of-year {} in year {} is invalid", j, y));
         }
-        let days = r_core::civil::days_from_civil(y, 1, 1) + (j - 1);
-        let (_, m, d) = r_core::civil::civil_from_days(days);
-        mon = Some(m as i64);
-        mday = Some(d as i64);
+        if !both_present {
+            if j >= 1 && j <= days_in_year(y) {
+                let days = r_core::civil::days_from_civil(y, 1, 1) + (j - 1);
+                let (_, m, d) = r_core::civil::civil_from_days(days);
+                if raw.mon.is_none() {
+                    mon = Some(m as i64);
+                }
+                if raw.mday.is_none() {
+                    mday = Some(d as i64);
+                }
+            } else {
+                // GNU's out-of-range arrangement exactly as Rstrptime.h
+                // arranges — t_mon pinned past December so the derived
+                // mday overshoots the month exactly as validate_tm's
+                // correction lattice rejects, a parsed mday surviving
+                // untouched when it rode the input.
+                if raw.mon.is_none() {
+                    mon = Some(12);
+                }
+                if raw.mday.is_none() {
+                    let before_dec = if is_leap(y) { 335 } else { 334 };
+                    mday = Some((j - 1) - before_dec + 1);
+                }
+            }
+        }
     }
 
     // Week reconciliation exactly as GNU arranges: %U counts Sunday-first
@@ -884,6 +910,18 @@ pub fn assemble(
 /// Parse a vector of inputs exactly as the primitive arranges — format
 /// recycled across rows, unparseable rows NA.
 pub fn strptime_rows(inputs: &[String], formats: &[String], zone: &str) -> Vec<Broken> {
+    strptime_rows_collect(inputs, formats, zone, &mut Vec::new())
+}
+
+/// The collecting variant exactly as the primitive arranges — scan-time
+/// warnings surfacing one per offending row exactly as GNU's per-row
+/// strptime_internal warning lattice arranges.
+pub fn strptime_rows_collect(
+    inputs: &[String],
+    formats: &[String],
+    zone: &str,
+    warnings: &mut Vec<String>,
+) -> Vec<Broken> {
     let now = web_time::SystemTime::now()
         .duration_since(web_time::UNIX_EPOCH)
         .map(|d| d.as_secs_f64())
@@ -895,8 +933,8 @@ pub fn strptime_rows(inputs: &[String], formats: &[String], zone: &str) -> Vec<B
         .map(|(i, text)| {
             let fmt = &formats[i % formats.len()];
             match scan(text, fmt) {
-                Some(raw) => reconcile(&raw, today),
-                None => reconcile(&Raw::default(), today),
+                Some(raw) => reconcile(&raw, today, warnings),
+                None => reconcile(&Raw::default(), today, warnings),
             }
         })
         .collect()
@@ -911,7 +949,7 @@ mod tests {
         let raw = scan("13:45:30", "%H:%M:%S").expect("clock scan");
         for (y, m, d) in [(2024, 12, 31), (2025, 1, 1)] {
             let today = r_core::civil::days_from_civil(y, m, d);
-            let broken = reconcile(&raw, today);
+            let broken = reconcile(&raw, today, &mut Vec::new());
             assert!(broken.valid);
             assert_eq!(broken.year, y - 1900);
             assert_eq!(broken.mon, m as i64 - 1);

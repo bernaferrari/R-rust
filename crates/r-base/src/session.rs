@@ -452,35 +452,7 @@ impl Session {
             // REPL — after the visible result prints.
             if !self.heap.conditions.pending_warnings.is_empty() {
                 let pending = std::mem::take(&mut self.heap.conditions.pending_warnings);
-                if pending.len() == 1 {
-                    self.heap.io.output.push_str("Warning message:\n");
-                    match &pending[0].1 {
-                        Some(call) => self
-                            .heap
-                            .io
-                            .output
-                            .push_str(&format!("In {} : {}", call, pending[0].0)),
-                        None => self.heap.io.output.push_str(&pending[0].0),
-                    }
-                    self.heap.emit("\n");
-                } else {
-                    self.heap.io.output.push_str("Warning messages:\n");
-                    for (i, (text, call)) in pending.iter().enumerate() {
-                        match call {
-                            Some(c) => self.heap.io.output.push_str(&format!(
-                                "{}: In {} : {}\n",
-                                i + 1,
-                                c,
-                                text
-                            )),
-                            None => self
-                                .heap
-                                .io
-                                .output
-                                .push_str(&format!("{}: {}\n", i + 1, text)),
-                        }
-                    }
-                }
+                self.heap.io.output.push_str(&format_warning_block(&pending));
             }
             // Finalizers are boundary cleanup after the statement's own
             // value printing and warning flush, so their output never
@@ -683,19 +655,43 @@ pub struct FullEval {
 /// GNU's end-of-task warning block exactly as the session renderers shape
 /// it — singular and plural headers with optional call attribution.
 fn format_warning_block(pending: &[(String, Option<String>)]) -> String {
+    // GNU's PrintWarnings lattice exactly as errors.c arranges — the
+    // single warning rendering `In <call> : <msg>` on one line unless
+    // six plus the call width plus the message's first line exceeds
+    // LONGWARN 75, the overflow breaking to a fresh line with the
+    // two-space continuation indent exactly as REprintf arranges; the
+    // multi-warning lattice keying on ten instead.
+    const LONGWARN: usize = 75;
+    let first_line_width = |msg: &str| msg.find('\n').unwrap_or(msg.len());
     let mut block = String::new();
     if pending.len() == 1 {
         block.push_str("Warning message:\n");
         match &pending[0].1 {
-            Some(call) => block.push_str(&format!("In {} : {}", call, pending[0].0)),
-            None => block.push_str(&pending[0].0),
+            Some(call) => {
+                let msgline1 = first_line_width(&pending[0].0);
+                if 6 + call.len() + msgline1 > LONGWARN {
+                    block.push_str(&format!("In {} :\n  {}\n", call, pending[0].0));
+                } else {
+                    block.push_str(&format!("In {} : {}\n", call, pending[0].0));
+                }
+            }
+            None => {
+                block.push_str(&pending[0].0);
+                block.push('\n');
+            }
         }
-        block.push('\n');
     } else {
         block.push_str("Warning messages:\n");
         for (i, (text, call)) in pending.iter().enumerate() {
             match call {
-                Some(c) => block.push_str(&format!("{}: In {} : {}\n", i + 1, c, text)),
+                Some(c) => {
+                    let msgline1 = first_line_width(text);
+                    if 10 + c.len() + msgline1 > LONGWARN {
+                        block.push_str(&format!("{}: In {} :\n  {}\n", i + 1, c, text));
+                    } else {
+                        block.push_str(&format!("{}: In {} : {}\n", i + 1, c, text));
+                    }
+                }
                 None => block.push_str(&format!("{}: {}\n", i + 1, text)),
             }
         }

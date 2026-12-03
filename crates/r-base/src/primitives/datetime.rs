@@ -347,7 +347,49 @@ pub fn strptime_primitive(
     } else {
         zone
     };
-    let rows = crate::strptime::strptime_rows(&inputs, &formats, &zone);
+    let mut scan_warnings: Vec<String> = Vec::new();
+    let rows = crate::strptime::strptime_rows_collect(&inputs, &formats, &zone, &mut scan_warnings);
+    if !scan_warnings.is_empty() {
+        // GNU's warning attribution exactly — strptime is an R-level
+        // closure in the oracle so the innermost frame's call deparses
+        // as `strptime(<args>)`; the primitive here reconstructs that
+        // call from the unevaluated argument lattice exactly as the
+        // user's invocation arranges, deparse1s rendering the one-line
+        // form exactly as PrintWarnings arranges.
+        let head = heap.alloc(RObject::Symbol {
+            name: interner.intern_symbol("strptime"),
+            value: ValueId::NIL,
+            internal: ValueId::NIL,
+        });
+        let mut node = ValueId::NIL;
+        let mut exprs: Vec<(ValueId, ValueId)> = Vec::new();
+        let mut cursor = args;
+        while let Some((car, cdr, tag)) = pairlist_parts(heap, cursor) {
+            exprs.push((car, tag));
+            if cdr == ValueId::NIL {
+                break;
+            }
+            cursor = cdr;
+        }
+        for (car, tag) in exprs.iter().rev() {
+            node = heap.alloc(RObject::Pairlist {
+                car: *car,
+                cdr: node,
+                tag: *tag,
+            });
+        }
+        let call = heap.alloc(RObject::Language {
+            car: head,
+            cdr: node,
+            tag: ValueId::NIL,
+        });
+        let attribution = r_core::print::deparse(heap, interner, call);
+        for text in scan_warnings {
+            heap.conditions
+                .pending_warnings
+                .push((text, Some(attribution.clone())));
+        }
+    }
     Ok(crate::strptime::assemble(heap, interner, &rows, &zone))
 }
 
