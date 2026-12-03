@@ -4,7 +4,7 @@
 use crate::id::ValueId;
 use crate::intern::{InternedStr, SymId};
 use std::any::Any;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 
 /// Complex number payload matching R's `Rcomplex`.
@@ -134,13 +134,66 @@ impl Binding {
     }
 }
 
-/// Environment frame storage: small frames stay in association-list order,
-/// large frames hash. Both are safe container types.
+/// The frame's insertion order is also its serialization and tracing order.
+#[derive(Debug, Default, Clone)]
+pub struct OrderedBindings {
+    entries: Vec<(SymId, Binding)>,
+    positions: BTreeMap<SymId, usize>,
+}
+
+impl OrderedBindings {
+    const INDEX_THRESHOLD: usize = 32;
+
+    pub fn as_slice(&self) -> &[(SymId, Binding)] {
+        &self.entries
+    }
+
+    fn position(&self, sym: SymId) -> Option<usize> {
+        if self.positions.is_empty() {
+            self.entries.iter().position(|(key, _)| *key == sym)
+        } else {
+            self.positions.get(&sym).copied()
+        }
+    }
+
+    fn insert(&mut self, sym: SymId, binding: Binding) {
+        if let Some(position) = self.position(sym) {
+            self.entries[position].1 = binding;
+            return;
+        }
+
+        let position = self.entries.len();
+        self.entries.push((sym, binding));
+        if !self.positions.is_empty() {
+            self.positions.insert(sym, position);
+        } else if self.entries.len() == Self::INDEX_THRESHOLD {
+            self.positions.extend(
+                self.entries
+                    .iter()
+                    .enumerate()
+                    .map(|(position, (sym, _))| (*sym, position)),
+            );
+        }
+    }
+
+    fn remove(&mut self, sym: SymId) -> Option<Binding> {
+        let position = self.position(sym)?;
+        let (_, binding) = self.entries.remove(position);
+        if self.positions.remove(&sym).is_some() {
+            for (offset, (sym, _)) in self.entries[position..].iter().enumerate() {
+                self.positions.insert(*sym, position + offset);
+            }
+        }
+        Some(binding)
+    }
+}
+
+/// Environment frames keep association-list order unless explicitly hashed.
 #[derive(Debug, Default, Clone)]
 pub enum EnvFrame {
     #[default]
     Empty,
-    List(Vec<(SymId, Binding)>),
+    List(OrderedBindings),
     Hash(HashMap<SymId, Binding>),
 }
 
@@ -149,8 +202,8 @@ impl EnvFrame {
     pub fn lock_all(&mut self) {
         match self {
             EnvFrame::Empty => {}
-            EnvFrame::List(entries) => {
-                for (_, binding) in entries.iter_mut() {
+            EnvFrame::List(bindings) => {
+                for (_, binding) in &mut bindings.entries {
                     binding.locked = true;
                 }
             }
@@ -171,11 +224,22 @@ impl EnvFrame {
     pub fn get_binding(&self, sym: SymId) -> Option<Binding> {
         match self {
             EnvFrame::Empty => None,
-            EnvFrame::List(entries) => entries
-                .iter()
-                .find(|(k, _)| *k == sym)
-                .map(|(_, binding)| *binding),
+            EnvFrame::List(bindings) => {
+                let position = bindings.position(sym)?;
+                Some(bindings.entries[position].1)
+            }
             EnvFrame::Hash(map) => map.get(&sym).copied(),
+        }
+    }
+
+    pub(crate) fn get_binding_mut(&mut self, sym: SymId) -> Option<&mut Binding> {
+        match self {
+            EnvFrame::Empty => None,
+            EnvFrame::List(bindings) => {
+                let position = bindings.position(sym)?;
+                Some(&mut bindings.entries[position].1)
+            }
+            EnvFrame::Hash(map) => map.get_mut(&sym),
         }
     }
 
@@ -186,15 +250,12 @@ impl EnvFrame {
     pub fn insert_binding(&mut self, sym: SymId, binding: Binding) {
         match self {
             EnvFrame::Empty => {
-                *self = EnvFrame::List(vec![(sym, binding)]);
+                *self = EnvFrame::List(OrderedBindings {
+                    entries: vec![(sym, binding)],
+                    positions: BTreeMap::new(),
+                });
             }
-            EnvFrame::List(entries) => {
-                if let Some(entry) = entries.iter_mut().find(|(k, _)| *k == sym) {
-                    entry.1 = binding;
-                } else {
-                    entries.push((sym, binding));
-                }
-            }
+            EnvFrame::List(bindings) => bindings.insert(sym, binding),
             EnvFrame::Hash(map) => {
                 map.insert(sym, binding);
             }
@@ -208,10 +269,7 @@ impl EnvFrame {
     pub fn remove_binding(&mut self, sym: SymId) -> Option<Binding> {
         match self {
             EnvFrame::Empty => None,
-            EnvFrame::List(entries) => entries
-                .iter()
-                .position(|(k, _)| *k == sym)
-                .map(|pos| entries.remove(pos).1),
+            EnvFrame::List(bindings) => bindings.remove(sym),
             EnvFrame::Hash(map) => map.remove(&sym),
         }
     }
@@ -220,7 +278,9 @@ impl EnvFrame {
     pub fn trace_edges(&self, out: &mut Vec<ValueId>) {
         match self {
             EnvFrame::Empty => {}
-            EnvFrame::List(entries) => out.extend(entries.iter().map(|(_, binding)| binding.value)),
+            EnvFrame::List(bindings) => {
+                out.extend(bindings.as_slice().iter().map(|(_, binding)| binding.value));
+            }
             EnvFrame::Hash(map) => out.extend(map.values().map(|binding| binding.value)),
         }
     }

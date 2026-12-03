@@ -69,7 +69,7 @@ pub fn frame_symbols(heap: &Heap, env: ValueId) -> Vec<SymId> {
         match frame {
             crate::object::EnvFrame::Empty => {}
             crate::object::EnvFrame::List(entries) => {
-                for (sym, binding) in entries {
+                for (sym, binding) in entries.as_slice() {
                     if binding.value != ValueId::UNBOUND {
                         out.push(*sym);
                     }
@@ -318,18 +318,8 @@ fn mutate_binding(
     let slot = heap.get_mut(env).ok_or(EnvError::NotAnEnvironment)?;
     match &mut slot.body {
         RObject::Environment { frame, .. } => {
-            match frame {
-                EnvFrame::Empty => {}
-                EnvFrame::List(entries) => {
-                    if let Some((_, binding)) = entries.iter_mut().find(|(k, _)| *k == sym) {
-                        mutation(binding);
-                    }
-                }
-                EnvFrame::Hash(map) => {
-                    if let Some(binding) = map.get_mut(&sym) {
-                        mutation(binding);
-                    }
-                }
+            if let Some(binding) = frame.get_binding_mut(sym) {
+                mutation(binding);
             }
             Ok(())
         }
@@ -363,6 +353,67 @@ mod tests {
         define(&mut heap, env, x, value).expect("define succeeds");
         let binding = lookup_in_frame(&heap, env, x).expect("binding found");
         assert_eq!(binding.value, value);
+    }
+
+    #[test]
+    fn large_ordered_frame_preserves_bindings_after_removal_and_reinsertion() {
+        let (mut heap, mut interner) = fixture();
+        let parent = new_environment(&mut heap, ValueId::EMPTY_ENV);
+        let child = new_environment(&mut heap, parent);
+        let symbols: Vec<_> = (0..64)
+            .map(|index| interner.intern_symbol(&format!("binding{index}")))
+            .collect();
+        let original: Vec<_> = (0..64)
+            .map(|index| heap.alloc(RObject::Integer(vec![index])))
+            .collect();
+        for (&symbol, &value) in symbols.iter().zip(&original).rev() {
+            define(&mut heap, parent, symbol, value).unwrap();
+        }
+
+        let removed = symbols[35];
+        let locked = symbols[5];
+        lock_binding(&mut heap, parent, locked).unwrap();
+        mutate_binding_public(&mut heap, parent, locked, |binding| binding.active = true).unwrap();
+        assert_eq!(remove(&mut heap, parent, removed), Ok(true));
+        assert!(lookup(&heap, child, removed).is_none());
+        let replacement = heap.alloc(RObject::Integer(vec![99]));
+        define(&mut heap, parent, removed, replacement).unwrap();
+        define(&mut heap, child, locked, replacement).unwrap();
+
+        let (owner, local) = lookup(&heap, child, locked).unwrap();
+        assert_eq!(
+            (owner, local.value, local.locked, local.active),
+            (child, replacement, false, false)
+        );
+        let outer = lookup_in_frame(&heap, parent, locked).unwrap();
+        assert_eq!(
+            (outer.value, outer.locked, outer.active),
+            (original[5], true, true)
+        );
+        assert_eq!(
+            lookup_in_frame(&heap, parent, removed).unwrap().value,
+            replacement
+        );
+
+        let expected_symbols: Vec<_> = symbols
+            .iter()
+            .rev()
+            .copied()
+            .filter(|symbol| *symbol != removed)
+            .chain([removed])
+            .collect();
+        assert_eq!(frame_symbols(&heap, parent), expected_symbols);
+
+        let mut traced = Vec::new();
+        frame_of(&heap, parent).unwrap().trace_edges(&mut traced);
+        let expected_values: Vec<_> = original
+            .iter()
+            .rev()
+            .copied()
+            .filter(|value| *value != original[35])
+            .chain([replacement])
+            .collect();
+        assert_eq!(traced, expected_values);
     }
 
     #[test]

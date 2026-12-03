@@ -4493,12 +4493,9 @@ pub(super) fn anyna_builtin(
             loop {
                 let hit = match heap.object(scope) {
                     Some(RObject::Environment {
-                        frame: r_core::object::EnvFrame::List(entries),
+                        frame: frame @ r_core::object::EnvFrame::List(_),
                         ..
-                    }) => entries
-                        .iter()
-                        .find(|(sym, _)| *sym == method_sym)
-                        .map(|(_, b)| b.value),
+                    }) => frame.get(method_sym),
                     _ => None,
                 };
                 if let Some(mv) = hit {
