@@ -246,3 +246,11 @@ format.POSIXlt <- function(x, format = "", tz = "", ...) {
 # conversion exactly as datetime.R arranges, the row-level mask answering
 # one logical per entry rather than the component lattice.
 is.na.POSIXlt <- function(x) is.na(as.POSIXct(x))
+
+
+Sys.timezone <- function(location = TRUE) {
+    if (!location)
+        .Deprecated(msg = "Sys.timezone(location = FALSE) is defunct and ignored")
+    tz <- Sys.getenv("TZ")
+    if (nzchar(tz)) tz else .Internal(rportTimezoneName())
+}

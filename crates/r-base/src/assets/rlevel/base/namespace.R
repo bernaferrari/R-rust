@@ -20,6 +20,8 @@ getNamespaceInfo <- function(ns, which) {
     get(which, envir = ns[[".__NAMESPACE__."]])
 }
 
+.getNamespace <- function(name) .Internal(getRegisteredNamespace(name))
+
 .getNamespaceInfo <- function(ns, which) ns[[".__NAMESPACE__."]][[which]]
 
 .rmpkg <- function(pkg) sub("package:", "", pkg, fixed=TRUE)

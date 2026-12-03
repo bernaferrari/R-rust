@@ -1671,6 +1671,12 @@ fn call_primitive_cold(
                                         heap, interner, inner_args, caller_env,
                                     );
                                 }
+                                "rportTimezoneName" => {
+                                    let name = system::system_timezone_name(heap);
+                                    let name =
+                                        interner.intern_string(name.as_deref().unwrap_or("\0NA"));
+                                    return Ok(heap.alloc(RObject::String(vec![name])));
+                                }
                                 "getRegisteredNamespace" => {
                                     let value =
                                         eval_args(heap, interner, inner_args, caller_env, 1)?[0];

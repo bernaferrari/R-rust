@@ -1681,3 +1681,34 @@ pub(super) fn dirname_builtin(
         .collect();
     Ok(heap.alloc(RObject::String(out)))
 }
+
+/// Resolve a host zone by the identifier of its zoneinfo file. Embedded
+/// browser sessions use the runtime's UTC default in the absence of TZ.
+pub(super) fn system_timezone_name(heap: &Heap) -> Option<String> {
+    if heap.io.browser_files_enabled {
+        return Some("UTC".to_owned());
+    }
+    for path in [
+        "/etc/localtime",
+        "/usr/local/etc/localtime",
+        "/var/db/timezone/localtime",
+    ] {
+        let Ok(target) = std::fs::read_link(path) else {
+            continue;
+        };
+        let text = target.to_string_lossy();
+        if let Some((_, zone)) = text
+            .split_once("/zoneinfo/")
+            .or_else(|| text.split_once("/zoneinfo.default/"))
+            && !zone.is_empty()
+        {
+            return Some(zone.to_owned());
+        }
+    }
+    let timezone = std::fs::read_to_string("/etc/timezone").ok()?;
+    let zone = timezone.trim();
+    if zone.is_empty() || zone.contains(char::is_whitespace) {
+        return None;
+    }
+    Some(zone.to_owned())
+}
