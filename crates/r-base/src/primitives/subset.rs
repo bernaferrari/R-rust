@@ -259,7 +259,12 @@ pub fn subset_primitive(
     // The migration slice still owns factor extraction natively (GNU keeps
     // it in the `[.factor` closure): levels and class ride the subset, and
     // an explicit drop=TRUE re-factors away unused levels.
-    if result != ValueId::NIL && is_factor(heap, interner, prepared_source) {
+    let histogram_without_method = get_attrib(heap, interner, prepared_source, "class")
+        .is_some_and(|class| string_vec(heap, interner, class).iter().any(|name| name == "histogram"));
+    if result != ValueId::NIL
+        && get_attrib(heap, interner, prepared_source, "class").is_some()
+        && !histogram_without_method
+    {
         if let Some(levels) = get_attrib(heap, interner, prepared_source, "levels")
             && get_attrib(heap, interner, result, "levels").is_none()
         {
