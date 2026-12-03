@@ -58,6 +58,27 @@ Treat the ratios as local directional measurements. They include process
 startup, parsing, evaluation, and printing, so they are useful for Android-style
 embedding work but not a replacement for lower-level profiler runs.
 
+## Integer scalar loops at `636c7471`
+
+| Warmed 50,000-iteration workload | Native ARM before | Native ARM after | Production Wasm before | Production Wasm after |
+| --- | ---: | ---: | ---: | ---: |
+| Scalar accumulation | 28.32 ms | 0.98 ms | 60.11 ms | 9.22 ms |
+| Same loop with a braced body | 32.88 ms | 0.85 ms | 89.85 ms | 18.75 ms |
+
+These paired median CPU times compare `636c7471` with `81f9c32c` on an
+Apple M2 Max. Pinned GNU R with its default JIT took 3.78 ms on the first
+workload. All timed results matched its output.
+
+The fast path resolves the operators and invariant operands once. It
+keeps the counter and accumulator as scalars and writes their completed
+values back before returning or resuming in the evaluator. Cancellation
+and time limits are checked on every iteration. Operator masking, active
+or locked bindings, unsupported operand types and GC pressure use the
+ordinary evaluator. The regression fixture covers a completed loop, an
+interpreter continuation after an unboxed prefix, vector operands,
+integer overflow and a masked operator.
+[Benchmark and verification receipt](ci-checkpoints/unboxed-integer-loops-636c7471.json)
+
 ## Wasm startup and scalar loops at `81f9c32c`
 
 | Workload | Previous build | Current build |
