@@ -56,3 +56,55 @@ fn sampling_validates_inputs_before_drawing_and_matches_gnu_rng_state() {
         )
         .unwrap();
 }
+
+#[test]
+fn registered_tools_and_methods_adapters_match_gnu_contracts() {
+    for (source, expected) in [
+        (
+            include_str!("fixtures/tools-portable-package-contract.R"),
+            include_str!("fixtures/tools-portable-package-contract.out"),
+        ),
+        (
+            include_str!("fixtures/s4-cache-new-contract.R"),
+            include_str!("fixtures/s4-cache-new-contract.out"),
+        ),
+    ] {
+        let mut session = PureSession::new();
+        assert_eq!(session.eval_output(source).unwrap(), expected);
+    }
+}
+
+#[test]
+fn correlation_and_arima_keep_matrix_names() {
+    for (source, expected) in [
+        (
+            include_str!("fixtures/correlation-public-contract.R"),
+            include_str!("fixtures/correlation-public-contract.out"),
+        ),
+        (
+            include_str!("fixtures/arima0-public-contract.R"),
+            include_str!("fixtures/arima0-public-contract.out"),
+        ),
+    ] {
+        let mut session = PureSession::new();
+        assert_eq!(session.eval_output(source).unwrap(), expected);
+    }
+}
+
+#[test]
+fn split_preserves_factor_level_and_input_order_when_bucketing() {
+    let mut session = PureSession::new();
+    session
+        .eval_output(
+            r#"
+        y <- c(one=11L, two=12L, three=13L, four=14L, five=15L, six=16L)
+        f <- factor(c("a", NA, "b"), levels=c("b", "empty", "a"))
+        stopifnot(identical(split(y, f), list(b=y[c(3L,6L)], empty=y[integer()], a=y[c(1L,4L)])))
+        stopifnot(identical(split(y, f, drop=TRUE), list(b=y[c(3L,6L)], a=y[c(1L,4L)])))
+        stopifnot(identical(as.integer(factor(c(20L, -2L, NA_integer_, 2L, -2L))),
+                            c(3L,1L,NA_integer_,2L,1L)))
+        stopifnot(identical(split(1:6, c(20L, 2L)), list(`2`=c(2L,4L,6L), `20`=c(1L,3L,5L))))
+    "#,
+        )
+        .unwrap();
+}

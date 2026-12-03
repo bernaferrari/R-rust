@@ -10,6 +10,34 @@ pub fn factor_primitive(
     caller_env: ValueId,
 ) -> EvalResult {
     let operands = eval_args(heap, interner, args, caller_env, 1)?;
+    if matches!(
+        pairlist_parts(heap, args),
+        Some((_, ValueId::NIL, ValueId::NIL))
+    ) && let Some(slot) = heap.get(operands[0])
+        && slot.attrib == ValueId::NIL
+        && let RObject::Integer(values) = &slot.body
+    {
+        let mut levels: Vec<_> = values
+            .iter()
+            .copied()
+            .filter(|&value| value != r_core::object::NA_INTEGER)
+            .collect();
+        levels.sort_unstable();
+        levels.dedup();
+        let codes = values
+            .iter()
+            .map(|value| {
+                levels
+                    .binary_search(value)
+                    .map_or(r_core::object::NA_INTEGER, |index| index as i32 + 1)
+            })
+            .collect();
+        let labels = levels
+            .into_iter()
+            .map(|value| interner.intern_string(&value.to_string()))
+            .collect();
+        return finish_factor(heap, interner, codes, labels, false);
+    }
     // GNU coerces the input to character before the level lattice exactly
     // as as.character — integer and real payloads format through the same
     // scalar discipline, logicals through TRUE/FALSE.
@@ -323,11 +351,21 @@ pub fn factor_primitive(
     } else {
         levels
     };
-    let obj = heap.alloc(RObject::Integer(codes));
-    let interned: Vec<r_core::intern::InternedStr> = output_levels
+    let labels = output_levels
         .iter()
-        .map(|l| interner.intern_string(l))
+        .map(|label| interner.intern_string(label))
         .collect();
+    finish_factor(heap, interner, codes, labels, ordered)
+}
+
+fn finish_factor(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    codes: Vec<i32>,
+    interned: Vec<r_core::intern::InternedStr>,
+    ordered: bool,
+) -> EvalResult {
+    let obj = heap.alloc(RObject::Integer(codes));
     let levels_obj = heap.alloc(RObject::String(interned));
     let obj = copy_with_attrib(heap, interner, obj, "levels", levels_obj).map_err(RSignal::from)?;
     let class_names: Vec<r_core::intern::InternedStr> = if ordered {

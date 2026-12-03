@@ -1669,22 +1669,10 @@ pub fn split_primitive(
     let f = bound[1]
         .ok_or(EvalError::TypeError("split requires f"))
         .map_err(RSignal::from)?;
-    // Group labels as strings — factors read through their level labels.
-    let raw_groups: Vec<String> = {
-        let interned = strings_of_value(heap, interner, f).map_err(RSignal::from)?;
-        interned
-            .iter()
-            .map(|s| interner.string_text(*s).to_string())
-            .collect()
-    };
     let xlen = vector_length(heap, x).unwrap_or(0);
     let nfac = vector_length(heap, f).unwrap_or(0);
-    // do_split's extent contract exactly: empty grouping cannot observe a
-    // nonempty payload, and nonmultiple recycling warns while continuing.
     if nfac == 0 && xlen > 0 {
-        return Err(
-            EvalError::Condition("group length is 0 but data length > 0".to_string()).into(),
-        );
+        return Err(EvalError::TypeError("group length is 0 but data length > 0").into());
     }
     if nfac > 0 && !xlen.is_multiple_of(nfac) {
         signal_warning(
@@ -1694,72 +1682,81 @@ pub fn split_primitive(
             caller_env,
         )?;
     }
-    // GNU recycles the group vector to the data length exactly as vector
-    // arithmetic does — short groups repeat over the data extent.
-    let group_strings: Vec<String> = if raw_groups.is_empty() {
-        Vec::new()
-    } else {
-        (0..xlen)
-            .map(|i| raw_groups[i % raw_groups.len()].clone())
-            .collect()
-    };
-    // Key ordering follows GNU's factor coercion: numeric groups sort
-    // numerically then stringify, logical groups order FALSE before TRUE,
-    // character groups byte-sort; factor input contributes every level
-    // including the unobserved ones, which yield empty groups.
-    let factor_levels: Option<Vec<String>> = if is_factor(heap, interner, f) {
-        get_attrib(heap, interner, f, "levels").map(|l| string_vec(heap, interner, l))
-    } else {
-        None
-    };
-    let keys: Vec<String> = if let Some(levels) = factor_levels {
-        levels
-    } else {
-        let present: Vec<String> = group_strings
+
+    let drop = bound[2].is_some_and(|value| logical_scalar(heap, value));
+    let mut positions;
+    let key_names = if is_factor(heap, interner, f)
+        && let Some(levels) = get_attrib(heap, interner, f, "levels")
+        && let (Some(RObject::Integer(codes)), Some(RObject::String(labels))) =
+            (heap.object(f), heap.object(levels))
+    {
+        // Factors already encode the group as a one-based level position.
+        // Buckets keep both the declared order and the input row order.
+        positions = vec![Vec::new(); labels.len()];
+        for (index, &code) in codes.iter().cycle().take(xlen).enumerate() {
+            if code == r_core::object::NA_INTEGER {
+                continue;
+            }
+            let Some(bucket) = usize::try_from(code)
+                .ok()
+                .and_then(|code| code.checked_sub(1))
+                .and_then(|code| positions.get_mut(code))
+            else {
+                return Err(EvalError::TypeError("factor has bad level").into());
+            };
+            bucket.push(index);
+        }
+        let mut index = 0;
+        let names = labels
             .iter()
-            .filter(|g| *g != "\0NA")
-            .cloned()
+            .copied()
+            .filter(|_| {
+                let keep = !drop || !positions[index].is_empty();
+                index += 1;
+                keep
+            })
             .collect();
-        let mut deduped: Vec<String> = Vec::new();
-        for g in &present {
-            if !deduped.contains(g) {
-                deduped.push(g.clone());
+        if drop {
+            positions.retain(|group| !group.is_empty());
+        }
+        names
+    } else {
+        let codes = strings_of_value(heap, interner, f)?;
+        let mut groups = std::collections::HashMap::<String, Vec<usize>>::new();
+        for (index, &code) in codes.iter().cycle().take(xlen).enumerate() {
+            let text = interner.string_text(code);
+            if text != "\0NA" {
+                if let Some(group) = groups.get_mut(text) {
+                    group.push(index);
+                } else {
+                    groups.insert(text.to_owned(), vec![index]);
+                }
             }
         }
-        let numeric_groups = matches!(
-            heap.object(f),
-            Some(RObject::Real(_)) | Some(RObject::Integer(_))
-        );
-        let logical_groups = matches!(heap.object(f), Some(RObject::Logical(_)));
-        if numeric_groups {
-            deduped.sort_by(|a, b| {
-                let av = a.parse::<f64>().unwrap_or(0.0);
-                let bv = b.parse::<f64>().unwrap_or(0.0);
-                av.partial_cmp(&bv).unwrap_or(std::cmp::Ordering::Equal)
-            });
-        } else if logical_groups {
-            deduped.sort_by(|a, b| {
-                let rank = |s: &str| if s == "TRUE" { 1 } else { 0 };
-                rank(a).cmp(&rank(b))
+        let mut groups: Vec<_> = groups.into_iter().collect();
+        if matches!(heap.object(f), Some(RObject::Real(_) | RObject::Integer(_))) {
+            groups.sort_by(|(a, ai), (b, bi)| {
+                a.parse::<f64>()
+                    .unwrap_or(0.0)
+                    .total_cmp(&b.parse::<f64>().unwrap_or(0.0))
+                    .then_with(|| ai[0].cmp(&bi[0]))
             });
         } else {
-            deduped.sort();
+            groups.sort_by(|(a, _), (b, _)| a.cmp(b));
         }
-        deduped
+        let ordered = groups
+            .into_iter()
+            .map(|(key, indexes)| (interner.intern_string(&key), indexes));
+        let result: (Vec<_>, Vec<_>) = ordered.unzip();
+        positions = result.1;
+        result.0
     };
     let names_attr = get_attrib(heap, interner, x, "names");
-    // Subset positions per key, then rebuild values of x's type per group.
-    let mut group_values: Vec<ValueId> = Vec::new();
-    for key in &keys {
-        let positions: Vec<usize> = (0..group_strings.len().min(xlen))
-            .filter(|&i| group_strings[i] == *key)
-            .collect();
-        let subset =
-            subset_positions(heap, interner, x, &positions, names_attr).map_err(RSignal::from)?;
-        group_values.push(subset);
-    }
+    let group_values: Vec<_> = positions
+        .iter()
+        .map(|group| subset_positions(heap, interner, x, group, names_attr))
+        .collect::<Result<_, _>>()?;
     let result = heap.alloc(RObject::List(group_values));
-    let key_names: Vec<_> = keys.iter().map(|k| interner.intern_string(k)).collect();
     let names_obj = heap.alloc(RObject::String(key_names));
     copy_with_attrib(heap, interner, result, "names", names_obj).map_err(RSignal::from)
 }
