@@ -21,7 +21,7 @@ use crate::peniko::BlendMode;
 use crate::region::Region;
 use crate::util::NormalizedMulExt;
 use crate::util::scalar::div_255;
-use bytemuck::{cast_slice, cast_slice_mut};
+use bytemuck::{cast_slice, try_cast_slice, try_cast_slice_mut};
 use core::iter;
 use vello_common::encode::{EncodedGradient, EncodedImage};
 use vello_common::fearless_simd::*;
@@ -71,7 +71,7 @@ impl<S: Simd> FineKernel<S> for U8Kernel {
         simd.vectorize(
             #[inline(always)]
             || {
-                if let Ok(target) = bytemuck::try_cast_slice_mut::<u8, u32>(dest) {
+                if let Ok(target) = try_cast_slice_mut::<u8, u32>(dest) {
                     target.fill(u32::from_ne_bytes(src));
                 } else {
                     // The blend scratch is a Vec<u8>. Its allocation need only be byte aligned.
@@ -354,7 +354,10 @@ fn pack<S: Simd>(simd: S, scratch: &[u8], width: usize, region: &mut Region<'_>)
 
 #[inline(always)]
 fn pack_block<S: Simd>(simd: S, scratch: &[u8], width: usize, region: &mut Region<'_>) {
-    const CHUNK_LENGTH: usize = Tile::WIDTH as usize * TILE_HEIGHT_COMPONENTS;
+    let Ok(words) = try_cast_slice::<u8, u32>(&scratch[..width * TILE_HEIGHT_COMPONENTS]) else {
+        pack_tail(scratch, 0, width, region);
+        return;
+    };
 
     let [row0, row1, row2, row3] = region.areas();
     let row_len = width * COLOR_COMPONENTS;
@@ -363,10 +366,8 @@ fn pack_block<S: Simd>(simd: S, scratch: &[u8], width: usize, region: &mut Regio
     let mut row2 = &mut row2[..row_len];
     let mut row3 = &mut row3[..row_len];
 
-    for col in scratch[..width * TILE_HEIGHT_COMPONENTS].chunks_exact(CHUNK_LENGTH) {
-        let casted: &[u32; 16] = cast_slice::<u8, u32>(col).try_into().unwrap();
-
-        let loaded = simd.load_interleaved_128_u32x16(casted).to_bytes();
+    for col in words.as_chunks::<16>().0 {
+        let loaded = simd.load_interleaved_128_u32x16(col).to_bytes();
         let (loaded_lo, loaded_hi) = simd.split_u8x64(loaded);
         let (loaded_1, loaded_2) = simd.split_u8x32(loaded_lo);
         let (loaded_3, loaded_4) = simd.split_u8x32(loaded_hi);
@@ -423,8 +424,11 @@ fn unpack<S: Simd>(simd: S, region: &mut Region<'_>, width: usize, scratch: &mut
 
 #[inline(always)]
 fn unpack_block<S: Simd>(simd: S, region: &mut Region<'_>, width: usize, scratch: &mut [u8]) {
-    let scratch: &mut [f32] = cast_slice_mut(&mut scratch[..width * TILE_HEIGHT_COMPONENTS]);
-    const CHUNK_LENGTH: usize = 16;
+    let Ok(words) = try_cast_slice_mut::<u8, f32>(&mut scratch[..width * TILE_HEIGHT_COMPONENTS])
+    else {
+        unpack_tail(region, 0, width, scratch);
+        return;
+    };
 
     let [row0, row1, row2, row3] = region.areas();
     let row_len = width * COLOR_COMPONENTS;
@@ -433,7 +437,7 @@ fn unpack_block<S: Simd>(simd: S, region: &mut Region<'_>, width: usize, scratch
     let mut row2 = &row2[..row_len];
     let mut row3 = &row3[..row_len];
 
-    for col in scratch.as_chunks_mut::<CHUNK_LENGTH>().0.iter_mut() {
+    for col in words.as_chunks_mut::<16>().0 {
         // Note: We experimented with using u32 vs. f32 for this, but it seems like for some reason
         // f32 works better on M1, while on M4 they are the same. Probably worth doing more
         // benchmarks on different systems.
