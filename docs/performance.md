@@ -58,6 +58,53 @@ Treat the ratios as local directional measurements. They include process
 startup, parsing, evaluation, and printing, so they are useful for Android-style
 embedding work but not a replacement for lower-level profiler runs.
 
+## Reductions and callbacks at `6619f653`
+
+| Warmed workload | Pinned GNU R | ARM before | ARM after | Production Wasm before | Production Wasm after |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Sum a 250,000-element sequence | 0.03 ms | 0.38 ms | 0.02 ms | 0.73 ms | 0.38 ms |
+| Sum the sequence 100 times | 0.88 ms | 30.57 ms | 0.12 ms | 32.69 ms | 0.66 ms |
+| Sum a materialized 250,000-value vector | 0.42 ms | 0.33 ms | 0.26 ms | 0.70 ms | 0.58 ms |
+| Sum the dense vector 16 times | 6.87 ms | 4.96 ms | 3.67 ms | 5.65 ms | 4.25 ms |
+| Apply and flatten 15,000 closure results | 4.82 ms | 9.98 ms | 6.46 ms | 21.60 ms | 13.86 ms |
+| Apply and flatten with a forwarded named argument | 6.57 ms | 13.89 ms | 10.32 ms | 27.30 ms | 19.01 ms |
+| Group and summarize 20,000 rows | 3.37 ms | 10.00 ms | 10.10 ms | 10.02 ms | 9.90 ms |
+
+These are paired median CPU times on an Apple M2 Max against
+`fdb96834`. Every timed output matched GNU R.
+The dense-vector case materializes the sequence before timing.
+
+GNU R's `compact_intseq_Sum` and `compact_realseq_Sum` use the sequence
+endpoints in `altclasses.c` at `bac583951b72`. Rove now retains
+the same closed-form summary when it creates a verified dense integer
+sequence or widens it to real. Mutable heap access invalidates that
+summary. Ordinary real sums run in order and inspect the missing-value
+payload when needed. Integer sums promote to real when the result
+exceeds the nonmissing integer range.
+
+GNU R's `do_lapply` reuses its callback call structure. Rove shares
+the forwarded argument cells and stores one-binding frames inline.
+Passing the callback identity through `lapply()` lets the evaluator reuse
+its compiled body and report the function through `sys.function()`.
+Nested scalar arithmetic uses the compiled path when the operators
+and operands permit it. Lazy arguments, classed operands, and masked
+operators still go through the ordinary evaluator when the guards fail.
+
+Fresh Wasm sessions with the module loaded took
+53.32 ms before and 54.05 ms after.
+The benchmark includes statement-boundary processing on Wasm.
+For fresh sessions, the median of scalar requests 6 through 29 rose
+from 0.28 ms to 0.72 ms. Requests 97 through 120 took about 0.24 ms
+on both builds. This early latency is tracked in `rport-2pc4u`.
+The remaining callback work is tracked in `rport-3p6uo`.
+
+The candidate passed 381 scoped release tests, Clippy
+with warnings denied, 62 Chromium tests, and all 20 everyday workflows
+on both targets. The full GNU upstream inventory recorded 16 passes,
+39 failures, and 30 skips. The portable Wasm suite passed
+144 of 168 contracts in each generation.
+[Benchmark and verification receipt](ci-checkpoints/reductions-and-callbacks-6619f653.json)
+
 ## Package collection and real vector arithmetic at `32897ece`
 
 | Warmed workload | Pinned GNU R | ARM before | ARM after | Production Wasm before | Production Wasm after |
