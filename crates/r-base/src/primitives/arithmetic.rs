@@ -2858,6 +2858,8 @@ pub fn trig_unary(
                         i: a.sinh() * b.sin(),
                     },
                     _ => {
+                        // tan(z) = -i * tanh(i * z).
+                        let (a, b) = if op == TAN { (-b, a) } else { (a, b) };
                         // tanh = sinh/cosh stabilized through the tanh(a)
                         // composition — dividing numerator and denominator
                         // by cosh(a) keeps large-real inputs finite exactly
@@ -2878,9 +2880,12 @@ pub fn trig_unary(
                                 i: f64::NAN,
                             }
                         } else {
-                            RComplex {
-                                r: (num.r * den.r + num.i * den.i) / denom,
-                                i: (num.i * den.r - num.r * den.i) / denom,
+                            let re = (num.r * den.r + num.i * den.i) / denom;
+                            let im = (num.i * den.r - num.r * den.i) / denom;
+                            if op == TAN {
+                                RComplex { r: im, i: -re }
+                            } else {
+                                RComplex { r: re, i: im }
                             }
                         }
                     }

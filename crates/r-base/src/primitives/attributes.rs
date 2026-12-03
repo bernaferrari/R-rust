@@ -246,6 +246,23 @@ pub fn structure_primitive(
         );
         signal_deprecated_warning(heap, interner, &message, caller_env)?;
     }
+    // Legacy factor representations may provide their integer codes as doubles.
+    let adds_factor = renamed
+        .iter()
+        .find(|(name, _)| name == "class")
+        .is_some_and(|(_, class)| {
+            string_vec(heap, interner, *class)
+                .iter()
+                .any(|name| name == "factor")
+        });
+    if adds_factor && matches!(heap.object(object), Some(RObject::Real(_))) {
+        let original = object;
+        object = coerce_integer(heap, interner, original)?;
+        let attributes = heap.get(original).map_or(ValueId::NIL, |slot| slot.attrib);
+        if let Some(slot) = heap.get_mut(object) {
+            slot.attrib = attributes;
+        }
+    }
     // copy_with_attrib appends, so forward application leaves the chain
     // in argument order exactly as GNU prints it.
     for (name, value) in renamed.into_iter() {
