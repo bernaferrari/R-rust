@@ -30,6 +30,7 @@ pub mod primitive_ids;
 pub mod print;
 pub mod rbg1;
 pub mod regex;
+pub(crate) mod regex_tnfa;
 pub mod rng;
 pub mod roots;
 pub mod support;

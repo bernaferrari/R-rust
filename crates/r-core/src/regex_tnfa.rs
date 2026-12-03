@@ -1,0 +1,1339 @@
+//! Tagged-NFA compilation and parallel matching for POSIX capture semantics.
+//!
+//! This follows the tagged-NFA pipeline in R's bundled TRE implementation:
+//! submatch boundary tags are numbered in TRE's catenation order, counted
+//! repetitions are expanded, nullable epsilon paths are folded into transition
+//! tag/assertion lists, and parallel paths reaching one state are ordered
+//! lexicographically by tag number. The tag order is deliberately not group
+//! number order; preserving that distinction is what makes adjacent
+//! alternation boundaries agree with the GNU/TRE oracle.
+
+use crate::regex::{CaptureSpans, Node, PosixCaptureMatch};
+
+const ASSERT_BOL: u8 = 1;
+const ASSERT_EOL: u8 = 2;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum TaggedSymbol {
+    Char(char),
+    Any,
+    Class {
+        negate: bool,
+        ranges: Vec<(char, char)>,
+        chars: Vec<char>,
+    },
+    Final,
+}
+
+impl TaggedSymbol {
+    fn matches(&self, c: char) -> bool {
+        match self {
+            Self::Char(expected) => *expected == c,
+            Self::Any => true,
+            Self::Class {
+                negate,
+                ranges,
+                chars,
+            } => {
+                let inside =
+                    chars.contains(&c) || ranges.iter().any(|(lo, hi)| c >= *lo && c <= *hi);
+                inside != *negate
+            }
+            Self::Final => false,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+enum TaggedLiteral {
+    Empty,
+    Tag(usize),
+    Assertion(u8),
+    Symbol {
+        symbol: TaggedSymbol,
+        position: usize,
+    },
+}
+
+#[derive(Debug, Clone)]
+enum TaggedKind {
+    Literal(TaggedLiteral),
+    Concat(usize, usize),
+    Union(usize, usize),
+    Iteration { arg: usize, min: usize, max: usize },
+}
+
+#[derive(Debug, Clone)]
+struct TaggedNode {
+    kind: TaggedKind,
+    submatch_id: Option<usize>,
+    num_submatches: usize,
+    num_tags: usize,
+    nullable: bool,
+    firstpos: Vec<PosAndTags>,
+    lastpos: Vec<PosAndTags>,
+}
+
+impl TaggedNode {
+    fn new(kind: TaggedKind) -> Self {
+        Self {
+            kind,
+            submatch_id: None,
+            num_submatches: 0,
+            num_tags: 0,
+            nullable: false,
+            firstpos: Vec::new(),
+            lastpos: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct PosAndTags {
+    position: usize,
+    symbol: TaggedSymbol,
+    tags: Vec<usize>,
+    assertions: u8,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TagDirection {
+    Minimize,
+    Maximize,
+}
+
+#[derive(Debug, Clone)]
+struct NfaTransition {
+    dest: usize,
+    symbol: TaggedSymbol,
+    tags: Vec<usize>,
+    assertions: u8,
+}
+
+#[derive(Debug, Clone)]
+struct SubmatchTags {
+    start: usize,
+    end: usize,
+    parents: Vec<usize>,
+}
+
+#[derive(Debug)]
+pub(crate) struct TaggedNfa {
+    transitions: Vec<Vec<NfaTransition>>,
+    initial: Vec<PosAndTags>,
+    final_state: usize,
+    num_tags: usize,
+    end_tag: usize,
+    tag_directions: Vec<TagDirection>,
+    submatches: Vec<SubmatchTags>,
+}
+
+struct TreeBuilder {
+    nodes: Vec<TaggedNode>,
+    next_position: usize,
+}
+
+impl TreeBuilder {
+    fn push(&mut self, kind: TaggedKind) -> usize {
+        let num_submatches = match &kind {
+            TaggedKind::Literal(_) => 0,
+            TaggedKind::Concat(left, right) | TaggedKind::Union(left, right) => {
+                self.nodes[*left].num_submatches + self.nodes[*right].num_submatches
+            }
+            TaggedKind::Iteration { arg, .. } => self.nodes[*arg].num_submatches,
+        };
+        let id = self.nodes.len();
+        let mut node = TaggedNode::new(kind);
+        node.num_submatches = num_submatches;
+        self.nodes.push(node);
+        id
+    }
+
+    fn symbol(&mut self, symbol: TaggedSymbol) -> usize {
+        let position = self.next_position;
+        self.next_position += 1;
+        self.symbol_at(symbol, position)
+    }
+
+    fn symbol_at(&mut self, symbol: TaggedSymbol, position: usize) -> usize {
+        self.push(TaggedKind::Literal(TaggedLiteral::Symbol {
+            symbol,
+            position,
+        }))
+    }
+
+    // TRE does not compile a bracket expression as one atom in the syntax
+    // tree. Each alternative range is a separate literal, all sharing one
+    // position, combined as a left-associative union. The sharing is usually
+    // invisible, but becomes observable when counted-repetition expansion
+    // makes positions overlap inside nested loops.
+    fn class_symbols(negate: bool, ranges: &[(char, char)], chars: &[char]) -> Vec<TaggedSymbol> {
+        let range_symbol = |lo: char, hi: char| {
+            if lo == hi {
+                TaggedSymbol::Char(lo)
+            } else {
+                TaggedSymbol::Class {
+                    negate: false,
+                    ranges: vec![(lo, hi)],
+                    chars: vec![],
+                }
+            }
+        };
+        if !negate {
+            let mut symbols: Vec<TaggedSymbol> =
+                chars.iter().map(|c| TaggedSymbol::Char(*c)).collect();
+            symbols.extend(ranges.iter().map(|(lo, hi)| range_symbol(*lo, *hi)));
+            return symbols;
+        }
+
+        let mut intervals: Vec<(u32, u32)> = Vec::new();
+        for c in chars {
+            intervals.push((*c as u32, *c as u32));
+        }
+        for (lo, hi) in ranges {
+            intervals.push((*lo as u32, *hi as u32));
+        }
+        intervals.sort_unstable();
+        let mut merged: Vec<(u32, u32)> = Vec::new();
+        for (lo, hi) in intervals {
+            if let Some((_, last_hi)) = merged.last_mut() {
+                if lo <= last_hi.saturating_add(1) {
+                    *last_hi = (*last_hi).max(hi);
+                    continue;
+                }
+            }
+            merged.push((lo, hi));
+        }
+
+        let alphabet_max = char::MAX as u32;
+        let mut complements = Vec::new();
+        let mut next = 0u32;
+        for (lo, hi) in merged {
+            if lo > next {
+                complements.push((next, lo - 1));
+            }
+            next = next.max(hi.saturating_add(1));
+        }
+        if next <= alphabet_max {
+            complements.push((next, alphabet_max));
+        }
+
+        complements
+            .into_iter()
+            .filter_map(|(lo, hi)| {
+                // Rust's char domain excludes the surrogate half-open range.
+                // Split complement ranges around it rather than constructing
+                // invalid scalar values.
+                const SURROGATE_START: u32 = 0xd800;
+                const SURROGATE_END: u32 = 0xdfff;
+                let mut pieces = Vec::new();
+                if lo < SURROGATE_START {
+                    pieces.push((lo, hi.min(SURROGATE_START - 1)));
+                }
+                if hi > SURROGATE_END {
+                    pieces.push((lo.max(SURROGATE_END + 1), hi));
+                }
+                if lo >= SURROGATE_START && hi <= SURROGATE_END {
+                    pieces.clear();
+                }
+                Some(pieces)
+            })
+            .flatten()
+            .filter_map(|(lo, hi)| {
+                let lo = char::from_u32(lo)?;
+                let hi = char::from_u32(hi)?;
+                Some(range_symbol(lo, hi))
+            })
+            .collect()
+    }
+
+    fn class_node(&mut self, negate: bool, ranges: &[(char, char)], chars: &[char]) -> usize {
+        let position = self.next_position;
+        self.next_position += 1;
+        let symbols = Self::class_symbols(negate, ranges, chars);
+        if symbols.is_empty() {
+            // An empty positive class matches no input. A class matcher with
+            // no members has exactly that meaning and keeps the position
+            // occupied, as TRE's dummy class literal does.
+            return self.symbol_at(
+                TaggedSymbol::Class {
+                    negate: false,
+                    ranges: vec![],
+                    chars: vec![],
+                },
+                position,
+            );
+        }
+        let mut symbols = symbols.into_iter();
+        let mut acc = self.symbol_at(symbols.next().unwrap(), position);
+        for symbol in symbols {
+            let right = self.symbol_at(symbol, position);
+            acc = self.push(TaggedKind::Union(acc, right));
+        }
+        acc
+    }
+
+    fn build(&mut self, node: &Node) -> usize {
+        match node {
+            Node::Char(c) => self.symbol(TaggedSymbol::Char(*c)),
+            Node::Any => self.symbol(TaggedSymbol::Any),
+            Node::Class {
+                negate,
+                ranges,
+                chars,
+            } => self.class_node(*negate, ranges, chars),
+            Node::AnchorStart => {
+                self.push(TaggedKind::Literal(TaggedLiteral::Assertion(ASSERT_BOL)))
+            }
+            Node::AnchorEnd => self.push(TaggedKind::Literal(TaggedLiteral::Assertion(ASSERT_EOL))),
+            Node::Concat(parts) => {
+                if parts.is_empty() {
+                    return self.push(TaggedKind::Literal(TaggedLiteral::Empty));
+                }
+                let mut parts = parts.iter();
+                let mut acc = self.build(parts.next().unwrap());
+                for part in parts {
+                    let right = self.build(part);
+                    acc = self.push(TaggedKind::Concat(acc, right));
+                }
+                acc
+            }
+            Node::Alt(branches) => {
+                if branches.is_empty() {
+                    return self.push(TaggedKind::Literal(TaggedLiteral::Empty));
+                }
+                let mut branches = branches.iter();
+                let mut acc = self.build(branches.next().unwrap());
+                for branch in branches {
+                    let right = self.build(branch);
+                    acc = self.push(TaggedKind::Union(acc, right));
+                }
+                acc
+            }
+            Node::Group(inner, group) => {
+                let inner = self.build(inner);
+                self.attach_submatch(inner, *group)
+            }
+            Node::Star(inner, _) => {
+                let arg = self.build(inner);
+                self.push(TaggedKind::Iteration {
+                    arg,
+                    min: 0,
+                    max: usize::MAX,
+                })
+            }
+            Node::Plus(inner, _) => {
+                let arg = self.build(inner);
+                self.push(TaggedKind::Iteration {
+                    arg,
+                    min: 1,
+                    max: usize::MAX,
+                })
+            }
+            Node::Opt(inner) => {
+                let arg = self.build(inner);
+                self.push(TaggedKind::Iteration {
+                    arg,
+                    min: 0,
+                    max: 1,
+                })
+            }
+            Node::Repeat(inner, min, max) => {
+                let arg = self.build(inner);
+                self.push(TaggedKind::Iteration {
+                    arg,
+                    min: *min,
+                    max: *max,
+                })
+            }
+        }
+    }
+
+    // TRE has no group node. A group mark is attached to the root of the
+    // group's own tree; when that root is already marked by a coextensive
+    // nested group, an empty left sibling gives the outer mark its own root.
+    fn attach_submatch(&mut self, mut root: usize, submatch: usize) -> usize {
+        if self.nodes[root].submatch_id.is_some() {
+            let empty = self.push(TaggedKind::Literal(TaggedLiteral::Empty));
+            root = self.push(TaggedKind::Concat(empty, root));
+        }
+        self.nodes[root].submatch_id = Some(submatch);
+        self.nodes[root].num_submatches += 1;
+        root
+    }
+}
+
+fn collect_group_parents(node: &Node, ancestors: &mut Vec<usize>, out: &mut [Vec<usize>]) {
+    match node {
+        Node::Group(inner, group) => {
+            if *group < out.len() {
+                out[*group] = ancestors.clone();
+            }
+            ancestors.push(*group);
+            collect_group_parents(inner, ancestors, out);
+            ancestors.pop();
+        }
+        Node::Star(inner, _)
+        | Node::Plus(inner, _)
+        | Node::Opt(inner)
+        | Node::Repeat(inner, ..) => {
+            collect_group_parents(inner, ancestors, out);
+        }
+        Node::Concat(nodes) | Node::Alt(nodes) => {
+            for child in nodes {
+                collect_group_parents(child, ancestors, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+// First pass of tre_add_tags: count the physical tags in every subtree under
+// the boundary context in which it actually occurs. `pending` contains
+// submatch boundary events (`id * 2` start, `id * 2 + 1` end).
+fn count_tags(nodes: &mut [TaggedNode], node: usize, pending: &mut Vec<usize>) -> usize {
+    let (submatch, kind) = (nodes[node].submatch_id, nodes[node].kind.clone());
+    if let Some(submatch) = submatch {
+        pending.push(submatch * 2);
+    }
+
+    let count = match kind {
+        TaggedKind::Literal(TaggedLiteral::Symbol { .. }) => {
+            if pending.is_empty() {
+                0
+            } else {
+                pending.clear();
+                1
+            }
+        }
+        TaggedKind::Literal(_) => 0,
+        TaggedKind::Concat(left, right) => {
+            count_tags(nodes, left, pending) + count_tags(nodes, right, pending)
+        }
+        TaggedKind::Union(left, right) => {
+            let entry = if pending.is_empty() {
+                0
+            } else {
+                pending.clear();
+                1
+            };
+            // Boundary events from one alternative are invisible in the other,
+            // but the residuals merge again after the union.
+            let mut left_pending = Vec::new();
+            let left_count = count_tags(nodes, left, &mut left_pending);
+            let mut right_pending = Vec::new();
+            let right_count = count_tags(nodes, right, &mut right_pending);
+            pending.extend(left_pending);
+            pending.extend(right_pending);
+            entry + left_count + right_count + if nodes[node].num_submatches > 0 { 2 } else { 0 }
+        }
+        TaggedKind::Iteration { arg, .. } => {
+            let entry = if pending.is_empty() {
+                0
+            } else {
+                pending.clear();
+                1
+            };
+            entry + count_tags(nodes, arg, pending)
+        }
+    };
+
+    if let Some(submatch) = submatch {
+        pending.push(submatch * 2 + 1);
+    }
+    nodes[node].num_tags = count;
+    count
+}
+
+struct TagPass {
+    before: Vec<Option<usize>>,
+    after: Vec<Option<usize>>,
+    directions: Vec<TagDirection>,
+    start_tags: Vec<usize>,
+    end_tags: Vec<usize>,
+    tag: usize,
+    next_tag: usize,
+    direction: TagDirection,
+}
+
+impl TagPass {
+    fn new(node_count: usize, num_tags: usize, submatch_count: usize) -> Self {
+        Self {
+            before: vec![None; node_count],
+            after: vec![None; node_count],
+            directions: vec![TagDirection::Minimize; num_tags],
+            start_tags: vec![usize::MAX; submatch_count],
+            end_tags: vec![usize::MAX; submatch_count],
+            tag: 0,
+            next_tag: 1,
+            direction: TagDirection::Minimize,
+        }
+    }
+
+    fn purge(&mut self, pending: &mut Vec<usize>, tag: usize) {
+        for event in pending.iter() {
+            let submatch = event / 2;
+            if submatch < self.start_tags.len() {
+                if event % 2 == 0 {
+                    self.start_tags[submatch] = tag;
+                } else {
+                    self.end_tags[submatch] = tag;
+                }
+            }
+        }
+        pending.clear();
+    }
+
+    fn add_before(&mut self, node: usize, pending: &mut Vec<usize>) {
+        let tag = self.tag;
+        self.before[node] = Some(tag);
+        if tag < self.directions.len() {
+            self.directions[tag] = self.direction;
+        }
+        self.purge(pending, tag);
+        self.tag = self.next_tag;
+        self.next_tag += 1;
+    }
+}
+
+// Second pass of tre_add_tags. The unusual tag/next_tag dance in catenation
+// is intentional: it is the source of TRE's precedence among concatenation
+// boundaries.
+fn assign_tags(nodes: &[TaggedNode], node: usize, pending: &mut Vec<usize>, pass: &mut TagPass) {
+    let (submatch, kind) = (nodes[node].submatch_id, nodes[node].kind.clone());
+    if let Some(submatch) = submatch {
+        pending.push(submatch * 2);
+    }
+
+    match kind {
+        TaggedKind::Literal(TaggedLiteral::Symbol { .. }) => {
+            if !pending.is_empty() {
+                pass.add_before(node, pending);
+            }
+        }
+        TaggedKind::Literal(_) => {}
+        TaggedKind::Concat(left, right) => {
+            let after_left_next = pass.next_tag + nodes[left].num_tags;
+            let mut reserved = None;
+            if nodes[left].num_tags > 0 && nodes[right].num_tags > 0 {
+                reserved = Some(pass.next_tag);
+                pass.next_tag += 1;
+            }
+            assign_tags(nodes, left, pending, pass);
+            pass.next_tag = after_left_next;
+            if let Some(reserved) = reserved {
+                pass.tag = reserved;
+            }
+            assign_tags(nodes, right, pending, pass);
+        }
+        TaggedKind::Union(left, right) => {
+            let (left_tag, right_tag) = if pending.is_empty() {
+                (pass.tag, pass.next_tag)
+            } else {
+                (pass.next_tag, pass.next_tag + 1)
+            };
+            if !pending.is_empty() {
+                pass.add_before(node, pending);
+            }
+            let has_submatches = nodes[node].num_submatches > 0;
+            if has_submatches {
+                pass.next_tag += 1;
+                pass.tag = pass.next_tag;
+                pass.next_tag += 1;
+            }
+
+            let mut left_pending = Vec::new();
+            assign_tags(nodes, left, &mut left_pending, pass);
+            let mut right_pending = Vec::new();
+            assign_tags(nodes, right, &mut right_pending, pass);
+            pending.extend(left_pending);
+            pending.extend(right_pending);
+
+            if has_submatches {
+                pass.after[left] = Some(left_tag);
+                pass.after[right] = Some(right_tag);
+                if left_tag < pass.directions.len() {
+                    pass.directions[left_tag] = TagDirection::Maximize;
+                }
+                if right_tag < pass.directions.len() {
+                    pass.directions[right_tag] = TagDirection::Maximize;
+                }
+            }
+            pass.direction = TagDirection::Maximize;
+        }
+        TaggedKind::Iteration { arg, .. } => {
+            if !pending.is_empty() {
+                pass.add_before(node, pending);
+            }
+            pass.direction = TagDirection::Minimize;
+            assign_tags(nodes, arg, pending, pass);
+            pass.direction = TagDirection::Maximize;
+        }
+    }
+
+    if let Some(submatch) = submatch {
+        pending.push(submatch * 2 + 1);
+    }
+}
+
+fn push_node(nodes: &mut Vec<TaggedNode>, kind: TaggedKind) -> usize {
+    let id = nodes.len();
+    nodes.push(TaggedNode::new(kind));
+    id
+}
+
+fn materialize_tags(
+    old_nodes: &[TaggedNode],
+    node: usize,
+    pass: &TagPass,
+    nodes: &mut Vec<TaggedNode>,
+) -> usize {
+    let rebuilt = match old_nodes[node].kind.clone() {
+        TaggedKind::Literal(literal) => push_node(nodes, TaggedKind::Literal(literal)),
+        TaggedKind::Concat(left, right) => {
+            let left = materialize_tags(old_nodes, left, pass, nodes);
+            let right = materialize_tags(old_nodes, right, pass, nodes);
+            push_node(nodes, TaggedKind::Concat(left, right))
+        }
+        TaggedKind::Union(left, right) => {
+            let left = materialize_tags(old_nodes, left, pass, nodes);
+            let right = materialize_tags(old_nodes, right, pass, nodes);
+            push_node(nodes, TaggedKind::Union(left, right))
+        }
+        TaggedKind::Iteration { arg, min, max } => {
+            let arg = materialize_tags(old_nodes, arg, pass, nodes);
+            push_node(nodes, TaggedKind::Iteration { arg, min, max })
+        }
+    };
+
+    // If a node has both kinds of wrappers, the after-wrapper is outermost,
+    // matching repeated tre_add_tag_left/tre_add_tag_right mutation.
+    let mut result = rebuilt;
+    if let Some(tag) = pass.before[node] {
+        let tag_node = push_node(nodes, TaggedKind::Literal(TaggedLiteral::Tag(tag)));
+        result = push_node(nodes, TaggedKind::Concat(tag_node, result));
+    }
+    if let Some(tag) = pass.after[node] {
+        let tag_node = push_node(nodes, TaggedKind::Literal(TaggedLiteral::Tag(tag)));
+        result = push_node(nodes, TaggedKind::Concat(result, tag_node));
+    }
+    result
+}
+
+fn count_symbols(nodes: &[TaggedNode], node: usize) -> usize {
+    match &nodes[node].kind {
+        TaggedKind::Literal(TaggedLiteral::Symbol { .. }) => 1,
+        TaggedKind::Literal(_) => 0,
+        TaggedKind::Concat(left, right) | TaggedKind::Union(left, right) => {
+            count_symbols(nodes, *left) + count_symbols(nodes, *right)
+        }
+        TaggedKind::Iteration { arg, .. } => count_symbols(nodes, *arg),
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CopyTags {
+    Preserve,
+    Remove,
+    MaximizeFirst,
+}
+
+fn copy_ast(
+    nodes: &mut Vec<TaggedNode>,
+    node: usize,
+    position_shift: usize,
+    copy_tags: CopyTags,
+    directions: &mut [TagDirection],
+    first_tag_seen: &mut bool,
+) -> usize {
+    match nodes[node].kind.clone() {
+        TaggedKind::Literal(literal) => {
+            let copied = match literal {
+                TaggedLiteral::Tag(tag) => match copy_tags {
+                    CopyTags::Remove => TaggedLiteral::Empty,
+                    CopyTags::MaximizeFirst if !*first_tag_seen => {
+                        if tag < directions.len() {
+                            directions[tag] = TagDirection::Maximize;
+                        }
+                        *first_tag_seen = true;
+                        TaggedLiteral::Tag(tag)
+                    }
+                    _ => TaggedLiteral::Tag(tag),
+                },
+                TaggedLiteral::Symbol { symbol, position } => TaggedLiteral::Symbol {
+                    symbol,
+                    position: position + position_shift,
+                },
+                other => other,
+            };
+            push_node(nodes, TaggedKind::Literal(copied))
+        }
+        TaggedKind::Concat(left, right) => {
+            let left = copy_ast(
+                nodes,
+                left,
+                position_shift,
+                copy_tags,
+                directions,
+                first_tag_seen,
+            );
+            let right = copy_ast(
+                nodes,
+                right,
+                position_shift,
+                copy_tags,
+                directions,
+                first_tag_seen,
+            );
+            push_node(nodes, TaggedKind::Concat(left, right))
+        }
+        TaggedKind::Union(left, right) => {
+            let left = copy_ast(
+                nodes,
+                left,
+                position_shift,
+                copy_tags,
+                directions,
+                first_tag_seen,
+            );
+            let right = copy_ast(
+                nodes,
+                right,
+                position_shift,
+                copy_tags,
+                directions,
+                first_tag_seen,
+            );
+            push_node(nodes, TaggedKind::Union(left, right))
+        }
+        TaggedKind::Iteration { arg, min, max } => {
+            let arg = copy_ast(
+                nodes,
+                arg,
+                position_shift,
+                copy_tags,
+                directions,
+                first_tag_seen,
+            );
+            push_node(nodes, TaggedKind::Iteration { arg, min, max })
+        }
+    }
+}
+
+// Exact mutable-position expansion algorithm from TRE. The important and
+// very non-obvious rule is that expansion growth inside an unexpanded `*` or
+// `+` loop is discarded for siblings inside that loop body: the iteration's
+// saved position shift is restored when the loop closes. The growth is still
+// accumulated globally and applies after the outermost iteration. This can
+// intentionally make positions overlap inside nested repetitions; those
+// overlaps are part of TRE's observable capture lattice.
+struct ExpandContext {
+    pos_add: isize,
+    pos_add_total: isize,
+    iter_depth: usize,
+}
+
+fn copy_counted_node(
+    nodes: &mut Vec<TaggedNode>,
+    source: usize,
+    width: usize,
+    flags: CopyTags,
+    directions: &mut [TagDirection],
+    context: &mut ExpandContext,
+) -> usize {
+    let shift = usize::try_from(context.pos_add).unwrap_or(0);
+    let mut first_tag_seen = false;
+    let copy = copy_ast(nodes, source, shift, flags, directions, &mut first_tag_seen);
+    context.pos_add += width as isize;
+    copy
+}
+
+fn expand_visit(
+    nodes: &mut Vec<TaggedNode>,
+    node: usize,
+    directions: &mut [TagDirection],
+    context: &mut ExpandContext,
+) {
+    match nodes[node].kind.clone() {
+        TaggedKind::Literal(TaggedLiteral::Symbol { symbol, position }) => {
+            let shift = usize::try_from(context.pos_add).unwrap_or(0);
+            nodes[node].kind = TaggedKind::Literal(TaggedLiteral::Symbol {
+                symbol,
+                position: position + shift,
+            });
+        }
+        TaggedKind::Literal(_) => {}
+        TaggedKind::Concat(left, right) => {
+            expand_visit(nodes, left, directions, context);
+            expand_visit(nodes, right, directions, context);
+        }
+        TaggedKind::Union(left, right) => {
+            expand_visit(nodes, left, directions, context);
+            expand_visit(nodes, right, directions, context);
+        }
+        TaggedKind::Iteration { arg, min, max } => {
+            let pos_add_last = context.pos_add;
+            let expandable = min > 1 || (max != usize::MAX && max > 1);
+            if expandable {
+                // Copies apply the outer shift themselves. The template is
+                // expanded in its own position namespace.
+                context.pos_add = 0;
+            }
+            context.iter_depth += 1;
+            expand_visit(nodes, arg, directions, context);
+
+            // TRE restores the saved shift for every iteration, expanded or
+            // not. For an unexpanded loop this is exactly what discards
+            // nested expansion growth for the remainder of the loop body.
+            context.pos_add = pos_add_last;
+
+            if expandable {
+                let width = count_symbols(nodes, arg);
+                let mut required_sequence = None;
+                let mut optional_sequence = None;
+                let mut pos_add_save = context.pos_add;
+
+                for copy_index in 0..min {
+                    let flags = if copy_index + 1 < min {
+                        CopyTags::Remove
+                    } else {
+                        CopyTags::MaximizeFirst
+                    };
+                    pos_add_save = context.pos_add;
+                    let copy = copy_counted_node(nodes, arg, width, flags, directions, context);
+                    required_sequence = Some(match required_sequence {
+                        None => copy,
+                        Some(left) => push_node(nodes, TaggedKind::Concat(left, copy)),
+                    });
+                }
+
+                if max == usize::MAX {
+                    pos_add_save = context.pos_add;
+                    let copy = copy_counted_node(
+                        nodes,
+                        arg,
+                        width,
+                        CopyTags::Preserve,
+                        directions,
+                        context,
+                    );
+                    optional_sequence = Some(push_node(
+                        nodes,
+                        TaggedKind::Iteration {
+                            arg: copy,
+                            min: 0,
+                            max: usize::MAX,
+                        },
+                    ));
+                } else {
+                    for _copy_index in min..max {
+                        pos_add_save = context.pos_add;
+                        let copy = copy_counted_node(
+                            nodes,
+                            arg,
+                            width,
+                            CopyTags::Preserve,
+                            directions,
+                            context,
+                        );
+                        optional_sequence = Some(match optional_sequence {
+                            None => copy,
+                            Some(previous) => push_node(nodes, TaggedKind::Concat(copy, previous)),
+                        });
+                        let empty = push_node(nodes, TaggedKind::Literal(TaggedLiteral::Empty));
+                        optional_sequence = Some(push_node(
+                            nodes,
+                            TaggedKind::Union(empty, optional_sequence.unwrap()),
+                        ));
+                    }
+                }
+
+                context.pos_add = pos_add_save;
+                let replacement = match (required_sequence, optional_sequence) {
+                    (Some(required), Some(optional)) => {
+                        push_node(nodes, TaggedKind::Concat(required, optional))
+                    }
+                    (Some(required), None) => required,
+                    (None, Some(optional)) => optional,
+                    (None, None) => push_node(nodes, TaggedKind::Literal(TaggedLiteral::Empty)),
+                };
+                nodes[node].kind = nodes[replacement].kind.clone();
+            }
+
+            context.iter_depth -= 1;
+            context.pos_add_total += context.pos_add - pos_add_last;
+            if context.iter_depth == 0 {
+                context.pos_add = context.pos_add_total;
+            }
+        }
+    }
+}
+
+fn expand_counted_iterations(
+    nodes: &mut Vec<TaggedNode>,
+    root: usize,
+    directions: &mut [TagDirection],
+) {
+    let mut context = ExpandContext {
+        pos_add: 0,
+        pos_add_total: 0,
+        iter_depth: 0,
+    };
+    expand_visit(nodes, root, directions, &mut context);
+}
+
+fn max_reachable_position(nodes: &[TaggedNode], node: usize, maximum: &mut usize) {
+    match nodes[node].kind {
+        TaggedKind::Literal(TaggedLiteral::Symbol { position, .. }) => {
+            *maximum = (*maximum).max(position);
+        }
+        TaggedKind::Literal(_) => {}
+        TaggedKind::Concat(left, right) | TaggedKind::Union(left, right) => {
+            max_reachable_position(nodes, left, maximum);
+            max_reachable_position(nodes, right, maximum);
+        }
+        TaggedKind::Iteration { arg, .. } => max_reachable_position(nodes, arg, maximum),
+    }
+}
+
+fn empty_path_evidence(nodes: &[TaggedNode], node: usize) -> (Vec<usize>, u8) {
+    let mut tags = Vec::new();
+    let mut assertions = 0u8;
+
+    fn walk(nodes: &[TaggedNode], node: usize, tags: &mut Vec<usize>, assertions: &mut u8) {
+        match &nodes[node].kind {
+            TaggedKind::Literal(TaggedLiteral::Tag(tag)) => {
+                if !tags.contains(tag) {
+                    tags.push(*tag);
+                }
+            }
+            TaggedKind::Literal(TaggedLiteral::Assertion(bits)) => *assertions |= bits,
+            TaggedKind::Literal(_) => {}
+            TaggedKind::Concat(left, right) => {
+                walk(nodes, *right, tags, assertions);
+                walk(nodes, *left, tags, assertions);
+            }
+            TaggedKind::Union(left, right) => {
+                if nodes[*left].nullable {
+                    walk(nodes, *left, tags, assertions);
+                } else if nodes[*right].nullable {
+                    walk(nodes, *right, tags, assertions);
+                }
+            }
+            TaggedKind::Iteration { arg, .. } => {
+                if nodes[*arg].nullable {
+                    walk(nodes, *arg, tags, assertions);
+                }
+            }
+        }
+    }
+
+    walk(nodes, node, &mut tags, &mut assertions);
+    (tags, assertions)
+}
+
+fn union_positions(
+    first: &[PosAndTags],
+    second: &[PosAndTags],
+    tags: &[usize],
+    assertions: u8,
+) -> Vec<PosAndTags> {
+    let mut out = Vec::with_capacity(first.len() + second.len());
+    for item in first {
+        let mut item = item.clone();
+        item.tags.extend(tags.iter().copied());
+        item.assertions |= assertions;
+        out.push(item);
+    }
+    out.extend(second.iter().cloned());
+    out
+}
+
+fn compute_nfl(nodes: &mut [TaggedNode], node: usize) {
+    match nodes[node].kind.clone() {
+        TaggedKind::Literal(TaggedLiteral::Symbol { symbol, position }) => {
+            nodes[node].nullable = false;
+            nodes[node].firstpos = vec![PosAndTags {
+                position,
+                symbol,
+                tags: Vec::new(),
+                assertions: 0,
+            }];
+            nodes[node].lastpos = nodes[node].firstpos.clone();
+        }
+        TaggedKind::Literal(_) => {
+            nodes[node].nullable = true;
+            nodes[node].firstpos = Vec::new();
+            nodes[node].lastpos = Vec::new();
+        }
+        TaggedKind::Concat(left, right) => {
+            compute_nfl(nodes, left);
+            compute_nfl(nodes, right);
+            let nullable = nodes[left].nullable && nodes[right].nullable;
+            let first = if nodes[left].nullable {
+                let (tags, assertions) = empty_path_evidence(nodes, left);
+                union_positions(
+                    &nodes[right].firstpos,
+                    &nodes[left].firstpos,
+                    &tags,
+                    assertions,
+                )
+            } else {
+                nodes[left].firstpos.clone()
+            };
+            let last = if nodes[right].nullable {
+                let (tags, assertions) = empty_path_evidence(nodes, right);
+                union_positions(
+                    &nodes[left].lastpos,
+                    &nodes[right].lastpos,
+                    &tags,
+                    assertions,
+                )
+            } else {
+                nodes[right].lastpos.clone()
+            };
+            nodes[node].nullable = nullable;
+            nodes[node].firstpos = first;
+            nodes[node].lastpos = last;
+        }
+        TaggedKind::Union(left, right) => {
+            compute_nfl(nodes, left);
+            compute_nfl(nodes, right);
+            nodes[node].nullable = nodes[left].nullable || nodes[right].nullable;
+            nodes[node].firstpos =
+                union_positions(&nodes[left].firstpos, &nodes[right].firstpos, &[], 0);
+            nodes[node].lastpos =
+                union_positions(&nodes[left].lastpos, &nodes[right].lastpos, &[], 0);
+        }
+        TaggedKind::Iteration { arg, min, .. } => {
+            compute_nfl(nodes, arg);
+            nodes[node].nullable = min == 0 || nodes[arg].nullable;
+            nodes[node].firstpos = nodes[arg].firstpos.clone();
+            nodes[node].lastpos = nodes[arg].lastpos.clone();
+        }
+    }
+}
+
+fn add_transitions(from: &[PosAndTags], to: &[PosAndTags], transitions: &mut [Vec<NfaTransition>]) {
+    for source in from {
+        let mut previous_dest = None;
+        for dest in to {
+            if previous_dest == Some(dest.position) {
+                continue;
+            }
+            previous_dest = Some(dest.position);
+            let mut tags = source.tags.clone();
+            for tag in &dest.tags {
+                if !tags.contains(tag) {
+                    tags.push(*tag);
+                }
+            }
+            transitions[source.position].push(NfaTransition {
+                dest: dest.position,
+                symbol: source.symbol.clone(),
+                tags,
+                assertions: source.assertions | dest.assertions,
+            });
+        }
+    }
+}
+
+fn build_transitions(nodes: &[TaggedNode], node: usize, transitions: &mut [Vec<NfaTransition>]) {
+    match nodes[node].kind.clone() {
+        TaggedKind::Literal(_) => {}
+        TaggedKind::Concat(left, right) => {
+            add_transitions(&nodes[left].lastpos, &nodes[right].firstpos, transitions);
+            build_transitions(nodes, left, transitions);
+            build_transitions(nodes, right, transitions);
+        }
+        TaggedKind::Union(left, right) => {
+            build_transitions(nodes, left, transitions);
+            build_transitions(nodes, right, transitions);
+        }
+        TaggedKind::Iteration { arg, max, .. } => {
+            if max == usize::MAX {
+                add_transitions(&nodes[arg].lastpos, &nodes[arg].firstpos, transitions);
+            }
+            build_transitions(nodes, arg, transitions);
+        }
+    }
+}
+
+fn tag_order(directions: &[TagDirection], candidate: &[isize], incumbent: &[isize]) -> bool {
+    for (index, direction) in directions.iter().enumerate() {
+        let a = candidate.get(index).copied().unwrap_or(-1);
+        let b = incumbent.get(index).copied().unwrap_or(-1);
+        match direction {
+            TagDirection::Minimize => {
+                if a < b {
+                    return true;
+                }
+                if a > b {
+                    return false;
+                }
+            }
+            TagDirection::Maximize => {
+                if a > b {
+                    return true;
+                }
+                if a < b {
+                    return false;
+                }
+            }
+        }
+    }
+    false
+}
+
+impl TaggedNfa {
+    pub(crate) fn compile(pattern: &Node, group_count: usize) -> Self {
+        let mut builder = TreeBuilder {
+            nodes: Vec::new(),
+            next_position: 0,
+        };
+        let mut root = builder.build(pattern);
+        root = builder.attach_submatch(root, 0);
+        let mut nodes = builder.nodes;
+
+        let mut pending = Vec::new();
+        count_tags(&mut nodes, root, &mut pending);
+        let num_tags = nodes[root].num_tags;
+        let end_tag = num_tags;
+        let mut pass = TagPass::new(nodes.len(), num_tags, group_count + 1);
+        let mut pending = Vec::new();
+        assign_tags(&nodes, root, &mut pending, &mut pass);
+        pass.purge(&mut pending, end_tag);
+
+        let mut tagged_nodes = Vec::new();
+        root = materialize_tags(&nodes, root, &pass, &mut tagged_nodes);
+        let mut nodes = tagged_nodes;
+
+        expand_counted_iterations(&mut nodes, root, &mut pass.directions);
+
+        let mut max_position = 0;
+        max_reachable_position(&nodes, root, &mut max_position);
+        let final_position = max_position + 1;
+        let final_literal = push_node(
+            &mut nodes,
+            TaggedKind::Literal(TaggedLiteral::Symbol {
+                symbol: TaggedSymbol::Final,
+                position: final_position,
+            }),
+        );
+        root = push_node(&mut nodes, TaggedKind::Concat(root, final_literal));
+
+        compute_nfl(&mut nodes, root);
+        let state_count = final_position + 1;
+        let mut transitions = vec![Vec::new(); state_count];
+        build_transitions(&nodes, root, &mut transitions);
+        let mut parents = vec![Vec::new(); group_count + 1];
+        let mut ancestors = vec![0];
+        collect_group_parents(pattern, &mut ancestors, &mut parents);
+        let submatches = (0..=group_count)
+            .map(|index| SubmatchTags {
+                start: pass.start_tags.get(index).copied().unwrap_or(end_tag),
+                end: pass.end_tags.get(index).copied().unwrap_or(end_tag),
+                parents: parents.get(index).cloned().unwrap_or_default(),
+            })
+            .collect();
+
+        Self {
+            transitions,
+            initial: nodes[root].firstpos.clone(),
+            final_state: final_position,
+            num_tags,
+            end_tag,
+            tag_directions: pass.directions,
+            submatches,
+        }
+    }
+
+    fn assertions_pass(assertions: u8, position: usize, len: usize) -> bool {
+        (assertions & ASSERT_BOL == 0 || position == 0)
+            && (assertions & ASSERT_EOL == 0 || position == len)
+    }
+
+    pub(crate) fn find(&self, chars: &[char], offset: usize) -> Option<PosixCaptureMatch> {
+        let mut pos = offset;
+        let mut reach: Vec<(usize, Vec<isize>)> = Vec::new();
+        let mut state_indices: std::collections::HashMap<usize, usize> =
+            std::collections::HashMap::new();
+        let mut match_end = None;
+        let mut match_tags = vec![-1isize; self.num_tags];
+
+        loop {
+            if match_end.is_none() {
+                for initial in &self.initial {
+                    if state_indices.contains_key(&initial.position)
+                        || !Self::assertions_pass(initial.assertions, pos, chars.len())
+                    {
+                        continue;
+                    }
+                    let mut tags = vec![-1isize; self.num_tags];
+                    for tag in &initial.tags {
+                        if *tag < self.num_tags {
+                            tags[*tag] = pos as isize;
+                        }
+                    }
+                    if initial.position == self.final_state {
+                        match_end = Some(pos);
+                        match_tags = tags.clone();
+                    }
+                    state_indices.insert(initial.position, reach.len());
+                    reach.push((initial.position, tags));
+                }
+            } else if reach.is_empty() {
+                break;
+            }
+
+            if pos >= chars.len() {
+                break;
+            }
+
+            let input = chars[pos];
+            let end_pos = pos + 1;
+            let mut next_reach: Vec<(usize, Vec<isize>)> = Vec::new();
+            let mut next_indices: std::collections::HashMap<usize, usize> =
+                std::collections::HashMap::new();
+
+            for (state, tags) in &reach {
+                for transition in &self.transitions[*state] {
+                    if !transition.symbol.matches(input)
+                        || !Self::assertions_pass(transition.assertions, end_pos, chars.len())
+                    {
+                        continue;
+                    }
+
+                    let mut candidate = tags.clone();
+                    for tag in &transition.tags {
+                        if *tag < self.num_tags {
+                            candidate[*tag] = end_pos as isize;
+                        }
+                    }
+
+                    if let Some(existing) = next_indices.get(&transition.dest).copied() {
+                        let incumbent = next_reach[existing].1.clone();
+                        if tag_order(&self.tag_directions, &candidate, &incumbent) {
+                            next_reach[existing].1 = candidate.clone();
+                            if transition.dest == self.final_state {
+                                match_end = Some(end_pos);
+                                match_tags = candidate.clone();
+                            }
+                        }
+                    } else {
+                        next_indices.insert(transition.dest, next_reach.len());
+                        next_reach.push((transition.dest, candidate.clone()));
+                        if transition.dest == self.final_state
+                            && (match_end.is_none()
+                                || candidate.first().copied().unwrap_or(-1)
+                                    <= match_tags.first().copied().unwrap_or(-1))
+                        {
+                            match_end = Some(end_pos);
+                            match_tags = candidate.clone();
+                        }
+                    }
+                }
+            }
+
+            reach = next_reach;
+            state_indices = next_indices;
+            pos += 1;
+        }
+
+        let end = match_end?;
+        let mut captures: CaptureSpans = vec![None; self.submatches.len()];
+        let mut raw = vec![(-1isize, -1isize); self.submatches.len()];
+        for (index, submatch) in self.submatches.iter().enumerate() {
+            let start = if submatch.start == self.end_tag {
+                end as isize
+            } else {
+                match_tags.get(submatch.start).copied().unwrap_or(-1)
+            };
+            let stop = if submatch.end == self.end_tag {
+                end as isize
+            } else {
+                match_tags.get(submatch.end).copied().unwrap_or(-1)
+            };
+            raw[index] = (start, stop);
+            if start >= 0 && stop >= 0 {
+                captures[index] = Some((start as usize, stop as usize));
+            }
+        }
+
+        // Repeated tags can survive into a later iteration in which a nested
+        // group did not participate. TRE removes any child capture that is not
+        // contained in every parent capture.
+        for index in 1..self.submatches.len() {
+            for parent in self.submatches[index].parents.clone() {
+                let (child_start, child_end) = raw[index];
+                let (parent_start, parent_end) = raw[parent];
+                if child_start < parent_start || child_end > parent_end {
+                    captures[index] = None;
+                    raw[index] = (-1, -1);
+                    break;
+                }
+            }
+        }
+
+        let start = captures
+            .first()
+            .and_then(|span| span.map(|(start, _)| start))
+            .unwrap_or(offset);
+        Some(PosixCaptureMatch {
+            start,
+            end,
+            captures,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::regex::parse_pattern_for_tnfa;
+
+    fn compiled(pattern: &str) -> TaggedNfa {
+        let (node, groups) = parse_pattern_for_tnfa(pattern);
+        TaggedNfa::compile(&node, groups)
+    }
+
+    #[test]
+    fn adjacent_alternation_tag_layout() {
+        let nfa = compiled("(a|ab)(c|bcd)(d?)");
+        assert_eq!(nfa.num_tags, 7);
+        assert_eq!(nfa.submatches[0].start, 0);
+        assert_eq!(nfa.submatches[0].end, 7);
+        assert_eq!(nfa.submatches[1].start, 0);
+        assert_eq!(nfa.submatches[1].end, 2);
+        assert_eq!(nfa.submatches[2].start, 2);
+        assert_eq!(nfa.submatches[2].end, 1);
+        assert_eq!(nfa.submatches[3].start, 1);
+        assert_eq!(nfa.submatches[3].end, 7);
+        assert_eq!(nfa.tag_directions[0], TagDirection::Minimize);
+        assert!(
+            nfa.tag_directions[1..]
+                .iter()
+                .all(|direction| *direction == TagDirection::Maximize)
+        );
+    }
+
+    #[test]
+    fn adjacent_alternation_capture_choice() {
+        for pattern in ["(a|ab)(c|bcd)(d?)", "(a|ab)(c|bcd)(d?)|abcd"] {
+            let nfa = compiled(pattern);
+            for (text, start) in [("abcd", 0), ("aabcd", 1), ("aaabcd", 2)] {
+                let chars: Vec<char> = text.chars().collect();
+                let found = nfa.find(&chars, 0).unwrap();
+                assert_eq!(
+                    found.captures,
+                    vec![
+                        Some((start, start + 4)),
+                        Some((start, start + 1)),
+                        Some((start + 1, start + 4)),
+                        Some((start + 4, start + 4)),
+                    ]
+                );
+            }
+        }
+    }
+}

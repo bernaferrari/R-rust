@@ -1,12 +1,13 @@
 //! Pure-Rust regex engine for the conformance surface — a backtracking
-//! matcher over the POSIX ERE subset R's grep family exercises: literals,
+//! matcher for plain searches plus a tagged NFA for POSIX captures, over the
+//! POSIX ERE subset R's grep family exercises: literals,
 //! `.` `*` `+` `?` quantifiers, bracket classes with ranges and negation,
 //! `^` `$` anchors, `|` alternation, and `()` grouping. Leftmost-match
 //! semantics exactly as POSIX requires for grep/regexpr.
 
 /// One compiled pattern — the AST the matcher walks.
 #[derive(Debug, Clone)]
-enum Node {
+pub(crate) enum Node {
     Char(char),
     Any,
     Class {
@@ -40,6 +41,11 @@ fn parse_pattern(pattern: &str) -> (Node, usize) {
     let mut next_group = 1usize;
     let node = parse_alternation(&chars, &mut pos, &mut next_group);
     (node, next_group - 1)
+}
+
+#[cfg(test)]
+pub(crate) fn parse_pattern_for_tnfa(pattern: &str) -> (Node, usize) {
+    parse_pattern(&expand_posix_classes(pattern))
 }
 
 fn parse_alternation(chars: &[char], pos: &mut usize, next_group: &mut usize) -> Node {
@@ -289,12 +295,22 @@ pub fn regex_search(pattern: &str, text: &str) -> Option<(usize, usize)> {
 pub struct PosixPattern {
     node: Node,
     group_count: usize,
+    tnfa: std::sync::OnceLock<crate::regex_tnfa::TaggedNfa>,
 }
 
 impl PosixPattern {
     pub fn new(pattern: &str) -> Self {
         let (node, group_count) = parse_pattern(&expand_posix_classes(pattern));
-        Self { node, group_count }
+        Self {
+            node,
+            group_count,
+            tnfa: std::sync::OnceLock::new(),
+        }
+    }
+
+    fn tagged_nfa(&self) -> &crate::regex_tnfa::TaggedNfa {
+        self.tnfa
+            .get_or_init(|| crate::regex_tnfa::TaggedNfa::compile(&self.node, self.group_count))
     }
 
     pub fn find(&self, chars: &[char], offset: usize) -> Option<(usize, usize)> {
@@ -482,481 +498,12 @@ pub struct PosixCaptureMatch {
     pub captures: CaptureSpans,
 }
 
-/// The capture matcher deliberately bounds its state space. On overflow the
-/// caller can fall back to the less precise leftmost-first engine instead of
-/// turning a valid regexp into a runtime error.
+/// Historical fallback signal retained for the public capture API. The
+/// tagged-NFA matcher is linear-state and does not overflow, but keeping the
+/// error type lets callers retain their fallback shape without an interface
+/// migration.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CaptureSearchOverflow;
-
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-struct CaptureState {
-    end: usize,
-    captures: CaptureSpans,
-}
-
-const MAX_CAPTURE_STATES: usize = 4096;
-
-fn push_capture_state(
-    states: &mut Vec<CaptureState>,
-    seen: &mut std::collections::HashSet<CaptureState>,
-    state: CaptureState,
-) -> Result<(), CaptureSearchOverflow> {
-    if seen.insert(state.clone()) {
-        if states.len() >= MAX_CAPTURE_STATES {
-            return Err(CaptureSearchOverflow);
-        }
-        states.push(state);
-    }
-    Ok(())
-}
-
-fn capture_state(end: usize, captures: &CaptureSpans) -> CaptureState {
-    CaptureState {
-        end,
-        captures: captures.clone(),
-    }
-}
-
-/// Enumerate the reachable end positions and capture states for `node` at
-/// `pos`. Repetition capture overwriting makes the distinct-state space far
-/// smaller than the parse space even though the underlying grammar is highly
-/// ambiguous; the explicit cap is a safety valve for pathological cases.
-fn match_capture_node(
-    node: &Node,
-    chars: &[char],
-    pos: usize,
-    captures: &CaptureSpans,
-) -> Result<Vec<CaptureState>, CaptureSearchOverflow> {
-    match node {
-        Node::Char(c) => Ok(if pos < chars.len() && chars[pos] == *c {
-            vec![capture_state(pos + 1, captures)]
-        } else {
-            Vec::new()
-        }),
-        Node::Any => Ok(if pos < chars.len() {
-            vec![capture_state(pos + 1, captures)]
-        } else {
-            Vec::new()
-        }),
-        Node::Class {
-            negate,
-            ranges,
-            chars: class_chars,
-        } => {
-            if pos >= chars.len() {
-                return Ok(Vec::new());
-            }
-            let c = chars[pos];
-            let inside =
-                class_chars.contains(&c) || ranges.iter().any(|(lo, hi)| c >= *lo && c <= *hi);
-            Ok(if inside != *negate {
-                vec![capture_state(pos + 1, captures)]
-            } else {
-                Vec::new()
-            })
-        }
-        Node::AnchorStart => Ok(if pos == 0 {
-            vec![capture_state(pos, captures)]
-        } else {
-            Vec::new()
-        }),
-        Node::AnchorEnd => Ok(if pos == chars.len() {
-            vec![capture_state(pos, captures)]
-        } else {
-            Vec::new()
-        }),
-        Node::Concat(nodes) => match_capture_concat(nodes, chars, pos, captures),
-        Node::Alt(branches) => {
-            let mut states = Vec::new();
-            let mut seen = std::collections::HashSet::new();
-            let mut prior_branch_ends = std::collections::HashSet::new();
-            for branch in branches {
-                let branch_states = match_capture_node(branch, chars, pos, captures)?;
-                let mut this_branch_ends = std::collections::HashSet::new();
-                for state in branch_states {
-                    this_branch_ends.insert(state.end);
-                    // POSIX alternation is longest-first, but when two
-                    // branches cover exactly the same span the earlier branch
-                    // wins regardless of capture participation inside the
-                    // later branch.
-                    if !prior_branch_ends.contains(&state.end) {
-                        push_capture_state(&mut states, &mut seen, state)?;
-                    }
-                }
-                prior_branch_ends.extend(this_branch_ends);
-            }
-            Ok(states)
-        }
-        Node::Group(inner, group) => {
-            // A new participation of an outer group is also a new opportunity
-            // for every nested group. Captures from a previous iteration do
-            // not leak into an iteration where the nested group is absent.
-            let mut entry = captures.clone();
-            reset_nested_captures(inner, &mut entry);
-            let inner_states = match_capture_node(inner, chars, pos, &entry)?;
-            let mut states = Vec::new();
-            let mut seen = std::collections::HashSet::new();
-            for mut state in inner_states {
-                if *group < state.captures.len() {
-                    state.captures[*group] = Some((pos, state.end));
-                }
-                push_capture_state(&mut states, &mut seen, state)?;
-            }
-            Ok(states)
-        }
-        Node::Star(inner, _) => {
-            match_capture_repetition(inner, 0, usize::MAX, false, chars, pos, captures)
-        }
-        Node::Plus(inner, _) => {
-            match_capture_repetition(inner, 1, usize::MAX, false, chars, pos, captures)
-        }
-        Node::Opt(inner) => match_capture_repetition(inner, 0, 1, true, chars, pos, captures),
-        Node::Repeat(inner, min, max) => {
-            match_capture_repetition(inner, *min, *max, *max != usize::MAX, chars, pos, captures)
-        }
-    }
-}
-
-fn node_nullable(node: &Node) -> bool {
-    match node {
-        Node::Char(_) | Node::Any | Node::Class { .. } => false,
-        Node::AnchorStart | Node::AnchorEnd => true,
-        Node::Concat(nodes) => nodes.iter().all(node_nullable),
-        Node::Alt(nodes) => nodes.iter().any(node_nullable),
-        Node::Group(inner, _) => node_nullable(inner),
-        Node::Star(..) | Node::Opt(_) => true,
-        Node::Plus(inner, _) => node_nullable(inner),
-        Node::Repeat(inner, min, _) => *min == 0 || node_nullable(inner),
-    }
-}
-
-fn reset_nested_captures(node: &Node, captures: &mut CaptureSpans) {
-    match node {
-        Node::Group(inner, group) => {
-            if *group < captures.len() {
-                captures[*group] = None;
-            }
-            reset_nested_captures(inner, captures);
-        }
-        Node::Star(inner, _)
-        | Node::Plus(inner, _)
-        | Node::Opt(inner)
-        | Node::Repeat(inner, ..) => {
-            reset_nested_captures(inner, captures);
-        }
-        Node::Concat(nodes) | Node::Alt(nodes) => {
-            for node in nodes {
-                reset_nested_captures(node, captures);
-            }
-        }
-        _ => {}
-    }
-}
-
-fn match_capture_concat(
-    nodes: &[Node],
-    chars: &[char],
-    pos: usize,
-    captures: &CaptureSpans,
-) -> Result<Vec<CaptureState>, CaptureSearchOverflow> {
-    let mut states = vec![capture_state(pos, captures)];
-    for node in nodes {
-        let mut next = Vec::new();
-        let mut seen = std::collections::HashSet::new();
-        for state in &states {
-            for ending in match_capture_node(node, chars, state.end, &state.captures)? {
-                push_capture_state(&mut next, &mut seen, ending)?;
-            }
-        }
-        states = next;
-        if states.is_empty() {
-            break;
-        }
-    }
-    Ok(states)
-}
-
-#[derive(Clone, PartialEq, Eq, Hash)]
-struct RepetitionState {
-    end: usize,
-    captures: CaptureSpans,
-    empty_locked: bool,
-    optional_productive: bool,
-    productive_any: bool,
-    lengths: Vec<usize>,
-}
-
-fn push_repetition_state(
-    states: &mut Vec<RepetitionState>,
-    seen: &mut std::collections::HashSet<RepetitionState>,
-    state: RepetitionState,
-) -> Result<(), CaptureSearchOverflow> {
-    if seen.insert(state.clone()) {
-        if states.len() >= MAX_CAPTURE_STATES {
-            return Err(CaptureSearchOverflow);
-        }
-        states.push(state);
-    }
-    Ok(())
-}
-
-fn match_capture_repetition(
-    inner: &Node,
-    min: usize,
-    max: usize,
-    finite_bounded: bool,
-    chars: &[char],
-    pos: usize,
-    captures: &CaptureSpans,
-) -> Result<Vec<CaptureState>, CaptureSearchOverflow> {
-    let initial = RepetitionState {
-        end: pos,
-        captures: captures.clone(),
-        empty_locked: false,
-        optional_productive: false,
-        productive_any: false,
-        lengths: Vec::new(),
-    };
-    let mut current = vec![initial];
-    let mut raw = Vec::new();
-    let mut raw_seen = std::collections::HashSet::new();
-    let mut count = 0usize;
-    // Width sequences are only ordering evidence for counted repetitions
-    // and expanded lower bounds. Direct `*`/`+` loops leave all capture
-    // decompositions visible; retaining a width vector there would only
-    // split otherwise identical capture states and can trip the search cap
-    // on long inputs.
-    let track_lengths = finite_bounded || min >= 2;
-
-    loop {
-        if count >= min {
-            for state in &current {
-                push_repetition_state(&mut raw, &mut raw_seen, state.clone())?;
-            }
-        }
-        if count >= max || current.is_empty() {
-            break;
-        }
-
-        let mut next = Vec::new();
-        let mut next_seen = std::collections::HashSet::new();
-        for state in &current {
-            for outcome in match_capture_node(inner, chars, state.end, &state.captures)? {
-                let width = outcome.end - state.end;
-                let mut lengths = state.lengths.clone();
-                if track_lengths {
-                    lengths.push(width);
-                }
-                let required = count < min;
-                if width == 0 {
-                    // Empty iterations terminate the productive part of a
-                    // repetition. Required copies may be empty regardless of
-                    // earlier empty copies (`(a?){2}` on the empty string).
-                    // In an unbounded optional suffix, however, TRE admits a
-                    // trailing empty iteration only in the expanded-copy
-                    // frontier cases described below; after productive suffix
-                    // iterations the empty iteration is suppressed as a
-                    // loop-cutoff hazard. This distinction is visible in
-                    // capture resets: `((a)?){2,}` resets on "aa" but not on
-                    // "aaa".
-                    let productive_total = if track_lengths {
-                        state.lengths.iter().filter(|width| **width != 0).count()
-                    } else {
-                        usize::from(state.productive_any)
-                    };
-                    let admit = if required {
-                        true
-                    } else if max == usize::MAX {
-                        // A one-copy unbounded repetition is TRE's iterative
-                        // `+`/`{1,}` form and suppresses the trailing empty
-                        // iteration after progress. Lower bounds of two or
-                        // more are expanded copies followed by a star; that
-                        // star exposes one empty iteration when the required
-                        // copies have only just consumed the input, but not
-                        // after the optional suffix itself has progressed.
-                        if state.optional_productive {
-                            false
-                        } else if min <= 1 {
-                            productive_total == 0
-                        } else {
-                            productive_total <= min
-                        }
-                    } else {
-                        true
-                    };
-                    if admit && (!state.empty_locked || count + 1 <= min) {
-                        push_repetition_state(
-                            &mut next,
-                            &mut next_seen,
-                            RepetitionState {
-                                end: outcome.end,
-                                captures: outcome.captures,
-                                empty_locked: true,
-                                optional_productive: state.optional_productive,
-                                productive_any: state.productive_any,
-                                lengths,
-                            },
-                        )?;
-                    }
-                } else if !state.empty_locked {
-                    push_repetition_state(
-                        &mut next,
-                        &mut next_seen,
-                        RepetitionState {
-                            end: outcome.end,
-                            captures: outcome.captures,
-                            empty_locked: false,
-                            optional_productive: state.optional_productive || !required,
-                            productive_any: true,
-                            lengths,
-                        },
-                    )?;
-                }
-            }
-        }
-        current = next;
-        count += 1;
-    }
-
-    // Repetition width sequences are the part of TRE's expansion order that
-    // survives after capture overwriting. Unbounded repetitions are greedy in
-    // their earliest iteration; a trailing empty iteration is an extension of
-    // the sequence. Counted repetitions of a non-nullable atom additionally
-    // prefer using more expanded copies when input can be divided among them,
-    // while nullable atoms already expose their expansion order through the
-    // widths themselves.
-    let inner_nullable = node_nullable(inner);
-    // Zero/one-copy unbounded repetitions behave like TRE's direct `*`/`+`
-    // loops: all iteration decompositions remain visible to POSIX submatch
-    // comparison. Lower bounds of two or more are expanded copies and expose
-    // the same count preference as bounded repetitions. Nullable repeated
-    // atoms are an exception once two copies are required: their first copy
-    // is itself greedy, so width order dominates instead of being reshuffled
-    // merely to increase the copy count.
-    let count_first = min >= 1 && (!inner_nullable || min == 1);
-    let compare_lengths = |a: &[usize], b: &[usize]| {
-        if count_first {
-            let positive_a = a.iter().filter(|width| **width != 0).count();
-            let positive_b = b.iter().filter(|width| **width != 0).count();
-            let ordering = positive_a.cmp(&positive_b);
-            if ordering != std::cmp::Ordering::Equal {
-                return ordering;
-            }
-        }
-        for (width_a, width_b) in a.iter().zip(b.iter()) {
-            let ordering = width_a.cmp(width_b);
-            if ordering != std::cmp::Ordering::Equal {
-                return ordering;
-            }
-        }
-        match a.len().cmp(&b.len()) {
-            std::cmp::Ordering::Equal => std::cmp::Ordering::Equal,
-            std::cmp::Ordering::Greater => {
-                if finite_bounded {
-                    std::cmp::Ordering::Less
-                } else {
-                    std::cmp::Ordering::Greater
-                }
-            }
-            std::cmp::Ordering::Less => {
-                if finite_bounded {
-                    std::cmp::Ordering::Greater
-                } else {
-                    std::cmp::Ordering::Less
-                }
-            }
-        }
-    };
-    if !finite_bounded && min <= 1 {
-        let mut states = Vec::new();
-        let mut seen = std::collections::HashSet::new();
-        for state in raw {
-            push_capture_state(
-                &mut states,
-                &mut seen,
-                CaptureState {
-                    end: state.end,
-                    captures: state.captures,
-                },
-            )?;
-        }
-        return Ok(states);
-    }
-
-    let mut dominant: Vec<(usize, Vec<usize>, Vec<RepetitionState>)> = Vec::new();
-    for state in raw {
-        let key = state.lengths.clone();
-        if let Some((_, best_key, states)) =
-            dominant.iter_mut().find(|(end, _, _)| *end == state.end)
-        {
-            match compare_lengths(&key, best_key) {
-                std::cmp::Ordering::Greater => {
-                    *best_key = key;
-                    states.clear();
-                    states.push(state);
-                }
-                std::cmp::Ordering::Equal => states.push(state),
-                std::cmp::Ordering::Less => {}
-            }
-        } else {
-            dominant.push((state.end, key, vec![state]));
-        }
-    }
-
-    let mut states = Vec::new();
-    let mut seen = std::collections::HashSet::new();
-    for (_, _, group) in dominant {
-        for state in group {
-            push_capture_state(
-                &mut states,
-                &mut seen,
-                CaptureState {
-                    end: state.end,
-                    captures: state.captures,
-                },
-            )?;
-        }
-    }
-    Ok(states)
-}
-
-fn capture_span_key(span: Option<(usize, usize)>) -> (usize, usize, usize) {
-    match span {
-        // A null string is longer than no match at all; longer spans win,
-        // and a later span wins the repeated-capture tie.
-        Some((start, end)) => (1, end - start, start),
-        None => (0, 0, 0),
-    }
-}
-
-fn compare_capture_spans(a: &CaptureSpans, b: &CaptureSpans) -> std::cmp::Ordering {
-    for group in 1..a.len().max(b.len()) {
-        let ordering = capture_span_key(a.get(group).copied().flatten())
-            .cmp(&capture_span_key(b.get(group).copied().flatten()));
-        if ordering != std::cmp::Ordering::Equal {
-            return ordering;
-        }
-    }
-    std::cmp::Ordering::Equal
-}
-
-fn capture_match_at(
-    node: &Node,
-    chars: &[char],
-    start: usize,
-    group_count: usize,
-) -> Result<Option<(usize, CaptureSpans)>, CaptureSearchOverflow> {
-    let captures = vec![None; group_count + 1];
-    let states = match_capture_node(node, chars, start, &captures)?;
-    let Some(max_end) = states.iter().map(|state| state.end).max() else {
-        return Ok(None);
-    };
-    let best = states
-        .iter()
-        .filter(|state| state.end == max_end)
-        .max_by(|a, b| compare_capture_spans(&a.captures, &b.captures));
-    Ok(best.map(|state| (state.end, state.captures.clone())))
-}
 
 impl PosixPattern {
     /// Leftmost-longest search with POSIX capture positions. Character
@@ -967,20 +514,7 @@ impl PosixPattern {
         chars: &[char],
         offset: usize,
     ) -> Result<Option<PosixCaptureMatch>, CaptureSearchOverflow> {
-        for start in offset..=chars.len() {
-            let Some((end, mut captures)) =
-                capture_match_at(&self.node, chars, start, self.group_count)?
-            else {
-                continue;
-            };
-            captures[0] = Some((start, end));
-            return Ok(Some(PosixCaptureMatch {
-                start,
-                end,
-                captures,
-            }));
-        }
-        Ok(None)
+        Ok(self.tagged_nfa().find(chars, offset))
     }
 }
 
@@ -1570,6 +1104,15 @@ mod tests {
         assert_eq!(
             captures("((a|aa)){2,}", "aaaa"),
             vec![Some((0, 4)), Some((3, 4)), Some((3, 4))]
+        );
+        // TRE intentionally lets the optional second copy of `a{1,2}` share
+        // a compile-time position with the following `b` when the expansion
+        // sits inside an unexpanded loop. Transitions therefore carry their
+        // own symbols; collating one matcher per position would incorrectly
+        // capture `a` in group two here.
+        assert_eq!(
+            captures("((a{1,2})*b)*", "abcd"),
+            vec![Some((0, 2)), Some((0, 2)), None]
         );
     }
 
