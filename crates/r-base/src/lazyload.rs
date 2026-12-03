@@ -10,13 +10,16 @@
 
 use r_core::eval::force_if_promise;
 use r_core::heap::{LazyDatabaseBacking, LazyDatabaseState, LazyReferenceKey};
+use r_core::id::ValueId;
 use r_core::intern::SymbolInterner;
 use r_core::object::RObject;
-use r_core::id::ValueId;
 use r_core::{env, gnuser, vfile};
 use std::io::Read;
 
 pub(crate) type RecordInventory = std::collections::HashMap<String, (u32, u32)>;
+
+const GNU_BC_MIN_VERSION: i32 = 9;
+const GNU_BC_VERSION: i32 = 12;
 
 fn vector_elements(heap: &r_core::heap::Heap, value: ValueId) -> Vec<ValueId> {
     match heap.object(value) {
@@ -109,7 +112,9 @@ fn decode_reference_inventory(
 
 fn gunzip(bytes: &[u8]) -> Option<Vec<u8>> {
     let mut out = Vec::new();
-    flate2::read::GzDecoder::new(bytes).read_to_end(&mut out).ok()?;
+    flate2::read::GzDecoder::new(bytes)
+        .read_to_end(&mut out)
+        .ok()?;
     Some(out)
 }
 
@@ -120,7 +125,11 @@ fn decode_database_index(
     interner: &mut SymbolInterner,
     bytes: &[u8],
     default_env: ValueId,
-) -> Option<(RecordInventory, std::collections::HashMap<String, LazyReferenceKey>, i32)> {
+) -> Option<(
+    RecordInventory,
+    std::collections::HashMap<String, LazyReferenceKey>,
+    i32,
+)> {
     let plain = gunzip(bytes)?;
     let (root, _) = gnuser::decode_rds(
         heap,
@@ -167,13 +176,9 @@ fn inflate_lzma2_record(record: &[u8], prefix: usize) -> Option<Vec<u8>> {
     let expected = u32::from_be_bytes(record.get(..4)?.try_into().ok()?) as usize;
     let compressed = record.get(prefix..)?;
     let mut out = Vec::with_capacity(expected);
-    lzma_rust2::Lzma2Reader::new(
-        compressed,
-        lzma_rust2::LzmaOptions::DICT_SIZE_DEFAULT,
-        None,
-    )
-    .read_to_end(&mut out)
-    .ok()?;
+    lzma_rust2::Lzma2Reader::new(compressed, lzma_rust2::LzmaOptions::DICT_SIZE_DEFAULT, None)
+        .read_to_end(&mut out)
+        .ok()?;
     (out.len() == expected).then_some(out)
 }
 
@@ -215,10 +220,126 @@ fn database_parts(
             .or_else(|| database.lazy_entries.get(name))
             .copied()
         {
-            return Some((index, database.backing.clone()?, database.compressed, pair, namespace));
+            return Some((
+                index,
+                database.backing.clone()?,
+                database.compressed,
+                pair,
+                namespace,
+            ));
         }
     }
     None
+}
+
+fn bytecode_version_error(
+    heap: &r_core::heap::Heap,
+    root: ValueId,
+    path: &str,
+    pair: (u32, u32),
+) -> Option<String> {
+    fn visit(
+        heap: &r_core::heap::Heap,
+        value: ValueId,
+        seen: &mut std::collections::HashSet<ValueId>,
+        bad: &mut Option<(bool, i32)>,
+    ) {
+        if value.is_sentinel() || !seen.insert(value) || bad.is_some() {
+            return;
+        }
+        let attrib = heap
+            .get(value)
+            .map(|slot| slot.attrib)
+            .unwrap_or(ValueId::NIL);
+        let body = heap.object(value).cloned();
+        match body {
+            Some(RObject::Bytecode(chunk)) => {
+                let version = chunk
+                    .code
+                    .get(..4)
+                    .and_then(|word| word.try_into().ok().map(i32::from_le_bytes));
+                match version {
+                    Some(GNU_BC_MIN_VERSION..=GNU_BC_VERSION) => {}
+                    Some(version) => {
+                        *bad = Some((false, version));
+                        return;
+                    }
+                    None => {
+                        *bad = Some((true, 0));
+                        return;
+                    }
+                }
+                for constant in chunk.constants.iter().copied() {
+                    visit(heap, constant, seen, bad);
+                }
+            }
+            Some(RObject::Closure { formals, body, .. }) => {
+                visit(heap, formals, seen, bad);
+                visit(heap, body, seen, bad);
+                // Deserialized compiled closures execute constant zero while the
+                // BCODESXP object itself rides this side-table edge exactly as
+                // GNU's BODY slot does; validate that original object too.
+                if let Some(compiled) = heap.compiled_body(value) {
+                    visit(heap, compiled, seen, bad);
+                }
+            }
+            Some(RObject::Pairlist { car, cdr, tag })
+            | Some(RObject::Language { car, cdr, tag }) => {
+                visit(heap, car, seen, bad);
+                visit(heap, cdr, seen, bad);
+                visit(heap, tag, seen, bad);
+            }
+            Some(RObject::List(items)) | Some(RObject::Expression(items)) => {
+                for item in items {
+                    visit(heap, item, seen, bad);
+                }
+            }
+            Some(RObject::Promise { expr, env, value }) => {
+                visit(heap, expr, seen, bad);
+                visit(heap, value, seen, bad);
+                // The promise environment is object identity, not serialized
+                // record content; persistent environment records validate their
+                // own payloads when materialized.
+                let _ = env;
+            }
+            Some(RObject::External(payload)) => {
+                if let Some(pointer) = payload.downcast_ref::<r_core::object::ExternalPointer>() {
+                    visit(heap, pointer.protected, seen, bad);
+                    visit(heap, pointer.tag, seen, bad);
+                }
+            }
+            Some(RObject::WeakRef {
+                key,
+                value: weak_value,
+                finalizer,
+                ..
+            }) => {
+                visit(heap, key, seen, bad);
+                visit(heap, weak_value, seen, bad);
+                visit(heap, finalizer, seen, bad);
+            }
+            _ => {}
+        }
+        if attrib != ValueId::NIL {
+            visit(heap, attrib, seen, bad);
+        }
+    }
+
+    let mut bad = None;
+    visit(heap, root, &mut std::collections::HashSet::new(), &mut bad);
+    bad.map(|(malformed, version)| {
+        if malformed {
+            format!(
+                "lazy-load database '{path}' record at offset {} length {} contains malformed bytecode without a version word",
+                pair.0, pair.1
+            )
+        } else {
+            format!(
+                "lazy-load database '{path}' record at offset {} length {} contains bytecode version {version}, outside the pinned GNU range {GNU_BC_MIN_VERSION}..{GNU_BC_VERSION}",
+                pair.0, pair.1
+            )
+        }
+    })
 }
 
 fn decode_database_record(
@@ -229,16 +350,22 @@ fn decode_database_record(
     pair: (u32, u32),
     default_env: ValueId,
     placeholders: &std::collections::HashMap<String, ValueId>,
-) -> Option<(ValueId, Vec<String>)> {
+) -> Result<(ValueId, Vec<String>), String> {
     let LazyDatabaseBacking::SessionFile(path) = backing;
     let raw = vfile::read_file_at(
         heap,
         path,
-        usize::try_from(pair.0).ok()?,
-        usize::try_from(pair.1).ok()?,
+        usize::try_from(pair.0).map_err(|_| "lazy database offset overflow".to_string())?,
+        usize::try_from(pair.1).map_err(|_| "lazy database length overflow".to_string())?,
     )
-    .ok()?;
-    let plain = decompress_record(&raw, compressed)?;
+    .map_err(|error| {
+        format!(
+            "cannot read lazy-load database '{path}' at offset {} length {}: {error}",
+            pair.0, pair.1
+        )
+    })?;
+    let plain = decompress_record(&raw, compressed)
+        .ok_or_else(|| format!("lazy-load database '{path}' record at offset {} length {} has invalid compression envelope", pair.0, pair.1))?;
     let encountered = std::cell::RefCell::new(Vec::new());
     let resolver = |names: &[String]| {
         let [key] = names else {
@@ -247,23 +374,39 @@ fn decode_database_record(
         encountered.borrow_mut().push(key.clone());
         placeholders.get(key).copied()
     };
-    let (value, _) = gnuser::decode_rds_with_persistent_resolver(
+    let Some((value, _)) = gnuser::decode_rds_with_persistent_resolver(
         heap,
         interner,
         &plain,
         default_env,
         &crate::primitives::primitive_id_for_name,
         Some(&resolver),
-    )?;
+    ) else {
+        return Err(format!(
+            "lazy-load database '{path}' record at offset {} length {} is not a valid GNU serialization stream",
+            pair.0, pair.1
+        ));
+    };
+    // GNU admits/rejects bytecode while unserializing, before lazyLoadDBfetch
+    // forces a promise-shaped root. Keep that ordering so an incompatible
+    // record cannot produce evaluation side effects before its diagnostic.
+    if let Some(error) = bytecode_version_error(heap, value, path, pair) {
+        return Err(error);
+    }
     // GNU forces a promise if the serialized record itself is one. Package
     // records ordinarily are direct values, but keeping the rule here makes
     // the fetch primitive faithful rather than shape-dependent.
     let value = if matches!(heap.object(value), Some(RObject::Promise { .. })) {
-        force_if_promise(heap, interner, value).ok()?
+        force_if_promise(heap, interner, value).map_err(|_| {
+            format!(
+                "lazy-load database '{path}' promise record at offset {} length {} failed to force",
+                pair.0, pair.1
+            )
+        })?
     } else {
         value
     };
-    Some((value, encountered.into_inner()))
+    Ok((value, encountered.into_inner()))
 }
 
 fn reference_parts(
@@ -297,7 +440,7 @@ fn ensure_database_reference_materialized(
     package: &str,
     database_index: usize,
     key: &str,
-) -> Option<ValueId> {
+) -> Result<ValueId, String> {
     let mut queue = vec![key.to_string()];
     let mut queued = std::collections::HashSet::new();
     queued.insert(key.to_string());
@@ -312,7 +455,9 @@ fn ensure_database_reference_materialized(
             continue;
         }
         let (backing, compressed, reference, environment, namespace) =
-            reference_parts(heap, package, database_index, &current)?;
+            reference_parts(heap, package, database_index, &current).ok_or_else(|| {
+                format!("lazy-load reference '{current}' is missing from package '{package}'")
+            })?;
         if let Some(database) = heap
             .packages
             .namespace_runtime
@@ -341,16 +486,13 @@ fn ensure_database_reference_materialized(
             namespace,
             &placeholders,
         )?;
-        crate::packages::install_reference_record(heap, interner, environment, record)?;
+        crate::packages::install_reference_record(heap, interner, environment, record)
+            .ok_or_else(|| format!("lazy-load reference '{current}' in package '{package}' is not a GNU environment record"))?;
         if let LazyReferenceKey::Split { lazy, .. } = &reference {
             for name in lazy.keys() {
                 let token = lazy_entry_token(database_index, &current, name);
                 let promise = crate::packages::make_lazy_variable_promise(
-                    heap,
-                    interner,
-                    package,
-                    &token,
-                    namespace,
+                    heap, interner, package, &token, namespace,
                 );
                 let _ = env::define(heap, environment, interner.intern_symbol(name), promise);
             }
@@ -366,17 +508,23 @@ fn ensure_database_reference_materialized(
         .get(package)
         .and_then(|runtime| runtime.lazy_databases.get(database_index))
         .and_then(|database| database.reference_envs.get(key).copied())
+        .ok_or_else(|| format!("lazy-load reference '{key}' is missing from package '{package}'"))
 }
 
 /// Fetch one ordinary variable or one hidden split-source-record entry from
 /// a GNU database attached to the package namespace.
-pub(crate) fn load_database_variable(
+pub(crate) fn load_database_variable_result(
     heap: &mut r_core::heap::Heap,
     interner: &mut SymbolInterner,
     package: &str,
     name: &str,
-) -> Option<ValueId> {
-    let (database_index, backing, compressed, pair, namespace) = database_parts(heap, package, name)?;
+) -> Result<ValueId, String> {
+    let (database_index, backing, compressed, pair, namespace) =
+        database_parts(heap, package, name).ok_or_else(|| {
+            format!(
+                "lazy-load database for package '{package}' is corrupt or missing binding '{name}'"
+            )
+        })?;
     let placeholders = heap
         .packages
         .namespace_runtime
@@ -394,16 +542,28 @@ pub(crate) fn load_database_variable(
         &placeholders,
     )?;
     for key in encountered {
-        let _ = ensure_database_reference_materialized(heap, interner, package, database_index, &key);
+        let _ =
+            ensure_database_reference_materialized(heap, interner, package, database_index, &key)?;
     }
-    Some(value)
+    Ok(value)
+}
+
+/// Option-shaped compatibility facade shared with the baked inventory path.
+pub(crate) fn load_database_variable(
+    heap: &mut r_core::heap::Heap,
+    interner: &mut SymbolInterner,
+    package: &str,
+    name: &str,
+) -> Option<ValueId> {
+    load_database_variable_result(heap, interner, package, name).ok()
 }
 
 /// True when an installed package directory carries GNU's binary lazy-load
 /// code database rather than source files.
 pub(crate) fn has_code_database(heap: &r_core::heap::Heap, dir: &str, package: &str) -> bool {
     let base = format!("{dir}/R/{package}");
-    vfile::file_exists(heap, &format!("{base}.rdx")) && vfile::file_exists(heap, &format!("{base}.rdb"))
+    vfile::file_exists(heap, &format!("{base}.rdx"))
+        && vfile::file_exists(heap, &format!("{base}.rdb"))
 }
 
 fn attach_database(
@@ -417,13 +577,9 @@ fn attach_database(
     let data_path = format!("{filebase}.rdb");
     let index_bytes = vfile::read_file(heap, &index_path)
         .map_err(|error| format!("cannot read lazy-load index '{index_path}': {error}"))?;
-    let (variables, references, compressed) = decode_database_index(
-        heap,
-        interner,
-        &index_bytes,
-        namespace,
-    )
-    .ok_or_else(|| format!("lazy-load index '{index_path}' is not a GNU database index"))?;
+    let (variables, references, compressed) =
+        decode_database_index(heap, interner, &index_bytes, namespace)
+            .ok_or_else(|| format!("lazy-load index '{index_path}' is not a GNU database index"))?;
 
     let database_index = heap
         .packages
@@ -445,7 +601,10 @@ fn attach_database(
     for (environment_key, reference) in &references {
         if let LazyReferenceKey::Split { lazy, .. } = reference {
             for (name, pair) in lazy {
-                lazy_entries.insert(lazy_entry_token(database_index, environment_key, name), *pair);
+                lazy_entries.insert(
+                    lazy_entry_token(database_index, environment_key, name),
+                    *pair,
+                );
             }
         }
     }
@@ -546,7 +705,8 @@ pub(crate) fn install_namespace_database(
     // before installing the ordinary variable promises exactly as namespace
     // registration does; its persistent references supply exports/imports
     // environment identities.
-    let metadata = load_database_variable(heap, interner, package, ".__NAMESPACE__.")
+    let metadata = load_database_variable_result(heap, interner, package, ".__NAMESPACE__.")
+        .ok()
         .filter(|value| matches!(heap.object(*value), Some(RObject::Environment { .. })))
         .ok_or_else(|| format!("lazy-load database '{filebase}' has no namespace metadata"))?;
     env::define(
@@ -576,7 +736,15 @@ pub(crate) fn install_namespace_database(
         .map(|binding| binding.value)
         .filter(|value| matches!(heap.object(*value), Some(RObject::Environment { .. })));
 
-    install_database_promises(heap, interner, package, database_index, namespace, false, true)?;
+    install_database_promises(
+        heap,
+        interner,
+        package,
+        database_index,
+        namespace,
+        false,
+        true,
+    )?;
 
     // Sysdata extends the namespace itself after the code database, while
     // lazydata populates the separate metadata environment exactly as
@@ -623,7 +791,6 @@ pub(crate) fn install_namespace_database(
     Ok((metadata, exports, lazydata))
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -637,17 +804,48 @@ mod tests {
     }
 
     #[test]
+    fn bytecode_version_validation_reports_the_database_record_location() {
+        let mut heap = r_core::heap::Heap::new();
+        let mut code = Vec::new();
+        code.extend_from_slice(&13i32.to_le_bytes());
+        let bytecode = heap.alloc(RObject::Bytecode(std::rc::Rc::new(
+            r_core::object::BytecodeChunk {
+                code,
+                constants: Vec::new(),
+            },
+        )));
+        let error = bytecode_version_error(&heap, bytecode, "/lib/pkg/R/pkg.rdb", (128, 44))
+            .expect("unsupported bytecode version");
+        assert!(error.contains("/lib/pkg/R/pkg.rdb"), "{error}");
+        assert!(error.contains("offset 128 length 44"), "{error}");
+        assert!(error.contains("bytecode version 13"), "{error}");
+        assert!(error.contains("9..12"), "{error}");
+
+        let mut heap = r_core::heap::Heap::new();
+        let malformed = heap.alloc(RObject::Bytecode(std::rc::Rc::new(
+            r_core::object::BytecodeChunk {
+                code: vec![1, 2],
+                constants: Vec::new(),
+            },
+        )));
+        let error = bytecode_version_error(&heap, malformed, "/lib/pkg/R/pkg.rdb", (0, 2))
+            .expect("malformed bytecode");
+        assert!(error.contains("malformed bytecode"), "{error}");
+    }
+
+    #[test]
     fn lazy_record_compression_lattice_covers_zlib_bzip2_lzma2_and_stored_fallbacks() {
         let payload = b"X\nserialized-payload-with-repetition repetition repetition";
-        let mut encoder = flate2::write::ZlibEncoder::new(
-            Vec::new(),
-            flate2::Compression::default(),
-        );
+        let mut encoder =
+            flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
         encoder.write_all(payload).expect("zlib write");
         let zlib = encoder.finish().expect("zlib finish");
         let mut zrecord = (payload.len() as u32).to_be_bytes().to_vec();
         zrecord.extend_from_slice(&zlib);
-        assert_eq!(decompress_record(&zrecord, 1).as_deref(), Some(payload.as_slice()));
+        assert_eq!(
+            decompress_record(&zrecord, 1).as_deref(),
+            Some(payload.as_slice())
+        );
         // Type 2/3 share the five-byte length+codec envelope.
         let mut bz = bzip2::write::BzEncoder::new(Vec::new(), bzip2::Compression::new(9));
         bz.write_all(payload).expect("bzip2 write");
@@ -657,10 +855,8 @@ mod tests {
             Some(payload.as_slice())
         );
 
-        let mut lzma = lzma_rust2::Lzma2Writer::new(
-            Vec::new(),
-            lzma_rust2::Lzma2Options::with_preset(6),
-        );
+        let mut lzma =
+            lzma_rust2::Lzma2Writer::new(Vec::new(), lzma_rust2::Lzma2Options::with_preset(6));
         lzma.write_all(payload).expect("lzma2 write");
         let lzma = lzma.finish().expect("lzma2 finish");
         assert_eq!(

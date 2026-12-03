@@ -456,6 +456,15 @@ pub fn lazy_package_variable_primitive(
         .ok_or(EvalError::TypeError("lazy package name must be character"))?;
     let name = string_operand(heap, interner, operands[1])
         .ok_or(EvalError::TypeError("lazy variable name must be character"))?;
+    let has_gnu_database = heap
+        .packages
+        .namespace_runtime
+        .get(&package)
+        .is_some_and(|runtime| !runtime.lazy_databases.is_empty());
+    if has_gnu_database {
+        return crate::lazyload::load_database_variable_result(heap, interner, &package, &name)
+            .map_err(|error| EvalError::Condition(error).into());
+    }
     crate::packages::load_package_variable(heap, interner, &package, &name).ok_or(
         EvalError::Condition(format!(
             "lazy-load database for package '{package}' is corrupt or missing binding '{name}'"

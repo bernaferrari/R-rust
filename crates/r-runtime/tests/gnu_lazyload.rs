@@ -1,5 +1,8 @@
 use r_runtime::embed::PureSession;
 
+const INVALID_BYTECODE_RDB: &[u8] =
+    include_bytes!("fixtures/gnu-lazyload-tiny/R/tinygnu-bc43.rdb");
+
 fn fixture_files() -> Vec<(&'static str, &'static [u8])> {
     vec![
         ("tinygnu/DESCRIPTION", include_bytes!("fixtures/gnu-lazyload-tiny/DESCRIPTION")),
@@ -97,6 +100,29 @@ fn gnu_lazyload_records_stay_on_disk_until_first_force() {
         error.contains("lazy-load database") || error.contains("corrupt"),
         "unexpected error: {error}"
     );
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn gnu_lazyload_rejects_incompatible_bytecode_with_database_location() {
+    let root = unique_root("gnu-lazyload-bc-version");
+    let library = write_host_fixture(&root);
+    let database = library.join("tinygnu").join("R").join("tinygnu.rdb");
+    std::fs::write(&database, INVALID_BYTECODE_RDB).expect("install incompatible-bytecode fixture");
+    let mut session = PureSession::new();
+    session
+        .eval_output(&format!(
+            ".libPaths(\"{}\")\nlibrary(tinygnu)",
+            library.to_string_lossy()
+        ))
+        .expect("attach must stay lazy despite the incompatible function record");
+    let error = session
+        .eval_output("make_pair(2)")
+        .expect_err("incompatible bytecode must not silently execute");
+    assert!(error.contains("tinygnu.rdb"), "{error}");
+    assert!(error.contains("offset 5340 length 260"), "{error}");
+    assert!(error.contains("bytecode version 43"), "{error}");
+    assert!(error.contains("9..12"), "{error}");
     let _ = std::fs::remove_dir_all(&root);
 }
 
