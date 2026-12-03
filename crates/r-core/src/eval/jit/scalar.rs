@@ -1,4 +1,4 @@
-//! Bounded scalar expressions for local assignment in compiled code.
+//! Bounded scalar expressions in compiled code.
 //! Every read is side-effect-free until the assignment commits.
 use crate::env;
 use crate::heap::Heap;
@@ -17,6 +17,31 @@ pub(super) struct Assignment {
     target: SymId,
     rhs: Expression,
     rhs_depth: usize,
+}
+
+#[derive(Debug)]
+pub(super) struct ResultExpression {
+    expression: Expression,
+    depth: usize,
+}
+
+impl ResultExpression {
+    pub(super) fn lower(heap: &Heap, names: &SymbolInterner, source: ValueId) -> Option<Self> {
+        let (expression, depth) = Expression::lower(heap, names, source, MAX_DEPTH)?;
+        if !matches!(expression, Expression::Binary(..)) {
+            return None;
+        }
+        Some(Self { expression, depth })
+    }
+
+    pub(super) fn execute(&self, heap: &mut Heap, env: ValueId) -> Option<ValueId> {
+        if heap.limits.eval_depth + self.depth - 1 > super::super::eval_depth_ceiling(heap) {
+            return None;
+        }
+        let result = self.expression.read(heap, env)?;
+        heap.eval.visible = true;
+        Some(result.allocate(heap))
+    }
 }
 
 #[derive(Debug)]

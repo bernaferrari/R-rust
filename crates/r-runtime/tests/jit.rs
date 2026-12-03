@@ -82,3 +82,13 @@ fn jit_levels_are_private_to_each_session() {
     );
     assert_eq!(b.eval_output("compiler::enableJIT(-1L)").unwrap(), before);
 }
+
+#[test]
+fn compiled_nested_callback_arithmetic_keeps_lazy_and_dynamic_fallbacks() {
+    let mut s = PureSession::new();
+    assert_eq!(
+        s.eval_output(include_str!("fixtures/compiled-scalar-callback.R"))
+            .unwrap(),
+        "ok\n"
+    );
+}

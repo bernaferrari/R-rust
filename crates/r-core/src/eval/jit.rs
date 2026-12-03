@@ -77,6 +77,7 @@ enum Action {
     Assign(scalar::Assignment),
     Folded(Arithmetic, f64),
     Scalar(Arithmetic, Operand, Operand),
+    ScalarResult(scalar::ResultExpression),
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -197,7 +198,10 @@ fn compile(heap: &Heap, names: &SymbolInterner, source: ValueId, block: bool) ->
                 } else if label == "<-" {
                     scalar::Assignment::lower(heap, names, args).map(Action::Assign)
                 } else {
-                    arithmetic(heap, label, args)
+                    arithmetic(heap, label, args).or_else(|| {
+                        scalar::ResultExpression::lower(heap, names, source)
+                            .map(Action::ScalarResult)
+                    })
                 };
                 Op::Call {
                     name,
@@ -429,6 +433,10 @@ pub(super) fn execute(
                     heap.eval.visible = true;
                     Ok(heap.alloc(RObject::Real(vec![v])))
                 }
+                Action::ScalarResult(expression) => match expression.execute(heap, env) {
+                    Some(value) => Ok(value),
+                    None => call(heap, names, callee, *args, env, code.source),
+                },
                 _ => call(heap, names, callee, *args, env, code.source),
             }
         }
@@ -533,6 +541,29 @@ mod tests {
         let answer = eval_checked(&mut heap, &mut names, expr, frame, Some(&code)).unwrap();
         assert_eq!(number(&heap, answer), Some(8.0));
         assert!(super::super::eval(&mut heap, &mut names, expr, frame).is_err());
+    }
+
+    #[test]
+    fn nested_scalar_result_uses_compiled_arithmetic() {
+        let mut heap = Heap::new();
+        let mut names = SymbolInterner::new();
+        let frame = env::new_environment(&mut heap, ValueId::EMPTY_ENV);
+        for (name, id) in [("*", ids::MUL), ("+", ids::ADD)] {
+            let function = heap.alloc(RObject::Primitive(id));
+            env::define(&mut heap, frame, names.intern_symbol(name), function).unwrap();
+        }
+        let x = heap.alloc(RObject::Integer(vec![4]));
+        let x = heap.alloc(RObject::Promise {
+            expr: x,
+            env: frame,
+            value: x,
+        });
+        env::define(&mut heap, frame, names.intern_symbol("x"), x).unwrap();
+        let expr = parse_native_expressions("x * x + 1L", &mut heap, &mut names).unwrap()[0];
+        let code = compile(&heap, &names, expr, false);
+        let answer = eval_checked(&mut heap, &mut names, expr, frame, Some(&code)).unwrap();
+        assert!(matches!(heap.object(answer), Some(RObject::Integer(v)) if v == &[17]));
+        assert!(heap.eval.visible);
     }
 
     #[test]
