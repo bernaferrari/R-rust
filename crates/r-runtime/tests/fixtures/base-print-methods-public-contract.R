@@ -17,6 +17,8 @@ local({
         print(result$visible)
         print(identical(result$value, f))
     }
+    print(tryCatch(print.function(f, useSource=NULL), error=conditionMessage))
+    print(tryCatch(print.default(f, useSource=NULL), error=conditionMessage))
     print(identical(capture.output(print.function(sum)),
                     capture.output(print.default(sum))))
     compiled <- compiler::cmpfun(f)

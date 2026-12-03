@@ -71,7 +71,14 @@ fn format_attributes(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> 
                     Some(RObject::Symbol { name, .. }) => deparse_name(interner.symbol_name(*name)),
                     _ => String::new(),
                 };
-                if !name.is_empty() && name != "names" {
+                // GNU's printAttributes suppresses structural names and all
+                // source metadata regardless of the useSource control.
+                if !name.is_empty()
+                    && !matches!(
+                        name.as_str(),
+                        "names" | "comment" | "srcref" | "wholeSrcref" | "srcfile"
+                    )
+                {
                     let rendered = format_value(heap, interner, *car);
                     out.push_str(&format!("attr(,\"{}\")\n{}\n", name, rendered));
                 }
@@ -1016,8 +1023,10 @@ fn format_attribute_blocks(heap: &Heap, interner: &SymbolInterner, value: ValueI
             Some(RObject::Symbol { name, .. }) => interner.symbol_name(*name).to_string(),
             _ => String::new(),
         };
-        let consumed = matches!(name.as_str(), "names" | "dim" | "dimnames")
-            || (factor && matches!(name.as_str(), "class" | "levels"));
+        let consumed = matches!(
+            name.as_str(),
+            "names" | "dim" | "dimnames" | "comment" | "srcref" | "wholeSrcref" | "srcfile"
+        ) || (factor && matches!(name.as_str(), "class" | "levels"));
         if !consumed && !name.is_empty() {
             out.push_str(&format!("\nattr(,\"{name}\")\n"));
             out.push_str(&format_value(heap, interner, car));

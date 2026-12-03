@@ -35,8 +35,13 @@ fn attributes(heap: &Heap, names: &SymbolInterner, value: ValueId) -> Vec<(Strin
     while let Some((car, cdr, tag)) = pairlist_parts(heap, cell) {
         if let Some(RObject::Symbol { name, .. }) = heap.object(tag) {
             let name = names.symbol_name(*name);
-            if !matches!(name, "names" | "dim" | "dimnames")
-                && !(is_factor(heap, names, value) && matches!(name, "class" | "levels"))
+            // GNU's printAttributes never prints source metadata or comments,
+            // regardless of useSource: source references are part of the
+            // language surface selected by PrintLanguage, not attribute blocks.
+            if !matches!(
+                name,
+                "names" | "dim" | "dimnames" | "comment" | "srcref" | "wholeSrcref" | "srcfile"
+            ) && !(is_factor(heap, names, value) && matches!(name, "class" | "levels"))
             {
                 out.push((name.to_owned(), car));
             }

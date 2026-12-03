@@ -147,36 +147,56 @@ fn print_entry_present(heap: &Heap, value: ValueId) -> bool {
 }
 
 /// Logical coercion of a print-control operand exactly as do_printdefault's
-/// asLogical lattice: NA answers the invalid-argument error naming the
-/// control, everything else the scalar truth value with the documented
-/// default when the entry is absent or NULL.
+/// asLogical lattice: NULL, an empty vector, NA, or a non-coercible value
+/// answers the invalid-argument error naming the control. Only a genuinely
+/// absent internal entry falls back to the documented default.
 fn print_control_logical(
     heap: &Heap,
+    interner: &SymbolInterner,
     entry: Option<ValueId>,
-    default: bool,
     control: &str,
 ) -> Result<Option<bool>, RSignal> {
     let Some(value) = entry else { return Ok(None) };
-    if !print_entry_present(heap, value) {
+    if value == ValueId::MISSING {
         return Ok(None);
     }
+    let na = r_core::object::NA_INTEGER;
     let logical = match heap.object(value) {
-        Some(RObject::Logical(vals)) | Some(RObject::Integer(vals)) => vals.first().copied(),
-        Some(RObject::Real(vals)) => vals.first().map(|x| {
-            if x.is_nan() {
-                r_core::object::NA_INTEGER
-            } else {
-                *x as i32
-            }
-        }),
-        _ => None,
+        Some(RObject::Logical(vals)) => vals.first().copied().unwrap_or(na),
+        Some(RObject::Integer(vals)) => vals
+            .first()
+            .map(|v| if *v == na { na } else { i32::from(*v != 0) })
+            .unwrap_or(na),
+        Some(RObject::Real(vals)) => vals
+            .first()
+            .map(|x| if x.is_nan() { na } else { i32::from(*x != 0.0) })
+            .unwrap_or(na),
+        Some(RObject::Complex(vals)) => vals
+            .first()
+            .map(|x| {
+                if x.r.is_nan() || x.i.is_nan() {
+                    na
+                } else {
+                    i32::from(x.r != 0.0 || x.i != 0.0)
+                }
+            })
+            .unwrap_or(na),
+        Some(RObject::String(vals)) => vals
+            .first()
+            .map(|id| match interner.string_text(*id) {
+                "\0NA" => na,
+                "T" | "True" | "TRUE" | "true" => 1,
+                "F" | "False" | "FALSE" | "false" => 0,
+                _ => na,
+            })
+            .unwrap_or(na),
+        Some(RObject::Raw(vals)) => vals.first().map(|byte| i32::from(*byte != 0)).unwrap_or(na),
+        _ => na,
     };
-    match logical {
-        None => Ok(Some(default)),
-        Some(r_core::object::NA_INTEGER) => {
-            Err(EvalError::Condition(format!("invalid '{control}' argument")).into())
-        }
-        Some(v) => Ok(Some(v != 0)),
+    if logical == na {
+        Err(EvalError::Condition(format!("invalid '{control}' argument")).into())
+    } else {
+        Ok(Some(logical != 0))
     }
 }
 
@@ -224,7 +244,7 @@ pub fn print_default_internal_primitive(
         digits_override = Some(as_int);
     }
 
-    let quote = print_control_logical(heap, entry(1), true, "quote")?.unwrap_or(true);
+    let quote = print_control_logical(heap, interner, entry(1), "quote")?.unwrap_or(true);
 
     // na.print: validated exactly — non-NULL entries must be a nonempty
     // character vector, its first element substituting for every missing
@@ -289,7 +309,7 @@ pub fn print_default_internal_primitive(
         print_gap = gap_int as usize;
     }
 
-    let right = print_control_logical(heap, entry(4), false, "right")?.unwrap_or(false);
+    let right = print_control_logical(heap, interner, entry(4), "right")?.unwrap_or(false);
 
     // max: validated exactly — NA or negative error.
     let mut max_print: Option<usize> = None;
@@ -358,7 +378,7 @@ pub fn print_default_internal_primitive(
         width_override = Some(width_int as usize);
     }
 
-    let use_source = print_control_logical(heap, entry(7), true, "useSource")?.unwrap_or(true);
+    let use_source = print_control_logical(heap, interner, entry(7), "useSource")?.unwrap_or(true);
 
     if use_source
         && matches!(heap.object(source), Some(RObject::Closure { .. }))
