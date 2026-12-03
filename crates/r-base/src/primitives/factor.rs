@@ -38,6 +38,45 @@ pub fn factor_primitive(
             .collect();
         return finish_factor(heap, interner, codes, labels, false);
     }
+    if matches!(
+        pairlist_parts(heap, args),
+        Some((_, ValueId::NIL, ValueId::NIL))
+    ) && let Some(slot) = heap.get(operands[0])
+        && slot.attrib == ValueId::NIL
+        && let RObject::String(values) = &slot.body
+        && values
+            .iter()
+            .all(|&value| interner.string_bytes(value).is_ascii())
+    {
+        // ASCII values share canonical interned handles. Sort each distinct
+        // level once and use the handles directly to recode the rows.
+        let mut seen = std::collections::HashSet::new();
+        let mut labels: Vec<_> = values
+            .iter()
+            .copied()
+            .filter(|&value| interner.string_bytes(value) != b"\0NA" && seen.insert(value))
+            .collect();
+        labels.sort_unstable_by(|&left, &right| {
+            interner
+                .string_bytes(left)
+                .cmp(interner.string_bytes(right))
+        });
+        let positions: std::collections::HashMap<_, _> = labels
+            .iter()
+            .enumerate()
+            .map(|(i, &label)| (label, i as i32 + 1))
+            .collect();
+        let codes = values
+            .iter()
+            .map(|label| {
+                positions
+                    .get(label)
+                    .copied()
+                    .unwrap_or(r_core::object::NA_INTEGER)
+            })
+            .collect();
+        return finish_factor(heap, interner, codes, labels, false);
+    }
     // GNU coerces the input to character before the level lattice exactly
     // as as.character — integer and real payloads format through the same
     // scalar discipline, logicals through TRUE/FALSE.
