@@ -907,6 +907,12 @@ pub fn gsub_primitive(
         let sentinel = interner.intern_string("\0NA");
         return Ok(heap.alloc(RObject::String(vec![sentinel; texts.len()])));
     }
+    // GNU validates an empty fixed pattern before allocating the answer,
+    // so even character(0) input and an NA replacement raise the same
+    // zero-length error rather than propagating their usual lattice.
+    if fixed && pattern_raw.is_empty() {
+        return Err(EvalError::Condition("zero-length pattern".to_string()).into());
+    }
     if perl && !fixed {
         let re = compile_perl_with_report(heap, interner, &pattern_raw, ignore_case, caller_env)?;
         let mut out = Vec::with_capacity(texts.len());
@@ -1088,9 +1094,24 @@ pub fn gsub_primitive(
                         }
                         replaced += 1;
                         matched_any = true;
-                        cursor += start + len.max(1);
+                        // GNU's regexec loop advances by the match end, not
+                        // forcibly by one byte. Only after inserting an
+                        // empty-match replacement does it copy the character
+                        // at the match position verbatim and then continue
+                        // after it. That distinction is visible for an empty
+                        // pattern: gsub("", "x", "abc") is xaxbxcx, not xxxx.
+                        cursor += end;
                         if op == SUB_FN {
                             break;
+                        }
+                        if cursor >= text.len() {
+                            break;
+                        }
+                        if len == 0
+                            && let Some(ch) = text[cursor..].chars().next()
+                        {
+                            result.push(ch);
+                            cursor += ch.len_utf8();
                         }
                     }
                     None => break,
