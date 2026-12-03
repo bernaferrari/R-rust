@@ -2126,6 +2126,16 @@ pub fn numerics_of(heap: &Heap, value: ValueId) -> Result<Vec<f64>, EvalError> {
 /// reference macOS/Linux aarch64 lattice): first-pass mean, overflow
 /// rescaling, then the mean-centered correction pass.
 fn gnu_real_mean_exact(xs: &[f64]) -> f64 {
+    // GNU's two-pass real mean discards a non-finite first pass and then
+    // rescans with scaled terms. That makes the first NaN-payload input
+    // decisive: an R NA must survive as the NA payload rather than being
+    // canonicalized into a plain NaN by the floating-point fold, while an
+    // earlier ordinary NaN remains ordinary even when a later element is
+    // NA. Preserve that ordered payload lattice explicitly instead of
+    // relying on hardware NaN propagation through Rust's `+` lowering.
+    if let Some(missing) = xs.iter().copied().find(|value| value.is_nan()) {
+        return missing;
+    }
     let n = xs.len() as f64;
     let mut total = 0.0f64;
     for x in xs {
@@ -2161,8 +2171,26 @@ fn gnu_real_mean_exact(xs: &[f64]) -> f64 {
 }
 
 /// GNU complex_mean exactly: independent component means followed by the
-/// finite-component correction pass.
+/// finite-component correction pass. Unlike the real mean's rescaling
+/// lattice, the complex component fold lets an R NA payload win over an
+/// ordinary NaN in the same component regardless of order; preserve that
+/// distinction before Rust arithmetic canonicalizes the payload.
 fn gnu_complex_mean_exact(vals: &[r_core::object::RComplex]) -> r_core::object::RComplex {
+    let na = f64::from_bits(r_core::object::NA_REAL_BITS);
+    let mut re_missing: Option<f64> = None;
+    let mut im_missing: Option<f64> = None;
+    for z in vals {
+        if z.r.to_bits() == r_core::object::NA_REAL_BITS {
+            re_missing = Some(na);
+        } else if re_missing.is_none() && z.r.is_nan() {
+            re_missing = Some(z.r);
+        }
+        if z.i.to_bits() == r_core::object::NA_REAL_BITS {
+            im_missing = Some(na);
+        } else if im_missing.is_none() && z.i.is_nan() {
+            im_missing = Some(z.i);
+        }
+    }
     let n = vals.len() as f64;
     let mut re = 0.0f64;
     let mut im = 0.0f64;
@@ -2172,6 +2200,12 @@ fn gnu_complex_mean_exact(vals: &[r_core::object::RComplex]) -> r_core::object::
     }
     re /= n;
     im /= n;
+    if re_missing.is_some() || im_missing.is_some() {
+        return r_core::object::RComplex {
+            r: re_missing.unwrap_or(re),
+            i: im_missing.unwrap_or(im),
+        };
+    }
     if re.is_finite() && im.is_finite() {
         let mut re_correction = 0.0f64;
         let mut im_correction = 0.0f64;
