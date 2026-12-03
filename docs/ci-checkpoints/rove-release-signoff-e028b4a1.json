@@ -2731,5 +2731,17 @@
       "launch": "8286",
       "relaunch": "8338"
     }
+  },
+  "miri": {
+    "tested_on": "748598b3e02cf0d8fce8477058a31a7efd34ff9a",
+    "scene_serialization_and_scaled_replay": {
+      "test": "records_and_scales_image_affine_transform",
+      "status": "pass"
+    },
+    "host_raster_replay": {
+      "source_commit": "e028b4a10bcf03b3111a7ee5d35cd72b6da577c3",
+      "test": "host_capture_records_raster_plots_and_replays_after_serialization",
+      "status": "stopped_without_result"
+    }
   }
 }
