@@ -905,7 +905,10 @@ pub(super) fn is_numeric_builtin(
                 Some(RObject::Real(_)) | Some(RObject::Integer(_))
             ) && !is_factor(heap, interner, operands[0])
         }
-        IS_INTEGER_FN => matches!(heap.object(operands[0]), Some(RObject::Integer(_))),
+        IS_INTEGER_FN => {
+            matches!(heap.object(operands[0]), Some(RObject::Integer(_)))
+                && !is_factor(heap, interner, operands[0])
+        }
         IS_DOUBLE_FN => matches!(heap.object(operands[0]), Some(RObject::Real(_))),
         IS_LOGICAL_FN => matches!(heap.object(operands[0]), Some(RObject::Logical(_))),
         _ => matches!(heap.object(operands[0]), Some(RObject::String(_))),

@@ -2566,23 +2566,6 @@ pub fn bind_primitive(
     // GNU's margin names exactly: the non-binding orientation reads the
     // operand names attributes — the first operand whose names span the
     // margin supplying them.
-    let mut margin_names: Option<Vec<String>> = None;
-    let margin_extent = if op == CBIND { nrow } else { ncol };
-    for (pos, operand) in operands.iter().enumerate() {
-        if lengths.get(pos).copied().unwrap_or(0) == margin_extent
-            && let Some(id) = get_attrib(heap, interner, *operand, "names")
-            && let Some(RObject::String(entries)) = heap.object(id)
-        {
-            let texts: Vec<String> = entries
-                .iter()
-                .map(|e| interner.string_text(*e).to_string())
-                .collect();
-            if texts.len() == margin_extent && texts.iter().any(|t| !t.is_empty()) {
-                margin_names = Some(texts);
-                break;
-            }
-        }
-    }
     // GNU's binding-orientation names exactly — matrix operands contribute
     // their own margin names per column or row exactly as the dimnames
     // lattice arranges, vector operands carrying their tag, the untagged
@@ -2603,15 +2586,36 @@ pub fn bind_primitive(
             }
             Vec::new()
         };
+    let mut margin_names: Option<Vec<String>> = None;
+    let margin_extent = if op == CBIND { nrow } else { ncol };
+    let margin_axis = usize::from(op != CBIND);
+    for (pos, operand) in operands.iter().enumerate() {
+        let axis_names = operand_margin_names(heap, interner, *operand, margin_axis);
+        if axis_names.len() == margin_extent && !axis_names.is_empty() {
+            margin_names = Some(axis_names);
+            break;
+        }
+        if lengths.get(pos).copied().unwrap_or(0) == margin_extent
+            && let Some(id) = get_attrib(heap, interner, *operand, "names")
+            && let Some(RObject::String(entries)) = heap.object(id)
+        {
+            let texts: Vec<String> = entries
+                .iter()
+                .map(|e| interner.string_text(*e).to_string())
+                .collect();
+            if texts.len() == margin_extent && texts.iter().any(|t| !t.is_empty()) {
+                margin_names = Some(texts);
+                break;
+            }
+        }
+    }
     let bind_names: Vec<String> = if op == CBIND {
         col_map
             .iter()
             .map(|(k, m)| {
                 let names = operand_margin_names(heap, interner, operands[*k], 1);
-                if let Some(nm) = names.get(*m)
-                    && !nm.is_empty()
-                {
-                    return nm.clone();
+                if get_attrib(heap, interner, operands[*k], "dim").is_some() {
+                    return names.get(*m).cloned().unwrap_or_default();
                 }
                 tags.get(*k).cloned().flatten().unwrap_or_default()
             })
@@ -2621,10 +2625,8 @@ pub fn bind_primitive(
             .iter()
             .map(|(k, m)| {
                 let names = operand_margin_names(heap, interner, operands[*k], 0);
-                if let Some(nm) = names.get(*m)
-                    && !nm.is_empty()
-                {
-                    return nm.clone();
+                if get_attrib(heap, interner, operands[*k], "dim").is_some() {
+                    return names.get(*m).cloned().unwrap_or_default();
                 }
                 tags.get(*k).cloned().flatten().unwrap_or_default()
             })

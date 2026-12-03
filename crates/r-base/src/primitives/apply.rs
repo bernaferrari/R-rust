@@ -1177,6 +1177,18 @@ pub(super) fn apply_builtin(
         return Err(EvalError::TypeError("apply requires a matrix").into());
     }
     let count = dims[margin - 1];
+    let dimnames = get_attrib(heap, interner, x, "dimnames")
+        .and_then(|id| match heap.object(id) {
+            Some(RObject::List(names)) => Some(names.clone()),
+            _ => None,
+        })
+        .unwrap_or_default();
+    let dimension_names = |axis: usize| dimnames.get(axis).copied().unwrap_or(ValueId::NIL);
+    let margin_names = dimension_names(margin - 1);
+    let slice_names: Vec<_> = (0..dims.len())
+        .filter(|&axis| axis != margin - 1)
+        .map(dimension_names)
+        .collect();
     // GNU's n-dimensional slicing exactly: the margin coordinate
     // fixes at each index, the remaining coordinates sweeping in
     // column-major order — the slice carries the remaining dims
@@ -1190,10 +1202,6 @@ pub(super) fn apply_builtin(
         }
         st
     };
-    let element_at = |heap: &mut Heap, coords: &[usize]| -> ValueId {
-        let linear: usize = coords.iter().enumerate().map(|(k, c)| c * strides[k]).sum();
-        extract_elements(heap, x, &[linear]).unwrap_or(ValueId::NIL)
-    };
     let slice_dims: Vec<usize> = dims
         .iter()
         .enumerate()
@@ -1205,12 +1213,17 @@ pub(super) fn apply_builtin(
     for idx in 0..count {
         // Sweep the remaining coordinates column-major, gathering
         // each element into the slice's storage type.
-        let mut slice_vals: Vec<ValueId> = Vec::with_capacity(slice_len);
+        let mut positions = Vec::with_capacity(slice_len);
         let mut coords = vec![0usize; dims.len()];
         coords[margin - 1] = idx;
         for _ in 0..slice_len {
-            slice_vals.push(element_at(heap, &coords));
-            // Increment the fastest-moving non-margin coordinate.
+            positions.push(
+                coords
+                    .iter()
+                    .zip(&strides)
+                    .map(|(c, stride)| c * stride)
+                    .sum(),
+            );
             for k in 0..dims.len() {
                 if k == margin - 1 {
                     continue;
@@ -1222,26 +1235,41 @@ pub(super) fn apply_builtin(
                 coords[k] = 0;
             }
         }
-        // Unify the gathered elements at the highest rank exactly
-        // as vector slicing answers them — the empty slice keeping
-        // the source array's storage type exactly as GNU arranges.
-        let slice = if slice_vals.is_empty() {
-            match heap.object(x) {
-                Some(RObject::String(_)) => heap.alloc(RObject::String(Vec::new())),
-                Some(RObject::Complex(_)) => heap.alloc(RObject::Complex(Vec::new())),
-                Some(RObject::Real(_)) => heap.alloc(RObject::Real(Vec::new())),
-                Some(RObject::Integer(_)) => heap.alloc(RObject::Integer(Vec::new())),
-                Some(RObject::Logical(_)) => heap.alloc(RObject::Logical(Vec::new())),
-                _ => heap.alloc(RObject::Logical(Vec::new())),
-            }
+        let slice = if matches!(
+            heap.object(x),
+            Some(
+                RObject::Logical(_)
+                    | RObject::Integer(_)
+                    | RObject::Real(_)
+                    | RObject::Complex(_)
+                    | RObject::String(_)
+            )
+        ) {
+            extract_elements(heap, x, &positions)?
+        } else if positions.is_empty() {
+            heap.alloc(RObject::Logical(Vec::new()))
         } else {
-            unify_slice_elements(heap, interner, slice_vals)
+            let elements = positions
+                .iter()
+                .map(|&position| extract_elements(heap, x, &[position]).unwrap_or(ValueId::NIL))
+                .collect();
+            unify_slice_elements(heap, interner, elements)
         };
         let slice = if slice_dims.len() > 1 {
             let dim_obj = heap.alloc(RObject::Integer(
                 slice_dims.iter().map(|d| *d as i32).collect(),
             ));
-            copy_with_attrib(heap, interner, slice, "dim", dim_obj).map_err(RSignal::from)?
+            let array = copy_with_attrib(heap, interner, slice, "dim", dim_obj)?;
+            if slice_names.iter().any(|&name| name != ValueId::NIL) {
+                let names = heap.alloc(RObject::List(slice_names.clone()));
+                copy_with_attrib(heap, interner, array, "dimnames", names)?
+            } else {
+                array
+            }
+        } else if let [name] = slice_names.as_slice()
+            && *name != ValueId::NIL
+        {
+            copy_with_attrib(heap, interner, slice, "names", *name)?
         } else {
             slice
         };
@@ -1278,7 +1306,35 @@ pub(super) fn apply_builtin(
     if results.iter().all(|r| *r == ValueId::NIL) {
         return Ok(ValueId::NIL);
     }
-    simplify_sapply(heap, interner, results)
+    let first_names = get_attrib(heap, interner, results[0], "names");
+    let common_names = first_names
+        .filter(|&names| {
+            results[1..].iter().all(|&value| {
+                let other = get_attrib(heap, interner, value, "names");
+                other == Some(names)
+                    || matches!(
+                        (heap.object(names), other.and_then(|id| heap.object(id))),
+                        (Some(RObject::String(a)), Some(RObject::String(b))) if a == b
+                    )
+            })
+        })
+        .unwrap_or(ValueId::NIL);
+    let answer = simplify_sapply(heap, interner, results)?;
+    if get_attrib(heap, interner, answer, "dim").is_some() {
+        if common_names != ValueId::NIL || margin_names != ValueId::NIL {
+            let names = heap.alloc(RObject::List(vec![common_names, margin_names]));
+            return Ok(copy_with_attrib(heap, interner, answer, "dimnames", names)?);
+        }
+    } else if margin_names != ValueId::NIL && vector_length(heap, answer) == Some(count) {
+        return Ok(copy_with_attrib(
+            heap,
+            interner,
+            answer,
+            "names",
+            margin_names,
+        )?);
+    }
+    Ok(answer)
 }
 
 pub(super) fn ave_builtin(
