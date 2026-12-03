@@ -1154,6 +1154,17 @@ fn deparse_base(heap: &Heap, interner: &SymbolInterner, value: ValueId, depth: u
                     _ => break,
                 }
             }
+            // rport's parser carries the zero-argument loop-control forms
+            // with one NIL placeholder cell. Print.c's surface never shows
+            // that implementation detail: a parsed break/next deparses as
+            // the bare keyword exactly as GNU's zero-argument LANGSXP does.
+            if matches!(op_text.as_str(), "break" | "next")
+                && items.len() == 1
+                && (items[0] == ValueId::NIL
+                    || matches!(heap.object(items[0]), Some(RObject::Nil)))
+            {
+                return op_text;
+            }
             // GNU's control-flow forms exactly as deparse.c's PP sheets:
             // if renders with its parenthesized predicate and the else
             // arm inline; braces join their statements with semicolons;

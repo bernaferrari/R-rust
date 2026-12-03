@@ -606,8 +606,15 @@ fn format_value_in_context(
             ));
             return out;
         }
-        RObject::Closure { formals, body, env } => {
-            return format_closure(heap, interner, *formals, *body, *env);
+        RObject::Closure { env, .. } => {
+            let mut out = format_closure(heap, interner, value, *env);
+            out.push_str(&format_attribute_blocks_in_context(
+                heap,
+                interner,
+                value,
+                tag_context,
+            ));
+            return out;
         }
         RObject::Environment { .. } => {
             let mut out = encode_environment(heap, interner, value);
@@ -2402,73 +2409,23 @@ pub fn closure_environment_line(
     }
 }
 
-/// GNU's PrintClosure surface for ordinary source closures: formals deparse
-/// inside `function (...)`, the body follows on the next line, brace bodies
-/// expanding one statement per indented line exactly as print.c arranges.
+/// GNU's PrintClosure surface for ordinary source closures. print.c does
+/// not reconstruct the signature and brace body itself: PrintClosure calls
+/// PrintLanguage, which deparses the closure as one value so the incurly
+/// layout state reaches every nested control form. The birth-environment
+/// line is the only print-only addition.
 fn format_closure(
     heap: &Heap,
     interner: &SymbolInterner,
-    formals: ValueId,
-    body: ValueId,
+    closure: ValueId,
     env: ValueId,
 ) -> String {
-    let mut formal_parts: Vec<String> = Vec::new();
-    let mut cursor = formals;
-    while let Some((car, cdr, tag)) = pairlist_parts(heap, cursor) {
-        let name = match heap.object(tag) {
-            Some(RObject::Symbol { name, .. }) => interner.symbol_name(*name).to_string(),
-            _ => String::new(),
-        };
-        let missing = car == ValueId::MISSING
-            || matches!(heap.object(car), Some(RObject::Nil) | None)
-            || matches!(heap.object(car), Some(RObject::Symbol { name, .. }) if interner.symbol_name(*name).is_empty());
-        if missing {
-            formal_parts.push(super::deparse::deparse_name(&name));
-        } else {
-            formal_parts.push(format!(
-                "{} = {}",
-                super::deparse::deparse_name(&name),
-                super::deparse::deparse(heap, interner, car)
-            ));
-        }
-        if cdr == ValueId::NIL {
-            break;
-        }
-        cursor = cdr;
-    }
-    let body_text = closure_body_text(heap, interner, body);
-    let mut out = format!("function ({}) \n{}", formal_parts.join(", "), body_text);
+    let mut out = super::deparse::deparse(heap, interner, closure);
     if Some(env) != heap.packages.global_env_id {
         out.push('\n');
         out.push_str(&encode_environment(heap, interner, env));
     }
     out
-}
-
-fn closure_body_text(heap: &Heap, interner: &SymbolInterner, body: ValueId) -> String {
-    if let Some(RObject::Language { car, cdr, .. }) = heap.object(body)
-        && let Some(RObject::Symbol { name, .. }) = heap.object(*car)
-        && interner.symbol_name(*name) == "{"
-    {
-        let mut items: Vec<ValueId> = Vec::new();
-        let mut cursor = *cdr;
-        while let Some((car, next, _)) = pairlist_parts(heap, cursor) {
-            items.push(car);
-            if next == ValueId::NIL {
-                break;
-            }
-            cursor = next;
-        }
-        if items.is_empty() {
-            return "{ }".to_string();
-        }
-        let rendered: Vec<String> = items
-            .iter()
-            .map(|item| super::deparse::deparse(heap, interner, *item))
-            .collect();
-        return format!("{{\n    {}\n}}", rendered.join("\n    "));
-    }
-    super::deparse::deparse(heap, interner, body)
 }
 
 fn format_factor(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> String {
@@ -2642,6 +2599,43 @@ mod tests {
         assert!(
             matches!(heap.object(id), Some(RObject::Altrep(_))),
             "printing is read-only and must not expand the heap object"
+        );
+    }
+
+    #[test]
+    fn closure_print_shares_the_deparse_layout_machine() {
+        let mut heap = Heap::new();
+        let mut interner = SymbolInterner::new();
+        let expr = crate::parser::parse_native_expressions(
+            "function(x) { if (x > 1) x else 0 }",
+            &mut heap,
+            &mut interner,
+        )
+        .expect("closure parses")
+        .remove(0);
+        let env = crate::env::new_environment(&mut heap, ValueId::EMPTY_ENV);
+        heap.packages.global_env_id = Some(env);
+        let Some(RObject::Language { cdr, .. }) = heap.object(expr) else {
+            panic!("function source parses as a language object");
+        };
+        let mut parts = Vec::new();
+        let mut cursor = *cdr;
+        while let Some((car, next, _)) = pairlist_parts(&heap, cursor) {
+            parts.push(car);
+            if next == ValueId::NIL {
+                break;
+            }
+            cursor = next;
+        }
+        let closure = heap.alloc(RObject::Closure {
+            formals: parts[0],
+            body: parts[1],
+            env,
+        });
+
+        assert_eq!(
+            format_value(&heap, &interner, closure),
+            "function (x) \n{\n    if (x > 1) \n        x\n    else 0\n}"
         );
     }
 
