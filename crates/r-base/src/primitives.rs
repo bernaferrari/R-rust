@@ -2404,7 +2404,7 @@ fn call_primitive_cold(
         DO_CALL => evaluation::do_call_builtin(heap, interner, args, caller_env),
         CUT => factor::cut_builtin(heap, interner, args, caller_env),
         DATE_FN => datetime::date_builtin(heap, interner),
-        CAPABILITIES => system::capabilities_builtin(heap, interner),
+        CAPABILITIES => system::capabilities_builtin(heap, interner, args, caller_env),
         BY_FN => apply::by_builtin(heap, interner, args, caller_env),
         BROWSER_FN => {
             // Headless browser(): a no-op exactly as GNU's non-interactive

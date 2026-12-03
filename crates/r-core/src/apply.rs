@@ -457,6 +457,27 @@ pub fn lapply_form(
     result
 }
 
+/// Resolve the callback in the calling environment, as match.fun does.
+pub fn resolve_apply_function(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    value: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    match heap.object(value) {
+        Some(RObject::Closure { .. } | RObject::Primitive(_)) => Ok(value),
+        Some(RObject::String(names)) if names.len() == 1 => {
+            let name = interner.string_text(names[0]).to_owned();
+            let sym = interner.intern_symbol(&name);
+            crate::eval::lookup_callable(heap, interner, caller_env, sym)?.ok_or_else(|| {
+                EvalError::Condition(format!("object '{name}' of mode 'function' was not found"))
+                    .into()
+            })
+        }
+        _ => Err(EvalError::TypeError("argument not interpretable as function").into()),
+    }
+}
+
 /// The lapply extent proper — outlined from the attribution wrapper so the
 /// restore discipline reads exactly as the dispatch lattice's own.
 fn lapply_extent(
@@ -473,7 +494,7 @@ fn lapply_extent(
     // it is produced rather than after the pair completes.
     let operands = crate::prim::eval_args_rooted(heap, interner, args, caller_env, 2, frame)?;
     let x = operands[0];
-    let fun = operands[1];
+    let fun = resolve_apply_function(heap, interner, operands[1], caller_env)?;
     frame.protect(x);
     frame.protect(fun);
     // GNU's variadic forwarding exactly — the trailing operands ride every

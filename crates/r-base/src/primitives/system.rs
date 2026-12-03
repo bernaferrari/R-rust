@@ -1540,7 +1540,12 @@ pub(super) fn file_create_builtin(
     Ok(heap.alloc(RObject::Logical(out)))
 }
 
-pub(super) fn capabilities_builtin(heap: &mut Heap, interner: &mut SymbolInterner) -> EvalResult {
+pub(super) fn capabilities_builtin(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
     // GNU's 19-capability vector in canonical order — support
     // values reflecting this runtime honestly: Unicode string
     // handling and sockets yes, X11/aqua/Tcl no.
@@ -1565,9 +1570,22 @@ pub(super) fn capabilities_builtin(heap: &mut Heap, interner: &mut SymbolInterne
         ("long.double", true),
         ("libcurl", true),
     ];
-    let values: Vec<i32> = entries.iter().map(|(_, v)| *v as i32).collect();
+    let what = eval_args_up_to(heap, interner, args, caller_env, 1)?
+        .first()
+        .copied()
+        .unwrap_or(ValueId::NIL);
+    let selected = if what == ValueId::NIL {
+        entries.to_vec()
+    } else {
+        let requested = string_vec(heap, interner, what);
+        requested
+            .iter()
+            .filter_map(|name| entries.iter().find(|(entry, _)| name == entry).copied())
+            .collect()
+    };
+    let values: Vec<i32> = selected.iter().map(|(_, v)| i32::from(*v)).collect();
     let result = heap.alloc(RObject::Logical(values));
-    let names: Vec<_> = entries
+    let names: Vec<_> = selected
         .iter()
         .map(|(n, _)| interner.intern_string(n))
         .collect();

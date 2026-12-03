@@ -20,3 +20,10 @@ replayPlot <- function(x, reloadPkgs = FALSE) {
     if (!is.null(commands)) return(invisible(grid:::.replayGrid(commands, attr(x, "rport.grid.origin"))))
     invisible(.External2(C_playSnapshot, x))
 }
+
+# Drawing produced in this private evaluation frame enters the device display list.
+recordGraphics <- function(expr, list, env) {
+    if (!is.list(list)) stop("invalid 'list' argument")
+    if (!is.environment(env)) stop("invalid 'env' argument")
+    eval(substitute(expr), list, env)
+}

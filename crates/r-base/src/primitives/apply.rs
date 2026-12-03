@@ -66,7 +66,7 @@ pub fn apply_family(
 ) -> EvalResult {
     let operands = eval_args(heap, interner, args, caller_env, 2)?;
     let elements = apply_sequence_elements(heap, interner, operands[0])?;
-    let fun = operands[1];
+    let fun = r_core::apply::resolve_apply_function(heap, interner, operands[1], caller_env)?;
     // GNU's variadic forwarding exactly — the trailing operands ride
     // every application behind the element exactly as lapply's ...
     // arranges, their tags carrying the named matching lattice.
@@ -1666,7 +1666,7 @@ pub(super) fn vapply_builtin(
     // template-typed vector — GNU's type-safe apply exactly.
     let operands = eval_args(heap, interner, args, caller_env, 3)?;
     let x = operands[0];
-    let fun = operands[1];
+    let fun = r_core::apply::resolve_apply_function(heap, interner, operands[1], caller_env)?;
     let template = operands[2];
     // GNU's variadic forwarding exactly — every argument past the
     // template rides into each application with its tag preserved.

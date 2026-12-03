@@ -925,7 +925,7 @@ fn sequence_elements(heap: &mut Heap, seq: ValueId) -> Result<Vec<ValueId>, RSig
 /// skipping frames whose binding for the symbol is not a function. A
 /// promise binding is forced before inspection exactly as GNU; active
 /// bindings are skipped — GNU never fires them in function position.
-fn lookup_callable(
+pub(crate) fn lookup_callable(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
     env: ValueId,

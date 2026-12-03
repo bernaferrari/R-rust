@@ -869,6 +869,9 @@ pub fn data_frame_matrix_subset(
                 .iter()
                 .map(|e| interner.string_text(*e).to_string())
                 .collect(),
+            Some(RObject::Integer(entries)) if is_compact_row_names(entries) => {
+                (1..=nrow).map(|row| row.to_string()).collect()
+            }
             Some(RObject::Integer(entries)) => entries.iter().map(|e| e.to_string()).collect(),
             _ => Vec::new(),
         },
@@ -1037,7 +1040,19 @@ pub fn data_frame_matrix_subset(
         columns.push(extract_column(heap, columns_src[*col], &rows)?);
         names.push(col_names.get(*col).cloned().unwrap_or_default());
     }
-    let frame = build_data_frame(heap, interner, columns, names)?;
+    let mut frame = build_data_frame(heap, interner, columns, names)?;
+    let mut source_attributes = heap.get(object).map_or(ValueId::NIL, |slot| slot.attrib);
+    while let Some((value, next, tag)) = pairlist_parts(heap, source_attributes) {
+        if let Some(RObject::Symbol { name, .. }) = heap.object(tag) {
+            let name = interner.symbol_name(*name).to_owned();
+            if name == "class"
+                || (raw[2] == ValueId::MISSING && !matches!(name.as_str(), "names" | "row.names"))
+            {
+                frame = copy_with_attrib(heap, interner, frame, &name, value)?;
+            }
+        }
+        source_attributes = next;
+    }
     // Row names subset along exactly as GNU: the source row names carry
     // forward by the selected positions, fresh numbering only when the
     // source lacked explicit names.
@@ -1049,11 +1064,14 @@ pub fn data_frame_matrix_subset(
             // row forces the character lattice with the literal label
             // "NA" exactly as GNU's row-name materialization arranges.
             Some(RObject::Integer(entries)) if !entries.is_empty() => {
+                let compact = is_compact_row_names(entries);
                 let selected: Vec<i32> = rows
                     .iter()
                     .map(|r| {
                         if *r == usize::MAX {
                             r_core::object::NA_INTEGER
+                        } else if compact {
+                            (*r + 1) as i32
                         } else {
                             entries
                                 .get(*r)
@@ -1105,6 +1123,10 @@ pub fn data_frame_matrix_subset(
         }
     }
     Ok(frame)
+}
+
+fn is_compact_row_names(names: &[i32]) -> bool {
+    matches!(names, [first, count] if *first == r_core::object::NA_INTEGER && *count != 0)
 }
 
 /// The NA-string sentinel for character extraction — interned once per
