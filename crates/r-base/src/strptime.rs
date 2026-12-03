@@ -347,6 +347,10 @@ pub struct Broken {
     pub yday: i64, // 0-based
     pub isdst: i64,
     pub gmtoff: f64,
+    /// The exact zone component when a %z override fixes it (empty for a
+    /// non-UTC target exactly as GNU arranges); None derives the target
+    /// zone's seasonal abbreviation in assemble.
+    pub zone_override: Option<String>,
     pub valid: bool,
     pub has_date: bool,
 }
@@ -359,7 +363,7 @@ const NA_F: f64 = f64::from_bits(r_core::object::NA_REAL_BITS);
 /// Reconcile one row exactly as GNU's post-scan logic arranges: range
 /// validation, %j filling, week reconciliation, weekday/day-of-year
 /// derivation, and the zone-offset conversion.
-fn reconcile(raw: &Raw, today: i64, warnings: &mut Vec<String>) -> Broken {
+fn reconcile(raw: &Raw, today: i64, warnings: &mut Vec<String>, zone: &str) -> Broken {
     let mut invalid = Broken {
         sec: NA_F,
         min: NA_I,
@@ -371,6 +375,7 @@ fn reconcile(raw: &Raw, today: i64, warnings: &mut Vec<String>) -> Broken {
         yday: NA_I,
         isdst: NA_I,
         gmtoff: NA_F,
+        zone_override: None,
         valid: false,
         has_date: false,
     };
@@ -557,6 +562,7 @@ fn reconcile(raw: &Raw, today: i64, warnings: &mut Vec<String>) -> Broken {
         yday: NA_I,
         isdst: if has_date { 0 } else { -1 },
         gmtoff: 0.0,
+        zone_override: None,
         valid: true,
         has_date,
     };
@@ -584,8 +590,10 @@ fn reconcile(raw: &Raw, today: i64, warnings: &mut Vec<String>) -> Broken {
     }
 
     // %z conversion exactly as GNU arranges: the parsed time reads as local
-    // at the offset, the output re-derived in the target zone — UTC here —
-    // shifting the clock and potentially the date.
+    // at the parsed offset, the instant then re-derived in the target zone —
+    // shifting the clock and potentially the date. A parsed %z survives as
+    // the element's integer gmtoff, while a non-UTC target leaves the zone
+    // component empty exactly as GNU's strptime lattice arranges.
     if let Some(off) = raw.gmtoff {
         if has_date {
             let days = r_core::civil::days_from_civil(
@@ -593,7 +601,11 @@ fn reconcile(raw: &Raw, today: i64, warnings: &mut Vec<String>) -> Broken {
                 mon.unwrap() as u32,
                 mday.unwrap() as u32,
             );
-            let total = days * 86400 + hour * 3600 + min * 60 + sec as i64 - off;
+            let fraction = sec - sec.trunc();
+            let local = days * 86400 + hour * 3600 + min * 60 + sec.trunc() as i64;
+            let instant = local - off;
+            let target_offset = tz_offset_at(zone, instant as f64 + fraction) as i64;
+            let total = instant + target_offset;
             let ndays = total.div_euclid(86400);
             let rem = total.rem_euclid(86400);
             let (ny, nm, nd) = r_core::civil::civil_from_days(ndays);
@@ -602,12 +614,34 @@ fn reconcile(raw: &Raw, today: i64, warnings: &mut Vec<String>) -> Broken {
             out.mday = nd as i64;
             out.hour = rem / 3600;
             out.min = (rem % 3600) / 60;
-            out.sec = (rem % 60) as f64 + (sec - sec.trunc());
+            out.sec = (rem % 60) as f64 + fraction;
             out.wday = r_core::civil::weekday_of(ndays) as i64;
             let jan1 = r_core::civil::days_from_civil(ny, 1, 1);
             out.yday = ndays - jan1;
+            out.isdst = i64::from(zone_isdst_at(zone, instant as f64 + fraction));
         }
-        out.gmtoff = 0.0;
+        out.zone_override = Some(if exact_scalar_zero_zone(zone) {
+            zone.to_string()
+        } else {
+            String::new()
+        });
+        out.gmtoff = if exact_scalar_zero_zone(zone) {
+            0.0
+        } else {
+            off as f64
+        };
+    } else if has_date {
+        // Without %z GNU leaves gmtoff unknown for the zoneinfo lattice —
+        // even though the seasonal isdst flag and zone abbreviation are
+        // known — while the exact UTC/GMT spellings carry their zero offset.
+        let days = r_core::civil::days_from_civil(
+            year.unwrap(),
+            mon.unwrap() as u32,
+            mday.unwrap() as u32,
+        );
+        let local_epoch = (days * 86400 + hour * 3600 + min * 60 + sec.trunc() as i64) as f64;
+        out.isdst = i64::from(zone_isdst_at(zone, local_epoch));
+        out.gmtoff = if exact_scalar_zero_zone(zone) { 0.0 } else { NA_F };
     }
 
     if year.is_none()
@@ -770,6 +804,106 @@ pub fn tz_offset_seconds(zone: &str) -> f64 {
     }
 }
 
+/// Whether the zone is one of GNU's two spellings whose tzone attribute
+/// stays scalar rather than expanding to the standard/DST abbreviation
+/// triple. Etc/UTC and the other aliases do expand exactly as the oracle's
+/// tz-shape lattice arranges.
+fn exact_scalar_zero_zone(zone: &str) -> bool {
+    matches!(zone, "UTC" | "GMT")
+}
+
+fn fixed_hour_abbrev(offset_seconds: f64) -> String {
+    let hours = (offset_seconds / 3600.0).round() as i64;
+    let sign = if hours < 0 { '-' } else { '+' };
+    format!("{}{:02}", sign, hours.abs())
+}
+
+/// GNU's standard/DST abbreviation pair for the portable tz lattice. Zones
+/// without summer time carry three spaces in the DST slot exactly as the
+/// tzname arrangement surfaces the absent second abbreviation.
+fn zone_abbrev_pair(zone: &str) -> Option<(String, String)> {
+    if EASTERN_ZONES.contains(&zone) {
+        return Some(("EST".to_string(), "EDT".to_string()));
+    }
+    if CENTRAL_EUROPEAN_ZONES.contains(&zone) {
+        return Some(("CET".to_string(), "CEST".to_string()));
+    }
+    if zone == "Pacific/Kiritimati" {
+        return Some(("+14".to_string(), "   ".to_string()));
+    }
+    if matches!(
+        zone,
+        "Etc/UTC" | "Etc/Universal" | "Etc/Zulu" | "Universal" | "Zulu"
+    ) {
+        return Some(("UTC".to_string(), "   ".to_string()));
+    }
+    if zone == "Etc/GMT" {
+        return Some(("GMT".to_string(), "   ".to_string()));
+    }
+    if let Some(rest) = zone.strip_prefix("Etc/GMT")
+        && (rest.starts_with('-') || rest.starts_with('+'))
+        && rest[1..].parse::<i64>().is_ok()
+    {
+        return Some((fixed_hour_abbrev(tz_offset_seconds(zone)), "   ".to_string()));
+    }
+    None
+}
+
+fn standard_offset(zone: &str) -> f64 {
+    if EASTERN_ZONES.contains(&zone) {
+        -18000.0
+    } else if CENTRAL_EUROPEAN_ZONES.contains(&zone) {
+        3600.0
+    } else {
+        tz_offset_seconds(zone)
+    }
+}
+
+/// Whether the instant rides the zone's daylight-saving rule exactly as the
+/// portable post-2007 US and EU rule lattice arranges.
+pub(crate) fn zone_isdst_at(zone: &str, epoch: f64) -> bool {
+    (EASTERN_ZONES.contains(&zone) || CENTRAL_EUROPEAN_ZONES.contains(&zone))
+        && tz_offset_at(zone, epoch) != standard_offset(zone)
+}
+
+/// Resolve the UTC offset governing a local civil reading. Treating the
+/// local reading as an instant gives the first estimate; refining once at
+/// the resulting instant selects the seasonal side exactly as mktime's
+/// iteration arranges away from the ambiguous transition hour.
+pub(crate) fn tz_offset_for_local(zone: &str, local_epoch: f64) -> f64 {
+    if !local_epoch.is_finite() {
+        return tz_offset_at(zone, local_epoch);
+    }
+    let first = tz_offset_at(zone, local_epoch);
+    tz_offset_at(zone, local_epoch - first)
+}
+
+fn zone_abbrev_for_isdst(zone: &str, isdst: i64) -> String {
+    if exact_scalar_zero_zone(zone) {
+        return zone.to_string();
+    }
+    if let Some((standard, daylight)) = zone_abbrev_pair(zone) {
+        if isdst == 1 && !daylight.trim().is_empty() {
+            return daylight;
+        }
+        return standard;
+    }
+    zone.to_string()
+}
+
+/// GNU's tzone attribute shape: UTC and GMT themselves stay scalar, the
+/// zoneinfo lattice carries c(zone, standard abbreviation, DST
+/// abbreviation), and unknown names fall back to the scalar spelling.
+fn tzone_attr_values(zone: &str) -> Vec<String> {
+    if exact_scalar_zero_zone(zone) {
+        return vec![zone.to_string()];
+    }
+    if let Some((standard, daylight)) = zone_abbrev_pair(zone) {
+        return vec![zone.to_string(), standard, daylight];
+    }
+    vec![zone.to_string()]
+}
+
 pub fn broken_from_epoch(seconds: f64) -> Broken {
     if !seconds.is_finite() {
         // GNU's non-finite lattice exactly — the seconds component carries
@@ -786,6 +920,7 @@ pub fn broken_from_epoch(seconds: f64) -> Broken {
             yday: NA_I,
             isdst: NA_I,
             gmtoff: NA_F,
+            zone_override: None,
             valid: false,
             has_date: false,
         };
@@ -809,6 +944,7 @@ pub fn broken_from_epoch(seconds: f64) -> Broken {
         yday: (days - jan1),
         isdst: 0,
         gmtoff: 0.0,
+        zone_override: None,
         valid: true,
         has_date: true,
     }
@@ -831,9 +967,10 @@ pub fn assemble(
     let mut yday: Vec<i32> = Vec::with_capacity(n);
     let mut isdst: Vec<i32> = Vec::with_capacity(n);
     let mut zone: Vec<r_core::intern::InternedStr> = Vec::with_capacity(n);
-    let mut gmtoff: Vec<f64> = Vec::with_capacity(n);
+    // GNU's gmtoff component is integer even when empty; NA represents an
+    // unstated local-time offset exactly as the strptime lattice arranges.
+    let mut gmtoff: Vec<i32> = Vec::with_capacity(n);
     let na32 = r_core::object::NA_INTEGER;
-    let zone_id = interner.intern_string(zone_name);
     let zone_na = interner.intern_string("\0NA");
     for row in rows {
         if !row.valid {
@@ -850,7 +987,7 @@ pub fn assemble(
             yday.push(na32);
             isdst.push(na32);
             zone.push(zone_na);
-            gmtoff.push(f64::NAN);
+            gmtoff.push(na32);
         } else {
             sec.push(row.sec);
             min.push(row.min as i32);
@@ -869,8 +1006,16 @@ pub fn assemble(
                 row.yday as i32
             });
             isdst.push(row.isdst as i32);
-            zone.push(zone_id);
-            gmtoff.push(row.gmtoff);
+            let zone_text = row
+                .zone_override
+                .clone()
+                .unwrap_or_else(|| zone_abbrev_for_isdst(zone_name, row.isdst));
+            zone.push(interner.intern_string(&zone_text));
+            gmtoff.push(if row.gmtoff.is_nan() {
+                na32
+            } else {
+                row.gmtoff.round() as i32
+            });
         }
     }
     let fields: Vec<(&str, RObject)> = vec![
@@ -884,7 +1029,7 @@ pub fn assemble(
         ("yday", RObject::Integer(yday)),
         ("isdst", RObject::Integer(isdst)),
         ("zone", RObject::String(zone)),
-        ("gmtoff", RObject::Real(gmtoff)),
+        ("gmtoff", RObject::Integer(gmtoff)),
     ];
     let mut ids = Vec::with_capacity(fields.len());
     let mut names = Vec::with_capacity(fields.len());
@@ -893,7 +1038,7 @@ pub fn assemble(
         names.push(interner.intern_string(name));
     }
     let list = heap.alloc(RObject::List(ids));
-    // Attributes in GNU's order exactly: names, class, tzone.
+    // Attributes in GNU's order exactly: names, class, tzone, balanced.
     let names_obj = heap.alloc(RObject::String(names));
     let list =
         r_core::prim::copy_with_attrib(heap, interner, list, "names", names_obj).unwrap_or(list);
@@ -903,8 +1048,37 @@ pub fn assemble(
     ]));
     let list =
         r_core::prim::copy_with_attrib(heap, interner, list, "class", class_obj).unwrap_or(list);
-    let tzone_obj = heap.alloc(RObject::String(vec![zone_id]));
-    r_core::prim::copy_with_attrib(heap, interner, list, "tzone", tzone_obj).unwrap_or(list)
+    let tzone_values = tzone_attr_values(zone_name);
+    let tzone_ids: Vec<_> = tzone_values
+        .iter()
+        .map(|value| interner.intern_string(value))
+        .collect();
+    let tzone_obj = heap.alloc(RObject::String(tzone_ids));
+    let list =
+        r_core::prim::copy_with_attrib(heap, interner, list, "tzone", tzone_obj).unwrap_or(list);
+    let balanced_obj = heap.alloc(RObject::Logical(vec![1]));
+    r_core::prim::copy_with_attrib(heap, interner, list, "balanced", balanced_obj).unwrap_or(list)
+}
+
+/// Whether a format contains the input-side %Z directive. GNU rejects that
+/// directive outright; an escaped %%Z is only literal text and does not.
+pub fn format_uses_input_zone_name(format: &str) -> bool {
+    let bytes = format.as_bytes();
+    let mut i = 0usize;
+    while i + 1 < bytes.len() {
+        if bytes[i] == b'%' {
+            if bytes[i + 1] == b'%' {
+                i += 2;
+                continue;
+            }
+            if bytes[i + 1] == b'Z' {
+                return true;
+            }
+            i += 1;
+        }
+        i += 1;
+    }
+    false
 }
 
 /// Parse a vector of inputs exactly as the primitive arranges — format
@@ -933,8 +1107,8 @@ pub fn strptime_rows_collect(
         .map(|(i, text)| {
             let fmt = &formats[i % formats.len()];
             match scan(text, fmt) {
-                Some(raw) => reconcile(&raw, today, warnings),
-                None => reconcile(&Raw::default(), today, warnings),
+                Some(raw) => reconcile(&raw, today, warnings, zone),
+                None => reconcile(&Raw::default(), today, warnings, zone),
             }
         })
         .collect()
@@ -949,12 +1123,78 @@ mod tests {
         let raw = scan("13:45:30", "%H:%M:%S").expect("clock scan");
         for (y, m, d) in [(2024, 12, 31), (2025, 1, 1)] {
             let today = r_core::civil::days_from_civil(y, m, d);
-            let broken = reconcile(&raw, today, &mut Vec::new());
+            let broken = reconcile(&raw, today, &mut Vec::new(), "UTC");
             assert!(broken.valid);
             assert_eq!(broken.year, y - 1900);
             assert_eq!(broken.mon, m as i64 - 1);
             assert_eq!(broken.mday, d as i64);
             assert_eq!(broken.hour, 13);
         }
+    }
+
+    #[test]
+    fn strptime_carries_gnus_zone_abbreviation_lattice() {
+        let mut heap = Heap::new();
+        let mut interner = SymbolInterner::new();
+        let inputs = vec![
+            "2024-01-15 12:00:00".to_string(),
+            "2024-07-15 12:00:00".to_string(),
+        ];
+        let formats = vec!["%Y-%m-%d %H:%M:%S".to_string()];
+        let rows = strptime_rows(&inputs, &formats, "America/New_York");
+        let lt = assemble(&mut heap, &mut interner, &rows, "America/New_York");
+        let Some(RObject::List(fields)) = heap.object(lt) else {
+            panic!("POSIXlt assembles as a list");
+        };
+        let texts = |idx: usize| -> Vec<String> {
+            match heap.object(fields[idx]) {
+                Some(RObject::String(vals)) => vals
+                    .iter()
+                    .map(|v| interner.string_text(*v).to_string())
+                    .collect(),
+                _ => panic!("zone component is character"),
+            }
+        };
+        assert_eq!(texts(9), vec!["EST".to_string(), "EDT".to_string()]);
+        let Some(RObject::Integer(isdst)) = heap.object(fields[8]) else {
+            panic!("isdst component is integer");
+        };
+        assert_eq!(isdst.as_slice(), &[0, 1]);
+        let Some(RObject::Integer(gmtoff)) = heap.object(fields[10]) else {
+            panic!("gmtoff component is integer");
+        };
+        assert_eq!(gmtoff.as_slice(), &[r_core::object::NA_INTEGER; 2]);
+        let tzone = r_core::attrib::get_attrib(&heap, &interner, lt, "tzone").expect("tzone");
+        let Some(RObject::String(tzones)) = heap.object(tzone) else {
+            panic!("tzone is character");
+        };
+        let tzones: Vec<String> = tzones
+            .iter()
+            .map(|v| interner.string_text(*v).to_string())
+            .collect();
+        assert_eq!(
+            tzones,
+            vec![
+                "America/New_York".to_string(),
+                "EST".to_string(),
+                "EDT".to_string()
+            ]
+        );
+        let balanced = r_core::attrib::get_attrib(&heap, &interner, lt, "balanced");
+        assert!(matches!(balanced, Some(id) if matches!(heap.object(id), Some(RObject::Logical(v)) if v == &vec![1])));
+    }
+
+    #[test]
+    fn percent_z_reconverts_into_the_target_zone() {
+        let raw = scan("2024-01-15 12:00:00 +0200", "%Y-%m-%d %H:%M:%S %z")
+            .expect("%z scan");
+        let row = reconcile(&raw, 0, &mut Vec::new(), "America/New_York");
+        assert_eq!((row.hour, row.min), (5, 0));
+        assert_eq!(row.gmtoff, 7200.0);
+        assert_eq!(row.zone_override.as_deref(), Some(""));
+        let utc = reconcile(&raw, 0, &mut Vec::new(), "UTC");
+        assert_eq!((utc.hour, utc.min), (10, 0));
+        assert_eq!(utc.gmtoff, 0.0);
+        assert_eq!(utc.zone_override.as_deref(), Some("UTC"));
     }
 }

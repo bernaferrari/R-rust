@@ -171,9 +171,27 @@ as.character.POSIXlt <- function(x, digits = 15, ...) {
     as.character.POSIXct(ct)
 }
 
+# Numeric offset carried by a zone abbreviation when POSIXlt's gmtoff is
+# unknown exactly as strftime's zone lookup arranges. The portable lattice
+# covers the US/EU seasonal abbreviations, UTC aliases and numeric ±HH
+# abbreviations carried by the fixed Etc zones.
+.rportZoneOffset <- function(zone) {
+    if (is.na(zone) || !nzchar(zone)) return(0)
+    if (zone == "EST") return(-18000)
+    if (zone == "EDT") return(-14400)
+    if (zone == "CET") return(3600)
+    if (zone == "CEST") return(7200)
+    if (zone %in% c("UTC", "GMT")) return(0)
+    if (grepl("^[+-][0-9][0-9]$", zone)) {
+        sign <- if (substr(zone, 1L, 1L) == "-") -1 else 1
+        return(sign * as.numeric(substr(zone, 2L, 3L)) * 3600)
+    }
+    0
+}
+
 # GNU's format.POSIXct exactly as the directive expansion composes over the
 # broken-down components.
-format.POSIXct <- function(x, format = "", tz = "", ...) {
+format.POSIXct <- function(x, format = "", tz = "", usetz = FALSE, ...) {
     lt <- as.POSIXlt(x, tz = tz)
     ## GNU's midnight lattice exactly — the default rendering dropping
     ## the time portion when every element rides midnight exactly as the
@@ -198,19 +216,26 @@ format.POSIXct <- function(x, format = "", tz = "", ...) {
         r <- gsub("%M", sprintf("%02d", lt$min[i]), r, fixed = TRUE)
         r <- gsub("%S", sprintf("%02d", floor(lt$sec[i])), r, fixed = TRUE)
         off <- lt$gmtoff[i]
-        if (is.na(off)) off <- 0
+        if (is.na(off)) off <- .rportZoneOffset(lt$zone[i])
         zsign <- if (off < 0) "-" else "+"
         zhh <- floor(abs(off) / 3600)
         zmm <- floor((abs(off) - zhh * 3600) / 60)
         r <- gsub("%z", sprintf("%s%02d%02d", zsign, zhh, zmm), r, fixed = TRUE)
+        zone <- lt$zone[i]
+        if (!is.na(zone)) r <- gsub("%Z", zone, r, fixed = TRUE)
         out[i] <- r
+    }
+    if (usetz) {
+        z <- lt$zone
+        keep <- !is.na(out) & !is.na(z) & nzchar(z)
+        out[keep] <- paste(out[keep], z[keep], sep = " ")
     }
     out
 }
 
 # GNU's format.POSIXlt exactly — the directive expansion reading the
 # broken-down components verbatim exactly as the method arranges.
-format.POSIXlt <- function(x, format = "", tz = "", ...) {
+format.POSIXlt <- function(x, format = "", tz = "", usetz = FALSE, ...) {
     if (missing(format) || !any(nzchar(format))) {
         all_midnight <- all(is.na(x$hour) | (x$hour == 0 & x$min == 0 & floor(x$sec) == 0))
         format <- if (all_midnight) "%Y-%m-%d" else "%Y-%m-%d %H:%M:%S"
@@ -231,12 +256,19 @@ format.POSIXlt <- function(x, format = "", tz = "", ...) {
         # GNU's %z exactly — the numeric offset reading sign, hours and
         # minutes exactly as strftime arranges.
         off <- x$gmtoff[i]
-        if (is.na(off)) off <- 0
+        if (is.na(off)) off <- .rportZoneOffset(x$zone[i])
         zsign <- if (off < 0) "-" else "+"
         zhh <- floor(abs(off) / 3600)
         zmm <- floor((abs(off) - zhh * 3600) / 60)
         r <- gsub("%z", sprintf("%s%02d%02d", zsign, zhh, zmm), r, fixed = TRUE)
+        zone <- x$zone[i]
+        if (!is.na(zone)) r <- gsub("%Z", zone, r, fixed = TRUE)
         out[i] <- r
+    }
+    if (usetz) {
+        z <- x$zone
+        keep <- !is.na(out) & !is.na(z) & nzchar(z)
+        out[keep] <- paste(out[keep], z[keep], sep = " ")
     }
     out
 }

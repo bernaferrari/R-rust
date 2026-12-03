@@ -38,6 +38,22 @@ pub fn posixlt_to_epochs(
         }
     };
     let gmtoffs = comp("gmtoff");
+    let zone_name = get_attrib(heap, interner, value, "tzone")
+        .map(|tz| string_vec(heap, interner, tz))
+        .and_then(|zones| zones.into_iter().next())
+        .filter(|zone| !zone.is_empty())
+        .unwrap_or_else(|| "UTC".to_string());
+    let zone_components = names
+        .iter()
+        .position(|n| n == "zone")
+        .and_then(|idx| match heap.object(fields[idx]) {
+            Some(RObject::String(vals)) => Some(
+                vals.iter()
+                    .map(|v| interner.string_text(*v).to_string())
+                    .collect::<Vec<_>>(),
+            ),
+            _ => None,
+        });
     match (
         comp("year"),
         comp("mon"),
@@ -69,19 +85,31 @@ pub fn posixlt_to_epochs(
                     out.push(f64::from_bits(r_core::object::NA_REAL_BITS));
                     continue;
                 }
-                let gmtoff = gmtoffs
-                    .as_ref()
-                    .and_then(|g| g.get(i).copied())
-                    .filter(|v| v.is_finite())
-                    .unwrap_or(0.0);
                 let days = r_core::civil::days_from_civil(
                     yrs[i] as i64 + 1900,
                     mons[i] as u32 + 1,
                     mdays[i] as u32,
                 );
-                out.push(
-                    days as f64 * 86400.0 + hours[i] * 3600.0 + mins[i] * 60.0 + secs[i] - gmtoff,
-                );
+                let local = days as f64 * 86400.0 + hours[i] * 3600.0 + mins[i] * 60.0 + secs[i];
+                let stated = gmtoffs
+                    .as_ref()
+                    .and_then(|g| g.get(i).copied())
+                    .filter(|v| v.is_finite() && *v != na_cast);
+                // A non-empty zone component marks an ordinary localtime
+                // decomposition whose gmtoff is authoritative. strptime's
+                // %z rows deliberately carry an empty zone and a parsed-input
+                // offset, so mktime resolves the target-zone civil reading
+                // instead — exactly the lattice that preserves the instant.
+                let zone_is_stated = zone_components
+                    .as_ref()
+                    .and_then(|zones| zones.get(i))
+                    .map(|zone| !zone.is_empty())
+                    .unwrap_or(false);
+                let gmtoff = match stated {
+                    Some(offset) if zone_is_stated => offset,
+                    _ => crate::strptime::tz_offset_for_local(&zone_name, local),
+                };
+                out.push(local - gmtoff);
             }
             Some(out)
         }
@@ -333,6 +361,12 @@ pub fn strptime_primitive(
     if inputs.is_empty() || formats.is_empty() {
         return Err(EvalError::TypeError("strptime requires non-empty input").into());
     }
+    if formats
+        .iter()
+        .any(|format| crate::strptime::format_uses_input_zone_name(format))
+    {
+        return Err(EvalError::TypeError("use of %Z for input is not supported").into());
+    }
     let zone = match operands.get(2) {
         Some(v) => string_operand(heap, interner, *v).unwrap_or_default(),
         None => String::new(),
@@ -428,7 +462,7 @@ pub fn posixlt_carry_names(
         // The attribute chain rides the fresh list exactly as copy
         // semantics arrange.
         let mut out = body;
-        for key in ["names", "class", "tzone"] {
+        for key in ["names", "class", "tzone", "balanced"] {
             if let Some(val) = get_attrib(heap, interner, lt, key)
                 && let Ok(v) = copy_with_attrib(heap, interner, out, key, val)
             {
@@ -499,6 +533,10 @@ pub fn as_posixlt_primitive(
         Some(v) => string_operand(heap, interner, *v).unwrap_or_default(),
         None => String::new(),
     };
+    // as.POSIXlt.character resets an explicitly non-empty tzone attribute
+    // to the scalar spelling after strptime's expanded triple exactly as
+    // GNU's method arranges.
+    let explicit_zone = zone.clone();
     // GNU's object-zone lattice exactly as as.POSIXlt.POSIXct arranges —
     // absent an explicit zone the input's own tzone answers before the
     // session arrangement.
@@ -522,7 +560,12 @@ pub fn as_posixlt_primitive(
         Some(RObject::String(_)) => {
             let inputs = string_vec(heap, interner, operands[0]);
             let rows = parse_posix_character(&inputs, &zone)?;
-            let assembled = crate::strptime::assemble(heap, interner, &rows, &zone);
+            let mut assembled = crate::strptime::assemble(heap, interner, &rows, &zone);
+            if !explicit_zone.is_empty() {
+                let scalar = heap.alloc(RObject::String(vec![interner.intern_string(&explicit_zone)]));
+                assembled = copy_with_attrib(heap, interner, assembled, "tzone", scalar)
+                    .map_err(RSignal::from)?;
+            }
             Ok(posixlt_carry_names(heap, interner, assembled, operands[0]))
         }
         Some(RObject::Real(values)) => {
@@ -545,6 +588,7 @@ pub fn as_posixlt_primitive(
                         scaled
                     });
                     row.gmtoff = offset;
+                    row.isdst = i64::from(crate::strptime::zone_isdst_at(&zone, scaled));
                     row
                 })
                 .collect();
@@ -558,6 +602,7 @@ pub fn as_posixlt_primitive(
                     let offset = crate::strptime::tz_offset_at(&zone, v as f64);
                     let mut row = crate::strptime::broken_from_epoch(v as f64 + offset);
                     row.gmtoff = offset;
+                    row.isdst = i64::from(crate::strptime::zone_isdst_at(&zone, v as f64));
                     row
                 })
                 .collect();
@@ -572,51 +617,12 @@ pub fn as_posixlt_primitive(
             if !had_tz {
                 return Ok(operands[0]);
             }
-            let offset = crate::strptime::tz_offset_seconds(&zone);
-            let n = vector_length(heap, operands[0]).unwrap_or(0);
-            let _ = n;
             let zone_str = heap.alloc(RObject::String(vec![interner.intern_string(&zone)]));
-            let mut out = copy_with_attrib(heap, interner, operands[0], "tzone", zone_str)
+            let out = copy_with_attrib(heap, interner, operands[0], "tzone", zone_str)
                 .map_err(RSignal::from)?;
-            // The zone and gmtoff components relabel elementwise exactly
-            // as the method arranges.
-            if let Some(RObject::List(fields)) = heap.object(out).cloned() {
-                let names_attr = get_attrib(heap, interner, out, "names").unwrap_or(ValueId::NIL);
-                let names: Vec<String> = match heap.object(names_attr) {
-                    Some(RObject::String(vals)) => vals
-                        .iter()
-                        .map(|v| interner.string_text(*v).to_string())
-                        .collect(),
-                    _ => Vec::new(),
-                };
-                let mut fields = fields;
-                if let Some(zi) = names.iter().position(|n| n == "zone")
-                    && let Some(RObject::String(zvals)) = heap.object(fields[zi]).cloned()
-                {
-                    let zid = interner.intern_string(&zone);
-                    let updated: Vec<_> = zvals.iter().map(|_| zid).collect();
-                    fields[zi] = heap.alloc(RObject::String(updated));
-                }
-                if let Some(gi) = names.iter().position(|n| n == "gmtoff")
-                    && let Some(RObject::Real(gvals)) = heap.object(fields[gi]).cloned()
-                {
-                    let updated: Vec<f64> = gvals
-                        .iter()
-                        .map(|&v| if v.is_nan() { v } else { offset })
-                        .collect();
-                    fields[gi] = heap.alloc(RObject::Real(updated));
-                }
-                let mut relabeled = heap.alloc(RObject::List(fields));
-                // The attribute chain copies over exactly as the relabel
-                // arranges — names, class and tzone riding the fresh list.
-                for key in ["names", "class", "tzone"] {
-                    if let Some(val) = get_attrib(heap, interner, out, key) {
-                        relabeled = copy_with_attrib(heap, interner, relabeled, key, val)
-                            .map_err(RSignal::from)?;
-                    }
-                }
-                out = relabeled;
-            }
+            // GNU's POSIXlt relabel is deliberately shallow: the civil
+            // fields, element zone abbreviations and gmtoff values remain
+            // untouched; only the tzone attribute reads the requested zone.
             Ok(out)
         }
         _ => Err(EvalError::TypeError("as.POSIXlt unsupported input").into()),
@@ -957,6 +963,17 @@ pub(super) fn as_posixct_builtin(
             }
         };
         let gmtoffs = comp("gmtoff");
+        let zone_components = names
+            .iter()
+            .position(|n| n == "zone")
+            .and_then(|idx| match heap.object(fields[idx]) {
+                Some(RObject::String(vals)) => Some(
+                    vals.iter()
+                        .map(|v| interner.string_text(*v).to_string())
+                        .collect::<Vec<_>>(),
+                ),
+                _ => None,
+            });
         match (
             comp("year"),
             comp("mon"),
@@ -968,11 +985,6 @@ pub(super) fn as_posixct_builtin(
             (Some(yrs), Some(mons), Some(mdays), Some(hours), Some(mins), Some(secs)) => {
                 let n = yrs.len();
                 let mut out = Vec::with_capacity(n);
-                let override_offset = if tz_explicit {
-                    Some(crate::strptime::tz_offset_seconds(&tz))
-                } else {
-                    None
-                };
                 for i in 0..n {
                     // GNU's mktime lattice exactly — non-finite
                     // seconds carry their bits verbatim, any
@@ -997,28 +1009,38 @@ pub(super) fn as_posixct_builtin(
                         out.push(f64::from_bits(r_core::object::NA_REAL_BITS));
                         continue;
                     }
-                    // The instant reads the clock interpretation
-                    // minus the zone offset exactly as mktime
-                    // arranges — an explicit tz overriding the
-                    // component offsets exactly as the method's
-                    // zone lattice arranges.
-                    let gmtoff = match override_offset {
-                        Some(o) => o,
-                        None => gmtoffs
-                            .as_ref()
-                            .and_then(|g| g.get(i).copied())
-                            .filter(|v| v.is_finite())
-                            .unwrap_or(0.0),
-                    };
+                    // The instant reads the clock interpretation minus the
+                    // governing zone offset exactly as mktime arranges — an
+                    // explicit tz reinterpreting the civil reading, while an
+                    // empty strptime %z zone resolves the target-zone reading
+                    // rather than treating the parsed-input offset as local.
                     let days = r_core::civil::days_from_civil(
                         yrs[i] as i64 + 1900,
                         mons[i] as u32 + 1,
                         mdays[i] as u32,
                     );
-                    out.push(
-                        days as f64 * 86400.0 + hours[i] * 3600.0 + mins[i] * 60.0 + secs[i]
-                            - gmtoff,
-                    );
+                    let local = days as f64 * 86400.0
+                        + hours[i] * 3600.0
+                        + mins[i] * 60.0
+                        + secs[i];
+                    let stated = gmtoffs
+                        .as_ref()
+                        .and_then(|g| g.get(i).copied())
+                        .filter(|v| v.is_finite() && *v != na_cast);
+                    let zone_is_stated = zone_components
+                        .as_ref()
+                        .and_then(|zones| zones.get(i))
+                        .map(|zone| !zone.is_empty())
+                        .unwrap_or(false);
+                    let gmtoff = if tz_explicit {
+                        crate::strptime::tz_offset_for_local(&tz, local)
+                    } else {
+                        match stated {
+                            Some(offset) if zone_is_stated => offset,
+                            _ => crate::strptime::tz_offset_for_local(&tz, local),
+                        }
+                    };
+                    out.push(local - gmtoff);
                 }
                 Some(out)
             }
@@ -1055,11 +1077,11 @@ pub(super) fn as_posixct_builtin(
                                 row.mon as u32 + 1,
                                 row.mday as u32,
                             );
-                            days as f64 * 86400.0
+                            let local = days as f64 * 86400.0
                                 + row.hour as f64 * 3600.0
                                 + row.min as f64 * 60.0
-                                + row.sec
-                                - row.gmtoff
+                                + row.sec;
+                            local - crate::strptime::tz_offset_for_local(&zone, local)
                         }
                     })
                     .collect()
