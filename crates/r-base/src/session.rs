@@ -3246,6 +3246,58 @@ stopifnot(identical(capture.output(ts(1:3, start = c(1959, 2), frequency = 4)), 
     }
 
     #[test]
+    fn condition_objects_print_through_gnus_rlevel_condition_method() {
+        let mut session = Session::new();
+        let output = session
+            .eval_script(
+                r#"print(simpleError("boom"))
+print(simpleError("boom", quote(foo(x))))
+print(simpleWarning("warn", quote(foo(x))))
+print(simpleMessage("msg"))
+print(errorCondition("oops", class="myerr", extra=42, call=quote(foo(x))))
+print(structure(list(message="nested", call=quote(g(1))), class=c("aaa","simpleError","error","condition")))
+x <- simpleError("boom", quote(foo(x))); attr(x, "extraattr") <- 1:3; print(x)
+print(structure(list(message=c("a","b"), call=NULL), class=c("simpleError","error","condition")))
+print(structure(list(message="m", call="foo(x)"), class=c("simpleError","error","condition")))
+r <- try(stop("x"), silent=TRUE); print(r)
+conditionMessage.myerr <- function(c) paste0("OVERRIDE:", c$message)
+print(structure(list(message="oops", call=NULL), class=c("myerr","error","condition")))
+conditionCall.myerr2 <- function(c) quote(customcall(1))
+print(structure(list(message="oops", call=NULL), class=c("myerr2","error","condition")))
+cat(as.character(simpleError("boom", quote(foo(x)))))
+cat("exists:", exists("print.condition"), exists("print.warning"), exists("print.message"), "\n")
+tab <- get(".__S3MethodsTable__.", asNamespace("base"), inherits=FALSE)
+cat("primitive:", is.primitive(conditionMessage), is.primitive(conditionCall), "\n")
+cat("table:", exists("print.condition", tab, inherits=FALSE), exists("print.warning", tab, inherits=FALSE), "\n")
+"#,
+            )
+            .expect("condition print lattice");
+        let expected = concat!(
+            "<simpleError: boom>\n",
+            "<simpleError in foo(x): boom>\n",
+            "<simpleWarning in foo(x): warn>\n",
+            "<simpleMessage: msg>\n",
+            "<myerr in foo(x): oops>\n",
+            "<aaa in g(1): nested>\n",
+            "<simpleError in foo(x): boom>\n",
+            "<simpleError: ab>\n",
+            "<simpleError in \"foo(x)\": m>\n",
+            "[1] \"Error in try(stop(\\\"x\\\"), silent = TRUE) : x\\n\"\n",
+            "attr(,\"class\")\n",
+            "[1] \"try-error\"\n",
+            "attr(,\"condition\")\n",
+            "<simpleError in doTryCatch(return(expr), name, parentenv, handler): x>\n",
+            "<myerr: OVERRIDE:oops>\n",
+            "<myerr2 in customcall(1): oops>\n",
+            "Error in foo(x): boom\n",
+            "exists: TRUE FALSE FALSE \n",
+            "primitive: FALSE FALSE \n",
+            "table: TRUE FALSE \n",
+        );
+        assert_eq!(output, expected);
+    }
+
+    #[test]
     fn finalizer_warnings_flush_after_finalizer_output_and_main_warnings() {
         let mut session = Session::new();
         session

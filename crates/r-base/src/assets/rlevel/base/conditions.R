@@ -17,6 +17,42 @@ errorCondition <- function(message, ..., class = NULL, call = NULL)
     structure(list(message = as.character(message), call = call, ...),
               class = c(class, "error", "condition"))
 
+conditionMessage <- function(c) UseMethod("conditionMessage")
+conditionCall <- function(c) UseMethod("conditionCall")
+
+conditionMessage.condition <- function(c) c$message
+conditionCall.condition <- function(c) c$call
+
+print.condition <- function(x, ...) {
+    msg <- conditionMessage(x)
+    call <- conditionCall(x)
+    cl <- class(x)[1L]
+    if (! is.null(call))
+        cat("<", cl, " in ", deparse(call), ": ", msg, ">\n", sep="")
+    else
+        cat("<", cl, ": ", msg, ">\n", sep="")
+    invisible(x)
+}
+
+as.character.condition <- function(x, ...) {
+    msg <- conditionMessage(x)
+    call <- conditionCall(x)
+    cl <- class(x)[1L]
+    if (! is.null(call))
+        paste0(cl, " in ", deparse(call, nlines=1L), ": ", msg, "\n")
+    else
+        paste0(cl, ": ", msg, "\n")
+}
+
+as.character.error <- function(x, ...) {
+    msg <- conditionMessage(x)
+    call <- conditionCall(x)
+    if (! is.null(call))
+        paste0("Error in ", deparse(call, nlines=1L), ": ", msg, "\n")
+    else
+        paste0("Error: ", msg, "\n")
+}
+
 suppressWarnings <- function(expr, classes = "warning") {
     withCallingHandlers(expr,
                         warning = function(w)

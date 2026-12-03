@@ -1240,6 +1240,31 @@ pub fn refresh_package_imports(heap: &mut Heap, interner: &mut SymbolInterner) {
     }
 }
 
+/// Register the base namespace's R-level condition S3 methods exactly as
+/// baseloader.R's `.S3_methods_table` walk arranges. Base has no lazy-load
+/// database in the pure world, so these rows install explicitly after the
+/// source fragments have defined their closures.
+fn populate_base_condition_s3_methods(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    base: ValueId,
+) {
+    let home = heap.packages.base_namespace_id.unwrap_or(base);
+    let table = ensure_base_s3_table(heap, interner, home);
+    for method in [
+        "conditionCall.condition",
+        "conditionMessage.condition",
+        "as.character.condition",
+        "as.character.error",
+        "print.condition",
+    ] {
+        let sym = interner.intern_symbol(method);
+        if let Some(binding) = env::lookup_in_frame(heap, home, sym) {
+            let _ = env::define(heap, table, sym, binding.value);
+        }
+    }
+}
+
 /// Re-apply baked S3 registration after bootstrap's compatibility fragments
 /// have overwritten their namespace bindings. Initial registration must copy
 /// lazy bindings because package code is not yet overlaid; this second pass
@@ -1249,6 +1274,7 @@ pub fn refresh_s3_method_tables(heap: &mut Heap, interner: &mut SymbolInterner, 
     for asset in PACKAGE_ASSETS {
         populate_s3_methods(heap, interner, asset.name, asset, base);
     }
+    populate_base_condition_s3_methods(heap, interner, base);
 }
 
 /// Remove package-owned primitive backing bindings from the flat base frame
