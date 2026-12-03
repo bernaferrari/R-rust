@@ -448,8 +448,18 @@ impl Session {
     /// expression's output. The first error aborts the remaining script.
     /// Returns the accumulated standard output.
     pub fn eval_script(&mut self, source: &str) -> Result<String, SessionError> {
-        let expressions = parse_native_expressions(source, &mut self.heap, &mut self.interner)
-            .map_err(SessionError::Parse)?;
+        let expressions = match parse_native_expressions(source, &mut self.heap, &mut self.interner)
+        {
+            Ok(expressions) => expressions,
+            Err(error) => {
+                // Parse failures are uncaught call-less conditions in GNU:
+                // Rscript renders the parser's exact diagnostic after the
+                // bare `Error: ` prefix rather than the host's generic
+                // evaluation-failure fallback.
+                self.last_uncaught_error = Some(format!("Error: {error}\n"));
+                return Err(SessionError::Parse(error));
+            }
+        };
         // Parsed-but-unevaluated expressions must survive collections
         // triggered mid-evaluation — a long loop in the first expression
         // collects with no knowledge of this loop's Rust locals, so the
