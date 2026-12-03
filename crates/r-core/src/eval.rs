@@ -1557,7 +1557,7 @@ pub fn apply_closure_with_bindings(
 /// The on.exit epilogue and return-signal absorption of a closure
 /// activation — a separate frame so the handler-chain machinery's slots
 /// never weigh the body evaluation's recursion path.
-fn finish_closure_activation(
+pub fn finish_closure_activation(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
     frame: ValueId,

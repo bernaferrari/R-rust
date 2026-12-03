@@ -1609,9 +1609,25 @@ pub(super) fn local_builtin(
         Some(env) => env,
         None => r_core::env::new_environment(heap, caller_env),
     };
-    let mut result = ValueId::NIL;
-    for expr in body_exprs {
-        result = r_core::eval::eval(heap, interner, expr, target_env)?;
+    // The evaluation has its own cleanup extent even if the caller's
+    // environment is passed explicitly.
+    let roots = heap.eval.eval_roots.frame();
+    roots.protect(target_env);
+    for &expr in &body_exprs {
+        roots.protect(expr);
     }
-    Ok(result)
+    let outer_handlers = heap.eval.exit_handlers.remove(&target_env);
+    if let Some(handlers) = &outer_handlers {
+        for &handler in handlers {
+            roots.protect(handler);
+        }
+    }
+    let result = body_exprs.into_iter().try_fold(ValueId::NIL, |_, expr| {
+        r_core::eval::eval(heap, interner, expr, target_env)
+    });
+    let result = r_core::eval::finish_closure_activation(heap, interner, target_env, result);
+    if let Some(handlers) = outer_handlers {
+        heap.eval.exit_handlers.insert(target_env, handlers);
+    }
+    result
 }
