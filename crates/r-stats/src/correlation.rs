@@ -9,6 +9,21 @@ use r_core::object::{NA_REAL_BITS, RObject};
 use r_core::prim::{copy_with_attrib, reals_of_value, vector_length};
 
 const NA: f64 = f64::from_bits(NA_REAL_BITS);
+
+fn inherits_factor(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> bool {
+    if !matches!(heap.object(value), Some(RObject::Integer(_))) {
+        return false;
+    }
+    match get_attrib(heap, interner, value, "class").and_then(|id| heap.object(id)) {
+        Some(RObject::String(classes)) => classes
+            .iter()
+            .any(|&class| interner.string_text(class) == "factor"),
+        _ => false,
+    }
+}
+
+const VAR_FACTOR_ERROR: &str = "Calling var(x) on a factor x is defunct.\n  Use something like 'all(duplicated(x)[-1L])' to test for a constant vector.";
+
 struct Columns {
     values: Vec<f64>,
     rows: usize,
@@ -60,6 +75,13 @@ pub fn native(
     };
     if x == ValueId::NIL {
         return Err(EvalError::TypeError("'x' is NULL"));
+    }
+    // GNU's native admission rejects factors before coercion even when an
+    // is.numeric method admitted them through the public wrapper.
+    if inherits_factor(heap, interner, x)
+        || (y != ValueId::NIL && inherits_factor(heap, interner, y))
+    {
+        return Err(EvalError::TypeError(VAR_FACTOR_ERROR));
     }
     let policy = reals_of_value(heap, policy)?
         .first()

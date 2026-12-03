@@ -777,7 +777,8 @@ pub fn prop_table_primitive(
 }
 
 /// row/col — the index matrices: row(x)[i,j] = i, col(x)[i,j] = j over the
-/// input's dimensions, carrying the dim attribute exactly as GNU.
+/// input's dimensions. GNU allocates a fresh index matrix with only the dim
+/// attribute; input dimnames deliberately do not ride across.
 pub fn rowcol_primitive(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
@@ -819,12 +820,7 @@ pub fn rowcol_primitive(
     }
     let result = heap.alloc(RObject::Integer(out));
     let dims_obj = heap.alloc(RObject::Integer(dims));
-    let with_dim =
-        copy_with_attrib(heap, interner, result, "dim", dims_obj).map_err(RSignal::from)?;
-    if let Some(dn) = get_attrib(heap, interner, x, "dimnames") {
-        return copy_with_attrib(heap, interner, with_dim, "dimnames", dn).map_err(RSignal::from);
-    }
-    Ok(with_dim)
+    copy_with_attrib(heap, interner, result, "dim", dims_obj).map_err(RSignal::from)
 }
 
 /// t(x) — GNU's transpose exactly: dims swap and the column-major
