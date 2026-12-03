@@ -71,6 +71,12 @@ pub fn set_deparse_control(opts: u32) -> DeparseControlGuard {
 const LAYOUT_INC: char = '\u{1}';
 const LAYOUT_DEC: char = '\u{2}';
 const LAYOUT_NL: char = '\u{3}';
+// Binary-expression frames are deliberately distinct: unlike braces and
+// calls they do not indent the expression's first line, but once their
+// operator breaks the width the continuation gains one level until the
+// frame closes, exactly as binop2buff's lazy indentation arranges.
+const LAYOUT_BIN_INC: char = '\u{4}';
+const LAYOUT_BIN_DEC: char = '\u{5}';
 
 thread_local! {
     /// GNU's incurly/inlist counters exactly as LocalParseData arranges —
@@ -586,7 +592,13 @@ pub fn deparse_name(text: &str) -> String {
 /// exactly as deparse's width.cutoff — then the next comma boundary
 /// emits its space and breaks. Continuation lines carry no indent.
 fn deparse_wrap_cutoff(flat: &str, cutoff: usize) -> String {
-    let has_markers = flat.contains([LAYOUT_INC, LAYOUT_DEC, LAYOUT_NL]);
+    let has_markers = flat.contains([
+        LAYOUT_INC,
+        LAYOUT_DEC,
+        LAYOUT_NL,
+        LAYOUT_BIN_INC,
+        LAYOUT_BIN_DEC,
+    ]);
     if flat.len() <= cutoff && !has_markers {
         return flat.to_string();
     }
@@ -618,6 +630,35 @@ fn deparse_wrap_cutoff(flat: &str, cutoff: usize) -> String {
         Structure,
     }
     let mut paren_stack: Vec<(Frame, bool)> = Vec::new();
+    // Lazy binary frames exactly as binop2buff arranges: the boolean arms
+    // only at the first operator width break, contributing one indent level
+    // until the frame closes without altering the expression's first line.
+    let mut binary_stack: Vec<bool> = Vec::new();
+    let mut binary_extra = 0usize;
+    // Whether index i is the final byte of a spaced binary operator. GNU's
+    // binop2buff checks the width after the operator's trailing space; the
+    // surrounding spaces also distinguish binary minus from unary sign in
+    // the already-flattened token stream.
+    fn spaced_operator_tail(chars: &[char], i: usize) -> bool {
+        if chars.get(i + 1) != Some(&' ') {
+            return false;
+        }
+        const OPS: &[&str] = &[
+            "%in%", "<=", ">=", "==", "!=", "<-", ":=", "|>", "||", "&&", "%%", "+", "-",
+            "*", "<", ">", "=", "|", "&", "~",
+        ];
+        OPS.iter().any(|op| {
+            let op_chars: Vec<char> = op.chars().collect();
+            let len = op_chars.len();
+            if i + 1 < len {
+                return false;
+            }
+            let start = i + 1 - len;
+            chars[start..=i] == op_chars[..]
+                && start > 0
+                && chars[start - 1] == ' '
+        })
+    }
     // GNU's lazy indentation exactly as printtab2buff arranges: writeline
     // ends the line but the indentation prints only when the next text
     // does — after whatever indent adjustments intervene — so a pending
@@ -635,6 +676,18 @@ fn deparse_wrap_cutoff(flat: &str, cutoff: usize) -> String {
             i += 1;
             continue;
         }
+        if !in_string && c == LAYOUT_BIN_INC {
+            binary_stack.push(false);
+            i += 1;
+            continue;
+        }
+        if !in_string && c == LAYOUT_BIN_DEC {
+            if binary_stack.pop().unwrap_or(false) {
+                binary_extra = binary_extra.saturating_sub(1);
+            }
+            i += 1;
+            continue;
+        }
         if !in_string && (c == LAYOUT_NL || c == '\n') {
             out.push('\n');
             width = 0;
@@ -643,7 +696,7 @@ fn deparse_wrap_cutoff(flat: &str, cutoff: usize) -> String {
             continue;
         }
         if pending_indent {
-            let padding = indent_width(indent_level);
+            let padding = indent_width(indent_level + binary_extra);
             for _ in 0..padding {
                 out.push(' ');
             }
@@ -701,7 +754,6 @@ fn deparse_wrap_cutoff(flat: &str, cutoff: usize) -> String {
             if i + 1 < chars.len() && chars[i + 1] == ' ' {
                 out.push(' ');
                 i += 1;
-                width += 1;
             }
             if let Some((frame, broken)) = paren_stack.last_mut() {
                 // GNU's linebreak exactly: the first break in a vec2buff
@@ -713,6 +765,23 @@ fn deparse_wrap_cutoff(flat: &str, cutoff: usize) -> String {
                     indent_level += 1;
                 }
             }
+            out.push('\n');
+            width = 0;
+            pending_indent = true;
+        }
+        if !in_string && c != ',' && spaced_operator_tail(&chars, i) && width >= cutoff {
+            // binop2buff writes the operator's trailing space before the
+            // break exactly as the comma lattice arranges. The active
+            // binary frame arms only here, so first-line indentation stays
+            // untouched while continuation lines gain the frame's level.
+            if let Some(broken) = binary_stack.last_mut()
+                && !*broken
+            {
+                *broken = true;
+                binary_extra += 1;
+            }
+            out.push(' ');
+            i += 1;
             out.push('\n');
             width = 0;
             pending_indent = true;
@@ -1380,10 +1449,15 @@ fn deparse_base(heap: &Heap, interner: &SymbolInterner, value: ValueId, depth: u
                     deparse_operand(heap, interner, items[0], prec, op_text == "^", false, depth);
                 let right =
                     deparse_operand(heap, interner, items[1], prec, false, op_text != "^", depth);
+                // binop2buff frames exactly as GNU's layout lattice: the
+                // expression carries one indentation level only while its
+                // text is active, so a width break inside the chain indents
+                // its continuation and the closing marker restores the
+                // enclosing brace or call exactly where it left off.
                 if spaced {
-                    return format!("{} {} {}", left, op_text, right);
+                    return format!("{LAYOUT_BIN_INC}{} {} {}{LAYOUT_BIN_DEC}", left, op_text, right);
                 } else {
-                    return format!("{}{}{}", left, op_text, right);
+                    return format!("{LAYOUT_BIN_INC}{}{}{}{LAYOUT_BIN_DEC}", left, op_text, right);
                 }
             }
             // GNU's function form exactly as deparse.c arranges — the
@@ -1671,4 +1745,47 @@ fn s4_class_of(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> Option
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::heap::Heap;
+    use crate::intern::SymbolInterner;
+
+    fn parse_one(source: &str, heap: &mut Heap, interner: &mut SymbolInterner) -> ValueId {
+        crate::parser::parse_native_expressions(source, heap, interner)
+            .expect("test source parses")
+            .remove(0)
+    }
+
+    #[test]
+    fn width_cutoff_breaks_spaced_binary_operators() {
+        let mut heap = Heap::new();
+        let mut interner = SymbolInterner::new();
+        let expr = parse_one(
+            "aaaaaaaaaa + bbbbbbbbbb + cccccccccc + dddddddddd + eeeeeeeeee + ffffffffff",
+            &mut heap,
+            &mut interner,
+        );
+        assert_eq!(
+            deparse_with_width(&heap, &interner, expr, false, 60),
+            "aaaaaaaaaa + bbbbbbbbbb + cccccccccc + dddddddddd + eeeeeeeeee + \n    ffffffffff"
+        );
+    }
+
+    #[test]
+    fn binary_width_frames_do_not_indent_their_first_line() {
+        let mut heap = Heap::new();
+        let mut interner = SymbolInterner::new();
+        let expr = parse_one(
+            "function(x) { x <- aaaaaaaaaa + bbbbbbbbbb + cccccccccc + dddddddddd + eeeeeeeeee; x }",
+            &mut heap,
+            &mut interner,
+        );
+        assert_eq!(
+            deparse_with_width(&heap, &interner, expr, false, 40),
+            "function(x) {\n    x <- aaaaaaaaaa + bbbbbbbbbb + cccccccccc + \n        dddddddddd + eeeeeeeeee\n    x\n}"
+        );
+    }
 }
