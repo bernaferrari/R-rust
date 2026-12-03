@@ -139,7 +139,96 @@ impl Binding {
 pub struct OrderedBindings {
     entries: Vec<(SymId, Binding)>,
     // Keep the table header out of small activation frames.
-    positions: Option<Box<HashMap<SymId, usize>>>,
+    positions: Option<Box<BindingIndex>>,
+}
+
+#[derive(Debug, Clone)]
+enum BindingIndex {
+    Dense(Vec<usize>),
+    Sparse(HashMap<SymId, usize>),
+}
+
+impl BindingIndex {
+    const MISSING: usize = usize::MAX;
+
+    fn new(entries: &[(SymId, Binding)]) -> Self {
+        if let Some(largest) = entries.iter().map(|(symbol, _)| *symbol).max()
+            && let Some(len) = Self::dense_len(largest, entries.len())
+        {
+            let mut positions = vec![Self::MISSING; len];
+            for (position, (symbol, _)) in entries.iter().enumerate() {
+                positions[symbol.0 as usize] = position;
+            }
+            Self::Dense(positions)
+        } else {
+            Self::sparse(entries)
+        }
+    }
+
+    fn dense_len(symbol: SymId, frame_len: usize) -> Option<usize> {
+        // Symbol IDs are sequential within a session, but a user frame can
+        // bind any subset of them. Keep dense storage proportional to the frame.
+        let len = (symbol.0 as usize).checked_add(1)?;
+        (len <= frame_len.saturating_mul(4)).then_some(len)
+    }
+
+    fn sparse(entries: &[(SymId, Binding)]) -> Self {
+        Self::Sparse(
+            entries
+                .iter()
+                .enumerate()
+                .map(|(position, (symbol, _))| (*symbol, position))
+                .collect(),
+        )
+    }
+
+    fn get(&self, sym: SymId) -> Option<usize> {
+        match self {
+            Self::Dense(positions) => positions
+                .get(sym.0 as usize)
+                .copied()
+                .filter(|&position| position != Self::MISSING),
+            Self::Sparse(positions) => positions.get(&sym).copied(),
+        }
+    }
+
+    fn append(&mut self, sym: SymId, position: usize, entries: &[(SymId, Binding)]) {
+        match self {
+            Self::Dense(positions) => {
+                if let Some(len) = Self::dense_len(sym, entries.len()) {
+                    if len > positions.len() {
+                        positions.resize(len, Self::MISSING);
+                    }
+                    positions[sym.0 as usize] = position;
+                } else {
+                    *self = Self::sparse(entries);
+                }
+            }
+            Self::Sparse(positions) => {
+                positions.insert(sym, position);
+            }
+        }
+    }
+
+    fn remove(&mut self, sym: SymId, position: usize, entries: &[(SymId, Binding)]) {
+        match self {
+            Self::Dense(positions) => {
+                positions[sym.0 as usize] = Self::MISSING;
+                for (offset, (sym, _)) in entries[position..].iter().enumerate() {
+                    positions[sym.0 as usize] = position + offset;
+                }
+                if positions.len() > entries.len().saturating_mul(4) {
+                    *self = Self::sparse(entries);
+                }
+            }
+            Self::Sparse(positions) => {
+                positions.remove(&sym);
+                for (offset, (sym, _)) in entries[position..].iter().enumerate() {
+                    positions.insert(*sym, position + offset);
+                }
+            }
+        }
+    }
 }
 
 impl OrderedBindings {
@@ -151,7 +240,7 @@ impl OrderedBindings {
 
     fn position(&self, sym: SymId) -> Option<usize> {
         match &self.positions {
-            Some(positions) => positions.get(&sym).copied(),
+            Some(positions) => positions.get(sym),
             None => self.entries.iter().position(|(key, _)| *key == sym),
         }
     }
@@ -165,15 +254,9 @@ impl OrderedBindings {
         let position = self.entries.len();
         self.entries.push((sym, binding));
         if let Some(positions) = &mut self.positions {
-            positions.insert(sym, position);
+            positions.append(sym, position, &self.entries);
         } else if self.entries.len() == Self::INDEX_THRESHOLD {
-            self.positions = Some(Box::new(
-                self.entries
-                    .iter()
-                    .enumerate()
-                    .map(|(position, (sym, _))| (*sym, position))
-                    .collect(),
-            ));
+            self.positions = Some(Box::new(BindingIndex::new(&self.entries)));
         }
     }
 
@@ -181,10 +264,7 @@ impl OrderedBindings {
         let position = self.position(sym)?;
         let (_, binding) = self.entries.remove(position);
         if let Some(positions) = &mut self.positions {
-            positions.remove(&sym);
-            for (offset, (sym, _)) in self.entries[position..].iter().enumerate() {
-                positions.insert(*sym, position + offset);
-            }
+            positions.remove(sym, position, &self.entries);
         }
         Some(binding)
     }
@@ -530,6 +610,43 @@ mod tests {
     use crate::heap::Heap;
     use crate::intern::SymbolInterner;
     use crate::prim::copy_with_attrib;
+
+    #[test]
+    fn ordered_index_handles_a_sparse_symbol_without_reordering() {
+        let mut bindings = OrderedBindings::default();
+        for index in 0..64 {
+            bindings.insert(SymId(index), Binding::plain(ValueId::new(index, 1)));
+        }
+        assert!(matches!(
+            bindings.positions.as_deref(),
+            Some(BindingIndex::Dense(_))
+        ));
+        assert_eq!(bindings.position(SymId(32)), Some(32));
+        bindings.remove(SymId(32)).unwrap();
+        assert_eq!(bindings.position(SymId(33)), Some(32));
+
+        let sparse = SymId(u32::MAX);
+        bindings.insert(sparse, Binding::plain(ValueId::NIL));
+        assert!(matches!(
+            bindings.positions.as_deref(),
+            Some(BindingIndex::Sparse(_))
+        ));
+        assert_eq!(bindings.position(sparse), Some(63));
+
+        bindings.insert(SymId(32), Binding::plain(ValueId::NIL));
+        assert_eq!(bindings.position(SymId(32)), Some(64));
+        let symbols: Vec<_> = bindings
+            .as_slice()
+            .iter()
+            .map(|(symbol, _)| *symbol)
+            .collect();
+        let expected: Vec<_> = (0..64)
+            .filter(|&index| index != 32)
+            .map(SymId)
+            .chain([sparse, SymId(32)])
+            .collect();
+        assert_eq!(symbols, expected);
+    }
 
     fn copy_with_test_attr(
         heap: &mut Heap,
