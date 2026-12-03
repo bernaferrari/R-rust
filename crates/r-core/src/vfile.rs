@@ -188,7 +188,8 @@ fn relative_to<'a>(name: &'a str, directory: &str) -> Option<&'a str> {
 
 fn browser_key(heap: &Heap, path: &str) -> io::Result<String> {
     if path.is_empty()
-        || path.len() > crate::support::MAX_BROWSER_FILE_PATH_BYTES
+        || path.strip_prefix('/').unwrap_or(path).len()
+            > crate::support::MAX_BROWSER_FILE_PATH_BYTES
         || path
             .bytes()
             .any(|b| b.is_ascii_control() || b == b'\\' || b == b':')
