@@ -769,6 +769,9 @@ pub fn render_eval_error(signal: &RSignal) -> String {
             message.to_string()
         }
         RSignal::Error(r_core::eval::EvalError::Condition(message)) => message.clone(),
+        RSignal::Error(r_core::eval::EvalError::ByteCondition(bytes)) => {
+            String::from_utf8_lossy(bytes).into_owned()
+        }
         // Control-flow signals reaching top level are evaluator bugs in
         // disguise; surface them readably rather than panicking.
         other => format!("{other:?}"),

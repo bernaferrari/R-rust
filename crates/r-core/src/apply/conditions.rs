@@ -71,8 +71,20 @@ pub fn make_condition(
     classes: &[&str],
     lookup: Option<(&str, &str)>,
 ) -> EvalResult {
+    let message_id = names.intern_string(text);
+    make_condition_with_message_id(heap, names, message_id, call, classes, lookup)
+}
+
+fn make_condition_with_message_id(
+    heap: &mut Heap,
+    names: &mut SymbolInterner,
+    message_id: crate::intern::InternedStr,
+    call: ValueId,
+    classes: &[&str],
+    lookup: Option<(&str, &str)>,
+) -> EvalResult {
     let mut fields = vec!["message", "call"];
-    let message = heap.alloc(RObject::String(vec![names.intern_string(text)]));
+    let message = heap.alloc(RObject::String(vec![message_id]));
     let mut values = vec![message, call];
     if let Some((name, mode)) = lookup {
         fields.extend(["name", "mode"]);
@@ -170,6 +182,70 @@ pub fn signal_condition(
     outcome
 }
 
+fn error_warning_length(heap: &Heap) -> usize {
+    heap.eval
+        .options
+        .iter()
+        .find(|(name, _)| name == "warning.length")
+        .and_then(|(_, value)| match heap.object(*value) {
+            Some(RObject::Integer(values)) | Some(RObject::Logical(values)) => {
+                values.first().copied()
+            }
+            Some(RObject::Real(values)) => values.first().map(|v| *v as i32),
+            _ => None,
+        })
+        .unwrap_or(1000)
+        .clamp(100, 8170) as usize
+}
+
+/// errors.c formats through a byte-limited buffer and then refuses to end
+/// the prefix inside a multibyte sequence. Invalid bytes already inside
+/// the prefix remain verbatim; only the truncation boundary retreats.
+fn byte_error_prefix_len(bytes: &[u8], limit: usize) -> usize {
+    if bytes.len() <= limit {
+        return bytes.len();
+    }
+    let mut end = limit;
+    while end > 0 {
+        let last = bytes[end - 1];
+        if last.is_ascii() {
+            return end;
+        }
+        let mut start = end - 1;
+        while start > 0 && (bytes[start] & 0xc0) == 0x80 {
+            start -= 1;
+        }
+        let lead = bytes[start];
+        let needed = match lead {
+            0x00..=0x7f => 1,
+            0xc2..=0xdf => 2,
+            0xe0..=0xef => 3,
+            0xf0..=0xf4 => 4,
+            _ => 0,
+        };
+        let width = end - start;
+        if needed > 1 && width == needed && std::str::from_utf8(&bytes[start..end]).is_ok() {
+            return end;
+        }
+        if needed == 1 && width > 1 {
+            // Stray continuation bytes after a complete ASCII byte are
+            // invalid at the boundary and drop away one byte at a time.
+            end = start + 1;
+        } else {
+            // Either a partial multibyte sequence or an invalid leading
+            // byte is the final sequence fragment: retreat before it.
+            end = start;
+        }
+    }
+    0
+}
+
+fn truncate_byte_error(heap: &Heap, bytes: &[u8]) -> Vec<u8> {
+    let budget = error_warning_length(heap).saturating_sub(1);
+    let end = byte_error_prefix_len(bytes, budget);
+    bytes[..end].to_vec()
+}
+
 pub(crate) fn signal_eval_error(
     heap: &mut Heap,
     names: &mut SymbolInterner,
@@ -211,6 +287,18 @@ pub(crate) fn signal_eval_error(
             &["objectNotFoundError", "error", "condition"],
             Some((name, "any")),
         )?,
+        EvalError::ByteCondition(bytes) => {
+            let bytes = truncate_byte_error(heap, bytes);
+            let message_id = names.intern_bytes(&bytes);
+            make_condition_with_message_id(
+                heap,
+                names,
+                message_id,
+                call,
+                &["simpleError", "error", "condition"],
+                None,
+            )?
+        }
         other => {
             let message = match other {
                 EvalError::Condition(text) => text.clone(),
