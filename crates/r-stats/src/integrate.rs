@@ -26,43 +26,39 @@ fn fmax2(a: f64, b: f64) -> f64 {
 }
 
 /// 21-point Gauss-Kronrod rule, operation-for-operation from `rdqk21`.
-fn rdqk21(
-    f: &mut Integrand<'_>,
-    a: f64,
-    b: f64,
-) -> Result<(f64, f64, f64, f64), String> {
+fn rdqk21(f: &mut Integrand<'_>, a: f64, b: f64) -> Result<(f64, f64, f64, f64), String> {
     const WG: [f64; 5] = [
-        0.066671344308688137593568809893332,
-        0.149451349150580593145776339657697,
-        0.219086362515982043995534934228163,
-        0.269266719309996355091226921569469,
-        0.295524224714752870173892994651338,
+        0.066_671_344_308_688_14,
+        0.149_451_349_150_580_6,
+        0.219_086_362_515_982_04,
+        0.269_266_719_309_996_35,
+        0.295_524_224_714_752_87,
     ];
     const XGK: [f64; 11] = [
-        0.995657163025808080735527280689003,
-        0.973906528517171720077964012084452,
-        0.930157491355708226001207180059508,
-        0.865063366688984510732096688423493,
-        0.780817726586416897063717578345042,
-        0.679409568299024406234327365114874,
-        0.562757134668604683339000099272694,
-        0.433395394129247190799265943165784,
-        0.294392862701460198131126603103866,
-        0.14887433898163121088482600112972,
+        0.995_657_163_025_808_1,
+        0.973_906_528_517_171_7,
+        0.930_157_491_355_708_2,
+        0.865_063_366_688_984_5,
+        0.780_817_726_586_416_9,
+        0.679_409_568_299_024_4,
+        0.562_757_134_668_604_7,
+        0.433_395_394_129_247_2,
+        0.294_392_862_701_460_2,
+        0.148_874_338_981_631_22,
         0.0,
     ];
     const WGK: [f64; 11] = [
-        0.011694638867371874278064396062192,
-        0.03255816230796472747881897245939,
-        0.05475589657435199603138130024458,
-        0.07503967481091995276704314091619,
-        0.093125454583697605535065465083366,
-        0.109387158802297641899210590325805,
-        0.123491976262065851077958109831074,
-        0.134709217311473325928054001771707,
-        0.142775938577060080797094273138717,
-        0.147739104901338491374841515972068,
-        0.149445554002916905664936468389821,
+        0.011_694_638_867_371_874,
+        0.032_558_162_307_964_725,
+        0.054_755_896_574_351_995,
+        0.075_039_674_810_919_96,
+        0.093_125_454_583_697_6,
+        0.109_387_158_802_297_64,
+        0.123_491_976_262_065_84,
+        0.134_709_217_311_473_34,
+        0.142_775_938_577_060_09,
+        0.147_739_104_901_338_49,
+        0.149_445_554_002_916_9,
     ];
 
     let epmach = f64::EPSILON;
@@ -135,7 +131,14 @@ fn rdqk21(
 
 /// Epsilon-table extrapolation, using the C/Fortran one-based lattice
 /// verbatim to avoid reordering the quadrature path.
-fn rdqelg(n: &mut usize, epstab: &mut [f64], result: &mut f64, abserr: &mut f64, res3la: &mut [f64], nres: &mut usize) {
+fn rdqelg(
+    n: &mut usize,
+    epstab: &mut [f64],
+    result: &mut f64,
+    abserr: &mut f64,
+    res3la: &mut [f64],
+    nres: &mut usize,
+) {
     let epmach = f64::EPSILON;
     let oflow = f64::MAX;
     *nres += 1;
@@ -202,9 +205,9 @@ fn rdqelg(n: &mut usize, epstab: &mut [f64], result: &mut f64, abserr: &mut f64,
 
     if !jump_out {
         if *n == limexp {
-            *n = (limexp / 2 << 1) - 1;
+            *n = ((limexp / 2) << 1) - 1;
         }
-        let mut ib = if num / 2 << 1 == num { 2 } else { 1 };
+        let mut ib = if (num / 2) << 1 == num { 2 } else { 1 };
         let ie = newelm + 1;
         for _ in 1..=ie {
             let ib2 = ib + 2;
@@ -212,10 +215,8 @@ fn rdqelg(n: &mut usize, epstab: &mut [f64], result: &mut f64, abserr: &mut f64,
             ib = ib2;
         }
         if num != *n {
-            let mut indx = num - *n + 1;
-            for i in 1..=*n {
+            for (i, indx) in (1..=*n).zip((num - *n + 1)..=num) {
                 epstab[i] = epstab[indx];
-                indx += 1;
             }
         }
         if *nres >= 4 {
@@ -234,7 +235,15 @@ fn rdqelg(n: &mut usize, epstab: &mut [f64], result: &mut f64, abserr: &mut f64,
 }
 
 /// Maintain the descending error ordering exactly as `rdqpsrt`.
-fn rdqpsrt(limit: usize, last: usize, maxerr: &mut usize, ermax: &mut f64, elist: &[f64], iord: &mut [usize], nrmax: &mut usize) {
+fn rdqpsrt(
+    limit: usize,
+    last: usize,
+    maxerr: &mut usize,
+    ermax: &mut f64,
+    elist: &[f64],
+    iord: &mut [usize],
+    nrmax: &mut usize,
+) {
     if last <= 2 {
         iord[1] = 1;
         iord[2] = 2;
@@ -252,7 +261,11 @@ fn rdqpsrt(limit: usize, last: usize, maxerr: &mut usize, ermax: &mut f64, elist
             }
         }
 
-        let jupbn = if last > limit / 2 + 2 { limit + 3 - last } else { last };
+        let jupbn = if last > limit / 2 + 2 {
+            limit + 3 - last
+        } else {
+            last
+        };
         let errmin = elist[last];
         let jbnd = jupbn - 1;
         let mut inserted = false;
@@ -317,7 +330,13 @@ fn rdqagse(
     alist[1] = a;
     blist[1] = b;
     if epsabs <= 0.0 && epsrel < fmax2(epmach * 50.0, 5e-29) {
-        return Ok(DqagsOutcome { value: result, abs_error: abserr, neval: 0, ierr: 6, subdivisions: 0 });
+        return Ok(DqagsOutcome {
+            value: result,
+            abs_error: abserr,
+            neval: 0,
+            ierr: 6,
+            subdivisions: 0,
+        });
     }
 
     let (first_result, first_abserr, defabs, resasc_initial) = rdqk21(f, a, b)?;
@@ -336,7 +355,13 @@ fn rdqagse(
         ier = 1;
     }
     if ier != 0 || (abserr <= errbnd && abserr != resasc_initial) || abserr == 0.0 {
-        return Ok(DqagsOutcome { value: result, abs_error: abserr, neval: last as i32 * 42 - 21, ierr: ier, subdivisions: last as i32 });
+        return Ok(DqagsOutcome {
+            value: result,
+            abs_error: abserr,
+            neval: last as i32 * 42 - 21,
+            ierr: ier,
+            subdivisions: last as i32,
+        });
     }
 
     let mut rlist2 = vec![0.0; 55];
@@ -356,7 +381,11 @@ fn rdqagse(
     let mut iroff1 = 0i32;
     let mut iroff2 = 0i32;
     let mut iroff3 = 0i32;
-    let ksgn = if dres >= (1.0 - epmach * 50.0) * defabs { 1 } else { -1 };
+    let ksgn = if dres >= (1.0 - epmach * 50.0) * defabs {
+        1
+    } else {
+        -1
+    };
     let mut ierro = 0i32;
     let mut correc = 0.0;
     let mut erlarg = 0.0;
@@ -381,7 +410,11 @@ fn rdqagse(
         area = area + area12 - rlist[maxerr];
         if !(defab1 == error1 || defab2 == error2) {
             if (rlist[maxerr] - area12).abs() <= area12.abs() * 1e-5 && erro12 >= errmax * 0.99 {
-                if extrap { iroff2 += 1; } else { iroff1 += 1; }
+                if extrap {
+                    iroff2 += 1;
+                } else {
+                    iroff1 += 1;
+                }
             }
             if last > 10 && erro12 > errmax {
                 iroff3 += 1;
@@ -420,7 +453,15 @@ fn rdqagse(
             elist[last] = error2;
         }
 
-        rdqpsrt(limit, last, &mut maxerr, &mut errmax, &elist, &mut iord, &mut nrmax);
+        rdqpsrt(
+            limit,
+            last,
+            &mut maxerr,
+            &mut errmax,
+            &elist,
+            &mut iord,
+            &mut nrmax,
+        );
         if errsum <= errbnd {
             compute_global = true;
             break;
@@ -480,7 +521,14 @@ fn rdqagse(
         rlist2[numrl2] = area;
         let mut reseps = 0.0;
         let mut abseps = 0.0;
-        rdqelg(&mut numrl2, &mut rlist2, &mut reseps, &mut abseps, &mut res3la, &mut nres);
+        rdqelg(
+            &mut numrl2,
+            &mut rlist2,
+            &mut reseps,
+            &mut abseps,
+            &mut res3la,
+            &mut nres,
+        );
         ktmin += 1;
         if ktmin > 5 && abserr < errsum * 0.001 {
             ier = 5;
@@ -563,7 +611,13 @@ pub fn rdqags(
     limit: usize,
 ) -> Result<DqagsOutcome, String> {
     if limit < 1 {
-        return Ok(DqagsOutcome { value: 0.0, abs_error: 0.0, neval: 0, ierr: 6, subdivisions: 0 });
+        return Ok(DqagsOutcome {
+            value: 0.0,
+            abs_error: 0.0,
+            neval: 0,
+            ierr: 6,
+            subdivisions: 0,
+        });
     }
     rdqagse(f, a, b, epsabs, epsrel, limit)
 }
@@ -573,7 +627,15 @@ mod tests {
     use super::*;
 
     fn integrate<F: FnMut(&mut [f64]) -> Result<(), String>>(f: &mut F) -> DqagsOutcome {
-        rdqags(f, 0.0, 1.0, f64::EPSILON.powf(0.25), f64::EPSILON.powf(0.25), 100).unwrap()
+        rdqags(
+            f,
+            0.0,
+            1.0,
+            f64::EPSILON.powf(0.25),
+            f64::EPSILON.powf(0.25),
+            100,
+        )
+        .unwrap()
     }
 
     #[test]
@@ -588,7 +650,11 @@ mod tests {
 
         let invsqrt = integrate(&mut |xs: &mut [f64]| {
             for x in xs {
-                *x = if *x == 0.0 { f64::INFINITY } else { 1.0 / x.sqrt() };
+                *x = if *x == 0.0 {
+                    f64::INFINITY
+                } else {
+                    1.0 / x.sqrt()
+                };
             }
             Ok(())
         });
