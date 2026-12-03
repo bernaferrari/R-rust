@@ -589,7 +589,7 @@ mod tests {
         assert_eq!(progress.completed, 0);
         assert!(matches!(
             progress.interrupt,
-            Some(super::RSignal::Error(EvalError::Condition(message)))
+            Some(crate::eval::RSignal::Error(EvalError::Condition(message)))
                 if message == "operation cancelled"
         ));
 
