@@ -239,6 +239,42 @@ pub(super) enum Trigger {
     Loop,
 }
 
+#[derive(Default)]
+pub(super) struct IntegerLoopProgress {
+    pub(super) completed: usize,
+    pub(super) interrupt: Option<super::RSignal>,
+}
+
+pub(super) fn run_integer_loop(
+    instruction: &Instruction,
+    heap: &mut Heap,
+    env: ValueId,
+    counter: SymId,
+    values: &[i32],
+) -> IntegerLoopProgress {
+    let (instruction, brace) = match &instruction.op {
+        Op::Call {
+            name,
+            action: Action::Block(steps),
+            ..
+        } => {
+            let [step] = steps.as_ref() else {
+                return IntegerLoopProgress::default();
+            };
+            (step, Some(*name))
+        }
+        _ => (instruction, None),
+    };
+    match &instruction.op {
+        Op::Call {
+            name,
+            action: Action::Assign(assignment),
+            ..
+        } => scalar::integer_loop::run(assignment, heap, env, *name, brace, counter, values),
+        _ => IntegerLoopProgress::default(),
+    }
+}
+
 pub(super) fn program(
     heap: &mut Heap,
     names: &SymbolInterner,
@@ -529,6 +565,33 @@ mod tests {
             answer
         );
         assert!(!heap.eval.visible);
+
+        let counter = names.intern_symbol("i");
+        let values = [29, 30, crate::object::NA_INTEGER, 31];
+        let progress = run_integer_loop(&code, &mut heap, frame, counter, &values);
+        assert_eq!(progress.completed, 2);
+        assert!(progress.interrupt.is_none());
+        let counter_value = env::lookup_in_frame(&heap, frame, counter).unwrap().value;
+        assert!(matches!(heap.object(counter_value), Some(RObject::Integer(v)) if v == &[30]));
+        let answer = env::lookup_in_frame(&heap, frame, total).unwrap().value;
+        assert_eq!(number(&heap, answer), Some(15.0));
+
+        heap.limits.node_cap = Some(heap.live_count() + 2);
+        assert_eq!(
+            run_integer_loop(&code, &mut heap, frame, counter, &values).completed,
+            0
+        );
+        heap.limits.node_cap = None;
+        let cancellation = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+        heap.limits.cancellation = Some(cancellation.clone());
+        let progress = run_integer_loop(&code, &mut heap, frame, counter, &values);
+        cancellation.store(false, std::sync::atomic::Ordering::Relaxed);
+        assert_eq!(progress.completed, 0);
+        assert!(matches!(
+            progress.interrupt,
+            Some(super::RSignal::Error(EvalError::Condition(message)))
+                if message == "operation cancelled"
+        ));
 
         // Four nested RHS nodes cannot run under a three-frame budget.
         // The fallback needs a dispatcher and must leave the binding alone.

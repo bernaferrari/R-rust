@@ -8,6 +8,8 @@ use crate::object::{NA_INTEGER, RObject};
 use crate::prim::pairlist_parts;
 use crate::primitive_ids::{self as ids, PrimitiveId};
 
+pub(super) mod integer_loop;
+
 const MAX_DEPTH: usize = 4;
 
 #[derive(Debug)]
@@ -60,10 +62,7 @@ impl Assignment {
             return None;
         }
         let value = self.rhs.read(heap, env)?;
-        let value = heap.alloc(match value {
-            Number::Integer(value) => RObject::Integer(vec![value]),
-            Number::Real(value) => RObject::Real(vec![value]),
-        });
+        let value = value.allocate(heap);
         // A live local binding was checked above, and no user code or GC has run since.
         env::define(heap, env, self.target, value).ok()?;
         heap.eval.visible = false;
@@ -117,17 +116,7 @@ impl Expression {
     fn read(&self, heap: &Heap, env: ValueId) -> Option<Number> {
         match self {
             Self::Literal(number) => Some(*number),
-            Self::Variable(name) => {
-                let (_, binding) = env::lookup(heap, env, *name)?;
-                if binding.active {
-                    return None;
-                }
-                let value = match heap.object(binding.value)? {
-                    RObject::Promise { value, .. } => *value,
-                    _ => binding.value,
-                };
-                Number::read(heap, value)
-            }
+            Self::Variable(name) => read_binding(heap, env, *name),
             Self::Group(name, inner) if has_primitive(heap, env, *name, ids::PAREN) => {
                 inner.read(heap, env)
             }
@@ -141,6 +130,13 @@ impl Expression {
 }
 
 impl Number {
+    fn allocate(self, heap: &mut Heap) -> ValueId {
+        heap.alloc(match self {
+            Self::Integer(value) => RObject::Integer(vec![value]),
+            Self::Real(value) => RObject::Real(vec![value]),
+        })
+    }
+
     fn read(heap: &Heap, value: ValueId) -> Option<Self> {
         let slot = heap.get(value)?;
         if slot.attrib != ValueId::NIL || slot.flags.s4 {
@@ -187,6 +183,18 @@ impl Number {
         };
         value.is_finite().then_some(Self::Real(value))
     }
+}
+
+fn read_binding(heap: &Heap, env: ValueId, name: SymId) -> Option<Number> {
+    let (_, binding) = env::lookup(heap, env, name)?;
+    if binding.active {
+        return None;
+    }
+    let value = match heap.object(binding.value)? {
+        RObject::Promise { value, .. } => *value,
+        _ => binding.value,
+    };
+    Number::read(heap, value)
 }
 
 fn operands<const N: usize>(heap: &Heap, mut args: ValueId) -> Option<[ValueId; N]> {

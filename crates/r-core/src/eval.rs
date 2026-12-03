@@ -267,6 +267,21 @@ fn eval_depth_ceiling(heap: &Heap) -> usize {
     }
 }
 
+#[inline]
+fn eval_cancelled(heap: &Heap) -> bool {
+    heap.limits
+        .cancellation
+        .as_ref()
+        .is_some_and(|cell| cell.load(std::sync::atomic::Ordering::Relaxed))
+}
+
+#[inline]
+fn eval_deadline_exceeded(heap: &Heap) -> bool {
+    heap.limits
+        .eval_deadline
+        .is_some_and(|deadline| web_time::Instant::now() >= deadline)
+}
+
 // Both execution modes share depth, GC rooting, deadline and cancellation checks.
 #[inline]
 fn eval_checked(
@@ -280,9 +295,7 @@ fn eval_checked(
     // entry — a relaxed atomic load, nanoseconds against the tree walk —
     // so SIGINT unwinds long evaluation exactly as the legacy world's
     // does. The error text matches the facade's cancellation contract.
-    if let Some(cell) = &heap.limits.cancellation
-        && cell.load(std::sync::atomic::Ordering::Relaxed)
-    {
+    if eval_cancelled(heap) {
         return Err(RSignal::from(EvalError::Condition(
             "operation cancelled".to_string(),
         )));
@@ -301,9 +314,7 @@ fn eval_checked(
     eval_stack_guard(heap)?;
     // The deadline shares the cancellation poll site — one cheap check
     // pair per node against the tree walk's cost.
-    if let Some(deadline) = heap.limits.eval_deadline
-        && web_time::Instant::now() >= deadline
-    {
+    if eval_deadline_exceeded(heap) {
         return Err(RSignal::from(EvalError::Condition(
             "evaluation time limit exceeded".to_string(),
         )));
@@ -896,7 +907,16 @@ fn for_form(
             .map_err(|_| RSignal::Error(EvalError::UnsupportedForm("for define")))?;
     }
     let code = jit::program(heap, interner, parts[2], parts[2], jit::Trigger::Loop);
-    for index in 0..len {
+    let mut progress = if let (Some(code), IterationValues::Integers(values)) = (&code, &elements) {
+        let progress = jit::run_integer_loop(code, heap, caller_env, sym, values);
+        if progress.completed != 0 {
+            maybe_collect_at_iteration_boundary(heap, &Ok(ValueId::NIL));
+        }
+        progress
+    } else {
+        jit::IntegerLoopProgress::default()
+    };
+    for index in progress.completed..len {
         let element = match &elements {
             IterationValues::Integers(values) => heap.alloc(RObject::Integer(vec![values[index]])),
             IterationValues::References(values) => values[index],
@@ -904,7 +924,10 @@ fn for_form(
         env::define(heap, caller_env, sym, element)
             .map_err(|_| RSignal::Error(EvalError::UnsupportedForm("for define")))?;
         heap.eval.loop_depth += 1;
-        let outcome = eval_checked(heap, interner, parts[2], caller_env, code.as_deref());
+        let outcome = match progress.interrupt.take() {
+            Some(interrupt) => Err(interrupt),
+            None => eval_checked(heap, interner, parts[2], caller_env, code.as_deref()),
+        };
         heap.eval.loop_depth -= 1;
         maybe_collect_at_iteration_boundary(heap, &outcome);
         match outcome {

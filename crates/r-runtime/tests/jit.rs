@@ -1,6 +1,17 @@
 use r_runtime::embed::PureSession;
 
 #[test]
+fn compiled_integer_loop_matches_interpreter_across_fallbacks() {
+    let mut session = PureSession::new();
+    assert_eq!(
+        session
+            .eval_output(include_str!("fixtures/compiled-integer-loop.R"))
+            .unwrap(),
+        "ok\n"
+    );
+}
+
+#[test]
 fn compiled_scalar_assignment_preserves_r_semantics() {
     let mut session = PureSession::new();
     assert_eq!(
