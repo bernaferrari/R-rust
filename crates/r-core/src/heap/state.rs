@@ -17,7 +17,7 @@ pub struct PrimitiveMethods {
 #[derive(Debug, Default)]
 pub struct Arena {
     pub(crate) slots: Vec<SlotState>,
-    pub(crate) base_reachability: Option<crate::gc::BaseReachability>,
+    pub(crate) package_reachability: Option<crate::gc::PackageReachability>,
     pub free_head: Option<u32>,
     pub(super) live_count: usize,
     /// High-water mark of simultaneously live slots since the last reset —

@@ -30,77 +30,88 @@ pub struct RootSet<'a> {
     pub extra: &'a [ValueId],
 }
 
-/// Strong reachability from the permanent base package roots. Every
+/// Strong reachability from the package roots. Every
 /// cached edge lives in a slot that can only change through mutable heap
 /// access, which invalidates this snapshot. Dynamic edge sources are
 /// roots for the ordinary trace each time.
 #[derive(Debug)]
-pub(crate) struct BaseReachability {
-    anchors: [Option<ValueId>; 2],
+pub(crate) struct PackageReachability {
+    roots: Vec<ValueId>,
     marks: Vec<u32>,
     frontier: HashSet<ValueId>,
 }
 
-impl BaseReachability {
+impl PackageReachability {
     pub(crate) fn contains(&self, id: ValueId) -> bool {
         is_marked(&self.marks, id)
     }
 
     fn extend(heap: &mut Heap, marks: &mut [u32], worklist: &mut Vec<ValueId>) {
-        let anchors = [heap.packages.base_env_id, heap.packages.base_namespace_id];
-        if anchors == [None, None] {
-            heap.arena.base_reachability = None;
+        let mut roots = Vec::new();
+        heap.packages.extend_gc_roots(&mut roots);
+        // A package entry can alias the global environment. Treat it as
+        // a dynamic root in either case.
+        roots.retain(|&id| Some(id) != heap.packages.global_env_id);
+        if roots.is_empty() {
+            heap.arena.package_reachability = None;
             return;
         }
 
-        if let Some(cache) = &heap.arena.base_reachability
-            && cache.anchors == anchors
+        if let Some(cache) = &heap.arena.package_reachability
+            && cache.roots == roots
         {
             marks[..cache.marks.len()].copy_from_slice(&cache.marks);
             worklist.extend(cache.frontier.iter().copied());
             return;
         }
 
+        let anchors: HashSet<_> = roots.iter().copied().collect();
         let mut frontier = HashSet::new();
-        let mut base_roots = anchors.into_iter().flatten().collect();
-        mark_reachable(heap, marks, &mut base_roots, &mut Vec::new(), |id, body| {
-            let dynamic = match body {
-                // In particular, .GlobalEnv is reachable from base. Its
-                // bindings and parent must be traced anew on every round.
-                RObject::Environment { .. } => !anchors.contains(&Some(id)),
-                // Weak reachability depends on the entire graph. Providers
-                // may change edges through shared interior state.
-                RObject::WeakRef { .. } | RObject::Altrep(_) | RObject::External(_) => true,
-                RObject::Nil
-                | RObject::Symbol { .. }
-                | RObject::Pairlist { .. }
-                | RObject::Language { .. }
-                | RObject::Closure { .. }
-                | RObject::Promise { .. }
-                | RObject::Primitive(_)
-                | RObject::Logical(_)
-                | RObject::Integer(_)
-                | RObject::Real(_)
-                | RObject::Complex(_)
-                | RObject::String(_)
-                | RObject::Raw(_)
-                | RObject::List(_)
-                | RObject::Expression(_)
-                | RObject::Bytecode(_)
-                | RObject::S4Object => false,
-            };
-            if dynamic {
-                frontier.insert(id);
-            }
-            dynamic
-        });
+        let mut package_worklist = roots.clone();
+        mark_reachable(
+            heap,
+            marks,
+            &mut package_worklist,
+            &mut Vec::new(),
+            |id, body| {
+                let dynamic = match body {
+                    // Other environments include the global frame and user
+                    // environments saved in package objects.
+                    RObject::Environment { .. } => !anchors.contains(&id),
+                    // Weak reachability depends on the entire graph. Providers
+                    // may change edges through shared interior state.
+                    RObject::WeakRef { .. } | RObject::Altrep(_) | RObject::External(_) => true,
+                    RObject::Nil
+                    | RObject::Symbol { .. }
+                    | RObject::Pairlist { .. }
+                    | RObject::Language { .. }
+                    | RObject::Closure { .. }
+                    | RObject::Promise { .. }
+                    | RObject::Primitive(_)
+                    | RObject::Logical(_)
+                    | RObject::Integer(_)
+                    | RObject::Real(_)
+                    | RObject::Complex(_)
+                    | RObject::String(_)
+                    | RObject::Raw(_)
+                    | RObject::List(_)
+                    | RObject::Expression(_)
+                    | RObject::Bytecode(_)
+                    | RObject::S4Object => false,
+                };
+                if dynamic {
+                    frontier.insert(id);
+                }
+                dynamic
+            },
+        );
         worklist.extend(frontier.iter().copied());
         let len = marks
             .iter()
             .rposition(|&mark| mark != 0)
             .map_or(0, |i| i + 1);
-        heap.arena.base_reachability = Some(Self {
-            anchors,
+        heap.arena.package_reachability = Some(Self {
+            roots,
             marks: marks[..len].to_vec(),
             frontier,
         });
@@ -119,7 +130,7 @@ pub fn collect(heap: &mut Heap, roots: &RootSet<'_>) -> GcOutcome {
     // Keep marks contiguous. Duplicate edges can be rejected without reading
     // the much larger object slots, and the sweep can skip intact objects.
     let mut marks = vec![0; heap.arena.slots.len()];
-    BaseReachability::extend(heap, &mut marks, &mut worklist);
+    PackageReachability::extend(heap, &mut marks, &mut worklist);
     let mut weak_edges = Vec::new();
     mark_reachable(heap, &mut marks, &mut worklist, &mut weak_edges, |_, _| {
         false
@@ -361,7 +372,7 @@ mod tests {
     }
 
     #[test]
-    fn cached_base_traces_changed_frontiers_and_invalidates_edited_slots() {
+    fn cached_package_graph_tracks_changed_frontiers_and_edited_slots() {
         let mut heap = Heap::new();
         let cached_value = heap.alloc(RObject::Integer(vec![1]));
         let cached_list = heap.alloc(RObject::List(vec![cached_value]));
@@ -384,7 +395,7 @@ mod tests {
 
         let new_binding = heap.alloc(RObject::Integer(vec![3]));
         crate::env::define(&mut heap, global, x, new_binding).unwrap();
-        assert!(heap.arena.base_reachability.is_some());
+        assert!(heap.arena.package_reachability.is_some());
         collect(&mut heap, &roots);
         assert!(heap.is_live(new_binding));
         assert!(!heap.is_live(old_binding));
@@ -394,12 +405,17 @@ mod tests {
             panic!("cached list must be live");
         };
         items[0] = replacement;
-        assert!(heap.arena.base_reachability.is_none());
+        assert!(heap.arena.package_reachability.is_none());
         collect(&mut heap, &roots);
         assert!(heap.is_live(replacement));
         assert!(!heap.is_live(cached_value));
 
         heap.packages.base_env_id = None;
+        heap.register_loaded_namespace("cached", base);
+        collect(&mut heap, &roots);
+        assert!(heap.is_live(replacement));
+
+        heap.packages.package_registry.remove("cached");
         collect(&mut heap, &roots);
         assert!(!heap.is_live(replacement));
         assert!(!heap.is_live(new_binding));

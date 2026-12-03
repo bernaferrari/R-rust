@@ -15,7 +15,7 @@ impl Runtime {
                 .map(|(env, _)| *env),
         );
         self.conditions.extend_roots(out);
-        self.packages.extend_roots(out);
+        out.extend(self.packages.global_env_id);
         out.extend(self.arena.retained_roots.roots());
         // Registered weakrefs are intrinsic roots exactly as GNU's global
         // weakref chain: registration, not ordinary object reachability,
@@ -82,10 +82,7 @@ impl ConditionState {
 }
 
 impl PackageState {
-    fn extend_roots(&self, out: &mut Vec<ValueId>) {
-        if let Some(id) = self.global_env_id {
-            out.push(id);
-        }
+    pub(crate) fn extend_gc_roots(&self, out: &mut Vec<ValueId>) {
         if let Some(id) = self.base_env_id {
             out.push(id);
         }

@@ -193,11 +193,11 @@ impl Runtime {
             SlotState::Occupied(slot) if slot.generation == id.generation() => {
                 if self
                     .arena
-                    .base_reachability
+                    .package_reachability
                     .as_ref()
                     .is_some_and(|cache| cache.contains(id))
                 {
-                    self.arena.base_reachability = None;
+                    self.arena.package_reachability = None;
                 }
                 Some(slot)
             }
