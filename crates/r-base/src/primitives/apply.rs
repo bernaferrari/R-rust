@@ -367,10 +367,41 @@ pub fn simplify_sapply(
         Some(Kind::String) => {
             let mut out = Vec::new();
             for result in results {
-                match heap.object(result) {
-                    Some(RObject::String(v)) => out.push(v[0]),
+                let interned = match heap.object(result) {
+                    Some(RObject::String(v)) => v[0],
+                    // GNU's character-dominant simplification exactly —
+                    // atomic scalar results coerce through the ordinary
+                    // as.character lattice rather than rejecting the
+                    // mixture. Missing atomic values become the character
+                    // missing sentinel, not the literal text "NA".
+                    Some(RObject::Logical(v)) => interner.intern_string(match v[0] {
+                        r_core::object::NA_INTEGER => "\0NA",
+                        0 => "FALSE",
+                        _ => "TRUE",
+                    }),
+                    Some(RObject::Integer(v)) => {
+                        let text = if v[0] == r_core::object::NA_INTEGER {
+                            "\0NA".to_string()
+                        } else {
+                            v[0].to_string()
+                        };
+                        interner.intern_string(&text)
+                    }
+                    Some(RObject::Real(v)) => {
+                        let text = if v[0].is_nan() {
+                            if v[0].to_bits() == r_core::object::NA_REAL_BITS {
+                                "\0NA".to_string()
+                            } else {
+                                "NaN".to_string()
+                            }
+                        } else {
+                            r_core::print::format_real(v[0])
+                        };
+                        interner.intern_string(&text)
+                    }
                     _ => return Err(EvalError::TypeError("simplify kind drift").into()),
-                }
+                };
+                out.push(interned);
             }
             Ok(heap.alloc(RObject::String(out)))
         }

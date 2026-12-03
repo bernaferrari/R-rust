@@ -81,6 +81,7 @@ eigen.R
 qr.part02.R
 scale.R
 source.R
+srcfile.R
 is.R
 constants.part04.R
 raw.part01.R
