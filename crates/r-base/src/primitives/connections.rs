@@ -799,10 +799,13 @@ pub fn file_path_primitive(
                     .iter()
                     .any(|byte| !r_core::intern::latin1_byte_is_defined(*byte))
                 {
-                    return Err(EvalError::Condition(format!(
-                        "unable to translate '{}' to UTF-8",
-                        r_core::intern::latin1_bytes_text(original)
-                    ))
+                    return Err(EvalError::ByteCondition(
+                        format!(
+                            "unable to translate '{}' to UTF-8",
+                            r_core::intern::latin1_bytes_text(original)
+                        )
+                        .into_bytes(),
+                    )
                     .into());
                 }
             }

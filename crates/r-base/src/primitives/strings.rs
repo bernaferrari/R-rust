@@ -1017,22 +1017,11 @@ pub fn rawtochar_primitive(
         end -= 1;
     }
     if bytes[..end].contains(&0) {
-        // GNU's message exactly — the offending bytes rendering inside
-        // single quotes, non-printable sequences escaping octally.
-        let mut rendered = String::new();
-        for &b in &bytes[..end] {
-            if (0x20..0x7f).contains(&b) && b != b'\'' {
-                rendered.push(b as char);
-            } else if b == 0 {
-                rendered.push_str("\\0");
-            } else {
-                rendered.push_str(&format!("\\{:03o}", b));
-            }
-        }
-        return Err(RSignal::Error(EvalError::Condition(format!(
-            "embedded nul in string: '{}'",
-            rendered
-        ))));
+        let escaped = super::iconv::encode_string_for_nul_diagnostic(&bytes[..end], false);
+        return Err(EvalError::ByteCondition(
+            format!("embedded nul in string: '{}'", escaped).into_bytes(),
+        )
+        .into());
     }
     let interned = interner.intern_bytes_marked(&bytes[..end], r_core::intern::EncMark::Unknown);
     Ok(heap.alloc(RObject::String(vec![interned])))

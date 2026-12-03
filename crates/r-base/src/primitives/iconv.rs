@@ -438,11 +438,7 @@ pub(crate) fn encode_string_for_nul_diagnostic(bytes: &[u8], latin1_marked: bool
         // The latin1 translation treats the content as a C string —
         // everything past the first NUL never reaches the diagnostic.
         let prefix_len = bytes.iter().position(|b| *b == 0).unwrap_or(bytes.len());
-        let mut translated = Vec::new();
-        for b in &bytes[..prefix_len] {
-            encode_utf8_scalar(*b as u32, &mut translated);
-        }
-        owned = translated;
+        owned = r_core::intern::latin1_bytes_text(&bytes[..prefix_len]).into_bytes();
         &owned
     } else {
         bytes
@@ -670,18 +666,10 @@ pub(super) fn iconv_builtin(
                     if bytes.contains(&0) {
                         let latin1_marked = mark && matches!(codecs.1, Codec::Latin1);
                         let escaped = encode_string_for_nul_diagnostic(&bytes, latin1_marked);
-                        // GNU's error-message truncation exactly — the
-                        // composed diagnostic never exceeds 999 bytes,
-                        // longer content losing its closing quote.
-                        let mut message = format!("embedded nul in string: '{}'", escaped);
-                        if message.len() > 999 {
-                            let mut cap = 999;
-                            while !message.is_char_boundary(cap) {
-                                cap -= 1;
-                            }
-                            message.truncate(cap);
-                        }
-                        return Err(EvalError::Condition(message).into());
+                        return Err(EvalError::ByteCondition(
+                            format!("embedded nul in string: '{}'", escaped).into_bytes(),
+                        )
+                        .into());
                     }
                     let enc = if mark {
                         match codecs.1 {
