@@ -538,7 +538,7 @@ fn lapply_extent(
                 cdr: extra_tail,
                 tag: ValueId::NIL,
             });
-            let applied = apply_closure_public(
+            let applied = crate::eval::apply_closure_with_id(
                 heap,
                 interner,
                 formals,
@@ -546,6 +546,7 @@ fn lapply_extent(
                 closure_env,
                 arg_node,
                 caller_env,
+                fun,
             )?;
             force_if_promise(heap, interner, applied)?
         } else {

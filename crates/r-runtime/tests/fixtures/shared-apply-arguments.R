@@ -8,6 +8,9 @@ stopifnot(identical(forced, 0L))
 stopifnot(identical(lapply(closures, function(g) g()), as.list(10:12)))
 stopifnot(identical(forced, 1L))
 
+identify_callback <- function(x) identical(sys.function(), identify_callback)
+stopifnot(identical(lapply(1:3, identify_callback), list(TRUE, TRUE, TRUE)))
+
 e <- new.env(parent = emptyenv())
 e$x <- 1L
 lockBinding("x", e)
