@@ -1930,7 +1930,12 @@ fn math_unary_inner(
     let out: Vec<f64> = values
         .iter()
         .map(|v| {
-            if v.is_nan() {
+            // GNU's math1 loop preserves incoming NaN payloads exactly and
+            // only NA inputs canonicalize to NA — `ISNAN(x)` guarding the
+            // copyback there covers both because NA is one particular NaN
+            // payload. Distinguishing the bit pattern here keeps ordinary
+            // NaN from collapsing into NA.
+            if v.to_bits() == r_core::object::NA_REAL_BITS {
                 f64::from_bits(r_core::object::NA_REAL_BITS)
             } else {
                 match op {
@@ -4201,23 +4206,33 @@ pub fn cospi_exact(x: f64) -> f64 {
     (r * std::f64::consts::PI).cos()
 }
 
-/// GNU tanpi exactness: integer inputs are exactly zero, quarter inputs
-/// exactly ±1.
+/// GNU `Rtanpi` exactly: reduce modulo one period into (-1/2, 1/2],
+/// answer NaN at the half-period singularity, and keep integral and
+/// quarter-period inputs exact.
 pub fn tanpi_exact(x: f64) -> f64 {
-    if x.is_nan() || x.is_infinite() {
+    if x.is_nan() {
+        return x;
+    }
+    if x.is_infinite() {
         return f64::NAN;
     }
-    let r = x % 1.0;
+    let mut r = x % 1.0;
+    if r <= -0.5 {
+        r += 1.0;
+    } else if r > 0.5 {
+        r -= 1.0;
+    }
     if r == 0.0 {
-        return 0.0_f64.copysign(x);
+        0.0
+    } else if r == 0.5 {
+        f64::NAN
+    } else if r == 0.25 {
+        1.0
+    } else if r == -0.25 {
+        -1.0
+    } else {
+        (r * std::f64::consts::PI).tan()
     }
-    if r == 0.25 {
-        return 1.0;
-    }
-    if r == -0.25 {
-        return -1.0;
-    }
-    (r * std::f64::consts::PI).tan()
 }
 
 /// lgamma(x + 1) — log-factorial exactly as GNU's multinomial needs.

@@ -2609,6 +2609,24 @@ stopifnot(inherits(try(sign("x"), silent = TRUE), "try-error"))
     }
 
     #[test]
+    fn tanpi_half_integer_nan_lattice_matches_gnu() {
+        let mut session = Session::new();
+        let script = r#"
+stopifnot(identical(tanpi(c(0, 1, -1, 0.25, -0.25)), c(0, 0, 0, 1, -1)))
+stopifnot(identical(1 / tanpi(-0), Inf))
+stopifnot(all(is.nan(tanpi(c(0.5, -0.5, 10.5, -10.5,
+    123456789.5, -123456789.5, Inf, -Inf)))))
+nanout <- tanpi(NaN)
+naout <- tanpi(NA_real_)
+stopifnot(is.nan(nanout), is.na(nanout), !is.nan(naout), is.na(naout))
+stopifnot(is.nan(sqrt(NaN)), !is.nan(sqrt(NA_real_)))
+"#;
+        session
+            .eval_script(script)
+            .expect("tanpi half-integer NaN lattice regression");
+    }
+
+    #[test]
     fn stats_fft_filter_native_oracle_regression() {
         let mut session = Session::new();
         let script = r#"
