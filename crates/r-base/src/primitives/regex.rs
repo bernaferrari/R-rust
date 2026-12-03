@@ -892,9 +892,13 @@ pub fn gsub_primitive(
     let ignore_case = gnu_boolean_scalar(heap, interner, operands[3]).map_err(RSignal::from)?;
     let perl = gnu_boolean_scalar(heap, interner, operands[4]).map_err(RSignal::from)?;
     let fixed = gnu_boolean_scalar(heap, interner, operands[5]).map_err(RSignal::from)?;
-    let _use_bytes = gnu_boolean_scalar(heap, interner, operands[6]).map_err(RSignal::from)?;
+    let use_bytes = gnu_boolean_scalar(heap, interner, operands[6]).map_err(RSignal::from)?;
     let pattern = if ignore_case && !perl {
-        pattern_raw.to_lowercase()
+        if use_bytes {
+            pattern_raw.to_ascii_lowercase()
+        } else {
+            pattern_raw.to_lowercase()
+        }
     } else {
         pattern_raw.clone()
     };
@@ -905,7 +909,12 @@ pub fn gsub_primitive(
     let texts = regex_subjects(heap, interner, operands[2]);
     if pattern_raw == "\0NA" {
         let sentinel = interner.intern_string("\0NA");
-        return Ok(heap.alloc(RObject::String(vec![sentinel; texts.len()])));
+        let value = heap.alloc(RObject::String(vec![sentinel; texts.len()]));
+        // Even the early NA-pattern exit passes through GNU's exit_gsub
+        // attribute duplication, so names/dim/class metadata survive the
+        // all-missing answer.
+        copy_shallow_attributes(heap, operands[2], value);
+        return Ok(value);
     }
     // GNU validates an empty fixed pattern before allocating the answer,
     // so even character(0) input and an NA replacement raise the same
@@ -991,11 +1000,8 @@ pub fn gsub_primitive(
             });
         }
         let value = heap.alloc(RObject::String(out));
-        return if let Some(names) = get_attrib(heap, interner, operands[2], "names") {
-            Ok(copy_with_attrib(heap, interner, value, "names", names)?)
-        } else {
-            Ok(value)
-        };
+        copy_shallow_attributes(heap, operands[2], value);
+        return Ok(value);
     }
     if !fixed {
         validate_tre_pattern(heap, interner, &pattern_raw, caller_env)?;
@@ -1019,7 +1025,14 @@ pub fn gsub_primitive(
                 let original_hay = &text[cursor..];
                 let lowered;
                 let hay = if ignore_case {
-                    lowered = original_hay.to_lowercase();
+                    lowered = if use_bytes {
+                        // Byte-oriented TRE case folding is single-byte: raw
+                        // UTF-8 bytes for É and é remain distinct rather than
+                        // folding through Unicode scalar case mappings.
+                        original_hay.to_ascii_lowercase()
+                    } else {
+                        original_hay.to_lowercase()
+                    };
                     lowered.as_str()
                 } else {
                     original_hay
@@ -1128,7 +1141,9 @@ pub fn gsub_primitive(
             }
         })
         .collect();
-    Ok(heap.alloc(RObject::String(out)))
+    let value = heap.alloc(RObject::String(out));
+    copy_shallow_attributes(heap, operands[2], value);
+    Ok(value)
 }
 
 pub(super) fn agrep_builtin(
