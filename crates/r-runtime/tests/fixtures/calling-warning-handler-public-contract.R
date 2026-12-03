@@ -53,7 +53,17 @@ local({
         stopifnot(identical(suppressWarnings({ warning("converted"); 8L }), 8L))
         TRUE
     }
-    stopifnot(exercise(), compiler::cmpfun(exercise)())
+    previous <- getOption("warn")
+    stopifnot(exercise(), identical(getOption("warn"), previous),
+              compiler::cmpfun(exercise)(), identical(getOption("warn"), previous))
+    local({
+        saved <- options(rport.warning.probe = 1L)
+        on.exit(options(saved))
+        stopifnot(identical(options(list(warn = previous, rport.warning.probe = 2L)),
+                            list(warn = previous, rport.warning.probe = 1L)),
+                  identical(getOption("rport.warning.probe"), 2L))
+    })
+    stopifnot(is.null(getOption("rport.warning.probe")))
     stopifnot(identical(suppressWarnings(9L), 9L), identical(suppressMessages(10L), 10L))
     TRUE
 })

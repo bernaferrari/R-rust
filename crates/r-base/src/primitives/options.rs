@@ -107,90 +107,93 @@ pub fn options_primitive(
         let fallback = heap.alloc(RObject::Real(vec![80.0]));
         heap.eval.options_width_fallback = Some(fallback);
     }
-    let mut previous: Vec<(String, ValueId)> = Vec::new();
-    let mut queried: Vec<(String, ValueId)> = Vec::new();
+    let roots = heap.eval.eval_roots.frame();
+    let mut supplied = Vec::new();
     let mut cursor = args;
-    for _ in 0..100_000 {
-        if cursor == ValueId::NIL {
-            break;
-        }
-        let (car, tag, next) = match heap.object(cursor) {
-            Some(RObject::Pairlist { car, tag, cdr, .. }) => (*car, *tag, *cdr),
-            _ => break,
+    while let Some((car, next, tag)) = pairlist_parts(heap, cursor) {
+        let value = eval(heap, interner, car, caller_env)?;
+        let value = force_if_promise(heap, interner, value)?;
+        roots.protect(value);
+        let name = match heap.object(tag) {
+            Some(RObject::Symbol { name, .. }) => interner.symbol_name(*name).to_owned(),
+            _ => String::new(),
         };
-        let tag_name = if tag == ValueId::NIL {
-            None
-        } else {
-            match heap.object(tag) {
-                Some(RObject::Symbol { name, .. }) => Some(interner.symbol_name(*name).to_string()),
-                _ => None,
-            }
-        };
-        match tag_name {
-            Some(name) if !name.is_empty() => {
-                let value = eval(heap, interner, car, caller_env)?;
-                let value = if name == "digits" {
-                    let digits = coercion::first_as_integer(heap, value);
-                    if !(1..=22).contains(&digits) {
-                        return Err(EvalError::TypeError(
-                            "invalid 'digits' parameter, allowed 1...22",
-                        )
-                        .into());
-                    }
-                    heap.alloc(RObject::Integer(vec![digits]))
-                } else if matches!(name.as_str(), "max.print" | "width") {
-                    let maximum = coercion::first_as_integer(heap, value);
-                    if name == "width" && !(10..=10000).contains(&maximum) {
-                        return Err(EvalError::TypeError(
-                            "invalid 'width' parameter, allowed 10...10000",
-                        )
-                        .into());
-                    }
-                    if maximum < 1 {
-                        return Err(
-                            EvalError::TypeError("invalid 'max.print' specification").into()
-                        );
-                    }
-                    heap.alloc(RObject::Integer(vec![maximum]))
-                } else {
-                    value
-                };
-                let old = lookup_option(heap, interner, &name).unwrap_or(ValueId::NIL);
-                previous.push((name.clone(), old));
-                if let Some(slot) = heap.eval.options.iter_mut().find(|(key, _)| *key == name) {
-                    slot.1 = value;
-                } else {
-                    heap.eval.options.push((name, value));
-                }
-            }
-            _ => {
-                // Query form: bare character arguments name options to read.
-                let value = eval(heap, interner, car, caller_env)?;
-                if let Some(RObject::String(vals)) = heap.object(value) {
-                    for v in vals.clone() {
-                        let name = interner.string_text(v).to_string();
-                        let current = lookup_option(heap, interner, &name).unwrap_or(ValueId::NIL);
-                        queried.push((name, current));
-                    }
-                }
-            }
-        }
+        supplied.push((name, value));
         cursor = next;
     }
-    // GNU's object form: .Options rebinds in baseenv after any mutation
-    // exactly as do_options arranges — the store and its object never
-    // diverge.
-    if !previous.is_empty() {
-        crate::session::sync_dot_options(heap, interner);
-    }
-    // GNU's visibility discipline: setting options returns invisibly; the
-    // pure query form returns visibly.
-    heap.eval.visible = !(queried.is_empty() && !previous.is_empty());
-    let result_set = if !queried.is_empty() {
-        queried
+
+    let mut result_set = Vec::new();
+    if supplied.is_empty() {
+        heap.eval.visible = true;
+        result_set.clone_from(&heap.eval.options);
+        result_set.sort_by(|(left, _), (right, _)| left.cmp(right));
     } else {
-        previous
-    };
+        if let [(tag, value)] = supplied.as_slice()
+            && tag.is_empty()
+        {
+            if let Some(RObject::List(items)) = heap.object(*value) {
+                supplied = if items.is_empty() {
+                    Vec::new()
+                } else {
+                    let names = get_attrib(heap, interner, *value, "names")
+                        .and_then(|names| match heap.object(names) {
+                            Some(RObject::String(names)) if names.len() == items.len() => {
+                                Some(names)
+                            }
+                            _ => None,
+                        })
+                        .ok_or(EvalError::TypeError("list argument has no valid names"))?;
+                    names
+                        .iter()
+                        .zip(items)
+                        .map(|(&name, &value)| (interner.string_text(name).to_owned(), value))
+                        .collect()
+                };
+            } else if *value == ValueId::NIL {
+                supplied.clear();
+            }
+        }
+        let mut visible = false;
+        let mut changed = false;
+        let outcome = (|| -> Result<(), EvalError> {
+            for (name, value) in supplied {
+                let (name, old) = if name.is_empty() {
+                    let Some(RObject::String(values)) = heap.object(value) else {
+                        return Err(EvalError::TypeError("invalid argument"));
+                    };
+                    let name = values
+                        .first()
+                        .ok_or(EvalError::TypeError("invalid argument"))?;
+                    let name = interner.string_text(*name).to_owned();
+                    visible = true;
+                    let old = lookup_option(heap, interner, &name).unwrap_or(ValueId::NIL);
+                    (name, old)
+                } else {
+                    let value = checked_option_value(heap, &name, value)?;
+                    let old = lookup_option(heap, interner, &name).unwrap_or(ValueId::NIL);
+                    let slot = heap.eval.options.iter().position(|(key, _)| *key == name);
+                    match (slot, value) {
+                        (Some(index), ValueId::NIL) => {
+                            heap.eval.options.remove(index);
+                        }
+                        (None, ValueId::NIL) => {}
+                        (Some(index), value) => heap.eval.options[index].1 = value,
+                        (None, value) => heap.eval.options.push((name.clone(), value)),
+                    }
+                    changed = true;
+                    (name, old)
+                };
+                roots.protect(old);
+                result_set.push((name, old));
+            }
+            Ok(())
+        })();
+        if changed {
+            crate::session::sync_dot_options(heap, interner);
+        }
+        outcome?;
+        heap.eval.visible = visible;
+    }
     let items: Vec<ValueId> = result_set.iter().map(|(_, v)| *v).collect();
     let names: Vec<r_core::intern::InternedStr> = result_set
         .iter()
@@ -202,6 +205,73 @@ pub fn options_primitive(
         return copy_with_attrib(heap, interner, result, "names", names_vec).map_err(RSignal::from);
     }
     Ok(result)
+}
+
+fn checked_option_value(heap: &mut Heap, name: &str, value: ValueId) -> Result<ValueId, EvalError> {
+    if value == ValueId::NIL {
+        const REQUIRED: &[&str] = &[
+            "prompt",
+            "continue",
+            "expressions",
+            "width",
+            "deparse.cutoff",
+            "digits",
+            "echo",
+            "quiet",
+            "verbose",
+            "check.bounds",
+            "keep.source",
+            "keep.source.pkgs",
+            "keep.parse.data",
+            "keep.parse.data.pkgs",
+            "warning.length",
+            "nwarnings",
+            "OutDec",
+            "CBoundsCheck",
+            "matprod",
+            "PCRE_study",
+            "PCRE_use_JIT",
+            "PCRE_limit_recursion",
+            "rl_word_breaks",
+            "max.contour.segments",
+            "warnPartialMatchDollar",
+            "warnPartialMatchArgs",
+            "warnPartialMatchAttr",
+            "showWarnCalls",
+            "showErrorCalls",
+            "showNCalls",
+            "browserNLdisabled",
+            "warn",
+            "max.print",
+            "show.error.messages",
+            "scipen",
+        ];
+        return if REQUIRED.contains(&name) {
+            Err(EvalError::Condition(format!(
+                "option '{name}' cannot be deleted"
+            )))
+        } else {
+            Ok(value)
+        };
+    }
+    let integer = match name {
+        "digits" | "max.print" | "width" | "warn" | "warning.length" => {
+            coercion::first_as_integer(heap, value)
+        }
+        _ => return Ok(value),
+    };
+    let error = match name {
+        "digits" if !(1..=22).contains(&integer) => "invalid 'digits' parameter, allowed 1...22",
+        "width" if !(10..=10000).contains(&integer) => {
+            "invalid 'width' parameter, allowed 10...10000"
+        }
+        "max.print" if integer < 1 => "invalid 'max.print' specification",
+        "warning.length" if !(100..=8170).contains(&integer) => {
+            "invalid value for 'warning.length'"
+        }
+        _ => return Ok(heap.alloc(RObject::Integer(vec![integer]))),
+    };
+    Err(EvalError::TypeError(error))
 }
 
 pub(super) fn memory_profile_builtin(heap: &mut Heap, interner: &mut SymbolInterner) -> EvalResult {
