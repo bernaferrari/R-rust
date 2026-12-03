@@ -3310,6 +3310,16 @@ print(environmentName(.GlobalEnv))
     }
 
     #[test]
+    fn eval_full_preserves_stdout_before_an_uncaught_error() {
+        let mut session = Session::new();
+        let full = session.eval_full("cat(\"before\\n\")\nprint(2)\nstop(\"boom\")\n");
+        assert_eq!(full.stdout, "before\n[1] 2\n");
+        assert_eq!(full.stderr, "Error: boom\n");
+        assert_eq!(full.output, "before\n[1] 2\nError: boom\n");
+        assert!(full.error.is_some());
+    }
+
+    #[test]
     fn finalizer_warnings_flush_after_finalizer_output_and_main_warnings() {
         let mut session = Session::new();
         session

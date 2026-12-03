@@ -23,24 +23,14 @@ fn main() {
     };
 
     // The pure-Rust Session owns parse/eval/print with no SEXP machinery —
-    // the rport-c2v5f.11 runtime cutover. Mirrors Rscript: an uncaught
-    // error prints the composed output to stderr and exits non-zero.
+    // the rport-c2v5f.11 runtime cutover. The conformance harness captures
+    // Rscript with stdout and stderr redirected into one file, so emit the
+    // session's chronological transcript rather than discarding stdout when
+    // a later expression raises. eval_full preserves exactly that ordering.
     let mut session = r_runtime::value::session::Session::new();
-    let (output, failed) = match session.eval_script(&code) {
-        Ok(output) => (output, false),
-        // GNU's errbuf arrangement exactly: the uncaught error's composed
-        // bytes — `Error in <call> : <message>` or the call-less form —
-        // render verbatim exactly as Rscript's stderr does.
-        Err(_) => match session.uncaught_error_text() {
-            Some(text) => (text.to_string(), true),
-            None => ("Error: unexpected evaluation failure\n".to_string(), true),
-        },
-    };
-    let emitted = if failed {
-        io::stderr().lock().write_all(output.as_bytes())
-    } else {
-        io::stdout().lock().write_all(output.as_bytes())
-    };
+    let full = session.eval_full(&code);
+    let failed = full.error.is_some();
+    let emitted = io::stdout().lock().write_all(full.output.as_bytes());
     if let Err(error) = emitted {
         eprintln!("failed to write conformance output: {error}");
         std::process::exit(2);
