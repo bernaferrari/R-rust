@@ -99,6 +99,7 @@ impl Session {
         // An error that reached the top level leaves no raising call
         // behind — the channel belongs to the error in flight only.
         self.heap.conditions.error_call = r_core::id::ValueId::NIL;
+        self.heap.conditions.error_traceback.clear();
         let pressured = self.heap.gc_pressure() || self.heap.arena.gc_requested;
         self.heap.arena.gc_requested = false;
         let capped =
@@ -312,13 +313,61 @@ impl Session {
         {
             return format!("Error: {message}\n");
         }
-        let dcall = r_core::print::deparse(&self.heap, &self.interner, call);
+        // errors.c renders the condition through Rvsnprintf with the
+        // warning.length budget before attaching the call. In the default
+        // 1000-byte arrangement the formatted message keeps exactly 991
+        // bytes: warning.length + 1, less the nine-byte "Error in " head,
+        // less snprintf's NUL byte. Truncation is byte-oriented and never
+        // splits a UTF-8 sequence.
+        let warning_length = crate::primitives::lookup_option(
+            &self.heap,
+            &mut self.interner,
+            "warning.length",
+        )
+        .and_then(|value| match self.heap.object(value) {
+            Some(RObject::Integer(v)) => v.first().copied(),
+            _ => None,
+        })
+        .unwrap_or(1000)
+        .clamp(100, 8170) as usize;
+        let msg_size = warning_length.min(8192) + 1;
+        let message_budget = msg_size.saturating_sub(9).saturating_sub(1);
+        let message = if message.len() > message_budget {
+            let mut end = message_budget;
+            while !message.is_char_boundary(end) {
+                end -= 1;
+            }
+            message[..end].to_string()
+        } else {
+            message
+        };
+        // deparse1s is the first line of the cutoff-sixty deparse, not the
+        // whole multiline rendering. This is why long calls lose arguments
+        // after the first line break in GNU's attribution.
+        let deparsed = r_core::print::deparse(&self.heap, &self.interner, call);
+        let dcall = deparsed.split('\n').next().unwrap_or("");
         let first_line = message.split('\n').next().unwrap_or("");
-        if 14 + dcall.len() + first_line.len() > 75 {
+        let mut rendered = if 14 + dcall.len() + first_line.len() > 75 {
             format!("Error in {dcall} : \n  {message}\n")
         } else {
             format!("Error in {dcall} : {message}\n")
+        };
+        let error_head = dcall
+            .split(|c: char| c == '(' || c.is_whitespace())
+            .next()
+            .unwrap_or("");
+        let mut traceback = self.heap.conditions.error_traceback.clone();
+        if !error_head.is_empty() && traceback.last().map(String::as_str) != Some(error_head) {
+            traceback.push(error_head.to_string());
         }
+        if !traceback.is_empty()
+            && !(traceback.len() == 1 && traceback[0] == error_head)
+        {
+            rendered.push_str("Calls: ");
+            rendered.push_str(&traceback.join(" -> "));
+            rendered.push('\n');
+        }
+        rendered
     }
 
     /// GNU's PrintValueEnv arrangement exactly: functions and classed
@@ -617,6 +666,17 @@ impl Session {
                     let text = render_eval_error(&signal);
                     full.stderr.push_str(&composed);
                     full.output.push_str(&composed);
+                    // GNU prints an uncaught error first and then drains the
+                    // deferred warning queue under the `In addition:` header.
+                    // compile-time regex diagnostics depend on this ordering:
+                    // reg_report signals the TRE/PCRE warning immediately before
+                    // raising the invalid-regexp error.
+                    if !self.heap.conditions.pending_warnings.is_empty() {
+                        let pending = std::mem::take(&mut self.heap.conditions.pending_warnings);
+                        let block = format!("In addition: {}", format_warning_block(&pending));
+                        full.stderr.push_str(&block);
+                        full.output.push_str(&block);
+                    }
                     full.error = Some(text);
                     return full;
                 }

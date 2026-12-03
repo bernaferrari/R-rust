@@ -1304,6 +1304,28 @@ fn attribute_error_call(heap: &mut Heap, interner: &SymbolInterner, call: ValueI
         }
     }
     heap.conditions.error_call = call;
+    // Capture the concise traceback while the closure contexts are still on
+    // the stack. They pop as the error unwinds, but GNU's rendering reads
+    // this same outer-to-inner function chain at the top level.
+    heap.conditions.error_traceback = heap
+        .eval
+        .contexts
+        .iter()
+        .filter_map(|ctx| {
+            if let Some(RObject::Language { car, .. }) = heap.object(ctx.call)
+                && let Some(RObject::Symbol { name, .. }) = heap.object(*car)
+            {
+                let name = interner.symbol_name(*name);
+                if !matches!(
+                    name,
+                    "stop" | "warning" | "suppressWarnings" | ".signalSimpleWarning"
+                ) {
+                    return Some(name.to_string());
+                }
+            }
+            None
+        })
+        .collect();
 }
 
 /// Apply a closure: match arguments to formals as lazy promises, then

@@ -1,6 +1,62 @@
 use super::*;
 mod perl_dialect;
 
+/// GNU grep.c's `reg_report` arrangement: TRE compile failures first
+/// signal the compilation warning and then raise the invalid-regexp error
+/// with the same `tre_regerror` reason text. Letting the warning machinery
+/// run here is semantically important — options(warn=2) converts this to
+/// the warning-derived error before the invalid-regexp error can fire.
+fn report_tre_compile_error(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    pattern: &str,
+    error: r_core::regex::PosixRegexError,
+    caller_env: ValueId,
+) -> RSignal {
+    let reason = error.reason();
+    let warning = format!("TRE pattern compilation error '{reason}'");
+    if let Err(signal) = signal_warning(heap, interner, &warning, caller_env) {
+        return signal;
+    }
+    EvalError::Condition(format!(
+        "invalid regular expression '{pattern}', reason '{reason}'"
+    ))
+    .into()
+}
+
+fn validate_tre_pattern(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    pattern: &str,
+    caller_env: ValueId,
+) -> Result<(), RSignal> {
+    match r_core::regex::validate_posix_ere(pattern) {
+        Ok(()) => Ok(()),
+        Err(error) => Err(report_tre_compile_error(
+            heap, interner, pattern, error, caller_env,
+        )),
+    }
+}
+
+/// Compile a Perl pattern with GNU's PCRE2 diagnostic surface. The
+/// warning carries PCRE's reason and the suffix at its error offset; the
+/// error itself deliberately omits the reason exactly as grep.c arranges.
+fn compile_perl_with_report(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    pattern: &str,
+    ignore_case: bool,
+    caller_env: ValueId,
+) -> Result<fancy_regex::Regex, RSignal> {
+    if let Some((reason, offset)) = perl_dialect::diagnose(pattern) {
+        let at = pattern.get(offset..).unwrap_or("");
+        let warning = format!("PCRE pattern compilation error\n\t'{reason}'\n\tat '{at}'");
+        signal_warning(heap, interner, &warning, caller_env)?;
+        return Err(EvalError::Condition(format!("invalid regular expression '{pattern}'")).into());
+    }
+    compile_perl(pattern, ignore_case)
+}
+
 pub(super) fn compile_perl(
     pattern: &str,
     ignore_case: bool,
@@ -136,13 +192,16 @@ pub fn grep_primitive(
     let pattern = if ignore_case && !perl {
         pattern_raw.to_lowercase()
     } else {
-        pattern_raw
+        pattern_raw.clone()
     };
     if !fixed && !perl {
         regex_workspace_guard(&pattern)?;
+        validate_tre_pattern(heap, interner, &pattern_raw, caller_env)?;
     }
     let compiled = if perl && !fixed {
-        Some(compile_perl(&pattern, ignore_case)?)
+        Some(compile_perl_with_report(
+            heap, interner, &pattern_raw, ignore_case, caller_env,
+        )?)
     } else {
         None
     };
@@ -325,15 +384,23 @@ fn match_positions(
     let pattern = regex_text(&pattern, bytes);
     regex_workspace_guard(&pattern)?;
     let compiled = if perl && !fixed {
-        Some(compile_perl(&pattern, ignore)?)
+        Some(compile_perl_with_report(
+            heap, interner, &pattern, ignore, caller_env,
+        )?)
     } else {
         None
     };
+    // GNU validates and reports the user's original bytes; case folding is a
+    // compilation convenience after diagnostics, never part of the message.
+    let original_pattern = pattern.clone();
     let pattern = if ignore && !perl && !fixed {
         pattern.to_lowercase().into()
     } else {
         pattern
     };
+    if !fixed && !perl {
+        validate_tre_pattern(heap, interner, &original_pattern, caller_env)?;
+    }
     let posix = (!fixed && !perl).then(|| r_core::regex::PosixPattern::new(&pattern));
     let groups: Vec<_> = compiled
         .iter()
@@ -495,6 +562,11 @@ pub fn regexec_primitive(
     // the effective arrangement rather than the flag.
     let all_ascii = pattern.is_ascii() && texts.iter().all(|t| t.is_ascii());
     let use_bytes_flag = use_bytes_flag0 || all_ascii;
+    if !fixed
+        && let Err(error) = r_core::regex::validate_posix_ere(&pattern)
+    {
+        return Err(EvalError::Condition(format!("regcomp error: '{}'", error.reason())).into());
+    }
     let escaped_pattern = if fixed {
         pattern
             .chars()
@@ -717,7 +789,7 @@ pub fn gsub_primitive(
         return Ok(heap.alloc(RObject::String(vec![sentinel; texts.len()])));
     }
     if perl && !fixed {
-        let re = compile_perl(&pattern, ignore_case)?;
+        let re = compile_perl_with_report(heap, interner, &pattern_raw, ignore_case, caller_env)?;
         let mut out = Vec::with_capacity(texts.len());
         for (text, original) in texts.iter().zip(&originals) {
             if text == "\0NA" {
@@ -799,6 +871,9 @@ pub fn gsub_primitive(
         } else {
             Ok(value)
         };
+    }
+    if !fixed {
+        validate_tre_pattern(heap, interner, &pattern_raw, caller_env)?;
     }
     let replacement_is_na = replacement == "\0NA";
     let out: Vec<r_core::intern::InternedStr> = texts

@@ -380,13 +380,21 @@ fn warning_with_condition(
                 heap,
                 interner,
                 heap.conditions.warning_call_override,
-            ))
+            )
+            .split('\n')
+            .next()
+            .unwrap_or("")
+            .to_string())
         } else {
             heap.eval.contexts.last().and_then(|ctx| {
                 if ctx.call == ValueId::NIL {
                     None
                 } else {
-                    Some(r_core::print::deparse(heap, interner, ctx.call))
+                    Some(r_core::print::deparse(heap, interner, ctx.call)
+                    .split('\n')
+                    .next()
+                    .unwrap_or("")
+                    .to_string())
                 }
             })
         };
@@ -438,7 +446,11 @@ pub fn signal_deprecated_warning(
         if ctx.call == ValueId::NIL {
             None
         } else {
-            Some(r_core::print::deparse(heap, interner, ctx.call))
+            Some(r_core::print::deparse(heap, interner, ctx.call)
+                    .split('\n')
+                    .next()
+                    .unwrap_or("")
+                    .to_string())
         }
     });
     heap.conditions

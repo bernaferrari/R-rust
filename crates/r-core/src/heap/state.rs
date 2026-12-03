@@ -189,6 +189,11 @@ pub struct ConditionState {
     /// error unwinds outward, cleared when the condition is handled or
     /// reaches the top level. NIL means no error in flight.
     pub error_call: crate::id::ValueId,
+    /// Outer-to-inner closure names captured when the error first receives
+    /// its call attribution — the transient data GNU reads from its context
+    /// stack to render the concise `Calls:` traceback. Strings are copied so
+    /// unwinding and collection never invalidate the traceback.
+    pub error_traceback: Vec<String>,
     /// The explicit warning-attribution override while a mathlib warning
     /// signals — NIL outside the mathlib drain exactly as the ordinary
     /// path's context-scanning attribution arranges.

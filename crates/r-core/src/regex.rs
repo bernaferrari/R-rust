@@ -439,6 +439,459 @@ fn match_single_node(node: &Node, chars: &[char], pos: usize) -> Option<usize> {
     }
 }
 
+/// TRE's POSIX compile-time diagnostic lattice. The discriminants mirror
+/// `tre.h`; `reason` is the exact `tre_regerror` text R exposes through
+/// `reg_report`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PosixRegexError {
+    BadPat,
+    Collate,
+    CType,
+    Escape,
+    Subreg,
+    Brack,
+    Paren,
+    Brace,
+    BadBr,
+    Range,
+    Space,
+    BadRpt,
+}
+
+impl PosixRegexError {
+    pub fn reason(self) -> &'static str {
+        match self {
+            Self::BadPat => "Invalid regexp",
+            Self::Collate => "Unknown collating element",
+            Self::CType => "Unknown character class name",
+            Self::Escape => "Trailing backslash",
+            Self::Subreg => "Invalid back reference",
+            Self::Brack => "Missing ']'",
+            Self::Paren => "Missing ')'",
+            Self::Brace => "Missing '}'",
+            Self::BadBr => "Invalid contents of {}",
+            Self::Range => "Invalid character range",
+            Self::Space => "Out of memory",
+            Self::BadRpt => "Invalid use of repetition operators",
+        }
+    }
+}
+
+/// Validate the syntax of a POSIX ERE exactly as R's bundled TRE parser
+/// does. This is a diagnostic parser only: it follows tre-parse.c's
+/// acceptance lattice (including its empty-atom treatment of leading
+/// repetition operators, TRE's `(?...)` extensions, and its approximate-
+/// repetition grammar) without building the matching automaton.
+pub fn validate_posix_ere(pattern: &str) -> Result<(), PosixRegexError> {
+    let chars: Vec<char> = pattern.chars().collect();
+    let mut parser = TreSyntaxParser {
+        chars: &chars,
+        pos: 0,
+        depth: 0,
+        submatches: 0,
+        max_backref: -1,
+    };
+    parser.parse_re()?;
+    if parser.depth > 0 {
+        return Err(PosixRegexError::Paren);
+    }
+    if parser.max_backref > parser.submatches {
+        return Err(PosixRegexError::Subreg);
+    }
+    Ok(())
+}
+
+struct TreSyntaxParser<'a> {
+    chars: &'a [char],
+    pos: usize,
+    depth: i32,
+    submatches: i32,
+    max_backref: i32,
+}
+
+impl TreSyntaxParser<'_> {
+    fn at_end(&self) -> bool {
+        self.pos >= self.chars.len()
+    }
+
+    fn peek(&self, ahead: usize) -> Option<char> {
+        self.chars.get(self.pos + ahead).copied()
+    }
+
+    /// Parse branches until the end of the pattern or the closing `)` of
+    /// the innermost open group. TRE deliberately treats a top-level `)`
+    /// as a literal; only a positive parenthesis depth terminates a RE.
+    fn parse_re(&mut self) -> Result<(), PosixRegexError> {
+        while !self.at_end() {
+            match self.peek(0).unwrap() {
+                '|' => self.pos += 1,
+                ')' if self.depth > 0 => {
+                    self.pos += 1;
+                    self.depth -= 1;
+                    return Ok(());
+                }
+                _ => self.parse_piece()?,
+            }
+        }
+        Ok(())
+    }
+
+    fn parse_piece(&mut self) -> Result<(), PosixRegexError> {
+        self.parse_atom()?;
+        loop {
+            match self.peek(0) {
+                Some('*' | '+' | '?') => {
+                    // A question mark directly after one of these operators
+                    // is TRE's minimal-repetition marker. Star/plus in the
+                    // same position is reserved and is REG_BADRPT.
+                    if self.peek(1) == Some('?') {
+                        self.pos += 2;
+                    } else if matches!(self.peek(1), Some('*' | '+')) {
+                        return Err(PosixRegexError::BadRpt);
+                    } else {
+                        self.pos += 1;
+                    }
+                }
+                Some('{') => {
+                    self.pos += 1;
+                    self.parse_bound()?;
+                }
+                _ => return Ok(()),
+            }
+        }
+    }
+
+    fn parse_atom(&mut self) -> Result<(), PosixRegexError> {
+        let Some(c) = self.peek(0) else {
+            return Ok(());
+        };
+        match c {
+            '(' => self.parse_group(),
+            '[' => {
+                self.pos += 1;
+                self.parse_bracket()
+            }
+            '\\' => self.parse_escape(),
+            '.' | '^' | '$' => {
+                self.pos += 1;
+                Ok(())
+            }
+            // tre-parse.c creates an empty atom when one of these is seen
+            // where an atom is expected; the postfix parser then consumes it.
+            '*' | '+' | '?' | '{' | '|' => Ok(()),
+            ')' if self.depth > 0 => Ok(()),
+            _ => {
+                self.pos += 1;
+                Ok(())
+            }
+        }
+    }
+
+    fn parse_group(&mut self) -> Result<(), PosixRegexError> {
+        debug_assert_eq!(self.peek(0), Some('('));
+        if self.peek(1) != Some('?') {
+            self.pos += 1;
+            self.depth += 1;
+            self.submatches += 1;
+            return self.parse_re();
+        }
+
+        // TRE's Perl-like `(?...)` extension lattice: only i/n/r/U flags,
+        // `-`, a scoped `:` group, comments, and immediate `)` are accepted.
+        self.pos += 2;
+        loop {
+            let Some(c) = self.peek(0) else {
+                return Err(PosixRegexError::BadPat);
+            };
+            match c {
+                'i' | 'n' | 'r' | 'U' | '-' => self.pos += 1,
+                ':' => {
+                    self.pos += 1;
+                    self.depth += 1;
+                    return self.parse_re();
+                }
+                '#' => {
+                    self.pos += 1;
+                    while let Some(c) = self.peek(0) {
+                        if c == ')' {
+                            self.pos += 1;
+                            return Ok(());
+                        }
+                        self.pos += 1;
+                    }
+                    return Err(PosixRegexError::BadPat);
+                }
+                ')' => {
+                    self.pos += 1;
+                    return Ok(());
+                }
+                _ => return Err(PosixRegexError::BadPat),
+            }
+        }
+    }
+
+    fn parse_bracket(&mut self) -> Result<(), PosixRegexError> {
+        if self.peek(0) == Some('^') {
+            self.pos += 1;
+        }
+        let first = self.pos;
+        loop {
+            let Some(c) = self.peek(0) else {
+                return Err(PosixRegexError::Brack);
+            };
+            if c == ']' && self.pos > first {
+                self.pos += 1;
+                return Ok(());
+            }
+
+            // Ranges are recognized before character-class operators, and
+            // two ranges cannot share an endpoint exactly as tre-parse.c.
+            if self.pos + 2 < self.chars.len()
+                && self.peek(1) == Some('-')
+                && self.peek(2) != Some(']')
+            {
+                let min = c;
+                let max = self.peek(2).unwrap();
+                self.pos += 3;
+                if min > max {
+                    return Err(PosixRegexError::Range);
+                }
+                continue;
+            }
+            if self.pos + 1 < self.chars.len()
+                && c == '['
+                && matches!(self.peek(1), Some('.' | '='))
+            {
+                return Err(PosixRegexError::Collate);
+            }
+            if self.pos + 1 < self.chars.len() && c == '[' && self.peek(1) == Some(':') {
+                let mut end = self.pos + 2;
+                while end < self.chars.len() && self.chars[end] != ':' {
+                    end += 1;
+                }
+                if end == self.chars.len() {
+                    return Err(PosixRegexError::CType);
+                }
+                let name: String = self.chars[self.pos + 2..end].iter().collect();
+                if !matches!(
+                    name.as_str(),
+                    "alnum"
+                        | "alpha"
+                        | "blank"
+                        | "cntrl"
+                        | "digit"
+                        | "graph"
+                        | "lower"
+                        | "print"
+                        | "punct"
+                        | "space"
+                        | "upper"
+                        | "xdigit"
+                ) {
+                    return Err(PosixRegexError::CType);
+                }
+                if end + 2 > self.chars.len() {
+                    // The pinned GNU build's UB path reads beyond the end for
+                    // a valid named class whose closing colon is the final
+                    // byte; tre_new_item's growth guard deterministically
+                    // surfaces as REG_ESPACE there. That is the observable
+                    // oracle contract even though the source mechanism is UB.
+                    return Err(PosixRegexError::Space);
+                }
+                // TRE advances endptr + 2 unconditionally. It does not check
+                // that the byte after the colon really is `]`; one byte there
+                // is consumed either way.
+                self.pos = end + 2;
+                continue;
+            }
+            if c == '-' && self.pos != first && self.peek(1) != Some(']') {
+                return Err(PosixRegexError::Range);
+            }
+            self.pos += 1;
+        }
+    }
+
+    fn parse_escape(&mut self) -> Result<(), PosixRegexError> {
+        debug_assert_eq!(self.peek(0), Some('\\'));
+        if self.pos + 1 >= self.chars.len() {
+            return Err(PosixRegexError::Escape);
+        }
+        let escaped = self.chars[self.pos + 1];
+        if matches!(
+            escaped,
+            't' | 'n' | 'r' | 'f' | 'a' | 'e' | 'w' | 'W' | 's' | 'S' | 'd' | 'D'
+        ) {
+            self.pos += 2;
+            return Ok(());
+        }
+        if escaped == 'Q' {
+            // Literal quoting: metacharacters are inert through `\E` or the
+            // end of the pattern. The final literal remains a repeatable
+            // piece in TRE, but accepting the construction is all the
+            // diagnostic parser has to decide here.
+            self.pos += 2;
+            while self.pos + 1 < self.chars.len() {
+                if self.chars[self.pos] == '\\' && self.chars[self.pos + 1] == 'E' {
+                    self.pos += 2;
+                    return Ok(());
+                }
+                self.pos += 1;
+            }
+            self.pos = self.chars.len();
+            return Ok(());
+        }
+        if escaped == 'x' {
+            self.pos += 2;
+            if self.peek(0) == Some('{') {
+                self.pos += 1;
+                while let Some(c) = self.peek(0) {
+                    if c == '}' {
+                        self.pos += 1;
+                        return Ok(());
+                    }
+                    if !c.is_ascii_hexdigit() {
+                        return Err(PosixRegexError::Brace);
+                    }
+                    self.pos += 1;
+                }
+                return Err(PosixRegexError::Brace);
+            }
+            let digits = self.peek(0).is_some_and(|c| c.is_ascii_hexdigit()) as usize
+                + self.peek(1).is_some_and(|c| c.is_ascii_hexdigit()) as usize;
+            self.pos += digits.min(if digits == 2 { 2 } else { 1 });
+            return Ok(());
+        }
+        if escaped.is_ascii_digit() {
+            self.max_backref = self.max_backref.max(escaped as i32 - '0' as i32);
+        }
+        self.pos += 2;
+        Ok(())
+    }
+
+    fn parse_int(&mut self) -> i32 {
+        let mut num: i64 = -1;
+        let mut overflow = false;
+        while let Some(c) = self.peek(0) {
+            let Some(digit) = c.to_digit(10) else { break };
+            if num < 0 {
+                num = 0;
+            }
+            if num <= (i32::MAX as i64 - 9) / 10 {
+                num = num * 10 + i64::from(digit);
+            } else {
+                overflow = true;
+            }
+            self.pos += 1;
+        }
+        if overflow { -1 } else { num as i32 }
+    }
+
+    /// tre-parse.c's bounded/approximate repetition grammar. POSIX's plain
+    /// `{m}`, `{m,}`, and `{m,n}` forms are the common path; TRE also admits
+    /// its approximate-match cost/count extensions inside the same braces.
+    fn parse_bound(&mut self) -> Result<(), PosixRegexError> {
+        const RE_DUP_MAX: i32 = 255;
+        let initial = self.pos;
+        let mut min = -1;
+        if self.peek(0).is_some_and(|c| c.is_ascii_digit()) {
+            min = self.parse_int();
+        }
+        let mut max = min;
+        let mut explicit_max = false;
+        if self.peek(0) == Some(',') {
+            explicit_max = true;
+            self.pos += 1;
+            max = self.parse_int();
+        }
+        if (max >= 0 && min > max) || max > RE_DUP_MAX {
+            return Err(PosixRegexError::BadBr);
+        }
+
+        // TRE's approximate repetition extensions. Spaces and commas are
+        // separators in this subgrammar; tab is not a separator.
+        let mut counts_set = false;
+        let mut costs_set = false;
+        loop {
+            let start = self.pos;
+            if !counts_set {
+                while self.pos + 1 < self.chars.len() {
+                    match self.peek(0).unwrap() {
+                        '+' | '-' | '#' | '~' => {
+                            self.pos += 1;
+                            let _ = self.parse_int();
+                            if self.chars[self.pos - 1] != '~' {
+                                // The operator itself was consumed before the
+                                // number; inspect it by rewinding conceptually.
+                            }
+                            counts_set = true;
+                        }
+                        ',' | ' ' => self.pos += 1,
+                        '}' => break,
+                        _ => break,
+                    }
+                }
+            }
+            if !costs_set {
+                while self.pos + 1 < self.chars.len() {
+                    match self.peek(0).unwrap() {
+                        '+' | ' ' => self.pos += 1,
+                        '<' => {
+                            self.pos += 1;
+                            while self.peek(0) == Some(' ') {
+                                self.pos += 1;
+                            }
+                            let _ = self.parse_int();
+                        }
+                        ',' => {
+                            self.pos += 1;
+                            break;
+                        }
+                        c if c.is_ascii_digit() => {
+                            let _ = self.parse_int();
+                            match self.peek(0) {
+                                Some('i' | 'd' | 's') => {
+                                    self.pos += 1;
+                                    costs_set = true;
+                                }
+                                _ => return Err(PosixRegexError::BadBr),
+                            }
+                        }
+                        _ => break,
+                    }
+                }
+            }
+            if self.pos == start {
+                break;
+            }
+        }
+
+        // Empirically TRE rejects approximate count/cost operators after an
+        // explicit maximum repetition (`{1,2+}`), while accepting them in
+        // place of the maximum (`{1,+}`) or without a comma (`{1+}`).
+        if explicit_max
+            && max >= 0
+            && self.chars[initial..self.pos]
+                .iter()
+                .any(|c| matches!(c, '+' | '-' | '#' | '~' | '<'))
+        {
+            return Err(PosixRegexError::BadBr);
+        }
+        if self.pos >= self.chars.len() {
+            return Err(PosixRegexError::Brace);
+        }
+        if self.pos == initial || self.peek(0) != Some('}') {
+            return Err(PosixRegexError::BadBr);
+        }
+        self.pos += 1;
+        match self.peek(0) {
+            Some('?') => self.pos += 1,
+            Some('*' | '+') => return Err(PosixRegexError::BadRpt),
+            _ => {}
+        }
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use crate::regex::regex_search;
