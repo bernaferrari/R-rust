@@ -602,22 +602,7 @@ pub fn format_value(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> S
             return format_closure(heap, interner, *formals, *body, *env);
         }
         RObject::Environment { .. } => {
-            // Named environments print their name exactly as GNU's
-            // <environment: R_GlobalEnv> — the name rides the attribute
-            // chain in the new world.
-            let name =
-                crate::attrib::get_attrib(heap, interner, value, "name").and_then(|id| match heap
-                    .object(id)
-                {
-                    Some(RObject::String(values)) if !values.is_empty() => {
-                        Some(interner.string_text(values[0]).to_string())
-                    }
-                    _ => None,
-                });
-            return match name {
-                Some(n) if !n.is_empty() => format!("<environment: {n}>"),
-                _ => "<environment>".to_string(),
-            };
+            return encode_environment(heap, interner, value);
         }
         _ => return "<object>".to_string(),
     };
@@ -2279,6 +2264,89 @@ fn is_factor(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> bool {
 
 /// `[1] b a b c` over unquoted labels, then `Levels: a b c` — NA codes
 /// print as NA without a label exactly as GNU.
+/// One frame-local binding read by name without interning a fresh symbol.
+/// Namespace detection is part of environment encoding, and print's
+/// immutable interner view cannot mint the metadata symbol on demand.
+fn frame_value_by_name(
+    heap: &Heap,
+    interner: &SymbolInterner,
+    env: ValueId,
+    name: &str,
+) -> Option<ValueId> {
+    for sym in crate::env::frame_symbols(heap, env) {
+        if interner.symbol_name(sym) == name {
+            return crate::env::lookup_in_frame(heap, env, sym).map(|binding| binding.value);
+        }
+    }
+    None
+}
+
+/// GNU printutils.c's EncodeEnvironment arrangement. Special environments
+/// print their canonical names, package environments print their package:
+/// label, namespaces print namespace:<spec>, and every other environment
+/// prints a process-local hexadecimal identity. rport has no machine
+/// addresses for heap objects; the generational handle is the stable
+/// process-local identity, which is exactly the part of GNU's output whose
+/// digits are unspecified.
+pub fn encode_environment(heap: &Heap, interner: &SymbolInterner, env: ValueId) -> String {
+    if Some(env) == heap.packages.global_env_id {
+        return "<environment: R_GlobalEnv>".to_string();
+    }
+    if Some(env) == heap.packages.base_env_id {
+        return "<environment: base>".to_string();
+    }
+    if env == ValueId::EMPTY_ENV {
+        return "<environment: R_EmptyEnv>".to_string();
+    }
+    if let Some(name) = crate::attrib::get_attrib(heap, interner, env, "name")
+        .and_then(|id| match heap.object(id) {
+            Some(RObject::String(values)) if !values.is_empty() => {
+                Some(interner.string_text(values[0]).to_string())
+            }
+            _ => None,
+        })
+        .filter(|name| name.starts_with("package:"))
+    {
+        return format!("<environment: {name}>");
+    }
+    if let Some((name, _)) = heap
+        .packages
+        .package_registry
+        .iter()
+        .find(|(_, namespace)| **namespace == env)
+    {
+        return format!("<environment: namespace:{name}>");
+    }
+    if let Some(info) = frame_value_by_name(heap, interner, env, ".__NAMESPACE__.")
+        && let Some(spec) = frame_value_by_name(heap, interner, info, "spec")
+        && let Some(RObject::String(values)) = heap.object(spec)
+        && let Some(first) = values.first()
+    {
+        return format!("<environment: namespace:{}>", interner.string_text(*first));
+    }
+    let identity = env
+        .slot_index()
+        .map_or(0, |slot| ((env.generation() as u64) << 32) | slot as u64);
+    format!("<environment: 0x{identity:x}>")
+}
+
+/// The trailing environment line PrintClosure emits, absent only for a
+/// closure whose birth environment is the global environment.
+pub fn closure_environment_line(
+    heap: &Heap,
+    interner: &SymbolInterner,
+    closure: ValueId,
+) -> Option<String> {
+    let Some(RObject::Closure { env, .. }) = heap.object(closure) else {
+        return None;
+    };
+    if Some(*env) == heap.packages.global_env_id {
+        None
+    } else {
+        Some(encode_environment(heap, interner, *env))
+    }
+}
+
 /// GNU's PrintClosure surface for ordinary source closures: formals deparse
 /// inside `function (...)`, the body follows on the next line, brace bodies
 /// expanding one statement per indented line exactly as print.c arranges.
@@ -2316,7 +2384,8 @@ fn format_closure(
     let body_text = closure_body_text(heap, interner, body);
     let mut out = format!("function ({}) \n{}", formal_parts.join(", "), body_text);
     if Some(env) != heap.packages.global_env_id {
-        out.push_str("\n<environment>");
+        out.push('\n');
+        out.push_str(&encode_environment(heap, interner, env));
     }
     out
 }

@@ -198,6 +198,12 @@ fn render_node(
         if !nested && let Some(source_text) = &settings.root_source_text {
             heap.emit(source_text);
             heap.emit("\n");
+            // PrintClosure's environment line is independent of whether
+            // PrintLanguage selected the srcref text or the deparsed body.
+            if let Some(line) = r_core::print::closure_environment_line(heap, names, value) {
+                heap.emit(&line);
+                heap.emit("\n");
+            }
         } else {
             settings.plain(heap, names, display);
         }
