@@ -917,25 +917,6 @@ pub fn bootstrap_env(heap: &mut Heap, interner: &mut SymbolInterner) -> ValueId 
     sync_dot_options(heap, interner);
     let genv_sym = interner.intern_symbol(".GlobalEnv");
     env::define(heap, base, genv_sym, user).expect(".GlobalEnv");
-    // The global environment carries its printed name — GNU's
-    // R_GlobalEnv exactly — through the slot attribute chain.
-    {
-        let name_sym = interner.intern_symbol("name");
-        let name_val = heap.alloc(RObject::String(vec![interner.intern_string("R_GlobalEnv")]));
-        let tag_obj = heap.alloc(RObject::Symbol {
-            name: name_sym,
-            value: ValueId::UNBOUND,
-            internal: ValueId::NIL,
-        });
-        let chain = heap.alloc(RObject::Pairlist {
-            car: name_val,
-            cdr: ValueId::NIL,
-            tag: tag_obj,
-        });
-        if let Some(slot) = heap.get_mut(user) {
-            slot.attrib = chain;
-        }
-    }
     // version and R.version share one list object — identical() over
     // them is TRUE exactly as GNU's aliased constants.
     {
@@ -969,7 +950,6 @@ pub fn bootstrap_env(heap: &mut Heap, interner: &mut SymbolInterner) -> ValueId 
     // base R fragments then install primarily here and are copied into
     // baseenv after bootstrap's wrappers complete.
     let base_namespace = env::new_environment(heap, user);
-    name_environment(heap, interner, base_namespace, "base");
     for sym in env::frame_symbols(heap, base) {
         if let Some(binding) = env::lookup_in_frame(heap, base, sym) {
             let _ = env::define(heap, base_namespace, sym, binding.value);
@@ -3293,6 +3273,38 @@ cat("table:", exists("print.condition", tab, inherits=FALSE), exists("print.warn
             "exists: TRUE FALSE FALSE \n",
             "primitive: FALSE FALSE \n",
             "table: TRUE FALSE \n",
+        );
+        assert_eq!(output, expected);
+    }
+
+    #[test]
+    fn canonical_environments_do_not_print_synthetic_name_attributes() {
+        let mut session = Session::new();
+        let output = session
+            .eval_script(
+                r#"print(.GlobalEnv)
+print(attributes(.GlobalEnv))
+print(environmentName(.GlobalEnv))
+print(asNamespace("stats"))
+print(attributes(asNamespace("stats")))
+print(environmentName(asNamespace("stats")))
+attr(.GlobalEnv, "name") <- "userglobal"
+print(.GlobalEnv)
+print(environmentName(.GlobalEnv))
+"#,
+            )
+            .expect("environment name lattice");
+        let expected = concat!(
+            "<environment: R_GlobalEnv>\n",
+            "NULL\n",
+            "[1] \"R_GlobalEnv\"\n",
+            "<environment: namespace:stats>\n",
+            "NULL\n",
+            "[1] \"stats\"\n",
+            "<environment: R_GlobalEnv>\n",
+            "attr(,\"name\")\n",
+            "[1] \"userglobal\"\n",
+            "[1] \"R_GlobalEnv\"\n",
         );
         assert_eq!(output, expected);
     }

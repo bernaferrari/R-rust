@@ -435,7 +435,6 @@ fn load(
     ]));
     let spec = copy_with_attrib(heap, interner, spec, "names", names)?;
     let path = heap.alloc(RObject::String(vec![interner.intern_string(dir)]));
-    crate::packages::name_environment(heap, interner, namespace, package);
     for (frame, name, value) in [
         (namespace, ".__NAMESPACE__.", metadata),
         (metadata, "spec", spec),

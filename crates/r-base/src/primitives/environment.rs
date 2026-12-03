@@ -889,9 +889,28 @@ pub fn parent_env_set(
     Ok(target)
 }
 
-/// The environment's print name exactly as environmentName arranges —
-/// the attribute when present, empty otherwise.
+/// The environment's print name exactly as environmentName arranges.
+/// Canonical environments answer their identity names before consulting
+/// attributes — a user attribute on .GlobalEnv never renames R_GlobalEnv —
+/// while ordinary and attachment environments use their `name` attribute.
 fn environment_name_of(heap: &Heap, interner: &SymbolInterner, env: ValueId) -> String {
+    if Some(env) == heap.packages.global_env_id {
+        return "R_GlobalEnv".to_string();
+    }
+    if Some(env) == heap.packages.base_env_id {
+        return "base".to_string();
+    }
+    if env == ValueId::EMPTY_ENV {
+        return "R_EmptyEnv".to_string();
+    }
+    if let Some((name, _)) = heap
+        .packages
+        .package_registry
+        .iter()
+        .find(|(_, namespace)| **namespace == env)
+    {
+        return name.clone();
+    }
     get_attrib(heap, interner, env, "name")
         .and_then(|n| string_operand(heap, interner, n))
         .unwrap_or_default()

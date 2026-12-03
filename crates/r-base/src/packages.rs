@@ -1462,7 +1462,6 @@ pub(crate) fn load_grid_namespace(
     let base = heap.packages.base_namespace_id.unwrap_or(ValueId::BASE_ENV);
     let roots = heap.eval.eval_roots.frame();
     let ns = roots.protect(env::new_environment(heap, base));
-    name_environment(heap, interner, ns, "grid");
     for source in [
         include_str!("assets/grid/grid.R"),
         include_str!("assets/grid/just.R"),
