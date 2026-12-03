@@ -264,13 +264,13 @@ pub fn arithmetic(
         (NumericInput::Integer(a), NumericInput::Integer(b)) if op != DIV && op != POW => {
             if op == IDIV {
                 let folded = fold_recycled(a, b, |x, y| {
-                    // GNU integer division truncates; division by zero or
-                    // the INT_MIN/-1 overflow yields NA exactly.
+                    // GNU R floors integer quotients. The missing-value
+                    // sentinel is excluded before the division.
                     if y == 0 || x == r_core::object::NA_INTEGER || y == r_core::object::NA_INTEGER
                     {
                         r_core::object::NA_INTEGER
                     } else {
-                        x.checked_div(y).unwrap_or(r_core::object::NA_INTEGER)
+                        (f64::from(x) / f64::from(y)).floor() as i32
                     }
                 });
                 let result = heap.alloc(RObject::Integer(folded));
@@ -290,7 +290,16 @@ pub fn arithmetic(
                     return NA_INTEGER;
                 }
                 if op == MOD {
-                    return if y == 0 { NA_INTEGER } else { x % y };
+                    if y == 0 {
+                        return NA_INTEGER;
+                    }
+                    let remainder = x % y;
+                    // GNU R uses the divisor's sign for nonzero remainders.
+                    return if remainder != 0 && remainder.is_negative() != y.is_negative() {
+                        remainder + y
+                    } else {
+                        remainder
+                    };
                 }
                 let value = match op {
                     ADD => x.checked_add(y),

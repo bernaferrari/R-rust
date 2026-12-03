@@ -67,5 +67,15 @@ stopifnot(identical(lapply(1:4, forwarded, sh = 2L), list(3L, 6L, 11L, 18L)))
 unused <- compiler::cmpfun(function(x, shift) x*x + 1L)
 stopifnot(identical(lapply(1:4, unused, shift = stop("unused argument forced")),
                     list(2L, 5L, 10L, 17L)))
+# Signed integer division rounds down. The remainder has the
+# divisor's sign, including when it is computed by a callback fallback.
+numerator <- c(-5L, 5L, -4L, 4L, 0L, NA_integer_, 5L)
+divisor <- c(2L, -2L, 2L, -2L, -2L, 2L, 0L)
+stopifnot(identical(numerator %/% divisor, c(-3L, -3L, -2L, -2L, 0L, NA_integer_, NA_integer_)),
+          identical(numerator %% divisor, c(1L, -1L, 0L, 0L, 0L, NA_integer_, NA_integer_)),
+          identical(c(-5L, 5L, -4L) %% 2L, c(1L, 1L, 0L)))
+remainder_plus_one <- compiler::cmpfun(function(x) x %% 2L + 1L)
+stopifnot(identical(lapply(c(3L, 4L, -5L, -4L), remainder_plus_one),
+                    list(2L, 1L, 2L, 1L)))
 invisible(compiler::enableJIT(old))
 cat("ok\n")
