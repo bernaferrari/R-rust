@@ -221,8 +221,11 @@ fn byte_error_prefix_len(bytes: &[u8], limit: usize) -> usize {
             _ => 0,
         };
         let width = end - start;
-        if needed > 1 && width == needed && std::str::from_utf8(&bytes[start..end]).is_ok() {
-            return end;
+        if needed > 1
+            && width >= needed
+            && std::str::from_utf8(&bytes[start..start + needed]).is_ok()
+        {
+            return start + needed;
         }
         if needed == 1 && width > 1 {
             // Stray continuation bytes after a complete ASCII byte are
