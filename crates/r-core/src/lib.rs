@@ -34,6 +34,7 @@ pub(crate) mod regex_tnfa;
 pub mod rng;
 pub mod roots;
 pub mod support;
+pub mod unicode_case;
 pub mod unicode_width;
 pub mod vfile;
 

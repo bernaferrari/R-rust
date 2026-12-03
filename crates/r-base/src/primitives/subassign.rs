@@ -933,6 +933,36 @@ pub fn subset_replace(
             out = copy_with_attrib(heap, interner, out, aname, avalue).unwrap_or(out);
         }
     }
+    // VectorAssign mutates a duplicate of the object, so custom attributes
+    // survive replacement untouched. copyMostAttrib excludes only the
+    // shape/name triplet handled above; user attributes such as note are
+    // not part of the factor/class fast list and must ride across too.
+    let source_chain = heap
+        .get(object)
+        .map(|slot| slot.attrib)
+        .unwrap_or(ValueId::NIL);
+    let mut cursor = source_chain;
+    for _ in 0..10_000 {
+        if cursor == ValueId::NIL {
+            break;
+        }
+        let step = match heap.object(cursor) {
+            Some(RObject::Pairlist { car, cdr, tag }) => Some((*car, *cdr, *tag)),
+            _ => None,
+        };
+        let Some((car, next, tag)) = step else {
+            break;
+        };
+        if let Some(RObject::Symbol { name, .. }) = heap.object(tag) {
+            let attr_name = interner.symbol_name(*name).to_string();
+            if !matches!(attr_name.as_str(), "names" | "dim" | "dimnames")
+                && get_attrib(heap, interner, out, &attr_name).is_none()
+            {
+                out = copy_with_attrib(heap, interner, out, &attr_name, car).unwrap_or(out);
+            }
+        }
+        cursor = next;
+    }
     Ok(out)
 }
 

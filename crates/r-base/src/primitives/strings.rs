@@ -685,8 +685,11 @@ pub fn transform_strings(
     }
 }
 
-/// toupper/tolower — ASCII case transforms with NA propagation exactly as
-/// GNU's C-locale behavior.
+/// toupper/tolower — GNU's simple Unicode case transform. The public
+/// closure owns as.character coercion; the internal entry point requires
+/// an already-character vector. UTF-8 and latin1 elements translate into
+/// Unicode, map one-to-one through GNU's Ri18n tables, and answer UTF-8;
+/// bytes-marked elements are a hard translation barrier exactly as GNU.
 pub fn case_transform_primitive(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
@@ -694,25 +697,52 @@ pub fn case_transform_primitive(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
+    use r_core::intern::EncMark;
     let operands = eval_args(heap, interner, args, caller_env, 1)?;
-    let vals = transform_strings(heap, interner, operands[0]).map_err(RSignal::from)?;
-    let out: Vec<_> = vals
-        .iter()
-        .map(|v| {
-            let text = interner.string_text(*v).to_string();
-            if text == "\0NA" {
-                interner.intern_string("\0NA")
-            } else {
-                let transformed: String = if op == TOUPPER {
-                    text.chars().flat_map(|c| c.to_uppercase()).collect()
-                } else {
-                    text.chars().flat_map(|c| c.to_lowercase()).collect()
-                };
-                interner.intern_string(&transformed)
+    let input = operands[0];
+    let vals = match heap.object(input) {
+        Some(RObject::String(vals)) => vals.clone(),
+        _ => return Err(EvalError::Condition("non-character argument".to_string()).into()),
+    };
+    let upper = op == TOUPPER;
+    let mut out = Vec::with_capacity(vals.len());
+    for id in vals {
+        if interner.enc_mark(id) == EncMark::Bytes {
+            return Err(EvalError::Condition(
+                "translating strings with \"bytes\" encoding is not allowed".to_string(),
+            )
+            .into());
+        }
+        if interner.string_bytes(id) == b"\0NA" {
+            out.push(id);
+            continue;
+        }
+        let text = if interner.enc_mark(id) == EncMark::Latin1 {
+            interner.utf8_text(id).into_owned()
+        } else {
+            let bytes = interner.string_bytes(id);
+            match std::str::from_utf8(bytes) {
+                Ok(valid) => valid.to_owned(),
+                Err(_) => {
+                    // utf8towcs reports the original input inside the
+                    // diagnostic. Full byte ownership of that condition is
+                    // implemented by the byte-diagnostic layer; the public
+                    // shape begins with `invalid input` and ends in the
+                    // utf8towcs attribution exactly as GNU.
+                    let lossy = String::from_utf8_lossy(bytes);
+                    return Err(EvalError::Condition(format!(
+                        "invalid input '{lossy}' in 'utf8towcs'"
+                    ))
+                    .into());
+                }
             }
-        })
-        .collect();
-    Ok(heap.alloc(RObject::String(out)))
+        };
+        let transformed = r_core::unicode_case::simple_case_text(&text, upper);
+        out.push(interner.intern_string(&transformed));
+    }
+    let value = heap.alloc(RObject::String(out));
+    copy_shallow_attributes(heap, input, value);
+    Ok(value)
 }
 
 /// chartr(old, new, x) — character-by-character translation exactly as
