@@ -177,6 +177,273 @@ fn smooth(
     }
 }
 
+/// Admission failure for the registered ten-argument Fortran entry. GNU has
+/// no validation layer; these diagnostics belong to the checked boundary.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum NativeError {
+    ObservationCount,
+    ShortBuffer,
+    NonfiniteInput,
+    UnorderedAbscissae,
+    TooFewObservations,
+    NonfiniteSpan,
+    WorkspaceOverflow,
+    PeriodicSpan,
+}
+
+impl std::fmt::Display for NativeError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::ObservationCount => {
+                "supersmoother requires a positive representable observation count"
+            }
+            Self::ShortBuffer => "short supersmoother observation or output buffer",
+            Self::NonfiniteInput => "supersmoother observations must be finite",
+            Self::UnorderedAbscissae => "supersmoother abscissae must be ordered",
+            Self::TooFewObservations => {
+                "nonconstant supersmoother requires at least four observations"
+            }
+            Self::NonfiniteSpan => "supersmoother span must be finite",
+            Self::WorkspaceOverflow => "supersmoother workspace overflow",
+            Self::PeriodicSpan => "supersmoother periodic span exceeds its observation buffer",
+        })
+    }
+}
+
+impl std::error::Error for NativeError {}
+
+fn native_window_width(n: usize, span: f64) -> Result<usize, NativeError> {
+    let width = (0.5 * span * n as f64 + 0.5).trunc().max(2.0);
+    if !width.is_finite() || width > i32::MAX as f64 {
+        return Err(NativeError::PeriodicSpan);
+    }
+    Ok(width as usize)
+}
+
+/// Validate the registered entry's actual input and workspace extents before
+/// any caller-visible write. The constant boundary genuinely reads neither
+/// `sc` nor `edf`; fixed span writes only the first `sc` column; automatic
+/// span selection uses all seven columns and writes `edf`.
+#[allow(clippy::too_many_arguments)]
+fn validate_native(
+    n: usize,
+    x: &[f64],
+    y: &[f64],
+    w: &[f64],
+    iper: i32,
+    span: f64,
+    smo_len: usize,
+    sc_len: usize,
+    edf_len: usize,
+) -> Result<(), NativeError> {
+    if n == 0 || n > i32::MAX as usize {
+        return Err(NativeError::ObservationCount);
+    }
+    if x.len() < n || y.len() < n || w.len() < n || smo_len < n {
+        return Err(NativeError::ShortBuffer);
+    }
+    if x[..n]
+        .iter()
+        .chain(&y[..n])
+        .chain(&w[..n])
+        .any(|value| !value.is_finite())
+    {
+        return Err(NativeError::NonfiniteInput);
+    }
+    if x[n - 1] <= x[0] {
+        return Ok(());
+    }
+    if n < 4 {
+        return Err(NativeError::TooFewObservations);
+    }
+    if x[..n].windows(2).any(|pair| pair[0] > pair[1]) {
+        return Err(NativeError::UnorderedAbscissae);
+    }
+    if !span.is_finite() {
+        return Err(NativeError::NonfiniteSpan);
+    }
+    let width = if span > 0.0 {
+        n
+    } else {
+        n.checked_mul(7).ok_or(NativeError::WorkspaceOverflow)?
+    };
+    if sc_len < width {
+        return Err(NativeError::ShortBuffer);
+    }
+    if span <= 0.0 && edf_len < 1 {
+        return Err(NativeError::ShortBuffer);
+    }
+    let periodic_width = if span > 0.0 {
+        native_window_width(n, span)?
+    } else {
+        native_window_width(n, SPANS[2])?
+    };
+    if iper == 2 && x[0] >= 0.0 && x[n - 1] <= 1.0 && periodic_width >= n {
+        return Err(NativeError::PeriodicSpan);
+    }
+    Ok(())
+}
+
+/// Run the default `ismethod = 0`, `trace = FALSE` registered Fortran entry
+/// over caller-owned buffers. `smo`, `sc`, and `edf` are prefixed exactly as
+/// GNU writes them; all caller tails remain the adapter's responsibility.
+#[allow(clippy::too_many_arguments)]
+pub fn supsmu_native(
+    n: usize,
+    x: &[f64],
+    y: &[f64],
+    w: &[f64],
+    iper: i32,
+    span: f64,
+    alpha: f64,
+    smo: &mut [f64],
+    sc: &mut [f64],
+    edf: &mut [f64],
+) -> Result<(), NativeError> {
+    validate_native(n, x, y, w, iper, span, smo.len(), sc.len(), edf.len())?;
+    let x = &x[..n];
+    let y = &y[..n];
+    let w = &w[..n];
+    let smo = &mut smo[..n];
+
+    // x(n) <= x(1): the boundary branch returns before touching sc or edf.
+    if x[n - 1] <= x[0] {
+        let mut sy = 0.0;
+        let mut sw = 0.0;
+        for j in 0..n {
+            sy += w[j] * y[j];
+            sw += w[j];
+        }
+        let a = if sw > 0.0 { sy / sw } else { 0.0 };
+        smo.fill(a);
+        return Ok(());
+    }
+
+    let mut i = (n / 4).max(1) as i64;
+    let mut j = 3 * i;
+    if j as usize > n {
+        j = n as i64;
+    }
+    let mut scale = x[(j - 1) as usize] - x[(i - 1) as usize];
+    while scale <= 0.0 {
+        if j < n as i64 {
+            j += 1;
+        }
+        if i > 1 {
+            i -= 1;
+        }
+        scale = x[(j - 1) as usize] - x[(i - 1) as usize];
+    }
+    let vsmlsq = (EPS * scale) * (EPS * scale);
+    let mut jper = iper;
+    if iper == 2 && (x[0] < 0.0 || x[n - 1] > 1.0) {
+        jper = 1;
+    }
+    if !(1..=2).contains(&jper) {
+        jper = 1;
+    }
+
+    if span > 0.0 {
+        smooth(x, y, w, span, jper, vsmlsq, smo, &mut sc[..n]);
+        return Ok(());
+    }
+
+    // Cross-validation. GNU uses column 7 first for each raw acvr vector and
+    // then for the selected span; columns two and four are overwritten again
+    // by the smoothed span sequence and interpolation input respectively.
+    let mut h = vec![0.0; n];
+    for column in 0..3 {
+        let mut fit = vec![0.0; n];
+        let mut raw_cv = vec![0.0; n];
+        smooth(
+            x,
+            y,
+            w,
+            SPANS[column],
+            jper,
+            vsmlsq,
+            &mut fit,
+            &mut raw_cv,
+        );
+        for row in 0..n {
+            sc[6 * n + row] = raw_cv[row];
+        }
+        let mut smoothed_cv = vec![0.0; n];
+        smooth(
+            x,
+            &raw_cv,
+            w,
+            SPANS[1],
+            -jper,
+            vsmlsq,
+            &mut smoothed_cv,
+            &mut h,
+        );
+        for row in 0..n {
+            sc[(2 * column) * n + row] = fit[row];
+            sc[(2 * column + 1) * n + row] = smoothed_cv[row];
+        }
+    }
+    for row in 0..n {
+        let mut resmin = BIG;
+        for column in 0..3 {
+            if sc[(2 * column + 1) * n + row] < resmin {
+                resmin = sc[(2 * column + 1) * n + row];
+                sc[6 * n + row] = SPANS[column];
+            }
+        }
+        if alpha > 0.0 && alpha <= 10.0 && resmin < sc[5 * n + row] && resmin > 0.0 {
+            sc[6 * n + row] += (SPANS[2] - sc[6 * n + row])
+                * SML.max(resmin / sc[5 * n + row]).powf(10.0 - alpha);
+        }
+    }
+
+    let selected: Vec<f64> = sc[6 * n..7 * n].to_vec();
+    let mut smoothed_spans = vec![0.0; n];
+    smooth(
+        x,
+        &selected,
+        w,
+        SPANS[1],
+        -jper,
+        vsmlsq,
+        &mut smoothed_spans,
+        &mut h,
+    );
+    let mut interpolation = vec![0.0; n];
+    for row in 0..n {
+        let mut s2 = smoothed_spans[row];
+        if s2 <= SPANS[0] {
+            s2 = SPANS[0];
+        }
+        if s2 >= SPANS[2] {
+            s2 = SPANS[2];
+        }
+        sc[n + row] = s2;
+        let mut f = s2 - SPANS[1];
+        interpolation[row] = if f < 0.0 {
+            f = -f / (SPANS[1] - SPANS[0]);
+            (1.0 - f) * sc[2 * n + row] + f * sc[row]
+        } else {
+            f /= SPANS[2] - SPANS[1];
+            (1.0 - f) * sc[2 * n + row] + f * sc[4 * n + row]
+        };
+    }
+    sc[3 * n..4 * n].copy_from_slice(&interpolation);
+    smooth(
+        x,
+        &interpolation,
+        w,
+        SPANS[0],
+        -jper,
+        vsmlsq,
+        smo,
+        &mut h,
+    );
+    edf[0] = 0.0;
+    Ok(())
+}
+
 /// The super smoother entry exactly as the Fortran supsmu arranges —
 /// boundary equal-x collapse to the weighted mean, the IQR scale walk,
 /// fixed-span single pass, or the three-span cross-validation with the

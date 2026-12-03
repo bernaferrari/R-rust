@@ -2911,6 +2911,69 @@ stopifnot(identical(conditionMessage(badshape),
     }
 
     #[test]
+    fn stats_supsmu_native_oracle_regression() {
+        let mut session = Session::new();
+        let script = r#"
+cs <- get("C_supsmu", asNamespace("stats"))
+x <- (0:23)/23
+y <- sin(x*6)+x*.25+rep(c(.03,-.02),12)
+n <- length(x)
+smo0 <- structure(rep(3.5, n+2L), foo = "kept")
+sc0 <- rep(7.75, 7L*n+2L)
+z <- .Fortran(cs, as.integer(c(n,991L)), c(x,901.25,902.5), c(y,903.25,904.5),
+    c(rep(1,n),905.25,906.5), as.integer(c(1L,992L)), c(.3,993.25), double(),
+    smo = smo0, sc = sc0, edf = c(6.25,995.25))
+stopifnot(identical(paste(names(z), collapse="|"), "|||||||smo|sc|edf"))
+stopifnot(max(abs(z$smo[1:4] - c(0x1.d839c6be5bccp-3, 0x1.6c80a957cd02ep-2,
+    0x1.ece46f506c1fdp-2, 0x1.36a41aa4859e6p-1))) < 2e-14)
+stopifnot(max(abs(z$sc[1:4] - c(0x1.4a187c0c2aaep-2, 0x1.290b43bd6a956p-3,
+    0x1.56ac8031cafp-4, 0x1.04ad3877cd686p-3))) < 2e-14)
+stopifnot(identical(z$smo[(n+1):(n+2)], c(3.5,3.5)))
+stopifnot(identical(z$sc[(7*n+1):(7*n+2)], c(7.75,7.75)))
+stopifnot(identical(z$edf, c(6.25,995.25)))
+stopifnot(identical(attr(z$smo, "foo"), "kept"))
+stopifnot(identical(smo0, structure(rep(3.5, n+2L), foo = "kept")))
+
+## Automatic selection writes edf and all seven column-major scratch columns;
+## the two caller tail slots remain untouched.
+za <- .Fortran(cs, n, x, y, rep(1,n), 1L, 0, 0, rep(3.5,n+2L),
+    rep(7.75,7L*n+2L), c(6.25,995.25))
+stopifnot(identical(za[[10]], c(0,995.25)))
+stopifnot(identical(za[[8]][(n+1):(n+2)], c(3.5,3.5)))
+stopifnot(identical(za[[9]][(7*n+1):(7*n+2)], c(7.75,7.75)))
+stopifnot(max(abs(za[[8]][1:4] - c(0x1.e1659cf5927acp-5, 0x1.0f55c55be3df1p-2,
+    0x1.e27ed719156edp-2, 0x1.4ee86722e1953p-1))) < 7e-14)
+
+## The constant boundary is a weighted mean and genuinely leaves sc/edf
+## unread, including GNU's zero-length unused scalar/workspace neighbor.
+zc <- .Fortran(cs, 3L, rep(2,3), c(1,3,7), c(1,2,3), integer(), double(), double(),
+    rep(3.5,5), double(), double())
+stopifnot(identical(zc[[8]], c(14/3,14/3,14/3,3.5,3.5)))
+stopifnot(identical(length(zc[[9]]), 0L), identical(length(zc[[10]]), 0L))
+zw <- .Fortran(cs, 1L, 2, 3, 0, integer(), double(), double(), rep(3.5,3), double(), double())
+stopifnot(identical(zw[[8]], c(0,3.5,3.5)))
+
+xn <- x; xn[2] <- NA
+naerr <- tryCatch(.Fortran(cs,n,xn,y,rep(1,n),1L,0,0,rep(0,n),rep(0,7*n),0),
+    error=function(e) e)
+stopifnot(identical(conditionMessage(naerr), "NA/NaN/Inf in foreign function call (arg 2)"))
+count <- tryCatch(.Fortran(cs, 1L), error=function(e) e)
+stopifnot(identical(conditionMessage(count),
+    "Incorrect number of arguments (1), expecting 10 for 'supsmu'"))
+badtype <- tryCatch(.Fortran(cs, as.double(n),x,y,rep(1,n),1L,0,0,rep(0,n),rep(0,7*n),0),
+    error=function(e) e)
+stopifnot(identical(conditionMessage(badtype), "supsmu argument 1 must be an integer vector"))
+short <- tryCatch(.Fortran(cs,n,x,y,rep(1,n),1L,0,0,rep(0,n-1L),rep(0,7*n),0),
+    error=function(e) e)
+stopifnot(identical(conditionMessage(short),
+    "supsmu argument 8 needs at least 24 elements, received 23"))
+"#;
+        session
+            .eval_script(script)
+            .expect("stats supsmu native oracle regression");
+    }
+
+    #[test]
     fn math_group_preserves_gnu_attribute_chains() {
         let mut session = Session::new();
         let script = r#"
@@ -3013,6 +3076,42 @@ stopifnot(identical(class(fm), c("mts", "ts")), identical(dim(fm), c(4L, 3L)))
         session
             .eval_script(script)
             .expect("stats fft filter native oracle regression");
+    }
+
+    #[test]
+    fn closure_environment_printing_matches_gnu_lattice() {
+        let mut session = Session::new();
+        let script = r#"
+out <- capture.output(print(local(function(x) x)))
+stopifnot(identical(out[1:2], c('function (x) ', 'x')))
+stopifnot(grepl('^<environment: 0x[0-9a-f]+>$', out[3]))
+global.fun <- function(x) x
+out <- capture.output(print(global.fun))
+stopifnot(!any(grepl('^<environment:', out)))
+ns.fun <- function(x) x
+environment(ns.fun) <- asNamespace('stats')
+out <- capture.output(print(ns.fun))
+stopifnot(identical(out[length(out)], '<environment: namespace:stats>'))
+pkg.fun <- function(x) x
+environment(pkg.fun) <- as.environment('package:stats')
+out <- capture.output(print(pkg.fun))
+stopifnot(identical(out[length(out)], '<environment: package:stats>'))
+base.fun <- function(x) x
+environment(base.fun) <- baseenv()
+out <- capture.output(print(base.fun))
+stopifnot(identical(out[length(out)], '<environment: base>'))
+txt <- 'sfun <- function(x)\n{\n    # inside comment\n    x +\n        1\n}\n'
+local({
+    eval(parse(text = txt, keep.source = TRUE), envir = environment())
+    out <- capture.output(print.default(sfun))
+    stopifnot(identical(out[1], 'function(x)'))
+    stopifnot(any(out == '    # inside comment'))
+    stopifnot(grepl('^<environment: 0x[0-9a-f]+>$', out[length(out)]))
+})
+"#;
+        session
+            .eval_script(script)
+            .expect("closure environment printing regression");
     }
 
     #[test]

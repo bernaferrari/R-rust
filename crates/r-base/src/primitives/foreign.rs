@@ -564,6 +564,75 @@ fn pppred_fortran_native_adapter(
     foreign_copyback_result(heap, interner, tagged, values, &updates)
 }
 
+fn supsmu_fortran_native_adapter(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    tagged: &[(ValueId, ValueId)],
+    values: &[ValueId],
+) -> EvalResult {
+    const SYMBOL: &str = "supsmu";
+    if values.len() != 10 {
+        return Err(incorrect_foreign_count(SYMBOL, values.len(), 10));
+    }
+
+    // ppr.f's actual ABI is integer n, three double observation vectors,
+    // integer iper, two double control scalars, and three double output
+    // buffers. The registration object has no parameterTypes.
+    let n = foreign_dimension(heap, values, 0, SYMBOL, 1)?;
+    let x = foreign_real_arg(heap, values, 1, SYMBOL)?;
+    let y = foreign_real_arg(heap, values, 2, SYMBOL)?;
+    let w = foreign_real_arg(heap, values, 3, SYMBOL)?;
+    // The constant boundary returns before reading iper, span, alpha, sc, or
+    // edf. GNU-valid constant neighbors may therefore pass zero-length unused
+    // scalar slots; nonconstant data still requires genuine scalars.
+    let constant_boundary = x[n - 1] <= x[0];
+    let integer_control = |index: usize| -> Result<i32, RSignal> {
+        let data = foreign_integer_arg(heap, values, index, SYMBOL)?;
+        if data.is_empty() && constant_boundary {
+            Ok(0)
+        } else {
+            require_foreign_length(SYMBOL, index, data.len(), 1)?;
+            Ok(data[0])
+        }
+    };
+    let real_control = |index: usize| -> Result<f64, RSignal> {
+        let data = foreign_real_arg(heap, values, index, SYMBOL)?;
+        if data.is_empty() && constant_boundary {
+            Ok(0.0)
+        } else {
+            require_foreign_length(SYMBOL, index, data.len(), 1)?;
+            Ok(data[0])
+        }
+    };
+    let iper = integer_control(4)?;
+    let span = real_control(5)?;
+    let alpha_data = foreign_real_arg(heap, values, 6, SYMBOL)?;
+    let alpha = if alpha_data.is_empty() && (constant_boundary || span > 0.0) {
+        0.0
+    } else {
+        require_foreign_length(SYMBOL, 6, alpha_data.len(), 1)?;
+        alpha_data[0]
+    };
+    let mut smo = foreign_real_arg(heap, values, 7, SYMBOL)?;
+    let mut sc = foreign_real_arg(heap, values, 8, SYMBOL)?;
+    let mut edf = foreign_real_arg(heap, values, 9, SYMBOL)?;
+    for (index, actual) in [(1, x.len()), (2, y.len()), (3, w.len()), (7, smo.len())] {
+        require_foreign_length(SYMBOL, index, actual, n)?;
+    }
+
+    r_stats::supsmu::supsmu_native(
+        n, &x, &y, &w, iper, span, alpha, &mut smo, &mut sc, &mut edf,
+    )
+    .map_err(|error| EvalError::Condition(error.to_string()))?;
+
+    let updates = [
+        (7, real_copyback(heap, values[7], smo)),
+        (8, real_copyback(heap, values[8], sc)),
+        (9, real_copyback(heap, values[9], edf)),
+    ];
+    foreign_copyback_result(heap, interner, tagged, values, &updates)
+}
+
 fn loess_c_native_adapter(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
@@ -1047,7 +1116,10 @@ pub fn foreign_interface_stub(
             }
             if let Some(registration) = native_registration_of(heap, first)
                 && registration.package == "stats"
-                && matches!(registration.symbol, "stl" | "lowesw" | "lowesp" | "pppred")
+                && matches!(
+                    registration.symbol,
+                    "stl" | "lowesw" | "lowesp" | "pppred" | "supsmu"
+                )
             {
                 let (native_tagged, naok) =
                     strip_dotcode_controls(heap, interner, &raw_tagged[1..], caller_env)?;
@@ -1064,6 +1136,9 @@ pub fn foreign_interface_stub(
                 }
                 if registration.symbol == "pppred" {
                     return pppred_fortran_native_adapter(heap, interner, &native_tagged, &values);
+                }
+                if registration.symbol == "supsmu" {
+                    return supsmu_fortran_native_adapter(heap, interner, &native_tagged, &values);
                 }
                 return loess_fortran_native_adapter(
                     heap,
