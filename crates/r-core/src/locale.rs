@@ -221,3 +221,75 @@ pub fn initial_ctype_locale() -> String {
 pub fn initial_ctype_locale() -> String {
     "UTF-8".to_owned()
 }
+
+/// The LC_COLLATE locale selected at process startup, following POSIX
+/// precedence exactly: nonempty LC_ALL, then LC_COLLATE, then LANG, then C.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn initial_collate_locale() -> String {
+    non_empty_env("LC_ALL")
+        .or_else(|| non_empty_env("LC_COLLATE"))
+        .or_else(|| non_empty_env("LANG"))
+        .unwrap_or_else(|| "C".to_owned())
+}
+
+/// Browser sessions have no host locale; mirroring the ctype contract, the
+/// portable runtime's collation follows the UTF-8 locale family there.
+#[cfg(target_arch = "wasm32")]
+pub fn initial_collate_locale() -> String {
+    "UTF-8".to_owned()
+}
+
+/// True when the named collate locale is the POSIX/C locale — GNU's strcoll
+/// there is plain unsigned byte order exactly.
+fn collate_locale_is_c(locale: &str) -> bool {
+    let normalized = locale
+        .chars()
+        .map(|ch| ch.to_ascii_lowercase())
+        .filter(|ch| ch.is_ascii_alphanumeric())
+        .collect::<String>();
+    matches!(normalized.as_str(), "" | "c" | "posix")
+}
+
+/// GNU's alphabetic collation approximation for UTF-8 locale families:
+/// letters order alphabetically without regard to case, lowercase winning
+/// the tertiary tie before uppercase, while non-letters keep byte order.
+/// This is the observable en_US.UTF-8 ordering that places a string "NA"
+/// after lowercase letters even though ASCII byte order would place it
+/// first. Full UCA weighting (punctuation before digits, for instance) is
+/// outside the portable lattice; the pinned corpus exercises ASCII letters.
+fn locale_aware_cmp_bytes(left: &[u8], right: &[u8]) -> std::cmp::Ordering {
+    for (a, b) in left.iter().zip(right.iter()) {
+        let la = a.to_ascii_lowercase();
+        let lb = b.to_ascii_lowercase();
+        if la != lb {
+            return la.cmp(&lb);
+        }
+        if a != b && la != *a {
+            // left is uppercase where right is lowercase.
+            return std::cmp::Ordering::Greater;
+        }
+        if a != b && lb != *b {
+            // left is lowercase where right is uppercase.
+            return std::cmp::Ordering::Less;
+        }
+    }
+    left.len().cmp(&right.len())
+}
+
+/// GNU's Scollate lattice for one collate locale: the C/POSIX locale
+/// compares unsigned bytes exactly (strcoll degenerates to strcmp there),
+/// while UTF-8 locale families follow the alphabetic approximation above.
+/// sort(), order(), factor()'s level derivation and the character
+/// relational operators all share this comparison in GNU.
+pub fn scollate_cmp_bytes(collate_locale: &str, left: &[u8], right: &[u8]) -> std::cmp::Ordering {
+    if collate_locale_is_c(collate_locale) {
+        left.cmp(right)
+    } else {
+        locale_aware_cmp_bytes(left, right)
+    }
+}
+
+/// Text convenience wrapper over `scollate_cmp_bytes`.
+pub fn scollate_cmp_text(collate_locale: &str, left: &str, right: &str) -> std::cmp::Ordering {
+    scollate_cmp_bytes(collate_locale, left.as_bytes(), right.as_bytes())
+}

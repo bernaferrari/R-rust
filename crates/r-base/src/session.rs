@@ -3354,11 +3354,17 @@ stopifnot(identical(shapiro.test(c(0, 0, 1))$p.value, 0))
 
     /// GNU's factor NA-level lattice exactly: explicit NA is a level whose
     /// placeholder compares equal to itself in Ops.factor, while genuine
-    /// missing codes still poison equality; derived levels use GNU's
-    /// en_US alphabetic collation so string "NA" follows lowercase letters.
+    /// missing codes still poison equality; derived levels resolve through
+    /// GNU's Scollate — the UTF-8 locale families' alphabetic collation
+    /// places string "NA" after lowercase letters exactly as the pinned
+    /// oracle answers in LC_ALL=en_US.UTF-8.
     #[test]
     fn factor_na_level_equality_and_locale_level_order_regression() {
         let mut session = Session::new();
+        // The collation lattice is locale-sensitive exactly as GNU's; pin
+        // the en_US.UTF-8 oracle evidence explicitly instead of depending
+        // on whichever locale the test process inherited.
+        session.heap.io.locale_collate = "en_US.UTF-8".to_owned();
         let script = r#"
 f1 <- factor(c(1, 2, NA), levels = 1:2)
 f2 <- factor(c(1, 2, NA), exclude = NULL)
@@ -3374,10 +3380,42 @@ input <- c(letters[c(1:3, 3:1)], "NA", "d", "d", NA)
 f <- factor(input, exclude = NULL)
 stopifnot(identical(levels(f), c("a", "b", "c", "d", "NA", NA)))
 stopifnot(identical(as.integer(f), c(1L, 2L, 3L, 3L, 2L, 1L, 5L, 4L, 4L, 6L)))
+stopifnot(identical(sort(c("a", "NA", "b", "B", "z", "Z")),
+    c("a", "b", "B", "NA", "z", "Z")))
+stopifnot(identical("a" < "NA", TRUE), identical("A" < "a", FALSE))
+stopifnot(identical(order(c("a", "NA", "b", "B")), c(1L, 3L, 4L, 2L)))
+stopifnot(identical(xtfrm(c("b", "NA", "a")), c(2L, 3L, 1L)))
 "#;
         session
             .eval_script(script)
             .expect("factor NA-level regression");
+    }
+
+    /// The pinned oracle in LC_ALL=C answers every collation question in
+    /// unsigned byte order exactly: string "NA" precedes lowercase letters
+    /// in factor level derivation, sort/order/xtfrm and the character
+    /// relational operators, while ==/!= stay byte-exact regardless.
+    /// Evidence: oracle bac583951b probe_exact.R under LC_ALL=C.
+    #[test]
+    fn c_locale_collation_is_unsigned_byte_order_regression() {
+        let mut session = Session::new();
+        session.heap.io.locale_collate = "C".to_owned();
+        let script = r#"
+input <- c(letters[c(1:3, 3:1)], "NA", "d", "d", NA)
+f <- factor(input, exclude = NULL)
+stopifnot(identical(levels(f), c("NA", "a", "b", "c", "d", NA)))
+stopifnot(identical(as.integer(f), c(2L, 3L, 4L, 4L, 3L, 2L, 1L, 5L, 5L, 6L)))
+stopifnot(identical(sort(c("a", "NA", "b", "B", "z", "Z")),
+    c("B", "NA", "Z", "a", "b", "z")))
+stopifnot(identical("a" < "NA", FALSE), identical("A" < "a", TRUE))
+stopifnot(identical("a" > "b", FALSE), identical("b" < "a", FALSE))
+stopifnot(identical(order(c("a", "NA", "b", "B")), c(4L, 2L, 1L, 3L)))
+stopifnot(identical(xtfrm(c("b", "NA", "a")), c(3L, 1L, 2L)))
+stopifnot(identical("a" == "a", TRUE), identical("NA" == "a", FALSE))
+"#;
+        session
+            .eval_script(script)
+            .expect("C-locale collation regression");
     }
 
     #[test]

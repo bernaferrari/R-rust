@@ -202,6 +202,7 @@ pub use Runtime as Heap;
 impl Runtime {
     pub fn new() -> Self {
         let locale_ctype = crate::locale::initial_ctype_locale();
+        let locale_collate = crate::locale::initial_collate_locale();
         let native_encoding = crate::locale::NativeEncoding::from_locale(&locale_ctype);
         let mut runtime = Self {
             arena: Arena {
@@ -216,6 +217,7 @@ impl Runtime {
             io: IoState {
                 umask_state: 0o022,
                 locale_ctype,
+                locale_collate,
                 native_encoding,
                 ..IoState::default()
             },

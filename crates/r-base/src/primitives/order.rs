@@ -35,7 +35,7 @@ fn sort_scalar_missing(value: &SortScalar) -> bool {
     }
 }
 
-fn compare_sort_scalars(a: &SortScalar, b: &SortScalar) -> std::cmp::Ordering {
+fn compare_sort_scalars(collate: &str, a: &SortScalar, b: &SortScalar) -> std::cmp::Ordering {
     use std::cmp::Ordering;
     let am = sort_scalar_missing(a);
     let bm = sort_scalar_missing(b);
@@ -52,7 +52,9 @@ fn compare_sort_scalars(a: &SortScalar, b: &SortScalar) -> std::cmp::Ordering {
             .partial_cmp(yr)
             .unwrap_or(Ordering::Equal)
             .then_with(|| xi.partial_cmp(yi).unwrap_or(Ordering::Equal)),
-        (SortScalar::Text(x), SortScalar::Text(y)) => x.cmp(y),
+        (SortScalar::Text(x), SortScalar::Text(y)) => {
+            r_core::locale::scollate_cmp_text(collate, x, y)
+        }
         _ => Ordering::Equal,
     }
 }
@@ -165,7 +167,14 @@ fn atomic_compare_elements(
         Some(RObject::String(vals)) => {
             let x = interner.string_text(*vals.get(a)?);
             let y = interner.string_text(*vals.get(b)?);
-            Some(x.cmp(y))
+            // GNU's ordering lattice resolves strings through Scollate —
+            // unsigned byte order in the C/POSIX locale, the alphabetic
+            // collation in UTF-8 locale families.
+            Some(r_core::locale::scollate_cmp_bytes(
+                &heap.io.locale_collate,
+                x.as_bytes(),
+                y.as_bytes(),
+            ))
         }
         _ => None,
     }
@@ -589,11 +598,11 @@ pub fn qsort_internal_primitive(
     copy_with_attrib(heap, interner, result, "names", names).map_err(RSignal::from)
 }
 
-fn compare_psort_values(a: &SortScalar, b: &SortScalar) -> std::cmp::Ordering {
-    compare_sort_scalars(a, b)
+fn compare_psort_values(collate: &str, a: &SortScalar, b: &SortScalar) -> std::cmp::Ordering {
+    compare_sort_scalars(collate, a, b)
 }
 
-fn psort_range(values: &mut [SortScalar], lo: usize, hi: usize, k: usize) {
+fn psort_range(collate: &str, values: &mut [SortScalar], lo: usize, hi: usize, k: usize) {
     let mut left = lo;
     let mut right = hi;
     while left < right {
@@ -601,10 +610,14 @@ fn psort_range(values: &mut [SortScalar], lo: usize, hi: usize, k: usize) {
         let mut i = left as isize;
         let mut j = right as isize;
         while i <= j {
-            while compare_psort_values(&values[i as usize], &pivot) == std::cmp::Ordering::Less {
+            while compare_psort_values(collate, &values[i as usize], &pivot)
+                == std::cmp::Ordering::Less
+            {
                 i += 1;
             }
-            while compare_psort_values(&pivot, &values[j as usize]) == std::cmp::Ordering::Less {
+            while compare_psort_values(collate, &pivot, &values[j as usize])
+                == std::cmp::Ordering::Less
+            {
                 j -= 1;
             }
             if i <= j {
@@ -622,12 +635,12 @@ fn psort_range(values: &mut [SortScalar], lo: usize, hi: usize, k: usize) {
     }
 }
 
-fn psort_indices(values: &mut [SortScalar], lo: usize, hi: usize, ind: &[usize]) {
+fn psort_indices(collate: &str, values: &mut [SortScalar], lo: usize, hi: usize, ind: &[usize]) {
     if ind.is_empty() || hi <= lo {
         return;
     }
     if ind.len() == 1 {
-        psort_range(values, lo, hi, ind[0] - 1);
+        psort_range(collate, values, lo, hi, ind[0] - 1);
         return;
     }
     let mid = (lo + hi) / 2;
@@ -638,10 +651,10 @@ fn psort_indices(values: &mut [SortScalar], lo: usize, hi: usize, ind: &[usize])
         }
     }
     let z = ind[this] - 1;
-    psort_range(values, lo, hi, z);
-    psort_indices(values, lo, z.saturating_sub(1), &ind[..this]);
+    psort_range(collate, values, lo, hi, z);
+    psort_indices(collate, values, lo, z.saturating_sub(1), &ind[..this]);
     let right_lo = (z + 1).min(hi);
-    psort_indices(values, right_lo, hi, &ind[this + 1..]);
+    psort_indices(collate, values, right_lo, hi, &ind[this + 1..]);
 }
 
 /// GNU's psort(x, partial) internal entry — the quickselect lattice whose
@@ -696,7 +709,7 @@ pub fn psort_internal_primitive(
     }
     ind.sort_unstable();
     if n > 0 {
-        psort_indices(&mut values, 0, n - 1, &ind);
+        psort_indices(&heap.io.locale_collate.clone(), &mut values, 0, n - 1, &ind);
     }
     rebuild_sort_value(heap, interner, x, &values).map_err(RSignal::from)
 }
@@ -1469,7 +1482,8 @@ pub fn xtfrm_primitive(
                 .map(|v| interner.string_text(*v).to_string())
                 .collect();
             let mut order: Vec<usize> = (0..texts.len()).collect();
-            order.sort_by(|&a, &b| texts[a].cmp(&texts[b]));
+            let collate = heap.io.locale_collate.clone();
+            order.sort_by(|&a, &b| r_core::locale::scollate_cmp_text(&collate, &texts[a], &texts[b]));
             let mut ranks = vec![0i32; texts.len()];
             let mut rank = 0i32;
             for (pos, &idx) in order.iter().enumerate() {
@@ -1563,7 +1577,9 @@ pub fn sort_list_primitive(
             (Some(Key::Real(x)), Some(Key::Real(y))) => {
                 x.partial_cmp(y).unwrap_or(std::cmp::Ordering::Equal)
             }
-            (Some(Key::Text(x)), Some(Key::Text(y))) => x.cmp(y),
+            (Some(Key::Text(x)), Some(Key::Text(y))) => {
+                r_core::locale::scollate_cmp_text(&heap.io.locale_collate, x, y)
+            }
             (Some(Key::Logical(x)), Some(Key::Logical(y))) => x.cmp(y),
             _ => std::cmp::Ordering::Equal,
         };
@@ -1594,7 +1610,9 @@ pub fn sort_list_primitive(
                 (Some(Key::Real(x)), Some(Key::Real(y))) => {
                     x.partial_cmp(y).unwrap_or(std::cmp::Ordering::Equal)
                 }
-                (Some(Key::Text(x)), Some(Key::Text(y))) => x.cmp(y),
+                (Some(Key::Text(x)), Some(Key::Text(y))) => {
+                    r_core::locale::scollate_cmp_text(&heap.io.locale_collate, x, y)
+                }
                 (Some(Key::Logical(x)), Some(Key::Logical(y))) => x.cmp(y),
                 _ => std::cmp::Ordering::Equal,
             };
@@ -1663,11 +1681,12 @@ pub fn order_keys(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> Vec
     }
 }
 
-pub fn compare_keys(a: &OrderKey, b: &OrderKey) -> std::cmp::Ordering {
+pub fn compare_keys(collate: &str, a: &OrderKey, b: &OrderKey) -> std::cmp::Ordering {
     use std::cmp::Ordering;
     match (a, b) {
         (OrderKey::Real(x), OrderKey::Real(y)) => x.partial_cmp(y).unwrap_or(Ordering::Equal),
-        (OrderKey::Text(x), OrderKey::Text(y)) => x.cmp(y),
+        // GNU's ordering lattice resolves strings through Scollate.
+        (OrderKey::Text(x), OrderKey::Text(y)) => r_core::locale::scollate_cmp_text(collate, x, y),
         _ => Ordering::Equal,
     }
 }
@@ -1763,7 +1782,7 @@ pub fn order_primitive(
                     Ordering::Less
                 };
             }
-            (false, false) => compare_keys(ka, kb),
+            (false, false) => compare_keys(&heap.io.locale_collate, ka, kb),
         };
         if decreasing {
             ordering.reverse()
@@ -1839,7 +1858,8 @@ pub fn rank_primitive(
         .filter(|&i| !matches!(keys[i], OrderKey::Na))
         .collect();
     let mut sorted = non_na.clone();
-    sorted.sort_by(|&a, &b| compare_keys(&keys[a], &keys[b]));
+    let collate = heap.io.locale_collate.clone();
+    sorted.sort_by(|&a, &b| compare_keys(&collate, &keys[a], &keys[b]));
 
     // The shift applied to non-missing ranks when missing values sort first.
     let shift = if na_last == NaLast::First {
@@ -1852,7 +1872,8 @@ pub fn rank_primitive(
     while cursor < sorted.len() {
         let mut end = cursor + 1;
         while end < sorted.len()
-            && compare_keys(&keys[sorted[cursor]], &keys[sorted[end]]) == std::cmp::Ordering::Equal
+            && compare_keys(&collate, &keys[sorted[cursor]], &keys[sorted[end]])
+                == std::cmp::Ordering::Equal
         {
             end += 1;
         }

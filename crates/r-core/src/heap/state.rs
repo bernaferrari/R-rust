@@ -347,6 +347,10 @@ pub struct IoState {
     pub transcript: String,
     /// The LC_CTYPE locale selected when the session was initialized.
     pub locale_ctype: String,
+    /// The LC_COLLATE locale selected when the session was initialized —
+    /// GNU's Scollate lattice (sort/order/factor levels/character
+    /// relational operators) resolves through it.
+    pub locale_collate: String,
     /// The session's native codeset family for translateChar/mkChar semantics.
     pub native_encoding: crate::locale::NativeEncoding,
     /// Output diversion: while a sink file is active every emitted byte

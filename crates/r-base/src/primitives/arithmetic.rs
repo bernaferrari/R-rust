@@ -1292,6 +1292,11 @@ fn comparison_inner(
             return Ok(heap.alloc(RObject::Logical(vec![])));
         }
         let mut out: Vec<i32> = Vec::with_capacity(len);
+        // GNU's relop.c lattice exactly: equality is byte-exact while the
+        // ordering operators resolve through the session's Scollate —
+        // unsigned byte order in the C/POSIX locale, the alphabetic
+        // collation in UTF-8 locale families.
+        let collate = heap.io.locale_collate.clone();
         for i in 0..len {
             let a = &lefts[i % lefts.len()];
             let b = &rights[i % rights.len()];
@@ -1299,11 +1304,13 @@ fn comparison_inner(
                 out.push(r_core::object::NA_INTEGER);
                 continue;
             }
+            let ordering =
+                r_core::locale::scollate_cmp_text(&collate, a.as_str(), b.as_str());
             let result = match op {
-                LT => a < b,
-                GT => a > b,
-                LE => a <= b,
-                GE => a >= b,
+                LT => ordering == std::cmp::Ordering::Less,
+                GT => ordering == std::cmp::Ordering::Greater,
+                LE => ordering != std::cmp::Ordering::Greater,
+                GE => ordering != std::cmp::Ordering::Less,
                 EQ => a == b,
                 _ => a != b,
             };
