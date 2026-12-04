@@ -4587,11 +4587,16 @@ pub(super) fn round_builtin(
     // GNU's rounding family: round is half-to-even at digit
     // position, signif counts significant digits — digits
     // defaulting 0 and 6 respectively exactly as GNU.
-    let arity = raw_args(heap, args).len();
-    let operands = eval_args(heap, interner, args, caller_env, arity)?;
-    if operands.is_empty() {
+    // GNU's internal two-formal argument matching exactly as matchArgs
+    // arranges: exact `x`/`digits` tags bind first, unique prefixes such as
+    // `d` claim digits next, and only then do untagged arguments fill the
+    // remaining formal positions. Supplying `d = 2` before `x = pi`
+    // therefore still rounds pi rather than treating 2 as the positional x.
+    let slots = eval_matched_args(heap, interner, args, caller_env, &["x", "digits"])?;
+    if slots.first().is_none_or(|slot| slot.is_none()) {
         return Err(EvalError::TypeError("round requires an argument").into());
     }
+    let operands: Vec<ValueId> = slots.into_iter().flatten().collect();
     // GNU's do_Math2 arrangement exactly — the rounding family are members
     // of the Math group lattice, the group method dispatching before the
     // default computation answers exactly as DispatchGroup arranges.
