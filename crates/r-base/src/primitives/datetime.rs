@@ -37,23 +37,12 @@ pub fn posixlt_to_epochs(
             None
         }
     };
-    let gmtoffs = comp("gmtoff");
+    let isdsts = comp("isdst");
     let zone_name = get_attrib(heap, interner, value, "tzone")
         .map(|tz| string_vec(heap, interner, tz))
         .and_then(|zones| zones.into_iter().next())
         .filter(|zone| !zone.is_empty())
         .unwrap_or_else(|| "UTC".to_string());
-    let zone_components = names
-        .iter()
-        .position(|n| n == "zone")
-        .and_then(|idx| match heap.object(fields[idx]) {
-            Some(RObject::String(vals)) => Some(
-                vals.iter()
-                    .map(|v| interner.string_text(*v).to_string())
-                    .collect::<Vec<_>>(),
-            ),
-            _ => None,
-        });
     match (
         comp("year"),
         comp("mon"),
@@ -91,25 +80,21 @@ pub fn posixlt_to_epochs(
                     mdays[i] as u32,
                 );
                 let local = days as f64 * 86400.0 + hours[i] * 3600.0 + mins[i] * 60.0 + secs[i];
-                let stated = gmtoffs
+                // GNU's POSIXlt-to-instant conversion never trusts the
+                // element zone abbreviation or gmtoff: both are formatting
+                // metadata and can be stale after POSIXlt's deliberately
+                // shallow relabeling. mktime reinterprets the civil fields
+                // through the object's governing tzone, with only the
+                // element isdst flag participating in the seasonal choice.
+                let isdst = isdsts
                     .as_ref()
-                    .and_then(|g| g.get(i).copied())
-                    .filter(|v| v.is_finite() && *v != na_cast);
-                // A non-empty zone component marks an ordinary localtime
-                // decomposition whose gmtoff is authoritative. strptime's
-                // %z rows deliberately carry an empty zone and a parsed-input
-                // offset, so mktime resolves the target-zone civil reading
-                // instead — exactly the lattice that preserves the instant.
-                let zone_is_stated = zone_components
-                    .as_ref()
-                    .and_then(|zones| zones.get(i))
-                    .map(|zone| !zone.is_empty())
-                    .unwrap_or(false);
-                let gmtoff = match stated {
-                    Some(offset) if zone_is_stated => offset,
-                    _ => crate::strptime::tz_offset_for_local(&zone_name, local),
-                };
-                out.push(local - gmtoff);
+                    .and_then(|v| v.get(i).copied())
+                    .filter(|v| v.is_finite())
+                    .unwrap_or(-1.0) as i64;
+                match crate::strptime::tz_offset_for_local_isdst(&zone_name, local, isdst) {
+                    Some(gmtoff) => out.push(local - gmtoff),
+                    None => out.push(f64::from_bits(r_core::object::NA_REAL_BITS)),
+                }
             }
             Some(out)
         }
@@ -962,18 +947,7 @@ pub(super) fn as_posixct_builtin(
                 None
             }
         };
-        let gmtoffs = comp("gmtoff");
-        let zone_components = names
-            .iter()
-            .position(|n| n == "zone")
-            .and_then(|idx| match heap.object(fields[idx]) {
-                Some(RObject::String(vals)) => Some(
-                    vals.iter()
-                        .map(|v| interner.string_text(*v).to_string())
-                        .collect::<Vec<_>>(),
-                ),
-                _ => None,
-            });
+        let isdsts = comp("isdst");
         match (
             comp("year"),
             comp("mon"),
@@ -1009,11 +983,12 @@ pub(super) fn as_posixct_builtin(
                         out.push(f64::from_bits(r_core::object::NA_REAL_BITS));
                         continue;
                     }
-                    // The instant reads the clock interpretation minus the
-                    // governing zone offset exactly as mktime arranges — an
-                    // explicit tz reinterpreting the civil reading, while an
-                    // empty strptime %z zone resolves the target-zone reading
-                    // rather than treating the parsed-input offset as local.
+                    // The instant reads the civil fields through the
+                    // conversion's governing zone exactly as mktime
+                    // arranges. Element zone/gmtoff are formatting
+                    // metadata only — potentially stale after shallow
+                    // relabeling — while tm_isdst remains the seasonal
+                    // input mktime consumes.
                     let days = r_core::civil::days_from_civil(
                         yrs[i] as i64 + 1900,
                         mons[i] as u32 + 1,
@@ -1023,24 +998,15 @@ pub(super) fn as_posixct_builtin(
                         + hours[i] * 3600.0
                         + mins[i] * 60.0
                         + secs[i];
-                    let stated = gmtoffs
+                    let isdst = isdsts
                         .as_ref()
-                        .and_then(|g| g.get(i).copied())
-                        .filter(|v| v.is_finite() && *v != na_cast);
-                    let zone_is_stated = zone_components
-                        .as_ref()
-                        .and_then(|zones| zones.get(i))
-                        .map(|zone| !zone.is_empty())
-                        .unwrap_or(false);
-                    let gmtoff = if tz_explicit {
-                        crate::strptime::tz_offset_for_local(&tz, local)
-                    } else {
-                        match stated {
-                            Some(offset) if zone_is_stated => offset,
-                            _ => crate::strptime::tz_offset_for_local(&tz, local),
-                        }
-                    };
-                    out.push(local - gmtoff);
+                        .and_then(|v| v.get(i).copied())
+                        .filter(|v| v.is_finite())
+                        .unwrap_or(-1.0) as i64;
+                    match crate::strptime::tz_offset_for_local_isdst(&tz, local, isdst) {
+                        Some(gmtoff) => out.push(local - gmtoff),
+                        None => out.push(f64::from_bits(r_core::object::NA_REAL_BITS)),
+                    }
                 }
                 Some(out)
             }

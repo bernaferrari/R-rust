@@ -878,6 +878,45 @@ pub(crate) fn tz_offset_for_local(zone: &str, local_epoch: f64) -> f64 {
     tz_offset_at(zone, local_epoch - first)
 }
 
+/// Resolve a civil reading exactly as mktime's tm_isdst lattice does for
+/// the portable zones. A civil clock reading ordinarily has one seasonal
+/// interpretation, which is used even when a shallowly relabeled POSIXlt
+/// carries a stale isdst flag. In the repeated autumn hour both readings
+/// exist and tm_isdst chooses between them (negative choosing daylight
+/// first, as GNU's mktime lattice does); in the missing spring hour no
+/// reading exists. Element zone abbreviations and gmtoff never participate
+/// in instant conversion — they are formatting metadata only.
+pub(crate) fn tz_offset_for_local_isdst(zone: &str, local_epoch: f64, isdst: i64) -> Option<f64> {
+    if !local_epoch.is_finite() {
+        return Some(tz_offset_at(zone, local_epoch));
+    }
+    let standard = standard_offset(zone);
+    let seasonal = EASTERN_ZONES.contains(&zone) || CENTRAL_EUROPEAN_ZONES.contains(&zone);
+    let offsets: Vec<f64> = if seasonal {
+        vec![standard + 3600.0, standard]
+    } else {
+        vec![standard]
+    };
+    let valid: Vec<f64> = offsets
+        .iter()
+        .copied()
+        .filter(|offset| tz_offset_at(zone, local_epoch - *offset) == *offset)
+        .collect();
+    if valid.is_empty() {
+        return None;
+    }
+    if valid.len() == 1 {
+        return Some(valid[0]);
+    }
+    if seasonal && isdst > 0 {
+        return Some(standard + 3600.0);
+    }
+    if seasonal && isdst == 0 {
+        return Some(standard);
+    }
+    Some(valid[0])
+}
+
 fn zone_abbrev_for_isdst(zone: &str, isdst: i64) -> String {
     if exact_scalar_zero_zone(zone) {
         return zone.to_string();
