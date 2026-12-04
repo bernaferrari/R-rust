@@ -920,9 +920,17 @@ pub(super) fn global_handlers(
     }
     for (class, handler) in labels.iter().zip(values).rev() {
         let class_name = names.intern_string(class);
-        heap.conditions
+        let retained: Vec<_> = heap
+            .conditions
             .global_handlers
-            .retain(|e| e.class_name != class_name || e.handler != handler);
+            .iter()
+            .copied()
+            .filter(|e| {
+                e.class_name != class_name
+                    || !crate::primitives::types::default_identical(heap, names, e.handler, handler)
+            })
+            .collect();
+        heap.conditions.global_handlers = retained;
         heap.conditions
             .global_handlers
             .push(r_core::heap::CallingHandlerEntry {

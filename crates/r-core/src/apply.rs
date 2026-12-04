@@ -614,6 +614,45 @@ fn lapply_extent(
 // condition-handling forms
 // ---------------------------------------------------------------------------
 
+/// Split GNU's condition-form argument lattice into the expression operand
+/// and the handler entries. These primitives expose the same user-visible
+/// matching shape as GNU's closures: exact or unique partial `expr` names
+/// bind before positional matching, while unmatched named operands ride
+/// `...` as handlers even when they precede the expression positionally.
+fn split_condition_entries(
+    entries: Vec<(Option<String>, ValueId)>,
+    form: &str,
+) -> Result<(ValueId, Vec<(Option<String>, ValueId)>), RSignal> {
+    let is_expr_tag = |tag: &Option<String>| {
+        tag.as_deref().is_some_and(|name| {
+            !name.is_empty() && "expr".starts_with(name) && name.len() <= "expr".len()
+        })
+    };
+    let expr_index = entries
+        .iter()
+        .position(|(tag, _)| is_expr_tag(tag))
+        .or_else(|| entries.iter().position(|(tag, _)| tag.is_none()))
+        .ok_or_else(|| EvalError::Condition(format!("{form} requires an expression")))?;
+    let expr = entries[expr_index].1;
+    let mut handlers = entries;
+    handlers.remove(expr_index);
+    // GNU's list(...) names lattice exactly: when every handler is
+    // positional the names object is NULL and the public error fires. A
+    // mixture instead receives empty-string names; empty classes register
+    // no handler and are silently inert.
+    if !handlers.is_empty()
+        && handlers
+            .iter()
+            .all(|(tag, _)| tag.as_deref().unwrap_or("").is_empty())
+    {
+        return Err(EvalError::Condition(
+            "condition handlers must be specified with a condition class".to_string(),
+        )
+        .into());
+    }
+    Ok((expr, handlers))
+}
+
 /// Collect a call's operands as (optional tag, unevaluated expression)
 /// entries — the exact raw lattice the condition forms consume. Every
 /// ValueId in the result remains reachable through the operand pairlist;
@@ -807,15 +846,13 @@ fn trycatch_extent(
     frame: &crate::roots::RootFrame,
 ) -> EvalResult {
     let entries = tagged_entries(heap, interner, args);
-    let (_, expr) = entries
-        .first()
-        .ok_or(EvalError::TypeError("tryCatch requires an expression"))?;
-    let handlers = register_handlers(heap, interner, &entries[1..], caller_env, frame, true)?;
+    let (expr, handler_entries) = split_condition_entries(entries, "tryCatch")?;
+    let handlers = register_handlers(heap, interner, &handler_entries, caller_env, frame, true)?;
     let depth = heap.conditions.calling_handlers.len();
     heap.conditions
         .calling_handlers
         .extend_from_slice(&handlers);
-    let result = eval(heap, interner, *expr, caller_env);
+    let result = eval(heap, interner, expr, caller_env);
     heap.conditions.calling_handlers.truncate(depth);
     let outcome = match result {
         Err(RSignal::RestartInvoke { id, args })
@@ -831,9 +868,8 @@ fn trycatch_extent(
         }
         other => other,
     };
-    if let Some((_, cleanup)) = entries
+    if let Some((_, cleanup)) = handler_entries
         .iter()
-        .skip(1)
         .find(|(name, _)| name.as_deref() == Some("finally"))
     {
         crate::eval::protect_eval_result_payload(frame, &outcome);
@@ -875,13 +911,11 @@ fn with_calling_handlers_extent(
     frame: &crate::roots::RootFrame,
 ) -> EvalResult {
     let entries = tagged_entries(heap, interner, args);
-    let (_, expr) = entries.first().ok_or(EvalError::TypeError(
-        "withCallingHandlers requires an expression",
-    ))?;
-    let handlers = register_handlers(heap, interner, &entries[1..], caller_env, frame, false)?;
+    let (expr, handler_entries) = split_condition_entries(entries, "withCallingHandlers")?;
+    let handlers = register_handlers(heap, interner, &handler_entries, caller_env, frame, false)?;
     let depth = heap.conditions.calling_handlers.len();
     heap.conditions.calling_handlers.extend(handlers);
-    let result = eval(heap, interner, *expr, caller_env);
+    let result = eval(heap, interner, expr, caller_env);
     heap.conditions.calling_handlers.truncate(depth);
     result
 }
@@ -920,10 +954,23 @@ fn with_restarts_extent(
     if entries.is_empty() {
         return Err(EvalError::TypeError("withRestarts requires an expression").into());
     }
-    let expr = entries[0].1;
+    let expr_index = entries
+        .iter()
+        .position(|(tag, _)| {
+            tag.as_deref().is_some_and(|name| {
+                !name.is_empty() && "expr".starts_with(name) && name.len() <= "expr".len()
+            })
+        })
+        .or_else(|| entries.iter().position(|(tag, _)| tag.is_none()))
+        .unwrap_or(0);
+    let expr = entries[expr_index].1;
     let depth_before = heap.conditions.restart_stack.len();
     let mut registered_ids: Vec<u64> = Vec::new();
-    for (tag, car) in entries.iter().skip(1) {
+    for (tag, car) in entries
+        .iter()
+        .enumerate()
+        .filter_map(|(index, entry)| (index != expr_index).then_some(entry))
+    {
         let Some(name) = tag else { continue };
         let handler_evaluated = eval(heap, interner, *car, caller_env)?;
         let handler = force_if_promise(heap, interner, handler_evaluated)?;

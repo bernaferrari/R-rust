@@ -17,9 +17,9 @@ pub(super) fn register_handlers(
 ) -> Result<Vec<CallingHandlerEntry>, RSignal> {
     let mut handlers = Vec::new();
     for (name, expr) in entries {
-        let class = name
-            .as_deref()
-            .ok_or(EvalError::TypeError("condition handlers must be named"))?;
+        let Some(class) = name.as_deref().filter(|class| !class.is_empty()) else {
+            continue;
+        };
         if exiting && class == "finally" {
             continue;
         }

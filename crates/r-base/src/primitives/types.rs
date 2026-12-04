@@ -147,6 +147,15 @@ pub fn charsxp_identical(
     }
 }
 
+pub(crate) fn default_identical(
+    heap: &Heap,
+    interner: &SymbolInterner,
+    left: ValueId,
+    right: ValueId,
+) -> bool {
+    identical_with_options(heap, interner, left, right, IdenticalOptions::default())
+}
+
 pub fn structural_identical(
     heap: &Heap,
     interner: &SymbolInterner,

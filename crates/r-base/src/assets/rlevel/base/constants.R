@@ -4,7 +4,7 @@
 .Machine <- list(
     double.eps = 2^-52,
     double.neg.eps = 2^-53,
-    double.xmin = 2.2250738585072014e-308,
+    double.xmin = 2^-1022,
     double.xmax = (2 - 2^-52) * 2^1023,
     double.base = 2L,
     double.digits = 53L,
@@ -13,7 +13,7 @@
     double.ulp.digits = -52L,
     double.neg.ulp.digits = -53L,
     double.exponent = 11L,
-    double.min.exp = -1021L,
+    double.min.exp = -1022L,
     double.max.exp = 1024L,
     integer.max = 2147483647L,
     sizeof.long = 8L,
