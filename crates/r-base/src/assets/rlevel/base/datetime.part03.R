@@ -1,5 +1,10 @@
-# GNU's .difftime constructor exactly — the classed seconds lattice
-.difftime <- function(x, units) structure(x, class = "difftime", units = units)
+# GNU's .difftime constructor exactly — the elapsed numeric payload carrying
+# its difftime class chain and units as attributes.
+.difftime <- function(xx, units, cl = "difftime") {
+    class(xx) <- cl
+    attr(xx, "units") <- units
+    xx
+}
 
 # GNU's difftime exactly — the POSIXct difference with the auto-units
 # magnitude rule.
@@ -65,11 +70,22 @@ print.difftime <- function(x, digits = getOption("digits"), ...)
     invisible(x)
 }
 
-# GNU's units accessor exactly.
-units <- function(x) attr(x, "units")
-`units<-` <- function(x, value) {
-    attr(x, "units") <- value
-    x
+### For now, these have only difftime methods, but you never know...
+units <- function(x) UseMethod("units")
+
+`units<-` <- function(x, value) UseMethod("units<-")
+
+units.difftime <- function(x) attr(x, "units")
+
+`units<-.difftime` <- function(x, value)
+{
+    from <- units(x)
+    if (from == value) return(x)
+    if (!(value %in% c("secs", "mins", "hours", "days", "weeks")))
+        stop("invalid units specified")
+    sc <- cumprod(c(secs = 1, mins = 60, hours = 60, days = 24, weeks = 7))
+    newx <- unclass(x) * as.vector(sc[from]/sc[value])
+    .difftime(newx, value)
 }
 
 ## "Math": some methods should work; the other ones are meaningless :
@@ -85,5 +101,11 @@ Math.difftime <- function (x, ...)
            stop(gettextf("'%s' not defined for \"difftime\" objects", .Generic),
                 domain = NA))
 }
+
+mean.difftime <- function (x, ...)
+    .difftime(mean(unclass(x), ...), attr(x, "units"))
+
+diff.difftime <- function(x, ...)
+    .difftime(NextMethod("diff"), attr(x, "units"), oldClass(x))
 
 

@@ -4506,6 +4506,38 @@ stopifnot(identical(as.numeric(rowSums(z$observed)), c(5,5,5)))
             .expect("two-way chisq.test GNU oracle regression");
     }
 
+    /// GNU's datetime diff lattice differences classed datetimes through
+    /// their subtraction methods, preserving NA cells rather than throwing
+    /// the modulo probe's missing truth value; mean.difftime forwards na.rm,
+    /// units conversion rescales exactly, and the cumulative scale vector in
+    /// units<-.difftime keeps its names exactly as do_cum arranges.
+    #[test]
+    fn datetime_diff_mean_units_oracle_regression() {
+        let mut session = Session::new();
+        session
+            .eval_script(
+                r##"
+z <- as.POSIXct(c('1980-01-01','1980-02-01',NA,'1980-03-01','1980-04-01'), tz='UTC')
+zz <- diff(z)
+stopifnot(inherits(zz, 'difftime'))
+stopifnot(identical(attr(zz,'units'), 'days'))
+stopifnot(identical(as.numeric(zz), c(31, NA, NA, 31)))
+mz <- mean(zz, na.rm=TRUE)
+stopifnot(inherits(mz, 'difftime'), identical(attr(mz,'units'), 'days'), identical(as.numeric(mz), 31))
+d <- as.Date(c('1980-01-01','1980-02-01',NA,'1980-03-01','1980-04-01'))
+dd <- diff(d)
+stopifnot(inherits(dd, 'difftime'), identical(attr(dd,'units'), 'days'), identical(as.numeric(dd), c(31, NA, NA, 31)))
+dh <- diff(d, units='hours')
+stopifnot(identical(attr(dh,'units'), 'hours'), identical(as.numeric(dh), c(744, NA, NA, 744)))
+err <- tryCatch(diff(z, lag=0), error=function(e) conditionMessage(e))
+stopifnot(identical(err, "'lag' and 'differences' must be integers >= 1"))
+sc <- cumprod(c(secs=1,mins=60,hours=60,days=24,weeks=7))
+stopifnot(identical(names(sc), c('secs','mins','hours','days','weeks')))
+"##,
+            )
+            .expect("datetime diff/mean/units GNU oracle regression");
+    }
+
     #[test]
     fn finalizer_warnings_flush_after_finalizer_output_and_main_warnings() {
         let mut session = Session::new();

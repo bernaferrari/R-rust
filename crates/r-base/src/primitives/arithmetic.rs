@@ -5575,7 +5575,15 @@ pub(super) fn cumsum_builtin(
             };
             out.push(if id == CUMSUM { acc } else { accp });
         }
-        return Ok(heap.alloc(RObject::Complex(out)));
+        let result = heap.alloc(RObject::Complex(out));
+        // GNU's cumulative attribute lattice exactly as do_cum arranges:
+        // names ride the accumulated vector while dimensions, class, and
+        // every other attribute drop.
+        return if let Some(names) = get_attrib(heap, interner, operands[0], "names") {
+            Ok(copy_with_attrib(heap, interner, result, "names", names)?)
+        } else {
+            Ok(result)
+        };
     }
     let raw: Vec<(f64, bool)> = match heap.object(operands[0]) {
         Some(RObject::Integer(_v)) | Some(RObject::Logical(_v)) => {
@@ -5631,7 +5639,12 @@ pub(super) fn cumsum_builtin(
             };
             outi.push(acci);
         }
-        return Ok(heap.alloc(RObject::Integer(outi)));
+        let result = heap.alloc(RObject::Integer(outi));
+        return if let Some(names) = get_attrib(heap, interner, operands[0], "names") {
+            Ok(copy_with_attrib(heap, interner, result, "names", names)?)
+        } else {
+            Ok(result)
+        };
     }
     let mut out: Vec<f64> = Vec::with_capacity(raw.len());
     let mut acc: Option<f64> = None;
@@ -5668,9 +5681,19 @@ pub(super) fn cumsum_builtin(
                 }
             })
             .collect();
-        return Ok(heap.alloc(RObject::Integer(ints)));
+        let result = heap.alloc(RObject::Integer(ints));
+        return if let Some(names) = get_attrib(heap, interner, operands[0], "names") {
+            Ok(copy_with_attrib(heap, interner, result, "names", names)?)
+        } else {
+            Ok(result)
+        };
     }
-    Ok(heap.alloc(RObject::Real(out)))
+    let result = heap.alloc(RObject::Real(out));
+    if let Some(names) = get_attrib(heap, interner, operands[0], "names") {
+        Ok(copy_with_attrib(heap, interner, result, "names", names)?)
+    } else {
+        Ok(result)
+    }
 }
 
 pub(super) fn is_finite_builtin(
