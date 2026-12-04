@@ -1160,7 +1160,13 @@ fn call(
     // GNU — a bare `...` there is the name of an element, never a splice.
     let literal_name_callee = match heap.object(callee) {
         Some(RObject::Primitive(id)) => {
-            *id == crate::primitive_ids::DOLLAR || *id == crate::primitive_ids::AT_OP
+            matches!(
+                *id,
+                crate::primitive_ids::DOLLAR
+                    | crate::primitive_ids::DOLLAR_ASSIGN
+                    | crate::primitive_ids::AT_OP
+                    | crate::primitive_ids::AT_ASSIGN
+            )
         }
         _ => false,
     };

@@ -1,72 +1,355 @@
 use super::*;
 
-fn replacement_writeback(
-    heap: &mut Heap,
-    interner: &mut SymbolInterner,
-    obj_expr: ValueId,
-    replaced: ValueId,
-    caller_env: ValueId,
-    outer: bool,
-) -> Result<(), RSignal> {
-    match heap.object(obj_expr) {
-        Some(RObject::Symbol { name, .. }) => {
-            let name = *name;
-            let dest = if outer {
-                let parent = r_core::env::enclosure_of(heap, caller_env).unwrap_or(caller_env);
-                r_core::env::lookup(heap, parent, name)
-                    .map(|(env, _)| env)
-                    .ok_or_else(|| {
-                        EvalError::UnboundVariable(interner.symbol_name(name).to_owned())
-                    })?
-            } else {
-                caller_env
-            };
-            r_core::env::define(heap, dest, name, replaced)
-                .map_err(|_| EvalError::TypeError("cannot replace binding"))?;
-        }
-        _ => {
-            // The inner setter receives the outer setter's value as data, even
-            // when that value is a call or symbol.
-            let value = heap.alloc(RObject::Promise {
-                expr: replaced,
-                env: caller_env,
-                value: replaced,
-            });
-            assign_replacement(heap, interner, obj_expr, value, caller_env, outer)?;
-        }
-    }
-    Ok(())
+/// One link in a complex assignment target. The frame keeps the original
+/// call head and the pairlist tail following the object argument; getter and
+/// replacement calls are rebuilt with GNU's `*tmp*` marker in the object
+/// position while every additional argument keeps its original expression
+/// and tag.
+struct TargetFrame {
+    head: ValueId,
+    rest: ValueId,
 }
 
-// In x[i] <<- value, only x is looked up in the enclosing environment.
-// Index expressions (including indices in nested replacement calls) use the caller.
-fn enclosing_object(heap: &mut Heap, expr: ValueId, parent: ValueId) -> ValueId {
-    match heap.object(expr).cloned() {
-        Some(RObject::Language { car, cdr, tag }) => {
-            if let Some((base, rest, label)) = pairlist_parts(heap, cdr) {
-                let base = enclosing_object(heap, base, parent);
-                let cdr = heap.alloc(RObject::Pairlist {
-                    car: base,
-                    cdr: rest,
-                    tag: label,
-                });
-                heap.alloc(RObject::Language { car, cdr, tag })
-            } else {
-                expr
+fn pairlist_cells(heap: &Heap, mut cursor: ValueId) -> Vec<(ValueId, ValueId)> {
+    let mut cells = Vec::new();
+    for _ in 0..100_000 {
+        if cursor == ValueId::NIL {
+            break;
+        }
+        let Some((car, cdr, tag)) = pairlist_parts(heap, cursor) else {
+            break;
+        };
+        cells.push((car, tag));
+        cursor = cdr;
+    }
+    cells
+}
+
+fn symbol_object(heap: &mut Heap, name: r_core::intern::SymId) -> ValueId {
+    heap.alloc(RObject::Symbol {
+        name,
+        value: ValueId::NIL,
+        internal: ValueId::NIL,
+    })
+}
+
+/// Flatten the object-threaded target chain into outer-to-inner calls plus
+/// its terminal symbol. This is the shape GNU's evalseq walks: for
+/// `x[[i]][[j]][k]` the frames are the `k`, `j`, and `i` calls in that
+/// order, with `x` terminating the recursion.
+fn flatten_target_frames(
+    heap: &Heap,
+    target: ValueId,
+) -> Result<(Vec<TargetFrame>, ValueId), RSignal> {
+    let mut frames = Vec::new();
+    let mut cursor = target;
+    loop {
+        match heap.object(cursor) {
+            Some(RObject::Language { car, cdr, .. }) => {
+                let Some((object, rest, _)) = pairlist_parts(heap, *cdr) else {
+                    return Err(
+                        EvalError::TypeError("invalid (NULL) left side of assignment").into(),
+                    );
+                };
+                frames.push(TargetFrame { head: *car, rest });
+                cursor = object;
+            }
+            Some(RObject::Symbol { .. }) => return Ok((frames, cursor)),
+            _ => {
+                return Err(EvalError::TypeError(
+                    "target of assignment expands to non-language object",
+                )
+                .into());
             }
         }
-        _ => heap.alloc(RObject::Promise {
-            expr,
-            env: parent,
-            value: ValueId::UNBOUND,
-        }),
     }
 }
 
-/// The replacement-assignment desugar: `x[i] <- v` where the target is a
-/// `[` call. The slice requires the subscripted object be a plain symbol —
-/// nested replacement chains are deep GNU territory beyond the migration
-/// scaffolding.
+/// Rebuild an accessor call with `*tmp*` as its object argument. GNU uses
+/// LCONS for the object cell, so any tag the source target may have had on
+/// that first argument is deliberately discarded; the remaining arguments
+/// share their source expressions and tags.
+fn getter_call(heap: &mut Heap, frame: &TargetFrame, tmp_object: ValueId) -> ValueId {
+    let first = heap.alloc(RObject::Pairlist {
+        car: tmp_object,
+        cdr: frame.rest,
+        tag: ValueId::NIL,
+    });
+    heap.alloc(RObject::Language {
+        car: frame.head,
+        cdr: first,
+        tag: ValueId::NIL,
+    })
+}
+
+/// Resolve the replacement-function head for one target call. Ordinary
+/// symbolic heads gain the `<-` suffix. Namespace-qualified heads gain it on
+/// the exported symbol exactly as GNU's applydefine arranges for
+/// `foo::bar(x) <- value`; every other head shape is invalid.
+fn replacement_head(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    head: ValueId,
+) -> Result<ValueId, RSignal> {
+    match heap.object(head).cloned() {
+        Some(RObject::Symbol { name, .. }) => {
+            let replacement = format!("{}<-", interner.symbol_name(name));
+            let sym = interner.intern_symbol(&replacement);
+            Ok(symbol_object(heap, sym))
+        }
+        Some(RObject::Language { car, cdr, .. }) => {
+            let namespace_op = match heap.object(car) {
+                Some(RObject::Symbol { name, .. }) => {
+                    matches!(interner.symbol_name(*name), "::" | ":::")
+                }
+                _ => false,
+            };
+            let cells = pairlist_cells(heap, cdr);
+            if !namespace_op || cells.len() != 2 {
+                return Err(EvalError::TypeError("invalid function in complex assignment").into());
+            }
+            let Some(RObject::Symbol { name, .. }) = heap.object(cells[1].0).cloned() else {
+                return Err(EvalError::TypeError("invalid function in complex assignment").into());
+            };
+            let replacement = format!("{}<-", interner.symbol_name(name));
+            let replacement_sym = interner.intern_symbol(&replacement);
+            let replacement_obj = symbol_object(heap, replacement_sym);
+            let second = heap.alloc(RObject::Pairlist {
+                car: replacement_obj,
+                cdr: ValueId::NIL,
+                tag: cells[1].1,
+            });
+            let first = heap.alloc(RObject::Pairlist {
+                car: cells[0].0,
+                cdr: second,
+                tag: cells[0].1,
+            });
+            Ok(heap.alloc(RObject::Language {
+                car,
+                cdr: first,
+                tag: ValueId::NIL,
+            }))
+        }
+        _ => Err(EvalError::TypeError("invalid function in complex assignment").into()),
+    }
+}
+
+/// Build GNU's replacement call `fun<-`(`*tmp*`, ..., value = rhs-promise).
+/// The RHS object is intentionally the same promise cell across the whole
+/// unwind: applydefine's single-evaluation discipline and substitute()
+/// view of the first replacement both depend on that object identity.
+fn replacement_call(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    frame: &TargetFrame,
+    tmp_object: ValueId,
+    rhs_promise: ValueId,
+) -> Result<ValueId, RSignal> {
+    let head = replacement_head(heap, interner, frame.head)?;
+    let value_tag_sym = interner.intern_symbol("value");
+    let value_tag = symbol_object(heap, value_tag_sym);
+    let mut chain = heap.alloc(RObject::Pairlist {
+        car: rhs_promise,
+        cdr: ValueId::NIL,
+        tag: value_tag,
+    });
+    // `$<-` and `@<-` are literal-designator primitives in the evaluator's
+    // call lattice, so the designator rides unchanged here exactly as GNU's
+    // replaceCall arranges — including the non-syntactic `...` field name.
+    for (expr, tag) in pairlist_cells(heap, frame.rest).into_iter().rev() {
+        chain = heap.alloc(RObject::Pairlist {
+            car: expr,
+            cdr: chain,
+            tag,
+        });
+    }
+    let first = heap.alloc(RObject::Pairlist {
+        car: tmp_object,
+        cdr: chain,
+        tag: ValueId::NIL,
+    });
+    Ok(heap.alloc(RObject::Language {
+        car: head,
+        cdr: first,
+        tag: ValueId::NIL,
+    }))
+}
+
+fn update_tmp_binding(
+    heap: &mut Heap,
+    env: ValueId,
+    tmp_sym: r_core::intern::SymId,
+    value: ValueId,
+) -> Result<(), RSignal> {
+    r_core::env::define(heap, env, tmp_sym, value)
+        .map_err(|_| RSignal::Error(EvalError::TypeError("cannot replace binding")))
+}
+
+fn define_superassignment_fallback(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    caller_env: ValueId,
+    sym: r_core::intern::SymId,
+    value: ValueId,
+) -> Result<(), RSignal> {
+    let global = {
+        let marker = interner.intern_symbol(".GlobalEnv");
+        match r_core::env::lookup(heap, caller_env, marker) {
+            Some((_, binding)) => binding.value,
+            None => {
+                let mut cursor = caller_env;
+                for _ in 0..1000 {
+                    match r_core::env::enclosure_of(heap, cursor) {
+                        Some(next) if next != cursor && !next.is_sentinel() => cursor = next,
+                        _ => break,
+                    }
+                }
+                cursor
+            }
+        }
+    };
+    r_core::env::define(heap, global, sym, value)
+        .map_err(|_| RSignal::Error(EvalError::UnsupportedForm("superassign define")))
+}
+
+fn final_complex_assignment(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    caller_env: ValueId,
+    sym: r_core::intern::SymId,
+    value: ValueId,
+    outer: bool,
+) -> Result<(), RSignal> {
+    if outer {
+        let search_start = r_core::env::enclosure_of(heap, caller_env).unwrap_or(caller_env);
+        match r_core::env::assign(heap, search_start, sym, value) {
+            Ok(r_core::env::AssignOutcome::Assigned)
+            | Ok(r_core::env::AssignOutcome::ReplacedActiveBinding) => Ok(()),
+            Ok(r_core::env::AssignOutcome::NoExistingBinding) => {
+                define_superassignment_fallback(heap, interner, caller_env, sym, value)
+            }
+            Err(_) => Err(EvalError::TypeError("cannot change value of locked binding").into()),
+        }
+    } else {
+        r_core::env::define(heap, caller_env, sym, value)
+            .map_err(|_| RSignal::Error(EvalError::UnsupportedForm("assign define")))
+    }
+}
+
+/// Evaluate GNU's complex-assignment decomposition after the RHS promise
+/// and `*tmp*` cell have been prepared by [`assign_replacement`].
+fn complex_assignment_define(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    target: ValueId,
+    rhs_promise: ValueId,
+    rhs_value: ValueId,
+    caller_env: ValueId,
+    outer: bool,
+    tmp_sym: r_core::intern::SymId,
+) -> EvalResult {
+    let roots = heap.eval.eval_roots.frame();
+    roots.protect(target);
+    roots.protect(rhs_promise);
+    roots.protect(rhs_value);
+
+    let (frames, base_expr) = flatten_target_frames(heap, target)?;
+    debug_assert!(
+        !frames.is_empty(),
+        "assignment targets enter as language nodes"
+    );
+    let base_sym = match heap.object(base_expr) {
+        Some(RObject::Symbol { name, .. }) => *name,
+        _ => {
+            return Err(EvalError::TypeError(
+                "target of assignment expands to non-language object",
+            )
+            .into());
+        }
+    };
+
+    // evalseq bottoms out at the target symbol. Superassignment starts the
+    // search in the enclosing environment exactly as GNU; ordinary complex
+    // assignment forces through the visible chain and then ensures a local
+    // cell so the final writeback cannot mutate the enclosing binding.
+    let base_eval_env = if outer {
+        r_core::env::enclosure_of(heap, caller_env).unwrap_or(caller_env)
+    } else {
+        caller_env
+    };
+    let base_value = eval(heap, interner, base_expr, base_eval_env)?;
+    let base_value = force_if_promise(heap, interner, base_value)?;
+    roots.protect(base_value);
+    if !outer
+        && r_core::env::lookup_in_frame(heap, caller_env, base_sym).is_none()
+        && r_core::env::lookup(heap, caller_env, base_sym).is_some()
+    {
+        r_core::env::define(heap, caller_env, base_sym, base_value)
+            .map_err(|_| RSignal::Error(EvalError::UnsupportedForm("assign define")))?;
+    }
+
+    let tmp_sym_obj = symbol_object(heap, tmp_sym);
+    roots.protect(tmp_sym_obj);
+    let mut partials = vec![base_value];
+
+    // Partially evaluate the object chain, innermost-first but never the
+    // outermost target itself. This is the ordering GNU's evalseq exposes:
+    // for x[[i]][[j]][k] <- v, i and j run here; k first runs in the
+    // outermost replacement call. The unwind then evaluates j and i once
+    // more while k is not repeated.
+    for frame in frames.iter().rev().take(frames.len().saturating_sub(1)) {
+        update_tmp_binding(
+            heap,
+            caller_env,
+            tmp_sym,
+            *partials.last().expect("base partial"),
+        )?;
+        let getter = getter_call(heap, frame, tmp_sym_obj);
+        roots.protect(getter);
+        let partial = eval(heap, interner, getter, caller_env)?;
+        let partial = force_if_promise(heap, interner, partial)?;
+        roots.protect(partial);
+        partials.push(partial);
+    }
+
+    let vtmp_sym = interner.intern_symbol("*vtmp*");
+    let vtmp_obj = symbol_object(heap, vtmp_sym);
+    roots.protect(vtmp_obj);
+    let mut final_value = ValueId::NIL;
+
+    // Unwind outside-in. Before each setter the temporary holds the object
+    // snapshot for that level; after it returns, the shared RHS promise is
+    // both recached to the intermediate value and re-expressed as `*vtmp*`.
+    // Evaluation therefore sees the intermediate exactly once, while
+    // substitute(value) in inner setters observes the same marker GNU's
+    // contemporary oracle exposes.
+    for (depth, frame) in frames.iter().enumerate() {
+        let partial_index = partials.len() - 1 - depth;
+        update_tmp_binding(heap, caller_env, tmp_sym, partials[partial_index])?;
+        let setter = replacement_call(heap, interner, frame, tmp_sym_obj, rhs_promise)?;
+        roots.protect(setter);
+        let replaced = eval(heap, interner, setter, caller_env)?;
+        let replaced = force_if_promise(heap, interner, replaced)?;
+        roots.protect(replaced);
+        if let Some(RObject::Promise { expr, value, .. }) = heap.object_mut(rhs_promise) {
+            *expr = vtmp_obj;
+            *value = replaced;
+        }
+        final_value = replaced;
+    }
+
+    final_complex_assignment(heap, interner, caller_env, base_sym, final_value, outer)?;
+    // GNU returns the original right-hand value, never the whole modified
+    // object; assignment visibility is cleared by the primitive dispatcher.
+    Ok(rhs_value)
+}
+
+/// GNU applydefine's complex-lvalue lattice. The right-hand side evaluates
+/// once before any part of the left-hand chain; a `*tmp*` binding threads
+/// object snapshots through getter and setter calls; and the recursive
+/// decomposition bottoms out at the terminal symbol, so arbitrary depth and
+/// mixed accessors (`[`, `[[`, `$`, `@`, names/attr/dim and user accessors)
+/// all share one implementation.
 pub fn assign_replacement(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
@@ -75,459 +358,59 @@ pub fn assign_replacement(
     caller_env: ValueId,
     outer: bool,
 ) -> EvalResult {
-    let (head, args) = match heap.object(target) {
-        Some(RObject::Language { car, cdr, .. }) => (*car, *cdr),
-        _ => return Err(EvalError::TypeError("unsupported assignment target").into()),
-    };
-    let head_name = match heap.object(head) {
-        Some(RObject::Symbol { name, .. }) => interner.symbol_name(*name).to_string(),
-        _ => return Err(EvalError::TypeError("unsupported assignment target").into()),
-    };
-    let mut call_args = raw_args(heap, args);
-    if call_args.is_empty() {
-        return Err(EvalError::UnsupportedForm("replacement arity").into());
-    }
-    // GNU's nested replacement decomposition exactly: the object slot is
-    // a plain symbol in the shallow case, itself a call in nested forms
-    // like names(x)[i] <- v — the writeback recursing through the inner
-    // replacement rather than rejecting the shape.
-    let obj_expr = call_args[0];
-    let sym = match heap.object(obj_expr) {
-        Some(RObject::Symbol { name, .. }) => Some(*name),
-        Some(RObject::Language { .. }) => None,
-        _ => return Err(EvalError::TypeError("replacement object must be a symbol").into()),
-    };
-    if outer {
-        let parent = r_core::env::enclosure_of(heap, caller_env).unwrap_or(caller_env);
-        call_args[0] = enclosing_object(heap, obj_expr, parent);
-    }
-    if head_name == "$" {
-        if call_args.len() != 2 {
-            return Err(EvalError::UnsupportedForm("dollar replacement arity").into());
+    // Right associativity and replacement chaining both depend on this
+    // happening before even the first left-hand extraction.
+    let rhs_value = eval(heap, interner, rhs, caller_env)?;
+    let rhs_value = force_if_promise(heap, interner, rhs_value)?;
+    let rhs_promise = heap.alloc(RObject::Promise {
+        expr: rhs,
+        env: caller_env,
+        value: rhs_value,
+    });
+
+    let tmp_sym = interner.intern_symbol("*tmp*");
+    let prior_tmp = r_core::env::lookup_in_frame(heap, caller_env, tmp_sym);
+    if let Some(binding) = prior_tmp {
+        if binding.locked {
+            return Err(
+                EvalError::Condition("existing `*tmp*` binding is locked".to_string()).into(),
+            );
         }
-        // `$` replacement is not an ordinary eager call: the field designator
-        // is literal. In particular the `...` token in mf$... <- value names
-        // the literal field rather than splicing the calling frame's dots.
-        // GNU's applydefine therefore hands `$<-` a character designator;
-        // doing that here also keeps the synthetic primitive call away from
-        // dots re-evaluation.
-        let name_operand = match heap.object(call_args[1]) {
-            Some(RObject::Symbol { name, .. }) => {
-                let text = interner.symbol_name(*name).to_string();
-                let interned = interner.intern_string(&text);
-                heap.alloc(RObject::String(vec![interned]))
-            }
-            Some(RObject::String(_)) => call_args[1],
-            _ => call_args[1],
-        };
-        let value = eval(heap, interner, rhs, caller_env)?;
-        let value = force_if_promise(heap, interner, value)?;
-        let forced = heap.alloc(RObject::Promise {
-            expr: rhs,
-            env: caller_env,
-            value,
-        });
-        let value_node = heap.alloc(RObject::Pairlist {
-            car: forced,
-            cdr: ValueId::NIL,
-            tag: ValueId::NIL,
-        });
-        let name_node = heap.alloc(RObject::Pairlist {
-            car: name_operand,
-            cdr: value_node,
-            tag: ValueId::NIL,
-        });
-        let object_node = heap.alloc(RObject::Pairlist {
-            car: call_args[0],
-            cdr: name_node,
-            tag: ValueId::NIL,
-        });
-        let replaced = dollar_assign_primitive(heap, interner, object_node, caller_env)?;
-        replacement_writeback(heap, interner, obj_expr, replaced, caller_env, outer)?;
-        return Ok(value);
-    }
-    if head_name == "[" || head_name == "[[" {
-        // GNU's internal genericity exactly — the replacement desugar
-        // dispatches the class method before any specialized arrangement
-        // applies, the writeback answering the method's result exactly as
-        // applydefine arranges.
-        if sym.is_some() {
-            let prefix = if head_name == "[[" { "[[<-." } else { "[<-." };
-            let mut dispatch_raw: Vec<ValueId> = call_args.clone();
-            dispatch_raw.push(rhs);
-            if let Some(dispatched) =
-                replace_s3_dispatch(heap, interner, &dispatch_raw, caller_env, prefix)?
-            {
-                replacement_writeback(heap, interner, obj_expr, dispatched, caller_env, outer)?;
-                return Ok(dispatched);
-            }
+        if binding.active {
+            return Err(EvalError::Condition(
+                "existing `*tmp*` binding is an active binding".to_string(),
+            )
+            .into());
         }
     }
-    if head_name == "[" {
-        // GNU's matrix subassignment exactly: x[i, j] <- v resolves each
-        // dimension's index independently — missing selects the whole
-        // margin — enumerates target positions in column-major order,
-        // and recycles the replacement across them.
-        if call_args.len() >= 3 {
-            let chained_value = eval(heap, interner, rhs, caller_env)?;
-            let chained_value = force_if_promise(heap, interner, chained_value)?;
-            let object = eval(heap, interner, call_args[0], caller_env)?;
-            let object = force_if_promise(heap, interner, object)?;
-            let dims: Option<Vec<usize>> =
-                get_attrib(heap, interner, object, "dim").and_then(|id| match heap.object(id) {
-                    Some(RObject::Integer(d)) if !d.is_empty() => {
-                        Some(d.iter().map(|v| (*v).max(0) as usize).collect())
-                    }
-                    _ => None,
-                });
-            if let Some(dims) = dims
-                && call_args.len() == dims.len() + 1
-            {
-                // GNU's array subassignment generalizes the matrix case:
-                // blank margins select their whole extent, character
-                // subscripts resolve through that margin's dimnames, and the
-                // Cartesian index set enumerates with the first margin
-                // fastest exactly as column-major storage arranges.
-                let dimnames_id = get_attrib(heap, interner, object, "dimnames");
-                let dimname_texts: Vec<Vec<String>> = match dimnames_id {
-                    Some(id) if id != ValueId::NIL => {
-                        if let Some(RObject::List(margins)) = heap.object(id) {
-                            margins
-                                .iter()
-                                .map(|m| match heap.object(*m) {
-                                    Some(RObject::String(vals)) => vals
-                                        .iter()
-                                        .map(|v| interner.string_text(*v).to_string())
-                                        .collect(),
-                                    _ => Vec::new(),
-                                })
-                                .collect()
-                        } else {
-                            Vec::new()
-                        }
-                    }
-                    _ => Vec::new(),
-                };
-                let resolve_margin = |heap: &mut Heap,
-                                      interner: &mut SymbolInterner,
-                                      raw: ValueId,
-                                      extent: usize,
-                                      margin: usize|
-                 -> Result<Vec<usize>, RSignal> {
-                    let missing = raw == ValueId::MISSING
-                        || matches!(heap.object(raw), Some(RObject::Symbol { name, .. }) if interner.symbol_name(*name).is_empty());
-                    if missing {
-                        return Ok((0..extent).collect());
-                    }
-                    let evaluated = eval(heap, interner, raw, caller_env)?;
-                    let index = force_if_promise(heap, interner, evaluated)?;
-                    match heap.object(index) {
-                        Some(RObject::Logical(flags)) => {
-                            let flags = flags.clone();
-                            Ok((0..extent)
-                                .filter(|&i| {
-                                    let f = flags[i % flags.len().max(1)];
-                                    f != 0 && f != r_core::object::NA_INTEGER
-                                })
-                                .collect())
-                        }
-                        Some(RObject::Integer(_)) | Some(RObject::Real(_)) => {
-                            let ints: Vec<i32> = match heap.object(index) {
-                                Some(RObject::Integer(v)) => v.clone(),
-                                Some(RObject::Real(v)) => v
-                                    .iter()
-                                    .map(|x| {
-                                        if x.is_nan() {
-                                            r_core::object::NA_INTEGER
-                                        } else {
-                                            *x as i32
-                                        }
-                                    })
-                                    .collect(),
-                                _ => Vec::new(),
-                            };
-                            if ints
-                                .iter()
-                                .any(|v| *v < 0 && *v != r_core::object::NA_INTEGER)
-                            {
-                                let excluded: Vec<usize> = ints
-                                    .iter()
-                                    .filter(|v| **v < 0 && **v != r_core::object::NA_INTEGER)
-                                    .map(|v| (-*v - 1) as usize)
-                                    .collect();
-                                Ok((0..extent).filter(|i| !excluded.contains(i)).collect())
-                            } else {
-                                Ok(ints
-                                    .iter()
-                                    .filter(|v| **v > 0 && **v != r_core::object::NA_INTEGER)
-                                    .map(|v| (*v - 1) as usize)
-                                    .filter(|&i| i < extent)
-                                    .collect())
-                            }
-                        }
-                        Some(RObject::String(vals)) => {
-                            let names = dimname_texts.get(margin).cloned().unwrap_or_default();
-                            let targets: Vec<String> = vals
-                                .iter()
-                                .map(|v| interner.string_text(*v).to_string())
-                                .collect();
-                            let mut positions = Vec::new();
-                            for t in &targets {
-                                if let Some(pos) = names.iter().position(|n| n == t) {
-                                    positions.push(pos);
-                                }
-                            }
-                            Ok(positions)
-                        }
-                        _ => Err(EvalError::TypeError("unsupported array subscript").into()),
-                    }
-                };
-                let mut margins = Vec::with_capacity(dims.len());
-                for margin in 0..dims.len() {
-                    margins.push(resolve_margin(
-                        heap,
-                        interner,
-                        call_args[margin + 1],
-                        dims[margin],
-                        margin,
-                    )?);
-                }
-                let value = chained_value;
-                let combinations: usize = margins.iter().map(Vec::len).product();
-                let mut flat: Vec<i32> = Vec::with_capacity(combinations);
-                for combination in 0..combinations {
-                    let mut remainder = combination;
-                    let mut position = 0usize;
-                    let mut stride = 1usize;
-                    for margin in 0..dims.len() {
-                        let width = margins[margin].len().max(1);
-                        let choice = remainder % width;
-                        remainder /= width;
-                        position += margins[margin][choice] * stride;
-                        stride *= dims[margin];
-                    }
-                    flat.push((position + 1) as i32);
-                }
-                let index_obj = heap.alloc(RObject::Integer(flat));
-                let replaced = subset_replace(heap, interner, object, index_obj, value)
-                    .map_err(RSignal::from)?;
-                // Dimensions and dimnames ride replacement untouched exactly
-                // as GNU's structural metadata discipline arranges.
-                if let Some(dim_id) = get_attrib(heap, interner, object, "dim") {
-                    let replaced = copy_with_attrib(heap, interner, replaced, "dim", dim_id)
-                        .map_err(RSignal::from)?;
-                    if let Some(dn) = get_attrib(heap, interner, object, "dimnames") {
-                        let replaced2 = copy_with_attrib(heap, interner, replaced, "dimnames", dn)
-                            .map_err(RSignal::from)?;
-                        replacement_writeback(
-                            heap, interner, obj_expr, replaced2, caller_env, outer,
-                        )?;
-                        return Ok(value);
-                    }
-                    replacement_writeback(heap, interner, obj_expr, replaced, caller_env, outer)?;
-                    return Ok(value);
-                }
-            }
-        }
-        if call_args.len() != 2 {
-            return Err(EvalError::UnsupportedForm("replacement arity").into());
-        }
-        // The object is the symbol's current binding, exactly GNU.
-        let value = eval(heap, interner, rhs, caller_env)?;
-        let value = force_if_promise(heap, interner, value)?;
-        let object = eval(heap, interner, call_args[0], caller_env)?;
-        let object = force_if_promise(heap, interner, object)?;
-        let index = eval(heap, interner, call_args[1], caller_env)?;
-        let index = force_if_promise(heap, interner, index)?;
-        let replaced =
-            subset_replace(heap, interner, object, index, value).map_err(RSignal::from)?;
-        replacement_writeback(heap, interner, obj_expr, replaced, caller_env, outer)?;
-        // Replacement assignments evaluate to the assigned value in GNU — the
-        // right-hand value, not the whole modified object.
-        return Ok(value);
+    if prior_tmp.is_none() {
+        r_core::env::define(heap, caller_env, tmp_sym, ValueId::NIL)
+            .map_err(|_| RSignal::Error(EvalError::TypeError("cannot replace binding")))?;
     }
-    // Generic replacement functions: `F(x, ...) <- v` desugars to
-    // `x <- `F<-`(x, ..., v)` — exactly GNU's rewrite. The synthetic call
-    // evaluates through ordinary dispatch, so primitive AND user-defined
-    // replacement functions resolve uniformly. The rhs pre-evaluates once
-    // and injects as a self-evaluating constant.
-    let replacement_name = format!("{head_name}<-");
-    if primitive_id_for_name(&replacement_name).is_some()
-        || r_core::env::lookup(heap, caller_env, interner.intern_symbol(&replacement_name))
-            .is_some()
-    {
-        let value = eval(heap, interner, rhs, caller_env)?;
-        let value = force_if_promise(heap, interner, value)?;
-        // GNU's constant lattice exactly as applydefine arranges — the
-        // pre-evaluated value riding a pre-forced promise so the synthetic
-        // call's argument forcing answers the cached value rather than
-        // re-evaluating it as an expression: symbols and language objects
-        // surviving the round trip exactly as GNU's injection arranges.
-        let protected = heap.alloc(RObject::Promise {
-            expr: value,
-            env: caller_env,
-            value,
-        });
-        // GNU injects the replacement payload as the formal named `value`,
-        // not as an untagged final positional. This distinction matters for
-        // replacement functions whose value formal follows optional
-        // arguments — substring<- being the canonical lattice.
-        let value_tag_sym = interner.intern_symbol("value");
-        let value_tag = heap.alloc(RObject::Symbol {
-            name: value_tag_sym,
-            value: ValueId::UNBOUND,
-            internal: ValueId::NIL,
-        });
-        // Build the argument chain: object expression, any extra target
-        // arguments, the pre-evaluated value last.
-        let mut chain = heap.alloc(RObject::Pairlist {
-            car: protected,
-            cdr: ValueId::NIL,
-            tag: value_tag,
-        });
-        for extra in call_args[1..].iter().rev() {
-            chain = heap.alloc(RObject::Pairlist {
-                car: *extra,
-                cdr: chain,
-                tag: ValueId::NIL,
-            });
+
+    let outcome = complex_assignment_define(
+        heap,
+        interner,
+        target,
+        rhs_promise,
+        rhs_value,
+        caller_env,
+        outer,
+        tmp_sym,
+    );
+
+    // GNU removes the temporary cell even on error, restoring a pre-existing
+    // binding when there was one. Restoration is best-effort here exactly
+    // because the original outcome is the condition the user must see.
+    match prior_tmp {
+        Some(binding) => {
+            let _ = r_core::env::define(heap, caller_env, tmp_sym, binding.value);
         }
-        chain = heap.alloc(RObject::Pairlist {
-            car: call_args[0],
-            cdr: chain,
-            tag: ValueId::NIL,
-        });
-        let head_sym = interner.intern_symbol(&replacement_name);
-        let head_obj = heap.alloc(RObject::Symbol {
-            name: head_sym,
-            value: ValueId::UNBOUND,
-            internal: ValueId::NIL,
-        });
-        let synthetic = heap.alloc(RObject::Language {
-            car: head_obj,
-            cdr: chain,
-            tag: ValueId::NIL,
-        });
-        let replaced = eval(heap, interner, synthetic, caller_env)?;
-        let replaced = force_if_promise(heap, interner, replaced)?;
-        replacement_writeback(heap, interner, obj_expr, replaced, caller_env, outer)?;
-        return Ok(value);
+        None => {
+            let _ = r_core::env::remove(heap, caller_env, tmp_sym);
+        }
     }
-    if head_name == "[[" {
-        // GNU's element replacement exactly: x[[i]] <- v swaps the whole
-        // element without coercion — the index resolving to a single
-        // position, lists splicing the value in place.
-        if call_args.len() != 2 {
-            return Err(EvalError::UnsupportedForm("replacement arity").into());
-        }
-        let object = eval(heap, interner, call_args[0], caller_env)?;
-        let object = force_if_promise(heap, interner, object)?;
-        let index = eval(heap, interner, call_args[1], caller_env)?;
-        let index = force_if_promise(heap, interner, index)?;
-        let value = eval(heap, interner, rhs, caller_env)?;
-        let value = force_if_promise(heap, interner, value)?;
-        if let Some(RObject::List(items)) = heap.object(object) {
-            let mut items = items.clone();
-            let pos = match heap.object(index) {
-                Some(RObject::Real(v)) => v.first().copied().unwrap_or(f64::NAN) as i64,
-                Some(RObject::Integer(v)) => v.first().copied().unwrap_or(0) as i64,
-                _ => 0,
-            };
-            let idx = (pos - 1).max(0) as usize;
-            if idx < items.len() {
-                items[idx] = value;
-            }
-            let rebuilt = heap.alloc(RObject::List(items));
-            // The attributes survive exactly as GNU — element replacement
-            // is structural on the container, not the metadata.
-            let mut rebuilt = rebuilt;
-            for attr_name in ["names", "class", "row.names", "dim", "dimnames"] {
-                if let Some(av) = get_attrib(heap, interner, object, attr_name) {
-                    rebuilt = copy_with_attrib(heap, interner, rebuilt, attr_name, av)
-                        .map_err(RSignal::from)?;
-                }
-            }
-            replacement_writeback(heap, interner, obj_expr, rebuilt, caller_env, outer)?;
-            return Ok(value);
-        }
-        return Err(EvalError::TypeError("[[<- requires a list, vector or environment").into());
-    }
-    if head_name == "$" {
-        if call_args.len() != 2 {
-            return Err(EvalError::UnsupportedForm("dollar replacement arity").into());
-        }
-        // Build the synthetic `$<-(object, name, value)` argument chain —
-        // object and name pass unevaluated exactly as the parser emits them,
-        // the rhs evaluating exactly once and riding as a pre-forced
-        // promise exactly as GNU's single-evaluation discipline arranges.
-        let value = eval(heap, interner, rhs, caller_env)?;
-        let value = force_if_promise(heap, interner, value)?;
-        let forced = heap.alloc(RObject::Promise {
-            expr: rhs,
-            env: caller_env,
-            value,
-        });
-        let value_node = heap.alloc(RObject::Pairlist {
-            car: forced,
-            cdr: ValueId::NIL,
-            tag: ValueId::NIL,
-        });
-        let name_node = heap.alloc(RObject::Pairlist {
-            car: call_args[1],
-            cdr: value_node,
-            tag: ValueId::NIL,
-        });
-        let object_node = heap.alloc(RObject::Pairlist {
-            car: call_args[0],
-            cdr: name_node,
-            tag: ValueId::NIL,
-        });
-        let replaced = dollar_assign_primitive(heap, interner, object_node, caller_env)?;
-        replacement_writeback(heap, interner, obj_expr, replaced, caller_env, outer)?;
-        // Replacement assignments evaluate to the right-hand value in GNU.
-        return Ok(value);
-    }
-    // GNU's generic replacement desugar exactly: any call-shaped target
-    // `foo(x, ...) <- v` rewrites as `x <- `foo<-`(x, ..., v)` — the
-    // replacement function resolving by the suffixed name, original
-    // arguments passing unevaluated with the rhs appended last.
-    {
-        let replacement_name = format!("{}<-", head_name);
-        let replacement_sym = interner.intern_symbol(&replacement_name);
-        let sym_obj = heap.alloc(RObject::Symbol {
-            name: replacement_sym,
-            value: ValueId::NIL,
-            internal: ValueId::NIL,
-        });
-        // Rebuild the argument chain: original args in order, rhs last.
-        let mut chain = heap.alloc(RObject::Pairlist {
-            car: rhs,
-            cdr: ValueId::NIL,
-            tag: ValueId::NIL,
-        });
-        for arg in call_args.iter().skip(1).rev() {
-            chain = heap.alloc(RObject::Pairlist {
-                car: *arg,
-                cdr: chain,
-                tag: ValueId::NIL,
-            });
-        }
-        chain = heap.alloc(RObject::Pairlist {
-            car: call_args[0],
-            cdr: chain,
-            tag: ValueId::NIL,
-        });
-        let call = heap.alloc(RObject::Language {
-            car: sym_obj,
-            cdr: chain,
-            tag: ValueId::NIL,
-        });
-        let replaced = eval(heap, interner, call, caller_env)?;
-        let replaced = force_if_promise(heap, interner, replaced)?;
-        replacement_writeback(heap, interner, obj_expr, replaced, caller_env, outer)?;
-        let value = eval(heap, interner, rhs, caller_env)?;
-        force_if_promise(heap, interner, value)
-    }
+    outcome
 }
 
 /// `[<-` as a primitive: positional arguments object, index, value.
@@ -607,6 +490,186 @@ pub fn replace_s3_dispatch(
     Ok(None)
 }
 
+fn missing_subscript_arg(heap: &Heap, interner: &SymbolInterner, raw: ValueId) -> bool {
+    raw == ValueId::MISSING
+        || matches!(heap.object(raw), Some(RObject::Symbol { name, .. }) if interner.symbol_name(*name).is_empty())
+}
+
+fn array_dimensions(heap: &Heap, interner: &SymbolInterner, object: ValueId) -> Option<Vec<usize>> {
+    get_attrib(heap, interner, object, "dim").and_then(|id| match heap.object(id) {
+        Some(RObject::Integer(d)) if !d.is_empty() => {
+            Some(d.iter().map(|v| (*v).max(0) as usize).collect())
+        }
+        _ => None,
+    })
+}
+
+/// Evaluate one array margin for `[<-` exactly as the former direct
+/// assignment fast path arranged: blank selects the extent, logicals recycle,
+/// negative numerics exclude, positive numerics select, and character indices
+/// resolve through that margin's dimnames.
+fn resolve_array_margin(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    raw: ValueId,
+    extent: usize,
+    margin: usize,
+    dimname_texts: &[Vec<String>],
+    caller_env: ValueId,
+) -> Result<Vec<usize>, RSignal> {
+    if missing_subscript_arg(heap, interner, raw) {
+        return Ok((0..extent).collect());
+    }
+    let evaluated = eval(heap, interner, raw, caller_env)?;
+    let index = force_if_promise(heap, interner, evaluated)?;
+    match heap.object(index) {
+        Some(RObject::Logical(flags)) => {
+            if flags.is_empty() {
+                return Ok(Vec::new());
+            }
+            let flags = flags.clone();
+            Ok((0..extent)
+                .filter(|&i| {
+                    let f = flags[i % flags.len()];
+                    f != 0 && f != r_core::object::NA_INTEGER
+                })
+                .collect())
+        }
+        Some(RObject::Integer(_)) | Some(RObject::Real(_)) => {
+            let ints: Vec<i32> = match heap.object(index) {
+                Some(RObject::Integer(v)) => v.clone(),
+                Some(RObject::Real(v)) => v
+                    .iter()
+                    .map(|x| {
+                        if x.is_nan() {
+                            r_core::object::NA_INTEGER
+                        } else {
+                            *x as i32
+                        }
+                    })
+                    .collect(),
+                _ => Vec::new(),
+            };
+            if ints
+                .iter()
+                .any(|v| *v < 0 && *v != r_core::object::NA_INTEGER)
+            {
+                let excluded: Vec<usize> = ints
+                    .iter()
+                    .filter(|v| **v < 0 && **v != r_core::object::NA_INTEGER)
+                    .map(|v| (-*v - 1) as usize)
+                    .collect();
+                Ok((0..extent).filter(|i| !excluded.contains(i)).collect())
+            } else {
+                Ok(ints
+                    .iter()
+                    .filter(|v| **v > 0 && **v != r_core::object::NA_INTEGER)
+                    .map(|v| (*v - 1) as usize)
+                    .filter(|&i| i < extent)
+                    .collect())
+            }
+        }
+        Some(RObject::String(vals)) => {
+            let names = dimname_texts.get(margin).cloned().unwrap_or_default();
+            let targets: Vec<String> = vals
+                .iter()
+                .map(|v| interner.string_text(*v).to_string())
+                .collect();
+            let mut positions = Vec::new();
+            for t in &targets {
+                if let Some(pos) = names.iter().position(|n| n == t) {
+                    positions.push(pos);
+                }
+            }
+            Ok(positions)
+        }
+        _ => Err(EvalError::TypeError("unsupported array subscript").into()),
+    }
+}
+
+/// Multi-margin array replacement shared by the primitive `[<-` and the
+/// complex-assignment desugar. The Cartesian target set enumerates with the
+/// first margin fastest — column-major storage order — and then flows through
+/// the ordinary typed replacement core so coercion, recycling, extension and
+/// attribute preservation stay in one place.
+fn array_margin_replacement(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    object: ValueId,
+    index_args: &[ValueId],
+    value_expr: ValueId,
+    caller_env: ValueId,
+) -> Result<Option<ValueId>, RSignal> {
+    let Some(dims) = array_dimensions(heap, interner, object) else {
+        return Ok(None);
+    };
+    if dims.len() != index_args.len() {
+        return Ok(None);
+    }
+    let dimnames_id = get_attrib(heap, interner, object, "dimnames");
+    let dimname_texts: Vec<Vec<String>> = match dimnames_id {
+        Some(id) if id != ValueId::NIL => {
+            if let Some(RObject::List(margins)) = heap.object(id) {
+                margins
+                    .iter()
+                    .map(|m| match heap.object(*m) {
+                        Some(RObject::String(vals)) => vals
+                            .iter()
+                            .map(|v| interner.string_text(*v).to_string())
+                            .collect(),
+                        _ => Vec::new(),
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            }
+        }
+        _ => Vec::new(),
+    };
+    let mut margins = Vec::with_capacity(dims.len());
+    for margin in 0..dims.len() {
+        margins.push(resolve_array_margin(
+            heap,
+            interner,
+            index_args[margin],
+            dims[margin],
+            margin,
+            &dimname_texts,
+            caller_env,
+        )?);
+    }
+    let value = eval(heap, interner, value_expr, caller_env)?;
+    let value = force_if_promise(heap, interner, value)?;
+    let combinations: usize = margins.iter().map(Vec::len).product();
+    let mut flat: Vec<i32> = Vec::with_capacity(combinations);
+    for combination in 0..combinations {
+        let mut remainder = combination;
+        let mut position = 0usize;
+        let mut stride = 1usize;
+        for margin in 0..dims.len() {
+            let width = margins[margin].len().max(1);
+            let choice = remainder % width;
+            remainder /= width;
+            position += margins[margin][choice] * stride;
+            stride *= dims[margin];
+        }
+        flat.push((position + 1) as i32);
+    }
+    let index_obj = heap.alloc(RObject::Integer(flat));
+    let replaced =
+        subset_replace(heap, interner, object, index_obj, value).map_err(RSignal::from)?;
+    // Dimensions and dimnames ride replacement untouched exactly as GNU's
+    // structural metadata discipline arranges.
+    let mut out = replaced;
+    if let Some(dim_id) = get_attrib(heap, interner, object, "dim") {
+        out = copy_with_attrib(heap, interner, out, "dim", dim_id).map_err(RSignal::from)?;
+    }
+    if let Some(dimnames) = get_attrib(heap, interner, object, "dimnames") {
+        out = copy_with_attrib(heap, interner, out, "dimnames", dimnames).map_err(RSignal::from)?;
+    }
+    Ok(Some(out))
+}
+
 pub fn subset_assign_primitive(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
@@ -621,16 +684,56 @@ pub fn subset_assign_primitive(
     {
         return Ok(dispatched);
     }
-    let operands = eval_args(heap, interner, args, caller_env, 3)?;
-    let result = subset_replace(heap, interner, operands[0], operands[1], operands[2])
-        .map_err(RSignal::from)?;
+    if raw.len() < 3 {
+        return Err(EvalError::UnsupportedForm("wrong argument count").into());
+    }
+
+    let object = eval(heap, interner, raw[0], caller_env)?;
+    let object = force_if_promise(heap, interner, object)?;
+    let object = materialize_operand(heap, object)?;
+
+    if raw.len() > 3 {
+        let index_args = &raw[1..raw.len() - 1];
+        if let Some(replaced) = array_margin_replacement(
+            heap,
+            interner,
+            object,
+            index_args,
+            raw[raw.len() - 1],
+            caller_env,
+        )? {
+            return Ok(replaced);
+        }
+        // GNU's historical wording is matrix-specific exactly for the
+        // two-subscript arity mismatch; other dimension mismatches use the
+        // unqualified array diagnostic.
+        if index_args.len() == 2 {
+            return Err(EvalError::TypeError("incorrect number of subscripts on matrix").into());
+        }
+        return Err(EvalError::TypeError("incorrect number of subscripts").into());
+    }
+
+    let index = if missing_subscript_arg(heap, interner, raw[1]) {
+        // `x[] <- value` selects the whole object. In the primitive the
+        // missing actual never reaches eval_args' empty-argument diagnostic;
+        // a recycled TRUE margin is the same linear target set.
+        heap.alloc(RObject::Logical(vec![1]))
+    } else {
+        let index = eval(heap, interner, raw[1], caller_env)?;
+        let index = force_if_promise(heap, interner, index)?;
+        materialize_operand(heap, index)?
+    };
+    let value = eval(heap, interner, raw[2], caller_env)?;
+    let value = force_if_promise(heap, interner, value)?;
+    let value = materialize_operand(heap, value)?;
+    let result = subset_replace(heap, interner, object, index, value).map_err(RSignal::from)?;
     // GNU's class preservation exactly — the object's class and levels
     // ride the replacement result unchanged, the factor lattice surviving
     // element assignment exactly as do_subassign arranges.
     let mut out = result;
     for aname in ["levels", "class"] {
         if get_attrib(heap, interner, out, aname).is_none()
-            && let Some(avalue) = get_attrib(heap, interner, operands[0], aname)
+            && let Some(avalue) = get_attrib(heap, interner, object, aname)
         {
             out = copy_with_attrib(heap, interner, out, aname, avalue).unwrap_or(out);
         }

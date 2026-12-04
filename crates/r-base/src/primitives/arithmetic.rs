@@ -1426,13 +1426,16 @@ pub fn logic_not(
         .map(|v| if v == na { na } else { (v == 0) as i32 })
         .collect();
     let result = heap.alloc(RObject::Logical(out));
-    // GNU preserves the input's names exactly as unary-operator attribute
-    // propagation arranges.
-    if let Some(nm) = get_attrib(heap, interner, operands[0], "names") {
-        copy_with_attrib(heap, interner, result, "names", nm).map_err(RSignal::from)
-    } else {
-        Ok(result)
-    }
+    // GNU's unary-operator attribute propagation copies the input chain —
+    // dim/dimnames and user attributes as well as names — truncating names
+    // to the result length through the shared copyNames discipline.
+    Ok(propagate_attributes(
+        heap,
+        interner,
+        operands[0],
+        operands[0],
+        result,
+    ))
 }
 
 /// `&&` and `||` — short-circuit operators over first elements only. The
