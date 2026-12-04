@@ -53,11 +53,34 @@ pub struct GraphicsParState {
     /// Pages begun on this device — the clear events the reset display
     /// list itself can no longer distinguish.
     page_count: u32,
+    /// GNU's numbered device table exactly as devices.c arranges it: the
+    /// slot index is the R-level device number minus one, so slot 0 is
+    /// device 1 — the null device, permanently open. The current device's
+    /// whole context is the active state itself; open-but-idle devices
+    /// bank their whole context in their slot, so plots drawn into one
+    /// device can never leak into another's pending output.
+    device_slots: Vec<DeviceSlot>,
+    /// GNU's R_CurrentDevice as an R-level device number — 1 is the null
+    /// device.
+    current_device: usize,
     /// Host-render boundary state. While an embedder-owned surface is
     /// evaluating, a file device opened by R code banks the host surface
     /// here so the two devices cannot overwrite each other's geometry or
     /// pending output.
     host_boundary: Option<HostBoundaryState>,
+}
+
+/// One entry in the numbered device table.
+#[derive(Debug)]
+enum DeviceSlot {
+    /// No device open at this number — GNU's empty .Devices entry.
+    Free,
+    /// The device at this number is open and current: its whole context
+    /// is the active state itself rather than anything banked here.
+    Current,
+    /// The device at this number is open but not current — the whole
+    /// context banks here exactly as GNU keeps it on the device itself.
+    Banked(DeviceStateSnapshot),
 }
 
 /// The file-backed device's output format exactly as GNU's device
@@ -267,6 +290,8 @@ impl GraphicsParState {
             device_kind: DeviceKind::Svg,
             page_count: 0,
             palette: Vec::new(),
+            device_slots: vec![DeviceSlot::Current],
+            current_device: 1,
             host_boundary: None,
         }
     }
@@ -400,17 +425,29 @@ impl GraphicsParState {
             .host_boundary
             .as_ref()
             .is_some_and(|boundary| boundary.host_device.is_none());
+        // GNU's GEaddDevice deactivates the current device whole — the
+        // portable world banks its complete context into the numbered
+        // slot so switching back restores exactly what was interrupted.
+        // Inside a host boundary the first switch additionally banks the
+        // embedder surface into the boundary token exactly as the legacy
+        // handoff arranged; the slot copy keeps the numbered table
+        // consistent either way.
+        let current_index = self.current_device - 1;
+        while self.device_slots.len() <= current_index {
+            self.device_slots.push(DeviceSlot::Free);
+        }
+        let mut banked = self.device_state_snapshot();
         if should_bank_host {
-            let mut host = self.device_state_snapshot();
             // The banked context is the embedder surface, never a file
             // device. Suspension removes a pre-existing file identity before
             // arming the boundary; clearing it here keeps that invariant
             // explicit even if a future caller arms the boundary differently.
-            host.device_file = None;
+            banked.device_file = None;
             if let Some(boundary) = self.host_boundary.as_mut() {
-                boundary.host_device = Some(host);
+                boundary.host_device = Some(banked.clone());
             }
         }
+        self.device_slots[current_index] = DeviceSlot::Banked(banked);
         self.set_device_size(width, height);
         if let DeviceKind::PostScript {
             x_offset, y_offset, ..
@@ -426,26 +463,223 @@ impl GraphicsParState {
         self.file_pages.clear();
         self.recording_start = None;
         self.frame_started = false;
+        // GNU's slot allocation exactly as devices.c GEaddDevice arranges:
+        // the new device takes the lowest free slot at or above device
+        // number 2, extending the table when every slot is occupied.
+        let mut slot = 1;
+        while slot < self.device_slots.len() && !matches!(self.device_slots[slot], DeviceSlot::Free)
+        {
+            slot += 1;
+        }
+        if slot == self.device_slots.len() {
+            self.device_slots.push(DeviceSlot::Free);
+        }
+        self.device_slots[slot] = DeviceSlot::Current;
+        self.current_device = slot + 1;
     }
 
-    /// Finish the state half of `dev.off()` after the caller has serialized
-    /// the active file device. Closing a file device opened from a host
-    /// surface returns evaluation to that banked surface; outside a host
-    /// boundary the portable null device resets to GNU's 7in square exactly
-    /// as the historical implementation did.
-    pub fn finish_file_device_close(&mut self) {
+    /// The R-level number of the current device — 1 is the null device.
+    pub fn current_device_number(&self) -> usize {
+        self.current_device
+    }
+
+    /// GNU's driver name for one device kind exactly as dev.cur() and
+    /// dev.list() expose it through their names attribute.
+    pub fn device_kind_name(kind: &DeviceKind) -> &'static str {
+        match kind {
+            DeviceKind::Svg => "svg",
+            DeviceKind::Png => "png",
+            DeviceKind::Pdf { .. } => "pdf",
+            DeviceKind::PostScript { .. } => "postscript",
+        }
+    }
+
+    /// The current device's driver name — "null device" for device 1.
+    pub fn current_device_name(&self) -> &'static str {
+        if self.current_device == 1 {
+            "null device"
+        } else {
+            Self::device_kind_name(&self.device_kind)
+        }
+    }
+
+    /// True while one device number is open — device 1 (the null device)
+    /// is permanently open exactly as GNU's slot zero.
+    pub fn device_number_open(&self, number: usize) -> bool {
+        if number == 1 {
+            return true;
+        }
+        matches!(
+            self.device_slots.get(number - 1),
+            Some(DeviceSlot::Current | DeviceSlot::Banked(_))
+        )
+    }
+
+    /// The open file-device numbers in ascending slot order — GNU's
+    /// dev.list() lattice without the null device.
+    pub fn open_file_device_numbers(&self) -> Vec<usize> {
+        self.device_slots
+            .iter()
+            .enumerate()
+            .skip(1)
+            .filter(|(_, slot)| !matches!(slot, DeviceSlot::Free))
+            .map(|(index, _)| index + 1)
+            .collect()
+    }
+
+    /// GNU's nextDevice scan exactly as devices.c arranges: forward from
+    /// the given number wrapping to the lowest open device, the null
+    /// device never scanning in — 1 when no file device is open at all.
+    pub fn scan_next_device(&self, from: usize) -> usize {
+        let open = self.open_file_device_numbers();
+        if open.is_empty() {
+            return 1;
+        }
+        open.iter()
+            .copied()
+            .find(|&number| number > from)
+            .unwrap_or(open[0])
+    }
+
+    /// GNU's prevDevice scan exactly as devices.c arranges: backward
+    /// from the given number wrapping to the highest open device.
+    pub fn scan_prev_device(&self, from: usize) -> usize {
+        let open = self.open_file_device_numbers();
+        if open.is_empty() {
+            return 1;
+        }
+        open.iter()
+            .copied()
+            .rev()
+            .find(|&number| number < from)
+            .unwrap_or(*open.last().unwrap_or(&1))
+    }
+
+    /// The driver name one open device number carries in dev.list()'s
+    /// names attribute.
+    pub fn device_number_name(&self, number: usize) -> &'static str {
+        if number == 1 {
+            return "null device";
+        }
+        match self.device_slots.get(number - 1) {
+            Some(DeviceSlot::Current) => Self::device_kind_name(&self.device_kind),
+            Some(DeviceSlot::Banked(state)) => Self::device_kind_name(&state.device_kind),
+            _ => "null device",
+        }
+    }
+
+    /// The pending output one open file device flushes at close exactly
+    /// as GNU's dev->close serialization reads the device: the active
+    /// fields for the current device, the banked context for an idle
+    /// one. Cloned so the caller can mutate the session while writing.
+    pub fn device_render_parts(
+        &self,
+        which: usize,
+    ) -> Option<(String, DeviceKind, Vec<Scene>, Scene)> {
+        match self.device_slots.get(which - 1) {
+            Some(DeviceSlot::Current) => {
+                let file = self.device_file.clone()?;
+                Some((file, self.device_kind.clone(), self.file_pages.clone(), self.scene.clone()))
+            }
+            Some(DeviceSlot::Banked(state)) => {
+                let file = state.device_file.clone()?;
+                Some((
+                    file,
+                    state.device_kind.clone(),
+                    state.file_pages.clone(),
+                    state.scene.clone(),
+                ))
+            }
+            _ => None,
+        }
+    }
+
+    /// GNU's removeDevice exactly as devices.c arranges: closing an idle
+    /// device leaves the current one untouched, while closing the current
+    /// device selects the next open device in the forward wrap scan,
+    /// falling back to the null device. The caller serializes and writes
+    /// the closing device's pending output first — this is the state
+    /// half of the close. Returns the new current device number.
+    pub fn finish_device_close(&mut self, which: usize) -> usize {
+        if which < 2 || !self.device_number_open(which) {
+            // GNU's killDevice silently ignores invalid or idle numbers.
+            return self.current_device;
+        }
+        self.device_slots[which - 1] = DeviceSlot::Free;
+        if which != self.current_device {
+            return self.current_device;
+        }
+        let next = self.scan_next_device(which);
+        if next != 1 {
+            let state = std::mem::replace(&mut self.device_slots[next - 1], DeviceSlot::Current);
+            if let DeviceSlot::Banked(state) = state {
+                self.restore_device_state(state);
+            }
+            self.current_device = next;
+            return next;
+        }
+        // Returning to the null device. Inside a host boundary the
+        // embedder surface resumes exactly as the legacy handoff
+        // arranged; otherwise the null device's own banked context
+        // restores exactly as GNU's ever-open null device persists.
         let host = self
             .host_boundary
             .as_mut()
             .and_then(|boundary| boundary.host_device.take());
         if let Some(host) = host {
             self.restore_device_state(host);
+        } else if matches!(self.device_slots.first(), Some(DeviceSlot::Banked(_))) {
+            let state = std::mem::replace(&mut self.device_slots[0], DeviceSlot::Current);
+            if let DeviceSlot::Banked(state) = state {
+                self.restore_device_state(state);
+            }
         } else {
             self.set_device_size(504.0, 504.0);
             self.file_pages.clear();
             self.recording_start = Some(0);
             self.frame_started = false;
+            self.device_file = None;
+            if self.device_slots.is_empty() {
+                self.device_slots.push(DeviceSlot::Current);
+            } else {
+                self.device_slots[0] = DeviceSlot::Current;
+            }
         }
+        self.current_device = 1;
+        1
+    }
+
+    /// GNU's selectDevice for the numbered table: an open device swaps
+    /// its banked context with the active one exactly as devices.c
+    /// deactivates the old current and activates the new; invalid or
+    /// idle numbers fall through the forward wrap scan exactly as GNU's
+    /// recursion arranges. Returns the selected device number.
+    pub fn select_device(&mut self, which: usize) -> usize {
+        if which >= 1 && self.device_number_open(which) {
+            if which == self.current_device {
+                return which;
+            }
+            let current_index = self.current_device - 1;
+            while self.device_slots.len() <= current_index {
+                self.device_slots.push(DeviceSlot::Free);
+            }
+            let banked = self.device_state_snapshot();
+            self.device_slots[current_index] = DeviceSlot::Banked(banked);
+            let state = std::mem::replace(&mut self.device_slots[which - 1], DeviceSlot::Current);
+            if let DeviceSlot::Banked(state) = state {
+                self.restore_device_state(state);
+            }
+            self.current_device = which;
+            return which;
+        }
+        // GNU recurses selectDevice(nextDevice(devNum)) for invalid and
+        // idle numbers — the scan wraps to the lowest open device and
+        // lands on the null device when no file device is open.
+        let next = self.scan_next_device(which);
+        if next == which {
+            return which;
+        }
+        self.select_device(next)
     }
 
     /// The scene owned by the embedder surface while a host boundary is

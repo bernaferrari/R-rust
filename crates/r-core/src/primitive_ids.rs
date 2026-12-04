@@ -869,4 +869,14 @@ pub enum PrimitiveId {
     /// GNU's internal-only env2list entry — environment materialization
     /// with all.names/sorted filtering exactly as envir.c arranges.
     ENV2LIST = 9024,
+    /// grDevices dev.set(which) — device selection over the numbered
+    /// device table exactly as devices.c selectDevice arranges.
+    DEV_SET = 9025,
+    /// grDevices dev.list() — the open file-device numbers named by
+    /// driver, NULL when only the null device remains.
+    DEV_LIST = 9026,
+    /// grDevices dev.next(which) — GNU's forward wrap scan.
+    DEV_NEXT = 9027,
+    /// grDevices dev.prev(which) — GNU's backward wrap scan.
+    DEV_PREV = 9028,
 }

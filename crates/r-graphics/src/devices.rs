@@ -3,7 +3,7 @@
 //! grDevices device entry points; rendering itself is delegated to the
 //! separate r-graphics-engine crate.
 
-use r_core::eval::{EvalError, EvalResult};
+use r_core::eval::{EvalError, EvalResult, RSignal};
 use r_core::graphics::state::DeviceKind;
 use r_core::heap::Heap;
 use r_core::id::ValueId;
@@ -507,48 +507,178 @@ pub fn encode_file_device(
     }
 }
 
-/// dev.off() — flushes the scene to the device file exactly as GNU's
-/// close-then-write, returning the closed device number invisibly.
-pub fn dev_off_primitive(
-    heap: &mut Heap,
-    _interner: &mut SymbolInterner,
-    _args: ValueId,
-    _caller_env: ValueId,
-) -> EvalResult {
-    if let Some(filename) = heap.graphics.device_file.take() {
-        let bytes = encode_file_device(
-            heap.graphics.device_kind.clone(),
-            heap.graphics.file_pages(),
-            heap.graphics.scene(),
-        );
-        // Device closure is a state transition even when serialization or
-        // the output path fails — exactly as GNU's close-then-report
-        // discipline. During host rendering this also hands the surface
-        // back to the banked embedder device.
-        heap.graphics.finish_file_device_close();
-        if let Some(bytes) = bytes.map_err(EvalError::Condition)? {
-            r_core::vfile::write_file(heap, &filename, &bytes)
-                .map_err(|_| EvalError::TypeError("cannot open device file"))?;
-        }
-    }
-    heap.eval.visible = false;
-    Ok(heap.alloc(RObject::Integer(vec![1])))
+/// GNU's dev number as a named integer exactly as grDevices' R-level
+/// device functions arrange it: the value is the device number and the
+/// names attribute the driver name read through .Devices.
+fn device_number_value(heap: &mut Heap, interner: &mut SymbolInterner, number: usize) -> EvalResult {
+    let value = heap.alloc(RObject::Integer(vec![number as i32]));
+    let name = heap.alloc(RObject::String(vec![
+        interner.intern_string(heap.graphics.device_number_name(number)),
+    ]));
+    r_core::prim::copy_with_attrib(heap, interner, value, "names", name).map_err(RSignal::from)
 }
 
-/// The active device number, including the temporary host capture device.
+/// dev.off(which = dev.cur()) exactly as grDevices' R-level wrapper
+/// composes it: device 1 errors before any close, invalid or idle
+/// numbers close nothing silently, and the value is the new dev.cur()
+/// — visibly, so a top-level dev.off() auto-prints exactly as GNU's.
+/// The close itself flushes the device's pending output to its file
+/// exactly as GNU's dev->close discipline, whether the closed device
+/// was current or idle.
+pub fn dev_off_primitive(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let which = if matches!(heap.object(args), Some(RObject::Pairlist { .. })) {
+        let operands = r_core::prim::eval_args(heap, interner, args, caller_env, 1)?;
+        reals_of_value(heap, operands[0])
+            .ok()
+            .and_then(|values| values.first().copied())
+            .map(|value| value as i32)
+            .unwrap_or(r_core::object::NA_INTEGER)
+    } else {
+        heap.graphics.current_device_number() as i32
+    };
+    if which == 1 {
+        return Err(
+            EvalError::Condition("cannot shut down device 1 (the null device)".to_string()).into(),
+        );
+    }
+    if which >= 2 && heap.graphics.device_number_open(which as usize) {
+        if let Some((file, kind, pages, scene)) =
+            heap.graphics.device_render_parts(which as usize)
+        {
+            let bytes = encode_file_device(kind, &pages, &scene);
+            // Device closure is a state transition even when serialization
+            // or the output path fails — exactly as GNU's close-then-report
+            // discipline. During host rendering this also hands the surface
+            // back to the banked embedder device.
+            let state_close = heap.graphics.finish_device_close(which as usize);
+            if let Some(bytes) = bytes.map_err(EvalError::Condition)? {
+                r_core::vfile::write_file(heap, &file, &bytes)
+                    .map_err(|_| EvalError::TypeError("cannot open device file"))?;
+            }
+            heap.eval.visible = true;
+            return device_number_value(heap, interner, state_close);
+        }
+    }
+    let current = heap.graphics.finish_device_close(which as usize);
+    heap.eval.visible = true;
+    device_number_value(heap, interner, current)
+}
+
+/// dev.cur() exactly as grDevices' R-level wrapper composes it: the
+/// current device number named by its driver — the null device answers
+/// device 1 exactly as GNU's ever-open slot zero.
 pub fn dev_cur_primitive(
     heap: &mut Heap,
-    _interner: &mut SymbolInterner,
+    interner: &mut SymbolInterner,
     _args: ValueId,
     _caller_env: ValueId,
 ) -> EvalResult {
-    let number = if heap.graphics.has_active_device() {
-        2
+    let number = heap.graphics.current_device_number();
+    heap.eval.visible = true;
+    device_number_value(heap, interner, number)
+}
+
+/// The integer device number one `which` operand coerces to exactly as
+/// the R-level wrappers arrange through as.integer — NA errors on the
+/// selection entries before any scan, matching the .External arity
+/// validation GNU's devices.c performs.
+fn eval_which_operand(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> Result<Option<i32>, RSignal> {
+    if !matches!(heap.object(args), Some(RObject::Pairlist { .. })) {
+        return Ok(None);
+    }
+    let operands = r_core::prim::eval_args(heap, interner, args, caller_env, 1)?;
+    let number = reals_of_value(heap, operands[0])
+        .ok()
+        .and_then(|values| values.first().copied())
+        .map(|value| value as i32)
+        .unwrap_or(r_core::object::NA_INTEGER);
+    Ok(Some(number))
+}
+
+/// dev.set(which = dev.next()) exactly as grDevices' R-level wrapper
+/// composes it: invalid or idle numbers fall through GNU's forward wrap
+/// scan rather than erroring, and the value is the selected device.
+pub fn dev_set_primitive(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let which = match eval_which_operand(heap, interner, args, caller_env)? {
+        Some(number) => number,
+        None => {
+            let current = heap.graphics.current_device_number();
+            heap.graphics.scan_next_device(current) as i32
+        }
+    };
+    if which == r_core::object::NA_INTEGER {
+        return Err(EvalError::Condition("NA argument is invalid".to_string()).into());
+    }
+    let selected = heap.graphics.select_device(which as usize);
+    heap.eval.visible = true;
+    device_number_value(heap, interner, selected)
+}
+
+/// dev.list() exactly as grDevices' R-level wrapper composes it: the
+/// open file-device numbers in slot order named by driver, NULL when
+/// only the null device remains.
+pub fn dev_list_primitive(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    _args: ValueId,
+    _caller_env: ValueId,
+) -> EvalResult {
+    let numbers = heap.graphics.open_file_device_numbers();
+    heap.eval.visible = true;
+    if numbers.is_empty() {
+        return Ok(ValueId::NIL);
+    }
+    let values = heap.alloc(RObject::Integer(
+        numbers.iter().map(|&number| number as i32).collect(),
+    ));
+    let names = heap.alloc(RObject::String(
+        numbers
+            .iter()
+            .map(|&number| interner.intern_string(heap.graphics.device_number_name(number)))
+            .collect(),
+    ));
+    r_core::prim::copy_with_attrib(heap, interner, values, "names", names).map_err(RSignal::from)
+}
+
+/// dev.next/dev.prev exactly as grDevices' R-level wrappers compose
+/// them: GNU's wrap scans over the open device numbers, the null device
+/// answering only when no file device is open at all.
+pub fn dev_next_prev_primitive(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    forward: bool,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let which = match eval_which_operand(heap, interner, args, caller_env)? {
+        Some(number) => number,
+        None => heap.graphics.current_device_number() as i32,
+    };
+    if which == r_core::object::NA_INTEGER {
+        return Err(EvalError::Condition("NA argument is invalid".to_string()).into());
+    }
+    let scanned = if forward {
+        heap.graphics.scan_next_device(which as usize)
     } else {
-        1
+        heap.graphics.scan_prev_device(which as usize)
     };
     heap.eval.visible = true;
-    Ok(heap.alloc(RObject::Integer(vec![number])))
+    device_number_value(heap, interner, scanned)
 }
 
 pub fn graphics_snapshot(heap: &mut Heap, interner: &mut SymbolInterner) -> EvalResult {

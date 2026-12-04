@@ -3266,6 +3266,64 @@ stopifnot(identical(dcflist, c("A: one", "D: a", "D: b", "", "A: two", "E: z", "
             .expect("write.dcf folding/record regression");
     }
 
+    /// GNU's numbered device table exactly as devices.c arranges it:
+    /// devices occupy the lowest free slot above the null device,
+    /// dev.off() returns the new current device as a driver-named
+    /// integer — visibly, so a top-level call auto-prints — invalid
+    /// numbers close nothing silently, and dev.set/dev.list/dev.next/
+    /// dev.prev scan the open slots with GNU's wrap discipline.
+    /// Evidence: oracle bac583951b probe_dev*.R under LC_ALL=C.
+    #[test]
+    fn numbered_device_table_close_select_scan_regression() {
+        let mut session = Session::new();
+        let dir = std::env::temp_dir();
+        let path = |name: &str| dir.join(name).display().to_string();
+        let script = format!(
+            r#"
+pdf("{a}")
+pdf("{b}")
+stopifnot(identical(as.integer(dev.cur()), 3L))
+stopifnot(identical(names(dev.cur()), "pdf"))
+x <- dev.off()
+stopifnot(identical(as.integer(x), 2L), identical(names(x), "pdf"))
+stopifnot(identical(as.integer(dev.cur()), 2L))
+y <- dev.off()
+stopifnot(identical(as.integer(y), 1L), identical(names(y), "null device"))
+stopifnot(inherits(try(dev.off(), silent = TRUE), "try-error"))
+err <- tryCatch(dev.off(), error = function(e) conditionMessage(e))
+stopifnot(identical(err, "cannot shut down device 1 (the null device)"))
+
+pdf("{a}")
+pdf("{b}")
+pdf("{c}")
+z <- dev.off(99)
+stopifnot(identical(as.integer(z), 4L))
+stopifnot(identical(as.integer(dev.list()), c(2L, 3L, 4L)))
+stopifnot(identical(names(dev.list()), c("pdf", "pdf", "pdf")))
+dev.set(2L)
+w <- dev.off()
+stopifnot(identical(as.integer(w), 3L), identical(names(w), "pdf"))
+stopifnot(identical(as.integer(dev.list()), c(3L, 4L)))
+stopifnot(identical(as.integer(dev.next()), 4L))
+stopifnot(identical(as.integer(dev.prev()), 4L))
+stopifnot(identical(as.integer(dev.next(99L)), 3L))
+dev.off()
+dev.off()
+stopifnot(is.null(dev.list()))
+stopifnot(identical(as.integer(dev.cur()), 1L))
+"#,
+            a = path("rport-devtest-a.pdf"),
+            b = path("rport-devtest-b.pdf"),
+            c = path("rport-devtest-c.pdf"),
+        );
+        session
+            .eval_script(&script)
+            .expect("numbered device table regression");
+        for name in ["rport-devtest-a.pdf", "rport-devtest-b.pdf", "rport-devtest-c.pdf"] {
+            let _ = std::fs::remove_file(dir.join(name));
+        }
+    }
+
     /// duplicated's incomparables lattice excludes every matching value
     /// rather than treating the argument as a duplicate predicate.
     #[test]
