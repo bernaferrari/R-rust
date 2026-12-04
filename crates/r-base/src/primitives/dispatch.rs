@@ -1045,7 +1045,12 @@ pub fn usemethod_primitive(
                     .map(|binding| force_if_promise(heap, interner, binding))
                     .transpose()?,
             };
-            object.ok_or(EvalError::TypeError(
+            object.or_else(|| {
+                // GNU's zero-argument generic still enters the method walk
+                // with NULL as its dispatch object; the absent-context case
+                // is the lone no-object error.
+                (generic_formals.is_some() && supplied.is_some()).then_some(ValueId::NIL)
+            }).ok_or(EvalError::TypeError(
                 "UseMethod has no object to dispatch on",
             ))?
         }
@@ -1520,6 +1525,7 @@ fn group_next_method(
     heap.eval.group_continuation = old;
     value.map(Some)
 }
+
 
 /// NextMethod() — dispatch the next class in the active generic's walk,
 /// falling back to `.default` when the class walk exhausts exactly as GNU.

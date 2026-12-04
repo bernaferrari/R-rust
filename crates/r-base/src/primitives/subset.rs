@@ -1910,7 +1910,17 @@ pub fn subset_impl(
             // Named access: exact matching against the source's names,
             // unmatched positions yield NA exactly as GNU. Partial matching
             // is `[[`'s business, not `[`'s.
-            let source_names = get_attrib(heap, interner, source, "names");
+            let source_names = get_attrib(heap, interner, source, "names").or_else(|| {
+                let dim = get_attrib(heap, interner, source, "dim")?;
+                if dim_vector_usize(heap, dim).len() != 1 {
+                    return None;
+                }
+                let dimnames = get_attrib(heap, interner, source, "dimnames")?;
+                dimnames_vector_parts(heap, dimnames)
+                    .first()
+                    .copied()
+                    .filter(|part| *part != ValueId::NIL)
+            });
             let positions: Vec<usize> = match source_names {
                 Some(names_id) => {
                     let names_vec: Vec<String> = match heap.object(names_id) {

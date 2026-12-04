@@ -1819,8 +1819,9 @@ pub enum CompressionCodec {
 /// while binary mode exposes the exact source bytes to readBin and to
 /// compression wrappers. Update modes cannot transparently decode because
 /// writes must address the original byte stream.
-fn file_open_bytes(bytes: Vec<u8>, mode: &str) -> Vec<u8> {
-    if (mode.is_empty() || mode.starts_with('r')) && !mode.contains('+') && !mode.ends_with('b') {
+fn file_open_bytes(bytes: Vec<u8>, mode: &str, compressed_flavor: bool) -> Vec<u8> {
+    let read_mode = mode.is_empty() || mode.starts_with('r');
+    if read_mode && !mode.contains('+') && (compressed_flavor || !mode.ends_with('b')) {
         decompress_transparent(bytes)
     } else {
         bytes
@@ -2013,7 +2014,11 @@ pub fn open_file_connection(
         if mode.starts_with('r') || existing_append && readable {
             let bytes = r_core::vfile::read_file(heap, &path)
                 .map_err(|_| EvalError::Condition("cannot open the connection".into()))?;
-            read_buf = file_open_bytes(bytes, &mode);
+            read_buf = file_open_bytes(
+                bytes,
+                &mode,
+                matches!(flavor, "gzfile" | "bzfile" | "xzfile"),
+            );
         } else if !existing_append {
             r_core::vfile::write_file(heap, &path, &[])
                 .map_err(|_| EvalError::Condition("cannot open the connection".into()))?;
@@ -2727,18 +2732,21 @@ fn ensure_file_write_open(heap: &mut Heap, con: ValueId) -> Result<(), EvalError
 pub(super) fn ensure_file_read_open(heap: &mut Heap, con: ValueId) -> Result<(), EvalError> {
     let needed = with_conn(heap, con, |state| {
         if state.kind == ConnKind::File && !state.open {
-            state.path.clone().map(|path| (path, state.mode.clone()))
+            state
+                .path
+                .clone()
+                .map(|path| (path, state.mode.clone(), state.compression.is_some()))
         } else {
             None
         }
     })
     .flatten();
-    let Some((path, mode)) = needed else {
+    let Some((path, mode, compressed_flavor)) = needed else {
         return Ok(());
     };
     let bytes = r_core::vfile::read_file(heap, &path)
         .map_err(|_| EvalError::Condition("cannot open the connection".to_owned()))?;
-    let plain = file_open_bytes(bytes, &mode);
+    let plain = file_open_bytes(bytes, &mode, compressed_flavor);
     let opened = with_conn(heap, con, |state| {
         state.open = true;
         state.readable = true;

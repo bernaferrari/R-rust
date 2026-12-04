@@ -94,7 +94,7 @@
             z <- -(pi/2 * pi/4)/(xx*xx)
             ss <- 0
             for(k in seq(1, kmax-1, by=2)) ss <- ss + exp(k*k*z - log(xx))
-            p <- ss / sqrt(2*pi)
+            p <- ss * sqrt(2*pi)
             if(lower) p else 1-p
         } else {
             z <- -2*xx*xx; ss <- -1

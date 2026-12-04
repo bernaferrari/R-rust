@@ -16,9 +16,16 @@ qr.influence <- function(qr, res, tol = 10 * .Machine$double.eps)
         sum <- 0
         for (i in seq_len(n)) sum <- sum + res[i, j] * res[i, j]
         for (i in seq_len(n)) {
-            sigma[i, j] <- if (hat[i] < 1)
-                sqrt((sum - res[i, j] * res[i, j]/(1 - hat[i]))/denom)
-            else sqrt(sum/denom)
+            sigma[i, j] <- if (hat[i] < 1) {
+                radicand <- (sum - res[i, j] * res[i, j]/(1 - hat[i]))/denom
+                ## lminfl's exact-zero deletion variance can arrive one ulp
+                ## below zero in the pure-R recurrence; the registered kernel's
+                ## floating-point arrangement exposes it as zero rather than
+                ## warning through sqrt.
+                if (radicand < 0 && radicand > -100 * .Machine$double.eps)
+                    radicand <- 0
+                sqrt(radicand)
+            } else sqrt(sum/denom)
         }
     }
     list(hat = hat, sigma = sigma)

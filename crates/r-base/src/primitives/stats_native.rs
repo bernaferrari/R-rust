@@ -953,6 +953,132 @@ pub(super) fn named_list_element(
         .and_then(|index| items.get(index).copied())
 }
 
+
+/// GNU stats permdist.c's two-sample Streitberg-Röhmel shift algorithm.
+/// `scores` is the integer-scaled rank vector and `m` the size of the sample
+/// whose leading-score sum is distributed. The returned density starts at
+/// score zero and is normalized by the permutation count exactly as the C
+/// routine arranges.
+pub(super) fn dpermdist2_native_adapter(
+    heap: &mut Heap,
+    _interner: &mut SymbolInterner,
+    values: &[ValueId],
+) -> EvalResult {
+    if values.len() != 2 {
+        return invalid_input();
+    }
+    let overflow = || {
+        RSignal::Error(EvalError::Condition(
+            "overflow error; cannot compute exact distribution".to_string(),
+        ))
+    };
+    let Some(scores) = strict_integer_vector(heap, values[0]) else {
+        return invalid_input();
+    };
+    let Some(ms) = strict_integer_vector(heap, values[1]) else {
+        return invalid_input();
+    };
+    let Some(&m0) = ms.first() else {
+        return invalid_input();
+    };
+    if m0 < 0 || scores.iter().any(|&score| score < 0) {
+        return invalid_input();
+    }
+    let n = scores.len();
+    let m = m0 as usize;
+    if m > n {
+        return invalid_input();
+    }
+    let mut sum_b = 0usize;
+    for &score in scores.iter().skip(n.saturating_sub(m)) {
+        sum_b = sum_b.checked_add(score as usize).ok_or_else(overflow)?;
+    }
+    let stride = sum_b.checked_add(1).ok_or_else(overflow)?;
+    let cells = (m + 1).checked_mul(stride).ok_or_else(overflow)?;
+    heap.check_allocation(cells, std::mem::size_of::<f64>())?;
+    let mut h = vec![0.0f64; cells];
+    h[0] = 1.0;
+    let mut s_a = 0usize;
+    let mut s_b = 0usize;
+    for &score in &scores {
+        let score = score as usize;
+        s_a += 1;
+        s_b = s_b.checked_add(score).ok_or_else(overflow)?;
+        let min_b = sum_b.min(s_b);
+        for i in (1..=m.min(s_a)).rev() {
+            let row = i * stride;
+            let prior = (i - 1) * stride;
+            for j in (score..=min_b).rev() {
+                h[row + j] += h[prior + j - score];
+            }
+        }
+    }
+    let row = m * stride;
+    let mut out = Vec::with_capacity(sum_b);
+    let mut total = 0.0f64;
+    for j in 0..sum_b {
+        let value = h[row + j + 1];
+        if !value.is_finite() {
+            return Err(overflow());
+        }
+        out.push(value);
+        total += value;
+    }
+    if !total.is_finite() || total == 0.0 {
+        return Err(overflow());
+    }
+    for value in &mut out {
+        *value /= total;
+    }
+    Ok(heap.alloc(RObject::Real(out)))
+}
+
+/// GNU stats permdist.c's one-sample shift algorithm, normalized over all
+/// sign assignments and including the zero realization in the density.
+pub(super) fn dpermdist1_native_adapter(
+    heap: &mut Heap,
+    _interner: &mut SymbolInterner,
+    values: &[ValueId],
+) -> EvalResult {
+    if values.len() != 1 {
+        return invalid_input();
+    }
+    let overflow = || {
+        RSignal::Error(EvalError::Condition(
+            "overflow error: cannot compute exact distribution".to_string(),
+        ))
+    };
+    let Some(scores) = strict_integer_vector(heap, values[0]) else {
+        return invalid_input();
+    };
+    if scores.iter().any(|&score| score < 0) {
+        return invalid_input();
+    }
+    let mut sum = 0usize;
+    for &score in &scores {
+        sum = sum.checked_add(score as usize).ok_or_else(overflow)?;
+    }
+    heap.check_allocation(sum + 1, std::mem::size_of::<f64>())?;
+    let mut out = vec![0.0f64; sum + 1];
+    out[0] = 1.0;
+    let mut reached = 0usize;
+    for &score in &scores {
+        let score = score as usize;
+        reached = reached.checked_add(score).ok_or_else(overflow)?;
+        for i in (score..=reached).rev() {
+            out[i] += out[i - score];
+        }
+    }
+    let total: f64 = out.iter().sum();
+    if !total.is_finite() || total == 0.0 || out.iter().any(|v| !v.is_finite()) {
+        return Err(overflow());
+    }
+    for value in &mut out {
+        *value /= total;
+    }
+    Ok(heap.alloc(RObject::Real(out)))
+}
+
 pub(super) fn strict_real_vector(heap: &Heap, value: ValueId) -> Option<Vec<f64>> {
     match heap.object(value) {
         Some(RObject::Real(values)) => Some(values.clone()),

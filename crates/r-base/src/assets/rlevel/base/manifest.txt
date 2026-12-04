@@ -50,6 +50,7 @@ sort.R
 rank.R
 as.part01.R
 array.part01.R
+triangular.R
 aslist.R
 format.part01.R
 tabulate.R

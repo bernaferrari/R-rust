@@ -396,6 +396,12 @@ pub fn assign_replacement(
             .map_err(|_| RSignal::Error(EvalError::TypeError("cannot replace binding")))?;
     }
 
+    let warning_start = heap.conditions.pending_warnings.len();
+    let replacement_object_text = match heap.object(target) {
+        Some(RObject::Language { cdr, .. }) => pairlist_parts(heap, *cdr)
+            .map(|(object, _, _)| r_core::print::deparse(heap, interner, object)),
+        _ => None,
+    };
     let outcome = complex_assignment_define(
         heap,
         interner,
@@ -408,6 +414,17 @@ pub fn assign_replacement(
         outer,
         tmp_sym,
     );
+    // GNU keeps *tmp* in substitute() but its assignment context hides the
+    // implementation temporary when a replacement body reports a warning.
+    // Deferred attributions are already rendered text in this evaluator, so
+    // retarget only warnings produced by this assignment extent.
+    if let Some(object_text) = replacement_object_text {
+        for (_, attribution) in &mut heap.conditions.pending_warnings[warning_start..] {
+            if let Some(text) = attribution {
+                *text = text.replace("(`*tmp*`)", &format!("({object_text})"));
+            }
+        }
+    }
 
     // GNU removes the temporary cell even on error, restoring a pre-existing
     // binding when there was one. Restoration is best-effort here exactly

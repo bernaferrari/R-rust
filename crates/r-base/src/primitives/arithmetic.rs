@@ -5084,30 +5084,6 @@ pub(super) fn round_builtin(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    // round.POSIXt/round.Date are ordinary S3 methods in base. GNU's
-    // primitive internal generic reaches them before the two-formal
-    // numeric lattice, which is what admits units="days" and the other
-    // datetime-unit arguments exactly as prettyDate's rounding pass does.
-    if id == ROUND {
-        // POSIXt has a self-contained method. Date's method is a thin
-        // NextMethod shim; primitive-dispatching it without the full
-        // UseMethod context would both regress truncation and misattribute
-        // the missing-units error GNU preserves. Probe the first operand
-        // and route only the POSIXt family through the method lattice.
-        let posix_input = raw_args(heap, args)
-            .first()
-            .and_then(|expr| eval(heap, interner, *expr, caller_env).ok())
-            .and_then(|value| force_if_promise(heap, interner, value).ok())
-            .is_some_and(|value| {
-                is_posixct_classed(heap, interner, value)
-                    || is_posixlt_classed(heap, interner, value)
-            });
-        if posix_input
-            && let Some(result) = try_method_dispatch(heap, interner, "round", args, caller_env)?
-        {
-            return Ok(result);
-        }
-    }
     // GNU's rounding family: round is half-to-even at digit
     // position, signif counts significant digits — digits
     // defaulting 0 and 6 respectively exactly as GNU.
