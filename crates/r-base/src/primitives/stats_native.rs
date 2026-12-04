@@ -2944,32 +2944,118 @@ pub fn fft_c_primitive(
     Ok(heap.alloc(RObject::Complex(cx)))
 }
 
-pub(super) fn deriv3_builtin(
+pub(super) fn deriv_builtin(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
     args: ValueId,
     caller_env: ValueId,
+    default_hessian: bool,
 ) -> EvalResult {
-    // deriv/deriv3 exactly as GNU's arrangement composes — the
-    // formula or expression differentiates against the named
-    // variables, the evaluating block assembling with gradient and
-    // hessian attributes.
-    let raw = raw_args(heap, args);
-    if raw.len() < 2 {
+    // GNU's deriv.default/deriv3.default adapter surface. The native
+    // constructor takes the five evaluated .External arguments; here the
+    // public R method defaults and formula unwrapping are reproduced before
+    // entering that object-level machine.
+    const EXPR: usize = 0;
+    const NAMEVEC: usize = 1;
+    const FUNCTION_ARG: usize = 2;
+    const TAG: usize = 3;
+    const HESSIAN: usize = 4;
+    let mut slots: [Option<ValueId>; 5] = [None, None, None, None, None];
+    let tagged = raw_args_tagged(heap, args);
+    let mut positional: Vec<ValueId> = Vec::new();
+    for (car, tag) in tagged {
+        let name = pairlist_tag_text(heap, interner, tag);
+        let index = match name.as_str() {
+            "expr" => Some(EXPR),
+            "namevec" => Some(NAMEVEC),
+            "function.arg" => Some(FUNCTION_ARG),
+            "tag" => Some(TAG),
+            "hessian" => Some(HESSIAN),
+            _ => None,
+        };
+        if let Some(index) = index {
+            if slots[index].is_none() {
+                slots[index] = Some(car);
+                continue;
+            }
+        }
+        positional.push(car);
+    }
+    for car in positional {
+        if let Some(index) = slots.iter().position(Option::is_none) {
+            slots[index] = Some(car);
+        }
+    }
+    if slots[EXPR].is_none() || slots[NAMEVEC].is_none() {
         return Err(EvalError::TypeError("deriv requires an expression and namevec").into());
     }
-    let expr_v = eval(heap, interner, raw[0], caller_env)?;
-    let expr_v = force_if_promise(heap, interner, expr_v)?;
-    let names_v = eval(heap, interner, raw[1], caller_env)?;
-    let names_v = force_if_promise(heap, interner, names_v)?;
-    let names: Vec<String> = match heap.object(names_v) {
-        Some(RObject::String(vals)) => vals
-            .iter()
-            .map(|v| interner.string_text(*v).to_string())
-            .collect(),
-        _ => Vec::new(),
+
+    let eval_slot = |heap: &mut Heap,
+                     interner: &mut SymbolInterner,
+                     value: Option<ValueId>,
+                     caller_env: ValueId|
+     -> Result<Option<ValueId>, RSignal> {
+        match value {
+            Some(expr) => {
+                let evaluated = eval(heap, interner, expr, caller_env)?;
+                Ok(Some(force_if_promise(heap, interner, evaluated)?))
+            }
+            None => Ok(None),
+        }
     };
-    r_stats::deriv::deriv3_primitive(heap, interner, expr_v, &names).map_err(RSignal::from)
+    let mut expr_v = eval_slot(heap, interner, slots[EXPR], caller_env)?.expect("expr checked");
+    let names_v = eval_slot(heap, interner, slots[NAMEVEC], caller_env)?.expect("namevec checked");
+    let function_arg =
+        eval_slot(heap, interner, slots[FUNCTION_ARG], caller_env)?.unwrap_or(ValueId::NIL);
+    let tag_v = eval_slot(heap, interner, slots[TAG], caller_env)?.unwrap_or_else(|| {
+        let text = interner.intern_string(".expr");
+        heap.alloc(RObject::String(vec![text]))
+    });
+    let hessian_v = eval_slot(heap, interner, slots[HESSIAN], caller_env)?
+        .unwrap_or_else(|| heap.alloc(RObject::Logical(vec![i32::from(default_hessian)])));
+
+    // deriv.formula/deriv3.formula hand the right-most formula argument to
+    // .External exactly as expr[[length(expr)]] arranges.
+    if let Some(RObject::Language { car, .. }) = heap.object(expr_v).cloned()
+        && matches!(
+            heap.object(car),
+            Some(RObject::Symbol { name, .. }) if interner.symbol_name(*name) == "~"
+        )
+    {
+        let mut last = ValueId::NIL;
+        let mut count = 0usize;
+        let mut cursor = match heap.object(expr_v) {
+            Some(RObject::Language { cdr, .. }) => *cdr,
+            _ => ValueId::NIL,
+        };
+        for _ in 0..1000 {
+            if cursor == ValueId::NIL {
+                break;
+            }
+            match heap.object(cursor) {
+                Some(RObject::Pairlist { car, cdr, .. }) => {
+                    last = *car;
+                    count += 1;
+                    cursor = *cdr;
+                }
+                _ => break,
+            }
+        }
+        if count == 0 {
+            return Err(EvalError::Condition("invalid formula in deriv".to_string()).into());
+        }
+        expr_v = last;
+    }
+
+    let request = r_stats::deriv::DerivativeRequest {
+        expr: expr_v,
+        names: names_v,
+        function_arg,
+        tag: tag_v,
+        hessian: hessian_v,
+        global_env: heap.packages.global_env_id.unwrap_or(caller_env),
+    };
+    r_stats::deriv::deriv_primitive(heap, interner, request).map_err(RSignal::from)
 }
 
 pub(super) fn d_deriv_builtin(

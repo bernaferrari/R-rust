@@ -616,103 +616,809 @@ pub fn d_primitive(
     d_expr(heap, interner, expr_value, var_text).map_err(EvalError::Condition)
 }
 
-/// deriv3 exactly as GNU's arrangement composes: first and second
-/// derivatives thread through the D table, then the evaluating brace block
-/// assembles — .value carrying the model, .grad/.hessian the arrays with
-/// their dimnames, the derivative assignments substituting by variable
-/// name, and the attributes stamping before .value returns. The block
-/// parses from its deparsed construction exactly as the expression algebra
-/// roundtrips.
-pub fn deriv3_primitive(
+/// Every evaluated input GNU's C_deriv entry needs. The public R-level
+/// deriv/deriv3 methods are thin adapters around this object-level contract:
+/// formula unwrapping and the hessian default happen in the caller, while the
+/// construction itself is the native derivative machine.
+#[derive(Clone, Copy)]
+pub struct DerivativeRequest {
+    pub expr: ValueId,
+    pub names: ValueId,
+    pub function_arg: ValueId,
+    pub tag: ValueId,
+    pub hessian: ValueId,
+    pub global_env: ValueId,
+}
+
+fn string_constant(heap: &mut Heap, interner: &mut SymbolInterner, text: &str) -> ValueId {
+    let interned = interner.intern_string(text);
+    heap.alloc(RObject::String(vec![interned]))
+}
+
+fn logical_constant(heap: &mut Heap, value: bool) -> ValueId {
+    heap.alloc(RObject::Logical(vec![i32::from(value)]))
+}
+
+/// Collect one language object's argument cells as (value, tag) pairs. The
+/// argument spine itself is pairlist-shaped exactly as GNU's CDR chain.
+fn call_items(heap: &Heap, expr: ValueId) -> Vec<(ValueId, ValueId)> {
+    let mut out = Vec::new();
+    let Some(RObject::Language { cdr, .. }) = heap.object(expr) else {
+        return out;
+    };
+    let mut cursor = *cdr;
+    for _ in 0..100_000 {
+        if cursor == ValueId::NIL {
+            break;
+        }
+        match heap.object(cursor) {
+            Some(RObject::Pairlist { car, cdr, tag }) => {
+                out.push((*car, *tag));
+                if *cdr == ValueId::NIL {
+                    break;
+                }
+                cursor = *cdr;
+            }
+            _ => break,
+        }
+    }
+    out
+}
+
+fn rebuild_language(heap: &mut Heap, head: ValueId, items: &[(ValueId, ValueId)]) -> ValueId {
+    let mut cdr = ValueId::NIL;
+    for (car, tag) in items.iter().rev() {
+        cdr = heap.alloc(RObject::Pairlist {
+            car: *car,
+            cdr,
+            tag: *tag,
+        });
+    }
+    heap.alloc(RObject::Language {
+        car: head,
+        cdr,
+        tag: ValueId::NIL,
+    })
+}
+
+fn langn(heap: &mut Heap, interner: &mut SymbolInterner, head: &str, args: &[ValueId]) -> ValueId {
+    let head = sym(heap, interner, head);
+    let items: Vec<(ValueId, ValueId)> = args.iter().map(|v| (*v, ValueId::NIL)).collect();
+    rebuild_language(heap, head, &items)
+}
+
+fn head_is(heap: &Heap, interner: &SymbolInterner, expr: ValueId, text: &str) -> bool {
+    matches!(
+        heap.object(expr),
+        Some(RObject::Language { car, .. })
+            if matches!(
+                heap.object(*car),
+                Some(RObject::Symbol { name, .. }) if interner.symbol_name(*name) == text
+            )
+    )
+}
+
+fn symbol_is(heap: &Heap, interner: &SymbolInterner, expr: ValueId, text: &str) -> bool {
+    matches!(
+        heap.object(expr),
+        Some(RObject::Symbol { name, .. }) if interner.symbol_name(*name) == text
+    )
+}
+
+fn make_variable(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
-    expr_value: ValueId,
-    names: &[String],
-) -> Result<ValueId, EvalError> {
-    // Unwrap the formula/expression exactly as the methods arrange.
-    let mut target = expr_value;
-    if let Some(RObject::Language { car, cdr, .. }) = heap.object(target).cloned()
-        && let Some(RObject::Symbol { name, .. }) = heap.object(car)
-        && interner.symbol_name(*name) == "~"
-    {
-        // the right-hand side is the last element
-        let mut last = ValueId::NIL;
-        let mut cursor = cdr;
-        while let Some(RObject::Pairlist { car, cdr: next, .. }) = heap.object(cursor).cloned() {
-            last = car;
-            if next == ValueId::NIL {
-                break;
-            }
-            cursor = next;
-        }
-        target = last;
+    index: usize,
+    tag: &str,
+) -> ValueId {
+    sym(heap, interner, &format!("{tag}{index}"))
+}
+
+fn make_variable_text(index: usize, tag: &str) -> String {
+    format!("{tag}{index}")
+}
+
+fn make_paren(heap: &mut Heap, interner: &mut SymbolInterner, expr: ValueId) -> ValueId {
+    lang2(heap, interner, "(", expr)
+}
+
+fn form_len_is(
+    heap: &Heap,
+    interner: &SymbolInterner,
+    expr: ValueId,
+    head: &str,
+    len: usize,
+) -> bool {
+    head_is(heap, interner, expr, head) && call_len(heap, expr) == len
+}
+
+/// GNU's structural equality for derivative subexpressions. Atomic leaves
+/// compare their first element exactly as deriv.c's equal() does; language
+/// and pairlist spines compare recursively while argument tags stay outside
+/// the lattice. Symbols compare by interned name because rport allocates
+/// per-node symbol objects rather than GNU's singletons.
+fn equal_expr(heap: &Heap, interner: &SymbolInterner, a: ValueId, b: ValueId) -> bool {
+    if a == b {
+        return true;
     }
-    if let Some(RObject::Expression(items)) = heap.object(target).cloned()
+    if a == ValueId::MISSING || b == ValueId::MISSING {
+        return false;
+    }
+    let a_nil = a == ValueId::NIL || matches!(heap.object(a), Some(RObject::Nil));
+    let b_nil = b == ValueId::NIL || matches!(heap.object(b), Some(RObject::Nil));
+    if a_nil || b_nil {
+        return a_nil && b_nil;
+    }
+    match (heap.object(a), heap.object(b)) {
+        (Some(RObject::Symbol { name: x, .. }), Some(RObject::Symbol { name: y, .. })) => x == y,
+        (Some(RObject::Logical(x)), Some(RObject::Logical(y))) => x.first() == y.first(),
+        (Some(RObject::Integer(x)), Some(RObject::Integer(y))) => x.first() == y.first(),
+        (Some(RObject::Real(x)), Some(RObject::Real(y))) => x.first() == y.first(),
+        (Some(RObject::Complex(x)), Some(RObject::Complex(y))) => x.first() == y.first(),
+        (
+            Some(RObject::Language {
+                car: acar,
+                cdr: acdr,
+                ..
+            }),
+            Some(RObject::Language {
+                car: bcar,
+                cdr: bcdr,
+                ..
+            }),
+        )
+        | (
+            Some(RObject::Pairlist {
+                car: acar,
+                cdr: acdr,
+                ..
+            }),
+            Some(RObject::Pairlist {
+                car: bcar,
+                cdr: bcdr,
+                ..
+            }),
+        ) => equal_expr(heap, interner, *acar, *bcar) && equal_expr(heap, interner, *acdr, *bcdr),
+        // GNU compares language and pairlist nodes through the same recursive
+        // case in this table, so accept the cross-type shape as well. The
+        // derivative expressions constructed here never rely on the distinction.
+        (
+            Some(RObject::Language {
+                car: acar,
+                cdr: acdr,
+                ..
+            }),
+            Some(RObject::Pairlist {
+                car: bcar,
+                cdr: bcdr,
+                ..
+            }),
+        )
+        | (
+            Some(RObject::Pairlist {
+                car: acar,
+                cdr: acdr,
+                ..
+            }),
+            Some(RObject::Language {
+                car: bcar,
+                cdr: bcdr,
+                ..
+            }),
+        ) => equal_expr(heap, interner, *acar, *bcar) && equal_expr(heap, interner, *acdr, *bcdr),
+        _ => {
+            let _ = interner;
+            false
+        }
+    }
+}
+
+fn accumulate_subexpr(
+    heap: &Heap,
+    interner: &SymbolInterner,
+    entries: &mut Vec<ValueId>,
+    expr: ValueId,
+) -> usize {
+    for (index, existing) in entries.iter().enumerate() {
+        if equal_expr(heap, interner, *existing, expr) {
+            return index + 1;
+        }
+    }
+    entries.push(expr);
+    entries.len()
+}
+
+/// FindSubexprs transformed into a pure rebuilding walk. GNU mutates a
+/// duplicate in place; because rport's differentiation never mutates its input,
+/// rebuilding the disposable tree carries the same lattice without the C
+/// implementation's copy/restore dance. The returned index is the root's
+/// one-based accumulator position, zero for atoms exactly as GNU.
+fn find_subexprs(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    expr: ValueId,
+    entries: &mut Vec<ValueId>,
+    tag: &str,
+) -> Result<(ValueId, usize), String> {
+    if expr == ValueId::MISSING {
+        return Ok((expr, 0));
+    }
+    match heap.object(expr).cloned() {
+        Some(RObject::Symbol { .. })
+        | Some(RObject::Logical(_))
+        | Some(RObject::Integer(_))
+        | Some(RObject::Real(_))
+        | Some(RObject::Complex(_)) => Ok((expr, 0)),
+        Some(RObject::Language { car, .. }) => {
+            if matches!(
+                heap.object(car),
+                Some(RObject::Symbol { name, .. }) if interner.symbol_name(*name) == "("
+            ) {
+                let inner = cadr(heap, expr);
+                return find_subexprs(heap, interner, inner, entries, tag);
+            }
+            let items = call_items(heap, expr);
+            let mut rebuilt_items = Vec::with_capacity(items.len());
+            for (item, item_tag) in items {
+                let (transformed, index) = find_subexprs(heap, interner, item, entries, tag)?;
+                let child = if index != 0 {
+                    make_variable(heap, interner, index, tag)
+                } else {
+                    transformed
+                };
+                rebuilt_items.push((child, item_tag));
+            }
+            let rebuilt = rebuild_language(heap, car, &rebuilt_items);
+            let index = accumulate_subexpr(heap, interner, entries, rebuilt);
+            Ok((rebuilt, index))
+        }
+        _ => Err("invalid expression in 'FindSubexprs'".to_string()),
+    }
+}
+
+fn count_occurrences(
+    heap: &Heap,
+    interner: &SymbolInterner,
+    variable: &str,
+    expr: ValueId,
+) -> usize {
+    if symbol_is(heap, interner, expr, variable) {
+        return 1;
+    }
+    match heap.object(expr) {
+        Some(RObject::Language { car, cdr, .. }) | Some(RObject::Pairlist { car, cdr, .. }) => {
+            count_occurrences(heap, interner, variable, *car)
+                + count_occurrences(heap, interner, variable, *cdr)
+        }
+        _ => 0,
+    }
+}
+
+fn replace_symbol(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    variable: &str,
+    replacement: ValueId,
+    expr: ValueId,
+) -> ValueId {
+    if symbol_is(heap, interner, expr, variable) {
+        return replacement;
+    }
+    match heap.object(expr).cloned() {
+        Some(RObject::Language { car, cdr, tag }) => {
+            let car = replace_symbol(heap, interner, variable, replacement, car);
+            let cdr = replace_symbol(heap, interner, variable, replacement, cdr);
+            heap.alloc(RObject::Language { car, cdr, tag })
+        }
+        Some(RObject::Pairlist { car, cdr, tag }) => {
+            let car = replace_symbol(heap, interner, variable, replacement, car);
+            let cdr = replace_symbol(heap, interner, variable, replacement, cdr);
+            heap.alloc(RObject::Pairlist { car, cdr, tag })
+        }
+        _ => expr,
+    }
+}
+
+/// AddParens exactly as GNU's algebra-preserving annotation arranges. The
+/// tree rebuilds rather than mutating in place; parenthesization decisions
+/// remain the C table's operator-shape tests verbatim.
+fn add_parens(heap: &mut Heap, interner: &mut SymbolInterner, expr: ValueId) -> ValueId {
+    let Some(RObject::Language { car, .. }) = heap.object(expr).cloned() else {
+        return expr;
+    };
+    let mut items = call_items(heap, expr);
+    for item in &mut items {
+        item.0 = add_parens(heap, interner, item.0);
+    }
+    let head_text = match heap.object(car) {
+        Some(RObject::Symbol { name, .. }) => interner.symbol_name(*name).to_string(),
+        _ => String::new(),
+    };
+    if items.len() == 2 {
+        match head_text.as_str() {
+            "+" => {
+                if form_len_is(heap, interner, items[1].0, "+", 3) {
+                    items[1].0 = make_paren(heap, interner, items[1].0);
+                }
+            }
+            "-" => {
+                if form_len_is(heap, interner, items[1].0, "+", 3)
+                    || form_len_is(heap, interner, items[1].0, "-", 3)
+                {
+                    items[1].0 = make_paren(heap, interner, items[1].0);
+                }
+            }
+            "*" | "/" => {
+                if form_len_is(heap, interner, items[1].0, "+", 3)
+                    || form_len_is(heap, interner, items[1].0, "-", 3)
+                    || form_len_is(heap, interner, items[1].0, "*", 3)
+                    || form_len_is(heap, interner, items[1].0, "/", 3)
+                {
+                    items[1].0 = make_paren(heap, interner, items[1].0);
+                }
+                if form_len_is(heap, interner, items[0].0, "+", 3)
+                    || form_len_is(heap, interner, items[0].0, "-", 3)
+                {
+                    items[0].0 = make_paren(heap, interner, items[0].0);
+                }
+            }
+            "^" => {
+                if form_len_is(heap, interner, items[0].0, "^", 3) {
+                    items[0].0 = make_paren(heap, interner, items[0].0);
+                }
+                if form_len_is(heap, interner, items[1].0, "+", 3)
+                    || form_len_is(heap, interner, items[1].0, "-", 3)
+                    || form_len_is(heap, interner, items[1].0, "*", 3)
+                    || form_len_is(heap, interner, items[1].0, "/", 3)
+                {
+                    items[1].0 = make_paren(heap, interner, items[1].0);
+                }
+            }
+            _ => {}
+        }
+    }
+    rebuild_language(heap, car, &items)
+}
+
+fn assignment(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    target: ValueId,
+    value: ValueId,
+) -> ValueId {
+    lang3(heap, interner, "<-", target, value)
+}
+
+fn c_string_call(heap: &mut Heap, interner: &mut SymbolInterner, names: &[String]) -> ValueId {
+    let values: Vec<ValueId> = names
+        .iter()
+        .map(|name| string_constant(heap, interner, name))
+        .collect();
+    langn(heap, interner, "c", &values)
+}
+
+fn length_value_call(heap: &mut Heap, interner: &mut SymbolInterner) -> ValueId {
+    let value_sym = sym(heap, interner, ".value");
+    lang2(heap, interner, "length", value_sym)
+}
+
+fn create_grad(heap: &mut Heap, interner: &mut SymbolInterner, names: &[String]) -> ValueId {
+    let nil = ValueId::NIL;
+    let names_c = c_string_call(heap, interner, names);
+    let dimnames = langn(heap, interner, "list", &[nil, names_c]);
+    let len = length_value_call(heap, interner);
+    let n = integer_constant(heap, names.len() as i32);
+    let dim = langn(heap, interner, "c", &[len, n]);
+    let zero = constant(heap, 0.0);
+    let array = langn(heap, interner, "array", &[zero, dim, dimnames]);
+    let target = sym(heap, interner, ".grad");
+    assignment(heap, interner, target, array)
+}
+
+fn create_hess(heap: &mut Heap, interner: &mut SymbolInterner, names: &[String]) -> ValueId {
+    let nil = ValueId::NIL;
+    let names_c1 = c_string_call(heap, interner, names);
+    let names_c2 = c_string_call(heap, interner, names);
+    let dimnames = langn(heap, interner, "list", &[nil, names_c1, names_c2]);
+    let len = length_value_call(heap, interner);
+    let n1 = integer_constant(heap, names.len() as i32);
+    let n2 = integer_constant(heap, names.len() as i32);
+    let dim = langn(heap, interner, "c", &[len, n1, n2]);
+    let zero = constant(heap, 0.0);
+    let array = langn(heap, interner, "array", &[zero, dim, dimnames]);
+    let target = sym(heap, interner, ".hessian");
+    assignment(heap, interner, target, array)
+}
+
+fn bracket_call(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    target_name: &str,
+    indices: &[ValueId],
+) -> ValueId {
+    let target = sym(heap, interner, target_name);
+    let mut args = vec![target];
+    args.extend_from_slice(indices);
+    langn(heap, interner, "[", &args)
+}
+
+fn deriv_assign(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    name: &str,
+    expr: ValueId,
+) -> ValueId {
+    let string = string_constant(heap, interner, name);
+    let target = bracket_call(heap, interner, ".grad", &[ValueId::MISSING, string]);
+    assignment(heap, interner, target, expr)
+}
+
+fn hess_assign1(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    name: &str,
+    expr: ValueId,
+) -> ValueId {
+    let string1 = string_constant(heap, interner, name);
+    let string2 = string_constant(heap, interner, name);
+    let target = bracket_call(
+        heap,
+        interner,
+        ".hessian",
+        &[ValueId::MISSING, string1, string2],
+    );
+    assignment(heap, interner, target, expr)
+}
+
+fn hess_assign2(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    name1: &str,
+    name2: &str,
+    expr: ValueId,
+) -> ValueId {
+    let n1a = string_constant(heap, interner, name1);
+    let n2a = string_constant(heap, interner, name2);
+    let target1 = bracket_call(heap, interner, ".hessian", &[ValueId::MISSING, n1a, n2a]);
+    let n1b = string_constant(heap, interner, name1);
+    let n2b = string_constant(heap, interner, name2);
+    let target2 = bracket_call(heap, interner, ".hessian", &[ValueId::MISSING, n2b, n1b]);
+    let inner = assignment(heap, interner, target2, expr);
+    assignment(heap, interner, target1, inner)
+}
+
+fn add_gradient_attr(heap: &mut Heap, interner: &mut SymbolInterner) -> ValueId {
+    let value = sym(heap, interner, ".value");
+    let gradient = string_constant(heap, interner, "gradient");
+    let target = lang3(heap, interner, "attr", value, gradient);
+    let grad = sym(heap, interner, ".grad");
+    assignment(heap, interner, target, grad)
+}
+
+fn add_hessian_attr(heap: &mut Heap, interner: &mut SymbolInterner) -> ValueId {
+    let value = sym(heap, interner, ".value");
+    let hessian = string_constant(heap, interner, "hessian");
+    let target = lang3(heap, interner, "attr", value, hessian);
+    let hess = sym(heap, interner, ".hessian");
+    assignment(heap, interner, target, hess)
+}
+
+fn string_vector_values(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> Vec<String> {
+    match heap.object(value) {
+        Some(RObject::String(values)) => values
+            .iter()
+            .map(|v| interner.string_text(*v).to_string())
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// GNU's asLogical exactly for the derivative hessian switch: atomic vectors
+/// answer their first element, empty and unsupported shapes answer NA_LOGICAL,
+/// and the C caller's plain `if (hessian)` consequently treats NA as true.
+fn deriv_as_logical(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> i32 {
+    const TRUE: i32 = 1;
+    const FALSE: i32 = 0;
+    let na = r_core::object::NA_INTEGER;
+    match heap.object(value) {
+        Some(RObject::Altrep(provider)) => {
+            if provider.len() == 0 {
+                return na;
+            }
+            match provider.logical_type() {
+                r_core::object::AltrepLogicalType::Logical
+                | r_core::object::AltrepLogicalType::Integer => {
+                    let x = provider.elt_int(0).unwrap_or(na);
+                    if x == na { na } else { i32::from(x != 0) }
+                }
+                r_core::object::AltrepLogicalType::Real => {
+                    let x = provider.elt_real(0).unwrap_or(f64::NAN);
+                    if x.is_nan() { na } else { i32::from(x != 0.0) }
+                }
+                r_core::object::AltrepLogicalType::Unknown => na,
+            }
+        }
+        Some(RObject::Logical(values)) | Some(RObject::Integer(values)) => {
+            let Some(&x) = values.first() else { return na };
+            if x == na { na } else { i32::from(x != 0) }
+        }
+        Some(RObject::Real(values)) => {
+            let Some(&x) = values.first() else { return na };
+            if x.is_nan() { na } else { i32::from(x != 0.0) }
+        }
+        Some(RObject::Complex(values)) => {
+            let Some(&z) = values.first() else { return na };
+            if z.r.is_nan() || z.i.is_nan() {
+                na
+            } else {
+                i32::from(z.r != 0.0 || z.i != 0.0)
+            }
+        }
+        Some(RObject::String(values)) => {
+            let Some(&text) = values.first() else {
+                return na;
+            };
+            let text = interner.string_text(text);
+            if matches!(text, "T" | "True" | "TRUE" | "true") {
+                TRUE
+            } else if matches!(text, "F" | "False" | "FALSE" | "false") {
+                FALSE
+            } else {
+                na
+            }
+        }
+        Some(RObject::Raw(values)) => {
+            let Some(&x) = values.first() else { return na };
+            i32::from(x != 0)
+        }
+        _ => na,
+    }
+}
+
+fn condition(text: &str) -> EvalError {
+    EvalError::Condition(text.to_string())
+}
+
+/// GNU deriv.c's derivative constructor: common-subexpression accumulation,
+/// use-count pruning, gradient/hessian assembly, and the expression/closure
+/// result lattice. This is the native core behind both deriv() and deriv3();
+/// the only public-method residue in the adapter is formula unwrapping and
+/// their different hessian defaults.
+pub fn deriv_primitive(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    request: DerivativeRequest,
+) -> Result<ValueId, EvalError> {
+    let names = string_vector_values(heap, interner, request.names);
+    if names.is_empty() {
+        return Err(condition("invalid variable names"));
+    }
+    let tag_values = string_vector_values(heap, interner, request.tag);
+    let Some(tag) = tag_values.first().cloned() else {
+        return Err(condition("invalid tag"));
+    };
+    if tag.is_empty() || tag.len() > 60 {
+        return Err(condition("invalid tag"));
+    }
+    let hessian = deriv_as_logical(heap, interner, request.hessian) != 0;
+
+    // .External(C_deriv) receives the first element when the public input is
+    // an expression vector exactly as isExpression/VECTOR_ELT arranges.
+    let mut expr = request.expr;
+    if let Some(RObject::Expression(items)) = heap.object(expr)
         && let Some(first) = items.first()
     {
-        target = *first;
+        expr = *first;
     }
-    let expr_text = r_core::print::deparse(heap, interner, target);
-    // first and second derivatives
-    let mut first: Vec<String> = Vec::new();
-    let mut second: Vec<Vec<String>> = Vec::new();
-    for name in names {
-        let d1 = d_expr(heap, interner, target, name).map_err(EvalError::Condition)?;
-        first.push(r_core::print::deparse(heap, interner, d1));
-        let mut row = Vec::new();
-        for name2 in names {
-            let d2 = d_expr(heap, interner, d1, name2).map_err(EvalError::Condition)?;
-            row.push(r_core::print::deparse(heap, interner, d2));
-        }
-        second.push(row);
-    }
-    let n = names.len();
-    let names_c = names
-        .iter()
-        .map(|x| format!("\"{}\"", x))
-        .collect::<Vec<_>>()
-        .join(", ");
-    let mut block = String::new();
-    block.push_str("{\n");
-    block.push_str(&format!(".value <- ({})\n", expr_text));
-    block.push_str(&format!(
-        ".grad <- array(0, c(length(.value), {}), list(NULL, c({})))\n",
-        n, names_c
-    ));
-    // The hessian assembles in one array construction exactly as
-    // the column-major filling arranges — the mixed second
-    // derivatives concatenating in (j, k) order with j fastest.
-    let mut hess_entries: Vec<String> = Vec::new();
-    // The (j, k) concatenation order is the column-major hessian layout the
-    // generated R array() call consumes exactly — keep the indexed loops.
-    #[allow(clippy::needless_range_loop)]
-    for k in 0..names.len() {
-        #[allow(clippy::needless_range_loop)]
-        for j in 0..names.len() {
-            hess_entries.push(format!("({})", second[j][k]));
-        }
-    }
-    block.push_str(&format!(
-        ".hessian <- array(c({}), c(length(.value), {}, {}), list(NULL, c({}), c({})))\n",
-        hess_entries.join(", "),
-        n,
-        n,
-        names_c,
-        names_c
-    ));
+
+    let mut entries: Vec<ValueId> = Vec::new();
+    let (_, f_index) =
+        find_subexprs(heap, interner, expr, &mut entries, &tag).map_err(EvalError::Condition)?;
+
+    let nderiv = names.len();
+    let mut d_index = vec![0usize; nderiv];
+    let triangular = if hessian {
+        nderiv * (nderiv + 1) / 2
+    } else {
+        0
+    };
+    let mut d2_index = vec![0usize; triangular];
+    let mut k = 0usize;
     for (i, name) in names.iter().enumerate() {
-        block.push_str(&format!(".grad[, \"{}\"] <- ({})\n", name, first[i]));
+        let d1 = d_expr(heap, interner, expr, name).map_err(EvalError::Condition)?;
+        let (_, index) =
+            find_subexprs(heap, interner, d1, &mut entries, &tag).map_err(EvalError::Condition)?;
+        d_index[i] = index;
+        if hessian {
+            for name2 in names.iter().skip(i) {
+                let d2 = d_expr(heap, interner, d1, name2).map_err(EvalError::Condition)?;
+                let (_, index2) = find_subexprs(heap, interner, d2, &mut entries, &tag)
+                    .map_err(EvalError::Condition)?;
+                d2_index[k] = index2;
+                k += 1;
+            }
+        }
     }
-    block.push_str("attr(.value, \"gradient\") <- .grad\n");
-    block.push_str("attr(.value, \"hessian\") <- .hessian\n");
-    block.push_str(".value\n}");
-    // parse the block into the evaluating expression
-    let mut parsed = r_core::parser::parse_native_expressions(&block, heap, interner)
-        .map_err(|_| EvalError::Condition("deriv3 construction failed".to_string()))?;
-    if parsed.is_empty() {
-        return Err(EvalError::Condition(
-            "deriv3 construction failed".to_string(),
-        ));
+
+    let nexpr = entries.len();
+    let mut slots = entries;
+
+    // The appended expression positions mirror the nil placeholders GNU
+    // appends before overwriting them with assignments. Keeping the positions
+    // fixed during pruning is what lets CountOccurrences/Replace see exactly
+    // the same downstream lattice as the pairlist implementation.
+    if f_index != 0 {
+        let v = make_variable(heap, interner, f_index, &tag);
+        slots.push(v);
+    } else {
+        slots.push(expr);
     }
-    Ok(parsed.remove(0))
+    slots.push(ValueId::NIL); // .grad construction
+    if hessian {
+        slots.push(ValueId::NIL); // .hessian construction
+    }
+
+    k = 0;
+    for (i, name) in names.iter().enumerate() {
+        if d_index[i] != 0 {
+            let v = make_variable(heap, interner, d_index[i], &tag);
+            slots.push(v);
+            if hessian {
+                let d1 = d_expr(heap, interner, expr, name).map_err(EvalError::Condition)?;
+                for name2 in names.iter().skip(i) {
+                    if d2_index[k] != 0 {
+                        let v2 = make_variable(heap, interner, d2_index[k], &tag);
+                        slots.push(v2);
+                    } else {
+                        let d2 = d_expr(heap, interner, d1, name2).map_err(EvalError::Condition)?;
+                        slots.push(d2);
+                    }
+                    k += 1;
+                }
+            }
+        } else {
+            let d1 = d_expr(heap, interner, expr, name).map_err(EvalError::Condition)?;
+            slots.push(d1);
+            if hessian {
+                for name2 in names.iter().skip(i) {
+                    if d2_index[k] != 0 {
+                        let v2 = make_variable(heap, interner, d2_index[k], &tag);
+                        slots.push(v2);
+                    } else {
+                        let d2 = d_expr(heap, interner, d1, name2).map_err(EvalError::Condition)?;
+                        if is_zero(heap, d2) {
+                            slots.push(ValueId::MISSING);
+                        } else {
+                            slots.push(d2);
+                        }
+                    }
+                    k += 1;
+                }
+            }
+        }
+    }
+
+    slots.push(ValueId::NIL); // attr(.value, "gradient")
+    if hessian {
+        slots.push(ValueId::NIL); // attr(.value, "hessian")
+    }
+    slots.push(ValueId::NIL); // .value
+
+    // Inline subexpressions used fewer than twice downstream; otherwise turn
+    // their slot into the temporary assignment exactly as GNU's pruning pass.
+    for i in 0..nexpr {
+        let variable = make_variable_text(i + 1, &tag);
+        let occurrences: usize = slots
+            .iter()
+            .skip(i + 1)
+            .map(|item| count_occurrences(heap, interner, &variable, *item))
+            .sum();
+        if occurrences < 2 {
+            let replacement = slots[i];
+            for index in i + 1..slots.len() {
+                slots[index] = replace_symbol(heap, interner, &variable, replacement, slots[index]);
+            }
+            slots[i] = ValueId::MISSING;
+        } else {
+            let target = make_variable(heap, interner, i + 1, &tag);
+            let value = add_parens(heap, interner, slots[i]);
+            slots[i] = assignment(heap, interner, target, value);
+        }
+    }
+
+    let mut pos = nexpr;
+    let value = add_parens(heap, interner, slots[pos]);
+    let target = sym(heap, interner, ".value");
+    slots[pos] = assignment(heap, interner, target, value);
+    pos += 1;
+
+    slots[pos] = create_grad(heap, interner, &names);
+    pos += 1;
+    if hessian {
+        slots[pos] = create_hess(heap, interner, &names);
+        pos += 1;
+    }
+
+    for (i, name) in names.iter().enumerate() {
+        let value = add_parens(heap, interner, slots[pos]);
+        slots[pos] = deriv_assign(heap, interner, name, value);
+        pos += 1;
+        if hessian {
+            for (j, name2) in names.iter().enumerate().skip(i) {
+                if slots[pos] != ValueId::MISSING {
+                    let value = add_parens(heap, interner, slots[pos]);
+                    slots[pos] = if i == j {
+                        hess_assign1(heap, interner, name, value)
+                    } else {
+                        hess_assign2(heap, interner, name, name2, value)
+                    };
+                }
+                pos += 1;
+            }
+        }
+    }
+
+    slots[pos] = add_gradient_attr(heap, interner);
+    pos += 1;
+    if hessian {
+        slots[pos] = add_hessian_attr(heap, interner);
+        pos += 1;
+    }
+    slots[pos] = sym(heap, interner, ".value");
+
+    let statements: Vec<ValueId> = slots
+        .into_iter()
+        .filter(|item| *item != ValueId::MISSING)
+        .collect();
+    let brace_head = sym(heap, interner, "{");
+    let items: Vec<(ValueId, ValueId)> = statements
+        .iter()
+        .map(|statement| (*statement, ValueId::NIL))
+        .collect();
+    let body = rebuild_language(heap, brace_head, &items);
+
+    // function.arg lattice exactly as C_deriv: logical TRUE substitutes the
+    // name vector, a closure donates formals and environment, a character
+    // vector manufactures missing formals in R_GlobalEnv, and every other
+    // shape returns the one-element expression vector.
+    let mut function_arg = request.function_arg;
+    let function_arg_is_true = match heap.object(function_arg) {
+        Some(RObject::Logical(values)) => values.first().is_some_and(|v| *v != 0),
+        _ => false,
+    };
+    if function_arg_is_true {
+        function_arg = request.names;
+    }
+
+    match heap.object(function_arg).cloned() {
+        Some(RObject::Closure { formals, env, .. }) => {
+            Ok(heap.alloc(RObject::Closure { formals, body, env }))
+        }
+        Some(RObject::String(values)) => {
+            let formal_names: Vec<String> = values
+                .iter()
+                .map(|v| interner.string_text(*v).to_string())
+                .collect();
+            let mut formals = ValueId::NIL;
+            for name in formal_names.iter().rev() {
+                let tag_sym = interner.intern_symbol(name);
+                let tag = heap.alloc(RObject::Symbol {
+                    name: tag_sym,
+                    value: ValueId::NIL,
+                    internal: ValueId::NIL,
+                });
+                formals = heap.alloc(RObject::Pairlist {
+                    car: ValueId::MISSING,
+                    cdr: formals,
+                    tag,
+                });
+            }
+            Ok(heap.alloc(RObject::Closure {
+                formals,
+                body,
+                env: request.global_env,
+            }))
+        }
+        _ => Ok(heap.alloc(RObject::Expression(vec![body]))),
+    }
 }
