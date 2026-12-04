@@ -825,7 +825,8 @@ pub fn render_eval_error(signal: &RSignal) -> String {
         RSignal::Error(r_core::eval::EvalError::NotCallable) => {
             "attempt to apply non-function".to_string()
         }
-        RSignal::Error(r_core::eval::EvalError::MissingArgument(name)) => {
+        RSignal::Error(r_core::eval::EvalError::MissingArgument(name))
+        | RSignal::Error(r_core::eval::EvalError::GetMissingArgument(name)) => {
             format!("argument \"{name}\" is missing, with no default")
         }
         RSignal::Error(r_core::eval::EvalError::RecursiveForcing) => {
@@ -1552,11 +1553,11 @@ shrink2 <- function(x) {
 e5 <- tryCatch(nlm(shrink2, 0), error=function(e) conditionMessage(e))
 stopifnot(e5 == "invalid gradient length in 'nlm' optimizer")
 stopifnot(identical(nlm(function(x) (x-3)^2 + 1, 0L)$code, quad$code))
-serr1 <- tryCatch(.spline_eval(c(0,0,1,1), c(1), 0.5, 0L), error=function(e) conditionMessage(e))
+serr1 <- tryCatch(stats:::.spline_eval(c(0,0,1,1), c(1), 0.5, 0L), error=function(e) conditionMessage(e))
 stopifnot(grepl("knot", serr1))
-serr2 <- tryCatch(.spline_eval(c(0,0,0,0,0.5,1,1,1,1), rep(1,5), 0.5, -1L), error=function(e) conditionMessage(e))
+serr2 <- tryCatch(stats:::.spline_eval(c(0,0,0,0,0.5,1,1,1,1), rep(1,5), 0.5, -1L), error=function(e) conditionMessage(e))
 stopifnot(grepl("non-negative", serr2))
-nanv <- .spline_eval(c(0,0,0,0,0.5,1,1,1,1), rep(1,5), NA_real_, 0L)
+nanv <- stats:::.spline_eval(c(0,0,0,0,0.5,1,1,1,1), rep(1,5), NA_real_, 0L)
 stopifnot(is.nan(nanv))
 x <- c(0,1,1,2,4,6,8,10); y <- c(2,1,4,0,5,2,3,1); w <- c(1,2,1,2,3,1,1,2)
 f <- smooth.spline(x, y, w, spar=.6)
@@ -4649,6 +4650,56 @@ stopifnot(identical(err, "'from' must be raw or character"))
 "##,
             )
             .expect("memCompress/memDecompress GNU oracle regression");
+    }
+
+    /// GNU's ls/objects closure lattice and missing-formal forwarding:
+    /// ls.str forwards its omitted name through ls without forcing it,
+    /// print.ls_str renders the frame's missing binding through the classed
+    /// getMissingError path, unsorted frame scans are newest-first, and the
+    /// variadic extreme treats NULL as integer(0). Package attachments expose
+    /// exports only, so registered non-exported S3 methods keep their GNU
+    /// visibility stars in methods()/.S3methods().
+    #[test]
+    fn ls_missing_forwarding_and_print_ls_str_oracle_regression() {
+        let mut session = Session::new();
+        session
+            .eval_script(
+                r##"
+E <- environment((function(miss)function(){})())
+E$i <- 2:4
+E$o <- as.name('foobar')
+E$cl <- expression(sin(x))[[1]]
+x <- ls.str(E)
+stopifnot(identical(as.character(x), c('cl','i','miss','o')))
+stopifnot(identical(capture.output(print(x)), c(
+    'cl :  language sin(x)',
+    'i :  int [1:3] 2 3 4',
+    'miss : <missing>',
+    'o :  symbol foobar')))
+stopifnot(identical(ls(E), c('cl','i','miss','o')))
+stopifnot(identical(ls(envir=E, sorted=FALSE), c('cl','o','i','miss')))
+stopifnot(identical(ls(envir=E, pattern='^i'), 'i'))
+stopifnot(identical(ls, objects), !is.primitive(ls))
+f <- function(x) missing(x)
+g <- function(y) f(y)
+stopifnot(identical(g(), TRUE))
+e <- tryCatch(get('miss', envir=E), error=function(e)e)
+stopifnot(inherits(e, 'getMissingError'), inherits(e, 'missingArgError'),
+          identical(conditionMessage(e), 'argument "miss" is missing, with no default'))
+e0 <- tryCatch((function(x)x)(), error=function(e)e)
+stopifnot(inherits(e0, 'evalError'), inherits(e0, 'missingArgError'))
+stopifnot(identical(typeof(max(1, NULL)), 'double'),
+          identical(typeof(max(1L, NULL)), 'integer'),
+          identical(typeof(sum(NULL)), 'integer'),
+          identical(typeof(prod(NULL)), 'double'))
+m1 <- methods(na.omit)
+setClass('bla')
+setMethod('na.omit', 'bla', function(object, ...) 'na.omit(<bla>)')
+stopifnot(identical(m1, .S3methods('na.omit')))
+stopifnot(!exists('na.omit.data.frame', envir=as.environment('package:stats'), inherits=FALSE))
+"##,
+            )
+            .expect("ls missing-forwarding GNU oracle regression");
     }
 
     /// GNU regression lattice around the compressed-file block:

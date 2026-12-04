@@ -240,14 +240,16 @@ pub fn dollar_primitive(
     }
 }
 
-/// `ls(envir)` — sorted binding names of the frame, GNU's ordering. List
-/// frames enumerate; hash frames are outside the object model's slice.
+/// `.Internal(ls(envir, all.names, sorted))` — binding names of one
+/// already-resolved environment frame. GNU's user-facing closure owns the
+/// name/pos bridge and regex filtering; this internal entry only enumerates,
+/// hides dot-prefixed bindings unless requested, and optionally sorts.
 pub fn ls_primitive(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
     env: ValueId,
     all_names: bool,
-    pattern: Option<&str>,
+    sorted: bool,
 ) -> EvalResult {
     let mut names: Vec<String> = Vec::new();
     if let Some(RObject::Environment { frame, .. }) = heap.object(env) {
@@ -260,7 +262,11 @@ pub fn ls_primitive(
                 }
             }
             ordered => {
-                for (sym, binding) in ordered.ordered_bindings().unwrap_or_default() {
+                // GNU's pairlist frames add new cells at the head, so the
+                // unsorted scan is newest-first. OrderedBindings stores
+                // insertion order for serialization; reverse it here just
+                // as env2list's GNU enumeration path does.
+                for (sym, binding) in ordered.ordered_bindings().unwrap_or_default().iter().rev() {
                     if binding.value != ValueId::UNBOUND {
                         names.push(interner.symbol_name(*sym).to_string());
                     }
@@ -275,12 +281,9 @@ pub fn ls_primitive(
     if !all_names {
         names.retain(|n| !n.starts_with('.'));
     }
-    // GNU: pattern filters with the same regex semantics grep uses.
-    if let Some(pat) = pattern {
-        regex_workspace_guard(pat)?;
-        names.retain(|n| r_core::regex::regex_search(pat, n).is_some());
+    if sorted {
+        names.sort();
     }
-    names.sort();
     let interned: Vec<r_core::intern::InternedStr> =
         names.iter().map(|n| interner.intern_string(n)).collect();
     Ok(heap.alloc(RObject::String(interned)))
@@ -634,6 +637,14 @@ pub(super) fn lookup_variable(
         if let Some(binding) = r_core::env::lookup_in_frame(heap, frame, sym) {
             if operation == Lookup::Exists && required == "any" {
                 return Ok(heap.alloc(RObject::Logical(vec![1])));
+            }
+            // GNU's get lattice detects the missing-argument sentinel
+            // before mode filtering or promise forcing and raises the
+            // classed getMissingError introspection depends on; exists()
+            // still treats the binding as present.
+            if binding.value == ValueId::MISSING && operation != Lookup::Exists {
+                let name = interner.symbol_name(sym).to_owned();
+                return Err(EvalError::GetMissingArgument(name).into());
             }
             let value = read_binding(heap, interner, binding, frame)?;
             if required == "any" || lookup_mode(heap, value) == required {
@@ -1114,51 +1125,53 @@ pub(super) fn ls_builtin(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    // GNU: the environment argument is optional and defaults to the
-    // calling environment; all.names=TRUE includes dot-prefixed
-    // hidden bindings.
-    let mut env = caller_env;
-    let mut all_names = false;
-    let mut pattern: Option<String> = None;
-    let mut positional = 0usize;
-    let mut cursor = args;
-    while let Some((car, cdr, tag)) = pairlist_parts(heap, cursor) {
-        positional += 1;
-        let tag_name = match heap.object(tag) {
-            Some(RObject::Symbol { name, .. }) => Some(interner.symbol_name(*name).to_string()),
-            _ => None,
+    // GNU's do_ls exactly — .Internal(ls(envir, all.names, sorted)) is a
+    // positional three-argument internal entry. The user-facing closure in
+    // base/R/attach.R owns name/pos resolution and pattern filtering.
+    let raw = raw_args(heap, args);
+    if raw.len() != 3 {
+        let count = raw.len();
+        let message = if count == 1 {
+            format!("{count} argument passed to .Internal(ls) which requires 3")
+        } else {
+            format!("{count} arguments passed to .Internal(ls) which requires 3")
         };
-        let evaluated = eval(heap, interner, car, caller_env)?;
-        let v = force_if_promise(heap, interner, evaluated)?;
-        match tag_name.as_deref() {
-            Some("all.names") => {
-                if let Some(RObject::Logical(vals)) = heap.object(v) {
-                    all_names =
-                        !vals.is_empty() && vals[0] != 0 && vals[0] != r_core::object::NA_INTEGER;
-                }
-            }
-            Some("envir") | Some("name") => {
-                env = v;
-            }
-            Some("pattern") => {
-                if let Some(RObject::String(vals)) = heap.object(v)
-                    && let Some(first) = vals.first()
-                {
-                    pattern = Some(interner.string_text(*first).to_string());
-                }
-            }
-            _ => {
-                if positional == 1 {
-                    env = v;
-                }
-            }
-        }
-        if cdr == ValueId::NIL {
-            break;
-        }
-        cursor = cdr;
+        return Err(EvalError::Condition(message).into());
     }
-    ls_primitive(heap, interner, env, all_names, pattern.as_deref())
+    let operands = eval_internal_args(heap, interner, args, caller_env)?;
+    let env = operands[0];
+    if !matches!(heap.object(env), Some(RObject::Environment { .. })) {
+        return Err(EvalError::Condition("invalid 'envir' argument".to_string()).into());
+    }
+    // C-level asLogical is deliberately lenient here: unsupported, empty,
+    // and NA inputs become NA_LOGICAL, which do_ls then treats as FALSE.
+    let logical_flag = |value: ValueId| -> bool {
+        match heap.object(value) {
+            Some(RObject::Logical(values)) => values
+                .first()
+                .is_some_and(|value| *value != 0 && *value != r_core::object::NA_INTEGER),
+            Some(RObject::Integer(values)) => values
+                .first()
+                .is_some_and(|value| *value != 0 && *value != r_core::object::NA_INTEGER),
+            Some(RObject::Real(values)) => values
+                .first()
+                .is_some_and(|value| *value != 0.0 && !value.is_nan()),
+            Some(RObject::Complex(values)) => values.first().is_some_and(|value| {
+                (value.r != 0.0 || value.i != 0.0) && !value.r.is_nan() && !value.i.is_nan()
+            }),
+            Some(RObject::String(values)) => values.first().is_some_and(|value| {
+                matches!(
+                    interner.string_text(*value),
+                    "T" | "True" | "TRUE" | "true"
+                )
+            }),
+            Some(RObject::Raw(values)) => values.first().is_some_and(|value| *value != 0),
+            _ => false,
+        }
+    };
+    let all_names = logical_flag(operands[1]);
+    let sorted = logical_flag(operands[2]);
+    ls_primitive(heap, interner, env, all_names, sorted)
 }
 
 pub(super) fn env2list_builtin(

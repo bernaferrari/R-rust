@@ -1968,7 +1968,10 @@ pub fn reduction(
                 heap.object(value),
                 Some(RObject::Logical(v)) if !v.is_empty() && v[0] != 0 && v[0] != r_core::object::NA_INTEGER
             );
-        } else {
+        } else if value != ValueId::NIL {
+            // GNU documents NULL as integer(0) in the variadic summary
+            // lattice: it contributes no elements and, unlike a real or
+            // character zero-length vector, no type promotion either.
             inputs.push(value);
         }
         if cdr == ValueId::NIL {
@@ -2048,7 +2051,14 @@ pub fn reduction(
     }
 
     let combined = if reduction_inputs.is_empty() {
-        heap.alloc(RObject::Logical(Vec::new()))
+        // GNU seeds prod in REALSXP even when every input is NULL or
+        // absent; sum seeds an integer zero, while min/max use their
+        // real infinities after the no-non-missing warning.
+        if op == PROD {
+            heap.alloc(RObject::Real(Vec::new()))
+        } else {
+            heap.alloc(RObject::Logical(Vec::new()))
+        }
     } else {
         concat_vectors(heap, &reduction_inputs)?
     };

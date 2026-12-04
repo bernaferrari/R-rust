@@ -1171,19 +1171,6 @@ pub fn refresh_attached_package_environments(
             // genuine lazy-load promise through the attachment copy.
             let _ = env::define(heap, attached, alias_sym, namespace_binding.value);
         }
-        // The legacy arrangement attached the namespace itself, so package
-        // fragments' non-exported S3 methods and helpers were publicly
-        // visible. Preserve exactly those eagerly overlaid bindings while
-        // continuing to hide purely lazy non-exports until the conversion
-        // layer can execute them wholesale.
-        for sym in env::frame_symbols(heap, namespace) {
-            let Some(binding) = env::lookup_in_frame(heap, namespace, sym) else {
-                continue;
-            };
-            if !matches!(heap.object(binding.value), Some(RObject::Promise { .. })) {
-                let _ = env::define(heap, attached, sym, binding.value);
-            }
-        }
     }
 }
 

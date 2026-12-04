@@ -335,6 +335,22 @@ pub(crate) fn signal_eval_error(
             &["objectNotFoundError", "error", "condition"],
             Some((name, "any")),
         )?,
+        EvalError::MissingArgument(name) => make_condition(
+            heap,
+            names,
+            &format!("argument \"{name}\" is missing, with no default"),
+            call,
+            &["evalError", "missingArgError", "error", "condition"],
+            None,
+        )?,
+        EvalError::GetMissingArgument(name) => make_condition(
+            heap,
+            names,
+            &format!("argument \"{name}\" is missing, with no default"),
+            call,
+            &["getMissingError", "missingArgError", "error", "condition"],
+            None,
+        )?,
         EvalError::ByteCondition(_) => {
             let bytes = owned_bytes.as_deref().unwrap_or_default();
             let message_id = names.intern_bytes_marked(bytes, crate::intern::EncMark::Unknown);
@@ -351,7 +367,7 @@ pub(crate) fn signal_eval_error(
             let message = match other {
                 EvalError::Condition(text) => text.clone(),
                 EvalError::TypeError(text) => text.to_string(),
-                EvalError::MissingArgument(name) => {
+                EvalError::MissingArgument(name) | EvalError::GetMissingArgument(name) => {
                     format!("argument \"{name}\" is missing, with no default")
                 }
                 other => format!("{other:?}"),

@@ -34,6 +34,10 @@ pub enum EvalError {
     UnboundFunction(String),
     /// GNU: "missing argument" when a required formal is absent.
     MissingArgument(String),
+    /// GNU's classed missing-argument error raised through `get()` —
+    /// same message as ordinary forcing, with the getMissingError
+    /// subclass condition introspection depends on.
+    GetMissingArgument(String),
     /// A promise whose forcing recurses into itself — GNU: circularity.
     RecursiveForcing,
     NodeStackOverflow,
