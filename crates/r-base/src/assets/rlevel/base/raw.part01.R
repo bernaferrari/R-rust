@@ -1,6 +1,13 @@
 # GNU's utf8 lattice exactly — the codepoint arrangements converting
 # exactly as the UTF-8 encoding arranges.
 utf8ToInt <- function(x) {
+    if (length(x) != 1L) {
+        if (length(x) == 0L)
+            stop("argument must be a character vector of length 1")
+        warning("argument should be a character vector of length 1\nall but the first element will be ignored")
+        x <- x[1]
+    }
+    if (is.na(x)) return(NA_integer_)
     if (!nzchar(x)) return(integer(0))
     bytes <- charToRaw(x)
     out <- integer(0)

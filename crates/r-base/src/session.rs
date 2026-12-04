@@ -4616,6 +4616,27 @@ stopifnot(u$iter == 6, is.na(u$init.it), abs(u$estim.prec - 6.103516e-05) < 1e-8
             .expect("asymptotic wilcox/uniroot GNU oracle regression");
     }
 
+    /// GNU's exact two-sample Smirnov probabilities use the path-counting
+    /// recursions after rounding the statistic onto the 1/(m*n) lattice;
+    /// utf8 conversion propagates scalar NA inputs exactly.
+    #[test]
+    fn exact_smirnov_and_utf8_na_oracle_regression() {
+        let mut session = Session::new();
+        session
+            .eval_script(
+                r##"
+ks5 <- ks.test(1:5, c(2.5,4.5))
+stopifnot(all.equal(20/21, ks5$p.value, tol=1e-15))
+stopifnot(abs(ks.test(1:5, c(2.5,4.5), alternative='greater')$p.value - 0.571428571428571) < 1e-12)
+stopifnot(abs(ks.test(c(1,2), c(3,4))$p.value - 1/3) < 1e-12)
+stopifnot(identical(utf8ToInt(NA_character_), NA_integer_))
+stopifnot(identical(intToUtf8(NA_integer_), NA_character_))
+stopifnot(identical(intToUtf8(NA_integer_, multiple=TRUE), NA_character_))
+"##,
+            )
+            .expect("exact smirnov/utf8 GNU oracle regression");
+    }
+
     #[test]
     fn finalizer_warnings_flush_after_finalizer_output_and_main_warnings() {
         let mut session = Session::new();
