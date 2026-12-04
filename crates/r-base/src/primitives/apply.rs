@@ -315,6 +315,26 @@ pub fn simplify_sapply(
         let all_raw = results
             .iter()
             .all(|r| matches!(heap.object(*r), Some(RObject::Raw(vals)) if vals.len() == n));
+        let all_list = results
+            .iter()
+            .all(|r| matches!(heap.object(*r), Some(RObject::List(vals)) if vals.len() == n));
+        if all_list {
+            // GNU's list-matrix arrangement exactly — homogeneous list
+            // results bind column-major into a matrix of mode list with
+            // the dim answering rows-by-count precisely as simplify2array
+            // arranges.
+            let mut flat: Vec<ValueId> = Vec::with_capacity(n * count);
+            for r in &results {
+                if let Some(RObject::List(vals)) = heap.object(*r) {
+                    for v in vals {
+                        flat.push(*v);
+                    }
+                }
+            }
+            let matrix = heap.alloc(RObject::List(flat));
+            let dim = heap.alloc(RObject::Integer(vec![n as i32, count as i32]));
+            return copy_with_attrib(heap, interner, matrix, "dim", dim).map_err(RSignal::from);
+        }
         if all_int || all_real || all_str || all_logi || all_raw {
             let matrix = if all_int {
                 let mut flat: Vec<i32> = Vec::with_capacity(n * count);
