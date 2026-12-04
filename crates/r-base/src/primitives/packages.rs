@@ -869,7 +869,23 @@ pub(super) fn system_file_builtin(
         cursor = next;
     }
     let empty = interner.intern_string("");
-    let Some(pkg_root) = source::directory(heap, &package, &heap.packages.lib_paths) else {
+    let baked_root = |package: &str| -> Option<String> {
+        if !package.starts_with(|c: char| c.is_ascii_alphabetic())
+            || !package
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '.')
+            || !crate::assets::BAKED_PACKAGES
+                .iter()
+                .any(|(name, _)| *name == package)
+        {
+            return None;
+        }
+        let root = format!("{}/{package}", crate::assets::BAKED_LIBRARY_ROOT);
+        r_core::vfile::file_exists(heap, &format!("{root}/DESCRIPTION")).then_some(root)
+    };
+    let Some(pkg_root) = source::directory(heap, &package, &heap.packages.lib_paths)
+        .or_else(|| baked_root(&package))
+    else {
         return Ok(heap.alloc(RObject::String(vec![empty])));
     };
     let pieces: Vec<String> = positional

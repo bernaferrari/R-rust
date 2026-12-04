@@ -70,3 +70,20 @@ pub const BAKED_PACKAGES: &[(&str, &str)] = &[
     ("stats4", include_str!("assets/packages/stats4/DESCRIPTION")),
     ("tools", include_str!("assets/packages/tools/DESCRIPTION")),
 ];
+
+/// The synthetic library root backing installed base-package resources.
+/// GNU installs those packages as real files below its system library;
+/// the pure world carries the same resource bytes pinned in the binary
+/// and exposes them through the session filesystem at this stable root.
+pub const BAKED_LIBRARY_ROOT: &str = "/rport/builtin-library";
+
+/// Non-DESCRIPTION package resources carried byte-for-byte from GNU's
+/// installed package tree. `(package, resource path, bytes)` — the first
+/// consumer is reg-tests-1b.R's `system.file("data/morley.tab")` probe,
+/// but keeping the resource-relative path here preserves the installed
+/// tree shape rather than baking in a one-off lookup.
+pub const BAKED_PACKAGE_FILES: &[(&str, &str, &[u8])] = &[(
+    "datasets",
+    "data/morley.tab",
+    include_bytes!("assets/datasets/data/morley.tab"),
+)];

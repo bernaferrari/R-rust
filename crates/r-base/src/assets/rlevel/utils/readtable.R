@@ -28,6 +28,9 @@
         return(fields)
     }
     parts <- trimws(strsplit(line, "\\s+")[[1]])
+    # scan()'s whitespace lattice ignores leading and repeated separators;
+    # strsplit preserves the leading artifact as an empty field.
+    parts <- parts[nzchar(parts)]
     # GNU's quote lattice exactly — delimited quotes strip from the field
     # exactly as the scan lattice arranges.
     nq <- nchar(parts)
@@ -49,6 +52,19 @@ read.table <- function(file, header = FALSE, sep = "", dec = ".", na.strings = "
     ncols <- length(first)
     col_names <- NULL
     data_lines <- lines
+    row_name_offset <- 0L
+    # GNU's missing-header inference exactly: when the first line carries
+    # one fewer field than the second, it is a header and its missing first
+    # field is the row-name column. This is the shape of the installed
+    # datasets/*.tab files such as morley.tab.
+    if (!header && length(lines) >= 2L) {
+        second <- .read.table.splitline(lines[2], sep)
+        if (length(first) == length(second) - 1L) {
+            header <- TRUE
+            row_name_offset <- 1L
+            ncols <- length(second) - 1L
+        }
+    }
     if (header) {
         col_names <- first
         data_lines <- lines[-1]
@@ -56,8 +72,15 @@ read.table <- function(file, header = FALSE, sep = "", dec = ".", na.strings = "
     rows <- lapply(data_lines, .read.table.splitline, sep = sep)
     nrows <- length(rows)
     columns <- vector("list", ncols)
+    row_labels <- NULL
+    if (row_name_offset == 1L) {
+        row_labels <- vapply(rows, function(r) if (length(r) >= 1L) r[1] else "", character(1))
+    }
     for (j in seq_len(ncols)) {
-        raw <- vapply(rows, function(r) if (length(r) >= j) r[j] else "", character(1))
+        raw <- vapply(rows, function(r) {
+            k <- j + row_name_offset
+            if (length(r) >= k) r[k] else ""
+        }, character(1))
         missing_mask <- raw %in% na.strings | !nzchar(raw)
         # GNU's colClasses lattice exactly — the declared class coerces
         # directly, inference receding exactly as utils arranges.
@@ -104,7 +127,11 @@ read.table <- function(file, header = FALSE, sep = "", dec = ".", na.strings = "
     # GNU data frames carry automatic row names in compact c(NA, -n)
     # form. Round-tripping through write.csv/read.csv preserves object
     # identity only if the reader uses that canonical representation too.
-    row.names(df) <- NULL
+    if (is.null(row_labels)) {
+        row.names(df) <- NULL
+    } else {
+        row.names(df) <- row_labels
+    }
     df
 }
 

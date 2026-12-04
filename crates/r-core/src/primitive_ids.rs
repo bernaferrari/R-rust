@@ -884,4 +884,9 @@ pub enum PrimitiveId {
     DEV_NEXT = 9027,
     /// grDevices dev.prev(which) — GNU's backward wrap scan.
     DEV_PREV = 9028,
+    /// Compressed file connection constructors reached through their base
+    /// closures' .Internal calls exactly as connections.c arranges.
+    GZFILE = 9029,
+    BZFILE = 9030,
+    XZFILE = 9031,
 }

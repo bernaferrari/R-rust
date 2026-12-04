@@ -1193,13 +1193,9 @@ pub fn primitive_id_for_name(name: &str) -> Option<PrimitiveId> {
         "rug" => Some(RUG_FN),
         "grconvertX" => Some(GRCONVERTX),
         "grconvertY" => Some(GRCONVERTY),
-        // bzfile/gzfile share the raw-byte connection machinery — GNU pipes
-        // through the codec, but within-R observable behavior (write/read
-        // roundtrips, append semantics) is identical; real compression is
-        // a documented fidelity gap.
-        "bzfile" => Some(FILE_FN),
-        "gzfile" => Some(FILE_FN),
-        "xzfile" => Some(FILE_FN),
+        "bzfile" => Some(BZFILE),
+        "gzfile" => Some(GZFILE),
+        "xzfile" => Some(XZFILE),
         "gzcon" => Some(GZCON),
         "/" => Some(DIV),
         "if" => Some(IF),

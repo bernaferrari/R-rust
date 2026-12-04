@@ -852,12 +852,39 @@ pub fn render_eval_error(signal: &RSignal) -> String {
     }
 }
 
+/// Materialize the byte resources of the baked installation into the
+/// session filesystem. The store is write-through when browser mode is
+/// disabled, so these entries are readable through exactly the paths
+/// system.file reports without making the host temporary library pretend
+/// to contain GNU's base packages.
+fn provision_baked_package_files(heap: &mut Heap) {
+    for &(package, description) in crate::assets::BAKED_PACKAGES {
+        heap.io.browser_files.insert(
+            format!(
+                "{}/{package}/DESCRIPTION",
+                crate::assets::BAKED_LIBRARY_ROOT
+            ),
+            description.as_bytes().to_vec(),
+        );
+    }
+    for &(package, resource, bytes) in crate::assets::BAKED_PACKAGE_FILES {
+        heap.io.browser_files.insert(
+            format!(
+                "{}/{package}/{resource}",
+                crate::assets::BAKED_LIBRARY_ROOT
+            ),
+            bytes.to_vec(),
+        );
+    }
+}
+
 /// GNU's environment structure: primitives live in a base environment
 /// exactly as package:base; user code evaluates in a globalenv whose
 /// enclosure chain reaches base — ls() sees only user bindings and
 /// definitions never pollute the base frame.
 pub fn bootstrap_env(heap: &mut Heap, interner: &mut SymbolInterner) -> ValueId {
     use crate::primitives::primitive_id_for_name;
+    provision_baked_package_files(heap);
     let base = env::new_environment(heap, ValueId::EMPTY_ENV);
     for &name in crate::primitives::primitive_names() {
         let sym = interner.intern_symbol(name);
@@ -4336,6 +4363,100 @@ options(warn=0)
         assert!(full.output.contains("careful"), "{}", full.output);
         assert!(!full.emission_output.contains("careful"));
         assert!(full.error.is_none());
+    }
+
+    /// GNU's installed datasets package carries morley.tab as a real
+    /// resource below system.file's package root. The baked installation
+    /// exposes the same bytes through the session filesystem: the probe
+    /// path exists, readLines sees all 102 installed lines verbatim, and
+    /// missing resources/package names still answer the empty string.
+    #[test]
+    fn baked_system_file_morley_resource_oracle_regression() {
+        let mut session = Session::new();
+        session
+            .eval_script(
+                r##"
+mor <- system.file('data/morley.tab', package='datasets')
+stopifnot(nchar(mor) > 0, file.exists(mor))
+ll <- readLines(mor)
+stopifnot(length(ll) == 102L)
+stopifnot(identical(ll[1], '    Expt  Run  Speed'))
+stopifnot(identical(ll[2], '001    1    1    850'))
+stopifnot(identical(ll[101], '100    5   20    870'))
+stopifnot(identical(ll[102], ''))
+stopifnot(system.file('no-such-resource', package='datasets') == '')
+stopifnot(system.file('data/morley.tab', package='no_such_package') == '')
+"##,
+            )
+            .expect("baked system.file morley resource regression");
+    }
+
+    /// GNU read.table's missing-header inference: one fewer field on the
+    /// first line means that line names the data columns and the first data
+    /// field is the row-name column. Leading whitespace is separator, never
+    /// an empty field. morley.tab thereby round-trips into the identical
+    /// dataset object, including integer columns and character row names.
+    #[test]
+    fn read_table_infers_row_name_header_oracle_regression() {
+        let mut session = Session::new();
+        session
+            .eval_script(
+                r##"
+mor <- system.file('data/morley.tab', package='datasets')
+x <- read.table(mor)
+stopifnot(identical(x, morley))
+stopifnot(identical(dim(x), c(100L, 3L)))
+stopifnot(identical(names(x), c('Expt', 'Run', 'Speed')))
+stopifnot(identical(row.names(x)[1:3], c('001', '002', '003')))
+txt <- '  a b\n1 2\n'
+y <- read.table(text = txt, header = TRUE)
+stopifnot(identical(names(y), c('a', 'b')), identical(dim(y), c(1L, 2L)))
+"##,
+            )
+            .expect("read.table row-name header oracle regression");
+    }
+
+    /// GNU compressed connections encode complete gzip/bzip2/xz members
+    /// on close. The oracle byte streams are exact for the small probe —
+    /// including gzip's mtime-zero Unix header and xz's CRC32 check — and
+    /// morley.tab's compressed sizes are GNU's 582/482/476 bytes while
+    /// transparent read.table inflation round-trips the identical frame.
+    /// A write through a closed connection is transiently open exactly as
+    /// GNU's connection lattice arranges.
+    #[test]
+    fn compressed_file_connections_oracle_regression() {
+        let mut session = Session::new();
+        session
+            .eval_script(
+                r##"
+tf <- tempfile()
+writeLines(c('a','bb'), con <- gzfile(tf))
+stopifnot(!isOpen(con))
+close(con)
+bytes <- readBin(tf, 'raw', 100)
+stopifnot(identical(bytes, as.raw(c(
+    0x1f,0x8b,0x08,0x00,0x00,0x00,0x00,0x00,0x00,0x03,
+    0x4b,0xe4,0x4a,0x4a,0xe2,0x02,0x00,0xf1,0xb6,0x80,
+    0xf1,0x05,0x00,0x00,0x00))))
+stopifnot(identical(readLines(tf), c('a', 'bb')))
+writeLines(c('a','bb'), con <- bzfile(tf)); close(con)
+stopifnot(file.info(tf)$size == 41, identical(readLines(tf), c('a', 'bb')))
+writeLines(c('a','bb'), con <- xzfile(tf, compression=-9)); close(con)
+stopifnot(file.info(tf)$size == 60, identical(readLines(tf), c('a', 'bb')))
+bytes <- readBin(tf, 'raw', 100)
+stopifnot(identical(bytes[1:12], as.raw(c(0xfd,0x37,0x7a,0x58,0x5a,0x00,0x00,0x01,0x69,0x22,0xde,0x36))))
+mor <- system.file('data/morley.tab', package='datasets')
+ll <- readLines(mor)
+writeLines(ll, con <- gzfile(tf)); close(con)
+stopifnot(file.info(tf)$size == 582, identical(read.table(tf), morley))
+writeLines(ll, con <- bzfile(tf)); close(con)
+stopifnot(file.info(tf)$size == 482, identical(read.table(tf), morley))
+writeLines(ll, con <- xzfile(tf, compression=-9)); close(con)
+stopifnot(file.info(tf)$size == 476, identical(read.table(tf), morley))
+unlink(tf)
+"##,
+            )
+            .expect("compressed file connection GNU oracle regression");
     }
 
     #[test]

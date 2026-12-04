@@ -311,7 +311,15 @@ pub fn writelines_primitive(
     // truncate-write exactly as the pre-connection behavior. GNU's
     // writeLines returns invisible NULL either way.
     if is_connection(heap, con_arg) {
+        let wasopen = with_conn(heap, con_arg, |state| state.open).unwrap_or(true);
         connection_write(heap, interner, con_arg, content.as_bytes()).map_err(RSignal::from)?;
+        if !wasopen {
+            // GNU's write-use of a closed connection is transient: the
+            // stream closes when writeLines returns, finalizing compressed
+            // members just as an explicit close would.
+            finish_compressed_write(heap, con_arg).map_err(RSignal::from)?;
+            let _ = with_conn(heap, con_arg, |state| state.open = false);
+        }
     } else if con_arg == ValueId::NIL || matches!(heap.object(con_arg), Some(RObject::Nil)) {
         // GNU's default connection exactly: writeLines absent con writes
         // stdout — the session capture stream cat shares.
@@ -1755,6 +1763,12 @@ pub struct ConnState {
     /// Buffered payload for write pipes. rport materializes the pipe at
     /// close rather than streaming bytes into the child incrementally.
     pub pipe_buf: Vec<u8>,
+    /// Compressed-connection codec and level when this is a gzfile,
+    /// bzfile, or xzfile write stream.
+    pub compression: Option<(CompressionCodec, i32)>,
+    /// Plain bytes accepted through a compressed write connection. They
+    /// become exactly one compressed member when the connection closes.
+    pub compression_buf: Vec<u8>,
 }
 
 #[derive(Default)]
@@ -1788,6 +1802,17 @@ pub enum ConnKind {
     File,
     Raw,
     Pipe,
+}
+
+/// The compression codec a gzfile/bzfile/xzfile connection applies to
+/// its write stream. The plain bytes buffer in the connection and the
+/// container is materialized through the backing file when the stream
+/// closes — the same complete-member bytes GNU's codec close emits.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum CompressionCodec {
+    Gzip,
+    Bzip2,
+    Xz,
 }
 
 /// Plain file connections transparently inflate compressed text input,
@@ -1980,7 +2005,7 @@ pub fn open_file_connection(
     } else {
         path
     };
-    let lazy = flavor == "file" && mode.is_empty();
+    let lazy = matches!(flavor, "file" | "gzfile" | "bzfile" | "xzfile") && mode.is_empty();
     let readable = mode.starts_with('r') || mode.contains('+');
     let mut read_buf = Vec::new();
     if !anonymous && !lazy {
@@ -2014,9 +2039,143 @@ pub fn open_file_connection(
         kind: ConnKind::File,
         mode,
         pipe_buf: Vec::new(),
+        compression: None,
+        compression_buf: Vec::new(),
     };
     let cell = std::rc::Rc::new(ConnCell(std::cell::RefCell::new(state)));
     make_connection_object(heap, interner, cell, flavor).map_err(RSignal::from)
+}
+
+/// Encode one complete compressed member exactly as GNU's connection
+/// codecs emit it: gzip carries mtime zero and the Unix OS byte, bzip2
+/// uses the requested block level, and xz uses liblzma's CRC32 check —
+/// the header shape GNU R's connections produce.
+fn compress_connection_bytes(
+    bytes: &[u8],
+    codec: CompressionCodec,
+    level: i32,
+) -> Result<Vec<u8>, EvalError> {
+    use std::io::Write;
+    match codec {
+        CompressionCodec::Gzip => {
+            let level = level.clamp(0, 9) as u32;
+            let mut encoder = flate2::GzBuilder::new()
+                .mtime(0)
+                .operating_system(3)
+                .write(Vec::new(), flate2::Compression::new(level));
+            encoder
+                .write_all(bytes)
+                .and_then(|()| encoder.finish())
+                .map_err(|e| EvalError::Condition(format!("gzip compression failed: {e}")))
+        }
+        CompressionCodec::Bzip2 => {
+            let level = level.clamp(1, 9) as u32;
+            let mut encoder =
+                bzip2::write::BzEncoder::new(Vec::new(), bzip2::Compression::new(level));
+            encoder
+                .write_all(bytes)
+                .and_then(|()| encoder.finish())
+                .map_err(|e| EvalError::Condition(format!("bzip2 compression failed: {e}")))
+        }
+        CompressionCodec::Xz => {
+            let preset = level.unsigned_abs().min(9);
+            let mut options = lzma_rust2::XzOptions::with_preset(preset);
+            options.set_check_sum_type(lzma_rust2::CheckType::Crc32);
+            let mut encoder = lzma_rust2::XzWriter::new(Vec::new(), options)
+                .map_err(|e| EvalError::Condition(format!("xz compression failed: {e}")))?;
+            encoder
+                .write_all(bytes)
+                .map_err(|e| EvalError::Condition(format!("xz compression failed: {e}")))?;
+            encoder
+                .finish()
+                .map_err(|e| EvalError::Condition(format!("xz compression failed: {e}")))
+        }
+    }
+}
+
+/// Materialize a compressed write stream into its backing file. Returns
+/// true when the connection is a compressed write stream, whether or not
+/// payload bytes were accepted; closing an opened empty compressed stream
+/// still emits that codec's empty member exactly as GNU.
+fn finish_compressed_write(heap: &mut Heap, con: ValueId) -> Result<bool, EvalError> {
+    let pending = with_conn(heap, con, |state| {
+        let Some((codec, level)) = state.compression else {
+            return None;
+        };
+        if state.readable || !state.open {
+            return None;
+        }
+        let payload = std::mem::take(&mut state.compression_buf);
+        let path = state.path.clone();
+        let append = state.mode.starts_with('a');
+        Some((codec, level, payload, path, append))
+    })
+    .flatten();
+    let Some((codec, level, payload, path, append)) = pending else {
+        return Ok(with_conn(heap, con, |state| state.compression.is_some()).unwrap_or(false));
+    };
+    let compressed = compress_connection_bytes(&payload, codec, level)?;
+    if let Some(path) = path {
+        let pos = if append {
+            r_core::vfile::file_len(heap, &path).unwrap_or(0)
+        } else {
+            0
+        };
+        r_core::vfile::write_file_at(heap, &path, pos, append, &compressed)
+            .map_err(|e| EvalError::Condition(e.to_string()))?;
+    }
+    let _ = with_conn(heap, con, |state| {
+        state.cursor = compressed.len();
+    });
+    Ok(true)
+}
+
+/// gzfile/bzfile/xzfile(description, open, encoding, compression) — the
+/// compressed file constructors. GNU's base closures supply their codec's
+/// default compression level; the empty open mode stays a closed read
+/// connection until the first use exactly as file() does, and a write use
+/// reopens in the temporary write direction.
+pub fn compressed_file_primitive(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+    codec: CompressionCodec,
+) -> EvalResult {
+    let operands = eval_args_up_to(heap, interner, args, caller_env, 4)?;
+    let path = string_operand(heap, interner, operands[0]).ok_or(EvalError::TypeError(
+        "'description' must be a character string",
+    ))?;
+    let mode = operands
+        .get(1)
+        .and_then(|v| string_operand(heap, interner, *v))
+        .unwrap_or_default();
+    let default_level = match codec {
+        CompressionCodec::Gzip | CompressionCodec::Xz => 6,
+        CompressionCodec::Bzip2 => 9,
+    };
+    let level = operands
+        .get(3)
+        .and_then(|v| match heap.object(*v) {
+            Some(RObject::Integer(vals)) | Some(RObject::Logical(vals)) => vals.first().copied(),
+            Some(RObject::Real(vals)) => vals.first().copied().map(|x| x as i32),
+            _ => None,
+        })
+        .unwrap_or(default_level);
+    let flavor = match codec {
+        CompressionCodec::Gzip => "gzfile",
+        CompressionCodec::Bzip2 => "bzfile",
+        CompressionCodec::Xz => "xzfile",
+    };
+    let con = open_file_connection(heap, interner, path, mode, flavor)?;
+    let registered = with_conn(heap, con, |state| {
+        state.compression = Some((codec, level));
+    });
+    if registered.is_none() {
+        return Err(EvalError::TypeError("invalid connection").into());
+    }
+    heap.eval.visible = true;
+    Ok(con)
 }
 
 /// Inflate one gzip stream into a temporary vector before publishing it to
@@ -2190,6 +2349,8 @@ pub fn pipe_primitive(
         kind: ConnKind::Pipe,
         mode,
         pipe_buf: Vec::new(),
+        compression: None,
+        compression_buf: Vec::new(),
     };
     let cell = std::rc::Rc::new(ConnCell(std::cell::RefCell::new(state)));
     heap.eval.visible = true;
@@ -2283,6 +2444,7 @@ pub fn close_primitive(
         .map_err(|_| EvalError::TypeError("invalid text connection binding"))?;
         heap.io.text_connection_targets.remove(&index);
     }
+    finish_compressed_write(heap, operands[0])?;
     let outcome = with_conn(heap, operands[0], |state| {
         state.open = false;
         if state.kind == ConnKind::Pipe && !state.readable {
@@ -2452,6 +2614,17 @@ pub fn connection_write(
         }
         if state.kind == ConnKind::Pipe {
             state.pipe_buf.extend_from_slice(bytes);
+            return Ok(None);
+        }
+        if state.compression.is_some() {
+            let end = state
+                .compression_buf
+                .len()
+                .checked_add(bytes.len())
+                .ok_or(EvalError::TypeError("write position overflow"))?;
+            heap.check_allocation(bytes.len(), 1)?;
+            state.compression_buf.extend_from_slice(bytes);
+            state.cursor = end;
             return Ok(None);
         }
         let file = state.kind == ConnKind::File;
@@ -2760,6 +2933,8 @@ pub fn rawconnection_primitive(
         kind: ConnKind::Raw,
         mode,
         pipe_buf: Vec::new(),
+        compression: None,
+        compression_buf: Vec::new(),
     };
     let cell = std::rc::Rc::new(ConnCell(std::cell::RefCell::new(state)));
     heap.eval.visible = true;
@@ -2917,6 +3092,8 @@ pub(super) fn text_connection(
         kind: ConnKind::Text,
         path: None,
         pipe_buf: Vec::new(),
+        compression: None,
+        compression_buf: Vec::new(),
         positions: FilePositions::default(),
     };
     if let Some((env, sym)) = target

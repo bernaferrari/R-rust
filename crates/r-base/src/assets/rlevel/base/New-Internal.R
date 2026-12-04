@@ -154,6 +154,17 @@ file <- function(description = "", open = "", blocking = TRUE,
 pipe <- function(description, open = "", encoding = getOption("encoding"))
     .Internal(pipe(description, open, encoding))
 
+## GNU base/R/connections.R compressed-file constructors.
+gzfile <- function(description, open = "", encoding = getOption("encoding"),
+                   compression = 6)
+    .Internal(gzfile(description, open, encoding, compression))
+bzfile <- function(description, open = "", encoding = getOption("encoding"),
+                   compression = 9)
+    .Internal(bzfile(description, open, encoding, compression))
+xzfile <- function(description, open = "", encoding = getOption("encoding"),
+                   compression = 6)
+    .Internal(xzfile(description, open, encoding, compression))
+
 ## GNU verbatim from src/library/base/R/cat.R.
 cat <- function(..., file = "", sep = " ", fill = FALSE,
                 labels = NULL, append = FALSE)
