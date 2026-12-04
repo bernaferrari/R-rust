@@ -7,6 +7,7 @@ use super::layout::{LayoutResult, LayoutState, ParValue, Regions};
 use crate::heap::Heap;
 use r_graphics_engine::{Color, DrawOperation, Scene};
 use r_graphics_engine::afm::PostScriptFamily;
+use r_graphics_engine::ps::{PostScriptColorModel, PostScriptPaper};
 use std::collections::BTreeMap;
 
 /// GNU's default logical values — the small set the fixtures read.
@@ -61,7 +62,7 @@ pub struct GraphicsParState {
 
 /// The file-backed device's output format exactly as GNU's device
 /// types: vector text for svg(), raster pixels for png().
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub enum DeviceKind {
     Svg,
     Png,
@@ -70,7 +71,24 @@ pub enum DeviceKind {
         family: PostScriptFamily,
         horizontal: bool,
         onefile: bool,
-        paper_special: bool,
+        paper: PostScriptPaper,
+        pagecentre: bool,
+        colormodel: PostScriptColorModel,
+        use_kerning: bool,
+        fill_odd_even: bool,
+        /// Unrotated paper dimensions in points, as used by DocumentMedia
+        /// and the landscape page-begin translation.
+        paper_width: f32,
+        paper_height: f32,
+        /// Exact rotated-device drawing dimensions in points.
+        device_width: f32,
+        device_height: f32,
+        /// DSC bounding box after GNU's landscape ordering rule.
+        bounding_box: [f32; 4],
+        /// Device-coordinate origin offsets in points before rotation.
+        x_offset: f32,
+        y_offset: f32,
+        max_point_size: i32,
     },
 }
 
@@ -382,6 +400,11 @@ impl GraphicsParState {
             }
         }
         self.set_device_size(width, height);
+        if let DeviceKind::PostScript { x_offset, y_offset, .. } = kind {
+            self.layout.set_device_origin(f64::from(x_offset), f64::from(y_offset));
+        } else {
+            self.layout.set_device_origin(0.0, 0.0);
+        }
         self.device_file = Some(filename);
         self.device_kind = kind;
         self.file_pages.clear();

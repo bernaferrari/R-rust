@@ -178,6 +178,7 @@ pub fn postscript_primitive(
     caller_env: ValueId,
 ) -> EvalResult {
     use r_graphics_engine::afm::PostScriptFamily;
+    use r_graphics_engine::ps::{PostScriptColorModel, PostScriptPaper};
     let slots = eval_matched_args(
         heap,
         interner,
@@ -198,12 +199,30 @@ pub fn postscript_primitive(
     let family = PostScriptFamily::parse(&family_name).ok_or(EvalError::TypeError(
         "unsupported font family for postscript() device",
     ))?;
-    let paper = slots[12]
+    let paper_name = slots[12]
         .and_then(|value| string_operand(heap, interner, value))
-        .unwrap_or_else(|| "a4".to_string());
+        .unwrap_or_else(|| "default".to_string());
+    let paper = PostScriptPaper::parse(&paper_name).ok_or(EvalError::TypeError(
+        "invalid page type (postscript)",
+    ))?;
     let horizontal = slots[10]
         .map(|value| logical_or_na(heap, value).unwrap_or(true))
         .unwrap_or(true);
+    let pagecentre = slots[13]
+        .map(|value| logical_or_na(heap, value).unwrap_or(true))
+        .unwrap_or(true);
+    let colormodel_name = slots[16]
+        .and_then(|value| string_operand(heap, interner, value))
+        .unwrap_or_else(|| "srgb".to_string());
+    let colormodel = PostScriptColorModel::parse(&colormodel_name).ok_or(EvalError::TypeError(
+        "unsupported colormodel for postscript() device",
+    ))?;
+    let use_kerning = slots[17]
+        .map(|value| logical_or_na(heap, value).unwrap_or(true))
+        .unwrap_or(true);
+    let fill_odd_even = slots[18]
+        .map(|value| logical_or_na(heap, value).unwrap_or(false))
+        .unwrap_or(false);
     let filename = slots[0]
         .and_then(|value| string_operand(heap, interner, value))
         .unwrap_or_else(|| if onefile { "Rplots.ps" } else { "Rplot%03d.ps" }.to_string());
@@ -215,29 +234,67 @@ pub fn postscript_primitive(
         .and_then(|v| reals_of_value(heap, v).ok())
         .and_then(|r| r.first().copied())
         .unwrap_or(0.0);
-    if width <= 0.0 || height <= 0.0 {
-        let (paper_width, paper_height) = match paper.as_str() {
-            "letter" => (8.5, 11.0),
-            "legal" => (8.5, 14.0),
-            "executive" => (7.25, 10.5),
-            "special" => (7.0, 7.0),
-            _ => (8.27, 11.69),
-        };
-        width = paper_width;
-        height = paper_height;
-    }
+
+    // devPS.c keeps the unrotated paper dimensions for DocumentMedia and the
+    // landscape translation, then swaps the inch dimensions used to position
+    // the drawing region.  `special` follows the requested region before that
+    // swap; the other papers clamp omitted/oversized regions to paper - 0.5in.
+    let (mut pagewidth, mut pageheight) = if paper == PostScriptPaper::Special {
+        if horizontal { (height, width) } else { (width, height) }
+    } else {
+        paper.dimensions_inches()
+    };
+    let paper_width = ((72.0 * pagewidth) as i32) as f32;
+    let paper_height = ((72.0 * pageheight) as i32) as f32;
     if horizontal {
-        std::mem::swap(&mut width, &mut height);
+        std::mem::swap(&mut pagewidth, &mut pageheight);
     }
+    if paper != PostScriptPaper::Special {
+        if width < 0.1 || width > pagewidth - 0.5 {
+            width = pagewidth - 0.5;
+        }
+        if height < 0.1 || height > pageheight - 0.5 {
+            height = pageheight - 0.5;
+        }
+    }
+    let (xoff, yoff) = if pagecentre {
+        ((pagewidth - width) / 2.0, (pageheight - height) / 2.0)
+    } else {
+        (0.0, 0.0)
+    };
+    let left = 72.0 * xoff;
+    let bottom = 72.0 * yoff;
+    let right = 72.0 * (xoff + width);
+    let top = 72.0 * (yoff + height);
+    let bounding_box = if horizontal {
+        [bottom as f32, left as f32, top as f32, right as f32]
+    } else {
+        [left as f32, bottom as f32, right as f32, top as f32]
+    };
+    let device_width = width * 72.0;
+    let device_height = height * 72.0;
+    let max_point_size = (72.0 * pageheight.max(pagewidth)) as i32;
     heap.graphics.open_file_device(
         filename,
-        width * 72.0,
-        height * 72.0,
+        device_width,
+        device_height,
         DeviceKind::PostScript {
             family,
             horizontal,
             onefile,
-            paper_special: paper == "special",
+            paper,
+            pagecentre,
+            colormodel,
+            use_kerning,
+            fill_odd_even,
+            paper_width,
+            paper_height,
+            device_width: device_width as f32,
+            device_height: device_height as f32,
+            bounding_box,
+            x_offset: left as f32,
+            y_offset: bottom as f32,
+            max_point_size,
         },
     );
     heap.eval.visible = false;
@@ -276,7 +333,18 @@ pub fn encode_file_device(
             family,
             horizontal,
             onefile,
-            paper_special,
+            paper,
+            colormodel,
+            use_kerning,
+            fill_odd_even,
+            paper_width,
+            paper_height,
+            device_width,
+            device_height,
+            bounding_box,
+            max_point_size,
+            pagecentre: _,
+            ..
         } => {
             let pages;
             let to_write = if previous_pages.is_empty() {
@@ -295,7 +363,16 @@ pub fn encode_file_device(
                     family,
                     horizontal,
                     onefile,
-                    paper: if paper_special { "special" } else { "a4" },
+                    paper: paper.name(),
+                    colormodel,
+                    use_kerning,
+                    fill_odd_even,
+                    paper_width,
+                    paper_height,
+                    device_width,
+                    device_height,
+                    bounding_box: Some(bounding_box),
+                    max_point_size,
                     ..Default::default()
                 },
             )

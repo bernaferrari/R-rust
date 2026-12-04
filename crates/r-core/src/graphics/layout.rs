@@ -79,6 +79,8 @@ pub struct LayoutState {
     // Device geometry in raster units.
     width: f64,
     height: f64,
+    x_origin: f64,
+    y_origin: f64,
     // mapNDC2Dev yardsticks captured at the last reset.
     x_ndc_per_inch: f64,
     y_ndc_per_inch: f64,
@@ -130,6 +132,8 @@ impl Default for LayoutState {
         let mut state = Self {
             width: DEFAULT_PAGE[0],
             height: DEFAULT_PAGE[1],
+            x_origin: 0.0,
+            y_origin: 0.0,
             x_ndc_per_inch: 0.0,
             y_ndc_per_inch: 0.0,
             x_ndc_per_char: 0.0,
@@ -480,6 +484,15 @@ impl LayoutState {
     pub fn set_device_size(&mut self, width: f64, height: f64) {
         self.width = width;
         self.height = height;
+    }
+
+    /// Install GNU device-coordinate origin offsets in points.  The virtual
+    /// plotting surface still starts at zero; exported regions shift right by
+    /// xoff and upward in y-up space (negative in the portable y-down lattice)
+    /// by yoff.
+    pub fn set_device_origin(&mut self, x_origin: f64, y_origin: f64) {
+        self.x_origin = x_origin;
+        self.y_origin = y_origin;
     }
 
     pub fn device_size(&self) -> (f64, f64) {
@@ -925,24 +938,29 @@ impl LayoutState {
     /// Y-down raster rectangles for the drawing layer.
     pub fn regions(&self) -> Regions {
         let height = self.height;
-        let device = [0.0, 0.0, self.width, height];
+        let device = [self.x_origin, -self.y_origin, self.x_origin + self.width, height - self.y_origin];
         let inner = [
-            self.inner2dev[0],
-            height - (self.inner2dev[2] + self.inner2dev[3]),
-            self.inner2dev[0] + self.inner2dev[1],
-            height - self.inner2dev[2],
+            self.x_origin + self.inner2dev[0],
+            height - (self.inner2dev[2] + self.inner2dev[3]) - self.y_origin,
+            self.x_origin + self.inner2dev[0] + self.inner2dev[1],
+            height - self.inner2dev[2] - self.y_origin,
         ];
         let figure = [
-            self.fig2dev[0],
-            height - (self.fig2dev[2] + self.fig2dev[3]),
-            self.fig2dev[0] + self.fig2dev[1],
-            height - self.fig2dev[2],
+            self.x_origin + self.fig2dev[0],
+            height - (self.fig2dev[2] + self.fig2dev[3]) - self.y_origin,
+            self.x_origin + self.fig2dev[0] + self.fig2dev[1],
+            height - self.fig2dev[2] - self.y_origin,
         ];
         let x0 = self.fig2dev[0] + self.plt[0] * self.fig2dev[1];
         let x1 = self.fig2dev[0] + self.plt[1] * self.fig2dev[1];
         let y_top = self.fig2dev[2] + self.plt[3] * self.fig2dev[3];
         let y_bottom = self.fig2dev[2] + self.plt[2] * self.fig2dev[3];
-        let plot = [x0, height - y_top, x1, height - y_bottom];
+        let plot = [
+            self.x_origin + x0,
+            height - y_top - self.y_origin,
+            self.x_origin + x1,
+            height - y_bottom - self.y_origin,
+        ];
         Regions {
             device,
             inner,

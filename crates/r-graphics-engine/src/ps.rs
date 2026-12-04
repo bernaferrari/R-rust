@@ -6,7 +6,10 @@
 //! compact circle/rectangle operators, and horizontal justification through the
 //! `t` operator.  Raster images remain outside this portable backend slice.
 
-use crate::afm::PostScriptFamily;
+use crate::afm::{
+    PostScriptFamily, encode_postscript_latin1, postscript_kern_positions,
+    postscript_unkerned_width_units,
+};
 use crate::scene::{DrawOperation, Scene};
 use crate::{
     Color, DashPattern, FontFace, LineCap, LineJoin, Path, PathCommand, Stroke, TextAnchor,
@@ -47,6 +50,52 @@ impl PostScriptColorModel {
     }
 }
 
+/// Paper sizes admitted by GNU's PostScript device.  `default` resolves to
+/// A4 in the portable runtime because the option-backed papersize lattice is
+/// outside the device constructor.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PostScriptPaper {
+    A4,
+    Letter,
+    Legal,
+    Executive,
+    Special,
+}
+
+impl PostScriptPaper {
+    pub fn parse(name: &str) -> Option<Self> {
+        match name {
+            "default" | "Default" | "a4" | "A4" => Some(Self::A4),
+            "letter" | "Letter" | "us" | "US" => Some(Self::Letter),
+            "legal" | "Legal" => Some(Self::Legal),
+            "executive" | "Executive" => Some(Self::Executive),
+            "special" => Some(Self::Special),
+            _ => None,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::A4 => "a4",
+            Self::Letter => "letter",
+            Self::Legal => "legal",
+            Self::Executive => "executive",
+            Self::Special => "special",
+        }
+    }
+
+    /// Unrotated paper dimensions in inches, exactly as devPS.c.
+    pub fn dimensions_inches(self) -> (f64, f64) {
+        match self {
+            Self::A4 => (21.0 / 2.54, 29.7 / 2.54),
+            Self::Letter => (8.5, 11.0),
+            Self::Legal => (8.5, 14.0),
+            Self::Executive => (7.25, 10.5),
+            Self::Special => unreachable!("special paper follows the requested device size"),
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PostScriptOptions {
     pub family: PostScriptFamily,
@@ -67,6 +116,10 @@ pub struct PostScriptOptions {
     /// GNU clamps device fonts to the paper's larger dimension.  Zero uses
     /// the portable serializer's effectively unbounded default.
     pub max_point_size: i32,
+    /// Exact device dimensions in points before scene raster-dimension
+    /// rounding.  Zero falls back to the recorded scene dimensions.
+    pub device_width: f32,
+    pub device_height: f32,
 }
 
 impl Default for PostScriptOptions {
@@ -84,14 +137,16 @@ impl Default for PostScriptOptions {
             paper_height: 0.0,
             bounding_box: None,
             max_point_size: 0,
+            device_width: 0.0,
+            device_height: 0.0,
         }
     }
 }
 
-fn ps_string(text: &str) -> String {
+fn ps_bytes(bytes: &[u8]) -> String {
     let mut out = String::new();
     out.push('(');
-    for byte in text.bytes() {
+    for byte in bytes.iter().copied() {
         match byte {
             b'(' | b')' | b'\\' => {
                 out.push('\\');
@@ -449,7 +504,7 @@ fn write_font_state(
     face: usize,
     size: f32,
     max_point_size: i32,
-) -> io::Result<()> {
+) -> io::Result<i32> {
     let mut rounded = (f64::from(size) + 0.5).floor() as i32;
     if rounded < 1 || (max_point_size > 0 && rounded > max_point_size) {
         rounded = 10;
@@ -458,7 +513,7 @@ fn write_font_state(
         writeln!(out, "/Font{face} findfont {rounded} s")?;
         state.font = Some((face, rounded));
     }
-    Ok(())
+    Ok(rounded)
 }
 
 // Rmath's fround(x, 2) uses decimal round-to-even after scaling.  The inputs
@@ -742,6 +797,8 @@ fn write_text(
     height: f32,
     model: PostScriptColorModel,
     max_point_size: i32,
+    family: PostScriptFamily,
+    use_kerning: bool,
 ) -> io::Result<()> {
     if params.text_color.a != 255 || text.is_empty() {
         return Ok(());
@@ -752,12 +809,12 @@ fn write_text(
         FontFace::Italic => 3,
         FontFace::BoldItalic => 4,
     };
-    write_font_state(out, state, face, params.font_size, max_point_size)?;
+    let rounded_size = write_font_state(out, state, face, params.font_size, max_point_size)?;
     write_color(out, state, params.text_color, model)?;
-    let hadj = match params.text_anchor {
-        TextAnchor::Start => "0".to_string(),
-        TextAnchor::Middle => ".5".to_string(),
-        TextAnchor::End => "1".to_string(),
+    let (hadj, hadj_value) = match params.text_anchor {
+        TextAnchor::Start => ("0".to_string(), 0.0),
+        TextAnchor::Middle => (".5".to_string(), 0.5),
+        TextAnchor::End => ("1".to_string(), 1.0),
     };
     let rot = params.text_angle;
     let rot_text = if rot == 0.0 {
@@ -767,15 +824,51 @@ fn write_text(
     } else {
         format!("{rot:.2}")
     };
-    writeln!(
-        out,
-        "{:.2} {:.2} {} {} {} t",
-        f64::from(x),
-        f64::from(height - y),
-        ps_string(text),
-        hadj,
-        rot_text
-    )
+    let x0 = f64::from(x);
+    let y0 = f64::from(height - y);
+    let encoded = encode_postscript_latin1(text);
+    let kern_positions = if use_kerning {
+        postscript_kern_positions(text, family, params.font_face)
+    } else {
+        Vec::new()
+    };
+    if kern_positions.is_empty() {
+        return writeln!(
+            out,
+            "{x0:.2} {y0:.2} {} {hadj} {rot_text} t",
+            ps_bytes(&encoded)
+        );
+    }
+
+    // PostScriptTextKern cannot delegate justification to `t`: the operator's
+    // stringwidth does not know where the segmented kern adjustments will be.
+    // GNU therefore left-adjusts manually using the *unkerned* width sum and
+    // emits ta/tb pieces inside one rotated graphics-state scope.
+    let angle = f64::from(rot).to_radians();
+    let width_units = f64::from(postscript_unkerned_width_units(text, family, params.font_face));
+    let width = 0.001 * f64::from(rounded_size) * width_units;
+    let mut xcur = x0 - hadj_value * width * angle.cos();
+    let mut ycur = y0 - hadj_value * width * angle.sin();
+    let mut nout = 0usize;
+    let mut relative = false;
+    for (index, kern) in kern_positions {
+        let end = index + 1;
+        if relative {
+            write!(out, "\n{xcur:.3} {} tb", ps_bytes(&encoded[nout..end]))?;
+        } else {
+            write!(out, "{xcur:.2} {ycur:.2} {} {rot_text} ta", ps_bytes(&encoded[nout..end]))?;
+        }
+        nout = end;
+        xcur = 0.001 * f64::from(rounded_size) * f64::from(kern);
+        ycur = 0.0;
+        relative = true;
+    }
+    if relative {
+        write!(out, "\n{xcur:.3} {} tb", ps_bytes(&encoded[nout..]))?;
+    } else {
+        write!(out, "{xcur:.2} {ycur:.2} {} {rot_text} ta", ps_bytes(&encoded[nout..]))?;
+    }
+    writeln!(out, " gr")
 }
 
 /// Serialize recorded pages as one PostScript document.
@@ -787,8 +880,16 @@ pub fn write_postscript(pages: &[Scene], options: PostScriptOptions) -> io::Resu
     if width_u == 0 || height_u == 0 {
         return Err(invalid("PostScript pages must have nonzero dimensions"));
     }
-    let width = width_u as f32;
-    let height = height_u as f32;
+    let width = if options.device_width > 0.0 {
+        options.device_width
+    } else {
+        width_u as f32
+    };
+    let height = if options.device_height > 0.0 {
+        options.device_height
+    } else {
+        height_u as f32
+    };
     let paper_width = if options.paper_width > 0.0 {
         options.paper_width
     } else {
@@ -889,6 +990,8 @@ pub fn write_postscript(pages: &[Scene], options: PostScriptOptions) -> io::Resu
                     height,
                     options.colormodel,
                     options.max_point_size,
+                    options.family,
+                    options.use_kerning,
                 )?,
                 DrawOperation::DrawImage { .. } => {
                     return Err(unsupported("PostScript raster images are not supported"));

@@ -261,6 +261,48 @@ pub fn measure_postscript_text(
     }
 }
 
+/// Encode text into the device's bounded Latin-1 byte lattice.  This is the
+/// same conversion used by measurement; multibyte transliteration remains the
+/// documented portable subset.
+pub fn encode_postscript_latin1(text: &str) -> Vec<u8> {
+    encode_latin1(text)
+}
+
+/// Adjacent kern pairs in one already encoded line.  The usize is the index
+/// of the first byte of the pair and the i16 is the AFM kern in 1/1000 em.
+pub fn postscript_kern_positions(
+    text: &str,
+    family: PostScriptFamily,
+    face: FontFace,
+) -> Vec<(usize, i16)> {
+    let font = family.face_font(face);
+    let bytes = encode_latin1(text);
+    let mut out = Vec::new();
+    for index in 0..bytes.len().saturating_sub(1) {
+        if let Some(pair) = font
+            .kern_pairs
+            .iter()
+            .find(|pair| pair.first == bytes[index] && pair.second == bytes[index + 1])
+        {
+            out.push((index, pair.kern));
+        }
+    }
+    out
+}
+
+/// Sum of unkered device-encoded glyph widths in 1/1000 em, exactly the
+/// correction PostScriptTextKern applies before segmented output.
+pub fn postscript_unkerned_width_units(text: &str, family: PostScriptFamily, face: FontFace) -> i32 {
+    let font = family.face_font(face);
+    encode_latin1(text)
+        .iter()
+        .map(|&byte| {
+            let width = font.glyph(byte).width;
+            if width == NA_SHORT { 0 } else { i32::from(width) }
+        })
+        .sum()
+}
+
 /// GEText exact-centering ink extents for one single-line Type 1 string.
 pub fn postscript_vertical_extents(
     text: &str,

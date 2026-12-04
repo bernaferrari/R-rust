@@ -57,13 +57,69 @@ polygon(c(.1,.8,.5), c(.1,.2,.9), col="lightblue", border="darkred")
 dev.off()
 """,
     "multipage": f"""
-postscript("{{output}}", {DEVICE_ARGS}, onefile=TRUE)
+postscript("{{output}}", width=4, height=3, horizontal=FALSE, paper="special", onefile=TRUE)
 plot.new()
 plot.window(xlim=c(0,1), ylim=c(0,1))
 lines(c(0,1), c(0,1), col="red")
 plot.new()
 plot.window(xlim=c(0,1), ylim=c(0,1))
 text(.5,.5,"second")
+dev.off()
+""",
+    "kerning": """
+postscript("{output}", width=4, height=3, horizontal=FALSE, paper="special", onefile=FALSE, useKerning=TRUE)
+plot.new()
+plot.window(xlim=c(0,1), ylim=c(0,1))
+text(.5,.5,"AV")
+dev.off()
+""",
+    "fill-odd-even": """
+postscript("{output}", width=4, height=3, horizontal=FALSE, paper="special", onefile=FALSE, fillOddEven=TRUE)
+plot.new()
+plot.window(xlim=c(0,1), ylim=c(0,1))
+polygon(c(.1,.8,.5), c(.1,.2,.9), col="lightblue", border="darkred")
+dev.off()
+""",
+    "geometry-default": """
+postscript("{output}")
+plot.new()
+plot.window(xlim=c(0,1), ylim=c(0,1))
+lines(c(0,1), c(0,1), col="red")
+dev.off()
+""",
+    "geometry-a4-centered": """
+postscript("{output}", width=4, height=3, horizontal=FALSE, paper="a4", onefile=TRUE, pagecentre=TRUE)
+plot.new()
+plot.window(xlim=c(0,1), ylim=c(0,1))
+lines(c(0,1), c(0,1), col="red")
+dev.off()
+""",
+    "geometry-a4-uncentred": """
+postscript("{output}", width=4, height=3, horizontal=FALSE, paper="a4", onefile=TRUE, pagecentre=FALSE)
+plot.new()
+plot.window(xlim=c(0,1), ylim=c(0,1))
+lines(c(0,1), c(0,1), col="red")
+dev.off()
+""",
+    "geometry-special-landscape": """
+postscript("{output}", width=4, height=3, horizontal=TRUE, paper="special", onefile=TRUE)
+plot.new()
+plot.window(xlim=c(0,1), ylim=c(0,1))
+lines(c(0,1), c(0,1), col="red")
+dev.off()
+""",
+    "colormodel-gray": """
+postscript("{output}", width=4, height=3, horizontal=FALSE, paper="special", onefile=FALSE, colormodel="gray")
+plot.new()
+plot.window(xlim=c(0,1), ylim=c(0,1))
+rect(.2,.2,.8,.8,col="blue",border="red")
+dev.off()
+""",
+    "colormodel-cmyk": """
+postscript("{output}", width=4, height=3, horizontal=FALSE, paper="special", onefile=FALSE, colormodel="cmyk")
+plot.new()
+plot.window(xlim=c(0,1), ylim=c(0,1))
+rect(.2,.2,.8,.8,col="blue",border="red")
 dev.off()
 """,
 }
