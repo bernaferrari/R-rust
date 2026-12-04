@@ -453,6 +453,9 @@ impl<'h, 'i> Writer<'h, 'i> {
         if value == ValueId::BASE_ENV || self.heap.packages.base_env_id == Some(value) {
             return Some(BASEENV_SXP);
         }
+        if self.heap.packages.base_namespace_id == Some(value) {
+            return Some(BASENAMESPACE_SXP);
+        }
         if value == ValueId::GLOBAL_ENV || self.heap.packages.global_env_id == Some(value) {
             return Some(GLOBALENV_SXP);
         }
@@ -1555,7 +1558,10 @@ fn read_item_with_flags(
         MISSINGARG_SXP => return Some(Item::Object(ValueId::MISSING)),
         BASENAMESPACE_SXP => {
             return Some(Item::Object(
-                heap.packages.base_env_id.unwrap_or(ValueId::BASE_ENV),
+                heap.packages
+                    .base_namespace_id
+                    .or(heap.packages.base_env_id)
+                    .unwrap_or(ValueId::BASE_ENV),
             ));
         }
         REFSXP => {
@@ -2388,6 +2394,36 @@ mod tests {
         assert_eq!(consumed, bytes.len());
         let encoded = encode_rds(&heap, &interner, decoded, WireFormat::Xdr, 2, &|_| None);
         assert_eq!(encoded, bytes);
+    }
+
+    #[test]
+    fn plain_xdr_vectors_match_the_pinned_gnu_bytes_exactly() {
+        fn bytes(hex: &str) -> Vec<u8> {
+            (0..hex.len())
+                .step_by(2)
+                .map(|index| u8::from_str_radix(&hex[index..index + 2], 16).expect("hex byte"))
+                .collect()
+        }
+        let mut heap = Heap::new();
+        let interner = SymbolInterner::new();
+        let real = heap.alloc(RObject::Real(vec![1.0, 2.0, 3.0]));
+        assert_eq!(
+            encode_rds(&heap, &interner, real, WireFormat::Xdr, 3, &|_| None),
+            bytes(concat!(
+                "580a000000030004070000030500000000055554462d38",
+                "0000000e000000033ff000000000000040000000000000004008000000000000"
+            )),
+            "GNU serialize(c(1,2,3), NULL, version=3)"
+        );
+        let integer = heap.alloc(RObject::Integer(vec![42]));
+        assert_eq!(
+            encode_rds(&heap, &interner, integer, WireFormat::Xdr, 3, &|_| None),
+            bytes(concat!(
+                "580a000000030004070000030500000000055554462d38",
+                "0000000d000000010000002a"
+            )),
+            "GNU serialize(42L, NULL, version=3)"
+        );
     }
 
     #[test]
