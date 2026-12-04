@@ -3305,10 +3305,85 @@ fn call_primitive_cold(
         SIGN => sign_primitive(heap, interner, args, caller_env),
         SEQ_ALONG => {
             let operands = eval_args(heap, interner, args, caller_env, 1)?;
-            let len = vector_length(heap, operands[0]).unwrap_or(0);
-            let last = len as i32;
-            let sequence = r_core::altrep::CompactSeq::new(last.max(0) as usize, 1, 1)
-                .expect("sequence fits in the integer range");
+            // GNU's do_seq_along DispatchOrEval lattice exactly: a classed
+            // along.with argument first offers itself to length.<class> and
+            // length.default; only the methodless fallthrough measures the
+            // underlying object directly.
+            let len = if let Some(dispatched) = try_method_dispatch_evaluated(
+                heap,
+                interner,
+                "length",
+                args,
+                &operands,
+                caller_env,
+            )? {
+                match heap.object(dispatched) {
+                    Some(RObject::Raw(values)) => values.first().copied().unwrap_or(0) as i32,
+                    Some(RObject::Logical(values)) | Some(RObject::Integer(values)) => values
+                        .first()
+                        .copied()
+                        .unwrap_or(r_core::object::NA_INTEGER),
+                    Some(RObject::Real(values)) => values
+                        .first()
+                        .map(|x| {
+                            if x.is_nan()
+                                || x.is_infinite()
+                                || *x > i32::MAX as f64
+                                || *x < i32::MIN as f64
+                            {
+                                r_core::object::NA_INTEGER
+                            } else {
+                                x.trunc() as i32
+                            }
+                        })
+                        .unwrap_or(r_core::object::NA_INTEGER),
+                    Some(RObject::Complex(values)) => values
+                        .first()
+                        .map(|z| {
+                            if z.r.is_nan()
+                                || z.r.is_infinite()
+                                || z.r > i32::MAX as f64
+                                || z.r < i32::MIN as f64
+                            {
+                                r_core::object::NA_INTEGER
+                            } else {
+                                z.r.trunc() as i32
+                            }
+                        })
+                        .unwrap_or(r_core::object::NA_INTEGER),
+                    Some(RObject::String(values)) => values
+                        .first()
+                        .and_then(|id| parse_gnu_double(interner.string_text(*id)))
+                        .map(|x| {
+                            if x.is_nan()
+                                || x.is_infinite()
+                                || x > i32::MAX as f64
+                                || x < i32::MIN as f64
+                            {
+                                r_core::object::NA_INTEGER
+                            } else {
+                                x.trunc() as i32
+                            }
+                        })
+                        .unwrap_or(r_core::object::NA_INTEGER),
+                    _ => r_core::object::NA_INTEGER,
+                }
+            } else {
+                vector_length(heap, operands[0]).unwrap_or(0) as i32
+            };
+            let sequence = if len == 0 {
+                r_core::altrep::CompactSeq::new(0, 1, 1)
+            } else if len != r_core::object::NA_INTEGER {
+                r_core::altrep::CompactSeq::int_range(1, len)
+            } else {
+                None
+            };
+            let Some(sequence) = sequence else {
+                return Err(EvalError::TypeError(
+                    "result would be too long a vector",
+                )
+                .into());
+            };
             heap.alloc_integer_sequence(sequence).map_err(RSignal::from)
         }
         SEQ_INT => seq_int_primitive(heap, interner, args, caller_env),

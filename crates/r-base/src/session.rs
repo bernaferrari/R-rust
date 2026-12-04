@@ -3279,6 +3279,32 @@ stopifnot(identical(conditionMessage(err), "invalid formula \"x\": not a call"))
             .expect("formula environment/reformulate GNU oracle regression");
     }
 
+    /// GNU do_seq_along's DispatchOrEval lattice exactly: classed objects
+    /// use their visible length method, length.default is the fallback, and
+    /// methodless classed objects fall back to the underlying xlength.
+    #[test]
+    fn seq_along_length_dispatch_oracle_regression() {
+        let mut session = Session::new();
+        let script = r#"
+x <- structure(list(a = 1, value = 1:7), class = "FOO")
+length.FOO <- function(x) length(x$value)
+stopifnot(identical(seq_len(length(x)), seq_along(x)),
+          identical(seq_along(x), 1:7))
+length.FOO <- function(x) 3.0
+stopifnot(identical(seq_along(x), 1:3))
+length.FOO <- function(x) 0L
+stopifnot(identical(seq_along(x), integer()))
+y <- structure(list(a = 1, value = 1:7), class = "BAR")
+stopifnot(identical(seq_along(y), 1:2))
+z <- structure(list(a = 1, value = 1:7), class = "BAZ")
+length.default <- function(x) 4L
+stopifnot(identical(seq_along(z), 1:4))
+"#;
+        session
+            .eval_script(script)
+            .expect("seq_along length-dispatch GNU oracle regression");
+    }
+
     /// GNU ncolon's integer-boundary lattice and aov's Error-term marker
     /// handling: fractional endpoints can still produce integer sequences at
     /// integer.max, while the true out-of-range endpoint widens to double;
