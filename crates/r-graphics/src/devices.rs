@@ -296,6 +296,7 @@ pub fn encode_file_device(
                     horizontal,
                     onefile,
                     paper: if paper_special { "special" } else { "a4" },
+                    ..Default::default()
                 },
             )
             .map(Some)

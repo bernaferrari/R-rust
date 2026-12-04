@@ -236,6 +236,13 @@ fn stroke_with_line_style(
         color
     };
     let mut stroke = Stroke::new(width.max(0.5), color);
+    // GNU's initial line style is round/round with mitre limit ten.
+    // The portable engine's generic constructor uses the PDF/SVG-conventional
+    // butt/miter/four values, so the R primitive layer installs the graphics
+    // context values explicitly.
+    stroke.cap = r_graphics_engine::LineCap::Round;
+    stroke.join = r_graphics_engine::LineJoin::Round;
+    stroke.miter_limit = 10.0;
     if lty_name != "solid"
         && lty_name != "blank"
         && let Some(iv) = intervals
@@ -507,7 +514,7 @@ pub fn points_primitive(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    use r_graphics_engine::{Color, DrawOperation, Path, PathCommand, Stroke};
+    use r_graphics_engine::{Color, DrawOperation, Path, PathCommand};
     let (slots, _dots) = eval_matched_args_dots(
         heap,
         interner,
@@ -546,7 +553,9 @@ pub fn points_primitive(
         Some(r_core::graphics::layout::ParValue::Real(v)) if v.len() == 2 => v,
         _ => vec![10.8, 14.4],
     };
-    let radius = (0.5 * cex * cra[0]) as f32;
+    // GSymbol uses half the character height as symbol size, then takes
+    // RADIUS=.375 for circles: .375 * .5 * 14.4 = 2.70pt at ps=12.
+    let radius = (0.375 * 0.5 * cex * cra[1]) as f32;
     for (i, (x, y)) in coords.x.into_iter().zip(coords.y).enumerate() {
         if !x.is_finite() || !y.is_finite() {
             continue;
@@ -584,7 +593,7 @@ pub fn points_primitive(
                     b: 0,
                     a: 0,
                 };
-                circle.stroke = Stroke::new(1.0, color);
+                circle.stroke = stroke_with_line_style(heap, color, None, Some("solid".to_string()));
                 circle
             }
         };
@@ -657,7 +666,32 @@ pub fn text_primitive(
             Some(v) => resolve_rcolor(heap, interner, v, i).unwrap_or(Color::BLACK),
             None => Color::BLACK,
         };
-        let (dx, dy) = heap.graphics.user_to_device(x, y);
+        let (mut dx, mut dy) = heap.graphics.user_to_device(x, y);
+        // GEText exact vertical centering for one-line text: scan the AFM
+        // ink boxes, take max ascent and positive depth, and move the point
+        // half of their difference toward the baseline.  In the portable
+        // y-down scene this increases the device y coordinate for the
+        // ordinary unrotated case.  Horizontal justification itself remains
+        // backend-side through PostScript's `t` operator (canHAdj == 2).
+        if !text.contains('\n') {
+            use r_core::graphics::state::DeviceKind;
+            use r_graphics_engine::afm::{PostScriptFamily, postscript_vertical_extents};
+            let family = match heap.graphics.device_kind {
+                DeviceKind::PostScript { family, .. } => family,
+                _ => PostScriptFamily::Helvetica,
+            };
+            let rounded_size = (font_size + 0.5).floor();
+            let (ascent, depth) = postscript_vertical_extents(
+                &text,
+                family,
+                r_graphics_engine::FontFace::Plain,
+                rounded_size,
+            );
+            let exact_height = ascent - depth;
+            let angle = 0.0f32.to_radians();
+            dx += 0.5 * exact_height * angle.sin();
+            dy += 0.5 * exact_height * angle.cos();
+        }
         heap.graphics.scene_mut().push(DrawOperation::Text {
             text,
             position: Point { x: dx, y: dy },

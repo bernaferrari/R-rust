@@ -9,7 +9,8 @@ use r_core::intern::SymbolInterner;
 use r_core::object::RObject;
 use r_core::prim::{eval_args, raw_args, reals_of_value, string_operand};
 use r_graphics_engine::{
-    DrawOperation, FontFace, Path, PlotParameters, Point, Stroke, default_font_book,
+    DrawOperation, FontFace, LineCap, LineJoin, Path, PlotParameters, Point, Stroke,
+    default_font_book,
 };
 
 use crate::drawing::resolve_rcolor;
@@ -278,9 +279,13 @@ pub fn grid_device(
                 }
                 let fill = resolve_rcolor(heap, interner, fill, i).unwrap_or_default();
                 let border = resolve_rcolor(heap, interner, col, i).unwrap_or_default();
+                let mut stroke = Stroke::new(lwd[i % lwd.len()] as f32, border);
+                stroke.cap = LineCap::Round;
+                stroke.join = LineJoin::Round;
+                stroke.miter_limit = 10.0;
                 let path = Path {
                     fill,
-                    stroke: Stroke::new(lwd[i % lwd.len()] as f32, border),
+                    stroke,
                     ..Path::rect(left as f32, top as f32, w as f32, h as f32)
                 };
                 heap.graphics.scene_mut().push(DrawOperation::Path(path));

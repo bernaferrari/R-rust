@@ -98,6 +98,23 @@ impl AfmFont {
             f32::from(size) * f32::from(-glyph.bbox[1]) / 1000.0,
         )
     }
+
+    /// Per-string ink extents used by GEText's exact vertical centering.
+    /// GNU scans every device-encoded glyph and takes the maximum ascender
+    /// and maximum positive depth.  Unlike a typographic line box, the first
+    /// glyph establishes both values even when its depth is negative.
+    pub fn vertical_extents_points(&self, line: &str, size: f32) -> (f32, f32) {
+        let mut ascent: Option<f32> = None;
+        let mut depth: Option<f32> = None;
+        for byte in encode_latin1(line) {
+            let glyph = self.glyph(byte);
+            let asc = f32::from(size) * f32::from(glyph.bbox[3]) / 1000.0;
+            let dep = f32::from(size) * f32::from(-glyph.bbox[1]) / 1000.0;
+            ascent = Some(ascent.map_or(asc, |best| best.max(asc)));
+            depth = Some(depth.map_or(dep, |best| best.max(dep)));
+        }
+        (ascent.unwrap_or(0.0), depth.unwrap_or(0.0))
+    }
 }
 
 /// The Type 1 families whose metrics make up the standard PostScript 14.
@@ -242,6 +259,16 @@ pub fn measure_postscript_text(
         ascent,
         descent,
     }
+}
+
+/// GEText exact-centering ink extents for one single-line Type 1 string.
+pub fn postscript_vertical_extents(
+    text: &str,
+    family: PostScriptFamily,
+    face: FontFace,
+    size: f32,
+) -> (f32, f32) {
+    family.face_font(face).vertical_extents_points(text, size)
 }
 
 /// Measure explicitly through the Symbol face (R font face 5).
