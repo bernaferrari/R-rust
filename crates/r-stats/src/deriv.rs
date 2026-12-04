@@ -64,6 +64,10 @@ fn constant(heap: &mut Heap, v: f64) -> ValueId {
     heap.alloc(RObject::Real(vec![v]))
 }
 
+fn integer_constant(heap: &mut Heap, v: i32) -> ValueId {
+    heap.alloc(RObject::Integer(vec![v]))
+}
+
 fn scalar_real(heap: &Heap, v: ValueId) -> Option<f64> {
     match heap.object(v) {
         Some(RObject::Real(vals)) if vals.len() == 1 => Some(vals[0]),
@@ -261,7 +265,7 @@ pub fn simplify(
                 lang3(heap, interner, fun, arg1, arg2)
             }
         }
-        "psi" => {
+        "psigamma" => {
             if arg2 == MISSING {
                 lang2(heap, interner, fun, arg1)
             } else {
@@ -491,9 +495,87 @@ pub fn d_expr(
                 }
                 "trigamma" => {
                     let d1 = d_expr(heap, interner, a1, var_name)?;
-                    let two = heap.alloc(RObject::Integer(vec![2]));
-                    let ps = simplify(heap, interner, "psi", a1, two);
+                    let two = integer_constant(heap, 2);
+                    let ps = simplify(heap, interner, "psigamma", a1, two);
                     Ok(simplify(heap, interner, "*", d1, ps))
+                }
+                "psigamma" => {
+                    let d1 = d_expr(heap, interner, a1, var_name)?;
+                    let one = integer_constant(heap, 1);
+                    let order = if len == 2 {
+                        one
+                    } else {
+                        match heap.object(a2) {
+                            Some(RObject::Integer(values)) => {
+                                let input = values
+                                    .first()
+                                    .copied()
+                                    .unwrap_or(r_core::object::NA_INTEGER);
+                                integer_constant(heap, input.wrapping_add(1))
+                            }
+                            Some(RObject::Real(values)) => {
+                                let input = values
+                                    .first()
+                                    .map(|x| {
+                                        // GNU asInteger: nonfinite, missing,
+                                        // and out-of-range values become NA_INTEGER;
+                                        // in-range values truncate toward zero.
+                                        if !x.is_finite()
+                                            || *x <= f64::from(r_core::object::NA_INTEGER)
+                                            || *x >= 2147483648.0
+                                        {
+                                            r_core::object::NA_INTEGER
+                                        } else {
+                                            x.trunc() as i32
+                                        }
+                                    })
+                                    .unwrap_or(r_core::object::NA_INTEGER);
+                                integer_constant(heap, input.wrapping_add(1))
+                            }
+                            _ => simplify(heap, interner, "+", a2, one),
+                        }
+                    };
+                    let ps = simplify(heap, interner, "psigamma", a1, order);
+                    Ok(simplify(heap, interner, "*", d1, ps))
+                }
+                "cospi" => {
+                    let d1 = d_expr(heap, interner, a1, var_name)?;
+                    let sinp = simplify(heap, interner, "sinpi", a1, MISSING);
+                    let pi = sym(heap, interner, "pi");
+                    let negpi = simplify(heap, interner, "-", pi, MISSING);
+                    let inner = simplify(heap, interner, "*", negpi, d1);
+                    Ok(simplify(heap, interner, "*", sinp, inner))
+                }
+                "sinpi" => {
+                    let d1 = d_expr(heap, interner, a1, var_name)?;
+                    let cosp = simplify(heap, interner, "cospi", a1, MISSING);
+                    let pi = sym(heap, interner, "pi");
+                    let inner = simplify(heap, interner, "*", pi, d1);
+                    Ok(simplify(heap, interner, "*", cosp, inner))
+                }
+                "tanpi" => {
+                    let d1 = d_expr(heap, interner, a1, var_name)?;
+                    let pi = sym(heap, interner, "pi");
+                    let num = simplify(heap, interner, "*", pi, d1);
+                    let cosp = simplify(heap, interner, "cospi", a1, MISSING);
+                    let two = constant(heap, 2.0);
+                    let denom = simplify(heap, interner, "^", cosp, two);
+                    Ok(simplify(heap, interner, "/", num, denom))
+                }
+                "factorial" => {
+                    let d1 = d_expr(heap, interner, a1, var_name)?;
+                    let one = integer_constant(heap, 1);
+                    let plus = simplify(heap, interner, "+", a1, one);
+                    let dg = simplify(heap, interner, "digamma", plus, MISSING);
+                    let inner = simplify(heap, interner, "*", expr, dg);
+                    Ok(simplify(heap, interner, "*", d1, inner))
+                }
+                "lfactorial" => {
+                    let d1 = d_expr(heap, interner, a1, var_name)?;
+                    let one = integer_constant(heap, 1);
+                    let plus = simplify(heap, interner, "+", a1, one);
+                    let dg = simplify(heap, interner, "digamma", plus, MISSING);
+                    Ok(simplify(heap, interner, "*", d1, dg))
                 }
                 "pnorm" => {
                     let d1 = d_expr(heap, interner, a1, var_name)?;
