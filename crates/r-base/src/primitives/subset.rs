@@ -895,6 +895,7 @@ pub fn data_frame_matrix_subset(
         },
         None => Vec::new(),
     };
+    let row_subscript_missing = raw[1] == ValueId::MISSING;
     let (rows_raw, _) = resolve(heap, interner, raw[1], nrow, &row_name_texts)?;
     let rows = complement(rows_raw, nrow);
     let (cols_raw, cols_character) = resolve(heap, interner, raw[2], ncol, &col_names)?;
@@ -1122,6 +1123,21 @@ pub fn data_frame_matrix_subset(
                         .map(|text| interner.intern_string(text))
                         .collect();
                     heap.alloc(RObject::String(texts))
+                } else if compact
+                    && rows.len() == nrow
+                    && rows
+                        .iter()
+                        .enumerate()
+                        .all(|(position, row)| *row == position)
+                {
+                    // GNU keeps the compact two-element representation when
+                    // the extraction spans every row in order. A missing row
+                    // subscript preserves the source's negative automatic
+                    // sign; an explicit all-row selection becomes the positive
+                    // compact form .row_names_info reports as materialized.
+                    let count = nrow as i32;
+                    let signed = if row_subscript_missing { -count } else { count };
+                    heap.alloc(RObject::Integer(vec![r_core::object::NA_INTEGER, signed]))
                 } else {
                     heap.alloc(RObject::Integer(selected))
                 };
@@ -1168,7 +1184,7 @@ pub fn data_frame_matrix_subset(
 }
 
 fn is_compact_row_names(names: &[i32]) -> bool {
-    matches!(names, [first, count] if *first == r_core::object::NA_INTEGER && *count != 0)
+    matches!(names, [first, _count] if *first == r_core::object::NA_INTEGER)
 }
 
 /// GNU make.unique for row names materialized through NA selection:

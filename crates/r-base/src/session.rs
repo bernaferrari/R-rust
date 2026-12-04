@@ -3178,6 +3178,17 @@ d <- data.frame(x = c(a = 1, b = 2))
 stopifnot(identical(row.names(d), c("a", "b")), is.null(names(d$x)))
 dnull <- data.frame(x = c(a = 1, b = 2), row.names = NULL)
 stopifnot(identical(row.names(dnull), c("1", "2")))
+automatic <- data.frame(x = 1:2)
+stopifnot(identical(.row_names_info(automatic, 1L), -2L),
+    identical(attr(automatic, "row.names"), 1:2),
+    identical(attributes(automatic)$row.names, 1:2),
+    is.null(dimnames(as.matrix(automatic))[[1L]]),
+    identical(dimnames(data.matrix(automatic, rownames.force = TRUE))[[1L]], c("1", "2")))
+explicit.auto <- data.frame(x = 1:2, row.names = c("1", "2"))
+stopifnot(identical(.row_names_info(explicit.auto, 1L), 2L),
+    identical(dimnames(as.matrix(explicit.auto))[[1L]], c("1", "2")))
+stopifnot(identical(row.names(data.frame(x = c(a = 1, a = 2))), c("1", "2")))
+stopifnot(identical(row.names(data.frame(x = structure(1:2, names = c("", "")))), c("1", "2")))
 stopifnot(isTRUE(all.equal(chol2inv(2), matrix(0.25, 1), tolerance = 1e-12)))
 cat(c("1\t2\t3", "4\t5\t6"), file = "scan-regression.tmp", sep = "\n")
 fd <- file("scan-regression.tmp", open = "rt")

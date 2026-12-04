@@ -666,25 +666,23 @@ pub fn rowcolnames(
                         // The compact c(NA, -n) encoding materializes
                         // the sequence; explicit NA labels read as the
                         // literal text "NA" exactly as GNU.
-                        let values: Vec<String> = if entries.len() == 2
-                            && entries[0] == r_core::object::NA_INTEGER
-                            && entries[1] != 0
-                        {
-                            (1..=entries[1].unsigned_abs())
-                                .map(|i| i.to_string())
-                                .collect()
-                        } else {
-                            entries
-                                .iter()
-                                .map(|entry| {
-                                    if *entry == r_core::object::NA_INTEGER {
-                                        "NA".to_string()
-                                    } else {
-                                        entry.to_string()
-                                    }
-                                })
-                                .collect()
-                        };
+                        let values: Vec<String> =
+                            if entries.len() == 2 && entries[0] == r_core::object::NA_INTEGER {
+                                (1..=entries[1].unsigned_abs())
+                                    .map(|i| i.to_string())
+                                    .collect()
+                            } else {
+                                entries
+                                    .iter()
+                                    .map(|entry| {
+                                        if *entry == r_core::object::NA_INTEGER {
+                                            "NA".to_string()
+                                        } else {
+                                            entry.to_string()
+                                        }
+                                    })
+                                    .collect()
+                            };
                         let interned: Vec<_> = values
                             .iter()
                             .map(|text| interner.intern_string(text))
@@ -776,6 +774,31 @@ pub fn rowcolnames_assign(
     copy_with_attrib(heap, interner, operands[0], "dimnames", list).map_err(RSignal::from)
 }
 
+/// Materialize GNU's two-element row.names encoding for the public
+/// attribute surface. Internally c(NA, ±n) carries both the row count and
+/// the automatic/explicit sign; attr() and attributes() answer the 1:n
+/// sequence instead, exactly as GNU's row-names accessors arrange.
+fn materialize_compact_row_names_attribute(
+    heap: &mut Heap,
+    value: ValueId,
+) -> Result<Option<ValueId>, EvalError> {
+    let count = match heap.object(value) {
+        Some(RObject::Integer(values))
+            if values.len() == 2 && values[0] == r_core::object::NA_INTEGER =>
+        {
+            Some(values[1].unsigned_abs() as usize)
+        }
+        _ => None,
+    };
+    let Some(count) = count else {
+        return Ok(None);
+    };
+    heap.check_allocation(count, std::mem::size_of::<i32>())?;
+    Ok(Some(
+        heap.alloc(RObject::Integer((1..=count as i32).collect())),
+    ))
+}
+
 /// `attr(x, name)` — single named attribute or NULL, exactly GNU.
 pub fn attr_primitive(
     heap: &mut Heap,
@@ -787,16 +810,11 @@ pub fn attr_primitive(
     let name = string_operand(heap, interner, operands[1])
         .ok_or(EvalError::TypeError("attr name must be character"))?;
     match get_attrib(heap, interner, operands[0], &name) {
-        Some(v)
-            if name == "row.names"
-                && matches!(heap.object(v),Some(RObject::Integer(nums)) if nums.len()==2 && nums[0]==i32::MIN) =>
-        {
-            let Some(RObject::Integer(nums)) = heap.object(v) else {
-                unreachable!()
-            };
-            let n = nums[1].saturating_abs();
-            heap.check_allocation((n as usize).saturating_mul(4), 1)?;
-            Ok(heap.alloc(RObject::Integer((1..=n).collect())))
+        Some(v) if name == "row.names" => {
+            if let Some(materialized) = materialize_compact_row_names_attribute(heap, v)? {
+                return Ok(materialized);
+            }
+            Ok(v)
         }
         Some(v) => Ok(v),
         None => Ok(ValueId::NIL),
@@ -848,17 +866,22 @@ pub fn attributes_primitive(
         if cursor == ValueId::NIL {
             break;
         }
-        match heap.object(cursor) {
-            Some(RObject::Pairlist { car, cdr, tag }) => {
-                if let Some(RObject::Symbol { name, .. }) = heap.object(*tag) {
-                    let text = interner.symbol_name(*name).to_string();
-                    names.push(text);
-                    values.push(*car);
-                }
-                cursor = *cdr;
-            }
+        let parts = match heap.object(cursor) {
+            Some(RObject::Pairlist { car, cdr, tag }) => (*car, *cdr, *tag),
             _ => break,
+        };
+        let (raw_value, next, tag) = parts;
+        if let Some(RObject::Symbol { name, .. }) = heap.object(tag) {
+            let text = interner.symbol_name(*name).to_string();
+            let value = if text == "row.names" {
+                materialize_compact_row_names_attribute(heap, raw_value)?.unwrap_or(raw_value)
+            } else {
+                raw_value
+            };
+            names.push(text);
+            values.push(value);
         }
+        cursor = next;
     }
     if values.is_empty() {
         return Ok(ValueId::NIL);

@@ -110,7 +110,6 @@ pub fn data_frame_shape(
             if len == 2
                 && let Some(RObject::Integer(vals)) = heap.object(rn)
                 && vals[0] == r_core::object::NA_INTEGER
-                && vals[1] != 0
             {
                 count = vals[1].unsigned_abs() as usize;
             }
@@ -367,10 +366,12 @@ pub fn data_frame_primitive(
         let names_obj = heap.alloc(RObject::String(Vec::new()));
         let with_names =
             copy_with_attrib(heap, interner, result, "names", names_obj).map_err(RSignal::from)?;
-        let rows_vec: Vec<r_core::intern::InternedStr> = (1..=row_hint)
-            .map(|i| interner.intern_string(&i.to_string()))
-            .collect();
-        let rows_obj = heap.alloc(RObject::String(rows_vec));
+        let rows_vec: Vec<i32> = if row_hint == 0 {
+            Vec::new()
+        } else {
+            vec![r_core::object::NA_INTEGER, -(row_hint as i32)]
+        };
+        let rows_obj = heap.alloc(RObject::Integer(rows_vec));
         let with_rows = copy_with_attrib(heap, interner, with_names, "row.names", rows_obj)
             .map_err(RSignal::from)?;
         let class_obj = heap.alloc(RObject::String(vec![interner.intern_string("data.frame")]));
@@ -440,15 +441,48 @@ pub fn data_frame_primitive(
     let inherited_row_names: Option<Vec<r_core::intern::InternedStr>> = if row_names_supplied {
         None
     } else {
-        columns.iter().find_map(|&column| {
-            let names_id = get_attrib(heap, interner, column, "names")?;
-            match heap.object(names_id) {
-                Some(RObject::String(labels)) if labels.len() == nrows && nrows > 0 => {
-                    Some(labels.clone())
-                }
-                _ => None,
+        let mut inherited = None;
+        for &column in &columns {
+            let Some(names_id) = get_attrib(heap, interner, column, "names") else {
+                continue;
+            };
+            let Some(RObject::String(labels)) = heap.object(names_id) else {
+                continue;
+            };
+            if labels.len() != nrows || nrows == 0 {
+                continue;
             }
-        })
+            // as.data.frame.vector admits the element names as row labels
+            // only when they are unique. Duplicate names — including all-empty
+            // and duplicated-NA lattices — fall back to automatic row numbers
+            // rather than being inherited by the outer constructor.
+            let mut seen = std::collections::HashSet::new();
+            if labels.iter().any(|label| !seen.insert(*label)) {
+                continue;
+            }
+            let mut any_inheritable = false;
+            let mut any_missing = false;
+            for label in labels {
+                let text = interner.string_text(*label);
+                if text == "\0NA" {
+                    any_missing = true;
+                    any_inheritable = true;
+                } else if !text.is_empty() {
+                    any_inheritable = true;
+                }
+            }
+            if !any_inheritable {
+                continue;
+            }
+            if any_missing {
+                return Err(
+                    EvalError::Condition("row names contain missing values".to_string()).into(),
+                );
+            }
+            inherited = Some(labels.clone());
+            break;
+        }
+        inherited
     };
     for (column, n) in columns.iter_mut().zip(rows) {
         let _ = n;
@@ -513,10 +547,11 @@ pub fn build_data_frame(
     let rownames = if nrows == 0 {
         Vec::new()
     } else {
-        // The oracle's current data.frame constructor materializes
-        // automatic row names at the attribute surface: attributes(df)
-        // is identical to 1:n, not the historic compact c(NA, -n) form.
-        (1..=nrows).map(|row| row as i32).collect()
+        // GNU stores automatic row names compactly as c(NA, -n). The
+        // attribute accessors materialize the sequence for user code, but
+        // .row_names_info reads the negative internal form and as.matrix /
+        // data.matrix therefore omit the automatic labels unless forced.
+        vec![r_core::object::NA_INTEGER, -(nrows as i32)]
     };
     let rownames_obj = heap.alloc(RObject::Integer(rownames));
     let list =
@@ -3028,11 +3063,8 @@ pub(super) fn row_names_builtin(
         match heap.object(existing) {
             Some(RObject::String(_)) => return Ok(existing),
             Some(RObject::Integer(values)) => {
-                let compact_n = if values.len() == 2
-                    && values[0] == r_core::object::NA_INTEGER
-                    && values[1] < 0
-                {
-                    Some((-values[1]) as usize)
+                let compact_n = if values.len() == 2 && values[0] == r_core::object::NA_INTEGER {
+                    Some(values[1].unsigned_abs() as usize)
                 } else {
                     None
                 };
