@@ -635,10 +635,6 @@ fn string_constant(heap: &mut Heap, interner: &mut SymbolInterner, text: &str) -
     heap.alloc(RObject::String(vec![interned]))
 }
 
-fn logical_constant(heap: &mut Heap, value: bool) -> ValueId {
-    heap.alloc(RObject::Logical(vec![i32::from(value)]))
-}
-
 /// Collect one language object's argument cells as (value, tag) pairs. The
 /// argument spine itself is pairlist-shaped exactly as GNU's CDR chain.
 fn call_items(heap: &Heap, expr: ValueId) -> Vec<(ValueId, ValueId)> {
@@ -1122,7 +1118,7 @@ fn deriv_as_logical(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> i
     let na = r_core::object::NA_INTEGER;
     match heap.object(value) {
         Some(RObject::Altrep(provider)) => {
-            if provider.len() == 0 {
+            if provider.is_empty() {
                 return na;
             }
             match provider.logical_type() {
@@ -1315,8 +1311,8 @@ pub fn deriv_primitive(
             .sum();
         if occurrences < 2 {
             let replacement = slots[i];
-            for index in i + 1..slots.len() {
-                slots[index] = replace_symbol(heap, interner, &variable, replacement, slots[index]);
+            for slot in slots.iter_mut().skip(i + 1) {
+                *slot = replace_symbol(heap, interner, &variable, replacement, *slot);
             }
             slots[i] = ValueId::MISSING;
         } else {

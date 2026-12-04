@@ -318,8 +318,8 @@ mod tests {
             },
         )
         .unwrap();
-        assert_eq!(sse.to_bits(), 6.7820004671410894f64.to_bits());
+        assert_eq!(sse.to_bits(), 6.782_000_467_141_089_f64.to_bits());
         assert_eq!(level[1].to_bits(), 3.5999999999999996f64.to_bits());
-        assert_eq!(season[4].to_bits(), 0.28000000000000008f64.to_bits());
+        assert_eq!(season[4].to_bits(), 0.280_000_000_000_000_1_f64.to_bits());
     }
 }

@@ -5,7 +5,7 @@
 
 #![allow(clippy::needless_range_loop)]
 
-use crate::supsmu::TraceEvent;
+use crate::supsmu::{TraceEvent, supsmu_ppr as supsmu_ppr_kernel};
 use r_core::heap::StatsFortranCommon as Common;
 
 /// Split `buf` into consecutive disjoint mutable slices of the given lengths.
@@ -147,7 +147,11 @@ fn smart1(
         }
         ys2 += ww[i] * s / sw;
     }
-    if !(ys2 > 0.0) {
+    // The Fortran negated comparison also takes this branch for NaN.
+    if ys2
+        .partial_cmp(&0.0)
+        .is_none_or(|ordering| ordering != std::cmp::Ordering::Greater)
+    {
         return Ok(0); // ys is zero: quit (flm left unset in GNU)
     }
     let ys_v = ys2.sqrt();
@@ -527,16 +531,18 @@ fn oneone(
         let mut parts = split_mut(sc, &[2 * n, 10 * n, n]); // c1-c2, c3-c12, y(=c13)
         let y_slice = parts.pop().unwrap_or(&mut [][..]);
         let _c3_c12 = parts.pop().unwrap_or(&mut [][..]);
-        let mut d_slice = parts.pop().unwrap_or(&mut [][..]);
+        let d_slice = parts.pop().unwrap_or(&mut [][..]);
         pprdir(
             par,
             p,
             n,
-            w,
             sw,
-            &y_slice[..], // r = y
-            x,
-            &d_slice[n..2 * n], // d = sc(1,2)
+            PprdirInput {
+                w,
+                r: &y_slice[..], // r = y
+                x,
+                d: &d_slice[n..2 * n], // d = sc(1,2)
+            },
             a,
             dp,
         );
@@ -597,17 +603,20 @@ fn oneone(
                 let c4_c10 = parts.pop().unwrap_or(&mut [][..]);
                 let c3 = parts.pop().unwrap_or(&mut [][..]);
                 let c2 = parts.pop().unwrap_or(&mut [][..]);
-                supsmu_ppr(
+                supsmu_ppr_kernel(
                     par,
                     n,
                     &c11[..],
                     &c2[..],
                     &c3[..],
+                    par.span,
+                    par.alpha,
                     &mut c12[..],
                     &mut c4_c10[..],
                     edf,
                     trace,
-                )?;
+                )
+                .map_err(|error| error.to_string())?;
             }
             s = 0.0;
             for j in 0..n {
@@ -634,9 +643,7 @@ fn oneone(
         // 140
         *asr = s;
         cut = 1.0;
-        for i in 0..p {
-            a[i] = g[p + i];
-        }
+        a[..p].copy_from_slice(&g[p..p + p]);
         for j in 0..n {
             let k = sc[j].trunc() as usize - 1;
             t[k] = sc[10 * n + j];
@@ -680,11 +687,13 @@ fn oneone(
                 par,
                 p,
                 n,
-                w,
                 sw,
-                &c1_c5[4 * n..5 * n], // r = sc(1,5)
-                x,
-                &c6[..],     // d = sc(1,6)
+                PprdirInput {
+                    w,
+                    r: &c1_c5[4 * n..5 * n], // r = sc(1,5)
+                    x,
+                    d: &c6[..], // d = sc(1,6)
+                },
                 &mut g[..p], // e = g(1,1)
                 dp,
             );
@@ -715,19 +724,27 @@ fn oneone(
 // pprdir / ppconj
 // ---------------------------------------------------------------------------
 
+/// Immutable vector operands of GNU's `pprdir` subroutine. The field names
+/// retain the Fortran letters because the indexing lattice below is audited
+/// statement-by-statement against ppr.f.
+struct PprdirInput<'a> {
+    w: &'a [f64],
+    r: &'a [f64],
+    x: &'a [f64],
+    d: &'a [f64],
+}
+
 /// `subroutine pprdir` — optimal projection direction via conjugate gradients.
 fn pprdir(
     par: &Common,
     p: usize,
     n: usize,
-    w: &[f64],
     sw: f64,
-    r: &[f64],
-    x: &[f64],
-    d: &[f64],
+    input: PprdirInput<'_>,
     e: &mut [f64],
     g: &mut [f64],
 ) {
+    let PprdirInput { w, r, x, d } = input;
     let m1 = p * (p + 1) / 2;
     let m2 = m1 + p;
     for i in 0..p {
@@ -754,9 +771,7 @@ fn pprdir(
         }
     }
     ppconj(p, g, par.cjeps, par.mitcj);
-    for i in 0..p {
-        e[i] = g[m2 + i];
-    }
+    e[..p].copy_from_slice(&g[m2..m2 + p]);
 }
 
 /// `subroutine ppconj` — conjugate gradient solution of g·x = c.
@@ -862,16 +877,12 @@ fn pprder(
 ) -> Result<(), String> {
     // sc is (n,3): sc(i,c) = sc[(c-1)*n + i-1]
     #[inline]
-    fn c1(sc: &[f64], n: usize, i: usize) -> f64 {
+    fn c1(sc: &[f64], i: usize) -> f64 {
         sc[i - 1]
     }
     #[inline]
     fn c2(sc: &[f64], n: usize, i: usize) -> f64 {
         sc[n + i - 1]
-    }
-    #[inline]
-    fn c3(sc: &[f64], n: usize, i: usize) -> f64 {
-        sc[2 * n + i - 1]
     }
     if x[n - 1] <= x[0] {
         for j in 1..=n {
@@ -899,7 +910,7 @@ fn pprder(
     }
     pool(n, sc, del);
     let mut bc = 0usize;
-    let mut br = 0usize;
+    let mut br: usize;
     let mut er = 0usize;
     let mut bl = 0usize;
     let mut el = 0usize;
@@ -909,7 +920,7 @@ fn pprder(
         br = er + 1;
         er = br;
         // 11491: extend er while x values coincide with x(br)
-        while er < n && c1(sc, n, br) == c1(sc, n, er + 1) {
+        while er < n && c1(sc, br) == c1(sc, er + 1) {
             er += 1;
         }
         if br == 1 {
@@ -921,7 +932,7 @@ fn pprder(
             bc = br;
             ec = er;
             for jj in bl..=el {
-                d[jj - 1] = (c2(sc, n, bc) - c2(sc, n, bl)) / (c1(sc, n, bc) - c1(sc, n, bl));
+                d[jj - 1] = (c2(sc, n, bc) - c2(sc, n, bl)) / (c1(sc, bc) - c1(sc, bl));
             }
             continue; // goto 11481
         }
@@ -930,11 +941,11 @@ fn pprder(
             return Err("br is too large".to_string());
         }
         for jj in bc..=ec {
-            d[jj - 1] = (c2(sc, n, br) - c2(sc, n, bl)) / (c1(sc, n, br) - c1(sc, n, bl));
+            d[jj - 1] = (c2(sc, n, br) - c2(sc, n, bl)) / (c1(sc, br) - c1(sc, bl));
         }
         if er == n {
             for jj in br..=er {
-                d[jj - 1] = (c2(sc, n, br) - c2(sc, n, bc)) / (c1(sc, n, br) - c1(sc, n, bc));
+                d[jj - 1] = (c2(sc, n, br) - c2(sc, n, bc)) / (c1(sc, br) - c1(sc, bc));
             }
             return Ok(()); // 11482
         }
@@ -1079,27 +1090,6 @@ fn newb(big: f64, lm: usize, q: usize, ww: &[f64], b: &mut [f64]) {
 }
 
 // ---------------------------------------------------------------------------
-// supsmu dispatch (ppr-driven smoothing)
-// ---------------------------------------------------------------------------
-
-/// `subroutine supsmu` as called from oneone: iper is always 1; span/alpha and
-/// the spline settings come from the PPR COMMON snapshot written by setppr.
-fn supsmu_ppr(
-    par: &mut Common,
-    n: usize,
-    x: &[f64],
-    y: &[f64],
-    w: &[f64],
-    smo: &mut [f64],
-    sc: &mut [f64],
-    edf: &mut f64,
-    trace: &mut Vec<TraceEvent>,
-) -> Result<(), String> {
-    crate::supsmu::supsmu_ppr(par, n, x, y, w, par.span, par.alpha, smo, sc, edf, trace)
-        .map_err(|error| error.to_string())
-}
-
-// ---------------------------------------------------------------------------
 // sort (CACM #347, R. C. Singleton — modified Hoare quicksort)
 // ---------------------------------------------------------------------------
 
@@ -1116,12 +1106,12 @@ pub(crate) fn sort(v: &mut [f64], a: &mut [f64], ii: usize, jj: usize) {
     let mut i = ii;
     let mut j = jj;
     // states: 10 (outer), 20 (partition), 80 (pop), 90 (dispatch), 100 (insert)
-    let mut t: i64 = 0;
-    let mut vt: f64 = 0.0;
-    let mut tt: i64 = 0;
-    let mut vtt: f64 = 0.0;
-    let mut k = i;
-    let mut l = j;
+    let mut t: i64;
+    let mut vt: f64;
+    let mut tt: i64;
+    let mut vtt: f64;
+    let mut k: usize;
+    let mut l: usize;
     let mut state = 10;
     loop {
         match state {
@@ -1156,7 +1146,6 @@ pub(crate) fn sort(v: &mut [f64], a: &mut [f64], ii: usize, jj: usize) {
                     if v[i - 1] > vt {
                         a[ij - 1] = a[i - 1];
                         a[i - 1] = t as f64;
-                        t = a[ij - 1].trunc() as i64;
                         v[ij - 1] = v[i - 1];
                         v[i - 1] = vt;
                         vt = v[ij - 1];
@@ -1199,7 +1188,7 @@ pub(crate) fn sort(v: &mut [f64], a: &mut [f64], ii: usize, jj: usize) {
                 m += 1;
                 state = 90;
             }
-            80 => loop {
+            80 => {
                 m -= 1;
                 if m == 0 {
                     return;
@@ -1207,8 +1196,7 @@ pub(crate) fn sort(v: &mut [f64], a: &mut [f64], ii: usize, jj: usize) {
                 i = il[m - 1] as usize;
                 j = iu[m - 1] as usize;
                 state = 90;
-                break;
-            },
+            }
             90 => {
                 if (j as i64 - i as i64) > 10 {
                     state = 20;

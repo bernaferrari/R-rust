@@ -168,8 +168,11 @@ impl Qr {
         for column in 0..size {
             // GNU dqrdc2 cycles negligible columns; a full-rank square solve
             // never needs pivot reconstruction because any moved column fails.
+            // IEEE's negated comparison also treats NaN as negligible.
             while column < rank_bound
-                && !(result.auxiliary[column] >= original_norms[column] * 1e-7)
+                && result.auxiliary[column]
+                    .partial_cmp(&(original_norms[column] * 1e-7))
+                    .is_none_or(|ordering| ordering == std::cmp::Ordering::Less)
             {
                 for row in 0..size {
                     let value = result.data[row + column * size];

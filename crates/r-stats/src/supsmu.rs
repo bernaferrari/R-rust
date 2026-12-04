@@ -79,7 +79,7 @@ fn smooth(
     plan: Plan,
     smo: &mut [f64],
     acvr: &mut [f64],
-    mut trace: Option<&mut Vec<TraceEvent>>,
+    trace: Option<&mut Vec<TraceEvent>>,
 ) {
     let n = input.x.len();
     let bw = plan.bandwidth as i64;
@@ -181,7 +181,7 @@ fn smooth(
         }
     }
 
-    if let Some(events) = trace.as_deref_mut() {
+    if let Some(events) = trace {
         events.push(TraceEvent::Smooth {
             span: plan.span,
             iper: (if plan.crossvalidate { 1 } else { -1 }) * (if plan.periodic { 2 } else { 1 }),
