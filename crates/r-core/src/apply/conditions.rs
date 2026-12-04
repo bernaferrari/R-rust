@@ -14,6 +14,7 @@ pub(super) fn register_handlers(
     env: ValueId,
     frame: &RootFrame,
     exiting: bool,
+    call: ValueId,
 ) -> Result<Vec<CallingHandlerEntry>, RSignal> {
     let mut handlers = Vec::new();
     for (name, expr) in entries {
@@ -34,6 +35,7 @@ pub(super) fn register_handlers(
         handlers.push(CallingHandlerEntry {
             exit,
             context_depth: heap.eval.contexts.len(),
+            call,
             handler,
             class_name: names.intern_string(class),
         });
@@ -47,15 +49,22 @@ pub fn has_condition_handlers(heap: &Heap) -> bool {
 }
 
 pub fn condition_call(heap: &mut Heap, names: &mut SymbolInterner) -> ValueId {
-    if heap
-        .conditions
-        .calling_handlers
-        .iter()
-        .rev()
-        .find(|entry| entry.exit.is_some())
-        .is_some_and(|entry| heap.eval.contexts.len() <= entry.context_depth)
-    {
-        return synthesize_dotrycatch_call(heap, names);
+    // GNU's findCall answers the innermost active closure frame. The
+    // evaluator-transparent condition forms do not materialize their
+    // implementation closures, so when no deeper user closure has been
+    // entered since registration the innermost dynamic handler extent
+    // supplies the frame GNU would have had: doTryCatch for tryCatch's
+    // R-level implementation, the user-visible withCallingHandlers call
+    // for the calling-handler form.
+    for entry in heap.conditions.calling_handlers.iter().rev() {
+        if heap.eval.contexts.len() <= entry.context_depth {
+            if entry.exit.is_some() {
+                return synthesize_dotrycatch_call(heap, names);
+            }
+            if entry.call != ValueId::NIL {
+                return entry.call;
+            }
+        }
     }
     heap.eval
         .contexts
@@ -279,10 +288,18 @@ pub(crate) fn signal_eval_error(
     error: EvalError,
     env: ValueId,
 ) -> EvalResult {
-    let call = if heap.conditions.error_call != ValueId::NIL {
+    let carried_call = if heap.conditions.error_call != ValueId::NIL {
         heap.conditions.error_call
     } else {
         condition_call(heap, names)
+    };
+    // NO_CALL is the composer-only sentinel for GNU's deliberately call-less
+    // error rendering; condition objects carry NULL exactly as errorcall(NULL)
+    // arranges, never the sentinel itself.
+    let call = if carried_call == ValueId::NO_CALL {
+        ValueId::NIL
+    } else {
+        carried_call
     };
     let owned_bytes = match &error {
         EvalError::ByteCondition(bytes) => Some(truncate_byte_error(heap, bytes)),

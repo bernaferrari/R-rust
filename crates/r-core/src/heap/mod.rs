@@ -63,6 +63,11 @@ pub struct RestartEntry {
 pub struct CallingHandlerEntry {
     pub exit: Option<u64>,
     pub context_depth: usize,
+    /// The user-visible invocation of the dynamic handler form — the frame
+    /// GNU's findCall would answer for a warning raised without entering a
+    /// deeper closure. tryCatch exiting entries still use the synthesized
+    /// doTryCatch frame exactly as GNU's R-level implementation does.
+    pub call: crate::id::ValueId,
     pub class_name: crate::intern::InternedStr,
     pub handler: crate::id::ValueId,
 }

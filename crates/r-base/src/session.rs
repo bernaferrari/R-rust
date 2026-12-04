@@ -792,8 +792,10 @@ fn format_warning_block(pending: &[(String, Option<String>)]) -> String {
                 }
             }
             None => {
+                // GNU prints the bare warning with a trailing blank before
+                // the newline exactly as PrintWarnings' `" %s\n"` shape arranges.
                 block.push_str(&pending[0].0);
-                block.push('\n');
+                block.push_str(" \n");
             }
         }
     } else {
@@ -808,7 +810,7 @@ fn format_warning_block(pending: &[(String, Option<String>)]) -> String {
                         block.push_str(&format!("{}: In {} : {}\n", i + 1, c, text));
                     }
                 }
-                None => block.push_str(&format!("{}: {}\n", i + 1, text)),
+                None => block.push_str(&format!("{}: {} \n", i + 1, text)),
             }
         }
     }
@@ -3382,6 +3384,59 @@ print(environmentName(.GlobalEnv))
         assert_eq!(full.stderr, "Error: boom\n");
         assert_eq!(full.output, "before\n[1] 2\nError: boom\n");
         assert!(full.error.is_some());
+    }
+
+    /// GNU's warning default-action lattice exactly: warn=0 defers with
+    /// PrintWarnings' trailing blank on unattributed messages, warn=1 prints
+    /// immediately through the `Warning in <call> :` form, immediate. can
+    /// promote warn<=0 but never warn<0, and warn>=2 converts at emission
+    /// time with the warning's settled call.
+    #[test]
+    fn warning_emission_lattice_matches_gnu() {
+        let mut session = Session::new();
+        let full = session.eval_full(
+            "options(warn=1)\nwarning(\"top\")\nf <- function(x) { warning(\"inside\"); x }\ninvisible(f(1))\ng <- function() { warning(\"nocall\", call.=FALSE); 1 }\ninvisible(g())\noptions(warn=0)\nwarning(\"promoted\", immediate.=TRUE)\n",
+        );
+        assert_eq!(
+            full.stderr,
+            "Warning: top\nWarning in f(1) : inside\nWarning: nocall\nWarning: promoted\n"
+        );
+        assert!(full.error.is_none());
+
+        let mut session = Session::new();
+        let full = session.eval_full("warning(\"top\")\n");
+        assert_eq!(full.stderr, "Warning message:\ntop \n");
+        assert!(full.error.is_none());
+
+        let mut session = Session::new();
+        session
+            .eval_script(
+                r#"
+options(warn=-1)
+warning("hidden", immediate.=TRUE)
+options(warn=2)
+direct <- try(warning("boom"))
+stopifnot(direct == 'Error in try(warning("boom")) : (converted from warning) boom
+')
+r <- try(rnorm(2, numeric()))
+stopifnot(r == 'Error in rnorm(2, numeric()) : (converted from warning) NAs produced
+')
+seen <- NULL
+withCallingHandlers(warning("w"), warning=function(c) {
+    seen <<- conditionCall(c)
+    invokeRestart("muffleWarning")
+})
+stopifnot(identical(as.character(seen[[1]]), "withCallingHandlers"))
+f <- function() warning("inner")
+withCallingHandlers(f(), warning=function(c) {
+    seen <<- conditionCall(c)
+    invokeRestart("muffleWarning")
+})
+stopifnot(identical(as.character(seen[[1]]), "f"))
+options(warn=0)
+"#,
+            )
+            .expect("warning emission regression");
     }
 
     #[test]

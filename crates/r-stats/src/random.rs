@@ -773,11 +773,7 @@ pub fn rnorm_primitive(
         return Ok(heap.alloc(RObject::Real(Vec::new())));
     }
     if mean.is_empty() || sd.is_empty() {
-        if !heap.conditions.warn_suppressed {
-            heap.conditions
-                .pending_warnings
-                .push(("NAs produced".into(), None));
-        }
+        r_math::error::warn_message_to("NAs produced", &mut heap.math.warnings);
         return Ok(heap.alloc(RObject::Real(vec![
             f64::from_bits(
                 r_core::object::NA_REAL_BITS
@@ -793,10 +789,8 @@ pub fn rnorm_primitive(
         let value = r_math::dist::normal::rnorm(&mut || heap.rng.unif(), mu, sigma);
         out.push(value);
     }
-    if !heap.conditions.warn_suppressed && out.iter().any(|v| v.is_nan()) {
-        heap.conditions
-            .pending_warnings
-            .push(("NAs produced".into(), None));
+    if out.iter().any(|v| v.is_nan()) {
+        r_math::error::warn_message_to("NAs produced", &mut heap.math.warnings);
     }
     sync_random_seed(heap, interner, caller_env);
     Ok(heap.alloc(RObject::Real(out)))
@@ -950,11 +944,7 @@ pub fn r_zoo(
         return Ok(heap.alloc(RObject::Real(Vec::new())));
     }
     if params.iter().any(Vec::is_empty) {
-        if !heap.conditions.warn_suppressed {
-            heap.conditions
-                .pending_warnings
-                .push(("NAs produced".into(), None));
-        }
+        r_math::error::warn_message_to("NAs produced", &mut heap.math.warnings);
         return Ok(heap.alloc(RObject::Real(vec![
             f64::from_bits(
                 r_core::object::NA_REAL_BITS
@@ -973,10 +963,8 @@ pub fn r_zoo(
         }
         out.push(draw(&mut || heap.rng.unif(), &mut heap.math, &draw_params));
     }
-    if !heap.conditions.warn_suppressed && out.iter().any(|v| v.is_nan()) {
-        heap.conditions
-            .pending_warnings
-            .push(("NAs produced".into(), None));
+    if out.iter().any(|v| v.is_nan()) {
+        r_math::error::warn_message_to("NAs produced", &mut heap.math.warnings);
     }
     sync_random_seed(heap, interner, caller_env);
     Ok(heap.alloc(RObject::Real(out)))

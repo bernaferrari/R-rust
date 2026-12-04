@@ -81,8 +81,14 @@ impl ConditionState {
             out.push(entry.handler);
             out.push(entry.object);
         }
-        out.extend(self.calling_handlers.iter().map(|entry| entry.handler));
-        out.extend(self.global_handlers.iter().map(|entry| entry.handler));
+        for entry in &self.calling_handlers {
+            out.push(entry.handler);
+            out.push(entry.call);
+        }
+        for entry in &self.global_handlers {
+            out.push(entry.handler);
+            out.push(entry.call);
+        }
     }
 }
 

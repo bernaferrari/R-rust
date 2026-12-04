@@ -831,7 +831,7 @@ pub fn trycatch_form(
     frame.protect(call_expr);
     let saved_call = heap.eval.primitive_call;
     heap.eval.primitive_call = call_expr;
-    let result = trycatch_extent(heap, interner, args, caller_env, &frame);
+    let result = trycatch_extent(heap, interner, args, caller_env, call_expr, &frame);
     heap.eval.primitive_call = saved_call;
     result
 }
@@ -843,11 +843,12 @@ fn trycatch_extent(
     interner: &mut SymbolInterner,
     args: ValueId,
     caller_env: ValueId,
+    call_expr: ValueId,
     frame: &crate::roots::RootFrame,
 ) -> EvalResult {
     let entries = tagged_entries(heap, interner, args);
     let (expr, handler_entries) = split_condition_entries(entries, "tryCatch")?;
-    let handlers = register_handlers(heap, interner, &handler_entries, caller_env, frame, true)?;
+    let handlers = register_handlers(heap, interner, &handler_entries, caller_env, frame, true, call_expr)?;
     let depth = heap.conditions.calling_handlers.len();
     heap.conditions
         .calling_handlers
@@ -898,7 +899,7 @@ pub fn with_calling_handlers_form(
     frame.protect(call_expr);
     let saved_call = heap.eval.primitive_call;
     heap.eval.primitive_call = call_expr;
-    let result = with_calling_handlers_extent(heap, interner, args, caller_env, &frame);
+    let result = with_calling_handlers_extent(heap, interner, args, caller_env, call_expr, &frame);
     heap.eval.primitive_call = saved_call;
     result
 }
@@ -908,11 +909,12 @@ fn with_calling_handlers_extent(
     interner: &mut SymbolInterner,
     args: ValueId,
     caller_env: ValueId,
+    call_expr: ValueId,
     frame: &crate::roots::RootFrame,
 ) -> EvalResult {
     let entries = tagged_entries(heap, interner, args);
     let (expr, handler_entries) = split_condition_entries(entries, "withCallingHandlers")?;
-    let handlers = register_handlers(heap, interner, &handler_entries, caller_env, frame, false)?;
+    let handlers = register_handlers(heap, interner, &handler_entries, caller_env, frame, false, call_expr)?;
     let depth = heap.conditions.calling_handlers.len();
     heap.conditions.calling_handlers.extend(handlers);
     let result = eval(heap, interner, expr, caller_env);

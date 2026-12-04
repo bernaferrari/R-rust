@@ -294,7 +294,43 @@ pub fn signal_warning_conditional_newline(
     caller_env: ValueId,
     condition_newline: bool,
 ) -> Result<(), RSignal> {
-    warning_with_condition(heap, interner, text, caller_env, condition_newline, None)
+    signal_warning_control(
+        heap,
+        interner,
+        text,
+        caller_env,
+        condition_newline,
+        false,
+        false,
+        true,
+    )
+}
+
+/// warning()'s complete default-action controls exactly as GNU's
+/// call./immediate./noBreaks. lattice arranges. Internally generated
+/// warnings use immediate.=FALSE and call.=TRUE; the R-level primitive
+/// passes the user's flags through this one default-action funnel.
+pub fn signal_warning_control(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    text: &str,
+    caller_env: ValueId,
+    condition_newline: bool,
+    immediate: bool,
+    no_break: bool,
+    call_enabled: bool,
+) -> Result<(), RSignal> {
+    warning_with_condition(
+        heap,
+        interner,
+        text,
+        caller_env,
+        condition_newline,
+        None,
+        immediate,
+        no_break,
+        call_enabled,
+    )
 }
 
 fn signal_with_muffle(
@@ -324,6 +360,47 @@ fn signal_with_muffle(
     }
 }
 
+fn warning_deparse1s(heap: &Heap, interner: &SymbolInterner, call: ValueId) -> String {
+    r_core::print::deparse(heap, interner, call)
+        .split('\n')
+        .next()
+        .unwrap_or("")
+        .to_string()
+}
+
+/// GNU vwarningcall_dflt's warn=1 rendering exactly: no call prints
+/// `Warning: msg`; an attributed call prints `Warning in <call> : msg`,
+/// breaking onto the two-space continuation line when the first message
+/// line cannot fit in LONGWARN unless noBreaks. suppresses the break.
+fn emit_immediate_warning(
+    heap: &mut Heap,
+    interner: &SymbolInterner,
+    text: &str,
+    call: ValueId,
+    no_break: bool,
+) {
+    const LONGWARN: usize = 75;
+    let first_line_width = text.find('\n').unwrap_or(text.len());
+    if call == ValueId::NIL || matches!(heap.object(call), Some(RObject::Nil) | None) {
+        heap.io.emit_message(&format!("Warning: {text}\n"));
+        return;
+    }
+    let dcall = warning_deparse1s(heap, interner, call);
+    let mut out = format!("Warning in {dcall} :");
+    let fits = 18
+        + r_core::diagnostic::gnu_diagnostic_width(dcall.as_bytes())
+        + r_core::diagnostic::gnu_diagnostic_width(&text.as_bytes()[..first_line_width])
+        <= LONGWARN as i64;
+    if !no_break && !fits {
+        out.push('\n');
+        out.push(' ');
+    }
+    out.push(' ');
+    out.push_str(text);
+    out.push('\n');
+    heap.io.emit_message(&out);
+}
+
 fn warning_with_condition(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
@@ -331,16 +408,26 @@ fn warning_with_condition(
     caller_env: ValueId,
     condition_newline: bool,
     original: Option<ValueId>,
+    immediate: bool,
+    no_break: bool,
+    call_enabled: bool,
 ) -> Result<(), RSignal> {
+    // The call is settled once at emission exactly as warningcall's `call`
+    // argument: primitive/mathlib warnings carry their explicit invocation,
+    // warning(call.=FALSE) deliberately carries NULL, and otherwise the
+    // innermost function frame (or the transparent handler form's GNU
+    // implementation frame) answers.
+    let call = if heap.conditions.warning_call_override != ValueId::NIL {
+        heap.conditions.warning_call_override
+    } else if call_enabled {
+        r_core::apply::condition_call(heap, interner)
+    } else {
+        ValueId::NIL
+    };
     if r_core::apply::has_condition_handlers(heap) {
         let condition = match original {
             Some(condition) => condition,
             None => {
-                let call = if heap.conditions.warning_call_override != ValueId::NIL {
-                    heap.conditions.warning_call_override
-                } else {
-                    r_core::apply::condition_call(heap, interner)
-                };
                 let message = if condition_newline {
                     format!("{text}\n")
                 } else {
@@ -363,40 +450,39 @@ fn warning_with_condition(
     if heap.conditions.warn_suppressed {
         return Ok(());
     }
-    let warn_level = lookup_option(heap, interner, "warn")
+    let mut warn_level = lookup_option(heap, interner, "warn")
         .and_then(|v| first_real(heap, v).ok())
         .unwrap_or(0.0);
+    if warn_level.is_nan() {
+        warn_level = 0.0;
+    }
+    warn_level = warn_level.trunc();
+    if warn_level <= 0.0 && immediate {
+        warn_level = 1.0;
+    }
     if warn_level >= 2.0 {
-        // GNU's escalation exactly: warn>=2 converts the warning into an
-        // error whose message carries the conversion attribution.
+        // GNU's escalation happens in the warning default action at emission
+        // time. errorcall receives the warning's settled call, so a caught or
+        // uncaught error is not re-attributed to the warning primitive that
+        // happened to surface it.
+        heap.conditions.error_call = if call == ValueId::NIL
+            || matches!(heap.object(call), Some(RObject::Nil) | None)
+        {
+            ValueId::NO_CALL
+        } else {
+            call
+        };
         return Err(EvalError::Condition(format!("(converted from warning) {text}")).into());
     }
-    if warn_level >= 0.0 {
-        // Deferred attribution exactly as PrintWarnings arranges — the
-        // innermost closure frame's call deparsed once, rendering as the
-        // `In f() :` prefix at end-of-task.
-        let attribution = if heap.conditions.warning_call_override != ValueId::NIL {
-            Some(
-                r_core::print::deparse(heap, interner, heap.conditions.warning_call_override)
-                    .split('\n')
-                    .next()
-                    .unwrap_or("")
-                    .to_string(),
-            )
+    if warn_level >= 1.0 {
+        emit_immediate_warning(heap, interner, text, call, no_break);
+    } else if warn_level >= 0.0 {
+        let attribution = if call == ValueId::NIL
+            || matches!(heap.object(call), Some(RObject::Nil) | None)
+        {
+            None
         } else {
-            heap.eval.contexts.last().and_then(|ctx| {
-                if ctx.call == ValueId::NIL {
-                    None
-                } else {
-                    Some(
-                        r_core::print::deparse(heap, interner, ctx.call)
-                            .split('\n')
-                            .next()
-                            .unwrap_or("")
-                            .to_string(),
-                    )
-                }
-            })
+            Some(warning_deparse1s(heap, interner, call))
         };
         heap.conditions
             .pending_warnings
@@ -628,16 +714,48 @@ pub(super) fn warning_builtin(
     let warning_roots = heap.eval.eval_roots.frame();
     warning_roots.protect(args);
     warning_roots.protect(caller_env);
-    let raw = raw_args(heap, args);
+    let raw = raw_args_tagged(heap, args);
     let mut message = String::new();
-    for expr in &raw {
+    let mut call_enabled = true;
+    let mut immediate = false;
+    let mut no_break = false;
+    for (expr, tag_id) in &raw {
         let evaluated = eval(heap, interner, *expr, caller_env)?;
         let v = force_if_promise(heap, interner, evaluated)?;
         if raw.len() == 1 && is_condition(heap, interner, v) {
             let message = condition_text(heap, interner, v);
-            warning_with_condition(heap, interner, &message, caller_env, false, Some(v))?;
+            warning_with_condition(
+                heap,
+                interner,
+                &message,
+                caller_env,
+                false,
+                Some(v),
+                false,
+                false,
+                true,
+            )?;
             heap.eval.visible = false;
             return Ok(v);
+        }
+        // warning is an ordinary R closure in GNU — call./immediate./noBreaks./domain
+        // are formals, never message text — while every remaining dot concatenates
+        // paste0-style into the warning message.
+        let tag = pairlist_tag_text(heap, interner, *tag_id);
+        if tag == "call." {
+            call_enabled = gnu_boolean_scalar(heap, interner, v)?;
+            continue;
+        }
+        if tag == "immediate." {
+            immediate = gnu_boolean_scalar(heap, interner, v)?;
+            continue;
+        }
+        if tag == "noBreaks." {
+            no_break = gnu_boolean_scalar(heap, interner, v)?;
+            continue;
+        }
+        if tag == "domain" {
+            continue;
         }
         for piece in string_vec(heap, interner, v) {
             if piece != "\0NA" {
@@ -650,7 +768,21 @@ pub(super) fn warning_builtin(
             message.push_str(&text);
         }
     }
-    signal_warning(heap, interner, &message, caller_env)?;
+    // warningcall strips trailing newlines before signaling; embedded newlines
+    // remain part of the condition exactly as multi-line stop messages do.
+    while message.ends_with('\n') {
+        message.pop();
+    }
+    signal_warning_control(
+        heap,
+        interner,
+        &message,
+        caller_env,
+        false,
+        immediate,
+        no_break,
+        call_enabled,
+    )?;
     heap.eval.visible = false;
     // GNU's do_warning returns the message string itself — the
     // invisibility keeping it silent at top level exactly as
@@ -936,6 +1068,7 @@ pub(super) fn global_handlers(
             .push(r_core::heap::CallingHandlerEntry {
                 exit: None,
                 context_depth: 0,
+                call: ValueId::NIL,
                 handler,
                 class_name,
             });
