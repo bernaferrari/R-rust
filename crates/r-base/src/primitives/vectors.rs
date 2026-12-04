@@ -1168,6 +1168,50 @@ pub fn seq_primitive(
         positional.get(position).copied()
     };
     let from = lookup("from", 0).ok_or(EvalError::TypeError("seq requires from"))?;
+    // GNU's seq.Date dispatch for numeric steps exactly as seq.Date
+    // arranges: epoch days step directly, length.out supplies the count
+    // when `to` is absent, and the result reclasses to Date without ever
+    // passing through the one-argument seq.default along lattice.
+    if is_date_classed(heap, interner, from) {
+        let by_numeric = match lookup("by", 2) {
+            Some(by) if !matches!(heap.object(by), Some(RObject::String(_))) => {
+                Some(first_real(heap, by).map_err(RSignal::from)?)
+            }
+            None => Some(1.0),
+            _ => None,
+        };
+        if let Some(step) = by_numeric {
+            let start = first_real(heap, from).map_err(RSignal::from)?;
+            let values: Vec<f64> = if let Some(endpoint) = lookup("to", 1) {
+                let end = first_real(heap, endpoint).map_err(RSignal::from)?;
+                if step == 0.0 {
+                    return Err(EvalError::TypeError("seq by zero").into());
+                }
+                let mut out = Vec::new();
+                let mut current = start;
+                for _ in 0..100_000_000 {
+                    if (step > 0.0 && current > end) || (step < 0.0 && current < end) {
+                        break;
+                    }
+                    out.push(current);
+                    current += step;
+                }
+                out
+            } else if let Some(length_value) = lookup("length.out", 3) {
+                let n = first_real(heap, length_value).map_err(RSignal::from)?;
+                if n < 0.0 {
+                    return Err(EvalError::Condition("invalid 'length.out' value".to_string()).into());
+                }
+                let n = n as usize;
+                (0..n).map(|i| start + i as f64 * step).collect()
+            } else {
+                vec![start]
+            };
+            let out = heap.alloc(RObject::Real(values));
+            let class = heap.alloc(RObject::String(vec![interner.intern_string("Date")]));
+            return copy_with_attrib(heap, interner, out, "class", class).map_err(RSignal::from);
+        }
+    }
     // GNU's seq.Date/seq.POSIXt dispatch: a character `by` on classed
     // input selects calendar units — day/week fixed, month/quarter/year
     // civil — and `to` may be absent when length.out is given.

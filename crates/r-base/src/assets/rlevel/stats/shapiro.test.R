@@ -98,7 +98,10 @@ shapiro.test <- function(x) {
     # the p-value transform exactly as the gamma/m/s lattice arranges
     pw <- 0
     if (n == 3) {
-        pw <- 1.90985931710274 * (asin(sqrt(1 - w1)) - 1.04719755119660)
+        pw <- 1.90985931710274 * (asin(sqrt(W)) - 1.04719755119660)
+        # GNU clamps the tiny negative rounding residue around the exact
+        # boundary to zero before returning.
+        if (pw < 0) pw <- 0
     } else {
         y <- log(w1)
         xx2 <- log(an)

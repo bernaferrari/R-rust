@@ -789,14 +789,14 @@ pub fn data_frame_matrix_subset(
                    raw_index: ValueId,
                    extent: usize,
                    names: &[String]|
-     -> Result<Vec<usize>, RSignal> {
+     -> Result<(Vec<usize>, bool), RSignal> {
         if raw_index == ValueId::MISSING {
-            return Ok((0..extent).collect());
+            return Ok(((0..extent).collect(), false));
         }
         let evaluated = eval(heap, interner, raw_index, caller_env)?;
         let evaluated = force_if_promise(heap, interner, evaluated)?;
         match heap.object(evaluated) {
-            Some(RObject::Integer(values)) => Ok(values
+            Some(RObject::Integer(values)) => Ok((values
                 .iter()
                 .filter(|&&value| value != 0)
                 .map(|v| {
@@ -811,8 +811,8 @@ pub fn data_frame_matrix_subset(
                         (*v - 1) as usize
                     }
                 })
-                .collect()),
-            Some(RObject::Real(values)) => Ok(values
+                .collect(), false)),
+            Some(RObject::Real(values)) => Ok((values
                 .iter()
                 .filter(|&&value| value.is_nan() || value.trunc() != 0.0)
                 .map(|v| {
@@ -825,8 +825,8 @@ pub fn data_frame_matrix_subset(
                         (*v as i32 - 1) as usize
                     }
                 })
-                .collect()),
-            Some(RObject::Logical(values)) if values.is_empty() => Ok(Vec::new()),
+                .collect(), false)),
+            Some(RObject::Logical(values)) if values.is_empty() => Ok((Vec::new(), false)),
             Some(RObject::Logical(values)) => {
                 let mut positions = Vec::new();
                 for i in 0..extent {
@@ -837,15 +837,15 @@ pub fn data_frame_matrix_subset(
                         positions.push(i);
                     }
                 }
-                Ok(positions)
+                Ok((positions, false))
             }
-            Some(RObject::String(values)) => Ok(values
+            Some(RObject::String(values)) => Ok((values
                 .iter()
                 .map(|v| {
                     let text = interner.string_text(*v).to_string();
                     names.iter().position(|n| n == &text).unwrap_or(usize::MAX)
                 })
-                .collect()),
+                .collect(), true)),
             _ => Err(EvalError::TypeError("unsupported subscript type").into()),
         }
     };
@@ -882,9 +882,16 @@ pub fn data_frame_matrix_subset(
         },
         None => Vec::new(),
     };
-    let rows_raw = resolve(heap, interner, raw[1], nrow, &row_name_texts)?;
+    let (rows_raw, _) = resolve(heap, interner, raw[1], nrow, &row_name_texts)?;
     let rows = complement(rows_raw, nrow);
-    let cols_raw = resolve(heap, interner, raw[2], ncol, &col_names)?;
+    let (cols_raw, cols_character) = resolve(heap, interner, raw[2], ncol, &col_names)?;
+    // GNU's `[.data.frame` character-column lattice exactly: unlike `$`,
+    // bracket selection never partial-matches and an unmatched name is an
+    // undefined-columns error rather than an NA column. Row-name misses
+    // still carry the ordinary NA-row arrangement.
+    if cols_character && cols_raw.iter().any(|&position| position == usize::MAX) {
+        return Err(EvalError::Condition("undefined columns selected".to_string()).into());
+    }
     let cols = complement(cols_raw, ncol);
     // drop semantics: an explicit third margin argument drop=FALSE keeps
     // the frame exactly as GNU.
@@ -1086,15 +1093,20 @@ pub fn data_frame_matrix_subset(
                     })
                     .collect();
                 let rn_obj = if selected.contains(&r_core::object::NA_INTEGER) {
-                    let texts: Vec<_> = selected
+                    let raw: Vec<String> = selected
                         .iter()
                         .map(|v| {
                             if *v == r_core::object::NA_INTEGER {
-                                interner.intern_string("NA")
+                                "NA".to_string()
                             } else {
-                                interner.intern_string(&v.to_string())
+                                v.to_string()
                             }
                         })
+                        .collect();
+                    let unique = make_unique_row_names(&raw);
+                    let texts: Vec<_> = unique
+                        .iter()
+                        .map(|text| interner.intern_string(text))
                         .collect();
                     heap.alloc(RObject::String(texts))
                 } else {
@@ -1106,19 +1118,31 @@ pub fn data_frame_matrix_subset(
             _ => {
                 let source_names = string_vec(heap, interner, source_rn);
                 if !source_names.is_empty() {
-                    let selected: Vec<r_core::intern::InternedStr> = rows
+                    let raw: Vec<String> = rows
                         .iter()
                         .map(|r| {
-                            let text = if *r == usize::MAX {
-                                "\0NA".to_string()
+                            if *r == usize::MAX {
+                                // A missing row materializes the literal label
+                                // "NA" rather than NA_character_; make.unique
+                                // then disambiguates it from a genuine source
+                                // row already carrying that label.
+                                "NA".to_string()
                             } else {
                                 source_names
                                     .get(*r)
                                     .cloned()
                                     .unwrap_or_else(|| (r + 1).to_string())
-                            };
-                            interner.intern_string(&text)
+                            }
                         })
+                        .collect();
+                    let raw = if rows.iter().any(|r| *r == usize::MAX) {
+                        make_unique_row_names(&raw)
+                    } else {
+                        raw
+                    };
+                    let selected: Vec<r_core::intern::InternedStr> = raw
+                        .iter()
+                        .map(|text| interner.intern_string(text))
                         .collect();
                     let rn_obj = heap.alloc(RObject::String(selected));
                     return copy_with_attrib(heap, interner, frame, "row.names", rn_obj)
@@ -1132,6 +1156,32 @@ pub fn data_frame_matrix_subset(
 
 fn is_compact_row_names(names: &[i32]) -> bool {
     matches!(names, [first, count] if *first == r_core::object::NA_INTEGER && *count != 0)
+}
+
+/// GNU make.unique for row names materialized through NA selection:
+/// duplicates number from one in order of occurrence, avoiding both the
+/// already emitted names and the original vector exactly as make.unique.
+fn make_unique_row_names(names: &[String]) -> Vec<String> {
+    let original: std::collections::HashSet<&str> = names.iter().map(String::as_str).collect();
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut out = Vec::with_capacity(names.len());
+    for name in names {
+        let mut answer = name.clone();
+        if seen.contains(name) {
+            let mut index = 1usize;
+            loop {
+                let candidate = format!("{}.{}", name, index);
+                if !seen.contains(&candidate) && !original.contains(candidate.as_str()) {
+                    answer = candidate;
+                    break;
+                }
+                index += 1;
+            }
+        }
+        seen.insert(answer.clone());
+        out.push(answer);
+    }
+    out
 }
 
 /// The NA-string sentinel for character extraction — interned once per
@@ -1609,17 +1659,55 @@ pub fn subset_impl(
                     col_names.iter().position(|n| *n == text)
                 })
                 .collect(),
-            Some(RObject::Real(values)) => values
-                .iter()
-                .filter(|v| !v.is_nan() && **v >= 1.0)
-                .map(|v| (*v as usize) - 1)
-                .filter(|p| *p < ncol)
-                .collect(),
-            Some(RObject::Integer(values)) => values
-                .iter()
-                .filter(|v| **v >= 1 && **v != r_core::object::NA_INTEGER)
-                .map(|v| (*v as usize) - 1)
-                .filter(|p| *p < ncol)
+            Some(RObject::Real(values)) => {
+                let ints: Vec<i64> = values
+                    .iter()
+                    .filter(|v| !v.is_nan())
+                    .map(|v| *v as i64)
+                    .collect();
+                if ints.iter().any(|v| *v < 0) {
+                    if ints.iter().any(|v| *v > 0) {
+                        return Err(EvalError::TypeError("cannot mix positive and negative subscripts").into());
+                    }
+                    let excluded: std::collections::HashSet<usize> = ints
+                        .iter()
+                        .filter(|v| **v < 0)
+                        .map(|v| (-*v - 1) as usize)
+                        .collect();
+                    (0..ncol).filter(|i| !excluded.contains(i)).collect()
+                } else {
+                    ints.iter()
+                        .filter(|v| **v >= 1)
+                        .map(|v| (*v as usize) - 1)
+                        .filter(|p| *p < ncol)
+                        .collect()
+                }
+            }
+            Some(RObject::Integer(values)) => {
+                if values.iter().any(|v| *v < 0 && *v != r_core::object::NA_INTEGER) {
+                    if values.iter().any(|v| *v > 0) {
+                        return Err(EvalError::TypeError("cannot mix positive and negative subscripts").into());
+                    }
+                    let excluded: std::collections::HashSet<usize> = values
+                        .iter()
+                        .filter(|v| **v < 0 && **v != r_core::object::NA_INTEGER)
+                        .map(|v| (-*v - 1) as usize)
+                        .collect();
+                    (0..ncol).filter(|i| !excluded.contains(i)).collect()
+                } else {
+                    values
+                        .iter()
+                        .filter(|v| **v >= 1 && **v != r_core::object::NA_INTEGER)
+                        .map(|v| (*v as usize) - 1)
+                        .filter(|p| *p < ncol)
+                        .collect()
+                }
+            }
+            Some(RObject::Logical(values)) if !values.is_empty() => (0..ncol)
+                .filter(|i| {
+                    let flag = values[*i % values.len()];
+                    flag != 0 && flag != r_core::object::NA_INTEGER
+                })
                 .collect(),
             _ => Vec::new(),
         };
@@ -1635,7 +1723,16 @@ pub fn subset_impl(
             .iter()
             .filter_map(|p| col_names.get(*p).cloned())
             .collect();
-        return build_data_frame(heap, interner, selected, selected_names);
+        let frame = build_data_frame(heap, interner, selected, selected_names)?;
+        // Single-margin column selection preserves the source row names
+        // verbatim exactly as `[.data.frame`: no row extraction occurs, so
+        // compact versus materialized integer representation rides through
+        // unchanged rather than being rebuilt.
+        if let Some(row_names) = get_attrib(heap, interner, source, "row.names") {
+            return copy_with_attrib(heap, interner, frame, "row.names", row_names)
+                .map_err(RSignal::from);
+        }
+        return Ok(frame);
     }
     // Language objects index through their pairlist decomposition exactly
     // as GNU: the call becomes a generic vector whose names are the call's

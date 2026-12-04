@@ -3171,6 +3171,41 @@ stopifnot(identical(formatC(0, digits = 2, format = "fg", width = 6), "0"))
             .expect("show visibility/formatC hybrid regression");
     }
 
+    /// Data-frame bracket indexing follows GNU's exact-match, NA-row-name,
+    /// and single-margin column-selection lattice; Date sequences generated
+    /// with length.out retain their class; Shapiro's n=3 p-value clamps
+    /// rounding residue exactly as swilk.
+    #[test]
+    fn dataframe_indexing_date_sequence_and_shapiro_boundaries_regression() {
+        let mut session = Session::new();
+        let script = r#"
+dd <- data.frame(ii = 1:10, xx = pi * -3:6)
+t1 <- try(dd[, "x"], silent = TRUE)
+t2 <- try(dd[, "C"], silent = TRUE)
+stopifnot(inherits(t1, "try-error"), inherits(t2, "try-error"))
+stopifnot(identical(dd$x, dd[, "xx"]))
+
+x <- data.frame(x = 1:3, y = 2:4, row.names = c("a", "b", "NA"))
+y <- x[c(2:3, NA), ]
+y.ok <- data.frame(x = c(2:3, NA), y = c(3:4, NA), row.names = c("b", "NA", "NA.1"))
+stopifnot(identical(y, y.ok))
+
+df3 <- data.frame(a = 0:10, b = 10:20, c = 20:30)
+names(df3) <- c("A", "B", NA)
+stopifnot(identical(df3[-2], df3[, -2]))
+stopifnot(identical(df3[c(TRUE, FALSE, TRUE)], df3[, c(TRUE, FALSE, TRUE)]))
+stopifnot(identical(names(df3[-2]), c("A", NA)))
+
+today <- structure(20791, class = "Date")
+ds <- seq(from = today, by = 1, length = 4)
+stopifnot(inherits(ds, "Date"), identical(as.numeric(ds), c(20791, 20792, 20793, 20794)))
+stopifnot(identical(shapiro.test(c(0, 0, 1))$p.value, 0))
+"#;
+        session
+            .eval_script(script)
+            .expect("data-frame indexing/date/shapiro regression");
+    }
+
     /// GNU's factor NA-level lattice exactly: explicit NA is a level whose
     /// placeholder compares equal to itself in Ops.factor, while genuine
     /// missing codes still poison equality; derived levels use GNU's

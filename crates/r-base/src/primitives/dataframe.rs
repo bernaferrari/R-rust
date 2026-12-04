@@ -488,7 +488,10 @@ pub fn build_data_frame(
     let rownames = if nrows == 0 {
         Vec::new()
     } else {
-        vec![r_core::object::NA_INTEGER, -(nrows as i32)]
+        // The oracle's current data.frame constructor materializes
+        // automatic row names at the attribute surface: attributes(df)
+        // is identical to 1:n, not the historic compact c(NA, -n) form.
+        (1..=nrows).map(|row| row as i32).collect()
     };
     let rownames_obj = heap.alloc(RObject::Integer(rownames));
     let list =
