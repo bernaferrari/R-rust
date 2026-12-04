@@ -48,6 +48,7 @@ sort.R
 rank.R
 as.part01.R
 array.part01.R
+aslist.R
 format.part01.R
 tabulate.R
 table.R

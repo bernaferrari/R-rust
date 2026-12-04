@@ -83,8 +83,8 @@ pub fn frame_symbols(heap: &Heap, env: ValueId) -> Vec<SymId> {
         match frame {
             crate::object::EnvFrame::Hash(map) => {
                 let mut pairs: Vec<(SymId, bool)> = map
-                    .iter()
-                    .map(|(sym, binding)| (*sym, binding.value != ValueId::UNBOUND))
+                    .entries()
+                    .map(|(sym, binding)| (sym, binding.value != ValueId::UNBOUND))
                     .collect();
                 pairs.sort_by_key(|(sym, _)| sym.0);
                 for (sym, live) in pairs {
@@ -287,6 +287,17 @@ pub enum AssignOutcome {
 pub fn new_environment(heap: &mut Heap, enclos: ValueId) -> ValueId {
     heap.alloc(RObject::Environment {
         frame: EnvFrame::Empty,
+        enclos,
+    })
+}
+
+/// GNU's user-facing `new.env(hash = TRUE, size = 29)` frame shape. Internal
+/// activation and namespace frames deliberately continue through the plain
+/// constructor above; this constructor is only for the user-visible hash
+/// contract whose bucket enumeration order is observable through env2list.
+pub fn new_hashed_environment(heap: &mut Heap, enclos: ValueId, size: usize) -> ValueId {
+    heap.alloc(RObject::Environment {
+        frame: EnvFrame::Hash(crate::object::GnuHashFrame::new(size)),
         enclos,
     })
 }

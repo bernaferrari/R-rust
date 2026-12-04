@@ -1378,6 +1378,10 @@ pub(super) fn methods_builtin(
         .filter(|m| matches(m))
         .map(|m| m.to_string())
         .collect();
+    let mut origins: Vec<(String, String)> = found
+        .iter()
+        .map(|name| (name.clone(), "base".to_string()))
+        .collect();
     // The search-path scan — every environment in the enclosure chain
     // from the user environment, function bindings matching the pattern
     // exactly as GNU's per-environment listing arranges. Bindings still
@@ -1400,13 +1404,64 @@ pub(super) fn methods_builtin(
                     Some(RObject::Closure { .. }) | Some(RObject::Primitive(_))
                 );
                 if is_function && !found.contains(&name) {
+                    let origin = if env == genv { ".GlobalEnv" } else { "base" };
+                    origins.push((name.clone(), origin.to_string()));
                     found.push(name);
                 }
             }
         }
     }
-    found.sort();
+    // GNU's C-locale methods ordering is the locale-insensitive alphabetization
+    // users observe in methods(): case does not trump letter order, so
+    // as.list.data.frame precedes as.list.Date because "data" < "date".
+    found.sort_by_key(|name| name.to_ascii_lowercase());
+
+    // GNU methods() answers a classed MethodsFunction character vector,
+    // not a bare character vector. print.MethodsFunction (utils' baked
+    // closure) reads rownames(info), visibility, and byclass to produce
+    // the multi-column noquote layout and the see-'?methods' trailer.
+    let n = found.len();
+    let visible = heap.alloc(RObject::Logical(vec![1; n]));
+    let from = heap.alloc(RObject::String(
+        found
+            .iter()
+            .map(|name| {
+                let origin = origins
+                    .iter()
+                    .find(|(candidate, _)| candidate == name)
+                    .map(|(_, origin)| origin.as_str())
+                    .unwrap_or("base");
+                interner.intern_string(origin)
+            })
+            .collect(),
+    ));
+    let generic_text = generic.clone().unwrap_or_default();
+    let generic_col = heap.alloc(RObject::String(
+        (0..n)
+            .map(|_| interner.intern_string(&generic_text))
+            .collect(),
+    ));
+    let is_s4 = heap.alloc(RObject::Logical(vec![0; n]));
+    let info = crate::primitives::dataframe::build_data_frame(
+        heap,
+        interner,
+        vec![visible, from, generic_col, is_s4],
+        vec!["visible".into(), "from".into(), "generic".into(), "isS4".into()],
+    )?;
+    let rownames = heap.alloc(RObject::String(
+        found
+            .iter()
+            .map(|name| interner.intern_string(name))
+            .collect(),
+    ));
+    let info = copy_with_attrib(heap, interner, info, "row.names", rownames).map_err(RSignal::from)?;
+
     let out: Vec<r_core::intern::InternedStr> =
         found.iter().map(|m| interner.intern_string(m)).collect();
-    Ok(heap.alloc(RObject::String(out)))
+    let result = heap.alloc(RObject::String(out));
+    let result = copy_with_attrib(heap, interner, result, "info", info).map_err(RSignal::from)?;
+    let byclass = heap.alloc(RObject::Logical(vec![0]));
+    let result = copy_with_attrib(heap, interner, result, "byclass", byclass).map_err(RSignal::from)?;
+    let class_obj = heap.alloc(RObject::String(vec![interner.intern_string("MethodsFunction")]));
+    copy_with_attrib(heap, interner, result, "class", class_obj).map_err(RSignal::from)
 }

@@ -939,10 +939,39 @@ pub(super) fn as_vector_builtin(
     if let Some(mode_expr) = raw.get(1).copied() {
         let evaluated = eval(heap, interner, mode_expr, caller_env)?;
         let mode_v = force_if_promise(heap, interner, evaluated)?;
-        if let Some(mode) = string_operand(heap, interner, mode_v)
-            && mode == "character"
-        {
-            return coerce_character(heap, interner, stripped);
+        if let Some(mode) = string_operand(heap, interner, mode_v) {
+            if mode == "character" {
+                return coerce_character(heap, interner, stripped);
+            }
+            if mode == "list" {
+                let type_name = match heap.object(first) {
+                    Some(RObject::Closure { .. }) => Some("closure"),
+                    Some(RObject::Primitive(_)) => Some("builtin"),
+                    Some(RObject::Environment { .. }) => Some("environment"),
+                    _ => None,
+                };
+                if let Some(type_name) = type_name {
+                    return Err(EvalError::Condition(format!(
+                        "cannot coerce type '{type_name}' to vector of type 'list'"
+                    ))
+                    .into());
+                }
+                // as_list_builtin expects the primitive's unevaluated argument
+                // lattice. A pre-forced promise carries the already evaluated
+                // value transparently, preventing language objects from being
+                // invoked while letting the shared conversion lattice answer.
+                let cell = heap.alloc(RObject::Promise {
+                    expr: first,
+                    env: caller_env,
+                    value: first,
+                });
+                let node = heap.alloc(RObject::Pairlist {
+                    car: cell,
+                    cdr: ValueId::NIL,
+                    tag: ValueId::NIL,
+                });
+                return as_list_builtin(heap, interner, node, caller_env);
+            }
         }
     }
     Ok(stripped)

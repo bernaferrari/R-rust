@@ -866,4 +866,7 @@ pub enum PrimitiveId {
     /// recycling every component to the lattice length and answering the
     /// unclassed list exactly as datetime.c's balancePOSIXlt fill arranges.
     UNCFILL_POSIXLT = 9023,
+    /// GNU's internal-only env2list entry — environment materialization
+    /// with all.names/sorted filtering exactly as envir.c arranges.
+    ENV2LIST = 9024,
 }

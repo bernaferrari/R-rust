@@ -250,11 +250,22 @@ pub fn ls_primitive(
     pattern: Option<&str>,
 ) -> EvalResult {
     let mut names: Vec<String> = Vec::new();
-    if let Some(RObject::Environment { frame, .. }) = heap.object(env)
-        && let Some(bindings) = frame.ordered_bindings()
-    {
-        for (sym, _) in bindings {
-            names.push(interner.symbol_name(*sym).to_string());
+    if let Some(RObject::Environment { frame, .. }) = heap.object(env) {
+        match frame {
+            r_core::object::EnvFrame::Hash(map) => {
+                for (sym, binding) in map.gnu_entries(interner) {
+                    if binding.value != ValueId::UNBOUND {
+                        names.push(interner.symbol_name(sym).to_string());
+                    }
+                }
+            }
+            ordered => {
+                for (sym, binding) in ordered.ordered_bindings().unwrap_or_default() {
+                    if binding.value != ValueId::UNBOUND {
+                        names.push(interner.symbol_name(*sym).to_string());
+                    }
+                }
+            }
         }
     }
     // GNU hides dot-prefixed bindings unless all.names=TRUE.
@@ -1011,26 +1022,71 @@ pub(super) fn new_env_builtin(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    // GNU's parent defaults to the calling environment; a tagged
-    // parent= argument overrides it exactly as GNU. hash and size
-    // are performance hints outside the slice.
+    // GNU's new.env(hash = TRUE, parent = parent.frame(), size = 29L).
+    // hash is not a performance hint here: bucket enumeration order is
+    // observable through as.list/env2list, so the frame shape is semantic.
     let mut parent = caller_env;
+    let mut hash = true;
+    let mut size = 29usize;
+    let mut positional = 0usize;
     let mut cursor = args;
     while let Some((car, cdr, tag)) = pairlist_parts(heap, cursor) {
+        positional += 1;
         let tag_name = match heap.object(tag) {
             Some(RObject::Symbol { name, .. }) => Some(interner.symbol_name(*name).to_string()),
             _ => None,
         };
-        if tag_name.as_deref() == Some("parent") {
-            let evaluated = eval(heap, interner, car, caller_env)?;
-            parent = force_if_promise(heap, interner, evaluated)?;
+        let evaluated = eval(heap, interner, car, caller_env)?;
+        let value = force_if_promise(heap, interner, evaluated)?;
+        let logical_value = |v: ValueId| -> Option<bool> {
+            match heap.object(v) {
+                Some(RObject::Logical(vals)) => vals.first().map(|x| *x != 0 && *x != r_core::object::NA_INTEGER),
+                Some(RObject::Integer(vals)) => vals.first().map(|x| *x != 0 && *x != r_core::object::NA_INTEGER),
+                Some(RObject::Real(vals)) => vals.first().map(|x| *x != 0.0 && !x.is_nan()),
+                _ => None,
+            }
+        };
+        match tag_name.as_deref() {
+            Some("parent") => parent = value,
+            Some("hash") => {
+                if let Some(v) = logical_value(value) {
+                    hash = v;
+                }
+            }
+            Some("size") => {
+                size = match heap.object(value) {
+                    Some(RObject::Integer(vals)) => vals.first().copied().unwrap_or(29).max(0) as usize,
+                    Some(RObject::Real(vals)) => vals.first().copied().unwrap_or(29.0).max(0.0) as usize,
+                    _ => size,
+                };
+            }
+            _ => match positional {
+                1 => {
+                    if let Some(v) = logical_value(value) {
+                        hash = v;
+                    }
+                }
+                2 => parent = value,
+                3 => {
+                    size = match heap.object(value) {
+                        Some(RObject::Integer(vals)) => vals.first().copied().unwrap_or(29).max(0) as usize,
+                        Some(RObject::Real(vals)) => vals.first().copied().unwrap_or(29.0).max(0.0) as usize,
+                        _ => size,
+                    };
+                }
+                _ => {}
+            },
         }
         if cdr == ValueId::NIL {
             break;
         }
         cursor = cdr;
     }
-    Ok(r_core::env::new_environment(heap, parent))
+    if hash {
+        Ok(r_core::env::new_hashed_environment(heap, parent, size))
+    } else {
+        Ok(r_core::env::new_environment(heap, parent))
+    }
 }
 
 pub(super) fn ls_builtin(
@@ -1084,6 +1140,67 @@ pub(super) fn ls_builtin(
         cursor = cdr;
     }
     ls_primitive(heap, interner, env, all_names, pattern.as_deref())
+}
+
+
+pub(super) fn env2list_builtin(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let operands = eval_args(heap, interner, args, caller_env, 3)?;
+    let env = operands[0];
+    let logical_at = |idx: usize| match heap.object(operands[idx]) {
+        Some(RObject::Logical(vals)) => vals.first().copied().unwrap_or(0) != 0,
+        Some(RObject::Integer(vals)) => vals.first().copied().unwrap_or(0) != 0,
+        Some(RObject::Real(vals)) => vals.first().copied().unwrap_or(0.0) != 0.0,
+        _ => false,
+    };
+    let all_names = logical_at(1);
+    let sorted = logical_at(2);
+    let frame_entries: Vec<(r_core::intern::SymId, r_core::object::Binding)> = match heap.object(env) {
+        Some(RObject::Environment { frame, .. }) => match frame {
+            r_core::object::EnvFrame::Hash(map) => map
+                .gnu_entries(interner)
+                .into_iter()
+                .filter(|(_, binding)| binding.value != ValueId::UNBOUND)
+                .collect(),
+            ordered => ordered
+                .ordered_bindings()
+                .unwrap_or_default()
+                .iter()
+                .rev()
+                .filter(|(_, binding)| binding.value != ValueId::UNBOUND)
+                .map(|(sym, binding)| (*sym, *binding))
+                .collect(),
+        },
+        _ => {
+            return Err(EvalError::TypeError("argument must be an environment").into());
+        }
+    };
+    let mut rows: Vec<(String, r_core::object::Binding)> = frame_entries
+        .into_iter()
+        .map(|(sym, binding)| (interner.symbol_name(sym).to_string(), binding))
+        .filter(|(name, _)| all_names || !name.starts_with('.'))
+        .collect();
+    if sorted {
+        rows.sort_by(|a, b| a.0.cmp(&b.0));
+    }
+    let mut values = Vec::with_capacity(rows.len());
+    let mut names = Vec::with_capacity(rows.len());
+    for (name, binding) in rows {
+        values.push(read_binding(heap, interner, binding, env)?);
+        names.push(interner.intern_string(&name));
+    }
+    let result = heap.alloc(RObject::List(values));
+    if names.is_empty() {
+        // GNU deliberately leaves names NULL on the empty environment —
+        // even when all.names/sorted were supplied.
+        return Ok(result);
+    }
+    let names_obj = heap.alloc(RObject::String(names));
+    copy_with_attrib(heap, interner, result, "names", names_obj).map_err(RSignal::from)
 }
 
 pub(super) fn parent_env_builtin(

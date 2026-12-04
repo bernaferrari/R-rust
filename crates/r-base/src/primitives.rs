@@ -313,7 +313,7 @@ use primitive_ids::{
     DOT_EXTERNAL2, DOT_FORTRAN, DOT_SUBSET, DOT_SUBSET2, DOTCHART, DOTS_ELT, DOTS_LENGTH,
     DOTS_NAMES, DPOIS, DPUT, DROP_FN, DROPLEVELS, DT, DUNIF, DUPLICATED, DWEIBULL, EIGEN_GENERAL,
     EMPTYENV, ENC2NATIVE, ENC2UTF8, ENCODING_ASSIGN, ENCODING_FN, ENDSWITH, ENV_IS_LOCKED,
-    ENVIRONMENT, ENVIRONMENT_ASSIGN, ENVIRONMENT_NAME, EQ, EVAL_FN, EXISTS, EXP, EXPAND_GRID,
+    ENVIRONMENT, ENVIRONMENT_ASSIGN, ENVIRONMENT_NAME, ENV2LIST, EQ, EVAL_FN, EXISTS, EXP, EXPAND_GRID,
     EXPM1, EXPRESSION_FN, EXTERNAL_GRAPHICS, EXTRACT, EXTSOFTVERSION, FACTOR, FACTORIAL, FFT,
     FFT_C, FILE_ACCESS, FILE_APPEND, FILE_COPY, FILE_CREATE, FILE_EXISTS, FILE_FN, FILE_INFO,
     FILE_LINK, FILE_MTIME, FILE_PATH, FILE_REMOVE, FILE_RENAME, FILE_SIZE, FILE_SYMLINK, FILTER_FN,
@@ -1872,6 +1872,7 @@ fn call_primitive_cold(
                                             ))
                                         },
                                     )?;
+                                    heap.eval.visible = false;
                                     return Ok(ValueId::NIL);
                                 }
                                 "file.show" => {
@@ -2540,6 +2541,7 @@ fn call_primitive_cold(
             matrix_ops_primitive(heap, interner, id, args, caller_env)
         }
         AS_LIST => coercion::as_list_builtin(heap, interner, args, caller_env),
+        ENV2LIST => environment::env2list_builtin(heap, interner, args, caller_env),
         BODY_FN => {
             let operands = eval_args(heap, interner, args, caller_env, 1)?;
             match heap.object(operands[0]) {

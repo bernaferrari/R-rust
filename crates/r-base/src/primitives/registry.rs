@@ -1522,6 +1522,7 @@ pub fn primitive_id_for_name(name: &str) -> Option<PrimitiveId> {
         "dim<-" => Some(DIM_ASSIGN),
         "storage.mode<-" => Some(STORAGE_MODE_ASSIGN),
         "as.list" => Some(AS_LIST),
+        "env2list" => Some(ENV2LIST),
         "body" => Some(BODY_FN),
         "summary" => Some(SUMMARY_FN),
         "%*%" => Some(MATRIX_MULT),

@@ -285,6 +285,161 @@ impl OrderedBindings {
     }
 }
 
+/// One hash-frame mutation needed to reconstruct GNU's table enumeration
+/// later. GNU's bucket order is a function of the string hash, insertion
+/// order, chain prepending, deletion, and resize points; keeping the event
+/// stream lets the enumeration path replay exactly that state machine with
+/// the interner's strings available.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HashEvent {
+    Insert(SymId),
+    Remove(SymId),
+}
+
+/// A GNU-style hashed environment frame. Lookup uses the map, while the
+/// insertion/removal history preserves the information required to replay
+/// envir.c's separate-chaining table order exactly at enumeration time.
+#[derive(Debug, Clone)]
+pub struct GnuHashFrame {
+    map: HashMap<SymId, Binding>,
+    initial_size: usize,
+    history: Vec<HashEvent>,
+}
+
+impl GnuHashFrame {
+    const MIN_SIZE: usize = 29;
+
+    pub fn new(size: usize) -> Self {
+        Self {
+            map: HashMap::new(),
+            initial_size: if size == 0 { Self::MIN_SIZE } else { size },
+            history: Vec::new(),
+        }
+    }
+
+    /// The Dragon-Book PJW string hash used by GNU's R_Newhashpjw. The
+    /// high nibble is always cleared by the xor fold, so the signed C int
+    /// lattice and this u32 lattice agree on the positive residues.
+    fn hash_name(name: &str) -> u32 {
+        let mut h = 0u32;
+        for byte in name.as_bytes() {
+            h = h.wrapping_shl(4).wrapping_add(u32::from(*byte));
+            let g = h & 0xf000_0000;
+            if g != 0 {
+                h ^= g >> 24;
+                h ^= g;
+            }
+        }
+        h
+    }
+
+    fn insert_simulated(buckets: &mut [Vec<SymId>], primary: &mut usize, sym: SymId, interner: &crate::intern::SymbolInterner) {
+        let index = (Self::hash_name(interner.symbol_name(sym)) as usize) % buckets.len();
+        if buckets[index].iter().any(|entry| *entry == sym) {
+            return;
+        }
+        if buckets[index].is_empty() {
+            *primary += 1;
+        }
+        buckets[index].insert(0, sym);
+    }
+
+    fn resize_simulated(buckets: &mut Vec<Vec<SymId>>, primary: &mut usize, interner: &crate::intern::SymbolInterner) {
+        let new_len = 1 + (buckets.len() as f64 * 1.2) as usize;
+        let old = std::mem::replace(buckets, vec![Vec::new(); new_len]);
+        *primary = 0;
+        for chain in old {
+            for sym in chain {
+                Self::insert_simulated(buckets, primary, sym, interner);
+            }
+        }
+    }
+
+    /// Replay GNU's hash-table mutation lattice and enumerate the surviving
+    /// bindings in bucket order exactly as HashTableNames/Values arranges.
+    pub fn gnu_entries(
+        &self,
+        interner: &crate::intern::SymbolInterner,
+    ) -> Vec<(SymId, Binding)> {
+        let mut buckets = vec![Vec::new(); self.initial_size];
+        let mut primary = 0usize;
+        for event in &self.history {
+            match *event {
+                HashEvent::Insert(sym) => {
+                    let index = (Self::hash_name(interner.symbol_name(sym)) as usize) % buckets.len();
+                    if !buckets[index].iter().any(|entry| *entry == sym) {
+                        // envir.c's R_HashSet increments HASHPRI for every
+                        // distinct newly inserted symbol, including collision
+                        // chain entries: its chain cursor is NULL after the
+                        // unsuccessful search, so the intended "primary slot"
+                        // test fires for collisions too. Resize rehashing uses
+                        // the corrected empty-bucket test. This asymmetry is
+                        // observable and therefore part of the oracle lattice.
+                        primary += 1;
+                        buckets[index].insert(0, sym);
+                    }
+                    if (primary as f64) > buckets.len() as f64 * 0.85 {
+                        Self::resize_simulated(&mut buckets, &mut primary, interner);
+                    }
+                }
+                HashEvent::Remove(sym) => {
+                    let index = (Self::hash_name(interner.symbol_name(sym)) as usize) % buckets.len();
+                    if let Some(position) = buckets[index].iter().position(|entry| *entry == sym) {
+                        buckets[index].remove(position);
+                        if buckets[index].is_empty() {
+                            primary = primary.saturating_sub(1);
+                        }
+                    }
+                }
+            }
+        }
+        buckets
+            .iter()
+            .flat_map(|chain| chain.iter().copied())
+            .filter_map(|sym| self.map.get(&sym).map(|binding| (sym, *binding)))
+            .collect()
+    }
+
+    pub fn get(&self, sym: SymId) -> Option<Binding> {
+        self.map.get(&sym).copied()
+    }
+
+    pub fn get_mut(&mut self, sym: SymId) -> Option<&mut Binding> {
+        self.map.get_mut(&sym)
+    }
+
+    pub fn insert(&mut self, sym: SymId, binding: Binding) {
+        let existed = self.map.contains_key(&sym);
+        self.map.insert(sym, binding);
+        if !existed {
+            self.history.push(HashEvent::Insert(sym));
+        }
+    }
+
+    pub fn remove(&mut self, sym: SymId) -> Option<Binding> {
+        let removed = self.map.remove(&sym);
+        if removed.is_some() {
+            self.history.push(HashEvent::Remove(sym));
+        }
+        removed
+    }
+
+    pub fn values_mut(&mut self) -> impl Iterator<Item = &mut Binding> {
+        self.map.values_mut()
+    }
+
+    pub fn values(&self) -> impl Iterator<Item = &Binding> {
+        self.map.values()
+    }
+
+    /// Order-independent binding access for traversal paths that sort or
+    /// merely copy bindings. Enumeration-visible ordering must use
+    /// [`Self::gnu_entries`], never this map order.
+    pub fn entries(&self) -> impl Iterator<Item = (SymId, Binding)> + '_ {
+        self.map.iter().map(|(sym, binding)| (*sym, *binding))
+    }
+}
+
 /// Environment frames keep association-list order unless explicitly hashed.
 #[derive(Debug, Default, Clone)]
 pub enum EnvFrame {
@@ -292,7 +447,7 @@ pub enum EnvFrame {
     Empty,
     Single((SymId, Binding)),
     List(OrderedBindings),
-    Hash(HashMap<SymId, Binding>),
+    Hash(GnuHashFrame),
 }
 
 impl EnvFrame {
@@ -338,7 +493,7 @@ impl EnvFrame {
                 let position = bindings.position(sym)?;
                 Some(bindings.entries[position].1)
             }
-            EnvFrame::Hash(map) => map.get(&sym).copied(),
+            EnvFrame::Hash(map) => map.get(sym),
         }
     }
 
@@ -350,7 +505,7 @@ impl EnvFrame {
                 let position = bindings.position(sym)?;
                 Some(&mut bindings.entries[position].1)
             }
-            EnvFrame::Hash(map) => map.get_mut(&sym),
+            EnvFrame::Hash(map) => map.get_mut(sym),
         }
     }
 
@@ -388,7 +543,7 @@ impl EnvFrame {
             }
             EnvFrame::Empty | EnvFrame::Single(_) => None,
             EnvFrame::List(bindings) => bindings.remove(sym),
-            EnvFrame::Hash(map) => map.remove(&sym),
+            EnvFrame::Hash(map) => map.remove(sym),
         }
     }
 

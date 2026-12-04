@@ -1076,8 +1076,8 @@ impl<'h, 'i> Writer<'h, 'i> {
         // same bindings produces: flags, tag, value, then the tail cell.
         let entries: Vec<(crate::intern::SymId, ValueId)> = match frame {
             EnvFrame::Hash(map) => map
-                .iter()
-                .map(|(sym, binding)| (*sym, binding.value))
+                .entries()
+                .map(|(sym, binding)| (sym, binding.value))
                 .collect(),
             ordered => ordered
                 .ordered_bindings()
