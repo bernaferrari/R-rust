@@ -1279,12 +1279,20 @@ pub(super) fn methods_builtin(
             Some(RObject::Symbol { name, .. }) => Some(interner.symbol_name(*name).to_string()),
             _ => None,
         };
-        let evaluated = eval(heap, interner, car, caller_env)?;
-        let v = force_if_promise(heap, interner, evaluated)?;
-        let text = if v == ValueId::NIL {
-            None
+        // GNU methods() uses substitute() for a non-character first
+        // argument: methods(na.omit) names the generic without evaluating
+        // the function binding. Character constants and tagged character
+        // arguments still evaluate normally.
+        let text = if let Some(RObject::Symbol { name, .. }) = heap.object(car) {
+            Some(interner.symbol_name(*name).to_string())
         } else {
-            string_operand(heap, interner, v)
+            let evaluated = eval(heap, interner, car, caller_env)?;
+            let v = force_if_promise(heap, interner, evaluated)?;
+            if v == ValueId::NIL {
+                None
+            } else {
+                string_operand(heap, interner, v)
+            }
         };
         match tag_name.as_deref() {
             Some("generic.function") => generic = text,
@@ -1371,9 +1379,9 @@ pub(super) fn methods_builtin(
         .filter(|m| matches(m))
         .map(|m| m.to_string())
         .collect();
-    let mut origins: Vec<(String, String)> = found
+    let mut origins: Vec<(String, String, bool, bool)> = found
         .iter()
-        .map(|name| (name.clone(), "base".to_string()))
+        .map(|name| (name.clone(), "base".to_string(), true, false))
         .collect();
     // The search-path scan — every environment in the enclosure chain
     // from the user environment, function bindings matching the pattern
@@ -1398,12 +1406,126 @@ pub(super) fn methods_builtin(
                 );
                 if is_function && !found.contains(&name) {
                     let origin = if env == genv { ".GlobalEnv" } else { "base" };
-                    origins.push((name.clone(), origin.to_string()));
+                    origins.push((name.clone(), origin.to_string(), true, false));
                     found.push(name);
                 }
             }
         }
     }
+    // Registered-namespace methods are invisible to the search-path scan.
+    // GNU reads the generic home's .__S3MethodsTable__.; unioning every
+    // loaded table here covers the same baked registrations while still
+    // filtering by the requested generic/class spelling.
+    let registered_tables: Vec<ValueId> = heap
+        .packages
+        .namespace_runtime
+        .values()
+        .filter_map(|runtime| runtime.s3methods_env)
+        .collect();
+    for table in registered_tables {
+        if let Some(RObject::Environment { frame, .. }) = heap.object(table)
+            && let Some(bindings) = frame.ordered_bindings()
+        {
+            for (sym, _) in bindings {
+                let name = interner.symbol_name(*sym).to_string();
+                if matches(&name) {
+                    let origin = generic
+                        .as_deref()
+                        .map(|g| format!("registered S3method for {g}"))
+                        .unwrap_or_else(|| "registered S3method".to_string());
+                    if let Some(existing) = origins
+                        .iter_mut()
+                        .find(|(candidate, _, _, _)| *candidate == name)
+                    {
+                        // Namespace internals can leak into rport's enclosure scan
+                        // even though GNU's search-path attachment does not expose
+                        // them. Registration metadata wins exactly as .S3methods'
+                        // rbindSome lattice arranges for non-visible methods.
+                        existing.1 = origin;
+                        existing.2 = false;
+                        existing.3 = false;
+                    } else {
+                        origins.push((name.clone(), origin, false, false));
+                        found.push(name);
+                    }
+                }
+            }
+        }
+    }
+
+    // methods::.S4methodsForGeneric reads the standard generic's .MTable.
+    // Signatures become `<generic>,<signature>-method` rows, visible and
+    // attributed to the method definition's environment exactly as GNU.
+    if let Some(generic_name) = generic.as_deref() {
+        let generic_sym = interner.intern_symbol(generic_name);
+        let generic_binding = r_core::env::lookup(heap, caller_env, generic_sym).or_else(|| {
+            heap.packages
+                .global_env_id
+                .and_then(|global| r_core::env::lookup_in_frame(heap, global, generic_sym))
+                .map(|binding| (heap.packages.global_env_id.unwrap(), binding))
+        });
+        if let Some((_, binding)) = generic_binding {
+            let generic_value = force_if_promise(heap, interner, binding.value)?;
+            if let Some(RObject::Closure { env: generic_env, .. }) = heap.object(generic_value) {
+                let mtable_sym = interner.intern_symbol(".MTable");
+                if let Some(mtable_binding) =
+                    r_core::env::lookup_in_frame(heap, *generic_env, mtable_sym)
+                {
+                    let mtable_value = force_if_promise(heap, interner, mtable_binding.value)?;
+                    let entries: Vec<(String, ValueId)> =
+                        if let Some(RObject::Environment { frame, .. }) = heap.object(mtable_value)
+                        {
+                            match frame {
+                                r_core::object::EnvFrame::Hash(map) => map
+                                    .gnu_entries(interner)
+                                    .into_iter()
+                                    .map(|(sig_sym, method_binding)| {
+                                        (
+                                            interner.symbol_name(sig_sym).to_string(),
+                                            method_binding.value,
+                                        )
+                                    })
+                                    .collect(),
+                                _ => frame
+                                    .ordered_bindings()
+                                    .map(|bindings| {
+                                        bindings
+                                            .iter()
+                                            .map(|(sig_sym, method_binding)| {
+                                                (
+                                                    interner.symbol_name(*sig_sym).to_string(),
+                                                    method_binding.value,
+                                                )
+                                            })
+                                            .collect()
+                                    })
+                                    .unwrap_or_default(),
+                            }
+                        } else {
+                            Vec::new()
+                        };
+                    for (signature, method_value) in entries {
+                        let row = format!("{generic_name},{signature}-method");
+                        if found.contains(&row) {
+                            continue;
+                        }
+                        let method = force_if_promise(heap, interner, method_value)?;
+                        if let Some(RObject::Closure { env: method_env, .. }) = heap.object(method)
+                        {
+                            let origin = super::environment::environment_name_of(
+                                heap,
+                                interner,
+                                *method_env,
+                            );
+                            origins.push((row.clone(), origin, true, true));
+                            found.push(row);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     // GNU's C-locale methods ordering is the locale-insensitive alphabetization
     // users observe in methods(): case does not trump letter order, so
     // as.list.data.frame precedes as.list.Date because "data" < "date".
@@ -1414,15 +1536,31 @@ pub(super) fn methods_builtin(
     // closure) reads rownames(info), visibility, and byclass to produce
     // the multi-column noquote layout and the see-'?methods' trailer.
     let n = found.len();
-    let visible = heap.alloc(RObject::Logical(vec![1; n]));
+    let visible = heap.alloc(RObject::Logical(
+        found
+            .iter()
+            .map(|name| {
+                if origins
+                    .iter()
+                    .find(|(candidate, _, _, _)| candidate == name)
+                    .map(|(_, _, visible, _)| *visible)
+                    .unwrap_or(true)
+                {
+                    1
+                } else {
+                    0
+                }
+            })
+            .collect(),
+    ));
     let from = heap.alloc(RObject::String(
         found
             .iter()
             .map(|name| {
                 let origin = origins
                     .iter()
-                    .find(|(candidate, _)| candidate == name)
-                    .map(|(_, origin)| origin.as_str())
+                    .find(|(candidate, _, _, _)| candidate == name)
+                    .map(|(_, origin, _, _)| origin.as_str())
                     .unwrap_or("base");
                 interner.intern_string(origin)
             })
@@ -1434,7 +1572,23 @@ pub(super) fn methods_builtin(
             .map(|_| interner.intern_string(&generic_text))
             .collect(),
     ));
-    let is_s4 = heap.alloc(RObject::Logical(vec![0; n]));
+    let is_s4 = heap.alloc(RObject::Logical(
+        found
+            .iter()
+            .map(|name| {
+                if origins
+                    .iter()
+                    .find(|(candidate, _, _, _)| candidate == name)
+                    .map(|(_, _, _, is_s4)| *is_s4)
+                    .unwrap_or(false)
+                {
+                    1
+                } else {
+                    0
+                }
+            })
+            .collect(),
+    ));
     let info = crate::primitives::dataframe::build_data_frame(
         heap,
         interner,

@@ -904,7 +904,11 @@ pub fn parent_env_set(
 /// Canonical environments answer their identity names before consulting
 /// attributes — a user attribute on .GlobalEnv never renames R_GlobalEnv —
 /// while ordinary and attachment environments use their `name` attribute.
-fn environment_name_of(heap: &Heap, interner: &SymbolInterner, env: ValueId) -> String {
+pub(crate) fn environment_name_of(
+    heap: &Heap,
+    interner: &SymbolInterner,
+    env: ValueId,
+) -> String {
     if Some(env) == heap.packages.global_env_id {
         return "R_GlobalEnv".to_string();
     }

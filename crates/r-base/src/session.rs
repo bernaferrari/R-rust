@@ -3305,6 +3305,32 @@ stopifnot(identical(seq_along(z), 1:4))
             .expect("seq_along length-dispatch GNU oracle regression");
     }
 
+    /// GNU methods()/S3 registry/S4 .MTable union exactly for the
+    /// regression lattice in reg-tests-1b: a newly-created S4 generic's ANY
+    /// and class methods precede the registered S3 methods, while the plain
+    /// pre-S4 result remains identical to .S3methods().
+    #[test]
+    fn methods_s3_registry_and_s4_union_oracle_regression() {
+        let mut session = Session::new();
+        let script = r#"
+m1 <- methods(na.omit)
+stopifnot(identical(m1, .S3methods("na.omit")))
+setClass("bla")
+setMethod("na.omit", "bla", function(object, ...) "na.omit(<bla>)")
+m2 <- methods(na.omit)
+stopifnot(identical(as.character(m2), c("na.omit,ANY-method", "na.omit,bla-method",
+    "na.omit.data.frame", "na.omit.default", "na.omit.ts")))
+info <- attr(m2, "info")
+stopifnot(identical(as.logical(info$isS4), c(TRUE, TRUE, FALSE, FALSE, FALSE)),
+          identical(as.character(info$from), c("stats", "R_GlobalEnv",
+    "registered S3method for na.omit", "registered S3method for na.omit",
+    "registered S3method for na.omit")))
+"#;
+        session
+            .eval_script(script)
+            .expect("methods S3/S4 union GNU oracle regression");
+    }
+
     /// GNU factor's zero-argument default exactly: x defaults to
     /// character(), producing the same empty integer-coded factor as NULL.
     #[test]
