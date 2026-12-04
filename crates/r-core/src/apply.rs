@@ -614,15 +614,17 @@ fn lapply_extent(
 // condition-handling forms
 // ---------------------------------------------------------------------------
 
+type TaggedEntries = Vec<(Option<String>, ValueId)>;
+
 /// Split GNU's condition-form argument lattice into the expression operand
 /// and the handler entries. These primitives expose the same user-visible
 /// matching shape as GNU's closures: exact or unique partial `expr` names
 /// bind before positional matching, while unmatched named operands ride
 /// `...` as handlers even when they precede the expression positionally.
 fn split_condition_entries(
-    entries: Vec<(Option<String>, ValueId)>,
+    entries: TaggedEntries,
     form: &str,
-) -> Result<(ValueId, Vec<(Option<String>, ValueId)>), RSignal> {
+) -> Result<(ValueId, TaggedEntries), RSignal> {
     let is_expr_tag = |tag: &Option<String>| {
         tag.as_deref().is_some_and(|name| {
             !name.is_empty() && "expr".starts_with(name) && name.len() <= "expr".len()
@@ -661,7 +663,7 @@ fn tagged_entries(
     heap: &Heap,
     interner: &SymbolInterner,
     args: ValueId,
-) -> Vec<(Option<String>, ValueId)> {
+) -> TaggedEntries {
     let mut entries = Vec::new();
     let mut cursor = args;
     while let Some((car, cdr, tag)) = crate::prim::pairlist_parts(heap, cursor) {

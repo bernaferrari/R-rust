@@ -918,8 +918,8 @@ impl<'h, 'i> Writer<'h, 'i> {
         self.out_int(INTSXP as i32);
         let words = chunk.code.len() / 4;
         self.write_length(words);
-        for word in chunk.code.chunks_exact(4) {
-            self.out_int(i32::from_le_bytes([word[0], word[1], word[2], word[3]]));
+        for word in chunk.code.as_chunks::<4>().0 {
+            self.out_int(i32::from_le_bytes(*word));
         }
         self.out_int(chunk.constants.len() as i32);
         let constants = chunk.constants.clone();

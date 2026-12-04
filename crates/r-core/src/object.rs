@@ -335,7 +335,7 @@ impl GnuHashFrame {
 
     fn insert_simulated(buckets: &mut [Vec<SymId>], primary: &mut usize, sym: SymId, interner: &crate::intern::SymbolInterner) {
         let index = (Self::hash_name(interner.symbol_name(sym)) as usize) % buckets.len();
-        if buckets[index].iter().any(|entry| *entry == sym) {
+        if buckets[index].contains(&sym) {
             return;
         }
         if buckets[index].is_empty() {
@@ -367,7 +367,7 @@ impl GnuHashFrame {
             match *event {
                 HashEvent::Insert(sym) => {
                     let index = (Self::hash_name(interner.symbol_name(sym)) as usize) % buckets.len();
-                    if !buckets[index].iter().any(|entry| *entry == sym) {
+                    if !buckets[index].contains(&sym) {
                         // envir.c's R_HashSet increments HASHPRI for every
                         // distinct newly inserted symbol, including collision
                         // chain entries: its chain cursor is NULL after the

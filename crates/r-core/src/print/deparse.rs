@@ -547,7 +547,6 @@ fn deparse_operand(
     interner: &SymbolInterner,
     v: crate::id::ValueId,
     parent_prec: u8,
-    is_left_of_power: bool,
     equal_needs_parens: bool,
     depth: u32,
 ) -> String {
@@ -559,7 +558,7 @@ fn deparse_operand(
             if parent_prec == 12 && child_prec == 11 {
                 return inner;
             }
-            let needs = if is_left_of_power || equal_needs_parens {
+            let needs = if equal_needs_parens {
                 child_prec <= parent_prec
             } else {
                 child_prec < parent_prec
@@ -1537,7 +1536,6 @@ fn deparse_base(
                     items[0],
                     prec,
                     op_text == "^",
-                    false,
                     depth,
                 );
                 let right = deparse_operand(
@@ -1546,7 +1544,6 @@ fn deparse_base(
                     interner,
                     items[1],
                     prec,
-                    false,
                     op_text != "^",
                     depth,
                 );
@@ -1616,7 +1613,7 @@ fn deparse_base(
             const UNARY: &[&str] = &["-", "+", "!", "~"];
             if UNARY.contains(&op_text.as_str()) && items.len() == 1 {
                 let operand =
-                    deparse_operand(ctx, heap, interner, items[0], 11, false, true, depth);
+                    deparse_operand(ctx, heap, interner, items[0], 11, true, depth);
                 return format!("{}{}", op_text, operand);
             }
             if op_text == "(" {

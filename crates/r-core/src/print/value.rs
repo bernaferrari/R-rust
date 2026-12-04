@@ -811,9 +811,7 @@ fn format_value_in_context(
             let printed = &values[..n_print.min(values.len())];
             let finite: Vec<&crate::object::RComplex> = printed
                 .iter()
-                .filter(|z| {
-                    !crate::object::is_na_real(z.r) && !crate::object::is_na_real(z.i)
-                })
+                .filter(|z| !crate::object::is_na_real(z.r) && !crate::object::is_na_real(z.i))
                 .collect();
             let re_parts: Vec<f64> = finite.iter().map(|z| z.r).collect();
             let im_parts: Vec<f64> = finite.iter().map(|z| z.i.abs()).collect();
@@ -1471,6 +1469,10 @@ fn atomic_len_for_print(object: &RObject) -> usize {
     }
 }
 
+type RealColumnParams = (usize, i32);
+type ComplexColumnParams = Option<(usize, usize, i32, usize, usize, i32)>;
+type ColumnWidthParams = (Vec<usize>, Vec<RealColumnParams>, Vec<ComplexColumnParams>);
+
 #[allow(clippy::too_many_arguments)]
 fn column_widths_and_params(
     heap: &Heap,
@@ -1483,11 +1485,7 @@ fn column_widths_and_params(
     quote: bool,
     gap: usize,
     digits: i32,
-) -> (
-    Vec<usize>,
-    Vec<(usize, i32)>,
-    Vec<Option<(usize, usize, i32, usize, usize, i32)>>,
-) {
+) -> ColumnWidthParams {
     let mut widths = Vec::with_capacity(ncol);
     let mut real_params = Vec::with_capacity(ncol);
     let mut complex_params = Vec::with_capacity(ncol);
@@ -1536,9 +1534,7 @@ fn column_widths_and_params(
                 // the real and imaginary-magnitude lanes independently.
                 let finite: Vec<&crate::object::RComplex> = slice
                     .iter()
-                    .filter(|z| {
-                        !crate::object::is_na_real(z.r) && !crate::object::is_na_real(z.i)
-                    })
+                    .filter(|z| !crate::object::is_na_real(z.r) && !crate::object::is_na_real(z.i))
                     .collect();
                 let re_parts: Vec<f64> = finite.iter().map(|z| z.r).collect();
                 let im_parts: Vec<f64> = finite.iter().map(|z| z.i.abs()).collect();
@@ -1829,11 +1825,7 @@ fn format_gnu_matrix(
                     RObject::Complex(values) => {
                         let z = values.get(idx).copied().unwrap_or_default();
                         if crate::object::is_na_real(z.r) || crate::object::is_na_real(z.i) {
-                            format!(
-                                "{}{}",
-                                " ".repeat(widths[j].saturating_sub(2)),
-                                "NA"
-                            )
+                            format!("{}{}", " ".repeat(widths[j].saturating_sub(2)), "NA")
                         } else if let Some((_, dr, er, wi, di, ei)) = complex_params[j] {
                             // The total column width includes print.gap and
                             // any header widening. GNU passes the surplus to
