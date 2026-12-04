@@ -295,10 +295,10 @@ fn scan(input: &str, format: &str) -> Option<Raw> {
             fp += 1;
         }
     }
-    // Trailing unparsed input fails the row exactly as glibc arranges.
-    if ip < inp.len() {
-        return None;
-    }
+    // glibc strptime returns a pointer to the first unparsed byte rather
+    // than failing when input remains after the final directive. R's
+    // strptime/as.Date lattice ignores that trailing suffix, so a date
+    // prefix followed by a time or other bytes still parses its date.
     Some(raw)
 }
 

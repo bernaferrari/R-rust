@@ -3320,6 +3320,24 @@ stopifnot(identical(missing, "there is no connection 99"))
             .expect("getConnection GNU oracle regression");
     }
 
+    /// GNU strptime ignores trailing bytes after the final directive: a
+    /// date-time string still supplies its date prefix to as.Date, and the
+    /// same lattice applies when format is explicit.
+    #[test]
+    fn as_date_trailing_input_oracle_regression() {
+        let mut session = Session::new();
+        session
+            .eval_script(
+                r#"
+stopifnot(identical(as.Date("2008-04-22 09:45"), as.Date("2008-04-22")),
+    identical(as.Date("2008-04-22x"), as.Date("2008-04-22")),
+    identical(as.Date("2008-04-22abc", format = "%Y-%m-%d"), as.Date("2008-04-22")),
+    identical(format(strptime("2008-04-22x", "%Y-%m-%d")), "2008-04-22"))
+"#,
+            )
+            .expect("as.Date trailing-input GNU oracle regression");
+    }
+
     /// GNU mood.test htest fields print exactly, and the raw-condition /
     /// concatenation lattice accepts bytes across every coercion target.
     #[test]
