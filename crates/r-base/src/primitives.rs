@@ -1483,7 +1483,16 @@ fn call_primitive_cold(
             conditions::suppress_warnings_builtin(heap, interner, args, caller_env)
         }
         AS_LOGICAL => {
-            let operands = eval_args(heap, interner, args, caller_env, 1)?;
+            // do_asatomic is internally generic: DispatchOrEval probes
+            // as.logical.<class> before the primitive coercion, sharing the
+            // first promise so methodless coercions still evaluate exactly
+            // once. User methods return verbatim; only the primitive
+            // fallback strips attributes through ascommon/CLEAR_ATTRIB.
+            let probe = dispatch_or_eval_probe(heap, interner, "as.logical", args, caller_env)?;
+            if let Some(dispatched) = probe.dispatched {
+                return Ok(dispatched);
+            }
+            let operands = eval_args(heap, interner, probe.promised_args, caller_env, 1)?;
             coerce_logical(heap, interner, operands[0])
         }
         ATTR => attr_primitive(heap, interner, args, caller_env),

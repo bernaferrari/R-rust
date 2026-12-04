@@ -106,6 +106,17 @@ Ops.ordered <- function (e1, e2)
     value[nas] <- NA
     value
 }
+as.vector.factor <- function(x, mode="any")
+{
+    if(mode=="list") as.list(x)
+    else if(mode== "any" || mode== "character" || mode== "logical")
+        as.vector(levels(x)[x], mode)
+    else
+        as.vector(unclass(x), mode)
+}
+
+as.logical.factor <- function(x,...) as.logical(levels(x))[x]
+
 print.factor <- function (x, quote = FALSE, max.levels = NULL,
                           width = getOption("width"), ...)
 {

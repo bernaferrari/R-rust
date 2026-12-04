@@ -1482,6 +1482,33 @@ stopifnot(identical(x(structure(1,class='a')), 'ok'),
             .expect("UseMethod nonlocal-return regression");
     }
 
+    /// GNU's internally generic logical/vector coercions exactly: factors
+    /// decode through their logical level labels, attributes stay stripped
+    /// in the primitive fallback, and user as.logical methods return their
+    /// verbatim object. Oracle probe: /tmp/rport-r18-factor-coercion-oracle.R.
+    #[test]
+    fn factor_logical_coercion_internal_dispatch_regression() {
+        let mut session = Session::new();
+        let script = r#"
+x <- factor(c('FALSE','TRUE','maybe',NA))
+expected <- c(FALSE, TRUE, NA, NA)
+stopifnot(identical(as.logical(x), expected),
+          identical(as.vector(x, 'logical'), expected),
+          identical(as.logical(ordered(c('FALSE','TRUE'))), c(FALSE, TRUE)))
+xn <- factor(c(a='FALSE',b='TRUE'), levels=c('FALSE','TRUE'))
+stopifnot(identical(as.logical(xn), c(FALSE, TRUE)), is.null(names(as.logical(xn))))
+as.logical.keep <- function(x, ...) structure(TRUE, names='method', note=9L)
+ans <- as.logical(structure('tRuE', class='keep'))
+stopifnot(identical(names(ans), 'method'), identical(attr(ans, 'note'), 9L))
+i <- 0L
+side <- function() { i <<- i + 1L; structure('TRUE', class='missing-method-class') }
+stopifnot(identical(as.logical(side()), TRUE), i == 1L)
+"#;
+        session
+            .eval_script(script)
+            .expect("factor logical coercion regression");
+    }
+
     /// GNU's octmode/hexmode bitwise lattice exactly: Ops dispatch reaches
     /// the base methods even over zero-length operands, character operands
     /// parse through strtoi in the mode base, bitw* answers integer(0) for

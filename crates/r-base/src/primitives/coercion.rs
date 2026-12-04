@@ -927,9 +927,16 @@ pub(super) fn as_vector_builtin(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
+    // GNU's internal as.vector generic probes as.vector.<class> before the
+    // mode lattice, forwarding the complete original argument lattice —
+    // mode included — exactly as as.vector.factor and user methods expect.
+    let probe = dispatch_or_eval_probe(heap, interner, "as.vector", args, caller_env)?;
+    if let Some(dispatched) = probe.dispatched {
+        return Ok(dispatched);
+    }
     // as.vector strips every attribute — the bare vector remains.
     // The optional mode argument coerces exactly as GNU.
-    let raw = raw_args(heap, args);
+    let raw = raw_args(heap, probe.promised_args);
     let first = eval(heap, interner, raw[0], caller_env)?;
     let first = force_if_promise(heap, interner, first)?;
     let stripped = match heap.object(first) {
@@ -940,6 +947,9 @@ pub(super) fn as_vector_builtin(
         let evaluated = eval(heap, interner, mode_expr, caller_env)?;
         let mode_v = force_if_promise(heap, interner, evaluated)?;
         if let Some(mode) = string_operand(heap, interner, mode_v) {
+            if mode == "logical" {
+                return coerce_logical(heap, interner, stripped);
+            }
             if mode == "character" {
                 return coerce_character(heap, interner, stripped);
             }
