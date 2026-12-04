@@ -763,7 +763,7 @@ pub fn subset2_assign_primitive(
                     }
                 }
             }
-            Slot::Name(name) => match names.iter().position(|n| n == &name) {
+            Slot::Name(name) => match names.iter().position(|n| n == &name && !n.is_empty()) {
                 Some(pos) => {
                     if is_null_value {
                         new_items.remove(pos);
@@ -1052,9 +1052,10 @@ fn subset_replace_core(
         let mut cur_len = base_length;
         let mut grew = false;
         for text in &index_texts {
-            if text == "\0NA" || text.is_empty() {
-                continue;
-            }
+            // Replacement names are not extraction subscripts: NA and the
+            // empty string are both valid new-name payloads in GNU. Empty
+            // existing names still never match (so empty appends another
+            // empty name), while NA names do match existing NA names.
             match names.iter().position(|n| n == text && !n.is_empty()) {
                 Some(pos) => positions.push(pos as i32 + 1),
                 None => {
@@ -1503,6 +1504,12 @@ fn subset_replace_core(
             }
             return Ok(result);
         }
+    }
+    // Atomic vectors cannot store a NULL element. Once a genuine position
+    // was selected, GNU reports the zero-length replacement rather than
+    // the type-promotion fallback.
+    if value == ValueId::NIL && !positions.is_empty() {
+        return Err(EvalError::TypeError("replacement has length zero"));
     }
     // Integer object with real value: GNU widens the whole vector to real.
     Err(EvalError::TypeError("replacement type mismatch"))

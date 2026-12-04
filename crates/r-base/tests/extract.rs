@@ -121,3 +121,50 @@ report("m[[1, 1, 1]]", function() m[[1, 1, 1]])
         )
     );
 }
+
+#[test]
+fn empty_and_na_names_extend_through_character_replacement() {
+    let mut session = Session::new();
+    let output = session
+        .eval_script(
+            r#"report <- function(label, f) {
+  res <- tryCatch(list(kind = "value", value = f()), error = function(e) list(kind = "error", message = conditionMessage(e)))
+  if (res$kind == "error") {
+    cat(label, " ERROR ", res$message, "\n", sep = "")
+  } else {
+    v <- res$value
+    nm <- names(v)
+    key <- "NULL"
+    if (!is.null(nm)) {
+      parts <- character(length(nm))
+      for (i in seq_along(nm)) parts[i] <- if (is.na(nm[i])) "<NA>" else nm[i]
+      key <- paste(parts, collapse = "|")
+    }
+    cat(label, " len=", length(v), " names=", key, "\n", sep = "")
+  }
+}
+report('atomic [[""]]<-', function() { x <- structure(1:4, names = c(letters[1:3], "")); x[[""]] <- 5; x })
+report('atomic [[NA]]<-', function() { x <- structure(1:4, names = c(letters[1:3], "")); x[[NA_character_]] <- 5; x })
+report('atomic [""]<-', function() { x <- structure(1:4, names = c(letters[1:3], "")); x[""] <- 6; x })
+report('atomic [NA]<-', function() { x <- structure(1:4, names = c(letters[1:3], "")); x[NA_character_] <- 6; x })
+report('atomic NA-name match', function() { x <- c(1, 2, 3); names(x) <- c("", NA, "x"); x[[NA_character_]] <- 5; x })
+report('list [[""]]<-', function() { x <- list(a = 1, b = 2, c = 3, 4); names(x)[4] <- ""; x[[""]] <- 5; x })
+report('list [""]<-', function() { x <- list(a = 1, b = 2, c = 3, 4); names(x)[4] <- ""; x[""] <- 6; x })
+report('atomic null replacement', function() { x <- c(a = 1, b = 2); x[["zz"]] <- NULL; x })
+"#,
+        )
+        .expect("character replacement name-extension probe");
+    assert_eq!(
+        output,
+        concat!(
+            "atomic [[\"\"]]<- len=5 names=a|b|c||\n",
+            "atomic [[NA]]<- len=5 names=a|b|c||<NA>\n",
+            "atomic [\"\"]<- len=5 names=a|b|c||\n",
+            "atomic [NA]<- len=5 names=a|b|c||<NA>\n",
+            "atomic NA-name match len=3 names=|<NA>|x\n",
+            "list [[\"\"]]<- len=5 names=a|b|c||\n",
+            "list [\"\"]<- len=5 names=a|b|c||\n",
+            "atomic null replacement ERROR replacement has length zero\n",
+        )
+    );
+}
