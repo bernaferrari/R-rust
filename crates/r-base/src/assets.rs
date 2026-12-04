@@ -69,6 +69,10 @@ pub const BAKED_PACKAGES: &[(&str, &str)] = &[
     ),
     ("stats4", include_str!("assets/packages/stats4/DESCRIPTION")),
     ("tools", include_str!("assets/packages/tools/DESCRIPTION")),
+    (
+        "splines",
+        include_str!("assets/packages/splines/DESCRIPTION"),
+    ),
 ];
 
 /// The synthetic library root backing installed base-package resources.
@@ -82,8 +86,30 @@ pub const BAKED_LIBRARY_ROOT: &str = "/rport/builtin-library";
 /// consumer is reg-tests-1b.R's `system.file("data/morley.tab")` probe,
 /// but keeping the resource-relative path here preserves the installed
 /// tree shape rather than baking in a one-off lookup.
-pub const BAKED_PACKAGE_FILES: &[(&str, &str, &[u8])] = &[(
-    "datasets",
-    "data/morley.tab",
-    include_bytes!("assets/datasets/data/morley.tab"),
-)];
+pub const BAKED_PACKAGE_FILES: &[(&str, &str, &[u8])] = &[
+    (
+        "datasets",
+        "data/morley.tab",
+        include_bytes!("assets/datasets/data/morley.tab"),
+    ),
+    (
+        "splines",
+        "NAMESPACE",
+        include_bytes!("assets/packages/splines/NAMESPACE"),
+    ),
+    (
+        "splines",
+        "R/splineClasses.R",
+        include_bytes!("assets/packages/splines/R/splineClasses.R"),
+    ),
+    (
+        "splines",
+        "R/splines.R",
+        include_bytes!("assets/packages/splines/R/splines.R"),
+    ),
+    (
+        "splines",
+        "R/zzz.R",
+        include_bytes!("assets/packages/splines/R/zzz.R"),
+    ),
+];

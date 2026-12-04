@@ -25,6 +25,13 @@ pub(in crate::primitives) fn directory(
         .iter()
         .map(|root| format!("{}/{package}", root.trim_end_matches('/')))
         .find(|dir| vfile::file_exists(heap, &format!("{dir}/DESCRIPTION")))
+        .or_else(|| {
+            // GNU always searches the system library after user libraries.
+            // The pure world's system library is resident rather than host-
+            // backed; its DESCRIPTION files are provisioned at bootstrap.
+            let dir = format!("{}/{package}", crate::assets::BAKED_LIBRARY_ROOT);
+            vfile::file_exists(heap, &format!("{dir}/DESCRIPTION")).then_some(dir)
+        })
 }
 
 fn description(heap: &Heap, dir: &str) -> Result<BTreeMap<String, String>, RSignal> {
@@ -207,6 +214,47 @@ pub(super) fn check_version(
 struct Directives {
     exports: Vec<String>,
     imports: Vec<(String, Vec<String>)>,
+    dynlibs: Vec<DynlibDirective>,
+    s3methods: Vec<S3MethodDirective>,
+}
+
+struct DynlibDirective {
+    registration: bool,
+}
+
+struct S3MethodDirective {
+    generic: String,
+    class: String,
+    method: Option<String>,
+}
+
+fn namespace_atom_text(
+    heap: &Heap,
+    interner: &SymbolInterner,
+    value: ValueId,
+) -> Option<String> {
+    match heap.object(value) {
+        Some(RObject::Symbol { name, .. }) => Some(interner.symbol_name(*name).to_owned()),
+        Some(RObject::String(strings)) if strings.len() == 1 => {
+            Some(interner.string_text(strings[0]).to_owned())
+        }
+        _ => None,
+    }
+}
+
+fn namespace_tag_text(heap: &Heap, interner: &SymbolInterner, tag: ValueId) -> Option<String> {
+    match heap.object(tag) {
+        Some(RObject::Symbol { name, .. }) => Some(interner.symbol_name(*name).to_owned()),
+        _ => None,
+    }
+}
+
+fn namespace_literal_true(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> bool {
+    match heap.object(value) {
+        Some(RObject::Logical(values)) => values.first().copied().unwrap_or(0) != 0,
+        Some(RObject::Symbol { name, .. }) => matches!(interner.symbol_name(*name), "TRUE" | "T"),
+        _ => false,
+    }
 }
 
 fn directives(
@@ -224,28 +272,50 @@ fn directives(
         let Some(RObject::Symbol { name, .. }) = heap.object(*car) else {
             continue;
         };
-        let directive = interner.symbol_name(*name);
-        if !matches!(directive, "export" | "import" | "importFrom") {
+        let directive = interner.symbol_name(*name).to_owned();
+        if directive == "useDynLib" {
+            let mut registration = false;
+            let mut args = *cdr;
+            while let Some((arg, next, tag)) = pairlist_parts(heap, args) {
+                if namespace_tag_text(heap, interner, tag).as_deref() == Some(".registration") {
+                    registration = namespace_literal_true(heap, interner, arg);
+                }
+                args = next;
+            }
+            result.dynlibs.push(DynlibDirective { registration });
+            continue;
+        }
+        if !matches!(directive.as_str(), "export" | "import" | "importFrom" | "S3method") {
             continue;
         }
         let mut names = Vec::new();
         let mut args = *cdr;
-        while let Some((arg, next, _)) = pairlist_parts(heap, args) {
-            let name = match heap.object(arg) {
-                Some(RObject::Symbol { name, .. }) => interner.symbol_name(*name).to_owned(),
-                Some(RObject::String(strings)) if strings.len() == 1 => {
-                    interner.string_text(strings[0]).to_owned()
-                }
-                _ => return Err(EvalError::TypeError("invalid NAMESPACE directive").into()),
+        while let Some((arg, next, tag)) = pairlist_parts(heap, args) {
+            // S3method's triple is positional in package NAMESPACE files.
+            // Named export/import forms are not part of GNU's grammar here.
+            if namespace_tag_text(heap, interner, tag).is_some() {
+                return Err(EvalError::TypeError("invalid NAMESPACE directive").into());
+            }
+            let Some(name) = namespace_atom_text(heap, interner, arg) else {
+                return Err(EvalError::TypeError("invalid NAMESPACE directive").into());
             };
             names.push(name);
             args = next;
         }
-        match directive {
+        match directive.as_str() {
             "export" => result.exports.extend(names),
             "import" => result
                 .imports
                 .extend(names.into_iter().map(|name| (name, Vec::new()))),
+            "S3method" => {
+                if names.len() >= 2 {
+                    result.s3methods.push(S3MethodDirective {
+                        generic: names[0].clone(),
+                        class: names[1].clone(),
+                        method: names.get(2).cloned(),
+                    });
+                }
+            }
             _ => {
                 let mut names = names.into_iter();
                 if let Some(package) = names.next() {
@@ -255,6 +325,94 @@ fn directives(
         }
     }
     Ok(result)
+}
+
+fn install_dynlib_registrations(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    package: &str,
+    namespace: ValueId,
+    directives: Option<&Directives>,
+) -> Result<(), RSignal> {
+    if !directives
+        .is_some_and(|directives| directives.dynlibs.iter().any(|lib| lib.registration))
+    {
+        return Ok(());
+    }
+    for registration in crate::native_inventory::native_inventory_for_package(package) {
+        let symbol = crate::packages::make_native_symbol_object(heap, interner, registration);
+        env::define(
+            heap,
+            namespace,
+            interner.intern_symbol(registration.binding),
+            symbol,
+        )
+        .map_err(|_| EvalError::TypeError("cannot define package native routine"))?;
+    }
+    Ok(())
+}
+
+/// Register source-package S3 methods using the same decisive object GNU's
+/// registerS3method uses: the closure environment of the generic as resolved
+/// from the loading namespace. Foreign-generic methods consequently land in
+/// the generic home's table (predict.polySpline in stats), while methods for
+/// package-owned generics land in the package's own table.
+fn register_s3_directives(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    namespace: ValueId,
+    base: ValueId,
+    directives: &Directives,
+) -> Result<(), RSignal> {
+    let table_sym = interner.intern_symbol(".__S3MethodsTable__.");
+    for row in &directives.s3methods {
+        let method_name = row
+            .method
+            .clone()
+            .unwrap_or_else(|| format!("{}.{}", row.generic, row.class));
+        let method_sym = interner.intern_symbol(&method_name);
+        let Some((_, method_binding)) = env::lookup(heap, namespace, method_sym) else {
+            // GNU warns for a declared-but-missing method and continues the
+            // namespace load. The warning surface is outside this low-level
+            // loader; omitting the table entry preserves the operational part.
+            continue;
+        };
+        let generic_sym = interner.intern_symbol(&row.generic);
+        let defenv = if matches!(row.generic.as_str(), "Math" | "Ops" | "matrixOps" | "Summary" | "Complex") {
+            base
+        } else if let Some((_, generic_binding)) = env::lookup(heap, namespace, generic_sym) {
+            let generic = force_if_promise(heap, interner, generic_binding.value)?;
+            match heap.object(generic) {
+                Some(RObject::Closure { env: closure_env, .. }) => *closure_env,
+                _ => base,
+            }
+        } else {
+            base
+        };
+        let table = match env::lookup_in_frame(heap, defenv, table_sym) {
+            Some(binding) => force_if_promise(heap, interner, binding.value)?,
+            None => {
+                let table = env::new_environment(heap, base);
+                env::define(heap, defenv, table_sym, table)
+                    .map_err(|_| EvalError::TypeError("cannot define S3 methods table"))?;
+                table
+            }
+        };
+        let registered_sym = interner.intern_symbol(&format!("{}.{}", row.generic, row.class));
+        env::define(heap, table, registered_sym, method_binding.value)
+            .map_err(|_| EvalError::TypeError("cannot register S3 method"))?;
+        let home_package = heap
+            .packages
+            .package_registry
+            .iter()
+            .find_map(|(name, home)| (*home == defenv).then(|| name.clone()));
+        if let Some(home_package) = home_package {
+            if let Some(runtime) = heap.packages.namespace_runtime.get_mut(&home_package) {
+                runtime.s3methods_env = Some(table);
+            }
+        }
+    }
+    Ok(())
 }
 
 pub(super) fn attach_dependencies(
@@ -318,6 +476,29 @@ pub(super) fn load_checked(
     result
 }
 
+/// Enumerate resident virtual files below one package R directory. The
+/// built-in library is resident even in native sessions, where the browser
+/// filesystem is not enabled wholesale; treat those provisioned bytes as
+/// visible exactly as vfile::read_file already does for direct paths.
+fn resident_virtual_files(heap: &Heap, dir: &str) -> Vec<String> {
+    let absolute_prefix = format!("{}/", dir.trim_end_matches('/'));
+    let canonical_prefix = absolute_prefix.trim_start_matches('/').to_owned();
+    let mut out: Vec<String> = heap
+        .io
+        .browser_files
+        .keys()
+        .filter_map(|path| {
+            path.strip_prefix(&absolute_prefix)
+                .or_else(|| path.strip_prefix(&canonical_prefix))
+        })
+        .filter(|name| !name.contains('/'))
+        .map(str::to_owned)
+        .collect();
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
 fn load(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
@@ -333,6 +514,10 @@ fn load(
         .ok_or(EvalError::TypeError("missing or invalid package Version"))?;
     check_version(package, version, requirement, false)?;
     let kernsmooth = package == "KernSmooth" && version == "2.23-27";
+    // Base-package compiled code is not a host dlopen in the pure world;
+    // splines is supported through its two registered kernels mirrored in
+    // native_inventory.rs. Other NeedsCompilation packages still fail closed.
+    let supported_compiled = kernsmooth || (package == "splines" && version == "4.7.0");
     for dependency in dependencies(fields.get("Depends")) {
         if dependency.package == "R"
             && let Some((op, required)) = dependency.requirement
@@ -348,7 +533,7 @@ fn load(
             .into());
         }
     }
-    if !kernsmooth
+    if !supported_compiled
         && fields
             .get("NeedsCompilation")
             .is_some_and(|value| value.eq_ignore_ascii_case("yes"))
@@ -372,7 +557,10 @@ fn load(
         }
     };
     let r_dir = format!("{dir}/R");
-    let mut files = if heap.io.browser_files_enabled {
+    let resident_files = resident_virtual_files(heap, &r_dir);
+    let mut files = if !resident_files.is_empty() {
+        resident_files
+    } else if heap.io.browser_files_enabled {
         vfile::browser_entries(heap, &r_dir)
             .into_iter()
             .filter(|(name, directory)| !directory && !name.contains('/'))
@@ -444,6 +632,14 @@ fn load(
         env::define(heap, frame, interner.intern_symbol(name), value)
             .map_err(|_| EvalError::TypeError("cannot define namespace metadata"))?;
     }
+
+    install_dynlib_registrations(
+        heap,
+        interner,
+        package,
+        namespace,
+        directives.as_ref(),
+    )?;
 
     let use_lazy_database = crate::lazyload::has_code_database(heap, dir, package);
     if use_lazy_database {
@@ -528,11 +724,14 @@ fn load(
             env::define(heap, exports, symbol, target)
                 .map_err(|_| EvalError::TypeError("cannot define namespace export"))?;
         }
+        register_s3_directives(heap, interner, namespace, base, directives)?;
     }
     for frame in [imports, namespace, exports] {
         let _ = env::lock_all_bindings(heap, frame);
         let _ = env::lock_environment(heap, frame);
     }
+    let table_sym = interner.intern_symbol(".__S3MethodsTable__.");
+    let own_s3_table = env::lookup_in_frame(heap, namespace, table_sym).map(|binding| binding.value);
     let runtime = heap
         .packages
         .namespace_runtime
@@ -541,6 +740,7 @@ fn load(
     runtime.namespace_env = Some(namespace);
     runtime.imports_env = Some(imports);
     runtime.exports_env = directives.is_some().then_some(exports);
+    runtime.s3methods_env = own_s3_table;
     heap.register_loaded_namespace(package, namespace);
     Ok(namespace)
 }

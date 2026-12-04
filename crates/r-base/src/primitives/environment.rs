@@ -355,6 +355,55 @@ pub fn dollar_assign_primitive(
                 .map_err(|_| RSignal::Error(EvalError::UnsupportedForm("env define")))?;
             Ok(object)
         }
+        Some(RObject::Expression(items)) => {
+            // EXPRSXP names live in the ordinary names attribute, but the
+            // container type is preserved through element assignment.
+            let items = items.clone();
+            let existing_names: Vec<String> = match get_attrib(heap, interner, object, "names")
+                .and_then(|id| match heap.object(id) {
+                    Some(RObject::String(entries)) => Some(
+                        entries
+                            .iter()
+                            .map(|e| interner.string_text(*e).to_string())
+                            .collect(),
+                    ),
+                    _ => None,
+                }) {
+                Some(n) => n,
+                None => vec![String::new(); items.len()],
+            };
+            let mut new_items = items;
+            let mut new_names = existing_names;
+            if new_names.len() < new_items.len() {
+                new_names.resize(new_items.len(), String::new());
+            }
+            let removal = value == ValueId::NIL || matches!(heap.object(value), Some(RObject::Nil));
+            match new_names.iter().position(|n| n == &name) {
+                Some(position) => {
+                    if removal {
+                        new_items.remove(position);
+                        new_names.remove(position);
+                    } else {
+                        new_items[position] = value;
+                    }
+                }
+                None => {
+                    if !removal {
+                        new_items.push(value);
+                        new_names.push(name);
+                    }
+                }
+            }
+            let mut result = heap.alloc(RObject::Expression(new_items));
+            let interned: Vec<r_core::intern::InternedStr> = new_names
+                .iter()
+                .map(|n| interner.intern_string(n))
+                .collect();
+            let names_vec = heap.alloc(RObject::String(interned));
+            result = copy_with_attrib(heap, interner, result, "names", names_vec)
+                .map_err(RSignal::from)?;
+            Ok(result)
+        }
         Some(RObject::List(items)) => {
             let items = items.clone();
             let existing_names: Vec<String> = match get_attrib(heap, interner, object, "names")

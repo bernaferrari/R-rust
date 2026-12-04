@@ -197,6 +197,9 @@ pub use serialization::{
     save_rds_primitive, serialize_primitive, sniff_decompress, unserialize_primitive,
 };
 
+mod splines_native;
+use splines_native::{spline_basis_native_adapter, spline_value_native_adapter};
+
 mod stats_native;
 use stats_native::{
     approx_native_adapter, approx_test_native_adapter, arima_css_native_adapter,
@@ -3047,6 +3050,12 @@ fn call_primitive_cold(
                     }
                     ("stats", "nextn") if values.len() == 2 => {
                         nextn_native_adapter(heap, interner, &values)
+                    }
+                    ("splines", "spline_basis") if values.len() == 4 => {
+                        spline_basis_native_adapter(heap, interner, &values)
+                    }
+                    ("splines", "spline_value") if values.len() == 5 => {
+                        spline_value_native_adapter(heap, interner, &values)
                     }
                     ("stats", "SplineCoef") if values.len() == 3 => {
                         spline_coef_native_adapter(heap, interner, &values)

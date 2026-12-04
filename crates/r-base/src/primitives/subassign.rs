@@ -1561,6 +1561,81 @@ fn subset_replace_core(
         }
         return Ok(result);
     }
+    // Expression replacement mirrors generic-vector positional semantics
+    // while preserving EXPRSXP type. An expression replacement distributes
+    // its elements; a language object is itself one expression element.
+    if let Some(RObject::Expression(target)) = heap.object(object).cloned() {
+        if value == ValueId::NIL {
+            let mut out: Vec<ValueId> = Vec::new();
+            for (i, item) in target.iter().enumerate() {
+                if !positions.contains(&i) {
+                    out.push(*item);
+                }
+            }
+            let result = heap.alloc(RObject::Expression(out));
+            if let Some(entries) = &source_name_entries {
+                let kept: Vec<r_core::intern::InternedStr> = entries
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, _)| !positions.contains(i))
+                    .map(|(_, e)| *e)
+                    .collect();
+                let names_vec = heap.alloc(RObject::String(kept));
+                return copy_with_attrib(heap, interner, result, "names", names_vec)
+                    .map_err(|_e| EvalError::TypeError("names attach"));
+            }
+            return Ok(result);
+        }
+        let elements: Vec<ValueId> = match heap.object(value) {
+            Some(RObject::Expression(items)) => items.clone(),
+            Some(RObject::List(items)) => items.clone(),
+            Some(RObject::Language { .. }) => vec![value],
+            _ => {
+                let vlen = vector_length(heap, value).unwrap_or(0);
+                if vlen == 0 {
+                    Vec::new()
+                } else if vlen == 1 {
+                    vec![single_bracket_replacement_element(heap, value)]
+                } else {
+                    let mut parts = Vec::with_capacity(vlen);
+                    for i in 0..vlen {
+                        parts.push(
+                            extract_elements(heap, interner, value, &[i])
+                                .map_err(|_e| EvalError::TypeError("element extract"))?,
+                        );
+                    }
+                    parts
+                }
+            }
+        };
+        if elements.is_empty() {
+            return Err(EvalError::TypeError("replacement has length zero"));
+        }
+        let mut out = target.clone();
+        let required = positions
+            .iter()
+            .max()
+            .map(|m| m + 1)
+            .unwrap_or(0)
+            .max(minimum_length);
+        while out.len() < required {
+            out.push(ValueId::NIL);
+        }
+        for (n, pos) in positions.iter().enumerate() {
+            out[*pos] = elements[n % elements.len()];
+        }
+        let result = heap.alloc(RObject::Expression(out));
+        if let Some(entries) = &source_name_entries {
+            let mut name_texts: Vec<r_core::intern::InternedStr> = entries.clone();
+            while name_texts.len() < required {
+                name_texts.push(interner.intern_string(""));
+            }
+            let names_vec = heap.alloc(RObject::String(name_texts));
+            return copy_with_attrib(heap, interner, result, "names", names_vec)
+                .map_err(|_e| EvalError::TypeError("names attach"));
+        }
+        return Ok(result);
+    }
     // Language replacement exactly as GNU's pairlist writing arranges —
     // the object decomposes, the replacement flows through the list
     // machinery, and the result rebuilds into the call shape.

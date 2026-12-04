@@ -5123,6 +5123,60 @@ stopifnot(is.na(det(matrix(c(1,NA,0,1),2))))
             .expect("matrix-vector promotion/det GNU oracle regression");
     }
 
+    /// Round-20 reg-tests-1b lattice: the resident GNU splines package loads
+    /// through its NAMESPACE, NextMethod preserves named optional arguments,
+    /// model.frame drops unused factor levels, and expression replacement
+    /// preserves EXPRSXP type.
+    #[test]
+    fn splines_nextmethod_modelframe_expression_regression() {
+        let mut session = Session::new();
+        session
+            .eval_script(
+                r##"
+h <- function(object, x, nseg=50, deriv=0, ...) UseMethod("h")
+h.a <- function(object, x, nseg=50, deriv=0, ...) NextMethod("h")
+h.b <- function(object, x, nseg=50, deriv=0, ...) deriv
+stopifnot(identical(h(structure(1,class=c("a","b")),2,deriv=3), 3))
+
+f <- factor(c(NA, 1, 2), levels = 1:3, labels = 1:3)
+mf <- model.frame(~ f, na.action = na.pass, drop.unused.levels = TRUE)
+stopifnot(identical(mf$f, f[,drop=TRUE]))
+
+x1 <- x2 <- x3 <- expression(a = pi, b = pi^2)
+x1["b"] <- expression(pi^3)
+stopifnot(is.expression(x1))
+x1["a"] <- NULL
+stopifnot(is.expression(x1))
+x2[["b"]] <- quote(pi^3)
+stopifnot(is.expression(x2))
+x2[["a"]] <- NULL
+stopifnot(is.expression(x2))
+x3$a <- NULL
+stopifnot(is.expression(x3))
+
+stopifnot(require(splines))
+d1 <- c(616.1, 570.1, 523.7, 477.3, 431.3, 386.2, 342.4, 300.4, 260.4,
+        222.7, 187.8, 155.7, 126.7, 100.8,  78.1,  58.6,  42.2,  28.7,
+         18.1,  10.2)
+r1 <- c(104.4, 110  , 115.5, 121,   126.6, 132.1, 137.7, 143.2, 148.8,
+        154.3, 159.9, 165.4, 170.9, 176.5, 182,   187.6, 193.1, 198.7,
+        204.2, 209.8)
+sp1 <- interpSpline(r1,d1)
+psp1 <- predict(sp1)
+bsp1 <- backSpline(sp1)
+dy <- diff(predict(bsp1, .5 + 18:30)$y)
+stopifnot(-.9 < dy, dy < -.35)
+stopifnot(identical(sprintf('%a', dy), c(
+'-0x1.2cea3d280d3p-1', '-0x1.202083f625cp-1', '-0x1.1356cac43e6p-1',
+'-0x1.068d119256ep-1', '-0x1.f386b0c0dfp-2', '-0x1.d9f33e5d102p-2',
+'-0x1.c05fcbf9414p-2', '-0x1.a6cc5995726p-2', '-0x1.8d38e731a38p-2',
+'-0x1.73a574cdd4ap-2', '-0x1.be9c99f2944p-1', '-0x1.d3e3b8d92c6p-2')))
+detach("package:splines")
+"##,
+            )
+            .expect("splines/model.frame/expression GNU regression");
+    }
+
     #[test]
     fn finalizer_warnings_flush_after_finalizer_output_and_main_warnings() {
         let mut session = Session::new();

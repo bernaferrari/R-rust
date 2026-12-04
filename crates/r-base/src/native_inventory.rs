@@ -984,6 +984,23 @@ pub const PARALLEL_NATIVE_REGISTRATIONS: &[NativeRoutineRegistration] = &[
     },
 ];
 
+pub const SPLINES_NATIVE_REGISTRATIONS: &[NativeRoutineRegistration] = &[
+    NativeRoutineRegistration {
+        package: "splines",
+        binding: "C_spline_basis",
+        symbol: "spline_basis",
+        interface: "Call",
+        arity: 4,
+    },
+    NativeRoutineRegistration {
+        package: "splines",
+        binding: "C_spline_value",
+        symbol: "spline_value",
+        interface: "Call",
+        arity: 5,
+    },
+];
+
 pub const STATS_NATIVE_REGISTRATIONS: &[NativeRoutineRegistration] = &[
     NativeRoutineRegistration {
         package: "stats",
@@ -3144,6 +3161,7 @@ pub fn native_inventory_for_package(package: &str) -> &'static [NativeRoutineReg
         "graphics" => GRAPHICS_NATIVE_REGISTRATIONS,
         "methods" => METHODS_NATIVE_REGISTRATIONS,
         "parallel" => PARALLEL_NATIVE_REGISTRATIONS,
+        "splines" => SPLINES_NATIVE_REGISTRATIONS,
         "stats" => STATS_NATIVE_REGISTRATIONS,
         "tcltk" => TCLTK_NATIVE_REGISTRATIONS,
         "tools" => TOOLS_NATIVE_REGISTRATIONS,
@@ -3160,6 +3178,7 @@ pub fn baked_native_inventory() -> impl Iterator<Item = &'static NativeRoutineRe
         GRDEVICES_NATIVE_REGISTRATIONS,
         METHODS_NATIVE_REGISTRATIONS,
         TOOLS_NATIVE_REGISTRATIONS,
+        SPLINES_NATIVE_REGISTRATIONS,
         &[],
     ]
     .into_iter()

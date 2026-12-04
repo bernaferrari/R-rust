@@ -64,6 +64,33 @@ model.frame.default <- function(formula, data = NULL, subset = NULL, na.action, 
         if (is.character(na.action)) na.action <- match.fun(na.action)
         d <- na.action(d)
     }
+    ## GNU's post-construction factor-level fixup. xlev is authoritative
+    ## when supplied; otherwise drop.unused.levels applies factor subsetting
+    ## to every factor column that actually has unused levels.
+    if (length(xlev)) {
+        for (nm in names(xlev)) {
+            if (!is.null(xl <- xlev[[nm]])) {
+                xi <- d[[nm]]
+                if (is.character(xi)) xi <- as.factor(xi)
+                if (!is.factor(xi) || is.null(nxl <- levels(xi))) {
+                    warning(sprintf("variable '%s' is not a factor", nm), domain = NA)
+                } else {
+                    xi <- xi[, drop = TRUE]
+                    nxl <- levels(xi)
+                    if (any(m <- is.na(match(nxl, xl))))
+                        stop(sprintf("factor %s has new level %s", nm,
+                                     paste(nxl[m], collapse = ", ")), domain = NA)
+                    d[[nm]] <- factor(xi, levels = xl, exclude = NULL)
+                }
+            }
+        }
+    } else if (drop.unused.levels) {
+        for (nm in names(d)) {
+            x <- d[[nm]]
+            if (is.factor(x) && length(unique(x[!is.na(x)])) < length(levels(x)))
+                d[[nm]] <- x[, drop = TRUE]
+        }
+    }
     attr(d, "terms") <- formula
     d
 }

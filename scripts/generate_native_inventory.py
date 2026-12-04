@@ -21,13 +21,14 @@ OUT = ROOT / "crates/r-base/src/native_inventory.rs"
 # useDynLib(<pkg>, .registration = TRUE, .fixes = "C_") creates C_<symbol>
 # variables for these packages. graphics explicitly lists already-prefixed
 # registration variables instead of using .fixes.
-C_FIXED_PACKAGES = {"grDevices", "methods", "parallel", "stats", "tools", "utils"}
+C_FIXED_PACKAGES = {"grDevices", "methods", "parallel", "splines", "stats", "tools", "utils"}
 BAKED_ORACLE_COUNTS = {
     "stats": {"C": 11, "Call": 184, "Fortran": 14, "External": 15},
     "utils": {"Call": 15, "External": 25},
     "graphics": {"Call": 4, "External": 33},
     "grDevices": {"Call": 20, "External": 32},
     "methods": {"Call": 26},
+    "splines": {"Call": 2},
     "tools": {"C": 1, "Call": 19, "External": 2},
 }
 
@@ -167,6 +168,11 @@ def main() -> int:
     for path in sorted((ROOT / "r-source/src/library").glob("*/src/init.c")):
         package = path.parts[-3]
         inventories[package] = parse_init(path)
+    # GNU splines is small enough that its registration table lives in
+    # splines.c rather than a separate init.c translation unit.
+    splines_registration = ROOT / "r-source/src/library/splines/src/splines.c"
+    if splines_registration.exists():
+        inventories["splines"] = parse_init(splines_registration)
 
     errors = []
     for package, expected in BAKED_ORACLE_COUNTS.items():
@@ -238,7 +244,7 @@ def main() -> int:
             "    [",
         ]
     )
-    for package in ("stats", "utils", "graphics", "grDevices", "methods", "stats4", "tools"):
+    for package in ("stats", "utils", "graphics", "grDevices", "methods", "stats4", "tools", "splines"):
         if package in inventories:
             const_name = package.upper().replace("-", "_") + "_NATIVE_REGISTRATIONS"
             lines.append(f"        {const_name},")

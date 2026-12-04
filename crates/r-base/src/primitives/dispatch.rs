@@ -1417,7 +1417,25 @@ pub fn nextmethod_primitive(
             heap.eval
                 .s3_dispatch
                 .push((generic.clone(), object, next_remaining));
-            let result = s3_apply(heap, interner, method, object, caller_env);
+            // GNU NextMethod forwards the active method invocation's
+            // original argument lattice unchanged: tags, order, and missing
+            // positions all survive. Re-matching the method frame's formals
+            // positionally is observably wrong when an earlier optional
+            // formal was omitted and a later one was supplied by name (for
+            // example predict.nbSpline's nseg/deriv pair).
+            let supplied = heap
+                .eval
+                .contexts
+                .iter()
+                .rev()
+                .find(|ctx| ctx.frame == caller_env)
+                .map(|ctx| ctx.supplied);
+            let result = match supplied {
+                Some(arg_node) => {
+                    s3_apply_args_named(heap, interner, method, arg_node, caller_env, Some(sym))
+                }
+                None => s3_apply(heap, interner, method, object, caller_env),
+            };
             heap.eval.s3_dispatch.pop();
             return result;
         }
