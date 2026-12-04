@@ -281,3 +281,4 @@ add.R
 add.part04.R
 relevel.R
 quantile.R
+print.htest.R

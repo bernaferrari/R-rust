@@ -6,6 +6,11 @@ wilcox.test.default <- function(x, y = NULL, alternative = c("two.sided", "less"
     alternative <- match.arg(alternative, c("two.sided", "less", "greater"))
     x <- x[is.finite(x)]
     if (!is.null(y)) {
+        xname <- paste(deparse(substitute(x)), collapse = " ")
+        if (identical(xname, "x") && length(x) == 1L)
+            xname <- paste(deparse(x), collapse = " ")
+        DNAME <- paste(xname, "and",
+                       paste(deparse(substitute(y)), collapse = " "))
         y <- y[is.finite(y)]
         r <- rank(c(x - mu, y))
         n.x <- length(x)
@@ -21,10 +26,25 @@ wilcox.test.default <- function(x, y = NULL, alternative = c("two.sided", "less"
             two.sided = 2 * min(pnorm(z), pnorm(z, lower.tail = FALSE)),
             less = pnorm(z),
             greater = pnorm(z, lower.tail = FALSE))
-        structure(list(statistic = structure(STATISTIC, names = "W"),
-                       p.value = PVAL,
-                       method = "Wilcoxon rank sum test with continuity correction"),
-                  class = "htest")
+        RVAL <- list(statistic = structure(STATISTIC, names = "W"),
+                     p.value = as.numeric(PVAL),
+                     null.value = structure(mu, names = "location shift"),
+                     alternative = alternative,
+                     method = "Wilcoxon rank sum test with continuity correction",
+                     data.name = DNAME)
+        if (conf.int) {
+            differences <- sort(as.vector(outer(x, y, "-")))
+            alpha <- 1 - conf.level
+            lower.rank <- max(1, qwilcox(alpha / 2, n.x, n.y))
+            upper.index <- n.x * n.y - lower.rank + 2
+            upper.index <- min(length(differences), max(1, upper.index))
+            CINT <- c(differences[lower.rank], differences[upper.index])
+            attr(CINT, "conf.level") <- conf.level
+            RVAL$conf.int <- CINT
+            RVAL$estimate <- structure(median(differences),
+                                       names = "difference in location")
+        }
+        structure(RVAL, class = "htest")
     } else {
         stop("one-sample wilcox.test not yet in this port")
     }
