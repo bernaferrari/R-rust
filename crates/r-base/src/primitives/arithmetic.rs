@@ -1789,6 +1789,14 @@ pub fn logicals_of_value(heap: &Heap, value: ValueId) -> Result<Vec<i32>, EvalEr
                 }
             })
             .collect()),
+        // GNU's zero-length arrangement exactly — the logical coercion
+        // walks elements, so a zero-length input of any type yields
+        // logical(0) before the elementwise type check ever fires (the
+        // PR#14244 back-compatibility arrangement for !list()).
+        Some(RObject::List(values)) if values.is_empty() => Ok(Vec::new()),
+        Some(RObject::Expression(values)) if values.is_empty() => Ok(Vec::new()),
+        Some(RObject::String(values)) if values.is_empty() => Ok(Vec::new()),
+        Some(RObject::Raw(values)) if values.is_empty() => Ok(Vec::new()),
         _ => Err(EvalError::TypeError(
             "logical operand must be logical or numeric",
         )),

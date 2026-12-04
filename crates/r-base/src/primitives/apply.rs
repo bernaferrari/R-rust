@@ -218,11 +218,75 @@ pub fn apply_family(
 
 /// GNU's simplification rule shape: every result a length-one atomic vector
 /// of one type unboxes elementwise; otherwise the list stands.
+
+/// GNU's factor-decode lattice exactly — factor-classed results simplify
+/// through their character labels exactly as unlist+as.vector arranges,
+/// the matrix assembly riding the decoded character vector rather than
+/// the integer codes.
+fn factor_classed(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> bool {
+    get_attrib(heap, interner, value, "class")
+        .and_then(|id| match heap.object(id) {
+            Some(RObject::String(vals)) => {
+                Some(vals.iter().any(|v| interner.string_text(*v) == "factor"))
+            }
+            _ => None,
+        })
+        .unwrap_or(false)
+}
+
+fn decode_factor_labels(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    value: ValueId,
+) -> ValueId {
+    let levels = get_attrib(heap, interner, value, "levels")
+        .and_then(|id| match heap.object(id) {
+            Some(RObject::String(vals)) => Some(vals.clone()),
+            _ => None,
+        })
+        .unwrap_or_default();
+    let codes = match heap.object(value) {
+        Some(RObject::Integer(vals)) => vals.clone(),
+        _ => Vec::new(),
+    };
+    let out: Vec<r_core::intern::InternedStr> = codes
+        .iter()
+        .map(|&code| {
+            if code == r_core::object::NA_INTEGER {
+                interner.intern_string("\0NA")
+            } else {
+                levels
+                    .get((code - 1).max(0) as usize)
+                    .copied()
+                    .unwrap_or_else(|| interner.intern_string(""))
+            }
+        })
+        .collect();
+    heap.alloc(RObject::String(out))
+}
+
 pub fn simplify_sapply(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
     results: Vec<ValueId>,
 ) -> EvalResult {
+    if results.is_empty() {
+        return Ok(heap.alloc(RObject::List(results)));
+    }
+    // Factor-classed results decode to their character labels before the
+    // homogeneous assembly exactly as GNU's unlist/as.vector lattice
+    // arranges — a factor never reaches the matrix as integer codes.
+    let all_factors = results
+        .iter()
+        .all(|r| factor_classed(heap, interner, *r));
+    let results = if all_factors {
+        results
+            .iter()
+            .map(|r| decode_factor_labels(heap, interner, *r))
+            .collect()
+    } else {
+        results
+    };
     if results.is_empty() {
         return Ok(heap.alloc(RObject::List(results)));
     }

@@ -161,14 +161,12 @@ pub fn extract_s3_dispatch(
                 heap.eval.s3_dispatch.push((generic, source, remaining));
                 // The original argument chain rides the method call
                 // exactly as GNU arranges — the object pre-forced, the
-                // subscripts lazy with their tags untouched.
-                let head = heap.alloc(RObject::Symbol {
-                    name: sym,
-                    value: ValueId::NIL,
-                    internal: ValueId::NIL,
-                });
+                // subscripts lazy with their tags untouched.  The selected
+                // closure heads the call itself exactly as the internal
+                // generic's direct invocation arranges, the namespace-held
+                // method never re-resolving through the caller chain.
                 let call = heap.alloc(RObject::Language {
-                    car: head,
+                    car: method,
                     cdr: args,
                     tag: ValueId::NIL,
                 });
