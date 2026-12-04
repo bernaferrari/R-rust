@@ -3242,6 +3242,43 @@ stopifnot(identical(deparse(quote(-(x+y))), "-(x + y)"),
             .expect("unary deparse precedence GNU oracle regression");
     }
 
+    /// GNU's formula environment lattice exactly: as.formula and reformulate
+    /// install the caller-supplied environment, existing formula objects pass
+    /// through unchanged, and the legacy character-form deprecations retain
+    /// their classed warning surface.
+    #[test]
+    fn formula_environment_and_reformulate_oracle_regression() {
+        let mut session = Session::new();
+        let script = r#"
+e <- new.env(parent = globalenv())
+f0 <- as.formula("~ x")
+stopifnot(identical(environment(f0), globalenv()),
+          identical(capture.output(print(f0)), "~x"))
+f1 <- as.formula("~ x", env = e)
+stopifnot(identical(environment(f1), e))
+f2 <- as.formula(f1, env = globalenv())
+stopifnot(identical(environment(f2), e))
+r0 <- reformulate("x")
+stopifnot(identical(environment(r0), globalenv()),
+          identical(deparse(r0), "~x"),
+          identical(capture.output(print(r0)), "~x"))
+r1 <- reformulate(c("x", "z"), response = "y", intercept = FALSE, env = e)
+stopifnot(identical(environment(r1), e),
+          identical(deparse(r1), "y ~ x + z - 1"))
+r2 <- reformulate(character(), env = e)
+stopifnot(identical(environment(r2), e), identical(deparse(r2), "~1"))
+w <- tryCatch(formula(c("~x", "~y")), warning = function(w) w)
+stopifnot(inherits(w, "deprecatedWarning"),
+          identical(conditionMessage(w),
+    "Using formula(x) is deprecated when x is a character vector of length > 1.\n  Consider formula(paste(x, collapse = \" \")) instead."))
+err <- tryCatch(formula("x"), error = function(e) e)
+stopifnot(identical(conditionMessage(err), "invalid formula \"x\": not a call"))
+"#;
+        session
+            .eval_script(script)
+            .expect("formula environment/reformulate GNU oracle regression");
+    }
+
     /// GNU ncolon's integer-boundary lattice and aov's Error-term marker
     /// handling: fractional endpoints can still produce integer sequences at
     /// integer.max, while the true out-of-range endpoint widens to double;

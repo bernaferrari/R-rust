@@ -1,6 +1,26 @@
-formula.default <- function(x, ...) {
-    if (!is.null(x$formula)) return(x$formula)
-    if (!is.null(x$terms)) return(x$terms)
-    NULL
+## GNU's formula.default exactly as models.R arranges — model objects
+## extract stored formula/terms/call components, while character and call
+## input evaluate through the formula constructor and receive env.
+formula.default <- function(x = NULL, env = parent.frame(), ...)
+{
+    notAtomic <- !is.atomic(x)
+    notnull <- function(z) notAtomic && !is.null(z)
+
+    if (notnull(x$formula)) eval(x$formula)
+    else if (notnull(x$terms)) {
+        z <- x$terms
+        oldClass(z) <- "formula"
+        z
+    }
+    else if (notnull(x$call$formula)) eval(x$call$formula)
+    else attr(x, "formula") %||% {
+        form <- switch(mode(x),
+                       NULL = structure(list(), class = "formula"),
+                       character = eval(str2expression(x)), # ever used?  formula.character!
+                       call = eval(x),
+                       stop("invalid formula"))
+        environment(form) <- env
+        form
+    }
 }
 
