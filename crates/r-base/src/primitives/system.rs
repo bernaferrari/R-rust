@@ -793,7 +793,16 @@ pub(super) fn sys_getlocale_builtin(
             return Err(EvalError::Condition("invalid 'category' argument".to_string()).into());
         }
     }
-    let locale = interner.intern_string("C");
+    let ctype = heap.io.locale_ctype.as_str();
+    let text = if matches!(ctype, "C" | "POSIX" | "") {
+        "C".to_owned()
+    } else {
+        // GNU forces LC_NUMERIC to C even when every other category follows
+        // the environment. Sys.getlocale()'s composite order is collate,
+        // ctype, monetary, numeric, time, messages.
+        format!("{ctype}/{ctype}/{ctype}/C/{ctype}/{ctype}")
+    };
+    let locale = interner.intern_string(&text);
     Ok(heap.alloc(RObject::String(vec![locale])))
 }
 
@@ -1240,7 +1249,11 @@ pub(super) fn extsoftversion_builtin(heap: &mut Heap, interner: &mut SymbolInter
         ("PCRE", ""),
         ("ICU", ""),
         ("TRE", ""),
-        ("iconv", ""),
+        ("iconv", if cfg!(target_os = "macos") {
+            "Apple or GNU libiconv 1.11 /usr/lib/libiconv.2.dylib"
+        } else {
+            ""
+        }),
         ("readline", ""),
         ("BLAS", ""),
         ("curl", ""),
