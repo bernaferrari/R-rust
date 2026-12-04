@@ -1084,6 +1084,30 @@ pub fn unlist_primitive(
     }
 }
 
+/// Convert a POSIXlt broken-down object to the POSIXct scalar/vector shape
+/// seq.POSIXt works on before delegating calendar stepping. The conversion
+/// uses the object's governing tzone exactly as as.POSIXct.POSIXlt arranges;
+/// seq itself drops element names because the result is freshly generated.
+fn posixlt_as_posixct_for_seq(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    value: ValueId,
+) -> Option<ValueId> {
+    let epochs = posixlt_to_epochs(heap, interner, value)?;
+    let converted = heap.alloc(RObject::Real(epochs));
+    let class = heap.alloc(RObject::String(vec![
+        interner.intern_string("POSIXct"),
+        interner.intern_string("POSIXt"),
+    ]));
+    let classed = copy_with_attrib(heap, interner, converted, "class", class).ok()?;
+    let zone = get_attrib(heap, interner, value, "tzone")
+        .map(|tz| string_vec(heap, interner, tz))
+        .and_then(|zones| zones.into_iter().find(|zone| !zone.is_empty()))
+        .unwrap_or_else(|| "UTC".to_string());
+    let tzone = heap.alloc(RObject::String(vec![interner.intern_string(&zone)]));
+    copy_with_attrib(heap, interner, classed, "tzone", tzone).ok()
+}
+
 /// `seq(from, to, by)` — GNU's general sequence. Integer-valued from/to/by
 /// yield integer sequences when from and by are both whole, matching the
 /// colon operator's integer fidelity; otherwise real. Positional and named
@@ -1142,17 +1166,35 @@ pub fn seq_primitive(
             }
             _ => None,
         };
-        if let Some(spec) = spec
-            && (is_date_classed(heap, interner, from) || is_posixct_classed(heap, interner, from))
-        {
-            return seq_datetime(
-                heap,
-                interner,
-                from,
-                lookup("to", 1),
-                &spec,
-                lookup("length.out", 3),
-            );
+        if let Some(spec) = spec {
+            // seq.POSIXt begins with as.POSIXct on both endpoints. The
+            // classed-list POSIXlt shape cannot participate in numeric
+            // stepping directly, so convert it before entering the shared
+            // fixed/civil calendar lattice.
+            let seq_from = if is_posixlt_classed(heap, interner, from) {
+                posixlt_as_posixct_for_seq(heap, interner, from).unwrap_or(from)
+            } else {
+                from
+            };
+            let seq_to = lookup("to", 1).map(|endpoint| {
+                if is_posixlt_classed(heap, interner, endpoint) {
+                    posixlt_as_posixct_for_seq(heap, interner, endpoint).unwrap_or(endpoint)
+                } else {
+                    endpoint
+                }
+            });
+            if is_date_classed(heap, interner, seq_from)
+                || is_posixct_classed(heap, interner, seq_from)
+            {
+                return seq_datetime(
+                    heap,
+                    interner,
+                    seq_from,
+                    seq_to,
+                    &spec,
+                    lookup("length.out", 3),
+                );
+            }
         }
     }
     // GNU's single-argument lattice exactly as seq.default arranges —
