@@ -85,8 +85,9 @@ pub use datetime::{
 mod dispatch;
 pub use dispatch::{
     bind_ops_generic, class_vector, dispatch_or_eval_probe, first_frame_value,
-    implicit_class_vector, nextmethod_primitive, ops_generic_name, plot_generic, s3_apply,
-    try_method_dispatch, try_method_dispatch_evaluated, usemethod_primitive,
+    implicit_class_vector, lines_generic, nextmethod_primitive, ops_generic_name, plot_generic,
+    points_generic, s3_apply, try_method_dispatch, try_method_dispatch_evaluated,
+    usemethod_primitive,
 };
 use dispatch::{eval_ops_method_call, s3_apply_args};
 
@@ -863,9 +864,9 @@ fn call_delegated_primitive(
         DATA_FN => data_primitive(heap, interner, args, caller_env),
         PLOT_NEW => plot_new_primitive(heap, interner, args, caller_env),
         PLOT_WINDOW => plot_window_primitive(heap, interner, args, caller_env),
-        LINES_FN => lines_primitive(heap, interner, args, caller_env),
+        LINES_FN => lines_generic(heap, interner, args, caller_env),
         RECT_FN => rect_primitive(heap, interner, args, caller_env),
-        POINTS_FN => points_primitive(heap, interner, args, caller_env),
+        POINTS_FN => points_generic(heap, interner, args, caller_env),
         TEXT_FN => text_primitive(heap, interner, args, caller_env),
         PRETTY_FN => pretty_primitive(heap, interner, args, caller_env),
         AXIS_FN => axis_primitive(heap, interner, args, caller_env),
@@ -2749,9 +2750,9 @@ fn call_primitive_cold(
         DATA_FN => data_primitive(heap, interner, args, caller_env),
         PLOT_NEW => plot_new_primitive(heap, interner, args, caller_env),
         PLOT_WINDOW => plot_window_primitive(heap, interner, args, caller_env),
-        LINES_FN => lines_primitive(heap, interner, args, caller_env),
+        LINES_FN => lines_generic(heap, interner, args, caller_env),
         RECT_FN => rect_primitive(heap, interner, args, caller_env),
-        POINTS_FN => points_primitive(heap, interner, args, caller_env),
+        POINTS_FN => points_generic(heap, interner, args, caller_env),
         TEXT_FN => text_primitive(heap, interner, args, caller_env),
         PRETTY_FN => pretty_primitive(heap, interner, args, caller_env),
         AXIS_FN => axis_primitive(heap, interner, args, caller_env),

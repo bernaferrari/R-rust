@@ -519,6 +519,35 @@ fn s3_apply_args_named(
     caller_env: ValueId,
     method_name: Option<r_core::intern::SymId>,
 ) -> EvalResult {
+    s3_apply_args_named_with_call(
+        heap,
+        interner,
+        method,
+        arg_node,
+        caller_env,
+        method_name,
+        None,
+        None,
+    )
+}
+
+/// Invoke an S3 method with explicit call metadata when the generic entry
+/// point is primitive. Closure generics already carry their invocation in
+/// the evaluator context stack; primitive graphics generics do not, so the
+/// wrapper supplies the active primitive call and its caller environment
+/// explicitly. `match.call` inside methods such as plot.formula depends on
+/// exactly that metadata.
+#[allow(clippy::too_many_arguments)]
+fn s3_apply_args_named_with_call(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    method: ValueId,
+    arg_node: ValueId,
+    caller_env: ValueId,
+    method_name: Option<r_core::intern::SymId>,
+    call_override: Option<ValueId>,
+    callenv_override: Option<ValueId>,
+) -> EvalResult {
     match heap.object(method).cloned() {
         Some(RObject::Closure { formals, body, env }) => {
             // GNU's dispatch lattice exactly — the method's context
@@ -529,12 +558,13 @@ fn s3_apply_args_named(
             // parent.frame() inside the method resolving exactly where
             // the user invoked the generic, argument promises still
             // forcing in the generic's frame exactly as GNU arranges.
-            let original_call = heap
-                .eval
-                .contexts
-                .last()
-                .map(|ctx| ctx.call)
-                .unwrap_or(ValueId::NIL);
+            let original_call = call_override.unwrap_or_else(|| {
+                heap.eval
+                    .contexts
+                    .last()
+                    .map(|ctx| ctx.call)
+                    .unwrap_or(ValueId::NIL)
+            });
             let dispatch_call = match (method_name, heap.object(original_call).cloned()) {
                 (Some(name), Some(RObject::Language { cdr, tag, .. })) => {
                     let head = heap.alloc(RObject::Symbol {
@@ -550,13 +580,14 @@ fn s3_apply_args_named(
                 }
                 _ => original_call,
             };
-            let generic_callenv = heap
-                .eval
-                .contexts
-                .iter()
-                .rev()
-                .find(|ctx| ctx.frame == caller_env)
-                .map(|ctx| ctx.callenv);
+            let generic_callenv = callenv_override.or_else(|| {
+                heap.eval
+                    .contexts
+                    .iter()
+                    .rev()
+                    .find(|ctx| ctx.frame == caller_env)
+                    .map(|ctx| ctx.callenv)
+            });
             let mut bindings = Vec::new();
             if let Some(name) = method_name
                 && let Some((generic, _, rest)) = heap.eval.s3_dispatch.last().cloned()
@@ -748,26 +779,71 @@ fn usemethod_dispatch_object(
     force_if_promise(heap, interner, cell).map(Some)
 }
 
-/// plot(x, ...) as GNU arranges it — a generic: classed objects route to
-/// plot.<class> through the method-lookup chain exactly as UseMethod does,
-/// and only the default fallthrough reaches the drawing primitive. The
-/// method's own visibility governs the result exactly as GNU's dispatch.
-/// GNU's single-evaluation discipline exactly: every supplied argument
-/// rides into the dispatch as a promise over its original expression —
-/// the closure generic's promise lattice — so the dispatch probe's forcing
-/// of the first argument caches in its promise and downstream forcing
-/// never re-evaluates, exactly as GNU's plot(x, y, ...) frame arranges.
-pub fn plot_generic(
+/// Registered-method table for the small lattice of graphics generics whose
+/// rport entry points are primitive rather than the GNU R-level generic
+/// closures. plot's known generic home is base; lines and points belong to
+/// graphics exactly as .knownS3Generics arranges.
+fn primitive_graphics_method_table(
+    heap: &Heap,
+    interner: &mut SymbolInterner,
+    generic: &str,
+) -> Option<ValueId> {
+    if generic == "plot" {
+        return heap.packages.base_env_id.and_then(|base| {
+            r_core::env::lookup_in_frame(heap, base, interner.intern_symbol(".__S3MethodsTable__."))
+                .map(|binding| binding.value)
+        });
+    }
+    if matches!(generic, "lines" | "points") {
+        return heap
+            .packages
+            .namespace_runtime
+            .get("graphics")
+            .and_then(|runtime| runtime.s3methods_env);
+    }
+    None
+}
+
+/// Resolve one registered method in the generic-home table, forcing the
+/// delayed namespace binding only after the user-visible search chain has
+/// been exhausted exactly as GNU's S3 method lookup arranges.
+fn registered_graphics_method(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
+    generic: &str,
+    sym: r_core::intern::SymId,
+) -> Result<Option<ValueId>, RSignal> {
+    let Some(table) = primitive_graphics_method_table(heap, interner, generic) else {
+        return Ok(None);
+    };
+    let Some(binding) = r_core::env::lookup_in_frame(heap, table, sym) else {
+        return Ok(None);
+    };
+    let method = force_if_promise(heap, interner, binding.value)?;
+    if matches!(
+        heap.object(method),
+        Some(RObject::Closure { .. }) | Some(RObject::Primitive(_))
+    ) {
+        Ok(Some(method))
+    } else {
+        Ok(None)
+    }
+}
+
+/// Shared DispatchOrEval probe for the primitive graphics generics. Every
+/// supplied expression rides as one promise; the first promise is forced
+/// once for the class probe; a specific method receives the same lattice;
+/// the primitive fallback receives it unchanged. Default methods are
+/// deliberately not resolved here: rport's primitive is the default
+/// implementation, while the packaged plot.default/lines.default closures
+/// still rely on native entry points outside the portable lattice.
+fn graphics_s3_probe(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    generic: &str,
     args: ValueId,
     caller_env: ValueId,
-) -> EvalResult {
-    // Promised lattice first: every argument wraps exactly once, missing
-    // markers surviving untouched and already-promised cells riding
-    // through exactly as the closure invocation lattice arranges. Tags
-    // preserve verbatim so the method's formals re-match by name and
-    // position exactly as the supplied call arranges.
+) -> Result<(Option<ValueId>, ValueId), RSignal> {
     let mut items: Vec<(ValueId, ValueId)> = Vec::new();
     let mut cursor = args;
     while let Some((car, cdr, tag)) = pairlist_parts(heap, cursor) {
@@ -792,37 +868,97 @@ pub fn plot_generic(
             tag: *tag,
         });
     }
-    // The dispatch probe forces the first argument's promise — the one
-    // evaluation caching inside the promise exactly as GNU's UseMethod
-    // forcing arranges, so the method's or the default's downstream
-    // forcing reads the cached value rather than evaluating again.
     if let Some((first_cell, _)) = items.first()
         && *first_cell != ValueId::MISSING
     {
         let object = force_if_promise(heap, interner, *first_cell)?;
         let classes = class_vector(heap, interner, object);
-        for class in &classes {
-            let sym = interner.intern_symbol(&format!("plot.{class}"));
-            // plot.default is the primitive itself — looking it up would
-            // recurse, exactly why GNU's default lives outside the chain.
-            if class != "default"
-                && let Some((_, binding)) = r_core::env::lookup(heap, caller_env, sym)
-            {
-                let method = force_if_promise(heap, interner, binding.value)?;
-                let remaining: Vec<String> = Vec::new();
+        for (index, class) in classes.iter().enumerate() {
+            if class == "default" {
+                continue;
+            }
+            let sym = interner.intern_symbol(&format!("{generic}.{class}"));
+            let mut method =
+                lookup_method_function_in_chain(heap, interner, caller_env, sym)?;
+            if method.is_none() {
+                method = registered_graphics_method(heap, interner, generic, sym)?;
+            }
+            if let Some(method) = method {
+                let remaining: Vec<String> = if index < classes.len() {
+                    classes[index + 1..].to_vec()
+                } else {
+                    Vec::new()
+                };
                 heap.eval
                     .s3_dispatch
-                    .push(("plot".to_string(), object, remaining));
-                let result = s3_apply_args(heap, interner, method, promised_args, caller_env);
+                    .push((generic.to_string(), object, remaining));
+                let result = s3_apply_args_named_with_call(
+                    heap,
+                    interner,
+                    method,
+                    promised_args,
+                    caller_env,
+                    Some(sym),
+                    Some(heap.eval.primitive_call),
+                    Some(caller_env),
+                );
                 heap.eval.s3_dispatch.pop();
-                return result;
+                return result.map(|value| (Some(value), promised_args));
             }
         }
     }
-    // The default drawing path is plot.default exactly — invisible NULL.
-    let result = plot_primitive(heap, interner, promised_args, caller_env)?;
+    Ok((None, promised_args))
+}
+
+fn graphics_generic_or_primitive(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    generic: &str,
+    args: ValueId,
+    caller_env: ValueId,
+    primitive: fn(&mut Heap, &mut SymbolInterner, ValueId, ValueId) -> EvalResult,
+) -> EvalResult {
+    let (dispatched, promised_args) = graphics_s3_probe(heap, interner, generic, args, caller_env)?;
+    if let Some(result) = dispatched {
+        return Ok(result);
+    }
+    let result = primitive(heap, interner, promised_args, caller_env)?;
     heap.eval.visible = false;
     Ok(result)
+}
+
+/// plot(x, ...) as GNU arranges it — a generic: classed objects route to
+/// plot.<class> through the method-lookup chain exactly as UseMethod does,
+/// and only the default fallthrough reaches the drawing primitive. The
+/// method's own visibility governs the result exactly as GNU's dispatch.
+pub fn plot_generic(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    graphics_generic_or_primitive(heap, interner, "plot", args, caller_env, plot_primitive)
+}
+
+/// lines(x, ...) is a graphics S3 generic in GNU even though the portable
+/// default drawing path is primitive here.
+pub fn lines_generic(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    graphics_generic_or_primitive(heap, interner, "lines", args, caller_env, lines_primitive)
+}
+
+/// points(x, ...) follows the same graphics generic lattice as lines.
+pub fn points_generic(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    graphics_generic_or_primitive(heap, interner, "points", args, caller_env, points_primitive)
 }
 
 /// GNU findFunInEnvRange's function lookup over one environment chain:
