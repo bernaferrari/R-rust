@@ -115,7 +115,13 @@ chol.default <- function(x, pivot = FALSE, LINPACK = FALSE, tol = -1, ...)
 chol2inv <- function(x, size = NCOL(x), LINPACK = FALSE) {
     if (!missing(LINPACK))
         stop("the LINPACK argument has been defunct since R 3.1.0")
-    n <- ncol(x)
+    ## GNU's La_chol2inv contract exactly: vectors are square Cholesky
+    ## factors of order size, while matrix input uses its leading size
+    ## columns.  NCOL(vector) is one, so chol2inv(2) is valid.
+    n <- size
+    if (length(n) == 0L || is.na(n) || n < 1L)
+        stop("invalid 'size'")
+    if (!is.matrix(x)) x <- matrix(x, length(x), n)
     Ri <- matrix(0, n, n)
     for (j in 1:n) {
         for (i in j:1) {

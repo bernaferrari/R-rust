@@ -168,6 +168,7 @@ pub fn data_frame_primitive(
     let mut cursor = args;
     let mut row_hint = 0usize;
     let mut row_names_arg: Option<ValueId> = None;
+    let mut row_names_supplied = false;
     let mut check_names = true;
     let mut fix_empty_names = true;
     // The naming controls are formals, not positional column properties:
@@ -188,6 +189,9 @@ pub fn data_frame_primitive(
                 | Some("fix.empty.names")
                 | Some("row.names")
         ) {
+            if tag_name.as_deref() == Some("row.names") {
+                row_names_supplied = true;
+            }
             let evaluated = eval(heap, interner, car, caller_env)?;
             let value = force_if_promise(heap, interner, evaluated)?;
             roots.protect(value);
@@ -429,13 +433,34 @@ pub fn data_frame_primitive(
         ))
         .into());
     }
+    // GNU inherits automatic row names from the first vector column whose
+    // element names span the row count, but only when row.names was not
+    // supplied at all (explicit NULL suppresses the inheritance). Capture
+    // the labels before column normalization strips vector names.
+    let inherited_row_names: Option<Vec<r_core::intern::InternedStr>> = if row_names_supplied {
+        None
+    } else {
+        columns.iter().find_map(|&column| {
+            let names_id = get_attrib(heap, interner, column, "names")?;
+            match heap.object(names_id) {
+                Some(RObject::String(labels)) if labels.len() == nrows && nrows > 0 => {
+                    Some(labels.clone())
+                }
+                _ => None,
+            }
+        })
+    };
     for (column, n) in columns.iter_mut().zip(rows) {
-        if n != nrows {
-            *column = prepare_df_column(heap, interner, *column, nrows)?;
-            roots.protect(*column);
-        }
+        let _ = n;
+        *column = prepare_df_column(heap, interner, *column, nrows)?;
+        roots.protect(*column);
     }
     let frame = build_data_frame(heap, interner, columns, unique_names)?;
+    if let Some(labels) = inherited_row_names {
+        let rows_obj = heap.alloc(RObject::String(labels));
+        return copy_with_attrib(heap, interner, frame, "row.names", rows_obj)
+            .map_err(RSignal::from);
+    }
     // GNU exactly — a character row.names of matching length replaces the
     // automatic sequence.
     if let Some(rn) = row_names_arg

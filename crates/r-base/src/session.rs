@@ -3174,6 +3174,31 @@ stopifnot(identical(formatC(0, digits = 2, format = "fg", width = 6), "0"))
             .expect("show visibility/formatC hybrid regression");
     }
 
+    /// data.frame vector-name row inheritance, scalar chol2inv and
+    /// connection-backed scan/seek positions follow GNU.
+    #[test]
+    fn dataframe_rows_chol2inv_and_scan_connection_regression() {
+        let mut session = Session::new();
+        let script = r#"
+d <- data.frame(x = c(a = 1, b = 2))
+stopifnot(identical(row.names(d), c("a", "b")), is.null(names(d$x)))
+dnull <- data.frame(x = c(a = 1, b = 2), row.names = NULL)
+stopifnot(identical(row.names(dnull), c("1", "2")))
+stopifnot(isTRUE(all.equal(chol2inv(2), matrix(0.25, 1), tolerance = 1e-12)))
+cat(c("1\t2\t3", "4\t5\t6"), file = "scan-regression.tmp", sep = "\n")
+fd <- file("scan-regression.tmp", open = "rt")
+first <- scan(file = fd, what = double(), n = 2, quiet = TRUE)
+pos <- seek(con = fd, where = 0, origin = "start")
+second <- scan(file = fd, what = double(), n = 2, quiet = TRUE)
+close(fd)
+unlink("scan-regression.tmp")
+stopifnot(identical(first, c(1, 2)), identical(second, c(1, 2)), identical(pos, 12))
+"#;
+        session
+            .eval_script(script)
+            .expect("data.frame/chol2inv/scan regression");
+    }
+
     /// GNU expands formula dots syntactically in terms, stores the fitted
     /// row-named design for model.matrix.lm, and formats drop1 through
     /// printCoefmat/print.anova exactly.

@@ -1318,9 +1318,10 @@ pub fn scan_primitive(
             "file",
             "what",
             "nmax",
+            "n",
             "sep",
-            "dec",
             "quote",
+            "dec",
             "skip",
             "nlines",
             "na.strings",
@@ -1340,7 +1341,7 @@ pub fn scan_primitive(
     )?;
     // GNU's text lattice exactly — the string input substituting for the
     // file exactly as the arrangement arranges.
-    let text_val = bound[19].unwrap_or(ValueId::NIL);
+    let text_val = bound[20].unwrap_or(ValueId::NIL);
     let content = if !matches!(heap.object(text_val), Some(RObject::Nil) | None)
         && text_val != ValueId::NIL
     {
@@ -1349,9 +1350,30 @@ pub fn scan_primitive(
         let file_val = bound[0]
             .ok_or(EvalError::TypeError("scan requires a file"))
             .map_err(RSignal::from)?;
-        let path = string_operand(heap, interner, file_val).unwrap_or_default();
-        r_core::vfile::read_to_string(heap, &path)
-            .map_err(|e| RSignal::from(EvalError::Condition(format!("cannot open file: {e}"))))?
+        if is_connection(heap, file_val) {
+            ensure_file_read_open(heap, file_val).map_err(RSignal::from)?;
+            let taken = with_conn(heap, file_val, |state| {
+                if !state.open || !state.readable {
+                    return None;
+                }
+                state.begin_read();
+                // scan(1) fills its input buffer through the connection;
+                // the connection position therefore advances over the
+                // buffered bytes even when nmax consumes fewer fields.
+                let rest = &state.read_buf[state.cursor.min(state.read_buf.len())..];
+                let text = String::from_utf8_lossy(rest).into_owned();
+                state.cursor = state.read_buf.len();
+                Some(text)
+            });
+            match taken {
+                Some(Some(text)) => text,
+                _ => return Err(EvalError::TypeError("invalid connection").into()),
+            }
+        } else {
+            let path = string_operand(heap, interner, file_val).unwrap_or_default();
+            r_core::vfile::read_to_string(heap, &path)
+                .map_err(|e| RSignal::from(EvalError::Condition(format!("cannot open file: {e}"))))?
+        }
     };
     let what = bound[1].unwrap_or(ValueId::NIL);
     let want_character = matches!(heap.object(what), Some(RObject::String(_)));
@@ -1359,7 +1381,7 @@ pub fn scan_primitive(
     let want_logical = matches!(heap.object(what), Some(RObject::Logical(_)));
     // GNU's nlines lattice exactly — the line cap trimming the input
     // exactly as the arrangement arranges.
-    let nlines_val = bound[7].unwrap_or(ValueId::NIL);
+    let nlines_val = bound[8].unwrap_or(ValueId::NIL);
     let nlines_cap = numerics_of(heap, nlines_val)
         .ok()
         .and_then(|v| v.first().copied())
@@ -1372,7 +1394,7 @@ pub fn scan_primitive(
     };
     // GNU's sep lattice exactly — the delimiter arrangement splitting
     // exactly as the field arrangement arranges.
-    let sep_val = bound[3].unwrap_or(ValueId::NIL);
+    let sep_val = bound[4].unwrap_or(ValueId::NIL);
     let sep_text = string_operand(heap, interner, sep_val).unwrap_or_default();
     let mut owned_tokens: Vec<String> = if sep_text.is_empty() {
         capped_content
@@ -1388,7 +1410,7 @@ pub fn scan_primitive(
     };
     // GNU's nmax lattice exactly — the item cap exactly as the
     // arrangement arranges.
-    let nmax_val = bound[2].unwrap_or(ValueId::NIL);
+    let nmax_val = bound[2].unwrap_or_else(|| bound[3].unwrap_or(ValueId::NIL));
     if let Some(cap) = numerics_of(heap, nmax_val)
         .ok()
         .and_then(|v| v.first().copied())
@@ -1399,10 +1421,10 @@ pub fn scan_primitive(
     }
     // GNU's quiet lattice exactly — the item count reporting exactly as
     // the arrangement arranges.
-    let quiet_val = bound[12].unwrap_or(ValueId::NIL);
+    let quiet_val = bound[13].unwrap_or(ValueId::NIL);
     let quiet = truthy(heap, quiet_val).unwrap_or(false);
     if !quiet {
-        heap.emit(&format!("Read {} items\n", owned_tokens.len()));
+        heap.io.emit_message(&format!("Read {} items\n", owned_tokens.len()));
     }
     let tokens: Vec<&str> = owned_tokens.iter().map(|t| t.as_str()).collect();
     if want_character {
