@@ -2826,6 +2826,28 @@ pub fn seq_int_primitive(
     Ok(heap.alloc(RObject::Real(out)))
 }
 
+/// Summary methods on classed times wrap the unclassed range result with
+/// the first argument's temporal attributes exactly as Summary.Date and
+/// Summary.POSIXct arrange.
+fn preserve_range_attributes(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    result: ValueId,
+    source: ValueId,
+) -> Result<ValueId, RSignal> {
+    let mut out = result;
+    if let Some(class_attr) = get_attrib(heap, interner, source, "class") {
+        out = copy_with_attrib(heap, interner, out, "class", class_attr)?;
+    }
+    if let Some(tzone) = get_attrib(heap, interner, source, "tzone") {
+        out = copy_with_attrib(heap, interner, out, "tzone", tzone)?;
+    }
+    if let Some(units) = get_attrib(heap, interner, source, "units") {
+        out = copy_with_attrib(heap, interner, out, "units", units)?;
+    }
+    Ok(out)
+}
+
 /// range(...) — min and max of the concatenated inputs as a two-element
 /// vector, integer-typed for integer inputs exactly as GNU.
 pub fn range_primitive(
@@ -2838,33 +2860,43 @@ pub fn range_primitive(
     if inputs.is_empty() {
         return Err(EvalError::TypeError("range requires input").into());
     }
+    let source = inputs[0];
+    if class_contains(heap, interner, source, "factor")
+        || class_contains(heap, interner, source, "ordered")
+    {
+        return Err(EvalError::Condition("‘range’ not meaningful for factors".to_string()).into());
+    }
     let combined = concat_vectors(heap, &inputs).map_err(RSignal::from)?;
     if let Some(RObject::Integer(values)) | Some(RObject::Logical(values)) = heap.object(combined) {
         let mut values = values.clone();
         if values.contains(&r_core::object::NA_INTEGER) {
             if !na_rm {
-                return Ok(heap.alloc(RObject::Integer(vec![
+                let result = heap.alloc(RObject::Integer(vec![
                     r_core::object::NA_INTEGER,
                     r_core::object::NA_INTEGER,
-                ])));
+                ]));
+                return preserve_range_attributes(heap, interner, result, source);
             }
             values.retain(|v| *v != r_core::object::NA_INTEGER);
         }
         let lo = values.iter().copied().fold(i32::MAX, i32::min);
         let hi = values.iter().copied().fold(i32::MIN, i32::max);
-        return Ok(heap.alloc(RObject::Integer(vec![lo, hi])));
+        let result = heap.alloc(RObject::Integer(vec![lo, hi]));
+        return preserve_range_attributes(heap, interner, result, source);
     }
     let mut values = reals_of_value(heap, combined).map_err(RSignal::from)?;
     if values.iter().any(|v| v.is_nan()) {
         if !na_rm {
             let na = f64::from_bits(r_core::object::NA_REAL_BITS);
-            return Ok(heap.alloc(RObject::Real(vec![na, na])));
+            let result = heap.alloc(RObject::Real(vec![na, na]));
+            return preserve_range_attributes(heap, interner, result, source);
         }
         values.retain(|v| !v.is_nan());
     }
     let lo = values.iter().copied().fold(f64::INFINITY, f64::min);
     let hi = values.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-    Ok(heap.alloc(RObject::Real(vec![lo, hi])))
+    let result = heap.alloc(RObject::Real(vec![lo, hi]));
+    preserve_range_attributes(heap, interner, result, source)
 }
 
 /// pmin/pmax — elementwise extrema across the input vectors with recycling.
