@@ -74,8 +74,17 @@ str <- function(object, ...) {
                 cat(prefix, "List of ", le, "\n", sep = "")
             }
             nms <- names(x)
+            ## GNU str.default aligns each sibling group's colons at the
+            ## widest displayed name. Empty names still participate when a
+            ## names vector exists; absent names use the bare "$ :" label.
+            shown_nms <- if (is.null(nms)) character() else ifelse(is.na(nms), "NA", nms)
+            name_widths <- if (length(shown_nms)) nchar(shown_nms, type = "width") else integer()
+            label_width <- if (length(name_widths)) max(name_widths) else 0L
             for (i in seq_along(x)) {
-                label <- if (!is.null(nms) && nzchar(nms[i])) paste0(" $ ", nms[i], ":") else " $ :"
+                label <- if (!is.null(nms)) {
+                    nm <- shown_nms[i]
+                    paste0(" $ ", nm, strrep(" ", label_width - name_widths[i]), ":")
+                } else " $ :"
                 str.describe(x[[i]], paste0(prefix, label))
             }
         } else if (is.data.frame(x)) {
