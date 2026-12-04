@@ -263,9 +263,34 @@ pub fn eval(
     eval_checked(heap, interner, expr, env_id, None)
 }
 
+/// GNU R's default `options(expressions=)` ceiling. This was 500 in
+/// historical R releases; contemporary GNU R (including the oracle this
+/// implementation tracks) defaults to 5000 and exposes the value through
+/// the seeded session options.
+pub const DEFAULT_EVAL_DEPTH: usize = 5000;
+
+/// Read the user-facing expressions ceiling exactly as GNU's
+/// `options(expressions=)` state, falling back to the contemporary GNU
+/// default before package bootstrap seeds the option. Malformed foreign
+/// state cannot lower the safety ceiling silently: it reads as the default
+/// until the options primitive validates and stores a supported integer.
+fn expressions_option_ceiling(heap: &Heap) -> usize {
+    heap.eval
+        .options
+        .iter()
+        .find(|(name, _)| name == "expressions")
+        .and_then(|(_, value)| match heap.object(*value) {
+            Some(RObject::Integer(values)) => values.first().copied(),
+            _ => None,
+        })
+        .filter(|value| *value > 0)
+        .map(|value| value as usize)
+        .unwrap_or(DEFAULT_EVAL_DEPTH)
+}
+
 fn eval_depth_ceiling(heap: &Heap) -> usize {
     if heap.limits.max_eval_depth == 0 {
-        500
+        expressions_option_ceiling(heap)
     } else {
         heap.limits.max_eval_depth
     }
@@ -297,8 +322,9 @@ fn eval_entry_guard(heap: &mut Heap) -> Result<(), RSignal> {
         )));
     }
     // GNU's nested-too-deeply ceiling — options(expressions=) in shape,
-    // the host's resource limit in authority. Zero configures the GNU
-    // default of 500 exactly as the facade's resource contract pins.
+    // the host's resource limit in authority when one is configured. Zero
+    // follows the session option exactly as GNU, whose contemporary default
+    // is 5000 rather than historical R's 500.
     if heap.limits.eval_depth >= eval_depth_ceiling(heap) {
         return Err(EvalError::ExpressionStackOverflow.into());
     }

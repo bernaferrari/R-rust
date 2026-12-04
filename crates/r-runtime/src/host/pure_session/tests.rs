@@ -132,7 +132,7 @@ fn configured_depth_limit_catches_infinite_recursion() {
 fn shallow_recursion_stays_within_the_default_ceiling() {
     let mut session = PureSession::new();
     // Depth-20 self-recursion through the fibonacci shape — far inside
-    // the 500 default exactly as ordinary consumer code is.
+    // the GNU 5000 default exactly as ordinary consumer code is.
     let result =
         session.eval("fib <- function(n) if (n < 2) n else fib(n - 1) + fib(n - 2)\nfib(10)");
     assert_eq!(result.typed, RValue::Real(Some(55.0)));

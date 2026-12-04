@@ -50,14 +50,32 @@ str <- function(object, ...) {
         if (is.null(x)) {
             cat(prefix, " NULL\n", sep = "")
         } else if (is.list(x) && !is.data.frame(x) && is.null(dim(x))) {
-            if (inherits(x, "data.frame")) {
+            # GNU's irregular-class guard exactly as str.default arranges:
+            # a classed list whose own [[ method returns the object itself
+            # (or whose underlying list length disagrees with the class's
+            # length method) is unclassed before recursion, so inspecting it
+            # cannot chase the method forever. The regression shape is
+            # `[[.foo` <- function(x, i) x; it must print as a hidden list.
+            cl <- oldClass(x)
+            le <- length(x)
+            uncObj <- unclass(x)
+            irregCl <- !is.null(cl) && le > 0 &&
+                (length(uncObj) != le || identical(x[[1L]], x) ||
+                    inherits(tryCatch(x[[le]], error = identity), "error"))
+            if (irregCl) {
+                x <- uncObj
+                le <- length(x)
+                pClass <- paste0("Class", if (length(cl) > 1) "es", " '",
+                    paste(cl, collapse = "', '"), "' ")
+                cat(prefix, paste(pClass, "hidden list"), " of ", le, "\n", sep = "")
+            } else if (inherits(x, "data.frame")) {
                 cat(prefix, "'data.frame':\n", sep = "")
             } else {
-                cat(prefix, "List of ", length(x), "\n", sep = "")
+                cat(prefix, "List of ", le, "\n", sep = "")
             }
             nms <- names(x)
             for (i in seq_along(x)) {
-                label <- if (!is.null(nms) && nzchar(nms[i])) paste0(" $ ", nms[i], ":") else paste0(" [[", i, "]]")
+                label <- if (!is.null(nms) && nzchar(nms[i])) paste0(" $ ", nms[i], ":") else " $ :"
                 str.describe(x[[i]], paste0(prefix, label))
             }
         } else if (is.data.frame(x)) {

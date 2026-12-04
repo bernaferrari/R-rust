@@ -255,7 +255,7 @@ fn checked_option_value(heap: &mut Heap, name: &str, value: ValueId) -> Result<V
         };
     }
     let integer = match name {
-        "digits" | "max.print" | "width" | "warn" | "warning.length" => {
+        "digits" | "max.print" | "width" | "warn" | "warning.length" | "expressions" => {
             coercion::first_as_integer(heap, value)
         }
         _ => return Ok(value),
@@ -264,6 +264,9 @@ fn checked_option_value(heap: &mut Heap, name: &str, value: ValueId) -> Result<V
         "digits" if !(1..=22).contains(&integer) => "invalid 'digits' parameter, allowed 1...22",
         "width" if !(10..=10000).contains(&integer) => {
             "invalid 'width' parameter, allowed 10...10000"
+        }
+        "expressions" if !(25..=500000).contains(&integer) => {
+            "invalid 'expressions' parameter, allowed 25...500000"
         }
         "max.print" if integer < 1 => "invalid 'max.print' specification",
         "warning.length" if !(100..=8170).contains(&integer) => {
