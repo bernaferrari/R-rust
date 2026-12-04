@@ -1898,7 +1898,13 @@ pub(super) fn colsums_builtin(
     // rowSums/rowMeans keep the leading `dims` dimensions
     // aggregating the rest. Dimnames ride the kept dimensions.
     let operands = eval_args(heap, interner, args, caller_env, 1)?;
-    let x = operands[0];
+    let mut x = operands[0];
+    // GNU's user-level row/col summary closures coerce data frames
+    // through as.matrix before entering the internal array kernel.
+    if data_frame_shape(heap, interner, x).is_some() {
+        let matrix_args = promise_args(heap, &[x], caller_env);
+        x = as_matrix_primitive(heap, interner, matrix_args, caller_env)?;
+    }
     let x_dims: Vec<usize> = match get_attrib(heap, interner, x, "dim") {
         Some(d) => match heap.object(d) {
             Some(RObject::Integer(v)) => v.iter().map(|x| *x as usize).collect(),

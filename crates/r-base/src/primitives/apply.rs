@@ -1516,12 +1516,231 @@ pub(super) fn ave_builtin(
     Ok(heap.alloc(RObject::Real(out)))
 }
 
+fn by_call_object(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    raw: &[ValueId],
+) -> ValueId {
+    let symbol = |heap: &mut Heap, interner: &mut SymbolInterner, text: &str| {
+        let sym = interner.intern_symbol(text);
+        evaluation::name_sym_obj(heap, interner, sym)
+    };
+    let head = symbol(heap, interner, "by.data.frame");
+    let fun_tag = symbol(heap, interner, "FUN");
+    let indices_tag = symbol(heap, interner, "INDICES");
+    let data_tag = symbol(heap, interner, "data");
+    let fun_node = heap.alloc(RObject::Pairlist {
+        car: raw.get(2).copied().unwrap_or(ValueId::MISSING),
+        cdr: ValueId::NIL,
+        tag: fun_tag,
+    });
+    let indices_node = heap.alloc(RObject::Pairlist {
+        car: raw.get(1).copied().unwrap_or(ValueId::MISSING),
+        cdr: fun_node,
+        tag: indices_tag,
+    });
+    let data_node = heap.alloc(RObject::Pairlist {
+        car: raw.first().copied().unwrap_or(ValueId::MISSING),
+        cdr: indices_node,
+        tag: data_tag,
+    });
+    heap.alloc(RObject::Language {
+        car: head,
+        cdr: data_node,
+        tag: ValueId::NIL,
+    })
+}
+
+/// by.data.frame's native arrangement for the scalar-FUN lattice: row
+/// numbers are grouped by the index columns, every group evaluates FUN on
+/// `data[rows, , drop = FALSE]`, and the scalar summaries form the dim /
+/// dimnames / call / class structure GNU's tapply-backed method returns.
+fn by_data_frame_builtin(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let raw = raw_args(heap, args);
+    if raw.len() < 3 {
+        return Err(EvalError::UnsupportedForm("wrong argument count").into());
+    }
+    let data_evaluated = eval(heap, interner, raw[0], caller_env)?;
+    let data = force_if_promise(heap, interner, data_evaluated)?;
+    let indices_evaluated = eval(heap, interner, raw[1], caller_env)?;
+    let indices = force_if_promise(heap, interner, indices_evaluated)?;
+    let fun_evaluated = eval(heap, interner, raw[2], caller_env)?;
+    let fun = force_if_promise(heap, interner, fun_evaluated)?;
+
+    let (index_cols, mut index_names): (Vec<ValueId>, Vec<String>) = match heap.object(indices) {
+        Some(RObject::List(items)) if !class_contains(heap, interner, indices, "data.frame") => {
+            let names = get_attrib(heap, interner, indices, "names")
+                .map(|id| string_vec(heap, interner, id))
+                .unwrap_or_default();
+            (items.clone(), names)
+        }
+        _ => {
+            let name = r_core::print::deparse(heap, interner, raw[1]);
+            (vec![indices], vec![name])
+        }
+    };
+    if index_names.len() < index_cols.len() {
+        index_names.resize(index_cols.len(), String::new());
+    }
+
+    let (nrow, _) = data_frame_shape(heap, interner, data).unwrap_or((0, 0));
+    let mut col_levels: Vec<Vec<String>> = Vec::new();
+    let mut col_texts: Vec<Vec<String>> = Vec::new();
+    for col in &index_cols {
+        let levels_attr = get_attrib(heap, interner, *col, "levels")
+            .map(|id| string_vec(heap, interner, id));
+        let is_factor = levels_attr.is_some()
+            && matches!(heap.object(*col), Some(RObject::Integer(_)));
+        let (levels, texts) = if is_factor {
+            let levels = levels_attr.unwrap_or_default();
+            let texts = match heap.object(*col) {
+                Some(RObject::Integer(codes)) => codes
+                    .iter()
+                    .map(|&code| {
+                        if code == r_core::object::NA_INTEGER {
+                            "\0NA".to_string()
+                        } else {
+                            levels.get((code - 1) as usize).cloned().unwrap_or_default()
+                        }
+                    })
+                    .collect(),
+                _ => Vec::new(),
+            };
+            (levels, texts)
+        } else if matches!(heap.object(*col), Some(RObject::String(_))) {
+            let texts = string_vec(heap, interner, *col);
+            let mut levels = texts.clone();
+            levels.retain(|text| text != "\0NA");
+            levels.sort();
+            levels.dedup();
+            (levels, texts)
+        } else {
+            let texts: Vec<String> = (0..vector_length(heap, *col).unwrap_or(0))
+                .map(|i| element_text(heap, interner, *col, i))
+                .collect();
+            let mut levels = texts.clone();
+            levels.retain(|text| text != "\0NA");
+            levels.sort();
+            levels.dedup();
+            (levels, texts)
+        };
+        col_levels.push(levels);
+        col_texts.push(texts);
+    }
+
+    let dims: Vec<usize> = col_levels.iter().map(Vec::len).collect();
+    let total: usize = dims.iter().product();
+    let mut result_values: Vec<f64> = Vec::with_capacity(total);
+    let mut result_int = true;
+    for flat in 0..total {
+        let mut rem = flat;
+        let mut combo: Vec<usize> = Vec::with_capacity(dims.len());
+        for &dim in &dims {
+            combo.push(rem % dim.max(1));
+            rem /= dim.max(1);
+        }
+        let positions: Vec<usize> = (0..nrow)
+            .filter(|&row| {
+                col_texts.iter().enumerate().all(|(margin, texts)| {
+                    texts
+                        .get(row)
+                        .map(|text| text == &col_levels[margin][combo[margin]])
+                        .unwrap_or(false)
+                })
+            })
+            .collect();
+        if positions.is_empty() {
+            result_values.push(f64::from_bits(r_core::object::NA_REAL_BITS));
+            result_int = false;
+            continue;
+        }
+        let row_index = heap.alloc(RObject::Integer(
+            positions.iter().map(|row| *row as i32 + 1).collect(),
+        ));
+        let keep_frame = heap.alloc(RObject::Logical(vec![0]));
+        let subset = data_frame_matrix_subset(
+            heap,
+            interner,
+            data,
+            vec![data, row_index, ValueId::MISSING, keep_frame],
+            caller_env,
+        )?;
+        let applied = apply_fun_to(heap, interner, fun, subset, caller_env)?;
+        match heap.object(applied) {
+            Some(RObject::Real(values)) if !values.is_empty() => {
+                result_values.push(values[0]);
+                result_int = false;
+            }
+            Some(RObject::Integer(values)) if !values.is_empty() => {
+                result_values.push(values[0] as f64);
+            }
+            Some(RObject::Logical(values)) if !values.is_empty() => {
+                result_values.push(values[0] as f64);
+            }
+            _ => {
+                return Err(EvalError::TypeError("by FUN must return scalar numeric").into());
+            }
+        }
+    }
+
+    let values = if result_int {
+        heap.alloc(RObject::Integer(
+            result_values.iter().map(|value| *value as i32).collect(),
+        ))
+    } else {
+        heap.alloc(RObject::Real(result_values))
+    };
+    let dim_obj = heap.alloc(RObject::Integer(dims.iter().map(|dim| *dim as i32).collect()));
+    let mut result = copy_with_attrib(heap, interner, values, "dim", dim_obj).map_err(RSignal::from)?;
+
+    let dimname_entries: Vec<ValueId> = col_levels
+        .iter()
+        .map(|levels| {
+            let interned: Vec<r_core::intern::InternedStr> = levels
+                .iter()
+                .map(|level| interner.intern_string(level))
+                .collect();
+            heap.alloc(RObject::String(interned))
+        })
+        .collect();
+    let dimnames = heap.alloc(RObject::List(dimname_entries));
+    let dimnames = if !index_names.is_empty() {
+        let interned: Vec<r_core::intern::InternedStr> = index_names
+            .iter()
+            .map(|name| interner.intern_string(name))
+            .collect();
+        let names_obj = heap.alloc(RObject::String(interned));
+        copy_with_attrib(heap, interner, dimnames, "names", names_obj).map_err(RSignal::from)?
+    } else {
+        dimnames
+    };
+    result = copy_with_attrib(heap, interner, result, "dimnames", dimnames).map_err(RSignal::from)?;
+    let call = by_call_object(heap, interner, &raw);
+    result = copy_with_attrib(heap, interner, result, "call", call).map_err(RSignal::from)?;
+    let class_obj = heap.alloc(RObject::String(vec![interner.intern_string("by")]));
+    copy_with_attrib(heap, interner, result, "class", class_obj).map_err(RSignal::from)
+}
+
 pub(super) fn by_builtin(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
+    // Data frames take GNU's by.data.frame path: row subsets evaluate
+    // FUN rather than the frame columns feeding tapply as one flat list.
+    if let Some(first) = raw_args(heap, args).first().copied() {
+        let evaluated = eval(heap, interner, first, caller_env)?;
+        let data = force_if_promise(heap, interner, evaluated)?;
+        if data_frame_shape(heap, interner, data).is_some() {
+            return by_data_frame_builtin(heap, interner, args, caller_env);
+        }
+    }
     // GNU's by over atomic data IS tapply plus the "by" class — the
     // dim/dimnames shape tapply already produces carries over.
     let applied = call_primitive_inner(heap, interner, TAPPLY, args, caller_env)?;
