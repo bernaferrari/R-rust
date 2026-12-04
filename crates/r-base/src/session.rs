@@ -3305,6 +3305,20 @@ stopifnot(identical(seq_along(z), 1:4))
             .expect("seq_along length-dispatch GNU oracle regression");
     }
 
+    /// GNU factor's zero-argument default exactly: x defaults to
+    /// character(), producing the same empty integer-coded factor as NULL.
+    #[test]
+    fn factor_zero_argument_oracle_regression() {
+        let mut session = Session::new();
+        let script = r#"
+stopifnot(identical(factor(), factor(NULL)),
+          identical(factor(), structure(integer(), levels = character(), class = "factor")))
+"#;
+        session
+            .eval_script(script)
+            .expect("factor zero-argument GNU oracle regression");
+    }
+
     /// GNU ncolon's integer-boundary lattice and aov's Error-term marker
     /// handling: fractional endpoints can still produce integer sequences at
     /// integer.max, while the true out-of-range endpoint widens to double;

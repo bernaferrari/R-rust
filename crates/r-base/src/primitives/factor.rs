@@ -22,6 +22,13 @@ pub fn factor_primitive(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
+    // GNU factor's x default is character(); the zero-length construction
+    // is the integer-coded empty factor with an empty character level set.
+    // This is also the NULL lattice after factor's x <- character()
+    // normalization, so factor() and factor(NULL) are identical.
+    if args == ValueId::NIL {
+        return finish_factor(heap, interner, Vec::new(), Vec::new(), false);
+    }
     let operands = eval_args(heap, interner, args, caller_env, 1)?;
     if matches!(
         pairlist_parts(heap, args),
