@@ -3131,6 +3131,23 @@ stopifnot(is.object(cz), identical(class(cz), "CC"), identical(attr(cz, "foo"), 
             .expect("binary arithmetic copyMostAttrib oracle regression");
     }
 
+    /// GNU row/col(as.factor=TRUE) turn index matrices into factors whose
+    /// levels span the relevant dimension while retaining the matrix dim.
+    #[test]
+    fn row_col_as_factor_oracle_regression() {
+        let mut session = Session::new();
+        let script = r#"
+x <- col(matrix(0, 5, 5), as.factor=TRUE)
+stopifnot(identical(dim(x), c(5L, 5L)), identical(levels(x), as.character(1:5)))
+stopifnot(identical(as.integer(x[, 1]), rep(1L, 5)), identical(as.integer(x[, 5]), rep(5L, 5)))
+y <- row(matrix(0, 2, 3), as.factor=TRUE)
+stopifnot(identical(levels(y), c("1", "2")), identical(as.integer(y[2, 3]), 2L))
+"#;
+        session
+            .eval_script(script)
+            .expect("row/col as.factor oracle regression");
+    }
+
     /// GNU frametools.R's transform methods: the generic is a closure whose
     /// deparse reparses, while scalar additions replicate through the
     /// data.frame constructor exactly as transform(mtcars, t1=3) requires.

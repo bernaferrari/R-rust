@@ -786,11 +786,12 @@ pub fn rowcol_primitive(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    let positional = eval_args_up_to(heap, interner, args, caller_env, 1)?;
+    let positional = eval_args_up_to(heap, interner, args, caller_env, 2)?;
     let x = positional
         .first()
         .copied()
         .ok_or(EvalError::TypeError("row/col require x"))?;
+    let as_factor = positional.get(1).is_some_and(|v| logical_scalar(heap, *v));
     let dims: Vec<i32> = get_attrib(heap, interner, x, "dim")
         .and_then(|d| match heap.object(d) {
             Some(RObject::Integer(v)) => Some(v.clone()),
@@ -819,6 +820,22 @@ pub fn rowcol_primitive(
         }
     }
     let result = heap.alloc(RObject::Integer(out));
+    let result = if as_factor {
+        // GNU row/col(as.factor=TRUE) factor exactly: codes are the row or
+        // column indices and the complete 1:dimension sequence supplies the
+        // levels, with dim still attached after the factor attributes.
+        let extent = if op == ROW_FN { nrow } else { ncol };
+        let level_ids: Vec<_> = (1..=extent)
+            .map(|level| interner.intern_string(&level.to_string()))
+            .collect();
+        let levels_obj = heap.alloc(RObject::String(level_ids));
+        let factored =
+            copy_with_attrib(heap, interner, result, "levels", levels_obj).map_err(RSignal::from)?;
+        let class_obj = heap.alloc(RObject::String(vec![interner.intern_string("factor")]));
+        copy_with_attrib(heap, interner, factored, "class", class_obj).map_err(RSignal::from)?
+    } else {
+        result
+    };
     let dims_obj = heap.alloc(RObject::Integer(dims));
     copy_with_attrib(heap, interner, result, "dim", dims_obj).map_err(RSignal::from)
 }
