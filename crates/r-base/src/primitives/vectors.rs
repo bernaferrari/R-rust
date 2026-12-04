@@ -2533,93 +2533,140 @@ pub(super) fn head_builtin(
     Ok(out)
 }
 
+fn drop_value_is_null(heap: &Heap, value: ValueId) -> bool {
+    value == ValueId::NIL || matches!(heap.object(value), Some(RObject::Nil))
+}
+
+fn drop_dimnames_parts(heap: &Heap, dimnames: ValueId) -> Vec<ValueId> {
+    if drop_value_is_null(heap, dimnames) {
+        return Vec::new();
+    }
+    match heap.object(dimnames) {
+        Some(RObject::List(parts)) => parts.clone(),
+        _ => Vec::new(),
+    }
+}
+
+/// GNU's dimnames lattice is canonical before DropDims runs: zero-length
+/// margin-name vectors are represented as NULL rather than as empty character
+/// vectors. Treat both forms as absent here as well so malformed intermediate
+/// objects cannot leak a zero-length names attribute that GNU never exposes.
+fn drop_dimname_part_is_null(heap: &Heap, value: ValueId) -> bool {
+    drop_value_is_null(heap, value) || vector_length(heap, value) == Some(0)
+}
+
+fn drop_selected_names(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    source_names: ValueId,
+    retained: &[usize],
+) -> ValueId {
+    let source = string_vec(heap, interner, source_names);
+    let selected: Vec<r_core::intern::InternedStr> = retained
+        .iter()
+        .map(|index| {
+            interner.intern_string(source.get(*index).map(String::as_str).unwrap_or("\0NA"))
+        })
+        .collect();
+    heap.alloc(RObject::String(selected))
+}
+
 pub(super) fn drop_builtin(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    // drop(): dimensions of extent 1 vanish along with their
-    // dimnames entries; a single surviving dimension demotes the
-    // array to a vector carrying that entry as names — GNU exactly.
+    // GNU array.c DropDims exactly: dimensions of extent 1 vanish. Vector
+    // results take names from the single non-unit margin; length-one results
+    // are ambiguous and take names only when exactly one dimnames component is
+    // non-NULL. Lower-dimensional arrays retain only non-unit margins, carry
+    // dimnames only when at least one retained component is non-NULL, and
+    // subset any names carried by the dim vector or dimnames list itself.
     let operands = eval_args(heap, interner, args, caller_env, 1)?;
     let x = operands[0];
-    let dims: Vec<i32> = match get_attrib(heap, interner, x, "dim") {
-        Some(d) => match heap.object(d) {
-            Some(RObject::Integer(v)) => v.clone(),
-            _ => return Ok(x),
-        },
+    let dim_attr = match get_attrib(heap, interner, x, "dim") {
+        Some(dim) => dim,
         None => return Ok(x),
     };
-    let keep: Vec<usize> = (0..dims.len()).filter(|&i| dims[i] != 1).collect();
-    if keep.len() == dims.len() {
+    let dims: Vec<i32> = match heap.object(dim_attr) {
+        Some(RObject::Integer(values)) => values.clone(),
+        _ => return Ok(x),
+    };
+    let retained: Vec<usize> = (0..dims.len()).filter(|&index| dims[index] != 1).collect();
+    if retained.len() == dims.len() {
         return Ok(x);
     }
-    let dn: Vec<ValueId> = match get_attrib(heap, interner, x, "dimnames") {
-        Some(d) => match heap.object(d) {
-            Some(RObject::List(items)) => items.clone(),
-            _ => Vec::new(),
-        },
-        None => Vec::new(),
+
+    let dimnames = get_attrib(heap, interner, x, "dimnames").unwrap_or(ValueId::NIL);
+    let dimnames_parts = drop_dimnames_parts(heap, dimnames);
+    let dimnames_part = |margin: usize| -> ValueId {
+        dimnames_parts
+            .get(margin)
+            .copied()
+            .unwrap_or(ValueId::NIL)
     };
-    // Strip dim first, then reattach the reduced shape.
-    let stripped = match get_attrib(heap, interner, x, "dim") {
-        Some(_) => {
-            copy_with_attrib(heap, interner, x, "dim", ValueId::NIL).map_err(RSignal::from)?
-        }
-        None => x,
-    };
+
+    // Strip dim first, then reattach the reduced shape. Clearing names below
+    // is deliberate even when no replacement names survive: DropDims writes
+    // the names slot unconditionally for vector results, so pre-existing vector
+    // names never leak through a dimensional squeeze.
+    let stripped = copy_with_attrib(heap, interner, x, "dim", ValueId::NIL)
+        .map_err(RSignal::from)?;
     let stripped = copy_with_attrib(heap, interner, stripped, "dimnames", ValueId::NIL)
         .map_err(RSignal::from)?;
-    if keep.is_empty() {
-        // Every dimension was extent-1: a bare scalar exactly as
-        // GNU — dim and dimnames gone entirely, no attributes.
-        return Ok(stripped);
-    }
-    if keep.len() == 1 {
-        // Vector form: surviving dimnames entry becomes names.
-        if !dn.is_empty() {
-            let entry = dn[keep[0]];
-            let is_nil = matches!(heap.object(entry), Some(RObject::Nil)) || entry == ValueId::NIL;
-            if !is_nil {
-                return copy_with_attrib(heap, interner, stripped, "names", entry)
-                    .map_err(RSignal::from);
+
+    if retained.len() <= 1 {
+        let mut newnames = ValueId::NIL;
+        if !drop_value_is_null(heap, dimnames) {
+            if vector_length(heap, x).unwrap_or(0) != 1 {
+                if let Some(margin) = retained.first().copied() {
+                    let part = dimnames_part(margin);
+                    if !drop_dimname_part_is_null(heap, part) {
+                        newnames = part;
+                    }
+                }
+            } else {
+                let non_null: Vec<usize> = (0..dims.len())
+                    .filter(|margin| !drop_dimname_part_is_null(heap, dimnames_part(*margin)))
+                    .collect();
+                if non_null.len() == 1 {
+                    newnames = dimnames_part(non_null[0]);
+                }
             }
         }
-        return Ok(stripped);
-    }
-    let kept_dims: Vec<i32> = keep.iter().map(|&i| dims[i]).collect();
-    let dims_obj = heap.alloc(RObject::Integer(kept_dims));
-    let with_dim =
-        copy_with_attrib(heap, interner, stripped, "dim", dims_obj).map_err(RSignal::from)?;
-    if !dn.is_empty() {
-        let kept_entries: Vec<ValueId> = keep
-            .iter()
-            .map(|&i| dn.get(i).copied().unwrap_or(ValueId::NIL))
-            .collect();
-        let mut dn_list = ValueId::NIL;
-        for entry in kept_entries.iter().rev() {
-            dn_list = heap.alloc(RObject::Pairlist {
-                car: *entry,
-                cdr: dn_list,
-                tag: ValueId::NIL,
-            });
-        }
-        let mut items = Vec::new();
-        let mut cursor = dn_list;
-        while let Some(RObject::Pairlist { car, cdr, .. }) = heap.object(cursor) {
-            let (car, cdr) = (*car, *cdr);
-            items.push(car);
-            if cdr == ValueId::NIL {
-                break;
-            }
-            cursor = cdr;
-        }
-        let list_obj = heap.alloc(RObject::List(items));
-        return copy_with_attrib(heap, interner, with_dim, "dimnames", list_obj)
+        return copy_with_attrib(heap, interner, stripped, "names", newnames)
             .map_err(RSignal::from);
     }
-    Ok(with_dim)
+
+    let kept_dims: Vec<i32> = retained.iter().map(|&index| dims[index]).collect();
+    let mut new_dim = heap.alloc(RObject::Integer(kept_dims));
+    if let Some(dim_names) = get_attrib(heap, interner, dim_attr, "names") {
+        let selected = drop_selected_names(heap, interner, dim_names, &retained);
+        new_dim = copy_with_attrib(heap, interner, new_dim, "names", selected)
+            .map_err(RSignal::from)?;
+    }
+    let mut out = copy_with_attrib(heap, interner, stripped, "dim", new_dim)
+        .map_err(RSignal::from)?;
+
+    let have_names = retained
+        .iter()
+        .any(|margin| !drop_dimname_part_is_null(heap, dimnames_part(*margin)));
+    if have_names {
+        let kept_entries: Vec<ValueId> = retained
+            .iter()
+            .map(|margin| dimnames_part(*margin))
+            .collect();
+        let mut new_dimnames = heap.alloc(RObject::List(kept_entries));
+        if let Some(dimnames_names) = get_attrib(heap, interner, dimnames, "names") {
+            let selected = drop_selected_names(heap, interner, dimnames_names, &retained);
+            new_dimnames = copy_with_attrib(heap, interner, new_dimnames, "names", selected)
+                .map_err(RSignal::from)?;
+        }
+        out = copy_with_attrib(heap, interner, out, "dimnames", new_dimnames)
+            .map_err(RSignal::from)?;
+    }
+    Ok(out)
 }
 
 pub(super) fn list_builtin(
