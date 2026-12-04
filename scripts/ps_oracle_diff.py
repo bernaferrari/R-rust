@@ -188,14 +188,6 @@ m <- matrix(c("red","green","blue","white"),2,2)
 rasterImage(m,.2,.2,.8,.8,interpolate=FALSE)
 dev.off()
 """,
-    "raster-basic": f"""
-postscript("{{output}}", {DEVICE_ARGS})
-plot.new()
-plot.window(xlim=c(0,1), ylim=c(0,1))
-m <- matrix(c("red","green","blue","white"),2,2)
-rasterImage(m,.2,.2,.8,.8,interpolate=FALSE)
-dev.off()
-""",
     "raster-rotated": f"""
 postscript("{{output}}", {DEVICE_ARGS})
 plot.new()
