@@ -82,6 +82,11 @@ const LAYOUT_BIN_DEC: char = '\u{5}';
 // frame. The marker sits between the constructor name and its parenthesis
 // in the flat stream and never reaches emitted text.
 const LAYOUT_ATOMIC_C: char = '\u{6}';
+// Spaced PP_BINARY operators carry their width decision structurally at
+// the operator's tail. The flat text alone cannot distinguish that infix
+// position from a call argument's `tag =` separator — both spell as a
+// spaced equals — so the scanner must never recover operatorhood lexically.
+const LAYOUT_BIN_OP: char = '\u{7}';
 
 thread_local! {
     /// GNU's incurly/inlist counters exactly as LocalParseData arranges —
@@ -505,6 +510,32 @@ fn infix_precedence(op: &str) -> u8 {
     }
 }
 
+/// Whether the operator is one of deparse.c's spaced PP_BINARY forms —
+/// the only forms whose trailing operator space performs a width check.
+/// Assignment operators share some of the same spelling lattice but are
+/// PP_ASSIGN and never break; `%%`/`%/%` are PP_BINARY2 and carry no
+/// surrounding spaces at all. User-style percent operators are PP_BINARY
+/// unless they name those two compact primitives.
+fn spaced_pp_binary_width_breaks(op: &str) -> bool {
+    matches!(
+        op,
+        "+" | "-"
+            | "*"
+            | "<"
+            | ">"
+            | "<="
+            | ">="
+            | "=="
+            | "!="
+            | "|"
+            | "&"
+            | "||"
+            | "&&"
+            | "~"
+            | "%*%"
+    ) || (op.starts_with('%') && op.ends_with('%') && !matches!(op, "%%" | "%/%"))
+}
+
 /// The outermost operator precedence of an expression — None for atoms
 /// and calls, which bind tightest and never parenthesize.
 fn expression_precedence(
@@ -612,6 +643,7 @@ fn deparse_wrap_cutoff(flat: &str, cutoff: usize) -> String {
         LAYOUT_BIN_INC,
         LAYOUT_BIN_DEC,
         LAYOUT_ATOMIC_C,
+        LAYOUT_BIN_OP,
     ]);
     if flat.len() <= cutoff && !has_markers {
         return flat.to_string();
@@ -649,28 +681,6 @@ fn deparse_wrap_cutoff(flat: &str, cutoff: usize) -> String {
     // until the frame closes without altering the expression's first line.
     let mut binary_stack: Vec<bool> = Vec::new();
     let mut binary_extra = 0usize;
-    // Whether index i is the final byte of a spaced binary operator. GNU's
-    // binop2buff checks the width after the operator's trailing space; the
-    // surrounding spaces also distinguish binary minus from unary sign in
-    // the already-flattened token stream.
-    fn spaced_operator_tail(chars: &[char], i: usize) -> bool {
-        if chars.get(i + 1) != Some(&' ') {
-            return false;
-        }
-        const OPS: &[&str] = &[
-            "%in%", "<=", ">=", "==", "!=", "<-", ":=", "|>", "||", "&&", "%%", "+", "-", "*", "<",
-            ">", "=", "|", "&", "~",
-        ];
-        OPS.iter().any(|op| {
-            let op_chars: Vec<char> = op.chars().collect();
-            let len = op_chars.len();
-            if i + 1 < len {
-                return false;
-            }
-            let start = i + 1 - len;
-            chars[start..=i] == op_chars[..] && start > 0 && chars[start - 1] == ' '
-        })
-    }
     // GNU's lazy indentation exactly as printtab2buff arranges: writeline
     // ends the line but the indentation prints only when the next text
     // does — after whatever indent adjustments intervene — so a pending
@@ -681,6 +691,29 @@ fn deparse_wrap_cutoff(flat: &str, cutoff: usize) -> String {
         let c = chars[i];
         if !in_string && c == LAYOUT_ATOMIC_C {
             atomic_c_next = true;
+            i += 1;
+            continue;
+        }
+        if !in_string && c == LAYOUT_BIN_OP {
+            // deparse.c's PP_BINARY case writes the operator's trailing
+            // space and only then consults the cutoff. The marker sits
+            // before that space, so width == cutoff here is exactly the
+            // post-space width > cutoff there.
+            if width >= cutoff {
+                if let Some(broken) = binary_stack.last_mut()
+                    && !*broken
+                {
+                    *broken = true;
+                    binary_extra += 1;
+                }
+                out.push(' ');
+                if chars.get(i + 1) == Some(&' ') {
+                    i += 1;
+                }
+                out.push('\n');
+                width = 0;
+                pending_indent = true;
+            }
             i += 1;
             continue;
         }
@@ -787,23 +820,6 @@ fn deparse_wrap_cutoff(flat: &str, cutoff: usize) -> String {
                     indent_level += 1;
                 }
             }
-            out.push('\n');
-            width = 0;
-            pending_indent = true;
-        }
-        if !in_string && c != ',' && spaced_operator_tail(&chars, i) && width >= cutoff {
-            // binop2buff writes the operator's trailing space before the
-            // break exactly as the comma lattice arranges. The active
-            // binary frame arms only here, so first-line indentation stays
-            // untouched while continuation lines gain the frame's level.
-            if let Some(broken) = binary_stack.last_mut()
-                && !*broken
-            {
-                *broken = true;
-                binary_extra += 1;
-            }
-            out.push(' ');
-            i += 1;
             out.push('\n');
             width = 0;
             pending_indent = true;
@@ -1515,9 +1531,13 @@ fn deparse_base(heap: &Heap, interner: &SymbolInterner, value: ValueId, depth: u
                 // its continuation and the closing marker restores the
                 // enclosing brace or call exactly where it left off.
                 if spaced {
+                    let width_mark = if spaced_pp_binary_width_breaks(&op_text) {
+                        LAYOUT_BIN_OP.to_string()
+                    } else {
+                        String::new()
+                    };
                     return format!(
-                        "{LAYOUT_BIN_INC}{} {} {}{LAYOUT_BIN_DEC}",
-                        left, op_text, right
+                        "{LAYOUT_BIN_INC}{left} {op_text}{width_mark} {right}{LAYOUT_BIN_DEC}"
                     );
                 } else {
                     return format!(
@@ -1862,6 +1882,84 @@ mod tests {
         assert_eq!(
             deparse_with_width(&heap, &interner, expr, false, 40),
             "function(x) {\n    x <- aaaaaaaaaa + bbbbbbbbbb + cccccccccc + \n        dddddddddd + eeeeeeeeee\n    x\n}"
+        );
+    }
+
+    fn install_symbol(heap: &mut Heap, interner: &mut SymbolInterner, name: &str) -> ValueId {
+        let sym = interner.intern_symbol(name);
+        heap.alloc(RObject::Symbol {
+            name: sym,
+            value: ValueId::NIL,
+            internal: ValueId::NIL,
+        })
+    }
+
+    #[test]
+    fn tagged_argument_equals_is_not_a_binary_width_break() {
+        let mut heap = Heap::new();
+        let mut interner = SymbolInterner::new();
+        let lengths = heap.alloc(RObject::Integer(vec![2, 3, 1]));
+        let values = heap.alloc(RObject::Real(vec![1.0, 2.0, 3.0]));
+        let object = heap.alloc(RObject::List(vec![lengths, values]));
+        let names_value = heap.alloc(RObject::String(vec![
+            interner.intern_string("lengths"),
+            interner.intern_string("values"),
+        ]));
+        let class_value = heap.alloc(RObject::String(vec![interner.intern_string("rle")]));
+        let names_tag = install_symbol(&mut heap, &mut interner, "names");
+        let class_tag = install_symbol(&mut heap, &mut interner, "class");
+        let class_node = heap.alloc(RObject::Pairlist {
+            car: class_value,
+            cdr: ValueId::NIL,
+            tag: class_tag,
+        });
+        let names_node = heap.alloc(RObject::Pairlist {
+            car: names_value,
+            cdr: class_node,
+            tag: names_tag,
+        });
+        heap.get_mut(object).expect("list object").attrib = names_node;
+
+        assert_eq!(
+            deparse_with_width(&heap, &interner, object, false, 60),
+            "structure(list(lengths = c(2L, 3L, 1L), values = c(1, 2, 3)), class = \"rle\")"
+        );
+    }
+
+    #[test]
+    fn dim_attribute_equals_is_not_a_binary_width_break() {
+        let mut heap = Heap::new();
+        let mut interner = SymbolInterner::new();
+        let object = heap.alloc(RObject::Real(vec![
+            0.0, 1.0, 0.0, 2.0, 1.0, 0.0, 2.0, 0.0, 0.0, 3.0, 0.0, 4.0, 3.0, 0.0, 4.0, 0.0,
+        ]));
+        let dim_value = heap.alloc(RObject::Integer(vec![4, 4]));
+        let dim_tag = install_symbol(&mut heap, &mut interner, "dim");
+        let dim_node = heap.alloc(RObject::Pairlist {
+            car: dim_value,
+            cdr: ValueId::NIL,
+            tag: dim_tag,
+        });
+        heap.get_mut(object).expect("real object").attrib = dim_node;
+
+        assert_eq!(
+            deparse_with_width(&heap, &interner, object, false, 60),
+            "structure(c(0, 1, 0, 2, 1, 0, 2, 0, 0, 3, 0, 4, 3, 0, 4, 0), dim = c(4L, \n4L))"
+        );
+    }
+
+    #[test]
+    fn assignment_operators_do_not_width_break() {
+        let mut heap = Heap::new();
+        let mut interner = SymbolInterner::new();
+        let expr = parse_one(
+            "aaaaaaaaaa <- bbbbbbbbbb <- cccccccccc <- dddddddddd <- eeeeeeeeee <- ffffffffff",
+            &mut heap,
+            &mut interner,
+        );
+        assert_eq!(
+            deparse_with_width(&heap, &interner, expr, false, 60),
+            "aaaaaaaaaa <- bbbbbbbbbb <- cccccccccc <- dddddddddd <- eeeeeeeeee <- ffffffffff"
         );
     }
 }
