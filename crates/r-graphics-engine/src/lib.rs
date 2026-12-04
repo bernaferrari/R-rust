@@ -267,13 +267,27 @@ impl Path {
     }
 }
 
-/// Text anchor/alignment
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+/// Text anchor/alignment.  GNU's PostScript device admits continuous
+/// horizontal adjustment; the three unit variants remain the conventional
+/// renderer-facing anchors while `Adjust` carries the exact fraction.
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
 pub enum TextAnchor {
     #[default]
     Start,
     Middle,
     End,
+    Adjust(f32),
+}
+
+impl TextAnchor {
+    pub fn fraction(self) -> f32 {
+        match self {
+            Self::Start => 0.0,
+            Self::Middle => 0.5,
+            Self::End => 1.0,
+            Self::Adjust(value) => value,
+        }
+    }
 }
 
 /// Logical font styles. Renderers synthesize weight and slant consistently.

@@ -301,11 +301,7 @@ impl RenderPlot for VelloRenderer {
             .iter()
             .map(|c| font.advance_width_for_face(*c, size, params.font_face))
             .sum();
-        let mut x = match params.text_anchor {
-            TextAnchor::Start => 0.,
-            TextAnchor::Middle => -width / 2.,
-            TextAnchor::End => -width,
-        };
+        let mut x = -width * params.text_anchor.fraction();
         let glyphs: Vec<_> = chars
             .into_iter()
             .map(|c| {

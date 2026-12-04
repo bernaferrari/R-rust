@@ -1,7 +1,7 @@
 use crate::font::normalized_size;
 use crate::{
     Color, DrawOperation, FontFace, LineCap, LineJoin, Path, PathCommand, PlotParameters, Point,
-    Scene, Stroke, TextAnchor, default_font_book,
+    Scene, Stroke, default_font_book,
 };
 use flate2::{Compression, write::ZlibEncoder};
 use std::collections::BTreeMap;
@@ -622,11 +622,7 @@ fn write_text(
     let glyphs = &resources.glyphs[slot];
     let size = f64::from(normalized_size(params.font_size));
     let width = text_chars(text).map(|ch| glyphs[&ch].width).sum::<f64>() * size / 1000.;
-    let adjustment = match params.text_anchor {
-        TextAnchor::Start => 0.,
-        TextAnchor::Middle => -width / 2.,
-        TextAnchor::End => -width,
-    };
+    let adjustment = -width * f64::from(params.text_anchor.fraction());
     let (sin, cos) = f64::from(params.text_angle).to_radians().sin_cos();
     let rotated = |value: f64| Number(if value.abs() < 1e-12 { 0. } else { value });
     let x = Number(f64::from(position.x) + adjustment * cos);
@@ -652,7 +648,7 @@ fn write_text(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{DashPattern, DrawTarget, RasterImage};
+    use crate::{DashPattern, DrawTarget, RasterImage, TextAnchor};
 
     fn sample() -> Scene {
         let mut page = Scene::new(150, 100);

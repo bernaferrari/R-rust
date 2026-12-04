@@ -602,23 +602,24 @@ pub fn points_primitive(
     Ok(ValueId::NIL)
 }
 
-/// text(x, y, labels) — GNU's text exactly as far as the core reach:
-/// labels recycle against coordinates, position centers horizontally
-/// at adj 0.5 exactly as GNU's default, size scales through cex and
-/// the 12pt base exactly as the portable POINTSIZE contract.
+/// text(x, y, labels) — GNU's C_text adjustment lattice: continuous
+/// two-dimensional adj, pos/offset placement, multi-line leading, cex/font
+/// recycling, and rotated exact-centering corrections.  Horizontal
+/// adjustment remains backend-side through PostScript's `t` operator
+/// (canHAdj == 2); vertical adjustment is part of the baseline coordinate.
 pub fn text_primitive(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    use r_graphics_engine::{Color, DrawOperation, PlotParameters, Point, TextAnchor};
-    let (slots, _dots) = eval_matched_args_dots(
+    use r_graphics_engine::{Color, DrawOperation, FontFace, PlotParameters, Point, TextAnchor};
+    let (slots, dots) = eval_matched_args_dots(
         heap,
         interner,
         args,
         caller_env,
-        &["x", "y", "labels", "col", "cex"],
+        &["x", "y", "labels", "adj", "pos", "offset", "vfont", "cex", "col", "font"],
     )?;
     let xs = slots[0]
         .and_then(|v| reals_of_value(heap, v).ok())
@@ -642,16 +643,74 @@ pub fn text_primitive(
     if count == 0 || xs.is_empty() || ys.is_empty() || labels.is_empty() {
         return Ok(ValueId::NIL);
     }
-    let cex = slots[4]
-        .and_then(|v| reals_of_value(heap, v).ok())
-        .and_then(|v| v.first().copied())
-        .unwrap_or_else(|| match heap.graphics.query("cex") {
-            Some(r_core::graphics::layout::ParValue::Real(v)) if v.len() == 1 => v[0],
-            _ => 1.0,
-        });
-    // The 12pt base at 72dpi raster units exactly as the portable
-    // POINTSIZE contract — one raster unit per point.
-    let font_size = (12.0 * cex) as f32;
+
+    let par_real = |name: &str, fallback: f64| match heap.graphics.query(name) {
+        Some(r_core::graphics::layout::ParValue::Real(values)) if values.len() == 1 => values[0],
+        Some(r_core::graphics::layout::ParValue::Integer(values)) if values.len() == 1 => {
+            f64::from(values[0])
+        }
+        _ => fallback,
+    };
+    let par_int = |name: &str, fallback: i32| match heap.graphics.query(name) {
+        Some(r_core::graphics::layout::ParValue::Integer(values)) if values.len() == 1 => values[0],
+        Some(r_core::graphics::layout::ParValue::Real(values)) if values.len() == 1 => {
+            values[0] as i32
+        }
+        _ => fallback,
+    };
+
+    // C_text distinguishes a missing/NULL/zero-length adj from an explicit
+    // scalar: both vertical missingness and horizontal NA are significant
+    // because GEText's exact-centering branch keys on non-finite yc.
+    let (xc0, yc0) = match slots[3] {
+        None | Some(ValueId::NIL) => (par_real("adj", 0.5), f64::NAN),
+        Some(value) => {
+            let values = reals_of_value(heap, value)
+                .map_err(|_| EvalError::TypeError("invalid 'adj' value"))?;
+            if values.is_empty() {
+                (par_real("adj", 0.5), f64::NAN)
+            } else if values.len() == 1 {
+                (values[0], f64::NAN)
+            } else {
+                (values[0], values[1])
+            }
+        }
+    };
+
+    let pos_values: Vec<i32> = match slots[4] {
+        None | Some(ValueId::NIL) => Vec::new(),
+        Some(value) => reals_of_value(heap, value)
+            .map_err(|_| EvalError::TypeError("invalid 'pos' value"))?
+            .into_iter()
+            .map(|value| value as i32)
+            .collect(),
+    };
+    if pos_values.iter().any(|value| !(1..=4).contains(value)) {
+        return Err(EvalError::TypeError("invalid 'pos' value").into());
+    }
+    let offset_chars = slots[5]
+        .and_then(|value| reals_of_value(heap, value).ok())
+        .and_then(|values| values.first().copied())
+        .unwrap_or(0.5);
+    let cex_values = slots[7]
+        .and_then(|value| reals_of_value(heap, value).ok())
+        .unwrap_or_default();
+    let font_values = slots[9]
+        .and_then(|value| reals_of_value(heap, value).ok())
+        .unwrap_or_default();
+    let cexbase = par_real("cex", 1.0);
+    let pointsize = par_real("ps", 12.0);
+    let lineheight = par_real("lheight", 1.0);
+    let rotation = crate::par::dots_value(&dots, "srt")
+        .and_then(|value| reals_of_value(heap, value).ok())
+        .and_then(|values| values.first().copied())
+        .unwrap_or_else(|| par_real("srt", 0.0));
+    let par_font = par_int("font", 1);
+    // CHARS conversion happens before ProcessInlinePars and before the
+    // per-label cex override.  On the square-pixel portable device one char
+    // is cex * 1.2 * pointsize device units in both dimensions.
+    let offset = offset_chars * cexbase * 1.2 * pointsize;
+
     for i in 0..count {
         let x = xs[i % xs.len()];
         let y = ys[i % ys.len()];
@@ -662,47 +721,172 @@ pub fn text_primitive(
         if text.is_empty() {
             continue;
         }
-        let color = match slots[3] {
+        let color = match slots[8] {
             Some(v) => resolve_rcolor(heap, interner, v, i).unwrap_or(Color::BLACK),
             None => Color::BLACK,
         };
-        let (mut dx, mut dy) = heap.graphics.user_to_device(x, y);
-        // GEText exact vertical centering for one-line text: scan the AFM
-        // ink boxes, take max ascent and positive depth, and move the point
-        // half of their difference toward the baseline.  In the portable
-        // y-down scene this increases the device y coordinate for the
-        // ordinary unrotated case.  Horizontal justification itself remains
-        // backend-side through PostScript's `t` operator (canHAdj == 2).
-        if !text.contains('\n') {
-            use r_core::graphics::state::DeviceKind;
-            use r_graphics_engine::afm::{PostScriptFamily, postscript_vertical_extents};
-            let family = match heap.graphics.device_kind {
-                DeviceKind::PostScript { family, .. } => family,
-                _ => PostScriptFamily::Helvetica,
-            };
-            let rounded_size = (font_size + 0.5).floor();
-            let (ascent, depth) = postscript_vertical_extents(
-                &text,
-                family,
-                r_graphics_engine::FontFace::Plain,
-                rounded_size,
-            );
-            let exact_height = ascent - depth;
-            let angle = 0.0f32.to_radians();
-            dx += 0.5 * exact_height * angle.sin();
-            dy += 0.5 * exact_height * angle.cos();
+        let cex = cex_values
+            .get(i % cex_values.len().max(1))
+            .copied()
+            .filter(|value| value.is_finite())
+            .map(|value| cexbase * value)
+            .unwrap_or(cexbase);
+        let font_size = (pointsize * cex) as f32;
+        let font_number = font_values
+            .get(i % font_values.len().max(1))
+            .copied()
+            .filter(|value| value.is_finite())
+            .map(|value| value as i32)
+            .unwrap_or(par_font);
+        let font_face = match font_number {
+            2 => FontFace::Bold,
+            3 => FontFace::Italic,
+            4 => FontFace::BoldItalic,
+            _ => FontFace::Plain,
+        };
+        // pos= selects both the offset direction and GNU's two-dimensional
+        // justification replacement (yCharOffset is 1/3 on this device).
+        let (mut xc_label, mut yc_label) = (xc0, yc0);
+        if !pos_values.is_empty() {
+            match pos_values[i % pos_values.len()] {
+                1 => {
+                    xc_label = 0.5;
+                    yc_label = 1.0 - (0.5 - 0.3333);
+                }
+                2 => {
+                    xc_label = 1.0;
+                    yc_label = 0.3333;
+                }
+                3 => {
+                    xc_label = 0.5;
+                    yc_label = 0.0;
+                }
+                4 => {
+                    xc_label = 0.0;
+                    yc_label = 0.3333;
+                }
+                _ => unreachable!(),
+            }
         }
-        heap.graphics.scene_mut().push(DrawOperation::Text {
-            text,
-            position: Point { x: dx, y: dy },
-            params: PlotParameters {
-                font_size,
-                text_color: color,
-                dpi: 72.0,
-                text_anchor: TextAnchor::Middle,
-                ..Default::default()
-            },
-        });
+        let (mut dx, mut dy) = heap.graphics.user_to_device(x, y);
+
+        // pos= is an inch displacement in GNU before user-coordinate
+        // conversion.  Because the portable mapping is linear at 72 points
+        // per inch it is equivalent to this device-unit displacement after
+        // conversion; y is opposite in the portable y-down scene.
+        if !pos_values.is_empty() {
+            match pos_values[i % pos_values.len()] {
+                1 => dy += offset as f32,
+                2 => dx -= offset as f32,
+                3 => dy -= offset as f32,
+                4 => dx += offset as f32,
+                _ => unreachable!(),
+            }
+        }
+
+        use r_core::graphics::state::DeviceKind;
+        use r_graphics_engine::afm::{
+            PostScriptFamily, measure_postscript_text, measure_symbol_text,
+            postscript_vertical_extents,
+        };
+        let device_family = match heap.graphics.device_kind {
+            DeviceKind::PostScript { family, .. } => family,
+            _ => PostScriptFamily::Helvetica,
+        };
+        let metric_family = if font_number == 5 { PostScriptFamily::Symbol } else { device_family };
+        let rounded_size = (font_size + 0.5).floor();
+        let angle = rotation.to_radians();
+        let (sin_rot, cos_rot) = angle.sin_cos();
+        let lines: Vec<&str> = text.split('\n').collect();
+        let line_count = lines.len();
+        let line_step = lineheight * cex * 1.2 * pointsize;
+        let mut xc_lines = xc_label;
+        let mut yc_lines = yc_label;
+        if line_count > 1 {
+            if !xc_lines.is_finite() {
+                xc_lines = 0.5;
+            }
+            if !yc_lines.is_finite() {
+                yc_lines = 0.5;
+            }
+        }
+        for (line_index, line) in lines.into_iter().enumerate() {
+            let mut xc = xc_lines;
+            let yc = yc_lines;
+            let leading = if line_count > 1 {
+                ((1.0 - yc) * (line_count - 1) as f64 - line_index as f64) * line_step
+            } else {
+                0.0
+            };
+            let mut hadj = 0.0;
+            let mut vertical = 0.0;
+            // In C NaN != 0, so scalar adj=0 with missing vertical adjacency
+            // still enters GEText's exact-vertical-centering branch.
+            if xc != 0.0 || yc != 0.0 {
+                if !xc.is_finite() {
+                    xc = 0.5;
+                }
+                let (height, yc_used) = if !yc.is_finite() {
+                    if line_count == 1 {
+                        let (ascent, depth) = postscript_vertical_extents(
+                            line,
+                            metric_family,
+                            font_face,
+                            rounded_size as f32,
+                        );
+                        (f64::from(ascent - depth), 0.5)
+                    } else {
+                        let metrics = if font_number == 5 {
+                            measure_symbol_text(line, rounded_size as f32)
+                        } else {
+                            measure_postscript_text(
+                                line,
+                                metric_family,
+                                font_face,
+                                rounded_size as f32,
+                                true,
+                            )
+                        };
+                        (f64::from(metrics.ascent), 0.3333)
+                    }
+                } else {
+                    let metrics = if font_number == 5 {
+                        measure_symbol_text(line, rounded_size as f32)
+                    } else {
+                        measure_postscript_text(
+                            line,
+                            metric_family,
+                            font_face,
+                            rounded_size as f32,
+                            true,
+                        )
+                    };
+                    (f64::from(metrics.ascent), yc)
+                };
+                vertical = yc_used * height;
+                hadj = xc;
+            }
+            let line_dx = dx as f64 - leading * sin_rot + vertical * sin_rot;
+            let line_dy = dy as f64 - leading * cos_rot + vertical * cos_rot;
+            if line.is_empty() {
+                continue;
+            }
+            heap.graphics.scene_mut().push(DrawOperation::Text {
+                text: line.to_string(),
+                position: Point {
+                    x: line_dx as f32,
+                    y: line_dy as f32,
+                },
+                params: PlotParameters {
+                    font_face,
+                    font_size,
+                    text_color: color,
+                    dpi: 72.0,
+                    text_anchor: TextAnchor::Adjust(hadj as f32),
+                    text_angle: rotation as f32,
+                },
+            });
+        }
     }
     Ok(ValueId::NIL)
 }

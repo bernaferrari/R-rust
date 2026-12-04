@@ -12,7 +12,7 @@ use crate::afm::{
 };
 use crate::scene::{DrawOperation, Scene};
 use crate::{
-    Color, DashPattern, FontFace, LineCap, LineJoin, Path, PathCommand, Stroke, TextAnchor,
+    Color, DashPattern, FontFace, LineCap, LineJoin, Path, PathCommand, Stroke,
 };
 use std::io::{self, Write};
 
@@ -811,10 +811,15 @@ fn write_text(
     };
     let rounded_size = write_font_state(out, state, face, params.font_size, max_point_size)?;
     write_color(out, state, params.text_color, model)?;
-    let (hadj, hadj_value) = match params.text_anchor {
-        TextAnchor::Start => ("0".to_string(), 0.0),
-        TextAnchor::Middle => (".5".to_string(), 0.5),
-        TextAnchor::End => ("1".to_string(), 1.0),
+    let hadj_value = f64::from(params.text_anchor.fraction());
+    let hadj = if hadj_value == 0.0 {
+        "0".to_string()
+    } else if hadj_value == 0.5 {
+        ".5".to_string()
+    } else if hadj_value == 1.0 {
+        "1".to_string()
+    } else {
+        format!("{hadj_value:.2}")
     };
     let rot = params.text_angle;
     let rot_text = if rot == 0.0 {

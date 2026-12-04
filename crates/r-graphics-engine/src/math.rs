@@ -100,11 +100,7 @@ impl MathLayout {
         }
     }
     pub fn draw(&self, target: &mut dyn DrawTarget, origin: Point, params: &PlotParameters) {
-        let offset = match params.text_anchor {
-            TextAnchor::Start => 0.,
-            TextAnchor::Middle => self.width / 2.,
-            TextAnchor::End => self.width,
-        };
+        let offset = self.width * params.text_anchor.fraction();
         let (sin, cos) = (-params.text_angle.to_radians()).sin_cos();
         let transform = |p: Point| Point {
             x: origin.x + (p.x - offset) * cos - p.y * sin,

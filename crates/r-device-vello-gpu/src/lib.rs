@@ -767,11 +767,7 @@ impl DrawTarget for Encoder {
             12.
         };
         let width = self.font.measure_text(text, size, params.font_face).width;
-        let mut x = match params.text_anchor {
-            TextAnchor::Start => 0.,
-            TextAnchor::Middle => -width / 2.,
-            TextAnchor::End => -width,
-        };
+        let mut x = -width * params.text_anchor.fraction();
         let glyphs: Vec<_> = text
             .chars()
             .filter(|c| !c.is_control())

@@ -122,6 +122,43 @@ plot.window(xlim=c(0,1), ylim=c(0,1))
 rect(.2,.2,.8,.8,col="blue",border="red")
 dev.off()
 """,
+    "text-adj-continuous": f"""
+postscript("{{output}}", {DEVICE_ARGS})
+plot.new()
+plot.window(xlim=c(0,1), ylim=c(0,1))
+text(.2,.2,"adj0",adj=0)
+text(.4,.4,"adjq",adj=.25)
+text(.6,.6,"adjpair",adj=c(.25,.8))
+text(.8,.8,"adj1",adj=1)
+dev.off()
+""",
+    "text-multiline": f"""
+postscript("{{output}}", {DEVICE_ARGS})
+plot.new()
+plot.window(xlim=c(0,1), ylim=c(0,1))
+text(.5,.45,"multi\\nline",adj=.5)
+text(.3,.75,"one\\n_two\\nthree",adj=c(.2,.8))
+dev.off()
+""",
+    "text-rotated": f"""
+postscript("{{output}}", {DEVICE_ARGS})
+plot.new()
+plot.window(xlim=c(0,1), ylim=c(0,1))
+text(.5,.65,"rot",adj=c(.25,.2),srt=30)
+text(.5,.35,"multi\\nrot",adj=c(.75,.25),srt=-20)
+dev.off()
+""",
+    "text-pos-font": f"""
+postscript("{{output}}", {DEVICE_ARGS})
+plot.new()
+plot.window(xlim=c(0,1), ylim=c(0,1))
+text(.5,.2,"below",pos=1)
+text(.5,.4,"left",pos=2)
+text(.5,.6,"above",pos=3)
+text(.5,.8,"right",pos=4)
+text(.8,.5,"bold",font=2,cex=.75)
+dev.off()
+""",
 }
 
 
