@@ -863,7 +863,10 @@ pub fn unlist_primitive(
         int: i32,
         real: f64,
         imag: f64,
-        text: String,
+        // Character leaves ride their original CHARSXP handle exactly as
+        // GNU's StringAnswer arranges — unknown-marked invalid native bytes
+        // and per-element encoding marks survive unlist unchanged.
+        text: Option<r_core::intern::InternedStr>,
         name: String,
     }
     enum Leaf {
@@ -964,28 +967,25 @@ pub fn unlist_primitive(
                             } else {
                                 v as f64
                             };
-                            (v, r, 0.0, String::new())
+                            (v, r, 0.0, None)
                         }
                         Some(RObject::Real(vals)) => {
                             let v = vals.get(k).copied().unwrap_or(f64::NAN);
-                            (0, v, 0.0, String::new())
+                            (0, v, 0.0, None)
                         }
                         Some(RObject::String(vals)) => {
-                            let s = vals
-                                .get(k)
-                                .map(|x| interner.string_text(*x).to_string())
-                                .unwrap_or_default();
+                            let s = vals.get(k).copied();
                             (0, f64::NAN, 0.0, s)
                         }
                         Some(RObject::Complex(vals)) => {
                             let z = vals.get(k).copied().unwrap_or_default();
-                            (0, z.r, z.i, String::new())
+                            (0, z.r, z.i, None)
                         }
                         Some(RObject::Raw(vals)) => {
                             let v = vals.get(k).copied().unwrap_or(0);
-                            (v as i32, v as f64, 0.0, String::new())
+                            (v as i32, v as f64, 0.0, None)
                         }
-                        _ => (0, f64::NAN, 0.0, String::new()),
+                        _ => (0, f64::NAN, 0.0, None),
                     };
                     out.push(Leaf::Scalar(Scalar {
                         rank,
@@ -1030,7 +1030,9 @@ pub fn unlist_primitive(
                 }) => {
                     let scalar = match rank {
                         3 => heap.alloc(RObject::Real(vec![*real])),
-                        5 => heap.alloc(RObject::String(vec![interner.intern_string(text)])),
+                        5 => heap.alloc(RObject::String(vec![
+                            text.unwrap_or_else(|| interner.intern_string("")),
+                        ])),
                         1 | 2 => {
                             if *rank == 2 {
                                 heap.alloc(RObject::Integer(vec![*int]))
@@ -1070,6 +1072,11 @@ pub fn unlist_primitive(
             let values = scalars
                 .clone()
                 .map(|scalar| {
+                    if scalar.rank == 5 {
+                        return scalar
+                            .text
+                            .unwrap_or_else(|| interner.intern_string(""));
+                    }
                     let text = match scalar.rank {
                         1 | 2 => scalar.int.to_string(),
                         3 => r_core::print::format_real(scalar.real),
@@ -1077,7 +1084,7 @@ pub fn unlist_primitive(
                             r: scalar.real,
                             i: scalar.imag,
                         }),
-                        _ => return interner.intern_string(&scalar.text),
+                        _ => String::new(),
                     };
                     interner.intern_string(&text)
                 })

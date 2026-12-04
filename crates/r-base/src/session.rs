@@ -1535,6 +1535,43 @@ stopifnot(identical(cn, nm))
             .expect("invalid native-byte paste/gsub regression");
     }
 
+    /// GNU unlist copies character CHARSXPs rather than decoding them, so
+    /// invalid unknown-marked native bytes and per-element encoding marks
+    /// survive flattening. Byte-oriented POSIX substitution scans the same
+    /// bytes: anchored padding removal, captures, classes, alternation,
+    /// repetition, dot-newline matching, and empty-pattern insertion all
+    /// agree with the oracle while preserving the unknown output mark.
+    /// Oracle probes: /private/tmp/rport-regtests1b-r19-artifacts/probes/
+    /// unlist_encoding_probe.R and posix_usebytes_probe.R.
+    #[test]
+    fn invalid_native_bytes_survive_unlist_and_posix_usebytes_regression() {
+        let mut session = Session::new();
+        let script = r#"
+x <- '\xca'
+y <- '\xcb'
+u <- unlist(list(x, y))
+stopifnot(identical(u, c(x, y)), identical(Encoding(u), c('unknown', 'unknown')))
+p <- paste0('  ', x, 'ab ab')
+strip <- gsub('^ +', '', p, useBytes = TRUE)
+stopifnot(identical(charToRaw(strip), as.raw(c(0xca, 0x61, 0x62, 0x20, 0x61, 0x62))),
+          identical(Encoding(strip), 'unknown'))
+stopifnot(identical(sub('(a)(b)', '\\2\\1', 'zabz', useBytes = TRUE), 'zbaz'),
+          identical(sub('a.b', 'X', 'a\nb', useBytes = TRUE), 'X'),
+          identical(gsub('', 'x', 'abc', useBytes = TRUE), 'xaxbxcx'))
+nm <- c(x, y)
+plain <- data.frame(a = 1:3, b = 4:6)
+names(plain) <- nm
+m <- as.matrix(plain)
+stopifnot(identical(colnames(m), nm))
+DF <- data.frame(a = 1:3, m = I(m))
+cn <- gsub(' ', '', colnames(summary(DF)), useBytes = TRUE)
+stopifnot(identical(cn, c('a', paste('m.', nm, sep = '', collapse = ''))))
+"#;
+        session
+            .eval_script(script)
+            .expect("invalid native-byte unlist/POSIX useBytes regression");
+    }
+
     /// GNU's octmode/hexmode bitwise lattice exactly: Ops dispatch reaches
     /// the base methods even over zero-length operands, character operands
     /// parse through strtoi in the mode base, bitw* answers integer(0) for

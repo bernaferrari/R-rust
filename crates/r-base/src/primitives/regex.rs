@@ -1009,6 +1009,109 @@ fn expand_perl_replacement_bytes(
     }
 }
 
+fn expand_tre_replacement_bytes(
+    replacement: &[u8],
+    subject: &[u8],
+    captures: &[Option<(usize, usize)>],
+    out: &mut Vec<u8>,
+) {
+    let mut index = 0usize;
+    while index < replacement.len() {
+        let byte = replacement[index];
+        index += 1;
+        if byte != b'\\' {
+            out.push(byte);
+            continue;
+        }
+        let Some(&escaped) = replacement.get(index) else {
+            break;
+        };
+        index += 1;
+        match escaped {
+            d @ b'1'..=b'9' => {
+                if let Some(Some((start, end))) = captures.get((d - b'0') as usize) {
+                    out.extend_from_slice(&subject[*start..*end]);
+                }
+            }
+            // TRE's replacement adjuster copies every non-digit escape
+            // verbatim; a terminal backslash drops away.
+            other => out.push(other),
+        }
+    }
+}
+
+/// Byte-oriented POSIX substitution. Mapping every native byte to the
+/// same-numbered scalar makes the pure-Rust POSIX engine's character
+/// positions coincide exactly with byte positions, so invalid native bytes
+/// never pass through UTF-8 lossy decoding. This is GNU's useBytes lattice
+/// for the ERE subset the tagged-NFA capture engine implements.
+fn posix_bytes_substitute(
+    interner: &mut SymbolInterner,
+    pattern_bytes: &[u8],
+    replacement_id: r_core::intern::InternedStr,
+    originals: &[r_core::intern::InternedStr],
+    op: PrimitiveId,
+) -> Result<Vec<r_core::intern::InternedStr>, RSignal> {
+    let pattern_text = bytes_as_regex_text(pattern_bytes);
+    let regex = r_core::regex::PosixPattern::new(&pattern_text);
+    let replacement = interner.string_bytes(replacement_id).to_vec();
+    let replacement_missing = replacement == b"\0NA";
+    let mut out = Vec::with_capacity(originals.len());
+    for &original in originals {
+        let subject = interner.string_bytes(original).to_vec();
+        if subject == b"\0NA" {
+            out.push(original);
+            continue;
+        }
+        let mapped: Vec<char> = subject.iter().map(|&byte| char::from(byte)).collect();
+        let mut result = Vec::with_capacity(subject.len());
+        let mut copied = 0usize;
+        let mut cursor = 0usize;
+        let mut matched_any = false;
+        let mut missing = false;
+        while cursor <= mapped.len() {
+            let Some(found) = regex
+                .find_captures(&mapped, cursor)
+                .map_err(|_| EvalError::Condition("regular expression is too complex".to_string()))?
+            else {
+                break;
+            };
+            let start = found.start;
+            let end = found.end;
+            if replacement_missing {
+                missing = true;
+                break;
+            }
+            result.extend_from_slice(&subject[copied..start]);
+            expand_tre_replacement_bytes(&replacement, &subject, &found.captures, &mut result);
+            matched_any = true;
+            copied = end;
+            if op == SUB_FN {
+                break;
+            }
+            if copied >= subject.len() {
+                break;
+            }
+            if start == end {
+                // GNU's empty-match loop emits the byte at the empty match
+                // verbatim before searching again after it.
+                result.push(subject[copied]);
+                copied += 1;
+            }
+            cursor = copied;
+        }
+        result.extend_from_slice(&subject[copied.min(subject.len())..]);
+        out.push(if missing {
+            interner.intern_bytes(b"\0NA")
+        } else if !matched_any {
+            original
+        } else {
+            interner.intern_bytes_marked(&result, r_core::intern::EncMark::Unknown)
+        });
+    }
+    Ok(out)
+}
+
 fn perl_bytes_substitute(
     interner: &mut SymbolInterner,
     re: &PerlRegex,
@@ -1192,6 +1295,27 @@ pub fn gsub_primitive(
             let value = heap.alloc(RObject::String(out));
             copy_shallow_attributes(heap, operands[2], value);
             return Ok(value);
+        }
+        // Anchored/repeated EREs such as summary.data.frame's `^ +` are
+        // not literals, yet GNU still scans them byte-wise under useBytes.
+        // The tagged-NFA POSIX engine covers that lattice directly in the
+        // byte-mapped coordinate system. Case-folded matching remains on
+        // the older path until its ASCII-only folding lattice is ported.
+        if !fixed && !ignore_case {
+            let regex_text = bytes_as_regex_text(&pattern_bytes);
+            validate_tre_pattern(heap, interner, &regex_text, caller_env)?;
+            if r_core::regex::capture_engine_supports(&regex_text) {
+                let out = posix_bytes_substitute(
+                    interner,
+                    &pattern_bytes,
+                    replacement_id,
+                    &originals,
+                    op,
+                )?;
+                let value = heap.alloc(RObject::String(out));
+                copy_shallow_attributes(heap, operands[2], value);
+                return Ok(value);
+            }
         }
     }
     if perl && !fixed {
