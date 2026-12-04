@@ -59,22 +59,27 @@ fn main() -> ExitCode {
         .stack_size(1024 * 1024 * 1024)
         .spawn(move || {
             let mut session = PureSession::new();
-            let result = session.eval_output(&code);
+            let result = session.eval(&code);
             let _ = tx.send(result);
         })
         .expect("spawn evaluation worker");
     let outcome = rx.recv().expect("evaluation worker result");
     worker.join().expect("evaluation worker join");
-    match outcome {
-        Ok(output) => {
-            let mut stdout = std::io::stdout();
-            let _ = stdout.write_all(output.as_bytes());
-            let _ = stdout.flush();
-            ExitCode::SUCCESS
-        }
-        Err(message) => {
-            eprintln!("Error: {message}");
+    let mut stdout = std::io::stdout();
+    let _ = stdout.write_all(&outcome.stdout_bytes);
+    let _ = stdout.flush();
+    if !outcome.stderr.is_empty() {
+        let mut stderr = std::io::stderr();
+        let _ = stderr.write_all(outcome.stderr.as_bytes());
+        let _ = stderr.flush();
+    }
+    match outcome.typed {
+        r_runtime::host::RValue::Error(message) => {
+            if outcome.stderr.is_empty() {
+                eprintln!("Error: {message}");
+            }
             ExitCode::from(1)
         }
+        _ => ExitCode::SUCCESS,
     }
 }

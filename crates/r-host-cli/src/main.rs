@@ -551,7 +551,7 @@ fn main() -> Result<()> {
         let result = session.eval_cancellable(&command, &EVAL_TOKEN);
         EVAL_IN_PROGRESS.store(false, Ordering::Relaxed);
 
-        io::stdout().write_all(result.stdout.as_bytes())?;
+        io::stdout().write_all(&result.stdout_bytes)?;
         io::stdout().flush()?;
         io::stderr().write_all(result.stderr.as_bytes())?;
         if !interactive && matches!(result.typed, r_runtime::embed::RValue::Error(_)) {
