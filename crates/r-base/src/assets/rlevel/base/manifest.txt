@@ -62,6 +62,7 @@ datetime.part05.R
 qr.R
 zzz.part05.R
 solve.R
+Bessel.R
 mode.R
 outer.R
 kronecker.part01.R

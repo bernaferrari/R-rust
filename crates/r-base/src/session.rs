@@ -3176,6 +3176,28 @@ stopifnot(identical(ans, "[1]  2+0i 38+0i"))
             .expect("cbind complex/qr.solve GNU oracle regression");
     }
 
+    /// GNU Bessel surface exactly: all four base wrappers resolve through
+    /// their .Internal kernels, and negative integer orders of I reflect to
+    /// the positive-order values bit-identically.
+    #[test]
+    fn bessel_surface_and_negative_integer_order_oracle_regression() {
+        let mut session = Session::new();
+        let script = r#"
+stopifnot(identical(capture.output(print(besselI(1:3, 2))),
+    "[1] 0.1357477 0.6889484 2.2452124"))
+stopifnot(identical(capture.output(print(besselK(1:3, 2))),
+    "[1] 1.62483890 0.25375975 0.06151046"))
+stopifnot(identical(capture.output(print(besselJ(1:3, 2))),
+    "[1] 0.1149035 0.3528340 0.4860913"))
+stopifnot(identical(capture.output(print(besselY(1:3, 2))),
+    "[1] -1.6506826 -0.6174081 -0.1604004"))
+stopifnot(identical(besselI(1:5, -2), besselI(1:5, 2)))
+"#;
+        session
+            .eval_script(script)
+            .expect("Bessel GNU oracle regression");
+    }
+
     /// GNU matrix/print/cbind list-vector lattice exactly: matrix accepts
     /// list payloads, an omitted data argument is logical NA, and list
     /// matrices print through PrintGenericVector's compact character cells.

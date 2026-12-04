@@ -952,7 +952,33 @@ pub fn bessel_j_primitive(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    let bound = bind_formals(heap, interner, args, caller_env, &["x", "nu"])?;
+    bessel_vector_primitive(heap, interner, args, caller_env, BesselKind::J)
+}
+
+#[derive(Clone, Copy)]
+enum BesselKind {
+    I,
+    K,
+    J,
+    Y,
+}
+
+/// Shared GNU math2b/math3 vector lattice for the four Bessel primitives.
+/// x and nu recycle pairwise, incoming NA/NaN propagates silently, and a
+/// domain-produced NaN queues GNU's one aggregate warning after the scalar
+/// mathlib warnings exactly as bessel_j_primitive arranges.
+fn bessel_vector_primitive(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+    kind: BesselKind,
+) -> EvalResult {
+    let names: &[&str] = match kind {
+        BesselKind::I | BesselKind::K => &["x", "nu", "expo"],
+        BesselKind::J | BesselKind::Y => &["x", "nu"],
+    };
+    let bound = bind_formals(heap, interner, args, caller_env, names)?;
     let vec_of = |v: Option<&ValueId>| -> Vec<f64> {
         match v {
             Some(id) => match heap.object(*id) {
@@ -971,6 +997,10 @@ pub fn bessel_j_primitive(
     if xs.is_empty() || nus.is_empty() {
         return Ok(heap.alloc(RObject::Real(Vec::new())));
     }
+    let expo = match kind {
+        BesselKind::I | BesselKind::K => vec_of(bound[2].as_ref()).first().copied().unwrap_or(1.0),
+        BesselKind::J | BesselKind::Y => 1.0,
+    };
     let n = xs.len().max(nus.len());
     let mut out = Vec::with_capacity(n);
     for i in 0..n {
@@ -978,13 +1008,32 @@ pub fn bessel_j_primitive(
         let nu = nus[i % nus.len()];
         if x.is_nan() || nu.is_nan() {
             out.push(f64::NAN);
-        } else {
-            out.push(r_math::special::bessel_j::bessel_j_with_warnings(
+            continue;
+        }
+        out.push(match kind {
+            BesselKind::I => r_math::special::bessel_i::bessel_i_with_warnings(
+                x,
+                nu,
+                expo,
+                &mut heap.math.warnings,
+            ),
+            BesselKind::K => r_math::special::bessel_k::bessel_k_with_warnings(
+                x,
+                nu,
+                expo,
+                &mut heap.math.warnings,
+            ),
+            BesselKind::J => r_math::special::bessel_j::bessel_j_with_warnings(
                 x,
                 nu,
                 &mut heap.math.warnings,
-            ));
-        }
+            ),
+            BesselKind::Y => r_math::special::bessel_y::bessel_y_with_warnings(
+                x,
+                nu,
+                &mut heap.math.warnings,
+            ),
+        });
     }
     let produced = out
         .iter()
@@ -994,6 +1043,33 @@ pub fn bessel_j_primitive(
         r_math::error::warn_nans_produced_to(&mut heap.math.warnings);
     }
     Ok(heap.alloc(RObject::Real(out)))
+}
+
+pub fn bessel_i_primitive(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    bessel_vector_primitive(heap, interner, args, caller_env, BesselKind::I)
+}
+
+pub fn bessel_k_primitive(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    bessel_vector_primitive(heap, interner, args, caller_env, BesselKind::K)
+}
+
+pub fn bessel_y_primitive(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    bessel_vector_primitive(heap, interner, args, caller_env, BesselKind::Y)
 }
 
 /// qhyper(p, m, n, k) — three-parameter hypergeometric quantile, outside
