@@ -434,11 +434,40 @@ pub fn rect_primitive(
     use r_graphics_engine::{Color, DrawOperation, Path};
     // Positional order covers GNU's first four exactly; col/border are
     // effectively always named in practice — the density/angle/lty
-    // slots of GNU's full signature remain unwired.
+    // slots of GNU's full signature remain unwired. GNU's lazy lattice
+    // never forces density/angle outside the shading branch — legend's
+    // rect2 forwards a missing angle through exactly this path — so
+    // they drop out of the argument list unevaluated rather than
+    // surfacing a missing-argument error GNU never raises.
+    let mut filtered = ValueId::NIL;
+    {
+        let mut cursor = args;
+        let mut cells: Vec<(ValueId, ValueId)> = Vec::new();
+        while let Some((car, cdr, tag)) = r_core::prim::pairlist_parts(heap, cursor) {
+            let tag_name = match heap.object(tag) {
+                Some(RObject::Symbol { name, .. }) => Some(interner.symbol_name(*name).to_string()),
+                _ => None,
+            };
+            if !matches!(tag_name.as_deref(), Some("density") | Some("angle")) {
+                cells.push((car, tag));
+            }
+            if cdr == ValueId::NIL {
+                break;
+            }
+            cursor = cdr;
+        }
+        for (car, tag) in cells.into_iter().rev() {
+            filtered = heap.alloc(RObject::Pairlist {
+                car,
+                cdr: filtered,
+                tag,
+            });
+        }
+    }
     let (slots, _dots) = eval_matched_args_dots(
         heap,
         interner,
-        args,
+        filtered,
         caller_env,
         &[
             "xleft", "ybottom", "xright", "ytop", "col", "border", "lty", "lwd",

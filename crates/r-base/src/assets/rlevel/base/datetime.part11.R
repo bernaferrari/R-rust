@@ -27,8 +27,12 @@ cut.POSIXt <- function(x, breaks, start.on.monday = TRUE, right = FALSE, ...) {
     } else if (grepl("week", breaks)) {
         wday <- (days + 4) %% 7
         shift <- if (start.on.monday) (wday - 1) %% 7 else wday
-        unit <- (days - shift) %/% 7
-        label <- function(u) format(structure(as.double(u * 7), class = "Date"), "%Y-%m-%d")
+        ## The week bin is the actual week-start day number exactly as
+        ## GNU's seq-of-breaks lattice arranges — dividing by seven
+        ## would re-anchor every bin to the Thursday epoch multiples.
+        unit <- days - shift
+        bin_step <- 7L * step
+        label <- function(u) format(structure(as.double(u), class = "Date"), "%Y-%m-%d")
     } else {
         unit <- days
         label <- function(u) format(structure(as.double(u), class = "Date"), "%Y-%m-%d")
