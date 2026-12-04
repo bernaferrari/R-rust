@@ -77,6 +77,11 @@ const LAYOUT_NL: char = '\u{3}';
 // frame closes, exactly as binop2buff's lazy indentation arranges.
 const LAYOUT_BIN_INC: char = '\u{4}';
 const LAYOUT_BIN_DEC: char = '\u{5}';
+// Atomic vector constructors need vector2buff's unincremented width-break
+// frame, unlike a language call to c(), which is an ordinary args2buff
+// frame. The marker sits between the constructor name and its parenthesis
+// in the flat stream and never reaches emitted text.
+const LAYOUT_ATOMIC_C: char = '\u{6}';
 
 thread_local! {
     /// GNU's incurly/inlist counters exactly as LocalParseData arranges —
@@ -198,7 +203,12 @@ fn format_g17(v: f64) -> String {
             mantissa
         };
         let exp_value: i64 = exponent.parse().unwrap();
-        format!("{}e{}{:02}", mantissa, if exp_value < 0 { "-" } else { "+" }, exp_value.abs())
+        format!(
+            "{}e{}{:02}",
+            mantissa,
+            if exp_value < 0 { "-" } else { "+" },
+            exp_value.abs()
+        )
     } else {
         // Fixed notation at up to 17 significant digits, trailing zeros
         // trimmed. The significant-digit count prices the leading zeros
@@ -213,7 +223,10 @@ fn format_g17(v: f64) -> String {
         let decimals = (17 - digits_before).max(0) as usize;
         let fixed = format!("{:.*}", decimals, v);
         if fixed.contains('.') {
-            fixed.trim_end_matches('0').trim_end_matches('.').to_string()
+            fixed
+                .trim_end_matches('0')
+                .trim_end_matches('.')
+                .to_string()
         } else {
             fixed
         }
@@ -408,7 +421,7 @@ fn deparse_complex_elements(vals: &[crate::object::RComplex], opts: u32) -> (boo
 /// construction forces the constructor, longer vectors always wrapping.
 fn assemble_atomic(parts: &[String], surround: Option<&str>, need_c: bool) -> String {
     let inner = if need_c {
-        format!("c({})", parts.join(", "))
+        format!("c{LAYOUT_ATOMIC_C}({})", parts.join(", "))
     } else {
         parts.join(", ")
     };
@@ -598,6 +611,7 @@ fn deparse_wrap_cutoff(flat: &str, cutoff: usize) -> String {
         LAYOUT_NL,
         LAYOUT_BIN_INC,
         LAYOUT_BIN_DEC,
+        LAYOUT_ATOMIC_C,
     ]);
     if flat.len() <= cutoff && !has_markers {
         return flat.to_string();
@@ -644,8 +658,8 @@ fn deparse_wrap_cutoff(flat: &str, cutoff: usize) -> String {
             return false;
         }
         const OPS: &[&str] = &[
-            "%in%", "<=", ">=", "==", "!=", "<-", ":=", "|>", "||", "&&", "%%", "+", "-",
-            "*", "<", ">", "=", "|", "&", "~",
+            "%in%", "<=", ">=", "==", "!=", "<-", ":=", "|>", "||", "&&", "%%", "+", "-", "*", "<",
+            ">", "=", "|", "&", "~",
         ];
         OPS.iter().any(|op| {
             let op_chars: Vec<char> = op.chars().collect();
@@ -654,9 +668,7 @@ fn deparse_wrap_cutoff(flat: &str, cutoff: usize) -> String {
                 return false;
             }
             let start = i + 1 - len;
-            chars[start..=i] == op_chars[..]
-                && start > 0
-                && chars[start - 1] == ' '
+            chars[start..=i] == op_chars[..] && start > 0 && chars[start - 1] == ' '
         })
     }
     // GNU's lazy indentation exactly as printtab2buff arranges: writeline
@@ -664,8 +676,14 @@ fn deparse_wrap_cutoff(flat: &str, cutoff: usize) -> String {
     // does — after whatever indent adjustments intervene — so a pending
     // flag defers the padding to the first real character of the line.
     let mut pending_indent = false;
+    let mut atomic_c_next = false;
     while i < chars.len() {
         let c = chars[i];
+        if !in_string && c == LAYOUT_ATOMIC_C {
+            atomic_c_next = true;
+            i += 1;
+            continue;
+        }
         if !in_string && c == LAYOUT_INC {
             indent_level += 1;
             i += 1;
@@ -713,13 +731,14 @@ fn deparse_wrap_cutoff(flat: &str, cutoff: usize) -> String {
                 .take_while(|ch| ch.is_alphanumeric() || *ch == '.' || *ch == '_')
                 .collect();
             let before: String = before.chars().rev().collect();
-            let frame = if before == "c" {
+            let frame = if atomic_c_next {
                 Frame::CVec
             } else if before == "structure" {
                 Frame::Structure
             } else {
                 Frame::Inc
             };
+            atomic_c_next = false;
             paren_stack.push((frame, false));
         } else if !in_string && c == ')' {
             // GNU's vec2buff writeline exactly: the length check fires
@@ -728,7 +747,10 @@ fn deparse_wrap_cutoff(flat: &str, cutoff: usize) -> String {
             // paren, the construction's remainder landing on the new
             // line at the frame's indent exactly as GNU's unincremented
             // writeline arranges.
-            if width >= cutoff && paren_stack.last().is_some_and(|(frame, _)| *frame == Frame::CVec)
+            if width >= cutoff
+                && paren_stack
+                    .last()
+                    .is_some_and(|(frame, _)| *frame == Frame::CVec)
             {
                 out.push('\n');
                 width = 0;
@@ -988,12 +1010,11 @@ fn deparse_attributed(
                 }
             })
             .collect();
-        let ctor = if matches!(heap.object(value), Some(RObject::List(_))) {
-            "list"
+        if matches!(heap.object(value), Some(RObject::List(_))) {
+            Some(format!("list({})", parts.join(", ")))
         } else {
-            "c"
-        };
-        Some(format!("{}({})", ctor, parts.join(", ")))
+            Some(format!("c{LAYOUT_ATOMIC_C}({})", parts.join(", ")))
+        }
     };
     // niceNames without showAttributes — names inline even when malformed
     // exactly as attr1's OK_NAMES-without-show_attr arm arranges, every
@@ -1042,9 +1063,9 @@ fn deparse_attributed(
             return false;
         }
         let is_atomic = !matches!(heap.object(value), Some(RObject::List(_)));
-        names.iter().all(|n| {
-            n != "\0NA" && (!is_atomic || (n != "recursive" && n != "use.names"))
-        })
+        names
+            .iter()
+            .all(|n| n != "\0NA" && (!is_atomic || (n != "recursive" && n != "use.names")))
     };
     // Names-only chains inline into their c()/list() construction exactly
     // as GNU when every name is representable there. A missing name cannot
@@ -1054,7 +1075,9 @@ fn deparse_attributed(
     let only_names = entries.iter().all(|(n, _)| n == "names");
     if only_names && nice_names && !forced_structure_names {
         let names = names_of(entries[0].1);
-        if usable_names(&names) && let Some(inline) = inline_named(names) {
+        if usable_names(&names)
+            && let Some(inline) = inline_named(names)
+        {
             return inline;
         }
     }
@@ -1064,11 +1087,14 @@ fn deparse_attributed(
     // names stay a trailing attribute instead. niceNames off never
     // absorbs exactly as the !NN && SA matrix entry arranges.
     let mut names_absorbed = false;
-    let base = if nice_names && !forced_structure_names
+    let base = if nice_names
+        && !forced_structure_names
         && let Some((_, names_id)) = entries.iter().find(|(n, _)| n == "names")
     {
         let names = names_of(*names_id);
-        if usable_names(&names) && let Some(inline) = inline_named(names) {
+        if usable_names(&names)
+            && let Some(inline) = inline_named(names)
+        {
             names_absorbed = true;
             inline
         } else {
@@ -1196,9 +1222,7 @@ fn deparse_base(heap: &Heap, interner: &SymbolInterner, value: ValueId, depth: u
         }
         Some(RObject::Language { car, cdr, .. }) => {
             let op_text = match heap.object(*car) {
-                Some(RObject::Symbol { name, .. }) => {
-                    Some(interner.symbol_name(*name).to_string())
-                }
+                Some(RObject::Symbol { name, .. }) => Some(interner.symbol_name(*name).to_string()),
                 _ => None,
             };
             // Collect the argument expressions in order.
@@ -1491,9 +1515,15 @@ fn deparse_base(heap: &Heap, interner: &SymbolInterner, value: ValueId, depth: u
                 // its continuation and the closing marker restores the
                 // enclosing brace or call exactly where it left off.
                 if spaced {
-                    return format!("{LAYOUT_BIN_INC}{} {} {}{LAYOUT_BIN_DEC}", left, op_text, right);
+                    return format!(
+                        "{LAYOUT_BIN_INC}{} {} {}{LAYOUT_BIN_DEC}",
+                        left, op_text, right
+                    );
                 } else {
-                    return format!("{LAYOUT_BIN_INC}{}{}{}{LAYOUT_BIN_DEC}", left, op_text, right);
+                    return format!(
+                        "{LAYOUT_BIN_INC}{}{}{}{LAYOUT_BIN_DEC}",
+                        left, op_text, right
+                    );
                 }
             }
             // GNU's function form exactly as deparse.c arranges — the
@@ -1648,7 +1678,7 @@ fn deparse_base(heap: &Heap, interner: &SymbolInterner, value: ValueId, depth: u
                     }
                 })
                 .collect();
-            format!("c({})", parts.join(", "))
+            format!("c{LAYOUT_ATOMIC_C}({})", parts.join(", "))
         }
         Some(RObject::String(vals)) if !vals.is_empty() => {
             let opts = deparse_control();
@@ -1740,7 +1770,12 @@ fn deparse_base(heap: &Heap, interner: &SymbolInterner, value: ValueId, depth: u
 /// arranges — the general control-form layout carries brace blocks one
 /// statement per indented line, the signature's line break already
 /// emitted exactly as the CLOSXP case arranges.
-fn deparse_closure_body(heap: &Heap, interner: &SymbolInterner, body: ValueId, depth: u32) -> String {
+fn deparse_closure_body(
+    heap: &Heap,
+    interner: &SymbolInterner,
+    body: ValueId,
+    depth: u32,
+) -> String {
     deparse_at_depth(heap, interner, body, depth + 1)
 }
 
@@ -1786,7 +1821,10 @@ mod tests {
 
             let empty_call = parse_one(&format!("{keyword}()"), &mut heap, &mut interner);
             assert_eq!(crate::prim::vector_length(&heap, empty_call), Some(1));
-            assert_eq!(deparse(&heap, &interner, empty_call), format!("({keyword})()"));
+            assert_eq!(
+                deparse(&heap, &interner, empty_call),
+                format!("({keyword})()")
+            );
 
             let null_call = parse_one(&format!("{keyword}(NULL)"), &mut heap, &mut interner);
             assert_eq!(crate::prim::vector_length(&heap, null_call), Some(2));

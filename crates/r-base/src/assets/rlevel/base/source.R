@@ -7,8 +7,18 @@
     if (is.null(prompt)) prompt <- "> "
     continue <- getOption("continue")
     if (is.null(continue)) continue <- "+ "
+    width.cutoff <- max(20, getOption("width"))
+    control <- c("keepInteger", "showAttributes", "keepNA")
     for (expr in exprs) {
-        lines <- deparse(expr)
+        ## source(exprs=) deparses a length-one expression vector, then
+        ## strips the outer expression() wrapper. That outer frame affects
+        ## GNU's width-break indentation, so it is semantically significant
+        ## rather than a cosmetic detour.
+        ei <- eval(call("expression", expr))
+        dep <- paste(deparse(ei, width.cutoff = width.cutoff, control = control), collapse = "\n")
+        dep <- substr(dep, 12L, 1e6L)
+        dep <- substr(dep, 1L, nchar(dep, type = "chars") - 1L)
+        lines <- strsplit(dep, "\n", fixed = TRUE)[[1L]]
         cat(prompt, lines[1], "\n", sep = "")
         if (length(lines) > 1)
             for (l in lines[-1]) cat(continue, l, "\n", sep = "")
