@@ -931,6 +931,20 @@ pub fn subset2_assign_primitive(
     Err(EvalError::TypeError("[[<- requires a list, vector or environment").into())
 }
 
+/// GNU's single-bracket list coercion atomizes a zero-argument call when
+/// it becomes one replacement element: the inserted value is the call head
+/// rather than the one-node language object. This applies across list,
+/// pairlist and expression targets; double-bracket replacement deliberately
+/// preserves the zero-argument call itself.
+fn single_bracket_replacement_element(heap: &Heap, value: ValueId) -> ValueId {
+    if let Some(RObject::Language { car, cdr, .. }) = heap.object(value)
+        && *cdr == ValueId::NIL
+    {
+        return *car;
+    }
+    value
+}
+
 /// The replacement core: copy the object with positions replaced by the
 /// recycled value. Positive out-of-range indices extend the vector with NA
 /// padding exactly as GNU. Negative indices replace everything but the
@@ -1465,7 +1479,7 @@ fn subset_replace_core(
                 if vlen == 0 {
                     Vec::new()
                 } else if vlen == 1 {
-                    vec![value]
+                    vec![single_bracket_replacement_element(heap, value)]
                 } else {
                     let mut parts = Vec::with_capacity(vlen);
                     for i in 0..vlen {
