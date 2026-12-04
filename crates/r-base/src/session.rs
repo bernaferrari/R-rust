@@ -3331,6 +3331,21 @@ stopifnot(identical(as.logical(info$isS4), c(TRUE, TRUE, FALSE, FALSE, FALSE)),
             .expect("methods S3/S4 union GNU oracle regression");
     }
 
+    /// GNU logical operators accept complex operands through the nonzero
+    /// real-or-imaginary coercion; NaN/NA components propagate as logical NA.
+    #[test]
+    fn complex_logic_oracle_regression() {
+        let mut session = Session::new();
+        session
+            .eval_script(
+                r#"
+stopifnot(TRUE & -3i, FALSE | 0+1i, TRUE && 1i, 0+0i || 1+0i,
+          identical(!complex(re = 0, im = NA), NA))
+"#,
+            )
+            .expect("complex logical GNU oracle regression");
+    }
+
     /// GNU factor's zero-argument default exactly: x defaults to
     /// character(), producing the same empty integer-coded factor as NULL.
     #[test]

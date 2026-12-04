@@ -1776,6 +1776,19 @@ pub fn logicals_of_value(heap: &Heap, value: ValueId) -> Result<Vec<i32>, EvalEr
                 }
             })
             .collect()),
+        // GNU's logic coercion accepts complex operands: either component
+        // nonzero is TRUE, both zero FALSE, and a NaN/NA component poisons
+        // the logical value exactly as numeric NA does.
+        Some(RObject::Complex(values)) => Ok(values
+            .iter()
+            .map(|z| {
+                if z.r.is_nan() || z.i.is_nan() {
+                    r_core::object::NA_INTEGER
+                } else {
+                    (z.r != 0.0 || z.i != 0.0) as i32
+                }
+            })
+            .collect()),
         _ => Err(EvalError::TypeError(
             "logical operand must be logical or numeric",
         )),
