@@ -4538,6 +4538,49 @@ stopifnot(identical(names(sc), c('secs','mins','hours','days','weeks')))
             .expect("datetime diff/mean/units GNU oracle regression");
     }
 
+    /// GNU's R-level quantile lattice preserves classed order statistics:
+    /// ordered factors answer factors for types 1/3, Dates answer Dates
+    /// rather than epoch-day numerics, and all nine numeric interpolation
+    /// types retain GNU's exact values including NA probability propagation.
+    #[test]
+    fn quantile_classed_and_numeric_oracle_regression() {
+        let mut session = Session::new();
+        session
+            .eval_script(
+                r##"
+x <- c(9, 1, 4, 7, 2, 8, 3, 6, 5, 0)
+pr <- c(0, 0.1, 0.25, 0.5, 0.75, 0.9, 1, NA)
+expected <- list(
+    c(0, 0, 2, 4, 7, 8, 9, NA),
+    c(0.0, 0.5, 2.0, 4.5, 7.0, 8.5, 9.0, NA),
+    c(0, 0, 1, 4, 7, 8, 9, NA),
+    c(0.0, 0.0, 1.5, 4.0, 6.5, 8.0, 9.0, NA),
+    c(0.0, 0.5, 2.0, 4.5, 7.0, 8.5, 9.0, NA),
+    c(0.00, 0.10, 1.75, 4.50, 7.25, 8.90, 9.00, NA),
+    c(0.00, 0.90, 2.25, 4.50, 6.75, 8.10, 9.00, NA),
+    c(0, 11/30, 23/12, 4.5, 85/12, 8.633333333333333, 9, NA),
+    c(0.0, 0.4, 1.9375, 4.5, 7.0625, 8.6, 9.0, NA)
+)
+for (tp in 1:9) {
+    qs <- quantile(x, probs=pr, type=tp, names=FALSE)
+    stopifnot(isTRUE(all.equal(as.numeric(qs), expected[[tp]], tolerance=1e-12)))
+}
+ll <- seq(as.Date('2000-1-7'), as.Date('1997-12-17'), by='-1 month')
+q1 <- quantile(ll, type=1)
+q3 <- quantile(ll, type=3)
+stopifnot(inherits(q1, 'Date'), inherits(q3, 'Date'))
+stopifnot(identical(unname(format(q1)), c('1998-01-07','1998-07-07','1999-01-07','1999-07-07','2000-01-07')))
+stopifnot(identical(unname(format(q3)), c('1998-01-07','1998-06-07','1998-12-07','1999-07-07','2000-01-07')))
+stopifnot(identical(names(q1), c('0%','25%','50%','75%','100%')))
+xo <- ordered(1:11, labels=letters[1:11])
+stopifnot(is.ordered(quantile(xo, type=1)), is.ordered(quantile(xo, type=3)))
+err <- tryCatch(quantile(x, type=0), error=function(e) conditionMessage(e))
+stopifnot(identical(err, "'type' must be an integer in 1..9"))
+"##,
+            )
+            .expect("classed/numeric quantile GNU oracle regression");
+    }
+
     #[test]
     fn finalizer_warnings_flush_after_finalizer_output_and_main_warnings() {
         let mut session = Session::new();
