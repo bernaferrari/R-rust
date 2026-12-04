@@ -29,36 +29,44 @@ pub const NICE_NAMES: u32 = 1024;
 /// control reads this default.
 pub const DEFAULT_DEPARSE_OPTS: u32 = KEEPINTEGER | SHOWATTRIBUTES | KEEPNA | NICE_NAMES;
 
-thread_local! {
-    /// The scoped control exactly as deparse.c's LocalParseData opts
-    /// arranges — the lattice points read it, the public entries install
-    /// it for the duration of one top-level walk. Deparsing never
-    /// evaluates user code, so the guard's restore covers every exit.
-    static CONTROL: std::cell::Cell<u32> = const { std::cell::Cell::new(DEFAULT_DEPARSE_OPTS) };
+/// The immutable state one deparse walk threads through its recursion —
+/// the control bitmap exactly as deparse.c's LocalParseData opts arranges,
+/// plus the scoped layout counters. The counters copy downward rather than
+/// mutating in place: every child frame receives the section it belongs to,
+/// so no shared cell can leak state across entries or hosts.
+#[derive(Clone, Copy)]
+struct DeparseCtx {
+    control: u32,
+    incurly: u32,
+    inlist: u32,
 }
 
-/// The currently installed control bits.
-pub fn deparse_control() -> u32 {
-    CONTROL.with(|c| c.get())
-}
-
-/// RAII restore exactly as the LocalParseData discipline arranges —
-/// nested entries reinstate the caller's control when the walk ends.
-pub struct DeparseControlGuard(u32);
-
-impl Drop for DeparseControlGuard {
-    fn drop(&mut self) {
-        CONTROL.with(|c| c.set(self.0));
+impl DeparseCtx {
+    fn new(control: u32) -> DeparseCtx {
+        DeparseCtx {
+            control,
+            incurly: 0,
+            inlist: 0,
+        }
     }
-}
 
-/// Install a control for the enclosing walk, returning the guard whose
-/// drop restores the caller's control.
-pub fn set_deparse_control(opts: u32) -> DeparseControlGuard {
-    CONTROL.with(|c| {
-        let old = c.replace(opts);
-        DeparseControlGuard(old)
-    })
+    fn enter_curly(mut self) -> DeparseCtx {
+        self.incurly = self.incurly.saturating_add(1);
+        self
+    }
+
+    fn enter_inlist(mut self) -> DeparseCtx {
+        self.inlist = self.inlist.saturating_add(1);
+        self
+    }
+
+    fn inside_curly(self) -> bool {
+        self.incurly > 0
+    }
+
+    fn inside_inlist(self) -> bool {
+        self.inlist > 0
+    }
 }
 
 /// Structural layout markers embedded in the flat rendering exactly as
@@ -87,56 +95,6 @@ const LAYOUT_ATOMIC_C: char = '\u{6}';
 // position from a call argument's `tag =` separator — both spell as a
 // spaced equals — so the scanner must never recover operatorhood lexically.
 const LAYOUT_BIN_OP: char = '\u{7}';
-
-thread_local! {
-    /// GNU's incurly/inlist counters exactly as LocalParseData arranges —
-    /// incurly counting the enclosing brace blocks, inlist the enclosing
-    /// call argument lists. The if-layout decision reads them together:
-    /// a breakable if is one inside a curly and outside any call's args.
-    static LAYOUT: std::cell::Cell<(u32, u32)> = const { std::cell::Cell::new((0, 0)) };
-}
-
-fn layout_incurly() -> bool {
-    LAYOUT.with(|c| c.get().0 > 0)
-}
-
-fn layout_inlist() -> bool {
-    LAYOUT.with(|c| c.get().1 > 0)
-}
-
-/// RAII counter exactly as the indentation-discipline pairing arranges —
-/// entering the section increments, leaving it decrements, panic-safe.
-struct LayoutGuard(bool);
-
-impl LayoutGuard {
-    fn curly() -> LayoutGuard {
-        LAYOUT.with(|c| {
-            let (curly, list) = c.get();
-            c.set((curly + 1, list));
-        });
-        LayoutGuard(true)
-    }
-    fn inlist() -> LayoutGuard {
-        LAYOUT.with(|c| {
-            let (curly, list) = c.get();
-            c.set((curly, list + 1));
-        });
-        LayoutGuard(false)
-    }
-}
-
-impl Drop for LayoutGuard {
-    fn drop(&mut self) {
-        LAYOUT.with(|c| {
-            let (curly, list) = c.get();
-            if self.0 {
-                c.set((curly.saturating_sub(1), list));
-            } else {
-                c.set((curly, list.saturating_sub(1)));
-            }
-        });
-    }
-}
 
 /// The control-aware real formatter: finite values render through %a
 /// for hexNumeric and %.17g for digits17 exactly as vector2buff arranges,
@@ -584,6 +542,7 @@ fn expression_precedence(
 /// right of left-associative operators and the left of ^, with the
 /// exponent's unary minus exempt exactly as x^-0.5 arranges.
 fn deparse_operand(
+    ctx: DeparseCtx,
     heap: &Heap,
     interner: &SymbolInterner,
     v: crate::id::ValueId,
@@ -592,7 +551,7 @@ fn deparse_operand(
     equal_needs_parens: bool,
     depth: u32,
 ) -> String {
-    let inner = deparse_at_depth(heap, interner, v, depth + 1);
+    let inner = deparse_at_depth(ctx, heap, interner, v, depth + 1);
     match expression_precedence(heap, interner, v) {
         Some((child_prec, _)) => {
             // The exponent's unary minus never parenthesizes exactly as
@@ -835,7 +794,19 @@ fn deparse_wrap_cutoff(flat: &str, cutoff: usize) -> String {
 /// attribute wraps the data rendering in structure() with every
 /// attribute deparsed in chain order exactly as deparse.c arranges.
 pub fn deparse(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> String {
-    deparse_at_depth(heap, interner, value, 0)
+    deparse_with_control(heap, interner, value, DEFAULT_DEPARSE_OPTS)
+}
+
+/// Deparse under an explicit control bitmap. The context is constructed at
+/// this boundary and copied through the walk, so one entry can never observe
+/// control or layout state left behind by another.
+pub fn deparse_with_control(
+    heap: &Heap,
+    interner: &SymbolInterner,
+    value: ValueId,
+    control: u32,
+) -> String {
+    deparse_at_depth(DeparseCtx::new(control), heap, interner, value, 0)
 }
 
 /// Deparse with the user-facing `backtick` control applied to a bare
@@ -858,10 +829,31 @@ pub fn deparse_with_width(
     backtick: bool,
     cutoff: usize,
 ) -> String {
+    deparse_with_width_control(
+        heap,
+        interner,
+        value,
+        backtick,
+        cutoff,
+        DEFAULT_DEPARSE_OPTS,
+    )
+}
+
+/// Width-cutting deparse under an explicit control bitmap — the primitive
+/// entries' exact shape, with the scoped state beginning empty for each walk.
+pub fn deparse_with_width_control(
+    heap: &Heap,
+    interner: &SymbolInterner,
+    value: ValueId,
+    backtick: bool,
+    cutoff: usize,
+    control: u32,
+) -> String {
     if !backtick && let Some(RObject::Symbol { name, .. }) = heap.object(value) {
         return interner.symbol_name(*name).to_string();
     }
-    deparse_wrap_cutoff(&deparse_attributed(heap, interner, value, 0), cutoff)
+    let ctx = DeparseCtx::new(control);
+    deparse_wrap_cutoff(&deparse_attributed(ctx, heap, interner, value, 0), cutoff)
 }
 
 /// The consumption one deparse level can add below the deepest guard
@@ -885,7 +877,13 @@ const DEPARSE_STACK_RESERVE: usize = 192 * 1024;
 #[cfg(not(debug_assertions))]
 const DEPARSE_STACK_RESERVE: usize = 24 * 1024;
 
-fn deparse_at_depth(heap: &Heap, interner: &SymbolInterner, value: ValueId, depth: u32) -> String {
+fn deparse_at_depth(
+    ctx: DeparseCtx,
+    heap: &Heap,
+    interner: &SymbolInterner,
+    value: ValueId,
+    depth: u32,
+) -> String {
     // The measured-stack guard exactly as eval's CStackThreshold
     // arrangement: when the thread's remainder can no longer price one
     // more level's worst segment, the deep tail degrades to an ellipsis
@@ -896,7 +894,7 @@ fn deparse_at_depth(heap: &Heap, interner: &SymbolInterner, value: ValueId, dept
     if depth > 0 && stacker::remaining_stack().is_some_and(|r| r < DEPARSE_STACK_RESERVE) {
         return "...".to_string();
     }
-    let flat = deparse_attributed(heap, interner, value, depth);
+    let flat = deparse_attributed(ctx, heap, interner, value, depth);
     if depth == 0 {
         deparse_wrap_cutoff(&flat, 60)
     } else {
@@ -905,6 +903,7 @@ fn deparse_at_depth(heap: &Heap, interner: &SymbolInterner, value: ValueId, dept
 }
 
 fn deparse_base_ignoring_names(
+    ctx: DeparseCtx,
     heap: &Heap,
     interner: &SymbolInterner,
     value: ValueId,
@@ -914,14 +913,15 @@ fn deparse_base_ignoring_names(
         let items = items.clone();
         let parts: Vec<String> = items
             .iter()
-            .map(|item| deparse_at_depth(heap, interner, *item, depth + 1))
+            .map(|item| deparse_at_depth(ctx, heap, interner, *item, depth + 1))
             .collect();
         return format!("list({})", parts.join(", "));
     }
-    deparse_base(heap, interner, value, depth)
+    deparse_base(ctx, heap, interner, value, depth)
 }
 
 fn deparse_attributed(
+    ctx: DeparseCtx,
     heap: &Heap,
     interner: &SymbolInterner,
     value: ValueId,
@@ -962,7 +962,7 @@ fn deparse_attributed(
     // already accounts for class and slots, so the generic attribute
     // wrap never applies exactly as GNU's object-aware deparse arranges.
     if !atomic || entries.is_empty() || s4_class_of(heap, interner, value).is_some() {
-        return deparse_base(heap, interner, value, depth);
+        return deparse_base(ctx, heap, interner, value, depth);
     }
     // GNU's control matrix exactly as deparse.c documents it:
     //   niceNames + showAttributes — every attribute but srcref, names
@@ -972,18 +972,18 @@ fn deparse_attributed(
     //   niceNames + !showAttributes — no attributes but names, the names
     //     inlining even when malformed;
     //   !niceNames + !showAttributes — nothing, not even names.
-    let opts = deparse_control();
+    let opts = ctx.control;
     let nice_names = opts & NICE_NAMES != 0;
     let show_attr = opts & SHOWATTRIBUTES != 0;
     if !nice_names && !show_attr {
         // Neither bit — nothing prints, not even names, exactly as the
         // !NN && !SA matrix entry arranges.
-        return deparse_base_ignoring_names(heap, interner, value, depth);
+        return deparse_base_ignoring_names(ctx, heap, interner, value, depth);
     }
     // srcref never surfaces in the construction exactly as attr2 arranges.
     entries.retain(|(name, _)| name != "srcref");
     if entries.is_empty() {
-        return deparse_base(heap, interner, value, depth);
+        return deparse_base(ctx, heap, interner, value, depth);
     }
     let names_of = |names_id: crate::id::ValueId| -> Vec<String> {
         match heap.object(names_id) {
@@ -998,10 +998,10 @@ fn deparse_attributed(
         let elems = if let Some(RObject::List(items)) = heap.object(value) {
             items
                 .iter()
-                .map(|item| deparse_at_depth(heap, interner, *item, depth + 1))
+                .map(|item| deparse_at_depth(ctx, heap, interner, *item, depth + 1))
                 .collect()
         } else {
-            deparse_elements(heap, interner, value)
+            deparse_elements(ctx, heap, interner, value)
         };
         if elems.is_empty() || elems.len() != names.len() || names.iter().any(|n| n == "\0NA") {
             return None;
@@ -1043,7 +1043,7 @@ fn deparse_attributed(
                 return inline;
             }
         }
-        return deparse_base(heap, interner, value, depth);
+        return deparse_base(ctx, heap, interner, value, depth);
     }
     // GNU's STR_names lattice exactly as vector2buff arranges: integer
     // sequences and empty vectors can never carry names inside their
@@ -1115,20 +1115,20 @@ fn deparse_attributed(
             names_absorbed = true;
             inline
         } else {
-            deparse_base_ignoring_names(heap, interner, value, depth)
+            deparse_base_ignoring_names(ctx, heap, interner, value, depth)
         }
     } else {
         // The names never print twice — the structure() arguments carry
         // them as data exactly as GNU's trailing attribute lattice
         // arranges, so the base construction itself ignores them.
-        deparse_base_ignoring_names(heap, interner, value, depth)
+        deparse_base_ignoring_names(ctx, heap, interner, value, depth)
     };
     let mut parts: Vec<String> = vec![base];
     for (name, attr_value) in &entries {
         if name == "names" && names_absorbed {
             continue;
         }
-        let rendered = deparse_at_depth(heap, interner, *attr_value, depth + 1);
+        let rendered = deparse_at_depth(ctx, heap, interner, *attr_value, depth + 1);
         parts.push(format!("{name} = {rendered}"));
     }
     format!("structure({})", parts.join(", "))
@@ -1136,8 +1136,13 @@ fn deparse_attributed(
 
 /// Element-wise deparse of an atomic vector for the named-inline
 /// construction — scalar renderings exactly as GNU's c() entries.
-fn deparse_elements(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> Vec<String> {
-    let opts = deparse_control();
+fn deparse_elements(
+    ctx: DeparseCtx,
+    heap: &Heap,
+    interner: &SymbolInterner,
+    value: ValueId,
+) -> Vec<String> {
+    let opts = ctx.control;
     match heap.object(value) {
         Some(RObject::Real(vals)) => deparse_real_elements(vals, opts).1,
         Some(RObject::Integer(vals)) => deparse_int_elements(vals, opts).1,
@@ -1162,14 +1167,20 @@ fn deparse_elements(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> V
     }
 }
 
-fn deparse_base(heap: &Heap, interner: &SymbolInterner, value: ValueId, depth: u32) -> String {
+fn deparse_base(
+    ctx: DeparseCtx,
+    heap: &Heap,
+    interner: &SymbolInterner,
+    value: ValueId,
+    depth: u32,
+) -> String {
     // Promises deparse as their source expression exactly as GNU's call
     // lattice arranges — method dispatch forwarding carries the forced
     // promise in the visible call, and the original symbol answers the
     // attribution rendering `print.zz(x)` exactly as the oracle deparses.
     if let Some(RObject::Promise { expr, .. }) = heap.object(value) {
         let expr = *expr;
-        return deparse_at_depth(heap, interner, expr, depth + 1);
+        return deparse_at_depth(ctx, heap, interner, expr, depth + 1);
     }
 
     // S4 objects deparse as their constructing new() call exactly as GNU —
@@ -1182,7 +1193,7 @@ fn deparse_base(heap: &Heap, interner: &SymbolInterner, value: ValueId, depth: u
         let mut parts: Vec<String> = Vec::new();
         for (index, item) in items.iter().enumerate() {
             let name = slot_names.get(index).cloned().unwrap_or_default();
-            let value_text = deparse_at_depth(heap, interner, *item, depth + 1);
+            let value_text = deparse_at_depth(ctx, heap, interner, *item, depth + 1);
             if name.is_empty() {
                 parts.push(value_text);
             } else {
@@ -1210,7 +1221,7 @@ fn deparse_base(heap: &Heap, interner: &SymbolInterner, value: ValueId, depth: u
         if contains_list && !items.is_empty() && slot_names.iter().all(|n| n.is_empty()) {
             let element_text: Vec<String> = items
                 .iter()
-                .map(|item| deparse_at_depth(heap, interner, *item, depth + 1))
+                .map(|item| deparse_at_depth(ctx, heap, interner, *item, depth + 1))
                 .collect();
             parts = vec![format!(".Data = list({})", element_text.join(", "))];
         }
@@ -1233,7 +1244,7 @@ fn deparse_base(heap: &Heap, interner: &SymbolInterner, value: ValueId, depth: u
             }
             let parts: Vec<String> = items
                 .iter()
-                .map(|item| deparse_at_depth(heap, interner, *item, depth + 1))
+                .map(|item| deparse_at_depth(ctx, heap, interner, *item, depth + 1))
                 .collect();
             format!("expression({})", parts.join(", "))
         }
@@ -1270,8 +1281,8 @@ fn deparse_base(heap: &Heap, interner: &SymbolInterner, value: ValueId, depth: u
                 // GNU's inlist discipline exactly as PP_FUNCALL arranges —
                 // control forms inside a call's argument list never break
                 // onto their own lines, even inside a brace block.
-                let guard = LayoutGuard::inlist();
-                let rendered: Vec<String> = items
+                let item_ctx = ctx.enter_inlist();
+                items
                     .iter()
                     .enumerate()
                     .map(|(i, v)| {
@@ -1280,22 +1291,20 @@ fn deparse_base(heap: &Heap, interner: &SymbolInterner, value: ValueId, depth: u
                         let value_text = if *v == crate::id::ValueId::MISSING {
                             String::new()
                         } else {
-                            deparse_at_depth(heap, interner, *v, depth + 1)
+                            deparse_at_depth(item_ctx, heap, interner, *v, depth + 1)
                         };
                         match item_tags.get(i).cloned().flatten() {
                             Some(tag) => format!("{} = {}", deparse_name(&tag), value_text),
                             None => value_text,
                         }
                     })
-                    .collect();
-                drop(guard);
-                rendered
+                    .collect::<Vec<String>>()
             };
             if op_text.is_none() {
                 // A non-symbol function position is itself a language object.
                 // GNU parenthesizes that head and still renders the call's
                 // argument list: quote(break(NULL)) is `(break)(NULL)`.
-                let head = deparse_at_depth(heap, interner, *car, depth + 1);
+                let head = deparse_at_depth(ctx, heap, interner, *car, depth + 1);
                 return format!(
                     "({})({})",
                     head,
@@ -1316,13 +1325,13 @@ fn deparse_base(heap: &Heap, interner: &SymbolInterner, value: ValueId, depth: u
             // arm inline; braces join their statements with semicolons;
             // the loop forms carry their headers verbatim.
             if op_text == "if" && (items.len() == 2 || items.len() == 3) {
-                let cond = deparse_at_depth(heap, interner, items[0], depth + 1);
+                let cond = deparse_at_depth(ctx, heap, interner, items[0], depth + 1);
                 // GNU's PP_IF layout exactly as deparse.c arranges: inside
                 // a brace block and outside any call's argument list the
                 // branches break onto their own indented lines, a brace
                 // branch absorbing the break through its own layout; in
                 // every other context the whole form renders inline.
-                let breakable = layout_incurly() && !layout_inlist();
+                let breakable = ctx.inside_curly() && !ctx.inside_inlist();
                 let brace_body = |item: crate::id::ValueId| -> bool {
                     match heap.object(item) {
                         Some(RObject::Language { car, .. }) => match heap.object(*car) {
@@ -1336,9 +1345,9 @@ fn deparse_base(heap: &Heap, interner: &SymbolInterner, value: ValueId, depth: u
                 };
                 let lookahead = brace_body(items[1]);
                 if !breakable {
-                    let yes = deparse_at_depth(heap, interner, items[1], depth + 1);
+                    let yes = deparse_at_depth(ctx, heap, interner, items[1], depth + 1);
                     if items.len() == 3 {
-                        let no = deparse_at_depth(heap, interner, items[2], depth + 1);
+                        let no = deparse_at_depth(ctx, heap, interner, items[2], depth + 1);
                         return format!("if ({}) {} else {}", cond, yes, no);
                     }
                     return format!("if ({}) {}", cond, yes);
@@ -1351,14 +1360,14 @@ fn deparse_base(heap: &Heap, interner: &SymbolInterner, value: ValueId, depth: u
                     out.push(LAYOUT_NL);
                     out.push(LAYOUT_INC);
                 }
-                out.push_str(&deparse_at_depth(heap, interner, items[1], depth + 1));
+                out.push_str(&deparse_at_depth(ctx, heap, interner, items[1], depth + 1));
                 if items.len() == 3 {
                     out.push(LAYOUT_NL);
                     if !lookahead {
                         out.push(LAYOUT_DEC);
                     }
                     out.push_str("else ");
-                    out.push_str(&deparse_at_depth(heap, interner, items[2], depth + 1));
+                    out.push_str(&deparse_at_depth(ctx, heap, interner, items[2], depth + 1));
                 } else if !lookahead {
                     out.push(LAYOUT_DEC);
                 }
@@ -1375,10 +1384,9 @@ fn deparse_base(heap: &Heap, interner: &SymbolInterner, value: ValueId, depth: u
                 let mut out = String::from("{");
                 out.push(LAYOUT_INC);
                 out.push(LAYOUT_NL);
+                let item_ctx = ctx.enter_curly();
                 for item in &items {
-                    let guard = LayoutGuard::curly();
-                    let rendered = deparse_at_depth(heap, interner, *item, depth + 1);
-                    drop(guard);
+                    let rendered = deparse_at_depth(item_ctx, heap, interner, *item, depth + 1);
                     out.push_str(&rendered);
                     out.push(LAYOUT_NL);
                 }
@@ -1389,35 +1397,35 @@ fn deparse_base(heap: &Heap, interner: &SymbolInterner, value: ValueId, depth: u
             if op_text == "while" && items.len() == 2 {
                 return format!(
                     "while ({}) {}",
-                    deparse_at_depth(heap, interner, items[0], depth + 1),
-                    deparse_at_depth(heap, interner, items[1], depth + 1)
+                    deparse_at_depth(ctx, heap, interner, items[0], depth + 1),
+                    deparse_at_depth(ctx, heap, interner, items[1], depth + 1)
                 );
             }
             if op_text == "for" && items.len() == 3 {
                 return format!(
                     "for ({} in {}) {}",
-                    deparse_at_depth(heap, interner, items[0], depth + 1),
-                    deparse_at_depth(heap, interner, items[1], depth + 1),
-                    deparse_at_depth(heap, interner, items[2], depth + 1)
+                    deparse_at_depth(ctx, heap, interner, items[0], depth + 1),
+                    deparse_at_depth(ctx, heap, interner, items[1], depth + 1),
+                    deparse_at_depth(ctx, heap, interner, items[2], depth + 1)
                 );
             }
             if op_text == "repeat" && items.len() == 1 {
                 return format!(
                     "repeat {}",
-                    deparse_at_depth(heap, interner, items[0], depth + 1)
+                    deparse_at_depth(ctx, heap, interner, items[0], depth + 1)
                 );
             }
             if op_text == "function" && items.len() == 2 {
                 return format!(
                     "function ({}) {}",
-                    deparse_at_depth(heap, interner, items[0], depth + 1),
-                    deparse_at_depth(heap, interner, items[1], depth + 1)
+                    deparse_at_depth(ctx, heap, interner, items[0], depth + 1),
+                    deparse_at_depth(ctx, heap, interner, items[1], depth + 1)
                 );
             }
             if op_text == "(" && items.len() == 1 {
                 return format!(
                     "({})",
-                    deparse_at_depth(heap, interner, items[0], depth + 1)
+                    deparse_at_depth(ctx, heap, interner, items[0], depth + 1)
                 );
             }
             // GNU's subset forms exactly as deparse.c arranges — the
@@ -1439,10 +1447,10 @@ fn deparse_base(heap: &Heap, interner: &SymbolInterner, value: ValueId, depth: u
                         return String::new();
                     }
                 }
-                deparse_at_depth(heap, interner, item, depth + 1)
+                deparse_at_depth(ctx, heap, interner, item, depth + 1)
             };
             if op_text == "[" && !items.is_empty() {
-                let target = deparse_at_depth(heap, interner, items[0], depth + 1);
+                let target = deparse_at_depth(ctx, heap, interner, items[0], depth + 1);
                 let indices: Vec<String> = items[1..]
                     .iter()
                     .enumerate()
@@ -1457,7 +1465,7 @@ fn deparse_base(heap: &Heap, interner: &SymbolInterner, value: ValueId, depth: u
                 return format!("{}[{}]", target, indices.join(", "));
             }
             if op_text == "[[" && !items.is_empty() {
-                let target = deparse_at_depth(heap, interner, items[0], depth + 1);
+                let target = deparse_at_depth(ctx, heap, interner, items[0], depth + 1);
                 let indices: Vec<String> = items[1..]
                     .iter()
                     .enumerate()
@@ -1472,7 +1480,7 @@ fn deparse_base(heap: &Heap, interner: &SymbolInterner, value: ValueId, depth: u
                 return format!("{}[[{}]]", target, indices.join(", "));
             }
             if op_text == "$" && items.len() == 2 {
-                let target = deparse_at_depth(heap, interner, items[0], depth + 1);
+                let target = deparse_at_depth(ctx, heap, interner, items[0], depth + 1);
                 let member = match heap.object(items[1]) {
                     Some(RObject::String(vals)) if !vals.is_empty() => {
                         let text = interner.string_text(vals[0]).to_string();
@@ -1482,20 +1490,20 @@ fn deparse_base(heap: &Heap, interner: &SymbolInterner, value: ValueId, depth: u
                             format!("`{}`", text)
                         }
                     }
-                    _ => deparse_at_depth(heap, interner, items[1], depth + 1),
+                    _ => deparse_at_depth(ctx, heap, interner, items[1], depth + 1),
                 };
                 return format!("{}${}", target, member);
             }
             // GNU's @ operator form exactly — the slot name rendering bare
             // exactly as the syntactic arrangement arranges.
             if op_text == "@" && items.len() == 2 {
-                let target = deparse_at_depth(heap, interner, items[0], depth + 1);
+                let target = deparse_at_depth(ctx, heap, interner, items[0], depth + 1);
                 let member = match heap.object(items[1]) {
                     Some(RObject::Symbol { name, .. }) => interner.symbol_name(*name).to_string(),
                     Some(RObject::String(vals)) if !vals.is_empty() => {
                         interner.string_text(vals[0]).to_string()
                     }
-                    _ => deparse_at_depth(heap, interner, items[1], depth + 1),
+                    _ => deparse_at_depth(ctx, heap, interner, items[1], depth + 1),
                 };
                 return format!("{}@{}", target, member);
             }
@@ -1506,8 +1514,8 @@ fn deparse_base(heap: &Heap, interner: &SymbolInterner, value: ValueId, depth: u
             // `:` renders infix without spaces exactly as GNU — 1:3 —
             // while the arithmetic and comparison operators pad.
             if op_text == ":" && items.len() == 2 {
-                let left = deparse_at_depth(heap, interner, items[0], depth + 1);
-                let right = deparse_at_depth(heap, interner, items[1], depth + 1);
+                let left = deparse_at_depth(ctx, heap, interner, items[0], depth + 1);
+                let right = deparse_at_depth(ctx, heap, interner, items[1], depth + 1);
                 return format!("{}:{}", left, right);
             }
             if INFIX.contains(&op_text.as_str()) && items.len() == 2 {
@@ -1522,10 +1530,26 @@ fn deparse_base(heap: &Heap, interner: &SymbolInterner, value: ValueId, depth: u
                 // weaker than the operator's; the right operand
                 // parenthesizes when its binding is weaker or equal for
                 // the left-associative family, weaker alone for ^.
-                let left =
-                    deparse_operand(heap, interner, items[0], prec, op_text == "^", false, depth);
-                let right =
-                    deparse_operand(heap, interner, items[1], prec, false, op_text != "^", depth);
+                let left = deparse_operand(
+                    ctx,
+                    heap,
+                    interner,
+                    items[0],
+                    prec,
+                    op_text == "^",
+                    false,
+                    depth,
+                );
+                let right = deparse_operand(
+                    ctx,
+                    heap,
+                    interner,
+                    items[1],
+                    prec,
+                    false,
+                    op_text != "^",
+                    depth,
+                );
                 // binop2buff frames exactly as GNU's layout lattice: the
                 // expression carries one indentation level only while its
                 // text is active, so a width break inside the chain indents
@@ -1574,7 +1598,7 @@ fn deparse_base(heap: &Heap, interner: &SymbolInterner, value: ValueId, depth: u
                                 formal_parts.push(format!(
                                     "{} = {}",
                                     deparse_name(&name),
-                                    deparse_at_depth(heap, interner, *car, depth + 1)
+                                    deparse_at_depth(ctx, heap, interner, *car, depth + 1)
                                 ));
                             }
                             cursor = *cdr;
@@ -1582,7 +1606,7 @@ fn deparse_base(heap: &Heap, interner: &SymbolInterner, value: ValueId, depth: u
                         _ => break,
                     }
                 }
-                let body = deparse_at_depth(heap, interner, items[1], depth + 1);
+                let body = deparse_at_depth(ctx, heap, interner, items[1], depth + 1);
                 return format!("function({}) {}", formal_parts.join(", "), body);
             }
             // Unary operators hug their operand exactly as GNU — -x,
@@ -1591,7 +1615,8 @@ fn deparse_base(heap: &Heap, interner: &SymbolInterner, value: ValueId, depth: u
             // level exactly as -(a/b) arranges.
             const UNARY: &[&str] = &["-", "+", "!", "~"];
             if UNARY.contains(&op_text.as_str()) && items.len() == 1 {
-                let operand = deparse_operand(heap, interner, items[0], 11, false, true, depth);
+                let operand =
+                    deparse_operand(ctx, heap, interner, items[0], 11, false, true, depth);
                 return format!("{}{}", op_text, operand);
             }
             if op_text == "(" {
@@ -1599,14 +1624,14 @@ fn deparse_base(heap: &Heap, interner: &SymbolInterner, value: ValueId, depth: u
                     "({})",
                     items
                         .first()
-                        .map(|v| deparse_at_depth(heap, interner, *v, depth + 1))
+                        .map(|v| deparse_at_depth(ctx, heap, interner, *v, depth + 1))
                         .unwrap_or_default()
                 );
             }
             if op_text == "{" {
                 let inner: Vec<String> = items
                     .iter()
-                    .map(|v| deparse_at_depth(heap, interner, *v, depth + 1))
+                    .map(|v| deparse_at_depth(ctx, heap, interner, *v, depth + 1))
                     .collect();
                 return format!("{{{}}}", inner.join("; "));
             }
@@ -1614,12 +1639,12 @@ fn deparse_base(heap: &Heap, interner: &SymbolInterner, value: ValueId, depth: u
             format!("{}({})", deparse_name(&op_text), rendered.join(", "))
         }
         Some(RObject::Real(vals)) if vals.len() == 1 => {
-            let opts = deparse_control();
+            let opts = ctx.control;
             let (surround, parts) = deparse_real_elements(vals, opts);
             assemble_atomic(&parts, surround.then_some("as.double"), false)
         }
         Some(RObject::Integer(vals)) if vals.len() == 1 => {
-            let opts = deparse_control();
+            let opts = ctx.control;
             let (surround, parts) = deparse_int_elements(vals, opts);
             assemble_atomic(&parts, surround.then_some("as.integer"), false)
         }
@@ -1633,13 +1658,13 @@ fn deparse_base(heap: &Heap, interner: &SymbolInterner, value: ValueId, depth: u
             }
         }
         Some(RObject::String(vals)) if vals.len() == 1 => {
-            let opts = deparse_control();
+            let opts = ctx.control;
             let text = interner.string_text(vals[0]);
             let (surround, parts) = deparse_string_elements(&[text], opts);
             assemble_atomic(&parts, surround.then_some("as.character"), false)
         }
         Some(RObject::Complex(vals)) if vals.len() == 1 => {
-            let opts = deparse_control();
+            let opts = ctx.control;
             let (surround, parts) = deparse_complex_elements(vals, opts);
             assemble_atomic(&parts, surround.then_some("as.complex"), false)
         }
@@ -1659,7 +1684,7 @@ fn deparse_base(heap: &Heap, interner: &SymbolInterner, value: ValueId, depth: u
         // Multi-element atomic vectors deparse to their c() construction
         // exactly as GNU — each element rendering through the scalar forms.
         Some(RObject::Real(vals)) if !vals.is_empty() => {
-            let opts = deparse_control();
+            let opts = ctx.control;
             let (surround, parts) = deparse_real_elements(vals, opts);
             assemble_atomic(&parts, surround.then_some("as.double"), true)
         }
@@ -1681,7 +1706,7 @@ fn deparse_base(heap: &Heap, interner: &SymbolInterner, value: ValueId, depth: u
             if consecutive {
                 format!("{}:{}", vals[0], vals[vals.len() - 1])
             } else {
-                let opts = deparse_control();
+                let opts = ctx.control;
                 let (surround, parts) = deparse_int_elements(vals, opts);
                 assemble_atomic(&parts, surround.then_some("as.integer"), true)
             }
@@ -1702,13 +1727,13 @@ fn deparse_base(heap: &Heap, interner: &SymbolInterner, value: ValueId, depth: u
             format!("c{LAYOUT_ATOMIC_C}({})", parts.join(", "))
         }
         Some(RObject::String(vals)) if !vals.is_empty() => {
-            let opts = deparse_control();
+            let opts = ctx.control;
             let texts: Vec<&str> = vals.iter().map(|v| interner.string_text(*v)).collect();
             let (surround, parts) = deparse_string_elements(&texts, opts);
             assemble_atomic(&parts, surround.then_some("as.character"), true)
         }
         Some(RObject::Complex(vals)) if !vals.is_empty() => {
-            let opts = deparse_control();
+            let opts = ctx.control;
             let (surround, parts) = deparse_complex_elements(vals, opts);
             assemble_atomic(&parts, surround.then_some("as.complex"), true)
         }
@@ -1726,7 +1751,7 @@ fn deparse_base(heap: &Heap, interner: &SymbolInterner, value: ValueId, depth: u
                 .iter()
                 .enumerate()
                 .map(|(index, item)| {
-                    let body = deparse_at_depth(heap, interner, *item, depth + 1);
+                    let body = deparse_at_depth(ctx, heap, interner, *item, depth + 1);
                     match names.get(index) {
                         Some(n) if !n.is_empty() => format!("{} = {body}", deparse_name(n)),
                         _ => body,
@@ -1765,7 +1790,7 @@ fn deparse_base(heap: &Heap, interner: &SymbolInterner, value: ValueId, depth: u
                             formal_parts.push(format!(
                                 "{} = {}",
                                 deparse_name(&name),
-                                deparse_at_depth(heap, interner, *car, depth + 1)
+                                deparse_at_depth(ctx, heap, interner, *car, depth + 1)
                             ));
                         }
                         cursor = *cdr;
@@ -1777,7 +1802,7 @@ fn deparse_base(heap: &Heap, interner: &SymbolInterner, value: ValueId, depth: u
                 "function ({}) {}{}",
                 formal_parts.join(", "),
                 LAYOUT_NL,
-                deparse_closure_body(heap, interner, *body, depth)
+                deparse_closure_body(ctx, heap, interner, *body, depth)
             )
         }
         // GNU's environment rendering exactly as deparse.c arranges — the
@@ -1792,12 +1817,13 @@ fn deparse_base(heap: &Heap, interner: &SymbolInterner, value: ValueId, depth: u
 /// statement per indented line, the signature's line break already
 /// emitted exactly as the CLOSXP case arranges.
 fn deparse_closure_body(
+    ctx: DeparseCtx,
     heap: &Heap,
     interner: &SymbolInterner,
     body: ValueId,
     depth: u32,
 ) -> String {
-    deparse_at_depth(heap, interner, body, depth + 1)
+    deparse_at_depth(ctx, heap, interner, body, depth + 1)
 }
 
 /// The object's class when it names a registered S4 class — the slice's

@@ -12,10 +12,9 @@ mod number;
 mod value;
 
 pub use deparse::{
-    DEFAULT_DEPARSE_OPTS, DELAYPROMISES, DIGITS17, DeparseControlGuard, HEXNUMERIC, KEEPINTEGER,
-    KEEPNA, NICE_NAMES, QUOTEEXPRESSIONS, SHOWATTRIBUTES, S_COMPAT, USESOURCE, WARNINCOMPLETE,
-    deparse, deparse_control, deparse_name, deparse_with_backtick, deparse_with_width,
-    set_deparse_control,
+    DEFAULT_DEPARSE_OPTS, DELAYPROMISES, DIGITS17, HEXNUMERIC, KEEPINTEGER, KEEPNA, NICE_NAMES,
+    QUOTEEXPRESSIONS, S_COMPAT, SHOWATTRIBUTES, USESOURCE, WARNINCOMPLETE, deparse, deparse_name,
+    deparse_with_backtick, deparse_with_control, deparse_with_width, deparse_with_width_control,
 };
 pub use number::{
     encode_real, format_complex, format_real, format_real_params, format_real_params_d,

@@ -1059,10 +1059,7 @@ pub(super) fn dput_builtin(
         } else {
             x
         };
-        let guard = r_core::print::set_deparse_control(opts);
-        let text = r_core::print::deparse(heap, interner, target);
-        drop(guard);
-        text
+        r_core::print::deparse_with_control(heap, interner, target, opts)
     };
     if !crate::primitives::factor::class_contains(heap, interner, file, "connection") {
         return Err(EvalError::Condition(

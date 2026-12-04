@@ -2444,9 +2444,9 @@ pub(super) fn deparse1_builtin(
     let nlines = positional(4)
         .map(|index| coercion::first_as_integer(heap, operands[index]))
         .unwrap_or(-1);
-    let guard = r_core::print::set_deparse_control(opts);
-    let text = r_core::print::deparse_with_width(heap, interner, operands[0], backtick, cutoff);
-    drop(guard);
+    let text = r_core::print::deparse_with_width_control(
+        heap, interner, operands[0], backtick, cutoff, opts,
+    );
     // GNU's control lattice exactly — the quoteExpressions bit wraps
     // non-atomic language objects in quote() exactly as deparse.c's
     // control arrangement arranges; "all" carries every bit.
