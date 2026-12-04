@@ -3131,6 +3131,23 @@ stopifnot(is.object(cz), identical(class(cz), "CC"), identical(attr(cz, "foo"), 
             .expect("binary arithmetic copyMostAttrib oracle regression");
     }
 
+    /// GNU frametools.R's transform methods: the generic is a closure whose
+    /// deparse reparses, while scalar additions replicate through the
+    /// data.frame constructor exactly as transform(mtcars, t1=3) requires.
+    #[test]
+    fn transform_scalar_replication_and_deparse_oracle_regression() {
+        let mut session = Session::new();
+        let script = r#"
+z <- transform(data.frame(a=1:3), b=2, a=0)
+stopifnot(identical(z$a, c(0, 0, 0)), identical(z$b, c(2, 2, 2)))
+stopifnot(identical(deparse(transform), c("function (`_data`, ...) ", "UseMethod(\"transform\")")))
+stopifnot(length(parse(text=deparse(transform))) == 1L)
+"#;
+        session
+            .eval_script(script)
+            .expect("transform GNU oracle regression");
+    }
+
     /// GNU base format.R's prettyNum lattice: character input splits the
     /// input decimal mark, inserts big/small group marks, strips trailing
     /// zeroes without consuming signed-zero exponents, formats zeroes inside

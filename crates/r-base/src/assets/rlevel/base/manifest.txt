@@ -56,6 +56,7 @@ table.R
 datetime.part03.R
 datetime.part04.R
 dataframe.part02.R
+frametools.part01.R
 New-Internal.part04.R
 datetime.part05.R
 qr.R
