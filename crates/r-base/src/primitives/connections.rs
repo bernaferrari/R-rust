@@ -2093,6 +2093,187 @@ fn compress_connection_bytes(
     }
 }
 
+/// Compress bytes exactly as GNU memCompress's codec switch arranges.
+/// gzip here is zlib's RFC1950 stream (not the gzip file container) at
+/// level 6; bzip2 uses block level 9; xz uses liblzma's 9|EXTREME filter
+/// settings with a CRC32 stream check. The zlib deflater is the vendored
+/// pure-Rust stock-zlib port so the emitted bytes are canonical zlib's,
+/// not merely another valid deflate stream.
+fn compress_mem_bytes(bytes: &[u8], codec: i32) -> Result<Vec<u8>, EvalError> {
+    use std::io::Write;
+    match codec {
+        1 => Ok(bytes.to_vec()),
+        2 => Ok(zlib_bitexact_rs::zlib_compress_level6(bytes)),
+        3 => {
+            let mut encoder =
+                bzip2::write::BzEncoder::new(Vec::new(), bzip2::Compression::new(9));
+            encoder
+                .write_all(bytes)
+                .and_then(|()| encoder.finish())
+                .map_err(|e| EvalError::Condition(format!("internal error in memCompress: {e}")))
+        }
+        4 => {
+            // lzma_lzma_preset(9 | LZMA_PRESET_EXTREME): dict 64MiB,
+            // lc=3 lp=0 pb=2, normal/bt4, nice_len=273, depth=512.
+            let lzma_options = lzma_rust2::LzmaOptions::new(
+                1 << 26,
+                3,
+                0,
+                2,
+                lzma_rust2::EncodeMode::Normal,
+                273,
+                lzma_rust2::MfType::Bt4,
+                512,
+            );
+            let mut options = lzma_rust2::XzOptions::with_preset(9);
+            options.lzma_options = lzma_options;
+            options.set_check_sum_type(lzma_rust2::CheckType::Crc32);
+            let mut encoder = lzma_rust2::XzWriter::new(Vec::new(), options)
+                .map_err(|e| EvalError::Condition(format!("internal error in memCompress: {e}")))?;
+            encoder
+                .write_all(bytes)
+                .map_err(|e| EvalError::Condition(format!("internal error in memCompress: {e}")))?;
+            encoder
+                .finish()
+                .map_err(|e| EvalError::Condition(format!("internal error in memCompress: {e}")))
+        }
+        5 => Err(EvalError::Condition(
+            "Zstd compression support was not included in this R binary.".to_string(),
+        )),
+        _ => Ok(bytes.to_vec()),
+    }
+}
+
+/// GNU internal memCompress(from, type): raw input in, compressed raw out.
+/// The base closure performs character conversion and codec-name matching;
+/// this entry receives the positional integer codec exactly as do_memCompress.
+pub fn mem_compress_primitive(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let operands = eval_args(heap, interner, args, caller_env, 2)?;
+    let input = match heap.object(operands[0]) {
+        Some(RObject::Raw(bytes)) => bytes.clone(),
+        _ => {
+            return Err(EvalError::Condition("'from' must be raw or character".to_string()).into());
+        }
+    };
+    let codec = match heap.object(operands[1]) {
+        Some(RObject::Integer(vals)) => vals.first().copied().unwrap_or(0),
+        Some(RObject::Real(vals)) => vals.first().copied().unwrap_or(0.0) as i32,
+        Some(RObject::Logical(vals)) => vals.first().copied().unwrap_or(0),
+        _ => 0,
+    };
+    let compressed = compress_mem_bytes(&input, codec)?;
+    heap.eval.visible = true;
+    Ok(heap.alloc(RObject::Raw(compressed)))
+}
+
+fn inflate_zlib_or_gzip(input: &[u8]) -> Result<Vec<u8>, EvalError> {
+    use std::io::Read;
+    let mut out = Vec::new();
+    let result = if input.len() >= 2 && input[0] == 0x1f && input[1] == 0x8b {
+        flate2::read::GzDecoder::new(input).read_to_end(&mut out)
+    } else {
+        flate2::read::ZlibDecoder::new(input).read_to_end(&mut out)
+    };
+    result
+        .map_err(|_| {
+            EvalError::Condition("internal error -3 in memDecompress(type = \"gzip\")".to_string())
+        })
+        .map(|_| out)
+}
+
+fn inflate_bzip2_mem(input: &[u8]) -> Result<Vec<u8>, EvalError> {
+    use std::io::Read;
+    let mut out = Vec::new();
+    bzip2::read::BzDecoder::new(input)
+        .read_to_end(&mut out)
+        .map_err(|_| {
+            EvalError::Condition(
+                "internal error -5 in memDecompress(type = \"bzip2\")".to_string(),
+            )
+        })
+        .map(|_| out)
+}
+
+fn inflate_xz_mem(input: &[u8]) -> Result<Vec<u8>, EvalError> {
+    use std::io::Read;
+    let mut out = Vec::new();
+    lzma_rust2::XzReader::new(input, true)
+        .read_to_end(&mut out)
+        .map_err(|_| EvalError::Condition("internal error 7 in memDecompress(type = \"xz\") at 1".to_string()))
+        .map(|_| out)
+}
+
+/// GNU internal memDecompress(from, type). The unknown codec sniffs the
+/// same magic family as comp_type_from_memory — gzip files and zlib's
+/// default 78 9c header, bzip2's block magic, xz and zstd — warning and
+/// passing input through when nothing is recognized.
+pub fn mem_decompress_primitive(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let operands = eval_args(heap, interner, args, caller_env, 2)?;
+    let input = match heap.object(operands[0]) {
+        Some(RObject::Raw(bytes)) => bytes.clone(),
+        _ => {
+            return Err(EvalError::Condition("'from' must be raw or character".to_string()).into());
+        }
+    };
+    let mut codec = match heap.object(operands[1]) {
+        Some(RObject::Integer(vals)) => vals.first().copied().unwrap_or(0),
+        Some(RObject::Real(vals)) => vals.first().copied().unwrap_or(0.0) as i32,
+        Some(RObject::Logical(vals)) => vals.first().copied().unwrap_or(0),
+        _ => 0,
+    };
+    if codec == 5 {
+        if input.len() >= 2 && input[0] == 0x1f && input[1] == 0x8b
+            || input.len() >= 2 && input[0] == 0x78 && input[1] == 0x9c
+        {
+            codec = 2;
+        } else if input.len() >= 10
+            && input.starts_with(b"BZh")
+            && (b'1'..=b'9').contains(&input[3])
+            && (input[4..10] == [0x31, 0x41, 0x59, 0x26, 0x53, 0x59]
+                || input[4..10] == [0x17, 0x72, 0x45, 0x38, 0x50, 0x90])
+        {
+            codec = 3;
+        } else if input.len() >= 5 && input[0] == 0xfd && input[1..5] == *b"7zXZ" {
+            codec = 4;
+        } else if input.len() >= 4 && input[..4] == [0x28, 0xb5, 0x2f, 0xfd] {
+            codec = 6;
+        } else {
+            signal_warning(
+                heap,
+                interner,
+                "unknown compression, assuming none",
+                caller_env,
+            )?;
+            codec = 1;
+        }
+    }
+    let plain = match codec {
+        1 => input,
+        2 => inflate_zlib_or_gzip(&input)?,
+        3 => inflate_bzip2_mem(&input)?,
+        4 => inflate_xz_mem(&input)?,
+        6 => {
+            return Err(EvalError::Condition(
+                "Zstd compression support was not included in this R binary.".to_string(),
+            )
+            .into());
+        }
+        _ => input,
+    };
+    heap.eval.visible = true;
+    Ok(heap.alloc(RObject::Raw(plain)))
+}
+
 /// Materialize a compressed write stream into its backing file. Returns
 /// true when the connection is a compressed write stream, whether or not
 /// payload bytes were accepted; closing an opened empty compressed stream

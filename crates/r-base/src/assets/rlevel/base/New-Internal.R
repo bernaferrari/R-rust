@@ -165,6 +165,30 @@ xzfile <- function(description, open = "", encoding = getOption("encoding"),
                    compression = 6)
     .Internal(xzfile(description, open, encoding, compression))
 
+## GNU verbatim from src/library/base/R/connections.R — character input is
+## collapsed with newlines before compression; the internal entries receive
+## GNU's positional codec integers exactly as match() arranges.
+memCompress <-
+    function(from, type = c("gzip", "bzip2", "xz", "zstd", "none"))
+{
+    if(is.character(from))
+        from <- charToRaw(paste(from, collapse = "\n"))
+    else if(!is.raw(from)) stop("'from' must be raw or character")
+    type <- match(match.arg(type), c("none", "gzip", "bzip2", "xz", "zstd"))
+    .Internal(memCompress(from, type))
+}
+
+memDecompress <-
+    function(from,
+             type = c("unknown", "gzip", "bzip2", "xz", "zstd", "none"),
+             asChar = FALSE)
+{
+    type <- match(match.arg(type),
+                  c("none", "gzip", "bzip2", "xz", "unknown", "zstd"))
+    ans <- .Internal(memDecompress(from, type))
+    if(asChar) rawToChar(ans) else ans
+}
+
 ## GNU verbatim from src/library/base/R/cat.R.
 cat <- function(..., file = "", sep = " ", fill = FALSE,
                 labels = NULL, append = FALSE)

@@ -891,4 +891,7 @@ pub enum PrimitiveId {
     GZFILE = 9029,
     BZFILE = 9030,
     XZFILE = 9031,
+    /// GNU's internal-only in-memory compression codecs.
+    MEM_COMPRESS = 9032,
+    MEM_DECOMPRESS = 9033,
 }

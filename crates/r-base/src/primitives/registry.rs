@@ -1198,6 +1198,8 @@ pub fn primitive_id_for_name(name: &str) -> Option<PrimitiveId> {
         "gzfile" => Some(GZFILE),
         "xzfile" => Some(XZFILE),
         "gzcon" => Some(GZCON),
+        "memCompress" => Some(MEM_COMPRESS),
+        "memDecompress" => Some(MEM_DECOMPRESS),
         "/" => Some(DIV),
         "if" => Some(IF),
         "{" => Some(BRACE),

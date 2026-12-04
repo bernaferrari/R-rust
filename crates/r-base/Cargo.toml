@@ -27,6 +27,7 @@ num = "0.4"
 flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
 bzip2 = "0.6"
 lzma-rust2 = { version = "0.21", default-features = false, features = ["std", "xz", "encoder"] }
+zlib-bitexact-rs = { path = "../../vendor/zlib-bitexact-rs" }
 md-5 = "0.11"
 sha2 = "0.11"
 getrandom = { version = "0.4", features = ["wasm_js"] }

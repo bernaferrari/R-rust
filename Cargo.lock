@@ -1680,6 +1680,7 @@ dependencies = [
  "rustix",
  "sha2",
  "web-time",
+ "zlib-bitexact-rs",
 ]
 
 [[package]]
@@ -2964,6 +2965,10 @@ dependencies = [
  "quote",
  "syn 2.0.119",
 ]
+
+[[package]]
+name = "zlib-bitexact-rs"
+version = "0.131.1"
 
 [[package]]
 name = "zlib-rs"

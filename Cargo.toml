@@ -17,6 +17,7 @@ members = [
     "crates/r-graphics",
   "crates/rmath-test",
   "tests/script-diff",
+  "vendor/zlib-bitexact-rs",
 ]
 exclude = ["tests/differential", "vendor/vello_cpu"]
 
