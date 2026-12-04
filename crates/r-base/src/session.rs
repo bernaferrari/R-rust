@@ -3171,6 +3171,34 @@ stopifnot(identical(formatC(0, digits = 2, format = "fg", width = 6), "0"))
             .expect("show visibility/formatC hybrid regression");
     }
 
+    /// GNU's factor NA-level lattice exactly: explicit NA is a level whose
+    /// placeholder compares equal to itself in Ops.factor, while genuine
+    /// missing codes still poison equality; derived levels use GNU's
+    /// en_US alphabetic collation so string "NA" follows lowercase letters.
+    #[test]
+    fn factor_na_level_equality_and_locale_level_order_regression() {
+        let mut session = Session::new();
+        let script = r#"
+f1 <- factor(c(1, 2, NA), levels = 1:2)
+f2 <- factor(c(1, 2, NA), exclude = NULL)
+stopifnot(identical(as.integer(f2), c(1L, 2L, 3L)))
+stopifnot(identical(levels(f2), c("1", "2", NA)))
+stopifnot(identical(f2 == f2, c(TRUE, TRUE, TRUE)))
+stopifnot(identical(f2 != f2, c(FALSE, FALSE, FALSE)))
+stopifnot(identical(f1 == f1, c(TRUE, TRUE, NA)))
+stopifnot(identical(f2 == "NA", c(FALSE, FALSE, FALSE)))
+stopifnot(identical("2" == f2, c(FALSE, TRUE, FALSE)))
+
+input <- c(letters[c(1:3, 3:1)], "NA", "d", "d", NA)
+f <- factor(input, exclude = NULL)
+stopifnot(identical(levels(f), c("a", "b", "c", "d", "NA", NA)))
+stopifnot(identical(as.integer(f), c(1L, 2L, 3L, 3L, 2L, 1L, 5L, 4L, 4L, 6L)))
+"#;
+        session
+            .eval_script(script)
+            .expect("factor NA-level regression");
+    }
+
     #[test]
     fn math_group_preserves_gnu_attribute_chains() {
         let mut session = Session::new();

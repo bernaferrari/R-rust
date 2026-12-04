@@ -1,5 +1,33 @@
 use super::*;
 
+/// GNU's en_US collation for the level derivation lattice: letters order
+/// alphabetically without regard to case, lowercase winning the tertiary
+/// tie before uppercase, while non-letters keep byte order. This is the
+/// observable ordering that places a level "NA" after lowercase letters
+/// even though ASCII byte order would place it first.
+fn gnu_locale_cmp_bytes(left: &[u8], right: &[u8]) -> std::cmp::Ordering {
+    for (a, b) in left.iter().zip(right.iter()) {
+        let la = a.to_ascii_lowercase();
+        let lb = b.to_ascii_lowercase();
+        if la != lb {
+            return la.cmp(&lb);
+        }
+        if a != b && la != *a {
+            // left is uppercase where right is lowercase.
+            return std::cmp::Ordering::Greater;
+        }
+        if a != b && lb != *b {
+            // left is lowercase where right is uppercase.
+            return std::cmp::Ordering::Less;
+        }
+    }
+    left.len().cmp(&right.len())
+}
+
+fn gnu_locale_cmp_text(left: &str, right: &str) -> std::cmp::Ordering {
+    gnu_locale_cmp_bytes(left.as_bytes(), right.as_bytes())
+}
+
 /// `factor(x)`: character input recodes to integer positions into the
 /// sorted unique levels — GNU's integer-codes-plus-labels object shape with
 /// class and levels attributes exactly.
@@ -57,9 +85,7 @@ pub fn factor_primitive(
             .filter(|&value| interner.string_bytes(value) != b"\0NA" && seen.insert(value))
             .collect();
         labels.sort_unstable_by(|&left, &right| {
-            interner
-                .string_bytes(left)
-                .cmp(interner.string_bytes(right))
+            gnu_locale_cmp_bytes(interner.string_bytes(left), interner.string_bytes(right))
         });
         let positions: std::collections::HashMap<_, _> = labels
             .iter()
@@ -351,14 +377,14 @@ pub fn factor_primitive(
                     _ => {
                         let mut ls: Vec<String> =
                             texts.iter().filter(|s| *s != "\0NA").cloned().collect();
-                        ls.sort();
+                        ls.sort_by(|a, b| gnu_locale_cmp_text(a, b));
                         ls.dedup();
                         ls
                     }
                 }
             } else {
                 let mut ls: Vec<String> = texts.iter().filter(|s| *s != "\0NA").cloned().collect();
-                ls.sort();
+                ls.sort_by(|a, b| gnu_locale_cmp_text(a, b));
                 ls.dedup();
                 ls
             };
