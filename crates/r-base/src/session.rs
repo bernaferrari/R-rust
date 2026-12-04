@@ -3171,6 +3171,40 @@ stopifnot(identical(formatC(0, digits = 2, format = "fg", width = 6), "0"))
             .expect("show visibility/formatC hybrid regression");
     }
 
+    /// GNU's default nls lattice: numericDeriv uses sqrt(machine-epsilon)
+    /// forward differences, LINPACK QR supplies increments, step-halving
+    /// follows C_nls_iter, and weights scale both residuals and gradient.
+    #[test]
+    fn nls_weighted_gauss_newton_trace_regression() {
+        let mut session = Session::new();
+        let script = r#"
+Data <- data.frame(x=c(1,1,1,1,1,2,2,3,3,3,3,3,3,4,4,4,5,5,5,5,6,6,6,6,6,6,
+                   7,7,7,7,7,7,7,7,7,8,8,8, 8,8,8,8,8,8,8,9,9,9,9,9,11,12),
+                   y=c(73,73,70,74,75,115,105,107,124,107,116,125,102,144,178,
+                   149,177,124,157,128, 169,165,186,152,181,139,173,151,138,
+                   181,152,188,173,196,180,171,188,174,198, 172, 176,162,188,
+                   182,182,141,191,190,159,170,163,197),
+                   weight=c(1, rep(0.1, 51)))
+G.st <- c(k=0.005, g1=50, g2=550)
+Ta <- min(Data$x)
+Tb <- max(Data$x)
+out <- capture.output(fit <- nls(y~((g1)*exp((log(g2/g1))*(1-exp(-k*(x-Ta)))
+                /(1-exp(-k*(Tb-Ta))))), data=Data, start=G.st, trace=TRUE))
+stopifnot(identical(out[1], "347023.0    (4.36e+00): par = (0.005 50 550)"))
+stopifnot(identical(out[2], "78907.68    (2.04e+00): par = (-0.02991565 93.57375 171.0867)"))
+stopifnot(identical(out[8], "13186.62    (1.18e-06): par = (0.4114651 72.89226 182.2622)"))
+stopifnot(identical(fit$convInfo$finIter, 7L))
+wout <- capture.output(wfit <- nls(y ~ ((g1)*exp((log(g2/g1))*(1-exp(-k*(x-Ta)))/(1-exp(-k*(Tb-Ta))))),
+    data = Data, start = G.st, trace = TRUE, weights = weight))
+stopifnot(identical(wout[1], "35178.40    (4.10e+00): par = (0.005 50 550)"))
+stopifnot(identical(wout[8], "1318.666    (7.27e-07): par = (0.4110158 72.95626 182.2772)"))
+stopifnot(identical(wfit$convInfo$finIter, 7L), !is.null(wfit$weights))
+"#;
+        session
+            .eval_script(script)
+            .expect("nls weighted Gauss-Newton regression");
+    }
+
     /// Data-frame bracket indexing follows GNU's exact-match, NA-row-name,
     /// and single-margin column-selection lattice; Date sequences generated
     /// with length.out retain their class; Shapiro's n=3 p-value clamps

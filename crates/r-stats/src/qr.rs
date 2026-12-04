@@ -52,19 +52,53 @@ fn dscal(da: f64, dx: &mut [f64]) {
 }
 
 fn dnrm2(x: &[f64]) -> f64 {
-    let mut ssq = 0.0f64;
-    let mut scale = 0.0f64;
+    // Reference BLAS 3.9+ safe-scaled Euclidean norm exactly as the
+    // oracle's bundled BLAS arranges. Ordinary magnitudes accumulate the
+    // raw squares in order in `amed`; the tiny/huge accumulators only
+    // participate for values outside the unscaling thresholds.
+    let tsml = 2f64.powi(-511);
+    let tbig = 2f64.powi(486);
+    let ssml = 2f64.powi(537);
+    let sbig = 2f64.powi(-538);
+    let mut notbig = true;
+    let mut asml = 0.0f64;
+    let mut amed = 0.0f64;
+    let mut abig = 0.0f64;
     for &xi in x {
-        if xi != 0.0 {
-            if scale < xi.abs() {
-                ssq = 1.0 + ssq * (scale / xi).powi(2);
-                scale = xi.abs();
-            } else {
-                ssq += (xi / scale).powi(2);
+        let ax = xi.abs();
+        if ax > tbig {
+            abig = (ax * sbig).mul_add(ax * sbig, abig);
+            notbig = false;
+        } else if ax < tsml {
+            if notbig {
+                asml = (ax * ssml).mul_add(ax * ssml, asml);
             }
+        } else {
+            amed = ax.mul_add(ax, amed);
         }
     }
-    scale * ssq.sqrt()
+    let (scale, sumsq) = if abig > 0.0 {
+        if amed > 0.0 || amed.is_nan() {
+            abig += (amed * sbig) * sbig;
+        }
+        (1.0 / sbig, abig)
+    } else if asml > 0.0 {
+        if amed > 0.0 || amed.is_nan() {
+            let amed_root = amed.sqrt();
+            let asml_root = asml.sqrt() / ssml;
+            let (ymin, ymax) = if asml_root > amed_root {
+                (amed_root, asml_root)
+            } else {
+                (asml_root, amed_root)
+            };
+            (1.0, ymax * ymax * (1.0 + (ymin / ymax) * (ymin / ymax)))
+        } else {
+            (1.0 / ssml, asml)
+        }
+    } else {
+        (1.0, amed)
+    };
+    scale * sumsq.sqrt()
 }
 
 // --- dqrdc2: LINPACK QR with limited column pivoting ---
