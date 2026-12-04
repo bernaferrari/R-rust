@@ -555,6 +555,165 @@ pub fn file_remove_primitive(
     Ok(heap.alloc(RObject::Logical(out)))
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+fn host_copy_create_staged(parent: &std::path::Path) -> std::io::Result<(std::fs::File, std::path::PathBuf)> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    for _ in 0..100 {
+        let serial = NEXT.fetch_add(1, Ordering::Relaxed);
+        let path = parent.join(format!(".rport-copy-{}-{serial}", std::process::id()));
+        match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+            Ok(file) => return Ok((file, path)),
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(err) => return Err(err),
+        }
+    }
+    Err(std::io::Error::new(
+        std::io::ErrorKind::AlreadyExists,
+        "cannot create temporary copy file",
+    ))
+}
+
+/// Publish a complete staged file without replacing a concurrently created
+/// destination. Hard links are the portable exclusive publication, but some
+/// otherwise-valid volumes reject them; use the platform's exclusive rename
+/// operation as the fallback where one exists.
+#[cfg(not(target_arch = "wasm32"))]
+fn publish_staged_exclusive_with(
+    staged: &std::path::Path,
+    destination: &std::path::Path,
+    hard_link: impl FnOnce(&std::path::Path, &std::path::Path) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    match hard_link(staged, destination) {
+        Ok(()) => {
+            std::fs::remove_file(staged)?;
+            Ok(())
+        }
+        Err(link_error) => exclusive_rename(staged, destination).map_err(|rename_error| {
+            if rename_error.kind() == std::io::ErrorKind::Unsupported {
+                link_error
+            } else {
+                rename_error
+            }
+        }),
+    }
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux", target_os = "redox"))]
+fn exclusive_rename(from: &std::path::Path, to: &std::path::Path) -> std::io::Result<()> {
+    rustix::fs::renameat_with(
+        rustix::fs::CWD,
+        from,
+        rustix::fs::CWD,
+        to,
+        rustix::fs::RenameFlags::NOREPLACE,
+    )
+    .map_err(|error| std::io::Error::from_raw_os_error(error.raw_os_error()))
+}
+
+#[cfg(all(unix, not(any(target_os = "macos", target_os = "linux", target_os = "redox"))))]
+fn exclusive_rename(_from: &std::path::Path, _to: &std::path::Path) -> std::io::Result<()> {
+    Err(std::io::Error::new(
+        std::io::ErrorKind::Unsupported,
+        "exclusive rename is unavailable on this platform",
+    ))
+}
+
+/// Copy one host file through a complete temporary file in the destination
+/// directory. Publication is atomic: replacements use rename and new files
+/// use an exclusive operation, so failed copies leave any previous target
+/// bytes intact and concurrent destination creation is never clobbered.
+#[cfg(not(target_arch = "wasm32"))]
+fn copy_host_file_atomically(
+    from: &std::path::Path,
+    to: &std::path::Path,
+    overwrite: bool,
+) -> std::io::Result<()> {
+    use std::io::Write;
+    let source_metadata = std::fs::metadata(from)?;
+    if !source_metadata.is_file() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "copy source is not a regular file",
+        ));
+    }
+    if let Ok(destination_metadata) = std::fs::symlink_metadata(to) {
+        if destination_metadata.file_type().is_symlink() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::AlreadyExists,
+                "copy destination is a symbolic link",
+            ));
+        }
+        if !overwrite {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::AlreadyExists,
+                "copy destination already exists",
+            ));
+        }
+    }
+    let parent = to.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(std::path::Path::new("."));
+    let (mut output, staged) = host_copy_create_staged(parent)?;
+    let cleanup = scopeguard(staged.clone());
+    let mut input = std::fs::File::open(from)?;
+    let copied = std::io::copy(&mut input, &mut output)?;
+    if copied < source_metadata.len() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::UnexpectedEof,
+            "copy source shrank while reading",
+        ));
+    }
+    output.flush()?;
+    output.set_permissions(source_metadata.permissions())?;
+    output.sync_all()?;
+    drop(output);
+    let replace = std::fs::symlink_metadata(to).is_ok();
+    let result = if replace {
+        std::fs::rename(&staged, to)
+    } else {
+        publish_staged_exclusive_with(&staged, to, |from, to| std::fs::hard_link(from, to))
+    };
+    if result.is_ok() {
+        cleanup.keep();
+    }
+    result
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn scopeguard(path: std::path::PathBuf) -> CopyCleanup {
+    CopyCleanup(Some(path))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+struct CopyCleanup(Option<std::path::PathBuf>);
+
+#[cfg(not(target_arch = "wasm32"))]
+impl CopyCleanup {
+    fn keep(mut self) {
+        self.0 = None;
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Drop for CopyCleanup {
+    fn drop(&mut self) {
+        if let Some(path) = &self.0 {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn copy_host_file_atomically(
+    _from: &std::path::Path,
+    _to: &std::path::Path,
+    _overwrite: bool,
+) -> std::io::Result<()> {
+    Err(std::io::Error::new(
+        std::io::ErrorKind::Unsupported,
+        "host file copies are unavailable in the browser runtime",
+    ))
+}
+
 /// `file.copy(from, to)` — scalar copy with logical success.
 pub fn file_copy_primitive(
     heap: &mut Heap,
@@ -650,7 +809,7 @@ pub fn file_copy_primitive(
                         stack.push((sp, dp));
                     } else {
                         let skip_existing = dp.exists() && !overwrite;
-                        let copy_failed = !skip_existing && std::fs::copy(&sp, &dp).is_err();
+                        let copy_failed = !skip_existing && copy_host_file_atomically(&sp, &dp, overwrite).is_err();
                         if skip_existing || copy_failed {
                             all_ok = false;
                         }
@@ -665,7 +824,7 @@ pub fn file_copy_primitive(
         if host_to.exists() && !overwrite {
             return Ok(heap.alloc(RObject::Logical(vec![0])));
         }
-        let ok = std::fs::copy(&host_from, &host_to).is_ok();
+        let ok = copy_host_file_atomically(&host_from, &host_to, overwrite).is_ok();
         return Ok(heap.alloc(RObject::Logical(vec![if ok { 1 } else { 0 }])));
     }
     // Copy is the read-write composite exactly as the virtual contract
@@ -2512,4 +2671,71 @@ pub(super) fn text_connection_value(
     })
     .ok_or(EvalError::TypeError("invalid connection"))??;
     Ok(heap.alloc(RObject::String(lines)))
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod atomic_copy_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    fn sandbox() -> std::path::PathBuf {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let serial = NEXT.fetch_add(1, Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!(
+            "rport-atomic-copy-test-{}-{serial}",
+            std::process::id()
+        ));
+        std::fs::create_dir(&path).unwrap();
+        path
+    }
+
+    #[test]
+    fn exclusive_publication_falls_back_when_hard_links_are_rejected() {
+        let root = sandbox();
+        let staged = root.join("staged");
+        let destination = root.join("destination");
+        std::fs::write(&staged, b"new").unwrap();
+        publish_staged_exclusive_with(&staged, &destination, |_, _| {
+            Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "injected hard-link rejection",
+            ))
+        })
+        .unwrap();
+        assert_eq!(std::fs::read(&destination).unwrap(), b"new");
+        assert!(!staged.exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn exclusive_publication_preserves_a_concurrent_destination() {
+        let root = sandbox();
+        let staged = root.join("staged");
+        let destination = root.join("destination");
+        std::fs::write(&staged, b"new").unwrap();
+        std::fs::write(&destination, b"old").unwrap();
+        let error = publish_staged_exclusive_with(&staged, &destination, |_, _| {
+            Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "injected hard-link rejection",
+            ))
+        })
+        .unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!(std::fs::read(&destination).unwrap(), b"old");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn atomic_copy_replaces_bytes_and_cleans_staging() {
+        let root = sandbox();
+        let source = root.join("source");
+        let destination = root.join("destination");
+        std::fs::write(&source, b"new").unwrap();
+        std::fs::write(&destination, b"old").unwrap();
+        copy_host_file_atomically(&source, &destination, true).unwrap();
+        assert_eq!(std::fs::read(&destination).unwrap(), b"new");
+        assert_eq!(std::fs::read_dir(&root).unwrap().count(), 2);
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

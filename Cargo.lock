@@ -1677,6 +1677,7 @@ dependencies = [
  "r-math",
  "r-stats",
  "r-system-math",
+ "rustix",
  "sha2",
  "web-time",
 ]
