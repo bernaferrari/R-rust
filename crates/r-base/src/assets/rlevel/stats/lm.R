@@ -11,7 +11,7 @@
     if (!inherits(formula, "formula") || length(formula) != 3L)
         stop("a two-sided formula is required")
     fenv <- .lm.data.env(environment(formula), data)
-    terms <- .lm.terms(formula[[3L]])
+    terms <- .lm.terms(formula[[3L]], data, formula[[2L]])
     response <- eval(formula[[2L]], fenv)
     n <- NROW(response)
     rows <- if (is.data.frame(data)) row.names(data) else names(response)
@@ -46,13 +46,13 @@
     for (i in seq_along(frame)) {
         if (is.factor(frame[[i]])) frame[[i]] <- droplevels(frame[[i]])
     }
-    model_terms <- terms(formula)
+    model_terms <- terms(formula, data = data)
     attr(model_terms, "intercept") <- as.integer(terms$intercept)
     attr(frame, "terms") <- model_terms
     list(frame = frame, terms = terms$nodes, offsets = offsets, intercept = terms$intercept)
 }
 
-.lm.terms <- function(rhs) {
+.lm.terms <- function(rhs, data = NULL, response = NULL) {
     intercept <- TRUE
     collect <- function(node, add = TRUE) {
         if (is.numeric(node) && length(node) == 1L) {
@@ -74,8 +74,13 @@
             if (op %in% c("*", ":", "^", "/", "%in%"))
                 stop("this formula operator is not supported in lm: ", op)
         }
-        if (identical(node, quote(.)))
-            stop("'.' in an lm formula is not supported")
+        if (identical(node, quote(.))) {
+            if (is.null(data) || is.null(names(data)))
+                stop("'.' in an lm formula requires named data")
+            response_name <- if (is.null(response)) "" else paste(deparse(response), collapse = " ")
+            pool <- names(data)[names(data) != response_name]
+            return(setNames(lapply(pool, as.name), pool))
+        }
         setNames(list(node), paste(deparse(node), collapse = " "))
     }
     nodes <- collect(rhs)
