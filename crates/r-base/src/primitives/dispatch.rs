@@ -982,7 +982,18 @@ pub fn usemethod_primitive(
                 None => s3_apply(heap, interner, method, object, caller_env),
             };
             heap.eval.s3_dispatch.pop();
-            return result;
+            // do_usemethod is NORET in GNU: once the method invocation
+            // completes, findcontext(CTXT_RETURN, env, ans) unwinds the
+            // generic activation itself rather than yielding a value to the
+            // next statement in the generic body. The evaluator's ordinary
+            // return signal is exactly that closure-boundary unwind for a
+            // valid UseMethod call: control forms inside the body are
+            // transparent, while an intervening closure is the inappropriate-
+            // use lattice rather than a valid dispatch frame.
+            return match result {
+                Ok(value) => Err(RSignal::Return(value)),
+                Err(signal) => Err(signal),
+            };
         }
     }
     // GNU's exact error lattice — the class vector deparses as a single

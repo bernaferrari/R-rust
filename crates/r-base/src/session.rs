@@ -1447,6 +1447,41 @@ stopifnot(identical(h(structure(1, class='foo')), structure(1, class='foo')))
             .expect("UseMethod original-promargs regression");
     }
 
+    /// GNU do_usemethod is NORET after successful dispatch: the method's
+    /// value unwinds the generic activation directly, statements after
+    /// UseMethod never execute even when the call is nested in control
+    /// forms, method visibility survives, and both generic and method
+    /// on.exit chains run in unwinding order. Oracle probe:
+    /// /tmp/rport-r18-usemethod-oracle-probe.R.
+    #[test]
+    fn usemethod_method_return_is_nonlocal_regression() {
+        let mut session = Session::new();
+        let script = r#"
+trace <- character()
+f <- function(x) { trace <<- c(trace, 'generic-before'); UseMethod('f'); trace <<- c(trace, 'generic-after'); 'generic-value' }
+f.a <- function(x) { trace <<- c(trace, 'method'); 'method-value' }
+stopifnot(identical(f(structure(1, class='a')), 'method-value'),
+          identical(trace, c('generic-before', 'method')))
+trace <- character()
+g <- function(x) { trace <<- c(trace,'before'); if (TRUE) { UseMethod('g') }; trace <<- c(trace,'after'); 'generic' }
+g.a <- function(x) { trace <<- c(trace,'method'); 'method' }
+stopifnot(identical(g(structure(1, class='a')), 'method'),
+          identical(trace, c('before', 'method')))
+h <- function(x) { UseMethod('h'); 'generic-visible-tail' }
+h.a <- function(x) invisible('hidden-method')
+vis <- withVisible(h(structure(1, class='a')))
+stopifnot(identical(vis$value, 'hidden-method'), identical(vis$visible, FALSE))
+trace <- character()
+x <- function(v) { on.exit(trace <<- c(trace,'generic-exit')); UseMethod('x'); trace <<- c(trace,'after') }
+x.a <- function(v) { on.exit(trace <<- c(trace,'method-exit')); trace <<- c(trace,'method-body'); 'ok' }
+stopifnot(identical(x(structure(1,class='a')), 'ok'),
+          identical(trace, c('method-body', 'method-exit', 'generic-exit')))
+"#;
+        session
+            .eval_script(script)
+            .expect("UseMethod nonlocal-return regression");
+    }
+
     /// GNU's octmode/hexmode bitwise lattice exactly: Ops dispatch reaches
     /// the base methods even over zero-length operands, character operands
     /// parse through strtoi in the mode base, bitw* answers integer(0) for
