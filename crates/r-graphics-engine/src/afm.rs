@@ -39,9 +39,6 @@ struct KernPair {
 #[derive(Debug)]
 pub struct AfmFont {
     font_name: String,
-    font_bbox: [i16; 4],
-    ascender: i16,
-    descender: i16,
     glyphs: Box<[GlyphMetrics; 256]>,
     kern_pairs: Vec<KernPair>,
 }
@@ -79,7 +76,7 @@ impl AfmFont {
 
     /// Width of one input line in typographic points at `size`.
     pub fn line_width_points(&self, line: &str, size: f32, use_kerning: bool) -> f32 {
-        f32::from(size) * self.encoded_width(&encode_latin1(line), use_kerning) as f32 / 1000.0
+        size * self.encoded_width(&encode_latin1(line), use_kerning) as f32 / 1000.0
     }
 
     /// Width of the whole string in points, using GNU's widest-line rule.
@@ -94,8 +91,8 @@ impl AfmFont {
     pub fn capital_m_points(&self, size: f32) -> (f32, f32) {
         let glyph = self.glyph(b'M');
         (
-            f32::from(size) * f32::from(glyph.bbox[3]) / 1000.0,
-            f32::from(size) * f32::from(-glyph.bbox[1]) / 1000.0,
+            size * f32::from(glyph.bbox[3]) / 1000.0,
+            size * f32::from(-glyph.bbox[1]) / 1000.0,
         )
     }
 
@@ -108,8 +105,8 @@ impl AfmFont {
         let mut depth: Option<f32> = None;
         for byte in encode_latin1(line) {
             let glyph = self.glyph(byte);
-            let asc = f32::from(size) * f32::from(glyph.bbox[3]) / 1000.0;
-            let dep = f32::from(size) * f32::from(-glyph.bbox[1]) / 1000.0;
+            let asc = size * f32::from(glyph.bbox[3]) / 1000.0;
+            let dep = size * f32::from(-glyph.bbox[1]) / 1000.0;
             ascent = Some(ascent.map_or(asc, |best| best.max(asc)));
             depth = Some(depth.map_or(dep, |best| best.max(dep)));
         }
@@ -340,11 +337,11 @@ fn encoding_names() -> &'static [&'static str; 256] {
         assert_eq!(names.len(), 256, "ISOLatin1.enc must carry 256 glyph names");
         let boxed: Box<[&'static str; 256]> = names
             .into_iter()
-            .map(|name| match name {
+            .map(|name| {
                 // These names are immutable literals in the embedded encoding
                 // file.  Leak one small copy per process rather than perform
                 // fallible indexing in every glyph lookup.
-                value => Box::leak(value.to_owned().into_boxed_str()) as &'static str,
+                Box::leak(name.to_owned().into_boxed_str()) as &'static str
             })
             .collect::<Vec<_>>()
             .into_boxed_slice()
@@ -380,9 +377,6 @@ fn field_value<'a>(fields: &[&'a str], key: &str) -> Option<&'a str> {
 
 fn parse_afm(data: &str, reencode_latin1: bool) -> AfmFont {
     let mut font_name = String::new();
-    let mut font_bbox = [0; 4];
-    let mut ascender = 0;
-    let mut descender = 0;
     let mut glyphs = Box::new([GlyphMetrics::default(); 256]);
     let mut names_by_code: BTreeMap<String, Vec<u8>> = BTreeMap::new();
     let mut kern_specs = Vec::new();
@@ -390,14 +384,6 @@ fn parse_afm(data: &str, reencode_latin1: bool) -> AfmFont {
     for line in data.lines() {
         if let Some(rest) = line.strip_prefix("FontName ") {
             font_name = rest.trim().to_owned();
-        } else if let Some(rest) = line.strip_prefix("FontBBox ") {
-            for (target, value) in font_bbox.iter_mut().zip(rest.split_whitespace()) {
-                *target = value.parse().unwrap_or(0);
-            }
-        } else if let Some(rest) = line.strip_prefix("Ascender ") {
-            ascender = rest.trim().parse().unwrap_or(0);
-        } else if let Some(rest) = line.strip_prefix("Descender ") {
-            descender = rest.trim().parse().unwrap_or(0);
         } else if line.starts_with("C ") {
             let fields: Vec<&str> = line.split(';').collect();
             let Some(code_text) = field_value(&fields, "C") else { continue };
@@ -414,10 +400,10 @@ fn parse_afm(data: &str, reencode_latin1: bool) -> AfmFont {
                 if let Some(encoded) = latin1_positions().get(name) {
                     positions.extend(encoded.iter().copied());
                 }
-            } else if let Ok(code) = code_text.trim().parse::<usize>() {
-                if code < 256 {
-                    positions.push(code as u8);
-                }
+            } else if let Ok(code) = code_text.trim().parse::<usize>()
+                && code < 256
+            {
+                positions.push(code as u8);
             }
             for position in positions.iter().copied() {
                 glyphs[position as usize] = GlyphMetrics { width, bbox };
@@ -430,10 +416,10 @@ fn parse_afm(data: &str, reencode_latin1: bool) -> AfmFont {
             let _ = parts.next();
             if let (Some(first), Some(second), Some(kern)) =
                 (parts.next(), parts.next(), parts.next())
+                && first != "space"
+                && second != "space"
             {
-                if first != "space" && second != "space" {
-                    kern_specs.push((first.to_owned(), second.to_owned(), kern.parse::<i16>().unwrap_or(0)));
-                }
+                kern_specs.push((first.to_owned(), second.to_owned(), kern.parse::<i16>().unwrap_or(0)));
             }
         }
     }
@@ -462,9 +448,6 @@ fn parse_afm(data: &str, reencode_latin1: bool) -> AfmFont {
 
     AfmFont {
         font_name,
-        font_bbox,
-        ascender,
-        descender,
         glyphs,
         kern_pairs,
     }

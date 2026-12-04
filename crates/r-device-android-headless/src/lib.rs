@@ -3,7 +3,7 @@
 #![forbid(unsafe_code)]
 use r_graphics_engine::{
     Color, FontBook, LineCap, LineJoin, Path, PathCommand, PlotParameters, Point, RasterImage,
-    RenderPlot, Stroke, TextAnchor, TextMetrics,
+    RenderPlot, Stroke, TextMetrics,
 };
 
 use std::sync::Arc;

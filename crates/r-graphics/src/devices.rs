@@ -426,7 +426,6 @@ pub fn encode_file_device(
             max_point_size,
             bg,
             title,
-            pagecentre: _,
             ..
         } => {
             let pages;
@@ -459,7 +458,6 @@ pub fn encode_file_device(
                     max_point_size,
                     bg,
                     title,
-                    ..Default::default()
                 },
             )
             .map(Some)

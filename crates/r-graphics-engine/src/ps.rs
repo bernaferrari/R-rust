@@ -12,7 +12,7 @@ use crate::afm::{
 };
 use crate::scene::{DrawOperation, Scene};
 use crate::{
-    Color, DashPattern, FontFace, LineCap, LineJoin, Path, PathCommand, Stroke,
+    Color, DashPattern, FontFace, LineCap, LineJoin, Path, PathCommand, Point, Stroke,
 };
 use std::io::{self, Write};
 
@@ -692,7 +692,7 @@ fn write_generic_geometry(
             PathCommand::LineTo(x, y) => {
                 let next = (f64::from(x), f64::from(height - y));
                 vertex_index += 1;
-                if vertex_index % 100 == 0 {
+                if vertex_index.is_multiple_of(100) {
                     writeln!(out, "{:.2} {:.2} lineto", next.0, next.1)?;
                 } else {
                     write_rline_to(out, current.0, current.1, next.0, next.1)?;
@@ -813,24 +813,29 @@ fn write_clip(
     Ok(())
 }
 
+#[derive(Clone, Copy)]
+struct TextEmissionContext<'a> {
+    height: f32,
+    model: PostScriptColorModel,
+    max_point_size: i32,
+    families: &'a [PostScriptFamily],
+    use_kerning: bool,
+}
+
 fn write_text(
     out: &mut impl Write,
     state: &mut EmissionState,
     text: &str,
-    x: f32,
-    y: f32,
+    position: Point,
     params: &crate::PlotParameters,
-    height: f32,
-    model: PostScriptColorModel,
-    max_point_size: i32,
-    families: &[PostScriptFamily],
-    use_kerning: bool,
+    context: TextEmissionContext<'_>,
 ) -> io::Result<()> {
     if params.text_color.a != 255 || text.is_empty() {
         return Ok(());
     }
-    let text_family = params.font_family.unwrap_or(families[0]);
-    let family_index = families
+    let text_family = params.font_family.unwrap_or(context.families[0]);
+    let family_index = context
+        .families
         .iter()
         .position(|family| *family == text_family)
         .map(|index| index + 1)
@@ -842,8 +847,8 @@ fn write_text(
         FontFace::BoldItalic => 4,
     };
     let face = (family_index - 1) * 5 + style;
-    let rounded_size = write_font_state(out, state, face, params.font_size, max_point_size)?;
-    write_color(out, state, params.text_color, model)?;
+    let rounded_size = write_font_state(out, state, face, params.font_size, context.max_point_size)?;
+    write_color(out, state, params.text_color, context.model)?;
     let hadj_value = f64::from(params.text_anchor.fraction());
     let hadj = if hadj_value == 0.0 {
         "0".to_string()
@@ -862,10 +867,10 @@ fn write_text(
     } else {
         format!("{rot:.2}")
     };
-    let x0 = f64::from(x);
-    let y0 = f64::from(height - y);
+    let x0 = f64::from(position.x);
+    let y0 = f64::from(context.height - position.y);
     let encoded = encode_postscript_latin1(text);
-    let kern_positions = if use_kerning {
+    let kern_positions = if context.use_kerning {
         postscript_kern_positions(text, text_family, params.font_face)
     } else {
         Vec::new()
@@ -996,7 +1001,7 @@ fn write_image(
         let area10 = xf * (16 - yf);
         let area01 = (16 - xf) * yf;
         let area11 = xf * yf;
-        let mut channel = |index: usize| {
+        let channel = |index: usize| {
             let select = |pixel: (u8, u8, u8)| match index {
                 0 => u32::from(pixel.0),
                 1 => u32::from(pixel.1),
@@ -1128,6 +1133,13 @@ pub fn write_postscript(pages: &[Scene], options: PostScriptOptions) -> io::Resu
                 f64::from(height)
             )?;
         }
+        let text_context = TextEmissionContext {
+            height,
+            model: options.colormodel,
+            max_point_size: options.max_point_size,
+            families: &families,
+            use_kerning: options.use_kerning,
+        };
         for operation in page.operations() {
             match operation {
                 DrawOperation::Clear(_) => {}
@@ -1146,14 +1158,9 @@ pub fn write_postscript(pages: &[Scene], options: PostScriptOptions) -> io::Resu
                     &mut out,
                     &mut state,
                     text,
-                    position.x,
-                    position.y,
+                    *position,
                     params,
-                    height,
-                    options.colormodel,
-                    options.max_point_size,
-                    &families,
-                    options.use_kerning,
+                    text_context,
                 )?,
                 DrawOperation::DrawImage {
                     image,

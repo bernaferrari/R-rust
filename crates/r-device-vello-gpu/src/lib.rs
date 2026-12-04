@@ -3,7 +3,7 @@
 #![forbid(unsafe_code)]
 use r_graphics_engine::{
     Color, DrawTarget, FontBook, LineCap, LineJoin, Path, PathCommand, PlotParameters, Point,
-    RasterImage, Scene, Stroke, TextAnchor,
+    RasterImage, Scene, Stroke,
 };
 use std::sync::Arc;
 use vello::{

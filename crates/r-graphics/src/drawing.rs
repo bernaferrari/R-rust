@@ -719,7 +719,7 @@ pub fn text_primitive(
     };
     let (device_family, admitted_fonts): (PostScriptFamily, Vec<PostScriptFamily>) =
         match &heap.graphics.device_kind {
-            DeviceKind::PostScript { family, fonts, .. } => (family.clone(), fonts.clone()),
+            DeviceKind::PostScript { family, fonts, .. } => (*family, fonts.clone()),
             _ => (PostScriptFamily::Helvetica, Vec::new()),
         };
     let text_family = if family_request.is_empty() {
@@ -857,18 +857,18 @@ pub fn text_primitive(
                             line,
                             metric_family,
                             font_face,
-                            rounded_size as f32,
+                            rounded_size,
                         );
                         (f64::from(ascent - depth), 0.5)
                     } else {
                         let metrics = if font_number == 5 {
-                            measure_symbol_text(line, rounded_size as f32)
+                            measure_symbol_text(line, rounded_size)
                         } else {
                             measure_postscript_text(
                                 line,
                                 metric_family,
                                 font_face,
-                                rounded_size as f32,
+                                rounded_size,
                                 true,
                             )
                         };
@@ -876,13 +876,13 @@ pub fn text_primitive(
                     }
                 } else {
                     let metrics = if font_number == 5 {
-                        measure_symbol_text(line, rounded_size as f32)
+                        measure_symbol_text(line, rounded_size)
                     } else {
                         measure_postscript_text(
                             line,
                             metric_family,
                             font_face,
-                            rounded_size as f32,
+                            rounded_size,
                             true,
                         )
                     };
