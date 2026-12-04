@@ -4581,6 +4581,37 @@ stopifnot(identical(err, "'type' must be an integer in 1..9"))
             .expect("classed/numeric quantile GNU oracle regression");
     }
 
+    /// GNU's asymptotic Wilcox confidence intervals invert the continuity-corrected
+    /// rank statistic through Brent's uniroot arrangement, giving identical
+    /// point estimates across alternatives exactly as the PR-fixed oracle.
+    #[test]
+    fn wilcox_asymptotic_and_uniroot_oracle_regression() {
+        let mut session = Session::new();
+        session
+            .eval_script(
+                r##"
+alt <- eval(formals(stats:::wilcox.test.default)$alternative)
+Z <- c(-2, 0, 1, 1, 2, 2, 3, 5, 5, 5, 7)
+E1 <- sapply(alt, function(a.) wilcox.test(Z, conf.int=TRUE, alternative=a., exact=FALSE)$estimate)
+stopifnot(identical(names(wilcox.test(Z, conf.int=TRUE, exact=FALSE)$estimate), '(pseudo)median'))
+stopifnot(max(abs(E1 - 2.500088)) < 1e-4)
+X <- c(6.5, 6.8, 7.1, 7.3, 10.2)
+Y <- c(5.8, 5.8, 5.9, 6, 6, 6, 6.3, 6.3, 6.4, 6.5, 6.5)
+E2 <- sapply(alt, function(a.) wilcox.test(X,Y, conf.int=TRUE, alternative=a., exact=FALSE)$estimate)
+stopifnot(identical(names(wilcox.test(X,Y, conf.int=TRUE, exact=FALSE)$estimate), 'difference in location'))
+stopifnot(max(abs(E2 - 0.9000572)) < 1e-4)
+w <- wilcox.test(Z, conf.int=TRUE, exact=FALSE)
+stopifnot(abs(w$p.value - 0.015789428614746) < 1e-12)
+stopifnot(abs(w$conf.int[1] - 0.999983358339658) < 1e-8)
+stopifnot(abs(w$conf.int[2] - 4.999959448117009) < 1e-8)
+u <- uniroot(function(x) x^2 - 2, c(0,2))
+stopifnot(abs(u$root - sqrt(2)) < 1e-4)
+stopifnot(u$iter == 6, is.na(u$init.it), abs(u$estim.prec - 6.103516e-05) < 1e-8)
+"##,
+            )
+            .expect("asymptotic wilcox/uniroot GNU oracle regression");
+    }
+
     #[test]
     fn finalizer_warnings_flush_after_finalizer_output_and_main_warnings() {
         let mut session = Session::new();
