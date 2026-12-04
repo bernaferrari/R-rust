@@ -9,6 +9,18 @@ pub fn names_primitive(
     caller_env: ValueId,
 ) -> EvalResult {
     let operands = eval_args(heap, interner, args, caller_env, 1)?;
+    // GNU's internal genericity exactly as do_names arranges: a classed
+    // object dispatches `names.<class>` when the method resolves — the
+    // POSIXlt lattice reading its time-point names through the year
+    // component rather than the component-name attribute — unclassed
+    // objects and methodless classes falling through to the attribute.
+    // The strict argument evaluates once before the probe exactly as GNU's
+    // single evaluation arranges.
+    if let Some(result) =
+        try_method_dispatch_evaluated(heap, interner, "names", args, &operands, caller_env)?
+    {
+        return Ok(result);
+    }
     if operands[0] == ValueId::EMPTY_ENV
         || matches!(heap.object(operands[0]), Some(RObject::Environment { .. }))
     {
@@ -690,6 +702,18 @@ pub fn length_assign_primitive(
     caller_env: ValueId,
 ) -> EvalResult {
     let operands = eval_args(heap, interner, args, caller_env, 2)?;
+    // GNU's internal genericity exactly as length<- arranges: a classed
+    // object dispatches `length<-.<class>` when the method resolves — the
+    // POSIXlt lattice resizing every component through the method rather
+    // than the bare vector resize — unclassed objects and methodless
+    // classes falling through to the primitive resize lattice. The strict
+    // arguments evaluate once before the probe exactly as GNU's single
+    // evaluation arranges.
+    if let Some(result) =
+        try_method_dispatch_evaluated(heap, interner, "length<-", args, &operands, caller_env)?
+    {
+        return Ok(result);
+    }
     let target = match heap.object(operands[1]) {
         Some(RObject::Real(v)) if !v.is_empty() && !v[0].is_nan() && v[0] >= 0.0 => v[0] as usize,
         Some(RObject::Integer(v))

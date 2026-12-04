@@ -1107,3 +1107,151 @@ pub(super) fn as_posixct_builtin(
         copy_with_attrib(heap, interner, value, "class", class).map_err(RSignal::from)?;
     copy_with_attrib(heap, interner, with_class, "tzone", tzone).map_err(RSignal::from)
 }
+
+/// GNU's unCfillPOSIXlt primitive exactly as datetime.c's balancePOSIXlt
+/// fill-only unclassed arrangement arranges: an object whose balanced
+/// attribute already marks it balanced or filled answers the classless
+/// copy verbatim; the unset lattice recycles every component to the
+/// lattice length modularly — the year component's names recycling with
+/// it — answering the unclassed list carrying the filled NA balanced mark.
+pub fn uncfill_posixlt_primitive(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let operands = eval_args(heap, interner, args, caller_env, 1)?;
+    let x = operands[0];
+    // GNU's balanced tri-state exactly: TRUE marks the balanced lattice,
+    // NA the already-filled one, an absent attribute the unset lattice
+    // the fill path serves.
+    let balanced_state = get_attrib(heap, interner, x, "balanced").and_then(|id| {
+        match heap.object(id) {
+            Some(RObject::Logical(v)) if !v.is_empty() => Some(v[0]),
+            _ => None,
+        }
+    });
+    if let Some(state) = balanced_state
+        && (state == r_core::object::NA_INTEGER || state != 0)
+    {
+        return copy_with_attrib(heap, interner, x, "class", ValueId::NIL).map_err(RSignal::from);
+    }
+    // GNU validates the inheritance only once the fill path engages
+    // exactly as the fast returns precede the check arrange.
+    if !is_posixlt_classed(heap, interner, x) {
+        return Err(EvalError::Condition("'x' is not a \"POSIXlt\"".to_string()).into());
+    }
+    let fields = match heap.object(x) {
+        Some(RObject::List(f)) => f.clone(),
+        _ => return Err(EvalError::Condition("'x' is not a \"POSIXlt\"".to_string()).into()),
+    };
+    let component_length = |heap: &Heap, value: ValueId| -> usize {
+        match heap.object(value) {
+            Some(RObject::Logical(v)) => v.len(),
+            Some(RObject::Integer(v)) => v.len(),
+            Some(RObject::Real(v)) => v.len(),
+            Some(RObject::Complex(v)) => v.len(),
+            Some(RObject::String(v)) => v.len(),
+            Some(RObject::Raw(v)) => v.len(),
+            Some(RObject::List(v)) => v.len(),
+            _ => 0,
+        }
+    };
+    let nlens: Vec<usize> = fields
+        .iter()
+        .map(|&field| component_length(heap, field))
+        .collect();
+    let n = nlens.iter().copied().max().unwrap_or(0);
+    let need_fill = nlens.iter().any(|&len| len != n);
+    let na_logical = heap.alloc(RObject::Logical(vec![r_core::object::NA_INTEGER]));
+    let mark_filled = |heap: &mut Heap,
+                       interner: &mut SymbolInterner,
+                       value: ValueId|
+     -> Result<ValueId, RSignal> {
+        let filled = copy_with_attrib(heap, interner, value, "balanced", na_logical)
+            .map_err(RSignal::from)?;
+        copy_with_attrib(heap, interner, filled, "class", ValueId::NIL).map_err(RSignal::from)
+    };
+    if !need_fill {
+        // GNU's already-filled fast path exactly: the copy carries the
+        // filled mark without any component recycling.
+        return mark_filled(heap, interner, x);
+    }
+    if n > 0 {
+        for (index, &len) in nlens.iter().enumerate() {
+            if len == 0 {
+                return Err(EvalError::Condition(format!(
+                    "zero-length component [[{}]] in non-empty \"POSIXlt\" structure",
+                    index + 1
+                ))
+                .into());
+            }
+        }
+    }
+    // Recycle every component to the lattice length exactly as GNU's
+    // modular fill arranges — each extended slot reading its source
+    // round-robin. Types ride through untouched exactly as the component
+    // lattice arranges them.
+    let mut recycled: Vec<ValueId> = Vec::with_capacity(fields.len());
+    for (index, &field) in fields.iter().enumerate() {
+        let len = nlens[index];
+        if len == n {
+            recycled.push(field);
+            continue;
+        }
+        let new_field = match heap.object(field).cloned() {
+            Some(RObject::Real(v)) => {
+                let out: Vec<f64> = (0..n).map(|j| v[j % len]).collect();
+                heap.alloc(RObject::Real(out))
+            }
+            Some(RObject::Integer(v)) => {
+                let out: Vec<i32> = (0..n).map(|j| v[j % len]).collect();
+                heap.alloc(RObject::Integer(out))
+            }
+            Some(RObject::Logical(v)) => {
+                let out: Vec<i32> = (0..n).map(|j| v[j % len]).collect();
+                heap.alloc(RObject::Logical(out))
+            }
+            Some(RObject::String(v)) => {
+                let out: Vec<_> = (0..n).map(|j| v[j % len]).collect();
+                heap.alloc(RObject::String(out))
+            }
+            Some(RObject::Complex(v)) => {
+                let out: Vec<_> = (0..n).map(|j| v[j % len]).collect();
+                heap.alloc(RObject::Complex(out))
+            }
+            Some(RObject::Raw(v)) => {
+                let out: Vec<u8> = (0..n).map(|j| v[j % len]).collect();
+                heap.alloc(RObject::Raw(out))
+            }
+            _ => field,
+        };
+        // GNU's year-names recycling exactly as the fill arranges: the
+        // time-point names riding the year component recycle modularly
+        // alongside it. The index lattice is positional exactly as the
+        // component order arranges.
+        let new_field = if index == 5
+            && let Some(names_id) = get_attrib(heap, interner, field, "names")
+            && let Some(RObject::String(nms)) = heap.object(names_id).cloned()
+            && !nms.is_empty()
+        {
+            let recycled_names: Vec<_> = (0..n).map(|j| nms[j % nms.len()]).collect();
+            let names_obj = heap.alloc(RObject::String(recycled_names));
+            copy_with_attrib(heap, interner, new_field, "names", names_obj)
+                .map_err(RSignal::from)?
+        } else {
+            new_field
+        };
+        recycled.push(new_field);
+    }
+    let assembled = heap.alloc(RObject::List(recycled));
+    // The attribute lattice rides verbatim exactly as GNU's duplicate
+    // arranges — names, tzone and the rest copying before the balanced
+    // mark and class strip adjust.
+    if let Some(chain) = heap.get(x).map(|slot| slot.attrib) {
+        if let Some(slot) = heap.get_mut(assembled) {
+            slot.attrib = chain;
+        }
+    }
+    mark_filled(heap, interner, assembled)
+}

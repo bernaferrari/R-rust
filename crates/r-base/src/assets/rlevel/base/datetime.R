@@ -49,6 +49,68 @@ as.character.POSIXct <- function(x, digits, ...) {
     out
 }
 
+## GNU's POSIXlt length lattice exactly as datetime.R arranges — POSIXlt
+## is not primarily a list, but primarily an abstract vector of time
+## stamps: the length methods measuring the time-point count through the
+## component lattice rather than the component list itself.
+length.POSIXlt <- function(x) max(lengths(unclass(x)))
+## keep somewhat in sync with rep.POSIXlt  (further down)
+`length<-.POSIXlt` <- function(x, value) {
+    r <- lapply(unCfillPOSIXlt(x), `length<-`, value)
+    class(r) <- oldClass(x)
+    attr(r, "tzone"   ) <- attr(x, "tzone")# "balanced" vs "filled" :
+    attr(r, "balanced") <- if(isTRUE(attr(x, "balanced")) && trunc(value) <= length(x)) TRUE else NA
+    r
+}
+
+## GNU's names lattice exactly as datetime.R arranges — the time-point
+## names riding the year component exactly as the lattice arranges.
+names.POSIXlt <- function(x) names(x$year)
+
+`names<-.POSIXlt` <-
+function(x, value)
+{
+    if(length(yr <- x$year) < (n <- length(x))) # must recycle
+        x$year <- rep_len(yr, n)
+    names(x$year) <- value
+    x
+}
+
+## GNU's .POSIXlt constructor exactly as datetime.R arranges — the
+## class and tzone attributes landing without structure()'s copying.
+.POSIXlt <- function(xx, tz = NULL, cl = c("POSIXlt", "POSIXt")) {
+    class(xx) <- cl
+    attr(xx, "tzone") <- tz
+    xx
+}
+
+## GNU's rep.POSIXlt exactly as datetime.R arranges — repetition reading
+## the filled component lattice, each component repeating through the
+## primitive exactly as lapply arranges.
+rep.POSIXlt <- function(x, ...) {
+    cl <- oldClass(x)
+    x <- unCfillPOSIXlt(x)
+    r <- lapply(x, rep, ...)
+    class(r) <- cl
+    attr(r, "tzone") <- attr(x, "tzone")
+    attr(r, "balanced") <- if (isTRUE(attr(x, "balanced"))) TRUE else NA
+    r
+}
+
+## GNU's rep.POSIXct lattice exactly as datetime.R arranges — the instant
+## vector repeating through the default arrangement, the class and tzone
+## re-wrapping exactly as GNU's .POSIXct constructor arranges. GNU reaches
+## the default through NextMethod(); the port reads the same lattice
+## directly since the primitive dispatch carries no NextMethod extent.
+rep.POSIXct <- function(x, ...) {
+    cl <- oldClass(x)
+    tz <- attr(x, "tzone")
+    r <- rep(unclass(x), ...)
+    class(r) <- cl
+    attr(r, "tzone") <- tz
+    r
+}
+
 # GNU's [.POSIXlt exactly — subsetting reading through every component
 # exactly as the extraction method arranges.
 # GNU's balance lattice exactly — unbalanced components recycle to the

@@ -515,6 +515,18 @@ pub fn length_primitive(
     caller_env: ValueId,
 ) -> EvalResult {
     let operands = eval_args(heap, interner, args, caller_env, 1)?;
+    // GNU's internal genericity exactly as do_length arranges: a classed
+    // object dispatches `length.<class>` when the method resolves — the
+    // POSIXlt lattice reading its time-point count through the method
+    // rather than the underlying component list — unclassed objects and
+    // methodless classes falling through to the primitive measurement.
+    // The strict argument evaluates once before the probe exactly as GNU's
+    // single evaluation arranges.
+    if let Some(result) =
+        try_method_dispatch_evaluated(heap, interner, "length", args, &operands, caller_env)?
+    {
+        return Ok(result);
+    }
     let length = match heap.object(operands[0]) {
         Some(RObject::Logical(v)) => v.len(),
         Some(RObject::Integer(v)) => v.len(),
@@ -1489,10 +1501,12 @@ pub fn rep_dispatch_inner(
 ) -> EvalResult {
     let mut positional: Vec<ValueId> = Vec::new();
     let mut named: Vec<(String, ValueId)> = Vec::new();
+    let mut ordered: Vec<ValueId> = Vec::new();
     let mut cursor = args;
     while let Some((car, cdr, tag)) = pairlist_parts(heap, cursor) {
         let evaluated = eval(heap, interner, car, caller_env)?;
         let value = force_if_promise(heap, interner, evaluated)?;
+        ordered.push(value);
         match heap.object(tag) {
             Some(RObject::Symbol { name, .. }) => {
                 named.push((interner.symbol_name(*name).to_string(), value));
@@ -1503,6 +1517,18 @@ pub fn rep_dispatch_inner(
             break;
         }
         cursor = cdr;
+    }
+    // GNU's internal genericity exactly as do_rep arranges: a classed
+    // first argument dispatches `rep.<class>` when the method resolves —
+    // the POSIXlt lattice repeating through its component method rather
+    // than flattening into the underlying list — unclassed objects and
+    // methodless classes falling through to the primitive repetition.
+    // The strict arguments evaluate once above exactly as GNU's single
+    // evaluation arranges.
+    if let Some(result) = crate::primitives::try_method_dispatch_evaluated(
+        heap, interner, "rep", args, &ordered, caller_env,
+    )? {
+        return Ok(result);
     }
     // GNU's argument matching exactly as the closure lattice arranges:
     // exact tags win first, then a tag that prefixes exactly one formal

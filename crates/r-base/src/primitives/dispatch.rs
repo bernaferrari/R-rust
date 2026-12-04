@@ -128,6 +128,102 @@ pub fn try_method_dispatch(
     Ok(None)
 }
 
+/// GNU's DispatchOrEval lattice over pre-evaluated operands exactly as
+/// do_length's arrangement arranges — the strict primitive has already
+/// forced its arguments when genericity probes, so the probe must never
+/// re-evaluate: side effects fire exactly once exactly as GNU's single
+/// evaluation arranges. The first operand's class attribute drives the
+/// `<generic>.<class>` scan with the `<generic>.default` fallback exactly
+/// as DispatchOrEval arranges; the method receives the evaluated operands
+/// carrying the call's original tags exactly as applyMethod arranges.
+/// Returns Some(result) when dispatch occurred, None for the primitive path.
+pub fn try_method_dispatch_evaluated(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    generic: &str,
+    args: ValueId,
+    operands: &[ValueId],
+    caller_env: ValueId,
+) -> Result<Option<ValueId>, RSignal> {
+    if operands.is_empty() {
+        return Ok(None);
+    }
+    let source = operands[0];
+    let Some(class_attr) = get_attrib(heap, interner, source, "class") else {
+        return Ok(None);
+    };
+    let classes = string_vec(heap, interner, class_attr);
+    if classes.is_empty() {
+        return Ok(None);
+    }
+    // The original call's argument tags pair with the evaluated operands
+    // positionally exactly as the primitive's strict evaluation arranges.
+    let mut tags: Vec<ValueId> = Vec::new();
+    let mut cursor = args;
+    while let Some((_, cdr, tag)) = pairlist_parts(heap, cursor) {
+        tags.push(tag);
+        if cdr == ValueId::NIL {
+            break;
+        }
+        cursor = cdr;
+    }
+    let apply = |heap: &mut Heap,
+                 interner: &mut SymbolInterner,
+                 method_sym: r_core::intern::SymId,
+                 method: ValueId|
+     -> Result<ValueId, RSignal> {
+        let mut node = ValueId::NIL;
+        for (index, operand) in operands.iter().enumerate().rev() {
+            let tag = if index == 0 {
+                ValueId::NIL
+            } else {
+                tags.get(index).copied().unwrap_or(ValueId::NIL)
+            };
+            node = heap.alloc(RObject::Pairlist {
+                car: *operand,
+                cdr: node,
+                tag,
+            });
+        }
+        // GNU's applyMethod arrangement exactly as try_method_dispatch
+        // arranges: the visible call head stays the method-name symbol so
+        // error attribution and match.call read the method invocation
+        // exactly as the oracle deparses.
+        let head = heap.alloc(RObject::Symbol {
+            name: method_sym,
+            value: ValueId::NIL,
+            internal: ValueId::NIL,
+        });
+        let call = heap.alloc(RObject::Language {
+            car: head,
+            cdr: node,
+            tag: ValueId::NIL,
+        });
+        let result = eval(heap, interner, call, caller_env)?;
+        force_if_promise(heap, interner, result)
+    };
+    for cls in &classes {
+        let name = format!("{generic}.{cls}");
+        let sym = interner.intern_symbol(&name);
+        if let Some((_, binding)) = r_core::env::lookup(heap, caller_env, sym)
+            && matches!(heap.object(binding.value), Some(RObject::Closure { .. }))
+        {
+            return apply(heap, interner, sym, binding.value).map(Some);
+        }
+    }
+    // GNU's DispatchOrEval default-method fallback exactly: the class
+    // vector exhausted, <generic>.default answers when the calling
+    // environment chain carries it.
+    let default_name = format!("{generic}.default");
+    let default_sym = interner.intern_symbol(&default_name);
+    if let Some((_, binding)) = r_core::env::lookup(heap, caller_env, default_sym)
+        && matches!(heap.object(binding.value), Some(RObject::Closure { .. }))
+    {
+        return apply(heap, interner, default_sym, binding.value).map(Some);
+    }
+    Ok(None)
+}
+
 /// The class attribute as a vector of class names — empty when unclassed.
 pub fn class_vector(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> Vec<String> {
     match get_attrib(heap, interner, value, "class") {

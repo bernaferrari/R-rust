@@ -45,7 +45,7 @@ modifyList <- function (x, val, keep.null = FALSE)
 # one-line-per-node description: atomic vectors render their type and
 # leading elements, lists recurse through their names with dollar
 # indentation, NULL and functions answering their bare labels.
-str <- function(object, ...) {
+str.default <- function(object, ..., give.head = TRUE) {
     str.atomic <- function(z) {
         typ <- switch(typeof(z),
             double = "num", integer = "int", logical = "logi",
@@ -93,6 +93,21 @@ str <- function(object, ...) {
             cl <- oldClass(x)
             le <- length(x)
             uncObj <- unclass(x)
+            if (le == 0) {
+                ## GNU's empty-list rendering exactly as str.default arranges:
+                ## the bare ` list()` header (Named when the names attribute
+                ## rides even the empty lattice), the attributes printing
+                ## unconsumed — class among them, the header never reading it.
+                cat(prefix, " ", if (!is.null(names(x))) "Named ", "list()\n", sep = "")
+                atts <- attributes(x)
+                if (!is.null(atts)) {
+                    for (nm in names(atts)) {
+                        if (nm == "names") next
+                        cat(prefix, " - attr(*, \"", nm, "\")= ", str.atomic(atts[[nm]]), "\n", sep = "")
+                    }
+                }
+                return(invisible())
+            }
             irregCl <- !is.null(cl) && le > 0 &&
                 (length(uncObj) != le || identical(x[[1L]], x) ||
                     inherits(tryCatch(x[[le]], error = identity), "error"))
@@ -149,10 +164,73 @@ str <- function(object, ...) {
             # two spaces exactly as GNU's golden pins.
             cat(prefix, "  ", paste(deparse(x), collapse = " "), "\n", sep = "")
         } else {
-            cat(prefix, " ", str.atomic(x), "\n", sep = "")
+            if (!give.head && prefix == "" && !is.object(x)) {
+                ## GNU's headless rendering exactly as str.default arranges
+                ## — give.head FALSE drops the type head and its leading
+                ## space, the bare elements answering alone.
+                n <- length(x)
+                if (n > 0) {
+                    idx <- seq_len(min(n, 5))
+                    vals <- x[idx]
+                    body <- if (typeof(x) == "logical") {
+                        paste(ifelse(is.na(vals), "NA", ifelse(vals, "TRUE", "FALSE")), collapse = " ")
+                    } else if (typeof(x) == "character") {
+                        paste(ifelse(is.na(vals), "NA", paste0('"', vals, '"')), collapse = " ")
+                    } else {
+                        paste(format(vals, trim = TRUE), collapse = " ")
+                    }
+                    cat(body, "\n", sep = "")
+                } else {
+                    cat("\n", sep = "")
+                }
+            } else {
+                cat(prefix, " ", str.atomic(x), "\n", sep = "")
+            }
             str.attributes(x, prefix)
         }
     }
     str.describe(object, "")
     invisible()
+}
+
+## GNU's str generic exactly as utils/R/str.R arranges — method dispatch
+## reading the class lattice before the default arrangement runs.
+str <- function(object, ...) UseMethod("str")
+
+## GNU's str.POSIXt/str.Date exactly as utils/R/str.R arranges — the
+## zero-length lattice falling through to str.default's list rendering,
+## the nonempty lattice printing the class header with the format
+## summary exactly as cat arranges.
+str.Date <- str.POSIXt <- function(object, ...) {
+    cl <- oldClass(object)
+    ## be careful to be fast for large object:
+    n <- length(object) # FIXME, could be NA
+    if(n == 0L) return(str.default(object, ...))
+    if(n > 1000L) object <- object[seq_len(1000L)]
+
+    give.length <- TRUE ## default
+    ## use 'give.length' when specified, else default = give.head
+    if(length(larg <- list(...))) {
+	nl <- names(larg)
+	which.head <- which(nl == "give.head")
+	if (any(Bgl <- nl == "give.length"))
+	    give.length <- larg[[which(Bgl)]]
+	else if(length(which.head))
+	    give.length <- larg[[which.head]]
+	if(length(which.head)) # eliminate it from arg.list
+	    larg <- larg[ - which.head ]
+	if(is.numeric(larg[["nest.lev"]]) &&
+	   is.numeric(larg[["vec.len"]])) # typical call from data.frame
+	    ## reduce length for typical call:
+	    larg[["vec.len"]] <-
+		min(larg[["vec.len"]],
+		    (larg[["width"]]- nchar(larg[["indent.str"]]) -31)%/% 19)
+    }
+
+    le.str <- if(give.length) paste0("[1:",as.character(n),"]")
+    cat(" ", cl[1L], le.str,", format: ", sep = "")
+    ## do.call(str, c(list(format(object), give.head = FALSE), larg))
+    ## ensuring 'object' is *not* copied:
+    str.f.obj <- function(...) str(format(object), ...)
+    do.call(str.f.obj, c(list(give.head = FALSE), larg))
 }

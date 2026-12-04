@@ -862,4 +862,8 @@ pub enum PrimitiveId {
     POSTSCRIPT_FN = 9021,
     /// GNU's internal-only gzcon connection wrapper.
     GZCON = 9022,
+    /// GNU's unCfillPOSIXlt primitive — the POSIXlt component-fill lattice
+    /// recycling every component to the lattice length and answering the
+    /// unclassed list exactly as datetime.c's balancePOSIXlt fill arranges.
+    UNCFILL_POSIXLT = 9023,
 }

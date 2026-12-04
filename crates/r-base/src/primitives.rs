@@ -83,7 +83,8 @@ pub use datetime::{
 mod dispatch;
 pub use dispatch::{
     bind_ops_generic, class_vector, first_frame_value, implicit_class_vector, nextmethod_primitive,
-    ops_generic_name, plot_generic, s3_apply, try_method_dispatch, usemethod_primitive,
+    ops_generic_name, plot_generic, s3_apply, try_method_dispatch, try_method_dispatch_evaluated,
+    usemethod_primitive,
 };
 use dispatch::{eval_ops_method_call, s3_apply_args};
 
@@ -368,7 +369,8 @@ use primitive_ids::{
     TABULATE, TAIL_FN, TAN, TANH_F, TANPI, TAPPLY, TCROSSPROD, TEMPDIR, TEMPFILE, TERRAIN_COLORS,
     TEXT_FN, TILDE, TITLE_FN, TOLOWER, TOPO_COLORS, TOSTRING, TOUPPER, TRACEMEM, TRANSFORM,
     TRANSPOSE, TRIGAMMA, TRIMWS, TRUNC, TRY_INVOKE_RESTART, TRYCATCH, TSP, TSP_ASSIGN, TYPEOF,
-    UNCLASS, UNION, UNIQUE, UNLINK, UNLIST, UNLOCK_BINDING, UNNAME, UNSERIALIZE, UNTRACEMEM,
+    UNCFILL_POSIXLT, UNCLASS, UNION, UNIQUE, UNLINK, UNLIST, UNLOCK_BINDING, UNNAME, UNSERIALIZE,
+    UNTRACEMEM,
     URL_FN, USEMETHOD, VALIDENC, VALIDOBJECT, VALIDUTF8, VAPPLY, VAR, VAR_COV, VECTOR_FN, WARNING,
     WEEKDAYS, WEIGHTED_MEAN, WHICH, WHICH_MAX, WHICH_MIN, WHILE, WITH, WITH_CALLING_HANDLERS,
     WITH_RESTARTS, WITHIN, WITHVISIBLE, WRAP_META, WRITE_CSV2, WRITE_TABLE, WRITEBIN, WRITECHAR,
@@ -553,6 +555,9 @@ pub fn call_primitive(
     // the central discipline must not override what the wrapped call set.
     // eval propagates the evaluated expression's own visibility exactly
     // as .Internal does — the inner answer decides, not the wrapper.
+    // do.call shares GNU's pass-through print flag exactly as the
+    // hundreds-digit lattice arranges — the constructed call's own
+    // visibility answering, never the wrapper's.
     // Braces propagate the final inner visibility, including an
     // invisible result. Parentheses evaluate their operand and print the
     // returned value like an ordinary builtin.
@@ -561,6 +566,7 @@ pub fn call_primitive(
         && id != WRITEBIN
         && id != RNGKIND
         && id != EVAL_FN
+        && id != DO_CALL
         && id != LOCAL_FN
         && id != BRACE
         && id != IF
@@ -812,6 +818,7 @@ fn call_delegated_primitive(
         STL_FIT => stl_fit_primitive(heap, interner, args, caller_env),
         FFT_C => fft_c_primitive(heap, interner, args, caller_env),
         AS_POSIXLT => as_posixlt_primitive(heap, interner, args, caller_env),
+        UNCFILL_POSIXLT => datetime::uncfill_posixlt_primitive(heap, interner, args, caller_env),
         SUPSMU => supsmu_primitive(heap, interner, args, caller_env),
         WRITEBIN => writebin_primitive(heap, interner, args, caller_env),
         READBIN => readbin_primitive(heap, interner, args, caller_env),
@@ -2087,6 +2094,7 @@ fn call_primitive_cold(
         STL_FIT => stl_fit_primitive(heap, interner, args, caller_env),
         FFT_C => fft_c_primitive(heap, interner, args, caller_env),
         AS_POSIXLT => as_posixlt_primitive(heap, interner, args, caller_env),
+        UNCFILL_POSIXLT => datetime::uncfill_posixlt_primitive(heap, interner, args, caller_env),
         DERIV3 => stats_native::deriv_builtin(heap, interner, args, caller_env, true),
         DERIV => stats_native::deriv_builtin(heap, interner, args, caller_env, false),
         D_DERIV => stats_native::d_deriv_builtin(heap, interner, args, caller_env),
