@@ -1427,6 +1427,26 @@ stopifnot(f()[stop('unused')] == 7, i==3L)
             .expect("supplied forwarding regression");
     }
 
+    /// GNU GetObject reads the original promargs lattice, never the
+    /// generic frame's current bindings: assignment before UseMethod changes
+    /// neither the dispatch object nor the arguments rematched into the
+    /// method, while ordinary locals still do not forward.
+    #[test]
+    fn usemethod_dispatch_ignores_generic_frame_mutation() {
+        let mut session = Session::new();
+        let script = r#"
+g <- function(x, y=2, ...) { x <- 99; y <- 98; z <- 97; UseMethod('g') }
+g.foo <- function(object, y=10, z=20, ...) c(object, y, z)
+stopifnot(identical(g(structure(1, class='foo'), y=3), c(1, 3, 20)))
+h <- function(a, ...) { a <- 99; UseMethod('h') }
+h.foo <- function(object, ...) object
+stopifnot(identical(h(structure(1, class='foo')), structure(1, class='foo')))
+"#;
+        session
+            .eval_script(script)
+            .expect("UseMethod original-promargs regression");
+    }
+
     /// GNU's warning-condition newline discipline exactly — mathlib
     /// warnings carry no trailing newline inside conditionMessage; the
     /// data-frame column arrangement unnames atomic columns at every

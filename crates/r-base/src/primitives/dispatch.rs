@@ -1,5 +1,138 @@
 use super::*;
 
+/// The result of GNU's DispatchOrEval pre-pass: either the S3 method's
+/// answer, or the original argument lattice as promises with the dispatch
+/// object's first forcing already cached. Primitive fallback paths must
+/// evaluate `promised_args`, never the raw call again — that is what makes
+/// a side-effecting first argument evaluate exactly once whether or not a
+/// method is found.
+pub struct DispatchOrEvalProbe {
+    pub dispatched: Option<ValueId>,
+    pub promised_args: ValueId,
+    pub object: ValueId,
+}
+
+/// GNU eval.c's DispatchOrEval lattice in the form primitive implementations
+/// can actually consume. `promiseArgs` runs before method lookup, the first
+/// promise is forced once for the class probe, and the very same promise
+/// cells are either rematched into the S3 method or left for the primitive's
+/// strict fallback evaluation. Remaining arguments therefore stay lazy when
+/// dispatch succeeds and evaluate at most once when it does not.
+pub fn dispatch_or_eval_probe(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    generic: &str,
+    args: ValueId,
+    caller_env: ValueId,
+) -> Result<DispatchOrEvalProbe, RSignal> {
+    let mut cells: Vec<(ValueId, ValueId)> = Vec::new();
+    let mut cursor = args;
+    while let Some((car, cdr, tag)) = pairlist_parts(heap, cursor) {
+        cells.push((car, tag));
+        if cdr == ValueId::NIL {
+            break;
+        }
+        cursor = cdr;
+    }
+    if cells.is_empty() {
+        return Ok(DispatchOrEvalProbe {
+            dispatched: None,
+            promised_args: ValueId::NIL,
+            object: ValueId::NIL,
+        });
+    }
+
+    // promiseArgs: one promise per supplied expression, tags preserved.
+    // Already-promised cells (synthetic primitive calls and dots forwarding)
+    // ride through intact so every downstream consumer shares their cache.
+    let mut promised_cells: Vec<(ValueId, ValueId)> = Vec::with_capacity(cells.len());
+    for (car, tag) in cells {
+        let cell = if car == ValueId::MISSING
+            || matches!(heap.object(car), Some(RObject::Promise { .. }))
+        {
+            car
+        } else {
+            r_core::eval::new_promise(heap, car, caller_env)
+        };
+        promised_cells.push((cell, tag));
+    }
+    let mut promised_args = ValueId::NIL;
+    for (car, tag) in promised_cells.iter().rev() {
+        promised_args = heap.alloc(RObject::Pairlist {
+            car: *car,
+            cdr: promised_args,
+            tag: *tag,
+        });
+    }
+
+    let first_cell = promised_cells[0].0;
+    let object = if first_cell == ValueId::MISSING {
+        first_cell
+    } else {
+        force_if_promise(heap, interner, first_cell)?
+    };
+    let finish = |dispatched| DispatchOrEvalProbe {
+        dispatched,
+        promised_args,
+        object,
+    };
+
+    let Some(class_attr) = get_attrib(heap, interner, object, "class") else {
+        return Ok(finish(None));
+    };
+    let classes = string_vec(heap, interner, class_attr);
+    if classes.is_empty() {
+        return Ok(finish(None));
+    }
+
+    let apply = |heap: &mut Heap,
+                 interner: &mut SymbolInterner,
+                 method: ValueId,
+                 method_sym: r_core::intern::SymId,
+                 classes: &[String],
+                 index: usize|
+     -> Result<ValueId, RSignal> {
+        let remaining: Vec<String> = if index < classes.len() {
+            classes[index + 1..].to_vec()
+        } else {
+            Vec::new()
+        };
+        heap.eval
+            .s3_dispatch
+            .push((generic.to_string(), object, remaining));
+        let result = s3_apply_args_named(
+            heap,
+            interner,
+            method,
+            promised_args,
+            caller_env,
+            Some(method_sym),
+        );
+        heap.eval.s3_dispatch.pop();
+        result
+    };
+
+    for (index, class) in classes.iter().enumerate() {
+        let sym = interner.intern_symbol(&format!("{generic}.{class}"));
+        if let Some((_, binding)) = r_core::env::lookup(heap, caller_env, sym) {
+            let method = force_if_promise(heap, interner, binding.value)?;
+            if matches!(heap.object(method), Some(RObject::Closure { .. })) {
+                let result = apply(heap, interner, method, sym, &classes, index)?;
+                return Ok(finish(Some(result)));
+            }
+        }
+    }
+    let default_sym = interner.intern_symbol(&format!("{generic}.default"));
+    if let Some((_, binding)) = r_core::env::lookup(heap, caller_env, default_sym) {
+        let method = force_if_promise(heap, interner, binding.value)?;
+        if matches!(heap.object(method), Some(RObject::Closure { .. })) {
+            let result = apply(heap, interner, method, default_sym, &classes, classes.len())?;
+            return Ok(finish(Some(result)));
+        }
+    }
+    Ok(finish(None))
+}
+
 /// `unique(x, incomparables, fromLast)` — GNU's deduplication exactly:
 /// first occurrences in original order (last occurrences with fromLast,
 /// still in original order), NaN compared bitwise so NaN and NA_real_
@@ -483,8 +616,8 @@ fn s3_apply_args_named(
     }
 }
 
-/// The first frame binding in insertion order — UseMethod's implicit object
-/// exactly as GNU's first-formal rule for single-argument generics.
+/// The first frame binding in insertion order — retained for dispatch
+/// callers whose synthetic lattice genuinely has no closure context.
 pub fn first_frame_value(heap: &Heap, env: ValueId) -> Option<ValueId> {
     match heap.object(env) {
         Some(RObject::Environment { frame, .. }) => frame
@@ -493,6 +626,126 @@ pub fn first_frame_value(heap: &Heap, env: ValueId) -> Option<ValueId> {
             .map(|(_, binding)| binding.value),
         _ => None,
     }
+}
+
+/// GNU objects.c's GetObject exactly: the dispatch object comes from the
+/// generic activation's original `promargs`, never from the generic frame's
+/// current bindings. The first formal is exact-matched, then partial-matched,
+/// then filled by the first untagged actual; when none of those applies GNU
+/// falls back to the first supplied actual. Re-reading the frame here is not
+/// merely a lookup shortcut — assignment inside the generic replaces the frame
+/// binding, while UseMethod must still dispatch on and forward the caller's
+/// original promise.
+fn usemethod_dispatch_object(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    formals: ValueId,
+    supplied: ValueId,
+) -> Result<Option<ValueId>, RSignal> {
+    let mut supplied_cells = Vec::new();
+    let mut cursor = supplied;
+    while let Some((car, cdr, tag)) = pairlist_parts(heap, cursor) {
+        supplied_cells.push((car, tag));
+        if cdr == ValueId::NIL {
+            break;
+        }
+        cursor = cdr;
+    }
+    if supplied_cells.is_empty() {
+        return Ok(None);
+    }
+
+    let first_formal = pairlist_parts(heap, formals).map(|(_, _, tag)| tag);
+    let formal_sym = first_formal.and_then(|tag| match heap.object(tag) {
+        Some(RObject::Symbol { name, .. }) => Some(*name),
+        _ => None,
+    });
+    let dots_sym = interner.intern_symbol("...");
+    let mut selected = if formal_sym.is_none_or(|sym| sym == dots_sym) {
+        Some(supplied_cells[0].0)
+    } else {
+        None
+    };
+
+    if let Some(formal) = formal_sym.filter(|sym| *sym != dots_sym) {
+        let formal_name = interner.symbol_name(formal).to_string();
+        let tag_name = |heap: &Heap, tag: ValueId| -> Option<String> {
+            match heap.object(tag) {
+                Some(RObject::Symbol { name, .. }) => {
+                    Some(interner.symbol_name(*name).to_string())
+                }
+                _ => None,
+            }
+        };
+        let multiple = || {
+            RSignal::Error(EvalError::Condition(format!(
+                "formal argument \"{}\" matched by multiple actual arguments",
+                formal_name
+            )))
+        };
+
+        // Exact matches first. GNU scans the original promargs in caller
+        // order and treats a second exact actual as a matching error.
+        let mut found: Option<ValueId> = None;
+        let mut multiple_exact = false;
+        for (car, tag) in &supplied_cells {
+            if tag_name(heap, *tag).as_deref() == Some(formal_name.as_str()) {
+                if found.is_some() {
+                    multiple_exact = true;
+                    break;
+                }
+                found = Some(*car);
+            }
+        }
+        if multiple_exact {
+            return Err(multiple());
+        }
+
+        // Partial matching uses the actual tag as a prefix of the first
+        // formal's name exactly as pmatch(tag, actual, exact = FALSE).
+        if found.is_none() {
+            let mut multiple_partial = false;
+            for (car, tag) in &supplied_cells {
+                let Some(actual) = tag_name(heap, *tag) else {
+                    continue;
+                };
+                if actual.is_empty() || !formal_name.starts_with(&actual) {
+                    continue;
+                }
+                if found.is_some() {
+                    multiple_partial = true;
+                    break;
+                }
+                found = Some(*car);
+            }
+            if multiple_partial {
+                return Err(multiple());
+            }
+        }
+
+        // Positional fallback: the first untagged actual, irrespective of
+        // where it appears in the supplied lattice.
+        if found.is_none() {
+            found = supplied_cells
+                .iter()
+                .find(|(_, tag)| *tag == ValueId::NIL)
+                .map(|(car, _)| *car);
+        }
+        // GNU's final fallback is simply CAR(promargs): even a tagged first
+        // actual dispatches when no positional candidate exists.
+        if found.is_none() {
+            found = Some(supplied_cells[0].0);
+        }
+        selected = found;
+    }
+
+    let Some(cell) = selected else {
+        return Ok(None);
+    };
+    if cell == ValueId::MISSING {
+        return Ok(Some(cell));
+    }
+    force_if_promise(heap, interner, cell).map(Some)
 }
 
 /// plot(x, ...) as GNU arranges it — a generic: classed objects route to
@@ -623,16 +876,42 @@ pub fn usemethod_primitive(
         }
         None => return Err(EvalError::TypeError("UseMethod requires a generic name").into()),
     };
+    // The generic activation's context is the sole authority for both
+    // dispatch-object selection and method forwarding. `supplied` is GNU's
+    // cptr->promargs lattice: original caller-order promises with their
+    // original tags. In particular, assignments the generic made before
+    // UseMethod must not leak into either channel.
+    let generic_context = heap
+        .eval
+        .contexts
+        .iter()
+        .rev()
+        .find(|ctx| ctx.frame == caller_env)
+        .map(|ctx| (ctx.closure, ctx.callenv, ctx.supplied));
+    let generic_formals = generic_context
+        .and_then(|(closure, _, _)| heap.object(closure))
+        .and_then(|object| match object {
+            RObject::Closure { formals, .. } => Some(*formals),
+            _ => None,
+        });
+    let supplied = generic_context.map(|(_, _, supplied)| supplied);
     let object = match raw.get(1) {
         Some(expr) => {
             let v = eval(heap, interner, *expr, caller_env)?;
             force_if_promise(heap, interner, v)?
         }
         None => {
-            let binding = first_frame_value(heap, caller_env).ok_or(EvalError::TypeError(
+            let object = match (generic_formals, supplied) {
+                (Some(formals), Some(promargs)) => {
+                    usemethod_dispatch_object(heap, interner, formals, promargs)?
+                }
+                _ => first_frame_value(heap, caller_env)
+                    .map(|binding| force_if_promise(heap, interner, binding))
+                    .transpose()?,
+            };
+            object.ok_or(EvalError::TypeError(
                 "UseMethod has no object to dispatch on",
-            ))?;
-            force_if_promise(heap, interner, binding)?
+            ))?
         }
     };
     let classes = class_vector(heap, interner, object);
@@ -696,13 +975,6 @@ pub fn usemethod_primitive(
             // preserved, the generic's frame locals and re-matched
             // positions never leaking into the method exactly as the
             // supplied lattice arranges.
-            let supplied = heap
-                .eval
-                .contexts
-                .iter()
-                .rev()
-                .find(|ctx| ctx.frame == caller_env)
-                .map(|ctx| ctx.supplied);
             let result = match supplied {
                 Some(arg_node) => {
                     s3_apply_args_named(heap, interner, method, arg_node, caller_env, Some(sym))

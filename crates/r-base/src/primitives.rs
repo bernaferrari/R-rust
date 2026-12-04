@@ -84,9 +84,9 @@ pub use datetime::{
 
 mod dispatch;
 pub use dispatch::{
-    bind_ops_generic, class_vector, first_frame_value, implicit_class_vector, nextmethod_primitive,
-    ops_generic_name, plot_generic, s3_apply, try_method_dispatch, try_method_dispatch_evaluated,
-    usemethod_primitive,
+    bind_ops_generic, class_vector, dispatch_or_eval_probe, first_frame_value,
+    implicit_class_vector, nextmethod_primitive, ops_generic_name, plot_generic, s3_apply,
+    try_method_dispatch, try_method_dispatch_evaluated, usemethod_primitive,
 };
 use dispatch::{eval_ops_method_call, s3_apply_args};
 
@@ -2058,14 +2058,15 @@ fn call_primitive_cold(
         AS_NUMERIC => {
             // GNU's internal generic forwards the complete call lattice —
             // as.double.difftime's units argument is semantic, not a
-            // coercion-primitive extra to discard. Method lookup therefore
-            // happens before the one-argument default coercion path.
-            if let Some(dispatched) =
-                try_method_dispatch(heap, interner, "as.double", args, caller_env)?
-            {
+            // coercion-primitive extra to discard. DispatchOrEval shares
+            // the first forcing between the class probe and the primitive
+            // fallback exactly as promiseArgs arranges: methodless calls
+            // must not evaluate a side-effecting expression twice.
+            let probe = dispatch_or_eval_probe(heap, interner, "as.double", args, caller_env)?;
+            if let Some(dispatched) = probe.dispatched {
                 return Ok(dispatched);
             }
-            let operands = eval_args(heap, interner, args, caller_env, 1)?;
+            let operands = eval_args(heap, interner, probe.promised_args, caller_env, 1)?;
             if let Some(dispatched) =
                 coerce_s3_method(heap, interner, "as.double", operands[0], caller_env)
             {
