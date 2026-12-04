@@ -27,18 +27,65 @@
         fields <- c(fields, current)
         return(fields)
     }
-    parts <- trimws(strsplit(line, "\\s+")[[1]])
-    # scan()'s whitespace lattice ignores leading and repeated separators;
-    # strsplit preserves the leading artifact as an empty field.
-    parts <- parts[nzchar(parts)]
-    # GNU's quote lattice exactly — delimited quotes strip from the field
-    # exactly as the scan lattice arranges.
-    nq <- nchar(parts)
-    ends <- ifelse(nq >= 1, nq, 1L)
-    quoted <- nq >= 2 & substr(parts, 1, 1) == '"' & substr(parts, ends, ends) == '"'
-    inner_end <- ifelse(nq - 1 >= 2, nq - 1, 2L)
-    if (any(quoted)) parts[quoted] <- substr(parts[quoted], 2, inner_end[quoted])
-    parts
+    # GNU scan's whitespace lattice is quote-aware: whitespace inside a
+    # single- or double-quoted field is data, while leading and repeated
+    # whitespace outside quotes never manufactures empty fields. The quote
+    # characters themselves strip from the value exactly as scan arranges.
+    chars <- strsplit(line, "", fixed = TRUE)[[1]]
+    fields <- character()
+    current <- ""
+    quote <- ""
+    active <- FALSE
+    for (ch in chars) {
+        if (ch %in% c('"', "'")) {
+            if (quote == "") {
+                quote <- ch
+                active <- TRUE
+            } else if (quote == ch) {
+                quote <- ""
+            } else {
+                current <- paste0(current, ch)
+            }
+        } else if (grepl("[[:space:]]", ch) && quote == "") {
+            if (active) {
+                fields <- c(fields, current)
+                current <- ""
+                active <- FALSE
+            }
+        } else {
+            current <- paste0(current, ch)
+            active <- TRUE
+        }
+    }
+    if (active) fields <- c(fields, current)
+    fields
+}
+
+# scan logical records rather than physical lines: an unclosed quote admits
+# embedded newlines into the same field exactly as GNU's scan lattice arranges.
+.read.table.logical_lines <- function(lines) {
+    out <- character()
+    pending <- ""
+    quote <- ""
+    for (line in lines) {
+        line <- if (nzchar(pending) || quote != "") paste0(pending, "\n", line) else line
+        chars <- strsplit(line, "", fixed = TRUE)[[1]]
+        quote <- ""
+        for (ch in chars) {
+            if (ch %in% c('"', "'")) {
+                if (quote == "") quote <- ch
+                else if (quote == ch) quote <- ""
+            }
+        }
+        if (quote != "") {
+            pending <- line
+        } else {
+            out <- c(out, line)
+            pending <- ""
+        }
+    }
+    if (nzchar(pending) || quote != "") out <- c(out, pending)
+    out
 }
 
 read.table <- function(file, header = FALSE, sep = "", dec = ".", na.strings = "NA",
@@ -46,6 +93,7 @@ read.table <- function(file, header = FALSE, sep = "", dec = ".", na.strings = "
     # GNU's text arrangement exactly — the string input splits into lines
     # exactly as readLines on a textConnection arranges.
     lines <- if (!missing(text)) strsplit(text, "\n", fixed = TRUE)[[1]] else readLines(file)
+    lines <- .read.table.logical_lines(lines)
     lines <- lines[nzchar(lines)]
     if (length(lines) == 0) stop("no lines available in input")
     first <- .read.table.splitline(lines[1], sep)
@@ -66,7 +114,7 @@ read.table <- function(file, header = FALSE, sep = "", dec = ".", na.strings = "
         }
     }
     if (header) {
-        col_names <- first
+        col_names <- make.names(first, unique = TRUE)
         data_lines <- lines[-1]
     }
     rows <- lapply(data_lines, .read.table.splitline, sep = sep)

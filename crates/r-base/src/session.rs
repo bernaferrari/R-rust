@@ -4411,6 +4411,10 @@ stopifnot(identical(row.names(x)[1:3], c('001', '002', '003')))
 txt <- '  a b\n1 2\n'
 y <- read.table(text = txt, header = TRUE)
 stopifnot(identical(names(y), c('a', 'b')), identical(dim(y), c(1L, 2L)))
+tf <- tempfile()
+writeLines(c('\"B1', 'B2\"', 'B3'), tf)
+z <- read.table(tf, header = TRUE)
+stopifnot(identical(z, data.frame(B1.B2 = 'B3')))
 "##,
             )
             .expect("read.table row-name header oracle regression");
