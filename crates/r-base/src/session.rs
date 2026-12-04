@@ -1509,6 +1509,39 @@ stopifnot(identical(as.logical(side()), TRUE), i == 1L)
             .expect("factor logical coercion regression");
     }
 
+    /// GNU's 2.12.0 `[[<-.factor` lattice exactly: character labels match
+    /// back to integer codes before the classless single-element write,
+    /// factor replacement values decode through their own levels, invalid
+    /// labels warn and become missing, and names/levels/class restore.
+    /// Oracle probe: /private/tmp/rport-regtests1b-r19-artifacts/probes/
+    /// factor_replace_lattice_probe.R.
+    #[test]
+    fn factor_double_bracket_replacement_oracle_regression() {
+        let mut session = Session::new();
+        let script = r#"
+z0 <- z <- factor(c('Two','Two','Three'), levels=c('One','Two','Three'))
+names(z0) <- names(z) <- c('p','q','r')
+z[[2]] <- 'One'
+stopifnot(typeof(z) == 'integer', identical(as.integer(unclass(z)), c(2L,1L,3L)),
+          identical(levels(z), c('One','Two','Three')), identical(names(z), c('p','q','r')))
+z[[2]] <- 'Two'
+stopifnot(identical(z, z0))
+z[[2]] <- factor('One', levels=c('One','Two'))
+stopifnot(identical(as.integer(unclass(z)), c(2L,1L,3L)))
+warn <- NULL
+w <- withCallingHandlers({
+  zz <- z0
+  zz[[2]] <- 'bad'
+  zz
+}, warning=function(w) { warn <<- conditionMessage(w); invokeRestart('muffleWarning') })
+stopifnot(identical(as.integer(unclass(w)), c(2L,NA_integer_,3L)),
+          identical(warn, 'invalid factor level, NA generated'))
+"#;
+        session
+            .eval_script(script)
+            .expect("factor double-bracket replacement GNU oracle regression");
+    }
+
     /// GNU native-byte concatenation and useBytes substitution exactly:
     /// ASCII padding around unknown-marked invalid bytes concatenates
     /// byte-wise without U+FFFD laundering, and literal byte substitution
