@@ -61,6 +61,7 @@ New-Internal.part04.R
 datetime.part05.R
 qr.R
 zzz.part05.R
+solve.R
 mode.R
 outer.R
 kronecker.part01.R

@@ -2661,12 +2661,16 @@ pub fn bind_primitive(
     let mut rank = 0u8;
     for operand in &operands {
         rank = rank.max(match heap.object(*operand) {
-            Some(RObject::Logical(_)) => 1,
-            Some(RObject::Integer(_)) => 2,
-            Some(RObject::Real(_)) => 3,
-            Some(RObject::Complex(_)) => 4,
-            Some(RObject::String(_)) => 5,
+            // GNU bind.c's AnswerType lattice exactly: raw is the lowest
+            // atomic rung, then logical, integer, real, complex and
+            // character. The numeric ranks here are decision labels, not
+            // storage widths.
             Some(RObject::Raw(_)) => 1,
+            Some(RObject::Logical(_)) => 2,
+            Some(RObject::Integer(_)) => 3,
+            Some(RObject::Real(_)) => 4,
+            Some(RObject::Complex(_)) => 5,
+            Some(RObject::String(_)) => 6,
             _ => 0,
         });
     }
@@ -2732,20 +2736,29 @@ pub fn bind_primitive(
         }
     }
     // Element extraction with recycling — column-major output arranged by
-    // orientation exactly as GNU's recycling fill.
+    // orientation exactly as GNU's recycling fill. Every extraction keeps
+    // the source value in each atomic lane so the result mode can coerce
+    // exactly once after the type lattice has been decided.
     let cell = |heap: &Heap,
                 interner: &SymbolInterner,
                 operand: ValueId,
                 row: usize|
-     -> (i32, f64, String) {
+     -> (i32, f64, r_core::object::RComplex, u8, String) {
         let len = vector_length(heap, operand).unwrap_or(0);
+        let na_real = f64::from_bits(r_core::object::NA_REAL_BITS);
+        let nan_complex = r_core::object::RComplex {
+            r: f64::NAN,
+            i: f64::NAN,
+        };
         if len == 0 {
             // Zero-extent matrices never touch their elements — the total
             // element count is zero — so this path is unreachable in exact
             // GNU shape; the guard documents the invariant.
             return (
                 r_core::object::NA_INTEGER,
-                f64::from_bits(r_core::object::NA_REAL_BITS),
+                na_real,
+                r_core::object::RComplex { r: na_real, i: 0.0 },
+                0,
                 "NA".to_string(),
             );
         }
@@ -2753,40 +2766,72 @@ pub fn bind_primitive(
         match heap.object(operand) {
             Some(RObject::Integer(vals)) | Some(RObject::Logical(vals)) => {
                 let v = vals.get(idx).copied().unwrap_or(r_core::object::NA_INTEGER);
-                let r = if v == r_core::object::NA_INTEGER {
-                    f64::from_bits(r_core::object::NA_REAL_BITS)
-                } else {
-                    v as f64
-                };
+                let missing = v == r_core::object::NA_INTEGER;
+                let r = if missing { na_real } else { v as f64 };
                 (
                     v,
                     r,
-                    if v == r_core::object::NA_INTEGER {
-                        "NA".to_string()
-                    } else {
-                        v.to_string()
-                    },
+                    // GNU's ComplexFromInteger/Logical: an NA source has
+                    // the NA payload in the real part and a zero imaginary
+                    // part; NA_TO_COMPLEX_NA is not defined in GNU's build.
+                    r_core::object::RComplex { r, i: 0.0 },
+                    v.max(0).min(u8::MAX as i32) as u8,
+                    if missing { "NA".to_string() } else { v.to_string() },
                 )
             }
             Some(RObject::Real(vals)) => {
                 let v = vals.get(idx).copied().unwrap_or(f64::NAN);
-                (0, v, r_core::print::format_real(v))
+                (
+                    0,
+                    v,
+                    // GNU's ComplexFromReal preserves NaN in the real part
+                    // as NaN+0i and NA as NA+0i exactly.
+                    r_core::object::RComplex { r: v, i: 0.0 },
+                    if v.is_finite() { v as u8 } else { 0 },
+                    r_core::print::format_real(v),
+                )
+            }
+            Some(RObject::Complex(vals)) => {
+                let z = vals.get(idx).copied().unwrap_or(nan_complex);
+                (
+                    0,
+                    z.r,
+                    z,
+                    0,
+                    r_core::print::format_complex(z),
+                )
+            }
+            Some(RObject::Raw(vals)) => {
+                let v = vals.get(idx).copied().unwrap_or(0);
+                (
+                    v as i32,
+                    v as f64,
+                    r_core::object::RComplex {
+                        r: v as f64,
+                        i: 0.0,
+                    },
+                    v,
+                    format!("{v:02x}"),
+                )
             }
             Some(RObject::String(vals)) => {
                 let s = vals
                     .get(idx)
                     .map(|x| interner.string_text(*x).to_string())
                     .unwrap_or_default();
-                (0, f64::NAN, s)
+                (0, f64::NAN, nan_complex, 0, s)
             }
-            _ => (0, f64::NAN, String::new()),
+            _ => (0, f64::NAN, nan_complex, 0, String::new()),
         }
     };
     // Column-major positions: cbind column j is operand j recycled down the
     // rows; rbind row i is operand i with elements running across columns.
     let total = nrow * ncol;
+    let mut raws = Vec::with_capacity(total);
+    let mut logicals = Vec::with_capacity(total);
     let mut ints = Vec::with_capacity(total);
     let mut reals = Vec::with_capacity(total);
+    let mut complexes = Vec::with_capacity(total);
     let mut texts: Vec<String> = Vec::with_capacity(total);
     for flat in 0..total {
         let row = flat % nrow;
@@ -2809,19 +2854,33 @@ pub fn bind_primitive(
             // arranges; cell's modulo recycles vectors correctly
             (operands[k], local_row + col * rows_i.max(1))
         };
-        let (iv, rv, tv) = cell(heap, interner, operand, element_row);
+        let (iv, rv, zv, bv, tv) = cell(heap, interner, operand, element_row);
         ints.push(iv);
         reals.push(rv);
+        complexes.push(zv);
+        raws.push(bv);
+        // GNU's raw-to-logical coercion answers nonzero as TRUE; logical
+        // and integer sources already carry their exact NA/0/1 lattice in
+        // the integer lane.
+        logicals.push(if iv == r_core::object::NA_INTEGER {
+            r_core::object::NA_INTEGER
+        } else {
+            i32::from(iv != 0)
+        });
         texts.push(tv);
     }
-    let matrix = if rank >= 5 {
-        let interned: Vec<r_core::intern::InternedStr> =
-            texts.iter().map(|s| interner.intern_string(s)).collect();
-        heap.alloc(RObject::String(interned))
-    } else if rank >= 3 {
-        heap.alloc(RObject::Real(reals))
-    } else {
-        heap.alloc(RObject::Integer(ints))
+    let matrix = match rank {
+        6 => {
+            let interned: Vec<r_core::intern::InternedStr> =
+                texts.iter().map(|s| interner.intern_string(s)).collect();
+            heap.alloc(RObject::String(interned))
+        }
+        5 => heap.alloc(RObject::Complex(complexes)),
+        4 => heap.alloc(RObject::Real(reals)),
+        3 => heap.alloc(RObject::Integer(ints)),
+        2 => heap.alloc(RObject::Logical(logicals)),
+        1 => heap.alloc(RObject::Raw(raws)),
+        _ => heap.alloc(RObject::Logical(logicals)),
     };
     let dim = heap.alloc(RObject::Integer(vec![nrow as i32, ncol as i32]));
     let matrix = copy_with_attrib(heap, interner, matrix, "dim", dim).map_err(RSignal::from)?;

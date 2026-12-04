@@ -3148,6 +3148,34 @@ stopifnot(identical(levels(y), c("1", "2")), identical(as.integer(y[2, 3]), 2L))
             .expect("row/col as.factor oracle regression");
     }
 
+    /// GNU bind.c's atomic lattice exactly: complex operands produce a
+    /// complex matrix, integer/logical/raw keep their own modes when they
+    /// are the lattice summit, and integer NA coercion to complex carries
+    /// NA+0i rather than NA+NAi. GNU solve.R's qr.solve then answers the
+    /// PR#13305 least-squares probe through qr.coef.
+    #[test]
+    fn cbind_complex_atomic_lattice_and_qr_solve_oracle_regression() {
+        let mut session = Session::new();
+        let script = r#"
+x <- cbind(as.complex(1:3), as.complex(1))
+stopifnot(is.complex(x), identical(dim(x), c(3L, 2L)))
+stopifnot(identical(x, matrix(as.complex(c(1:3, 1, 1, 1)), 3, 2)))
+rx <- rbind(as.complex(1:3), as.complex(1))
+stopifnot(is.complex(rx), identical(dim(rx), c(2L, 3L)))
+stopifnot(identical(typeof(cbind(TRUE, FALSE)), "logical"))
+stopifnot(identical(typeof(cbind(1:2, 3:4)), "integer"))
+stopifnot(identical(typeof(cbind(as.raw(1:2), as.raw(3:4))), "raw"))
+nx <- cbind(c(NA_integer_, 1L), as.complex(1))
+stopifnot(is.na(nx[1, 1]), identical(Im(nx[1, 1]), 0))
+ans <- capture.output(qr.solve(cbind(as.complex(1:11), as.complex(1)),
+    as.complex(2*(20:30))))
+stopifnot(identical(ans, "[1]  2+0i 38+0i"))
+"#;
+        session
+            .eval_script(script)
+            .expect("cbind complex/qr.solve GNU oracle regression");
+    }
+
     /// GNU frametools.R's transform methods: the generic is a closure whose
     /// deparse reparses, while scalar additions replicate through the
     /// data.frame constructor exactly as transform(mtcars, t1=3) requires.
