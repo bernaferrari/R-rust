@@ -1741,13 +1741,24 @@ pub fn formatc_primitive(
         .and_then(|v| reals_of_value(heap, v).ok())
         .and_then(|r| r.first().copied())
         .unwrap_or(2.0) as usize;
-    let width = positional
+    // GNU's width default exactly as formatC documents: when width is
+    // unspecified it is digits+1; an explicit zero means digits; negative
+    // widths left-justify through the '-' flag over their magnitude.
+    let width_value = positional
         .get(2)
         .copied()
         .flatten()
         .and_then(|v| reals_of_value(heap, v).ok())
-        .and_then(|r| r.first().copied())
-        .unwrap_or(0.0) as usize;
+        .and_then(|r| r.first().copied());
+    let mut left_width = false;
+    let width = match width_value {
+        None => digits + 1,
+        Some(w) if w == 0.0 => digits,
+        Some(w) => {
+            left_width = w < 0.0;
+            w.abs() as usize
+        }
+    };
     let format = positional
         .get(3)
         .copied()
@@ -1759,7 +1770,7 @@ pub fn formatc_primitive(
                 .unwrap_or_else(|| "g".to_string())
         })
         .unwrap_or_else(|| "g".to_string());
-    let flag = positional
+    let mut flag = positional
         .get(4)
         .copied()
         .flatten()
@@ -1770,6 +1781,9 @@ pub fn formatc_primitive(
                 .unwrap_or_default()
         })
         .unwrap_or_default();
+    if left_width && !flag.contains('-') {
+        flag.push('-');
+    }
     let out: Vec<r_core::intern::InternedStr> = reals
         .iter()
         .map(|&v| {
@@ -1799,6 +1813,37 @@ pub fn formatc_primitive(
                             None => rendered,
                         }
                     }
+                    "fg" => {
+                        // GNU's hybrid fixed/significant lattice: digits is the
+                        // minimum significant-digit count. Numbers smaller than
+                        // one gain enough fractional places to reach it, while
+                        // numbers at one or above never discard integer digits —
+                        // the fractional precision clamps at zero rather than
+                        // rounding away whole decades. The alternate flag keeps
+                        // trailing zeroes and the decimal point; otherwise both
+                        // trim exactly as fg arranges. Zero itself stays "0".
+                        if v == 0.0 {
+                            if v.is_sign_negative() { "-0".to_string() } else { "0".to_string() }
+                        } else {
+                            let exponent = v.abs().log10().floor() as i32;
+                            let decimals = (digits as i32 - exponent - 1).max(0) as usize;
+                            let rendered = format!("{:.*}", decimals, v);
+                            if flag.contains('#') {
+                                if !rendered.contains('.') {
+                                    format!("{}.", rendered)
+                                } else {
+                                    rendered
+                                }
+                            } else if rendered.contains('.') {
+                                rendered
+                                    .trim_end_matches('0')
+                                    .trim_end_matches('.')
+                                    .to_string()
+                            } else {
+                                rendered
+                            }
+                        }
+                    }
                     "g" => {
                         // Significant digits exactly as printf %g — the zero
                         // branch preserving the sign bit exactly as IEEE
@@ -1823,8 +1868,11 @@ pub fn formatc_primitive(
                                 let rendered = format!("{:.*e}", digits.saturating_sub(1), v);
                                 match rendered.split_once('e') {
                                     Some((mantissa, exponent)) => {
-                                        let trimmed =
-                                            mantissa.trim_end_matches('0').trim_end_matches('.');
+                                        let trimmed = if flag.contains('#') {
+                                            mantissa
+                                        } else {
+                                            mantissa.trim_end_matches('0').trim_end_matches('.')
+                                        };
                                         let exp_value: i32 = exponent.parse().unwrap_or(0);
                                         format!(
                                             "{}e{}{:02}",
@@ -1838,7 +1886,7 @@ pub fn formatc_primitive(
                             } else {
                                 let decimals = (digits as i32 - exponent - 1).max(0) as usize;
                                 let rendered = format!("{:.*}", decimals, v);
-                                if rendered.contains('.') {
+                                if rendered.contains('.') && !flag.contains('#') {
                                     rendered
                                         .trim_end_matches('0')
                                         .trim_end_matches('.')
@@ -1887,7 +1935,7 @@ pub fn formatc_primitive(
                 body
             };
             // Width padding: zero-padding after any sign exactly as printf.
-            let padded = if signed.len() < width {
+            let padded = if signed.len() < width && !(format == "fg" && v == 0.0) {
                 let gap = width - signed.len();
                 if flag.contains('0') && !v.is_nan() {
                     if let Some(stripped) = signed.strip_prefix('-') {

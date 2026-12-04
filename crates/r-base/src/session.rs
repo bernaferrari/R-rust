@@ -3140,6 +3140,37 @@ stopifnot(all.equal(p1, p2))
             .expect("transformed model frame/zero-row merge regression");
     }
 
+    /// GNU's S4 generic visibility and formatC hybrid lattice exactly:
+    /// standardGeneric propagates the dispatched method's invisibility,
+    /// format="fg" uses fixed notation with digits as minimum significant
+    /// digits, and the alternate flag preserves trailing zeroes in both fg
+    /// and g scientific branches.
+    #[test]
+    fn show_visibility_and_formatc_hybrid_lattice_regression() {
+        let mut session = Session::new();
+        let script = r##"
+x <- structure(1:3, class = "myClass")
+vis <- withVisible(show(x))
+stopifnot(is.null(vis$value), identical(vis$visible, FALSE))
+out <- capture.output(show(x))
+stopifnot(!any(out == "NULL"), any(out == '[1] "myClass"'))
+
+xx <- 0.599 * c(.1, .01, .001, 1e-4, 1e-5, 1e-6)
+fx <- formatC(xx, digits = 2, format = "fg", flag = "#")
+stopifnot(identical(fx, c("0.060", "0.0060", "0.00060", "0.000060", "0.0000060", "0.00000060")))
+stopifnot(identical(formatC(xx, digits = 2, format = "fg"),
+    c("0.06", "0.006", "0.0006", "0.00006", "0.000006", "0.0000006")))
+stopifnot(identical(formatC(xx, digits = 2, format = "g", flag = "#")[4:6],
+    c("6.0e-05", "6.0e-06", "6.0e-07")))
+stopifnot(identical(formatC(c(0.599, 5.99, 59.9, 599, 5990), digits = 2, format = "fg", flag = "#"),
+    c("0.60", "6.0", "60.", "599.", "5990.")))
+stopifnot(identical(formatC(0, digits = 2, format = "fg", width = 6), "0"))
+"##;
+        session
+            .eval_script(script)
+            .expect("show visibility/formatC hybrid regression");
+    }
+
     #[test]
     fn math_group_preserves_gnu_attribute_chains() {
         let mut session = Session::new();

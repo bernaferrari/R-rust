@@ -575,6 +575,7 @@ pub fn call_primitive(
         && id != SUPPRESS_WARNINGS
         && id != USEMETHOD
         && id != NEXTMETHOD
+        && id != STANDARDGENERIC
         && id != PLOT_FN
         && id != SYSTEM
         && id != OPTIONS_FN
