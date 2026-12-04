@@ -62,13 +62,15 @@ pub struct GraphicsParState {
 
 /// The file-backed device's output format exactly as GNU's device
 /// types: vector text for svg(), raster pixels for png().
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum DeviceKind {
     Svg,
     Png,
     Pdf { compress: bool, discard: bool },
     PostScript {
         family: PostScriptFamily,
+        /// Additional device-admitted Type 1 families in constructor order.
+        fonts: Vec<PostScriptFamily>,
         horizontal: bool,
         onefile: bool,
         paper: PostScriptPaper,
@@ -89,6 +91,11 @@ pub enum DeviceKind {
         x_offset: f32,
         y_offset: f32,
         max_point_size: i32,
+        /// Constructor background.  Alpha zero encodes GNU's transparent bg.
+        bg: Color,
+        /// Constructor foreground and documented title.
+        fg: Color,
+        title: String,
     },
 }
 
@@ -150,7 +157,7 @@ impl SuspendedFileDevice {
 
     /// The serialization format selected by the device primitive.
     pub fn kind(&self) -> DeviceKind {
-        self.state.device_kind
+        self.state.device_kind.clone()
     }
 
     /// The pending page exactly as recorded at the device's own geometry.
@@ -347,7 +354,7 @@ impl GraphicsParState {
             recording_start: self.recording_start,
             grid: self.grid.clone(),
             device_file: self.device_file.clone(),
-            device_kind: self.device_kind,
+            device_kind: self.device_kind.clone(),
             page_count: self.page_count,
         }
     }

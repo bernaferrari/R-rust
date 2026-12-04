@@ -196,15 +196,91 @@ pub fn postscript_primitive(
     let family_name = slots[2]
         .and_then(|value| string_operand(heap, interner, value))
         .unwrap_or_else(|| "Helvetica".to_string());
-    let family = PostScriptFamily::parse(&family_name).ok_or(EvalError::TypeError(
-        "unsupported font family for postscript() device",
-    ))?;
+    let family = PostScriptFamily::parse(&family_name).ok_or_else(|| {
+        EvalError::Condition(format!("unknown family '{family_name}'"))
+    })?;
+    let mut admitted_fonts: Vec<PostScriptFamily> = Vec::new();
+    if let Some(fonts_value) = slots[4].filter(|value| *value != ValueId::NIL) {
+        match heap.object(fonts_value) {
+            Some(RObject::String(names)) => {
+                for name in names.clone() {
+                    let name = interner.string_text(name).to_string();
+                    if let Some(font_family) = PostScriptFamily::parse(&name) {
+                        if font_family != family && !admitted_fonts.contains(&font_family) {
+                            admitted_fonts.push(font_family);
+                        }
+                    } else {
+                        return Err(EvalError::Condition(format!(
+                            "unknown family '{name}'"
+                        ))
+                        .into());
+                    }
+                }
+            }
+            _ => return Err(EvalError::TypeError("invalid 'fonts' parameter in postscript").into()),
+        }
+    }
+    let color_arg = |slot: Option<ValueId>, default: r_graphics_engine::Color| {
+        match slot {
+            None | Some(ValueId::NIL) => Ok(default),
+            Some(value) => {
+                let transparent = matches!(heap.object(value), Some(RObject::String(values))
+                    if values.len() == 1 && interner.string_text(values[0]) == "transparent");
+                if transparent {
+                    Ok(r_graphics_engine::Color {
+                        r: 255,
+                        g: 255,
+                        b: 255,
+                        a: 0,
+                    })
+                } else {
+                    crate::drawing::resolve_rcolor(heap, interner, value, 0).ok_or_else(|| {
+                        EvalError::Condition("invalid foreground/background color (postscript)".to_string())
+                    })
+                }
+            }
+        }
+    };
+    let bg = color_arg(slots[6], r_graphics_engine::Color {
+        r: 255,
+        g: 255,
+        b: 255,
+        a: 0,
+    })?;
+    let fg = color_arg(slots[7], r_graphics_engine::Color::BLACK)?;
+    if fg.a == 0 {
+        return Err(EvalError::Condition(
+            "invalid foreground/background color (postscript)".to_string(),
+        )
+        .into());
+    }
+    let title = slots[3]
+        .and_then(|value| string_operand(heap, interner, value))
+        .unwrap_or_else(|| "R Graphics Output".to_string());
+    if title.bytes().any(|byte| byte < 32 || byte == 127) {
+        return Err(EvalError::Condition(format!(
+            "'title' argument \"{title}\" contains invalid characters"
+        ))
+        .into());
+    }
+    let print_it = slots[14]
+        .map(|value| logical_or_na(heap, value).unwrap_or(false))
+        .unwrap_or(false);
+    let command = slots[15]
+        .and_then(|value| string_operand(heap, interner, value))
+        .unwrap_or_default();
+    if print_it && command.is_empty() {
+        return Err(EvalError::Condition(
+            "'postscript(print.it=TRUE)' used with an empty 'print' command".to_string(),
+        )
+        .into());
+    }
     let paper_name = slots[12]
         .and_then(|value| string_operand(heap, interner, value))
         .unwrap_or_else(|| "default".to_string());
-    let paper = PostScriptPaper::parse(&paper_name).ok_or(EvalError::TypeError(
-        "invalid page type (postscript)",
-    ))?;
+    let paper = PostScriptPaper::parse(&paper_name).ok_or_else(|| {
+        EvalError::Condition(format!("invalid page type '{paper_name}' (postscript)"))
+    })?;
     let horizontal = slots[10]
         .map(|value| logical_or_na(heap, value).unwrap_or(true))
         .unwrap_or(true);
@@ -214,9 +290,9 @@ pub fn postscript_primitive(
     let colormodel_name = slots[16]
         .and_then(|value| string_operand(heap, interner, value))
         .unwrap_or_else(|| "srgb".to_string());
-    let colormodel = PostScriptColorModel::parse(&colormodel_name).ok_or(EvalError::TypeError(
-        "unsupported colormodel for postscript() device",
-    ))?;
+    let colormodel = PostScriptColorModel::parse(&colormodel_name).ok_or_else(|| {
+        EvalError::Condition(format!("invalid colormodel '{colormodel_name}' (postscript)"))
+    })?;
     let use_kerning = slots[17]
         .map(|value| logical_or_na(heap, value).unwrap_or(true))
         .unwrap_or(true);
@@ -280,6 +356,7 @@ pub fn postscript_primitive(
         device_height,
         DeviceKind::PostScript {
             family,
+            fonts: admitted_fonts,
             horizontal,
             onefile,
             paper,
@@ -295,6 +372,9 @@ pub fn postscript_primitive(
             x_offset: left as f32,
             y_offset: bottom as f32,
             max_point_size,
+            bg,
+            fg,
+            title,
         },
     );
     heap.eval.visible = false;
@@ -331,6 +411,7 @@ pub fn encode_file_device(
         }
         DeviceKind::PostScript {
             family,
+            fonts,
             horizontal,
             onefile,
             paper,
@@ -343,6 +424,8 @@ pub fn encode_file_device(
             device_height,
             bounding_box,
             max_point_size,
+            bg,
+            title,
             pagecentre: _,
             ..
         } => {
@@ -361,6 +444,7 @@ pub fn encode_file_device(
                 to_write,
                 r_graphics_engine::ps::PostScriptOptions {
                     family,
+                    fonts,
                     horizontal,
                     onefile,
                     paper: paper.name(),
@@ -373,6 +457,8 @@ pub fn encode_file_device(
                     device_height,
                     bounding_box: Some(bounding_box),
                     max_point_size,
+                    bg,
+                    title,
                     ..Default::default()
                 },
             )
@@ -392,7 +478,7 @@ pub fn dev_off_primitive(
 ) -> EvalResult {
     if let Some(filename) = heap.graphics.device_file.take() {
         let bytes = encode_file_device(
-            heap.graphics.device_kind,
+            heap.graphics.device_kind.clone(),
             heap.graphics.file_pages(),
             heap.graphics.scene(),
         );

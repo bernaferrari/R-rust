@@ -706,6 +706,39 @@ pub fn text_primitive(
         .and_then(|values| values.first().copied())
         .unwrap_or_else(|| par_real("srt", 0.0));
     let par_font = par_int("font", 1);
+    let family_request = crate::par::dots_value(&dots, "family")
+        .and_then(|value| string_operand(heap, interner, value))
+        .or_else(|| match heap.graphics.query("family") {
+            Some(r_core::graphics::layout::ParValue::String(value)) => Some(value),
+            _ => None,
+        })
+        .unwrap_or_default();
+    use r_core::graphics::state::DeviceKind;
+    use r_graphics_engine::afm::{
+        PostScriptFamily, measure_postscript_text, measure_symbol_text, postscript_vertical_extents,
+    };
+    let (device_family, admitted_fonts): (PostScriptFamily, Vec<PostScriptFamily>) =
+        match &heap.graphics.device_kind {
+            DeviceKind::PostScript { family, fonts, .. } => (family.clone(), fonts.clone()),
+            _ => (PostScriptFamily::Helvetica, Vec::new()),
+        };
+    let text_family = if family_request.is_empty() {
+        None
+    } else {
+        let resolved = PostScriptFamily::parse(&family_request).ok_or_else(|| {
+            EvalError::Condition(format!(
+                "family '{family_request}' not included in postscript() device"
+            ))
+        })?;
+        let admitted = resolved == device_family || admitted_fonts.contains(&resolved);
+        if matches!(heap.graphics.device_kind, DeviceKind::PostScript { .. }) && !admitted {
+            return Err(EvalError::Condition(format!(
+                "family '{family_request}' not included in postscript() device"
+            ))
+            .into());
+        }
+        Some(resolved)
+    };
     // CHARS conversion happens before ProcessInlinePars and before the
     // per-label cex override.  On the square-pixel portable device one char
     // is cex * 1.2 * pointsize device units in both dimensions.
@@ -784,16 +817,8 @@ pub fn text_primitive(
             }
         }
 
-        use r_core::graphics::state::DeviceKind;
-        use r_graphics_engine::afm::{
-            PostScriptFamily, measure_postscript_text, measure_symbol_text,
-            postscript_vertical_extents,
-        };
-        let device_family = match heap.graphics.device_kind {
-            DeviceKind::PostScript { family, .. } => family,
-            _ => PostScriptFamily::Helvetica,
-        };
-        let metric_family = if font_number == 5 { PostScriptFamily::Symbol } else { device_family };
+        let base_family = text_family.unwrap_or(device_family);
+        let metric_family = if font_number == 5 { PostScriptFamily::Symbol } else { base_family };
         let rounded_size = (font_size + 0.5).floor();
         let angle = rotation.to_radians();
         let (sin_rot, cos_rot) = angle.sin_cos();
@@ -884,6 +909,7 @@ pub fn text_primitive(
                     dpi: 72.0,
                     text_anchor: TextAnchor::Adjust(hadj as f32),
                     text_angle: rotation as f32,
+                    font_family: text_family,
                 },
             });
         }

@@ -336,6 +336,10 @@ pub struct PlotParameters {
     pub dpi: f32,
     pub text_anchor: TextAnchor,
     pub text_angle: f32,
+    /// Resolved Type 1 family for the PostScript device.  `None` is the
+    /// device default family (GNU's empty graphics-engine family string).
+    #[serde(default)]
+    pub font_family: Option<crate::afm::PostScriptFamily>,
 }
 
 /// RenderPlot interface

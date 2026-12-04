@@ -563,6 +563,7 @@ mod tests {
                 dpi: 96.0,
                 text_anchor: super::super::TextAnchor::Middle,
                 text_angle: 15.0,
+                font_family: None,
             },
         );
         scene.set_clip(None);

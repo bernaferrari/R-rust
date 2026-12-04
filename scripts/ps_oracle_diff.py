@@ -159,6 +159,27 @@ text(.5,.8,"right",pos=4)
 text(.8,.5,"bold",font=2,cex=.75)
 dev.off()
 """,
+    "font-admission": f"""
+postscript("{{output}}", {DEVICE_ARGS}, fonts="Courier")
+plot.new()
+plot.window(xlim=c(0,1), ylim=c(0,1))
+text(.5,.5,"hello",family="Courier")
+dev.off()
+""",
+    "font-family-serif": f"""
+postscript("{{output}}", {DEVICE_ARGS}, family="serif")
+plot.new()
+plot.window(xlim=c(0,1), ylim=c(0,1))
+text(.5,.5,"hello")
+dev.off()
+""",
+    "constructor-bg-title": f"""
+postscript("{{output}}", {DEVICE_ARGS}, bg="white", title="probe")
+plot.new()
+plot.window(xlim=c(0,1), ylim=c(0,1))
+text(.5,.5,"x")
+dev.off()
+""",
 }
 
 

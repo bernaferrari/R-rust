@@ -96,13 +96,17 @@ impl PostScriptPaper {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct PostScriptOptions {
     pub family: PostScriptFamily,
+    /// Additional admitted device families in constructor order.
+    pub fonts: Vec<PostScriptFamily>,
     pub horizontal: bool,
     pub onefile: bool,
     pub paper: &'static str,
-    pub title: &'static str,
+    pub title: String,
+    /// Constructor background.  Alpha zero is transparent and emits nothing.
+    pub bg: Color,
     pub colormodel: PostScriptColorModel,
     pub use_kerning: bool,
     pub fill_odd_even: bool,
@@ -126,10 +130,17 @@ impl Default for PostScriptOptions {
     fn default() -> Self {
         Self {
             family: PostScriptFamily::Helvetica,
+            fonts: Vec::new(),
             horizontal: true,
             onefile: true,
             paper: "a4",
-            title: "R Graphics Output",
+            title: "R Graphics Output".to_string(),
+            bg: Color {
+                r: 255,
+                g: 255,
+                b: 255,
+                a: 0,
+            },
             colormodel: PostScriptColorModel::Srgb,
             use_kerning: true,
             fill_odd_even: false,
@@ -301,55 +312,70 @@ fn cmyk_component(value: f64) -> String {
     }
 }
 
-fn write_needed_resources(out: &mut impl Write, family: PostScriptFamily) -> io::Result<()> {
-    for (index, face) in [
-        FontFace::Plain,
-        FontFace::Bold,
-        FontFace::Italic,
-        FontFace::BoldItalic,
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let name = family.postscript_font_name(face);
-        if index == 0 {
-            writeln!(out, "%%DocumentNeededResources: font {name}")?;
-        } else {
-            writeln!(out, "%%+ font {name}")?;
+fn ordered_families(options: &PostScriptOptions) -> Vec<PostScriptFamily> {
+    let mut families = vec![options.family];
+    for family in options.fonts.iter().copied() {
+        if !families.contains(&family) {
+            families.push(family);
         }
     }
-    writeln!(out, "%%+ font Symbol")?;
+    families
+}
+
+fn write_needed_resources(out: &mut impl Write, families: &[PostScriptFamily]) -> io::Result<()> {
+    let mut first = true;
+    for family in families {
+        for face in [
+            FontFace::Plain,
+            FontFace::Bold,
+            FontFace::Italic,
+            FontFace::BoldItalic,
+        ] {
+            let name = family.postscript_font_name(face);
+            if first {
+                writeln!(out, "%%DocumentNeededResources: font {name}")?;
+                first = false;
+            } else {
+                writeln!(out, "%%+ font {name}")?;
+            }
+        }
+        writeln!(out, "%%+ font Symbol")?;
+    }
     Ok(())
 }
 
-fn write_font_resources(out: &mut impl Write, family: PostScriptFamily) -> io::Result<()> {
-    for face in [
-        FontFace::Plain,
-        FontFace::Bold,
-        FontFace::Italic,
-        FontFace::BoldItalic,
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let (index, face) = (face.0 + 1, face.1);
-        let name = family.postscript_font_name(face);
-        writeln!(out, "%%IncludeResource: font {name}")?;
-        writeln!(out, "/{name} findfont")?;
+fn write_font_resources(out: &mut impl Write, families: &[PostScriptFamily]) -> io::Result<()> {
+    for (family_index, family) in families.iter().enumerate() {
+        let base = family_index * 5;
+        for (face_offset, face) in [
+            FontFace::Plain,
+            FontFace::Bold,
+            FontFace::Italic,
+            FontFace::BoldItalic,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let index = base + face_offset + 1;
+            let name = family.postscript_font_name(face);
+            writeln!(out, "%%IncludeResource: font {name}")?;
+            writeln!(out, "/{name} findfont")?;
+            writeln!(out, "dup length dict begin")?;
+            writeln!(out, "  {{1 index /FID ne {{def}} {{pop pop}} ifelse}} forall")?;
+            writeln!(out, "  /Encoding ISOLatin1Encoding def")?;
+            writeln!(out, "  currentdict")?;
+            writeln!(out, "  end")?;
+            writeln!(out, "/Font{index} exch definefont pop")?;
+        }
+        let index = base + 5;
+        writeln!(out, "%%IncludeResource: font Symbol")?;
+        writeln!(out, "/Symbol findfont")?;
         writeln!(out, "dup length dict begin")?;
         writeln!(out, "  {{1 index /FID ne {{def}} {{pop pop}} ifelse}} forall")?;
-        writeln!(out, "  /Encoding ISOLatin1Encoding def")?;
         writeln!(out, "  currentdict")?;
         writeln!(out, "  end")?;
         writeln!(out, "/Font{index} exch definefont pop")?;
     }
-    writeln!(out, "%%IncludeResource: font Symbol")?;
-    writeln!(out, "/Symbol findfont")?;
-    writeln!(out, "dup length dict begin")?;
-    writeln!(out, "  {{1 index /FID ne {{def}} {{pop pop}} ifelse}} forall")?;
-    writeln!(out, "  currentdict")?;
-    writeln!(out, "  end")?;
-    writeln!(out, "/Font5 exch definefont pop")?;
     Ok(())
 }
 
@@ -797,18 +823,25 @@ fn write_text(
     height: f32,
     model: PostScriptColorModel,
     max_point_size: i32,
-    family: PostScriptFamily,
+    families: &[PostScriptFamily],
     use_kerning: bool,
 ) -> io::Result<()> {
     if params.text_color.a != 255 || text.is_empty() {
         return Ok(());
     }
-    let face = match params.font_face {
+    let text_family = params.font_family.unwrap_or(families[0]);
+    let family_index = families
+        .iter()
+        .position(|family| *family == text_family)
+        .map(|index| index + 1)
+        .unwrap_or(1);
+    let style = match params.font_face {
         FontFace::Plain => 1,
         FontFace::Bold => 2,
         FontFace::Italic => 3,
         FontFace::BoldItalic => 4,
     };
+    let face = (family_index - 1) * 5 + style;
     let rounded_size = write_font_state(out, state, face, params.font_size, max_point_size)?;
     write_color(out, state, params.text_color, model)?;
     let hadj_value = f64::from(params.text_anchor.fraction());
@@ -833,7 +866,7 @@ fn write_text(
     let y0 = f64::from(height - y);
     let encoded = encode_postscript_latin1(text);
     let kern_positions = if use_kerning {
-        postscript_kern_positions(text, family, params.font_face)
+        postscript_kern_positions(text, text_family, params.font_face)
     } else {
         Vec::new()
     };
@@ -850,7 +883,7 @@ fn write_text(
     // GNU therefore left-adjusts manually using the *unkerned* width sum and
     // emits ta/tb pieces inside one rotated graphics-state scope.
     let angle = f64::from(rot).to_radians();
-    let width_units = f64::from(postscript_unkerned_width_units(text, family, params.font_face));
+    let width_units = f64::from(postscript_unkerned_width_units(text, text_family, params.font_face));
     let width = 0.001 * f64::from(rounded_size) * width_units;
     let mut xcur = x0 - hadj_value * width * angle.cos();
     let mut ycur = y0 - hadj_value * width * angle.sin();
@@ -914,7 +947,8 @@ pub fn write_postscript(pages: &[Scene], options: PostScriptOptions) -> io::Resu
     } else {
         writeln!(out, "%!PS-Adobe-3.0 EPSF-3.0")?;
     }
-    write_needed_resources(&mut out, options.family)?;
+    let families = ordered_families(&options);
+    write_needed_resources(&mut out, &families)?;
     if options.onefile {
         writeln!(
             out,
@@ -959,7 +993,7 @@ pub fn write_postscript(pages: &[Scene], options: PostScriptOptions) -> io::Resu
             writeln!(out, "/srgb {{ setcolor }} bind def")?;
         }
     }
-    write_font_resources(&mut out, options.family)?;
+    write_font_resources(&mut out, &families)?;
     writeln!(out, "%%EndProlog")?;
 
     let mut state = EmissionState::default();
@@ -971,6 +1005,15 @@ pub fn write_postscript(pages: &[Scene], options: PostScriptOptions) -> io::Resu
         writeln!(out, "%%Page: {} {}", index + 1, index + 1)?;
         writeln!(out, "bp")?;
         state.invalidate();
+        if options.bg.a != 0 {
+            write_fill(&mut out, &mut state, options.bg, options.colormodel)?;
+            writeln!(
+                out,
+                "0.00 0.00 {:.2} {:.2} r p2",
+                f64::from(width),
+                f64::from(height)
+            )?;
+        }
         for operation in page.operations() {
             match operation {
                 DrawOperation::Clear(_) => {}
@@ -995,7 +1038,7 @@ pub fn write_postscript(pages: &[Scene], options: PostScriptOptions) -> io::Resu
                     height,
                     options.colormodel,
                     options.max_point_size,
-                    options.family,
+                    &families,
                     options.use_kerning,
                 )?,
                 DrawOperation::DrawImage { .. } => {

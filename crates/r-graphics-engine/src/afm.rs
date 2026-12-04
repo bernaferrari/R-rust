@@ -119,7 +119,7 @@ impl AfmFont {
 
 /// The Type 1 families whose metrics make up the standard PostScript 14.
 /// `Symbol` is also the fifth face of each Type 1 family in GNU's device.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum PostScriptFamily {
     Helvetica,
     Times,
