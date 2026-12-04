@@ -2671,6 +2671,9 @@ pub fn bind_primitive(
             Some(RObject::Real(_)) => 4,
             Some(RObject::Complex(_)) => 5,
             Some(RObject::String(_)) => 6,
+            // VECSXP sits above character in GNU bind.c's AnswerType
+            // lattice: any list operand makes the bind a list matrix.
+            Some(RObject::List(_)) => 7,
             _ => 0,
         });
     }
@@ -2833,6 +2836,7 @@ pub fn bind_primitive(
     let mut reals = Vec::with_capacity(total);
     let mut complexes = Vec::with_capacity(total);
     let mut texts: Vec<String> = Vec::with_capacity(total);
+    let mut cell_refs: Vec<(ValueId, usize)> = Vec::with_capacity(total);
     for flat in 0..total {
         let row = flat % nrow;
         let col = flat / nrow;
@@ -2854,6 +2858,7 @@ pub fn bind_primitive(
             // arranges; cell's modulo recycles vectors correctly
             (operands[k], local_row + col * rows_i.max(1))
         };
+        cell_refs.push((operand, element_row));
         let (iv, rv, zv, bv, tv) = cell(heap, interner, operand, element_row);
         ints.push(iv);
         reals.push(rv);
@@ -2869,18 +2874,71 @@ pub fn bind_primitive(
         });
         texts.push(tv);
     }
-    let matrix = match rank {
-        6 => {
-            let interned: Vec<r_core::intern::InternedStr> =
-                texts.iter().map(|s| interner.intern_string(s)).collect();
-            heap.alloc(RObject::String(interned))
+    let matrix = if rank == 7 {
+        // GNU's VECSXP bind lane: list operands contribute their cells
+        // directly while atomic operands are first coerced to lists of
+        // scalar cells. The extraction index is modulo the source length
+        // exactly as xcopy*WithRecycle arranges.
+        let mut items = Vec::with_capacity(total);
+        for &(operand, element_row) in &cell_refs {
+            let len = vector_length(heap, operand).unwrap_or(0).max(1);
+            let idx = element_row % len;
+            let item = match heap.object(operand) {
+                Some(RObject::List(vals)) => vals.get(idx).copied().unwrap_or(ValueId::NIL),
+                Some(RObject::Logical(vals)) => {
+                    let v = vals.get(idx).copied().unwrap_or(r_core::object::NA_INTEGER);
+                    heap.alloc(RObject::Logical(vec![v]))
+                }
+                Some(RObject::Integer(vals)) => {
+                    let v = vals.get(idx).copied().unwrap_or(r_core::object::NA_INTEGER);
+                    heap.alloc(RObject::Integer(vec![v]))
+                }
+                Some(RObject::Real(vals)) => {
+                    let v = vals
+                        .get(idx)
+                        .copied()
+                        .unwrap_or(f64::from_bits(r_core::object::NA_REAL_BITS));
+                    heap.alloc(RObject::Real(vec![v]))
+                }
+                Some(RObject::Complex(vals)) => {
+                    let v = vals.get(idx).copied().unwrap_or(r_core::object::RComplex {
+                        r: f64::from_bits(r_core::object::NA_REAL_BITS),
+                        i: f64::from_bits(r_core::object::NA_REAL_BITS),
+                    });
+                    heap.alloc(RObject::Complex(vec![v]))
+                }
+                Some(RObject::Raw(vals)) => {
+                    let v = vals.get(idx).copied().unwrap_or(0);
+                    heap.alloc(RObject::Raw(vec![v]))
+                }
+                Some(RObject::String(vals)) => {
+                    let v = vals
+                        .get(idx)
+                        .copied()
+                        .unwrap_or_else(|| interner.intern_string("\0NA"));
+                    heap.alloc(RObject::String(vec![v]))
+                }
+                // GNU's fallback for non-vector objects repeats the object
+                // itself in each list cell.
+                _ => operand,
+            };
+            items.push(item);
         }
-        5 => heap.alloc(RObject::Complex(complexes)),
-        4 => heap.alloc(RObject::Real(reals)),
-        3 => heap.alloc(RObject::Integer(ints)),
-        2 => heap.alloc(RObject::Logical(logicals)),
-        1 => heap.alloc(RObject::Raw(raws)),
-        _ => heap.alloc(RObject::Logical(logicals)),
+        heap.alloc(RObject::List(items))
+    } else {
+        match rank {
+            6 => {
+                let interned: Vec<r_core::intern::InternedStr> =
+                    texts.iter().map(|s| interner.intern_string(s)).collect();
+                heap.alloc(RObject::String(interned))
+            }
+            5 => heap.alloc(RObject::Complex(complexes)),
+            4 => heap.alloc(RObject::Real(reals)),
+            3 => heap.alloc(RObject::Integer(ints)),
+            2 => heap.alloc(RObject::Logical(logicals)),
+            1 => heap.alloc(RObject::Raw(raws)),
+            _ => heap.alloc(RObject::Logical(logicals)),
+        }
     };
     let dim = heap.alloc(RObject::Integer(vec![nrow as i32, ncol as i32]));
     let matrix = copy_with_attrib(heap, interner, matrix, "dim", dim).map_err(RSignal::from)?;

@@ -3176,6 +3176,31 @@ stopifnot(identical(ans, "[1]  2+0i 38+0i"))
             .expect("cbind complex/qr.solve GNU oracle regression");
     }
 
+    /// GNU matrix/print/cbind list-vector lattice exactly: matrix accepts
+    /// list payloads, an omitted data argument is logical NA, and list
+    /// matrices print through PrintGenericVector's compact character cells.
+    #[test]
+    fn list_matrix_cbind_and_print_oracle_regression() {
+        let mut session = Session::new();
+        let script = r#"
+e <- environment()
+a <- matrix(list(e), ncol = 1, nrow = 2)
+stopifnot(is.list(a), identical(dim(a), c(2L, 1L)), identical(a[[1]], e))
+b <- matrix(ncol = 0, nrow = 2)
+stopifnot(is.logical(b), identical(dim(b), c(2L, 0L)))
+ans <- capture.output(print(cbind(a, b)))
+stopifnot(identical(ans, c("     [,1]", "[1,] ?   ", "[2,] ?   ")))
+mixed <- cbind(list(1, 2), 3:4)
+stopifnot(is.list(mixed), identical(dim(mixed), c(2L, 2L)))
+stopifnot(identical(mixed[[1]], 1), identical(mixed[[3]], 3L))
+ans2 <- capture.output(print(mixed))
+stopifnot(identical(ans2, c("     [,1] [,2]", "[1,] 1    3   ", "[2,] 2    4   ")))
+"#;
+        session
+            .eval_script(script)
+            .expect("list matrix/cbind GNU oracle regression");
+    }
+
     /// GNU frametools.R's transform methods: the generic is a closure whose
     /// deparse reparses, while scalar additions replicate through the
     /// data.frame constructor exactly as transform(mtcars, t1=3) requires.

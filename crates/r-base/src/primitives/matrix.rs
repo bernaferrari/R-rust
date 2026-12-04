@@ -34,7 +34,13 @@ pub fn matrix_primitive(
             .map(|(_, v)| *v)
             .or_else(|| positional.get(position).copied())
     };
-    let data = lookup("data", 0).ok_or(EvalError::TypeError("matrix requires data"))?;
+    // GNU's matrix(data = NA, ...) default exactly — an omitted payload is
+    // one logical NA before recycling, so zero-column shapes remain typed
+    // empty logical matrices rather than constructor errors.
+    let data = match lookup("data", 0) {
+        Some(value) => value,
+        None => heap.alloc(RObject::Logical(vec![r_core::object::NA_INTEGER])),
+    };
     let data_len = vector_length(heap, data)
         .ok_or(EvalError::TypeError("matrix data must be a vector"))
         .map_err(RSignal::from)?;
@@ -124,6 +130,16 @@ pub fn matrix_primitive(
                 out.push(values[src_pos(i) % values.len().max(1)]);
             }
             heap.alloc(RObject::Raw(out))
+        }
+        Some(RObject::List(values)) => {
+            // GNU treats a list as a vector payload here exactly as
+            // matrix(list(...)) requires — recycling the cell references
+            // rather than rejecting the payload as non-atomic.
+            let mut out = Vec::with_capacity(total);
+            for i in 0..total {
+                out.push(values[src_pos(i) % values.len().max(1)]);
+            }
+            heap.alloc(RObject::List(out))
         }
         _ => return Err(EvalError::TypeError("matrix data must be atomic").into()),
     };

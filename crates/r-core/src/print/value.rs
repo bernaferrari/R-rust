@@ -46,6 +46,153 @@ fn format_element(heap: &Heap, interner: &SymbolInterner, value: &RObject, index
     }
 }
 
+/// One cell of GNU PrintGenericVector's array-like-list conversion. Each
+/// cell becomes the compact scalar spelling when possible; non-scalar or
+/// unprintable payloads fall back to their `type,length` or `?` summary.
+fn format_list_array_cell(heap: &Heap, interner: &SymbolInterner, item: ValueId) -> String {
+    let Some(object) = heap.object(item) else {
+        return "?".to_string();
+    };
+    match object {
+        RObject::Nil => "NULL".to_string(),
+        RObject::Logical(values) => {
+            if values.len() == 1 {
+                let v = values[0];
+                if v == NA_INTEGER {
+                    "NA".to_string()
+                } else if v != 0 {
+                    "TRUE".to_string()
+                } else {
+                    "FALSE".to_string()
+                }
+            } else {
+                format!("logical,{}", values.len())
+            }
+        }
+        RObject::Integer(values) => {
+            if values.len() == 1 {
+                let v = values[0];
+                if v == NA_INTEGER { "NA".to_string() } else { v.to_string() }
+            } else {
+                format!("integer,{}", values.len())
+            }
+        }
+        RObject::Real(values) => {
+            if values.len() == 1 {
+                format_real(values[0])
+            } else {
+                format!("numeric,{}", values.len())
+            }
+        }
+        RObject::Complex(values) => {
+            if values.len() == 1 {
+                format_complex(values[0])
+            } else {
+                format!("complex,{}", values.len())
+            }
+        }
+        RObject::String(values) => {
+            if values.len() == 1 {
+                encode_character_field(interner, values[0], Some('"'), heap.io.native_encoding).0
+            } else {
+                format!("character,{}", values.len())
+            }
+        }
+        RObject::Raw(values) => format!("raw,{}", values.len()),
+        RObject::List(values) => format!("list,{}", values.len()),
+        RObject::Language { .. } => "expression".to_string(),
+        _ => "?".to_string(),
+    }
+}
+
+/// GNU PrintGenericVector's special array-like-list surface: the list is
+/// first converted cell-wise to a character matrix, then laid out through
+/// printStringMatrix's quote-free left-adjusted lattice.
+fn format_list_matrix(
+    heap: &Heap,
+    interner: &SymbolInterner,
+    value: ValueId,
+    items: &[ValueId],
+    dim: &[i32],
+) -> Option<String> {
+    if dim.len() != 2 || dim.iter().any(|d| *d < 0) {
+        return None;
+    }
+    let nrow = dim[0] as usize;
+    let ncol = dim[1] as usize;
+    if nrow.checked_mul(ncol) != Some(items.len()) {
+        return None;
+    }
+    if nrow == 0 && ncol == 0 {
+        return Some("<0 x 0 matrix>\n".to_string());
+    }
+    let cells: Vec<String> = items
+        .iter()
+        .map(|item| format_list_array_cell(heap, interner, *item))
+        .collect();
+    let (dn, _) = dimnames_full(heap, interner, value, 2);
+    let row_names = dn.first().and_then(|x| x.as_deref());
+    let col_names = dn.get(1).and_then(|x| x.as_deref());
+    let row_labels: Vec<String> = (0..nrow)
+        .map(|i| {
+            row_names
+                .and_then(|names| names.get(i))
+                .map(|name| escape_print_string(name, false))
+                .unwrap_or_else(|| format!("[{},]", i + 1))
+        })
+        .collect();
+    let headers: Vec<String> = (0..ncol)
+        .map(|j| {
+            col_names
+                .and_then(|names| names.get(j))
+                .map(|name| escape_print_string(name, false))
+                .unwrap_or_else(|| format!("[,{}]", j + 1))
+        })
+        .collect();
+    let rlabw = row_labels
+        .iter()
+        .map(|label| display_width(label))
+        .max()
+        .unwrap_or(0)
+        .max(index_width(nrow + 1) + 3);
+    let widths: Vec<usize> = (0..ncol)
+        .map(|j| {
+            let data = (0..nrow)
+                .map(|i| display_width(&cells[i + j * nrow]))
+                .max()
+                .unwrap_or(0);
+            data.max(display_width(&headers[j]))
+        })
+        .collect();
+    let mut out = String::new();
+    out.push_str(&" ".repeat(rlabw));
+    for j in 0..ncol {
+        out.push(' ');
+        out.push_str(&headers[j]);
+        out.push_str(&" ".repeat(widths[j].saturating_sub(display_width(&headers[j]))));
+    }
+    for i in 0..nrow {
+        out.push('\n');
+        let label = &row_labels[i];
+        if row_names.is_some() {
+            out.push_str(label);
+            out.push_str(&" ".repeat(rlabw.saturating_sub(display_width(label))));
+        } else {
+            out.push_str(&" ".repeat(rlabw.saturating_sub(display_width(label))));
+            out.push_str(label);
+        }
+        for j in 0..ncol {
+            let cell = &cells[i + j * nrow];
+            out.push(' ');
+            out.push_str(cell);
+            out.push_str(&" ".repeat(widths[j].saturating_sub(display_width(cell))));
+        }
+    }
+    // format_value's matrix convention carries no final newline; the
+    // printer supplies exactly one exactly as printarray.c does.
+    Some(out)
+}
+
 /// GNU's recursive list-print lattice exactly — nested list elements
 /// print their components under the combined header path, `$name` for
 /// named entries and `[[i]]` for positional ones exactly as
@@ -497,6 +644,16 @@ fn format_value_in_context(
     // character cells unquoted exactly as print.data.frame.
     if !class_blind && matches!(object, RObject::List(_)) && is_data_frame(heap, interner, value) {
         return format_data_frame(heap, interner, value);
+    }
+    // GNU PrintGenericVector handles array-like lists before the ordinary
+    // recursive [[i]] layout: dimensions convert the cells into their
+    // compact character matrix spellings.
+    if let RObject::List(items) = object
+        && let Some(dim) = dim_attribute(heap, interner, value)
+        && dim.len() == 2
+        && let Some(text) = format_list_matrix(heap, interner, value, items, &dim)
+    {
+        return text;
     }
     let length = match object {
         RObject::Real(v) => v.len(),
