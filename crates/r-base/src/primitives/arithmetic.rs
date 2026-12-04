@@ -5239,16 +5239,15 @@ pub(super) fn is_finite_builtin(
     caller_env: ValueId,
 ) -> EvalResult {
     // GNU's documented matrix: NA answers FALSE for all three;
-    // is.nan is TRUE for NaN but FALSE for NA — the bit pattern
-    // distinction exactly as the oracle pins.
+    // is.nan is TRUE for NaN but FALSE for NA — the low-word payload
+    // distinction exactly as R_IsNA/R_IsNaN arrange. Complex values
+    // classify componentwise exactly as do_isnan/do_isfinite/do_isinfinite.
     let operands = eval_args(heap, interner, args, caller_env, 1)?;
     let x = operands[0];
-    let na_bits = r_core::object::NA_REAL_BITS;
     let classify = |v: f64| -> (bool, bool, bool) {
         // (finite, infinite, nan)
         if v.is_nan() {
-            let is_na = v.to_bits() == na_bits;
-            (false, false, !is_na)
+            (false, false, r_core::object::is_nan_real(v))
         } else if v.is_infinite() {
             (false, true, false)
         } else {
@@ -5264,6 +5263,22 @@ pub(super) fn is_finite_builtin(
                     IS_FINITE => fin,
                     IS_INFINITE => inf,
                     _ => nan,
+                };
+                answer as i32
+            })
+            .collect(),
+        Some(RObject::Complex(vals)) => vals
+            .iter()
+            .map(|z| {
+                let answer = match id {
+                    IS_FINITE => z.r.is_finite() && z.i.is_finite(),
+                    IS_INFINITE => {
+                        !((z.r.is_nan() || z.r.is_finite())
+                            && (z.i.is_nan() || z.i.is_finite()))
+                    }
+                    _ => {
+                        r_core::object::is_nan_real(z.r) || r_core::object::is_nan_real(z.i)
+                    }
                 };
                 answer as i32
             })
@@ -5291,9 +5306,18 @@ pub(super) fn is_finite_builtin(
             })
             .collect(),
         Some(RObject::String(vals)) => vals.iter().map(|_| 0).collect(),
+        Some(RObject::Raw(vals)) => vals.iter().map(|_| 0).collect(),
         _ => Vec::new(),
     };
-    Ok(heap.alloc(RObject::Logical(out)))
+    // GNU's copyDimAndNames lattice exactly as the unary is.* predicates
+    // arrange: dimensions, dimnames, and names ride the logical result.
+    let mut result = heap.alloc(RObject::Logical(out));
+    for attr_name in ["dim", "dimnames", "names"] {
+        if let Some(av) = get_attrib(heap, interner, x, attr_name) {
+            result = copy_with_attrib(heap, interner, result, attr_name, av).map_err(RSignal::from)?;
+        }
+    }
+    Ok(result)
 }
 
 pub(super) fn diff_builtin(

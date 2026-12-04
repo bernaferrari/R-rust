@@ -302,7 +302,7 @@ fn format_value_in_context(
                     .iter()
                     .map(|v| {
                         if v.is_nan() {
-                            if v.to_bits() == crate::object::NA_REAL_BITS {
+                            if crate::object::is_na_real(*v) {
                                 "NA".to_string()
                             } else {
                                 "NaN".to_string()
@@ -796,7 +796,7 @@ fn format_value_in_context(
             printed
                 .iter()
                 .map(|&v| {
-                    if v.to_bits() == crate::object::NA_REAL_BITS {
+                    if crate::object::is_na_real(v) {
                         na_text.to_string()
                     } else {
                         encode_real(v, w, d, e).trim_start().to_string()
@@ -812,8 +812,7 @@ fn format_value_in_context(
             let finite: Vec<&crate::object::RComplex> = printed
                 .iter()
                 .filter(|z| {
-                    z.r.to_bits() != crate::object::NA_REAL_BITS
-                        && z.i.to_bits() != crate::object::NA_REAL_BITS
+                    !crate::object::is_na_real(z.r) && !crate::object::is_na_real(z.i)
                 })
                 .collect();
             let re_parts: Vec<f64> = finite.iter().map(|z| z.r).collect();
@@ -823,9 +822,7 @@ fn format_value_in_context(
             printed
                 .iter()
                 .map(|z| {
-                    if z.r.to_bits() == crate::object::NA_REAL_BITS
-                        || z.i.to_bits() == crate::object::NA_REAL_BITS
-                    {
+                    if crate::object::is_na_real(z.r) || crate::object::is_na_real(z.i) {
                         na_text.to_string()
                     } else {
                         let re_text = encode_real(z.r, wr, dr, er);
@@ -869,7 +866,7 @@ fn format_value_in_context(
             .map(|i| {
                 if let (Some(dec), RObject::Real(values)) = (uniform_decimals, object) {
                     let v = values[i];
-                    if v.to_bits() == crate::object::NA_REAL_BITS {
+                    if crate::object::is_na_real(v) {
                         na_text.to_string()
                     } else if v.is_nan() || v.is_infinite() {
                         format_real(v)
@@ -966,9 +963,7 @@ fn format_value_in_context(
                             out.push_str(&" ".repeat(print_gap));
                         }
                         let z = values[i];
-                        if z.r.to_bits() == crate::object::NA_REAL_BITS
-                            || z.i.to_bits() == crate::object::NA_REAL_BITS
-                        {
+                        if crate::object::is_na_real(z.r) || crate::object::is_na_real(z.i) {
                             out.push_str(&" ".repeat(uniform.saturating_sub(element_width(i))));
                         }
                         out.push_str(element);
@@ -1488,11 +1483,17 @@ fn column_widths_and_params(
     quote: bool,
     gap: usize,
     digits: i32,
-) -> (Vec<usize>, Vec<(usize, i32)>) {
+) -> (
+    Vec<usize>,
+    Vec<(usize, i32)>,
+    Vec<Option<(usize, usize, i32, usize, usize, i32)>>,
+) {
     let mut widths = Vec::with_capacity(ncol);
     let mut real_params = Vec::with_capacity(ncol);
+    let mut complex_params = Vec::with_capacity(ncol);
     for j in 0..ncol {
         let base = offset + j * nrow;
+        let mut complex_param = None;
         let (mut data_width, mut decimals, mut scientific) = match object {
             RObject::Real(values) => {
                 let end = (base + nrow).min(values.len());
@@ -1525,6 +1526,26 @@ fn column_widths_and_params(
                     });
                 }
                 (w, 0, 0)
+            }
+            RObject::Complex(values) => {
+                let end = (base + nrow).min(values.len());
+                let slice = if base < end { &values[base..end] } else { &[] };
+                // GNU printComplexMatrix exactly: formatComplex runs over
+                // each matrix column, excluding elements either of whose
+                // components carries the low-word NA payload and formatting
+                // the real and imaginary-magnitude lanes independently.
+                let finite: Vec<&crate::object::RComplex> = slice
+                    .iter()
+                    .filter(|z| {
+                        !crate::object::is_na_real(z.r) && !crate::object::is_na_real(z.i)
+                    })
+                    .collect();
+                let re_parts: Vec<f64> = finite.iter().map(|z| z.r).collect();
+                let im_parts: Vec<f64> = finite.iter().map(|z| z.i.abs()).collect();
+                let (wr, dr, er) = format_real_params_d(&re_parts, digits);
+                let (wi, di, ei) = format_real_params_d(&im_parts, digits);
+                complex_param = Some((wr, dr, er, wi, di, ei));
+                (wr + wi + 2, 0, 0)
             }
             RObject::String(values) => {
                 let mut w = 0usize;
@@ -1568,10 +1589,11 @@ fn column_widths_and_params(
         } else {
             real_params.push((0, 0));
         }
+        complex_params.push(complex_param);
         let _ = &mut decimals;
         let _ = &mut scientific;
     }
-    (widths, real_params)
+    (widths, real_params, complex_params)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1643,7 +1665,7 @@ fn format_gnu_matrix(
         }
         rlabw += lbloff;
     }
-    let (mut widths, real_params) = column_widths_and_params(
+    let (mut widths, real_params, complex_params) = column_widths_and_params(
         heap,
         interner,
         object,
@@ -1665,10 +1687,9 @@ fn format_gnu_matrix(
     });
     let missing = |idx: usize| match object {
         RObject::Integer(v) | RObject::Logical(v) => v[idx] == NA_INTEGER,
-        RObject::Real(v) => v[idx].to_bits() == crate::object::NA_REAL_BITS,
+        RObject::Real(v) => crate::object::is_na_real(v[idx]),
         RObject::Complex(v) => {
-            v[idx].r.to_bits() == crate::object::NA_REAL_BITS
-                || v[idx].i.to_bits() == crate::object::NA_REAL_BITS
+            crate::object::is_na_real(v[idx].r) || crate::object::is_na_real(v[idx].i)
         }
         RObject::String(v) => string_is_na(interner.string_text(v[idx])),
         _ => false,
@@ -1804,6 +1825,34 @@ fn format_gnu_matrix(
                             " ".repeat(widths[j].saturating_sub(body.len())),
                             body
                         )
+                    }
+                    RObject::Complex(values) => {
+                        let z = values.get(idx).copied().unwrap_or_default();
+                        if crate::object::is_na_real(z.r) || crate::object::is_na_real(z.i) {
+                            format!(
+                                "{}{}",
+                                " ".repeat(widths[j].saturating_sub(2)),
+                                "NA"
+                            )
+                        } else if let Some((_, dr, er, wi, di, ei)) = complex_params[j] {
+                            // The total column width includes print.gap and
+                            // any header widening. GNU passes the surplus to
+                            // the real lane as w[j] - wi[j] - 2, the imaginary
+                            // lane retaining its own uniform width.
+                            let wr = widths[j].saturating_sub(wi + 2);
+                            let re_text = encode_real(z.r, wr, dr, er);
+                            let im_magnitude = z.i.abs();
+                            let im_text = encode_real(im_magnitude, wi, di, ei);
+                            let negative = z.i < 0.0 && im_text.trim() != "0";
+                            format!(
+                                "{}{}{}i",
+                                re_text,
+                                if negative { "-" } else { "+" },
+                                im_text
+                            )
+                        } else {
+                            format_element(heap, interner, object, idx)
+                        }
                     }
                     _ => {
                         let body = format_element(heap, interner, object, idx);

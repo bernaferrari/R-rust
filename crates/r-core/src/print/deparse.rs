@@ -238,10 +238,11 @@ fn format_g17(v: f64) -> String {
     }
 }
 
-/// GNU's ISNA exactly — the pinned NA bit pattern, NaN remaining a
-/// distinct non-missing value exactly as R_ext/Arith.h arranges.
+/// GNU's ISNA exactly — the low-word NA payload in either its signaling
+/// or arithmetic-quieted form, NaN remaining distinct exactly as
+/// R_ext/Arith.h arranges.
 fn real_is_na(v: f64) -> bool {
-    v.to_bits() == crate::object::NA_REAL_BITS
+    crate::object::is_na_real(v)
 }
 
 /// GNU's integer-element lattice exactly as vector2buff arranges: the

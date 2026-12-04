@@ -13,8 +13,23 @@ use std::rc::Rc;
 pub const NA_INTEGER: i32 = i32::MIN;
 
 /// The real NA bit pattern, matching GNU's `NA_real` exactly. NA is a
-/// specific quiet NaN payload, distinct from both NaN and Inf.
+/// NaN carrying payload 1954 in its low word, distinct from both NaN and
+/// Inf. Arithmetic quiets the high NaN bits while preserving that payload,
+/// exactly as GNU's FFT and arithmetic lattices observe.
 pub const NA_REAL_BITS: u64 = 0x7FF00000000007A2;
+
+/// GNU's `R_IsNA` exactly: every NaN whose low payload word is 1954 is R's
+/// missing real, whether it is the original signaling bit pattern or the
+/// quieted payload arithmetic produces. The quiet bit and sign do not
+/// participate in the test.
+pub fn is_na_real(value: f64) -> bool {
+    value.is_nan() && (value.to_bits() as u32) == (NA_REAL_BITS as u32)
+}
+
+/// GNU's `R_IsNaN` exactly: a NaN other than R's missing-value payload.
+pub fn is_nan_real(value: f64) -> bool {
+    value.is_nan() && !is_na_real(value)
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct RComplex {

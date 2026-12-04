@@ -105,7 +105,7 @@ pub fn format_real_params_d(vals: &[f64], digits: i32) -> (usize, usize, i32) {
     for &x in vals {
         if !x.is_finite() {
             if x.is_nan() {
-                if x.to_bits() == crate::object::NA_REAL_BITS {
+                if crate::object::is_na_real(x) {
                     naflag = true;
                 } else {
                     nanflag = true;
@@ -192,7 +192,7 @@ pub fn format_real_params_d(vals: &[f64], digits: i32) -> (usize, usize, i32) {
 /// justifies inside the width.
 pub fn encode_real(x: f64, w: usize, d: usize, e: i32) -> String {
     let body = if x.is_nan() {
-        if x.to_bits() == crate::object::NA_REAL_BITS {
+        if crate::object::is_na_real(x) {
             "NA".to_string()
         } else {
             "NaN".to_string()
@@ -236,7 +236,7 @@ pub fn encode_real(x: f64, w: usize, d: usize, e: i32) -> String {
 /// analysis rather than the fixed width.
 pub fn format_real_scalar_d(v: f64, digits: i32) -> String {
     if v.is_nan() {
-        return if v.to_bits() == crate::object::NA_REAL_BITS {
+        return if crate::object::is_na_real(v) {
             "NA".to_string()
         } else {
             "NaN".to_string()
@@ -292,8 +292,7 @@ pub fn format_complex(z: crate::object::RComplex) -> String {
 }
 
 pub(super) fn format_complex_scalar_d(z: crate::object::RComplex, digits: i32) -> String {
-    if z.r.to_bits() == crate::object::NA_REAL_BITS || z.i.to_bits() == crate::object::NA_REAL_BITS
-    {
+    if crate::object::is_na_real(z.r) || crate::object::is_na_real(z.i) {
         return "NA".to_string();
     }
     let sign = if z.i < 0.0 { "-" } else { "+" };
