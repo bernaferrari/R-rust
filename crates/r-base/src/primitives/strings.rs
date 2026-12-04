@@ -307,7 +307,12 @@ fn join_paste_row(
     for (index, id) in row.iter().enumerate() {
         for piece in separator.filter(|_| index != 0).into_iter().chain(*id) {
             let text;
-            let part = if bytes_mode {
+            // Unknown-marked native text concatenates byte-wise in GNU:
+            // ASCII separators do not launder invalid bytes through U+FFFD.
+            // Only a result that genuinely enters the UTF-8 lattice needs
+            // translateChar-style conversion; bytes mode already reads raw
+            // storage verbatim as well.
+            let part = if bytes_mode || mark == EncMark::Unknown {
                 interner.string_bytes(piece)
             } else {
                 text = interner.utf8_text(piece);

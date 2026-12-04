@@ -946,6 +946,23 @@ fn bytes_as_regex_text(bytes: &[u8]) -> String {
     bytes.iter().map(|&b| char::from(b)).collect()
 }
 
+fn bytes_regex_is_literal(bytes: &[u8]) -> bool {
+    !bytes
+        .iter()
+        .any(|b| b".^$*+?()[]{}|\\".contains(b))
+}
+
+fn escape_literal_bytes_regex(bytes: &[u8]) -> String {
+    let mut out = String::new();
+    for &b in bytes {
+        if b".^$*+?()[]{}|\\".contains(&b) {
+            out.push('\\');
+        }
+        out.push(char::from(b));
+    }
+    out
+}
+
 fn mapped_index(mapped: &str, byte_pos: usize) -> usize {
     mapped[..byte_pos].chars().count()
 }
@@ -1153,6 +1170,29 @@ pub fn gsub_primitive(
     // zero-length error rather than propagating their usual lattice.
     if fixed && pattern_raw.is_empty() {
         return Err(EvalError::Condition("zero-length pattern".to_string()).into());
+    }
+    // GNU's useBytes lattice scans native bytes rather than translating
+    // the subject through UTF-8. Literal fixed patterns — and regexes with
+    // no ERE metacharacters, whose meaning is exactly the same literal —
+    // can use the byte-mapped regex backend without changing the match
+    // lattice. Invalid native bytes therefore survive substitution
+    // byte-for-byte instead of becoming U+FFFD.
+    if use_bytes && !perl {
+        let pattern_bytes = interner.string_bytes(pattern_id).to_vec();
+        let literal_regex = if fixed {
+            Some(escape_literal_bytes_regex(&pattern_bytes))
+        } else if bytes_regex_is_literal(&pattern_bytes) {
+            Some(bytes_as_regex_text(&pattern_bytes))
+        } else {
+            None
+        };
+        if let Some(regex_text) = literal_regex {
+            let re = compile_perl(&regex_text, ignore_case)?;
+            let out = perl_bytes_substitute(interner, &re, replacement_id, &originals, op)?;
+            let value = heap.alloc(RObject::String(out));
+            copy_shallow_attributes(heap, operands[2], value);
+            return Ok(value);
+        }
     }
     if perl && !fixed {
         if use_bytes {

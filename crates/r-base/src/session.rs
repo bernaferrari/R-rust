@@ -1509,6 +1509,32 @@ stopifnot(identical(as.logical(side()), TRUE), i == 1L)
             .expect("factor logical coercion regression");
     }
 
+    /// GNU native-byte concatenation and useBytes substitution exactly:
+    /// ASCII padding around unknown-marked invalid bytes concatenates
+    /// byte-wise without U+FFFD laundering, and literal byte substitution
+    /// preserves the surviving bytes and unknown encoding. Oracle probes:
+    /// /tmp/rport-r18-encoding-steps.R and summary-names-probe.R.
+    #[test]
+    fn invalid_native_bytes_survive_paste_and_usebytes_gsub_regression() {
+        let mut session = Session::new();
+        let script = r#"
+x <- '\xca'
+p <- paste0('     ', x)
+stopifnot(identical(charToRaw(p), as.raw(c(0x20,0x20,0x20,0x20,0x20,0xca))),
+          identical(Encoding(p), 'unknown'))
+g <- gsub(' ', '', p, useBytes=TRUE)
+stopifnot(identical(charToRaw(g), charToRaw(x)), identical(g, x),
+          identical(Encoding(g), 'unknown'))
+DF <- data.frame(a = 1:3, b = 4:6)
+nm <- names(DF) <- c('\xca', '\xcb')
+cn <- gsub(' ', '', colnames(summary(DF)), useBytes = TRUE)
+stopifnot(identical(cn, nm))
+"#;
+        session
+            .eval_script(script)
+            .expect("invalid native-byte paste/gsub regression");
+    }
+
     /// GNU's octmode/hexmode bitwise lattice exactly: Ops dispatch reaches
     /// the base methods even over zero-length operands, character operands
     /// parse through strtoi in the mode base, bitw* answers integer(0) for
