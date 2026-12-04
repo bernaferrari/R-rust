@@ -527,9 +527,10 @@ fn expression_precedence(
             "*" | "/" if n == 2 => Some((8, false)),
             "+" | "-" if n == 2 => Some((7, false)),
             "<" | ">" | "<=" | ">=" | "==" | "!=" if n == 2 => Some((6, false)),
+            "!" if n == 1 => Some((5, false)),
             "&" | "&&" if n == 2 => Some((4, false)),
             "|" | "||" if n == 2 => Some((3, false)),
-            "~" if n == 2 => Some((2, false)),
+            "~" if n == 1 || n == 2 => Some((2, false)),
             _ => None,
         };
     }
@@ -1593,12 +1594,22 @@ fn deparse_base(
                 return format!("function({}) {}", formal_parts.join(", "), body);
             }
             // Unary operators hug their operand exactly as GNU — -x,
-            /// !x, ~x — no space intervening — with the operand
-            // parenthesizing whenever its binding is weaker than the unary
-            // level exactly as -(a/b) arranges.
+            // !x, ~x — no space intervening. deparse.c upgrades only
+            // one-operand +/- to the sign precedence: unary ! keeps the
+            // logical-NOT level, and unary ~ keeps the tilde level. The
+            // right-side operand never parenthesizes at equal precedence,
+            // which is why --x and ~~x reparse to the same unary chain.
             const UNARY: &[&str] = &["-", "+", "!", "~"];
             if UNARY.contains(&op_text.as_str()) && items.len() == 1 {
-                let operand = deparse_operand(ctx, heap, interner, items[0], 11, true, depth);
+                let unary_prec = match op_text.as_str() {
+                    "-" | "+" => 11,
+                    "!" => 5,
+                    "~" => 2,
+                    _ => unreachable!("operator membership checked above"),
+                };
+                let operand = deparse_operand(
+                    ctx, heap, interner, items[0], unary_prec, false, depth,
+                );
                 return format!("{}{}", op_text, operand);
             }
             if op_text == "(" {

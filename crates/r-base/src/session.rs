@@ -3214,6 +3214,34 @@ stopifnot(identical(conditionMessage(eq),
             .expect("mood/raw GNU oracle regression");
     }
 
+    /// GNU deparse.c's unary-operator precedence exactly: one-operand plus
+    /// and minus use the sign level, logical NOT keeps its own level, and
+    /// unary tilde keeps the tilde level. Equal-precedence unary chains do
+    /// not gain parentheses, while lower-precedence operands retain them.
+    #[test]
+    fn unary_deparse_precedence_oracle_regression() {
+        let mut session = Session::new();
+        let script = r#"
+stopifnot(identical(deparse(quote(-(x+y))), "-(x + y)"),
+          identical(deparse(quote((-x)+y)), "(-x) + y"),
+          identical(deparse(quote(~(-1+x))), "~(-1 + x)"),
+          identical(deparse(quote(-x^2)), "-x^2"),
+          identical(deparse(quote((-x)^2)), "(-x)^2"),
+          identical(deparse(quote(~-1 + V1:V2)), "~-1 + V1:V2"),
+          identical(deparse(quote(~x+y)), "~x + y"),
+          identical(deparse(quote(--x)), "--x"),
+          identical(deparse(quote(++x)), "++x"),
+          identical(deparse(quote(!!x)), "!!x"),
+          identical(deparse(quote(~~x)), "~~x"),
+          identical(deparse(quote(-1:2)), "-1:2"),
+          identical(deparse(quote((-1):2)), "(-1):2"),
+          identical(deparse(quote(-(1:2))), "-(1:2)"))
+"#;
+        session
+            .eval_script(script)
+            .expect("unary deparse precedence GNU oracle regression");
+    }
+
     /// GNU ncolon's integer-boundary lattice and aov's Error-term marker
     /// handling: fractional endpoints can still produce integer sequences at
     /// integer.max, while the true out-of-range endpoint widens to double;
