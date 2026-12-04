@@ -38,7 +38,23 @@ formula.default <- function(x, ...) {
     f <- x$formula
     if (is.null(f) && is.null(class(x))) x else f
 }
-terms.default <- function(x, ...) x$terms
+terms.default <- function(x, ...) {
+    x$terms %||% attr(x, "terms") %||% stop("no terms component nor attribute")
+}
+
+# GNU's terms.terms exactly — the identity extraction for objects already
+# carrying the terms lattice.
+terms.terms <- function(x, ...) x
+
+# GNU's print.terms exactly — the default printing of the unclassed
+# object, attributes and all, exactly as the arrangement arranges.
+print.terms <- function(x, ...) {
+    print.default(unclass(x), ...)
+    invisible(x)
+}
+
+# GNU's labels.terms exactly as the label extraction arranges.
+labels.terms <- function(object, ...) attr(object, "term.labels")
 offset <- function(object) object
 
 # GNU's default extraction methods exactly as the component lattice arranges.

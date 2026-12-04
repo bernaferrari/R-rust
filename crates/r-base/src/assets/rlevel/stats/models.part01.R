@@ -47,37 +47,369 @@
 # formula/design fallback, so lm objects reuse their fitted x lattice.
 model.matrix <- function(object, ...) UseMethod("model.matrix")
 
-# GNU's model.matrix.default exactly — the design construction standing alone.
-model.matrix.default <- function(object, data, ...) {
-    formula <- object
-    ## GNU's lm arrangement exactly — the stored formula rebuilds the
-    ## design exactly as the fit lattice arranges.
-    if (is.list(object) && !inherits(object, "formula") && !is.null(object$formula)) {
-        formula <- object$formula
+## GNU's C_modelmatrix exactly — an R-level port of the design-matrix
+## construction in src/library/stats/src/model.c.  The terms object's
+## factor pattern drives everything: entries of 1 encode by contrasts,
+## entries of 2 by dummy indicators, and the no-intercept scan bumps the
+## first factor found exactly as the C arrangement arranges.  Within a
+## term the first variable's columns cycle fastest, interactions multiply
+## constituent columns pairwise in that order, and column names assemble
+## through the same indx decomposition the C naming loop arranges.
+.mm.build <- function(t, data) {
+    intrcept <- as.logical(attr(t, "intercept"))
+    if (is.na(intrcept)) intrcept <- FALSE
+    risponse <- as.logical(attr(t, "response"))
+    if (is.na(risponse)) risponse <- FALSE
+
+    factors <- attr(t, "factors")
+    if (length(factors) == 0L) {
+        nVar <- 1L
+        nterms <- 0L
+    } else {
+        nVar <- nrow(factors)
+        nterms <- ncol(factors)
     }
-    fenv <- .lm.data.env(attr(formula, ".Environment"), if (missing(data)) NULL else data)
-    rhs <- if (length(formula) == 2) formula[[2]] else formula[[3]]
-    collect <- function(node) {
-        if (is.call(node) && identical(node[[1]], as.name("+"))) {
-            c(collect(node[[2]]), collect(node[[3]]))
-        } else if (is.call(node) && identical(node[[1]], as.name("-"))) {
-            ## GNU's terms algebra exactly — subtraction removing the
-            ## matching terms from the left side rather than arithmetic.
-            lhs <- collect(node[[2]])
-            drop_keys <- vapply(collect(node[[3]]), function(e) paste(deparse(e), collapse = " "), "")
-            lhs_keys <- vapply(lhs, function(e) paste(deparse(e), collapse = " "), "")
-            lhs[!(lhs_keys %in% drop_keys)]
-        } else list(node)
+    vnames <- if (length(factors) > 0L) rownames(factors) else character(0)
+
+    vars <- as.list(data)
+    n <- NROW(vars[[1L]])
+    rnames <- row.names(data)
+
+    ## Variable classification exactly as the C scan arranges — ordered
+    ## and unordered factors carry their level counts, logicals code as
+    ## two-level arrangements, numerics carry their column counts.
+    nlevs <- integer(nVar)
+    ordered <- logical(nVar)
+    columns <- integer(nVar)
+    variable <- vector("list", nVar)
+    for (i in seq_len(nVar)) {
+        var_i <- vars[[i]]
+        if (NROW(var_i) != n)
+            stop(gettextf("variable lengths differ (found for variable %d)", i), domain = NA)
+        variable[[i]] <- var_i
+        if (is.ordered(var_i)) {
+            ordered[i] <- TRUE
+            nlevs[i] <- nlevels(var_i)
+            if (nlevs[i] < 1L)
+                stop(gettextf("variable %d has no levels", i), domain = NA)
+            columns[i] <- ncol(var_i) %||% 1L
+        } else if (is.factor(var_i)) {
+            nlevs[i] <- nlevels(var_i)
+            if (nlevs[i] < 1L)
+                stop(gettextf("variable %d has no levels", i), domain = NA)
+            columns[i] <- ncol(var_i) %||% 1L
+        } else if (is.logical(var_i)) {
+            nlevs[i] <- 2L
+            columns[i] <- ncol(var_i) %||% 1L
+        } else if (is.numeric(var_i)) {
+            columns[i] <- ncol(var_i) %||% 1L
+        } else {
+            columns[i] <- ncol(var_i) %||% 1L
+        }
     }
-    terms_list <- collect(rhs)
-    # the row count reads off the first evaluated term exactly as GNU
-    first <- eval(terms_list[[1]], fenv)
-    n <- length(first)
-    built <- .design.build(terms_list, fenv, n)
-    X <- built$X
-    colnames(X) <- built$cnames
-    attr(X, "assign") <- built$assign
+
+    ## The no-intercept scan exactly — the first factor found in the
+    ## term-by-term variable-by-variable walk bumps its pattern entry to
+    ## the dummy coding exactly as the C arrangement arranges.
+    if (!intrcept && nterms > 0L) {
+        done <- FALSE
+        for (j in seq_len(nterms)) {
+            if (done) break
+            for (i in seq.int(if (risponse) 2L else 1L, nVar)) {
+                if (nlevs[i] > 1L && factors[i, j] > 0L) {
+                    factors[i, j] <- 2L
+                    done <- TRUE
+                    break
+                }
+            }
+        }
+    }
+
+    ## The contrast matrices exactly — contr1 encodes with the baseline
+    ## dropped, contr2 the full indicator arrangement, each computed only
+    ## when some term needs it exactly as the k-bit scan arranges.
+    contr1 <- vector("list", nVar)
+    contr2 <- vector("list", nVar)
+    for (i in seq_len(nVar)) {
+        if (nlevs[i]) {
+            k <- 0L
+            if (nterms > 0L) {
+                for (j in seq_len(nterms)) {
+                    if (factors[i, j] == 1L) k <- bitwOr(k, 1L)
+                    else if (factors[i, j] == 2L) k <- bitwOr(k, 2L)
+                }
+            }
+            if (bitwAnd(k, 1L)) contr1[[i]] <- contrasts(variable[[i]], TRUE)
+            if (bitwAnd(k, 2L)) contr2[[i]] <- contrasts(variable[[i]], FALSE)
+        }
+    }
+
+    ## The rhs-response arrangement exactly — a lone response term
+    ## generates nothing and warns exactly as the C arrangement arranges.
+    rhs_response <- -1L
+    if (risponse && nterms > 0L) {
+        for (j in seq_len(nterms)) {
+            if (factors[1L, j]) {
+                k <- 0L
+                for (i in seq_len(nVar)) k <- k + (factors[i, j] > 0L)
+                if (k == 1L) {
+                    rhs_response <- j
+                    break
+                }
+            }
+        }
+    }
+
+    count <- integer(nterms)
+    nc <- if (intrcept) 1 else 0
+    if (nterms > 0L) {
+        for (j in seq_len(nterms)) {
+            if (j == rhs_response) {
+                warning("the response appeared on the right-hand side and was dropped",
+                        domain = NA)
+                count[j] <- 0L
+                next
+            }
+            dk <- 1
+            for (i in seq_len(nVar)) {
+                if (factors[i, j]) {
+                    if (nlevs[i]) {
+                        cm <- if (factors[i, j] == 1L) contr1[[i]] else contr2[[i]]
+                        dk <- dk * ncol(cm)
+                    } else dk <- dk * columns[i]
+                }
+            }
+            if (dk > 2147483647)
+                stop(gettextf("term %d would require %.0g columns", j, dk), domain = NA)
+            count[j] <- dk
+            nc <- nc + dk
+        }
+    }
+    if (nc > 2147483647)
+        stop(gettextf("matrix would require %.0g columns", nc), domain = NA)
+
+    assign_vec <- integer(nc)
+    k <- 0L
+    if (intrcept) {
+        k <- 1L
+        assign_vec[1L] <- 0L
+    }
+    if (nterms > 0L) {
+        for (j in seq_len(nterms)) {
+            if (count[j] <= 0L)
+                warning(gettextf("problem with term %d in model.matrix: no columns are assigned",
+                                 j), domain = NA)
+            if (count[j] > 0L) {
+                for (i in seq_len(count[j])) {
+                    k <- k + 1L
+                    assign_vec[k] <- j
+                }
+            }
+        }
+    }
+
+    ## Column labels exactly as the C naming loop arranges — the column
+    ## index decomposes variable by variable with the first variable's
+    ## subscript cycling fastest.
+    xnames <- character(nc)
+    k <- 0L
+    if (intrcept) {
+        k <- 1L
+        xnames[1L] <- "(Intercept)"
+    }
+    if (nterms > 0L) {
+        for (j in seq_len(nterms)) {
+            if (j == rhs_response) next
+            if (count[j] > 0L) {
+                for (kk in seq.int(0L, count[j] - 1L)) {
+                    first <- TRUE
+                    indx <- kk
+                    buf <- ""
+                    for (i in seq_len(nVar)) {
+                        ll <- factors[i, j]
+                        if (ll) {
+                            var_i <- variable[[i]]
+                            if (!first) buf <- paste0(buf, ":")
+                            first <- FALSE
+                            if (is.factor(var_i) || is.logical(var_i)) {
+                                cm <- if (ll == 1L) contr1[[i]] else contr2[[i]]
+                                x <- colnames(cm)
+                                ll <- ncol(cm)
+                                buf <- paste0(buf, vnames[i])
+                                sub <- indx %% ll
+                                if (is.null(x)) {
+                                    buf <- paste0(buf, sub + 1L)
+                                } else {
+                                    buf <- paste0(buf, x[sub + 1L])
+                                }
+                            } else if (is.complex(var_i)) {
+                                stop("complex variables are not currently allowed in model matrices")
+                            } else if (is.numeric(var_i)) {
+                                x <- colnames(var_i)
+                                ll <- columns[i]
+                                buf <- paste0(buf, vnames[i])
+                                if (ll > 1L) {
+                                    sub <- indx %% ll
+                                    if (is.null(x)) {
+                                        buf <- paste0(buf, sub + 1L)
+                                    } else {
+                                        buf <- paste0(buf, x[sub + 1L])
+                                    }
+                                }
+                            } else {
+                                stop(gettextf("variables of type '%s' are not allowed in model matrices",
+                                              typeof(var_i)), domain = NA)
+                            }
+                            indx <- indx %/% ll
+                        }
+                    }
+                    k <- k + 1L
+                    xnames[k] <- buf
+                }
+            }
+        }
+    }
+
+    ## The design matrix exactly — firstvariable columns establish each
+    ## term, subsequent variables multiply in with the existing columns
+    ## cycling fastest exactly as addfactor/addvar arrange.
+    X <- matrix(0, n, nc)
+    jstart <- if (intrcept) 2L else 1L   ## 1-based next free column
+    if (intrcept) X[, 1L] <- 1
+    colpos <- jstart
+    if (nterms > 0L) {
+        for (j in seq_len(nterms)) {
+            if (j == rhs_response) next
+            if (count[j] == 0L) next
+            term_start <- colpos
+            ncols_so_far <- 0L
+            for (i in seq_len(nVar)) {
+                if (columns[i] == 0L) next
+                fik <- factors[i, j]
+                if (fik) {
+                    var_i <- variable[[i]]
+                    if (nlevs[i] > 0L) {
+                        cm <- if (fik == 1L) contr1[[i]] else contr2[[i]]
+                        cm <- matrix(as.numeric(cm), nrow = nrow(cm), ncol = ncol(cm))
+                        adj <- if (is.logical(var_i)) 1L else 0L
+                        codes <- as.integer(var_i)
+                        rows <- codes + adj
+                        if (ncols_so_far == 0L) {
+                            ## firstfactor — the contrast rows indexed by
+                            ## the factor codes exactly as the C walk.
+                            for (cj in seq_len(ncol(cm))) {
+                                col <- rep(NA_real_, n)
+                                valid <- !is.na(codes)
+                                col[valid] <- cm[rows[valid] + (cj - 1L) * nrow(cm)]
+                                X[, term_start + cj - 1L] <- col
+                            }
+                            ncols_so_far <- ncol(cm)
+                        } else {
+                            ## addfactor — existing columns multiply by
+                            ## each contrast column, old fastest.
+                            old <- ncols_so_far
+                            newc <- ncol(cm)
+                            base_cols <- X[, seq.int(term_start, length.out = old), drop = FALSE]
+                            for (ck in seq_len(newc)) {
+                                contrast_col <- rep(NA_real_, n)
+                                valid <- !is.na(codes)
+                                contrast_col[valid] <- cm[rows[valid] + (ck - 1L) * nrow(cm)]
+                                for (cj in seq_len(old)) {
+                                    X[, term_start + (ck - 1L) * old + cj - 1L] <-
+                                        base_cols[, cj] * contrast_col
+                                }
+                            }
+                            ncols_so_far <- old * newc
+                        }
+                    } else {
+                        vals <- matrix(as.numeric(var_i), nrow = n, ncol = columns[i])
+                        if (ncols_so_far == 0L) {
+                            ## firstvar — the numeric columns land verbatim.
+                            for (cj in seq_len(columns[i]))
+                                X[, term_start + cj - 1L] <- vals[, cj]
+                            ncols_so_far <- columns[i]
+                        } else {
+                            ## addvar — existing columns multiply by each
+                            ## numeric column, old fastest.
+                            old <- ncols_so_far
+                            newc <- columns[i]
+                            base_cols <- X[, seq.int(term_start, length.out = old), drop = FALSE]
+                            for (ck in seq_len(newc)) {
+                                for (cj in seq_len(old)) {
+                                    X[, term_start + (ck - 1L) * old + cj - 1L] <-
+                                        base_cols[, cj] * vals[, ck]
+                                }
+                            }
+                            ncols_so_far <- old * newc
+                        }
+                    }
+                }
+            }
+            colpos <- colpos + count[j]
+        }
+    }
+    dimnames(X) <- list(rnames, xnames)
+    attr(X, "assign") <- assign_vec
     X
+}
+
+# GNU's model.matrix.default exactly — the frame arrangement, character
+# conversion, contrast assignment, and contrasts.arg lattice exactly as
+# stats arranges, the design itself building through .mm.build exactly as
+# C_modelmatrix arranges.
+model.matrix.default <- function(object, data = environment(object),
+                                 contrasts.arg = NULL, xlev = NULL, ...) {
+    t <- if (missing(data)) terms(object) else terms(object, data = data)
+    if (is.null(attr(data, "terms")))
+        data <- model.frame(object, data, xlev = xlev)
+    else {
+        reorder <- match(vapply(as.list(attr(t, "variables")), deparse2, "")[-1L],
+                         names(data))
+        if (anyNA(reorder))
+            stop("model frame and formula mismatch in model.matrix()")
+        if (!identical(reorder, seq_len(ncol(data))))
+            data <- data[, reorder, drop = FALSE]
+    }
+    int <- attr(t, "response")
+    if (length(data)) {
+        contr.funs <- as.character(getOption("contrasts"))
+        namD <- names(data)
+        ## turn any character columns into factors
+        for (i in namD)
+            if (is.character(data[[i]]))
+                data[[i]] <- factor(data[[i]])
+        isF <- vapply(data, function(x) is.factor(x) || is.logical(x), NA)
+        isF[int] <- FALSE
+        isOF <- vapply(data, is.ordered, NA)
+        for (nn in namD[isF])            # drop response
+            if (is.null(attr(data[[nn]], "contrasts")))
+                contrasts(data[[nn]]) <- contr.funs[1L + isOF[nn]]
+        if (!is.null(contrasts.arg)) {
+            if (!is.list(contrasts.arg))
+                warning("non-list contrasts argument ignored")
+            else {
+                if (is.null(namC <- names(contrasts.arg)))
+                    stop("'contrasts.arg' argument must be named")
+                for (nn in namC) {
+                    if (is.na(ni <- match(nn, namD)))
+                        warning(gettextf("variable '%s' is absent, its contrast will be ignored", nn),
+                                domain = NA)
+                    else {
+                        ca <- contrasts.arg[[nn]]
+                        if (is.matrix(ca)) contrasts(data[[ni]], ncol(ca)) <- ca
+                        else contrasts(data[[ni]]) <- ca
+                    }
+                }
+            }
+        }
+    } else {
+        isF <- FALSE
+        data[["x"]] <- raw(nrow(data))
+    }
+    ans <- .mm.build(t, data)
+    if (any(isF))
+        attr(ans, "contrasts") <- lapply(data[isF], attr, "contrasts")
+    ans
 }
 
 # GNU's residuals/fitted extractors exactly.

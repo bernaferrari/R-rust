@@ -1,233 +1,492 @@
-terms.formula <- function(x, ..., data = NULL) {
-    # GNU's full terms lattice exactly as model.c arranges — the formula
-    # algebra expanding + * : ^ - and the intercept markers, terms sorted
-    # by order then first appearance exactly as the arrangement arranges.
-    has_response <- length(x) == 3
-    rhs <- if (has_response) x[[3]] else x[[2]]
-    # GNU's C_termsform substitutes data-column names syntactically for a
-    # dot before scanning the formula algebra.  The substitution is part of
-    # the retained formula object (so y ~ . prints as y ~ x + z), while the
-    # ordinary +/-/interaction algebra below still decides the term lattice.
-    if (!is.null(data) && !is.null(names(data))) {
-        response_name <- if (has_response) paste(deparse(x[[2]]), collapse = " ") else ""
-        dot_pool <- names(data)[names(data) != response_name]
-        used_dot <- FALSE
-        dot_sum <- function() {
-            if (!length(dot_pool)) return(1)
-            out <- as.name(dot_pool[[1L]])
-            if (length(dot_pool) > 1L) {
-                for (nm in dot_pool[-1L])
-                    out <- as.call(list(as.name("+"), out, as.name(nm)))
+## GNU's terms.formula exactly — an R-level port of C_termsform in
+## src/library/stats/src/model.c.  The lattice mirrors the C arrangement
+## step for step: variables install in first-scan order, terms encode as
+## bit sets over those variables, the formula algebra (+ - * : ^ / %in%
+## and the 0/1 intercept markers) expands exactly as EncodeVars arranges,
+## terms sort by bit count stable in first-appearance order, and every
+## factor column entry codes 1 (contrasts) or 2 (dummy indicators)
+## exactly as the Statistical-Models-in-S heuristic in TermCode arranges.
+terms.formula <- function(x, specials = NULL, abb = NULL, data = NULL,
+                          neg.out = TRUE, keep.order = FALSE,
+                          simplify = FALSE, ..., allowDotAsName = FALSE) {
+    if (!missing(abb))
+        .Deprecated(msg = gettextf("setting '%s' in terms.formula() is deprecated", "abb"))
+    if (!missing(neg.out))
+        .Deprecated(msg = gettextf("setting '%s' in terms.formula() is deprecated", "neg.out"))
+    if (simplify) {
+        fixFormulaObject <- function(object) {
+            Terms <- terms(object)
+            tmp <- attr(Terms, "term.labels")
+            ind <- grep("|", tmp, fixed = TRUE)
+            if (length(ind)) tmp[ind] <- paste("(", tmp[ind], ")")
+            if (length(ind <- attr(Terms, "offset"))) {
+                tmp2 <- as.character(attr(Terms, "variables"))[-1L]
+                tmp <- c(tmp, tmp2[ind])
             }
-            out
-        }
-        replace_dot <- function(node) {
-            if (identical(node, quote(.))) {
-                used_dot <<- TRUE
-                return(dot_sum())
-            }
-            if (is.call(node)) {
-                pieces <- vector("list", length(node))
-                pieces[[1L]] <- node[[1L]]
-                if (length(node) > 1L) {
-                    for (i in 2L:length(node)) pieces[[i]] <- replace_dot(node[[i]])
-                }
-                return(as.call(pieces))
-            }
-            node
-        }
-        newrhs <- replace_dot(rhs)
-        if (used_dot) {
-            rhs <- newrhs
-            if (has_response) x[[3]] <- newrhs else x[[2]] <- newrhs
+            rhs <- if (length(tmp)) paste(tmp, collapse = " + ") else "1"
+            if (!attr(Terms, "intercept")) rhs <- paste(rhs, "- 1")
+            if (length(form <- formula(object)) > 2L) {
+                res <- formula(paste("lhs ~", rhs))
+                res[[2L]] <- form[[2L]]
+                res
+            } else formula(paste("~", rhs))
         }
     }
-    # the variable registry mapping deparsed keys to their expressions in
-    # first-appearance order exactly as the variables attribute arranges.
-    var_keys <- character(0)
-    var_vals <- list()
-    register_var <- function(expr) {
-        key <- paste(deparse(expr), collapse = " ")
-        if (!(key %in% var_keys)) {
-            var_keys <<- c(var_keys, key)
-            var_vals <<- c(var_vals, list(expr))
-        }
-        key
+    if (!is.null(data) && !is.environment(data) && !is.data.frame(data))
+        data <- as.data.frame(data, optional = TRUE)
+
+    if (!is.call(x) || !identical(x[[1L]], as.name("~")) ||
+        (length(x) != 2L && length(x) != 3L))
+        stop("argument is not a valid model")
+
+    deparse1line <- function(expr) paste(deparse(expr), collapse = " ")
+
+    ## The framenames arrangement exactly as C_termsform: the data-frame
+    ## names drive the dot substitution; a non-frame non-environment data
+    ## argument is an error there.
+    framenames <- NULL
+    if (!is.null(data) && !is.environment(data)) {
+        if (is.data.frame(data)) framenames <- names(data)
+        else stop("'data' argument is of the wrong type")
     }
-    # expansion answering a list with fields terms (list of key-vectors)
-    # and intercept adjustments exactly as the algebra arranges.
-    expand <- function(node) {
-        if (is.numeric(node) && length(node) == 1) {
-            # the bare intercept marker — 1 contributing nothing, 0 the
-            # negative intercept exactly as the arrangement arranges.
-            if (node == 1) return(list(terms = list(), intercept = 1))
-            return(list(terms = list(), intercept = -1))
+    haveDot <- FALSE
+
+    ## CheckRHS — a dot expansion must not re-include the response when the
+    ## response name is itself a frame column exactly as GNU arranges.
+    if (!is.null(framenames) && length(x) == 3L) {
+        lhs <- x[[2L]]
+        check <- function(v) {
+            if (is.call(v)) {
+                for (i in seq_along(v)) v[[i]] <- check(v[[i]])
+                return(v)
+            }
+            if (is.symbol(v) && length(framenames)) {
+                hit <- match(as.character(v), framenames)
+                if (!is.na(hit)) framenames <<- framenames[-hit]
+            }
+            v
         }
-        if (is.call(node)) {
-            op <- as.character(node[[1]])
-            if (op == "~") {
-                return(expand(if (length(node) == 3) node[[3]] else node[[2]]))
+        ## MatchVar-like scan: GNU recurses the whole lhs expression tree.
+        scan <- function(v) {
+            if (is.pairlist(v) || is.call(v)) {
+                for (i in seq_along(v)) scan(v[[i]])
+            } else if (is.symbol(v)) {
+                hit <- match(as.character(v), framenames)
+                if (!is.na(hit)) framenames <<- framenames[-hit]
             }
-            if (op == "(") {
-                return(expand(node[[2]]))
-            }
-            if (op == "+") {
-                l <- expand(node[[2]])
-                r <- expand(node[[3]])
-                icpt <- max(l$intercept, r$intercept)
-                return(list(terms = c(l$terms, r$terms), intercept = icpt))
-            }
-            if (op == "-") {
-                l <- expand(node[[2]])
-                r <- expand(node[[3]])
-                # removing the right's terms and its intercept exactly as
-                # the subtraction algebra arranges.
-                rkeys <- vapply(r$terms, function(t) paste(t, collapse = "\r"), "")
-                keep <- !vapply(l$terms, function(t) paste(t, collapse = "\r") %in% rkeys, TRUE)
-                icpt <- l$intercept
-                if (r$intercept == 1) icpt <- -1
-                return(list(terms = l$terms[keep], intercept = icpt))
-            }
-            if (op == "*") {
-                l <- expand(node[[2]])
-                r <- expand(node[[3]])
-                cross <- list()
-                for (lt in l$terms) {
-                    for (rt in r$terms) {
-                        cross[[length(cross) + 1]] <- c(lt, rt)
+            invisible(NULL)
+        }
+        scan(lhs)
+    }
+
+    ## The mutable termsform state exactly as the C globals arrange.
+    intercept <- TRUE
+    parity <- TRUE
+    response <- FALSE
+    varlist <- list()      # installed variable expressions in install order
+    nvar <- 0L
+
+    isZeroOne <- function(v) is.numeric(v) && length(v) == 1L && (v == 0 || v == 1)
+    isZero <- function(v) is.numeric(v) && length(v) == 1L && v == 0
+    isOne <- function(v) is.numeric(v) && length(v) == 1L && v == 1
+
+    ## MatchVar — structural equality of variable expressions exactly as
+    ## the C arrangement: language objects recurse through CAR/CDR/TAG,
+    ## numeric literals compare by value with NaN matching NA, symbols by
+    ## identity, strings by content.
+    matchVar <- function(var1, var2) {
+        if (identical(var1, var2)) return(TRUE)
+        if (is.null(var1) || is.null(var2)) return(FALSE)
+        if ((is.pairlist(var1) || is.call(var1)) && (is.pairlist(var2) || is.call(var2))) {
+            if (length(var1) != length(var2)) return(FALSE)
+            if (!identical(names(var1), names(var2))) return(FALSE)
+            for (i in seq_along(var1))
+                if (!matchVar(var1[[i]], var2[[i]])) return(FALSE)
+            return(TRUE)
+        }
+        if (is.numeric(var1) && is.numeric(var2) && length(var1) == 1L && length(var2) == 1L) {
+            if (is.na(var1) || is.na(var2)) return(is.na(var1) && is.na(var2))
+            return(var1 == var2)
+        }
+        FALSE
+    }
+
+    installVar <- function(var) {
+        if (!is.symbol(var) && !is.call(var) && !(is.numeric(var) && length(var) == 1L &&
+            (var == 0 || var == 1)))
+            stop("invalid term in model formula")
+        for (i in seq_along(varlist))
+            if (matchVar(var, varlist[[i]])) return(i)
+        varlist[[length(varlist) + 1L]] <<- var
+        length(varlist)
+    }
+
+    ## ExtractVars — the recursive variable scan exactly as the C walk:
+    ## the response installs first, then right-hand variables in scan
+    ## order; a dot installs the frame columns in frame order.
+    extractVars <- function(formula) {
+        if (is.null(formula) || isZeroOne(formula)) return(invisible(NULL))
+        if (is.symbol(formula)) {
+            if (identical(formula, as.name("."))) {
+                haveDot <<- TRUE
+                if (!is.null(framenames)) {
+                    for (nm in framenames) {
+                        v <- as.name(nm)
+                        already <- length(varlist) > 0L &&
+                            any(vapply(varlist, function(e) matchVar(v, e), TRUE))
+                        if (!already) installVar(v)
                     }
+                } else installVar(formula)
+            } else installVar(formula)
+            return(invisible(NULL))
+        }
+        if (is.call(formula)) {
+            op <- formula[[1L]]
+            if (identical(op, as.name("~"))) {
+                if (response) stop("invalid model formula")
+                if (length(formula) == 2L) {
+                    response <<- FALSE
+                    extractVars(formula[[2L]])
+                } else {
+                    response <<- TRUE
+                    installVar(formula[[2L]])
+                    extractVars(formula[[3L]])
                 }
-                # bare variables crossing directly when one side carries
-                # no compound terms exactly as a * b arranges.
-                icpt <- max(l$intercept, r$intercept)
-                return(list(terms = c(l$terms, r$terms, cross), intercept = icpt))
+                return(invisible(NULL))
             }
-            if (op == ":") {
-                l <- expand(node[[2]])
-                r <- expand(node[[3]])
-                cross <- list()
-                for (lt in l$terms) {
-                    for (rt in r$terms) {
-                        cross[[length(cross) + 1]] <- c(lt, rt)
-                    }
+            if (identical(op, as.name("+"))) {
+                len <- length(formula)
+                if (len > 1L) extractVars(formula[[2L]])
+                if (len > 2L) extractVars(formula[[3L]])
+                return(invisible(NULL))
+            }
+            if (identical(op, as.name(":")) || identical(op, as.name("*")) ||
+                identical(op, as.name("%in%")) || identical(op, as.name("/"))) {
+                extractVars(formula[[2L]])
+                extractVars(formula[[3L]])
+                return(invisible(NULL))
+            }
+            if (identical(op, as.name("^"))) {
+                if (!is.numeric(formula[[3L]])) stop("invalid power in formula")
+                extractVars(formula[[2L]])
+                return(invisible(NULL))
+            }
+            if (identical(op, as.name("-"))) {
+                len <- length(formula)
+                if (len == 2L) extractVars(formula[[2L]])
+                else {
+                    extractVars(formula[[2L]])
+                    extractVars(formula[[3L]])
                 }
-                return(list(terms = cross, intercept = 0))
+                return(invisible(NULL))
             }
-            if (op == "^") {
-                n <- as.integer(node[[3]])
-                base <- expand(node[[2]])
-                # the power expanding every interaction up to order n
-                # across the base's variables exactly as model.c arranges.
-                vars <- unique(unlist(base$terms))
-                if (is.null(vars)) vars <- character(0)
+            if (identical(op, as.name("("))) {
+                extractVars(formula[[2L]])
+                return(invisible(NULL))
+            }
+            installVar(formula)
+            return(invisible(NULL))
+        }
+        stop("invalid model formula in ExtractVars")
+    }
+
+    extractVars(x)
+    nvar <- length(varlist)
+
+    ## The bit-set lattice exactly as the C arrangement — terms are logical
+    ## vectors of length nvar with bit i marking variable i.
+    allocTerm <- function() logical(nvar)
+    setBit <- function(term, which, value) { term[which] <- value; term }
+    orBits <- function(t1, t2) t1 | t2
+    termZero <- function(term) !any(term)
+    termEqual <- function(t1, t2) identical(as.logical(t1), as.logical(t2))
+    bitCount <- function(term) sum(term)
+
+    ## TrimRepeats — duplicate and zero-term removal exactly as the C
+    ## arrangement: leading zero terms drop first, then duplicates and
+    ## interior zero terms, first occurrences surviving in place.
+    trimRepeats <- function(list) {
+        if (!length(list)) return(list)
+        while (length(list) && termZero(list[[1L]])) list <- list[-1L]
+        if (length(list) <= 1L) return(list)
+        keep <- rep(TRUE, length(list))
+        for (i in 2:length(list)) {
+            if (termZero(list[[i]])) { keep[i] <- FALSE; next }
+            for (j in seq_len(i - 1L)) {
+                if (keep[j] && termEqual(list[[i]], list[[j]])) {
+                    keep[i] <- FALSE
+                    break
+                }
+            }
+        }
+        list[keep]
+    }
+
+    stripTerm <- function(term, list) {
+        if (termZero(term)) intercept <<- FALSE
+        if (!length(list)) return(list)
+        keep <- rep(TRUE, length(list))
+        for (i in seq_along(list))
+            if (termEqual(term, list[[i]])) keep[i] <- FALSE
+        list[keep]
+    }
+
+    encodeVars <- function(formula) {
+        if (is.null(formula)) return(list())
+        if (isOne(formula)) {
+            intercept <<- parity
+            return(list())
+        }
+        if (isZero(formula)) {
+            intercept <<- !parity
+            return(list())
+        }
+        if (is.symbol(formula)) {
+            if (identical(formula, as.name(".")) && !is.null(framenames)) {
                 out <- list()
-                for (v in vars) out[[length(out) + 1]] <- v
-                if (n >= 2 && length(vars) >= 2) {
-                    for (ord in 2:min(n, length(vars))) {
-                        combos <- combn(vars, ord, simplify = FALSE)
-                        for (cb in combos) out[[length(out) + 1]] <- cb
-                    }
+                if (!length(framenames)) return(out)
+                seen <- character(0)
+                for (nm in framenames) {
+                    if (nm %in% seen)
+                        stop(gettextf("duplicated name '%s' in data frame using '.'", nm),
+                             domain = NA)
+                    seen <- c(seen, nm)
+                    which <- installVar(as.name(nm))
+                    term <- allocTerm()
+                    term[which] <- TRUE
+                    out[[length(out) + 1L]] <- term
                 }
-                return(list(terms = out, intercept = base$intercept))
+                return(out)
             }
-            if (op == "%in%") {
-                l <- expand(node[[2]])
-                r <- expand(node[[3]])
+            which <- installVar(formula)
+            term <- allocTerm()
+            term[which] <- TRUE
+            return(list(term))
+        }
+        if (is.call(formula)) {
+            op <- formula[[1L]]
+            if (identical(op, as.name("~"))) {
+                if (length(formula) == 2L) return(encodeVars(formula[[2L]]))
+                return(encodeVars(formula[[3L]]))
+            }
+            if (identical(op, as.name("+"))) {
+                len <- length(formula)
+                if (len == 2L) return(encodeVars(formula[[2L]]))
+                left <- encodeVars(formula[[2L]])
+                right <- encodeVars(formula[[3L]])
+                return(trimRepeats(c(left, right)))
+            }
+            if (identical(op, as.name(":"))) {
+                left <- encodeVars(formula[[2L]])
+                right <- encodeVars(formula[[3L]])
                 cross <- list()
-                for (lt in l$terms) {
-                    for (rt in r$terms) {
-                        cross[[length(cross) + 1]] <- c(lt, rt)
-                    }
+                for (l in left) for (r in right)
+                    cross[[length(cross) + 1L]] <- orBits(l, r)
+                return(trimRepeats(cross))
+            }
+            if (identical(op, as.name("*"))) {
+                left <- encodeVars(formula[[2L]])
+                right <- encodeVars(formula[[3L]])
+                cross <- list()
+                for (l in left) for (r in right)
+                    cross[[length(cross) + 1L]] <- orBits(l, r)
+                return(trimRepeats(c(left, right, cross)))
+            }
+            if (identical(op, as.name("%in%"))) {
+                left <- encodeVars(formula[[2L]])
+                right <- encodeVars(formula[[3L]])
+                combined <- allocTerm()
+                for (t in right) combined <- combined | t
+                for (i in seq_along(left)) left[[i]] <- combined | left[[i]]
+                return(trimRepeats(left))
+            }
+            if (identical(op, as.name("/"))) {
+                left <- encodeVars(formula[[2L]])
+                right <- encodeVars(formula[[3L]])
+                combined <- allocTerm()
+                for (t in left) combined <- combined | t
+                for (i in seq_along(right)) right[[i]] <- combined | right[[i]]
+                return(trimRepeats(c(left, right)))
+            }
+            if (identical(op, as.name("^"))) {
+                ip <- as.integer(formula[[3L]])
+                if (is.na(ip) || ip <= 1L) stop("invalid power in formula")
+                left <- encodeVars(formula[[2L]])
+                right <- left
+                term <- list()
+                for (i in seq_len(ip - 1L)) {
+                    cross <- list()
+                    for (l in left) for (r in right)
+                        cross[[length(cross) + 1L]] <- orBits(l, r)
+                    term <- trimRepeats(cross)
+                    right <- term
                 }
-                return(list(terms = cross, intercept = 0))
+                return(term)
+            }
+            if (identical(op, as.name("-"))) {
+                len <- length(formula)
+                if (len == 2L) {
+                    left <- list()
+                    parity <<- !parity
+                    right <- encodeVars(formula[[2L]])
+                    parity <<- !parity
+                } else {
+                    left <- encodeVars(formula[[2L]])
+                    parity <<- !parity
+                    right <- encodeVars(formula[[3L]])
+                    parity <<- !parity
+                }
+                for (t in right) left <- stripTerm(t, left)
+                return(left)
+            }
+            if (identical(op, as.name("("))) {
+                return(encodeVars(formula[[2L]]))
+            }
+            which <- installVar(formula)
+            term <- allocTerm()
+            term[which] <- TRUE
+            return(list(term))
+        }
+        stop("invalid model formula in EncodeVars")
+    }
+
+    formula_terms <- encodeVars(x)
+
+    ## Step 2a — variable names exactly as deparse1line arranges.
+    varnames <- vapply(varlist, deparse1line, "")
+
+    ## Step 2b — offsets: variables whose names carry the offset( prefix
+    ## leave the term lattice entirely and record their variable indices
+    ## exactly as the C arrangement arranges.
+    is_offset <- startsWith(varnames, "offset(")
+    if (length(x) == 3L && length(is_offset)) is_offset[1L] <- FALSE
+    offset_idx <- which(is_offset)
+    if (length(offset_idx)) {
+        if (length(formula_terms)) {
+            drop_term <- vapply(formula_terms, function(t) any(t[offset_idx]), TRUE)
+            formula_terms <- formula_terms[!drop_term]
+        }
+    }
+
+    ## Step 3 — stable reorder by bit count exactly as the C arrangement;
+    ## keep.order leaves the lattice in first-appearance order.
+    counts <- if (length(formula_terms)) vapply(formula_terms, bitCount, 0L) else integer(0)
+    if (length(formula_terms) && !keep.order) {
+        ord <- order(counts)
+        formula_terms <- formula_terms[ord]
+        counts <- counts[ord]
+    }
+
+    ## Step 4 — the factors pattern exactly as TermCode arranges: entries
+    ## code 1 for contrasts and 2 for dummy indicators, the heuristic
+    ## scanning preceding terms (in final sorted order) for a superset of
+    ## the marginal term with the variable eliminated.
+    termCode <- function(termlist, which_term, which_bit) {
+        margin <- termlist[[which_term]]
+        margin[which_bit] <- FALSE
+        if (!any(margin)) return(1L)
+        if (which_term > 1L) {
+            for (j in seq_len(which_term - 1L)) {
+                ct <- termlist[[j]]
+                if (!any(margin & !ct)) return(1L)
             }
         }
-        # the atomic leaf — symbols and function calls both registering as
-        # single variables exactly as model.c arranges.
-        key <- register_var(node)
-        list(terms = list(key), intercept = 0)
+        2L
     }
-    expanded <- expand(rhs)
-    # dot detection exactly as GNU errors when data is absent
-    if (any(vapply(expanded$terms, function(t) any(t == "."), TRUE))) {
-        if (is.null(data)) stop("'.' in formula and no 'data' argument")
-    }
-    # deduplication preserving first appearance exactly as GNU arranges.
-    seen <- character(0)
-    uniq <- list()
-    for (t in expanded$terms) {
-        sig <- paste(t, collapse = "\r")
-        if (!(sig %in% seen)) {
-            seen <- c(seen, sig)
-            uniq[[length(uniq) + 1]] <- t
-        }
-    }
-    # sorting by order then first appearance — the stable arrangement.
-    orders <- vapply(uniq, length, 0L)
-    ord_idx <- order(orders)
-    uniq <- uniq[ord_idx]
-    orders <- orders[ord_idx]
-    labels <- vapply(uniq, function(t) paste(t, collapse = ":"), "")
-    # the variables list — response leading exactly as GNU arranges.
-    resp_key <- NULL
-    if (has_response) {
-        resp_key <- paste(deparse(x[[2]]), collapse = " ")
-        if (!(resp_key %in% var_keys)) {
-            var_keys <- c(resp_key, var_keys)
-            var_vals <- c(list(x[[2]]), var_vals)
-        } else {
-            repos <- match(resp_key, var_keys)
-            var_keys <- c(resp_key, var_keys[var_keys != resp_key])
-            var_vals <- c(var_vals[repos], var_vals[-repos])
-        }
-    }
-    all_keys <- var_keys
-    # factors matrix — rows variables, columns terms exactly as GNU.
-    nvar <- length(all_keys)
-    nt <- length(uniq)
-    facs <- matrix(0L, nrow = nvar, ncol = nt)
-    if (nt > 0) {
-        dimnames(facs) <- list(all_keys, labels)
-        for (j in seq_len(nt)) {
-            for (v in uniq[[j]]) {
-                facs[match(v, all_keys), j] <- 1L
+    nterm <- length(formula_terms)
+    if (nterm > 0L) {
+        facs <- matrix(0L, nrow = nvar, ncol = nterm)
+        for (j in seq_len(nterm)) {
+            for (i in seq_len(nvar)) {
+                if (formula_terms[[j]][i])
+                    facs[i, j] <- termCode(formula_terms, j, i)
             }
         }
     } else {
-        dimnames(facs) <- list(all_keys, NULL)
+        ## GNU's empty lattice exactly — the zero-term factors attribute is
+        ## a bare zero-length integer vector, no dim, exactly as the
+        ## allocVector(INTSXP, 0) arrangement arranges.
+        facs <- integer(0)
     }
-    # the variables language list — the list() call carrying every
-    # variable expression exactly as GNU's arrangement arranges.
-    vlist <- lapply(all_keys, function(k) var_vals[[match(k, var_keys)]])
-    variables <- as.call(c(list(as.name("list")), vlist))
-    icpt <- expanded$intercept
-    intercept <- if (icpt == -1) 0L else 1L
-    ## GNU's simplify pass exactly — the canonical rebuild replacing the
-    ## underlying tree with the sorted term lattice exactly as C_termscan
-    ## arranges, the intercept riding as a bare 1 or trailing - 1.
-    dots <- list(...)
-    if (isTRUE(dots$simplify)) {
-        termtext <- if (length(labels)) paste(labels, collapse = "+") else ""
-        if (intercept == 1L) {
-            if (!length(labels)) termtext <- "1"
-        } else {
-            termtext <- if (length(labels)) paste(termtext, "- 1") else "1 - 1"
+
+    ## Step 5 — term labels joining the variable names in bit order exactly
+    ## as the C arrangement arranges.
+    labels <- character(nterm)
+    if (nterm > 0L) {
+        for (j in seq_len(nterm)) {
+            bits <- which(formula_terms[[j]])
+            labels[j] <- paste(varnames[bits], collapse = ":")
         }
-        newrhs <- str2lang(termtext)
-        if (has_response) x[[3]] <- newrhs else x[[2]] <- newrhs
+        dimnames(facs) <- list(varnames, labels)
     }
-    # explicit zero with no terms at all answering zero exactly as GNU.
-    attributes(x) <- c(attributes(x), list(
-        variables = variables,
-        factors = facs,
-        term.labels = labels,
-        order = as.integer(orders),
-        intercept = as.integer(intercept),
-        response = if (has_response) 1L else 0L
-    ))
-    class(x) <- c("terms", "formula")
-    x
+
+    ## specials — variable indices of calls headed by each special exactly
+    ## as the C arrangement arranges.
+    specials_attr <- NULL
+    if (!is.null(specials)) {
+        specials_attr <- vector("list", length(specials))
+        names(specials_attr) <- specials
+        for (j in seq_along(specials)) {
+            ss <- specials[j]
+            hits <- integer(0)
+            for (l in seq_along(varlist)) {
+                call <- varlist[[l]]
+                if (is.call(call) && is.symbol(call[[1L]]) &&
+                    identical(as.character(call[[1L]]), ss))
+                    hits <- c(hits, as.integer(l))
+            }
+            specials_attr[[j]] <- if (length(hits)) hits else NULL
+        }
+    }
+
+    ## Step 6 — the dot substitution rewriting the retained formula
+    ## syntactically exactly as ExpandDots arranges.
+    ans <- x
+    if (haveDot) {
+        if (length(framenames)) {
+            rhs <- as.name(framenames[[1L]])
+            if (length(framenames) > 1L) {
+                for (i in 2:length(framenames))
+                    rhs <- as.call(list(as.name("+"), rhs, as.name(framenames[[i]])))
+            }
+            expandDots <- function(node, dotexp) {
+                if (is.symbol(node) && identical(node, as.name("."))) return(dotexp)
+                if (is.call(node) || is.pairlist(node)) {
+                    for (i in seq_along(node)) node[[i]] <- expandDots(node[[i]], dotexp)
+                    return(node)
+                }
+                node
+            }
+            if (length(ans) == 3L) ans[[3L]] <- expandDots(ans[[3L]], rhs)
+            else ans[[2L]] <- expandDots(ans[[2L]], rhs)
+        } else if (!allowDotAsName && is.null(names(data))) {
+            stop("'.' in formula and no 'data' argument")
+        }
+    }
+
+    ## The attribute lattice exactly as the C arrangement orders it:
+    ## variables, [offset], factors, term.labels, [specials], order,
+    ## intercept, response, class.
+    variables <- as.call(c(list(as.name("list")), varlist))
+    attrs <- list(variables = variables)
+    if (length(offset_idx)) attrs$offset <- as.integer(offset_idx)
+    attrs$factors <- facs
+    attrs$term.labels <- labels
+    if (!is.null(specials_attr)) attrs$specials <- specials_attr
+    attrs$order <- as.integer(counts)
+    attrs$intercept <- as.integer(intercept)
+    attrs$response <- as.integer(if (length(x) == 3L) 1L else 0L)
+    attributes(ans) <- attrs
+    attr(ans, "class") <- "terms"
+
+    if (simplify) {
+        a <- attributes(ans)
+        ans <- fixFormulaObject(ans)
+        attributes(ans) <- a
+    }
+    environment(ans) <- environment(x)
+    if (!inherits(ans, "formula"))
+        class(ans) <- c(oldClass(ans), "formula")
+    ans
 }
 terms <- function(x, ...) UseMethod("terms")
-
-

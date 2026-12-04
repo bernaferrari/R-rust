@@ -123,11 +123,32 @@ pub fn extract_s3_dispatch(
         None => return Ok(None),
     };
     let classes = string_vec(heap, interner, class_attr);
+    // GNU's primitive method lookup exactly — the internal generic's
+    // methods table answers the registered-but-unexported methods the
+    // caller-chain walk cannot reach, exactly as R_findMethod's fallback
+    // arranges for `[` and `[[` on namespace-registered classes such as
+    // stats' `[.terms`.
+    let table_sym = interner.intern_symbol(".__S3MethodsTable__.");
+    let method_table = heap
+        .packages
+        .base_namespace_id
+        .and_then(|home| r_core::env::lookup_in_frame(heap, home, table_sym))
+        .map(|binding| binding.value);
     for (index, cls) in classes.iter().enumerate() {
         let name = format!("{prefix}{cls}");
         let sym = interner.intern_symbol(&name);
-        if let Some((_, binding)) = r_core::env::lookup(heap, caller_env, sym) {
-            let method = binding.value;
+        let chained = r_core::env::lookup(heap, caller_env, sym);
+        let registered = if chained.is_none() {
+            method_table.and_then(|table| {
+                r_core::env::lookup_in_frame(heap, table, sym).map(|binding| binding.value)
+            })
+        } else {
+            None
+        };
+        let selected = chained
+            .map(|(_, binding)| binding.value)
+            .or(registered);
+        if let Some(method) = selected {
             if matches!(heap.object(method), Some(RObject::Closure { .. })) {
                 // GNU's primitive-method dispatch exactly: `[` and `[[`
                 // are internal generics, so the selected method runs with
