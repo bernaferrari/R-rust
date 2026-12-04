@@ -200,6 +200,7 @@ pub fn translate_char_to_native(
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn non_empty_env(name: &str) -> Option<String> {
     std::env::var(name).ok().filter(|value| !value.is_empty())
 }
