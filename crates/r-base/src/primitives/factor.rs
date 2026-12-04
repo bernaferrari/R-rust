@@ -431,6 +431,17 @@ fn finish_factor(
     interned: Vec<r_core::intern::InternedStr>,
     ordered: bool,
 ) -> EvalResult {
+    // GNU's levels validation exactly: factor objects can never carry a
+    // duplicated label, the first repeated position naming the error.
+    for j in 1..interned.len() {
+        if interned[..j].contains(&interned[j]) {
+            return Err(EvalError::Condition(format!(
+                "factor level [{}] is duplicated",
+                j + 1
+            ))
+            .into());
+        }
+    }
     let obj = heap.alloc(RObject::Integer(codes));
     let levels_obj = heap.alloc(RObject::String(interned));
     let obj = copy_with_attrib(heap, interner, obj, "levels", levels_obj).map_err(RSignal::from)?;

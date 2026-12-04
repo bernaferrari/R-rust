@@ -795,10 +795,17 @@ fn if_form(
                     }
                 }
             }
+            Some(RObject::Raw(values)) if !values.is_empty() => {
+                if values.len() > 1 {
+                    return Err(EvalError::TypeError("the condition has length > 1").into());
+                }
+                values[0] != 0
+            }
             Some(RObject::Logical(_))
             | Some(RObject::Integer(_))
             | Some(RObject::Real(_))
-            | Some(RObject::String(_)) => {
+            | Some(RObject::String(_))
+            | Some(RObject::Raw(_)) => {
                 return Err(EvalError::TypeError("argument is of length zero").into());
             }
             _ => {
@@ -824,6 +831,9 @@ fn loop_truthy(heap: &Heap, value: ValueId) -> Result<bool, RSignal> {
         Some(RObject::Logical(values)) if !values.is_empty() => Ok(values[0] != 0),
         Some(RObject::Integer(values)) if !values.is_empty() => Ok(values[0] != 0),
         Some(RObject::Real(values)) if !values.is_empty() => Ok(values[0] != 0.0),
+        // GNU's asLogical coercion accepts raw bytes as nonzero truth exactly
+        // as the C-level scalar condition lattice arranges.
+        Some(RObject::Raw(values)) if !values.is_empty() => Ok(values[0] != 0),
         _ => Err(EvalError::TypeError("condition must be logical").into()),
     }
 }

@@ -2,3 +2,11 @@
 as.symbol <- as.name
 
 as.vector <- function(x, mode = "any") .Internal(as.vector(x, mode))
+
+## GNU as.null generic/default exactly as base/R/as.R arranges.
+as.null <- function(x,...) UseMethod("as.null")
+as.null.default <- function(x,...) NULL
+
+## GNU as.expression generic/default exactly as base/R/as.R arranges.
+as.expression <- function(x,...) UseMethod("as.expression")
+as.expression.default <- function(x,...) .Internal(as.vector(x, "expression"))

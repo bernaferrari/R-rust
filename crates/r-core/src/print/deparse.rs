@@ -1650,6 +1650,11 @@ fn deparse_base(
             let (surround, parts) = deparse_complex_elements(vals, opts);
             assemble_atomic(&parts, surround.then_some("as.complex"), false)
         }
+        // GNU's raw lattice round-trips through as.raw(0xhh) exactly as
+        // deparse.c arranges, including the c() payload for vectors.
+        Some(RObject::Raw(vals)) if vals.len() == 1 => {
+            format!("as.raw(0x{:02x})", vals[0])
+        }
         // Zero-length atomic vectors deparse through their typed
         // constructor exactly as GNU — integer(0), numeric(0) — the
         // roundtrip reconstructing the precise type.
@@ -1718,6 +1723,10 @@ fn deparse_base(
             let opts = ctx.control;
             let (surround, parts) = deparse_complex_elements(vals, opts);
             assemble_atomic(&parts, surround.then_some("as.complex"), true)
+        }
+        Some(RObject::Raw(vals)) if !vals.is_empty() => {
+            let parts: Vec<String> = vals.iter().map(|v| format!("0x{v:02x}")).collect();
+            format!("as.raw(c({}))", parts.join(", "))
         }
         // Generic vectors deparse through their list() construction
         // exactly as GNU — each element deparsed comma-separated, NULL

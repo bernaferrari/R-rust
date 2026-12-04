@@ -3176,6 +3176,44 @@ stopifnot(identical(ans, "[1]  2+0i 38+0i"))
             .expect("cbind complex/qr.solve GNU oracle regression");
     }
 
+    /// GNU mood.test htest fields print exactly, and the raw-condition /
+    /// concatenation lattice accepts bytes across every coercion target.
+    #[test]
+    fn mood_htest_and_raw_condition_concat_oracle_regression() {
+        let mut session = Session::new();
+        let script = r#"
+set.seed(123)
+x <- rnorm(50, 10, 5)
+y <- rnorm(50, 2, 5)
+ans <- capture.output(print(mood.test(x, y)))
+stopifnot(identical(ans, c("", "	Mood two-sample test of scale", "",
+    "data:  x and y", "Z = -0.22753, p-value = 0.82",
+    "alternative hypothesis: two.sided", "")))
+r <- as.raw(1)
+stopifnot(if (r) TRUE)
+for (type in c("null", "logical", "integer", "double", "complex",
+               "character", "list", "expression")) {
+    invisible(c(r, r, get(sprintf("as.%s", type))(1)))
+}
+stopifnot(identical(c(r, as.character(1)), c("01", "1")))
+stopifnot(identical(deparse(as.raw(1)), "as.raw(0x01)"))
+c1 <- c("a.b", "a"); c2 <- c("c", "b.c")
+fi <- interaction(c1, c2)
+stopifnot(identical(levels(fi), c("a.b.c", "a.b.b.c", "a.c")),
+          identical(as.integer(fi), rep.int(1L, 2)))
+eg <- tryCatch(gl(2, 3, labels = c("A", "A")), error = identity)
+ef <- tryCatch(factor(c("A", "A"), levels = c("A", "A")), error = identity)
+stopifnot(identical(conditionMessage(eg), "factor level [2] is duplicated"),
+          identical(conditionMessage(ef), "factor level [2] is duplicated"))
+eq <- tryCatch(sprintf("%q %d", 1), error = identity)
+stopifnot(identical(conditionMessage(eq),
+    "invalid format '%q %d'; use format %f, %e, %g or %a for numeric objects"))
+"#;
+        session
+            .eval_script(script)
+            .expect("mood/raw GNU oracle regression");
+    }
+
     /// GNU Bessel surface exactly: all four base wrappers resolve through
     /// their .Internal kernels, and negative integer orders of I reflect to
     /// the positive-order values bit-identically.

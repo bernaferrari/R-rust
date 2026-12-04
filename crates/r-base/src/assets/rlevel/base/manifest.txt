@@ -101,6 +101,7 @@ dates.part03.R
 datetime.part06.R
 dates.part04.R
 factor.R
+interaction.R
 conditions.part02.R
 character.part05.R
 character.part06.R

@@ -943,6 +943,44 @@ pub(super) fn as_vector_builtin(
             if mode == "character" {
                 return coerce_character(heap, interner, stripped);
             }
+            if mode == "expression" {
+                if let Some(RObject::Expression(items)) = heap.object(stripped) {
+                    let items = items.clone();
+                    return Ok(heap.alloc(RObject::Expression(items)));
+                }
+                if let Some(RObject::List(items)) = heap.object(stripped) {
+                    let items = items.clone();
+                    return Ok(heap.alloc(RObject::Expression(items)));
+                }
+                let len = vector_length(heap, stripped).unwrap_or(0);
+                let mut out = Vec::with_capacity(len);
+                for i in 0..len {
+                    let item = match heap.object(stripped) {
+                        Some(RObject::Logical(values)) => {
+                            heap.alloc(RObject::Logical(vec![values[i]]))
+                        }
+                        Some(RObject::Integer(values)) => {
+                            heap.alloc(RObject::Integer(vec![values[i]]))
+                        }
+                        Some(RObject::Real(values)) => heap.alloc(RObject::Real(vec![values[i]])),
+                        Some(RObject::Complex(values)) => {
+                            heap.alloc(RObject::Complex(vec![values[i]]))
+                        }
+                        Some(RObject::String(values)) => {
+                            heap.alloc(RObject::String(vec![values[i]]))
+                        }
+                        Some(RObject::Raw(values)) => heap.alloc(RObject::Raw(vec![values[i]])),
+                        // GNU's non-atomic payloads enter the expression as
+                        // their whole object exactly as as.expression arranges.
+                        _ => stripped,
+                    };
+                    out.push(item);
+                    if matches!(heap.object(stripped), Some(RObject::Language { .. } | RObject::Symbol { .. } | RObject::Closure { .. } | RObject::Primitive(_) | RObject::Environment { .. })) {
+                        break;
+                    }
+                }
+                return Ok(heap.alloc(RObject::Expression(out)));
+            }
             if mode == "list" {
                 let type_name = match heap.object(first) {
                     Some(RObject::Closure { .. }) => Some("closure"),

@@ -495,7 +495,7 @@ pub fn concat_primitive_inner(
                     }
                     Flat::Raw(values) => {
                         for v in values {
-                            out.push(interner.intern_string(&format!("{v}")));
+                            out.push(interner.intern_string(&format!("{v:02x}")));
                         }
                     }
                 }
@@ -2570,9 +2570,18 @@ pub(super) fn gl_builtin(
         })
         .collect();
     let result = heap.alloc(RObject::Integer(codes));
-    let interned: Vec<_> = labels
+    let active_labels: Vec<&String> = labels.iter().take(n_levels).collect();
+    for j in 1..active_labels.len() {
+        if active_labels[..j].contains(&active_labels[j]) {
+            return Err(EvalError::Condition(format!(
+                "factor level [{}] is duplicated",
+                j + 1
+            ))
+            .into());
+        }
+    }
+    let interned: Vec<_> = active_labels
         .iter()
-        .take(n_levels)
         .map(|s| interner.intern_string(s))
         .collect();
     let levels_obj = heap.alloc(RObject::String(interned));

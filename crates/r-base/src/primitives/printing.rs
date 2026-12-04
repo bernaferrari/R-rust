@@ -817,7 +817,7 @@ pub fn sprintf_primitive(
                     }
                     if !matches!(
                         original.conversion,
-                        'd' | 'i' | 'o' | 'x' | 'X' | 'f' | 'e' | 'E' | 'g' | 'G' | 'a' | 'A' | 's'
+                        'd' | 'i' | 'o' | 'x' | 'X' | 'f' | 'e' | 'E' | 'g' | 'G' | 'a' | 'A' | 's' | 'n' | 'q'
                     ) {
                         return Err(EvalError::Condition(format!(
                             "unrecognised format specification '{}'",
@@ -899,6 +899,13 @@ pub fn sprintf_primitive(
                         return Err(EvalError::Condition(format!(
                             "invalid format '{}'; use format %s for character objects",
                             spec.raw
+                        ))
+                        .into());
+                    }
+                    if matches!(spec.conversion, 'n' | 'q') {
+                        return Err(EvalError::Condition(format!(
+                            "invalid format '{}'; use format %f, %e, %g or %a for numeric objects",
+                            element_fmt
                         ))
                         .into());
                     }
