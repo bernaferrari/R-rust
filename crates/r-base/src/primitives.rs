@@ -59,8 +59,8 @@ pub use connections::{
     connection_write, file_copy_primitive, file_exists_primitive, file_path_primitive,
     file_primitive, file_remove_primitive, file_rename_primitive, gzcon_primitive, is_connection,
     isopen_primitive, open_file_connection, pipe_primitive, rawconnection_primitive,
-    rawconnectionvalue_primitive, read_fwf_primitive, readbin_primitive, readchar_primitive,
-    readlines_primitive, scalar_usize, scan_primitive, sink_primitive,
+    rawconnectionvalue_primitive, read_dcf_primitive, read_fwf_primitive, readbin_primitive,
+    readchar_primitive, readlines_primitive, scalar_usize, scan_primitive, sink_primitive,
     standard_connection_primitive, with_conn, write_table_primitive, writebin_primitive,
     writechar_primitive, writelines_primitive,
 };
@@ -1541,6 +1541,11 @@ fn call_primitive_cold(
                         if let Some(RObject::Symbol { name, .. }) = heap.object(*car) {
                             let head = interner.symbol_name(*name).to_string();
                             match head.as_str() {
+                                "readDCF" => {
+                                    return read_dcf_primitive(
+                                        heap, interner, inner_args, caller_env,
+                                    );
+                                }
                                 "getNamespaceValue" => {
                                     let v = eval_args(heap, interner, inner_args, caller_env, 3)?;
                                     let package = string_operand(heap, interner, v[0])

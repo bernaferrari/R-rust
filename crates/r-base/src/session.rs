@@ -3225,6 +3225,36 @@ stopifnot(identical(getOption("OutDec"), "."), identical(getOption("show.signif.
             .expect("drop1 dot terms/anova regression");
     }
 
+    /// GNU write.dcf folds list-style fields through strwrap/formatDL,
+    /// doubles the leading whitespace before a continuation beginning with
+    /// a period, omits NA fields, preserves empty fields, and separates
+    /// records with exactly one blank line.
+    #[test]
+    fn write_dcf_folding_and_record_layout_regression() {
+        let mut session = Session::new();
+        let script = r#"
+zz <- textConnection("foo", "w")
+write.dcf(list(Description = 'what a fat goat .haha'), file = zz, indent = 1, width = 10)
+close(zz)
+stopifnot(identical(foo, c("Description:", " what a", " fat goat", "  .haha")))
+x <- data.frame(A=c("one", "two"), B=c(NA, "x"), C=c("", "empty"), stringsAsFactors=FALSE)
+zz <- textConnection("dcfout", "w")
+write.dcf(x, file = zz, indent = 2, width = 20)
+close(zz)
+stopifnot(identical(dcfout, c("A: one", "C:", "", "A: two", "B: x", "C: empty")))
+y <- data.frame(A=c("one", "two"), stringsAsFactors=FALSE)
+y$D <- list(c("a", "b"), NA)
+y$E <- list(character(0), c("z", "zz"))
+zz <- textConnection("dcflist", "w")
+write.dcf(y, file = zz, indent = 2, width = 12)
+close(zz)
+stopifnot(identical(dcflist, c("A: one", "D: a", "D: b", "", "A: two", "E: z", "E: zz")))
+"#;
+        session
+            .eval_script(script)
+            .expect("write.dcf folding/record regression");
+    }
+
     /// duplicated's incomparables lattice excludes every matching value
     /// rather than treating the argument as a duplicate predicate.
     #[test]

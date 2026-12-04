@@ -463,7 +463,23 @@ pub fn plot_window_primitive(
             _ => "r".to_string(),
         }
     };
+    // GNU's GPlotWindow zero-range arrangement: a degenerate limit is
+    // first opened to a finite interval — unit width around zero and
+    // ±0.4*|x| otherwise — and the regular xaxs/yaxs extension then
+    // applies. Thus plot(1, 1)'s default "r" window is 1 ± 0.432 exactly.
+    let nonzero = |lo: f64, hi: f64| {
+        if lo == hi {
+            if lo == 0.0 {
+                (lo - 1.0, hi + 1.0)
+            } else {
+                (lo - 0.4 * lo.abs(), hi + 0.4 * hi.abs())
+            }
+        } else {
+            (lo, hi)
+        }
+    };
     let extend = |lo: f64, hi: f64, style: &str| {
+        let (lo, hi) = nonzero(lo, hi);
         if style == "i" {
             (lo, hi)
         } else {

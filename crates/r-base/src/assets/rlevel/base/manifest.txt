@@ -34,6 +34,7 @@ grep.R
 character.part03.R
 xor.R
 strwrap.R
+dcf.R
 character.part04.R
 datetime.part01.R
 dates.part01.R
