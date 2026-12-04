@@ -251,6 +251,26 @@ pub fn arithmetic(
         }
         ops
     };
+    // GNU's R_binary pre-pass exactly: once both operands are known to be
+    // arithmetic types, length-one arrays shed their dimension against a
+    // vector operand, conformability and time-series lengths are checked,
+    // and the recycling warning fires before the fold. The shape metadata
+    // the attribute lattice reads below is the adjusted operand pair.
+    let arithmetic_types_valid = operands.iter().all(|operand| {
+        matches!(
+            heap.object(*operand),
+            Some(RObject::Nil)
+                | Some(RObject::Logical(_))
+                | Some(RObject::Integer(_))
+                | Some(RObject::Real(_))
+                | Some(RObject::Complex(_))
+        ) || *operand == ValueId::NIL
+    });
+    let operands = if arithmetic_types_valid {
+        prepare_binary_operands(heap, interner, operands, caller_env)?
+    } else {
+        operands
+    };
     // Complex arithmetic: either operand complex promotes both exactly as
     // GNU's type lattice, complex being the highest arithmetic type.
     let complex_involved = matches!(heap.object(operands[0]), Some(RObject::Complex(_)))
@@ -274,7 +294,7 @@ pub fn arithmetic(
                     }
                 });
                 let result = heap.alloc(RObject::Integer(folded));
-                return Ok(propagate_attributes(
+                return Ok(propagate_arithmetic_attributes(
                     heap,
                     interner,
                     operands[0],
@@ -332,7 +352,7 @@ pub fn arithmetic(
                     call,
                 )?;
             }
-            Ok(propagate_attributes(
+            Ok(propagate_arithmetic_attributes(
                 heap,
                 interner,
                 operands[0],
@@ -355,7 +375,7 @@ pub fn arithmetic(
             } else if (right_date && !left_date) || (right_posix && !left_posix) {
                 propagate_attributes(heap, interner, operands[1], operands[1], result)
             } else {
-                propagate_attributes(heap, interner, operands[0], operands[1], result)
+                propagate_arithmetic_attributes(heap, interner, operands[0], operands[1], result)
             };
             let op_text = match op {
                 ADD => "+",
@@ -508,6 +528,400 @@ pub fn arithmetic(
             Ok(result)
         }
     }
+}
+
+/// Read one object's attribute chain in chain order as `(name, value)`
+/// entries. GNU's attribute store is a tagged pairlist; order is observable
+/// through `attributes()` and through copyMostAttrib's replacement lattice.
+fn attribute_entries(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> Vec<(String, ValueId)> {
+    let mut entries = Vec::new();
+    let mut cursor = heap
+        .get(value)
+        .map(|slot| slot.attrib)
+        .unwrap_or(ValueId::NIL);
+    for _ in 0..100_000 {
+        if cursor == ValueId::NIL {
+            break;
+        }
+        let (car, cdr, tag) = match heap.object(cursor) {
+            Some(RObject::Pairlist { car, cdr, tag }) => (*car, *cdr, *tag),
+            _ => break,
+        };
+        let name = match heap.object(tag) {
+            Some(RObject::Symbol { name, .. }) => interner.symbol_name(*name).to_string(),
+            _ => String::new(),
+        };
+        entries.push((name, car));
+        cursor = cdr;
+    }
+    entries
+}
+
+/// Rebuild an attribute chain from ordered entries. The chain nodes are
+/// freshly allocated, while the values retain their identities exactly as
+/// GNU's shallow attribute installation arranges.
+fn build_attribute_chain(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    entries: &[(String, ValueId)],
+) -> ValueId {
+    let mut chain = ValueId::NIL;
+    for (name, value) in entries.iter().rev() {
+        let sym = interner.intern_symbol(name);
+        let tag = heap.alloc(RObject::Symbol {
+            name: sym,
+            value: ValueId::UNBOUND,
+            internal: ValueId::UNBOUND,
+        });
+        chain = heap.alloc(RObject::Pairlist {
+            car: *value,
+            cdr: chain,
+            tag,
+        });
+    }
+    chain
+}
+
+fn remove_attribute_in_place(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    target: ValueId,
+    attr_name: &str,
+) {
+    let entries: Vec<(String, ValueId)> = attribute_entries(heap, interner, target)
+        .into_iter()
+        .filter(|(name, _)| name != attr_name)
+        .collect();
+    let chain = build_attribute_chain(heap, interner, &entries);
+    if let Some(slot) = heap.get_mut(target) {
+        slot.attrib = chain;
+    }
+}
+
+/// GNU `installAttrib` on a fresh result: replacement keeps the existing
+/// chain position while a new attribute appends at the chain end. This
+/// ordering is visible when two operands carry overlapping custom
+/// attributes — the right operand is copied first and the left then
+/// overwrites in place.
+fn install_attribute_in_place(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    target: ValueId,
+    attr_name: &str,
+    attr_value: ValueId,
+) {
+    if attr_value == ValueId::NIL {
+        remove_attribute_in_place(heap, interner, target, attr_name);
+        return;
+    }
+    let mut cursor = heap
+        .get(target)
+        .map(|slot| slot.attrib)
+        .unwrap_or(ValueId::NIL);
+    let mut last = ValueId::NIL;
+    let mut found = false;
+    for _ in 0..100_000 {
+        if cursor == ValueId::NIL {
+            break;
+        }
+        let (cdr, tag) = match heap.object(cursor) {
+            Some(RObject::Pairlist { cdr, tag, .. }) => (*cdr, *tag),
+            _ => break,
+        };
+        let matches_name = match heap.object(tag) {
+            Some(RObject::Symbol { name, .. }) => interner.symbol_name(*name) == attr_name,
+            _ => false,
+        };
+        if matches_name {
+            if let Some(RObject::Pairlist { car, .. }) = heap.object_mut(cursor) {
+                *car = attr_value;
+            }
+            found = true;
+            break;
+        }
+        last = cursor;
+        cursor = cdr;
+    }
+    if found {
+        return;
+    }
+    let sym = interner.intern_symbol(attr_name);
+    let tag = heap.alloc(RObject::Symbol {
+        name: sym,
+        value: ValueId::UNBOUND,
+        internal: ValueId::UNBOUND,
+    });
+    let node = heap.alloc(RObject::Pairlist {
+        car: attr_value,
+        cdr: ValueId::NIL,
+        tag,
+    });
+    if last != ValueId::NIL {
+        if let Some(RObject::Pairlist { cdr, .. }) = heap.object_mut(last) {
+            *cdr = node;
+        }
+    } else if let Some(slot) = heap.get_mut(target) {
+        slot.attrib = node;
+    }
+}
+
+/// GNU `copyMostAttrib`: every attribute except names, dim and dimnames
+/// copies in source-chain order. The object-level S4 bit follows the input
+/// exactly as the C implementation's explicit bit copy arranges.
+fn copy_most_attribs(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    source: ValueId,
+    target: ValueId,
+) {
+    for (name, value) in attribute_entries(heap, interner, source) {
+        if name != "names" && name != "dim" && name != "dimnames" {
+            install_attribute_in_place(heap, interner, target, &name, value);
+        }
+    }
+    let source_s4 = heap.get(source).is_some_and(|slot| slot.flags.s4);
+    if let Some(slot) = heap.get_mut(target) {
+        slot.flags.s4 = source_s4;
+    }
+}
+
+/// Whether GNU's `isArray` sees this operand: a nonempty integer dim
+/// attribute on a vector. Arithmetic operands reaching this lattice are
+/// already numeric vectors or NULL.
+fn array_dim_attribute(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> Option<ValueId> {
+    let dim = get_attrib(heap, interner, value, "dim")?;
+    match heap.object(dim) {
+        Some(RObject::Integer(values)) if !values.is_empty() => Some(dim),
+        _ => None,
+    }
+}
+
+fn dim_values(heap: &Heap, dim: ValueId) -> Vec<i32> {
+    match heap.object(dim) {
+        Some(RObject::Integer(values)) => values.clone(),
+        _ => Vec::new(),
+    }
+}
+
+fn strip_array_dimension(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    value: ValueId,
+) -> Result<ValueId, RSignal> {
+    // GNU removes dim through removeAttrib, whose dim case strips dimnames
+    // at the same time. Names and every non-shape attribute survive.
+    let without_dim = remove_attrib(heap, interner, value, "dim").map_err(RSignal::from)?;
+    remove_attrib(heap, interner, without_dim, "dimnames").map_err(RSignal::from)
+}
+
+fn arithmetic_warning(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    operands: &[ValueId],
+    text: &str,
+    caller_env: ValueId,
+) -> Result<(), RSignal> {
+    let frame = heap.eval.eval_roots.frame();
+    for operand in operands {
+        frame.protect(*operand);
+    }
+    let call = heap.eval.primitive_call;
+    crate::primitives::conditions::signal_warning_with_call(
+        heap, interner, text, caller_env, call,
+    )
+}
+
+/// GNU R_binary's shape prelude. Length-one arrays in array/vector
+/// arithmetic shed their dimensions after the deprecation warning;
+/// two arrays must have identical extents; recycling warnings precede the
+/// elementwise fold exactly as arithmetic.c arranges.
+fn prepare_binary_operands(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    mut operands: Vec<ValueId>,
+    caller_env: ValueId,
+) -> Result<Vec<ValueId>, RSignal> {
+    if operands.len() != 2 {
+        return Ok(operands);
+    }
+    let mut left = operands[0];
+    let mut right = operands[1];
+    let left_len = vector_length(heap, left).unwrap_or(0);
+    let right_len = vector_length(heap, right).unwrap_or(0);
+    let mut left_array = array_dim_attribute(heap, interner, left).is_some();
+    let mut right_array = array_dim_attribute(heap, interner, right).is_some();
+    if left_array != right_array {
+        if left_array && left_len == 1 && right_len != 1 {
+            if right_len != 0 {
+                arithmetic_warning(
+                    heap,
+                    interner,
+                    &[left, right],
+                    "Recycling array of length 1 in array-vector arithmetic is deprecated.\n  Use c() or as.vector() instead.",
+                    caller_env,
+                )?;
+            }
+            left = strip_array_dimension(heap, interner, left)?;
+        }
+        if right_array && right_len == 1 && left_len != 1 {
+            if left_len != 0 {
+                arithmetic_warning(
+                    heap,
+                    interner,
+                    &[left, right],
+                    "Recycling array of length 1 in vector-array arithmetic is deprecated.\n  Use c() or as.vector() instead.",
+                    caller_env,
+                )?;
+            }
+            right = strip_array_dimension(heap, interner, right)?;
+        }
+    }
+    operands[0] = left;
+    operands[1] = right;
+    left_array = array_dim_attribute(heap, interner, left).is_some();
+    right_array = array_dim_attribute(heap, interner, right).is_some();
+    if left_array && right_array {
+        let left_dims = dim_values(heap, array_dim_attribute(heap, interner, left).unwrap());
+        let right_dims = dim_values(heap, array_dim_attribute(heap, interner, right).unwrap());
+        if left_dims != right_dims {
+            return Err(EvalError::Condition("non-conformable arrays".to_string()).into());
+        }
+    }
+    // Time-series operands carry tsp independently of class. The ts side
+    // must be at least as long as the vector side exactly as GNU's
+    // ERROR_TSVEC_MISMATCH lattice arranges.
+    let left_ts = get_attrib(heap, interner, left, "tsp").is_some();
+    let right_ts = get_attrib(heap, interner, right, "tsp").is_some();
+    if left_ts && !right_ts && left_len < right_len
+        || right_ts && !left_ts && right_len < left_len
+    {
+        return Err(EvalError::Condition("time-series/vector length mismatch".to_string()).into());
+    }
+    if left_len > 0
+        && right_len > 0
+        && if left_len > right_len {
+            !left_len.is_multiple_of(right_len)
+        } else {
+            !right_len.is_multiple_of(left_len)
+        }
+    {
+        arithmetic_warning(
+            heap,
+            interner,
+            &[left, right],
+            "longer object length is not a multiple of shorter object length",
+            caller_env,
+        )?;
+    }
+    Ok(operands)
+}
+
+/// GNU attribute discipline for elementwise arithmetic: copyMostAttrib
+/// copies class and user attributes from every operand whose length is the
+/// result length (right first, left overwriting conflicts), while names,
+/// dim and dimnames are excluded there and rebuilt by R_binary's shape
+/// lattice. Names tie in the left operand's favor only when their length
+/// spans the result; array dimnames prefer the left non-NULL margin.
+pub fn propagate_arithmetic_attributes(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    left: ValueId,
+    right: ValueId,
+    result: ValueId,
+) -> ValueId {
+    let left_len = vector_length(heap, left).unwrap_or(0);
+    let right_len = vector_length(heap, right).unwrap_or(0);
+    let result_len = vector_length(heap, result).unwrap_or(0);
+    if result_len != 0 {
+        let right_attrib = heap
+            .get(right)
+            .map(|slot| slot.attrib)
+            .unwrap_or(ValueId::NIL)
+            != ValueId::NIL;
+        let left_attrib = heap
+            .get(left)
+            .map(|slot| slot.attrib)
+            .unwrap_or(ValueId::NIL)
+            != ValueId::NIL;
+        if result_len == right_len && right_attrib {
+            copy_most_attribs(heap, interner, right, result);
+        }
+        if result_len == left_len && left_attrib {
+            copy_most_attribs(heap, interner, left, result);
+        }
+    }
+
+    let left_dim = array_dim_attribute(heap, interner, left);
+    let right_dim = array_dim_attribute(heap, interner, right);
+    let left_array = left_dim.is_some();
+    let right_array = right_dim.is_some();
+    let dims = if left_array && right_array {
+        left_dim
+    } else if left_array && (right_len != 0 || left_len == 0) {
+        left_dim
+    } else if right_array && (left_len != 0 || right_len == 0) {
+        right_dim
+    } else {
+        None
+    };
+    if let Some(dim) = dims {
+        install_attribute_in_place(heap, interner, result, "dim", dim);
+        let xnames = get_attrib(heap, interner, left, "dimnames");
+        let ynames = get_attrib(heap, interner, right, "dimnames");
+        if let Some(dimnames) = xnames.or(ynames) {
+            install_attribute_in_place(heap, interner, result, "dimnames", dimnames);
+        }
+    } else {
+        let arrays_involved = left_array || right_array;
+        let xnames = if arrays_involved {
+            get_attrib(heap, interner, left, "dimnames")
+        } else {
+            get_attrib(heap, interner, left, "names")
+        };
+        let ynames = if arrays_involved {
+            get_attrib(heap, interner, right, "dimnames")
+        } else {
+            get_attrib(heap, interner, right, "names")
+        };
+        // arithmetic.c tests `XLENGTH(val) == xlength(xnames)` before
+        // considering the right operand. A missing left names attribute is
+        // length zero, so a zero-length result takes the first branch even
+        // when the right operand carries empty names.
+        let xnames_len = xnames
+            .map(|names| vector_length(heap, names).unwrap_or(0))
+            .unwrap_or(0);
+        let ynames_len = ynames
+            .map(|names| vector_length(heap, names).unwrap_or(0))
+            .unwrap_or(0);
+        if xnames_len == result_len {
+            if let Some(names) = xnames {
+                install_attribute_in_place(heap, interner, result, "names", names);
+            }
+        } else if ynames_len == result_len
+            && let Some(names) = ynames
+        {
+            install_attribute_in_place(heap, interner, result, "names", names);
+        }
+    }
+
+    let left_ts = get_attrib(heap, interner, left, "tsp").is_some();
+    let right_ts = get_attrib(heap, interner, right, "tsp").is_some();
+    if left_ts || right_ts {
+        let source = if left_ts { left } else { right };
+        if let Some(tsp) = get_attrib(heap, interner, source, "tsp") {
+            install_attribute_in_place(heap, interner, result, "tsp", tsp);
+        }
+        let class = get_attrib(heap, interner, source, "class").unwrap_or(ValueId::NIL);
+        install_attribute_in_place(heap, interner, result, "class", class);
+    }
+    let either_s4 = heap.get(left).is_some_and(|slot| slot.flags.s4)
+        || heap.get(right).is_some_and(|slot| slot.flags.s4);
+    if either_s4
+        && let Some(slot) = heap.get_mut(result)
+    {
+        slot.flags.s4 = true;
+    }
+    result
 }
 
 /// GNU attribute discipline for elementwise arithmetic: the result carries
@@ -2750,8 +3164,9 @@ pub fn complex_arithmetic(
     })
     .map_err(RSignal::from)?;
     let result = heap.alloc(RObject::Complex(folded));
-    let _ = interner;
-    Ok(propagate_attributes(heap, interner, a_id, b_id, result))
+    Ok(propagate_arithmetic_attributes(
+        heap, interner, a_id, b_id, result,
+    ))
 }
 
 /// Lenient positional collection: up to `max` arguments in call order,

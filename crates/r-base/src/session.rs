@@ -3043,6 +3043,94 @@ stopifnot(identical(conditionMessage(short),
             .expect("stats supsmu native oracle regression");
     }
 
+    /// GNU arithmetic.c's copyMostAttrib lattice exactly: class and user
+    /// attributes copy only from operands whose length is the result length
+    /// (right first, left overwriting conflicts), while names and array
+    /// shape rebuild through R_binary's separate dimension lattice.
+    #[test]
+    fn binary_arithmetic_copy_most_attribs_oracle_regression() {
+        let mut session = Session::new();
+        let script = r#"
+ob <- structure(1, class = "test", foo = "kept")
+ob <- 1 + ob
+stopifnot(is.object(ob), identical(class(ob), "test"), identical(attr(ob, "foo"), "kept"))
+stopifnot(!identical(ob, unclass(ob)))
+
+a <- structure(1, class = "A", foo = "la", extra = 1)
+b <- structure(2, class = "B", foo = "rb", bar = 2)
+ab <- a + b
+stopifnot(identical(class(ab), "A"), identical(attr(ab, "foo"), "la"))
+stopifnot(identical(attr(ab, "bar"), 2), identical(attr(ab, "extra"), 1))
+stopifnot(identical(names(attributes(ab)), c("class", "foo", "bar", "extra")))
+ba <- b + a
+stopifnot(identical(class(ba), "B"), identical(attr(ba, "foo"), "rb"))
+stopifnot(identical(names(attributes(ba)), c("class", "foo", "extra", "bar")))
+
+short <- structure(1, class = "S", foo = "short")
+long <- structure(1:3, class = "L", foo = "long", bar = "bl")
+stopifnot(is.null(attributes(short + 1:3)), is.null(attributes(1:3 + short)))
+stopifnot(identical(class(short + long), "L"), identical(class(long + short), "L"))
+recycled <- structure(1, class = "One") + structure(1:2, foo = "two", bar = "twobar")
+stopifnot(is.null(attr(recycled, "class")), identical(attr(recycled, "foo"), "two"))
+stopifnot(identical(attr(recycled, "bar"), "twobar"))
+
+nx <- structure(1, names = "nx")
+ny <- structure(2, names = "ny")
+stopifnot(identical(names(nx + ny), "nx"), identical(names(ny + nx), "ny"))
+nshort <- structure(9, names = "shortn")
+nlong <- structure(1:3, names = c("l1", "l2", "l3"))
+stopifnot(identical(names(nshort + nlong), c("l1", "l2", "l3")))
+stopifnot(is.null(names(nshort + 1:3)), is.null(names(1:3 + nshort)))
+
+m1 <- matrix(1:4, 2, 2, dimnames = list(c("ar1", "ar2"), c("ac1", "ac2")))
+m2 <- matrix(5:8, 2, 2, dimnames = list(c("br1", "br2"), c("bc1", "bc2")))
+mm <- m1 + m2
+stopifnot(identical(dim(mm), c(2L, 2L)))
+stopifnot(identical(dimnames(mm), list(c("ar1", "ar2"), c("ac1", "ac2"))))
+stopifnot(identical(names(attributes(mm)), c("dim", "dimnames")))
+stopifnot(identical(dimnames(matrix(1:4, 2, 2) + m2), dimnames(m2)))
+err <- tryCatch(m1 + matrix(1:4, 1, 4), error = function(e) e)
+stopifnot(identical(conditionMessage(err), "non-conformable arrays"))
+
+mc <- structure(matrix(1:4, 2, 2), class = "MC", foo = "mfoo")
+md <- structure(matrix(2:5, 2, 2), class = "MD", bar = "mbar")
+mcd <- mc + md
+stopifnot(identical(class(mcd), "MC"), identical(attr(mcd, "foo"), "mfoo"))
+stopifnot(identical(attr(mcd, "bar"), "mbar"))
+stopifnot(identical(names(attributes(mcd)), c("class", "bar", "foo", "dim")))
+stopifnot(identical(dim(matrix(numeric(0), 0, 2) + 1), c(0L, 2L)))
+
+warn <- NULL
+a1 <- array(5, dim = c(1, 1), dimnames = list("arow", "acol"))
+plain <- withCallingHandlers(a1 + 1:3, warning = function(w) {
+    warn <<- conditionMessage(w)
+    invokeRestart("muffleWarning")
+})
+stopifnot(is.null(dim(plain)), identical(as.numeric(plain), c(6, 7, 8)))
+stopifnot(grepl("Recycling array of length 1 in array-vector arithmetic", warn, fixed = TRUE))
+warn <- NULL
+rec <- withCallingHandlers(1:3 + 1:2, warning = function(w) {
+    warn <<- conditionMessage(w)
+    invokeRestart("muffleWarning")
+})
+stopifnot(identical(rec, c(2L, 4L, 4L)))
+stopifnot(identical(warn, "longer object length is not a multiple of shorter object length"))
+
+zc <- structure(numeric(0), class = "Z", foo = "zfoo")
+stopifnot(is.null(attributes(zc + 1)))
+ze <- structure(numeric(0), names = character(0), foo = "zf") + 1
+stopifnot(identical(names(attributes(ze)), "names"), identical(names(ze), character(0)))
+zright <- numeric(0) + structure(numeric(0), names = character(0), foo = "zf")
+stopifnot(is.null(attributes(zright)))
+cplx <- structure(1 + 2i, class = "CC", foo = "cfoo")
+cz <- 1 + cplx
+stopifnot(is.object(cz), identical(class(cz), "CC"), identical(attr(cz, "foo"), "cfoo"))
+"#;
+        session
+            .eval_script(script)
+            .expect("binary arithmetic copyMostAttrib oracle regression");
+    }
+
     #[test]
     fn tapply_uses_implicit_array_class_without_materializing_it() {
         let mut session = Session::new();
