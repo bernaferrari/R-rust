@@ -48,6 +48,15 @@
     }
     model_terms <- terms(formula, data = data)
     attr(model_terms, "intercept") <- as.integer(terms$intercept)
+    ## GNU's model.frame arrangement stamps the variable expressions and
+    #  post-na.action storage classes onto the terms object carried by the
+    #  frame; drop1/update/predict all read that lattice rather than the
+    #  original dot-containing call formula.
+    attr(model_terms, "predvars") <- attr(model_terms, "variables")
+    class_names <- names(frame)
+    class_values <- vapply(frame, .MFclass, "")
+    names(class_values) <- class_names
+    attr(model_terms, "dataClasses") <- class_values
     attr(frame, "terms") <- model_terms
     list(frame = frame, terms = terms$nodes, offsets = offsets, intercept = terms$intercept)
 }
@@ -126,6 +135,7 @@
                             variables = frame, intercept = parsed$intercept)
     X <- design$X
     colnames(X) <- design$cnames
+    rownames(X) <- row.names(frame)
     attr(X, "assign") <- design$assign
     list(X = X, terms = design_terms)
 }

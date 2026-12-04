@@ -43,8 +43,12 @@
     list(X = X, cnames = cnames, assign = assign_vec)
 }
 
-# GNU's model.matrix exactly — the design construction standing alone.
-model.matrix <- function(object, data, ...) {
+# GNU's model.matrix generic exactly — methods dispatch before the
+# formula/design fallback, so lm objects reuse their fitted x lattice.
+model.matrix <- function(object, ...) UseMethod("model.matrix")
+
+# GNU's model.matrix.default exactly — the design construction standing alone.
+model.matrix.default <- function(object, data, ...) {
     formula <- object
     ## GNU's lm arrangement exactly — the stored formula rebuilds the
     ## design exactly as the fit lattice arranges.

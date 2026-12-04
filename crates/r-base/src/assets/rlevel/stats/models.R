@@ -4,6 +4,44 @@ terms.formula <- function(x, ..., data = NULL) {
     # by order then first appearance exactly as the arrangement arranges.
     has_response <- length(x) == 3
     rhs <- if (has_response) x[[3]] else x[[2]]
+    # GNU's C_termsform substitutes data-column names syntactically for a
+    # dot before scanning the formula algebra.  The substitution is part of
+    # the retained formula object (so y ~ . prints as y ~ x + z), while the
+    # ordinary +/-/interaction algebra below still decides the term lattice.
+    if (!is.null(data) && !is.null(names(data))) {
+        response_name <- if (has_response) paste(deparse(x[[2]]), collapse = " ") else ""
+        dot_pool <- names(data)[names(data) != response_name]
+        used_dot <- FALSE
+        dot_sum <- function() {
+            if (!length(dot_pool)) return(1)
+            out <- as.name(dot_pool[[1L]])
+            if (length(dot_pool) > 1L) {
+                for (nm in dot_pool[-1L])
+                    out <- as.call(list(as.name("+"), out, as.name(nm)))
+            }
+            out
+        }
+        replace_dot <- function(node) {
+            if (identical(node, quote(.))) {
+                used_dot <<- TRUE
+                return(dot_sum())
+            }
+            if (is.call(node)) {
+                pieces <- vector("list", length(node))
+                pieces[[1L]] <- node[[1L]]
+                if (length(node) > 1L) {
+                    for (i in 2L:length(node)) pieces[[i]] <- replace_dot(node[[i]])
+                }
+                return(as.call(pieces))
+            }
+            node
+        }
+        newrhs <- replace_dot(rhs)
+        if (used_dot) {
+            rhs <- newrhs
+            if (has_response) x[[3]] <- newrhs else x[[2]] <- newrhs
+        }
+    }
     # the variable registry mapping deparsed keys to their expressions in
     # first-appearance order exactly as the variables attribute arranges.
     var_keys <- character(0)
@@ -192,7 +230,4 @@ terms.formula <- function(x, ..., data = NULL) {
 }
 terms <- function(x, ...) UseMethod("terms")
 
-# GNU's model.matrix.default exactly — the default entry exactly as the
-# shared builder arranges.
-model.matrix.default <- function(object, data, ...) model.matrix(object, data, ...)
 

@@ -1043,7 +1043,7 @@ pub(super) fn duplicated_builtin(
     let _raw = raw_args(heap, args);
     let mut positional: Vec<ValueId> = Vec::new();
     let mut from_last = false;
-    let mut incomparables_na = false;
+    let mut incomparables_value: Option<ValueId> = None;
     let mut cursor = args;
     for _ in 0..1000 {
         if cursor == ValueId::NIL {
@@ -1062,8 +1062,11 @@ pub(super) fn duplicated_builtin(
         match tname.as_deref() {
             Some("fromLast") => from_last = logical_scalar(heap, v),
             Some("incomparables") => {
-                incomparables_na = matches!(heap.object(v), Some(RObject::Logical(l)) if l.first().copied().unwrap_or(0) == r_core::object::NA_INTEGER)
-                    || matches!(heap.object(v), Some(RObject::Real(r)) if r.first().map(|x| x.is_nan()).unwrap_or(false));
+                // FALSE is the empty incomparables lattice; every other
+                // atomic value participates through match() equality.
+                if !matches!(heap.object(v), Some(RObject::Logical(l)) if l.first().copied().unwrap_or(0) == 0) {
+                    incomparables_value = Some(v);
+                }
             }
             _ => positional.push(v),
         }
@@ -1078,6 +1081,12 @@ pub(super) fn duplicated_builtin(
         } else {
             Ok(heap.alloc(RObject::Integer(vec![0])))
         };
+    }
+    if incomparables_value.is_none()
+        && let Some(value) = positional.get(1).copied()
+        && !matches!(heap.object(value), Some(RObject::Logical(l)) if l.first().copied().unwrap_or(0) == 0)
+    {
+        incomparables_value = Some(value);
     }
     if let Some(RObject::List(values)) = heap.object(positional[0]) {
         let mut duplicated = vec![0; values.len()];
@@ -1111,20 +1120,41 @@ pub(super) fn duplicated_builtin(
     // Compare elementwise as text — sufficient for atomic vectors
     // in the corpus exactly as GNU's equality semantics.
     let items: Vec<String> = string_vec(heap, interner, positional[0]);
-    let vals: Vec<String> = if items.is_empty() {
-        reals_of_value(heap, positional[0])
-            .map_err(RSignal::from)?
-            .iter()
-            .map(|v| {
-                if v.is_nan() {
-                    "\0NA".to_string()
-                } else {
-                    format!("{}", v)
-                }
-            })
-            .collect()
-    } else {
-        items
+    let atomic_keys = |heap: &Heap, interner: &SymbolInterner, value: ValueId| -> Result<Vec<String>, RSignal> {
+        let items: Vec<String> = string_vec(heap, interner, value);
+        if !items.is_empty() {
+            return Ok(items);
+        }
+        match heap.object(value) {
+            Some(RObject::Logical(values)) => Ok(values
+                .iter()
+                .map(|v| {
+                    if *v == r_core::object::NA_INTEGER {
+                        "\0NA".to_string()
+                    } else if *v != 0 {
+                        "TRUE".to_string()
+                    } else {
+                        "FALSE".to_string()
+                    }
+                })
+                .collect()),
+            _ => Ok(reals_of_value(heap, value)
+                .map_err(RSignal::from)?
+                .iter()
+                .map(|v| {
+                    if v.is_nan() {
+                        "\0NA".to_string()
+                    } else {
+                        format!("{}", v)
+                    }
+                })
+                .collect()),
+        }
+    };
+    let vals: Vec<String> = atomic_keys(heap, interner, positional[0])?;
+    let incomparable_keys: std::collections::HashSet<String> = match incomparables_value {
+        Some(value) => atomic_keys(heap, interner, value)?.into_iter().collect(),
+        None => std::collections::HashSet::new(),
     };
     let n = vals.len();
     let order: Vec<usize> = if from_last {
@@ -1136,8 +1166,7 @@ pub(super) fn duplicated_builtin(
     let mut dup = vec![0i32; n];
     let mut first_dup_scan: usize = 0;
     for (scan_pos, &i) in order.iter().enumerate() {
-        let is_na_elem = vals[i] == "\0NA";
-        let comparable = !(is_na_elem && incomparables_na);
+        let comparable = !incomparable_keys.contains(vals[i].as_str());
         if comparable && !seen.insert(vals[i].as_str()) {
             dup[i] = 1;
             if first_dup_scan == 0 {
@@ -1157,8 +1186,7 @@ pub(super) fn duplicated_builtin(
     let mut seen2: std::collections::HashSet<&str> = std::collections::HashSet::new();
     let mut answer = 0i32;
     for &i in &order {
-        let is_na_elem = vals[i] == "\0NA";
-        let comparable = !(is_na_elem && incomparables_na);
+        let comparable = !incomparable_keys.contains(vals[i].as_str());
         if comparable && !seen2.insert(vals[i].as_str()) {
             answer = (i + 1) as i32;
             break;

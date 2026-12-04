@@ -920,6 +920,8 @@ pub fn bootstrap_env(heap: &mut Heap, interner: &mut SymbolInterner) -> ValueId 
             ("stringsAsFactors", RObject::Logical(vec![0])),
             ("useFancyQuotes", RObject::Logical(vec![1])),
             ("show.error.messages", RObject::Logical(vec![1])),
+            ("show.coef.Pvalues", RObject::Logical(vec![1])),
+            ("show.signif.stars", RObject::Logical(vec![1])),
         ] {
             let id = heap.alloc(value);
             seeded.push((key.to_string(), id));
@@ -928,6 +930,7 @@ pub fn bootstrap_env(heap: &mut Heap, interner: &mut SymbolInterner) -> ValueId 
             ("prompt", "> "),
             ("continue", "+ "),
             ("na.action", "na.omit"),
+            ("OutDec", "."),
         ] {
             let id = heap.alloc(RObject::String(vec![interner.intern_string(text)]));
             seeded.push((key.to_string(), id));
@@ -3169,6 +3172,55 @@ stopifnot(identical(formatC(0, digits = 2, format = "fg", width = 6), "0"))
         session
             .eval_script(script)
             .expect("show visibility/formatC hybrid regression");
+    }
+
+    /// GNU expands formula dots syntactically in terms, stores the fitted
+    /// row-named design for model.matrix.lm, and formats drop1 through
+    /// printCoefmat/print.anova exactly.
+    #[test]
+    fn drop1_dot_terms_and_anova_printing_regression() {
+        let mut session = Session::new();
+        let script = r#"
+dd <- stackloss
+dd[1,3] <- NA
+rr <- lm(stack.loss ~ ., data = dd, na.action = na.exclude)
+stopifnot(identical(attr(rr$terms, "term.labels"), c("Air.Flow", "Water.Temp", "Acid.Conc.")))
+stopifnot(identical(rownames(model.matrix(rr))[1:3], c("2", "3", "4")))
+out <- capture.output(print(drop1(rr)))
+expected <- c("Single term deletions", "", "Model:",
+    "stack.loss ~ Air.Flow + Water.Temp + Acid.Conc.",
+    "           Df Sum of Sq    RSS    AIC",
+    "<none>                  163.85 50.064",
+    "Air.Flow    1   228.733 392.58 65.540",
+    "Water.Temp  1   121.979 285.83 59.193",
+    "Acid.Conc.  1     5.999 169.85 48.784")
+stopifnot(identical(out, expected))
+m <- matrix(TRUE, 2, 2)
+stopifnot(identical(dim(!m), c(2L, 2L)))
+stopifnot(identical(round(228.733159, 2.5), 228.733))
+stopifnot(identical(zapsmall(48.78352, 5), 48.784))
+stopifnot(identical(getOption("OutDec"), "."), identical(getOption("show.signif.stars"), TRUE))
+"#;
+        session
+            .eval_script(script)
+            .expect("drop1 dot terms/anova regression");
+    }
+
+    /// duplicated's incomparables lattice excludes every matching value
+    /// rather than treating the argument as a duplicate predicate.
+    #[test]
+    fn duplicated_incomparables_regression() {
+        let mut session = Session::new();
+        session
+            .eval_script(
+                r#"
+stopifnot(identical(duplicated(rep("a", 3), "a"), rep(FALSE, 3)))
+stopifnot(identical(duplicated(c("a", "b", "a"), incomparables = "a"), rep(FALSE, 3)))
+stopifnot(identical(duplicated(c(1, 2, 1), incomparables = 1), rep(FALSE, 3)))
+stopifnot(identical(duplicated(c(1, 2, 1)), c(FALSE, FALSE, TRUE)))
+"#,
+            )
+            .expect("duplicated incomparables regression");
     }
 
     /// GNU's default nls lattice: numericDeriv uses sqrt(machine-epsilon)
