@@ -1992,203 +1992,417 @@ pub fn extract_elements(
     }
 }
 
-pub fn extract_primitive(
+/// GNU `[[` control-argument preparation: the first tagged `exact` and
+/// `drop` arguments leave the subscript chain exactly as ExtractExactArg
+/// and ExtractDropArg arrange. Every remaining argument is evaluated in
+/// call order, with missing actuals preserved so the index lattice can
+/// raise GNU's missing-subscript error rather than the generic empty-
+/// argument diagnostic.
+struct PreparedExtractCall {
+    subscripts: Vec<ValueId>,
+    pok: i32,
+}
+
+fn extract_tag_name<'a>(
+    heap: &Heap,
+    interner: &'a SymbolInterner,
+    tag: ValueId,
+) -> Option<&'a str> {
+    match heap.object(tag) {
+        Some(RObject::Symbol { name, .. }) => Some(interner.symbol_name(*name)),
+        _ => None,
+    }
+}
+
+fn eval_extract_operand(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    expr: ValueId,
+    caller_env: ValueId,
+) -> Result<ValueId, RSignal> {
+    let value = eval(heap, interner, expr, caller_env)?;
+    let value = force_if_promise(heap, interner, value)?;
+    materialize_operand(heap, value)
+}
+
+/// GNU's internal asLogical scalar read for the `exact` control: logical,
+/// integer, real, complex, raw and the T/F/TRUE/FALSE spellings answer a
+/// truth value; empty, invalid, missing and unsupported input is NA, which
+/// `[[` interprets as partial matching with warnings.
+fn exact_as_logical(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> i32 {
+    if value == ValueId::MISSING {
+        return r_core::object::NA_INTEGER;
+    }
+    match heap.object(value) {
+        Some(RObject::Logical(values)) | Some(RObject::Integer(values)) => values
+            .first()
+            .copied()
+            .unwrap_or(r_core::object::NA_INTEGER),
+        Some(RObject::Real(values)) => values
+            .first()
+            .map(|value| {
+                if value.is_nan() {
+                    r_core::object::NA_INTEGER
+                } else if *value == 0.0 {
+                    0
+                } else {
+                    1
+                }
+            })
+            .unwrap_or(r_core::object::NA_INTEGER),
+        Some(RObject::Complex(values)) => values
+            .first()
+            .map(|value| {
+                if value.r.is_nan() || value.i.is_nan() {
+                    r_core::object::NA_INTEGER
+                } else if value.r == 0.0 && value.i == 0.0 {
+                    0
+                } else {
+                    1
+                }
+            })
+            .unwrap_or(r_core::object::NA_INTEGER),
+        Some(RObject::Raw(values)) => values
+            .first()
+            .map(|value| if *value == 0 { 0 } else { 1 })
+            .unwrap_or(r_core::object::NA_INTEGER),
+        Some(RObject::String(values)) => values
+            .first()
+            .map(|value| match interner.string_text(*value) {
+                "TRUE" | "True" | "true" | "T" => 1,
+                "FALSE" | "False" | "false" | "F" => 0,
+                _ => r_core::object::NA_INTEGER,
+            })
+            .unwrap_or(r_core::object::NA_INTEGER),
+        _ => r_core::object::NA_INTEGER,
+    }
+}
+
+fn prepare_extract_call(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
     args: ValueId,
     caller_env: ValueId,
-) -> EvalResult {
-    // GNU's internal genericity exactly — classed objects dispatch their
-    // `[[.class` method exactly as the `[` lattice arranges.
-    let (prepared_source, args) = prepare_first_operand(heap, interner, args, caller_env)?;
-    let raw = raw_args(heap, args);
-    if raw.len() >= 2
-        && let Some(dispatched) =
-            extract_s3_dispatch(heap, interner, prepared_source, args, caller_env, "[[.")?
-    {
-        return Ok(dispatched);
+) -> Result<PreparedExtractCall, RSignal> {
+    let mut subscripts = Vec::new();
+    let mut exact = 1i32;
+    let mut exact_seen = false;
+    let mut drop_seen = false;
+    let mut cursor = args;
+    for position in 0..100_000 {
+        let Some((car, cdr, tag)) = pairlist_parts(heap, cursor) else {
+            break;
+        };
+        if position > 0 {
+            let tag_name = extract_tag_name(heap, interner, tag);
+            if tag_name == Some("exact") && !exact_seen {
+                exact_seen = true;
+                if car == ValueId::MISSING {
+                    exact = r_core::object::NA_INTEGER;
+                } else {
+                    let value = eval_extract_operand(heap, interner, car, caller_env)?;
+                    // A literal NULL exact control is the absent control in
+                    // GNU's ExtractExactArg lattice, restoring the default.
+                    exact = if value == ValueId::NIL || matches!(heap.object(value), Some(RObject::Nil)) {
+                        1
+                    } else {
+                        exact_as_logical(heap, interner, value)
+                    };
+                }
+            } else if tag_name == Some("drop") && !drop_seen {
+                drop_seen = true;
+                if car != ValueId::MISSING {
+                    // `[[` accepts and evaluates drop, although extraction of
+                    // exactly one element never uses the flag. Evaluation is
+                    // still observable, so keep it in the argument lattice.
+                    let _ = eval_extract_operand(heap, interner, car, caller_env)?;
+                }
+            } else if car == ValueId::MISSING {
+                subscripts.push(ValueId::MISSING);
+            } else {
+                subscripts.push(eval_extract_operand(heap, interner, car, caller_env)?);
+            }
+        }
+        if cdr == ValueId::NIL {
+            break;
+        }
+        cursor = cdr;
     }
-    // GNU's factor drop arrangement exactly — extraction with drop = TRUE
-    // on a factor re-factors the result, unused levels vanishing exactly
-    // as [.factor arranges.
-    {
-        let rawv = raw_args(heap, args);
-        if rawv.len() >= 2 {
-            let mut drop_flag = false;
-            let mut index_slots = 0usize;
-            {
-                let mut cursor = args;
-                let mut position = 0usize;
-                for _ in 0..16 {
-                    if cursor == ValueId::NIL {
+    let pok = if exact == r_core::object::NA_INTEGER {
+        -1
+    } else if exact == 0 {
+        1
+    } else {
+        0
+    };
+    Ok(PreparedExtractCall { subscripts, pok })
+}
+
+fn extraction_type_name(object: Option<&RObject>) -> &'static str {
+    match object {
+        Some(RObject::Nil) | None => "NULL",
+        Some(RObject::Logical(_)) => "logical",
+        Some(RObject::Integer(_)) => "integer",
+        Some(RObject::Real(_)) => "double",
+        Some(RObject::Complex(_)) => "complex",
+        Some(RObject::String(_)) => "character",
+        Some(RObject::Raw(_)) => "raw",
+        Some(RObject::List(_)) => "list",
+        Some(RObject::Expression(_)) => "expression",
+        Some(RObject::Closure { .. }) => "closure",
+        Some(RObject::Environment { .. }) => "environment",
+        Some(RObject::Symbol { .. }) => "symbol",
+        Some(RObject::Pairlist { .. }) => "pairlist",
+        Some(RObject::Language { .. }) => "language",
+        Some(RObject::Promise { .. }) => "promise",
+        Some(RObject::Primitive(_)) => "builtin",
+        Some(RObject::Bytecode(_)) => "bytecode",
+        Some(RObject::External(_)) => "externalptr",
+        _ => "unknown",
+    }
+}
+
+fn pairlist_cell_count(heap: &Heap, mut value: ValueId) -> usize {
+    let mut count = 0usize;
+    for _ in 0..100_000 {
+        if value == ValueId::NIL {
+            break;
+        }
+        match heap.object(value) {
+            Some(RObject::Pairlist { cdr, .. }) => {
+                count += 1;
+                value = *cdr;
+            }
+            _ => break,
+        }
+    }
+    count
+}
+
+/// Length of the object in the shape GNU's LENGTH macro exposes to the
+/// subscript validator. Non-vector invalid subscripts still have length one,
+/// so their type error wins over the zero-length validator.
+fn subscript_object_length(heap: &Heap, value: ValueId) -> usize {
+    if value == ValueId::NIL || matches!(heap.object(value), Some(RObject::Nil)) {
+        return 0;
+    }
+    if let Some(length) = vector_length(heap, value) {
+        return length;
+    }
+    if matches!(heap.object(value), Some(RObject::Pairlist { .. })) {
+        return pairlist_cell_count(heap, value);
+    }
+    1
+}
+
+fn extraction_length(heap: &Heap, value: ValueId) -> usize {
+    if let Some(length) = vector_length(heap, value) {
+        return length;
+    }
+    if matches!(heap.object(value), Some(RObject::Pairlist { .. })) {
+        return pairlist_cell_count(heap, value);
+    }
+    0
+}
+
+fn extraction_names(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> Vec<String> {
+    get_attrib(heap, interner, value, "names")
+        .map(|names| string_vec(heap, interner, names))
+        .unwrap_or_default()
+}
+
+fn is_na_string_text(text: &str) -> bool {
+    text == "\0NA"
+}
+
+fn invalid_negative_or_less_real(value: f64) -> RSignal {
+    let message = if value <= -1.0 {
+        "invalid negative subscript in get1index <real>"
+    } else {
+        "attempt to select less than one element in get1index <real>"
+    };
+    EvalError::TypeError(message).into()
+}
+
+/// GNU integerOneIndex exactly, including the length-two negative-index
+/// exception that lets x[[-1]] or x[[-2]] select the one surviving element.
+fn integer_one_index(index: i32, len: usize) -> Result<i64, RSignal> {
+    if index > 0 {
+        return Ok(i64::from(index) - 1);
+    }
+    if index == 0 || len < 2 {
+        return Err(EvalError::TypeError(
+            "attempt to select less than one element in integerOneIndex",
+        )
+        .into());
+    }
+    if len == 2 && index > -3 {
+        return Ok(i64::from(2 + index));
+    }
+    Err(EvalError::TypeError(
+        "attempt to select more than one element in integerOneIndex",
+    )
+    .into())
+}
+
+/// GNU get1index for the `[[` lattice. The return is zero-based; negative
+/// values are the no-match/ambiguous-match sentinels the caller interprets
+/// according to the extracted object's type.
+#[allow(clippy::too_many_arguments)]
+fn gnu_get1index(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    subscript: ValueId,
+    names: &[String],
+    len: usize,
+    pok: i32,
+    recursive_position: Option<usize>,
+    caller_env: ValueId,
+) -> Result<i64, RSignal> {
+    if subscript == ValueId::MISSING {
+        return Err(EvalError::Condition("missing subscript".to_string()).into());
+    }
+    let subscript_len = subscript_object_length(heap, subscript);
+    let position = match recursive_position {
+        Some(position) => {
+            if position >= subscript_len {
+                return Err(EvalError::Condition(
+                    "internal error in use of recursive indexing".to_string(),
+                )
+                .into());
+            }
+            position
+        }
+        None => {
+            if subscript_len > 1 {
+                return Err(EvalError::TypeError(
+                    "attempt to select more than one element in get1index",
+                )
+                .into());
+            }
+            if subscript_len == 0 {
+                return Err(EvalError::TypeError(
+                    "attempt to select less than one element in get1index",
+                )
+                .into());
+            }
+            0
+        }
+    };
+
+    match heap.object(subscript).cloned() {
+        Some(RObject::Logical(values)) | Some(RObject::Integer(values)) => {
+            let index = values.get(position).copied().unwrap_or(r_core::object::NA_INTEGER);
+            if index == r_core::object::NA_INTEGER {
+                Ok(-1)
+            } else {
+                integer_one_index(index, len)
+            }
+        }
+        Some(RObject::Real(values)) => {
+            let value = values.get(position).copied().unwrap_or(f64::NAN);
+            if value.is_nan() {
+                return Ok(-1);
+            }
+            if value >= 1.0 {
+                if value.is_finite() {
+                    return Ok((value - 1.0) as i64);
+                }
+                return Ok(-1);
+            }
+            if value > -1.0 || len < 2 {
+                return Err(invalid_negative_or_less_real(value));
+            }
+            if len == 2 && value > -3.0 {
+                // GNU truncates the real before adding the length-two bias.
+                return Ok(2 + value as i64);
+            }
+            Err(invalid_negative_or_less_real(value))
+        }
+        Some(RObject::String(values)) => {
+            let Some(encoded) = values.get(position).copied() else {
+                return Err(EvalError::Condition(
+                    "internal error in use of recursive indexing".to_string(),
+                )
+                .into());
+            };
+            let key = interner.string_text(encoded).to_string();
+            // NA matches nothing, and the empty string is documented as
+            // "no name": neither can ever match, even when a malformed or
+            // deliberately empty name exists on the object.
+            if is_na_string_text(&key) || key.is_empty() {
+                return Ok(-1);
+            }
+            let mut index = -1i64;
+            for (i, name) in names.iter().enumerate() {
+                if !is_na_string_text(name) && name == &key {
+                    index = i as i64;
+                    break;
+                }
+            }
+            if pok != 0 && index < 0 {
+                for (i, name) in names.iter().enumerate() {
+                    if is_na_string_text(name) || !name.starts_with(&key) {
+                        continue;
+                    }
+                    if index == -1 {
+                        index = i as i64;
+                        if pok == -1 {
+                            let warning = format!("partial match of '{}' to '{}'", key, name);
+                            signal_warning(heap, interner, &warning, caller_env)?;
+                        }
+                    } else {
+                        index = -2;
+                        if pok == -1 {
+                            let warning =
+                                format!("further partial match of '{}' to '{}'", key, name);
+                            signal_warning(heap, interner, &warning, caller_env)?;
+                        }
                         break;
                     }
-                    let parts = match heap.object(cursor) {
-                        Some(RObject::Pairlist { car, cdr, tag }) => Some((*car, *cdr, *tag)),
-                        _ => None,
-                    };
-                    match parts {
-                        Some((car, cdr, tag)) => {
-                            position += 1;
-                            let tag_name = match heap.object(tag) {
-                                Some(RObject::Symbol { name, .. }) => {
-                                    Some(interner.symbol_name(*name).to_string())
-                                }
-                                _ => None,
-                            };
-                            if tag_name.as_deref() == Some("drop") {
-                                let evaluated = eval(heap, interner, car, caller_env)?;
-                                let evaluated = force_if_promise(heap, interner, evaluated)?;
-                                drop_flag = matches!(heap.object(evaluated), Some(RObject::Logical(v)) if v.first().copied().unwrap_or(0) != 0);
-                            } else if position == 2 {
-                                index_slots += 1;
-                            }
-                            cursor = cdr;
-                        }
-                        _ => break,
-                    }
                 }
             }
-            if drop_flag && index_slots == 1 {
-                let object = eval(heap, interner, rawv[0], caller_env)?;
-                let object = force_if_promise(heap, interner, object)?;
-                let is_factor = class_contains(heap, interner, object, "factor");
-                if is_factor {
-                    return droplevels_impl(heap, interner, object);
+            Ok(index)
+        }
+        Some(RObject::Symbol { name, .. }) => {
+            let key = interner.symbol_name(name).to_string();
+            for (i, candidate) in names.iter().enumerate() {
+                if !is_na_string_text(candidate) && candidate == &key {
+                    return Ok(i as i64);
                 }
             }
+            Ok(-1)
         }
+        object => Err(EvalError::Condition(format!(
+            "invalid subscript type '{}'",
+            extraction_type_name(object.as_ref())
+        ))
+        .into()),
     }
-    // GNU's multi-index extraction exactly: additional subscripts count
-    // the array dimensions, the linear position computing column-major
-    // through the dim strides.
-    let raw_count = raw_args(heap, args).len();
-    if raw_count > 2 {
-        let all_operands = eval_args(heap, interner, args, caller_env, raw_count)?;
-        let dims: Vec<usize> = match get_attrib(heap, interner, all_operands[0], "dim") {
-            Some(d) => match heap.object(d) {
-                Some(RObject::Integer(v)) => v.iter().map(|x| (*x).max(0) as usize).collect(),
-                Some(RObject::Real(v)) => v.iter().map(|x| (*x as i64).max(0) as usize).collect(),
-                _ => Vec::new(),
-            },
-            None => Vec::new(),
-        };
-        if dims.len() >= raw_count - 1 {
-            let indices: Vec<i64> = all_operands[1..]
-                .iter()
-                .map(|op| match heap.object(*op) {
-                    Some(RObject::Real(v)) if !v.is_empty() => v[0] as i64,
-                    Some(RObject::Integer(v)) if !v.is_empty() => v[0] as i64,
-                    _ => 0,
-                })
-                .collect();
-            let mut linear: i64 = 0;
-            let mut stride: i64 = 1;
-            for (k, idx) in indices.iter().enumerate() {
-                linear += (idx - 1) * stride;
-                stride *= dims.get(k).copied().unwrap_or(0) as i64;
-            }
-            let one = heap.alloc(RObject::Integer(vec![(linear + 1) as i32]));
-            let inner = heap.alloc(RObject::Pairlist {
-                car: one,
-                cdr: ValueId::NIL,
-                tag: ValueId::NIL,
-            });
-            let pair = heap.alloc(RObject::Pairlist {
-                car: all_operands[0],
-                cdr: inner,
-                tag: ValueId::NIL,
-            });
-            return extract_primitive(heap, interner, pair, caller_env);
-        }
-    }
-    let operands = eval_args(heap, interner, args, caller_env, 2)?;
-    // GNU's environment extraction exactly — the exact binding answering
-    // from the frame alone, no inherited lookup, a string singleton the
-    // only valid subscript exactly as subscript.c arranges.
-    if matches!(heap.object(operands[0]), Some(RObject::Environment { .. }))
-        || operands[0] == ValueId::EMPTY_ENV
-    {
-        let key = match heap.object(operands[1]) {
-            Some(RObject::String(v)) if v.len() == 1 => interner.string_text(v[0]).to_string(),
-            _ => {
-                return Err(
-                    EvalError::TypeError("wrong arguments for subsetting an environment").into(),
-                );
-            }
-        };
-        if operands[0] == ValueId::EMPTY_ENV {
-            return Ok(ValueId::NIL);
-        }
-        let sym = interner.intern_symbol(&key);
-        return match r_core::env::lookup_in_frame(heap, operands[0], sym) {
-            Some(binding) => read_binding(heap, interner, binding, caller_env),
-            None => Ok(ValueId::NIL),
-        };
-    }
-    // GNU's NULL extraction exactly — every subscript of NULL answering
-    // NULL, no bounds lattice applying.
-    if operands[0] == ValueId::NIL {
-        return Ok(ValueId::NIL);
-    }
-    // GNU's recursive subscripting exactly — a multi-element index
-    // descending elementwise exactly as subscript.c arranges, each
-    // position extracting one level deeper exactly as x[[c(1,1)]].
-    let recursion: Vec<i64> = match heap.object(operands[1]) {
-        Some(RObject::Real(v)) if v.len() > 1 => v.iter().map(|x| *x as i64).collect(),
-        Some(RObject::Integer(v)) if v.len() > 1 => v.iter().map(|x| *x as i64).collect(),
-        _ => Vec::new(),
-    };
-    if recursion.len() > 1 {
-        let mut current = operands[0];
-        for position in recursion {
-            let one = heap.alloc(RObject::Integer(vec![position as i32]));
-            let inner = heap.alloc(RObject::Pairlist {
-                car: one,
-                cdr: ValueId::NIL,
-                tag: ValueId::NIL,
-            });
-            let pair = heap.alloc(RObject::Pairlist {
-                car: current,
-                cdr: inner,
-                tag: ValueId::NIL,
-            });
-            current = extract_primitive(heap, interner, pair, caller_env)?;
-        }
-        return Ok(current);
-    }
-    // Character indices resolve through the names attribute exactly as
-    // GNU's exact-name matching.
-    let index_value = match heap.object(operands[1]) {
-        Some(RObject::Real(v)) if !v.is_empty() => v[0] as i64,
-        Some(RObject::Integer(v)) if !v.is_empty() => v[0] as i64,
-        Some(RObject::String(_)) => {
-            let key = string_operand(heap, interner, operands[1]).unwrap_or_default();
-            let names: Vec<String> = match get_attrib(heap, interner, operands[0], "names") {
-                Some(n) => string_vec(heap, interner, n),
-                None => Vec::new(),
-            };
-            match names.iter().position(|n| n == &key) {
-                Some(pos) => (pos + 1) as i64,
-                // GNU's exact-name discipline: an absent key in a list
-                // answers NULL — the is.null probe every defensive
-                // extraction idiom keys on — while atomic vectors error
-                // exactly as their stricter contract arranges.
-                None if matches!(heap.object(operands[0]), Some(RObject::List(_))) => {
-                    return Ok(ValueId::NIL);
-                }
-                None => return Err(EvalError::TypeError("subscript out of bounds").into()),
-            }
-        }
-        _ => return Err(EvalError::TypeError("extraction index must be scalar numeric").into()),
-    };
-    if index_value < 1 {
-        return Err(EvalError::TypeError("extraction requires positive indices").into());
-    }
-    let position = (index_value - 1) as usize;
-    // Language extraction: position zero is the operator itself, further
-    // positions walk the argument chain exactly as GNU's call indexing.
-    if let Some(RObject::Language { car, cdr, .. }) = heap.object(operands[0]).cloned() {
+}
+
+fn is_recursive_extract_container(heap: &Heap, value: ValueId) -> bool {
+    matches!(
+        heap.object(value),
+        Some(RObject::List(_))
+            | Some(RObject::Expression(_))
+            | Some(RObject::Pairlist { .. })
+            | Some(RObject::Language { .. })
+    )
+}
+
+fn is_vector_index_container(heap: &Heap, value: ValueId) -> bool {
+    matches!(
+        heap.object(value),
+        Some(RObject::List(_))
+            | Some(RObject::Expression(_))
+            | Some(RObject::Pairlist { .. })
+            | Some(RObject::Language { .. })
+    )
+}
+
+fn extract_element_at(heap: &mut Heap, source: ValueId, position: usize) -> EvalResult {
+    if let Some(RObject::Language { car, cdr, .. }) = heap.object(source).cloned() {
         if position == 0 {
             return Ok(car);
         }
@@ -2206,7 +2420,7 @@ pub fn extract_primitive(
     }
     macro_rules! extract_scalar {
         ($variant:ident) => {
-            match heap.object(operands[0]) {
+            match heap.object(source) {
                 Some(RObject::$variant(values)) => {
                     if position >= values.len() {
                         return Err(EvalError::TypeError("subscript out of bounds").into());
@@ -2222,7 +2436,7 @@ pub fn extract_primitive(
     extract_scalar!(Real);
     extract_scalar!(Raw);
     extract_scalar!(Complex);
-    match heap.object(operands[0]) {
+    match heap.object(source) {
         Some(RObject::String(values)) => {
             if position >= values.len() {
                 return Err(EvalError::TypeError("subscript out of bounds").into());
@@ -2230,23 +2444,19 @@ pub fn extract_primitive(
             Ok(heap.alloc(RObject::String(vec![values[position]])))
         }
         Some(RObject::Expression(items)) => {
-            // Expression extraction unboxes exactly as list extraction.
             if position >= items.len() {
                 return Err(EvalError::TypeError("subscript out of bounds").into());
             }
             Ok(items[position])
         }
         Some(RObject::List(items)) => {
-            // List extraction unboxes: the element itself, exactly GNU.
             if position >= items.len() {
                 return Err(EvalError::TypeError("subscript out of bounds").into());
             }
             Ok(items[position])
         }
         Some(RObject::Pairlist { .. }) => {
-            // Pairlist extraction walks the chain exactly as GNU — dots
-            // pairlists read their cells positionally.
-            let mut cursor = operands[0];
+            let mut cursor = source;
             for _ in 0..position {
                 match heap.object(cursor) {
                     Some(RObject::Pairlist { cdr: next, .. }) => cursor = *next,
@@ -2258,8 +2468,314 @@ pub fn extract_primitive(
                 _ => Err(EvalError::TypeError("subscript out of bounds").into()),
             }
         }
-        _ => Err(EvalError::TypeError("extraction requires a vector").into()),
+        object => Err(EvalError::Condition(format!(
+            "object of type '{}' is not subsettable",
+            extraction_type_name(object)
+        ))
+        .into()),
     }
+}
+
+/// One non-recursive vector extraction level: resolve the scalar index,
+/// apply the atomic-versus-recursive no-match rule, and unbox exactly one
+/// element.
+#[allow(clippy::too_many_arguments)]
+fn extract_vector_level(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    source: ValueId,
+    subscript: ValueId,
+    pok: i32,
+    recursive_position: Option<usize>,
+    caller_env: ValueId,
+) -> EvalResult {
+    let len = extraction_length(heap, source);
+    let names = extraction_names(heap, interner, source);
+    let offset = gnu_get1index(
+        heap,
+        interner,
+        subscript,
+        &names,
+        len,
+        pok,
+        recursive_position,
+        caller_env,
+    )?;
+    if offset < 0 || offset as usize >= len {
+        if offset < 0 && is_recursive_extract_container(heap, source) {
+            return Ok(ValueId::NIL);
+        }
+        return Err(EvalError::TypeError("subscript out of bounds").into());
+    }
+    extract_element_at(heap, source, offset as usize)
+}
+
+/// GNU's vectorIndex recursion: for a multi-element subscript, all but the
+/// final element descend through recursive containers; only the final
+/// position enjoys the ordinary atomic/list no-match lattice.
+fn extract_vector_indexed(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    source: ValueId,
+    subscript: ValueId,
+    pok: i32,
+    caller_env: ValueId,
+) -> EvalResult {
+    let index_len = subscript_object_length(heap, subscript);
+    if index_len <= 1 {
+        return extract_vector_level(heap, interner, source, subscript, pok, None, caller_env);
+    }
+    let mut current = source;
+    for position in 0..index_len - 1 {
+        if !is_vector_index_container(heap, current) {
+            if position == 0 {
+                return Err(EvalError::TypeError(
+                    "attempt to select more than one element in vectorIndex",
+                )
+                .into());
+            }
+            return Err(EvalError::Condition(format!(
+                "recursive indexing failed at level {}\n",
+                position + 1
+            ))
+            .into());
+        }
+        let len = extraction_length(heap, current);
+        let names = extraction_names(heap, interner, current);
+        let offset = gnu_get1index(
+            heap,
+            interner,
+            subscript,
+            &names,
+            len,
+            pok,
+            Some(position),
+            caller_env,
+        )?;
+        if offset < 0 || offset as usize >= len {
+            return Err(EvalError::Condition(format!(
+                "no such index at level {}\n",
+                position + 1
+            ))
+            .into());
+        }
+        current = extract_element_at(heap, current, offset as usize)?;
+    }
+    extract_vector_level(
+        heap,
+        interner,
+        current,
+        subscript,
+        pok,
+        Some(index_len - 1),
+        caller_env,
+    )
+}
+
+fn dimnames_margin_strings(
+    heap: &Heap,
+    interner: &SymbolInterner,
+    dimnames: Option<ValueId>,
+    margin: usize,
+) -> Vec<String> {
+    let Some(dimnames) = dimnames else {
+        return Vec::new();
+    };
+    dimnames_vector_parts(heap, dimnames)
+        .get(margin)
+        .copied()
+        .filter(|part| *part != ValueId::NIL)
+        .map(|part| string_vec(heap, interner, part))
+        .unwrap_or_default()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn extract_array_indexed(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    source: ValueId,
+    subscripts: &[ValueId],
+    dims: &[usize],
+    pok: i32,
+    caller_env: ValueId,
+) -> EvalResult {
+    let dimnames = get_attrib(heap, interner, source, "dimnames");
+    let mut positions = Vec::with_capacity(subscripts.len());
+    for (margin, subscript) in subscripts.iter().enumerate() {
+        let names = dimnames_margin_strings(heap, interner, dimnames, margin);
+        let offset = gnu_get1index(
+            heap,
+            interner,
+            *subscript,
+            &names,
+            dims[margin],
+            pok,
+            None,
+            caller_env,
+        )?;
+        if offset < 0 || offset as usize >= dims[margin] {
+            return Err(EvalError::TypeError("subscript out of bounds").into());
+        }
+        positions.push(offset as usize);
+    }
+    // Column-major linearization exactly as GNU's reverse accumulation.
+    let mut offset = 0usize;
+    for margin in (1..positions.len()).rev() {
+        offset = (offset + positions[margin]) * dims[margin - 1];
+    }
+    offset += positions[0];
+    extract_element_at(heap, source, offset)
+}
+
+/// The base `[[.factor` method's fallback-visible surface: ordinary `[[`
+/// extraction produces the scalar payload, then contrasts, levels and the
+/// original class vector ride the scalar exactly as the R-level method
+/// reinstalls them after NextMethod.
+fn finish_factor_extraction(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    source: ValueId,
+    result: ValueId,
+) -> Result<ValueId, RSignal> {
+    if !class_contains(heap, interner, source, "factor") || result == ValueId::NIL {
+        return Ok(result);
+    }
+    let mut result = result;
+    if let Some(contrasts) = get_attrib(heap, interner, source, "contrasts") {
+        result = copy_with_attrib(heap, interner, result, "contrasts", contrasts)
+            .map_err(RSignal::from)?;
+    }
+    if let Some(levels) = get_attrib(heap, interner, source, "levels") {
+        result = copy_with_attrib(heap, interner, result, "levels", levels)
+            .map_err(RSignal::from)?;
+    }
+    if let Some(class) = get_attrib(heap, interner, source, "class") {
+        result = copy_with_attrib(heap, interner, result, "class", class)
+            .map_err(RSignal::from)?;
+    }
+    Ok(result)
+}
+
+pub fn extract_primitive(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    // GNU's internal genericity exactly — classed objects dispatch their
+    // `[[.class` method exactly as the `[` lattice arranges.
+    let (prepared_source, args) = prepare_first_operand(heap, interner, args, caller_env)?;
+    let raw = raw_args(heap, args);
+    if raw.len() >= 2
+        && let Some(dispatched) =
+            extract_s3_dispatch(heap, interner, prepared_source, args, caller_env, "[[.")?
+    {
+        return Ok(dispatched);
+    }
+
+    let prepared = prepare_extract_call(heap, interner, args, caller_env)?;
+    let source = materialize_operand(heap, prepared_source)?;
+    let nsubs = prepared.subscripts.len();
+    if nsubs == 0 {
+        return Err(EvalError::Condition("no index specified".to_string()).into());
+    }
+
+    // GNU's NULL leniency exactly — except for a genuinely missing first
+    // subscript, every subscript shape of NULL answers NULL before the
+    // dimensionality lattice is consulted.
+    if source == ValueId::NIL || matches!(heap.object(source), Some(RObject::Nil)) {
+        if prepared.subscripts.first().copied() == Some(ValueId::MISSING) {
+            return Err(EvalError::Condition("missing subscript".to_string()).into());
+        }
+        return Ok(ValueId::NIL);
+    }
+
+    let dims: Vec<usize> = match get_attrib(heap, interner, source, "dim") {
+        Some(dim) => dim_vector_usize(heap, dim),
+        None => Vec::new(),
+    };
+    if nsubs > 1 && nsubs != dims.len() {
+        return Err(EvalError::TypeError("incorrect number of subscripts").into());
+    }
+
+    // GNU's environment extraction exactly — the exact binding answering
+    // from the frame alone, no inherited lookup, a string singleton the
+    // only valid subscript exactly as subscript.c arranges.
+    if matches!(heap.object(source), Some(RObject::Environment { .. }))
+        || source == ValueId::EMPTY_ENV
+    {
+        if nsubs != 1 {
+            return Err(EvalError::TypeError("wrong arguments for subsetting an environment").into());
+        }
+        let key = match heap.object(prepared.subscripts[0]) {
+            Some(RObject::String(values)) if values.len() == 1 => {
+                interner.string_text(values[0]).to_string()
+            }
+            _ => {
+                return Err(
+                    EvalError::TypeError("wrong arguments for subsetting an environment").into(),
+                );
+            }
+        };
+        if key.is_empty() {
+            return Err(EvalError::Condition(
+                "attempt to use zero-length variable name".to_string(),
+            )
+            .into());
+        }
+        if source == ValueId::EMPTY_ENV {
+            return Ok(ValueId::NIL);
+        }
+        let sym = interner.intern_symbol(&key);
+        return match r_core::env::lookup_in_frame(heap, source, sym) {
+            Some(binding) => read_binding(heap, interner, binding, caller_env),
+            None => Ok(ValueId::NIL),
+        };
+    }
+
+    let subsettable = matches!(
+        heap.object(source),
+        Some(RObject::Logical(_))
+            | Some(RObject::Integer(_))
+            | Some(RObject::Real(_))
+            | Some(RObject::Complex(_))
+            | Some(RObject::String(_))
+            | Some(RObject::Raw(_))
+            | Some(RObject::List(_))
+            | Some(RObject::Expression(_))
+            | Some(RObject::Pairlist { .. })
+            | Some(RObject::Language { .. })
+            | Some(RObject::Altrep(_))
+    );
+    if !subsettable {
+        return Err(EvalError::Condition(format!(
+            "object of type '{}' is not subsettable",
+            extraction_type_name(heap.object(source))
+        ))
+        .into());
+    }
+
+    let result = if nsubs == 1 {
+        extract_vector_indexed(
+            heap,
+            interner,
+            source,
+            prepared.subscripts[0],
+            prepared.pok,
+            caller_env,
+        )?
+    } else {
+        extract_array_indexed(
+            heap,
+            interner,
+            source,
+            &prepared.subscripts,
+            &dims,
+            prepared.pok,
+            caller_env,
+        )?
+    };
+    finish_factor_extraction(heap, interner, source, result)
 }
 
 /// Extract elements at positions into a fresh same-type vector.

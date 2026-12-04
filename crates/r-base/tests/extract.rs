@@ -1,0 +1,123 @@
+#![forbid(unsafe_code)]
+
+use r_base::session::Session;
+
+#[test]
+fn double_bracket_character_indices_and_exact_matching_follow_gnu() {
+    let mut session = Session::new();
+    let output = session
+        .eval_script(
+            r#"report <- function(label, f) {
+  res <- tryCatch(list(kind = "value", value = f()), error = function(e) list(kind = "error", message = conditionMessage(e)))
+  if (res$kind == "error") {
+    cat(label, " ERROR ", res$message, "\n", sep = "")
+  } else if (is.null(res$value)) {
+    cat(label, " VALUE NULL\n", sep = "")
+  } else {
+    cat(label, " VALUE ", paste(deparse(res$value), collapse = " "), "\n", sep = "")
+  }
+}
+av <- c(alpha = 1, alpine = 2, beta = 3)
+l <- list(alpha = 1, alpine = 2, beta = 3)
+weird <- c(1, 2, 3)
+names(weird) <- c("", NA, "x")
+weirdl <- list(1, 2, 3)
+names(weirdl) <- c("", NA, "x")
+report("av[[NA_character_]]", function() av[[NA_character_]])
+report("l[[NA_character_]]", function() l[[NA_character_]])
+report('av[[""]]', function() av[[""]])
+report('l[[""]]', function() l[[""]])
+report('weird[[""]]', function() weird[[""]])
+report('weirdl[[""]]', function() weirdl[[""]])
+report('weird[[NA_character_]]', function() weird[[NA_character_]])
+report('weirdl[[NA_character_]]', function() weirdl[[NA_character_]])
+report('l[["alpi"]]', function() l[["alpi"]])
+report('l[["alpi", exact = FALSE]]', function() l[["alpi", exact = FALSE]])
+report('av[["alpi", exact = FALSE]]', function() av[["alpi", exact = FALSE]])
+report('l[["alp", exact = FALSE]]', function() l[["alp", exact = FALSE]])
+report('av[["alp", exact = FALSE]]', function() av[["alp", exact = FALSE]])
+report('l[["alp", TRUE]]', function() l[["alp", TRUE]])
+report('l[["alp", exact = FALSE, exact = TRUE]]', function() l[["alp", exact = FALSE, exact = TRUE]])
+"#,
+        )
+        .expect("double-bracket character-index probe");
+    assert_eq!(
+        output,
+        concat!(
+            "av[[NA_character_]] ERROR subscript out of bounds\n",
+            "l[[NA_character_]] VALUE NULL\n",
+            "av[[\"\"]] ERROR subscript out of bounds\n",
+            "l[[\"\"]] VALUE NULL\n",
+            "weird[[\"\"]] ERROR subscript out of bounds\n",
+            "weirdl[[\"\"]] VALUE NULL\n",
+            "weird[[NA_character_]] ERROR subscript out of bounds\n",
+            "weirdl[[NA_character_]] VALUE NULL\n",
+            "l[[\"alpi\"]] VALUE NULL\n",
+            "l[[\"alpi\", exact = FALSE]] VALUE 2\n",
+            "av[[\"alpi\", exact = FALSE]] VALUE 2\n",
+            "l[[\"alp\", exact = FALSE]] VALUE NULL\n",
+            "av[[\"alp\", exact = FALSE]] ERROR subscript out of bounds\n",
+            "l[[\"alp\", TRUE]] ERROR incorrect number of subscripts\n",
+            "l[[\"alp\", exact = FALSE, exact = TRUE]] ERROR incorrect number of subscripts\n",
+        )
+    );
+}
+
+#[test]
+fn double_bracket_numeric_recursive_and_matrix_indices_follow_gnu() {
+    let mut session = Session::new();
+    let output = session
+        .eval_script(
+            r#"report <- function(label, f) {
+  res <- tryCatch(list(kind = "value", value = f()), error = function(e) list(kind = "error", message = conditionMessage(e)))
+  if (res$kind == "error") {
+    cat(label, " ERROR ", res$message, "\n", sep = "")
+  } else if (is.null(res$value)) {
+    cat(label, " VALUE NULL\n", sep = "")
+  } else {
+    cat(label, " VALUE ", paste(deparse(res$value), collapse = " "), "\n", sep = "")
+  }
+}
+a2 <- c(10, 20)
+l2 <- list(10, 20)
+nested <- list(a = list(b = 42), c = 3)
+m <- matrix(1:6, 2, 3, dimnames = list(c("r1", "r2"), c("c1", "c2", "c3")))
+report("a2[[-1]]", function() a2[[-1]])
+report("a2[[-2L]]", function() a2[[-2L]])
+report("a2[[-3]]", function() a2[[-3]])
+report("a2[[-3L]]", function() a2[[-3L]])
+report("a2[[0]]", function() a2[[0]])
+report("a2[[NA_real_]]", function() a2[[NA_real_]])
+report("l2[[NA_real_]]", function() l2[[NA_real_]])
+report("l2[[integer(0)]]", function() l2[[integer(0)]])
+report("nested[[c(\"a\", \"b\")]]", function() nested[[c("a", "b")]])
+report("nested[[c(1, NA)]]", function() nested[[c(1, NA)]])
+report("nested[[c(3, 1)]]", function() nested[[c(3, 1)]])
+report("m[[2, 3]]", function() m[[2, 3]])
+report('m[["r1", "c2"]]', function() m[["r1", "c2"]])
+report('m[["", 1]]', function() m[["", 1]])
+report("m[[1, 1, 1]]", function() m[[1, 1, 1]])
+"#,
+        )
+        .expect("double-bracket numeric/recursive probe");
+    assert_eq!(
+        output,
+        concat!(
+            "a2[[-1]] VALUE 20\n",
+            "a2[[-2L]] VALUE 10\n",
+            "a2[[-3]] ERROR invalid negative subscript in get1index <real>\n",
+            "a2[[-3L]] ERROR attempt to select more than one element in integerOneIndex\n",
+            "a2[[0]] ERROR attempt to select less than one element in get1index <real>\n",
+            "a2[[NA_real_]] ERROR subscript out of bounds\n",
+            "l2[[NA_real_]] VALUE NULL\n",
+            "l2[[integer(0)]] ERROR attempt to select less than one element in get1index\n",
+            "nested[[c(\"a\", \"b\")]] VALUE 42\n",
+            "nested[[c(1, NA)]] VALUE NULL\n",
+            "nested[[c(3, 1)]] ERROR no such index at level 1\n\n",
+            "m[[2, 3]] VALUE 6L\n",
+            "m[[\"r1\", \"c2\"]] VALUE 3L\n",
+            "m[[\"\", 1]] ERROR subscript out of bounds\n",
+            "m[[1, 1, 1]] ERROR incorrect number of subscripts\n",
+        )
+    );
+}
