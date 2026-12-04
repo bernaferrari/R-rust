@@ -1806,6 +1806,15 @@ pub fn logic_elementwise(
     caller_env: ValueId,
 ) -> EvalResult {
     let operands = eval_args(heap, interner, args, caller_env, 2)?;
+    // do_logic probes the Ops group before the unclassed logical lattice:
+    // octmode and hexmode operands therefore reach their base methods even
+    // when one side is zero-length, while unclassed operands fall through
+    // to the primitive coercion unchanged.
+    if let Some(value) =
+        dispatch::group_method(heap, interner, "Ops", op, args, caller_env, &operands)?
+    {
+        return Ok(value);
+    }
     let a = logicals_of_value(heap, operands[0]).map_err(RSignal::from)?;
     let b = logicals_of_value(heap, operands[1]).map_err(RSignal::from)?;
     let na = r_core::object::NA_INTEGER;
@@ -1853,6 +1862,13 @@ pub fn logic_not(
     caller_env: ValueId,
 ) -> EvalResult {
     let operands = eval_args(heap, interner, args, caller_env, 1)?;
+    // GNU routes unary `!` through the same Ops dispatch gate as the
+    // binary operators before falling back to logical coercion.
+    if let Some(value) =
+        dispatch::group_method(heap, interner, "Ops", NOT, args, caller_env, &operands)?
+    {
+        return Ok(value);
+    }
     let values = logicals_of_value(heap, operands[0]).map_err(RSignal::from)?;
     let na = r_core::object::NA_INTEGER;
     let out: Vec<i32> = values

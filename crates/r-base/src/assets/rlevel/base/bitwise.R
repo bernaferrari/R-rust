@@ -1,74 +1,142 @@
-# GNU's bitwise lattice exactly — two's complement arithmetic exactly as
-# the unsigned arrangement arranges, NA propagating through.
-.bitw_unsigned <- function(v) {
-    v <- as.numeric(v)
-    ifelse(is.na(v), NA_real_, ifelse(v < 0, v + 4294967296, v))
+# GNU's bitwise lattice exactly — two's complement arithmetic over the
+# unsigned 32-bit reading, NA propagating through every operation. The
+# pure-R port keeps the public bitw* surface while the .Internal backing
+# lattice is outside the rehomed runtime.
+.bitw_prepare_binary <- function(a, b, opname) {
+    if (is.double(a)) a <- as.integer(a)
+    if (is.double(b)) b <- as.integer(b)
+    if (typeof(a) != typeof(b))
+        stop("'a' and 'b' must have the same type")
+    if (!is.integer(a))
+        stop(paste0("unimplemented type '", typeof(a), "' in '", opname, "'"))
+    list(a, b)
 }
-.bitw_signed <- function(u) {
-    ifelse(is.na(u), NA_integer_, as.integer(ifelse(u >= 2147483648, u - 4294967296, u)))
+
+.bitw_unsigned_values <- function(v) {
+    out <- numeric(length(v))
+    for (i in seq_along(v)) {
+        x <- v[i]
+        out[i] <- if (is.na(x)) NA_real_ else if (x < 0) as.numeric(x) + 4294967296 else as.numeric(x)
+    }
+    out
 }
+
+.bitw_signed_values <- function(u) {
+    out <- integer(length(u))
+    for (i in seq_along(u)) {
+        x <- u[i]
+        out[i] <- if (is.na(x)) NA_integer_ else as.integer(if (x >= 2147483648) x - 4294967296 else x)
+    }
+    out
+}
+
+.bitw_binary <- function(a, b, opname, operation) {
+    operands <- .bitw_prepare_binary(a, b, opname)
+    ua <- .bitw_unsigned_values(operands[[1L]])
+    ub <- .bitw_unsigned_values(operands[[2L]])
+    la <- length(ua)
+    lb <- length(ub)
+    if (la == 0L || lb == 0L) return(integer(0))
+    len <- max(la, lb)
+    out <- numeric(len)
+    for (i in seq_len(len)) {
+        x <- ua[((i - 1L) %% la) + 1L]
+        y <- ub[((i - 1L) %% lb) + 1L]
+        if (is.na(x) || is.na(y)) {
+            out[i] <- NA_real_
+            next
+        }
+        acc <- 0
+        for (bit in 0:31) {
+            ba <- floor(x / 2^bit) %% 2
+            bb <- floor(y / 2^bit) %% 2
+            keep <- if (operation == "and") {
+                ba == 1 && bb == 1
+            } else if (operation == "or") {
+                ba == 1 || bb == 1
+            } else {
+                ba != bb
+            }
+            if (keep) acc <- acc + 2^bit
+        }
+        out[i] <- acc
+    }
+    .bitw_signed_values(out)
+}
+
+bitwAnd <- function(a, b) .bitw_binary(a, b, "bitwAnd", "and")
+
+bitwOr <- function(a, b) .bitw_binary(a, b, "bitwOr", "or")
+
+bitwXor <- function(a, b) .bitw_binary(a, b, "bitwXor", "xor")
+
 bitwNot <- function(a) {
-    u <- .bitw_unsigned(a)
-    .bitw_signed(ifelse(is.na(u), NA_real_, 4294967295 - u))
-}
-bitwAnd <- function(a, b) {
-    ua <- .bitw_unsigned(a); ub <- .bitw_unsigned(b)
-    len <- max(length(ua), length(ub))
-    out <- numeric(len)
-    for (i in 1:len) {
-        x <- ua[((i - 1) %% length(ua)) + 1]; y <- ub[((i - 1) %% length(ub)) + 1]
-        if (is.na(x) || is.na(y)) { out[i] <- NA_real_; next }
-        acc <- 0
-        for (bit in 0:31) {
-            ba <- floor(x / 2^bit) %% 2
-            bb <- floor(y / 2^bit) %% 2
-            if (ba == 1 && bb == 1) acc <- acc + 2^bit
-        }
-        out[i] <- acc
+    if (is.double(a)) a <- as.integer(a)
+    if (!is.integer(a))
+        stop(paste0("unimplemented type '", typeof(a), "' in 'bitwNot'"))
+    if (length(a) == 0L) return(integer(0))
+    u <- .bitw_unsigned_values(a)
+    out <- numeric(length(u))
+    for (i in seq_along(u)) {
+        out[i] <- if (is.na(u[i])) NA_real_ else 4294967295 - u[i]
     }
-    .bitw_signed(out)
+    .bitw_signed_values(out)
 }
-bitwOr <- function(a, b) {
-    ua <- .bitw_unsigned(a); ub <- .bitw_unsigned(b)
-    len <- max(length(ua), length(ub))
-    out <- numeric(len)
-    for (i in 1:len) {
-        x <- ua[((i - 1) %% length(ua)) + 1]; y <- ub[((i - 1) %% length(ub)) + 1]
-        if (is.na(x) || is.na(y)) { out[i] <- NA_real_; next }
-        acc <- 0
-        for (bit in 0:31) {
-            ba <- floor(x / 2^bit) %% 2
-            bb <- floor(y / 2^bit) %% 2
-            if (ba == 1 || bb == 1) acc <- acc + 2^bit
-        }
-        out[i] <- acc
-    }
-    .bitw_signed(out)
+
+.bitw_prepare_shift <- function(a, n, opname) {
+    if (is.double(a)) a <- as.integer(a)
+    if (!is.integer(n)) n <- as.integer(n)
+    if (typeof(a) != typeof(n))
+        stop("'a' and 'b' must have the same type")
+    if (!is.integer(a))
+        stop(paste0("unimplemented type '", typeof(a), "' in '", opname, "'"))
+    list(a, n)
 }
-bitwXor <- function(a, b) {
-    ua <- .bitw_unsigned(a); ub <- .bitw_unsigned(b)
-    len <- max(length(ua), length(ub))
-    out <- numeric(len)
-    for (i in 1:len) {
-        x <- ua[((i - 1) %% length(ua)) + 1]; y <- ub[((i - 1) %% length(ub)) + 1]
-        if (is.na(x) || is.na(y)) { out[i] <- NA_real_; next }
-        acc <- 0
-        for (bit in 0:31) {
-            ba <- floor(x / 2^bit) %% 2
-            bb <- floor(y / 2^bit) %% 2
-            if (ba != bb) acc <- acc + 2^bit
-        }
-        out[i] <- acc
-    }
-    .bitw_signed(out)
-}
+
 bitwShiftL <- function(a, n) {
-    u <- .bitw_unsigned(a)
-    out <- ifelse(is.na(u) | is.na(n) | n < 0 | n > 31, NA_real_, (u * 2^n) %% 4294967296)
-    .bitw_signed(out)
+    operands <- .bitw_prepare_shift(a, n, "bitShiftL")
+    u <- .bitw_unsigned_values(operands[[1L]])
+    shifts <- operands[[2L]]
+    la <- length(u)
+    ln <- length(shifts)
+    if (la == 0L || ln == 0L) return(integer(0))
+    len <- max(la, ln)
+    out <- numeric(len)
+    for (i in seq_len(len)) {
+        x <- u[((i - 1L) %% la) + 1L]
+        shift <- shifts[((i - 1L) %% ln) + 1L]
+        if (is.na(x) || is.na(shift) || shift < 0L || shift > 31L) {
+            out[i] <- NA_real_
+        } else {
+            ## Only the low bits surviving the shift matter; discarding the
+            ## shifted-out bits before multiplying keeps every significand
+            ## exact in double precision.
+            keepbits <- 32 - shift
+            out[i] <- (x %% 2^keepbits) * 2^shift
+        }
+    }
+    .bitw_signed_values(out)
 }
+
 bitwShiftR <- function(a, n) {
-    u <- .bitw_unsigned(a)
-    out <- ifelse(is.na(u) | is.na(n) | n < 0 | n > 31, NA_real_, floor(u / 2^ifelse(n > 31, 31, n)))
-    .bitw_signed(out)
+    operands <- .bitw_prepare_shift(a, n, "bitShiftR")
+    u <- .bitw_unsigned_values(operands[[1L]])
+    shifts <- operands[[2L]]
+    la <- length(u)
+    ln <- length(shifts)
+    if (la == 0L || ln == 0L) return(integer(0))
+    len <- max(la, ln)
+    out <- numeric(len)
+    for (i in seq_len(len)) {
+        x <- u[((i - 1L) %% la) + 1L]
+        shift <- shifts[((i - 1L) %% ln) + 1L]
+        if (is.na(x) || is.na(shift) || shift < 0L || shift > 31L) {
+            out[i] <- NA_real_
+        } else {
+            ## GNU shifts the unsigned reading here: negative inputs move
+            ## toward zero rather than sign-extending.
+            out[i] <- floor(x / 2^shift)
+        }
+    }
+    .bitw_signed_values(out)
 }

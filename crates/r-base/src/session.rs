@@ -1447,6 +1447,51 @@ stopifnot(identical(h(structure(1, class='foo')), structure(1, class='foo')))
             .expect("UseMethod original-promargs regression");
     }
 
+    /// GNU's octmode/hexmode bitwise lattice exactly: Ops dispatch reaches
+    /// the base methods even over zero-length operands, character operands
+    /// parse through strtoi in the mode base, bitw* answers integer(0) for
+    /// empty inputs, and every method result preserves the mode class.
+    /// Oracle probe: pinned R bac583951b728e97b9786804d3b4081f0fe18df5,
+    /// /tmp/rport-r18-oracle-octmine.R.
+    #[test]
+    fn octmode_hexmode_bitwise_dispatch_regression() {
+        let mut session = Session::new();
+        let script = r#"
+o0 <- as.octmode(integer(0))
+stopifnot(identical(o0, o0 & '400'), identical(o0, '400' & o0),
+          identical(o0, o0 | '400'), identical(o0, !o0))
+on <- as.octmode(c(8L, 511L, NA_integer_))
+stopifnot(identical(on & '400', as.octmode(c(0L, 256L, NA_integer_))),
+          identical(on | '400', as.octmode(c(264L, 511L, NA_integer_))),
+          identical(!on, as.octmode(c(-9L, -512L, NA_integer_))))
+h0 <- as.hexmode(integer(0))
+stopifnot(identical(h0, h0 & 'ff'), identical(h0, !h0))
+hn <- as.hexmode(c(16L, 255L, NA_integer_))
+stopifnot(identical(hn & 'ff', as.hexmode(c(16L, 255L, NA_integer_))),
+          identical(!as.hexmode(16L), as.hexmode(-17L)))
+stopifnot(identical(bitwAnd(integer(0), 1L), integer(0)),
+          identical(bitwAnd(c(8L, 511L, NA_integer_, -1L), 256L),
+                    c(0L, 256L, NA_integer_, 256L)),
+          identical(bitwOr(c(8L, 511L, NA_integer_, -1L), 256L),
+                    c(264L, 511L, NA_integer_, -1L)),
+          identical(bitwXor(c(8L, 511L, NA_integer_, -1L), 256L),
+                    c(264L, 255L, NA_integer_, -257L)),
+          identical(bitwNot(c(0L, 8L, NA_integer_, -1L)),
+                    c(-1L, -9L, NA_integer_, 0L)),
+          identical(bitwShiftL(c(1L, NA_integer_), c(0L, 31L, 2L)),
+                    c(1L, NA_integer_, 4L)),
+          identical(bitwShiftR(-1L, 1L), 2147483647L))
+stopifnot(identical(strtoi(character(0), 8L), integer(0)),
+          identical(strtoi(c('0','7','10','400','777','8','',NA,' 400','400 ','+400','-400','0x10','010'), 8L),
+                    c(0L,7L,8L,256L,511L,NA_integer_,NA_integer_,NA_integer_,256L,NA_integer_,256L,-256L,NA_integer_,8L)),
+          identical(strtoi(c('0','f','ff','0xff','g',' ff','ff ','+ff','-ff'), 16L),
+                    c(0L,15L,255L,255L,NA_integer_,255L,NA_integer_,255L,-255L)))
+"#;
+        session
+            .eval_script(script)
+            .expect("octmode/hexmode bitwise regression");
+    }
+
     /// GNU's warning-condition newline discipline exactly — mathlib
     /// warnings carry no trailing newline inside conditionMessage; the
     /// data-frame column arrangement unnames atomic columns at every
