@@ -1364,6 +1364,12 @@ pub fn seq_primitive(
                 Some(RObject::String(v)) => v.len(),
                 _ => 0,
             };
+            // Supplying `by` selects seq.default's endpoint lattice rather
+            // than the one-argument along lattice; vector `from` is a
+            // misuse there and GNU rejects it before considering the step.
+            if lookup("by", 2).is_some() && len != 1 {
+                return Err(EvalError::Condition("'from' must be of length 1".to_string()).into());
+            }
             let n = if len == 1 {
                 first_real(heap, from).map_err(RSignal::from)? as i64
             } else {

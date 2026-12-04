@@ -1777,6 +1777,27 @@ pub fn merge_primitive(
     let all_x = truth_of(heap, positional.get(6).copied().flatten()).unwrap_or(all_flag);
     let all_y = truth_of(heap, positional.get(7).copied().flatten()).unwrap_or(all_flag);
     let sort_flag = truth_of(heap, positional.get(8).copied().flatten()).unwrap_or(true);
+    let suffixes: Vec<String> = positional
+        .get(9)
+        .copied()
+        .flatten()
+        .filter(|value| *value != ValueId::NIL)
+        .map(|value| string_vec(heap, interner, value))
+        .filter(|values| !values.is_empty())
+        .unwrap_or_else(|| vec![".x".to_string(), ".y".to_string()]);
+    // GNU resolves each join column through exactly one column in each
+    // frame. A duplicated natural key (the SDMTools lattice) is invalid
+    // before any row pairing begins.
+    for key in &by_names {
+        let x_count = x_names.iter().filter(|name| *name == key).count();
+        let y_count = y_names.iter().filter(|name| *name == key).count();
+        if x_count != 1 || y_count != 1 {
+            return Err(EvalError::Condition(
+                "'by' must specify a uniquely valid column".to_string(),
+            )
+            .into());
+        }
+    }
     let x_nrow = data_frame_shape(heap, interner, x)
         .map(|s| s.0)
         .unwrap_or(0);
@@ -1959,7 +1980,7 @@ pub fn merge_primitive(
         );
         out_columns.push(column);
         let suffix = if y_names.contains(name) {
-            format!("{}.x", name)
+            format!("{}{}", name, suffixes[0])
         } else {
             name.clone()
         };
@@ -1980,13 +2001,28 @@ pub fn merge_primitive(
         );
         out_columns.push(column);
         let suffix = if x_names.contains(name) {
-            format!("{}.y", name)
+            format!("{}{}", name, suffixes.get(1).unwrap_or(&suffixes[0]))
         } else {
             name.clone()
         };
         out_names.push(suffix);
     }
     let _ = total;
+    let mut seen = std::collections::HashSet::new();
+    let mut duplicated = Vec::new();
+    for name in &out_names {
+        if !seen.insert(name.clone()) && !duplicated.iter().any(|n| n == name) {
+            duplicated.push(name.clone());
+        }
+    }
+    for name in duplicated {
+        signal_warning(
+            heap,
+            interner,
+            &format!("column name ‘{name}’ is duplicated in the result"),
+            caller_env,
+        )?;
+    }
     build_data_frame(heap, interner, out_columns, out_names)
 }
 

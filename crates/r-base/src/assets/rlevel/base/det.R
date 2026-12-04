@@ -38,3 +38,14 @@ det <- function(x, ...) {
 }
 
 
+
+
+# GNU's determinant.matrix exactly — the logarithmic modulus carries the
+# logarithm attribute and the sign rides as a separate component classed
+# as "det".
+determinant.matrix <- function(x, logarithm = TRUE, ...) {
+    d <- det(x, ...)
+    modulus <- if (logarithm) log(abs(d)) else abs(d)
+    attr(modulus, "logarithm") <- logarithm
+    structure(list(modulus = modulus, sign = if (d < 0) -1 else 1), class = "det")
+}
