@@ -138,6 +138,68 @@ fn data_frame_control_flag(heap: &Heap, value: ValueId, default: bool) -> bool {
     }
 }
 
+/// Automatic compact row names are negative in GNU's `.row_names_info`
+/// lattice and never participate in data.frame's row-name inheritance.
+fn automatic_compact_row_names(heap: &Heap, row_names: ValueId) -> bool {
+    matches!(
+        heap.object(row_names),
+        Some(RObject::Integer(values))
+            if values.len() == 2
+                && values[0] == r_core::object::NA_INTEGER
+                && values[1] < 0
+    )
+}
+
+fn row_names_have_nonblank(heap: &Heap, interner: &SymbolInterner, row_names: ValueId) -> bool {
+    match heap.object(row_names) {
+        Some(RObject::String(values)) => values.iter().any(|value| {
+            let text = interner.string_text(*value);
+            text != "\0NA" && !text.is_empty()
+        }),
+        Some(RObject::Integer(_)) => true,
+        _ => false,
+    }
+}
+
+/// Materialize row labels as character strings for the constructor's
+/// check.rows merge. Compact positive integer row names expand to their
+/// one-based sequence exactly as as.character(row.names) arranges.
+fn row_names_as_strings(
+    heap: &Heap,
+    interner: &SymbolInterner,
+    row_names: ValueId,
+) -> Option<Vec<String>> {
+    match heap.object(row_names) {
+        Some(RObject::String(values)) => Some(
+            values
+                .iter()
+                .map(|value| interner.string_text(*value).to_string())
+                .collect(),
+        ),
+        Some(RObject::Integer(values)) => {
+            if values.len() == 2 && values[0] == r_core::object::NA_INTEGER {
+                let n = values[1].unsigned_abs();
+                return Some((1..=n).map(|value| value.to_string()).collect());
+            }
+            Some(values.iter().map(|value| value.to_string()).collect())
+        }
+        _ => None,
+    }
+}
+
+fn duplicate_string_label(values: &[String]) -> bool {
+    let mut seen = std::collections::HashSet::new();
+    values.iter().any(|value| !seen.insert(value))
+}
+
+fn recycled_string_equal(left: &[String], right: &[String]) -> bool {
+    if left.is_empty() || right.is_empty() {
+        return left.is_empty() && right.is_empty();
+    }
+    let n = left.len().max(right.len());
+    (0..n).all(|index| left[index % left.len()] == right[index % right.len()])
+}
+
 /// The constructor's substitute-derived column label exactly as GNU's
 /// data.frame arranges: one deparse line, with the outermost I(...) wrapper
 /// stripped so I(z) and z both name their column `z`.
@@ -171,9 +233,10 @@ pub fn data_frame_primitive(
     // frames contribute their row.names attribute, matrices their
     // dimnames[[1]], vectors their element names; the first candidate
     // in argument order spanning the row count wins (PR#13230).
-    let mut component_row_names: Vec<ValueId> = Vec::new();
+    let mut component_row_names: Vec<(usize, ValueId)> = Vec::new();
     let mut row_names_arg: Option<ValueId> = None;
     let mut row_names_supplied = false;
+    let mut check_rows = false;
     let mut check_names = true;
     let mut fix_empty_names = true;
     // The naming controls are formals, not positional column properties:
@@ -204,6 +267,9 @@ pub fn data_frame_primitive(
                 Some("check.names") => {
                     check_names = data_frame_control_flag(heap, value, check_names)
                 }
+                Some("check.rows") => {
+                    check_rows = data_frame_control_flag(heap, value, check_rows)
+                }
                 Some("fix.empty.names") => {
                     fix_empty_names = data_frame_control_flag(heap, value, fix_empty_names)
                 }
@@ -217,6 +283,7 @@ pub fn data_frame_primitive(
         control_cursor = cdr;
     }
 
+    let mut argument_index = 0usize;
     while let Some((car, cdr, tag)) = pairlist_parts(heap, cursor) {
         let tag_name = match heap.object(tag) {
             Some(RObject::Symbol { name, .. }) => Some(interner.symbol_name(*name).to_string()),
@@ -236,6 +303,7 @@ pub fn data_frame_primitive(
             cursor = cdr;
             continue;
         }
+        argument_index += 1;
         let evaluated = eval(heap, interner, car, caller_env)?;
         let value = force_if_promise(heap, interner, evaluated)?;
         roots.protect(value);
@@ -259,8 +327,11 @@ pub fn data_frame_primitive(
         });
         let column_names = get_attrib(heap, interner, value, "names");
         if is_frame && !row_names_supplied {
-            if let Some(rn) = get_attrib(heap, interner, value, "row.names") {
-                component_row_names.push(rn);
+            if let Some(rn) = get_attrib(heap, interner, value, "row.names")
+                && !automatic_compact_row_names(heap, rn)
+                && row_names_have_nonblank(heap, interner, rn)
+            {
+                component_row_names.push((argument_index, rn));
             }
         }
         if let Some(RObject::List(items)) = heap.object(value)
@@ -329,8 +400,9 @@ pub fn data_frame_primitive(
                 });
                 if let Some(rows_id) = matrix_rows
                     && rows_id != ValueId::NIL
+                    && row_names_have_nonblank(heap, interner, rows_id)
                 {
-                    component_row_names.push(rows_id);
+                    component_row_names.push((argument_index, rows_id));
                 }
             }
             if nc > 0 {
@@ -458,6 +530,46 @@ pub fn data_frame_primitive(
         ))
         .into());
     }
+    // GNU's data.row.names merge exactly for frame and matrix components:
+    // check.rows compares each newly contributed nonblank label set with
+    // the current winner and errors with the one-based ... item number,
+    // while the default lattice keeps the first non-duplicated winner.
+    // Compact automatic row numbers were filtered out during collection.
+    let merged_row_names: Option<Vec<String>> = if row_names_supplied {
+        None
+    } else {
+        let mut current: Option<Vec<String>> = None;
+        for (item, candidate) in component_row_names.iter().copied() {
+            let Some(new) = row_names_as_strings(heap, interner, candidate) else {
+                continue;
+            };
+            if new.is_empty() || !new.iter().any(|label| !label.is_empty() && label != "\0NA") {
+                continue;
+            }
+            if check_rows {
+                if duplicate_string_label(&new) {
+                    continue;
+                }
+                let Some(existing) = current.clone() else {
+                    current = Some(new);
+                    continue;
+                };
+                if recycled_string_equal(&existing, &new)
+                    || existing.iter().all(|label| label.is_empty())
+                {
+                    current = Some(new);
+                } else {
+                    return Err(EvalError::Condition(format!(
+                        "mismatch of row names in arguments of 'data.frame', item {item}"
+                    ))
+                    .into());
+                }
+            } else if current.is_none() && !duplicate_string_label(&new) {
+                current = Some(new);
+            }
+        }
+        current
+    };
     // GNU inherits automatic row names from the first vector column whose
     // element names span the row count, but only when row.names was not
     // supplied at all (explicit NULL suppresses the inheritance). Capture
@@ -519,20 +631,21 @@ pub fn data_frame_primitive(
         return copy_with_attrib(heap, interner, frame, "row.names", rows_obj)
             .map_err(RSignal::from);
     }
-    // The frame/matrix candidates exactly as GNU's component scan —
-    // automatic integer sequences already match the default, so only
-    // string labels of spanning length replace it; empty strings ride
-    // exactly as the matrix dimnames arrange (PR#13230).
-    if !row_names_supplied {
-        for candidate in component_row_names {
-            let len = vector_length(heap, candidate).unwrap_or(0);
-            if len == nrows && nrows > 0 {
-                if let Some(RObject::String(_)) = heap.object(candidate) {
-                    return copy_with_attrib(heap, interner, frame, "row.names", candidate)
-                        .map_err(RSignal::from);
-                }
-            }
-        }
+    // A merged frame/matrix winner of spanning length supplies the row
+    // labels exactly as GNU's constructor. Short winners are discarded by
+    // the final constructor lattice rather than recycled as labels.
+    if !row_names_supplied
+        && let Some(labels) = merged_row_names
+        && labels.len() == nrows
+        && nrows > 0
+    {
+        let interned: Vec<r_core::intern::InternedStr> = labels
+            .iter()
+            .map(|label| interner.intern_string(label))
+            .collect();
+        let rows_obj = heap.alloc(RObject::String(interned));
+        return copy_with_attrib(heap, interner, frame, "row.names", rows_obj)
+            .map_err(RSignal::from);
     }
     // GNU exactly — a character row.names of matching length replaces the
     // automatic sequence.
