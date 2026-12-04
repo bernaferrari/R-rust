@@ -556,6 +556,10 @@ pub fn library_primitive(
         .any(|name| name == &format!("package:{pkg_name}"));
     if !already {
         attach_namespace_env(heap, interner, namespace, caller_env, 2)?;
+        if require_form {
+            heap.io
+                .emit_message(&format!("Loading required package: {pkg_name}\n"));
+        }
     }
     heap.eval.visible = false;
     if require_form {
