@@ -1184,6 +1184,7 @@ pub fn primitive_id_for_name(name: &str) -> Option<PrimitiveId> {
         "bzfile" => Some(FILE_FN),
         "gzfile" => Some(FILE_FN),
         "xzfile" => Some(FILE_FN),
+        "gzcon" => Some(GZCON),
         "/" => Some(DIV),
         "if" => Some(IF),
         "{" => Some(BRACE),

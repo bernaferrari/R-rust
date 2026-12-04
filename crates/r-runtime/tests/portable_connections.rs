@@ -50,3 +50,32 @@ fn binary_records_and_offsets_survive_across_calls() {
     "#).unwrap();
     assert_eq!(result.trim(), "[1] TRUE");
 }
+
+#[test]
+fn gzcon_reads_browser_connection_bytes_without_changing_the_source() {
+    // A single-member gzip stream for alpha\t1\nbeta\t2\n.
+    const GZIP: &[u8] = &[
+        31, 139, 8, 0, 0, 0, 0, 0, 2, 255, 75, 204, 41, 200, 72, 228, 52, 228, 74, 74, 45, 73,
+        228, 52, 226, 2, 0, 93, 220, 253, 18, 15, 0, 0, 0,
+    ];
+    let mut session = PureSession::new();
+    session.enable_browser_files();
+    session.import_file("wrapped.gz", GZIP);
+    session.import_file("bad.gz", &[31, 139, 7, 1, 2]);
+    let result = session.eval_output(r#"
+        con <- file('wrapped.gz', 'rb')
+        wrapped <- gzcon(con)
+        stopifnot(identical(class(wrapped), c('gzcon', 'connection')),
+                  identical(class(con), c('file', 'connection')),
+                  identical(readLines(wrapped), c('alpha\t1', 'beta\t2')))
+        close(wrapped)
+        bad <- file('bad.gz', 'rb')
+        failed <- tryCatch({ gzcon(bad); FALSE }, error = function(e) TRUE)
+        stopifnot(failed)
+        close(bad)
+        stopifnot(identical(1 + 1, 2))
+        TRUE
+    "#).unwrap();
+    assert_eq!(result.trim(), "[1] TRUE");
+    assert_eq!(session.export_file("wrapped.gz").unwrap(), GZIP);
+}

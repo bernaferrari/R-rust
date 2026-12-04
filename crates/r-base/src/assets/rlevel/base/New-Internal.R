@@ -223,6 +223,9 @@ writeBin <-
     .Internal(writeBin(object, con, size, swap, useBytes))
 }
 
+gzcon <- function(con, level = 6, allowNonCompressed = TRUE, text = FALSE)
+    .Internal(gzcon(con, level, allowNonCompressed, text))
+
 alist <- function(...) as.list(sys.call())[-1L]
 
 textConnection <- function(object, open = "r", local = FALSE,

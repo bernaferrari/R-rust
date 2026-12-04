@@ -1356,6 +1356,18 @@ pub enum ConnKind {
     Pipe,
 }
 
+/// Plain file connections transparently inflate compressed text input,
+/// while binary mode exposes the exact source bytes to readBin and to
+/// compression wrappers. Update modes cannot transparently decode because
+/// writes must address the original byte stream.
+fn file_open_bytes(bytes: Vec<u8>, mode: &str) -> Vec<u8> {
+    if mode.starts_with('r') && !mode.contains('+') && !mode.ends_with('b') {
+        decompress_transparent(bytes)
+    } else {
+        bytes
+    }
+}
+
 /// Extract GNU's connection-table index from the integer vector object.
 fn connection_index(heap: &Heap, value: ValueId) -> Option<usize> {
     match heap.object(value) {
@@ -1515,11 +1527,7 @@ pub fn open_file_connection(
         if mode.starts_with('r') || existing_append && readable {
             let bytes = r_core::vfile::read_file(heap, &path)
                 .map_err(|_| EvalError::Condition("cannot open the connection".into()))?;
-            read_buf = if mode.starts_with('r') && !mode.contains('+') {
-                decompress_transparent(bytes)
-            } else {
-                bytes
-            };
+            read_buf = file_open_bytes(bytes, &mode);
         } else if !existing_append {
             r_core::vfile::write_file(heap, &path, &[])
                 .map_err(|_| EvalError::Condition("cannot open the connection".into()))?;
@@ -1548,6 +1556,111 @@ pub fn open_file_connection(
     };
     let cell = std::rc::Rc::new(ConnCell(std::cell::RefCell::new(state)));
     make_connection_object(heap, interner, cell, flavor).map_err(RSignal::from)
+}
+
+/// Inflate one gzip stream into a temporary vector before publishing it to
+/// the connection. The chunk loop checks the session allocation budget
+/// before growth so compressed input cannot bypass admission merely because
+/// connection payloads live outside object slots. Failure leaves the source
+/// connection untouched and therefore closeable/reusable.
+fn inflate_gzcon_bytes(heap: &Heap, compressed: &[u8]) -> Result<(Vec<u8>, bool), EvalError> {
+    use std::io::Read;
+    if compressed.len() < 2 || compressed[0] != 0x1f || compressed[1] != 0x8b {
+        return Ok((compressed.to_vec(), false));
+    }
+    let mut decoder = flate2::read::MultiGzDecoder::new(compressed);
+    let mut out = Vec::new();
+    let mut chunk = [0u8; 8192];
+    loop {
+        let count = decoder
+            .read(&mut chunk)
+            .map_err(|_| EvalError::Condition("invalid compressed data".to_owned()))?;
+        if count == 0 {
+            break;
+        }
+        let end = out
+            .len()
+            .checked_add(count)
+            .ok_or(EvalError::TypeError("allocation is too large"))?;
+        heap.check_allocation(end, 1)?;
+        out.try_reserve_exact(count)
+            .map_err(|_| EvalError::TypeError("allocation is too large"))?;
+        out.extend_from_slice(&chunk[..count]);
+    }
+    Ok((out, true))
+}
+
+/// gzcon(con, level, allowNonCompressed, text) — wrap the active binary
+/// connection stream. The compressed bytes come from the connection's own
+/// admitted snapshot/cursor, never by re-reading the description through the
+/// host filesystem; browser files therefore decode exactly as uploaded while
+/// their stored source bytes remain unchanged.
+pub fn gzcon_primitive(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let operands = eval_args(heap, interner, args, caller_env, 4)?;
+    let con = operands[0];
+    let allow_noncompressed = coerce_logical_scalar(heap, operands[2])
+        .map_err(RSignal::from)?
+        .unwrap_or(true);
+    let _text = coerce_logical_scalar(heap, operands[3])
+        .map_err(RSignal::from)?
+        .unwrap_or(false);
+    if !is_connection(heap, con) {
+        return Err(EvalError::TypeError("invalid connection").into());
+    }
+    let compressed = with_conn(heap, con, |state| {
+        if !state.open {
+            return Err(EvalError::Condition("connection is not open".to_owned()));
+        }
+        if !state.binary() {
+            return Err(EvalError::Condition(
+                "can only use read- or write- binary connections".to_owned(),
+            ));
+        }
+        if !state.readable {
+            return Err(EvalError::Condition(
+                "'read' not enabled for this connection".to_owned(),
+            ));
+        }
+        state.begin_read();
+        let cursor = state.cursor.min(state.read_buf.len());
+        Ok(state.read_buf[cursor..].to_vec())
+    })
+    .ok_or(EvalError::TypeError("invalid connection"))??;
+    let (inflated, compressed_input) = inflate_gzcon_bytes(heap, &compressed)?;
+    if !compressed_input && !allow_noncompressed {
+        signal_warning(
+            heap,
+            interner,
+            "file stream does not have gzip magic number",
+            caller_env,
+        )?;
+    }
+    let published = with_conn(heap, con, |state| {
+        state.read_buf = inflated;
+        state.cursor = 0;
+        state.positions = FilePositions::default();
+        state.description = format!("gzcon({})", state.description);
+    });
+    if published.is_none() {
+        return Err(EvalError::TypeError("invalid connection").into());
+    }
+    let index = connection_index(heap, con).ok_or(EvalError::TypeError("invalid connection"))?;
+    let external = connection_external(heap, con).ok_or(EvalError::TypeError("invalid connection"))?;
+    let alias = heap.alloc(RObject::Integer(vec![index as i32]));
+    let class = heap.alloc(RObject::String(vec![
+        interner.intern_string("gzcon"),
+        interner.intern_string("connection"),
+    ]));
+    let alias = copy_with_attrib(heap, interner, alias, "class", class).map_err(RSignal::from)?;
+    let alias = copy_with_attrib(heap, interner, alias, "conn_id", external)
+        .map_err(RSignal::from)?;
+    heap.eval.visible = true;
+    Ok(alias)
 }
 
 /// stdin()/stdout()/stderr() — GNU's terminal connections are the fixed
@@ -1809,16 +1922,21 @@ fn ensure_file_write_open(heap: &mut Heap, con: ValueId) -> Result<(), EvalError
 fn ensure_file_read_open(heap: &mut Heap, con: ValueId) -> Result<(), EvalError> {
     let needed = with_conn(heap, con, |state| {
         if state.kind == ConnKind::File && !state.open {
-            state.path.clone()
+            state
+                .path
+                .clone()
+                .map(|path| (path, state.mode.clone()))
         } else {
             None
         }
     })
     .flatten();
-    let Some(path) = needed else { return Ok(()) };
+    let Some((path, mode)) = needed else {
+        return Ok(());
+    };
     let bytes = r_core::vfile::read_file(heap, &path)
         .map_err(|_| EvalError::Condition("cannot open the connection".to_owned()))?;
-    let plain = decompress_transparent(bytes);
+    let plain = file_open_bytes(bytes, &mode);
     let opened = with_conn(heap, con, |state| {
         state.open = true;
         state.readable = true;

@@ -57,8 +57,8 @@ mod connections;
 pub use connections::{
     ConnCell, ConnKind, ConnState, cat_internal_primitive, close_primitive, collect_bin_args,
     connection_write, file_copy_primitive, file_exists_primitive, file_path_primitive,
-    file_primitive, file_remove_primitive, file_rename_primitive, is_connection, isopen_primitive,
-    open_file_connection, pipe_primitive, rawconnection_primitive, rawconnectionvalue_primitive,
+    file_primitive, file_remove_primitive, file_rename_primitive, gzcon_primitive, is_connection,
+    isopen_primitive, open_file_connection, pipe_primitive, rawconnection_primitive, rawconnectionvalue_primitive,
     read_fwf_primitive, readbin_primitive, readchar_primitive, readlines_primitive, scalar_usize,
     scan_primitive, sink_primitive, standard_connection_primitive, with_conn,
     write_table_primitive, writebin_primitive, writechar_primitive, writelines_primitive,
@@ -319,7 +319,7 @@ use primitive_ids::{
     FORMALS, FORMAT, FORMAT_DF, FORMAT_INFO, FORMATC, FUNCTION, GAMMAFN, GC_FN, GC_TIME, GCINFO,
     GCTORTURE, GCTORTURE2, GE, GET, GET_OPTION, GET_RVERSION, GETERRMESSAGE, GETQ0, GETS3METHOD,
     GETTEXT, GETWD, GL, GLOBALENV, GRAY_FN, GRCONVERTX, GRCONVERTY, GREGEXPR, GREP, GREPL, GREY_FN,
-    GRID_FN, GSUB, GT, HCL_FN, HEAD_FN, HEAT_COLORS, HIST, HSV_FN, ICONV, IDENTICAL, IDENTITY_FN,
+    GRID_FN, GSUB, GT, GZCON, HCL_FN, HEAD_FN, HEAT_COLORS, HIST, HSV_FN, ICONV, IDENTICAL, IDENTITY_FN,
     IDIV, IF, IFELSE, IM_C, IN, INHERITS, INTEGER_CTOR, INTERACTION, INTERACTIVE, INTERNAL,
     INTERRUPTS_SUSPENDED, INTERSECT, INVISIBLE, INVOKE_RESTART, IQR_FN, IS_ARRAY, IS_ATOMIC,
     IS_CALL, IS_CHARACTER_FN, IS_COMPLEX, IS_DATA_FRAME, IS_DOUBLE_FN, IS_ENVIRONMENT,
@@ -774,6 +774,7 @@ fn call_delegated_primitive(
         BUILTINS => builtins_primitive(heap, interner, args, caller_env),
         REGEXEC => regexec_primitive(heap, interner, args, caller_env),
         FILE_FN => file_primitive(heap, interner, args, caller_env),
+        GZCON => gzcon_primitive(heap, interner, args, caller_env),
         STDIN_CONN => standard_connection_primitive(heap, interner, args, caller_env, 0),
         STDOUT_CONN => standard_connection_primitive(heap, interner, args, caller_env, 1),
         STDERR_CONN => standard_connection_primitive(heap, interner, args, caller_env, 2),
@@ -2050,6 +2051,7 @@ fn call_primitive_cold(
         }
         SUBSTR => strings::substr_builtin(heap, interner, args, caller_env),
         FILE_FN => file_primitive(heap, interner, args, caller_env),
+        GZCON => gzcon_primitive(heap, interner, args, caller_env),
         PrimitiveId::SEEK_CONNECTION => connections::seek(heap, interner, args, caller_env),
         PrimitiveId::IS_SEEKABLE => connections::is_seekable(heap, interner, args, caller_env),
         PrimitiveId::SUMMARY_CONNECTION => {

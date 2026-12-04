@@ -860,4 +860,6 @@ pub enum PrimitiveId {
     RASTER_IMAGE = 9020,
     /// grDevices postscript() device constructor.
     POSTSCRIPT_FN = 9021,
+    /// GNU's internal-only gzcon connection wrapper.
+    GZCON = 9022,
 }
