@@ -1529,8 +1529,16 @@ fn graphics_scene_clear_follows_gnu_page_semantics() {
     // First plot.new on a fresh device clears exactly once, white.
     session.eval("plot.new()");
     let ops = session.session.heap.graphics.scene().operations();
-    assert_eq!(ops.len(), 1, "fresh scene holds exactly the clear");
+    assert_eq!(
+        ops.len(),
+        2,
+        "fresh scene holds the clear and the frame clip"
+    );
     assert_eq!(ops[0], DrawOperation::Clear(Color::WHITE));
+    assert!(
+        matches!(ops[1], DrawOperation::Clip(Some(_))),
+        "GClip installs the plot region on every new frame"
+    );
     assert_eq!(clear_count(&session), 1);
     // Setting mfrow resets the grid — the next plot begins a fresh
     // page exactly as GNU (grid geometry cannot change mid-page).
@@ -1805,8 +1813,8 @@ fn graphics_text_emit_labels() {
     assert_eq!(texts[0].0, "hello");
     assert_eq!(
         texts[0].1.text_anchor,
-        TextAnchor::Middle,
-        "adj 0.5 centers"
+        TextAnchor::Adjust(0.5),
+        "adj 0.5 carries the continuous adjustment"
     );
     assert!(
         (texts[0].1.font_size - 12.0).abs() < 1e-3,
