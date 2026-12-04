@@ -877,6 +877,12 @@ fn provision_baked_package_files(heap: &mut Heap) {
             bytes.to_vec(),
         );
     }
+    for &(resource, bytes) in crate::assets::R_HOME_FILES {
+        heap.io.browser_files.insert(
+            format!("{}/{resource}", crate::assets::R_HOME_ROOT),
+            bytes.to_vec(),
+        );
+    }
 }
 
 /// GNU's environment structure: primitives live in a base environment

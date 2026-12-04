@@ -1193,6 +1193,66 @@ pub(super) fn list_files_builtin(
             }
         }
     }
+    #[allow(clippy::too_many_arguments)] // mirrors scan_dir_entries exactly over the byte-store tree
+    fn scan_virtual_entries(
+        keys: &[String],
+        dir: &str,
+        prefix: &str,
+        out: &mut Vec<String>,
+        depth: usize,
+        all_files: bool,
+        recursive: bool,
+        include_dirs: bool,
+        matches_pattern: &dyn Fn(&str) -> bool,
+    ) {
+        // The session filesystem carries pinned resources even when browser
+        // mode is off: reads hit those exact paths through vfile, so directory
+        // listing must reconstruct the same tree. Directories are implicit in
+        // the key prefixes exactly as the browser store's entries helper
+        // arranges.
+        let dir_prefix = format!("{}/", dir.trim_end_matches('/'));
+        let mut children: std::collections::BTreeMap<String, bool> = std::collections::BTreeMap::new();
+        for key in keys {
+            let Some(rest) = key.strip_prefix(&dir_prefix) else {
+                continue;
+            };
+            let Some((name, tail)) = rest.split_once('/') else {
+                children.insert(rest.to_string(), false);
+                continue;
+            };
+            if !name.is_empty() && !tail.is_empty() {
+                children.insert(name.to_string(), true);
+            }
+        }
+        for (name, is_dir) in children {
+            let hidden = name.starts_with('.');
+            if hidden && !all_files {
+                continue;
+            }
+            let rel = if prefix.is_empty() {
+                name.clone()
+            } else {
+                format!("{}/{}", prefix, name)
+            };
+            let skip_dir_entry = recursive && is_dir && !include_dirs;
+            if !skip_dir_entry && matches_pattern(&name) {
+                out.push(rel.clone());
+            }
+            if recursive && is_dir && depth < 64 {
+                scan_virtual_entries(
+                    keys,
+                    &format!("{}/{}", dir.trim_end_matches('/'), name),
+                    &rel,
+                    out,
+                    depth + 1,
+                    all_files,
+                    recursive,
+                    include_dirs,
+                    matches_pattern,
+                );
+            }
+        }
+    }
     let scan_matches = |out: &mut Vec<String>| {
         if all_files && !no_dots {
             out.insert(0, "..".to_string());
@@ -1222,6 +1282,24 @@ pub(super) fn list_files_builtin(
             include_dirs,
             &matches_pattern,
         );
+        let virtual_keys: Vec<String> = heap.io.browser_files.keys().cloned().collect();
+        let mut virtual_out = Vec::new();
+        scan_virtual_entries(
+            &virtual_keys,
+            &root,
+            "",
+            &mut virtual_out,
+            0,
+            all_files,
+            recursive,
+            include_dirs,
+            &matches_pattern,
+        );
+        for entry in virtual_out {
+            if !out.iter().any(|existing| existing == &entry) {
+                out.push(entry);
+            }
+        }
     }
     scan_matches(&mut out);
     // GNU byte-sorts the entire result — dots, hidden, visible

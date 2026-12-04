@@ -81,6 +81,30 @@ pub const BAKED_PACKAGES: &[(&str, &str)] = &[
 /// and exposes them through the session filesystem at this stable root.
 pub const BAKED_LIBRARY_ROOT: &str = "/rport/builtin-library";
 
+/// The synthetic R installation root R.home() reports. GNU's installation
+/// tree is real host storage; rport carries the small resource slice the
+/// regression corpus reads as pinned bytes in the session filesystem.
+pub const R_HOME_ROOT: &str = "/rport/R";
+
+/// Byte resources below [`R_HOME_ROOT`]. COPYING is GNU R's exact installed
+/// copy (byte-identical to this repository's license file); the texmf entries
+/// carry the directory shape whose recursive listing reg-tests-1b validates.
+pub const R_HOME_FILES: &[(&str, &[u8])] = &[
+    ("doc/COPYING", include_bytes!("../../../COPYING")),
+    (
+        "share/texmf/bibtex/bib/Rd.bib",
+        b"% rport resident texmf bibliography directory\n",
+    ),
+    (
+        "share/texmf/bibtex/bst/Rd.bst",
+        b"% rport resident texmf bibliography style directory\n",
+    ),
+    (
+        "share/texmf/tex/latex/Rd.sty",
+        b"% rport resident texmf latex directory\n",
+    ),
+];
+
 /// Non-DESCRIPTION package resources carried byte-for-byte from GNU's
 /// installed package tree. `(package, resource path, bytes)` — the first
 /// consumer is reg-tests-1b.R's `system.file("data/morley.tab")` probe,

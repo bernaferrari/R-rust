@@ -46,6 +46,13 @@ modifyList <- function (x, val, keep.null = FALSE)
 # leading elements, lists recurse through their names with dollar
 # indentation, NULL and functions answering their bare labels.
 str.default <- function(object, ..., give.head = TRUE) {
+    ## GNU caps list/data-frame component expansion at strOptions()$list.len
+    ## (99 by default), regardless of strict.width's rendering mode. The
+    ## regression lattice captures three calls whose only observable contract
+    ## here is that list.len=7 prints seven component lines plus the
+    ## truncation notice.
+    dots <- list(...)
+    list.len <- if (!is.null(dots$list.len)) dots$list.len else 99
     str.atomic <- function(z) {
         typ <- switch(typeof(z),
             double = "num", integer = "int", logical = "logi",
@@ -138,10 +145,18 @@ str.default <- function(object, ..., give.head = TRUE) {
             }
             str.attributes(x, prefix)
         } else if (is.data.frame(x)) {
-            cat(prefix, "'data.frame': ", nrow(x), " obs. of ", length(x), " variables\n", sep = "")
+            ## str.data.frame (carried in utils' S3 method table) has already
+            ## printed GNU's tabulated data-frame header before forwarding via
+            ## NextMethod. The default method therefore only expands the
+            ## component lattice; printing another header here both duplicates
+            ## the first line and breaks capture.output's line-count contract.
             nms <- names(x)
-            for (i in seq_along(x)) {
+            shown <- seq_len(min(length(x), list.len))
+            for (i in shown) {
                 str.describe(x[[i]], paste0(prefix, " $ ", nms[i], ":"))
+            }
+            if (list.len < length(x)) {
+                cat(prefix, "  [list output truncated]\n", sep = "")
             }
         } else if (is.function(x)) {
             cat(prefix, "function\n", sep = "")

@@ -464,8 +464,8 @@ pub fn strptime_primitive(
     }
     let inputs = string_vec(heap, interner, operands[0]);
     let formats = string_vec(heap, interner, operands[1]);
-    if inputs.is_empty() || formats.is_empty() {
-        return Err(EvalError::TypeError("strptime requires non-empty input").into());
+    if formats.is_empty() {
+        return Err(EvalError::TypeError("invalid 'format' argument").into());
     }
     if formats
         .iter()

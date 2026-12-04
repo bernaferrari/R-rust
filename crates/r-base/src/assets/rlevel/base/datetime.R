@@ -318,6 +318,17 @@ format.POSIXct <- function(x, format = "", tz = "", usetz = FALSE, ...) {
 # GNU's format.POSIXlt exactly — the directive expansion reading the
 # broken-down components verbatim exactly as the method arranges.
 format.POSIXlt <- function(x, format = "", tz = "", usetz = FALSE, ...) {
+    ## GNU's internal formatter balances the abstract time lattice before
+    ## rendering: once any component is non-empty, present zero-length
+    ## components are malformed rather than silently recycling to length
+    ## zero. PR#14742's regression mutates a zero-length strptime result in
+    ## exactly this shape and expects the format attempt to fail cleanly.
+    component.lengths <- lengths(unclass(x))
+    component.count <- if (length(component.lengths)) max(component.lengths) else 0L
+    if (component.count > 0L && any(component.lengths == 0L)) {
+        bad <- which(component.lengths == 0L)[1L]
+        stop(sprintf("zero-length component [[%d]] in non-empty \"POSIXlt\" structure", bad))
+    }
     if (missing(format) || !any(nzchar(format))) {
         all_midnight <- all(is.na(x$hour) | (x$hour == 0 & x$min == 0 & floor(x$sec) == 0))
         format <- if (all_midnight) "%Y-%m-%d" else "%Y-%m-%d %H:%M:%S"

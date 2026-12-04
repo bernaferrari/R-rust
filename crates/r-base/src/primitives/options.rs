@@ -155,6 +155,22 @@ pub fn options_primitive(
         }
         let mut visible = false;
         let mut changed = false;
+        // GNU validates max.print through asInteger()'s range-checked
+        // coercion: non-finite and out-of-range doubles warn before the
+        // resulting NA is rejected as an invalid option value. The warning
+        // must pass through the calling-handler lattice because
+        // tools::assertCondition observes and muffles it before collecting
+        // the following error.
+        for (name, value) in &supplied {
+            if name == "max.print" && real_outside_integer_range(heap, *value) {
+                signal_warning(
+                    heap,
+                    interner,
+                    "NAs introduced by coercion to integer range",
+                    caller_env,
+                )?;
+            }
+        }
         let outcome = (|| -> Result<(), EvalError> {
             for (name, value) in supplied {
                 let (name, old) = if name.is_empty() {
@@ -207,6 +223,30 @@ pub fn options_primitive(
     Ok(result)
 }
 
+fn real_outside_integer_range(heap: &Heap, value: ValueId) -> bool {
+    match heap.object(value) {
+        Some(RObject::Real(values)) => values.first().is_some_and(|x| {
+            !x.is_nan() && (!x.is_finite() || *x >= 2147483648.0 || *x < -2147483648.0)
+        }),
+        _ => false,
+    }
+}
+
+/// GNU's asInteger conversion for the scalar integer-valued options: finite
+/// in-range doubles truncate, non-finite/out-of-range doubles become NA
+/// (the caller emits the range warning), and NaN/NA become NA quietly.
+fn first_integer_like_gnu(heap: &Heap, value: ValueId) -> i32 {
+    if let Some(RObject::Real(values)) = heap.object(value)
+        && let Some(x) = values.first()
+    {
+        if x.is_nan() || !x.is_finite() || *x >= 2147483648.0 || *x < -2147483648.0 {
+            return r_core::object::NA_INTEGER;
+        }
+        return *x as i32;
+    }
+    coercion::first_as_integer(heap, value)
+}
+
 fn checked_option_value(heap: &mut Heap, name: &str, value: ValueId) -> Result<ValueId, EvalError> {
     if value == ValueId::NIL {
         const REQUIRED: &[&str] = &[
@@ -255,7 +295,8 @@ fn checked_option_value(heap: &mut Heap, name: &str, value: ValueId) -> Result<V
         };
     }
     let integer = match name {
-        "digits" | "max.print" | "width" | "warn" | "warning.length" | "expressions" => {
+        "max.print" => first_integer_like_gnu(heap, value),
+        "digits" | "width" | "warn" | "warning.length" | "expressions" => {
             coercion::first_as_integer(heap, value)
         }
         _ => return Ok(value),
@@ -268,7 +309,7 @@ fn checked_option_value(heap: &mut Heap, name: &str, value: ValueId) -> Result<V
         "expressions" if !(25..=500000).contains(&integer) => {
             "invalid 'expressions' parameter, allowed 25...500000"
         }
-        "max.print" if integer < 1 => "invalid 'max.print' specification",
+        "max.print" if integer < 1 => "invalid value for 'max.print'",
         "warning.length" if !(100..=8170).contains(&integer) => {
             "invalid value for 'warning.length'"
         }
