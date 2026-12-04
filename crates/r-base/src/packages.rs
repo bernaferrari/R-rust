@@ -1240,11 +1240,11 @@ pub fn refresh_package_imports(heap: &mut Heap, interner: &mut SymbolInterner) {
     }
 }
 
-/// Register the base namespace's R-level condition S3 methods exactly as
+/// Register the base namespace's R-level S3 methods exactly as
 /// baseloader.R's `.S3_methods_table` walk arranges. Base has no lazy-load
-/// database in the pure world, so these rows install explicitly after the
-/// source fragments have defined their closures.
-fn populate_base_condition_s3_methods(
+/// database in the pure world, so the rows whose method closures come from
+/// compatibility fragments install explicitly after those fragments load.
+fn populate_base_rlevel_s3_methods(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
     base: ValueId,
@@ -1257,6 +1257,7 @@ fn populate_base_condition_s3_methods(
         "as.character.condition",
         "as.character.error",
         "print.condition",
+        "pretty.default",
     ] {
         let sym = interner.intern_symbol(method);
         if let Some(binding) = env::lookup_in_frame(heap, home, sym) {
@@ -1274,7 +1275,7 @@ pub fn refresh_s3_method_tables(heap: &mut Heap, interner: &mut SymbolInterner, 
     for asset in PACKAGE_ASSETS {
         populate_s3_methods(heap, interner, asset.name, asset, base);
     }
-    populate_base_condition_s3_methods(heap, interner, base);
+    populate_base_rlevel_s3_methods(heap, interner, base);
 }
 
 /// Remove package-owned primitive backing bindings from the flat base frame

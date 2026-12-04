@@ -1855,6 +1855,34 @@ cat(length(pretty(numeric(0))), "\n", sep="")
 }
 
 #[test]
+fn pretty_date_and_difftime_units_match_the_gnu_oracle() {
+    let mut session = PureSession::new();
+    let out = session.eval(
+        r#"
+x <- as.Date("2008-04-22 09:45") + 0:5
+px <- pretty(x, n = 5)
+cat(paste(format(px),collapse=","),'|',attr(px,'format'),'|',paste(attr(px,'labels'),collapse=','),'
+',sep='')
+st <- as.POSIXct('2008-04-22 09:45:00', tz='UTC'); en <- as.POSIXct('2008-04-22 09:55:00', tz='UTC')
+sq <- seq(st, en, by='2 mins', length.out=NULL)
+cat(length(sq),'|',format(sq[1]),'|',format(sq[length(sq)]),'
+',sep='')
+d <- diff(c(st,en))
+cat(attr(d,'units'),'|',as.numeric(d),'|',as.numeric(d,units='secs'),'|',as.numeric(d,units='hours'),'
+',sep='')
+"#,
+    );
+    assert_eq!(
+        out.stdout,
+        "2008-04-22,2008-04-23,2008-04-24,2008-04-25,2008-04-26,2008-04-27|%b %d|Apr 22,Apr 23,Apr 24,Apr 25,Apr 26,Apr 27
+6|2008-04-22 09:45:00|2008-04-22 09:55:00
+mins|10|600|0.1666667
+",
+        "GNU pretty.Date, positional seq length hole, and difftime units oracle"
+    );
+}
+
+#[test]
 fn grconvert_matches_the_margin_oracle() {
     // GNU's exact capture: 160x120 raster, one-line margins, exact
     // axis styles — user corners hit the margin edges in device

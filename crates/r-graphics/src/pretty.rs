@@ -7,107 +7,112 @@ use r_core::heap::Heap;
 use r_core::id::ValueId;
 use r_core::intern::SymbolInterner;
 use r_core::object::RObject;
-use r_core::prim::{copy_with_attrib, eval_matched_args, reals_of_value};
+use r_core::prim::{copy_with_attrib, eval_args, eval_matched_args, first_real, reals_of_value};
 
-/// pretty(x, n) — GNU's user-facing tick computation exactly: finite
-/// values only, min_n = n/3, shrink 0.75, the standard biases, and
-/// the interpolated vector with endpoint-exact construction and
-/// near-zero cleanup exactly as the wrapper performs it.
+/// `.Internal(pretty(l, u, n, min.n, shrink.sml, biases, eps.correct, bounds))`
+/// — GNU util.c's worker contract exactly. The user-facing generic and
+/// pretty.default are base-R closures; this primitive returns the worker's
+/// endpoint list, never the interpolated tick vector.
 pub fn pretty_primitive(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    // GNU's full pretty.default signature — partial matching admits the
-    // legacy h/shr abbreviations exactly as matchArgs arranges.
-    let slots = eval_matched_args(
-        heap,
-        interner,
-        args,
-        caller_env,
-        &[
-            "x",
-            "n",
-            "min.n",
-            "shrink.sml",
-            "high.u.bias",
-            "u5.bias",
-            "eps.correct",
-            "f.min",
-            "bounds",
-        ],
-    )?;
-    let xs: Vec<f64> = slots[0]
-        .and_then(|v| reals_of_value(heap, v).ok())
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|x| x.is_finite())
-        .collect();
-    if xs.is_empty() {
-        return Ok(heap.alloc(RObject::Real(Vec::new())));
-    }
-    let real_slot = |slot: usize, default: f64| -> f64 {
-        slots[slot]
-            .and_then(|v| reals_of_value(heap, v).ok())
-            .and_then(|v| v.first().copied())
-            .unwrap_or(default)
+    let operands = eval_args(heap, interner, args, caller_env, 8)?;
+    let invalid = |name: &str| {
+        RSignal::Error(EvalError::Condition(format!("invalid '{name}' argument")))
     };
-    let n = real_slot(1, 5.0) as i32;
-    let high_u_bias = real_slot(4, 1.5);
-    let lo = xs.iter().copied().fold(f64::INFINITY, f64::min);
-    let up = xs.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    let lo = first_real(heap, operands[0]).map_err(|_| invalid("l"))?;
+    if !lo.is_finite() {
+        return Err(invalid("l"));
+    }
+    let up = first_real(heap, operands[1]).map_err(|_| invalid("u"))?;
+    if !up.is_finite() {
+        return Err(invalid("u"));
+    }
+    let n = first_real(heap, operands[2]).map_err(|_| invalid("n"))? as i32;
+    if n < 0 {
+        return Err(invalid("n"));
+    }
+    let min_n = first_real(heap, operands[3]).map_err(|_| invalid("min.n"))? as i32;
+    if min_n < 0 || min_n > n {
+        return Err(invalid("min.n"));
+    }
+    let shrink_sml = first_real(heap, operands[4]).map_err(|_| invalid("shrink.sml"))?;
+    if !shrink_sml.is_finite() || shrink_sml <= 0.0 {
+        return Err(invalid("shrink.sml"));
+    }
+    let biases = reals_of_value(heap, operands[5]).map_err(RSignal::from)?;
+    let high_u_bias = biases.first().copied().unwrap_or(f64::NAN);
+    if !high_u_bias.is_finite() || high_u_bias < 0.0 {
+        return Err(invalid("high.u.bias"));
+    }
+    let u5_bias = biases.get(1).copied().unwrap_or(f64::NAN);
+    if !u5_bias.is_finite() || u5_bias < 0.0 {
+        return Err(invalid("u5.bias"));
+    }
+    let f_min = biases.get(2).copied().unwrap_or(f64::NAN);
+    if !f_min.is_finite() || f_min <= 0.0 {
+        return Err(invalid("f.min"));
+    }
+    let eps_correct = first_real(heap, operands[6]).map_err(|_| {
+        RSignal::Error(EvalError::Condition(
+            "'eps.correct' must be 0, 1, or 2".to_string(),
+        ))
+    })? as i32;
+    if !(0..=2).contains(&eps_correct) {
+        return Err(RSignal::Error(EvalError::Condition(
+            "'eps.correct' must be 0, 1, or 2".to_string(),
+        )));
+    }
+    let bounded = match heap.object(operands[7]) {
+        Some(RObject::Logical(values)) if !values.is_empty() => values[0],
+        Some(RObject::Integer(values)) if !values.is_empty() => values[0],
+        Some(RObject::Real(values)) if !values.is_empty() => values[0] as i32,
+        _ => r_core::object::NA_INTEGER,
+    };
+    if bounded == r_core::object::NA_INTEGER {
+        return Err(RSignal::Error(EvalError::Condition(
+            "'bounds' must be TRUE or FALSE".to_string(),
+        )));
+    }
     let result = r_core::graphics::pretty::r_pretty(
         lo,
         up,
         n,
-        real_slot(2, (n.div_euclid(3)) as f64) as i32,
-        real_slot(3, 0.75),
+        min_n,
+        shrink_sml,
         high_u_bias,
-        real_slot(5, 0.5 + 1.5 * high_u_bias),
-        real_slot(7, 2f64.powi(-20)),
-        real_slot(6, 0.0) as i32,
+        u5_bias,
+        f_min,
+        eps_correct,
     );
-    let ndiv = result.ndiv;
-    if !(0..=10_000_000).contains(&ndiv) {
-        return Err(RSignal::Error(EvalError::Condition(
-            "invalid 'n' argument".to_string(),
-        )));
-    }
-    // GNU's bounds lattice exactly — FALSE reads the internal
-    // multiplier endpoints before the tightening pass.
-    let bounded = slots[8]
-        .map(|v| matches!(heap.object(v), Some(RObject::Logical(vals)) if vals.first().copied().unwrap_or(1) != 0))
-        .unwrap_or(true);
-    let (start, end) = if bounded {
-        (result.lo, result.up)
+    let scalar_real = |heap: &mut Heap, value: f64| heap.alloc(RObject::Real(vec![value]));
+    let n_value = heap.alloc(RObject::Integer(vec![result.ndiv]));
+    if bounded != 0 {
+        let l_value = scalar_real(heap, result.lo);
+        let u_value = scalar_real(heap, result.up);
+        r_core::prim::named_list(
+            heap,
+            interner,
+            vec![("l", l_value), ("u", u_value), ("n", n_value)],
+        )
     } else {
-        (result.ns * result.unit, result.nu * result.unit)
-    };
-    let mut values = Vec::with_capacity(ndiv as usize + 1);
-    if ndiv == 0 {
-        values.push(start);
-    } else {
-        for i in 0..=ndiv as usize {
-            values.push(if i == 0 {
-                start
-            } else if i == ndiv as usize {
-                end
-            } else {
-                let t = i as f64 / ndiv as f64;
-                start * (1.0 - t) + end * t
-            });
-        }
-        // Near-zero cleanup exactly as the wrapper: relative to the
-        // overflow-safe per-interval delta.
-        let delta = (end / ndiv as f64 - start / ndiv as f64).abs();
-        for value in values.iter_mut() {
-            if value.abs() < 1e-14 * delta {
-                *value = 0.0;
-            }
-        }
+        let ns_value = scalar_real(heap, result.ns);
+        let nu_value = scalar_real(heap, result.nu);
+        let unit_value = scalar_real(heap, result.unit);
+        r_core::prim::named_list(
+            heap,
+            interner,
+            vec![
+                ("ns", ns_value),
+                ("nu", nu_value),
+                ("n", n_value),
+                ("unit", unit_value),
+            ],
+        )
     }
-    Ok(heap.alloc(RObject::Real(values)))
 }
 
 /// grconvertX/grconvertY(value, from, to) — GNU's coordinate query

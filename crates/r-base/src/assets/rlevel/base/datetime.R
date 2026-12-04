@@ -277,6 +277,9 @@ format.POSIXct <- function(x, format = "", tz = "", usetz = FALSE, ...) {
         r <- gsub("%H", sprintf("%02d", lt$hour[i]), r, fixed = TRUE)
         r <- gsub("%M", sprintf("%02d", lt$min[i]), r, fixed = TRUE)
         r <- gsub("%S", sprintf("%02d", floor(lt$sec[i])), r, fixed = TRUE)
+        month_names <- c("January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December")
+        r <- gsub("%b", substr(month_names[lt$mon[i] + 1], 1, 3), r, fixed = TRUE)
+        r <- gsub("%B", month_names[lt$mon[i] + 1], r, fixed = TRUE)
         off <- lt$gmtoff[i]
         if (is.na(off)) off <- .rportZoneOffset(lt$zone[i])
         zsign <- if (off < 0) "-" else "+"
@@ -315,6 +318,9 @@ format.POSIXlt <- function(x, format = "", tz = "", usetz = FALSE, ...) {
         r <- gsub("%H", sprintf("%02d", x$hour[i]), r, fixed = TRUE)
         r <- gsub("%M", sprintf("%02d", x$min[i]), r, fixed = TRUE)
         r <- gsub("%S", sprintf("%02d", floor(x$sec[i])), r, fixed = TRUE)
+        month_names <- c("January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December")
+        r <- gsub("%b", substr(month_names[x$mon[i] + 1], 1, 3), r, fixed = TRUE)
+        r <- gsub("%B", month_names[x$mon[i] + 1], r, fixed = TRUE)
         # GNU's %z exactly — the numeric offset reading sign, hours and
         # minutes exactly as strftime arranges.
         off <- x$gmtoff[i]

@@ -2052,6 +2052,15 @@ fn call_primitive_cold(
             coerce_integer(heap, interner, operands[0])
         }
         AS_NUMERIC => {
+            // GNU's internal generic forwards the complete call lattice —
+            // as.double.difftime's units argument is semantic, not a
+            // coercion-primitive extra to discard. Method lookup therefore
+            // happens before the one-argument default coercion path.
+            if let Some(dispatched) =
+                try_method_dispatch(heap, interner, "as.double", args, caller_env)?
+            {
+                return Ok(dispatched);
+            }
             let operands = eval_args(heap, interner, args, caller_env, 1)?;
             if let Some(dispatched) =
                 coerce_s3_method(heap, interner, "as.double", operands[0], caller_env)

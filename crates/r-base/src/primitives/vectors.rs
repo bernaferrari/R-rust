@@ -1150,7 +1150,22 @@ pub fn seq_primitive(
     let mut named: Vec<(String, ValueId)> = Vec::new();
     let mut cursor = args;
     while let Some((car, cdr, tag)) = pairlist_parts(heap, cursor) {
-        let evaluated = eval(heap, interner, car, caller_env)?;
+        // GNU's seq is a closure generic, so a missing formal forwarded
+        // into it remains a missing actual rather than forcing an error.
+        // seqDtime relies on exactly that hole: its length-only extension
+        // calls seq(beg, end, ...) with end absent. The primitive lattice
+        // evaluates arguments eagerly, so translate that missing-formal
+        // failure back into the absent actual it represents.
+        let evaluated = match eval(heap, interner, car, caller_env) {
+            Err(RSignal::Error(EvalError::MissingArgument(_))) => {
+                if cdr == ValueId::NIL {
+                    break;
+                }
+                cursor = cdr;
+                continue;
+            }
+            other => other?,
+        };
         let value = force_if_promise(heap, interner, evaluated)?;
         match heap.object(tag) {
             Some(RObject::Symbol { name, .. }) => {
@@ -1181,6 +1196,15 @@ pub fn seq_primitive(
         }
         positional.get(position).copied()
     };
+    // Explicit NULL length.out is still a supplied argument in GNU's
+    // closure lattice, but the sequence methods test is.null(length.out)
+    // and therefore take the endpoint-stepping branch exactly as if no
+    // count constrained the sequence. prettyDate relies on that shape:
+    // seqDtime always passes length.out = NULL positionally when the end
+    // bound governs the sequence.
+    let length_out_value = lookup("length.out", 3).filter(|value| {
+        *value != ValueId::NIL && !matches!(heap.object(*value), Some(RObject::Nil))
+    });
     let from = lookup("from", 0).ok_or(EvalError::TypeError("seq requires from"))?;
     // GNU's seq.Date dispatch for numeric steps exactly as seq.Date
     // arranges: epoch days step directly, length.out supplies the count
@@ -1211,7 +1235,7 @@ pub fn seq_primitive(
                     current += step;
                 }
                 out
-            } else if let Some(length_value) = lookup("length.out", 3) {
+            } else if let Some(length_value) = length_out_value {
                 let n = first_real(heap, length_value).map_err(RSignal::from)?;
                 if n < 0.0 {
                     return Err(
@@ -1264,7 +1288,7 @@ pub fn seq_primitive(
                     seq_from,
                     seq_to,
                     &spec,
-                    lookup("length.out", 3),
+                    length_out_value,
                 );
             }
         }
@@ -1295,7 +1319,7 @@ pub fn seq_primitive(
     };
     let from_v = first_real(heap, from).map_err(RSignal::from)?;
     let to_v = first_real(heap, to).map_err(RSignal::from)?;
-    let length_out = match lookup("length.out", 3) {
+    let length_out = match length_out_value {
         Some(lo) => {
             let n = first_real(heap, lo).map_err(RSignal::from)?;
             if n < 0.0 {

@@ -103,6 +103,7 @@ dates.part04.R
 factor.R
 interaction.R
 conditions.part02.R
+warnings.part01.R
 character.part05.R
 character.part06.R
 table.part02.R
@@ -130,5 +131,6 @@ get.R
 formals.R
 diff.R
 mean.R
+pretty.R
 version.R
 row-deduplication.R

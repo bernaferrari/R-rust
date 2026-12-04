@@ -151,13 +151,24 @@ pub fn seq_datetime(
         "year" => Some(12),
         _ => None,
     };
-    if fixed.is_none() && months.is_none() {
+    let dstday = posix && unit == "dstday";
+    if fixed.is_none() && months.is_none() && !dstday {
         return Err(EvalError::Condition(format!("invalid 'by' string '{}'", spec)).into());
     }
 
     let step = |value: f64, k: i64| -> f64 {
         if let Some(size) = fixed {
             return value + (k * mult) as f64 * size;
+        }
+        if dstday {
+            // DSTday is a civil-day step rather than a fixed 86400-second
+            // increment: the time-of-day remainder rides unchanged while
+            // the calendar date advances exactly as POSIXlt$mday stepping
+            // arranges. In UTC this is numerically the fixed-day lattice;
+            // the civil shape is what carries across zone transitions.
+            let day = (value as i64).div_euclid(86400);
+            let remainder = value - day as f64 * 86400.0;
+            return (day + k * mult) as f64 * 86400.0 + remainder;
         }
         let mstep = months.unwrap_or(0) * mult * k;
         // POSIXct carries seconds: shift into whole days for the civil
