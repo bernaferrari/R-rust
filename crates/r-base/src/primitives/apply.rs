@@ -1744,19 +1744,8 @@ pub(super) fn by_builtin(
     // GNU's by over atomic data IS tapply plus the "by" class — the
     // dim/dimnames shape tapply already produces carries over.
     let applied = call_primitive_inner(heap, interner, TAPPLY, args, caller_env)?;
-    // names surface dimnames[[1]] exactly as GNU's 1-D indexing.
-    let with_names = match get_attrib(heap, interner, applied, "dimnames") {
-        Some(dn) => match heap.object(dn) {
-            Some(RObject::List(items)) if items.len() == 1 => {
-                copy_with_attrib(heap, interner, applied, "names", items[0])
-                    .map_err(RSignal::from)?
-            }
-            _ => applied,
-        },
-        None => applied,
-    };
     let class_obj = heap.alloc(RObject::String(vec![interner.intern_string("by")]));
-    copy_with_attrib(heap, interner, with_names, "class", class_obj).map_err(RSignal::from)
+    copy_with_attrib(heap, interner, applied, "class", class_obj).map_err(RSignal::from)
 }
 
 pub(super) fn tapply_builtin(
@@ -1942,25 +1931,13 @@ pub(super) fn tapply_builtin(
         dn_list
     };
     let dim_vec = heap.alloc(RObject::Integer(dims.iter().map(|&d| d as i32).collect()));
-    let class_vec = heap.alloc(RObject::String(vec![interner.intern_string("array")]));
-    // names() on the 1-D result surfaces dimnames[[1]] exactly as
-    // GNU arrays; carry the explicit names attribute only in the
-    // single-index case where GNU's object shows it.
-    let values = if dims.len() == 1 {
-        let first: Vec<r_core::intern::InternedStr> = col_levels[0]
-            .iter()
-            .map(|s| interner.intern_string(s))
-            .collect();
-        let names_obj = heap.alloc(RObject::String(first));
-        copy_with_attrib(heap, interner, values, "names", names_obj).map_err(RSignal::from)?
-    } else {
-        values
-    };
+    // GNU tapply returns an unclassed dimensioned vector: class() answers
+    // the implicit "array" class through dim alone, and a one-dimensional
+    // result reads names through dimnames[[1]]. Neither class nor names is
+    // materialized in the attribute chain.
     let with_dim =
         copy_with_attrib(heap, interner, values, "dim", dim_vec).map_err(RSignal::from)?;
-    let with_dn =
-        copy_with_attrib(heap, interner, with_dim, "dimnames", dn_list).map_err(RSignal::from)?;
-    copy_with_attrib(heap, interner, with_dn, "class", class_vec).map_err(RSignal::from)
+    copy_with_attrib(heap, interner, with_dim, "dimnames", dn_list).map_err(RSignal::from)
 }
 
 pub(super) fn vapply_builtin(

@@ -3045,6 +3045,37 @@ stopifnot(identical(conditionMessage(short),
     }
 
     #[test]
+    fn tapply_uses_implicit_array_class_without_materializing_it() {
+        let mut session = Session::new();
+        let script = r#"
+z <- tapply(character(0), factor(letters)[FALSE], length)
+stopifnot(identical(class(z), "array"), is.null(attr(z, "class")), !is.object(z))
+stopifnot(identical(names(attributes(z)), c("dim", "dimnames")))
+stopifnot(identical(names(z), letters))
+out <- capture.output(print(z))
+stopifnot(identical(length(out), 2L), !any(out == 'attr(,"class")'))
+
+y <- tapply(1:3, factor(c("a", "b", "a")), length)
+stopifnot(identical(class(y), "array"), is.null(attr(y, "class")), !is.object(y))
+stopifnot(identical(names(attributes(y)), c("dim", "dimnames")))
+stopifnot(identical(names(y), c("a", "b")))
+
+explicit <- structure(1:4, dim = c(2L, 2L), class = "array")
+explicit.out <- capture.output(print(explicit))
+stopifnot(any(explicit.out == 'attr(,"class")'), explicit.out[length(explicit.out)] == '[1] "array"')
+
+X <- data.frame(a = 1:10)
+g <- gl(2, 5)
+b <- by(X, g, colMeans)
+stopifnot(identical(class(b), "by"), identical(names(b), c("1", "2")))
+stopifnot(!"names" %in% names(attributes(b)))
+"#;
+        session
+            .eval_script(script)
+            .expect("tapply implicit array regression");
+    }
+
+    #[test]
     fn math_group_preserves_gnu_attribute_chains() {
         let mut session = Session::new();
         let script = r#"
