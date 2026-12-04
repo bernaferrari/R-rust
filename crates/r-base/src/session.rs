@@ -3077,6 +3077,69 @@ stopifnot(!"names" %in% names(attributes(b)))
             .expect("tapply implicit array regression");
     }
 
+    /// GNU's transformed-model-frame lattice exactly: all.vars excludes
+    /// function-position symbols, model.frame evaluates the terms object's
+    /// variable expressions inside data, Math.data.frame applies group math
+    /// columnwise, merge's empty-key/NULL arrangement is a zero-row-shaped
+    /// cartesian lattice, and NULL double-bracket replacement materializes
+    /// the minimal list.
+    #[test]
+    fn transformed_model_frame_zero_row_merge_and_null_subassign_regression() {
+        let mut session = Session::new();
+        let script = r#"
+stopifnot(identical(all.vars(y ~ log(x) + z), c("y", "x", "z")))
+stopifnot(identical(all.vars(y ~ x + x, unique = FALSE), c("y", "x", "x")))
+stopifnot(identical(all.vars(y ~ x + z + a, max.names = 2), c("y", "x")))
+stopifnot(identical(all.vars(~ stats::median(x)), "x"))
+
+d <- data.frame(x = 1:4, z = 5:8)
+y <- 2:5
+mf <- model.frame(y ~ log(x) + log(z), d)
+stopifnot(identical(names(mf), c("y", "log(x)", "log(z)")))
+stopifnot(identical(as.numeric(mf[["log(x)"]]), log(1:4)))
+mf2 <- model.frame(y ~ log(x) + log(z), d, subset = x > 2)
+stopifnot(identical(as.integer(row.names(mf2)), 3:4))
+w <- 7:9
+mfw <- model.frame(y ~ x, data.frame(x = 1:3, y = 4:6), weights = w, foo = w)
+stopifnot(identical(names(mfw), c("y", "x", "(weights)", "(foo)")))
+
+lod <- log(data.frame(x = 1:3, z = 4:6))
+stopifnot(is.data.frame(lod), identical(as.numeric(lod$x), log(1:3)))
+bad <- tryCatch(log(data.frame(x = 1:2, y = c("a", "b"))), error = function(e) conditionMessage(e))
+stopifnot(identical(bad, "non-numeric-alike variable(s) in data frame: y"))
+
+mz <- merge(NULL, women)
+stopifnot(is.data.frame(mz), identical(names(mz), c("height", "weight")), identical(nrow(mz), 0L))
+out <- capture.output(print(merge(women, NULL)))
+stopifnot(identical(out, c("[1] height weight", "<0 rows> (or 0-length row.names)")))
+cx <- merge(data.frame(a = 1:2), data.frame(b = 1:3), by = character(0))
+stopifnot(identical(cx$a, c(1L, 2L, 1L, 2L, 1L, 2L)), identical(cx$b, c(1L, 1L, 2L, 2L, 3L, 3L)))
+
+z <- NULL
+z[[1]] <- c("a", "b")
+stopifnot(is.list(z), identical(length(z), 1L), identical(z[[1]], c("a", "b")))
+z2 <- NULL
+z2[[2]] <- "x"
+stopifnot(is.list(z2), identical(length(z2), 2L), is.null(z2[[1]]), identical(z2[[2]], "x"))
+n <- matrix(1:8, 2)
+dimnames(n)[[1]] <- c("a", "b")
+stopifnot(identical(length(dimnames(n)), 2L), identical(dimnames(n)[[1]], c("a", "b")), is.null(dimnames(n)[[2]]))
+
+set.seed(11)
+yy <- 1:20 + rnorm(20)
+od <- data.frame(x = 1:20, z = 1:20 + rnorm(20, 10))
+nd <- data.frame(x = 1:20, z = 11:30)
+fit <- loess(yy ~ log(x) + log(z), od)
+p1 <- predict(fit, nd)
+fit.log <- loess(yy ~ x + z, log(od))
+p2 <- predict(fit.log, log(nd))
+stopifnot(all.equal(p1, p2))
+"#;
+        session
+            .eval_script(script)
+            .expect("transformed model frame/zero-row merge regression");
+    }
+
     #[test]
     fn math_group_preserves_gnu_attribute_chains() {
         let mut session = Session::new();

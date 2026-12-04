@@ -832,14 +832,32 @@ pub fn subset2_assign_primitive(
         return Ok(out);
     }
 
-    // NULL object: x[['a']] <- v builds a fresh named list exactly as GNU.
-    if object == ValueId::NIL
-        && let Slot::Name(name) = slot
-    {
-        let result = heap.alloc(RObject::List(vec![value]));
-        let interned = vec![interner.intern_string(&name)];
-        let names_vec = heap.alloc(RObject::String(interned));
-        return copy_with_attrib(heap, interner, result, "names", names_vec).map_err(RSignal::from);
+    // NULL object: element replacement materializes the minimal list GNU
+    // grows from nothing — numeric positions padding with NULL and character
+    // positions carrying their name. Assigning NULL deletes nothing and
+    // therefore leaves NULL itself exactly as do_subassign2 arranges.
+    if object == ValueId::NIL {
+        if is_null_value {
+            return Ok(ValueId::NIL);
+        }
+        match slot {
+            Slot::Name(name) => {
+                let result = heap.alloc(RObject::List(vec![value]));
+                let interned = vec![interner.intern_string(&name)];
+                let names_vec = heap.alloc(RObject::String(interned));
+                return copy_with_attrib(heap, interner, result, "names", names_vec)
+                    .map_err(RSignal::from);
+            }
+            Slot::Num(n) => {
+                if n < 1 {
+                    return Err(EvalError::TypeError("negative [[<- index").into());
+                }
+                let len = n as usize;
+                let mut items = vec![ValueId::NIL; len];
+                items[len - 1] = value;
+                return Ok(heap.alloc(RObject::List(items)));
+            }
+        }
     }
 
     // GNU's language lattice exactly — calls decomposing into head and

@@ -1490,14 +1490,21 @@ pub fn merge_primitive(
             "incomparables",
         ],
     )?;
-    let x = positional
+    let mut x = positional
         .first()
         .copied()
         .flatten()
         .unwrap_or(ValueId::NIL);
-    let y = positional.get(1).copied().flatten().unwrap_or(ValueId::NIL);
-    if x == ValueId::NIL || y == ValueId::NIL {
-        return Err(EvalError::TypeError("merge requires two data frames").into());
+    let mut y = positional.get(1).copied().flatten().unwrap_or(ValueId::NIL);
+    // merge.default coerces both operands through as.data.frame exactly as
+    // GNU's generic arrangement. NULL thereby becomes the zero-row,
+    // zero-column frame rather than an error, letting the natural no-key
+    // branch carry the other frame's column shape with zero rows.
+    if x == ValueId::NIL {
+        x = build_data_frame(heap, interner, Vec::new(), Vec::new())?;
+    }
+    if y == ValueId::NIL {
+        y = build_data_frame(heap, interner, Vec::new(), Vec::new())?;
     }
     let x_names: Vec<String> = get_attrib(heap, interner, x, "names")
         .map(|id| string_vec(heap, interner, id))
@@ -1524,9 +1531,9 @@ pub fn merge_primitive(
             .cloned()
             .collect(),
     };
-    if by_names.is_empty() {
-        return Err(EvalError::TypeError("merge: no common columns for natural join").into());
-    }
+    // GNU's empty-key merge is the cartesian product rather than an error;
+    // zero-row operands take the same assembly with zero pairs, preserving
+    // both frames' column shape exactly as cbind(x[FALSE,], y[FALSE,]).
     let mut incomparables = std::collections::HashSet::new();
     if let Some(values) = positional[11]
         && !matches!(heap.object(values), Some(RObject::Logical(values)) if values.as_slice() == [0])
@@ -1581,18 +1588,34 @@ pub fn merge_primitive(
     // Pairing: cartesian expansion on duplicate keys exactly as GNU,
     // x-row-major within each x row's matches.
     let mut pairs: Vec<(Option<usize>, Option<usize>)> = Vec::new();
-    for (xi, xk) in x_keys.iter().enumerate() {
-        let mut matched = false;
-        if !incomparables.contains(xk) {
-            for (yi, yk) in y_keys.iter().enumerate() {
-                if xk == yk {
-                    pairs.push((Some(xi), Some(yi)));
-                    matched = true;
+    if by_names.is_empty() {
+        // expand.grid(seq_len(nx), seq_len(ny)) varies the x index fastest.
+        for yi in 0..y_nrow {
+            for xi in 0..x_nrow {
+                pairs.push((Some(xi), Some(yi)));
+            }
+        }
+        if all_x {
+            for xi in 0..x_nrow {
+                if y_nrow == 0 {
+                    pairs.push((Some(xi), None));
                 }
             }
         }
-        if !matched && all_x {
-            pairs.push((Some(xi), None));
+    } else {
+        for (xi, xk) in x_keys.iter().enumerate() {
+            let mut matched = false;
+            if !incomparables.contains(xk) {
+                for (yi, yk) in y_keys.iter().enumerate() {
+                    if xk == yk {
+                        pairs.push((Some(xi), Some(yi)));
+                        matched = true;
+                    }
+                }
+            }
+            if !matched && all_x {
+                pairs.push((Some(xi), None));
+            }
         }
     }
     if all_y {
