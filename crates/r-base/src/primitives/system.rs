@@ -606,16 +606,12 @@ pub(super) fn system_builtin(
         .arg("-c")
         .arg(&command)
         .output()
-        .map(|out| {
-            (
-                String::from_utf8_lossy(&out.stdout).to_string(),
-                out.status.code().unwrap_or(0),
-            )
-        })
-        .unwrap_or((String::new(), 127));
+        .map(|out| (out.stdout, out.status.code().unwrap_or(0)))
+        .unwrap_or((Vec::new(), 127));
     if intern {
         // GNU splits captured output into lines; a trailing newline
         // does not yield a spurious empty final element.
+        let stdout = String::from_utf8_lossy(&stdout);
         let mut lines: Vec<r_core::intern::InternedStr> = stdout
             .split('\n')
             .map(|line| interner.intern_string(line))
@@ -626,7 +622,11 @@ pub(super) fn system_builtin(
         heap.eval.visible = true;
         return Ok(heap.alloc(RObject::String(lines)));
     }
-    heap.io.output.push_str(&stdout);
+    // Child stdout is part of the console's chronological byte stream:
+    // routing through IoState preserves the transcript exactly as the
+    // post-split output lanes arrange, rather than writing only the
+    // legacy buffer.
+    heap.io.emit_bytes(&stdout);
     heap.eval.visible = false;
     Ok(heap.alloc(RObject::Integer(vec![status])))
 }
