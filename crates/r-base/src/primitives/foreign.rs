@@ -239,7 +239,7 @@ fn check_dotcode_na(heap: &Heap, values: &[ValueId]) -> Result<(), RSignal> {
     for (index, &value) in values.iter().enumerate() {
         match heap.object(value) {
             Some(RObject::Logical(items)) | Some(RObject::Integer(items))
-                if items.iter().any(|&x| x == r_core::object::NA_INTEGER) =>
+                if items.contains(&r_core::object::NA_INTEGER) =>
             {
                 return Err(EvalError::Condition(format!(
                     "NAs in foreign function call (arg {})",
@@ -1511,17 +1511,15 @@ fn countfields_native_adapter(
     let comment = comment_text
         .as_bytes()
         .first()
-        .map(|&byte| byte as i32)
-        .unwrap_or(COUNTFIELDS_NO_COMMENT);
+        .map_or(COUNTFIELDS_NO_COMMENT, |&byte| i32::from(byte));
     let separator = separator_text
         .as_bytes()
         .first()
-        .map(|&byte| byte as i32)
-        .unwrap_or(0);
+        .map_or(0, |&byte| i32::from(byte));
     let quotes = quotes_text.as_bytes()[..quotes_text.len().min(9)].to_vec();
 
     let was_open = super::connections::with_conn(heap, file, |state| state.open)
-        .ok_or_else(|| EvalError::TypeError("invalid connection"))?;
+        .ok_or(EvalError::TypeError("invalid connection"))?;
     super::connections::ensure_file_read_open(heap, file)?;
     let outcome = super::connections::with_conn(heap, file, |state| {
         if !state.readable {

@@ -236,18 +236,26 @@ fn final_complex_assignment(
     }
 }
 
+struct AssignmentRhs {
+    promise: ValueId,
+    value: ValueId,
+}
+
 /// Evaluate GNU's complex-assignment decomposition after the RHS promise
 /// and `*tmp*` cell have been prepared by [`assign_replacement`].
 fn complex_assignment_define(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
     target: ValueId,
-    rhs_promise: ValueId,
-    rhs_value: ValueId,
+    rhs: AssignmentRhs,
     caller_env: ValueId,
     outer: bool,
     tmp_sym: r_core::intern::SymId,
 ) -> EvalResult {
+    let AssignmentRhs {
+        promise: rhs_promise,
+        value: rhs_value,
+    } = rhs;
     let roots = heap.eval.eval_roots.frame();
     roots.protect(target);
     roots.protect(rhs_promise);
@@ -392,8 +400,10 @@ pub fn assign_replacement(
         heap,
         interner,
         target,
-        rhs_promise,
-        rhs_value,
+        AssignmentRhs {
+            promise: rhs_promise,
+            value: rhs_value,
+        },
         caller_env,
         outer,
         tmp_sym,

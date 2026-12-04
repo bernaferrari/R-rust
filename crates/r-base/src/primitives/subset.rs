@@ -889,7 +889,7 @@ pub fn data_frame_matrix_subset(
     // bracket selection never partial-matches and an unmatched name is an
     // undefined-columns error rather than an NA column. Row-name misses
     // still carry the ordinary NA-row arrangement.
-    if cols_character && cols_raw.iter().any(|&position| position == usize::MAX) {
+    if cols_character && cols_raw.contains(&usize::MAX) {
         return Err(EvalError::Condition("undefined columns selected".to_string()).into());
     }
     let cols = complement(cols_raw, ncol);
@@ -1135,7 +1135,7 @@ pub fn data_frame_matrix_subset(
                             }
                         })
                         .collect();
-                    let raw = if rows.iter().any(|r| *r == usize::MAX) {
+                    let raw = if rows.contains(&usize::MAX) {
                         make_unique_row_names(&raw)
                     } else {
                         raw

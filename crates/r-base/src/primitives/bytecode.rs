@@ -65,8 +65,10 @@ fn disassemble_bytecode(
     let chunk = chunk.clone();
     let words: Vec<i32> = chunk
         .code
-        .chunks_exact(4)
-        .map(|word| i32::from_le_bytes([word[0], word[1], word[2], word[3]]))
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|word| i32::from_le_bytes(*word))
         .collect();
     let constants = chunk.constants.clone();
     let code_vector = heap.alloc(RObject::Integer(words));
@@ -151,10 +153,7 @@ fn duplicate_chain(heap: &mut Heap, head: ValueId) -> ValueId {
     let mut last = ValueId::NIL;
     let mut cursor = head;
     let mut at_head = true;
-    loop {
-        let Some(slot) = heap.get(cursor) else {
-            break;
-        };
+    while let Some(slot) = heap.get(cursor) {
         let attrib = slot.attrib;
         let (car, cdr, tag) = match &slot.body {
             RObject::Pairlist { car, cdr, tag } | RObject::Language { car, cdr, tag } => {
@@ -231,11 +230,8 @@ fn duplicate_attrib_chain(heap: &mut Heap, attrib: ValueId) -> ValueId {
     let mut first = ValueId::NIL;
     let mut last = ValueId::NIL;
     let mut cursor = attrib;
-    loop {
-        let (car, cdr, tag) = match heap.object(cursor) {
-            Some(RObject::Pairlist { car, cdr, tag }) => (*car, *cdr, *tag),
-            _ => break,
-        };
+    while let Some(RObject::Pairlist { car, cdr, tag }) = heap.object(cursor) {
+        let (car, cdr, tag) = (*car, *cdr, *tag);
         let car_copy = deep_duplicate(heap, car);
         let node = heap.alloc(RObject::Pairlist {
             car: car_copy,

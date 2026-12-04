@@ -1248,10 +1248,10 @@ pub fn uncfill_posixlt_primitive(
     // The attribute lattice rides verbatim exactly as GNU's duplicate
     // arranges — names, tzone and the rest copying before the balanced
     // mark and class strip adjust.
-    if let Some(chain) = heap.get(x).map(|slot| slot.attrib) {
-        if let Some(slot) = heap.get_mut(assembled) {
-            slot.attrib = chain;
-        }
+    if let Some(chain) = heap.get(x).map(|slot| slot.attrib)
+        && let Some(slot) = heap.get_mut(assembled)
+    {
+        slot.attrib = chain;
     }
     mark_filled(heap, interner, assembled)
 }

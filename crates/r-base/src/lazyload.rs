@@ -225,9 +225,8 @@ fn split_lazy_binding_names(
     }
     entries
         .iter()
-        .filter_map(|(name, _)| {
-            matches!(name.as_str(), "lines" | "parseData").then(|| name.clone())
-        })
+        .filter(|&(name, _)| matches!(name.as_str(), "lines" | "parseData"))
+        .map(|(name, _)| name.clone())
         .collect()
 }
 
@@ -868,11 +867,13 @@ fn decompress_record(record: &[u8], compressed: i32) -> Option<Vec<u8>> {
     }
 }
 
+type LazyDatabaseParts = (usize, LazyDatabaseBacking, i32, (u32, u32), ValueId);
+
 fn database_parts(
     heap: &r_core::heap::Heap,
     package: &str,
     name: &str,
-) -> Option<(usize, LazyDatabaseBacking, i32, (u32, u32), ValueId)> {
+) -> Option<LazyDatabaseParts> {
     let runtime = heap.packages.namespace_runtime.get(package)?;
     let namespace = runtime.namespace_env.unwrap_or(ValueId::EMPTY_ENV);
     for (index, database) in runtime.lazy_databases.iter().enumerate() {

@@ -299,10 +299,12 @@ pub fn signal_warning_conditional_newline(
         interner,
         text,
         caller_env,
-        condition_newline,
-        false,
-        false,
-        true,
+        WarningControls {
+            condition_newline,
+            immediate: false,
+            no_break: false,
+            call_enabled: true,
+        },
     )
 }
 
@@ -310,27 +312,22 @@ pub fn signal_warning_conditional_newline(
 /// call./immediate./noBreaks. lattice arranges. Internally generated
 /// warnings use immediate.=FALSE and call.=TRUE; the R-level primitive
 /// passes the user's flags through this one default-action funnel.
-pub fn signal_warning_control(
-    heap: &mut Heap,
-    interner: &mut SymbolInterner,
-    text: &str,
-    caller_env: ValueId,
+#[derive(Clone, Copy)]
+struct WarningControls {
     condition_newline: bool,
     immediate: bool,
     no_break: bool,
     call_enabled: bool,
+}
+
+fn signal_warning_control(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    text: &str,
+    caller_env: ValueId,
+    controls: WarningControls,
 ) -> Result<(), RSignal> {
-    warning_with_condition(
-        heap,
-        interner,
-        text,
-        caller_env,
-        condition_newline,
-        None,
-        immediate,
-        no_break,
-        call_enabled,
-    )
+    warning_with_condition(heap, interner, text, caller_env, controls, None)
 }
 
 fn signal_with_muffle(
@@ -406,11 +403,8 @@ fn warning_with_condition(
     interner: &mut SymbolInterner,
     text: &str,
     caller_env: ValueId,
-    condition_newline: bool,
+    controls: WarningControls,
     original: Option<ValueId>,
-    immediate: bool,
-    no_break: bool,
-    call_enabled: bool,
 ) -> Result<(), RSignal> {
     // The call is settled once at emission exactly as warningcall's `call`
     // argument: primitive/mathlib warnings carry their explicit invocation,
@@ -419,7 +413,7 @@ fn warning_with_condition(
     // implementation frame) answers.
     let call = if heap.conditions.warning_call_override != ValueId::NIL {
         heap.conditions.warning_call_override
-    } else if call_enabled {
+    } else if controls.call_enabled {
         r_core::apply::condition_call(heap, interner)
     } else {
         ValueId::NIL
@@ -428,7 +422,7 @@ fn warning_with_condition(
         let condition = match original {
             Some(condition) => condition,
             None => {
-                let message = if condition_newline {
+                let message = if controls.condition_newline {
                     format!("{text}\n")
                 } else {
                     text.to_owned()
@@ -457,7 +451,7 @@ fn warning_with_condition(
         warn_level = 0.0;
     }
     warn_level = warn_level.trunc();
-    if warn_level <= 0.0 && immediate {
+    if warn_level <= 0.0 && controls.immediate {
         warn_level = 1.0;
     }
     if warn_level >= 2.0 {
@@ -475,7 +469,7 @@ fn warning_with_condition(
         return Err(EvalError::Condition(format!("(converted from warning) {text}")).into());
     }
     if warn_level >= 1.0 {
-        emit_immediate_warning(heap, interner, text, call, no_break);
+        emit_immediate_warning(heap, interner, text, call, controls.no_break);
     } else if warn_level >= 0.0 {
         let attribution = if call == ValueId::NIL
             || matches!(heap.object(call), Some(RObject::Nil) | None)
@@ -729,11 +723,13 @@ pub(super) fn warning_builtin(
                 interner,
                 &message,
                 caller_env,
-                false,
+                WarningControls {
+                    condition_newline: false,
+                    immediate: false,
+                    no_break: false,
+                    call_enabled: true,
+                },
                 Some(v),
-                false,
-                false,
-                true,
             )?;
             heap.eval.visible = false;
             return Ok(v);
@@ -778,10 +774,12 @@ pub(super) fn warning_builtin(
         interner,
         &message,
         caller_env,
-        false,
-        immediate,
-        no_break,
-        call_enabled,
+        WarningControls {
+            condition_newline: false,
+            immediate,
+            no_break,
+            call_enabled,
+        },
     )?;
     heap.eval.visible = false;
     // GNU's do_warning returns the message string itself — the

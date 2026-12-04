@@ -478,17 +478,17 @@ pub fn s4_slot_get(
         .as_ref()
         .is_some_and(|slots| slots.as_slice() == names_attribute.as_slice());
     if heap.get(obj).is_some_and(|s| s.flags.s4) {
-        if let Some(value) = get_attrib(heap, interner, obj, slot_name) {
-            if !(slot_name == "names" && internal_names_metadata) {
-                return Ok(
-                    if matches!(heap.object(value), Some(RObject::Symbol { name, .. }) if interner.symbol_name(*name) == "\u{1}NULL\u{1}")
-                    {
-                        ValueId::NIL
-                    } else {
-                        value
-                    },
-                );
-            }
+        if let Some(value) = get_attrib(heap, interner, obj, slot_name)
+            && !(slot_name == "names" && internal_names_metadata)
+        {
+            return Ok(
+                if matches!(heap.object(value), Some(RObject::Symbol { name, .. }) if interner.symbol_name(*name) == "\u{1}NULL\u{1}")
+                {
+                    ValueId::NIL
+                } else {
+                    value
+                },
+            );
         }
         if slot_name == ".Data"
             && let Some(RObject::Closure { .. }) = heap.object(obj)

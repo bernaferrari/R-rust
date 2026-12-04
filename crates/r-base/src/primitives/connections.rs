@@ -2574,12 +2574,11 @@ pub(super) fn capture_output_builtin(
                 r_core::vfile::write_file(heap, &path, captured.as_bytes())
             };
             written.map_err(|error| {
-                EvalError::Condition(format!("cannot open sink file: {error}")).into()
+                EvalError::Condition(format!("cannot open sink file: {error}"))
             })
         } else {
             Err(
-                EvalError::TypeError("'file' must be NULL, a character string or a connection")
-                    .into(),
+                EvalError::TypeError("'file' must be NULL, a character string or a connection"),
             )
         };
         result?;

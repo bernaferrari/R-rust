@@ -1753,7 +1753,7 @@ pub fn formatc_primitive(
     let mut left_width = false;
     let width = match width_value {
         None => digits + 1,
-        Some(w) if w == 0.0 => digits,
+        Some(0.0) => digits,
         Some(w) => {
             left_width = w < 0.0;
             w.abs() as usize

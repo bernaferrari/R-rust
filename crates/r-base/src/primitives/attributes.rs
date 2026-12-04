@@ -476,64 +476,64 @@ pub fn attrib_replacement(
     // length may be short — missing tail elements pad as NULL — but never
     // longer than dim; each non-NULL element coerces as.character, a
     // zero-length element settling as NULL exactly as character(0) does.
-    if attr == "dimnames" && operands[1] != ValueId::NIL {
-        if let Some(dim_id) = get_attrib(heap, interner, operands[0], "dim")
-            && let Some(RObject::Integer(dims)) = heap.object(dim_id).cloned()
-        {
-            let Some(RObject::List(items)) = heap.object(operands[1]).cloned() else {
-                return Err(EvalError::Condition("'dimnames' must be a list".to_string()).into());
-            };
-            if items.len() > dims.len() {
-                return Err(EvalError::Condition(format!(
-                    "length of 'dimnames' [{}] must match that of 'dims' [{}]",
-                    items.len(),
-                    dims.len()
-                ))
-                .into());
-            }
-            let mut padded = Vec::with_capacity(dims.len());
-            for index in 0..dims.len() {
-                let mut element = items.get(index).copied().unwrap_or(ValueId::NIL);
-                if element != ValueId::NIL {
-                    if !matches!(heap.object(element), Some(RObject::String(_))) {
-                        let texts = strings_of_value(heap, interner, element).map_err(RSignal::from)?;
-                        element = heap.alloc(RObject::String(texts));
-                    }
-                    let len = vector_length(heap, element).unwrap_or(0);
-                    if len == 0 {
-                        element = ValueId::NIL;
-                    } else if len != dims[index].max(0) as usize {
-                        return Err(EvalError::Condition(format!(
-                            "length of 'dimnames' [{}] not equal to array extent",
-                            index + 1
-                        ))
-                        .into());
-                    }
-                }
-                padded.push(element);
-            }
-            let mut value = heap.alloc(RObject::List(padded));
-            // The dimnames list is itself a list object in GNU: its own
-            // attribute chain — notably names(dimnames(x)) used by array
-            // dimnames labels — survives validation and padding unchanged.
-            let mut cursor = heap.get(operands[1]).map_or(ValueId::NIL, |slot| slot.attrib);
-            for _ in 0..10_000 {
-                if cursor == ValueId::NIL {
-                    break;
-                }
-                let parts = match heap.object(cursor) {
-                    Some(RObject::Pairlist { car, cdr, tag }) => (*car, *cdr, *tag),
-                    _ => break,
-                };
-                if let Some(RObject::Symbol { name, .. }) = heap.object(parts.2) {
-                    let attr_name = interner.symbol_name(*name).to_string();
-                    value = copy_with_attrib(heap, interner, value, &attr_name, parts.0)
-                        .map_err(RSignal::from)?;
-                }
-                cursor = parts.1;
-            }
-            return copy_with_attrib(heap, interner, operands[0], attr, value).map_err(RSignal::from);
+    if attr == "dimnames"
+        && operands[1] != ValueId::NIL
+        && let Some(dim_id) = get_attrib(heap, interner, operands[0], "dim")
+        && let Some(RObject::Integer(dims)) = heap.object(dim_id).cloned()
+    {
+        let Some(RObject::List(items)) = heap.object(operands[1]).cloned() else {
+            return Err(EvalError::Condition("'dimnames' must be a list".to_string()).into());
+        };
+        if items.len() > dims.len() {
+            return Err(EvalError::Condition(format!(
+                "length of 'dimnames' [{}] must match that of 'dims' [{}]",
+                items.len(),
+                dims.len()
+            ))
+            .into());
         }
+        let mut padded = Vec::with_capacity(dims.len());
+        for (index, &extent) in dims.iter().enumerate() {
+            let mut element = items.get(index).copied().unwrap_or(ValueId::NIL);
+            if element != ValueId::NIL {
+                if !matches!(heap.object(element), Some(RObject::String(_))) {
+                    let texts = strings_of_value(heap, interner, element).map_err(RSignal::from)?;
+                    element = heap.alloc(RObject::String(texts));
+                }
+                let len = vector_length(heap, element).unwrap_or(0);
+                if len == 0 {
+                    element = ValueId::NIL;
+                } else if len != extent.max(0) as usize {
+                    return Err(EvalError::Condition(format!(
+                        "length of 'dimnames' [{}] not equal to array extent",
+                        index + 1
+                    ))
+                    .into());
+                }
+            }
+            padded.push(element);
+        }
+        let mut value = heap.alloc(RObject::List(padded));
+        // The dimnames list is itself a list object in GNU: its own
+        // attribute chain — notably names(dimnames(x)) used by array
+        // dimnames labels — survives validation and padding unchanged.
+        let mut cursor = heap.get(operands[1]).map_or(ValueId::NIL, |slot| slot.attrib);
+        for _ in 0..10_000 {
+            if cursor == ValueId::NIL {
+                break;
+            }
+            let parts = match heap.object(cursor) {
+                Some(RObject::Pairlist { car, cdr, tag }) => (*car, *cdr, *tag),
+                _ => break,
+            };
+            if let Some(RObject::Symbol { name, .. }) = heap.object(parts.2) {
+                let attr_name = interner.symbol_name(*name).to_string();
+                value = copy_with_attrib(heap, interner, value, &attr_name, parts.0)
+                    .map_err(RSignal::from)?;
+            }
+            cursor = parts.1;
+        }
+        return copy_with_attrib(heap, interner, operands[0], attr, value).map_err(RSignal::from);
     }
     // GNU's dimnames<-.data.frame discipline exactly — the frame never
     // carries the dimnames attribute; the assignment decomposes into

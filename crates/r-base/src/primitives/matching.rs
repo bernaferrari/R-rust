@@ -222,7 +222,7 @@ pub fn unique_primitive(
         if !dims.is_empty() && dims.iter().all(|&d| d >= 0) {
             let nrow = dims[0] as usize;
             let total: usize = dims.iter().map(|&d| d as usize).product();
-            if nrow > 0 && total >= nrow && total % nrow == 0 {
+            if nrow > 0 && total >= nrow && total.is_multiple_of(nrow) {
                 let row_len = total / nrow;
                 macro_rules! rowdedup {
                     ($variant:ident, $values:expr, $eq:expr) => {{
@@ -1119,7 +1119,6 @@ pub(super) fn duplicated_builtin(
     }
     // Compare elementwise as text — sufficient for atomic vectors
     // in the corpus exactly as GNU's equality semantics.
-    let items: Vec<String> = string_vec(heap, interner, positional[0]);
     let atomic_keys = |heap: &Heap, interner: &SymbolInterner, value: ValueId| -> Result<Vec<String>, RSignal> {
         let items: Vec<String> = string_vec(heap, interner, value);
         if !items.is_empty() {

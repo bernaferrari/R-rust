@@ -2973,11 +2973,11 @@ pub(super) fn deriv_builtin(
             "hessian" => Some(HESSIAN),
             _ => None,
         };
-        if let Some(index) = index {
-            if slots[index].is_none() {
-                slots[index] = Some(car);
-                continue;
-            }
+        if let Some(index) = index
+            && slots[index].is_none()
+        {
+            slots[index] = Some(car);
+            continue;
         }
         positional.push(car);
     }

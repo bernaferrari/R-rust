@@ -169,8 +169,7 @@ pub fn try_method_dispatch_evaluated(
     }
     let apply = |heap: &mut Heap,
                  interner: &mut SymbolInterner,
-                 method_sym: r_core::intern::SymId,
-                 method: ValueId|
+                 method_sym: r_core::intern::SymId|
      -> Result<ValueId, RSignal> {
         let mut node = ValueId::NIL;
         for (index, operand) in operands.iter().enumerate().rev() {
@@ -208,7 +207,7 @@ pub fn try_method_dispatch_evaluated(
         if let Some((_, binding)) = r_core::env::lookup(heap, caller_env, sym)
             && matches!(heap.object(binding.value), Some(RObject::Closure { .. }))
         {
-            return apply(heap, interner, sym, binding.value).map(Some);
+            return apply(heap, interner, sym).map(Some);
         }
     }
     // GNU's DispatchOrEval default-method fallback exactly: the class
@@ -219,7 +218,7 @@ pub fn try_method_dispatch_evaluated(
     if let Some((_, binding)) = r_core::env::lookup(heap, caller_env, default_sym)
         && matches!(heap.object(binding.value), Some(RObject::Closure { .. }))
     {
-        return apply(heap, interner, default_sym, binding.value).map(Some);
+        return apply(heap, interner, default_sym).map(Some);
     }
     Ok(None)
 }
@@ -1290,15 +1289,11 @@ pub(super) fn methods_builtin(
         match tag_name.as_deref() {
             Some("generic.function") => generic = text,
             Some("class") => class = text,
-            _ if positional == 1 => {
-                if generic.is_none() {
-                    generic = text;
-                }
+            _ if positional == 1 && generic.is_none() => {
+                generic = text;
             }
-            _ if positional == 2 => {
-                if class.is_none() {
-                    class = text;
-                }
+            _ if positional == 2 && class.is_none() => {
+                class = text;
             }
             _ => {}
         }
