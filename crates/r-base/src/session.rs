@@ -3266,6 +3266,34 @@ stopifnot(identical(exprerr, "cannot create a matrix from type 'expression'"))
             .expect("cbind/rbind deparse.level GNU oracle regression");
     }
 
+    /// GNU attach/detach search-path lattice exactly: attach deparses its
+    /// substitution into the default search name, detach() removes position
+    /// two invisibly, a numeric first actual is itself the position, and a
+    /// character name selects the matching search entry.
+    #[test]
+    fn attach_detach_default_and_position_oracle_regression() {
+        let mut session = Session::new();
+        let script = r#"
+attach(mtcars)
+stopifnot(identical(search()[2], "mtcars"), exists("qsec"))
+invisible(detach())
+stopifnot(!identical(search()[2], "mtcars"), !exists("qsec"))
+attach(list(aa = 1), name = "aaenv")
+attach(list(bb = 2), name = "bbenv")
+stopifnot(identical(search()[2], "bbenv"), identical(search()[3], "aaenv"))
+invisible(detach(2))
+stopifnot(identical(search()[2], "aaenv"))
+invisible(detach("aaenv"))
+stopifnot(search()[2] != "aaenv")
+bad <- tryCatch(detach("no-such-attached-environment"),
+    error = function(e) conditionMessage(e))
+stopifnot(identical(bad, "invalid 'name' argument"))
+"#;
+        session
+            .eval_script(script)
+            .expect("attach/detach GNU oracle regression");
+    }
+
     /// GNU mood.test htest fields print exactly, and the raw-condition /
     /// concatenation lattice accepts bytes across every coercion target.
     #[test]

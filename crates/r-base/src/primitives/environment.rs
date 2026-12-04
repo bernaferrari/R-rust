@@ -1316,6 +1316,7 @@ pub(super) fn attach_builtin(
     // Chain insertion exactly as GNU: the environment splices in
     // directly after .GlobalEnv, its enclosure becoming whatever
     // the user environment enclosed before.
+    let what_expr = pairlist_parts(heap, args).map(|(car, _, _)| car);
     let operands = eval_args(heap, interner, args, caller_env, 1)?;
     // GNU attaches lists and data frames by copying the named
     // elements into a fresh environment exactly as list2env.
@@ -1357,6 +1358,14 @@ pub(super) fn attach_builtin(
         }
         cursor = next;
     }
+    if name.is_empty()
+        && let Some(expr) = what_expr
+    {
+        // attach's default is deparse1(substitute(what), backtick=FALSE):
+        // attach(mtcars) enters the search path as "mtcars" without any
+        // explicit name argument.
+        name = r_core::print::deparse_with_backtick(heap, interner, expr, false);
+    }
     let env = if !name.is_empty() {
         let name_obj = heap.alloc(RObject::String(vec![interner.intern_string(&name)]));
         copy_with_attrib(heap, interner, env, "name", name_obj).map_err(RSignal::from)?
@@ -1390,10 +1399,24 @@ pub(super) fn detach_builtin(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    // Chain excision exactly as GNU — the named environment drops
-    // out, its predecessor inheriting its enclosure.
-    let operands = eval_args(heap, interner, args, caller_env, 1)?;
-    let name = string_operand(heap, interner, operands[0]).unwrap_or_default();
+    // GNU detach is the R-level lattice
+    // function(name, pos = 2L, ..., character.only = FALSE): a missing name
+    // selects pos, a numeric literal name is itself the position, and every
+    // other unevaluated name deparses before matching search(). Match the
+    // call structurally first so detaching never forces a substituted name.
+    let slots = r_core::eval::match_fixed_arguments(
+        heap,
+        interner,
+        args,
+        ["name", "pos", "unload", "character.only", "force"],
+    )?;
+    let mut character_only = false;
+    if let Some(expr) = slots[3] {
+        let evaluated = eval(heap, interner, expr, caller_env)?;
+        let value = force_if_promise(heap, interner, evaluated)?;
+        character_only = first_as_logical(heap, value).unwrap_or(0) != 0;
+    }
+
     let genv = {
         let sym = interner.intern_symbol(".GlobalEnv");
         match r_core::env::lookup(heap, caller_env, sym) {
@@ -1401,35 +1424,86 @@ pub(super) fn detach_builtin(
             None => caller_env,
         }
     };
-    let mut pred = genv;
-    let mut cursor = match heap.object(genv) {
+    let search_names = search_path_names(heap, interner, genv);
+    let mut pos: Option<i32> = None;
+    if let Some(name_expr) = slots[0] {
+        let name_text = if character_only {
+            let evaluated = eval(heap, interner, name_expr, caller_env)?;
+            let value = force_if_promise(heap, interner, evaluated)?;
+            string_operand(heap, interner, value).unwrap_or_default()
+        } else {
+            match heap.object(name_expr) {
+                Some(RObject::Integer(values)) => {
+                    pos = values.first().copied();
+                    String::new()
+                }
+                Some(RObject::Real(values)) => {
+                    pos = values.first().map(|v| {
+                        if v.is_nan() {
+                            r_core::object::NA_INTEGER
+                        } else {
+                            v.trunc() as i32
+                        }
+                    });
+                    String::new()
+                }
+                Some(RObject::String(values)) => values
+                    .first()
+                    .map(|text| interner.string_text(*text).to_string())
+                    .unwrap_or_default(),
+                _ => r_core::print::deparse_with_backtick(heap, interner, name_expr, false),
+            }
+        };
+        if pos.is_none() {
+            pos = search_names
+                .iter()
+                .position(|candidate| candidate == &name_text)
+                .map(|index| index as i32 + 1);
+            if pos.is_none() {
+                return Err(EvalError::Condition("invalid 'name' argument".to_string()).into());
+            }
+        }
+    }
+    if pos.is_none() {
+        pos = Some(match slots[1] {
+            Some(expr) => {
+                let evaluated = eval(heap, interner, expr, caller_env)?;
+                let value = force_if_promise(heap, interner, evaluated)?;
+                first_as_integer(heap, value)
+            }
+            None => 2,
+        });
+    }
+    let pos = pos.unwrap_or(2);
+    if pos == 1 {
+        return Err(EvalError::Condition("invalid 'pos' argument".to_string()).into());
+    }
+    if pos == r_core::object::NA_INTEGER
+        || pos < 0
+        || pos as usize > search_names.len()
+        || pos == 0
+    {
+        return Err(EvalError::Condition("subscript out of bounds".to_string()).into());
+    }
+
+    // Chain excision exactly as GNU's internal detach(pos): the selected
+    // environment drops out, its predecessor inheriting its enclosure.
+    let chain = enclosure_chain(heap, genv);
+    let index = pos as usize - 1;
+    if index >= chain.len() {
+        return Err(EvalError::Condition("subscript out of bounds".to_string()).into());
+    }
+    let target = chain[index];
+    let pred = chain[index - 1];
+    let next_enclos = match heap.object(target) {
         Some(RObject::Environment { enclos, .. }) => *enclos,
         _ => ValueId::EMPTY_ENV,
     };
-    for _ in 0..100 {
-        if cursor == ValueId::EMPTY_ENV || cursor.is_sentinel() {
-            break;
-        }
-        let this_name = env_search_name(heap, interner, cursor, genv, false);
-        if this_name == name {
-            let next_enclos = match heap.object(cursor) {
-                Some(RObject::Environment { enclos, .. }) => *enclos,
-                _ => ValueId::EMPTY_ENV,
-            };
-            if let Some(RObject::Environment { enclos, .. }) = heap.object_mut(pred) {
-                *enclos = next_enclos;
-            }
-            heap.eval.visible = false;
-            return Ok(cursor);
-        }
-        pred = cursor;
-        cursor = match heap.object(cursor) {
-            Some(RObject::Environment { enclos, .. }) => *enclos,
-            _ => break,
-        };
+    if let Some(RObject::Environment { enclos, .. }) = heap.object_mut(pred) {
+        *enclos = next_enclos;
     }
     heap.eval.visible = false;
-    Ok(ValueId::NIL)
+    Ok(target)
 }
 
 pub(super) fn pos_to_env_builtin(
