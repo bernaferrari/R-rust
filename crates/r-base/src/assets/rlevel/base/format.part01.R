@@ -95,3 +95,49 @@ format.data.frame <- function(x, ..., justify = "none", cut.names = TRUE)
 
 format <- function(x, ...) UseMethod("format")
 format.default <- function(x, ...) .Internal(format(x,...))
+
+## GNU's toString lattice exactly as base defines it — comma-collapse first,
+## then width truncation with the four-dot overflow marker and the minimum
+## six-column clipping width.
+toString <- function(x, ...) UseMethod("toString")
+toString.default <- function(x, width = NULL, ...)
+{
+    string <- paste(x, collapse = ", ")
+    if (missing(width) || is.null(width) || width == 0)
+        return(string)
+    if (width < 0)
+        stop("'width' must be positive")
+    if (nchar(string, type = "w") > width) {
+        width <- max(6, width)
+        string <- paste0(strtrim(string, width - 4), "....")
+    }
+    string
+}
+
+## GNU's format.AsIs contract: character vectors and atomic matrices use the
+## default formatting directly; other vectors format elementwise through
+## toString(width = 12) after removing only the AsIs class, then right
+## justify. The element loop follows GNU's vapply lattice. Atomic slices use
+## `[` here because rport's apply-element boxing currently drops vector
+## attributes; the visible one-element class lattice is GNU's exactly.
+format.AsIs <- function(x, width = 12, ...)
+{
+    if (is.character(x) || (is.atomic(x) && is.matrix(x)))
+        return(format.default(x, ...))
+    if (is.null(width))
+        width <- 12L
+    rvec <- character(length(x))
+    for (i in seq_along(x)) {
+        y <- if (is.list(x)) x[[i]] else x[i]
+        cl <- oldClass(y)
+        if (m <- match("AsIs", cl, 0L)) {
+            remaining <- cl[-m]
+            if (length(remaining)) oldClass(y) <- remaining
+            else attr(y, "class") <- NULL
+        }
+        rvec[i] <- toString(y, width = width, ...)
+    }
+    dim(rvec) <- dim(x)
+    dimnames(rvec) <- dimnames(x)
+    format.default(rvec, justify = "right")
+}

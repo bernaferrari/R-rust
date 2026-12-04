@@ -1510,6 +1510,19 @@ pub fn make_names_primitive(
         .iter()
         .map(|v| interner.string_text(*v).to_string())
         .collect();
+    let transformed = make_names_texts(&originals, unique, allow_underscore);
+    let out: Vec<r_core::intern::InternedStr> = transformed
+        .iter()
+        .map(|t| interner.intern_string(t))
+        .collect();
+    Ok(heap.alloc(RObject::String(out)))
+}
+
+/// GNU's make.names transformation over already-decoded strings. The
+/// primitive wrapper and data.frame's constructor share this lattice so
+/// synthesized column names receive the same syntactic mapping, collision
+/// avoidance, and make.unique suffixing as explicit make.names calls.
+pub fn make_names_texts(originals: &[String], unique: bool, allow_underscore: bool) -> Vec<String> {
     let mut transformed: Vec<String> = originals
         .iter()
         .map(|t| make_one_name_allow(t, allow_underscore))
@@ -1564,11 +1577,7 @@ pub fn make_names_primitive(
             seen.push(transformed[i].clone());
         }
     }
-    let out: Vec<r_core::intern::InternedStr> = transformed
-        .iter()
-        .map(|t| interner.intern_string(t))
-        .collect();
-    Ok(heap.alloc(RObject::String(out)))
+    transformed
 }
 
 pub fn make_one_name(input: &str) -> String {

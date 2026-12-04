@@ -129,6 +129,32 @@ pub fn data_frame_shape(
     Some((nrow, ncol))
 }
 
+fn data_frame_control_flag(heap: &Heap, value: ValueId, default: bool) -> bool {
+    match heap.object(value) {
+        Some(RObject::Logical(values)) | Some(RObject::Integer(values)) => {
+            values.first().map(|v| *v != 0).unwrap_or(default)
+        }
+        Some(RObject::Real(values)) => values.first().map(|v| *v != 0.0).unwrap_or(default),
+        _ => default,
+    }
+}
+
+/// The constructor's substitute-derived column label exactly as GNU's
+/// data.frame arranges: one deparse line, with the outermost I(...) wrapper
+/// stripped so I(z) and z both name their column `z`.
+fn data_frame_expression_name(
+    heap: &Heap,
+    interner: &SymbolInterner,
+    expression: ValueId,
+) -> String {
+    let text = r_core::print::deparse(heap, interner, expression);
+    if text.starts_with("I(") && text.ends_with(')') && text.len() >= 3 {
+        text[2..text.len() - 1].to_string()
+    } else {
+        text
+    }
+}
+
 /// Construct named columns with GNU's whole-number row recycling.
 pub fn data_frame_primitive(
     heap: &mut Heap,
@@ -140,21 +166,20 @@ pub fn data_frame_primitive(
     let mut columns: Vec<ValueId> = Vec::new();
     let mut names: Vec<String> = Vec::new();
     let mut cursor = args;
-    let mut positional = 0usize;
     let mut row_hint = 0usize;
     let mut row_names_arg: Option<ValueId> = None;
-    while let Some((car, cdr, tag)) = pairlist_parts(heap, cursor) {
-        positional += 1;
-        let evaluated = eval(heap, interner, car, caller_env)?;
-        let value = force_if_promise(heap, interner, evaluated)?;
-        roots.protect(value);
+    let mut check_names = true;
+    let mut fix_empty_names = true;
+    // The naming controls are formals, not positional column properties:
+    // they govern every column even when the call writes them after the
+    // column arguments. Scan them once before construction; the main pass
+    // then skips their cells without turning them into columns.
+    let mut control_cursor = args;
+    while let Some((car, cdr, tag)) = pairlist_parts(heap, control_cursor) {
         let tag_name = match heap.object(tag) {
             Some(RObject::Symbol { name, .. }) => Some(interner.symbol_name(*name).to_string()),
             _ => None,
         };
-        // GNU's control parameters exactly: check.names, check.rows,
-        // stringsAsFactors, fix.empty.names and row.names steer the
-        // construction — they never become columns.
         if matches!(
             tag_name.as_deref(),
             Some("check.names")
@@ -163,17 +188,60 @@ pub fn data_frame_primitive(
                 | Some("fix.empty.names")
                 | Some("row.names")
         ) {
-            if tag_name.as_deref() == Some("row.names") && value != ValueId::NIL {
-                row_names_arg = Some(value);
+            let evaluated = eval(heap, interner, car, caller_env)?;
+            let value = force_if_promise(heap, interner, evaluated)?;
+            roots.protect(value);
+            match tag_name.as_deref() {
+                Some("check.names") => {
+                    check_names = data_frame_control_flag(heap, value, check_names)
+                }
+                Some("fix.empty.names") => {
+                    fix_empty_names = data_frame_control_flag(heap, value, fix_empty_names)
+                }
+                Some("row.names") if value != ValueId::NIL => row_names_arg = Some(value),
+                _ => {}
             }
+        }
+        if cdr == ValueId::NIL {
+            break;
+        }
+        control_cursor = cdr;
+    }
+
+    while let Some((car, cdr, tag)) = pairlist_parts(heap, cursor) {
+        let tag_name = match heap.object(tag) {
+            Some(RObject::Symbol { name, .. }) => Some(interner.symbol_name(*name).to_string()),
+            _ => None,
+        };
+        if matches!(
+            tag_name.as_deref(),
+            Some("check.names")
+                | Some("check.rows")
+                | Some("stringsAsFactors")
+                | Some("fix.empty.names")
+                | Some("row.names")
+        ) {
             if cdr == ValueId::NIL {
                 break;
             }
             cursor = cdr;
             continue;
         }
-        // Frames and named bare lists supply one argument per column.
-        // Classed lists such as I(list(...)) remain single columns.
+        let evaluated = eval(heap, interner, car, caller_env)?;
+        let value = force_if_promise(heap, interner, evaluated)?;
+        roots.protect(value);
+
+        let explicit_name = tag_name.filter(|name| !name.is_empty());
+        let fallback_name = explicit_name.clone().unwrap_or_else(|| {
+            if fix_empty_names {
+                data_frame_expression_name(heap, interner, car)
+            } else {
+                String::new()
+            }
+        });
+
+        // Frames and bare lists supply one argument per column. Classed
+        // lists such as I(list(...)) remain single columns.
         let class = get_attrib(heap, interner, value, "class");
         let is_frame = class.is_some_and(|id| {
             string_vec(heap, interner, id)
@@ -182,17 +250,40 @@ pub fn data_frame_primitive(
         });
         let column_names = get_attrib(heap, interner, value, "names");
         if let Some(RObject::List(items)) = heap.object(value)
-            && (is_frame || (class.is_none() && column_names.is_some()))
+            && (is_frame || class.is_none())
         {
             let inner_names = column_names
                 .map(|id| string_vec(heap, interner, id))
                 .unwrap_or_default();
             for (position, &item) in items.iter().enumerate() {
-                let inner = inner_names.get(position).cloned().unwrap_or_default();
-                let spliced = match &tag_name {
-                    Some(tag) if inner.is_empty() => tag.clone(),
-                    Some(tag) if items.len() > 1 => format!("{tag}.{inner}"),
-                    _ => inner,
+                let supplied = inner_names.get(position).cloned().unwrap_or_default();
+                // as.data.frame.list has already run inside GNU's outer
+                // constructor. Unnamed elements therefore arrive with the
+                // deparsed value labels its nested data.frame call
+                // synthesized rather than with a positional V label.
+                let inner = if supplied.is_empty() {
+                    r_core::print::deparse(heap, interner, item)
+                        .lines()
+                        .next()
+                        .unwrap_or("")
+                        .to_string()
+                } else {
+                    supplied
+                };
+                let spliced = if items.len() > 1 {
+                    let inner = if inner.is_empty() {
+                        (position + 1).to_string()
+                    } else {
+                        inner
+                    };
+                    match explicit_name.as_deref() {
+                        Some(tag) => format!("{tag}.{inner}"),
+                        None => inner,
+                    }
+                } else if !inner.is_empty() {
+                    inner
+                } else {
+                    fallback_name.clone()
                 };
                 names.push(spliced);
                 columns.push(item);
@@ -204,7 +295,9 @@ pub fn data_frame_primitive(
         } else if let Some(dim_id) = get_attrib(heap, interner, value, "dim")
             && let Some(RObject::Integer(dims)) = heap.object(dim_id)
             && dims.len() == 2
-            && !class_vector(heap, interner, value).iter().any(|c| c == "AsIs")
+            && !class_vector(heap, interner, value)
+                .iter()
+                .any(|c| c == "AsIs")
         {
             // GNU's matrix splice exactly — the columns split
             // columnwise, a zero-column matrix contributing only
@@ -214,41 +307,48 @@ pub fn data_frame_primitive(
             let (nr, nc) = (dims[0] as usize, dims[1].max(0) as usize);
             row_hint = row_hint.max(nr);
             if nc > 0 {
-                let col_names: Vec<String> = get_attrib(heap, interner, value, "dimnames")
-                    .and_then(|dn| match heap.object(dn) {
-                        Some(RObject::List(parts)) if parts.len() == 2 => {
-                            Some(string_vec(heap, interner, parts[1]))
+                let supplied_colnames: Option<Vec<String>> =
+                    get_attrib(heap, interner, value, "dimnames").and_then(|dn| {
+                        match heap.object(dn) {
+                            Some(RObject::List(parts)) if parts.len() == 2 => {
+                                let labels = string_vec(heap, interner, parts[1]);
+                                (labels.len() == nc).then_some(labels)
+                            }
+                            _ => None,
                         }
-                        _ => None,
-                    })
-                    .unwrap_or_default();
-                let flat = reals_of_value(heap, value).ok();
+                    });
                 for c in 0..nc {
                     let start = c * nr;
                     let end = start + nr;
-                    let col = if let Some(flat) = &flat {
-                        let values = flat
-                            .get(start..end)
-                            .ok_or(EvalError::TypeError("invalid matrix dimensions"))?;
-                        heap.alloc(RObject::Real(values.to_vec()))
-                    } else {
-                        let positions = (start..end).collect::<Vec<_>>();
-                        extract_elements(heap, interner, value, &positions)?
-                    };
-                    let cname = col_names
-                        .get(c)
-                        .cloned()
-                        .unwrap_or_else(|| format!("V{positional}"));
-                    names.push(match &tag_name {
-                        Some(tag) => format!("{tag}.{cname}"),
-                        None => cname,
+                    let positions = (start..end).collect::<Vec<_>>();
+                    let col = extract_elements(heap, interner, value, &positions)?;
+                    let supplied = supplied_colnames.as_ref().and_then(|labels| {
+                        labels.get(c).map(|label| {
+                            if label.is_empty() {
+                                format!("V{}", c + 1)
+                            } else {
+                                label.clone()
+                            }
+                        })
                     });
+                    let cname = if nc > 1 {
+                        let inner = supplied.unwrap_or_else(|| (c + 1).to_string());
+                        match explicit_name.as_deref() {
+                            Some(tag) => format!("{tag}.{inner}"),
+                            None => inner,
+                        }
+                    } else if let Some(inner) = supplied {
+                        inner
+                    } else {
+                        fallback_name.clone()
+                    };
+                    names.push(cname);
                     roots.protect(col);
                     columns.push(col);
                 }
             }
         } else {
-            names.push(tag_name.unwrap_or_else(|| format!("V{positional}")));
+            names.push(fallback_name);
             columns.push(value);
         }
         if cdr == ValueId::NIL {
@@ -273,22 +373,40 @@ pub fn data_frame_primitive(
         return copy_with_attrib(heap, interner, with_rows, "class", class_obj)
             .map_err(RSignal::from);
     }
-    // Duplicate names disambiguate through GNU's make.unique suffixing —
-    // the first occurrence stands, repeats gain .1, .2 in order.
-    let mut counts: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
-    let unique_names: Vec<String> = names
-        .iter()
-        .map(|n| {
-            let count = counts.entry(n.clone()).or_insert(0);
-            let out = if *count == 0 {
-                n.clone()
-            } else {
-                format!("{n}.{count}")
-            };
-            *count += 1;
+    // GNU's fix.empty.names/check.names lattice exactly: empty flattened
+    // labels first gain Var.<position>; check.names then applies make.names
+    // with uniqueness either to every label or, when empty labels are
+    // preserved, just to the non-empty subset.
+    if fix_empty_names {
+        for (position, name) in names.iter_mut().enumerate() {
+            if name.is_empty() {
+                *name = format!("Var.{}", position + 1);
+            }
+        }
+    }
+    let unique_names: Vec<String> = if check_names {
+        if fix_empty_names {
+            make_names_texts(&names, true, true)
+        } else {
+            let mut out = names.clone();
+            let nonempty_positions: Vec<usize> = names
+                .iter()
+                .enumerate()
+                .filter_map(|(position, name)| (!name.is_empty()).then_some(position))
+                .collect();
+            let nonempty: Vec<String> = nonempty_positions
+                .iter()
+                .map(|&position| names[position].clone())
+                .collect();
+            let transformed = make_names_texts(&nonempty, true, true);
+            for (position, name) in nonempty_positions.into_iter().zip(transformed) {
+                out[position] = name;
+            }
             out
-        })
-        .collect();
+        }
+    } else {
+        names
+    };
     let rows: Vec<_> = columns
         .iter()
         .map(|&column| data_frame_column_rows(heap, interner, column))

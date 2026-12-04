@@ -224,8 +224,9 @@ use strings::gnu_boolean_scalar;
 pub use strings::{
     abbreviate_primitive, approximate_substring_distance, case_transform_primitive,
     char_expand_impl, charexpand_primitive, chartr_primitive, encoding_assign_primitive,
-    encoding_primitive, make_names_primitive, make_one_name, make_one_name_allow,
-    make_unique_primitive, nchar_primitive, paste_primitive, rawtochar_primitive,
+    encoding_primitive, make_names_primitive, make_names_texts, make_one_name,
+    make_one_name_allow, make_unique_primitive, nchar_primitive, paste_primitive,
+    rawtochar_primitive,
     startsendswith_primitive, strings_of_value, strsplit_primitive, strwrap_primitive,
     substr_assign_primitive, transform_strings, trimws_primitive, validutf8_primitive,
 };
