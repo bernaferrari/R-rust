@@ -21,7 +21,8 @@ pub(super) fn encode_string_fields(
     let mut fields = Vec::with_capacity(strings.len());
     let mut widths = Vec::with_capacity(strings.len());
     for &id in strings {
-        let (field, width) = r_core::print::encode_character_field(interner, id, quote);
+        let (field, width) =
+            r_core::print::encode_character_field(interner, id, quote, heap.io.native_encoding);
         fields.push(interner.intern_string(&field));
         widths.push(width as i32);
     }

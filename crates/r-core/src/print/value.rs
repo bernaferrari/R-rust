@@ -4,6 +4,7 @@
 use crate::heap::Heap;
 use crate::id::ValueId;
 use crate::intern::{EncMark, InternedStr, SymbolInterner};
+use crate::locale::{NativeEncoding, decode_utf8_unit_strict, translate_char_to_native};
 use crate::object::{NA_INTEGER, RObject};
 use crate::prim::pairlist_parts;
 use crate::unicode_width::display_width;
@@ -15,12 +16,7 @@ use super::number::{
 };
 
 /// One element's display text — the per-type shapes GNU's print uses.
-fn format_element(
-    _heap: &Heap,
-    interner: &SymbolInterner,
-    value: &RObject,
-    index: usize,
-) -> String {
+fn format_element(heap: &Heap, interner: &SymbolInterner, value: &RObject, index: usize) -> String {
     let Some(object_read) = crate::altrep::read_object(value) else {
         return "?".to_string();
     };
@@ -43,7 +39,9 @@ fn format_element(
         }
         RObject::Complex(values) => format_complex(values[index]),
         RObject::Raw(values) => format!("{:02x}", values[index]),
-        RObject::String(values) => encode_character_field(interner, values[index], Some('"')).0,
+        RObject::String(values) => {
+            encode_character_field(interner, values[index], Some('"'), heap.io.native_encoding).0
+        }
         _ => "?".to_string(),
     }
 }
@@ -587,14 +585,7 @@ fn format_value_in_context(
             }
             let names: Vec<String> = tags.iter().map(|t| t.clone().unwrap_or_default()).collect();
             let mut out = String::new();
-            format_list_items(
-                heap,
-                interner,
-                &items,
-                Some(&names),
-                tag_context,
-                &mut out,
-            );
+            format_list_items(heap, interner, &items, Some(&names), tag_context, &mut out);
             if out.ends_with('\n') {
                 out.pop();
             }
@@ -793,6 +784,7 @@ fn format_value_in_context(
     let na_override = string_option(heap, interner, "na.print");
     let na_text = na_override.as_deref().unwrap_or("NA");
     let mut string_widths = Vec::new();
+    let mut string_encoded_widths = Vec::new();
     let elements: Vec<String> = match object {
         // GNU's printvector discipline exactly: real vectors format
         // through one uniform (width, decimals, scientific) triple
@@ -852,9 +844,24 @@ fn format_value_in_context(
                     Some(custom) if string_is_na(interner.string_text(id)) => {
                         (custom.clone(), display_width(custom))
                     }
-                    _ => encode_character_field(interner, id, print_quote.then_some('"')),
+                    _ => encode_character_field(
+                        interner,
+                        id,
+                        print_quote.then_some('"'),
+                        heap.io.native_encoding,
+                    ),
                 };
-                string_widths.push(width);
+                string_encoded_widths.push(width);
+                string_widths.push(if string_is_na(interner.string_text(id)) {
+                    width
+                } else {
+                    character_format_width(
+                        interner,
+                        id,
+                        print_quote.then_some('"'),
+                        heap.io.native_encoding,
+                    )
+                });
                 text
             })
             .collect(),
@@ -966,7 +973,11 @@ fn format_value_in_context(
                         }
                         out.push_str(element);
                     } else {
-                        out.push_str(&" ".repeat(uniform.saturating_sub(element_width(i))));
+                        let encoded_width = string_encoded_widths
+                            .get(i)
+                            .copied()
+                            .unwrap_or_else(|| display_width(element));
+                        out.push_str(&" ".repeat(uniform.saturating_sub(encoded_width)));
                         out.push_str(element);
                         out.push_str(&" ".repeat(print_gap));
                     }
@@ -1003,7 +1014,11 @@ fn format_value_in_context(
                     // Character vectors print left-adjusted by default, the
                     // terminal padding contributing to the measured width.
                     out.push_str(element);
-                    out.push_str(&" ".repeat(width.saturating_sub(element_width(i))));
+                    let encoded_width = string_encoded_widths
+                        .get(i)
+                        .copied()
+                        .unwrap_or_else(|| display_width(element));
+                    out.push_str(&" ".repeat(width.saturating_sub(encoded_width)));
                 } else {
                     out.push_str(&" ".repeat(width.saturating_sub(element_width(i))));
                     out.push_str(element);
@@ -1205,71 +1220,171 @@ fn push_escaped_character(body: &mut String, ch: char, quote: Option<char>) {
 
 /// Strict UTF-8 unit decode for the byte-wise print lattice — the same
 /// validation the converter arranges, rejecting overlongs, surrogates,
-/// and truncation.
+/// out-of-range values, and truncation.
 fn decode_utf8_unit_print(bytes: &[u8], pos: usize) -> Option<(u32, usize)> {
-    let b0 = *bytes.get(pos)?;
-    if b0 < 0x80 {
-        return Some((b0 as u32, 1));
-    }
-    let (len, min, mut acc) = if (0xC2..0xE0).contains(&b0) {
-        (2usize, 0x80u32, (b0 & 0x1F) as u32)
-    } else if (0xE0..0xF0).contains(&b0) {
-        (3, 0x800, (b0 & 0x0F) as u32)
-    } else if (0xF0..0xF5).contains(&b0) {
-        (4, 0x10000, (b0 & 0x07) as u32)
-    } else {
-        return None;
-    };
-    for i in 1..len {
-        let cont = *bytes.get(pos + i)?;
-        if (cont & 0xC0) != 0x80 {
-            return None;
-        }
-        acc = (acc << 6) | ((cont & 0x3F) as u32);
-    }
-    if acc < min || (0xD800..0xE000).contains(&acc) || acc > 0x10FFFF {
-        return None;
-    }
-    Some((acc, len))
+    decode_utf8_unit_strict(bytes, pos)
 }
 
-/// Encode a character field and measure it using the original encoding.
-pub fn encode_character_field(
-    interner: &SymbolInterner,
-    id: InternedStr,
-    quote: Option<char>,
-) -> (String, usize) {
-    use std::fmt::Write;
-    if interner.string_is_valid_utf8(id) {
-        let body = escape_character_text(interner.string_text(id), quote);
-        let width = display_width(&body);
-        return (body, width);
+/// Bytes encoding's printable projection exactly as EncodeString arranges:
+/// every byte outside printable ASCII first becomes the four ASCII bytes of
+/// its `\xhh` spelling. Print escaping then doubles the introduced backslash
+/// when the field is quoted — the intentionally visible bytes marker.
+fn bytes_print_projection(bytes: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(bytes.len());
+    for &byte in bytes {
+        if (0x20..0x80).contains(&byte) {
+            out.push(byte);
+        } else {
+            out.extend_from_slice(format!("\\x{byte:02x}").as_bytes());
+        }
     }
-    let bytes = interner.string_bytes(id);
+    out
+}
+
+/// The printable half of GNU's internal wide-character classification for
+/// the scalars the print lattice can encounter. The complete table is large;
+/// the decisive nonprintable surface outside the Unicode-character database
+/// ranges is the control and separator lattice: C0/C1 controls, line and
+/// paragraph separators, and the noncharacter terminal scalars. Format
+/// characters such as U+200B and private-use scalars print literally in
+/// GNU's table, so they remain printable here.
+fn unicode_scalar_prints(scalar: u32) -> bool {
+    if scalar < 0x20
+        || (0x7f..0xa0).contains(&scalar)
+        || matches!(scalar, 0x2028 | 0x2029)
+        || (scalar & 0xfffe) == 0xfffe
+    {
+        return false;
+    }
+    true
+}
+
+fn push_unicode_escape(body: &mut String, scalar: u32) {
+    use std::fmt::Write;
+    if scalar > 0xffff {
+        write!(body, "\\U{{{:06x}}}", scalar).unwrap();
+    } else {
+        write!(body, "\\u{:04x}", scalar).unwrap();
+    }
+}
+
+fn push_native_singlebyte_character(
+    body: &mut String,
+    byte: u8,
+    quote: Option<char>,
+    native: NativeEncoding,
+) {
+    use std::fmt::Write;
+    if byte < 0x80 {
+        push_escaped_character(body, char::from(byte), quote);
+    } else if native == NativeEncoding::Latin1 && byte >= 0xa0 {
+        // ISO-8859-1's printable supplement. The pure output lane is UTF-8
+        // text internally; keeping the scalar here preserves the character
+        // for embedders even though a byte-faithful latin1 terminal lane is
+        // outside the current print substrate.
+        body.push(char::from(byte));
+    } else {
+        write!(body, "\\{byte:03o}").unwrap();
+    }
+}
+
+/// Encode already-native bytes exactly as EncodeString arranges: an MBCS
+/// locale decodes strict UTF-8 and writes invalid bytes as `\xhh`, while a
+/// single-byte locale writes nonprintable high bytes in octal. Printable
+/// non-ASCII scalars pass through literally; nonprintable Unicode scalars
+/// use GNU's `\u`/`\U{}` escapes.
+fn render_native_print_bytes(bytes: &[u8], native: NativeEncoding, quote: Option<char>) -> String {
+    use std::fmt::Write;
     let mut body = String::new();
     if let Some(quote) = quote {
         body.push(quote);
     }
-    let mut pos = 0;
-    while pos < bytes.len() {
-        if let Some((scalar, len)) = decode_utf8_unit_print(bytes, pos) {
-            let ch = char::from_u32(scalar).expect("validated UTF-8 scalar");
-            push_escaped_character(&mut body, ch, quote);
-            pos += len;
-        } else {
-            write!(body, "\\x{:02x}", bytes[pos]).unwrap();
-            pos += 1;
+    match native {
+        NativeEncoding::Utf8 => {
+            let mut pos = 0usize;
+            while pos < bytes.len() {
+                if let Some((scalar, len)) = decode_utf8_unit_print(bytes, pos) {
+                    if scalar < 0x80 {
+                        push_escaped_character(&mut body, char::from(scalar as u8), quote);
+                    } else if unicode_scalar_prints(scalar) {
+                        let ch = char::from_u32(scalar).expect("validated UTF-8 scalar");
+                        body.push(ch);
+                    } else {
+                        push_unicode_escape(&mut body, scalar);
+                    }
+                    pos += len;
+                } else {
+                    write!(body, "\\x{:02x}", bytes[pos]).unwrap();
+                    pos += 1;
+                }
+            }
+        }
+        NativeEncoding::Ascii | NativeEncoding::Latin1 => {
+            for &byte in bytes {
+                push_native_singlebyte_character(&mut body, byte, quote, native);
+            }
         }
     }
     if let Some(quote) = quote {
         body.push(quote);
     }
-    let width = if interner.enc_mark(id) == EncMark::Utf8 {
-        marked_utf8_width(bytes, quote)
+    body
+}
+
+/// Encode a character field and measure it in display columns. This is the
+/// print-time composition of GNU's `translateChar` and `EncodeString`:
+/// marked input first crosses into the session's native encoding, bytes
+/// input projects through visible `\xhh` spellings, and unmarked native
+/// input reaches the locale-sensitive byte renderer unchanged.
+pub fn encode_character_field(
+    interner: &SymbolInterner,
+    id: InternedStr,
+    quote: Option<char>,
+    native: NativeEncoding,
+) -> (String, usize) {
+    if string_is_na(interner.string_text(id)) {
+        let body = escape_character_text(interner.string_text(id), quote);
+        let width = display_width(&body);
+        return (body, width);
+    }
+    let mark = interner.enc_mark(id);
+    let original = interner.string_bytes(id);
+    let native_bytes = if mark == EncMark::Bytes {
+        bytes_print_projection(original)
+    } else {
+        translate_char_to_native(original, mark, native).unwrap_or_else(|_| original.to_vec())
+    };
+    let body = render_native_print_bytes(&native_bytes, native, quote);
+    let width = if mark == EncMark::Utf8 && native == NativeEncoding::Utf8 {
+        // In a UTF-8 locale no translation occurs for UTF-8-marked input,
+        // and GNU measures the original bytes with its historical UTF-8
+        // decoder rather than the strict renderer's byte-wise lattice.
+        marked_utf8_width(original, quote)
     } else {
         display_width(&body)
     };
     (body, width)
+}
+
+/// The field-measurement half of GNU's character-vector layout. `formatString`
+/// measures UTF-8-marked elements through `Rstrlen` before print translation,
+/// so the original scalar widths decide the uniform field even when native
+/// translation later renders longer `<U+....>` substitutions. Other encodings
+/// measure through the same native rendering `EncodeString` pads against.
+pub fn character_format_width(
+    interner: &SymbolInterner,
+    id: InternedStr,
+    quote: Option<char>,
+    native: NativeEncoding,
+) -> usize {
+    if string_is_na(interner.string_text(id)) {
+        return display_width(&escape_character_text(interner.string_text(id), quote));
+    }
+    if interner.enc_mark(id) == EncMark::Utf8 {
+        marked_utf8_width(interner.string_bytes(id), quote)
+    } else {
+        encode_character_field(interner, id, quote, native).1
+    }
 }
 
 fn marked_utf8_width(bytes: &[u8], quote: Option<char>) -> usize {
@@ -1415,7 +1530,13 @@ fn column_widths_and_params(
                 let mut w = 0usize;
                 for i in 0..nrow {
                     w = w.max(values.get(base + i).map_or(2, |&id| {
-                        encode_character_field(interner, id, quote.then_some('"')).1
+                        encode_character_field(
+                            interner,
+                            id,
+                            quote.then_some('"'),
+                            heap.io.native_encoding,
+                        )
+                        .1
                     }));
                 }
                 (w, 0, 0)
@@ -1632,7 +1753,14 @@ fn format_gnu_matrix(
                         let width = display_width(&body);
                         (body, width)
                     },
-                    |&id| encode_character_field(interner, id, options.quote.then_some('"')),
+                    |&id| {
+                        encode_character_field(
+                            interner,
+                            id,
+                            options.quote.then_some('"'),
+                            heap.io.native_encoding,
+                        )
+                    },
                 );
                 let pad = " ".repeat(widths[j].saturating_sub(width));
                 if options.right {
@@ -2658,8 +2786,9 @@ mod tests {
 
         let bar_value = real(&mut heap, 3.0);
         let inner = real(&mut heap, 2.0);
-        let inner = crate::prim::copy_with_attrib(&mut heap, &mut interner, inner, "bar", bar_value)
-            .expect("inner attribute");
+        let inner =
+            crate::prim::copy_with_attrib(&mut heap, &mut interner, inner, "bar", bar_value)
+                .expect("inner attribute");
         let foo = heap.alloc(RObject::List(vec![inner]));
         let foo_names = heap.alloc(RObject::String(vec![interner.intern_string("a")]));
         let foo = crate::prim::copy_with_attrib(&mut heap, &mut interner, foo, "names", foo_names)
@@ -2681,5 +2810,61 @@ mod tests {
             "{label}\nattr(,\"foo\")\nattr(,\"foo\")$a\n[1] 2\nattr(,\"bar\")\n[1] 3\n\nattr(,\"own\")\n[1] 4\nattr(,\"own\")attr(,\"baz\")\n[1] 5"
         );
         assert_eq!(format_value(&heap, &interner, env), expected);
+    }
+
+    fn marked_string(interner: &mut SymbolInterner, bytes: &[u8], mark: EncMark) -> InternedStr {
+        interner.intern_bytes_marked(bytes, mark)
+    }
+
+    #[test]
+    fn c_locale_character_printing_uses_translation_octal_and_unicode_substitutions() {
+        let mut interner = SymbolInterner::new();
+        let quote = Some('"');
+        let unknown = marked_string(&mut interner, b"a\xE7\xFAcar", EncMark::Unknown);
+        assert_eq!(
+            encode_character_field(&interner, unknown, quote, NativeEncoding::Ascii).0,
+            "\"a\\347\\372car\""
+        );
+        let latin1 = marked_string(&mut interner, b"a\xE7\xFAcar", EncMark::Latin1);
+        assert_eq!(
+            encode_character_field(&interner, latin1, quote, NativeEncoding::Ascii).0,
+            "\"a<e7><fa>car\""
+        );
+        let utf8 = marked_string(&mut interner, "açúcar".as_bytes(), EncMark::Utf8);
+        assert_eq!(
+            encode_character_field(&interner, utf8, quote, NativeEncoding::Ascii).0,
+            "\"a<U+00E7><U+00FA>car\""
+        );
+        let invalid_utf8 = marked_string(&mut interner, b"a\xE7\xFAb", EncMark::Utf8);
+        assert_eq!(
+            encode_character_field(&interner, invalid_utf8, quote, NativeEncoding::Ascii).0,
+            "\"a<e7><fa>b\""
+        );
+    }
+
+    #[test]
+    fn utf8_locale_character_printing_preserves_valid_units_and_hex_escapes_invalid_bytes() {
+        let mut interner = SymbolInterner::new();
+        let quote = Some('"');
+        let latin1 = marked_string(&mut interner, b"a\xE7\xFAcar", EncMark::Latin1);
+        assert_eq!(
+            encode_character_field(&interner, latin1, quote, NativeEncoding::Utf8).0,
+            "\"açúcar\""
+        );
+        let unknown_valid = marked_string(&mut interner, "açb".as_bytes(), EncMark::Unknown);
+        assert_eq!(
+            encode_character_field(&interner, unknown_valid, quote, NativeEncoding::Utf8).0,
+            "\"açb\""
+        );
+        let mixed = marked_string(&mut interner, b"a\xC3\xA7\xE7b", EncMark::Unknown);
+        assert_eq!(
+            encode_character_field(&interner, mixed, quote, NativeEncoding::Utf8).0,
+            "\"aç\\xe7b\""
+        );
+        let emoji = marked_string(&mut interner, "\u{1f600}".as_bytes(), EncMark::Utf8);
+        assert_eq!(
+            encode_character_field(&interner, emoji, quote, NativeEncoding::Utf8).0,
+            "\"\u{1f600}\""
+        );
     }
 }
