@@ -1610,6 +1610,7 @@ pub(super) fn format_real_vector_params(
     xs: &[f64],
     digits: usize,
     nsmall: usize,
+    scipen: i32,
 ) -> (usize, usize, i32, usize, usize) {
     let na_bits = r_core::object::NA_REAL_BITS;
     let mut neg = false;
@@ -1673,7 +1674,7 @@ pub(super) fn format_real_vector_params(
         fixed_rgt = nsmall as i32;
         fixed_wf = mxsl + fixed_rgt + if fixed_rgt != 0 { 1 } else { 0 };
     }
-    if w_f <= w_e {
+    if w_f <= w_e + scipen {
         (
             fixed_wf as usize,
             fixed_rgt as usize,
@@ -2474,6 +2475,36 @@ pub(super) fn deparse1_builtin(
     )))
 }
 
+
+/// GNU format.default argument matching exactly: exact tags win first,
+/// then a unique prefix of the public formals partial-matches. The
+/// simplified internal wrapper carries every non-x argument through dots,
+/// so the primitive canonicalizes the tags before reading them.
+fn format_control_tag(tag: &str) -> Option<&'static str> {
+    const NAMES: &[&str] = &[
+        "trim",
+        "digits",
+        "nsmall",
+        "justify",
+        "width",
+        "na.encode",
+        "scientific",
+        "big.mark",
+        "big.interval",
+        "small.mark",
+        "small.interval",
+        "decimal.mark",
+        "zero.print",
+        "drop0trailing",
+    ];
+    if let Some(&exact) = NAMES.iter().find(|&&name| name == tag) {
+        return Some(exact);
+    }
+    let mut matches = NAMES.iter().filter(|&&name| !tag.is_empty() && name.starts_with(tag));
+    let first = matches.next().copied();
+    if matches.next().is_none() { first } else { None }
+}
+
 pub(super) fn format_builtin(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
@@ -2627,7 +2658,7 @@ pub(super) fn format_builtin(
                     };
                     let evaluated = eval(heap, interner, car, caller_env)?;
                     let v = force_if_promise(heap, interner, evaluated)?;
-                    match tag_name.as_deref() {
+                    match tag_name.as_deref().and_then(format_control_tag) {
                         Some("na.encode") => {
                             na_encode = gnu_boolean_scalar(heap, interner, v)?;
                         }
@@ -2774,7 +2805,7 @@ pub(super) fn format_builtin(
             };
             // The argument lattice reading scientific, digits and
             // nsmall exactly as format.default arranges.
-            let mut scientific_arg: Option<bool> = None;
+            let mut scientific_arg: Option<i32> = None;
             let mut digits = 7usize;
             let mut nsmall = 0usize;
             let mut width_arg: Option<usize> = None;
@@ -2799,15 +2830,23 @@ pub(super) fn format_builtin(
                     };
                     let evaluated = eval(heap, interner, car, caller_env)?;
                     let v = force_if_promise(heap, interner, evaluated)?;
-                    match tag_name.as_deref() {
+                    match tag_name.as_deref().and_then(format_control_tag) {
                         Some("scientific") => {
                             scientific_arg = match heap.object(v) {
                                 Some(RObject::Logical(vals)) => vals.first().and_then(|&x| {
                                     if x == r_core::object::NA_INTEGER {
                                         None
+                                    } else if x != 0 {
+                                        Some(-99)
                                     } else {
-                                        Some(x != 0)
+                                        Some(310)
                                     }
+                                }),
+                                Some(RObject::Integer(vals)) => vals.first().and_then(|&x| {
+                                    (x != r_core::object::NA_INTEGER).then_some(x)
+                                }),
+                                Some(RObject::Real(vals)) => vals.first().and_then(|&x| {
+                                    (!x.is_nan()).then_some(x as i32)
                                 }),
                                 _ => None,
                             };
@@ -2916,20 +2955,27 @@ pub(super) fn format_builtin(
                 }
                 cursor = cdr;
             }
-            let (mut width, mut decimals, exp_mode, fixed_width, fixed_decimals) =
-                format_real_vector_params(&reals, digits, nsmall);
-            // GNU's forced arrangements exactly — scientific=FALSE
-            // riding the fixed lattice, scientific=TRUE the E
-            // arrangement exactly as format.c arranges.
-            let sci = match scientific_arg {
-                Some(true) => true,
-                Some(false) => false,
-                None => exp_mode != 0,
-            };
-            if scientific_arg == Some(false) {
-                width = fixed_width;
-                decimals = fixed_decimals;
-            }
+            // GNU's scientific argument is a scipen override, not a
+            // boolean force flag: TRUE is -99, FALSE is 310, numeric
+            // values ride through unchanged, and NA leaves the session
+            // scipen untouched. formatReal then makes one width comparison
+            // and scientific output keeps the significant-digit mantissa
+            // decimals rather than the fixed-notation decimal count.
+            let session_scipen = heap
+                .eval
+                .options
+                .iter()
+                .find(|(name, _)| name == "scipen")
+                .and_then(|(_, id)| match heap.object(*id) {
+                    Some(RObject::Real(vals)) => vals.first().map(|x| *x as i32),
+                    Some(RObject::Integer(vals)) => vals.first().copied(),
+                    _ => None,
+                })
+                .unwrap_or(0);
+            let scipen = scientific_arg.unwrap_or(session_scipen);
+            let (mut width, decimals, exp_mode, _, _) =
+                format_real_vector_params(&reals, digits, nsmall, scipen);
+            let sci = exp_mode != 0;
             let na_bits = r_core::object::NA_REAL_BITS;
             let texts: Vec<String> = reals
                 .iter()
@@ -2953,7 +2999,8 @@ pub(super) fn format_builtin(
                         // underflow entirely.
                         r_core::print::encode_real(v, 0, decimals, 1)
                     } else {
-                        format!("{:.*}", decimals, v)
+                        // EncodeReal strips negative zero even in fixed notation.
+                        format!("{:.*}", decimals, if v == 0.0 { 0.0 } else { v })
                     }
                 })
                 .collect();

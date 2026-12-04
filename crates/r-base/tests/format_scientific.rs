@@ -1,0 +1,25 @@
+#![forbid(unsafe_code)]
+
+use r_base::session::Session;
+
+#[test]
+fn format_scientific_uses_gnu_scipen_and_mantissa_digits() {
+    let mut session = Session::new();
+    let script = r#"
+stopifnot(identical(format(12345, scientific=TRUE), "1.2345e+04"))
+stopifnot(identical(format(12345, sci=TRUE), "1.2345e+04"))
+stopifnot(identical(format(12345, scientific=FALSE), "12345"))
+stopifnot(identical(format(12345, scientific=NA), "12345"))
+stopifnot(identical(format(12345, scientific=5), "12345"))
+stopifnot(identical(format(123456, scientific=-2), "123456"))
+stopifnot(identical(format(0.000123, scientific=TRUE), "1.23e-04"))
+stopifnot(identical(format(1e6, scientific=TRUE), "1e+06"))
+stopifnot(identical(format(12345, scientific=TRUE, digits=3), "1.23e+04"))
+stopifnot(identical(format(-0.0), "0"))
+stopifnot(identical(format(5e-324), "4.940656e-324"))
+stopifnot(identical(format(2.5e-312, digits=15), "2.49999999999863e-312"))
+cat("ok\n")
+"#;
+    let output = session.eval_script(script).expect("format scientific probe");
+    assert_eq!(output, "ok\n");
+}
