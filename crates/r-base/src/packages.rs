@@ -1193,12 +1193,12 @@ pub fn link_primitive_namespace_bindings(
             continue;
         };
         for name in *names {
-            // loess and predict have crossed from primitive backing to GNU's
-            // R-level lattice. Their package ownership still rehomes the
-            // stale base primitive away, but the backing object must not
-            // overwrite the fragment closures that now implement the exact
-            // simpleLoess/predLoess/UseMethod semantics.
-            if matches!(*name, "loess" | "predict") {
+            // loess, predict, and stripchart have crossed from primitive
+            // backing to GNU's R-level lattice. Their package ownership still
+            // rehomes the stale base primitive away, but the backing object
+            // must not overwrite the baked closures that implement the exact
+            // simpleLoess/predLoess/formula-dispatch UseMethod semantics.
+            if matches!(*name, "loess" | "predict" | "stripchart") {
                 continue;
             }
             let sym = interner.intern_symbol(name);

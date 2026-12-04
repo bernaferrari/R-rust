@@ -1608,6 +1608,19 @@ pub fn foreign_interface_stub(
                     heap.eval.visible = false;
                     return Ok(ValueId::NIL);
                 }
+                if registration.package == "grDevices"
+                    && registration.symbol == "devholdflush"
+                    && operands.len() == 2
+                {
+                    // Devices without a holdflush callback answer zero exactly
+                    // as GNU's devholdflush fallback. The headless device is
+                    // such a device: accepting the call is what lets the
+                    // package's R-level plotting methods bracket their output
+                    // with dev.hold()/on.exit(dev.flush()).
+                    let level = eval(heap, interner, operands[1], caller_env)?;
+                    let _ = force_if_promise(heap, interner, level)?;
+                    return Ok(heap.alloc(RObject::Integer(vec![0])));
+                }
                 if registration.package == "utils" && registration.symbol == "countfields" {
                     let mut values = Vec::new();
                     for expr in &operands[1..] {
