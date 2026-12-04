@@ -121,6 +121,58 @@ pub(in crate::primitives) fn get_all_connections(
     Ok(heap.alloc(RObject::Integer(indexes)))
 }
 
+/// GNU getConnection(what): coerce the scalar selector to the connection
+/// table index and materialize the live object for that slot. User objects
+/// are fresh integer vectors carrying the same conn_id external identity and
+/// flavor class, so identical(getConnection(i), original) holds exactly as
+/// GNU even though the integer vector object itself is newly allocated.
+pub(in crate::primitives) fn get_connection(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller: ValueId,
+) -> EvalResult {
+    let operands = eval_args(heap, interner, args, caller, 1)?;
+    let coerced = coerce_integer(heap, interner, operands[0])?;
+    let index = first_as_integer(heap, coerced);
+    if (0..=2).contains(&index) {
+        return standard_connection_object(heap, interner, index).map_err(RSignal::from);
+    }
+    let external = (index >= 3)
+        .then_some(index as usize)
+        .and_then(|slot| heap.io.connection_table.get(slot).copied().flatten());
+    let Some(external) = external else {
+        return Err(EvalError::Condition(format!("there is no connection {index}")).into());
+    };
+    let flavor = match heap.object(external) {
+        Some(RObject::External(any)) => any
+            .downcast_ref::<ConnCell>()
+            .map(|cell| {
+                let state = cell.0.borrow();
+                match state.kind {
+                    ConnKind::Text => "textConnection",
+                    ConnKind::Raw => "rawConnection",
+                    ConnKind::Pipe => "pipe",
+                    ConnKind::File => match state.compression.map(|(codec, _)| codec) {
+                        Some(CompressionCodec::Gzip) => "gzfile",
+                        Some(CompressionCodec::Bzip2) => "bzfile",
+                        Some(CompressionCodec::Xz) => "xzfile",
+                        None => "file",
+                    },
+                }
+            })
+            .unwrap_or("connection"),
+        _ => "connection",
+    };
+    let conn = heap.alloc(RObject::Integer(vec![index]));
+    let class = heap.alloc(RObject::String(vec![
+        interner.intern_string(flavor),
+        interner.intern_string("connection"),
+    ]));
+    let conn = copy_with_attrib(heap, interner, conn, "class", class).map_err(RSignal::from)?;
+    copy_with_attrib(heap, interner, conn, "conn_id", external).map_err(RSignal::from)
+}
+
 pub(in crate::primitives) fn connection_summary(
     heap: &mut Heap,
     interner: &mut SymbolInterner,

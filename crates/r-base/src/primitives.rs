@@ -2086,6 +2086,9 @@ fn call_primitive_cold(
         PrimitiveId::GET_ALL_CONNECTIONS => {
             connections::get_all_connections(heap, interner, args, caller_env)
         }
+        PrimitiveId::GET_CONNECTION => {
+            connections::get_connection(heap, interner, args, caller_env)
+        }
         PrimitiveId::SUMMARY_CONNECTION => {
             connections::connection_summary(heap, interner, args, caller_env)
         }

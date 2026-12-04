@@ -2944,7 +2944,9 @@ pub fn rawconnection_primitive(
 mod binary;
 pub use binary::{readbin_primitive, writebin_primitive};
 mod position;
-pub(super) use position::{connection_summary, get_all_connections, is_seekable, seek};
+pub(super) use position::{
+    connection_summary, get_all_connections, get_connection, is_seekable, seek,
+};
 
 pub(super) fn capture_output_builtin(
     heap: &mut Heap,

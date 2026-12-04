@@ -3294,6 +3294,32 @@ stopifnot(identical(bad, "invalid 'name' argument"))
             .expect("attach/detach GNU oracle regression");
     }
 
+    /// GNU getConnection rematerializes a live table entry with the same
+    /// integer index, flavor class, and conn_id identity, including after a
+    /// failed gzcon call leaves the source text connection undamaged.
+    #[test]
+    fn get_connection_identity_after_failed_gzcon_oracle_regression() {
+        let mut session = Session::new();
+        let script = r#"
+stopifnot(identical(getConnection(1), stdout()))
+ac <- getAllConnections()
+tc <- textConnection("x", "w")
+idx <- as.integer(tc)
+stopifnot(identical(getConnection(idx), tc),
+    identical(getConnection(as.character(idx)), tc))
+try(f <- gzcon(tc))
+newC <- getAllConnections()[is.na(match(getAllConnections(), ac))]
+gg <- tryCatch(getConnection(newC), error = identity)
+stopifnot(identical(gg, tc))
+close(tc)
+missing <- tryCatch(getConnection(99), error = function(e) conditionMessage(e))
+stopifnot(identical(missing, "there is no connection 99"))
+"#;
+        session
+            .eval_script(script)
+            .expect("getConnection GNU oracle regression");
+    }
+
     /// GNU mood.test htest fields print exactly, and the raw-condition /
     /// concatenation lattice accepts bytes across every coercion target.
     #[test]
