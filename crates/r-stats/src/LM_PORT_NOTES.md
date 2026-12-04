@@ -42,8 +42,11 @@ triangular backsolve). `r-math` has no dqrls/dqrdc2 implementation; the small
 The implementation reuses the existing scalar QR loops without arithmetic
 reassociation. Oracle tests cover Longley, mixed `1e8`/`1e-8` column scales,
 rank deficiency with nontrivial pivot rotation, Hilbert rank reduction, exact
-collinearity, and multiple right-hand sides. coefficients, fitted values,
-residuals, and effects are compared bit-for-bit against GNU R 4.6.2.
+collinearity, and multiple right-hand sides. Coefficients, fitted values,
+residuals, and effects are compared bit-for-bit against the pinned GNU
+R-devel oracle. Oracle probes transfer inputs as C99 hexfloats rather than
+decimal spellings: R's decimal reader is not always correctly rounded for
+17-digit decimals, so decimal-only transfer can probe a neighboring input.
 
 ## Foreign wiring follow-up (outside `r-stats`)
 
