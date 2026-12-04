@@ -765,17 +765,38 @@ pub fn rnorm_primitive(
         .max(0.0) as usize;
     let mean = slots[1]
         .and_then(|v| reals_of_value(heap, v).ok())
-        .and_then(|v| v.first().copied())
-        .unwrap_or(0.0);
+        .unwrap_or_else(|| vec![0.0]);
     let sd = slots[2]
         .and_then(|v| reals_of_value(heap, v).ok())
-        .and_then(|v| v.first().copied())
-        .unwrap_or(1.0);
+        .unwrap_or_else(|| vec![1.0]);
+    if n == 0 {
+        return Ok(heap.alloc(RObject::Real(Vec::new())));
+    }
+    if mean.is_empty() || sd.is_empty() {
+        if !heap.conditions.warn_suppressed {
+            heap.conditions
+                .pending_warnings
+                .push(("NAs produced".into(), None));
+        }
+        return Ok(heap.alloc(RObject::Real(vec![
+            f64::from_bits(
+                r_core::object::NA_REAL_BITS
+            );
+            n
+        ])));
+    }
     import_random_seed(heap, interner, caller_env)?;
     let mut out = Vec::with_capacity(n.min(10_000_000));
-    for _ in 0..n.min(10_000_000) {
-        let z = heap.rng.norm();
-        out.push(mean + sd * z);
+    for i in 0..n.min(10_000_000) {
+        let mu = mean[i % mean.len()];
+        let sigma = sd[i % sd.len()];
+        let value = r_math::dist::normal::rnorm(&mut || heap.rng.unif(), mu, sigma);
+        out.push(value);
+    }
+    if !heap.conditions.warn_suppressed && out.iter().any(|v| v.is_nan()) {
+        heap.conditions
+            .pending_warnings
+            .push(("NAs produced".into(), None));
     }
     sync_random_seed(heap, interner, caller_env);
     Ok(heap.alloc(RObject::Real(out)))
