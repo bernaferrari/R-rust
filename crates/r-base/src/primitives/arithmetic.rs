@@ -1550,12 +1550,95 @@ pub fn reduction(
     )? {
         return Ok(value);
     }
-    let combined = if inputs.is_empty() {
+    // GNU's temporal Summary methods: Date and POSIXt admit only the
+    // extreme/range lattice, while difftime additionally admits sum. The
+    // group-method table is still sparse in this port, so the fallback keeps
+    // the same user-visible contract here rather than silently degrading the
+    // result to a bare number.
+    let first_input = inputs.first().copied();
+    if let Some(source) = first_input {
+        let temporal_date = is_date_classed(heap, interner, source);
+        let temporal_posix = is_posixct_classed(heap, interner, source);
+        if (temporal_date || temporal_posix) && matches!(op, SUM | PROD) {
+            let generic = if op == SUM { "sum" } else { "prod" };
+            let message = if temporal_date {
+                format!("{generic} not defined for \"Date\" objects")
+            } else {
+                format!("'{generic}' not defined for \"POSIXt\" objects")
+            };
+            return Err(EvalError::Condition(message).into());
+        }
+        if is_difftime_classed(heap, interner, source) && op == PROD {
+            return Err(EvalError::Condition(
+                "'prod' not defined for \"difftime\" objects".to_string(),
+            )
+            .into());
+        }
+    }
+
+    let difftime_sum = op == SUM
+        && first_input.is_some_and(|source| is_difftime_classed(heap, interner, source))
+        && inputs
+            .iter()
+            .all(|input| is_difftime_classed(heap, interner, *input));
+    let mut reduction_inputs = inputs.clone();
+    let mut difftime_target_units = first_input
+        .map(|source| difftime_units(heap, interner, source))
+        .unwrap_or_else(|| "secs".to_string());
+    if difftime_sum {
+        let input_units: Vec<String> = inputs
+            .iter()
+            .map(|input| difftime_units(heap, interner, *input))
+            .collect();
+        let mixed = input_units
+            .iter()
+            .any(|units| units != &input_units[0]);
+        if mixed {
+            difftime_target_units = "secs".to_string();
+        }
+        let target_scale = unit_seconds(&difftime_target_units);
+        if mixed {
+            let mut scaled_inputs = Vec::with_capacity(inputs.len());
+            for (input, units) in inputs.iter().zip(input_units.iter()) {
+                let scale = unit_seconds(units) / target_scale;
+                let values: Vec<f64> = reals_of_value(heap, *input)
+                    .map_err(RSignal::from)?
+                    .into_iter()
+                    .map(|value| value * scale)
+                    .collect();
+                scaled_inputs.push(heap.alloc(RObject::Real(values)));
+            }
+            reduction_inputs = scaled_inputs;
+        }
+    }
+
+    let combined = if reduction_inputs.is_empty() {
         heap.alloc(RObject::Logical(Vec::new()))
     } else {
-        concat_vectors(heap, &inputs)?
+        concat_vectors(heap, &reduction_inputs)?
     };
-    reduction_fold(heap, interner, op, combined, na_rm, caller_env)
+    let folded = reduction_fold(heap, interner, op, combined, na_rm, caller_env)?;
+    if let Some(source) = first_input {
+        if matches!(op, MIN | MAX)
+            && (is_date_classed(heap, interner, source)
+                || is_posixct_classed(heap, interner, source)
+                || is_difftime_classed(heap, interner, source))
+        {
+            return preserve_range_attributes(heap, interner, folded, source);
+        }
+        if difftime_sum {
+            let stamped = preserve_range_attributes(heap, interner, folded, source)?;
+            if difftime_target_units != difftime_units(heap, interner, source) {
+                let units = heap.alloc(RObject::String(vec![
+                    interner.intern_string(&difftime_target_units),
+                ]));
+                return copy_with_attrib(heap, interner, stamped, "units", units)
+                    .map_err(RSignal::from);
+            }
+            return Ok(stamped);
+        }
+    }
+    Ok(folded)
 }
 
 /// Concatenate vectors exactly as `c()` — same-type fast path, numeric
