@@ -773,6 +773,8 @@ pub enum PrimitiveId {
     BESSEL_I = 775,
     BESSEL_K = 776,
     BESSEL_Y = 777,
+    /// GNU internal getAllConnections() — the ascending integer connection-table keys.
+    GET_ALL_CONNECTIONS = 778,
     VALIDUTF8 = 739,
     VALIDENC = 740,
     ENCODING_FN = 741,

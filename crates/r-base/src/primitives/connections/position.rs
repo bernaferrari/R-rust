@@ -103,6 +103,24 @@ pub(in crate::primitives) fn is_seekable(
     Ok(heap.alloc(RObject::Logical(vec![i32::from(answer)])))
 }
 
+/// GNU getAllConnections(): the fixed stdin/stdout/stderr indexes followed
+/// by every occupied user slot in ascending table order.
+pub(in crate::primitives) fn get_all_connections(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller: ValueId,
+) -> EvalResult {
+    let _ = eval_args(heap, interner, args, caller, 0)?;
+    let mut indexes = vec![0, 1, 2];
+    for index in 3..heap.io.connection_table.len() {
+        if heap.io.connection_table[index].is_some() {
+            indexes.push(index as i32);
+        }
+    }
+    Ok(heap.alloc(RObject::Integer(indexes)))
+}
+
 pub(in crate::primitives) fn connection_summary(
     heap: &mut Heap,
     interner: &mut SymbolInterner,

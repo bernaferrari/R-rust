@@ -1509,6 +1509,7 @@ pub fn primitive_id_for_name(name: &str) -> Option<PrimitiveId> {
         "isOpen" => Some(ISOPEN),
         "seek" => Some(PrimitiveId::SEEK_CONNECTION),
         "isSeekable" => Some(PrimitiveId::IS_SEEKABLE),
+        "getAllConnections" => Some(PrimitiveId::GET_ALL_CONNECTIONS),
         "summary.connection" => Some(PrimitiveId::SUMMARY_CONNECTION),
         "close" => Some(CLOSE_FN),
         "flush" => Some(FLUSH_FN),

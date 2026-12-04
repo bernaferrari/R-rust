@@ -1929,6 +1929,33 @@ pub fn file_primitive(
             caller_env,
         )?;
     }
+    // GNU validates the marked encoding before registering the connection:
+    // only the native/UTF-8/latin1 input lattice is accepted. An unknown
+    // encoding raises "invalid connection" and leaves no table entry behind.
+    let mut cursor = args;
+    let mut encoding = None;
+    while let Some((car, cdr, tag)) = pairlist_parts(heap, cursor) {
+        let tagged = matches!(heap.object(tag), Some(RObject::Symbol { name, .. }) if interner.symbol_name(*name) == "encoding");
+        if tagged {
+            let value = eval(heap, interner, car, caller_env)?;
+            let value = force_if_promise(heap, interner, value)?;
+            encoding = string_operand(heap, interner, value);
+        }
+        if cdr == ValueId::NIL {
+            break;
+        }
+        cursor = cdr;
+    }
+    if encoding.is_none()
+        && let Some(value) = operands.get(3)
+    {
+        encoding = string_operand(heap, interner, *value);
+    }
+    if let Some(encoding) = encoding
+        && !matches!(encoding.as_str(), "" | "native.enc" | "UTF-8" | "latin1")
+    {
+        return Err(EvalError::Condition("invalid connection".to_string()).into());
+    }
     heap.eval.visible = true;
     open_file_connection(heap, interner, path, mode, "file")
 }
@@ -2742,7 +2769,7 @@ pub fn rawconnection_primitive(
 mod binary;
 pub use binary::{readbin_primitive, writebin_primitive};
 mod position;
-pub(super) use position::{connection_summary, is_seekable, seek};
+pub(super) use position::{connection_summary, get_all_connections, is_seekable, seek};
 
 pub(super) fn capture_output_builtin(
     heap: &mut Heap,

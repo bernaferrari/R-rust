@@ -3214,6 +3214,34 @@ stopifnot(identical(conditionMessage(eq),
             .expect("mood/raw GNU oracle regression");
     }
 
+    /// GNU connection introspection and POSIXct median preservation exactly:
+    /// an empty default connection table has seven columns, bad file encodings
+    /// fail without registering a connection, and median dispatch retains the
+    /// datetime class through sort/subset/mean.
+    #[test]
+    fn connections_and_posix_median_oracle_regression() {
+        let mut session = Session::new();
+        let script = r#"
+x <- structure(c(0, 0), class = c("POSIXct", "POSIXt"), tzone = "UTC")
+m <- median(x)
+stopifnot(inherits(m, "POSIXct"),
+          identical(capture.output(print(m)), "[1] \"1970-01-01 UTC\""))
+stopifnot(nrow(showConnections()) == 0L,
+          identical(as.integer(dim(showConnections())), c(0L, 7L)))
+tmp <- tempfile()
+cat("x\n", file = tmp)
+nopen <- nrow(showConnections())
+con <- tryCatch(file(tmp, open = "r", encoding = "unknown"), error = identity)
+stopifnot(inherits(con, "error"),
+          identical(conditionMessage(con), "invalid connection"),
+          nrow(showConnections()) == nopen)
+unlink(tmp)
+"#;
+        session
+            .eval_script(script)
+            .expect("connections/POSIXct median GNU oracle regression");
+    }
+
     /// GNU Bessel surface exactly: all four base wrappers resolve through
     /// their .Internal kernels, and negative integer orders of I reflect to
     /// the positive-order values bit-identically.

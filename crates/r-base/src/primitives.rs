@@ -2077,6 +2077,9 @@ fn call_primitive_cold(
         GZCON => gzcon_primitive(heap, interner, args, caller_env),
         PrimitiveId::SEEK_CONNECTION => connections::seek(heap, interner, args, caller_env),
         PrimitiveId::IS_SEEKABLE => connections::is_seekable(heap, interner, args, caller_env),
+        PrimitiveId::GET_ALL_CONNECTIONS => {
+            connections::get_all_connections(heap, interner, args, caller_env)
+        }
         PrimitiveId::SUMMARY_CONNECTION => {
             connections::connection_summary(heap, interner, args, caller_env)
         }

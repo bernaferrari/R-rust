@@ -189,6 +189,24 @@ seek.connection <- function(con, where = NA, origin = "start", rw = "", ...)
 summary.connection <- function(object, ...)
     .Internal(summary.connection(object))
 
+## GNU connections.R's introspection surface exactly.
+getAllConnections <- function() .Internal(getAllConnections())
+
+showConnections <- function(all = FALSE)
+{
+    gc() # to run finalizers
+    set <- getAllConnections()
+    if(!all) set <- set[set > 2L]
+    ans <- matrix("", length(set), 7L)
+    for(i in seq_along(set)) ans[i, ] <- unlist(summary.connection(set[i]))
+    rownames(ans) <- set
+    colnames(ans) <- c("description", "class", "mode", "text", "isopen",
+                       "can read", "can write")
+    if(!all) ans[ans[, 5L] == "opened", , drop = FALSE]
+    else ans[, , drop = FALSE]
+}
+
+
 readBin <- function(con, what, n = 1L, size = NA_integer_, signed = TRUE,
                     endian = .Platform$endian)
 {
