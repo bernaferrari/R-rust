@@ -4483,6 +4483,29 @@ stopifnot(identical(with(list(a=1, 2), ls()), 'a'))
             .expect("weighted.mean/zero-column/unnamed environment oracle regression");
     }
 
+    /// GNU's two-sample chisq.test builds the factor contingency table,
+    /// computes Pearson's statistic and df from the margins, preserves the
+    /// long-call data.name, and blanks an over-long row dimname exactly as
+    /// the PR-fixed oracle arranges.
+    #[test]
+    fn chisq_test_two_way_oracle_regression() {
+        let mut session = Session::new();
+        session
+            .eval_script(
+                r##"
+x <- y <- rep(c(1000, 1001, 1002), each=5)
+z <- eval(substitute(chisq.test(x,y), list(x=x)))
+stopifnot(abs(as.numeric(z$statistic) - 30) < 1e-12)
+stopifnot(abs(as.numeric(z$parameter) - 4) < 1e-12)
+stopifnot(abs(z$p.value - 4.8944371280292126e-06) < 1e-12)
+stopifnot(identical(z$method, "Pearson's Chi-squared test"))
+stopifnot(identical(names(dimnames(z$observed)), c('', 'y')))
+stopifnot(identical(as.numeric(rowSums(z$observed)), c(5,5,5)))
+"##,
+            )
+            .expect("two-way chisq.test GNU oracle regression");
+    }
+
     #[test]
     fn finalizer_warnings_flush_after_finalizer_output_and_main_warnings() {
         let mut session = Session::new();
