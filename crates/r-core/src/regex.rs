@@ -951,9 +951,7 @@ impl TreSyntaxParser<'_> {
             min = self.parse_int();
         }
         let mut max = min;
-        let mut explicit_max = false;
         if self.peek(0) == Some(',') {
-            explicit_max = true;
             self.pos += 1;
             max = self.parse_int();
         }
@@ -965,6 +963,7 @@ impl TreSyntaxParser<'_> {
         // separators in this subgrammar; tab is not a separator.
         let mut counts_set = false;
         let mut costs_set = false;
+        let mut approximate = false;
         loop {
             let start = self.pos;
             if !counts_set {
@@ -973,11 +972,8 @@ impl TreSyntaxParser<'_> {
                         '+' | '-' | '#' | '~' => {
                             self.pos += 1;
                             let _ = self.parse_int();
-                            if self.chars[self.pos - 1] != '~' {
-                                // The operator itself was consumed before the
-                                // number; inspect it by rewinding conceptually.
-                            }
                             counts_set = true;
+                            approximate = true;
                         }
                         ',' | ' ' => self.pos += 1,
                         '}' => break,
@@ -995,6 +991,7 @@ impl TreSyntaxParser<'_> {
                                 self.pos += 1;
                             }
                             let _ = self.parse_int();
+                            approximate = true;
                         }
                         ',' => {
                             self.pos += 1;
@@ -1006,6 +1003,7 @@ impl TreSyntaxParser<'_> {
                                 Some('i' | 'd' | 's') => {
                                     self.pos += 1;
                                     costs_set = true;
+                                    approximate = true;
                                 }
                                 _ => return Err(PosixRegexError::BadBr),
                             }
@@ -1019,15 +1017,13 @@ impl TreSyntaxParser<'_> {
             }
         }
 
-        // Empirically TRE rejects approximate count/cost operators after an
-        // explicit maximum repetition (`{1,2+}`), while accepting them in
-        // place of the maximum (`{1,+}`) or without a comma (`{1+}`).
-        if explicit_max
-            && max >= 0
-            && self.chars[initial..self.pos]
-                .iter()
-                .any(|c| matches!(c, '+' | '-' | '#' | '~' | '<'))
-        {
+        // R's patched TRE rejects approximate count/cost parameters whenever
+        // either endpoint of the underlying counted repetition exceeds one.
+        // `{1+}`, `{0,1+}`, and `{1,+}` are accepted, while `{2-}`,
+        // `{0,2+}`, and `{2,<1}` are REG_BADBR rather than hitting the
+        // counted-repetition expansion assert from PR#14398. Unlimited upper
+        // bounds remain representable as -1 here and are not rejected.
+        if approximate && (min > 1 || max > 1) {
             return Err(PosixRegexError::BadBr);
         }
         if self.pos >= self.chars.len() {
@@ -1048,7 +1044,7 @@ impl TreSyntaxParser<'_> {
 
 #[cfg(test)]
 mod tests {
-    use crate::regex::{PosixPattern, regex_search};
+    use crate::regex::{PosixPattern, PosixRegexError, regex_search, validate_posix_ere};
 
     fn captures(pattern: &str, text: &str) -> Vec<Option<(usize, usize)>> {
         let chars: Vec<char> = text.chars().collect();
@@ -1114,6 +1110,23 @@ mod tests {
             captures("((a{1,2})*b)*", "abcd"),
             vec![Some((0, 2)), Some((0, 2)), None]
         );
+    }
+
+    #[test]
+    fn posix_approximate_repetition_validation_oracle_lattice() {
+        for pattern in [
+            "a{2}", "a{2,}", "a{2,4}", "a{,4}", "a{1-}", "a{0,1+}", "a{1,+}",
+            "a{1<1}",
+        ] {
+            assert_eq!(validate_posix_ere(pattern), Ok(()), "{pattern}");
+        }
+        for pattern in ["a{2-}", "a{2+}", "a{0,2+}", "a{1,2+}", "a{2,<1}"] {
+            assert_eq!(
+                validate_posix_ere(pattern),
+                Err(PosixRegexError::BadBr),
+                "{pattern}"
+            );
+        }
     }
 
     #[test]

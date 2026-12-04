@@ -844,6 +844,11 @@ pub fn attr_assign_primitive(
         return names_attr_assign_core(heap, interner, operands[0], operands[2])
             .map_err(RSignal::from);
     }
+    // attr(x, "dim")<- is the same validated integer-coercing reshape as
+    // dim<- in GNU, not a raw attribute write.
+    if name == "dim" {
+        return dim_assign_core(heap, interner, operands[0], operands[2]);
+    }
     copy_with_attrib(heap, interner, operands[0], &name, operands[2]).map_err(RSignal::from)
 }
 
@@ -1154,8 +1159,15 @@ pub fn dim_assign_primitive(
     caller_env: ValueId,
 ) -> EvalResult {
     let operands = eval_args(heap, interner, args, caller_env, 2)?;
-    let object = operands[0];
-    let value = operands[1];
+    dim_assign_core(heap, interner, operands[0], operands[1])
+}
+
+fn dim_assign_core(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    object: ValueId,
+    value: ValueId,
+) -> EvalResult {
     // NULL removes the dimension exactly as GNU.
     if value == ValueId::NIL || matches!(heap.object(value), Some(RObject::Nil)) {
         let stripped =

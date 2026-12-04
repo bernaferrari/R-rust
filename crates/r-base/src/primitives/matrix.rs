@@ -14,8 +14,16 @@ pub fn matrix_primitive(
     let mut named: Vec<(String, ValueId)> = Vec::new();
     let mut cursor = args;
     while let Some((car, cdr, tag)) = pairlist_parts(heap, cursor) {
-        let evaluated = eval(heap, interner, car, caller_env)?;
-        let value = force_if_promise(heap, interner, evaluated)?;
+        // A syntactically missing margin is part of matrix's shape
+        // inference, not the logical-TRUE value forced missingness receives
+        // through dots forwarding. Keep the marker positional so the later
+        // extent lookup can distinguish omission from an explicit value.
+        let value = if car == ValueId::MISSING {
+            car
+        } else {
+            let evaluated = eval(heap, interner, car, caller_env)?;
+            force_if_promise(heap, interner, evaluated)?
+        };
         match heap.object(tag) {
             Some(RObject::Symbol { name, .. }) => {
                 named.push((interner.symbol_name(*name).to_string(), value));
@@ -38,8 +46,8 @@ pub fn matrix_primitive(
     // one logical NA before recycling, so zero-column shapes remain typed
     // empty logical matrices rather than constructor errors.
     let data = match lookup("data", 0) {
-        Some(value) => value,
-        None => heap.alloc(RObject::Logical(vec![r_core::object::NA_INTEGER])),
+        Some(value) if value != ValueId::MISSING => value,
+        _ => heap.alloc(RObject::Logical(vec![r_core::object::NA_INTEGER])),
     };
     let data_len = vector_length(heap, data)
         .ok_or(EvalError::TypeError("matrix data must be a vector"))
@@ -48,6 +56,7 @@ pub fn matrix_primitive(
     // from the other through ceiling division, both missing answering
     // the single-column shape.
     let nrow_given = lookup("nrow", 1)
+        .filter(|v| *v != ValueId::MISSING)
         .map(|v| {
             first_real(heap, v)
                 .map_err(RSignal::from)
@@ -55,6 +64,7 @@ pub fn matrix_primitive(
         })
         .transpose()?;
     let ncol_given = lookup("ncol", 2)
+        .filter(|v| *v != ValueId::MISSING)
         .map(|v| {
             first_real(heap, v)
                 .map_err(RSignal::from)

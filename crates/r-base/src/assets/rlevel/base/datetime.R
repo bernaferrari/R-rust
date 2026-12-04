@@ -144,6 +144,7 @@ rep.POSIXct <- function(x, ...) {
 `[.POSIXlt` <- function(x, i, ...) {
     pieces <- lapply(unclass(.balancePOSIXlt(x)), function(comp) comp[i])
     attributes(pieces) <- attributes(x)[c("names", "class", "tzone")]
+    attr(pieces, "balanced") <- if (isTRUE(attr(x, "balanced")) && !anyNA(seq_along(x)[i])) TRUE else NA
     pieces
 }
 
@@ -152,6 +153,7 @@ rep.POSIXct <- function(x, ...) {
 `[[.POSIXlt` <- function(x, i, drop = TRUE) {
     pieces <- lapply(unclass(.balancePOSIXlt(x)), function(comp) comp[[i]])
     attributes(pieces) <- attributes(x)[c("names", "class", "tzone")]
+    attr(pieces, "balanced") <- if (isTRUE(attr(x, "balanced"))) TRUE else NA
     pieces
 }
 

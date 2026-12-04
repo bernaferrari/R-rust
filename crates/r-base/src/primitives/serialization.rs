@@ -375,7 +375,7 @@ pub fn sniff_decompress(bytes: &[u8]) -> Option<Vec<u8>> {
     use std::io::Read;
     if bytes.len() >= 2 && bytes[0] == 0x1f && bytes[1] == 0x8b {
         let mut plain = Vec::new();
-        if flate2::read::GzDecoder::new(bytes)
+        if flate2::read::MultiGzDecoder::new(bytes)
             .read_to_end(&mut plain)
             .is_ok()
         {

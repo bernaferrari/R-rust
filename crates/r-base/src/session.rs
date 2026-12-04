@@ -3544,6 +3544,123 @@ stopifnot(identical(missing, "there is no connection 99"))
             .expect("getConnection GNU oracle regression");
     }
 
+    /// GNU matrix treats syntactically missing extents as shape-inference
+    /// holes rather than forcing them to the logical-TRUE missing marker.
+    #[test]
+    fn matrix_missing_extent_oracle_regression() {
+        let mut session = Session::new();
+        session
+            .eval_script(
+                r#"
+stopifnot(identical(dim(matrix(1:6, , 3)), c(2L, 3L)),
+    identical(dim(matrix(1:6, 2, )), c(2L, 3L)),
+    identical(dim(matrix(rnorm(50), , 2)), c(25L, 2L)))
+"#,
+            )
+            .expect("matrix missing-extent GNU oracle regression");
+    }
+
+    /// GNU na.action reads the attribute for atomic vectors and the list
+    /// component for model-like lists; the all-excluded naresid lattice
+    /// consequently pads even a zero-length input back to one NA.
+    #[test]
+    fn naresid_all_excluded_oracle_regression() {
+        let mut session = Session::new();
+        session
+            .eval_script(
+                r#"
+x <- NA_real_
+na.act <- na.action(na.exclude(x))
+z <- naresid(na.act, rep(0, 0))
+stopifnot(identical(z, x))
+fit <- list(na.action = structure(1L, class = "exclude"), other = 2)
+stopifnot(identical(na.action(fit), fit$na.action))
+"#,
+            )
+            .expect("naresid all-excluded GNU oracle regression");
+    }
+
+    /// GNU mostattributes<- installs ordinary attributes wholesale but
+    /// validates names/dim/dimnames against the object's shape before
+    /// installing those special attributes.
+    #[test]
+    fn mostattributes_dataframe_oracle_regression() {
+        let mut session = Session::new();
+        session
+            .eval_script(
+                r#"
+x <- women
+mostattributes(x) <- attributes(women)
+stopifnot(identical(names(x), c("height", "weight")), inherits(x, "data.frame"))
+y <- 1:4
+mostattributes(y) <- list(names=letters[1:4], dim=c(2,2),
+    dimnames=list(c("r1","r2"),c("c1","c2")), foo="bar")
+stopifnot(identical(dim(y), c(2L, 2L)), is.null(names(y)),
+    identical(attr(y, "foo"), "bar"),
+    identical(dimnames(y), list(c("r1","r2"),c("c1","c2"))))
+z <- 1:4
+mostattributes(z) <- list(names=letters[1:3], dim=c(3,2),
+    dimnames=list(c("r1","r2","r3"),c("c1","c2")), foo="bar")
+stopifnot(is.null(dim(z)), is.null(names(z)), identical(attr(z, "foo"), "bar"))
+w <- 1:4
+mostattributes(w) <- list(names=letters[1:4], foo="bar")
+stopifnot(identical(names(w), letters[1:4]))
+"#,
+            )
+            .expect("mostattributes GNU oracle regression");
+    }
+
+    /// GNU/TRE rejects approximate repetition parameters when either counted
+    /// endpoint exceeds one, while the unary/endless forms remain valid
+    /// syntax. This is the PR#14398 lattice exercised by reg-tests-1b.
+    #[test]
+    fn tre_interval_validation_oracle_regression() {
+        let mut session = Session::new();
+        session
+            .eval_script(
+                r#"
+options(warn = -1)
+err <- tryCatch(regexpr("a{2-}", ""), error = function(e) conditionMessage(e))
+stopifnot(identical(err, "invalid regular expression 'a{2-}', reason 'Invalid contents of {}'"))
+for (pattern in c("a{2}", "a{2,}", "a{2,4}", "a{,4}", "a{1-}", "a{0,1+}", "a{1,+}")) {
+    outcome <- tryCatch({
+        invisible(regexpr(pattern, "aaaa"))
+        NULL
+    }, error = function(e) conditionMessage(e))
+    stopifnot(is.null(outcome))
+}
+for (pattern in c("a{2+}", "a{0,2+}", "a{1,2+}", "a{2,<1}")) {
+    outcome <- tryCatch({
+        invisible(regexpr(pattern, "aaaa"))
+        NULL
+    }, error = function(e) conditionMessage(e))
+    stopifnot(identical(outcome, sprintf("invalid regular expression '%s', reason 'Invalid contents of {}'", pattern)))
+}
+"#,
+            )
+            .expect("TRE interval-validation GNU oracle regression");
+    }
+
+    /// GNU's mixed date/date-time inference is order-independent because one
+    /// common format is selected for the whole character vector; the POSIXlt
+    /// extraction lattice then carries the balanced bit through reversal.
+    #[test]
+    fn posixlt_reversal_balanced_oracle_regression() {
+        let mut session = Session::new();
+        session
+            .eval_script(
+                r#"
+x <- c("2001-02-03", "2001-02-03 04:05")
+stopifnot(identical(as.POSIXlt(x), rev(as.POSIXlt(rev(x)))))
+lt <- as.POSIXlt(c("2001-02-03", "2001-02-04"))
+stopifnot(identical(attr(lt[2:1], "balanced"), TRUE),
+    identical(attr(lt[c(1, NA)], "balanced"), NA),
+    identical(attr(lt[[1]], "balanced"), TRUE))
+"#,
+            )
+            .expect("POSIXlt reversal/balanced GNU oracle regression");
+    }
+
     /// GNU strptime ignores trailing bytes after the final directive: a
     /// date-time string still supplies its date prefix to as.Date, and the
     /// same lattice applies when format is explicit.
@@ -4816,6 +4933,11 @@ writeLines(ll, con <- bzfile(tf)); close(con)
 stopifnot(file.info(tf)$size == 482, identical(read.table(tf), morley))
 writeLines(ll, con <- xzfile(tf, compression=-9)); close(con)
 stopifnot(file.info(tf)$size == 476, identical(read.table(tf), morley))
+for (ctor in c(gzfile, bzfile, xzfile)) {
+    con <- ctor(tf, "w"); writeLines(as.character(1:50), con); close(con)
+    con <- ctor(tf, "a"); writeLines(as.character(51:70), con); close(con)
+    stopifnot(length(readLines(tf)) == 70)
+}
 unlink(tf)
 "##,
             )
