@@ -2354,6 +2354,130 @@ pub fn expand_grid_primitive(
     .map_err(RSignal::from)
 }
 
+/// bind.c measures non-vector language objects by their pairlist chain and
+/// every other non-vector object as one scalar cell in the list-matrix
+/// lattice. The shared vector_length helper deliberately covers vector
+/// objects and calls; bind's fallback supplies the remaining object shapes.
+fn bind_operand_length(heap: &Heap, value: ValueId) -> usize {
+    if let Some(len) = vector_length(heap, value) {
+        return len;
+    }
+    match heap.object(value) {
+        Some(RObject::Pairlist { .. }) => {
+            let mut count = 0usize;
+            let mut cursor = value;
+            for _ in 0..100_000 {
+                match heap.object(cursor) {
+                    Some(RObject::Pairlist { cdr, .. }) => {
+                        count += 1;
+                        cursor = *cdr;
+                    }
+                    _ => break,
+                }
+                if cursor == ValueId::NIL {
+                    break;
+                }
+            }
+            count
+        }
+        Some(RObject::Nil) | None if value == ValueId::NIL => 0,
+        Some(_) => 1,
+        None => 0,
+    }
+}
+
+/// Extract one list-matrix cell from a language or pairlist operand after
+/// GNU's coerceVector(..., VECSXP): the call head followed by every argument
+/// becomes one list element. Ordinary vector/list operands are handled by
+/// their direct storage lanes at the use site.
+fn bind_language_cell(heap: &Heap, operand: ValueId, index: usize) -> Option<ValueId> {
+    match heap.object(operand) {
+        Some(RObject::Language { car, cdr, .. }) => {
+            if index == 0 {
+                return Some(*car);
+            }
+            let mut ordinal = index;
+            let mut cursor = *cdr;
+            while ordinal > 0 {
+                match heap.object(cursor) {
+                    Some(RObject::Pairlist { car, cdr, .. }) => {
+                        if ordinal == 1 {
+                            return Some(*car);
+                        }
+                        ordinal -= 1;
+                        cursor = *cdr;
+                    }
+                    _ => return None,
+                }
+            }
+            None
+        }
+        Some(RObject::Pairlist { .. }) => {
+            let mut ordinal = index;
+            let mut cursor = operand;
+            loop {
+                match heap.object(cursor) {
+                    Some(RObject::Pairlist { car, cdr, .. }) => {
+                        if ordinal == 0 {
+                            return Some(*car);
+                        }
+                        ordinal -= 1;
+                        cursor = *cdr;
+                    }
+                    _ => return None,
+                }
+            }
+        }
+        _ => None,
+    }
+}
+
+/// GNU bind.c's deparse1line(..., abbrev = TRUE) rendering exactly: the
+/// expression deparses under SIMPLEDEPARSE at MAX_Cutoff, then a label
+/// longer than ten bytes becomes those ten bytes plus an ellipsis. Rust
+/// strings cannot carry the invalid UTF-8 a byte-wise cut inside a
+/// multibyte sequence would create in GNU, so the cut retreats to the
+/// containing character boundary; ASCII labels — the lattice the upstream
+/// regression suite exercises — are byte-exact.
+fn bind_deparse1line_abbrev(heap: &Heap, interner: &SymbolInterner, expr: ValueId) -> String {
+    const MAX_CUTOFF: usize = 500; // GNU deparse.c: BUFSIZE (512) - 12.
+    let text = r_core::print::deparse_with_width_control(
+        heap, interner, expr, true, MAX_CUTOFF, 0,
+    );
+    if text.len() <= 10 {
+        return text;
+    }
+    let mut end = 10;
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}...", &text[..end])
+}
+
+/// The untagged vector label in GNU cbind/rbind exactly: level 1 names
+/// only symbols and uses their full PRINTNAME, level 2 deparses every
+/// expression through the abbreviated one-line lattice, and every other
+/// level leaves the margin label empty.
+fn bind_expression_label(
+    heap: &Heap,
+    interner: &SymbolInterner,
+    expr: ValueId,
+    deparse_level: i32,
+) -> Option<String> {
+    if deparse_level == 2 {
+        return Some(bind_deparse1line_abbrev(heap, interner, expr));
+    }
+    if deparse_level == 1
+        && let Some(RObject::Symbol { name, .. }) = heap.object(expr)
+    {
+        let text = interner.symbol_name(*name).to_string();
+        if !text.is_empty() {
+            return Some(text);
+        }
+    }
+    None
+}
+
 /// `cbind`/`rbind` — atomic operands recycle to the longest length and
 /// bind into a column-major matrix exactly as GNU; tags become column or
 /// row names; mixed types coerce to the highest in the lattice.
@@ -2364,37 +2488,75 @@ pub fn bind_primitive(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    let mut operands = Vec::new();
-    let mut tags: Vec<Option<String>> = Vec::new();
-    let mut cursor = args;
-    for _ in 0..100_000 {
-        if cursor == ValueId::NIL {
-            break;
-        }
-        let (car, tag, next) = match heap.object(cursor) {
-            Some(RObject::Pairlist { car, tag, cdr, .. }) => (*car, *tag, *cdr),
-            _ => break,
-        };
+    // GNU exposes cbind/rbind as function(..., deparse.level = 1). Because
+    // the control formal follows dots, match.c consumes exact deparse.level
+    // tags only; partial names such as deparse=2 remain tagged data in the
+    // dots. Match before any evaluation so a repeated exact control errors
+    // before operand promises run, exactly as the outer closure arranges.
+    let mut raw_args: Vec<(ValueId, Option<String>)> = Vec::new();
+    let mut control_positions: Vec<usize> = Vec::new();
+    let mut control_cursor = args;
+    while let Some((car, cdr, tag)) = pairlist_parts(heap, control_cursor) {
         let tag_name = match heap.object(tag) {
             Some(RObject::Symbol { name, .. }) => Some(interner.symbol_name(*name).to_string()),
             _ => None,
         };
-        // GNU's deparse naming exactly: untagged operands take their
-        // column or row name from the expression itself — a plain symbol
-        // answers its name precisely as cbind's label contract arranges.
-        let effective_tag = match (&tag_name, heap.object(car)) {
-            (None, Some(RObject::Symbol { name, .. })) => {
-                let text = interner.symbol_name(*name).to_string();
-                if text.is_empty() { None } else { Some(text) }
-            }
-            _ => tag_name,
-        };
-        let value = eval(heap, interner, car, caller_env)?;
-        operands.push(force_if_promise(heap, interner, value)?);
-        tags.push(effective_tag);
-        cursor = next;
+        if tag_name.as_deref() == Some("deparse.level") {
+            control_positions.push(raw_args.len());
+        }
+        raw_args.push((car, tag_name));
+        if cdr == ValueId::NIL {
+            break;
+        }
+        control_cursor = cdr;
     }
-    if operands.is_empty() {
+    if control_positions.len() > 1 {
+        return Err(EvalError::Condition(
+            "formal argument \"deparse.level\" matched by multiple actual arguments".to_string(),
+        )
+        .into());
+    }
+    let control_position = control_positions.first().copied();
+    let deparse_level = match control_position {
+        Some(position) => {
+            let control_expr = raw_args[position].0;
+            if control_expr == ValueId::MISSING {
+                1
+            } else {
+                let evaluated = eval(heap, interner, control_expr, caller_env)?;
+                let value = force_if_promise(heap, interner, evaluated)?;
+                let integer = coerce_integer(heap, interner, value)?;
+                first_as_integer(heap, integer)
+            }
+        }
+        None => 1,
+    };
+
+    let mut operands = Vec::new();
+    let mut operand_exprs: Vec<ValueId> = Vec::new();
+    let mut explicit_tags: Vec<Option<String>> = Vec::new();
+    let mut tags: Vec<Option<String>> = Vec::new();
+    for (position, (car, tag_name)) in raw_args.iter().enumerate() {
+        if Some(position) == control_position {
+            continue;
+        }
+        let explicit_tag = tag_name.clone().filter(|name| !name.is_empty());
+        let expression_label = if explicit_tag.is_none() {
+            bind_expression_label(heap, interner, *car, deparse_level)
+        } else {
+            None
+        };
+        let value = eval(heap, interner, *car, caller_env)?;
+        operands.push(force_if_promise(heap, interner, value)?);
+        operand_exprs.push(*car);
+        explicit_tags.push(explicit_tag.clone());
+        tags.push(explicit_tag.or(expression_label));
+    }
+    if operands.is_empty()
+        || operands.iter().all(|operand| {
+            *operand == ValueId::NIL || matches!(heap.object(*operand), Some(RObject::Nil))
+        })
+    {
         return Ok(ValueId::NIL);
     }
     // GNU's cbind.data.frame exactly — any frame operand promotes the
@@ -2438,12 +2600,16 @@ pub fn bind_primitive(
                     continue;
                 }
                 nrows = nrows.max(len);
-                out_names.push(
-                    tags.get(pos)
-                        .cloned()
-                        .flatten()
-                        .unwrap_or_else(|| format!("V{pos}")),
-                );
+                out_names.push(tags.get(pos).cloned().flatten().unwrap_or_else(|| {
+                    // cbind.data.frame delegates to data.frame(check.names =
+                    // FALSE), whose labels always come from the original
+                    // expressions rather than cbind's deparse.level lattice.
+                    operand_exprs
+                        .get(pos)
+                        .map(|expr| data_frame_expression_name(heap, interner, *expr))
+                        .filter(|name| !name.is_empty())
+                        .unwrap_or_else(|| format!("Var.{}", out_names.len() + 1))
+                }));
                 out_columns.push(*operand);
             }
         }
@@ -2509,7 +2675,23 @@ pub fn bind_primitive(
         let mut row_count = frame_rows;
         // GNU's row-name lattice exactly — the frame's own row names ride
         // first, each contributing operand's names appending in order.
-        let mut row_names: Vec<String> = get_attrib(heap, interner, frame, "row.names")
+        let leading_row_names = get_attrib(heap, interner, frame, "row.names");
+        let leading_automatic_row_names = leading_row_names.is_some_and(|id| {
+            match heap.object(id) {
+                Some(RObject::Integer(values)) if values.len() == 2 => {
+                    values[0] == r_core::object::NA_INTEGER && values[1] == -(frame_rows as i32)
+                }
+                Some(RObject::Integer(values)) => {
+                    values.len() == frame_rows
+                        && values
+                            .iter()
+                            .enumerate()
+                            .all(|(index, value)| *value == index as i32 + 1)
+                }
+                _ => false,
+            }
+        });
+        let mut row_names: Vec<String> = leading_row_names
             .map(|id| string_vec(heap, interner, id))
             .filter(|v| !v.is_empty())
             .unwrap_or_else(|| (1..=frame_rows).map(|i| i.to_string()).collect());
@@ -2562,12 +2744,12 @@ pub fn bind_primitive(
                 }
                 continue;
             }
-            let rows_here = if len.is_multiple_of(ncol.max(1)) {
-                len / ncol.max(1)
-            } else {
-                1
-            };
-            for row in 0..rows_here.max(1) {
+            // GNU rbind.data.frame treats every atomic vector operand as
+            // exactly one row, recycling or truncating it across the frame's
+            // columns with rep_len; vector length never contributes multiple
+            // rows on its own.
+            let rows_here = 1usize;
+            for row in 0..rows_here {
                 for (j, entry) in column_entries.iter_mut().enumerate() {
                     let flat = row * ncol + j;
                     if flat < len {
@@ -2577,7 +2759,16 @@ pub fn bind_primitive(
                     }
                 }
                 row_count += 1;
-                let tag_name = tags.get(pos).cloned().flatten();
+                // rbind.data.frame names rows from names(list(...)) alone,
+                // never from deparse.level. GNU's autoRnms lattice discards
+                // atomic tags when the leading frame still carries automatic
+                // row names; once custom row names have switched that lattice
+                // off, an atomic tag names its single row.
+                let tag_name = if leading_automatic_row_names {
+                    None
+                } else {
+                    explicit_tags.get(pos).cloned().flatten()
+                };
                 row_names.push(tag_name.unwrap_or_else(|| row_count.to_string()));
             }
         }
@@ -2657,6 +2848,17 @@ pub fn bind_primitive(
         let rn = heap.alloc(RObject::String(interned));
         return copy_with_attrib(heap, interner, built, "row.names", rn).map_err(RSignal::from);
     }
+    // GNU bind.c computes EXPRSXP as the bind summit and then rejects it:
+    // expression vectors never enter the atomic or list matrix lanes.
+    if operands
+        .iter()
+        .any(|operand| matches!(heap.object(*operand), Some(RObject::Expression(_))))
+    {
+        return Err(EvalError::Condition(
+            "cannot create a matrix from type 'expression'".to_string(),
+        )
+        .into());
+    }
     // Highest rank across operands decides the matrix type.
     let mut rank = 0u8;
     for operand in &operands {
@@ -2674,12 +2876,27 @@ pub fn bind_primitive(
             // VECSXP sits above character in GNU bind.c's AnswerType
             // lattice: any list operand makes the bind a list matrix.
             Some(RObject::List(_)) => 7,
+            // LANGSXP/LISTSXP and every otherwise unsupported object fall
+            // through AnswerType's default lane into VECSXP. Symbols are
+            // scalar cells; calls and pairlists measure their chains.
+            Some(
+                RObject::Symbol { .. }
+                    | RObject::Pairlist { .. }
+                    | RObject::Language { .. }
+                    | RObject::Closure { .. }
+                    | RObject::Environment { .. }
+                    | RObject::Primitive(_)
+                    | RObject::Bytecode(_)
+                    | RObject::External(_)
+                    | RObject::WeakRef { .. }
+                    | RObject::S4Object,
+            ) => 7,
             _ => 0,
         });
     }
-    let lengths: Vec<usize> = operands
+    let mut lengths: Vec<usize> = operands
         .iter()
-        .map(|v| vector_length(heap, *v).unwrap_or(0))
+        .map(|v| bind_operand_length(heap, *v))
         .collect();
     let longest = lengths.iter().copied().max().unwrap_or(0);
     // Zero-length operands drop out whenever any non-zero operand exists
@@ -2688,6 +2905,7 @@ pub fn bind_primitive(
     if longest > 0 {
         let keep: Vec<usize> = (0..operands.len()).filter(|&i| lengths[i] > 0).collect();
         operands = keep.iter().map(|&i| operands[i]).collect();
+        lengths = keep.iter().map(|&i| lengths[i]).collect();
         tags = keep.iter().map(|&i| tags[i].clone()).collect();
     }
     // GNU's matrix-aware arrangement exactly — a matrix operand
@@ -2704,7 +2922,7 @@ pub fn bind_primitive(
             {
                 return (dims[0].max(0) as usize, dims[1].max(0) as usize);
             }
-            let len = vector_length(heap, operand).unwrap_or(0);
+            let len = bind_operand_length(heap, operand);
             if op == CBIND { (len, 1) } else { (1, len) }
         };
     let shapes: Vec<(usize, usize)> = operands
@@ -2747,7 +2965,7 @@ pub fn bind_primitive(
                 operand: ValueId,
                 row: usize|
      -> (i32, f64, r_core::object::RComplex, u8, String) {
-        let len = vector_length(heap, operand).unwrap_or(0);
+        let len = bind_operand_length(heap, operand);
         let na_real = f64::from_bits(r_core::object::NA_REAL_BITS);
         let nan_complex = r_core::object::RComplex {
             r: f64::NAN,
@@ -2881,10 +3099,13 @@ pub fn bind_primitive(
         // exactly as xcopy*WithRecycle arranges.
         let mut items = Vec::with_capacity(total);
         for &(operand, element_row) in &cell_refs {
-            let len = vector_length(heap, operand).unwrap_or(0).max(1);
+            let len = bind_operand_length(heap, operand).max(1);
             let idx = element_row % len;
             let item = match heap.object(operand) {
                 Some(RObject::List(vals)) => vals.get(idx).copied().unwrap_or(ValueId::NIL),
+                Some(RObject::Language { .. }) | Some(RObject::Pairlist { .. }) => {
+                    bind_language_cell(heap, operand, idx).unwrap_or(ValueId::NIL)
+                }
                 Some(RObject::Logical(vals)) => {
                     let v = vals.get(idx).copied().unwrap_or(r_core::object::NA_INTEGER);
                     heap.alloc(RObject::Logical(vec![v]))

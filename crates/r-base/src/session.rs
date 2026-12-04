@@ -3203,6 +3203,69 @@ stopifnot(identical(ans, "[1]  2+0i 38+0i"))
             .expect("cbind complex/qr.solve GNU oracle regression");
     }
 
+    /// GNU bind.c's deparse.level lattice exactly: the control argument is
+    /// consumed only under its exact post-dots tag, level 1 names symbols
+    /// alone, level 2 deparses calls through the abbreviated one-line
+    /// lattice, matrix margins keep their own dimnames, and the data-frame
+    /// method's expression labels ignore deparse.level.
+    #[test]
+    fn cbind_rbind_deparse_level_oracle_regression() {
+        let mut session = Session::new();
+        let script = r#"
+x <- 1:2
+verylongsymbolname <- 1:2
+stopifnot(identical(colnames(cbind(x, x + 1)), c("x", "")))
+stopifnot(identical(colnames(cbind(x, x + 1, deparse.level = 0)), NULL))
+stopifnot(identical(colnames(cbind(x, x + 1, deparse.level = 2)), c("x", "x + 1")))
+stopifnot(identical(rownames(rbind(x, x + 1, deparse.level = 2)), c("x", "x + 1")))
+stopifnot(identical(colnames(cbind(verylongsymbolname, deparse.level = 1)), "verylongsymbolname"))
+stopifnot(identical(colnames(cbind(verylongsymbolname, deparse.level = 2)), "verylongsy..."))
+stopifnot(identical(colnames(cbind(log(sqrt(x + 1)), deparse.level = 2)), "log(sqrt(x..."))
+stopifnot(identical(colnames(cbind(foo = x, bar = x + 1, deparse.level = 0)), c("foo", "bar")))
+m <- matrix(1:4, 2, 2)
+stopifnot(identical(colnames(cbind(m, x, deparse.level = 1)), c("", "", "x")))
+mc <- matrix(1:4, 2, 2, dimnames = list(c("r1", "r2"), c("c1", "c2")))
+stopifnot(identical(dimnames(cbind(mc, x, deparse.level = 2)),
+    list(c("r1", "r2"), c("c1", "c2", "x"))))
+df <- data.frame(a = 1:2)
+stopifnot(identical(names(cbind(df, x, x + 1, deparse.level = 0)), c("a", "x", "x + 1")))
+stopifnot(identical(names(cbind(df, x, x + 1, deparse.level = 2)), c("a", "x", "x + 1")))
+rdf <- rbind(df, x, deparse.level = 2)
+stopifnot(identical(dim(rdf), c(3L, 1L)), identical(rdf$a, c(1L, 2L, 1L)),
+    identical(row.names(rdf), c("1", "2", "3")))
+partial <- cbind(x, x + 1, deparse = 2)
+stopifnot(identical(dim(partial), c(2L, 3L)),
+    identical(colnames(partial), c("x", "", "deparse")))
+repeated <- tryCatch(cbind(x, deparse.level = 1, x + 1, deparse.level = 2),
+    error = function(e) conditionMessage(e))
+stopifnot(identical(repeated,
+    "formal argument \"deparse.level\" matched by multiple actual arguments"))
+stopifnot(identical(colnames(cbind(x, x + 1, deparse.level = 2.9)), c("x", "x + 1")))
+stopifnot(identical(colnames(cbind(x, x + 1, deparse.level = "2")), c("x", "x + 1")))
+stopifnot(identical(colnames(cbind(x, x + 1, deparse.level = TRUE)), c("x", "")))
+stopifnot(identical(colnames(cbind(x, x + 1, deparse.level = NULL)), NULL))
+stopifnot(identical(colnames(cbind(x, x + 1, deparse.level = )), c("x", "")))
+stopifnot(identical(cbind(deparse.level = 2), NULL))
+stopifnot(identical(cbind(NULL, deparse.level = 2), NULL))
+stopifnot(identical(dim(cbind(numeric(0), deparse.level = 2)), c(0L, 1L)))
+lang <- cbind(quote(a + b), 1:3, deparse.level = 2)
+stopifnot(is.list(lang), identical(dim(lang), c(3L, 2L)),
+    identical(colnames(lang), c("quote(a + ...", "1:3")),
+    identical(typeof(lang[[1]]), "symbol"), identical(lang[[2]], as.name("a")))
+z <- quote(a)
+symbind <- cbind(z, 1:2, deparse.level = 2)
+stopifnot(is.list(symbind), identical(dim(symbind), c(2L, 2L)),
+    identical(colnames(symbind), c("z", "1:2")),
+    identical(symbind[[1]], as.name("a")), identical(symbind[[2]], as.name("a")))
+exprerr <- tryCatch(cbind(expression(a + b), 1:2, deparse.level = 2),
+    error = function(e) conditionMessage(e))
+stopifnot(identical(exprerr, "cannot create a matrix from type 'expression'"))
+"#;
+        session
+            .eval_script(script)
+            .expect("cbind/rbind deparse.level GNU oracle regression");
+    }
+
     /// GNU mood.test htest fields print exactly, and the raw-condition /
     /// concatenation lattice accepts bytes across every coercion target.
     #[test]
