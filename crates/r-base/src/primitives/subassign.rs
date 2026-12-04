@@ -168,20 +168,26 @@ pub fn assign_replacement(
         // dimension's index independently — missing selects the whole
         // margin — enumerates target positions in column-major order,
         // and recycles the replacement across them.
-        if call_args.len() == 3 {
+        if call_args.len() >= 3 {
+            let chained_value = eval(heap, interner, rhs, caller_env)?;
+            let chained_value = force_if_promise(heap, interner, chained_value)?;
             let object = eval(heap, interner, call_args[0], caller_env)?;
             let object = force_if_promise(heap, interner, object)?;
-            let dim =
+            let dims: Option<Vec<usize>> =
                 get_attrib(heap, interner, object, "dim").and_then(|id| match heap.object(id) {
-                    Some(RObject::Integer(d)) if d.len() == 2 => {
-                        Some((d[0] as usize, d[1] as usize))
+                    Some(RObject::Integer(d)) if !d.is_empty() => {
+                        Some(d.iter().map(|v| (*v).max(0) as usize).collect())
                     }
                     _ => None,
                 });
-            if let Some((nrow, ncol)) = dim {
-                // The dimnames vector resolves character margins exactly as
-                // GNU arranges — each margin's names vector matching the
-                // subscript strings positionally.
+            if let Some(dims) = dims
+                && call_args.len() == dims.len() + 1
+            {
+                // GNU's array subassignment generalizes the matrix case:
+                // blank margins select their whole extent, character
+                // subscripts resolve through that margin's dimnames, and the
+                // Cartesian index set enumerates with the first margin
+                // fastest exactly as column-major storage arranges.
                 let dimnames_id = get_attrib(heap, interner, object, "dimnames");
                 let dimname_texts: Vec<Vec<String>> = match dimnames_id {
                     Some(id) if id != ValueId::NIL => {
@@ -208,8 +214,6 @@ pub fn assign_replacement(
                                       extent: usize,
                                       margin: usize|
                  -> Result<Vec<usize>, RSignal> {
-                    // Missing or empty-name slots select the whole margin
-                    // exactly as GNU's blank subscript arranges.
                     let missing = raw == ValueId::MISSING
                         || matches!(heap.object(raw), Some(RObject::Symbol { name, .. }) if interner.symbol_name(*name).is_empty());
                     if missing {
@@ -262,8 +266,6 @@ pub fn assign_replacement(
                             }
                         }
                         Some(RObject::String(vals)) => {
-                            // Character subscripts resolve against the
-                            // margin's dimnames exactly as GNU arranges.
                             let names = dimname_texts.get(margin).cloned().unwrap_or_default();
                             let targets: Vec<String> = vals
                                 .iter()
@@ -277,47 +279,66 @@ pub fn assign_replacement(
                             }
                             Ok(positions)
                         }
-                        _ => Err(EvalError::TypeError("unsupported matrix subscript").into()),
+                        _ => Err(EvalError::TypeError("unsupported array subscript").into()),
                     }
                 };
-                let rows = resolve_margin(heap, interner, call_args[1], nrow, 0)?;
-                let cols = resolve_margin(heap, interner, call_args[2], ncol, 1)?;
-                let value = eval(heap, interner, rhs, caller_env)?;
-                let value = force_if_promise(heap, interner, value)?;
-                let mut flat: Vec<i32> = Vec::with_capacity(rows.len() * cols.len());
-                for &c in &cols {
-                    for &r in &rows {
-                        flat.push((c * nrow + r + 1) as i32);
+                let mut margins = Vec::with_capacity(dims.len());
+                for margin in 0..dims.len() {
+                    margins.push(resolve_margin(
+                        heap,
+                        interner,
+                        call_args[margin + 1],
+                        dims[margin],
+                        margin,
+                    )?);
+                }
+                let value = chained_value;
+                let combinations: usize = margins.iter().map(Vec::len).product();
+                let mut flat: Vec<i32> = Vec::with_capacity(combinations);
+                for combination in 0..combinations {
+                    let mut remainder = combination;
+                    let mut position = 0usize;
+                    let mut stride = 1usize;
+                    for margin in 0..dims.len() {
+                        let width = margins[margin].len().max(1);
+                        let choice = remainder % width;
+                        remainder /= width;
+                        position += margins[margin][choice] * stride;
+                        stride *= dims[margin];
                     }
+                    flat.push((position + 1) as i32);
                 }
                 let index_obj = heap.alloc(RObject::Integer(flat));
                 let replaced = subset_replace(heap, interner, object, index_obj, value)
                     .map_err(RSignal::from)?;
-                // The dimensions survive replacement exactly as GNU — the
-                // shape is structural, not data.
-                let dim_vec = heap.alloc(RObject::Integer(vec![nrow as i32, ncol as i32]));
-                let replaced = copy_with_attrib(heap, interner, replaced, "dim", dim_vec)
-                    .map_err(RSignal::from)?;
-                if let Some(dn) = get_attrib(heap, interner, object, "dimnames") {
-                    let replaced2 = copy_with_attrib(heap, interner, replaced, "dimnames", dn)
+                // Dimensions and dimnames ride replacement untouched exactly
+                // as GNU's structural metadata discipline arranges.
+                if let Some(dim_id) = get_attrib(heap, interner, object, "dim") {
+                    let replaced = copy_with_attrib(heap, interner, replaced, "dim", dim_id)
                         .map_err(RSignal::from)?;
-                    replacement_writeback(heap, interner, obj_expr, replaced2, caller_env, outer)?;
+                    if let Some(dn) = get_attrib(heap, interner, object, "dimnames") {
+                        let replaced2 = copy_with_attrib(heap, interner, replaced, "dimnames", dn)
+                            .map_err(RSignal::from)?;
+                        replacement_writeback(
+                            heap, interner, obj_expr, replaced2, caller_env, outer,
+                        )?;
+                        return Ok(value);
+                    }
+                    replacement_writeback(heap, interner, obj_expr, replaced, caller_env, outer)?;
                     return Ok(value);
                 }
-                replacement_writeback(heap, interner, obj_expr, replaced, caller_env, outer)?;
-                return Ok(value);
             }
         }
         if call_args.len() != 2 {
             return Err(EvalError::UnsupportedForm("replacement arity").into());
         }
         // The object is the symbol's current binding, exactly GNU.
+        let value = eval(heap, interner, rhs, caller_env)?;
+        let value = force_if_promise(heap, interner, value)?;
         let object = eval(heap, interner, call_args[0], caller_env)?;
         let object = force_if_promise(heap, interner, object)?;
         let index = eval(heap, interner, call_args[1], caller_env)?;
         let index = force_if_promise(heap, interner, index)?;
-        let value = eval(heap, interner, rhs, caller_env)?;
-        let value = force_if_promise(heap, interner, value)?;
         let replaced =
             subset_replace(heap, interner, object, index, value).map_err(RSignal::from)?;
         replacement_writeback(heap, interner, obj_expr, replaced, caller_env, outer)?;
