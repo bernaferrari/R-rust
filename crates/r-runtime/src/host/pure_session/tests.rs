@@ -1883,6 +1883,69 @@ mins|10|600|0.1666667
 }
 
 #[test]
+fn cut_datetime_and_calendar_sequences_match_the_gnu_oracle() {
+    let mut session = PureSession::new();
+    let out = session.eval(
+        r#"
+x <- seq(as.POSIXct("2000-01-01"), by = "days", length = 20)
+c1 <- cut(x, breaks = 3); c2 <- cut(as.POSIXlt(x), breaks = 3); c3 <- cut(as.Date(x), breaks = 3)
+cat('driver|',nlevels(c1),'|',nlevels(c2),'|',nlevels(c3),'|',identical(c1,c2),'|',paste(levels(c1),collapse=','),'|',paste(levels(c3),collapse=','),'\n',sep='')
+w <- seq(as.POSIXct('2000-01-01 00:37:20',tz='UTC'), by='days', length.out=20)
+showfac <- function(tag,z) cat(tag,'|',paste(as.integer(z),collapse=','),'|',paste(levels(z),collapse=','),'\n',sep='')
+showfac('ct-week-mon',cut(w,'weeks'))
+showfac('ct-week-sun',cut(w,'weeks',start.on.monday=FALSE))
+showfac('date-week-mon',cut(as.Date(w),'weeks'))
+showfac('date-week-sun',cut(as.Date(w),'weeks',start.on.monday=FALSE))
+y <- seq(as.POSIXct('1999-11-15 03:04:05',tz='UTC'), by='20 days', length.out=30)
+showfac('ct-3months',cut(y,'3 months'))
+showfac('ct-quarters',cut(y,'quarters'))
+showfac('ct-2years',cut(y,'2 years'))
+showfac('date-3months',cut(as.Date(y),'3 months'))
+showfac('ct-vector',cut(w,as.POSIXct(c('2000-01-01','2000-01-10','2000-01-21'),tz='UTC')))
+showfac('ct-bound-right-inc',cut(as.POSIXct(c('2000-01-01','2000-01-02','2000-01-03'),tz='UTC'),as.POSIXct(c('2000-01-01','2000-01-02','2000-01-03'),tz='UTC'),right=TRUE,include.lowest=TRUE))
+lt <- as.POSIXlt(seq(as.POSIXct('2000-01-01',tz='UTC'),by='days',length.out=4))
+lt$hour <- c(5L,6L)
+cat('lt-recycle|',paste(format(as.POSIXct(lt),tz='UTC'),collapse=','),'\n',sep='')
+z <- as.POSIXlt(as.POSIXct('2000-01-01',tz='UTC')); z$mday <- -4L
+cat('lt-normalize|',format(as.POSIXct(z),tz='UTC'),'\n',sep='')
+st <- as.POSIXct('2000-01-31 10:20:30',tz='UTC')
+sq <- seq(st,by='months',length.out=4)
+cat('seq-month|',paste(format(sq,tz='UTC'),collapse=','),'\n',sep='')
+pp <- pretty(as.Date(c('2008-01-15','2012-05-15')))
+cat('pretty-years|',paste(format(pp),collapse=','),'|',attr(pp,'format'),'|',paste(attr(pp,'labels'),collapse=','),'\n',sep='')
+pp <- pretty(as.POSIXct(c('2008-01-01 09:45:00','2010-04-22 11:55:00'),tz='UTC'))
+cat('pretty-posix|',paste(format(pp,tz='UTC'),collapse=','),'|',attr(pp,'format'),'|',paste(attr(pp,'labels'),collapse=','),'\n',sep='')
+ny <- seq(as.POSIXct('2020-03-06 12:30:00',tz='America/New_York'),by='12 hours',length.out=16)
+showfac('ny-DSTdays',cut(ny,'DSTdays'))
+showfac('ny-days',cut(ny,'days'))
+"#,
+    );
+    assert_eq!(
+        out.stdout,
+        r#"driver|3|3|3|TRUE|2000-01-01,2000-01-08,2000-01-14|2000-01-01,2000-01-08,2000-01-14
+ct-week-mon|1,1,2,2,2,2,2,2,2,3,3,3,3,3,3,3,4,4,4,4|1999-12-27,2000-01-03,2000-01-10,2000-01-17
+ct-week-sun|1,2,2,2,2,2,2,2,3,3,3,3,3,3,3,4,4,4,4,4|1999-12-26,2000-01-02,2000-01-09,2000-01-16
+date-week-mon|1,1,2,2,2,2,2,2,2,3,3,3,3,3,3,3,4,4,4,4|1999-12-27,2000-01-03,2000-01-10,2000-01-17
+date-week-sun|1,2,2,2,2,2,2,2,3,3,3,3,3,3,3,4,4,4,4,4|1999-12-26,2000-01-02,2000-01-09,2000-01-16
+ct-3months|1,1,1,1,2,2,2,2,2,3,3,3,3,4,4,4,4,4,5,5,5,5,5,6,6,6,6,7,7,7|1999-11-01,2000-02-01,2000-05-01,2000-08-01,2000-11-01,2001-02-01,2001-05-01
+ct-quarters|1,1,1,2,2,2,2,3,3,3,3,3,4,4,4,4,4,5,5,5,5,6,6,6,6,6,7,7,7,7|1999-10-01,2000-01-01,2000-04-01,2000-07-01,2000-10-01,2001-01-01,2001-04-01
+ct-2years|1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,2,2,2,2,2,2,2,2,2|1999-01-01,2001-01-01
+date-3months|1,1,1,1,2,2,2,2,2,3,3,3,3,4,4,4,4,4,5,5,5,5,5,6,6,6,6,7,7,7|1999-11-01,2000-02-01,2000-05-01,2000-08-01,2000-11-01,2001-02-01,2001-05-01
+ct-vector|1,1,1,1,1,1,1,1,1,2,2,2,2,2,2,2,2,2,2,2|2000-01-01,2000-01-10
+ct-bound-right-inc|1,1,2|2000-01-01,2000-01-02
+lt-recycle|2000-01-01 05:00:00,2000-01-02 06:00:00,2000-01-03 05:00:00,2000-01-04 06:00:00
+lt-normalize|1999-12-27
+seq-month|2000-01-31 10:20:30,2000-03-02 10:20:30,2000-03-31 10:20:30,2000-05-01 10:20:30
+pretty-years|2008-01-01,2009-01-01,2010-01-01,2011-01-01,2012-01-01,2013-01-01|%Y|2008,2009,2010,2011,2012,2013
+pretty-posix|2008-01-01,2008-07-01,2009-01-01,2009-07-01,2010-01-01,2010-07-01|%Y-%m|2008-01,2008-07,2009-01,2009-07,2010-01,2010-07
+ny-DSTdays|1,2,2,3,3,4,4,5,5,6,6,7,7,8,8,9|2020-03-06,2020-03-07,2020-03-08,2020-03-09,2020-03-10,2020-03-11,2020-03-12,2020-03-13,2020-03-14
+ny-days|1,2,2,3,3,4,4,5,5,6,6,7,7,8,8,9|2020-03-06,2020-03-07,2020-03-08,2020-03-09 01:00:00,2020-03-10 01:00:00,2020-03-11 01:00:00,2020-03-12 01:00:00,2020-03-13 01:00:00,2020-03-14 01:00:00
+"#,
+        "GNU cut.POSIXt/cut.Date, POSIXlt normalization, seqDtime missing-end, and DST oracle"
+    );
+}
+
+#[test]
 fn grconvert_matches_the_margin_oracle() {
     // GNU's exact capture: 160x120 raster, one-line margins, exact
     // axis styles — user corners hit the margin edges in device

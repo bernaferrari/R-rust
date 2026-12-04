@@ -6,18 +6,35 @@ use super::*;
 /// environment and forced. Integer+integer stays integer (except division,
 /// which is always real); any real operand yields real. Length recycling
 /// requires the longer length be a multiple of the shorter.
+/// Normalize POSIXlt's integer civil fields into the day count mktime
+/// arranges. Month zero-basing normalizes across year boundaries and the
+/// one-based month day then carries linearly into neighbouring months —
+/// January 31st with mon advanced by one reads March 2nd/3rd exactly as
+/// GNU's unclamped POSIXlt mutation lattice arranges, while mday zero and
+/// negative values walk backwards through the prior month.
+fn normalized_posixlt_local_days(year1900: i64, mon0: i64, mday: i64) -> i64 {
+    let total_months = (year1900 + 1900) * 12 + mon0;
+    let year = total_months.div_euclid(12);
+    let month0 = total_months.rem_euclid(12);
+    let month_start = r_core::civil::days_from_civil(year, month0 as u32 + 1, 1);
+    month_start + mday - 1
+}
+
 /// POSIXlt components reading their instants exactly as GNU's mktime
-/// arranges — the civil clock minus the zone offset, missing components
-/// yielding NA and non-finite seconds carrying their bits verbatim.
-/// Shared by the as.POSIXct conversion and the arithmetic operand lattice.
-pub fn posixlt_to_epochs(
+/// arranges — unbalanced components recycling to the abstract time-point
+/// length, out-of-range civil fields normalizing rather than clamping,
+/// missing components yielding NA and non-finite seconds carrying their
+/// bits verbatim. Shared by the as.POSIXct conversion, sequence endpoint
+/// preparation, and the arithmetic operand lattice.
+fn posixlt_to_epochs_in_zone(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
     value: ValueId,
-) -> Option<Vec<f64>> {
+    zone_name: &str,
+) -> Result<Option<Vec<f64>>, RSignal> {
     let fields = match heap.object(value) {
         Some(RObject::List(f)) => f.clone(),
-        _ => return None,
+        _ => return Ok(None),
     };
     let names_attr = get_attrib(heap, interner, value, "names").unwrap_or(ValueId::NIL);
     let names: Vec<String> = match heap.object(names_attr) {
@@ -37,12 +54,15 @@ pub fn posixlt_to_epochs(
             None
         }
     };
-    let isdsts = comp("isdst");
-    let zone_name = get_attrib(heap, interner, value, "tzone")
-        .map(|tz| string_vec(heap, interner, tz))
-        .and_then(|zones| zones.into_iter().next())
-        .filter(|zone| !zone.is_empty())
-        .unwrap_or_else(|| "UTC".to_string());
+    let component_len = |idx: usize| -> usize {
+        match heap.object(fields[idx]) {
+            Some(RObject::Real(vals)) => vals.len(),
+            Some(RObject::Integer(vals)) | Some(RObject::Logical(vals)) => vals.len(),
+            Some(RObject::String(vals)) => vals.len(),
+            Some(RObject::List(vals)) => vals.len(),
+            _ => 0,
+        }
+    };
     match (
         comp("year"),
         comp("mon"),
@@ -52,34 +72,62 @@ pub fn posixlt_to_epochs(
         comp("sec"),
     ) {
         (Some(yrs), Some(mons), Some(mdays), Some(hours), Some(mins), Some(secs)) => {
-            let n = yrs.len();
+            // POSIXlt is an abstract vector whose length is the maximum
+            // component length. Empty objects convert empty; in a
+            // non-empty object GNU's balancing lattice rejects any
+            // present zero-length component before recycling the rest.
+            let n = (0..fields.len()).map(&component_len).max().unwrap_or(0);
+            if n == 0 {
+                return Ok(Some(Vec::new()));
+            }
+            for (idx, _) in fields.iter().enumerate() {
+                if component_len(idx) == 0 {
+                    return Err(EvalError::Condition(format!(
+                        "zero-length component [[{}]] in non-empty \"POSIXlt\" structure",
+                        idx + 1
+                    ))
+                    .into());
+                }
+            }
+            let at = |values: &Vec<f64>, i: usize| values[i % values.len()];
+            let isdsts = comp("isdst");
             let mut out = Vec::with_capacity(n);
             for i in 0..n {
+                let sec = at(&secs, i);
+                let yr = at(&yrs, i);
+                let mon = at(&mons, i);
+                let mday = at(&mdays, i);
+                let hour = at(&hours, i);
+                let min = at(&mins, i);
                 let na_cast = r_core::object::NA_INTEGER as f64;
-                if !secs[i].is_finite() {
-                    out.push(secs[i]);
+                if !sec.is_finite() {
+                    out.push(sec);
                     continue;
                 }
-                if !yrs[i].is_finite()
-                    || !mons[i].is_finite()
-                    || !mdays[i].is_finite()
-                    || !hours[i].is_finite()
-                    || !mins[i].is_finite()
-                    || yrs[i] == na_cast
-                    || mons[i] == na_cast
-                    || mdays[i] == na_cast
-                    || hours[i] == na_cast
-                    || mins[i] == na_cast
+                if !yr.is_finite()
+                    || !mon.is_finite()
+                    || !mday.is_finite()
+                    || !hour.is_finite()
+                    || !min.is_finite()
+                    || yr == na_cast
+                    || mon == na_cast
+                    || mday == na_cast
+                    || hour == na_cast
+                    || min == na_cast
                 {
                     out.push(f64::from_bits(r_core::object::NA_REAL_BITS));
                     continue;
                 }
-                let days = r_core::civil::days_from_civil(
-                    yrs[i] as i64 + 1900,
-                    mons[i] as u32 + 1,
-                    mdays[i] as u32,
-                );
-                let local = days as f64 * 86400.0 + hours[i] * 3600.0 + mins[i] * 60.0 + secs[i];
+                // mktime consumes the integral civil fields, preserving a
+                // fractional seconds component exactly as the conversion's
+                // OS lattice arranges. Rust's `as` truncation is C's
+                // integer conversion direction for the finite in-range
+                // values POSIXlt carries here.
+                let days = normalized_posixlt_local_days(yr as i64, mon as i64, mday as i64);
+                let local = days as f64 * 86400.0
+                    + (hour as i64) as f64 * 3600.0
+                    + (min as i64) as f64 * 60.0
+                    + sec;
                 // GNU's POSIXlt-to-instant conversion never trusts the
                 // element zone abbreviation or gmtoff: both are formatting
                 // metadata and can be stale after POSIXlt's deliberately
@@ -88,18 +136,35 @@ pub fn posixlt_to_epochs(
                 // element isdst flag participating in the seasonal choice.
                 let isdst = isdsts
                     .as_ref()
-                    .and_then(|v| v.get(i).copied())
+                    .map(|v| at(v, i))
                     .filter(|v| v.is_finite())
                     .unwrap_or(-1.0) as i64;
-                match crate::strptime::tz_offset_for_local_isdst(&zone_name, local, isdst) {
+                match crate::strptime::tz_offset_for_local_isdst(zone_name, local, isdst) {
                     Some(gmtoff) => out.push(local - gmtoff),
                     None => out.push(f64::from_bits(r_core::object::NA_REAL_BITS)),
                 }
             }
-            Some(out)
+            Ok(Some(out))
         }
-        _ => None,
+        _ => Ok(None),
     }
+}
+
+/// Convert a POSIXlt object through its governing zone exactly as
+/// as.POSIXct.POSIXlt arranges when the conversion's tz argument is
+/// missing. Malformed unbalanced structures propagate GNU's balancing
+/// error rather than indexing beyond the component storage.
+pub fn posixlt_to_epochs(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    value: ValueId,
+) -> Result<Option<Vec<f64>>, RSignal> {
+    let zone_name = get_attrib(heap, interner, value, "tzone")
+        .map(|tz| string_vec(heap, interner, tz))
+        .and_then(|zones| zones.into_iter().next())
+        .filter(|zone| !zone.is_empty())
+        .unwrap_or_else(|| "UTC".to_string());
+    posixlt_to_epochs_in_zone(heap, interner, value, &zone_name)
 }
 
 /// Whether the object carries POSIXlt in its class vector exactly as the
@@ -114,9 +179,10 @@ pub fn is_posixlt_classed(heap: &Heap, interner: &SymbolInterner, value: ValueId
 }
 
 /// seq.Date/seq.POSIXt — calendar-aware sequence generation. Fixed units
-/// (sec/min/hour/day/week) are linear arithmetic; month/quarter/year walk
-/// the civil calendar with the day clamped to the target month exactly as
-/// GNU's month stepping. The result carries the input's class — Date, or
+/// (sec/min/hour/day/week) are linear epoch arithmetic; DSTday and the
+/// month/quarter/year units walk the civil calendar in the sequence's zone
+/// exactly as GNU's POSIXlt component mutation does, including unclamped
+/// day overflow. The result carries the input's class — Date, or
 /// POSIXct/POSIXt with the tzone attribute riding through.
 pub fn seq_datetime(
     heap: &mut Heap,
@@ -131,67 +197,111 @@ pub fn seq_datetime(
     let cleaned = spec.trim();
     let split = cleaned.find(char::is_alphabetic).unwrap_or(cleaned.len());
     let mult: i64 = cleaned[..split].trim().parse().unwrap_or(1);
-    let unit = cleaned[split..].trim().trim_end_matches('s').to_lowercase();
+    let raw_unit = cleaned[split..].trim();
+    // GNU resolves the unit word through pmatch exactly as seq.POSIXt:
+    // singular spellings and unambiguous abbreviations canonicalize,
+    // case remains significant (DSTdays alone carries capitals), and
+    // ambiguous prefixes such as "m" are invalid.
+    let unit_choices = [
+        "secs", "mins", "hours", "days", "weeks", "months", "years", "DSTdays", "quarters",
+    ];
+    let matches: Vec<&str> = unit_choices
+        .iter()
+        .copied()
+        .filter(|choice| choice.starts_with(raw_unit))
+        .collect();
+    let unit = if matches.len() == 1 {
+        matches[0].to_string()
+    } else {
+        String::new()
+    };
     let posix = is_posixct_classed(heap, interner, from);
     let from_v = first_real(heap, from).map_err(RSignal::from)?;
+    let zone = if posix {
+        get_attrib(heap, interner, from, "tzone")
+            .map(|tz| string_vec(heap, interner, tz))
+            .and_then(|zones| zones.into_iter().find(|zone| !zone.is_empty()))
+            .unwrap_or_else(|| match crate::strptime::session_zone(heap) {
+                zone if !zone.is_empty() => zone,
+                _ => "UTC".to_string(),
+            })
+    } else {
+        "UTC".to_string()
+    };
 
     // Fixed-unit sizes: days for Date input, seconds for POSIXct.
     let fixed: Option<f64> = match unit.as_str() {
-        "day" => Some(if posix { 86400.0 } else { 1.0 }),
-        "week" => Some(if posix { 7.0 * 86400.0 } else { 7.0 }),
-        "hour" if posix => Some(3600.0),
-        "min" if posix => Some(60.0),
-        "sec" if posix => Some(1.0),
+        "days" => Some(if posix { 86400.0 } else { 1.0 }),
+        "weeks" => Some(if posix { 7.0 * 86400.0 } else { 7.0 }),
+        "hours" if posix => Some(3600.0),
+        "mins" if posix => Some(60.0),
+        "secs" if posix => Some(1.0),
         _ => None,
     };
     // Calendar months per step for the civil units.
     let months: Option<i64> = match unit.as_str() {
-        "month" => Some(1),
-        "quarter" => Some(3),
-        "year" => Some(12),
+        "months" => Some(1),
+        "quarters" => Some(3),
+        "years" => Some(12),
         _ => None,
     };
-    let dstday = posix && unit == "dstday";
+    let dstday = posix && unit == "DSTdays";
     if fixed.is_none() && months.is_none() && !dstday {
-        return Err(EvalError::Condition(format!("invalid 'by' string '{}'", spec)).into());
+        return Err(EvalError::Condition(format!("invalid string for 'by'")).into());
     }
 
     let step = |value: f64, k: i64| -> f64 {
         if let Some(size) = fixed {
             return value + (k * mult) as f64 * size;
         }
-        if dstday {
-            // DSTday is a civil-day step rather than a fixed 86400-second
-            // increment: the time-of-day remainder rides unchanged while
-            // the calendar date advances exactly as POSIXlt$mday stepping
-            // arranges. In UTC this is numerically the fixed-day lattice;
-            // the civil shape is what carries across zone transitions.
-            let day = (value as i64).div_euclid(86400);
-            let remainder = value - day as f64 * 86400.0;
-            return (day + k * mult) as f64 * 86400.0 + remainder;
-        }
-        let mstep = months.unwrap_or(0) * mult * k;
-        // POSIXct carries seconds: shift into whole days for the civil
-        // walk, keeping the time-of-day remainder attached exactly.
+        // POSIXct calendar units read the instant's civil fields in the
+        // sequence zone exactly as as.POSIXlt does. The local reading is
+        // the instant plus the zone offset; flooring (never truncating)
+        // keeps pre-epoch and fractional-second remainders positive.
+        let local_value = if posix {
+            value + crate::strptime::tz_offset_at(&zone, value)
+        } else {
+            value
+        };
         let (days, remainder) = if posix {
-            (
-                (value as i64).div_euclid(86400),
-                value - (value as i64).div_euclid(86400) as f64 * 86400.0,
-            )
+            let day = (local_value / 86400.0).floor() as i64;
+            (day, local_value - day as f64 * 86400.0)
         } else {
             (value as i64, 0.0)
         };
-        let (mut y, mut m, d) = civil_from_days(days);
-        let total = y * 12 + (m as i64 - 1) + mstep;
-        y = total.div_euclid(12);
-        m = (total.rem_euclid(12) + 1) as u32;
-        // Clamp the day into the target month — January 31 plus one month
-        // lands on February 28/29 exactly as GNU.
-        let dim = days_in_month(y, m);
-        let clamped = d.min(dim);
-        let out_days = r_core::civil::days_from_civil(y, m, clamped);
+        let out_days = if dstday {
+            // DSTday is a civil-day step rather than a fixed 86400-second
+            // increment: the local time-of-day remainder rides unchanged
+            // while the calendar date advances exactly as POSIXlt$mday
+            // stepping arranges.
+            days + k * mult
+        } else {
+            let mstep = months.unwrap_or(0) * mult * k;
+            let (y, m, d) = civil_from_days(days);
+            let total = y * 12 + (m as i64 - 1) + mstep;
+            let target_y = total.div_euclid(12);
+            let target_m0 = total.rem_euclid(12);
+            // GNU mutates POSIXlt$mon and leaves mday untouched. mktime
+            // then normalizes the overflow rather than clamping it:
+            // January 31 plus one month reads March 2nd/3rd exactly as
+            // the oracle arranges.
+            let month_start = r_core::civil::days_from_civil(
+                target_y,
+                target_m0 as u32 + 1,
+                1,
+            );
+            month_start + d as i64 - 1
+        };
         if posix {
-            out_days as f64 * 86400.0 + remainder
+            let local = out_days as f64 * 86400.0 + remainder;
+            // The seq.POSIXt lattice sets isdst <- -1 before reconverting.
+            // Nonexistent civil readings therefore answer NA exactly as
+            // GNU's mktime conversion; ambiguous readings take GNU's
+            // daylight-first negative-isdst choice.
+            match crate::strptime::tz_offset_for_local_isdst(&zone, local, -1) {
+                Some(offset) => local - offset,
+                None => f64::from_bits(r_core::object::NA_REAL_BITS),
+            }
         } else {
             out_days as f64
         }
@@ -936,94 +1046,12 @@ pub(super) fn as_posixct_builtin(
     {
         tz = interner.string_text(*first).to_string();
     }
-    // POSIXlt input converts through the broken-down components
-    // exactly as mktime arranges: the civil date plus the clock
-    // time, with the timezone fixed at the GMT/UTC lattice the
-    // oracle corpus exercises.
-    let posixlt_seconds: Option<Vec<f64>> = if let Some(RObject::List(fields)) =
-        heap.object(operands[0])
-    {
-        let names_attr = get_attrib(heap, interner, operands[0], "names").unwrap_or(ValueId::NIL);
-        let names: Vec<String> = match heap.object(names_attr) {
-            Some(RObject::String(vals)) => vals
-                .iter()
-                .map(|v| interner.string_text(*v).to_string())
-                .collect(),
-            _ => Vec::new(),
-        };
-        let comp = |key: &str| -> Option<Vec<f64>> {
-            let idx = names.iter().position(|n| n == key)?;
-            if let Some(RObject::Real(vals)) = heap.object(fields[idx]) {
-                Some(vals.clone())
-            } else if let Some(RObject::Integer(vals)) = heap.object(fields[idx]) {
-                Some(vals.iter().map(|&v| v as f64).collect())
-            } else {
-                None
-            }
-        };
-        let isdsts = comp("isdst");
-        match (
-            comp("year"),
-            comp("mon"),
-            comp("mday"),
-            comp("hour"),
-            comp("min"),
-            comp("sec"),
-        ) {
-            (Some(yrs), Some(mons), Some(mdays), Some(hours), Some(mins), Some(secs)) => {
-                let n = yrs.len();
-                let mut out = Vec::with_capacity(n);
-                for i in 0..n {
-                    // GNU's mktime lattice exactly — non-finite
-                    // seconds carry their bits verbatim, any
-                    // missing component yielding NA exactly as
-                    // the conversion arranges.
-                    let na_cast = r_core::object::NA_INTEGER as f64;
-                    if !secs[i].is_finite() {
-                        out.push(secs[i]);
-                        continue;
-                    }
-                    if !yrs[i].is_finite()
-                        || !mons[i].is_finite()
-                        || !mdays[i].is_finite()
-                        || !hours[i].is_finite()
-                        || !mins[i].is_finite()
-                        || yrs[i] == na_cast
-                        || mons[i] == na_cast
-                        || mdays[i] == na_cast
-                        || hours[i] == na_cast
-                        || mins[i] == na_cast
-                    {
-                        out.push(f64::from_bits(r_core::object::NA_REAL_BITS));
-                        continue;
-                    }
-                    // The instant reads the civil fields through the
-                    // conversion's governing zone exactly as mktime
-                    // arranges. Element zone/gmtoff are formatting
-                    // metadata only — potentially stale after shallow
-                    // relabeling — while tm_isdst remains the seasonal
-                    // input mktime consumes.
-                    let days = r_core::civil::days_from_civil(
-                        yrs[i] as i64 + 1900,
-                        mons[i] as u32 + 1,
-                        mdays[i] as u32,
-                    );
-                    let local =
-                        days as f64 * 86400.0 + hours[i] * 3600.0 + mins[i] * 60.0 + secs[i];
-                    let isdst = isdsts
-                        .as_ref()
-                        .and_then(|v| v.get(i).copied())
-                        .filter(|v| v.is_finite())
-                        .unwrap_or(-1.0) as i64;
-                    match crate::strptime::tz_offset_for_local_isdst(&tz, local, isdst) {
-                        Some(gmtoff) => out.push(local - gmtoff),
-                        None => out.push(f64::from_bits(r_core::object::NA_REAL_BITS)),
-                    }
-                }
-                Some(out)
-            }
-            _ => None,
-        }
+    // POSIXlt input converts through the broken-down components exactly
+    // as mktime arranges: unbalanced components recycle, out-of-range
+    // civil fields normalize, and the explicit or inherited tz argument
+    // governs the seasonal reading.
+    let posixlt_seconds: Option<Vec<f64>> = if matches!(heap.object(operands[0]), Some(RObject::List(_))) {
+        posixlt_to_epochs_in_zone(heap, interner, operands[0], &tz)?
     } else {
         None
     };

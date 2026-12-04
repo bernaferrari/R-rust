@@ -111,7 +111,7 @@ pub fn arithmetic(
         let original = *operand;
         if classed
             && is_posixlt_classed(heap, interner, original)
-            && let Some(epochs) = posixlt_to_epochs(heap, interner, original)
+            && let Some(epochs) = posixlt_to_epochs(heap, interner, original)?
         {
             // Names ride the conversion exactly as the attribute
             // lattice arranges — the sec component's names carrying

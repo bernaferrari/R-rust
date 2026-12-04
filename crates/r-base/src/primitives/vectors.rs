@@ -1118,20 +1118,66 @@ fn posixlt_as_posixct_for_seq(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
     value: ValueId,
-) -> Option<ValueId> {
-    let epochs = posixlt_to_epochs(heap, interner, value)?;
+) -> Result<Option<ValueId>, RSignal> {
+    let Some(epochs) = posixlt_to_epochs(heap, interner, value)? else {
+        return Ok(None);
+    };
     let converted = heap.alloc(RObject::Real(epochs));
     let class = heap.alloc(RObject::String(vec![
         interner.intern_string("POSIXct"),
         interner.intern_string("POSIXt"),
     ]));
-    let classed = copy_with_attrib(heap, interner, converted, "class", class).ok()?;
+    let classed = copy_with_attrib(heap, interner, converted, "class", class)
+        .map_err(RSignal::from)?;
     let zone = get_attrib(heap, interner, value, "tzone")
         .map(|tz| string_vec(heap, interner, tz))
         .and_then(|zones| zones.into_iter().find(|zone| !zone.is_empty()))
         .unwrap_or_else(|| "UTC".to_string());
     let tzone = heap.alloc(RObject::String(vec![interner.intern_string(&zone)]));
-    copy_with_attrib(heap, interner, classed, "tzone", tzone).ok()
+    copy_with_attrib(heap, interner, classed, "tzone", tzone)
+        .map(Some)
+        .map_err(RSignal::from)
+}
+
+/// Whether a bare symbol actual forwards a missing no-default formal
+/// through a promise chain. GNU's seq is an ordinary closure generic, so
+/// seqDtime's syntactically present `end` actual still reaches seq.POSIXt
+/// as missing when seqDtime itself was called without `end`; forcing-chain
+/// inspection recognizes exactly that shape without evaluating anything.
+/// Symbols protected by a default promise answer false — the default is a
+/// real value exactly as GNU's missingness lattice arranges.
+fn bare_actual_forwards_missing(
+    heap: &Heap,
+    _interner: &SymbolInterner,
+    expr: ValueId,
+    caller_env: ValueId,
+) -> bool {
+    let Some(RObject::Symbol { name, .. }) = heap.object(expr) else {
+        return false;
+    };
+    let mut frame = caller_env;
+    let mut name = *name;
+    let mut visited = std::collections::HashSet::new();
+    while visited.insert((frame, name)) {
+        let Some(binding) = r_core::env::lookup_in_frame(heap, frame, name) else {
+            return false;
+        };
+        if binding.value == ValueId::MISSING {
+            return true;
+        }
+        let Some(RObject::Promise { expr, env, value }) = heap.object(binding.value) else {
+            return false;
+        };
+        if *value != ValueId::UNBOUND {
+            return false;
+        }
+        let Some(RObject::Symbol { name: next, .. }) = heap.object(*expr) else {
+            return false;
+        };
+        frame = *env;
+        name = *next;
+    }
+    false
 }
 
 /// `seq(from, to, by)` — GNU's general sequence. Integer-valued from/to/by
@@ -1156,6 +1202,13 @@ pub fn seq_primitive(
         // calls seq(beg, end, ...) with end absent. The primitive lattice
         // evaluates arguments eagerly, so translate that missing-formal
         // failure back into the absent actual it represents.
+        if bare_actual_forwards_missing(heap, interner, car, caller_env) {
+            if cdr == ValueId::NIL {
+                break;
+            }
+            cursor = cdr;
+            continue;
+        }
         let evaluated = match eval(heap, interner, car, caller_env) {
             Err(RSignal::Error(EvalError::MissingArgument(_))) => {
                 if cdr == ValueId::NIL {
@@ -1268,17 +1321,16 @@ pub fn seq_primitive(
             // stepping directly, so convert it before entering the shared
             // fixed/civil calendar lattice.
             let seq_from = if is_posixlt_classed(heap, interner, from) {
-                posixlt_as_posixct_for_seq(heap, interner, from).unwrap_or(from)
+                posixlt_as_posixct_for_seq(heap, interner, from)?.unwrap_or(from)
             } else {
                 from
             };
-            let seq_to = lookup("to", 1).map(|endpoint| {
-                if is_posixlt_classed(heap, interner, endpoint) {
-                    posixlt_as_posixct_for_seq(heap, interner, endpoint).unwrap_or(endpoint)
-                } else {
-                    endpoint
+            let seq_to = match lookup("to", 1) {
+                Some(endpoint) if is_posixlt_classed(heap, interner, endpoint) => {
+                    posixlt_as_posixct_for_seq(heap, interner, endpoint)?.or(Some(endpoint))
                 }
-            });
+                other => other,
+            };
             if is_date_classed(heap, interner, seq_from)
                 || is_posixct_classed(heap, interner, seq_from)
             {

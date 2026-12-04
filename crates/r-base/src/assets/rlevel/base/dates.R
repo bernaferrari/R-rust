@@ -1,53 +1,94 @@
-## GNU's cut.Date exactly — week flooring to Monday, month and year to
-## their firsts, the output a factor exactly as the arrangement arranges.
-cut.Date <- function(x, breaks, start.on.monday = TRUE, ...) {
-    lt <- as.POSIXlt(x)
-    if (grepl("week", breaks)) {
-        ## days since epoch floored to the Monday arrangement exactly as
-        ## GNU arranges — epoch 1970-01-01 riding Thursday.
-        days <- as.numeric(x)
-        wday <- (days + 4) %% 7
-        shift <- if (start.on.monday) (wday - 1) %% 7 else wday
-        floored <- days - shift
-        ## GNU's factor lattice exactly — the levels riding the ISO
-        ## character rendering exactly as factor arranges.
-        iso <- format(structure(floored, class = "Date"), "%Y-%m-%d")
-        factor(iso, levels = unique(sort(iso)))
-    } else if (grepl("month", breaks)) {
-        ## Numeric multipliers such as "3 months" step from the month of
-        ## the minimum observation exactly as cut.Date's seq(start, end,
-        ## breaks) lattice arranges — they do not fall back to ordinary
-        ## one-month bins.
-        parts <- strsplit(breaks, " ", fixed = TRUE)[[1L]]
-        step <- if (length(parts) == 2L) as.integer(parts[1L]) else 1L
-        start <- as.POSIXlt(min(x, na.rm = TRUE))
-        base_month <- start$year * 12L + start$mon
-        month_index <- lt$year * 12L + lt$mon
-        grouped <- base_month + ((month_index - base_month) %/% step) * step
-        iso <- sprintf("%04d-%02d-01", grouped %/% 12L + 1900L, grouped %% 12L + 1L)
-        factor(iso, levels = unique(sort(iso)))
-    } else if (grepl("quarter", breaks)) {
-        ## GNU's quarter lattice exactly — months flooring to the
-        ## quarter-start arrangement exactly as the method arranges.
-        qmon <- (lt$mon %/% 3) * 3
-        iso <- sprintf("%04d-%02d-01", lt$year + 1900, qmon + 1)
-        factor(iso, levels = unique(sort(iso)))
-    } else if (grepl("year", breaks)) {
-        ## Numeric year multipliers step from the minimum observation's
-        ## year exactly as cut.Date's seq(start, end, breaks) lattice
-        ## arranges.
-        parts <- strsplit(breaks, " ", fixed = TRUE)[[1L]]
-        step <- if (length(parts) == 2L) as.integer(parts[1L]) else 1L
-        start <- as.POSIXlt(min(x, na.rm = TRUE))
-        grouped <- start$year + ((lt$year - start$year) %/% step) * step
-        iso <- sprintf("%04d-01-01", grouped + 1900)
-        factor(iso, levels = unique(sort(iso)))
-    } else if (grepl("day", breaks)) {
-        iso <- format(x, "%Y-%m-%d")
-        factor(iso, levels = unique(sort(iso)))
-    } else {
-        stop("invalid break specification")
+## GNU's cut.Date exactly as r-source src/library/base/R/dates.R —
+## Date break vectors, numeric interval counts, and unit-string lattices
+## all flow through GNU's real method rather than a string-only shortcut.
+cut.Date <-
+    function (x, breaks, labels = NULL, start.on.monday = TRUE,
+              right = FALSE, ...)
+{
+    if(!inherits(x, "Date")) stop("'x' must be a date-time object")
+    x <- as.Date(x)
+
+    if (inherits(breaks, "Date")) {
+        breaks <- sort(as.Date(breaks))
+    } else if(is.numeric(breaks) && length(breaks) == 1L) {
+        ## specified number of breaks
+    } else if(is.character(breaks) && length(breaks) == 1L) {
+        by2 <- strsplit(breaks, " ", fixed = TRUE)[[1L]]
+        if(length(by2) > 2L || length(by2) < 1L)
+            stop("invalid specification of 'breaks'")
+        valid <-
+            pmatch(by2[length(by2)],
+                   c("days", "weeks", "months", "years", "quarters"))
+        if(is.na(valid)) stop("invalid specification of 'breaks'")
+        start <- as.POSIXlt(min(x, na.rm=TRUE))
+        if(valid == 1L) incr <- 1L
+        if(valid == 2L) {       # weeks
+            start$mday <- start$mday - start$wday
+            if(start.on.monday)
+                start$mday <- start$mday + ifelse(start$wday > 0L, 1L, -6L)
+            start$isdst <- -1L
+            incr <- 7L
+        }
+        if(valid == 3L) {       # months
+            start$mday <- 1L
+            start$isdst <- -1L
+            maxx <- max(x, na.rm = TRUE)
+            end <- as.POSIXlt(maxx)
+            step <- if(length(by2) == 2L) as.integer(by2[1L]) else 1L
+            end <- as.POSIXlt(end + (31 * step * 86400))
+            end$mday <- 1L
+            end$isdst <- -1L
+            breaks <- as.Date(seq(start, end, breaks))
+            ## 31 days ahead could give an empty level, so
+            lb <- length(breaks)
+            if(maxx < breaks[lb-1]) breaks <- breaks[-lb]
+        } else if(valid == 4L) {    # years
+            start$mon <- 0L
+            start$mday <- 1L
+            start$isdst <- -1L
+            maxx <- max(x, na.rm = TRUE)
+            end <- as.POSIXlt(maxx)
+            step <- if(length(by2) == 2L) as.integer(by2[1L]) else 1L
+            end <- as.POSIXlt(end + (366 * step * 86400))
+            end$mon <- 0L
+            end$mday <- 1L
+            end$isdst <- -1L
+            breaks <- as.Date(seq(start, end, breaks))
+            ## 366 days ahead could give an empty level, so
+            lb <- length(breaks)
+            if(maxx < breaks[lb-1]) breaks <- breaks[-lb]
+        } else if(valid == 5L) {    # quarters
+            qtr <- rep(c(0L, 3L, 6L, 9L), each = 3L)
+            start$mon <- qtr[start$mon + 1L]
+            start$mday <- 1L
+            start$isdst <- -1L
+            maxx <- max(x, na.rm = TRUE)
+            end <- as.POSIXlt(maxx)
+            step <- if(length(by2) == 2L) as.integer(by2[1L]) else 1L
+            end <- as.POSIXlt(end + (93 * step * 86400))
+            end$mon <- qtr[end$mon + 1L]
+            end$mday <- 1L
+            end$isdst <- -1L
+            breaks <- as.Date(seq(start, end, paste(step * 3L, "months")))
+            ## 93 days ahead could give an empty level, so
+            lb <- length(breaks)
+            if(maxx < breaks[lb-1]) breaks <- breaks[-lb]
+        } else {
+            start <- as.Date(start)
+            if (length(by2) == 2L) incr <- incr * as.integer(by2[1L])
+            maxx <- max(x, na.rm = TRUE)
+            breaks <- seq(start, maxx + incr, breaks)
+            breaks <- breaks[seq_len(1L+max(which(breaks <= maxx)))]
+        }
+    } else stop("invalid specification of 'breaks'")
+    res <- cut(unclass(x), unclass(breaks), labels = labels,
+               right = right, ...)
+    if(is.null(labels)) {
+        levels(res) <-
+            as.character(if (is.numeric(breaks)) x[!duplicated(res)]
+                         else breaks[-length(breaks)])
     }
+    res
 }
 
 ## GNU's Date conversion methods exactly — epoch seconds flooring to
@@ -62,11 +103,23 @@ as.Date.POSIXct <- function(x, tz = "UTC", ...) {
     out
 }
 as.Date.POSIXlt <- function(x, ...) {
-    lt <- as.POSIXlt(x)
-    out <- numeric(length(lt$year))
-    for (i in seq_along(lt$year)) {
-        out[i] <- as.numeric(as.Date(sprintf("%04d-%02d-%02d", lt$year[i] + 1900, lt$mon[i] + 1, lt$mday[i])))
-    }
-    structure(out, class = "Date")
+    ## GNU's POSIXlt2Date conversion: the broken-down civil fields
+    ## normalize directly, never passing through the timezone-aware instant
+    ## conversion. Month overflow first re-anchors the year/month lattice,
+    ## then the one-based mday walks linearly into neighbouring months.
+    lt <- .balancePOSIXlt(as.POSIXlt(x))
+    yy <- trunc(lt$year) + 1900
+    mm <- trunc(lt$mon)
+    dd <- trunc(lt$mday)
+    total <- yy * 12 + mm
+    ok <- is.finite(total) & is.finite(dd)
+    ny <- ifelse(ok, total %/% 12, 1970)
+    nm <- ifelse(ok, total %% 12 + 1, 1)
+    first <- as.Date(sprintf("%04d-%02d-01", ny, nm))
+    out <- as.numeric(first) + dd - 1
+    out[!ok] <- NA_real_
+    out <- structure(out, class = "Date")
+    names(out) <- names(x)
+    out
 }
 

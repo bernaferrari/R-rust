@@ -21,9 +21,22 @@ julian.POSIXt <- function(x, origin = as.POSIXct("1970-01-01", tz = "GMT"), ...)
 
 # GNU's .POSIXct exactly — the numeric vector classed with its timezone
 # exactly as the constructor lattice arranges.
-.POSIXct <- function(xx, tz = NULL) {
-    structure(xx, class = c("POSIXct", "POSIXt"), tzone = if (is.null(tz)) "" else tz)
+.POSIXct <- function(xx, tz = NULL, cl = c("POSIXct", "POSIXt")) {
+    class(xx) <- cl
+    attr(xx, "tzone") <- tz
+    xx
 }
+
+## GNU's extraction methods exactly as datetime.R arranges — subsetting
+## carries the class vector and tzone through the underlying numeric
+## extraction, including the single-bracket scalar lattice.
+`[.POSIXct` <-
+function(x, ..., drop = TRUE)
+    .POSIXct(NextMethod("["), attr(x, "tzone"), oldClass(x))
+
+`[[.POSIXct` <-
+function(x, ..., drop = TRUE)
+    .POSIXct(NextMethod("[["), attr(x, "tzone"), oldClass(x))
 
 # GNU's as.character.POSIXct exactly — finite values format through the
 # lt lattice with midnight values reading date-only exactly as the
@@ -33,18 +46,20 @@ as.character.POSIXct <- function(x, digits, ...) {
     nums <- as.numeric(unclass(x))
     n <- length(nums)
     finite <- is.finite(nums)
-    midnight <- finite & !is.na(nums) & (nums %% 86400 == 0)
-    date_only <- length(nums[midnight]) == sum(finite, na.rm = TRUE)
     out <- rep(NA_character_, n)
     special_nan <- is.nan(nums)
     special_inf <- !finite & !special_nan & !is.na(nums)
     if (any(special_nan)) out[special_nan] <- "NaN"
     if (any(special_inf)) out[special_inf] <- ifelse(nums[special_inf] > 0, "Inf", "-Inf")
+    ## GNU's character coercion reads the object's own civil lattice, not
+    ## a UTC relabeling: the date-only decision and the rendered clock both
+    ## answer in the tzone the instants carry.
+    lt <- as.POSIXlt(x)
+    local_midnight <- finite & !is.na(lt$hour) & lt$hour == 0 & lt$min == 0 & floor(lt$sec) == 0
     todo <- which(finite)
     for (i in todo) {
-        piece <- format(x[i], tz = "UTC")
-        if (date_only) piece <- sub(" 00:00:00$", "", piece)
-        out[i] <- piece
+        fmt <- if (isTRUE(local_midnight[i])) "%Y-%m-%d" else "%Y-%m-%d %H:%M:%S"
+        out[i] <- format(x[i], format = fmt)
     }
     out
 }
