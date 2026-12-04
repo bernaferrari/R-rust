@@ -3214,6 +3214,31 @@ stopifnot(identical(conditionMessage(eq),
             .expect("mood/raw GNU oracle regression");
     }
 
+    /// GNU ncolon's integer-boundary lattice and aov's Error-term marker
+    /// handling: fractional endpoints can still produce integer sequences at
+    /// integer.max, while the true out-of-range endpoint widens to double;
+    /// Error(sub/x) is structural terms syntax rather than an evaluable call.
+    #[test]
+    fn colon_integer_boundary_and_aov_error_marker_oracle_regression() {
+        let mut session = Session::new();
+        let script = r#"
+M <- .Machine$integer.max
+s <- (M - 2):(M + .1)
+stopifnot(is.integer(s), identical(as.integer(s - M), -2:0))
+wide <- (M - 2):(M + 1)
+stopifnot(is.double(wide), length(wide) == 4L)
+set.seed(17)
+DF <- data.frame(y = c(rnorm(10), rnorm(10, mean = 3), rnorm(10, mean = 6)),
+                 x = factor(rep(c("A", "B", "C"), c(10, 10, 10))),
+                 sub = factor(rep(1:10, 3)))
+junk <- summary(aov(y ~ x + Error(sub/x), data = DF, subset = (x != "C")))
+stopifnot(inherits(junk, "summary.aov"))
+"#;
+        session
+            .eval_script(script)
+            .expect("colon boundary/aov Error-marker GNU oracle regression");
+    }
+
     /// GNU connection introspection and POSIXct median preservation exactly:
     /// an empty default connection table has seven columns, bad file encodings
     /// fail without registering a connection, and median dispatch retains the

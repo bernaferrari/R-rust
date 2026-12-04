@@ -654,28 +654,42 @@ pub fn colon_primitive(
     };
     let (from, _from_type) = numeric(operands[0])?;
     let (to, _to_type) = numeric(operands[1])?;
-    // GNU's ncolon: integer result when both operands are integer-valued
-    // and in int range — literal storage type (double) is irrelevant.
-    let from_int = from.fract() == 0.0 && from.abs() <= i32::MAX as f64;
-    let to_int = to.fract() == 0.0 && to.abs() <= i32::MAX as f64;
-    if from_int && to_int {
+    // GNU seq.c's seq_colon exactly. Fractional endpoints first determine
+    // the sequence length from abs(to - from) + 1 + FLT_EPSILON; integer
+    // storage then depends on the integral starting value and on whether the
+    // effective endpoint remains inside the int range. This is why
+    // (integer.max - 2):(integer.max + .1) is integer while the endpoint
+    // integer.max + 1 widens the whole sequence to double.
+    let span = (to - from).abs();
+    if !span.is_finite() || span >= i64::MAX as f64 {
+        return Err(EvalError::Condition("result would be too long a vector".to_string()).into());
+    }
+    let in_i32 = |x: f64| x >= i32::MIN as f64 && x <= i32::MAX as f64;
+    if from == from.trunc() && to == to.trunc() && in_i32(from) && in_i32(to) {
         let sequence = r_core::altrep::CompactSeq::int_range(from as i32, to as i32)
             .expect("endpoints are nonmissing integers in range");
         return heap.alloc_integer_sequence(sequence).map_err(RSignal::from);
     }
-    let mut out = Vec::new();
-    if from <= to {
-        let mut x = from;
-        while x <= to {
-            out.push(x);
-            x += 1.0;
+    let n = (span + 1.0 + f32::EPSILON as f64) as usize;
+    let integral_start = from.fract() == 0.0
+        && from >= i32::MIN as f64
+        && from <= i32::MAX as f64;
+    if integral_start {
+        let start = from as i64;
+        let last = if from <= to {
+            start + n as i64 - 1
+        } else {
+            start - n as i64 + 1
+        };
+        if (i32::MIN as i64..=i32::MAX as i64).contains(&last) {
+            let sequence = r_core::altrep::CompactSeq::int_range(start as i32, last as i32)
+                .expect("effective endpoints are nonmissing integers in range");
+            return heap.alloc_integer_sequence(sequence).map_err(RSignal::from);
         }
-    } else {
-        let mut x = from;
-        while x >= to {
-            out.push(x);
-            x -= 1.0;
-        }
+    }
+    let mut out = Vec::with_capacity(n);
+    for i in 0..n {
+        out.push(if from <= to { from + i as f64 } else { from - i as f64 });
     }
     Ok(heap.alloc(RObject::Real(out)))
 }
