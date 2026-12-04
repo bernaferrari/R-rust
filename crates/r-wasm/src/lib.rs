@@ -211,9 +211,10 @@ impl WasmRSession {
     }
 
     /// Evaluate, rejecting the JavaScript promise when R reports an error.
-    /// The checked boundary returns Rscript's stdout lane exactly as the
-    /// portable contract goldens arrange; deferred warnings remain stderr
-    /// diagnostics rather than contaminating machine-compared output.
+    /// The checked boundary returns user emissions in chronological order —
+    /// stdout plus uncaptured message() output exactly as the portable public
+    /// contracts arrange — while deferred warnings remain stderr diagnostics
+    /// rather than contaminating machine-compared output.
     pub fn eval_checked(&mut self, code: &str) -> Result<String, JsError> {
         self.with_session(|session| {
             let result = session.eval(code);
@@ -221,7 +222,7 @@ impl WasmRSession {
                 r_runtime::embed::RValue::Error(message) => {
                     Err(JsError::new(&format!("Error: {message}")))
                 }
-                _ => Ok(result.stdout),
+                _ => Ok(result.emission_output),
             }
         })
     }
@@ -591,6 +592,24 @@ mod tests {
                 ))
                 .unwrap(),
             include_str!("../../r-runtime/tests/fixtures/unserialize-connection-contract.out")
+        );
+        session.close();
+    }
+
+    #[test]
+    fn checked_output_keeps_messages_and_omits_warning_diagnostics() {
+        let mut session = WasmRSession::new().expect("session initializes");
+        assert_eq!(
+            session
+                .eval_checked("cat('a\\n'); message('m'); cat('b\\n')")
+                .unwrap(),
+            "a\nm\nb\n"
+        );
+        assert_eq!(
+            session
+                .eval_checked("warning('careful'); cat('done\\n')")
+                .unwrap(),
+            "done\n"
         );
         session.close();
     }

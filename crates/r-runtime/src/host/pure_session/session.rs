@@ -122,7 +122,7 @@ impl PureSession {
 
     /// Parse and evaluate R source into the facade's result contract:
     /// the typed snapshot of the final value, the numeric scalar view,
-    /// and the three output streams exactly as Rscript separates them.
+    /// the separated Rscript streams, and the user-emission transcript.
     pub fn eval(&mut self, code: &str) -> RResult {
         self.begin_evaluation();
         let full = self.session.eval_full(code);
@@ -154,6 +154,7 @@ impl PureSession {
             typed,
             output: limit_result_output(full.output, self.result_limit),
             stdout: limit_result_output(full.stdout, self.result_limit),
+            emission_output: limit_result_output(full.emission_output, self.result_limit),
             stdout_bytes: full.stdout_bytes,
             stderr: full.stderr,
         }
@@ -384,6 +385,7 @@ impl PureSession {
             typed,
             output: String::new(),
             stdout: String::new(),
+            emission_output: String::new(),
             stdout_bytes: Vec::new(),
             stderr: String::new(),
         }
@@ -396,6 +398,7 @@ impl PureSession {
             typed: RValue::Real(Some(value)),
             output: String::new(),
             stdout: String::new(),
+            emission_output: String::new(),
             stdout_bytes: Vec::new(),
             stderr: String::new(),
         }
@@ -410,6 +413,7 @@ impl PureSession {
             typed,
             output: String::new(),
             stdout: String::new(),
+            emission_output: String::new(),
             stdout_bytes: Vec::new(),
             stderr: String::new(),
         }
@@ -424,6 +428,7 @@ impl PureSession {
             typed,
             output: String::new(),
             stdout: String::new(),
+            emission_output: String::new(),
             stdout_bytes: Vec::new(),
             stderr: String::new(),
         }

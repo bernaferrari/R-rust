@@ -285,11 +285,7 @@ impl Session {
     /// stderr diagnostics rather than evaluation failure.
     fn drain_finalizers_into_full(&mut self, full: &mut FullEval) {
         let drain = self.drain_pending_finalizers();
-        let (chunk, chunk_bytes, messages, transcript) = self.take_output_capture();
-        full.stdout.push_str(&chunk);
-        full.stdout_bytes.extend_from_slice(&chunk_bytes);
-        full.stderr.push_str(&messages);
-        full.output.push_str(&transcript);
+        append_capture_to_full(full, self.take_output_capture());
         for error in drain.errors {
             let line = format!("Error in finalizer: {error}\n");
             full.stderr.push_str(&line);
@@ -643,11 +639,7 @@ impl Session {
             match eval(&mut self.heap, &mut self.interner, *expr, self.global_env) {
                 Ok(value) => {
                     if let Err(text) = self.boundary_maintenance(value, &expressions) {
-                        let (chunk, chunk_bytes, messages, transcript) = self.take_output_capture();
-                        full.stdout.push_str(&chunk);
-                        full.stdout_bytes.extend_from_slice(&chunk_bytes);
-                        full.stderr.push_str(&messages);
-                        full.output.push_str(&transcript);
+                        append_capture_to_full(&mut full, self.take_output_capture());
                         self.drain_finalizers_into_full(&mut full);
                         let line = format!("Error: {text}\n");
                         full.stderr.push_str(&line);
@@ -664,11 +656,7 @@ impl Session {
                         None
                     };
                     if let Some(signal) = print_signal {
-                        let (chunk, chunk_bytes, messages, transcript) = self.take_output_capture();
-                        full.stdout.push_str(&chunk);
-                        full.stdout_bytes.extend_from_slice(&chunk_bytes);
-                        full.stderr.push_str(&messages);
-                        full.output.push_str(&transcript);
+                        append_capture_to_full(&mut full, self.take_output_capture());
                         self.drain_finalizers_into_full(&mut full);
                         let composed = self.compose_uncaught_error(&signal);
                         self.last_uncaught_error = Some(composed.clone());
@@ -677,11 +665,7 @@ impl Session {
                         full.error = Some(composed);
                         return full;
                     }
-                    let (chunk, chunk_bytes, messages, transcript) = self.take_output_capture();
-                    full.stdout.push_str(&chunk);
-                    full.stdout_bytes.extend_from_slice(&chunk_bytes);
-                    full.stderr.push_str(&messages);
-                    full.output.push_str(&transcript);
+                    append_capture_to_full(&mut full, self.take_output_capture());
                     if !self.heap.conditions.pending_warnings.is_empty() {
                         let pending = std::mem::take(&mut self.heap.conditions.pending_warnings);
                         let block = format_warning_block(&pending);
@@ -706,11 +690,7 @@ impl Session {
                     // Collection still runs — the unwound garbage must
                     // leave the admission measure before the next eval.
                     let _ = self.boundary_maintenance(ValueId::NIL, &expressions);
-                    let (chunk, chunk_bytes, messages, transcript) = self.take_output_capture();
-                    full.stdout.push_str(&chunk);
-                    full.stdout_bytes.extend_from_slice(&chunk_bytes);
-                    full.stderr.push_str(&messages);
-                    full.output.push_str(&transcript);
+                    append_capture_to_full(&mut full, self.take_output_capture());
                     self.drain_finalizers_into_full(&mut full);
                     let text = render_eval_error(&signal);
                     full.stderr.push_str(&composed);
@@ -732,15 +712,31 @@ impl Session {
             }
         }
         if self.heap.io.output_capture_truncated {
-            // The capture marker joins stdout and the transcript exactly
-            // as the facade appends it — output the runtime dropped on
-            // the embedder's behalf is announced, never silent.
+            // The capture marker joins stdout and both transcript lanes
+            // exactly as the facade appends it — output the runtime dropped
+            // on the embedder's behalf is announced, never silent.
             let marker = "\n[captured console output truncated by runtime limit]";
             full.stdout.push_str(marker);
             full.output.push_str(marker);
+            full.emission_output.push_str(marker);
         }
         full
     }
+}
+
+/// Append one drained console capture to every host-facing stream. The
+/// transcript chunk already carries stdout and message emissions in
+/// chronological order. `output` is that user-emission transcript plus the
+/// warning/error diagnostics eval_full appends at their task boundaries;
+/// `emission_output` deliberately remains the user-emission lane without
+/// those diagnostic renderings.
+fn append_capture_to_full(full: &mut FullEval, capture: (String, Vec<u8>, String, String)) {
+    let (chunk, chunk_bytes, messages, transcript) = capture;
+    full.stdout.push_str(&chunk);
+    full.stdout_bytes.extend_from_slice(&chunk_bytes);
+    full.stderr.push_str(&messages);
+    full.output.push_str(&transcript);
+    full.emission_output.push_str(&transcript);
 }
 
 /// The comprehensive evaluation result the host facade consumes —
@@ -757,6 +753,11 @@ pub struct FullEval {
     pub stderr: String,
     /// Every emission in chronological order — the console transcript.
     pub output: String,
+    /// User emissions in chronological order — stdout plus uncaptured
+    /// message() output — without warning/error diagnostic rendering.
+    /// Machine-compared host contracts use this lane when messages are part
+    /// of the behavior under test but deferred warning presentation is not.
+    pub emission_output: String,
     /// The final expression's value when evaluation completed.
     pub value: Option<ValueId>,
     /// Whether the final expression answered visibly — export admission
@@ -3350,6 +3351,22 @@ print(environmentName(.GlobalEnv))
         assert_eq!(full.stderr, "Error: boom\n");
         assert_eq!(full.output, "before\n[1] 2\nError: boom\n");
         assert!(full.error.is_some());
+    }
+
+    #[test]
+    fn eval_full_exposes_user_emissions_without_warning_diagnostics() {
+        let mut session = Session::new();
+        let full = session.eval_full(
+            "cat(\"a\\n\")\nmessage(\"m\")\ncat(\"b\\n\")\nwarning(\"careful\")\ncat(\"after\\n\")\n",
+        );
+        assert_eq!(full.stdout, "a\nb\nafter\n");
+        assert_eq!(full.emission_output, "a\nm\nb\nafter\n");
+        assert!(full.stderr.starts_with("m\n"), "{}", full.stderr);
+        assert!(full.stderr.contains("careful"), "{}", full.stderr);
+        assert!(full.output.contains("m\n"), "{}", full.output);
+        assert!(full.output.contains("careful"), "{}", full.output);
+        assert!(!full.emission_output.contains("careful"));
+        assert!(full.error.is_none());
     }
 
     #[test]

@@ -15,9 +15,12 @@ pub struct RResult {
     pub output: String,
     /// Rscript stdout — print/cat/auto-print only.
     pub stdout: String,
+    /// User emissions in chronological order — stdout plus uncaptured
+    /// message() output — without warning/error diagnostic rendering.
+    pub emission_output: String,
     /// Byte-exact Rscript stdout for native hosts; invalid UTF-8 survives here.
     pub stdout_bytes: Vec<u8>,
-    /// Rscript stderr — warnings and REprintf.
+    /// Rscript stderr — warnings, messages and REprintf.
     pub stderr: String,
 }
 
