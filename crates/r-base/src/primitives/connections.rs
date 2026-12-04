@@ -327,6 +327,244 @@ pub fn writelines_primitive(
     Ok(ValueId::NIL)
 }
 
+fn dcf_blank_line(line: &[u8]) -> bool {
+    line.iter().all(|byte| matches!(byte, b' ' | b'\t'))
+}
+
+fn dcf_continuation_offset(line: &[u8]) -> Option<usize> {
+    let count = line
+        .iter()
+        .take_while(|byte| matches!(byte, b' ' | b'\t'))
+        .count();
+    (count > 0).then_some(count)
+}
+
+fn dcf_trailing_blank_start(line: &[u8]) -> usize {
+    line.iter()
+        .rposition(|byte| !matches!(byte, b' ' | b'\t'))
+        .map(|pos| pos + 1)
+        .unwrap_or(0)
+}
+
+fn dcf_escaped_blank_line(line: &[u8]) -> bool {
+    let whitespace = |byte: u8| matches!(byte, b' ' | 0x0c | b'\r' | b'\t' | 0x0b);
+    let lead = line.iter().take_while(|byte| whitespace(**byte)).count();
+    if lead == 0 || line.get(lead) != Some(&b'.') {
+        return false;
+    }
+    line[lead + 1..].iter().all(|byte| whitespace(*byte))
+}
+
+fn dcf_tag_line(line: &[u8]) -> Option<(&[u8], usize)> {
+    let colon = line.iter().position(|byte| *byte == b':')?;
+    if colon == 0 {
+        return None;
+    }
+    let mut offset = colon + 1;
+    while line
+        .get(offset)
+        .is_some_and(|byte| matches!(byte, b' ' | b'\t'))
+    {
+        offset += 1;
+    }
+    Some((&line[..colon], offset))
+}
+
+fn dcf_error_prefix(line: &[u8]) -> String {
+    String::from_utf8_lossy(&line[..line.len().min(20)]).into_owned()
+}
+
+/// `.Internal(readDCF(file, fields, keep.white))` — GNU main/dcf.c's
+/// byte-oriented parser: dynamic field discovery, repeated-field last-win
+/// behavior, ASCII blank/continuation rules, Debian escaped blank lines,
+/// keep.white folding exclusions, comments, and the final transposed
+/// character matrix with column dimnames exactly as the C implementation.
+pub fn read_dcf_primitive(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let operands = eval_args(heap, interner, args, caller_env, 3)?;
+    let con = operands[0];
+    if !is_connection(heap, con) {
+        return Err(EvalError::TypeError("invalid connection").into());
+    }
+
+    let field_ids = strings_of_value(heap, interner, operands[1]).map_err(RSignal::from)?;
+    let mut fields: Vec<Vec<u8>> = field_ids
+        .iter()
+        .map(|id| interner.string_bytes(*id).to_vec())
+        .collect();
+    let mut field_output_ids = field_ids;
+    let keep_white: Vec<Vec<u8>> = strings_of_value(heap, interner, operands[2])
+        .map_err(RSignal::from)?
+        .iter()
+        .map(|id| interner.string_bytes(*id).to_vec())
+        .collect();
+
+    let wasopen = with_conn(heap, con, |state| state.open).unwrap_or(true);
+    ensure_file_read_open(heap, con).map_err(RSignal::from)?;
+    let payload = with_conn(heap, con, |state| {
+        if !state.open || !state.readable {
+            return None;
+        }
+        state.begin_read();
+        let start = state.cursor.min(state.read_buf.len());
+        let bytes = state.read_buf[start..].to_vec();
+        state.cursor = state.read_buf.len();
+        Some(bytes)
+    })
+    .flatten();
+    if !wasopen {
+        let _ = with_conn(heap, con, |state| state.open = false);
+    }
+    let Some(payload) = payload else {
+        return Err(EvalError::Condition("cannot read from this connection".to_string()).into());
+    };
+
+    let mut lines = Vec::new();
+    let mut start = 0usize;
+    for (index, byte) in payload.iter().enumerate() {
+        if *byte == b'\n' {
+            lines.push(&payload[start..index]);
+            start = index + 1;
+        }
+    }
+    if start < payload.len() {
+        lines.push(&payload[start..]);
+    }
+
+    let dynamic_fields = fields.is_empty();
+    let mut rows: Vec<Vec<Option<Vec<u8>>>> = vec![vec![None; fields.len()]];
+    let mut k = 0usize;
+    let mut lastm: Option<usize> = None;
+    let mut blank_skip = true;
+    let mut field_skip = false;
+    let mut field_fold = true;
+    let mut n_eblanklines = 0usize;
+
+    for line in lines {
+        if line.is_empty() || dcf_blank_line(line) {
+            if !blank_skip {
+                k += 1;
+                rows.push(vec![None; fields.len()]);
+                blank_skip = true;
+                lastm = None;
+                field_skip = false;
+                field_fold = true;
+                n_eblanklines = 0;
+            }
+            continue;
+        }
+        if line.first() == Some(&b'#') {
+            continue;
+        }
+        blank_skip = false;
+        if let Some(continuation_offset) = dcf_continuation_offset(line) {
+            if lastm.is_none() && !field_skip {
+                return Err(EvalError::Condition(format!(
+                    "Found continuation line starting '{} ...' at begin of record.",
+                    dcf_error_prefix(line)
+                ))
+                .into());
+            }
+            if let Some(field_index) = lastm {
+                let is_eblankline = dcf_escaped_blank_line(line);
+                if is_eblankline && field_fold {
+                    n_eblanklines += 1;
+                    continue;
+                }
+                let mut content = Vec::new();
+                if !is_eblankline {
+                    let end = if field_fold {
+                        dcf_trailing_blank_start(line)
+                    } else {
+                        line.len()
+                    };
+                    let offset = if field_fold { continuation_offset } else { 0 };
+                    content.extend_from_slice(&line[offset.min(end)..end]);
+                }
+                let cell = rows[k][field_index].get_or_insert_with(Vec::new);
+                if !cell.is_empty() || !field_fold {
+                    cell.push(b'\n');
+                }
+                if !is_eblankline {
+                    for _ in 0..n_eblanklines {
+                        cell.push(b'\n');
+                    }
+                    n_eblanklines = 0;
+                    cell.extend_from_slice(&content);
+                }
+            }
+            continue;
+        }
+
+        let Some((tag, value_offset)) = dcf_tag_line(line) else {
+            return Err(EvalError::Condition(format!(
+                "Line starting '{} ...' is malformed!",
+                dcf_error_prefix(line)
+            ))
+            .into());
+        };
+        let known = fields.iter().position(|field| field.as_slice() == tag);
+        let field_index = if let Some(index) = known {
+            field_skip = false;
+            Some(index)
+        } else {
+            field_skip = true;
+            if dynamic_fields {
+                field_skip = false;
+                fields.push(tag.to_vec());
+                field_output_ids.push(interner.intern_bytes(tag));
+                for row in &mut rows {
+                    row.push(None);
+                }
+                Some(fields.len() - 1)
+            } else {
+                None
+            }
+        };
+        if let Some(index) = field_index {
+            lastm = Some(index);
+            field_fold = !keep_white.iter().any(|excluded| excluded.as_slice() == tag);
+            let end = if field_fold {
+                dcf_trailing_blank_start(line)
+            } else {
+                line.len()
+            };
+            let offset = value_offset.min(end);
+            rows[k][index] = Some(line[offset..end].to_vec());
+        } else {
+            lastm = None;
+        }
+    }
+    if !blank_skip {
+        k += 1;
+    }
+    rows.truncate(k);
+
+    let missing = interner.intern_string("\0NA");
+    let nrow = rows.len();
+    let ncolumn = fields.len();
+    let mut flat = Vec::with_capacity(nrow * ncolumn);
+    for column in 0..ncolumn {
+        for row in &rows {
+            if let Some(bytes) = &row[column] {
+                flat.push(interner.intern_bytes(bytes));
+            } else {
+                flat.push(missing);
+            }
+        }
+    }
+    let out = heap.alloc(RObject::String(flat));
+    let dims = heap.alloc(RObject::Integer(vec![nrow as i32, ncolumn as i32]));
+    let field_names = heap.alloc(RObject::String(field_output_ids));
+    let dimnames = heap.alloc(RObject::List(vec![ValueId::NIL, field_names]));
+    let out = copy_with_attrib(heap, interner, out, "dim", dims).map_err(RSignal::from)?;
+    copy_with_attrib(heap, interner, out, "dimnames", dimnames).map_err(RSignal::from)
+}
+
 /// `readLines(con)`: the file's lines as a character vector, trailing
 /// newline not producing a spurious empty final element — GNU exactly.
 // Text files can use CR, LF, or a single CRLF as the line terminator.
@@ -556,13 +794,19 @@ pub fn file_remove_primitive(
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn host_copy_create_staged(parent: &std::path::Path) -> std::io::Result<(std::fs::File, std::path::PathBuf)> {
+fn host_copy_create_staged(
+    parent: &std::path::Path,
+) -> std::io::Result<(std::fs::File, std::path::PathBuf)> {
     use std::sync::atomic::{AtomicU64, Ordering};
     static NEXT: AtomicU64 = AtomicU64::new(0);
     for _ in 0..100 {
         let serial = NEXT.fetch_add(1, Ordering::Relaxed);
         let path = parent.join(format!(".rport-copy-{}-{serial}", std::process::id()));
-        match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+        {
             Ok(file) => return Ok((file, path)),
             Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(err) => return Err(err),
@@ -611,7 +855,10 @@ fn exclusive_rename(from: &std::path::Path, to: &std::path::Path) -> std::io::Re
     .map_err(|error| std::io::Error::from_raw_os_error(error.raw_os_error()))
 }
 
-#[cfg(all(unix, not(any(target_os = "macos", target_os = "linux", target_os = "redox"))))]
+#[cfg(all(
+    unix,
+    not(any(target_os = "macos", target_os = "linux", target_os = "redox"))
+))]
 fn exclusive_rename(_from: &std::path::Path, _to: &std::path::Path) -> std::io::Result<()> {
     Err(std::io::Error::new(
         std::io::ErrorKind::Unsupported,
@@ -651,7 +898,10 @@ fn copy_host_file_atomically(
             ));
         }
     }
-    let parent = to.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(std::path::Path::new("."));
+    let parent = to
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(std::path::Path::new("."));
     let (mut output, staged) = host_copy_create_staged(parent)?;
     let cleanup = scopeguard(staged.clone());
     let mut input = std::fs::File::open(from)?;
@@ -809,7 +1059,8 @@ pub fn file_copy_primitive(
                         stack.push((sp, dp));
                     } else {
                         let skip_existing = dp.exists() && !overwrite;
-                        let copy_failed = !skip_existing && copy_host_file_atomically(&sp, &dp, overwrite).is_err();
+                        let copy_failed = !skip_existing
+                            && copy_host_file_atomically(&sp, &dp, overwrite).is_err();
                         if skip_existing || copy_failed {
                             all_ok = false;
                         }
@@ -1371,8 +1622,9 @@ pub fn scan_primitive(
             }
         } else {
             let path = string_operand(heap, interner, file_val).unwrap_or_default();
-            r_core::vfile::read_to_string(heap, &path)
-                .map_err(|e| RSignal::from(EvalError::Condition(format!("cannot open file: {e}"))))?
+            r_core::vfile::read_to_string(heap, &path).map_err(|e| {
+                RSignal::from(EvalError::Condition(format!("cannot open file: {e}")))
+            })?
         }
     };
     let what = bound[1].unwrap_or(ValueId::NIL);
@@ -1424,7 +1676,8 @@ pub fn scan_primitive(
     let quiet_val = bound[13].unwrap_or(ValueId::NIL);
     let quiet = truthy(heap, quiet_val).unwrap_or(false);
     if !quiet {
-        heap.io.emit_message(&format!("Read {} items\n", owned_tokens.len()));
+        heap.io
+            .emit_message(&format!("Read {} items\n", owned_tokens.len()));
     }
     let tokens: Vec<&str> = owned_tokens.iter().map(|t| t.as_str()).collect();
     if want_character {
@@ -1831,15 +2084,16 @@ pub fn gzcon_primitive(
         return Err(EvalError::TypeError("invalid connection").into());
     }
     let index = connection_index(heap, con).ok_or(EvalError::TypeError("invalid connection"))?;
-    let external = connection_external(heap, con).ok_or(EvalError::TypeError("invalid connection"))?;
+    let external =
+        connection_external(heap, con).ok_or(EvalError::TypeError("invalid connection"))?;
     let alias = heap.alloc(RObject::Integer(vec![index as i32]));
     let class = heap.alloc(RObject::String(vec![
         interner.intern_string("gzcon"),
         interner.intern_string("connection"),
     ]));
     let alias = copy_with_attrib(heap, interner, alias, "class", class).map_err(RSignal::from)?;
-    let alias = copy_with_attrib(heap, interner, alias, "conn_id", external)
-        .map_err(RSignal::from)?;
+    let alias =
+        copy_with_attrib(heap, interner, alias, "conn_id", external).map_err(RSignal::from)?;
     heap.eval.visible = true;
     Ok(alias)
 }
@@ -2103,10 +2357,7 @@ fn ensure_file_write_open(heap: &mut Heap, con: ValueId) -> Result<(), EvalError
 pub(super) fn ensure_file_read_open(heap: &mut Heap, con: ValueId) -> Result<(), EvalError> {
     let needed = with_conn(heap, con, |state| {
         if state.kind == ConnKind::File && !state.open {
-            state
-                .path
-                .clone()
-                .map(|path| (path, state.mode.clone()))
+            state.path.clone().map(|path| (path, state.mode.clone()))
         } else {
             None
         }
@@ -2573,13 +2824,11 @@ pub(super) fn capture_output_builtin(
             } else {
                 r_core::vfile::write_file(heap, &path, captured.as_bytes())
             };
-            written.map_err(|error| {
-                EvalError::Condition(format!("cannot open sink file: {error}"))
-            })
+            written.map_err(|error| EvalError::Condition(format!("cannot open sink file: {error}")))
         } else {
-            Err(
-                EvalError::TypeError("'file' must be NULL, a character string or a connection"),
-            )
+            Err(EvalError::TypeError(
+                "'file' must be NULL, a character string or a connection",
+            ))
         };
         result?;
         written?;

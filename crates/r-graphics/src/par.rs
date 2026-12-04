@@ -404,12 +404,14 @@ pub fn plot_new_primitive(
     // every new plot frame.  Scene rectangles keep the portable y-down
     // device coordinates; vector backends perform their own inversion.
     let plot = heap.graphics.layout.regions().plot;
-    heap.graphics.scene_mut().push(r_graphics_engine::DrawOperation::Clip(Some([
-        plot[0] as f32,
-        plot[1] as f32,
-        plot[2] as f32,
-        plot[3] as f32,
-    ])));
+    heap.graphics
+        .scene_mut()
+        .push(r_graphics_engine::DrawOperation::Clip(Some([
+            plot[0] as f32,
+            plot[1] as f32,
+            plot[2] as f32,
+            plot[3] as f32,
+        ])));
     Ok(ValueId::NIL)
 }
 
@@ -461,7 +463,23 @@ pub fn plot_window_primitive(
             _ => "r".to_string(),
         }
     };
+    // GNU's GPlotWindow zero-range arrangement: a degenerate limit is
+    // first opened to a finite interval — unit width around zero and
+    // ±0.4*|x| otherwise — and the regular xaxs/yaxs extension then
+    // applies. Thus plot(1, 1)'s default "r" window is 1 ± 0.432 exactly.
+    let nonzero = |lo: f64, hi: f64| {
+        if lo == hi {
+            if lo == 0.0 {
+                (lo - 1.0, hi + 1.0)
+            } else {
+                (lo - 0.4 * lo.abs(), hi + 0.4 * hi.abs())
+            }
+        } else {
+            (lo, hi)
+        }
+    };
     let extend = |lo: f64, hi: f64, style: &str| {
+        let (lo, hi) = nonzero(lo, hi);
         if style == "i" {
             (lo, hi)
         } else {
