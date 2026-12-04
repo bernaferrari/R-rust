@@ -9,7 +9,7 @@ dist <- function(x, method = "euclidean", diag = FALSE, upper = FALSE, p = 2) {
     if(n >= 2L) {
         for (i in 1:(n - 1)) {
             for (j in (i + 1):n) {
-                d[k] <- sqrt(sum((x[i, ] - x[j, ])^2))
+                d[k] <- if (method == "manhattan") sum(abs(x[i, ] - x[j, ])) else sqrt(sum((x[i, ] - x[j, ])^2))
                 k <- k + 1
             }
         }

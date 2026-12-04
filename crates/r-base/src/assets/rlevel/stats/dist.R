@@ -5,14 +5,10 @@ as.dist <- function(m, ...) {
     # exactly as the arrangement arranges.
     if (inherits(m, "dist")) return(m)
     n <- nrow(m)
-    out <- numeric(0)
-    if (n >= 2L) {
-        for (j in 1:(n - 1)) {
-            for (i in (j + 1):n) {
-                out <- c(out, m[i, j])
-            }
-        }
-    }
+    ## GNU's packed ordering is the lower triangle in column-major order;
+    # vectorized logical extraction produces exactly that sequence
+    # without the quadratic copying loop the naive R spelling creates.
+    out <- if (n >= 2L) m[row(m) > col(m)] else numeric(0)
     nm <- rownames(m)
     if (is.null(nm)) nm <- colnames(m)
     if (!is.null(nm)) attr(out, "Labels") <- nm
