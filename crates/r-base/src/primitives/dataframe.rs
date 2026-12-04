@@ -3116,7 +3116,18 @@ pub(super) fn complete_cases_builtin(
             Some(RObject::List(cols)) => {
                 let row_count = if cols.is_empty() {
                     match get_attrib(heap, interner, *operand, "row.names") {
-                        Some(rn) => vector_length(heap, rn).unwrap_or(0),
+                        // Automatic row names store c(NA, -n) compactly;
+                        // their vector length is metadata, not the frame's
+                        // row count. GNU's zero-column complete.cases
+                        // therefore still measures n rows.
+                        Some(rn) => match heap.object(rn) {
+                            Some(RObject::Integer(v))
+                                if v.len() == 2 && v[0] == r_core::object::NA_INTEGER =>
+                            {
+                                v[1].unsigned_abs() as usize
+                            }
+                            _ => vector_length(heap, rn).unwrap_or(0),
+                        },
                         None => 0,
                     }
                 } else {

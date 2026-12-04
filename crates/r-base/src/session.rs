@@ -4459,6 +4459,30 @@ unlink(tf)
             .expect("compressed file connection GNU oracle regression");
     }
 
+    /// GNU regression lattice around the compressed-file block:
+    /// weighted.mean accepts na.rm with weighted.mean.default's missingness
+    /// propagation, zero-column frames measure compact automatic row names
+    /// in complete.cases, and ls never enumerates unreachable empty names
+    /// produced from partially unnamed list environments.
+    #[test]
+    fn weighted_mean_zero_column_and_unnamed_environment_oracle_regression() {
+        let mut session = Session::new();
+        session
+            .eval_script(
+                r##"
+stopifnot(identical(101.5, weighted.mean(c(101, 102, NA), na.rm=TRUE)))
+stopifnot(identical(NA_real_, weighted.mean(c(101, 102, NA))))
+stopifnot(identical(NA_real_, weighted.mean(c(1, 2), w=c(1, NA), na.rm=TRUE)))
+stopifnot(identical(NaN, weighted.mean(0[0])))
+stopifnot(identical(NaN, weighted.mean(rep(NA_real_, 2), na.rm=TRUE)))
+cc <- complete.cases(data.frame(1:10)[-1])
+stopifnot(identical(length(cc), 10L), all(cc), is.null(names(cc)))
+stopifnot(identical(with(list(a=1, 2), ls()), 'a'))
+"##,
+            )
+            .expect("weighted.mean/zero-column/unnamed environment oracle regression");
+    }
+
     #[test]
     fn finalizer_warnings_flush_after_finalizer_output_and_main_warnings() {
         let mut session = Session::new();

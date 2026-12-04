@@ -249,38 +249,83 @@ pub fn mad_primitive(
     Ok(heap.alloc(RObject::Real(vec![constant * mad])))
 }
 
-/// weighted.mean(x, w) — GNU's weighted average exactly: weights
-/// recycle against x, zero total weight answers NaN.
+/// weighted.mean(x, w, ..., na.rm) — GNU weighted.mean.default's exact
+/// arithmetic lattice. Missing weights use the unweighted sum/length
+/// branch; explicit weights must match x in length, na.rm filters only x
+/// missingness (never w), zero-weight products are excluded, and missing
+/// weights propagate exactly as GNU's `(x * w)[w != 0]` expression does.
 pub fn weighted_mean_primitive(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    let slots = eval_matched_args(heap, interner, args, caller_env, &["x", "w"])?;
-    let xs = slots[0]
+    let slots = eval_matched_args(heap, interner, args, caller_env, &["x", "w", "na.rm"])?;
+    let mut xs = slots[0]
         .and_then(|v| reals_of_value(heap, v).ok())
         .unwrap_or_default();
-    if xs.is_empty() {
-        return Ok(heap.alloc(RObject::Real(vec![f64::NAN])));
+    let na_rm = slots[2].is_some_and(|v| logical_scalar(heap, v));
+    if slots[1].is_none() {
+        if na_rm {
+            xs.retain(|x| !x.is_nan());
+        }
+        if xs.is_empty() {
+            return Ok(heap.alloc(RObject::Real(vec![f64::NAN])));
+        }
+        if xs.iter().any(|x| r_core::object::is_na_real(*x)) {
+            return Ok(heap.alloc(RObject::Real(vec![f64::from_bits(NA_REAL_BITS)])));
+        }
+        let total: f64 = xs.iter().sum();
+        return Ok(heap.alloc(RObject::Real(vec![total / xs.len() as f64])));
     }
-    let ws = match slots[1].and_then(|v| reals_of_value(heap, v).ok()) {
-        Some(v) if !v.is_empty() => v,
-        _ => vec![1.0; xs.len()],
-    };
-    let mut total = 0.0;
-    let mut weight = 0.0;
-    for i in 0..xs.len() {
-        let w = ws[i % ws.len()];
-        if xs[i].is_finite() && w.is_finite() {
-            total += xs[i] * w;
-            weight += w;
+
+    let mut ws = slots[1]
+        .and_then(|v| reals_of_value(heap, v).ok())
+        .unwrap_or_default();
+    if ws.len() != xs.len() {
+        return Err(EvalError::Condition("'x' and 'w' must have the same length".to_string()).into());
+    }
+    if na_rm {
+        let mut kept_x = Vec::with_capacity(xs.len());
+        let mut kept_w = Vec::with_capacity(ws.len());
+        for (x, w) in xs.iter().copied().zip(ws.iter().copied()) {
+            if !x.is_nan() {
+                kept_x.push(x);
+                kept_w.push(w);
+            }
+        }
+        xs = kept_x;
+        ws = kept_w;
+    }
+
+    let mut numerator = 0.0;
+    let mut denominator = 0.0;
+    let mut numerator_na = false;
+    let mut denominator_na = false;
+    for (x, w) in xs.iter().copied().zip(ws.iter().copied()) {
+        if r_core::object::is_na_real(w) {
+            denominator_na = true;
+            // R's NA comparison in the index contributes an NA product.
+            numerator_na = true;
+        } else if w.is_nan() {
+            denominator += w;
+            numerator += x * w;
+        } else {
+            denominator += w;
+            if w != 0.0 {
+                let product = x * w;
+                if r_core::object::is_na_real(product) {
+                    numerator_na = true;
+                } else {
+                    numerator += product;
+                }
+            }
         }
     }
-    let answer = if weight == 0.0 {
-        f64::NAN
+    let answer = if numerator_na || denominator_na {
+        f64::from_bits(NA_REAL_BITS)
     } else {
-        total / weight
+        numerator / denominator
     };
     Ok(heap.alloc(RObject::Real(vec![answer])))
 }

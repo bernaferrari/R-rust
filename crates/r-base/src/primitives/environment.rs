@@ -268,7 +268,10 @@ pub fn ls_primitive(
             }
         }
     }
-    // GNU hides dot-prefixed bindings unless all.names=TRUE.
+    // GNU never enumerates empty print names (partially unnamed list
+    // elements converted to environments are unreachable), and hides
+    // dot-prefixed bindings unless all.names=TRUE.
+    names.retain(|n| !n.is_empty());
     if !all_names {
         names.retain(|n| !n.starts_with('.'));
     }
