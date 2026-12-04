@@ -230,8 +230,10 @@ pub fn findInterval2(
                 -1,
             );
         }
-        ilo = n - 1;
-        ihi = n;
+        // Rust indexes the knot slice zero-based: the final interior
+        // interval is [n-2, n-1], not C's one-based [n-1, n].
+        ilo = n - 2;
+        ihi = n - 1;
     }
 
     // ilo and ihi are 0-indexed here
@@ -294,7 +296,7 @@ pub fn findInterval2(
                 1,
             );
         }
-        ihi = n;
+        ihi = n - 1;
     }
 
     // Narrow the interval using bisection

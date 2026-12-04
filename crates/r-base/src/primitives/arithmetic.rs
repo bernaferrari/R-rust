@@ -4599,6 +4599,30 @@ fn math2_digit_position(digits: f64) -> i32 {
     (digits + 0.5).floor() as i32
 }
 
+/// GNU's fround digit-count boundary discipline: NA operands propagate,
+/// positive infinities and digit counts beyond the decimal exponent lattice
+/// leave the input unchanged, and counts below -308 collapse finite values
+/// to positive zero before the decimal rounding lattice runs.
+fn round_fround(v: f64, digits: f64) -> f64 {
+    if v.is_nan() || digits.is_nan() {
+        let na_bits = r_core::object::NA_REAL_BITS;
+        if v.to_bits() == na_bits || digits.to_bits() == na_bits {
+            return f64::from_bits(na_bits);
+        }
+        return v + digits;
+    }
+    if !v.is_finite() {
+        return v;
+    }
+    if digits > 323.0 || v == 0.0 {
+        return v;
+    }
+    if digits < -308.0 {
+        return 0.0;
+    }
+    round_half_even(v, math2_digit_position(digits))
+}
+
 /// GNU round semantics: half-to-even at the decimal digit position —
 /// negative digits round left of the decimal point exactly as GNU.
 pub fn round_half_even(v: f64, digits: i32) -> f64 {
@@ -5167,7 +5191,7 @@ pub(super) fn round_builtin(
                         if v.is_nan() || !v.is_finite() {
                             v
                         } else {
-                            round_half_even(v, math2_digit_position(el_digits))
+                            round_fround(v, el_digits)
                         }
                     };
                     r_core::object::RComplex {
@@ -5228,7 +5252,7 @@ pub(super) fn round_builtin(
                 if v.is_nan() || !v.is_finite() {
                     v
                 } else {
-                    round_half_even(v, math2_digit_position(el_digits))
+                    round_fround(v, el_digits)
                 }
             } else {
                 // fprec handles its own NaN/Inf discipline — the

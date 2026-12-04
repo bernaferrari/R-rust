@@ -6,10 +6,12 @@ dist <- function(x, method = "euclidean", diag = FALSE, upper = FALSE, p = 2) {
     n <- nrow(x)
     d <- numeric(n * (n - 1) / 2)
     k <- 1
-    for (i in 1:(n - 1)) {
-        for (j in (i + 1):n) {
-            d[k] <- sqrt(sum((x[i, ] - x[j, ])^2))
-            k <- k + 1
+    if(n >= 2L) {
+        for (i in 1:(n - 1)) {
+            for (j in (i + 1):n) {
+                d[k] <- sqrt(sum((x[i, ] - x[j, ])^2))
+                k <- k + 1
+            }
         }
     }
     structure(d, class = "dist", Size = n, Diag = diag, Upper = upper,

@@ -99,6 +99,28 @@ uniroot <- function(f, interval, ...,
     ## R_zeroin2: a/b/c carry the best and bracketing approximations exactly
     ## as Brent's arrangement. `iterations` counts loop entries; GNU reports
     ## one less because the endpoint/initial state is iteration zero.
+    ## Iteration callbacks pass through GNU's fcn2 replacement lattice: a
+    ## non-finite result keeps its sign where possible so Brent's bracketing
+    ## arithmetic remains finite.
+    zeroin_value <- function(x) {
+        value <- f(x, ...)
+        if(!is.numeric(value) || length(value) != 1L)
+            stop("invalid function value in 'zeroin'")
+        if(anyNA(value)) {
+            warning(if(is.integer(value)) "NA replaced by maximum positive value"
+                    else "NA/NaN replaced by maximum positive value")
+            return(.Machine$double.xmax)
+        }
+        if(!is.finite(value)) {
+            if(value < 0) {
+                warning("-Inf replaced by maximally negative value")
+                return(-.Machine$double.xmax)
+            }
+            warning("Inf replaced by maximum positive value")
+            return(.Machine$double.xmax)
+        }
+        value
+    }
     a <- lower
     b <- upper
     c <- a
@@ -163,14 +185,14 @@ uniroot <- function(f, interval, ...,
             a <- b
             fa <- fb
             b <- b + new_step
-            fb <- f(b, ...)
+            fb <- zeroin_value(b)
             if((fb > 0 && fc > 0) || (fb < 0 && fc < 0)) {
                 c <- a
                 fc <- fa
             }
         }
     }
-    iter <- if(converged) iterations - 1L else -1L
+    iter <- if(converged) max(0L, iterations - 1L) else -1L
     if(iter < 0) {
         (if(check.conv) stop else warning)(
             sprintf(ngettext(maxiter,
