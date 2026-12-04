@@ -141,3 +141,169 @@ format.AsIs <- function(x, width = 12, ...)
     dimnames(rvec) <- dimnames(x)
     format.default(rvec, justify = "right")
 }
+
+.format.zeros <- function(x, zero.print, nx = suppressWarnings(as.numeric(x)),
+                          replace = FALSE, warn.non.fitting = TRUE)
+{
+    if (!is.null(zero.print) && any(i0 <- nx == 0 & !is.na(nx))) {
+	## print zeros according to 'zero.print' (logical or string):
+	if(length(zero.print) > 1L) stop("'zero.print' has length > 1")
+	if(is.logical(zero.print))
+	    zero.print <- if(zero.print) "0" else " "
+	if(!is.character(zero.print))
+	    stop("'zero.print' must be character, logical or NULL")
+	nz <- nchar(zero.print, "c")
+	nc <- nchar(x[i0],      "c") # vector
+	ind0 <- as.vector(regexpr("0", x[i0], fixed = TRUE))# first '0' in string
+	if(replace) {
+	    x[i0] <- zero.print
+	} else { ## default -- the x[i0] strings should keep their width!
+            if(any(nc < nz) && warn.non.fitting)
+                warning("'zero.print' is truncated to fit into formatted zeros; consider 'replace=TRUE'")
+            i2 <- pmin(nc, nz-1L+ind0)
+            i1 <- pmax(1L, i2-nz+1L) # i2 == i1+k  means k+1 chars !
+            substr(x[i0], i1, i2) <- zero.print
+            if(any(P <- nc > i2))
+                substr(x[i0][P], i2[P]+1L, nc[P]) <- strrep(" ", (nc - i2)[P])
+        }
+    }
+    x
+}
+
+prettyNum <-
+    function(x,
+	     big.mark = "", big.interval = 3L,
+	     small.mark = "", small.interval = 5L,
+             decimal.mark = getOption("OutDec"), input.d.mark = decimal.mark,
+	     preserve.width = c("common", "individual", "none"),
+	     zero.print = NULL, replace.zero = FALSE,
+	     drop0trailing = FALSE, is.cmplx = NA, ...)
+{
+    if(notChar <- !is.character(x)) {
+	is.cmplx <- is.complex(x)
+	## rport's format internal already implements GNU's numeric prettyNum
+	## post-pass. zero.print is deliberately left for .format.zeros below:
+	## passing it twice would substitute before nx=as.numeric(x) can see the
+	## original zeroes, losing GNU's width-truncation lattice. Every other
+	## marking control is idempotent and rides the format call exactly as GNU.
+	x <- vapply(x, format, "",
+		    big.mark=big.mark, big.interval=big.interval,
+		    small.mark=small.mark, small.interval=small.interval,
+		    decimal.mark=decimal.mark,
+		    drop0trailing=drop0trailing, replace.zero=replace.zero, ...)
+    }
+    ## be fast in trivial case, when all options have their default, or "match"
+    nMark <- big.mark == "" && small.mark == "" && (notChar || decimal.mark == input.d.mark)
+
+    if (identical(big.mark, decimal.mark))
+        warning(gettextf("'big.mark' and 'decimal.mark' are both '%s', which could be confusing",
+                         big.mark), domain = NA)
+
+    nZero <- is.null(zero.print) && !drop0trailing
+    if(nMark && nZero)
+	return(x)
+
+    ## else
+    if(nMark && !drop0trailing)# zero.print was only non-default
+	return(.format.zeros(x, zero.print, replace=replace.zero))
+
+    ## else
+    if(is.na(is.cmplx)) { ## find if 'x' is format from a *complex*
+	ina <- is.na(x) | x == "NA"
+	is.cmplx <-
+	    if(all(ina)) FALSE
+	    else any(grepl("[0-9].*[-+][0-9].*i$", x))
+    }
+    preserve.width <- match.arg(preserve.width)
+    if(is.cmplx) {
+	## should be rare .. taking an easy route
+        ## FIXME - or only at return(.) time ??
+        x <- .format.zeros(x, zero.print, replace=replace.zero)
+	z.sp <- strsplit(sub("([0-9] *)([-+])( *[0-9])",
+			     "\\1::\\2::\\3", x), "::", fixed=TRUE)
+	## be careful, if x had an  "	NA":
+	i3 <- lengths(z.sp) == 3L # those are re + im *i
+	if(any(i3)) {
+	    z.sp <- z.sp[i3]
+	    z.im <- vapply(z.sp, `[[`, "", 3L)
+	    ## drop ending 'i' (and later re-add it)
+	    has.i <- grep("i$", z.im)
+	    z.im[has.i] <- sub("i$", '', z.im[has.i])
+	    r <- lapply(list(vapply(z.sp, `[[`, "", 1L), z.im),
+			function(.)
+			prettyNum(.,
+				  big.mark=big.mark, big.interval=big.interval,
+				  small.mark=small.mark, small.interval=small.interval,
+				  decimal.mark=decimal.mark, input.d.mark=input.d.mark,
+				  preserve.width=preserve.width,
+				  zero.print=zero.print, replace.zero=replace.zero,
+				  drop0trailing=drop0trailing,
+				  is.cmplx=FALSE, ...))
+	    r[[2]][has.i] <- paste0(r[[2]][has.i], "i")
+	    x[i3] <- paste0(r[[1]], vapply(z.sp, `[[`, "", 2L), r[[2]])
+	}
+	return(x)
+    }
+    if(nchar(input.d.mark) == 0)
+        stop("'input.d.mark' has no characters")
+    x.sp <- strsplit(x, input.d.mark, fixed=TRUE)
+    ## can have "1.005.987" here, if all *.mark == "."
+    if(any(lengths(x.sp) > 2)) { # partly more than two parts
+	x.sp <- lapply(x.sp, function(xs) {
+	    lx <- length(xs)
+	    if(lx <= 2) xs else c(paste(xs[-lx], collapse=input.d.mark), xs[lx])
+	})
+    }
+    B. <- vapply(x.sp, `[`, "", 1L)	# Before input.d.mark (".")
+    A. <- vapply(x.sp, `[`, "", 2L)	# After  "." ; empty == NA
+    if(any(iN <- is.na(A.))) A.[iN] <- ""
+
+    if(nzchar(big.mark) &&
+       length(i.big <- grep(paste0("[0-9]{", big.interval + 1L,",}"), B.))
+       ) { ## add 'big.mark' in decimals before "." :
+        revStr <- function(cc)
+            vapply(lapply(strsplit(cc,NULL), rev), paste, "", collapse="")
+	B.[i.big] <-
+	    revStr(gsub(paste0("([0-9]{",big.interval,"})\\B"),
+			paste0("\\1",revStr(big.mark)), revStr(B.[i.big])))
+    }
+    if(nzchar(small.mark) &&
+       length(i.sml <- grep(paste0("[0-9]{", small.interval + 1L,",}"), A.))
+       ) { ## add 'small.mark' in decimals after "."  -- but *not* trailing
+	A.[i.sml] <- gsub(paste0("([0-9]{",small.interval,"}\\B)"),
+			  paste0("\\1",small.mark), A.[i.sml])
+    }
+    if(drop0trailing) {
+	a <- A.[!iN]
+	if(length(hasE <- grep("e", a, fixed=TRUE))) {
+	    a[ hasE] <- sub("e[+-]0+$", '', a[ hasE]) # also drop "e+00"
+	    a[-hasE] <- sub("0+$",	'', a[-hasE])
+	} else a <- sub("0+$", '', a)
+	A.[!iN] <- a
+	## iN := TRUE for those A.[]  which are ""
+	iN <- !nzchar(A.)
+    }
+    ## extraneous trailing dec.marks: paste(B., A., sep = decimal.mark)
+    A. <- .format.zeros(paste0(B., c(decimal.mark, "")[iN+ 1L], A.),
+			zero.print, replace=replace.zero)
+    if(preserve.width != "none") {
+	nnc <- nchar(A., "c")
+	d.len <- nnc - nchar(x, "c") # extra space added by 'marks' above
+	if(any(ii <- d.len > 0L)) {
+	    switch(preserve.width,
+		   "individual" = {
+		       ## drop initial blanks preserving original width
+		       ## where possible:
+		       A.[ii] <- vapply(which(ii), function(i)
+					sub(sprintf("^ {1,%d}", d.len[i]), "",
+					    A.[i]), "")
+		   },
+		   "common" = {
+		       A. <- format(A., justify = "right")
+		   })
+	}
+    }
+    attributes(A.) <- attributes(x)
+    class(A.) <- NULL
+    A.
+}

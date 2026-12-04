@@ -3131,6 +3131,56 @@ stopifnot(is.object(cz), identical(class(cz), "CC"), identical(attr(cz, "foo"), 
             .expect("binary arithmetic copyMostAttrib oracle regression");
     }
 
+    /// GNU base format.R's prettyNum lattice: character input splits the
+    /// input decimal mark, inserts big/small group marks, strips trailing
+    /// zeroes without consuming signed-zero exponents, formats zeroes inside
+    /// the original field width, preserves attributes, and routes complex
+    /// real/imaginary pieces separately.
+    #[test]
+    fn prettynum_drop0_marks_zero_and_complex_oracle_regression() {
+        let mut session = Session::new();
+        let script = r#"
+cn <- c("1.107", "2.3120", "3.14e+0", "4.2305400", "120.0",
+        "5.31e-01", "6.3333e-20", "8.1e100", "9.9e+00", "10.1e-0")
+pcn <- prettyNum(cn, drop0trailing=TRUE)
+stopifnot(identical(pcn, c("1.107", "2.312", "3.14", "4.23054", "120",
+    "5.31e-01", "6.3333e-20", "8.1e100", "9.9", "10.1")))
+stopifnot(identical("-3", prettyNum("-3.0", drop0trailing=TRUE)))
+stopifnot(identical(prettyNum(c("1234567.89", "-1234.5"), big.mark=","),
+                    c("1,234,567.89", "    -1,234.5")))
+stopifnot(identical(prettyNum("1234567.89", big.mark="xy", big.interval=2L), "1xy23xy45xy67.89"))
+stopifnot(identical(prettyNum("1.23456789", small.mark="_", small.interval=2L), "1.23_45_67_89"))
+stopifnot(identical(prettyNum("1,234", decimal.mark=".", input.d.mark=","), "1.234"))
+stopifnot(identical(prettyNum(c(" 1.5", "123456.7"), big.mark=",", preserve.width="common"),
+                    c("      1.5", "123,456.7")))
+stopifnot(identical(prettyNum(c(" 1.5", "123456.7"), big.mark=",", preserve.width="individual"),
+                    c(" 1.5", "123,456.7")))
+warn <- NULL
+zm <- withCallingHandlers(prettyNum(-1:2, zero.print="--"), warning=function(w) {
+    warn <<- conditionMessage(w)
+    invokeRestart("muffleWarning")
+})
+stopifnot(identical(zm, c("-1", "-", "1", "2")))
+stopifnot(identical(warn, "'zero.print' is truncated to fit into formatted zeros; consider 'replace=TRUE'"))
+stopifnot(identical(prettyNum(-1:2, zero.print="--", replace.zero=TRUE), c("-1", "--", "1", "2")))
+stopifnot(identical(prettyNum(c(0:1, NA), zero.print="."), c(".", "1", "NA")))
+stopifnot(identical(prettyNum(c(1+2i, 1-3i), drop0trailing=TRUE), c("1+2i", "1-3i")))
+stopifnot(identical(prettyNum(c(pi+0i, NA_complex_), drop0trailing=TRUE), c("3.141593+0i", "NA")))
+stopifnot(identical(prettyNum(NA_complex_, drop0=TRUE), "NA"))
+xat <- structure(c("1.2300", "12345.0"), names=c("a", "b"), foo="bar")
+px <- prettyNum(xat, drop0trailing=TRUE, big.mark=",")
+stopifnot(identical(px[[1]], "1.23"), identical(px[[2]], "12,345"))
+stopifnot(identical(names(px), c("a", "b")), identical(attr(px, "foo"), "bar"))
+err <- tryCatch(prettyNum("1.2", input.d.mark=""), error=function(e) e)
+stopifnot(identical(conditionMessage(err), "'input.d.mark' has no characters"))
+z <- c(1+2i, 1-3i)
+stopifnot(identical(format(z, drop0trailing=TRUE), as.character(z)))
+"#;
+        session
+            .eval_script(script)
+            .expect("prettyNum GNU oracle regression");
+    }
+
     #[test]
     fn tapply_uses_implicit_array_class_without_materializing_it() {
         let mut session = Session::new();
