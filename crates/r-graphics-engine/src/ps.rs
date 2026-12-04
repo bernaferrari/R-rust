@@ -910,6 +910,120 @@ fn write_text(
 }
 
 /// Serialize recorded pages as one PostScript document.
+fn write_image(
+    out: &mut impl Write,
+    image: &crate::RasterImage,
+    transform: [f64; 6],
+    interpolate: bool,
+    page_height: f32,
+    model: PostScriptColorModel,
+) -> io::Result<()> {
+    let iw = image.width() as usize;
+    let ih = image.height() as usize;
+    let [a, b, c, d, e, f] = transform;
+    let xlen = (a * a + b * b).sqrt();
+    let ylen = (c * c + d * d).sqrt();
+    if xlen == 0.0 || ylen == 0.0 {
+        return Ok(());
+    }
+    let width = xlen * iw as f64;
+    let height = ylen * ih as f64;
+    let angle = (-b).atan2(a).to_degrees();
+    let tx = e + c * ih as f64;
+    let ty = f64::from(page_height) - (f + d * ih as f64);
+    writeln!(out, "gsave")?;
+    match model {
+        PostScriptColorModel::Srgb => {}
+        PostScriptColorModel::SrgbPlusGray => writeln!(out, "sRGB")?,
+        PostScriptColorModel::Gray => writeln!(out, "/DeviceGray setcolorspace")?,
+        _ => writeln!(out, "/DeviceRGB setcolorspace")?,
+    }
+    writeln!(out, "{tx:.2} {ty:.2} translate")?;
+    if angle != 0.0 {
+        writeln!(out, "{angle:.2} rotate")?;
+    }
+    writeln!(out, "{width:.2} {height:.2} scale")?;
+    let (ow, oh) = if interpolate {
+        ((width as usize).max(1), (height as usize).max(1))
+    } else {
+        (iw, ih)
+    };
+    writeln!(out, "8 dict dup begin")?;
+    writeln!(out, "  /ImageType 1 def")?;
+    writeln!(out, "  /Width {ow} def")?;
+    writeln!(out, "  /Height {oh} def")?;
+    writeln!(out, "  /BitsPerComponent 8 def")?;
+    writeln!(out, "  /Decode {} def", if model == PostScriptColorModel::Gray { "[0 1]" } else { "[0 1 0 1 0 1]" })?;
+    writeln!(out, "  /DataSource currentfile /ASCIIHexDecode filter def")?;
+    writeln!(out, "  /ImageMatrix [{ow} 0 0 -{oh} 0 {oh}] def")?;
+    writeln!(out, "end")?;
+    writeln!(out, "image")?;
+    let pixels = image.pixels();
+    let sample = |x: usize, y: usize| -> (u8, u8, u8) {
+        if !interpolate {
+            let base = (y * iw + x) * 4;
+            return (pixels[base], pixels[base + 1], pixels[base + 2]);
+        }
+        // GNU engine.c's fixed-point bilinear interpolator: source positions
+        // in sixteenths, half-pixel origin offset, and edge replication.
+        let scx = 16.0 * iw as f64 / ow as f64;
+        let scy = 16.0 * ih as f64 / oh as f64;
+        let xpm = (scx * x as f64 - 8.0).max(0.0) as usize;
+        let ypm = (scy * y as f64 - 8.0).max(0.0) as usize;
+        let xp = xpm >> 4;
+        let yp = ypm >> 4;
+        let xf = (xpm & 15) as u32;
+        let yf = (ypm & 15) as u32;
+        let at = |xx: usize, yy: usize| {
+            let base = (yy.min(ih - 1) * iw + xx.min(iw - 1)) * 4;
+            (pixels[base], pixels[base + 1], pixels[base + 2])
+        };
+        let p1 = at(xp, yp);
+        let (p2, p3, p4) = if xp > iw.saturating_sub(2) || yp > ih.saturating_sub(2) {
+            if yp > ih.saturating_sub(2) && xp <= iw.saturating_sub(2) {
+                let p2 = at(xp + 1, yp);
+                (p2, p1, p2)
+            } else if xp > iw.saturating_sub(2) && yp <= ih.saturating_sub(2) {
+                let p3 = at(xp, yp + 1);
+                (p1, p3, p3)
+            } else {
+                (p1, p1, p1)
+            }
+        } else {
+            (at(xp + 1, yp), at(xp, yp + 1), at(xp + 1, yp + 1))
+        };
+        let area00 = (16 - xf) * (16 - yf);
+        let area10 = xf * (16 - yf);
+        let area01 = (16 - xf) * yf;
+        let area11 = xf * yf;
+        let mut channel = |index: usize| {
+            let select = |pixel: (u8, u8, u8)| match index {
+                0 => u32::from(pixel.0),
+                1 => u32::from(pixel.1),
+                _ => u32::from(pixel.2),
+            };
+            ((area00 * select(p1) + area10 * select(p2) + area01 * select(p3)
+                + area11 * select(p4) + 128)
+                >> 8) as u8
+        };
+        (channel(0), channel(1), channel(2))
+    };
+    for y in 0..oh {
+        for x in 0..ow {
+            let (r, g, b) = sample(x, y);
+            if model == PostScriptColorModel::Gray {
+                let gray = (0.213 * f64::from(r) + 0.715 * f64::from(g) + 0.072 * f64::from(b) + 0.49) as u8;
+                write!(out, "{gray:02x}")?;
+            } else {
+                write!(out, "{r:02x}{g:02x}{b:02x}")?;
+            }
+        }
+    }
+    writeln!(out, ">")?;
+    writeln!(out, "grestore")?;
+    Ok(())
+}
+
 pub fn write_postscript(pages: &[Scene], options: PostScriptOptions) -> io::Result<Vec<u8>> {
     if pages.is_empty() {
         return Err(invalid("PostScript output requires at least one page"));
@@ -1041,9 +1155,18 @@ pub fn write_postscript(pages: &[Scene], options: PostScriptOptions) -> io::Resu
                     &families,
                     options.use_kerning,
                 )?,
-                DrawOperation::DrawImage { .. } => {
-                    return Err(unsupported("PostScript raster images are not supported"));
-                }
+                DrawOperation::DrawImage {
+                    image,
+                    transform,
+                    interpolate,
+                } => write_image(
+                    &mut out,
+                    image,
+                    *transform,
+                    *interpolate,
+                    height,
+                    options.colormodel,
+                )?,
             }
         }
         writeln!(out, "ep")?;
