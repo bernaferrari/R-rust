@@ -1187,15 +1187,25 @@ fn nextmethod_primitive_extraction(
     if generic != "[" && generic != "[[" && generic != "[<-" && generic != "[[<-" {
         return Ok(None);
     }
-    let supplied = heap
+    let method_context = heap
         .eval
         .contexts
         .iter()
         .rev()
         .find(|ctx| ctx.frame == caller_env)
-        .map(|ctx| ctx.supplied);
-    let Some(supplied) = supplied else {
+        .map(|ctx| (ctx.supplied, ctx.closure));
+    let Some((supplied, closure)) = method_context else {
         return Ok(None);
+    };
+    // GNU's primitive fallback receives the same patched lattice a method
+    // would: applyMethod hands the primitive matchedarg unchanged, so a
+    // formal the method rebound before NextMethod is what the extraction
+    // sees, exactly as the oracle's class-stripped mutation arranges.
+    let supplied = match heap.object(closure) {
+        Some(RObject::Closure { formals, .. }) => {
+            patch_args_by_actuals(heap, interner, *formals, supplied, caller_env)
+        }
+        _ => supplied,
     };
     let mut cells: Vec<(ValueId, ValueId)> = Vec::new();
     let mut cursor = supplied;
@@ -1527,6 +1537,224 @@ fn group_next_method(
 }
 
 
+/// GNU match.c's `pmatch` over two single names exactly: exact matching is
+/// byte equality; partial matching accepts when the supplied tag is a byte
+/// prefix of the formal's name (equality included, the empty tag always).
+fn psmatch_formal_tag(formal: &str, tag: &str, exact: bool) -> bool {
+    if exact { formal == tag } else { formal.starts_with(tag) }
+}
+
+/// GNU match.c's patchArgsByActuals exactly — the lattice NextMethod
+/// forwards to the next method. The original promargs order and tags
+/// survive unchanged, but every actual matched by one of the current
+/// method's formals has its cell replaced by a promise reading that
+/// formal's name in the CURRENT method frame. Because the invocation bound
+/// unmodified formals to the very promise cells the lattice originally
+/// carried, forcing the patched cell chains into the original promise and
+/// shares its cache — laziness and the evaluate-at-most-once discipline
+/// survive — while a formal the method rebound reads the replacement
+/// value instead, which is exactly how `x <- x[-1]` before NextMethod
+/// reaches the next method. Actuals absorbed by `...` never match a
+/// formal and keep their original cells untouched.
+///
+/// The three passes transcribe GNU's matching order exactly: exact tags
+/// first across every non-dots formal, partial prefix matching over the
+/// remaining pre-dots formals (exact again once the first `...` is seen),
+/// positional filling last with the same parallel-walk alignment. The
+/// supplied-missing lattice mirrors GNU's fstype lattice: a missing actual
+/// whose frame binding is still missing stays missing, while one the
+/// method replaced with a local value patches like a present actual, and
+/// the positional pass blanks a positional cell rather than supplying the
+/// same formal twice.
+fn patch_args_by_actuals(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    formals: ValueId,
+    supplied: ValueId,
+    cloenv: ValueId,
+) -> ValueId {
+    const FS_UNMATCHED: u8 = 0;
+    const FS_MATCHED_PRESENT: u8 = 1;
+    const FS_MATCHED_MISSING: u8 = 2;
+    const FS_MATCHED_LOCAL: u8 = 3;
+
+    // Shallow-duplicate the supplied lattice: fresh spine cells, the
+    // original cars and tags as the patching baseline.
+    let mut cars: Vec<ValueId> = Vec::new();
+    let mut tags: Vec<ValueId> = Vec::new();
+    let mut cursor = supplied;
+    for _ in 0..100_000 {
+        let Some((car, cdr, tag)) = pairlist_parts(heap, cursor) else {
+            break;
+        };
+        cars.push(car);
+        tags.push(tag);
+        if cdr == ValueId::NIL {
+            break;
+        }
+        cursor = cdr;
+    }
+    if cars.is_empty() {
+        return supplied;
+    }
+
+    // The formals in declaration order: symbol name and dotsness. GNU
+    // indexes farg over the formals pairlist positions exactly.
+    let mut formal_names: Vec<(r_core::intern::SymId, bool)> = Vec::new();
+    let dots_name = interner.intern_symbol("...");
+    let mut fcursor = formals;
+    for _ in 0..100_000 {
+        let Some((_, cdr, tag)) = pairlist_parts(heap, fcursor) else {
+            break;
+        };
+        if let Some(RObject::Symbol { name, .. }) = heap.object(tag) {
+            formal_names.push((*name, *name == dots_name));
+        }
+        if cdr == ValueId::NIL {
+            break;
+        }
+        fcursor = cdr;
+    }
+    let nf = formal_names.len();
+    let nc = cars.len();
+    let mut farg = vec![FS_UNMATCHED; nf.max(1)];
+    let mut argused = vec![0u8; nc];
+
+    let tag_name = |heap: &Heap, tag: ValueId| -> Option<String> {
+        match heap.object(tag) {
+            Some(RObject::Symbol { name, .. }) => Some(interner.symbol_name(*name).to_string()),
+            _ => None,
+        }
+    };
+
+    // patchArgument exactly: a missing actual whose frame binding is
+    // still missing stays untouched; anything else — a present actual, a
+    // missing actual the method replaced locally, or a formal the method
+    // removed entirely — becomes a promise reading the formal's name in
+    // the current method frame, unforced so the receiving invocation
+    // observes the frame exactly as GNU's mkPROMISE arranges.
+    macro_rules! patch_argument {
+        ($cell:expr, $formal:expr, $farg_slot:expr) => {{
+            let cell = $cell;
+            let formal_sym = $formal;
+            let mut patch = true;
+            if cars[cell] == ValueId::MISSING {
+                let frame_missing = matches!(
+                    r_core::env::lookup_in_frame(heap, cloenv, formal_sym),
+                    Some(binding) if binding.value == ValueId::MISSING
+                );
+                if frame_missing {
+                    if let Some(slot) = $farg_slot {
+                        *slot = FS_MATCHED_MISSING;
+                    }
+                    patch = false;
+                } else if let Some(slot) = $farg_slot {
+                    *slot = FS_MATCHED_LOCAL;
+                }
+            } else if let Some(slot) = $farg_slot {
+                *slot = FS_MATCHED_PRESENT;
+            }
+            if patch {
+                let sym_obj = heap.alloc(RObject::Symbol {
+                    name: formal_sym,
+                    value: ValueId::UNBOUND,
+                    internal: ValueId::NIL,
+                });
+                cars[cell] = heap.alloc(RObject::Promise {
+                    expr: sym_obj,
+                    env: cloenv,
+                    value: ValueId::UNBOUND,
+                });
+            }
+        }};
+    }
+
+    // First pass: exact matches by tag across every non-dots formal.
+    for i in 0..nf {
+        let (formal_sym, is_dots) = formal_names[i];
+        if is_dots {
+            continue;
+        }
+        let formal_text = interner.symbol_name(formal_sym).to_string();
+        for j in 0..nc {
+            if tag_name(heap, tags[j]).as_deref() == Some(formal_text.as_str()) {
+                let mut slot = farg[i];
+                patch_argument!(j, formal_sym, Some(&mut slot));
+                farg[i] = slot;
+                argused[j] = 2;
+                break;
+            }
+        }
+    }
+
+    // Second pass: partial matches based on tags — exact again once the
+    // first dots formal has been seen, exactly as GNU's seendots switch.
+    let mut seendots = false;
+    for i in 0..nf {
+        if farg[i] != FS_UNMATCHED {
+            continue;
+        }
+        let (formal_sym, is_dots) = formal_names[i];
+        if is_dots && !seendots {
+            seendots = true;
+        } else {
+            let formal_text = interner.symbol_name(formal_sym).to_string();
+            for j in 0..nc {
+                if argused[j] == 0
+                    && let Some(actual) = tag_name(heap, tags[j])
+                    && psmatch_formal_tag(&formal_text, &actual, seendots)
+                {
+                    let mut slot = farg[i];
+                    patch_argument!(j, formal_sym, Some(&mut slot));
+                    farg[i] = slot;
+                    argused[j] = 1;
+                    break;
+                }
+            }
+        }
+    }
+
+    // Third pass: positional filling — the parallel walk advancing the
+    // formal cursor past already-present formals and the actual cursor
+    // past used or tagged cells exactly as GNU arranges. A formal a
+    // tagged-missing actual already patched through a local binding
+    // blanks the positional cell rather than supplying the value twice.
+    let mut fi = 0usize;
+    let mut bi = 0usize;
+    while fi < nf && bi < nc {
+        let (formal_sym, is_dots) = formal_names[fi];
+        if is_dots {
+            break;
+        }
+        if farg[fi] == FS_MATCHED_PRESENT {
+            fi += 1;
+        } else if argused[bi] != 0 || tags[bi] != ValueId::NIL {
+            bi += 1;
+        } else {
+            if farg[fi] == FS_MATCHED_LOCAL {
+                cars[bi] = ValueId::MISSING;
+            } else {
+                patch_argument!(bi, formal_sym, None::<&mut u8>);
+            }
+            argused[bi] = 1;
+            bi += 1;
+            fi += 1;
+        }
+    }
+
+    // Rebuild the lattice in original order with original tags over the
+    // patched cells.
+    let mut patched = ValueId::NIL;
+    for j in (0..nc).rev() {
+        patched = heap.alloc(RObject::Pairlist {
+            car: cars[j],
+            cdr: patched,
+            tag: tags[j],
+        });
+    }
+    patched
+}
+
 /// NextMethod() — dispatch the next class in the active generic's walk,
 /// falling back to `.default` when the class walk exhausts exactly as GNU.
 pub fn nextmethod_primitive(
@@ -1560,21 +1788,37 @@ pub fn nextmethod_primitive(
                 .s3_dispatch
                 .push((generic.clone(), object, next_remaining));
             // GNU NextMethod forwards the active method invocation's
-            // original argument lattice unchanged: tags, order, and missing
-            // positions all survive. Re-matching the method frame's formals
-            // positionally is observably wrong when an earlier optional
-            // formal was omitted and a later one was supplied by name (for
-            // example predict.nbSpline's nseg/deriv pair).
-            let supplied = heap
+            // original argument lattice in original order with original
+            // tags — re-matching the method frame's formals positionally
+            // is observably wrong when an earlier optional formal was
+            // omitted and a later one was supplied by name (for example
+            // predict.nbSpline's nseg/deriv pair) — but patched through
+            // the method frame exactly as patchArgsByActuals arranges:
+            // every actual matched by one of the current method's formals
+            // becomes a promise reading that formal's CURRENT frame
+            // binding, so a method-local rebinding is what the next method
+            // receives while unmodified formals chain into the original
+            // shared promise cells with laziness intact.
+            let method_context = heap
                 .eval
                 .contexts
                 .iter()
                 .rev()
                 .find(|ctx| ctx.frame == caller_env)
-                .map(|ctx| ctx.supplied);
-            let result = match supplied {
-                Some(arg_node) => {
-                    s3_apply_args_named(heap, interner, method, arg_node, caller_env, Some(sym))
+                .map(|ctx| (ctx.supplied, ctx.closure));
+            let result = match method_context {
+                Some((arg_node, closure)) => {
+                    let formals = match heap.object(closure) {
+                        Some(RObject::Closure { formals, .. }) => Some(*formals),
+                        _ => None,
+                    };
+                    let forwarded = match formals {
+                        Some(formals) => {
+                            patch_args_by_actuals(heap, interner, formals, arg_node, caller_env)
+                        }
+                        None => arg_node,
+                    };
+                    s3_apply_args_named(heap, interner, method, forwarded, caller_env, Some(sym))
                 }
                 None => s3_apply(heap, interner, method, object, caller_env),
             };
