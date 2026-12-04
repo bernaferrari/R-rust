@@ -166,6 +166,12 @@ pub fn data_frame_primitive(
     let mut names: Vec<String> = Vec::new();
     let mut cursor = args;
     let mut row_hint = 0usize;
+    // GNU's data.frame row.names lattice exactly — each component
+    // contributes its own row labels when row.names is not supplied:
+    // frames contribute their row.names attribute, matrices their
+    // dimnames[[1]], vectors their element names; the first candidate
+    // in argument order spanning the row count wins (PR#13230).
+    let mut component_row_names: Vec<ValueId> = Vec::new();
     let mut row_names_arg: Option<ValueId> = None;
     let mut row_names_supplied = false;
     let mut check_names = true;
@@ -252,6 +258,11 @@ pub fn data_frame_primitive(
                 .any(|name| name == "data.frame")
         });
         let column_names = get_attrib(heap, interner, value, "names");
+        if is_frame && !row_names_supplied {
+            if let Some(rn) = get_attrib(heap, interner, value, "row.names") {
+                component_row_names.push(rn);
+            }
+        }
         if let Some(RObject::List(items)) = heap.object(value)
             && (is_frame || class.is_none())
         {
@@ -309,6 +320,19 @@ pub fn data_frame_primitive(
             // rides in as one column keeping its dim and class.
             let (nr, nc) = (dims[0] as usize, dims[1].max(0) as usize);
             row_hint = row_hint.max(nr);
+            if !row_names_supplied {
+                let matrix_rows = get_attrib(heap, interner, value, "dimnames").and_then(|dn| {
+                    match heap.object(dn) {
+                        Some(RObject::List(parts)) if parts.len() == 2 => Some(parts[0]),
+                        _ => None,
+                    }
+                });
+                if let Some(rows_id) = matrix_rows
+                    && rows_id != ValueId::NIL
+                {
+                    component_row_names.push(rows_id);
+                }
+            }
             if nc > 0 {
                 let supplied_colnames: Option<Vec<String>> =
                     get_attrib(heap, interner, value, "dimnames").and_then(|dn| {
@@ -494,6 +518,21 @@ pub fn data_frame_primitive(
         let rows_obj = heap.alloc(RObject::String(labels));
         return copy_with_attrib(heap, interner, frame, "row.names", rows_obj)
             .map_err(RSignal::from);
+    }
+    // The frame/matrix candidates exactly as GNU's component scan —
+    // automatic integer sequences already match the default, so only
+    // string labels of spanning length replace it; empty strings ride
+    // exactly as the matrix dimnames arrange (PR#13230).
+    if !row_names_supplied {
+        for candidate in component_row_names {
+            let len = vector_length(heap, candidate).unwrap_or(0);
+            if len == nrows && nrows > 0 {
+                if let Some(RObject::String(_)) = heap.object(candidate) {
+                    return copy_with_attrib(heap, interner, frame, "row.names", candidate)
+                        .map_err(RSignal::from);
+                }
+            }
+        }
     }
     // GNU exactly — a character row.names of matching length replaces the
     // automatic sequence.
@@ -2370,8 +2409,14 @@ pub fn bind_primitive(
         let mut out_columns: Vec<ValueId> = Vec::new();
         let mut out_names: Vec<String> = Vec::new();
         let mut nrows = 0usize;
+        // GNU's cbind.data.frame answers through data.frame(), whose
+        // row.names lattice inherits the first frame operand's labels.
+        let mut frame_row_names: Option<ValueId> = None;
         for (pos, operand) in operands.iter().enumerate() {
             if data_frame_shape(heap, interner, *operand).is_some() {
+                if frame_row_names.is_none() {
+                    frame_row_names = get_attrib(heap, interner, *operand, "row.names");
+                }
                 let col_names: Vec<String> = get_attrib(heap, interner, *operand, "names")
                     .map(|id| string_vec(heap, interner, id))
                     .unwrap_or_default();
@@ -2432,7 +2477,16 @@ pub fn bind_primitive(
             let repd = rep_dispatch(heap, interner, args_list, caller_env).unwrap_or(*col);
             recycled.push(repd);
         }
-        return build_data_frame(heap, interner, recycled, out_names);
+        let frame = build_data_frame(heap, interner, recycled, out_names)?;
+        if let Some(rn) = frame_row_names
+            && rn != ValueId::NIL
+            && vector_length(heap, rn).unwrap_or(0) == nrows
+            && nrows > 0
+        {
+            return copy_with_attrib(heap, interner, frame, "row.names", rn)
+                .map_err(RSignal::from);
+        }
+        return Ok(frame);
     }
     // GNU's rbind.data.frame exactly: a leading frame binds rows
     // per-column — each vector operand contributing one row, elements

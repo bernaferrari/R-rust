@@ -134,7 +134,7 @@ gaussian <- function(link = "identity") {
             mustart <- y
         }),
         validmu = function(mu) TRUE,
-        valideta = stats$valideta),
+        valideta = stats$valideta, dispersion = NA_real_),
         class = "family")
 }
 quasibinomial <- function(link = "logit") {
