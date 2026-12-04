@@ -1040,8 +1040,12 @@ pub(super) fn new_env_builtin(
         let value = force_if_promise(heap, interner, evaluated)?;
         let logical_value = |v: ValueId| -> Option<bool> {
             match heap.object(v) {
-                Some(RObject::Logical(vals)) => vals.first().map(|x| *x != 0 && *x != r_core::object::NA_INTEGER),
-                Some(RObject::Integer(vals)) => vals.first().map(|x| *x != 0 && *x != r_core::object::NA_INTEGER),
+                Some(RObject::Logical(vals)) => vals
+                    .first()
+                    .map(|x| *x != 0 && *x != r_core::object::NA_INTEGER),
+                Some(RObject::Integer(vals)) => vals
+                    .first()
+                    .map(|x| *x != 0 && *x != r_core::object::NA_INTEGER),
                 Some(RObject::Real(vals)) => vals.first().map(|x| *x != 0.0 && !x.is_nan()),
                 _ => None,
             }
@@ -1055,8 +1059,12 @@ pub(super) fn new_env_builtin(
             }
             Some("size") => {
                 size = match heap.object(value) {
-                    Some(RObject::Integer(vals)) => vals.first().copied().unwrap_or(29).max(0) as usize,
-                    Some(RObject::Real(vals)) => vals.first().copied().unwrap_or(29.0).max(0.0) as usize,
+                    Some(RObject::Integer(vals)) => {
+                        vals.first().copied().unwrap_or(29).max(0) as usize
+                    }
+                    Some(RObject::Real(vals)) => {
+                        vals.first().copied().unwrap_or(29.0).max(0.0) as usize
+                    }
                     _ => size,
                 };
             }
@@ -1069,8 +1077,12 @@ pub(super) fn new_env_builtin(
                 2 => parent = value,
                 3 => {
                     size = match heap.object(value) {
-                        Some(RObject::Integer(vals)) => vals.first().copied().unwrap_or(29).max(0) as usize,
-                        Some(RObject::Real(vals)) => vals.first().copied().unwrap_or(29.0).max(0.0) as usize,
+                        Some(RObject::Integer(vals)) => {
+                            vals.first().copied().unwrap_or(29).max(0) as usize
+                        }
+                        Some(RObject::Real(vals)) => {
+                            vals.first().copied().unwrap_or(29.0).max(0.0) as usize
+                        }
                         _ => size,
                     };
                 }
@@ -1142,7 +1154,6 @@ pub(super) fn ls_builtin(
     ls_primitive(heap, interner, env, all_names, pattern.as_deref())
 }
 
-
 pub(super) fn env2list_builtin(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
@@ -1159,26 +1170,27 @@ pub(super) fn env2list_builtin(
     };
     let all_names = logical_at(1);
     let sorted = logical_at(2);
-    let frame_entries: Vec<(r_core::intern::SymId, r_core::object::Binding)> = match heap.object(env) {
-        Some(RObject::Environment { frame, .. }) => match frame {
-            r_core::object::EnvFrame::Hash(map) => map
-                .gnu_entries(interner)
-                .into_iter()
-                .filter(|(_, binding)| binding.value != ValueId::UNBOUND)
-                .collect(),
-            ordered => ordered
-                .ordered_bindings()
-                .unwrap_or_default()
-                .iter()
-                .rev()
-                .filter(|(_, binding)| binding.value != ValueId::UNBOUND)
-                .map(|(sym, binding)| (*sym, *binding))
-                .collect(),
-        },
-        _ => {
-            return Err(EvalError::TypeError("argument must be an environment").into());
-        }
-    };
+    let frame_entries: Vec<(r_core::intern::SymId, r_core::object::Binding)> =
+        match heap.object(env) {
+            Some(RObject::Environment { frame, .. }) => match frame {
+                r_core::object::EnvFrame::Hash(map) => map
+                    .gnu_entries(interner)
+                    .into_iter()
+                    .filter(|(_, binding)| binding.value != ValueId::UNBOUND)
+                    .collect(),
+                ordered => ordered
+                    .ordered_bindings()
+                    .unwrap_or_default()
+                    .iter()
+                    .rev()
+                    .filter(|(_, binding)| binding.value != ValueId::UNBOUND)
+                    .map(|(sym, binding)| (*sym, *binding))
+                    .collect(),
+            },
+            _ => {
+                return Err(EvalError::TypeError("argument must be an environment").into());
+            }
+        };
     let mut rows: Vec<(String, r_core::object::Binding)> = frame_entries
         .into_iter()
         .map(|(sym, binding)| (interner.symbol_name(sym).to_string(), binding))

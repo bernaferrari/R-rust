@@ -91,7 +91,9 @@ y <- structure(list(1,2), class='foo')
 cat('custom', as.list(y), '\n')
 "#)
         .expect("as.list lattice probe");
-    assert_eq!(output, r#"== generic ==
+    assert_eq!(
+        output,
+        r#"== generic ==
 typeof closure 
 identical-generic TRUE 
 identical-sum TRUE 
@@ -139,5 +141,6 @@ specials 4 env,sym,nil,fun environment,symbol,NULL,closure
 aslist-env-order z,a,.hidden,m 
 == custom dispatch ==
 custom custom-fired 
-"#);
+"#
+    );
 }

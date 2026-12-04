@@ -547,7 +547,9 @@ pub fn as_posixlt_primitive(
             let rows = parse_posix_character(&inputs, &zone)?;
             let mut assembled = crate::strptime::assemble(heap, interner, &rows, &zone);
             if !explicit_zone.is_empty() {
-                let scalar = heap.alloc(RObject::String(vec![interner.intern_string(&explicit_zone)]));
+                let scalar = heap.alloc(RObject::String(vec![
+                    interner.intern_string(&explicit_zone),
+                ]));
                 assembled = copy_with_attrib(heap, interner, assembled, "tzone", scalar)
                     .map_err(RSignal::from)?;
             }
@@ -915,7 +917,8 @@ pub(super) fn as_posixct_builtin(
     }
     // GNU's as.POSIXct.POSIXlt arrangement exactly: the input's first
     // tzone supplies the conversion zone when the tz argument is missing.
-    if !tz_explicit && is_posixlt_classed(heap, interner, operands[0])
+    if !tz_explicit
+        && is_posixlt_classed(heap, interner, operands[0])
         && let Some(tzone) = get_attrib(heap, interner, operands[0], "tzone")
         && let Some(RObject::String(zones)) = heap.object(tzone)
         && let Some(first) = zones.first()
@@ -994,10 +997,8 @@ pub(super) fn as_posixct_builtin(
                         mons[i] as u32 + 1,
                         mdays[i] as u32,
                     );
-                    let local = days as f64 * 86400.0
-                        + hours[i] * 3600.0
-                        + mins[i] * 60.0
-                        + secs[i];
+                    let local =
+                        days as f64 * 86400.0 + hours[i] * 3600.0 + mins[i] * 60.0 + secs[i];
                     let isdst = isdsts
                         .as_ref()
                         .and_then(|v| v.get(i).copied())
@@ -1125,12 +1126,11 @@ pub fn uncfill_posixlt_primitive(
     // GNU's balanced tri-state exactly: TRUE marks the balanced lattice,
     // NA the already-filled one, an absent attribute the unset lattice
     // the fill path serves.
-    let balanced_state = get_attrib(heap, interner, x, "balanced").and_then(|id| {
-        match heap.object(id) {
+    let balanced_state =
+        get_attrib(heap, interner, x, "balanced").and_then(|id| match heap.object(id) {
             Some(RObject::Logical(v)) if !v.is_empty() => Some(v[0]),
             _ => None,
-        }
-    });
+        });
     if let Some(state) = balanced_state
         && (state == r_core::object::NA_INTEGER || state != 0)
     {

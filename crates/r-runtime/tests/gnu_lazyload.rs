@@ -1,22 +1,57 @@
 use r_runtime::embed::PureSession;
 
-const INVALID_BYTECODE_RDB: &[u8] =
-    include_bytes!("fixtures/gnu-lazyload-tiny/R/tinygnu-bc43.rdb");
+const INVALID_BYTECODE_RDB: &[u8] = include_bytes!("fixtures/gnu-lazyload-tiny/R/tinygnu-bc43.rdb");
 
 fn fixture_files() -> Vec<(&'static str, &'static [u8])> {
     vec![
-        ("tinygnu/DESCRIPTION", include_bytes!("fixtures/gnu-lazyload-tiny/DESCRIPTION")),
-        ("tinygnu/NAMESPACE", include_bytes!("fixtures/gnu-lazyload-tiny/NAMESPACE")),
-        ("tinygnu/R/tinygnu.rdx", include_bytes!("fixtures/gnu-lazyload-tiny/R/tinygnu.rdx")),
-        ("tinygnu/R/tinygnu.rdb", include_bytes!("fixtures/gnu-lazyload-tiny/R/tinygnu.rdb")),
-        ("tinygnu/R/sysdata.rdx", include_bytes!("fixtures/gnu-lazyload-tiny/R/sysdata.rdx")),
-        ("tinygnu/R/sysdata.rdb", include_bytes!("fixtures/gnu-lazyload-tiny/R/sysdata.rdb")),
-        ("tinygnu/data/Rdata.rdx", include_bytes!("fixtures/gnu-lazyload-tiny/data/Rdata.rdx")),
-        ("tinygnu/data/Rdata.rdb", include_bytes!("fixtures/gnu-lazyload-tiny/data/Rdata.rdb")),
-        ("tinydep/DESCRIPTION", include_bytes!("fixtures/gnu-lazyload-tiny/tinydep/DESCRIPTION")),
-        ("tinydep/NAMESPACE", include_bytes!("fixtures/gnu-lazyload-tiny/tinydep/NAMESPACE")),
-        ("tinydep/R/tinydep.rdx", include_bytes!("fixtures/gnu-lazyload-tiny/tinydep/R/tinydep.rdx")),
-        ("tinydep/R/tinydep.rdb", include_bytes!("fixtures/gnu-lazyload-tiny/tinydep/R/tinydep.rdb")),
+        (
+            "tinygnu/DESCRIPTION",
+            include_bytes!("fixtures/gnu-lazyload-tiny/DESCRIPTION"),
+        ),
+        (
+            "tinygnu/NAMESPACE",
+            include_bytes!("fixtures/gnu-lazyload-tiny/NAMESPACE"),
+        ),
+        (
+            "tinygnu/R/tinygnu.rdx",
+            include_bytes!("fixtures/gnu-lazyload-tiny/R/tinygnu.rdx"),
+        ),
+        (
+            "tinygnu/R/tinygnu.rdb",
+            include_bytes!("fixtures/gnu-lazyload-tiny/R/tinygnu.rdb"),
+        ),
+        (
+            "tinygnu/R/sysdata.rdx",
+            include_bytes!("fixtures/gnu-lazyload-tiny/R/sysdata.rdx"),
+        ),
+        (
+            "tinygnu/R/sysdata.rdb",
+            include_bytes!("fixtures/gnu-lazyload-tiny/R/sysdata.rdb"),
+        ),
+        (
+            "tinygnu/data/Rdata.rdx",
+            include_bytes!("fixtures/gnu-lazyload-tiny/data/Rdata.rdx"),
+        ),
+        (
+            "tinygnu/data/Rdata.rdb",
+            include_bytes!("fixtures/gnu-lazyload-tiny/data/Rdata.rdb"),
+        ),
+        (
+            "tinydep/DESCRIPTION",
+            include_bytes!("fixtures/gnu-lazyload-tiny/tinydep/DESCRIPTION"),
+        ),
+        (
+            "tinydep/NAMESPACE",
+            include_bytes!("fixtures/gnu-lazyload-tiny/tinydep/NAMESPACE"),
+        ),
+        (
+            "tinydep/R/tinydep.rdx",
+            include_bytes!("fixtures/gnu-lazyload-tiny/tinydep/R/tinydep.rdx"),
+        ),
+        (
+            "tinydep/R/tinydep.rdb",
+            include_bytes!("fixtures/gnu-lazyload-tiny/tinydep/R/tinydep.rdb"),
+        ),
     ]
 }
 

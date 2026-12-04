@@ -14,8 +14,5 @@ cat('uneven:', paste(rnorm(3, mean=c(10,20), sd=0), collapse='|'), '\n', sep='')
 "#,
         )
         .expect("rnorm vectorization probe");
-    assert_eq!(
-        output,
-        "inf:TRUE\nrecycle:10|20|10|20\nuneven:10|20|10\n"
-    );
+    assert_eq!(output, "inf:TRUE\nrecycle:10|20|10|20\nuneven:10|20|10\n");
 }

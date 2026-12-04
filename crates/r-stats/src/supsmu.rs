@@ -55,7 +55,9 @@ impl Plan {
         crossvalidate: bool,
     ) -> Option<Self> {
         let bandwidth = (0.5 * span * n as f64 + 0.5).trunc().max(2.0);
-        if !bandwidth.is_finite() || bandwidth > i32::MAX as f64 || (periodic && bandwidth >= n as f64)
+        if !bandwidth.is_finite()
+            || bandwidth > i32::MAX as f64
+            || (periodic && bandwidth >= n as f64)
         {
             return None;
         }
@@ -308,7 +310,11 @@ fn validate_native(
         // splineAA's shifted local scratch uses positions n..6n-1 (1-based)
         // for dx/dy/dw/dsmo/lev, so the last column of the nominal (n,7)
         // workspace genuinely remains unread.
-        if sc_len < 6usize.checked_mul(n).and_then(|v| v.checked_sub(1)).ok_or(NativeError::WorkspaceOverflow)?
+        if sc_len
+            < 6usize
+                .checked_mul(n)
+                .and_then(|v| v.checked_sub(1))
+                .ok_or(NativeError::WorkspaceOverflow)?
             || edf_len < 1
         {
             return Err(NativeError::ShortBuffer);
@@ -330,7 +336,11 @@ fn validate_native(
     if span <= 0.0 && edf_len < 1 {
         return Err(NativeError::ShortBuffer);
     }
-    let probe_span = if span > 0.0 { span } else { common.supsmu_spans[2] };
+    let probe_span = if span > 0.0 {
+        span
+    } else {
+        common.supsmu_spans[2]
+    };
     if Plan::new(n, probe_span, periodic, variance, true).is_none() {
         return Err(NativeError::PeriodicSpan);
     }
@@ -471,7 +481,8 @@ pub fn supsmu_native(
             spline_branch(n, x, y, w, smo, edf, sc, common, &mut events);
         }
         Branch::Running { span } if span > 0.0 => {
-            let plan = Plan::new(n, span, periodic, variance, true).ok_or(NativeError::PeriodicSpan)?;
+            let plan =
+                Plan::new(n, span, periodic, variance, true).ok_or(NativeError::PeriodicSpan)?;
             smooth(input, plan, &mut smo[..n], &mut sc[..n], trace);
         }
         Branch::Running { .. } => {
@@ -491,7 +502,11 @@ pub fn supsmu_native(
                     let plan = Plan::new(n, common.supsmu_spans[1], periodic, variance, false)
                         .expect("default span bounded");
                     smooth(
-                        Input { x, y: selected, weights: w },
+                        Input {
+                            x,
+                            y: selected,
+                            weights: w,
+                        },
                         plan,
                         error,
                         &mut h,
@@ -507,10 +522,7 @@ pub fn supsmu_native(
                             selected[row] = common.supsmu_spans[column];
                         }
                     }
-                    if alpha > 0.0
-                        && alpha <= 10.0
-                        && resmin < columns[5 * n + row]
-                        && resmin > 0.0
+                    if alpha > 0.0 && alpha <= 10.0 && resmin < columns[5 * n + row] && resmin > 0.0
                     {
                         selected[row] += (common.supsmu_spans[2] - selected[row])
                             * (resmin / columns[5 * n + row])
@@ -521,7 +533,11 @@ pub fn supsmu_native(
                 let plan = Plan::new(n, common.supsmu_spans[1], periodic, variance, false)
                     .expect("default span bounded");
                 smooth(
-                    Input { x, y: selected, weights: w },
+                    Input {
+                        x,
+                        y: selected,
+                        weights: w,
+                    },
                     plan,
                     &mut columns[n..2 * n],
                     &mut h,
@@ -530,7 +546,8 @@ pub fn supsmu_native(
                 let (left, right) = columns.split_at_mut(3 * n);
                 let (target, right) = right.split_at_mut(n);
                 for row in 0..n {
-                    left[n + row] = left[n + row].clamp(common.supsmu_spans[0], common.supsmu_spans[2]);
+                    left[n + row] =
+                        left[n + row].clamp(common.supsmu_spans[0], common.supsmu_spans[2]);
                     let mut f = left[n + row] - common.supsmu_spans[1];
                     target[row] = if f < 0.0 {
                         f = -f / (common.supsmu_spans[1] - common.supsmu_spans[0]);
@@ -543,7 +560,11 @@ pub fn supsmu_native(
                 let plan = Plan::new(n, common.supsmu_spans[0], periodic, variance, false)
                     .expect("default span bounded");
                 smooth(
-                    Input { x, y: target, weights: w },
+                    Input {
+                        x,
+                        y: target,
+                        weights: w,
+                    },
                     plan,
                     &mut smo[..n],
                     &mut h,
@@ -569,7 +590,9 @@ pub fn supsmu(x: &[f64], y: &[f64], w: &[f64], iper: i32, span: f64, alpha: f64)
     let common = StatsFortranCommon::default();
     // The historical public wrapper accepted shapes the checked native
     // boundary rejects; for valid statistical inputs this is the same kernel.
-    let _ = supsmu_native(n, x, y, w, iper, span, alpha, &mut smo, &mut sc, &mut edf, &common);
+    let _ = supsmu_native(
+        n, x, y, w, iper, span, alpha, &mut smo, &mut sc, &mut edf, &common,
+    );
     smo
 }
 

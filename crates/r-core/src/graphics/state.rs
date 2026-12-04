@@ -5,9 +5,9 @@
 
 use super::layout::{LayoutResult, LayoutState, ParValue, Regions};
 use crate::heap::Heap;
-use r_graphics_engine::{Color, DrawOperation, Scene};
 use r_graphics_engine::afm::PostScriptFamily;
 use r_graphics_engine::ps::{PostScriptColorModel, PostScriptPaper};
+use r_graphics_engine::{Color, DrawOperation, Scene};
 use std::collections::BTreeMap;
 
 /// GNU's default logical values — the small set the fixtures read.
@@ -66,7 +66,10 @@ pub struct GraphicsParState {
 pub enum DeviceKind {
     Svg,
     Png,
-    Pdf { compress: bool, discard: bool },
+    Pdf {
+        compress: bool,
+        discard: bool,
+    },
     PostScript {
         family: PostScriptFamily,
         /// Additional device-admitted Type 1 families in constructor order.
@@ -314,8 +317,10 @@ impl GraphicsParState {
     /// Begin a fresh page exactly as GNU's device clear: the display
     /// list resets with the background clear as its first operation.
     pub fn clear_scene(&mut self) {
-        if matches!(self.device_kind, DeviceKind::Pdf { discard: false, .. } | DeviceKind::PostScript { .. })
-            && self.device_file.is_some()
+        if matches!(
+            self.device_kind,
+            DeviceKind::Pdf { discard: false, .. } | DeviceKind::PostScript { .. }
+        ) && self.device_file.is_some()
             && !self.scene.operations().is_empty()
         {
             let (width, height) = self.scene.dimensions();
@@ -407,8 +412,12 @@ impl GraphicsParState {
             }
         }
         self.set_device_size(width, height);
-        if let DeviceKind::PostScript { x_offset, y_offset, .. } = kind {
-            self.layout.set_device_origin(f64::from(x_offset), f64::from(y_offset));
+        if let DeviceKind::PostScript {
+            x_offset, y_offset, ..
+        } = kind
+        {
+            self.layout
+                .set_device_origin(f64::from(x_offset), f64::from(y_offset));
         } else {
             self.layout.set_device_origin(0.0, 0.0);
         }

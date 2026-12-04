@@ -242,9 +242,8 @@ pub fn unique_primitive(
                                 // arranges — output ordering restoring the
                                 // original positions either way.
                                 let duplicate = representatives.iter().any(|&r| {
-                                    (0..row_len).all(|k| {
-                                        eq(&values[r + nrow * k], &values[i + nrow * k])
-                                    })
+                                    (0..row_len)
+                                        .all(|k| eq(&values[r + nrow * k], &values[i + nrow * k]))
                                 });
                                 if !duplicate {
                                     keep.push(i);
@@ -262,18 +261,15 @@ pub fn unique_primitive(
                             let mut newdims: Vec<i32> = vec![keep.len() as i32];
                             newdims.extend_from_slice(&dims[1..]);
                             let dim_obj = heap.alloc(RObject::Integer(newdims));
-                            let mut result = copy_with_attrib(
-                                heap, interner, result, "dim", dim_obj,
-                            )
-                            .unwrap_or(result);
+                            let mut result =
+                                copy_with_attrib(heap, interner, result, "dim", dim_obj)
+                                    .unwrap_or(result);
                             // GNU's dimnames lattice exactly as the
                             // drop = FALSE subset arranges — the first
                             // margin's names thinning to the survivors,
                             // the remaining margins riding untouched.
-                            if let Some(dnv) =
-                                get_attrib(heap, interner, value, "dimnames")
-                                && let Some(RObject::List(parts)) =
-                                    heap.object(dnv).cloned()
+                            if let Some(dnv) = get_attrib(heap, interner, value, "dimnames")
+                                && let Some(RObject::List(parts)) = heap.object(dnv).cloned()
                                 && !parts.is_empty()
                             {
                                 let mut newparts: Vec<ValueId> = Vec::new();
@@ -288,7 +284,8 @@ pub fn unique_primitive(
                                                     .map(|&i| rn[i])
                                                     .collect();
                                                 if kept.len() == keep.len() {
-                                                    newparts.push(heap.alloc(RObject::String(kept)));
+                                                    newparts
+                                                        .push(heap.alloc(RObject::String(kept)));
                                                 } else {
                                                     newparts.push(*part);
                                                 }
@@ -304,9 +301,9 @@ pub fn unique_primitive(
                                 }
                                 let _ = rownames_ok;
                                 let dn_obj = heap.alloc(RObject::List(newparts));
-                                if let Ok(v) = copy_with_attrib(
-                                    heap, interner, result, "dimnames", dn_obj,
-                                ) {
+                                if let Ok(v) =
+                                    copy_with_attrib(heap, interner, result, "dimnames", dn_obj)
+                                {
                                     result = v;
                                 }
                             }
@@ -334,7 +331,8 @@ pub fn unique_primitive(
                         rowdedup!(
                             String,
                             values,
-                            |a: &r_core::intern::InternedStr, b: &r_core::intern::InternedStr| a == b
+                            |a: &r_core::intern::InternedStr, b: &r_core::intern::InternedStr| a
+                                == b
                         );
                     }
                     Some(RObject::List(values)) => {
@@ -968,7 +966,10 @@ pub fn matcharg_primitive(
             // only NULL (the first-choice arrangement) or an actual
             // character vector enters pmatch — numeric input never
             // coerces through as.character here.
-            if !matches!(heap.object(v), Some(RObject::Nil) | Some(RObject::String(_))) {
+            if !matches!(
+                heap.object(v),
+                Some(RObject::Nil) | Some(RObject::String(_))
+            ) {
                 return Err(EvalError::Condition(
                     "'arg' must be NULL or a character vector".to_string(),
                 )
@@ -1064,7 +1065,8 @@ pub(super) fn duplicated_builtin(
             Some("incomparables") => {
                 // FALSE is the empty incomparables lattice; every other
                 // atomic value participates through match() equality.
-                if !matches!(heap.object(v), Some(RObject::Logical(l)) if l.first().copied().unwrap_or(0) == 0) {
+                if !matches!(heap.object(v), Some(RObject::Logical(l)) if l.first().copied().unwrap_or(0) == 0)
+                {
                     incomparables_value = Some(v);
                 }
             }
@@ -1119,37 +1121,38 @@ pub(super) fn duplicated_builtin(
     }
     // Compare elementwise as text — sufficient for atomic vectors
     // in the corpus exactly as GNU's equality semantics.
-    let atomic_keys = |heap: &Heap, interner: &SymbolInterner, value: ValueId| -> Result<Vec<String>, RSignal> {
-        let items: Vec<String> = string_vec(heap, interner, value);
-        if !items.is_empty() {
-            return Ok(items);
-        }
-        match heap.object(value) {
-            Some(RObject::Logical(values)) => Ok(values
-                .iter()
-                .map(|v| {
-                    if *v == r_core::object::NA_INTEGER {
-                        "\0NA".to_string()
-                    } else if *v != 0 {
-                        "TRUE".to_string()
-                    } else {
-                        "FALSE".to_string()
-                    }
-                })
-                .collect()),
-            _ => Ok(reals_of_value(heap, value)
-                .map_err(RSignal::from)?
-                .iter()
-                .map(|v| {
-                    if v.is_nan() {
-                        "\0NA".to_string()
-                    } else {
-                        format!("{}", v)
-                    }
-                })
-                .collect()),
-        }
-    };
+    let atomic_keys =
+        |heap: &Heap, interner: &SymbolInterner, value: ValueId| -> Result<Vec<String>, RSignal> {
+            let items: Vec<String> = string_vec(heap, interner, value);
+            if !items.is_empty() {
+                return Ok(items);
+            }
+            match heap.object(value) {
+                Some(RObject::Logical(values)) => Ok(values
+                    .iter()
+                    .map(|v| {
+                        if *v == r_core::object::NA_INTEGER {
+                            "\0NA".to_string()
+                        } else if *v != 0 {
+                            "TRUE".to_string()
+                        } else {
+                            "FALSE".to_string()
+                        }
+                    })
+                    .collect()),
+                _ => Ok(reals_of_value(heap, value)
+                    .map_err(RSignal::from)?
+                    .iter()
+                    .map(|v| {
+                        if v.is_nan() {
+                            "\0NA".to_string()
+                        } else {
+                            format!("{}", v)
+                        }
+                    })
+                    .collect()),
+            }
+        };
     let vals: Vec<String> = atomic_keys(heap, interner, positional[0])?;
     let incomparable_keys: std::collections::HashSet<String> = match incomparables_value {
         Some(value) => atomic_keys(heap, interner, value)?.into_iter().collect(),

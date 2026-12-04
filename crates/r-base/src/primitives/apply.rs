@@ -1516,11 +1516,7 @@ pub(super) fn ave_builtin(
     Ok(heap.alloc(RObject::Real(out)))
 }
 
-fn by_call_object(
-    heap: &mut Heap,
-    interner: &mut SymbolInterner,
-    raw: &[ValueId],
-) -> ValueId {
+fn by_call_object(heap: &mut Heap, interner: &mut SymbolInterner, raw: &[ValueId]) -> ValueId {
     let symbol = |heap: &mut Heap, interner: &mut SymbolInterner, text: &str| {
         let sym = interner.intern_symbol(text);
         evaluation::name_sym_obj(heap, interner, sym)
@@ -1592,10 +1588,10 @@ fn by_data_frame_builtin(
     let mut col_levels: Vec<Vec<String>> = Vec::new();
     let mut col_texts: Vec<Vec<String>> = Vec::new();
     for col in &index_cols {
-        let levels_attr = get_attrib(heap, interner, *col, "levels")
-            .map(|id| string_vec(heap, interner, id));
-        let is_factor = levels_attr.is_some()
-            && matches!(heap.object(*col), Some(RObject::Integer(_)));
+        let levels_attr =
+            get_attrib(heap, interner, *col, "levels").map(|id| string_vec(heap, interner, id));
+        let is_factor =
+            levels_attr.is_some() && matches!(heap.object(*col), Some(RObject::Integer(_)));
         let (levels, texts) = if is_factor {
             let levels = levels_attr.unwrap_or_default();
             let texts = match heap.object(*col) {
@@ -1695,8 +1691,11 @@ fn by_data_frame_builtin(
     } else {
         heap.alloc(RObject::Real(result_values))
     };
-    let dim_obj = heap.alloc(RObject::Integer(dims.iter().map(|dim| *dim as i32).collect()));
-    let mut result = copy_with_attrib(heap, interner, values, "dim", dim_obj).map_err(RSignal::from)?;
+    let dim_obj = heap.alloc(RObject::Integer(
+        dims.iter().map(|dim| *dim as i32).collect(),
+    ));
+    let mut result =
+        copy_with_attrib(heap, interner, values, "dim", dim_obj).map_err(RSignal::from)?;
 
     let dimname_entries: Vec<ValueId> = col_levels
         .iter()
@@ -1719,7 +1718,8 @@ fn by_data_frame_builtin(
     } else {
         dimnames
     };
-    result = copy_with_attrib(heap, interner, result, "dimnames", dimnames).map_err(RSignal::from)?;
+    result =
+        copy_with_attrib(heap, interner, result, "dimnames", dimnames).map_err(RSignal::from)?;
     let call = by_call_object(heap, interner, &raw);
     result = copy_with_attrib(heap, interner, result, "call", call).map_err(RSignal::from)?;
     let class_obj = heap.alloc(RObject::String(vec![interner.intern_string("by")]));

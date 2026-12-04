@@ -593,7 +593,8 @@ pub fn points_primitive(
                     b: 0,
                     a: 0,
                 };
-                circle.stroke = stroke_with_line_style(heap, color, None, Some("solid".to_string()));
+                circle.stroke =
+                    stroke_with_line_style(heap, color, None, Some("solid".to_string()));
                 circle
             }
         };
@@ -619,7 +620,9 @@ pub fn text_primitive(
         interner,
         args,
         caller_env,
-        &["x", "y", "labels", "adj", "pos", "offset", "vfont", "cex", "col", "font"],
+        &[
+            "x", "y", "labels", "adj", "pos", "offset", "vfont", "cex", "col", "font",
+        ],
     )?;
     let xs = slots[0]
         .and_then(|v| reals_of_value(heap, v).ok())
@@ -818,7 +821,11 @@ pub fn text_primitive(
         }
 
         let base_family = text_family.unwrap_or(device_family);
-        let metric_family = if font_number == 5 { PostScriptFamily::Symbol } else { base_family };
+        let metric_family = if font_number == 5 {
+            PostScriptFamily::Symbol
+        } else {
+            base_family
+        };
         let rounded_size = (font_size + 0.5).floor();
         let angle = rotation.to_radians();
         let (sin_rot, cos_rot) = angle.sin_cos();
@@ -878,13 +885,7 @@ pub fn text_primitive(
                     let metrics = if font_number == 5 {
                         measure_symbol_text(line, rounded_size)
                     } else {
-                        measure_postscript_text(
-                            line,
-                            metric_family,
-                            font_face,
-                            rounded_size,
-                            true,
-                        )
+                        measure_postscript_text(line, metric_family, font_face, rounded_size, true)
                     };
                     (f64::from(metrics.ascent), yc)
                 };
@@ -996,7 +997,11 @@ pub fn text_extent_with_family(
     let family = if font_number == 5 {
         PostScriptFamily::Symbol
     } else {
-        let normalized = if family_name.is_empty() { "Helvetica" } else { family_name.as_str() };
+        let normalized = if family_name.is_empty() {
+            "Helvetica"
+        } else {
+            family_name.as_str()
+        };
         PostScriptFamily::parse(normalized).ok_or(EvalError::TypeError(
             "unsupported font family for portable string metrics",
         ))?

@@ -11,9 +11,7 @@ use crate::afm::{
     postscript_unkerned_width_units,
 };
 use crate::scene::{DrawOperation, Scene};
-use crate::{
-    Color, DashPattern, FontFace, LineCap, LineJoin, Path, PathCommand, Point, Stroke,
-};
+use crate::{Color, DashPattern, FontFace, LineCap, LineJoin, Path, PathCommand, Point, Stroke};
 use std::io::{self, Write};
 
 fn invalid(message: &'static str) -> io::Error {
@@ -242,7 +240,9 @@ fn write_color_body(
         && color.g == color.b
         && !matches!(
             model,
-            PostScriptColorModel::Cmyk | PostScriptColorModel::Srgb | PostScriptColorModel::RgbNoGray
+            PostScriptColorModel::Cmyk
+                | PostScriptColorModel::Srgb
+                | PostScriptColorModel::RgbNoGray
         )
     {
         write!(out, "{} setgray", component(color.r))?;
@@ -361,7 +361,10 @@ fn write_font_resources(out: &mut impl Write, families: &[PostScriptFamily]) -> 
             writeln!(out, "%%IncludeResource: font {name}")?;
             writeln!(out, "/{name} findfont")?;
             writeln!(out, "dup length dict begin")?;
-            writeln!(out, "  {{1 index /FID ne {{def}} {{pop pop}} ifelse}} forall")?;
+            writeln!(
+                out,
+                "  {{1 index /FID ne {{def}} {{pop pop}} ifelse}} forall"
+            )?;
             writeln!(out, "  /Encoding ISOLatin1Encoding def")?;
             writeln!(out, "  currentdict")?;
             writeln!(out, "  end")?;
@@ -371,7 +374,10 @@ fn write_font_resources(out: &mut impl Write, families: &[PostScriptFamily]) -> 
         writeln!(out, "%%IncludeResource: font Symbol")?;
         writeln!(out, "/Symbol findfont")?;
         writeln!(out, "dup length dict begin")?;
-        writeln!(out, "  {{1 index /FID ne {{def}} {{pop pop}} ifelse}} forall")?;
+        writeln!(
+            out,
+            "  {{1 index /FID ne {{def}} {{pop pop}} ifelse}} forall"
+        )?;
         writeln!(out, "  currentdict")?;
         writeln!(out, "  end")?;
         writeln!(out, "/Font{index} exch definefont pop")?;
@@ -464,7 +470,11 @@ fn write_line_state(
         }
         writeln!(out, "{linewidth:.2} setlinewidth")?;
 
-        let adjustment = if stroke.cap == LineCap::Butt { 0.0 } else { 1.0 };
+        let adjustment = if stroke.cap == LineCap::Butt {
+            0.0
+        } else {
+            1.0
+        };
         let mut values = Vec::with_capacity(texture.intervals.len());
         let mut allzero = true;
         for (index, logical) in texture.intervals.iter().copied().enumerate() {
@@ -557,16 +567,14 @@ fn fround2(value: f64) -> f64 {
     let up = x10.ceil() / 100.0;
     let du = up - x;
     let dd = x - down;
-    sign * if du < dd || ((i10 % 2.0) == 1.0 && du == dd) { up } else { down }
+    sign * if du < dd || ((i10 % 2.0) == 1.0 && du == dd) {
+        up
+    } else {
+        down
+    }
 }
 
-fn write_rline_to(
-    out: &mut impl Write,
-    x0: f64,
-    y0: f64,
-    x1: f64,
-    y1: f64,
-) -> io::Result<()> {
+fn write_rline_to(out: &mut impl Write, x0: f64, y0: f64, x1: f64, y1: f64) -> io::Result<()> {
     let x = fround2(x1) - fround2(x0);
     let y = fround2(y1) - fround2(y0);
     if x.abs() < 0.005 {
@@ -639,12 +647,10 @@ fn circle_geometry(path: &Path, height: f32) -> Option<(f64, f64, f64)> {
         || !expected.iter().zip(&path.commands).all(|(want, got)| {
             use PathCommand as P;
             match (want, got) {
-                (P::MoveTo(a, b), P::MoveTo(c, d))
-                | (P::LineTo(a, b), P::LineTo(c, d)) => approx_eq(*a, *c) && approx_eq(*b, *d),
-                (
-                    P::CubicTo(a1, b1, a2, b2, a3, b3),
-                    P::CubicTo(c1, d1, c2, d2, c3, d3),
-                ) => {
+                (P::MoveTo(a, b), P::MoveTo(c, d)) | (P::LineTo(a, b), P::LineTo(c, d)) => {
+                    approx_eq(*a, *c) && approx_eq(*b, *d)
+                }
+                (P::CubicTo(a1, b1, a2, b2, a3, b3), P::CubicTo(c1, d1, c2, d2, c3, d3)) => {
                     approx_eq(*a1, *c1)
                         && approx_eq(*b1, *d1)
                         && approx_eq(*a2, *c2)
@@ -781,7 +787,11 @@ fn write_path(
         writeln!(out, "{x:.2} {y:.2} {radius:.2} c p{code}")?;
         return Ok(());
     }
-    let polygon = fill || path.commands.iter().any(|command| matches!(command, PathCommand::Close));
+    let polygon = fill
+        || path
+            .commands
+            .iter()
+            .any(|command| matches!(command, PathCommand::Close));
     write_generic_geometry(out, path, height, polygon)?;
     if polygon {
         writeln!(out, "cp p{code}")?;
@@ -847,7 +857,8 @@ fn write_text(
         FontFace::BoldItalic => 4,
     };
     let face = (family_index - 1) * 5 + style;
-    let rounded_size = write_font_state(out, state, face, params.font_size, context.max_point_size)?;
+    let rounded_size =
+        write_font_state(out, state, face, params.font_size, context.max_point_size)?;
     write_color(out, state, params.text_color, context.model)?;
     let hadj_value = f64::from(params.text_anchor.fraction());
     let hadj = if hadj_value == 0.0 {
@@ -888,7 +899,11 @@ fn write_text(
     // GNU therefore left-adjusts manually using the *unkerned* width sum and
     // emits ta/tb pieces inside one rotated graphics-state scope.
     let angle = f64::from(rot).to_radians();
-    let width_units = f64::from(postscript_unkerned_width_units(text, text_family, params.font_face));
+    let width_units = f64::from(postscript_unkerned_width_units(
+        text,
+        text_family,
+        params.font_face,
+    ));
     let width = 0.001 * f64::from(rounded_size) * width_units;
     let mut xcur = x0 - hadj_value * width * angle.cos();
     let mut ycur = y0 - hadj_value * width * angle.sin();
@@ -899,7 +914,11 @@ fn write_text(
         if relative {
             write!(out, "\n{xcur:.3} {} tb", ps_bytes(&encoded[nout..end]))?;
         } else {
-            write!(out, "{xcur:.2} {ycur:.2} {} {rot_text} ta", ps_bytes(&encoded[nout..end]))?;
+            write!(
+                out,
+                "{xcur:.2} {ycur:.2} {} {rot_text} ta",
+                ps_bytes(&encoded[nout..end])
+            )?;
         }
         nout = end;
         xcur = 0.001 * f64::from(rounded_size) * f64::from(kern);
@@ -909,7 +928,11 @@ fn write_text(
     if relative {
         write!(out, "\n{xcur:.3} {} tb", ps_bytes(&encoded[nout..]))?;
     } else {
-        write!(out, "{xcur:.2} {ycur:.2} {} {rot_text} ta", ps_bytes(&encoded[nout..]))?;
+        write!(
+            out,
+            "{xcur:.2} {ycur:.2} {} {rot_text} ta",
+            ps_bytes(&encoded[nout..])
+        )?;
     }
     writeln!(out, " gr")
 }
@@ -958,7 +981,15 @@ fn write_image(
     writeln!(out, "  /Width {ow} def")?;
     writeln!(out, "  /Height {oh} def")?;
     writeln!(out, "  /BitsPerComponent 8 def")?;
-    writeln!(out, "  /Decode {} def", if model == PostScriptColorModel::Gray { "[0 1]" } else { "[0 1 0 1 0 1]" })?;
+    writeln!(
+        out,
+        "  /Decode {} def",
+        if model == PostScriptColorModel::Gray {
+            "[0 1]"
+        } else {
+            "[0 1 0 1 0 1]"
+        }
+    )?;
     writeln!(out, "  /DataSource currentfile /ASCIIHexDecode filter def")?;
     writeln!(out, "  /ImageMatrix [{ow} 0 0 -{oh} 0 {oh}] def")?;
     writeln!(out, "end")?;
@@ -1007,8 +1038,11 @@ fn write_image(
                 1 => u32::from(pixel.1),
                 _ => u32::from(pixel.2),
             };
-            ((area00 * select(p1) + area10 * select(p2) + area01 * select(p3)
-                + area11 * select(p4) + 128)
+            ((area00 * select(p1)
+                + area10 * select(p2)
+                + area01 * select(p3)
+                + area11 * select(p4)
+                + 128)
                 >> 8) as u8
         };
         (channel(0), channel(1), channel(2))
@@ -1017,7 +1051,9 @@ fn write_image(
         for x in 0..ow {
             let (r, g, b) = sample(x, y);
             if model == PostScriptColorModel::Gray {
-                let gray = (0.213 * f64::from(r) + 0.715 * f64::from(g) + 0.072 * f64::from(b) + 0.49) as u8;
+                let gray =
+                    (0.213 * f64::from(r) + 0.715 * f64::from(g) + 0.072 * f64::from(b) + 0.49)
+                        as u8;
                 write!(out, "{gray:02x}")?;
             } else {
                 write!(out, "{r:02x}{g:02x}{b:02x}")?;
@@ -1057,9 +1093,7 @@ pub fn write_postscript(pages: &[Scene], options: PostScriptOptions) -> io::Resu
     } else {
         height
     };
-    let bounding_box = options
-        .bounding_box
-        .unwrap_or([0.0, 0.0, width, height]);
+    let bounding_box = options.bounding_box.unwrap_or([0.0, 0.0, width, height]);
     let mut out = Vec::new();
     if options.onefile {
         writeln!(out, "%!PS-Adobe-3.0")?;
@@ -1082,7 +1116,11 @@ pub fn write_postscript(pages: &[Scene], options: PostScriptOptions) -> io::Resu
         writeln!(
             out,
             "%%Orientation: {}",
-            if options.horizontal { "Landscape" } else { "Portrait" }
+            if options.horizontal {
+                "Landscape"
+            } else {
+                "Portrait"
+            }
         )?;
     }
     writeln!(
@@ -1154,14 +1192,11 @@ pub fn write_postscript(pages: &[Scene], options: PostScriptOptions) -> io::Resu
                     options.colormodel,
                     options.fill_odd_even,
                 )?,
-                DrawOperation::Text { text, position, params } => write_text(
-                    &mut out,
-                    &mut state,
+                DrawOperation::Text {
                     text,
-                    *position,
+                    position,
                     params,
-                    text_context,
-                )?,
+                } => write_text(&mut out, &mut state, text, *position, params, text_context)?,
                 DrawOperation::DrawImage {
                     image,
                     transform,
@@ -1195,19 +1230,40 @@ mod tests {
         scene.push(DrawOperation::Clear(Color::WHITE));
         scene.set_clip(Some([59.04, 59.04, 257.76, 142.56]));
         scene.push(DrawOperation::Path(crate::Path {
-            commands: vec![PathCommand::MoveTo(84.8, 155.73), PathCommand::LineTo(147.2, 154.14)],
+            commands: vec![
+                PathCommand::MoveTo(84.8, 155.73),
+                PathCommand::LineTo(147.2, 154.14),
+            ],
             stroke: Stroke::new(1.0, Color::BLACK),
             ..Default::default()
         }));
         scene.push(DrawOperation::Text {
             text: "hello".into(),
-            position: Point { x: 158.4, y: 105.02 },
-            params: PlotParameters { font_size: 12.0, text_color: Color::BLACK, ..Default::default() },
+            position: Point {
+                x: 158.4,
+                y: 105.02,
+            },
+            params: PlotParameters {
+                font_size: 12.0,
+                text_color: Color::BLACK,
+                ..Default::default()
+            },
         });
-        let bytes = write_postscript(&[scene], PostScriptOptions { horizontal: false, onefile: false, paper: "special", ..Default::default() }).unwrap();
+        let bytes = write_postscript(
+            &[scene],
+            PostScriptOptions {
+                horizontal: false,
+                onefile: false,
+                paper: "special",
+                ..Default::default()
+            },
+        )
+        .unwrap();
         let text = String::from_utf8(bytes).unwrap();
         assert!(text.contains("%!PS-Adobe-3.0 EPSF-3.0"));
-        assert!(text.contains("%%DocumentNeededResources: font Helvetica\n%%+ font Helvetica-Bold"));
+        assert!(
+            text.contains("%%DocumentNeededResources: font Helvetica\n%%+ font Helvetica-Bold")
+        );
         assert!(text.contains("%%Title: R Graphics Output\n%%Creator: R Software"));
         assert!(!text.contains("%%Orientation: Portrait"));
         assert!(text.contains("59.04 73.44 257.76 156.96 cl"));
@@ -1224,12 +1280,24 @@ mod tests {
         let stroke = Stroke::new(1.0, Color::RED);
         for x in [10.0, 20.0] {
             scene.push(DrawOperation::Path(crate::Path {
-                commands: vec![PathCommand::MoveTo(x, 10.0), PathCommand::LineTo(x + 5.0, 20.0)],
+                commands: vec![
+                    PathCommand::MoveTo(x, 10.0),
+                    PathCommand::LineTo(x + 5.0, 20.0),
+                ],
                 stroke: stroke.clone(),
                 ..Default::default()
             }));
         }
-        let bytes = write_postscript(&[scene], PostScriptOptions { horizontal: false, onefile: false, paper: "special", ..Default::default() }).unwrap();
+        let bytes = write_postscript(
+            &[scene],
+            PostScriptOptions {
+                horizontal: false,
+                onefile: false,
+                paper: "special",
+                ..Default::default()
+            },
+        )
+        .unwrap();
         let text = String::from_utf8(bytes).unwrap();
         assert_eq!(text.matches("1 0 0 srgb").count(), 1);
         assert_eq!(text.matches("0.75 setlinewidth").count(), 1);
@@ -1245,7 +1313,16 @@ mod tests {
         let mut circle = crate::Path::circle(50.0, 50.0, 5.0);
         circle.fill = Color::BLUE;
         scene.push(DrawOperation::Path(circle));
-        let bytes = write_postscript(&[scene], PostScriptOptions { horizontal: false, onefile: false, paper: "special", ..Default::default() }).unwrap();
+        let bytes = write_postscript(
+            &[scene],
+            PostScriptOptions {
+                horizontal: false,
+                onefile: false,
+                paper: "special",
+                ..Default::default()
+            },
+        )
+        .unwrap();
         let text = String::from_utf8(bytes).unwrap();
         assert!(text.contains("10.00 40.00 30.00 40.00 r p3"));
         assert!(text.contains("50.00 50.00 5.00 c p2"));

@@ -25,10 +25,7 @@ fn seed_type_name(object: Option<&RObject>) -> &'static str {
     }
 }
 
-fn invalid_seed_warning(
-    heap: &Heap,
-    interner: &mut SymbolInterner,
-) -> Option<String> {
+fn invalid_seed_warning(heap: &Heap, interner: &mut SymbolInterner) -> Option<String> {
     let (global, sym) = r_core::rng::seed_binding(heap, interner)?;
     let binding = r_core::env::lookup_in_frame(heap, global, sym)?;
     let object = heap.object(binding.value);
@@ -38,7 +35,10 @@ fn invalid_seed_warning(
             seed_type_name(object)
         ));
     };
-    let kinds = values.first().copied().unwrap_or(r_core::object::NA_INTEGER);
+    let kinds = values
+        .first()
+        .copied()
+        .unwrap_or(r_core::object::NA_INTEGER);
     if kinds == r_core::object::NA_INTEGER || kinds < 0 {
         return Some("'.Random.seed[1]' is not a valid integer, so ignored".to_string());
     }
@@ -48,8 +48,7 @@ fn invalid_seed_warning(
     let binom_kind = (kinds / 100000).rem_euclid(10);
     if normal > 5 || sample_kind > 1 || binom_kind > 1 {
         return Some(
-            "'.Random.seed[1]' is not a valid Normal | Sample | Binom type, so ignored"
-                .to_string(),
+            "'.Random.seed[1]' is not a valid Normal | Sample | Binom type, so ignored".to_string(),
         );
     }
     // A length-one header is GNU's reseed-on-first-use form. Accept every

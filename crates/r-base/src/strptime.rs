@@ -641,7 +641,11 @@ fn reconcile(raw: &Raw, today: i64, warnings: &mut Vec<String>, zone: &str) -> B
         );
         let local_epoch = (days * 86400 + hour * 3600 + min * 60 + sec.trunc() as i64) as f64;
         out.isdst = i64::from(zone_isdst_at(zone, local_epoch));
-        out.gmtoff = if exact_scalar_zero_zone(zone) { 0.0 } else { NA_F };
+        out.gmtoff = if exact_scalar_zero_zone(zone) {
+            0.0
+        } else {
+            NA_F
+        };
     }
 
     if year.is_none()
@@ -844,7 +848,10 @@ fn zone_abbrev_pair(zone: &str) -> Option<(String, String)> {
         && (rest.starts_with('-') || rest.starts_with('+'))
         && rest[1..].parse::<i64>().is_ok()
     {
-        return Some((fixed_hour_abbrev(tz_offset_seconds(zone)), "   ".to_string()));
+        return Some((
+            fixed_hour_abbrev(tz_offset_seconds(zone)),
+            "   ".to_string(),
+        ));
     }
     None
 }
@@ -1220,13 +1227,14 @@ mod tests {
             ]
         );
         let balanced = r_core::attrib::get_attrib(&heap, &interner, lt, "balanced");
-        assert!(matches!(balanced, Some(id) if matches!(heap.object(id), Some(RObject::Logical(v)) if v == &vec![1])));
+        assert!(
+            matches!(balanced, Some(id) if matches!(heap.object(id), Some(RObject::Logical(v)) if v == &vec![1]))
+        );
     }
 
     #[test]
     fn percent_z_reconverts_into_the_target_zone() {
-        let raw = scan("2024-01-15 12:00:00 +0200", "%Y-%m-%d %H:%M:%S %z")
-            .expect("%z scan");
+        let raw = scan("2024-01-15 12:00:00 +0200", "%Y-%m-%d %H:%M:%S %z").expect("%z scan");
         let row = reconcile(&raw, 0, &mut Vec::new(), "America/New_York");
         assert_eq!((row.hour, row.min), (5, 0));
         assert_eq!(row.gmtoff, 7200.0);

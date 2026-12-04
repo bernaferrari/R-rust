@@ -84,15 +84,7 @@ impl StatsFortranCommon {
     }
 
     /// ppr.f's `setppr`: negative method encodes tracing as `-(ism + 1)`.
-    pub fn setppr(
-        &mut self,
-        span: f64,
-        alpha: f64,
-        optlevel: i32,
-        ism: i32,
-        df: f64,
-        gcvpen: f64,
-    ) {
+    pub fn setppr(&mut self, span: f64, alpha: f64, optlevel: i32, ism: i32, df: f64, gcvpen: f64) {
         self.span = span;
         self.lf = optlevel;
         self.alpha = alpha;
@@ -562,7 +554,8 @@ impl IoState {
                 let before = self.message_output.len();
                 append(&mut self.message_output);
                 let added = self.message_output[before..].to_string();
-                self.message_output_bytes.extend_from_slice(added.as_bytes());
+                self.message_output_bytes
+                    .extend_from_slice(added.as_bytes());
                 self.transcript.push_str(&added);
             }
             return;

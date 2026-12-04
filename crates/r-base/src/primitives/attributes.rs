@@ -517,7 +517,9 @@ pub fn attrib_replacement(
         // The dimnames list is itself a list object in GNU: its own
         // attribute chain — notably names(dimnames(x)) used by array
         // dimnames labels — survives validation and padding unchanged.
-        let mut cursor = heap.get(operands[1]).map_or(ValueId::NIL, |slot| slot.attrib);
+        let mut cursor = heap
+            .get(operands[1])
+            .map_or(ValueId::NIL, |slot| slot.attrib);
         for _ in 0..10_000 {
             if cursor == ValueId::NIL {
                 break;

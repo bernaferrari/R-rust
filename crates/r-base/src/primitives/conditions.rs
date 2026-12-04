@@ -459,25 +459,23 @@ fn warning_with_condition(
         // time. errorcall receives the warning's settled call, so a caught or
         // uncaught error is not re-attributed to the warning primitive that
         // happened to surface it.
-        heap.conditions.error_call = if call == ValueId::NIL
-            || matches!(heap.object(call), Some(RObject::Nil) | None)
-        {
-            ValueId::NO_CALL
-        } else {
-            call
-        };
+        heap.conditions.error_call =
+            if call == ValueId::NIL || matches!(heap.object(call), Some(RObject::Nil) | None) {
+                ValueId::NO_CALL
+            } else {
+                call
+            };
         return Err(EvalError::Condition(format!("(converted from warning) {text}")).into());
     }
     if warn_level >= 1.0 {
         emit_immediate_warning(heap, interner, text, call, controls.no_break);
     } else if warn_level >= 0.0 {
-        let attribution = if call == ValueId::NIL
-            || matches!(heap.object(call), Some(RObject::Nil) | None)
-        {
-            None
-        } else {
-            Some(warning_deparse1s(heap, interner, call))
-        };
+        let attribution =
+            if call == ValueId::NIL || matches!(heap.object(call), Some(RObject::Nil) | None) {
+                None
+            } else {
+                Some(warning_deparse1s(heap, interner, call))
+            };
         heap.conditions
             .pending_warnings
             .push((text.to_string(), attribution));

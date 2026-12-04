@@ -705,7 +705,10 @@ fn rdqk15i(
     let reskh = resk * 0.5;
     let mut resasc = WGK[7] * (fc - reskh).abs();
     for j in 1..=7 {
-        resasc = WGK[j - 1].mul_add((fv1[j - 1] - reskh).abs() + (fv2[j - 1] - reskh).abs(), resasc);
+        resasc = WGK[j - 1].mul_add(
+            (fv1[j - 1] - reskh).abs() + (fv2[j - 1] - reskh).abs(),
+            resasc,
+        );
     }
     let result = resk * hlgth;
     resasc *= hlgth;
@@ -812,7 +815,11 @@ fn rdqagie(
     let mut iroff1 = 0i32;
     let mut iroff2 = 0i32;
     let mut iroff3 = 0i32;
-    let ksgn = if dres >= (1.0 - epmach * 50.0) * defabs { 1 } else { -1 };
+    let ksgn = if dres >= (1.0 - epmach * 50.0) * defabs {
+        1
+    } else {
+        -1
+    };
     let mut correc = 0.0;
     let mut erlarg = 0.0;
     let mut ertest = 0.0;
@@ -878,7 +885,15 @@ fn rdqagie(
             elist[last] = error1;
         }
 
-        rdqpsrt(limit, last, &mut maxerr, &mut errmax, &elist, &mut iord, &mut nrmax);
+        rdqpsrt(
+            limit,
+            last,
+            &mut maxerr,
+            &mut errmax,
+            &elist,
+            &mut iord,
+            &mut nrmax,
+        );
         if errsum <= errbnd {
             compute_global = true;
             break;
@@ -938,7 +953,14 @@ fn rdqagie(
         rlist2[numrl2] = area;
         let mut reseps = 0.0;
         let mut abseps = 0.0;
-        rdqelg(&mut numrl2, &mut rlist2, &mut reseps, &mut abseps, &mut res3la, &mut nres);
+        rdqelg(
+            &mut numrl2,
+            &mut rlist2,
+            &mut reseps,
+            &mut abseps,
+            &mut res3la,
+            &mut nres,
+        );
         ktmin += 1;
         if ktmin > 5 && abserr < errsum * 0.001 {
             ier = 5;

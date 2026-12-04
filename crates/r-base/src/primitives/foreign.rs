@@ -383,10 +383,9 @@ fn renctest_c_native_adapter(
     let elements = match heap.object(values[0]) {
         Some(RObject::String(items)) => items.clone(),
         _ => {
-            return Err(EvalError::TypeError(
-                "wrong type for argument 1 in call to Renctest",
-            )
-            .into());
+            return Err(
+                EvalError::TypeError("wrong type for argument 1 in call to Renctest").into(),
+            );
         }
     };
 
@@ -396,8 +395,16 @@ fn renctest_c_native_adapter(
         let bytes = interner.string_bytes(element);
         // There is no NA representation in .C's char** ABI: NA_STRING crosses
         // as the two literal bytes "NA" exactly as GNU's Renctest probe shows.
-        let input = if bytes == b"\0NA" { b"NA".as_slice() } else { bytes };
-        match super::native_encoding::translate_char_to_native(input, interner.enc_mark(element), native) {
+        let input = if bytes == b"\0NA" {
+            b"NA".as_slice()
+        } else {
+            bytes
+        };
+        match super::native_encoding::translate_char_to_native(
+            input,
+            interner.enc_mark(element),
+            native,
+        ) {
             Ok(bytes) => translated.push(bytes),
             Err(message) => return Err(EvalError::Condition(message.to_string()).into()),
         }
@@ -431,7 +438,12 @@ fn format_c_g(value: f64, precision: usize) -> String {
         return "nan".to_string();
     }
     if value.is_infinite() {
-        return if value.is_sign_negative() { "-inf" } else { "inf" }.to_string();
+        return if value.is_sign_negative() {
+            "-inf"
+        } else {
+            "inf"
+        }
+        .to_string();
     }
     if value == 0.0 {
         return if value.is_sign_negative() { "-0" } else { "0" }.to_string();
@@ -444,7 +456,11 @@ fn format_c_g(value: f64, precision: usize) -> String {
     let exponent: i32 = exponent.parse().unwrap_or(0);
     let negative = mantissa.starts_with('-');
     let mantissa = mantissa.trim_start_matches(['-', '+']);
-    let mut digits: String = mantissa.bytes().filter(|&b| b != b'.').map(char::from).collect();
+    let mut digits: String = mantissa
+        .bytes()
+        .filter(|&b| b != b'.')
+        .map(char::from)
+        .collect();
     while digits.len() > 1 && digits.ends_with('0') {
         digits.pop();
     }
@@ -464,7 +480,10 @@ fn format_c_g(value: f64, precision: usize) -> String {
         if decimal <= 0 {
             format!("{sign}0.{}{digits}", "0".repeat((-decimal) as usize))
         } else if decimal as usize >= digits.len() {
-            format!("{sign}{digits}{}", "0".repeat(decimal as usize - digits.len()))
+            format!(
+                "{sign}{digits}{}",
+                "0".repeat(decimal as usize - digits.len())
+            )
         } else {
             let split = decimal as usize;
             format!("{sign}{}.{}", &digits[..split], &digits[split..])
@@ -548,9 +567,9 @@ fn rcont2_c_native_adapter(
     require_foreign_length(SYMBOL, 3, ncolt.len(), ncol)?;
     require_foreign_length(SYMBOL, 5, fact.len(), total + 1)?;
     require_foreign_length(SYMBOL, 6, jwork.len(), ncol - 1)?;
-    let cells = nrow.checked_mul(ncol).ok_or_else(|| {
-        EvalError::Condition("rcont2 table size overflow".to_string())
-    })?;
+    let cells = nrow
+        .checked_mul(ncol)
+        .ok_or_else(|| EvalError::Condition("rcont2 table size overflow".to_string()))?;
     require_foreign_length(SYMBOL, 7, matrix.len(), cells)?;
     let valid_margins = |margins: &[i32]| {
         margins.iter().all(|&x| x >= 0)
@@ -563,10 +582,9 @@ fn rcont2_c_native_adapter(
         .into());
     }
     if fact[..=total].iter().any(|value| !value.is_finite()) {
-        return Err(EvalError::Condition(
-            "rcont2 factorial values must be finite".to_string(),
-        )
-        .into());
+        return Err(
+            EvalError::Condition("rcont2 factorial values must be finite".to_string()).into(),
+        );
     }
 
     r_stats::import_random_seed(heap, interner, caller_env)?;
@@ -812,10 +830,9 @@ fn smart_fortran_native_adapter(
     let q = foreign_dimension(heap, values, 3, SYMBOL, 1)?;
     let n = foreign_dimension(heap, values, 4, SYMBOL, 1)?;
     if mu > m {
-        return Err(EvalError::Condition(
-            "number of ppr terms exceeds max.terms".to_string(),
-        )
-        .into());
+        return Err(
+            EvalError::Condition("number of ppr terms exceeds max.terms".to_string()).into(),
+        );
     }
     let w = foreign_real_arg(heap, values, 5, SYMBOL)?;
     let x = foreign_real_arg(heap, values, 6, SYMBOL)?;
@@ -847,7 +864,10 @@ fn smart_fortran_native_adapter(
     )?;
     require_foreign_length(SYMBOL, 9, smod.len(), smod_need)?;
     require_foreign_length(SYMBOL, 10, nsmod, smod_need)?;
-    let sp_need = add(add(add(multiply(q, n)?, multiply(15, n)?)?, q)?, multiply(3, p)?)?;
+    let sp_need = add(
+        add(add(multiply(q, n)?, multiply(15, n)?)?, q)?,
+        multiply(3, p)?,
+    )?;
     require_foreign_length(SYMBOL, 11, sp.len(), sp_need)?;
     require_foreign_length(SYMBOL, 12, nsp, sp_need)?;
     let dp_need = add(p * (p + 1) / 2, multiply(6, p)?)?;
@@ -867,7 +887,20 @@ fn smart_fortran_native_adapter(
     let settings = heap.stats_fortran_common;
     let mut trace_events = Vec::new();
     let result = r_stats::smart::smart(
-        settings, m, mu, p, q, n, &w, &x, &y, &ww, &mut smod, &mut sp, &mut dp, &mut edf,
+        settings,
+        m,
+        mu,
+        p,
+        q,
+        n,
+        &w,
+        &x,
+        &y,
+        &ww,
+        &mut smod,
+        &mut sp,
+        &mut dp,
+        &mut edf,
         &mut trace_events,
     );
     for event in trace_events {
@@ -1308,7 +1341,6 @@ fn integrate_dqags_native_adapter(
     )
 }
 
-
 const COUNTFIELDS_EOF: i32 = -1;
 const COUNTFIELDS_NO_COMMENT: i32 = 100000;
 
@@ -1526,14 +1558,8 @@ fn countfields_native_adapter(
             return Err("cannot read from this connection".to_string());
         }
         let bytes = state.read_buf[state.cursor.min(state.read_buf.len())..].to_vec();
-        let counts = scan_countfields_bytes(
-            &bytes,
-            separator,
-            &quotes,
-            skip,
-            blank_lines_skip,
-            comment,
-        )?;
+        let counts =
+            scan_countfields_bytes(&bytes, separator, &quotes, skip, blank_lines_skip, comment)?;
         state.cursor = state.read_buf.len();
         Ok(counts)
     });
@@ -1753,7 +1779,14 @@ pub fn foreign_interface_stub(
                 && registration.package == "stats"
                 && matches!(
                     registration.symbol,
-                    "stl" | "lowesw" | "lowesp" | "pppred" | "supsmu" | "setsmu" | "setppr" | "smart"
+                    "stl"
+                        | "lowesw"
+                        | "lowesp"
+                        | "pppred"
+                        | "supsmu"
+                        | "setsmu"
+                        | "setppr"
+                        | "smart"
                 )
             {
                 let (native_tagged, naok) =

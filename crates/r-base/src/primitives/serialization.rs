@@ -1086,13 +1086,8 @@ pub(super) fn dput_builtin(
         // afterward, while an already-open connection keeps its state.
         let was_open = crate::primitives::connections::with_conn(heap, file, |state| state.open)
             .unwrap_or(false);
-        crate::primitives::connections::connection_write(
-            heap,
-            interner,
-            file,
-            payload.as_bytes(),
-        )
-        .map_err(RSignal::from)?;
+        crate::primitives::connections::connection_write(heap, interner, file, payload.as_bytes())
+            .map_err(RSignal::from)?;
         if !was_open {
             crate::primitives::connections::with_conn(heap, file, |state| {
                 state.open = false;

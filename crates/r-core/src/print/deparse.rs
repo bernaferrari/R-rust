@@ -1529,24 +1529,10 @@ fn deparse_base(
                 // weaker than the operator's; the right operand
                 // parenthesizes when its binding is weaker or equal for
                 // the left-associative family, weaker alone for ^.
-                let left = deparse_operand(
-                    ctx,
-                    heap,
-                    interner,
-                    items[0],
-                    prec,
-                    op_text == "^",
-                    depth,
-                );
-                let right = deparse_operand(
-                    ctx,
-                    heap,
-                    interner,
-                    items[1],
-                    prec,
-                    op_text != "^",
-                    depth,
-                );
+                let left =
+                    deparse_operand(ctx, heap, interner, items[0], prec, op_text == "^", depth);
+                let right =
+                    deparse_operand(ctx, heap, interner, items[1], prec, op_text != "^", depth);
                 // binop2buff frames exactly as GNU's layout lattice: the
                 // expression carries one indentation level only while its
                 // text is active, so a width break inside the chain indents
@@ -1612,8 +1598,7 @@ fn deparse_base(
             // level exactly as -(a/b) arranges.
             const UNARY: &[&str] = &["-", "+", "!", "~"];
             if UNARY.contains(&op_text.as_str()) && items.len() == 1 {
-                let operand =
-                    deparse_operand(ctx, heap, interner, items[0], 11, true, depth);
+                let operand = deparse_operand(ctx, heap, interner, items[0], 11, true, depth);
                 return format!("{}{}", op_text, operand);
             }
             if op_text == "(" {

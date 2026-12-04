@@ -339,17 +339,14 @@ impl Session {
         // less snprintf's NUL byte. Truncation is byte-oriented; the
         // multibyte tail strip runs only when the content genuinely
         // overflowed the buffer exactly as Rvsnprintf_mbcs arranges.
-        let warning_length = crate::primitives::lookup_option(
-            &self.heap,
-            &mut self.interner,
-            "warning.length",
-        )
-        .and_then(|value| match self.heap.object(value) {
-            Some(RObject::Integer(v)) => v.first().copied(),
-            _ => None,
-        })
-        .unwrap_or(1000)
-        .clamp(100, 8170) as usize;
+        let warning_length =
+            crate::primitives::lookup_option(&self.heap, &mut self.interner, "warning.length")
+                .and_then(|value| match self.heap.object(value) {
+                    Some(RObject::Integer(v)) => v.first().copied(),
+                    _ => None,
+                })
+                .unwrap_or(1000)
+                .clamp(100, 8170) as usize;
         let msg_len = warning_length.min(8192) + 1;
         let head_len = if bare { 7 } else { 9 };
         let size = msg_len.saturating_sub(head_len);
@@ -385,17 +382,14 @@ impl Session {
         // R_ConciseTraceback joins the errbuf only when showErrorCalls
         // affirms exactly as errors.c gates the append; the option
         // defaults affirmative exactly as GNU's startup arrangement.
-        let show_calls = crate::primitives::lookup_option(
-            &self.heap,
-            &mut self.interner,
-            "showErrorCalls",
-        )
-        .and_then(|value| match self.heap.object(value) {
-            Some(RObject::Logical(v)) => v.first().copied(),
-            _ => None,
-        })
-        .map(|v| v != 0 && v != r_core::object::NA_INTEGER)
-        .unwrap_or(true);
+        let show_calls =
+            crate::primitives::lookup_option(&self.heap, &mut self.interner, "showErrorCalls")
+                .and_then(|value| match self.heap.object(value) {
+                    Some(RObject::Logical(v)) => v.first().copied(),
+                    _ => None,
+                })
+                .map(|v| v != 0 && v != r_core::object::NA_INTEGER)
+                .unwrap_or(true);
         if !bare && show_calls {
             let error_head = dcall_text
                 .split(|c: char| c == '(' || c.is_whitespace())
@@ -405,9 +399,7 @@ impl Session {
             if !error_head.is_empty() && traceback.last().map(String::as_str) != Some(error_head) {
                 traceback.push(error_head.to_string());
             }
-            if !traceback.is_empty()
-                && !(traceback.len() == 1 && traceback[0] == error_head)
-            {
+            if !traceback.is_empty() && !(traceback.len() == 1 && traceback[0] == error_head) {
                 composed.extend_from_slice(b"Calls: ");
                 composed.extend_from_slice(traceback.join(" -> ").as_bytes());
                 composed.push(b'\n');
@@ -1364,14 +1356,16 @@ mod tests {
     #[test]
     fn ifelse_forces_only_selected_branches_and_keeps_test_attributes() {
         let mut session = Session::new();
-        let full = session.eval_full(r#"
+        let full = session.eval_full(
+            r#"
 stopifnot(identical(ifelse(TRUE, 3L, stop("unused")), 3L),
           identical(ifelse(FALSE, stop("unused"), "selected"), "selected"),
           identical(ifelse(NA, stop("unused"), stop("unused")), NA),
           identical(ifelse(logical(), stop("unused"), stop("unused")), logical()),
           identical(ifelse(c(a = TRUE, b = NA, c = FALSE), 1L, 2L),
                     c(a = 1L, b = NA_integer_, c = 2L)))
-"#);
+"#,
+        );
         assert_eq!(full.error, None);
     }
 

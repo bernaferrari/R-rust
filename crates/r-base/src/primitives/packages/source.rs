@@ -452,12 +452,7 @@ fn load(
         // resolve to this in-progress identity rather than a fresh substitute.
         heap.register_loaded_namespace(package, namespace);
         if let Err(message) = crate::lazyload::install_namespace_database(
-            heap,
-            interner,
-            package,
-            namespace,
-            dir,
-            exports,
+            heap, interner, package, namespace, dir, exports,
         )
         .map(|(loaded_metadata, loaded_exports, _)| {
             metadata = loaded_metadata;

@@ -1200,7 +1200,9 @@ pub fn seq_primitive(
             } else if let Some(length_value) = lookup("length.out", 3) {
                 let n = first_real(heap, length_value).map_err(RSignal::from)?;
                 if n < 0.0 {
-                    return Err(EvalError::Condition("invalid 'length.out' value".to_string()).into());
+                    return Err(
+                        EvalError::Condition("invalid 'length.out' value".to_string()).into(),
+                    );
                 }
                 let n = n as usize;
                 (0..n).map(|i| start + i as f64 * step).collect()
@@ -2712,19 +2714,15 @@ pub(super) fn drop_builtin(
 
     let dimnames = get_attrib(heap, interner, x, "dimnames").unwrap_or(ValueId::NIL);
     let dimnames_parts = drop_dimnames_parts(heap, dimnames);
-    let dimnames_part = |margin: usize| -> ValueId {
-        dimnames_parts
-            .get(margin)
-            .copied()
-            .unwrap_or(ValueId::NIL)
-    };
+    let dimnames_part =
+        |margin: usize| -> ValueId { dimnames_parts.get(margin).copied().unwrap_or(ValueId::NIL) };
 
     // Strip dim first, then reattach the reduced shape. Clearing names below
     // is deliberate even when no replacement names survive: DropDims writes
     // the names slot unconditionally for vector results, so pre-existing vector
     // names never leak through a dimensional squeeze.
-    let stripped = copy_with_attrib(heap, interner, x, "dim", ValueId::NIL)
-        .map_err(RSignal::from)?;
+    let stripped =
+        copy_with_attrib(heap, interner, x, "dim", ValueId::NIL).map_err(RSignal::from)?;
     let stripped = copy_with_attrib(heap, interner, stripped, "dimnames", ValueId::NIL)
         .map_err(RSignal::from)?;
 
@@ -2755,11 +2753,11 @@ pub(super) fn drop_builtin(
     let mut new_dim = heap.alloc(RObject::Integer(kept_dims));
     if let Some(dim_names) = get_attrib(heap, interner, dim_attr, "names") {
         let selected = drop_selected_names(heap, interner, dim_names, &retained);
-        new_dim = copy_with_attrib(heap, interner, new_dim, "names", selected)
-            .map_err(RSignal::from)?;
+        new_dim =
+            copy_with_attrib(heap, interner, new_dim, "names", selected).map_err(RSignal::from)?;
     }
-    let mut out = copy_with_attrib(heap, interner, stripped, "dim", new_dim)
-        .map_err(RSignal::from)?;
+    let mut out =
+        copy_with_attrib(heap, interner, stripped, "dim", new_dim).map_err(RSignal::from)?;
 
     let have_names = retained
         .iter()

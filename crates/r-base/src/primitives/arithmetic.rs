@@ -1436,7 +1436,6 @@ pub fn logic_not(
         operands[0],
         result,
     ))
-
 }
 
 /// `&&` and `||` — short-circuit operators over first elements only. The
@@ -1594,9 +1593,7 @@ pub fn reduction(
             .iter()
             .map(|input| difftime_units(heap, interner, *input))
             .collect();
-        let mixed = input_units
-            .iter()
-            .any(|units| units != &input_units[0]);
+        let mixed = input_units.iter().any(|units| units != &input_units[0]);
         if mixed {
             difftime_target_units = "secs".to_string();
         }
@@ -3906,9 +3903,9 @@ pub fn summary_primitive(
     // default computation hands off to summary.matrix through the
     // closure exactly as the base lattice arranges, the AsIs wrapper
     // riding along precisely because no summary.AsIs exists.
-    let is_matrix = get_attrib(heap, interner, value, "dim").is_some_and(|dim_id| {
-        matches!(heap.object(dim_id), Some(RObject::Integer(dims)) if dims.len() == 2)
-    });
+    let is_matrix = get_attrib(heap, interner, value, "dim").is_some_and(
+        |dim_id| matches!(heap.object(dim_id), Some(RObject::Integer(dims)) if dims.len() == 2),
+    );
     if is_matrix {
         let method_sym = interner.intern_symbol("summary.matrix");
         if let Some((_, binding)) = r_core::env::lookup(heap, caller_env, method_sym) {
@@ -5283,12 +5280,9 @@ pub(super) fn is_finite_builtin(
                 let answer = match id {
                     IS_FINITE => z.r.is_finite() && z.i.is_finite(),
                     IS_INFINITE => {
-                        !((z.r.is_nan() || z.r.is_finite())
-                            && (z.i.is_nan() || z.i.is_finite()))
+                        !((z.r.is_nan() || z.r.is_finite()) && (z.i.is_nan() || z.i.is_finite()))
                     }
-                    _ => {
-                        r_core::object::is_nan_real(z.r) || r_core::object::is_nan_real(z.i)
-                    }
+                    _ => r_core::object::is_nan_real(z.r) || r_core::object::is_nan_real(z.i),
                 };
                 answer as i32
             })
@@ -5324,7 +5318,8 @@ pub(super) fn is_finite_builtin(
     let mut result = heap.alloc(RObject::Logical(out));
     for attr_name in ["dim", "dimnames", "names"] {
         if let Some(av) = get_attrib(heap, interner, x, attr_name) {
-            result = copy_with_attrib(heap, interner, result, attr_name, av).map_err(RSignal::from)?;
+            result =
+                copy_with_attrib(heap, interner, result, attr_name, av).map_err(RSignal::from)?;
         }
     }
     Ok(result)

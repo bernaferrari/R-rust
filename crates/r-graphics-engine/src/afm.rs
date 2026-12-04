@@ -196,7 +196,12 @@ fn font_face_index(face: FontFace) -> usize {
 }
 
 fn helvetica_font(face: FontFace) -> &'static AfmFont {
-    static FONTS: [OnceLock<AfmFont>; 4] = [OnceLock::new(), OnceLock::new(), OnceLock::new(), OnceLock::new()];
+    static FONTS: [OnceLock<AfmFont>; 4] = [
+        OnceLock::new(),
+        OnceLock::new(),
+        OnceLock::new(),
+        OnceLock::new(),
+    ];
     const DATA: [&str; 4] = [
         include_str!("../assets/afm/Helvetica.afm"),
         include_str!("../assets/afm/Helvetica-Bold.afm"),
@@ -207,7 +212,12 @@ fn helvetica_font(face: FontFace) -> &'static AfmFont {
 }
 
 fn times_font(face: FontFace) -> &'static AfmFont {
-    static FONTS: [OnceLock<AfmFont>; 4] = [OnceLock::new(), OnceLock::new(), OnceLock::new(), OnceLock::new()];
+    static FONTS: [OnceLock<AfmFont>; 4] = [
+        OnceLock::new(),
+        OnceLock::new(),
+        OnceLock::new(),
+        OnceLock::new(),
+    ];
     const DATA: [&str; 4] = [
         include_str!("../assets/afm/Times-Roman.afm"),
         include_str!("../assets/afm/Times-Bold.afm"),
@@ -218,7 +228,12 @@ fn times_font(face: FontFace) -> &'static AfmFont {
 }
 
 fn courier_font(face: FontFace) -> &'static AfmFont {
-    static FONTS: [OnceLock<AfmFont>; 4] = [OnceLock::new(), OnceLock::new(), OnceLock::new(), OnceLock::new()];
+    static FONTS: [OnceLock<AfmFont>; 4] = [
+        OnceLock::new(),
+        OnceLock::new(),
+        OnceLock::new(),
+        OnceLock::new(),
+    ];
     const DATA: [&str; 4] = [
         include_str!("../assets/afm/Courier.afm"),
         include_str!("../assets/afm/Courier-Bold.afm"),
@@ -289,13 +304,21 @@ pub fn postscript_kern_positions(
 
 /// Sum of unkered device-encoded glyph widths in 1/1000 em, exactly the
 /// correction PostScriptTextKern applies before segmented output.
-pub fn postscript_unkerned_width_units(text: &str, family: PostScriptFamily, face: FontFace) -> i32 {
+pub fn postscript_unkerned_width_units(
+    text: &str,
+    family: PostScriptFamily,
+    face: FontFace,
+) -> i32 {
     let font = family.face_font(face);
     encode_latin1(text)
         .iter()
         .map(|&byte| {
             let width = font.glyph(byte).width;
-            if width == NA_SHORT { 0 } else { i32::from(width) }
+            if width == NA_SHORT {
+                0
+            } else {
+                i32::from(width)
+            }
         })
         .sum()
 }
@@ -386,10 +409,18 @@ fn parse_afm(data: &str, reencode_latin1: bool) -> AfmFont {
             font_name = rest.trim().to_owned();
         } else if line.starts_with("C ") {
             let fields: Vec<&str> = line.split(';').collect();
-            let Some(code_text) = field_value(&fields, "C") else { continue };
-            let Some(width_text) = field_value(&fields, "WX") else { continue };
-            let Some(name) = field_value(&fields, "N") else { continue };
-            let Some(bbox_text) = field_value(&fields, "B") else { continue };
+            let Some(code_text) = field_value(&fields, "C") else {
+                continue;
+            };
+            let Some(width_text) = field_value(&fields, "WX") else {
+                continue;
+            };
+            let Some(name) = field_value(&fields, "N") else {
+                continue;
+            };
+            let Some(bbox_text) = field_value(&fields, "B") else {
+                continue;
+            };
             let width = width_text.parse::<i16>().unwrap_or(NA_SHORT);
             let mut bbox = [0; 4];
             for (target, value) in bbox.iter_mut().zip(bbox_text.split_whitespace()) {
@@ -419,7 +450,11 @@ fn parse_afm(data: &str, reencode_latin1: bool) -> AfmFont {
                 && first != "space"
                 && second != "space"
             {
-                kern_specs.push((first.to_owned(), second.to_owned(), kern.parse::<i16>().unwrap_or(0)));
+                kern_specs.push((
+                    first.to_owned(),
+                    second.to_owned(),
+                    kern.parse::<i16>().unwrap_or(0),
+                ));
             }
         }
     }
@@ -433,8 +468,12 @@ fn parse_afm(data: &str, reencode_latin1: bool) -> AfmFont {
 
     let mut kern_pairs = Vec::new();
     for (first, second, kern) in kern_specs {
-        let Some(first_positions) = names_by_code.get(&first) else { continue };
-        let Some(second_positions) = names_by_code.get(&second) else { continue };
+        let Some(first_positions) = names_by_code.get(&first) else {
+            continue;
+        };
+        let Some(second_positions) = names_by_code.get(&second) else {
+            continue;
+        };
         for &first_byte in first_positions {
             for &second_byte in second_positions {
                 kern_pairs.push(KernPair {
@@ -491,7 +530,9 @@ mod tests {
         assert_eq!(helvetica_font(FontFace::Plain).font_name(), "Helvetica");
         assert!((width("WWW", PostScriptFamily::Helvetica, FontFace::Plain) - 33.984).abs() < 1e-5);
         assert!((width("iii", PostScriptFamily::Helvetica, FontFace::Plain) - 7.992).abs() < 1e-5);
-        assert!((width("hello", PostScriptFamily::Helvetica, FontFace::Plain) - 25.344).abs() < 1e-5);
+        assert!(
+            (width("hello", PostScriptFamily::Helvetica, FontFace::Plain) - 25.344).abs() < 1e-5
+        );
         // A/V is kerned by -70/1000em; T/o by -120/1000em.
         assert!((width("AV", PostScriptFamily::Helvetica, FontFace::Plain) - 15.168).abs() < 1e-5);
         assert!((width("To", PostScriptFamily::Helvetica, FontFace::Plain) - 12.564).abs() < 1e-5);
@@ -508,11 +549,19 @@ mod tests {
 
     #[test]
     fn capital_m_metrics_match_gnu_string_height_inputs() {
-        let helvetica = measure_postscript_text("M", PostScriptFamily::Helvetica, FontFace::Plain, 12.0, true);
+        let helvetica = measure_postscript_text(
+            "M",
+            PostScriptFamily::Helvetica,
+            FontFace::Plain,
+            12.0,
+            true,
+        );
         assert!((helvetica.ascent - 8.616).abs() < 1e-5);
-        let times = measure_postscript_text("M", PostScriptFamily::Times, FontFace::Plain, 12.0, true);
+        let times =
+            measure_postscript_text("M", PostScriptFamily::Times, FontFace::Plain, 12.0, true);
         assert!((times.ascent - 7.944).abs() < 1e-5);
-        let courier = measure_postscript_text("M", PostScriptFamily::Courier, FontFace::Plain, 12.0, true);
+        let courier =
+            measure_postscript_text("M", PostScriptFamily::Courier, FontFace::Plain, 12.0, true);
         assert!((courier.ascent - 6.744).abs() < 1e-5);
     }
 

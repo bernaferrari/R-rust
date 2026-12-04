@@ -1361,9 +1361,7 @@ pub(super) fn methods_builtin(
                 name.as_bytes()[idx] == b'.'
             }
         } else if let Some(g) = generic.as_deref() {
-            name.len() > g.len() + 1 && name.starts_with(g) && {
-                name.as_bytes()[g.len()] == b'.'
-            }
+            name.len() > g.len() + 1 && name.starts_with(g) && { name.as_bytes()[g.len()] == b'.' }
         } else {
             false
         }
@@ -1441,7 +1439,12 @@ pub(super) fn methods_builtin(
         heap,
         interner,
         vec![visible, from, generic_col, is_s4],
-        vec!["visible".into(), "from".into(), "generic".into(), "isS4".into()],
+        vec![
+            "visible".into(),
+            "from".into(),
+            "generic".into(),
+            "isS4".into(),
+        ],
     )?;
     let rownames = heap.alloc(RObject::String(
         found
@@ -1449,14 +1452,18 @@ pub(super) fn methods_builtin(
             .map(|name| interner.intern_string(name))
             .collect(),
     ));
-    let info = copy_with_attrib(heap, interner, info, "row.names", rownames).map_err(RSignal::from)?;
+    let info =
+        copy_with_attrib(heap, interner, info, "row.names", rownames).map_err(RSignal::from)?;
 
     let out: Vec<r_core::intern::InternedStr> =
         found.iter().map(|m| interner.intern_string(m)).collect();
     let result = heap.alloc(RObject::String(out));
     let result = copy_with_attrib(heap, interner, result, "info", info).map_err(RSignal::from)?;
     let byclass = heap.alloc(RObject::Logical(vec![0]));
-    let result = copy_with_attrib(heap, interner, result, "byclass", byclass).map_err(RSignal::from)?;
-    let class_obj = heap.alloc(RObject::String(vec![interner.intern_string("MethodsFunction")]));
+    let result =
+        copy_with_attrib(heap, interner, result, "byclass", byclass).map_err(RSignal::from)?;
+    let class_obj = heap.alloc(RObject::String(vec![
+        interner.intern_string("MethodsFunction"),
+    ]));
     copy_with_attrib(heap, interner, result, "class", class_obj).map_err(RSignal::from)
 }

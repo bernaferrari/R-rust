@@ -260,7 +260,11 @@ pub fn subset_primitive(
     // it in the `[.factor` closure): levels and class ride the subset, and
     // an explicit drop=TRUE re-factors away unused levels.
     let histogram_without_method = get_attrib(heap, interner, prepared_source, "class")
-        .is_some_and(|class| string_vec(heap, interner, class).iter().any(|name| name == "histogram"));
+        .is_some_and(|class| {
+            string_vec(heap, interner, class)
+                .iter()
+                .any(|name| name == "histogram")
+        });
     if result != ValueId::NIL
         && get_attrib(heap, interner, prepared_source, "class").is_some()
         && !histogram_without_method
@@ -796,36 +800,42 @@ pub fn data_frame_matrix_subset(
         let evaluated = eval(heap, interner, raw_index, caller_env)?;
         let evaluated = force_if_promise(heap, interner, evaluated)?;
         match heap.object(evaluated) {
-            Some(RObject::Integer(values)) => Ok((values
-                .iter()
-                .filter(|&&value| value != 0)
-                .map(|v| {
-                    if *v == r_core::object::NA_INTEGER {
-                        usize::MAX
-                    } else if *v < 0 {
-                        // Negative indexes carry a tag disjoint from the NA
-                        // sentinel so all-NA selection remains positive-style
-                        // insertion rather than collapsing into index -1.
-                        NEGATIVE_SUBSCRIPT_TAG | ((-*v - 1) as usize)
-                    } else {
-                        (*v - 1) as usize
-                    }
-                })
-                .collect(), false)),
-            Some(RObject::Real(values)) => Ok((values
-                .iter()
-                .filter(|&&value| value.is_nan() || value.trunc() != 0.0)
-                .map(|v| {
-                    if v.is_nan() {
-                        usize::MAX
-                    } else if *v < 0.0 {
-                        let iv = *v as i32;
-                        NEGATIVE_SUBSCRIPT_TAG | ((-iv - 1) as usize)
-                    } else {
-                        (*v as i32 - 1) as usize
-                    }
-                })
-                .collect(), false)),
+            Some(RObject::Integer(values)) => Ok((
+                values
+                    .iter()
+                    .filter(|&&value| value != 0)
+                    .map(|v| {
+                        if *v == r_core::object::NA_INTEGER {
+                            usize::MAX
+                        } else if *v < 0 {
+                            // Negative indexes carry a tag disjoint from the NA
+                            // sentinel so all-NA selection remains positive-style
+                            // insertion rather than collapsing into index -1.
+                            NEGATIVE_SUBSCRIPT_TAG | ((-*v - 1) as usize)
+                        } else {
+                            (*v - 1) as usize
+                        }
+                    })
+                    .collect(),
+                false,
+            )),
+            Some(RObject::Real(values)) => Ok((
+                values
+                    .iter()
+                    .filter(|&&value| value.is_nan() || value.trunc() != 0.0)
+                    .map(|v| {
+                        if v.is_nan() {
+                            usize::MAX
+                        } else if *v < 0.0 {
+                            let iv = *v as i32;
+                            NEGATIVE_SUBSCRIPT_TAG | ((-iv - 1) as usize)
+                        } else {
+                            (*v as i32 - 1) as usize
+                        }
+                    })
+                    .collect(),
+                false,
+            )),
             Some(RObject::Logical(values)) if values.is_empty() => Ok((Vec::new(), false)),
             Some(RObject::Logical(values)) => {
                 let mut positions = Vec::new();
@@ -839,13 +849,16 @@ pub fn data_frame_matrix_subset(
                 }
                 Ok((positions, false))
             }
-            Some(RObject::String(values)) => Ok((values
-                .iter()
-                .map(|v| {
-                    let text = interner.string_text(*v).to_string();
-                    names.iter().position(|n| n == &text).unwrap_or(usize::MAX)
-                })
-                .collect(), true)),
+            Some(RObject::String(values)) => Ok((
+                values
+                    .iter()
+                    .map(|v| {
+                        let text = interner.string_text(*v).to_string();
+                        names.iter().position(|n| n == &text).unwrap_or(usize::MAX)
+                    })
+                    .collect(),
+                true,
+            )),
             _ => Err(EvalError::TypeError("unsupported subscript type").into()),
         }
     };
@@ -1667,7 +1680,10 @@ pub fn subset_impl(
                     .collect();
                 if ints.iter().any(|v| *v < 0) {
                     if ints.iter().any(|v| *v > 0) {
-                        return Err(EvalError::TypeError("cannot mix positive and negative subscripts").into());
+                        return Err(EvalError::TypeError(
+                            "cannot mix positive and negative subscripts",
+                        )
+                        .into());
                     }
                     let excluded: std::collections::HashSet<usize> = ints
                         .iter()
@@ -1684,9 +1700,15 @@ pub fn subset_impl(
                 }
             }
             Some(RObject::Integer(values)) => {
-                if values.iter().any(|v| *v < 0 && *v != r_core::object::NA_INTEGER) {
+                if values
+                    .iter()
+                    .any(|v| *v < 0 && *v != r_core::object::NA_INTEGER)
+                {
                     if values.iter().any(|v| *v > 0) {
-                        return Err(EvalError::TypeError("cannot mix positive and negative subscripts").into());
+                        return Err(EvalError::TypeError(
+                            "cannot mix positive and negative subscripts",
+                        )
+                        .into());
                     }
                     let excluded: std::collections::HashSet<usize> = values
                         .iter()
@@ -2200,7 +2222,9 @@ fn prepare_extract_call(
                     let value = eval_extract_operand(heap, interner, car, caller_env)?;
                     // A literal NULL exact control is the absent control in
                     // GNU's ExtractExactArg lattice, restoring the default.
-                    exact = if value == ValueId::NIL || matches!(heap.object(value), Some(RObject::Nil)) {
+                    exact = if value == ValueId::NIL
+                        || matches!(heap.object(value), Some(RObject::Nil))
+                    {
                         1
                     } else {
                         exact_as_logical(heap, interner, value)
@@ -2336,10 +2360,7 @@ fn integer_one_index(index: i32, len: usize) -> Result<i64, RSignal> {
     if len == 2 && index > -3 {
         return Ok(i64::from(2 + index));
     }
-    Err(EvalError::TypeError(
-        "attempt to select more than one element in integerOneIndex",
-    )
-    .into())
+    Err(EvalError::TypeError("attempt to select more than one element in integerOneIndex").into())
 }
 
 /// GNU get1index for the `[[` lattice. The return is zero-based; negative
@@ -2389,7 +2410,10 @@ fn gnu_get1index(
 
     match heap.object(subscript).cloned() {
         Some(RObject::Logical(values)) | Some(RObject::Integer(values)) => {
-            let index = values.get(position).copied().unwrap_or(r_core::object::NA_INTEGER);
+            let index = values
+                .get(position)
+                .copied()
+                .unwrap_or(r_core::object::NA_INTEGER);
             if index == r_core::object::NA_INTEGER {
                 Ok(-1)
             } else {
@@ -2650,11 +2674,9 @@ fn extract_vector_indexed(
             caller_env,
         )?;
         if offset < 0 || offset as usize >= len {
-            return Err(EvalError::Condition(format!(
-                "no such index at level {}\n",
-                position + 1
-            ))
-            .into());
+            return Err(
+                EvalError::Condition(format!("no such index at level {}\n", position + 1)).into(),
+            );
         }
         current = extract_element_at(heap, current, offset as usize)?;
     }
@@ -2743,12 +2765,11 @@ fn finish_factor_extraction(
             .map_err(RSignal::from)?;
     }
     if let Some(levels) = get_attrib(heap, interner, source, "levels") {
-        result = copy_with_attrib(heap, interner, result, "levels", levels)
-            .map_err(RSignal::from)?;
+        result =
+            copy_with_attrib(heap, interner, result, "levels", levels).map_err(RSignal::from)?;
     }
     if let Some(class) = get_attrib(heap, interner, source, "class") {
-        result = copy_with_attrib(heap, interner, result, "class", class)
-            .map_err(RSignal::from)?;
+        result = copy_with_attrib(heap, interner, result, "class", class).map_err(RSignal::from)?;
     }
     Ok(result)
 }
@@ -2802,7 +2823,9 @@ pub fn extract_primitive(
         || source == ValueId::EMPTY_ENV
     {
         if nsubs != 1 {
-            return Err(EvalError::TypeError("wrong arguments for subsetting an environment").into());
+            return Err(
+                EvalError::TypeError("wrong arguments for subsetting an environment").into(),
+            );
         }
         let key = match heap.object(prepared.subscripts[0]) {
             Some(RObject::String(values)) if values.len() == 1 => {

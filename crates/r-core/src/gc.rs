@@ -159,7 +159,10 @@ pub fn collect(heap: &mut Heap, roots: &RootSet<'_>) -> GcOutcome {
             }
         }
         for (closure, bytecode) in heap.compiled_body_entries() {
-            if is_marked(&marks, closure) && !is_marked(&marks, bytecode) && heap.get(bytecode).is_some() {
+            if is_marked(&marks, closure)
+                && !is_marked(&marks, bytecode)
+                && heap.get(bytecode).is_some()
+            {
                 worklist.push(bytecode);
                 mark_reachable(heap, &mut marks, &mut worklist, &mut weak_edges, |_, _| {
                     false

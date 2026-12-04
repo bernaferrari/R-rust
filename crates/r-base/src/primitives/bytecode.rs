@@ -120,12 +120,18 @@ pub(super) fn deep_duplicate(heap: &mut Heap, value: ValueId) -> ValueId {
         RObject::String(values) => RObject::String(values),
         RObject::Raw(values) => RObject::Raw(values),
         RObject::Closure { formals, body, env } => RObject::Closure { formals, body, env },
-        RObject::List(items) => {
-            RObject::List(items.iter().map(|&item| deep_duplicate(heap, item)).collect())
-        }
-        RObject::Expression(items) => {
-            RObject::Expression(items.iter().map(|&item| deep_duplicate(heap, item)).collect())
-        }
+        RObject::List(items) => RObject::List(
+            items
+                .iter()
+                .map(|&item| deep_duplicate(heap, item))
+                .collect(),
+        ),
+        RObject::Expression(items) => RObject::Expression(
+            items
+                .iter()
+                .map(|&item| deep_duplicate(heap, item))
+                .collect(),
+        ),
         RObject::Pairlist { .. } | RObject::Language { .. } => {
             return duplicate_chain(heap, value);
         }

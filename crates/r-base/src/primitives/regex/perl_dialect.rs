@@ -52,9 +52,9 @@ fn alpha_assertion_verb(rest: &str) -> Option<(usize, AlphaAssertion)> {
         ("(*plb:", AlphaAssertion::PositiveLookbehind),
         ("(*nlb:", AlphaAssertion::NegativeLookbehind),
     ];
-    fixed.into_iter().find_map(|(text, kind)| {
-        rest.starts_with(text).then_some((text.len(), kind))
-    })
+    fixed
+        .into_iter()
+        .find_map(|(text, kind)| rest.starts_with(text).then_some((text.len(), kind)))
 }
 
 impl AlphaAssertion {
@@ -170,10 +170,7 @@ fn control_verb_parts(rest: &str) -> Option<(usize, ControlVerb, Option<&str>)> 
         }
     }
     if rest.starts_with("(*:") {
-        let close = bytes[3..]
-            .iter()
-            .position(|b| *b == b')')
-            .map(|p| 3 + p)?;
+        let close = bytes[3..].iter().position(|b| *b == b')').map(|p| 3 + p)?;
         if close > 3 {
             return Some((close + 1, ControlVerb::Mark, Some(&rest[3..close])));
         }
@@ -523,7 +520,10 @@ pub(super) fn diagnose(source: &str) -> Option<(String, usize)> {
                             .map_or(len, |p| i + 2 + p);
                         return Some(("(*MARK) must have an argument".into(), close));
                     }
-                    if bytes.get(i + 2).is_some_and(|byte| byte.is_ascii_lowercase()) {
+                    if bytes
+                        .get(i + 2)
+                        .is_some_and(|byte| byte.is_ascii_lowercase())
+                    {
                         // A lower-case verb opening is in PCRE's alpha-assertion
                         // namespace. When the spelling is not one of the valid
                         // assertion openers, PCRE reports at the first colon when
@@ -989,11 +989,7 @@ fn barrier_layout(
     output
 }
 
-fn rewrite_accept(
-    source: &str,
-    tokens: &[ScannedControl],
-    first_accept: usize,
-) -> String {
+fn rewrite_accept(source: &str, tokens: &[ScannedControl], first_accept: usize) -> String {
     let startup = startup_settings(source).end;
     let first = &tokens[first_accept];
     let mut prefix = String::new();
@@ -1071,9 +1067,9 @@ pub(super) fn rewrite_controls(source: &str) -> Option<ControlRewrite> {
     // and leaves the optimized leading-COMMIT spelling unsupported.
     let startup = startup_settings(source);
     if !startup.no_start_opt
-        && tokens.iter().any(|token| {
-            token.kind == ControlVerb::Commit && token.start == startup.end
-        })
+        && tokens
+            .iter()
+            .any(|token| token.kind == ControlVerb::Commit && token.start == startup.end)
     {
         return None;
     }
@@ -1104,7 +1100,11 @@ pub(super) fn rewrite_controls(source: &str) -> Option<ControlRewrite> {
     if !tokens.iter().all(|token| {
         matches!(
             token.kind,
-            ControlVerb::Commit | ControlVerb::Skip | ControlVerb::Prune | ControlVerb::Then | ControlVerb::Mark
+            ControlVerb::Commit
+                | ControlVerb::Skip
+                | ControlVerb::Prune
+                | ControlVerb::Then
+                | ControlVerb::Mark
         )
     }) {
         return None;

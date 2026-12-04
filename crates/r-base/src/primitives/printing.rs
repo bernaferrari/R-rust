@@ -1823,7 +1823,11 @@ pub fn formatc_primitive(
                         // trailing zeroes and the decimal point; otherwise both
                         // trim exactly as fg arranges. Zero itself stays "0".
                         if v == 0.0 {
-                            if v.is_sign_negative() { "-0".to_string() } else { "0".to_string() }
+                            if v.is_sign_negative() {
+                                "-0".to_string()
+                            } else {
+                                "0".to_string()
+                            }
                         } else {
                             let exponent = v.abs().log10().floor() as i32;
                             let decimals = (digits as i32 - exponent - 1).max(0) as usize;
@@ -2262,7 +2266,9 @@ fn deparse_control_bits(
     control: ValueId,
 ) -> Result<u32, RSignal> {
     match heap.object(control) {
-        Some(RObject::Integer(vals)) if vals.len() == 1 && vals[0] != r_core::object::NA_INTEGER => {
+        Some(RObject::Integer(vals))
+            if vals.len() == 1 && vals[0] != r_core::object::NA_INTEGER =>
+        {
             return Ok(vals[0] as u32);
         }
         Some(RObject::Real(vals)) if vals.len() == 1 && vals[0].is_finite() => {
@@ -2445,7 +2451,12 @@ pub(super) fn deparse1_builtin(
         .map(|index| coercion::first_as_integer(heap, operands[index]))
         .unwrap_or(-1);
     let text = r_core::print::deparse_with_width_control(
-        heap, interner, operands[0], backtick, cutoff, opts,
+        heap,
+        interner,
+        operands[0],
+        backtick,
+        cutoff,
+        opts,
     );
     // GNU's control lattice exactly — the quoteExpressions bit wraps
     // non-atomic language objects in quote() exactly as deparse.c's
@@ -2523,7 +2534,6 @@ pub(super) fn deparse1_builtin(
     )))
 }
 
-
 /// GNU format.default argument matching exactly: exact tags win first,
 /// then a unique prefix of the public formals partial-matches. The
 /// simplified internal wrapper carries every non-x argument through dots,
@@ -2548,9 +2558,15 @@ fn format_control_tag(tag: &str) -> Option<&'static str> {
     if let Some(&exact) = NAMES.iter().find(|&&name| name == tag) {
         return Some(exact);
     }
-    let mut matches = NAMES.iter().filter(|&&name| !tag.is_empty() && name.starts_with(tag));
+    let mut matches = NAMES
+        .iter()
+        .filter(|&&name| !tag.is_empty() && name.starts_with(tag));
     let first = matches.next().copied();
-    if matches.next().is_none() { first } else { None }
+    if matches.next().is_none() {
+        first
+    } else {
+        None
+    }
 }
 
 pub(super) fn format_builtin(
@@ -2890,12 +2906,12 @@ pub(super) fn format_builtin(
                                         Some(310)
                                     }
                                 }),
-                                Some(RObject::Integer(vals)) => vals.first().and_then(|&x| {
-                                    (x != r_core::object::NA_INTEGER).then_some(x)
-                                }),
-                                Some(RObject::Real(vals)) => vals.first().and_then(|&x| {
-                                    (!x.is_nan()).then_some(x as i32)
-                                }),
+                                Some(RObject::Integer(vals)) => vals
+                                    .first()
+                                    .and_then(|&x| (x != r_core::object::NA_INTEGER).then_some(x)),
+                                Some(RObject::Real(vals)) => vals
+                                    .first()
+                                    .and_then(|&x| (!x.is_nan()).then_some(x as i32)),
                                 _ => None,
                             };
                         }

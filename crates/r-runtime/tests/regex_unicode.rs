@@ -19,4 +19,7 @@ contract!(empty_matches, "perl-empty-pattern-contract");
 contract!(capture_matrices, "gregexpr-capture-attribution-contract");
 contract!(unicode_and_byte_offsets, "regex-unicode-public-contract");
 contract!(pcre_alpha_assertions, "pcre-alpha-assertion-contract");
-contract!(pcre_backtracking_control, "pcre-backtracking-control-contract");
+contract!(
+    pcre_backtracking_control,
+    "pcre-backtracking-control-contract"
+);

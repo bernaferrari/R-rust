@@ -329,7 +329,6 @@ pub type PersistentNamer<'a> = dyn Fn(ValueId) -> Option<Vec<String>> + 'a;
 /// identity it denotes.
 pub type PersistentResolver<'a> = dyn Fn(&[String]) -> Option<ValueId> + 'a;
 
-
 /// Reference keys exactly as GNU's object-identity table arranges — but
 /// keyed by symbol identity rather than heap object, since the runtime's
 /// symbols are per-object spellings of the one interned name GNU would
@@ -1266,12 +1265,18 @@ pub fn encode_rds_with_persistent_namer(
         persistent_namer,
     };
     match format {
-        WireFormat::Ascii | WireFormat::AsciiHex => writer.out.extend_from_slice(b"A
-"),
-        WireFormat::Binary => writer.out.extend_from_slice(b"B
-"),
-        WireFormat::Xdr => writer.out.extend_from_slice(b"X
-"),
+        WireFormat::Ascii | WireFormat::AsciiHex => writer.out.extend_from_slice(
+            b"A
+",
+        ),
+        WireFormat::Binary => writer.out.extend_from_slice(
+            b"B
+",
+        ),
+        WireFormat::Xdr => writer.out.extend_from_slice(
+            b"X
+",
+        ),
     }
     writer.out_int(version as i32);
     writer.out_int(WRITER_VERSION as i32);
@@ -2292,8 +2297,6 @@ pub fn decode_rds_with_persistent_resolver(
 mod tests {
     use super::*;
 
-
-
     #[test]
     fn persistent_environment_hook_round_trips_identity() {
         let mut heap = Heap::new();
@@ -2315,13 +2318,17 @@ mod tests {
         // Two occurrences cross as two PERSISTSXP items exactly as GNU's
         // hook-before-reference-check order arranges; the restore hook is
         // responsible for identity unification.
-        assert_eq!(bytes.windows(4).filter(|w| *w == PERSISTSXP.to_be_bytes()).count(), 2);
+        assert_eq!(
+            bytes
+                .windows(4)
+                .filter(|w| *w == PERSISTSXP.to_be_bytes())
+                .count(),
+            2
+        );
 
         let mut decode_heap = Heap::new();
         let placeholder = crate::env::new_environment(&mut decode_heap, ValueId::EMPTY_ENV);
-        let resolver = |names: &[String]| {
-            (names == ["env", "1"]).then_some(placeholder)
-        };
+        let resolver = |names: &[String]| (names == ["env", "1"]).then_some(placeholder);
         let (decoded, _) = decode_rds_with_persistent_resolver(
             &mut decode_heap,
             &mut interner,
@@ -2368,19 +2375,33 @@ mod tests {
         let Some(RObject::List(items)) = decode_heap.object(decoded).cloned() else {
             panic!("reference-object round trip root is a list");
         };
-        assert_eq!(items[0], items[1], "external pointers use the reference lattice");
-        assert_eq!(items[2], items[3], "weak references use the reference lattice");
+        assert_eq!(
+            items[0], items[1],
+            "external pointers use the reference lattice"
+        );
+        assert_eq!(
+            items[2], items[3],
+            "weak references use the reference lattice"
+        );
         let Some(RObject::External(payload)) = decode_heap.object(items[0]) else {
             panic!("first item is an external pointer");
         };
-        let pointer = payload.downcast_ref::<ExternalPointer>().expect("external payload");
-        assert!(matches!(decode_heap.object(pointer.protected), Some(RObject::Integer(v)) if v == &vec![7]));
-        assert!(matches!(decode_heap.object(items[2]), Some(RObject::WeakRef { key, .. }) if *key == ValueId::NIL));
+        let pointer = payload
+            .downcast_ref::<ExternalPointer>()
+            .expect("external payload");
+        assert!(
+            matches!(decode_heap.object(pointer.protected), Some(RObject::Integer(v)) if v == &vec![7])
+        );
+        assert!(
+            matches!(decode_heap.object(items[2]), Some(RObject::WeakRef { key, .. }) if *key == ValueId::NIL)
+        );
     }
 
     #[test]
     fn gnu_compiled_closure_round_trip_is_byte_exact() {
-        let bytes = include_bytes!("../../r-runtime/tests/fixtures/gnu-bytecode-calls/identity-promise.rds");
+        let bytes = include_bytes!(
+            "../../r-runtime/tests/fixtures/gnu-bytecode-calls/identity-promise.rds"
+        );
         let mut heap = Heap::new();
         let mut interner = SymbolInterner::new();
         let (decoded, consumed) = decode_rds(

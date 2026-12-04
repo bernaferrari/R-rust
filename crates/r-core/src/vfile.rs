@@ -60,7 +60,9 @@ pub fn read_file_at(heap: &Heap, path: &str, offset: usize, len: usize) -> io::R
     let host = crate::path_policy::resolve_host_path(heap.io.path_policy.as_ref(), path)
         .ok_or(io::ErrorKind::PermissionDenied)?;
     let mut file = std::fs::File::open(host)?;
-    file.seek(SeekFrom::Start(u64::try_from(offset).map_err(io::Error::other)?))?;
+    file.seek(SeekFrom::Start(
+        u64::try_from(offset).map_err(io::Error::other)?,
+    ))?;
     let mut out = vec![0; len];
     file.read_exact(&mut out)?;
     Ok(out)

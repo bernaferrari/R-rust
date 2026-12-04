@@ -41,12 +41,12 @@ fn utf8_advance(bytes: &[u8], pos: usize) -> Result<usize, String> {
     ))
 }
 
-fn advance_character(
-    bytes: &[u8],
-    pos: usize,
-    mbcs: bool,
-) -> Result<usize, String> {
-    if mbcs { utf8_advance(bytes, pos) } else { Ok(1) }
+fn advance_character(bytes: &[u8], pos: usize, mbcs: bool) -> Result<usize, String> {
+    if mbcs {
+        utf8_advance(bytes, pos)
+    } else {
+        Ok(1)
+    }
 }
 
 fn translate_element(

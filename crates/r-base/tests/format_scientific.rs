@@ -20,6 +20,8 @@ stopifnot(identical(format(5e-324), "4.940656e-324"))
 stopifnot(identical(format(2.5e-312, digits=15), "2.49999999999863e-312"))
 cat("ok\n")
 "#;
-    let output = session.eval_script(script).expect("format scientific probe");
+    let output = session
+        .eval_script(script)
+        .expect("format scientific probe");
     assert_eq!(output, "ok\n");
 }

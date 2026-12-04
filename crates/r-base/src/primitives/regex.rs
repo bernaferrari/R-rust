@@ -53,10 +53,7 @@ struct CompiledControl {
 
 impl PerlRegex {
     fn next_position(text: &str, pos: usize) -> Option<usize> {
-        text[pos..]
-            .chars()
-            .next()
-            .map(|ch| pos + ch.len_utf8())
+        text[pos..].chars().next().map(|ch| pos + ch.len_utf8())
     }
 
     fn controlled_captures_from_pos<'t>(
@@ -67,18 +64,20 @@ impl PerlRegex {
     ) -> fancy_regex::Result<Option<fancy_regex::Captures<'t, str>>> {
         let mut at = pos;
         loop {
-            let input = fancy_regex::RegexInput::new(text).from_pos(at).anchored(true);
+            let input = fancy_regex::RegexInput::new(text)
+                .from_pos(at)
+                .anchored(true);
             if let Some(captures) = self.regex.captures_input(input)? {
                 return Ok(Some(captures));
             }
 
             let mut triggered = None;
             for index in (0..control.actions.len()).rev() {
-                let probe_input = fancy_regex::RegexInput::new(text).from_pos(at).anchored(true);
+                let probe_input = fancy_regex::RegexInput::new(text)
+                    .from_pos(at)
+                    .anchored(true);
                 if let Some(captures) = control.probes[index].captures_input(probe_input)? {
-                    triggered = captures
-                        .get(0)
-                        .map(|marker| (index, marker.end()));
+                    triggered = captures.get(0).map(|marker| (index, marker.end()));
                     break;
                 }
             }
@@ -184,7 +183,9 @@ pub(super) fn compile_perl(pattern: &str, ignore_case: bool) -> Result<PerlRegex
     regex_workspace_guard(pattern)?;
     let invalid = || EvalError::Condition(format!("invalid regular expression '{pattern}'"));
     let rewritten = perl_dialect::rewrite_controls(pattern);
-    let rewritten_source = rewritten.as_ref().map_or(pattern, |rewrite| rewrite.source.as_str());
+    let rewritten_source = rewritten
+        .as_ref()
+        .map_or(pattern, |rewrite| rewrite.source.as_str());
     let prepare_source = |source: &str| {
         perl_dialect::prepare(source, ignore_case).map_err(|msg| {
             if msg.contains("memory limit") {
@@ -1029,13 +1030,7 @@ fn perl_bytes_substitute(
                     break;
                 }
                 result.extend_from_slice(&subject[copied..start]);
-                expand_perl_replacement_bytes(
-                    &replacement,
-                    &subject,
-                    &mapped,
-                    &caps,
-                    &mut result,
-                );
+                expand_perl_replacement_bytes(&replacement, &subject, &mapped, &caps, &mut result);
                 copied = end;
                 last_end = Some(end);
                 if op == SUB_FN {
@@ -1164,13 +1159,7 @@ pub fn gsub_primitive(
             let pattern_bytes = interner.string_bytes(pattern_id).to_vec();
             let regex_text = bytes_as_regex_text(&pattern_bytes);
             let re = compile_perl(&regex_text, ignore_case)?;
-            let out = perl_bytes_substitute(
-                interner,
-                &re,
-                replacement_id,
-                &originals,
-                op,
-            )?;
+            let out = perl_bytes_substitute(interner, &re, replacement_id, &originals, op)?;
             let value = heap.alloc(RObject::String(out));
             copy_shallow_attributes(heap, operands[2], value);
             return Ok(value);
@@ -1217,27 +1206,33 @@ pub fn gsub_primitive(
                                         Some('U') => {
                                             if use_bytes {
                                                 result.extend(
-                                                    group.as_str().chars().map(|c| {
-                                                        c.to_ascii_uppercase()
-                                                    }),
+                                                    group
+                                                        .as_str()
+                                                        .chars()
+                                                        .map(|c| c.to_ascii_uppercase()),
                                                 );
                                             } else {
-                                                result.extend(group.as_str().chars().map(
-                                                    r_core::unicode_case::simple_uppercase,
-                                                ));
+                                                result.extend(
+                                                    group.as_str().chars().map(
+                                                        r_core::unicode_case::simple_uppercase,
+                                                    ),
+                                                );
                                             }
                                         }
                                         Some('L') => {
                                             if use_bytes {
                                                 result.extend(
-                                                    group.as_str().chars().map(|c| {
-                                                        c.to_ascii_lowercase()
-                                                    }),
+                                                    group
+                                                        .as_str()
+                                                        .chars()
+                                                        .map(|c| c.to_ascii_lowercase()),
                                                 );
                                             } else {
-                                                result.extend(group.as_str().chars().map(
-                                                    r_core::unicode_case::simple_lowercase,
-                                                ));
+                                                result.extend(
+                                                    group.as_str().chars().map(
+                                                        r_core::unicode_case::simple_lowercase,
+                                                    ),
+                                                );
                                             }
                                         }
                                         _ => result.push_str(group.as_str()),
@@ -1368,7 +1363,7 @@ pub fn gsub_primitive(
                                         // verbatim for every non-digit escape;
                                         // a trailing backslash drops away.
                                         Some(other) => expanded.push(other),
-                                        None => {},
+                                        None => {}
                                     }
                                 } else {
                                     expanded.push(ch);

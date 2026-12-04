@@ -333,7 +333,12 @@ impl GnuHashFrame {
         h
     }
 
-    fn insert_simulated(buckets: &mut [Vec<SymId>], primary: &mut usize, sym: SymId, interner: &crate::intern::SymbolInterner) {
+    fn insert_simulated(
+        buckets: &mut [Vec<SymId>],
+        primary: &mut usize,
+        sym: SymId,
+        interner: &crate::intern::SymbolInterner,
+    ) {
         let index = (Self::hash_name(interner.symbol_name(sym)) as usize) % buckets.len();
         if buckets[index].contains(&sym) {
             return;
@@ -344,7 +349,11 @@ impl GnuHashFrame {
         buckets[index].insert(0, sym);
     }
 
-    fn resize_simulated(buckets: &mut Vec<Vec<SymId>>, primary: &mut usize, interner: &crate::intern::SymbolInterner) {
+    fn resize_simulated(
+        buckets: &mut Vec<Vec<SymId>>,
+        primary: &mut usize,
+        interner: &crate::intern::SymbolInterner,
+    ) {
         let new_len = 1 + (buckets.len() as f64 * 1.2) as usize;
         let old = std::mem::replace(buckets, vec![Vec::new(); new_len]);
         *primary = 0;
@@ -357,16 +366,14 @@ impl GnuHashFrame {
 
     /// Replay GNU's hash-table mutation lattice and enumerate the surviving
     /// bindings in bucket order exactly as HashTableNames/Values arranges.
-    pub fn gnu_entries(
-        &self,
-        interner: &crate::intern::SymbolInterner,
-    ) -> Vec<(SymId, Binding)> {
+    pub fn gnu_entries(&self, interner: &crate::intern::SymbolInterner) -> Vec<(SymId, Binding)> {
         let mut buckets = vec![Vec::new(); self.initial_size];
         let mut primary = 0usize;
         for event in &self.history {
             match *event {
                 HashEvent::Insert(sym) => {
-                    let index = (Self::hash_name(interner.symbol_name(sym)) as usize) % buckets.len();
+                    let index =
+                        (Self::hash_name(interner.symbol_name(sym)) as usize) % buckets.len();
                     if !buckets[index].contains(&sym) {
                         // envir.c's R_HashSet increments HASHPRI for every
                         // distinct newly inserted symbol, including collision
@@ -383,7 +390,8 @@ impl GnuHashFrame {
                     }
                 }
                 HashEvent::Remove(sym) => {
-                    let index = (Self::hash_name(interner.symbol_name(sym)) as usize) % buckets.len();
+                    let index =
+                        (Self::hash_name(interner.symbol_name(sym)) as usize) % buckets.len();
                     if let Some(position) = buckets[index].iter().position(|entry| *entry == sym) {
                         buckets[index].remove(position);
                         if buckets[index].is_empty() {

@@ -556,13 +556,19 @@ pub fn file_remove_primitive(
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn host_copy_create_staged(parent: &std::path::Path) -> std::io::Result<(std::fs::File, std::path::PathBuf)> {
+fn host_copy_create_staged(
+    parent: &std::path::Path,
+) -> std::io::Result<(std::fs::File, std::path::PathBuf)> {
     use std::sync::atomic::{AtomicU64, Ordering};
     static NEXT: AtomicU64 = AtomicU64::new(0);
     for _ in 0..100 {
         let serial = NEXT.fetch_add(1, Ordering::Relaxed);
         let path = parent.join(format!(".rport-copy-{}-{serial}", std::process::id()));
-        match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+        {
             Ok(file) => return Ok((file, path)),
             Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(err) => return Err(err),
@@ -611,7 +617,10 @@ fn exclusive_rename(from: &std::path::Path, to: &std::path::Path) -> std::io::Re
     .map_err(|error| std::io::Error::from_raw_os_error(error.raw_os_error()))
 }
 
-#[cfg(all(unix, not(any(target_os = "macos", target_os = "linux", target_os = "redox"))))]
+#[cfg(all(
+    unix,
+    not(any(target_os = "macos", target_os = "linux", target_os = "redox"))
+))]
 fn exclusive_rename(_from: &std::path::Path, _to: &std::path::Path) -> std::io::Result<()> {
     Err(std::io::Error::new(
         std::io::ErrorKind::Unsupported,
@@ -651,7 +660,10 @@ fn copy_host_file_atomically(
             ));
         }
     }
-    let parent = to.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(std::path::Path::new("."));
+    let parent = to
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(std::path::Path::new("."));
     let (mut output, staged) = host_copy_create_staged(parent)?;
     let cleanup = scopeguard(staged.clone());
     let mut input = std::fs::File::open(from)?;
@@ -809,7 +821,8 @@ pub fn file_copy_primitive(
                         stack.push((sp, dp));
                     } else {
                         let skip_existing = dp.exists() && !overwrite;
-                        let copy_failed = !skip_existing && copy_host_file_atomically(&sp, &dp, overwrite).is_err();
+                        let copy_failed = !skip_existing
+                            && copy_host_file_atomically(&sp, &dp, overwrite).is_err();
                         if skip_existing || copy_failed {
                             all_ok = false;
                         }
@@ -1371,8 +1384,9 @@ pub fn scan_primitive(
             }
         } else {
             let path = string_operand(heap, interner, file_val).unwrap_or_default();
-            r_core::vfile::read_to_string(heap, &path)
-                .map_err(|e| RSignal::from(EvalError::Condition(format!("cannot open file: {e}"))))?
+            r_core::vfile::read_to_string(heap, &path).map_err(|e| {
+                RSignal::from(EvalError::Condition(format!("cannot open file: {e}")))
+            })?
         }
     };
     let what = bound[1].unwrap_or(ValueId::NIL);
@@ -1424,7 +1438,8 @@ pub fn scan_primitive(
     let quiet_val = bound[13].unwrap_or(ValueId::NIL);
     let quiet = truthy(heap, quiet_val).unwrap_or(false);
     if !quiet {
-        heap.io.emit_message(&format!("Read {} items\n", owned_tokens.len()));
+        heap.io
+            .emit_message(&format!("Read {} items\n", owned_tokens.len()));
     }
     let tokens: Vec<&str> = owned_tokens.iter().map(|t| t.as_str()).collect();
     if want_character {
@@ -1831,15 +1846,16 @@ pub fn gzcon_primitive(
         return Err(EvalError::TypeError("invalid connection").into());
     }
     let index = connection_index(heap, con).ok_or(EvalError::TypeError("invalid connection"))?;
-    let external = connection_external(heap, con).ok_or(EvalError::TypeError("invalid connection"))?;
+    let external =
+        connection_external(heap, con).ok_or(EvalError::TypeError("invalid connection"))?;
     let alias = heap.alloc(RObject::Integer(vec![index as i32]));
     let class = heap.alloc(RObject::String(vec![
         interner.intern_string("gzcon"),
         interner.intern_string("connection"),
     ]));
     let alias = copy_with_attrib(heap, interner, alias, "class", class).map_err(RSignal::from)?;
-    let alias = copy_with_attrib(heap, interner, alias, "conn_id", external)
-        .map_err(RSignal::from)?;
+    let alias =
+        copy_with_attrib(heap, interner, alias, "conn_id", external).map_err(RSignal::from)?;
     heap.eval.visible = true;
     Ok(alias)
 }
@@ -2103,10 +2119,7 @@ fn ensure_file_write_open(heap: &mut Heap, con: ValueId) -> Result<(), EvalError
 pub(super) fn ensure_file_read_open(heap: &mut Heap, con: ValueId) -> Result<(), EvalError> {
     let needed = with_conn(heap, con, |state| {
         if state.kind == ConnKind::File && !state.open {
-            state
-                .path
-                .clone()
-                .map(|path| (path, state.mode.clone()))
+            state.path.clone().map(|path| (path, state.mode.clone()))
         } else {
             None
         }
@@ -2573,13 +2586,11 @@ pub(super) fn capture_output_builtin(
             } else {
                 r_core::vfile::write_file(heap, &path, captured.as_bytes())
             };
-            written.map_err(|error| {
-                EvalError::Condition(format!("cannot open sink file: {error}"))
-            })
+            written.map_err(|error| EvalError::Condition(format!("cannot open sink file: {error}")))
         } else {
-            Err(
-                EvalError::TypeError("'file' must be NULL, a character string or a connection"),
-            )
+            Err(EvalError::TypeError(
+                "'file' must be NULL, a character string or a connection",
+            ))
         };
         result?;
         written?;

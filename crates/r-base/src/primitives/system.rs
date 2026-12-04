@@ -1249,11 +1249,14 @@ pub(super) fn extsoftversion_builtin(heap: &mut Heap, interner: &mut SymbolInter
         ("PCRE", ""),
         ("ICU", ""),
         ("TRE", ""),
-        ("iconv", if cfg!(target_os = "macos") {
-            "Apple or GNU libiconv 1.11 /usr/lib/libiconv.2.dylib"
-        } else {
-            ""
-        }),
+        (
+            "iconv",
+            if cfg!(target_os = "macos") {
+                "Apple or GNU libiconv 1.11 /usr/lib/libiconv.2.dylib"
+            } else {
+                ""
+            },
+        ),
         ("readline", ""),
         ("BLAS", ""),
         ("curl", ""),

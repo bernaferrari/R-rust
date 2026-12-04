@@ -938,7 +938,12 @@ impl LayoutState {
     /// Y-down raster rectangles for the drawing layer.
     pub fn regions(&self) -> Regions {
         let height = self.height;
-        let device = [self.x_origin, -self.y_origin, self.x_origin + self.width, height - self.y_origin];
+        let device = [
+            self.x_origin,
+            -self.y_origin,
+            self.x_origin + self.width,
+            height - self.y_origin,
+        ];
         let inner = [
             self.x_origin + self.inner2dev[0],
             height - (self.inner2dev[2] + self.inner2dev[3]) - self.y_origin,

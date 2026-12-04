@@ -837,8 +837,8 @@ pub(super) fn dpq_native_adapter(
         if col.len() == n
             && let Some(names) = get_attrib(heap, interner, values[index], "names")
         {
-            result = copy_with_attrib(heap, interner, result, "names", names)
-                .map_err(RSignal::from)?;
+            result =
+                copy_with_attrib(heap, interner, result, "names", names).map_err(RSignal::from)?;
             break;
         }
     }
@@ -1753,10 +1753,9 @@ pub fn bincode_primitive(
     // reaches that probe as the long-vector error rather than the later
     // short-breaks validation.
     if matches!(heap.object(operands[1]), Some(RObject::Nil) | None) {
-        return Err(EvalError::Condition(
-            "long vector 'breaks' is not supported".to_string(),
-        )
-        .into());
+        return Err(
+            EvalError::Condition("long vector 'breaks' is not supported".to_string()).into(),
+        );
     }
     let x_obj = coerce_real(heap, interner, operands[0])?;
     let breaks_obj = coerce_real(heap, interner, operands[1])?;

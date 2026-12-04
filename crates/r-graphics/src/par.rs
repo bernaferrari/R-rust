@@ -404,12 +404,14 @@ pub fn plot_new_primitive(
     // every new plot frame.  Scene rectangles keep the portable y-down
     // device coordinates; vector backends perform their own inversion.
     let plot = heap.graphics.layout.regions().plot;
-    heap.graphics.scene_mut().push(r_graphics_engine::DrawOperation::Clip(Some([
-        plot[0] as f32,
-        plot[1] as f32,
-        plot[2] as f32,
-        plot[3] as f32,
-    ])));
+    heap.graphics
+        .scene_mut()
+        .push(r_graphics_engine::DrawOperation::Clip(Some([
+            plot[0] as f32,
+            plot[1] as f32,
+            plot[2] as f32,
+            plot[3] as f32,
+        ])));
     Ok(ValueId::NIL)
 }
 

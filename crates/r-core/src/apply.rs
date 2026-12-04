@@ -659,11 +659,7 @@ fn split_condition_entries(
 /// entries — the exact raw lattice the condition forms consume. Every
 /// ValueId in the result remains reachable through the operand pairlist;
 /// callers root that pairlist for the whole transparent extent.
-fn tagged_entries(
-    heap: &Heap,
-    interner: &SymbolInterner,
-    args: ValueId,
-) -> TaggedEntries {
+fn tagged_entries(heap: &Heap, interner: &SymbolInterner, args: ValueId) -> TaggedEntries {
     let mut entries = Vec::new();
     let mut cursor = args;
     while let Some((car, cdr, tag)) = crate::prim::pairlist_parts(heap, cursor) {
@@ -850,7 +846,15 @@ fn trycatch_extent(
 ) -> EvalResult {
     let entries = tagged_entries(heap, interner, args);
     let (expr, handler_entries) = split_condition_entries(entries, "tryCatch")?;
-    let handlers = register_handlers(heap, interner, &handler_entries, caller_env, frame, true, call_expr)?;
+    let handlers = register_handlers(
+        heap,
+        interner,
+        &handler_entries,
+        caller_env,
+        frame,
+        true,
+        call_expr,
+    )?;
     let depth = heap.conditions.calling_handlers.len();
     heap.conditions
         .calling_handlers
@@ -916,7 +920,15 @@ fn with_calling_handlers_extent(
 ) -> EvalResult {
     let entries = tagged_entries(heap, interner, args);
     let (expr, handler_entries) = split_condition_entries(entries, "withCallingHandlers")?;
-    let handlers = register_handlers(heap, interner, &handler_entries, caller_env, frame, false, call_expr)?;
+    let handlers = register_handlers(
+        heap,
+        interner,
+        &handler_entries,
+        caller_env,
+        frame,
+        false,
+        call_expr,
+    )?;
     let depth = heap.conditions.calling_handlers.len();
     heap.conditions.calling_handlers.extend(handlers);
     let result = eval(heap, interner, expr, caller_env);

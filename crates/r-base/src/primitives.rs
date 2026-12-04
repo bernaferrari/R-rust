@@ -58,10 +58,11 @@ pub use connections::{
     ConnCell, ConnKind, ConnState, cat_internal_primitive, close_primitive, collect_bin_args,
     connection_write, file_copy_primitive, file_exists_primitive, file_path_primitive,
     file_primitive, file_remove_primitive, file_rename_primitive, gzcon_primitive, is_connection,
-    isopen_primitive, open_file_connection, pipe_primitive, rawconnection_primitive, rawconnectionvalue_primitive,
-    read_fwf_primitive, readbin_primitive, readchar_primitive, readlines_primitive, scalar_usize,
-    scan_primitive, sink_primitive, standard_connection_primitive, with_conn,
-    write_table_primitive, writebin_primitive, writechar_primitive, writelines_primitive,
+    isopen_primitive, open_file_connection, pipe_primitive, rawconnection_primitive,
+    rawconnectionvalue_primitive, read_fwf_primitive, readbin_primitive, readchar_primitive,
+    readlines_primitive, scalar_usize, scan_primitive, sink_primitive,
+    standard_connection_primitive, with_conn, write_table_primitive, writebin_primitive,
+    writechar_primitive, writelines_primitive,
 };
 
 mod dataframe;
@@ -219,17 +220,16 @@ mod iconv;
 mod native_encoding;
 mod strings;
 mod tools_text;
-use tools_text::tools_delim_match_native_adapter;
 use strings::gnu_boolean_scalar;
 pub use strings::{
     abbreviate_primitive, approximate_substring_distance, case_transform_primitive,
     char_expand_impl, charexpand_primitive, chartr_primitive, encoding_assign_primitive,
-    encoding_primitive, make_names_primitive, make_names_texts, make_one_name,
-    make_one_name_allow, make_unique_primitive, nchar_primitive, paste_primitive,
-    rawtochar_primitive,
+    encoding_primitive, make_names_primitive, make_names_texts, make_one_name, make_one_name_allow,
+    make_unique_primitive, nchar_primitive, paste_primitive, rawtochar_primitive,
     startsendswith_primitive, strings_of_value, strsplit_primitive, strwrap_primitive,
     substr_assign_primitive, transform_strings, trimws_primitive, validutf8_primitive,
 };
+use tools_text::tools_delim_match_native_adapter;
 
 mod subassign;
 pub use subassign::{
@@ -313,21 +313,21 @@ use primitive_ids::{
     DOT_EXTERNAL2, DOT_FORTRAN, DOT_SUBSET, DOT_SUBSET2, DOTCHART, DOTS_ELT, DOTS_LENGTH,
     DOTS_NAMES, DPOIS, DPUT, DROP_FN, DROPLEVELS, DT, DUNIF, DUPLICATED, DWEIBULL, EIGEN_GENERAL,
     EMPTYENV, ENC2NATIVE, ENC2UTF8, ENCODING_ASSIGN, ENCODING_FN, ENDSWITH, ENV_IS_LOCKED,
-    ENVIRONMENT, ENVIRONMENT_ASSIGN, ENVIRONMENT_NAME, ENV2LIST, EQ, EVAL_FN, EXISTS, EXP, EXPAND_GRID,
-    EXPM1, EXPRESSION_FN, EXTERNAL_GRAPHICS, EXTRACT, EXTSOFTVERSION, FACTOR, FACTORIAL, FFT,
-    FFT_C, FILE_ACCESS, FILE_APPEND, FILE_COPY, FILE_CREATE, FILE_EXISTS, FILE_FN, FILE_INFO,
-    FILE_LINK, FILE_MTIME, FILE_PATH, FILE_REMOVE, FILE_RENAME, FILE_SIZE, FILE_SYMLINK, FILTER_FN,
-    FIND_FN, FIND_PACKAGE, FIND_RESTART, FINDINTERVAL, FIVENUM, FLOOR, FLUSH_FN, FOR, FORCEANDCALL,
-    FORMALS, FORMAT, FORMAT_DF, FORMAT_INFO, FORMATC, FUNCTION, GAMMAFN, GC_FN, GC_TIME, GCINFO,
-    GCTORTURE, GCTORTURE2, GE, GET, GET_OPTION, GET_RVERSION, GETERRMESSAGE, GETQ0, GETS3METHOD,
-    GETTEXT, GETWD, GL, GLOBALENV, GRAY_FN, GRCONVERTX, GRCONVERTY, GREGEXPR, GREP, GREPL, GREY_FN,
-    GRID_FN, GSUB, GT, GZCON, HCL_FN, HEAD_FN, HEAT_COLORS, HIST, HSV_FN, ICONV, IDENTICAL, IDENTITY_FN,
-    IDIV, IF, IFELSE, IM_C, IN, INHERITS, INTEGER_CTOR, INTERACTION, INTERACTIVE, INTERNAL,
-    INTERRUPTS_SUSPENDED, INTERSECT, INVISIBLE, INVOKE_RESTART, IQR_FN, IS_ARRAY, IS_ATOMIC,
-    IS_CALL, IS_CHARACTER_FN, IS_COMPLEX, IS_DATA_FRAME, IS_DOUBLE_FN, IS_ENVIRONMENT,
-    IS_EXPRESSION, IS_FACTOR, IS_FINITE, IS_FUNCTION, IS_GENERIC, IS_INFINITE, IS_INTEGER_FN,
-    IS_LANGUAGE, IS_LIST, IS_LOADED, IS_LOGICAL_FN, IS_MATRIX, IS_NA, IS_NAN, IS_NULL,
-    IS_NUMERIC_FN, IS_OBJECT, IS_ORDERED, IS_PAIRLIST, IS_PRIMITIVE, IS_RAW, IS_RECURSIVE,
+    ENV2LIST, ENVIRONMENT, ENVIRONMENT_ASSIGN, ENVIRONMENT_NAME, EQ, EVAL_FN, EXISTS, EXP,
+    EXPAND_GRID, EXPM1, EXPRESSION_FN, EXTERNAL_GRAPHICS, EXTRACT, EXTSOFTVERSION, FACTOR,
+    FACTORIAL, FFT, FFT_C, FILE_ACCESS, FILE_APPEND, FILE_COPY, FILE_CREATE, FILE_EXISTS, FILE_FN,
+    FILE_INFO, FILE_LINK, FILE_MTIME, FILE_PATH, FILE_REMOVE, FILE_RENAME, FILE_SIZE, FILE_SYMLINK,
+    FILTER_FN, FIND_FN, FIND_PACKAGE, FIND_RESTART, FINDINTERVAL, FIVENUM, FLOOR, FLUSH_FN, FOR,
+    FORCEANDCALL, FORMALS, FORMAT, FORMAT_DF, FORMAT_INFO, FORMATC, FUNCTION, GAMMAFN, GC_FN,
+    GC_TIME, GCINFO, GCTORTURE, GCTORTURE2, GE, GET, GET_OPTION, GET_RVERSION, GETERRMESSAGE,
+    GETQ0, GETS3METHOD, GETTEXT, GETWD, GL, GLOBALENV, GRAY_FN, GRCONVERTX, GRCONVERTY, GREGEXPR,
+    GREP, GREPL, GREY_FN, GRID_FN, GSUB, GT, GZCON, HCL_FN, HEAD_FN, HEAT_COLORS, HIST, HSV_FN,
+    ICONV, IDENTICAL, IDENTITY_FN, IDIV, IF, IFELSE, IM_C, IN, INHERITS, INTEGER_CTOR, INTERACTION,
+    INTERACTIVE, INTERNAL, INTERRUPTS_SUSPENDED, INTERSECT, INVISIBLE, INVOKE_RESTART, IQR_FN,
+    IS_ARRAY, IS_ATOMIC, IS_CALL, IS_CHARACTER_FN, IS_COMPLEX, IS_DATA_FRAME, IS_DOUBLE_FN,
+    IS_ENVIRONMENT, IS_EXPRESSION, IS_FACTOR, IS_FINITE, IS_FUNCTION, IS_GENERIC, IS_INFINITE,
+    IS_INTEGER_FN, IS_LANGUAGE, IS_LIST, IS_LOADED, IS_LOGICAL_FN, IS_MATRIX, IS_NA, IS_NAN,
+    IS_NULL, IS_NUMERIC_FN, IS_OBJECT, IS_ORDERED, IS_PAIRLIST, IS_PRIMITIVE, IS_RAW, IS_RECURSIVE,
     IS_RESTART, IS_S4, IS_S4_TEST, IS_SINGLE, IS_SYMBOL, IS_TRUE, IS_UNSORTED, IS_VECTOR, ISOPEN,
     KALMAN_FORE, KALMAN_LIKE, KALMAN_SMOOTH, L10N_INFO, LAPPLY, LAYOUT, LBETA, LBFGSB_FIT, LCHOOSE,
     LE, LENGTH, LENGTH_ASSIGN, LENGTHS, LEVELS, LEVELS_ASSIGN, LFACTORIAL, LGAMMAFN, LIB_PATHS,
@@ -340,10 +340,10 @@ use primitive_ids::{
     NGETTEXT, NLM_FIT, NORMALIZE_PATH, NOT, NROW, NROW_FN, NS_GET, NS_GET3, NUMERIC, NZCHAR,
     OLDCLASS, OLDCLASS_ASSIGN, OLSONNAMES, ON_EXIT, OPTIONS_FN, OR, ORDER_FN, ORDERED_FN, OUTER,
     PAIRLIST_CTOR, PALETTE_FN, PANSARI, PAR, PAREN, PARENT_ENV, PARENT_ENV_SET, PARENT_FRAME,
-    PARSE_FN, PASTE, PASTE0, PATH_EXPAND, PBETA, PBINOM, PCAUCHY, PCHISQ, PCRE_CONFIG, PDF_FN, POSTSCRIPT_FN,
+    PARSE_FN, PASTE, PASTE0, PATH_EXPAND, PBETA, PBINOM, PCAUCHY, PCHISQ, PCRE_CONFIG, PDF_FN,
     PEXP, PF, PGAMMA, PGEOM, PHYPER, PIE_FN, PIPE_FN, PLOT_FN, PLOT_NEW, PLOT_WINDOW, PMATCH, PMAX,
-    PMIN, PNBINOM, PNG_FN, PNORM, POINTS_FN, POLYGON_FN, POLYROOT, POS_TO_ENV, POW, PPOIS,
-    PREDICT_FN, PRETTY_FN, PRETTYNUM, PRIMITIVE_FN, PRIMTRACE, PRIMUNTRACE, PRINT,
+    PMIN, PNBINOM, PNG_FN, PNORM, POINTS_FN, POLYGON_FN, POLYROOT, POS_TO_ENV, POSTSCRIPT_FN, POW,
+    PPOIS, PREDICT_FN, PRETTY_FN, PRETTYNUM, PRIMITIVE_FN, PRIMTRACE, PRIMUNTRACE, PRINT,
     PRINT_DEFERRED_WARNINGS, PROC_TIME, PROD, PROP_TABLE, PSIGAMMA, PSORT, PT, PTUKEY, PUNIF,
     PUSH_BACK_LENGTH, PWEIBULL, QBETA, QBINOM, QCAUCHY, QCHISQ, QEXP, QF, QGAMMA, QGEOM, QHYPER,
     QNBINOM, QNORM, QPOIS, QR_APPLY, QR_FACTOR, QSORT, QT, QUANTILE, QUARTERS, QUNIF, QUOTE,
@@ -371,11 +371,10 @@ use primitive_ids::{
     TEXT_FN, TILDE, TITLE_FN, TOLOWER, TOPO_COLORS, TOSTRING, TOUPPER, TRACEMEM, TRANSFORM,
     TRANSPOSE, TRIGAMMA, TRIMWS, TRUNC, TRY_INVOKE_RESTART, TRYCATCH, TSP, TSP_ASSIGN, TYPEOF,
     UNCFILL_POSIXLT, UNCLASS, UNION, UNIQUE, UNLINK, UNLIST, UNLOCK_BINDING, UNNAME, UNSERIALIZE,
-    UNTRACEMEM,
-    URL_FN, USEMETHOD, VALIDENC, VALIDOBJECT, VALIDUTF8, VAPPLY, VAR, VAR_COV, VECTOR_FN, WARNING,
-    WEEKDAYS, WEIGHTED_MEAN, WHICH, WHICH_MAX, WHICH_MIN, WHILE, WITH, WITH_CALLING_HANDLERS,
-    WITH_RESTARTS, WITHIN, WITHVISIBLE, WRAP_META, WRITE_CSV2, WRITE_TABLE, WRITEBIN, WRITECHAR,
-    WRITELINES, XTABS, XTFRM,
+    UNTRACEMEM, URL_FN, USEMETHOD, VALIDENC, VALIDOBJECT, VALIDUTF8, VAPPLY, VAR, VAR_COV,
+    VECTOR_FN, WARNING, WEEKDAYS, WEIGHTED_MEAN, WHICH, WHICH_MAX, WHICH_MIN, WHILE, WITH,
+    WITH_CALLING_HANDLERS, WITH_RESTARTS, WITHIN, WITHVISIBLE, WRAP_META, WRITE_CSV2, WRITE_TABLE,
+    WRITEBIN, WRITECHAR, WRITELINES, XTABS, XTFRM,
 };
 use primitive_ids::{
     BINCODE, DFLTSTOP, FILE_CHOOSE, ISLISTFACTOR, PRINT_DEFAULT_INTERNAL, ROWSUM_DF, ROWSUM_MATRIX,
@@ -2930,7 +2929,10 @@ fn call_primitive_cold(
                         ) {
                             Ok(substitute_in_tree(heap, interner, values[0], values[1]))
                         } else {
-                            Err(EvalError::Condition("invalid list for substitution".to_string()).into())
+                            Err(
+                                EvalError::Condition("invalid list for substitution".to_string())
+                                    .into(),
+                            )
                         }
                     }
                     ("methods", "new_object") if values.len() == 1 => {

@@ -166,8 +166,7 @@ fn smart1(
     )?;
     if par.lf > 0 {
         fulfit(
-            par, lm, par.lf, p, q, n, w, sw, x, r, ww, a, b, f, t, asr, sc, bt, g, dp, edf,
-            trace,
+            par, lm, par.lf, p, q, n, w, sw, x, r, ww, a, b, f, t, asr, sc, bt, g, dp, edf, trace,
         )?;
     }
     loop {
@@ -223,8 +222,7 @@ fn smart1(
         // 591
         lm -= 1;
         fulfit(
-            par, lm, par.lf, p, q, n, w, sw, x, r, ww, a, b, f, t, asr, sc, bt, g, dp, edf,
-            trace,
+            par, lm, par.lf, p, q, n, w, sw, x, r, ww, a, b, f, t, asr, sc, bt, g, dp, edf, trace,
         )?;
     }
     Ok(lm)
@@ -298,8 +296,7 @@ fn subfit(
             let iflsv = par.ifl;
             par.ifl = 0;
             fulfit(
-                par, lm, 1, p, q, n, w, sw, x, r, ww, a, b, f, t, asr, sc, bt, g, dp, edf,
-                trace,
+                par, lm, 1, p, q, n, w, sw, x, r, ww, a, b, f, t, asr, sc, bt, g, dp, edf, trace,
             )?;
             par.ifl = iflsv;
         }
@@ -468,7 +465,9 @@ fn onetrm(
             sc[12 * n + j] = s; // sc(j,13)
         }
         let ist = std::cmp::max(jfl, iter - 1);
-        oneone(par, ist, p, n, w, sw, x, a, f, t, asr, sc, g, dp, edf, trace)?;
+        oneone(
+            par, ist, p, n, w, sw, x, a, f, t, asr, sc, g, dp, edf, trace,
+        )?;
         for i in 0..q {
             let mut s = 0.0;
             for j in 0..n {
@@ -1277,4 +1276,3 @@ mod tests {
         }
     }
 }
-

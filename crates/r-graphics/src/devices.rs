@@ -127,9 +127,27 @@ pub fn pdf_primitive(
         args,
         caller_env,
         &[
-            "file", "width", "height", "onefile", "family", "title", "fonts", "version",
-            "paper", "encoding", "bg", "fg", "pointsize", "pagecentre", "colormodel",
-            "useDingbats", "useKerning", "fillOddEven", "compress", "timestamp", "producer",
+            "file",
+            "width",
+            "height",
+            "onefile",
+            "family",
+            "title",
+            "fonts",
+            "version",
+            "paper",
+            "encoding",
+            "bg",
+            "fg",
+            "pointsize",
+            "pagecentre",
+            "colormodel",
+            "useDingbats",
+            "useKerning",
+            "fillOddEven",
+            "compress",
+            "timestamp",
+            "producer",
             "author",
         ],
     )?;
@@ -185,9 +203,25 @@ pub fn postscript_primitive(
         args,
         caller_env,
         &[
-            "file", "onefile", "family", "title", "fonts", "encoding", "bg", "fg",
-            "width", "height", "horizontal", "pointsize", "paper", "pagecentre",
-            "print.it", "command", "colormodel", "useKerning", "fillOddEven",
+            "file",
+            "onefile",
+            "family",
+            "title",
+            "fonts",
+            "encoding",
+            "bg",
+            "fg",
+            "width",
+            "height",
+            "horizontal",
+            "pointsize",
+            "paper",
+            "pagecentre",
+            "print.it",
+            "command",
+            "colormodel",
+            "useKerning",
+            "fillOddEven",
         ],
     )?;
     let onefile = slots[1]
@@ -196,9 +230,8 @@ pub fn postscript_primitive(
     let family_name = slots[2]
         .and_then(|value| string_operand(heap, interner, value))
         .unwrap_or_else(|| "Helvetica".to_string());
-    let family = PostScriptFamily::parse(&family_name).ok_or_else(|| {
-        EvalError::Condition(format!("unknown family '{family_name}'"))
-    })?;
+    let family = PostScriptFamily::parse(&family_name)
+        .ok_or_else(|| EvalError::Condition(format!("unknown family '{family_name}'")))?;
     let mut admitted_fonts: Vec<PostScriptFamily> = Vec::new();
     if let Some(fonts_value) = slots[4].filter(|value| *value != ValueId::NIL) {
         match heap.object(fonts_value) {
@@ -210,43 +243,45 @@ pub fn postscript_primitive(
                             admitted_fonts.push(font_family);
                         }
                     } else {
-                        return Err(EvalError::Condition(format!(
-                            "unknown family '{name}'"
-                        ))
-                        .into());
+                        return Err(EvalError::Condition(format!("unknown family '{name}'")).into());
                     }
                 }
             }
-            _ => return Err(EvalError::TypeError("invalid 'fonts' parameter in postscript").into()),
+            _ => {
+                return Err(EvalError::TypeError("invalid 'fonts' parameter in postscript").into());
+            }
         }
     }
-    let color_arg = |slot: Option<ValueId>, default: r_graphics_engine::Color| {
-        match slot {
-            None | Some(ValueId::NIL) => Ok(default),
-            Some(value) => {
-                let transparent = matches!(heap.object(value), Some(RObject::String(values))
+    let color_arg = |slot: Option<ValueId>, default: r_graphics_engine::Color| match slot {
+        None | Some(ValueId::NIL) => Ok(default),
+        Some(value) => {
+            let transparent = matches!(heap.object(value), Some(RObject::String(values))
                     if values.len() == 1 && interner.string_text(values[0]) == "transparent");
-                if transparent {
-                    Ok(r_graphics_engine::Color {
-                        r: 255,
-                        g: 255,
-                        b: 255,
-                        a: 0,
-                    })
-                } else {
-                    crate::drawing::resolve_rcolor(heap, interner, value, 0).ok_or_else(|| {
-                        EvalError::Condition("invalid foreground/background color (postscript)".to_string())
-                    })
-                }
+            if transparent {
+                Ok(r_graphics_engine::Color {
+                    r: 255,
+                    g: 255,
+                    b: 255,
+                    a: 0,
+                })
+            } else {
+                crate::drawing::resolve_rcolor(heap, interner, value, 0).ok_or_else(|| {
+                    EvalError::Condition(
+                        "invalid foreground/background color (postscript)".to_string(),
+                    )
+                })
             }
         }
     };
-    let bg = color_arg(slots[6], r_graphics_engine::Color {
-        r: 255,
-        g: 255,
-        b: 255,
-        a: 0,
-    })?;
+    let bg = color_arg(
+        slots[6],
+        r_graphics_engine::Color {
+            r: 255,
+            g: 255,
+            b: 255,
+            a: 0,
+        },
+    )?;
     let fg = color_arg(slots[7], r_graphics_engine::Color::BLACK)?;
     if fg.a == 0 {
         return Err(EvalError::Condition(
@@ -291,7 +326,9 @@ pub fn postscript_primitive(
         .and_then(|value| string_operand(heap, interner, value))
         .unwrap_or_else(|| "srgb".to_string());
     let colormodel = PostScriptColorModel::parse(&colormodel_name).ok_or_else(|| {
-        EvalError::Condition(format!("invalid colormodel '{colormodel_name}' (postscript)"))
+        EvalError::Condition(format!(
+            "invalid colormodel '{colormodel_name}' (postscript)"
+        ))
     })?;
     let use_kerning = slots[17]
         .map(|value| logical_or_na(heap, value).unwrap_or(true))
@@ -316,7 +353,11 @@ pub fn postscript_primitive(
     // the drawing region.  `special` follows the requested region before that
     // swap; the other papers clamp omitted/oversized regions to paper - 0.5in.
     let (mut pagewidth, mut pageheight) = if paper == PostScriptPaper::Special {
-        if horizontal { (height, width) } else { (width, height) }
+        if horizontal {
+            (height, width)
+        } else {
+            (width, height)
+        }
     } else {
         paper.dimensions_inches()
     };

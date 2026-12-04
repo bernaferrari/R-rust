@@ -3027,7 +3027,13 @@ pub fn simple_lowercase(c: char) -> char {
 /// Map a string scalar through GNU's simple case lattice.
 pub fn simple_case_text(text: &str, upper: bool) -> String {
     text.chars()
-        .map(|c| if upper { simple_uppercase(c) } else { simple_lowercase(c) })
+        .map(|c| {
+            if upper {
+                simple_uppercase(c)
+            } else {
+                simple_lowercase(c)
+            }
+        })
         .collect()
 }
 
