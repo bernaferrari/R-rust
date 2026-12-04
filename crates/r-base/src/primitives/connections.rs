@@ -1361,7 +1361,7 @@ pub enum ConnKind {
 /// compression wrappers. Update modes cannot transparently decode because
 /// writes must address the original byte stream.
 fn file_open_bytes(bytes: Vec<u8>, mode: &str) -> Vec<u8> {
-    if mode.starts_with('r') && !mode.contains('+') && !mode.ends_with('b') {
+    if (mode.is_empty() || mode.starts_with('r')) && !mode.contains('+') && !mode.ends_with('b') {
         decompress_transparent(bytes)
     } else {
         bytes
@@ -1919,7 +1919,7 @@ fn ensure_file_write_open(heap: &mut Heap, con: ValueId) -> Result<(), EvalError
 /// Materialize a closed lazy file connection for reading exactly as the
 /// first readLines/scan use arranges — the bytes enter the shared buffer
 /// and the cursor starts at the head.
-fn ensure_file_read_open(heap: &mut Heap, con: ValueId) -> Result<(), EvalError> {
+pub(super) fn ensure_file_read_open(heap: &mut Heap, con: ValueId) -> Result<(), EvalError> {
     let needed = with_conn(heap, con, |state| {
         if state.kind == ConnKind::File && !state.open {
             state

@@ -79,3 +79,28 @@ fn gzcon_reads_browser_connection_bytes_without_changing_the_source() {
     assert_eq!(result.trim(), "[1] TRUE");
     assert_eq!(session.export_file("wrapped.gz").unwrap(), GZIP);
 }
+
+#[test]
+fn count_fields_temporary_opens_browser_and_gzip_connections() {
+    // gzip-compressed "alpha beta\n1 2 # tail\n\n\"a b\" c\n" with mtime zero.
+    const GZIP: &[u8] = &[
+        31, 139, 8, 0, 0, 0, 0, 0, 0, 255, 75, 204, 41, 200, 72, 84, 72, 74, 45, 73, 228,
+        50, 84, 48, 82, 80, 86, 40, 73, 204, 204, 225, 226, 82, 2, 138, 41, 41, 36, 115,
+        1, 0, 193, 20, 168, 29, 31, 0, 0, 0,
+    ];
+    let mut session = PureSession::new();
+    session.enable_browser_files();
+    session.import_file("fields.txt", b"alpha beta\n1 2 # tail\n\n\"a b\" c\n");
+    session.import_file("fields.gz", GZIP);
+    let result = session.eval_output(r#"
+        f <- file('fields.txt')
+        stopifnot(identical(utils::count.fields(f, comment.char='#'), c(2L,2L,2L)), !isOpen(f))
+        f <- file('fields.txt')
+        stopifnot(identical(utils::count.fields(f, comment.char=''), c(2L,4L,2L)), !isOpen(f))
+        z <- gzfile('fields.gz')
+        stopifnot(identical(utils::count.fields(z, comment.char='#'), c(2L,2L,2L)), !isOpen(z))
+        TRUE
+    "#).unwrap();
+    assert_eq!(result.trim(), "[1] TRUE");
+    assert_eq!(session.export_file("fields.gz").unwrap(), GZIP);
+}
