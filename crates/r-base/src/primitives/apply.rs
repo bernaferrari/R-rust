@@ -914,6 +914,14 @@ pub fn mapply_primitive(
         }
         _ => return Err(EvalError::TypeError("argument 'FUN' is missing").into()),
     };
+    // GNU's mapply closure applies match.fun before entering its internal
+    // parallel-map lattice.  Character callbacks therefore resolve through
+    // the caller's enclosure chain here, skipping non-function bindings
+    // exactly as findFun arranges; without this, the string itself became
+    // the language head and the eventual application failed as a
+    // non-function call.
+    let fun = r_core::apply::resolve_apply_function(heap, interner, fun, caller_env)?;
+    roots.protect(fun);
     if positional.is_empty() {
         return Ok(heap.alloc(RObject::List(Vec::new())));
     }
