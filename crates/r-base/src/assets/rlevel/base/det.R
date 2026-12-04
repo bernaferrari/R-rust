@@ -9,14 +9,17 @@ det <- function(x, ...) {
     result <- 1
     for (col in 1:n) {
         pivot <- 0
+        finite_seen <- FALSE
         prow <- col
         for (row in col:n) {
-            if (abs(a[row, col]) > pivot) {
-                pivot <- abs(a[row, col])
+            av <- abs(a[row, col])
+            if (!is.na(av)) finite_seen <- TRUE
+            if (!is.na(av) && av > pivot) {
+                pivot <- av
                 prow <- row
             }
         }
-        if (pivot == 0) return(0)
+        if (pivot == 0) return(if (finite_seen) 0 else NA_real_)
         if (prow != col) {
             tmp <- a[prow, ]
             a[prow, ] <- a[col, ]

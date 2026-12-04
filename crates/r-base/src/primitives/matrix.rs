@@ -1193,28 +1193,40 @@ pub fn matrix_ops_primitive(
 
     if op == MATRIX_MULT {
         let operands = eval_args(heap, interner, args, caller_env, 2)?;
-        // GNU's vector promotion exactly: dimensionless operands coerce
-        // to matrices — the left as a 1×n row vector, the right as an
-        // n×1 column vector — scalars answering the 1×1 product.
-        let promote = |heap: &Heap,
-                       interner: &SymbolInterner,
-                       v: ValueId,
-                       as_row: bool|
-         -> Option<(usize, usize)> {
-            match dims_of(heap, interner, v) {
-                Some(d) => Some(d),
-                None => {
-                    let n = vector_length(heap, v)?;
-                    if as_row { Some((1, n)) } else { Some((n, 1)) }
+        // GNU's vector promotion exactly: two dimensionless operands are
+        // row-by-column and must have the same length. Against a matrix a
+        // dimensionless operand takes whichever orientation is conformable,
+        // trying the ordinary row/column reading before the transposed one.
+        let d1 = dims_of(heap, interner, operands[0]);
+        let d2 = dims_of(heap, interner, operands[1]);
+        let n1 = vector_length(heap, operands[0]).ok_or(EvalError::TypeError(
+            "matrix multiplication requires matrices",
+        ))?;
+        let n2 = vector_length(heap, operands[1]).ok_or(EvalError::TypeError(
+            "matrix multiplication requires matrices",
+        ))?;
+        let ((ar, ac), (br, bc)) = match (d1, d2) {
+            (Some(a), Some(b)) => (a, b),
+            (None, None) => ((1, n1), (n2, 1)),
+            (None, Some((braw, bcaw))) => {
+                if n1 == braw {
+                    ((1, n1), (braw, bcaw))
+                } else if braw == 1 {
+                    ((n1, 1), (braw, bcaw))
+                } else {
+                    ((1, n1), (braw, bcaw))
+                }
+            }
+            (Some((araw, acaw)), None) => {
+                if n2 == acaw {
+                    ((araw, acaw), (n2, 1))
+                } else if acaw == 1 {
+                    ((araw, acaw), (1, n2))
+                } else {
+                    ((araw, acaw), (n2, 1))
                 }
             }
         };
-        let (ar, ac) = promote(heap, interner, operands[0], true).ok_or(EvalError::TypeError(
-            "matrix multiplication requires matrices",
-        ))?;
-        let (br, bc) = promote(heap, interner, operands[1], false).ok_or(EvalError::TypeError(
-            "matrix multiplication requires matrices",
-        ))?;
         if ac != br {
             return Err(EvalError::TypeError("non-conformable arguments").into());
         }

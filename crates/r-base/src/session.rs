@@ -4637,6 +4637,30 @@ stopifnot(identical(intToUtf8(NA_integer_, multiple=TRUE), NA_character_))
             .expect("exact smirnov/utf8 GNU oracle regression");
     }
 
+    /// GNU matrix multiplication promotes a dimensionless operand in whichever
+    /// orientation is conformable against a matrix, while det's zero-column
+    /// shortcut only applies when a finite zero was actually present.
+    #[test]
+    fn matrix_vector_promotion_and_det_na_oracle_regression() {
+        let mut session = Session::new();
+        session
+            .eval_script(
+                r##"
+u <- 1:3 ; v <- 1:5
+U <- as.matrix(u)
+stopifnot(identical(tcrossprod(u,v), tcrossprod(U,v)))
+stopifnot(identical(tcrossprod(u,v), u %*% t(v)))
+stopifnot(identical(tcrossprod(v,u), tcrossprod(v,U)))
+stopifnot(identical(tcrossprod(v,u), v %*% t(u)))
+m <- matrix(c(0, NA, 0, NA, NA, 0, 0, 0, 1), 3,3)
+m0 <- rbind(0, cbind(0, m))
+stopifnot(identical(c(det.m=det(m), det.m0=det(m0)), c(det.m=0, det.m0=0)))
+stopifnot(is.na(det(matrix(c(1,NA,0,1),2))))
+"##,
+            )
+            .expect("matrix-vector promotion/det GNU oracle regression");
+    }
+
     #[test]
     fn finalizer_warnings_flush_after_finalizer_output_and_main_warnings() {
         let mut session = Session::new();
