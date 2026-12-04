@@ -154,6 +154,7 @@ impl PureSession {
             typed,
             output: limit_result_output(full.output, self.result_limit),
             stdout: limit_result_output(full.stdout, self.result_limit),
+            stdout_bytes: full.stdout_bytes,
             stderr: full.stderr,
         }
     }
@@ -263,7 +264,8 @@ impl PureSession {
     }
 
     /// Configure the embedder's resource limits — the facade's
-    /// contract exactly: eval-depth ceiling (zero for the GNU 500),
+    /// contract exactly: eval-depth ceiling (zero for the GNU default,
+    /// contemporary R's expressions=5000),
     /// wall-clock execution deadline derived from the millisecond
     /// budget, and the memory caps wired into the heap's admission
     /// control. Zero means unlimited on each measure exactly as the
@@ -382,6 +384,7 @@ impl PureSession {
             typed,
             output: String::new(),
             stdout: String::new(),
+            stdout_bytes: Vec::new(),
             stderr: String::new(),
         }
     }
@@ -393,6 +396,7 @@ impl PureSession {
             typed: RValue::Real(Some(value)),
             output: String::new(),
             stdout: String::new(),
+            stdout_bytes: Vec::new(),
             stderr: String::new(),
         }
     }
@@ -406,6 +410,7 @@ impl PureSession {
             typed,
             output: String::new(),
             stdout: String::new(),
+            stdout_bytes: Vec::new(),
             stderr: String::new(),
         }
     }
@@ -419,6 +424,7 @@ impl PureSession {
             typed,
             output: String::new(),
             stdout: String::new(),
+            stdout_bytes: Vec::new(),
             stderr: String::new(),
         }
     }

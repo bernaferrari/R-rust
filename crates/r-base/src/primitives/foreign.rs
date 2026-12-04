@@ -366,6 +366,62 @@ fn real_copyback(heap: &mut Heap, source: ValueId, data: Vec<f64>) -> ValueId {
     out
 }
 
+/// tools' Renctest registration exactly as tools/src/init.c arranges: the C
+/// routine receives one `char **` whose elements have passed through
+/// `translateChar`, prints only the first element, and `.C` copyback turns
+/// every returned C string into an encoding-neutral native CHARSXP.
+fn renctest_c_native_adapter(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    tagged: &[(ValueId, ValueId)],
+    values: &[ValueId],
+) -> EvalResult {
+    const SYMBOL: &str = "Renctest";
+    if values.len() != 1 {
+        return Err(incorrect_foreign_count(SYMBOL, values.len(), 1));
+    }
+    let elements = match heap.object(values[0]) {
+        Some(RObject::String(items)) => items.clone(),
+        _ => {
+            return Err(EvalError::TypeError(
+                "wrong type for argument 1 in call to Renctest",
+            )
+            .into());
+        }
+    };
+
+    let native = heap.io.native_encoding;
+    let mut translated: Vec<Vec<u8>> = Vec::with_capacity(elements.len());
+    for element in elements {
+        let bytes = interner.string_bytes(element);
+        // There is no NA representation in .C's char** ABI: NA_STRING crosses
+        // as the two literal bytes "NA" exactly as GNU's Renctest probe shows.
+        let input = if bytes == b"\0NA" { b"NA".as_slice() } else { bytes };
+        match super::native_encoding::translate_char_to_native(input, interner.enc_mark(element), native) {
+            Ok(bytes) => translated.push(bytes),
+            Err(message) => return Err(EvalError::Condition(message.to_string()).into()),
+        }
+    }
+
+    if let Some(first) = translated.first() {
+        let mut line = Vec::with_capacity(first.len() + 24);
+        line.extend_from_slice(b"'");
+        line.extend_from_slice(first);
+        line.extend_from_slice(b"', nbytes = ");
+        line.extend_from_slice(first.len().to_string().as_bytes());
+        line.extend_from_slice(b"\n");
+        heap.io.emit_bytes(&line);
+    }
+
+    let copied: Vec<_> = translated
+        .iter()
+        .map(|bytes| super::native_encoding::intern_native_copyback(interner, bytes))
+        .collect();
+    let out = heap.alloc(RObject::String(copied));
+    copy_shallow_attributes(heap, values[0], out);
+    foreign_copyback_result(heap, interner, tagged, values, &[(0, out)])
+}
+
 /// C printf's `%g` significant-digit layout for the small set of finite and
 /// non-finite values the Fortran trace helpers can print. Rust's scientific
 /// formatter supplies the correctly rounded significant digits; the layout
@@ -1364,18 +1420,19 @@ pub fn foreign_interface_stub(
             let first_value = eval(heap, interner, raw_tagged[0].0, caller_env)?;
             let first = force_if_promise(heap, interner, first_value)?;
             if let Some(registration) = native_registration_of(heap, first)
-                && registration.package == "stats"
-                && matches!(
-                    registration.symbol,
-                    "loess_raw"
-                        | "loess_dfit"
-                        | "loess_dfitse"
-                        | "loess_ifit"
-                        | "loess_ise"
-                        | "HoltWinters"
-                        | "multi_burg"
-                        | "rcont2"
-                )
+                && ((registration.package == "stats"
+                    && matches!(
+                        registration.symbol,
+                        "loess_raw"
+                            | "loess_dfit"
+                            | "loess_dfitse"
+                            | "loess_ifit"
+                            | "loess_ise"
+                            | "HoltWinters"
+                            | "multi_burg"
+                            | "rcont2"
+                    ))
+                    || (registration.package == "tools" && registration.symbol == "Renctest"))
             {
                 let (native_tagged, naok) =
                     strip_dotcode_controls(heap, interner, &raw_tagged[1..], caller_env)?;
@@ -1386,6 +1443,9 @@ pub fn foreign_interface_stub(
                 }
                 if !naok {
                     check_dotcode_na(heap, &values)?;
+                }
+                if registration.package == "tools" && registration.symbol == "Renctest" {
+                    return renctest_c_native_adapter(heap, interner, &native_tagged, &values);
                 }
                 if registration.symbol == "HoltWinters" {
                     return holtwinters_c_native_adapter(heap, interner, &native_tagged, &values);
@@ -1518,4 +1578,65 @@ fn kernsmooth_linbin(
         .ok_or_else(invalid)?;
     let bins = heap.alloc(RObject::Real(result));
     foreign_copyback_result(heap, interner, tagged, values, &[(6, bins)])
+}
+
+#[cfg(test)]
+mod tests {
+    use r_core::locale::NativeEncoding;
+
+    #[test]
+    fn renctest_translates_latin1_through_ascii_native_copyback() {
+        let mut session = crate::session::Session::new();
+        session.heap.io.native_encoding = NativeEncoding::Ascii;
+        let full = session.eval_full(
+            r#"require("tools", quietly = TRUE)
+x <- "a\xE7\xFAcar"
+Encoding(x) <- "latin1"
+y <- .C(tools:::C_Renctest, x)[[1]]
+cat(paste(as.character(charToRaw(y)), collapse = " "), Encoding(y), identical(x, y), "\n")
+"#,
+        );
+        assert!(full.error.is_none(), "error: {:?}", full.error);
+        assert_eq!(
+            full.stdout_bytes,
+            b"'a<e7><fa>car', nbytes = 12\n61 3c 65 37 3e 3c 66 61 3e 63 61 72 unknown FALSE \n"
+        );
+    }
+
+    #[test]
+    fn renctest_preserves_unmarked_native_bytes_byte_exactly() {
+        let mut session = crate::session::Session::new();
+        session.heap.io.native_encoding = NativeEncoding::Ascii;
+        let full = session.eval_full(
+            r#"require("tools", quietly = TRUE)
+x <- "a\xE7\xFAcar"
+y <- .C(tools:::C_Renctest, x)[[1]]
+cat(paste(as.character(charToRaw(y)), collapse = " "), Encoding(y), identical(x, y), "\n")
+"#,
+        );
+        assert!(full.error.is_none(), "error: {:?}", full.error);
+        assert_eq!(
+            full.stdout_bytes,
+            b"'a\xe7\xfacar', nbytes = 6\n61 e7 fa 63 61 72 unknown TRUE \n"
+        );
+    }
+
+    #[test]
+    fn renctest_utf8_native_copyback_is_encoding_neutral() {
+        let mut session = crate::session::Session::new();
+        session.heap.io.native_encoding = NativeEncoding::Utf8;
+        let full = session.eval_full(
+            r#"require("tools", quietly = TRUE)
+x <- "a\xE7\xFAcar"
+Encoding(x) <- "latin1"
+y <- .C(tools:::C_Renctest, x)[[1]]
+cat(paste(as.character(charToRaw(y)), collapse = " "), Encoding(y), identical(x, y), "\n")
+"#,
+        );
+        assert!(full.error.is_none(), "error: {:?}", full.error);
+        assert_eq!(
+            full.stdout_bytes,
+            "'açúcar', nbytes = 8\n61 c3 a7 c3 ba 63 61 72 unknown TRUE \n".as_bytes()
+        );
+    }
 }

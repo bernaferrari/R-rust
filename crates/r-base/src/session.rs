@@ -249,7 +249,7 @@ impl Session {
                 .push((weakref, finalizer));
         }
         self.drain_finalizers_into_output();
-        std::mem::take(&mut self.heap.io.output)
+        self.take_output_capture().0
     }
 
     /// Drain finalizers into the merged output contract used by eval_script
@@ -268,14 +268,28 @@ impl Session {
         }
     }
 
+    /// Take the statement's console capture in both representations. The
+    /// text lane is the long-standing embedder projection; the byte lane is
+    /// authoritative for native Rprintf output that need not be valid UTF-8.
+    fn take_output_capture(&mut self) -> (String, Vec<u8>, String, String) {
+        (
+            std::mem::take(&mut self.heap.io.output),
+            std::mem::take(&mut self.heap.io.output_bytes),
+            std::mem::take(&mut self.heap.io.message_output),
+            std::mem::take(&mut self.heap.io.transcript),
+        )
+    }
+
     /// Drain finalizers into the comprehensive stream contract. Finalizer
     /// stdout remains stdout; contained errors and warnings are nonfatal
     /// stderr diagnostics rather than evaluation failure.
     fn drain_finalizers_into_full(&mut self, full: &mut FullEval) {
         let drain = self.drain_pending_finalizers();
-        let chunk = std::mem::take(&mut self.heap.io.output);
+        let (chunk, chunk_bytes, messages, transcript) = self.take_output_capture();
         full.stdout.push_str(&chunk);
-        full.output.push_str(&chunk);
+        full.stdout_bytes.extend_from_slice(&chunk_bytes);
+        full.stderr.push_str(&messages);
+        full.output.push_str(&transcript);
         for error in drain.errors {
             let line = format!("Error in finalizer: {error}\n");
             full.stderr.push_str(&line);
@@ -540,7 +554,7 @@ impl Session {
             // drained inside this helper rather than left for a later task.
             self.drain_finalizers_into_output();
         }
-        Ok(std::mem::take(&mut self.heap.io.output))
+        Ok(self.take_output_capture().0)
     }
 
     /// Evaluate R source and return the final expression's value handle —
@@ -629,9 +643,11 @@ impl Session {
             match eval(&mut self.heap, &mut self.interner, *expr, self.global_env) {
                 Ok(value) => {
                     if let Err(text) = self.boundary_maintenance(value, &expressions) {
-                        let chunk = std::mem::take(&mut self.heap.io.output);
+                        let (chunk, chunk_bytes, messages, transcript) = self.take_output_capture();
                         full.stdout.push_str(&chunk);
-                        full.output.push_str(&chunk);
+                        full.stdout_bytes.extend_from_slice(&chunk_bytes);
+                        full.stderr.push_str(&messages);
+                        full.output.push_str(&transcript);
                         self.drain_finalizers_into_full(&mut full);
                         let line = format!("Error: {text}\n");
                         full.stderr.push_str(&line);
@@ -648,9 +664,11 @@ impl Session {
                         None
                     };
                     if let Some(signal) = print_signal {
-                        let chunk = std::mem::take(&mut self.heap.io.output);
+                        let (chunk, chunk_bytes, messages, transcript) = self.take_output_capture();
                         full.stdout.push_str(&chunk);
-                        full.output.push_str(&chunk);
+                        full.stdout_bytes.extend_from_slice(&chunk_bytes);
+                        full.stderr.push_str(&messages);
+                        full.output.push_str(&transcript);
                         self.drain_finalizers_into_full(&mut full);
                         let composed = self.compose_uncaught_error(&signal);
                         self.last_uncaught_error = Some(composed.clone());
@@ -659,9 +677,11 @@ impl Session {
                         full.error = Some(composed);
                         return full;
                     }
-                    let chunk = std::mem::take(&mut self.heap.io.output);
+                    let (chunk, chunk_bytes, messages, transcript) = self.take_output_capture();
                     full.stdout.push_str(&chunk);
-                    full.output.push_str(&chunk);
+                    full.stdout_bytes.extend_from_slice(&chunk_bytes);
+                    full.stderr.push_str(&messages);
+                    full.output.push_str(&transcript);
                     if !self.heap.conditions.pending_warnings.is_empty() {
                         let pending = std::mem::take(&mut self.heap.conditions.pending_warnings);
                         let block = format_warning_block(&pending);
@@ -686,9 +706,11 @@ impl Session {
                     // Collection still runs — the unwound garbage must
                     // leave the admission measure before the next eval.
                     let _ = self.boundary_maintenance(ValueId::NIL, &expressions);
-                    let chunk = std::mem::take(&mut self.heap.io.output);
+                    let (chunk, chunk_bytes, messages, transcript) = self.take_output_capture();
                     full.stdout.push_str(&chunk);
-                    full.output.push_str(&chunk);
+                    full.stdout_bytes.extend_from_slice(&chunk_bytes);
+                    full.stderr.push_str(&messages);
+                    full.output.push_str(&transcript);
                     self.drain_finalizers_into_full(&mut full);
                     let text = render_eval_error(&signal);
                     full.stderr.push_str(&composed);
@@ -728,6 +750,9 @@ impl Session {
 pub struct FullEval {
     /// print/cat/auto-print output — Rscript's stdout exactly.
     pub stdout: String,
+    /// Byte-exact stdout for native hosts. This equals `stdout` for valid
+    /// UTF-8 output and preserves invalid Rprintf bytes the String lane cannot.
+    pub stdout_bytes: Vec<u8>,
     /// Warning and error rendering — Rscript's stderr exactly.
     pub stderr: String,
     /// Every emission in chronological order — the console transcript.

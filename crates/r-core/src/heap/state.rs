@@ -343,6 +343,20 @@ pub struct IoState {
     /// output state lives with the runtime state for the migration slice;
     /// the console/connection subsystem migration owns the final shape.
     pub output: String,
+    /// Byte-exact stdout capture parallel to `output`. Rprintf-style native
+    /// output is a byte stream in GNU and can be invalid UTF-8; the String
+    /// lane remains the embedder-facing Unicode projection, while native
+    /// hosts drain this lane when byte fidelity matters.
+    pub output_bytes: Vec<u8>,
+    /// GNU's message lane before it is drained onto stderr.
+    pub message_output: String,
+    pub message_output_bytes: Vec<u8>,
+    /// Chronological console transcript across stdout and message emissions.
+    pub transcript: String,
+    /// The LC_CTYPE locale selected when the session was initialized.
+    pub locale_ctype: String,
+    /// The session's native codeset family for translateChar/mkChar semantics.
+    pub native_encoding: crate::locale::NativeEncoding,
     /// Output diversion: while a sink file is active every emitted byte
     /// lands there instead of the capture buffer, exactly as GNU's sink().
     pub sink_file: Option<std::fs::File>,
@@ -500,6 +514,30 @@ impl IoState {
         self.emit_channel(text, true);
     }
 
+    /// Emit one byte-oriented native-output fragment. GNU's Rprintf lane is
+    /// not constrained to valid UTF-8. The byte lane preserves the fragment
+    /// exactly for native hosts; the legacy String lane receives the same
+    /// lossy projection embedders can represent.
+    pub fn emit_bytes(&mut self, bytes: &[u8]) {
+        if self.output_diversions.is_empty() && self.sink_file.is_none() {
+            let remaining = self.output_byte_cap.map_or(usize::MAX, |cap| {
+                cap.saturating_sub(self.output_bytes_emitted)
+            });
+            let end = bytes.len().min(remaining);
+            if end < bytes.len() {
+                self.output_capture_truncated = true;
+            }
+            self.output_bytes_emitted += end;
+            let bytes = &bytes[..end];
+            self.output_bytes.extend_from_slice(bytes);
+            let projected = String::from_utf8_lossy(bytes);
+            self.output.push_str(&projected);
+            self.transcript.push_str(&projected);
+            return;
+        }
+        self.emit(&String::from_utf8_lossy(bytes));
+    }
+
     fn emit_channel(&mut self, text: &str, message: bool) {
         let mut remaining = self.output_byte_cap.map_or(usize::MAX, |cap| {
             cap.saturating_sub(self.output_bytes_emitted)
@@ -518,7 +556,15 @@ impl IoState {
             dest.push_str(&text[..end]);
         };
         if message {
-            append(self.message_captures.last_mut().unwrap_or(&mut self.output));
+            if let Some(capture) = self.message_captures.last_mut() {
+                append(capture);
+            } else {
+                let before = self.message_output.len();
+                append(&mut self.message_output);
+                let added = self.message_output[before..].to_string();
+                self.message_output_bytes.extend_from_slice(added.as_bytes());
+                self.transcript.push_str(&added);
+            }
             return;
         }
         for destination in self.output_diversions.iter_mut().rev() {
@@ -531,7 +577,13 @@ impl IoState {
             use std::io::Write;
             let _ = file.write_all(text.as_bytes());
         } else {
+            let before = self.output.len();
             append(&mut self.output);
+            if !message {
+                let added = &self.output.as_bytes()[before..];
+                self.output_bytes.extend_from_slice(added);
+                self.transcript.push_str(&self.output[before..]);
+            }
         }
     }
 }

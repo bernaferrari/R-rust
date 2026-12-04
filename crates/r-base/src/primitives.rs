@@ -215,7 +215,10 @@ pub use stats_native::{
 };
 
 mod iconv;
+mod native_encoding;
 mod strings;
+mod tools_text;
+use tools_text::tools_delim_match_native_adapter;
 use strings::gnu_boolean_scalar;
 pub use strings::{
     abbreviate_primitive, approximate_substring_distance, case_transform_primitive,
@@ -2440,14 +2443,18 @@ fn call_primitive_cold(
             Ok(heap.alloc(RObject::Logical(vec![0])))
         }
         L10N_INFO => {
-            // UTF-8 capability report matching the harness locale exactly.
+            let (mbcs, utf8, latin1, codeset) = match heap.io.native_encoding {
+                r_core::locale::NativeEncoding::Utf8 => (1, 1, 0, "UTF-8"),
+                r_core::locale::NativeEncoding::Latin1 => (0, 0, 1, "ISO8859-1"),
+                r_core::locale::NativeEncoding::Ascii => (0, 0, 0, "US-ASCII"),
+            };
             let entries: Vec<(&str, ValueId)> = vec![
-                ("MBCS", heap.alloc(RObject::Logical(vec![1]))),
-                ("UTF-8", heap.alloc(RObject::Logical(vec![1]))),
-                ("Latin-1", heap.alloc(RObject::Logical(vec![0]))),
+                ("MBCS", heap.alloc(RObject::Logical(vec![mbcs]))),
+                ("UTF-8", heap.alloc(RObject::Logical(vec![utf8]))),
+                ("Latin-1", heap.alloc(RObject::Logical(vec![latin1]))),
                 (
                     "codeset",
-                    heap.alloc(RObject::String(vec![interner.intern_string("UTF-8")])),
+                    heap.alloc(RObject::String(vec![interner.intern_string(codeset)])),
                 ),
             ];
             named_list(heap, interner, entries)
@@ -3028,6 +3035,9 @@ fn call_primitive_cold(
                     }
                     ("tools", "nonASCII") if values.len() == 1 => {
                         tools_nonascii_native_adapter(heap, interner, &values)
+                    }
+                    ("tools", "delim_match") if values.len() == 2 => {
+                        tools_delim_match_native_adapter(heap, interner, &values)
                     }
                     _ if registration.package == "stats" => {
                         match dpq_entry_for(registration.symbol) {

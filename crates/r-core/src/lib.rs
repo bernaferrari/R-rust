@@ -23,6 +23,7 @@ pub mod graphics;
 pub mod heap;
 pub mod id;
 pub mod intern;
+pub mod locale;
 pub mod object;
 pub mod parser;
 pub mod path_policy;

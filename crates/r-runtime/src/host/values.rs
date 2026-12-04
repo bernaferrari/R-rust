@@ -15,6 +15,8 @@ pub struct RResult {
     pub output: String,
     /// Rscript stdout — print/cat/auto-print only.
     pub stdout: String,
+    /// Byte-exact Rscript stdout for native hosts; invalid UTF-8 survives here.
+    pub stdout_bytes: Vec<u8>,
     /// Rscript stderr — warnings and REprintf.
     pub stderr: String,
 }
@@ -64,7 +66,7 @@ pub struct RResourceLimits {
 impl Default for RResourceLimits {
     fn default() -> Self {
         RResourceLimits {
-            max_eval_depth: 500,
+            max_eval_depth: 5000,
             max_execution_time_ms: 0,
             max_alloc_bytes: 0,
             max_arena_nodes: 0,
