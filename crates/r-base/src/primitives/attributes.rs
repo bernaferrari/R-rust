@@ -123,16 +123,137 @@ pub fn names_primitive(
     }
 }
 
-/// The names<- core, shared between the replacement primitive and the
-/// assignment desugar: a copy of the object carrying the new names.
-pub fn names_assign_core(
+fn names_target_length(heap: &Heap, obj: ValueId) -> usize {
+    if let Some(length) = vector_length(heap, obj) {
+        return length;
+    }
+    let mut count = 0usize;
+    let mut cursor = obj;
+    for _ in 0..100_000 {
+        if cursor == ValueId::NIL {
+            break;
+        }
+        match heap.object(cursor) {
+            Some(RObject::Pairlist { cdr, .. }) => {
+                count += 1;
+                cursor = *cdr;
+            }
+            Some(RObject::Language { cdr, .. }) => {
+                count += 1;
+                cursor = *cdr;
+                while let Some(RObject::Pairlist { cdr: next, .. }) = heap.object(cursor) {
+                    count += 1;
+                    cursor = *next;
+                }
+                break;
+            }
+            _ => break,
+        }
+    }
+    count
+}
+
+fn names_length_error(given: usize, target: usize) -> EvalError {
+    EvalError::Condition(format!(
+        "'names' attribute [{given}] must be the same length as the vector [{target}]"
+    ))
+}
+
+fn pad_or_check_names(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    value: ValueId,
+    target_len: usize,
+) -> Result<ValueId, EvalError> {
+    if value == ValueId::NIL {
+        return Ok(value);
+    }
+    let given = vector_length(heap, value).unwrap_or(0);
+    if given > target_len {
+        return Err(names_length_error(given, target_len));
+    }
+    if given == target_len {
+        return Ok(value);
+    }
+    let mut entries: Vec<r_core::intern::InternedStr> = match heap.object(value) {
+        Some(RObject::String(values)) => values.clone(),
+        _ => Vec::new(),
+    };
+    let na = interner.intern_string("\0NA");
+    entries.resize(target_len, na);
+    Ok(heap.alloc(RObject::String(entries)))
+}
+
+/// GNU's attr(x, "names") <- pairlist path: pairlist cells are coerced
+/// one at a time and excess cells are truncated by the target-sized
+/// output buffer exactly as namesgets arranges.
+fn attr_pairlist_names_value(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    value: ValueId,
+    target_len: usize,
+) -> Result<ValueId, EvalError> {
+    let mut cells = Vec::new();
+    let mut cursor = value;
+    for _ in 0..target_len.min(100_000) {
+        if cursor == ValueId::NIL {
+            break;
+        }
+        match heap.object(cursor) {
+            Some(RObject::Pairlist { car, cdr, .. }) => {
+                cells.push(*car);
+                cursor = *cdr;
+            }
+            _ => break,
+        }
+    }
+    let mut out = Vec::new();
+    for cell in cells {
+        let len = vector_length(heap, cell);
+        if len.is_none() || len.is_some_and(|n| n > 1) {
+            return Err(EvalError::Condition(
+                "incompatible 'names' argument".to_string(),
+            ));
+        }
+        let coerced = match coerce_character(heap, interner, cell) {
+            Ok(coerced) => coerced,
+            Err(RSignal::Error(error)) => return Err(error),
+            Err(_) => return Err(EvalError::TypeError("invalid names")),
+        };
+        let first = match heap.object(coerced) {
+            Some(RObject::String(values)) => values.first().copied(),
+            _ => None,
+        };
+        let Some(first) = first else {
+            return Err(EvalError::Condition(
+                "Value of SET_STRING_ELT() must be a 'CHARSXP' not a 'NULL'".to_string(),
+            ));
+        };
+        out.push(first);
+    }
+    // namesgets allocates the target-sized STRSXP before walking the
+    // pairlist: unvisited trailing cells therefore remain R's initial
+    // blank strings rather than the NA padding xlengthgets applies to an
+    // ordinary short character vector.
+    let blank = interner.intern_string("");
+    out.resize(target_len, blank);
+    Ok(heap.alloc(RObject::String(out)))
+}
+
+fn normalize_names_value(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
     obj: ValueId,
     value: ValueId,
+    attr_pairlist: bool,
 ) -> Result<ValueId, EvalError> {
-    let value = if value != ValueId::NIL && !matches!(heap.object(value), Some(RObject::String(_)))
-    {
+    if value == ValueId::NIL {
+        return Ok(value);
+    }
+    let target_len = names_target_length(heap, obj);
+    let value = if attr_pairlist && matches!(heap.object(value), Some(RObject::Pairlist { .. })) {
+        attr_pairlist_names_value(heap, interner, value, target_len)?
+    } else if !matches!(heap.object(value), Some(RObject::String(_))) {
         match coerce_character(heap, interner, value) {
             Ok(value) => value,
             Err(RSignal::Error(error)) => return Err(error),
@@ -141,6 +262,18 @@ pub fn names_assign_core(
     } else {
         value
     };
+    pad_or_check_names(heap, interner, value, target_len)
+}
+
+/// The names<- core, shared between the replacement primitive and the
+/// assignment desugar: a copy of the object carrying the new names.
+pub fn names_assign_core(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    obj: ValueId,
+    value: ValueId,
+) -> Result<ValueId, EvalError> {
+    let value = normalize_names_value(heap, interner, obj, value, false)?;
     // GNU's language-object names exactly: the call's node tags carry the
     // names — assignment rewrites the pairlist tags in place, including the
     // head node's tag. The head tag has no rendering effect in a normal
@@ -206,6 +339,19 @@ pub fn names_assign_core(
             return Ok(rebuilt);
         }
     }
+    copy_with_attrib(heap, interner, obj, "names", value)
+}
+
+/// attr(x, "names") <- value follows GNU's lower-level namesgets path:
+/// pairlists are consumed cellwise rather than through the direct
+/// names<- generic's whole-object as.character conversion.
+pub fn names_attr_assign_core(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    obj: ValueId,
+    value: ValueId,
+) -> Result<ValueId, EvalError> {
+    let value = normalize_names_value(heap, interner, obj, value, true)?;
     copy_with_attrib(heap, interner, obj, "names", value)
 }
 
@@ -610,6 +756,10 @@ pub fn attr_assign_primitive(
             return Ok(ValueId::NIL);
         }
         return Err(EvalError::TypeError("attempt to set an attribute on NULL").into());
+    }
+    if name == "names" {
+        return names_attr_assign_core(heap, interner, operands[0], operands[2])
+            .map_err(RSignal::from);
     }
     copy_with_attrib(heap, interner, operands[0], &name, operands[2]).map_err(RSignal::from)
 }

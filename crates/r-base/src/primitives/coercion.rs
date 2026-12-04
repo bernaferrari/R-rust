@@ -194,6 +194,40 @@ pub fn coerce_logical(
     Ok(heap.alloc(RObject::Logical(out)))
 }
 
+/// One element of GNU's list/pairlist character coercion: length-one
+/// atomics coerce through the ordinary scalar lattice, while everything
+/// else contributes its one-line deparsed object representation.
+fn list_character_element_text(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    value: ValueId,
+) -> Result<String, RSignal> {
+    let scalar_atomic = matches!(
+        heap.object(value),
+        Some(
+            RObject::String(_)
+                | RObject::Integer(_)
+                | RObject::Logical(_)
+                | RObject::Real(_)
+                | RObject::Complex(_)
+                | RObject::Raw(_)
+        )
+    ) && vector_length(heap, value) == Some(1);
+    if scalar_atomic {
+        let coerced = coerce_character(heap, interner, value)?;
+        if let Some(RObject::String(values)) = heap.object(coerced)
+            && let Some(first) = values.first()
+        {
+            return Ok(interner.string_text(*first).to_string());
+        }
+    }
+    Ok(r_core::print::deparse(heap, interner, value)
+        .lines()
+        .next()
+        .unwrap_or("")
+        .to_string())
+}
+
 /// GNU's character coercion — integers and logicals render as decimal and
 /// TRUE/FALSE exactly as paste does, real NA becomes the sentinel.
 pub fn coerce_character(
@@ -225,6 +259,31 @@ pub fn coerce_character(
                 }
                 _ => break,
             }
+        }
+        return Ok(heap.alloc(RObject::String(out)));
+    }
+    // Pairlists coerce one top-level cell at a time exactly as GNU's
+    // vectorizable-list lattice: scalar atoms render as scalars, while
+    // multi-element or non-atomic payloads contribute their deparsed form.
+    if matches!(heap.object(value), Some(RObject::Pairlist { .. })) {
+        let mut cells = Vec::new();
+        let mut cursor = value;
+        for _ in 0..100_000 {
+            if cursor == ValueId::NIL {
+                break;
+            }
+            match heap.object(cursor) {
+                Some(RObject::Pairlist { car, cdr: next, .. }) => {
+                    cells.push(*car);
+                    cursor = *next;
+                }
+                _ => break,
+            }
+        }
+        let mut out: Vec<r_core::intern::InternedStr> = Vec::new();
+        for cell in cells {
+            let text = list_character_element_text(heap, interner, cell)?;
+            out.push(interner.intern_string(&text));
         }
         return Ok(heap.alloc(RObject::String(out)));
     }
@@ -397,16 +456,14 @@ pub fn coerce_character(
             .iter()
             .map(|&v| interner.intern_string(&format!("{v:02x}")))
             .collect(),
-        // GNU's list coercion exactly — elements coerce one by one
-        // through the same lattice exactly as as.character arranges,
-        // length-one atomics contributing their single rendering.
+        // GNU's list coercion exactly — one output string per top-level
+        // element: length-one atomics render as scalars while larger or
+        // nested payloads contribute their deparsed object representation.
         Some(RObject::List(items)) => {
             let mut gathered: Vec<r_core::intern::InternedStr> = Vec::new();
             for item in items.clone() {
-                let coerced = coerce_character(heap, interner, item)?;
-                if let Some(RObject::String(entries)) = heap.object(coerced) {
-                    gathered.extend(entries.iter());
-                }
+                let text = list_character_element_text(heap, interner, item)?;
+                gathered.push(interner.intern_string(&text));
             }
             return Ok(heap.alloc(RObject::String(gathered)));
         }
