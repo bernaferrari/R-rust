@@ -1362,6 +1362,16 @@ fn attribute_error_call(heap: &mut Heap, interner: &SymbolInterner, call: ValueI
             return;
         }
     }
+    set_error_call(heap, interner, call);
+}
+
+/// Set `error_call` and capture the concise traceback from the active closure
+/// contexts. Native S3/helper fast paths call this when attributing an error
+/// to their GNU R method or helper invocation.
+pub fn set_error_call(heap: &mut Heap, interner: &SymbolInterner, call: ValueId) {
+    if call == ValueId::NIL {
+        return;
+    }
     heap.conditions.error_call = call;
     // Capture the concise traceback while the closure contexts are still on
     // the stack. They pop as the error unwinds, but GNU's rendering reads
@@ -1375,16 +1385,96 @@ fn attribute_error_call(heap: &mut Heap, interner: &SymbolInterner, call: ValueI
                 && let Some(RObject::Symbol { name, .. }) = heap.object(*car)
             {
                 let name = interner.symbol_name(*name);
-                if !matches!(
-                    name,
-                    "stop" | "warning" | "suppressWarnings" | ".signalSimpleWarning"
-                ) {
+                if !name.starts_with(".rbg_")
+                    && !name.starts_with(".rport")
+                    && !matches!(
+                        name,
+                        "stop" | "warning" | "suppressWarnings" | ".signalSimpleWarning"
+                    )
+                {
                     return Some(name.to_string());
                 }
             }
             None
         })
         .collect();
+}
+
+/// Rebuild a language call with its head symbol replaced by `method_name` —
+/// matching GNU's S3 method call attribution for native fast paths such as
+/// `[.data.frame`, `text.default`, `seq.default`, and `merge.data.frame`.
+pub fn rewrite_call_head(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    call: ValueId,
+    method_name: &str,
+) -> ValueId {
+    let Some((cdr, tag)) = (match heap.object(call) {
+        Some(RObject::Language { cdr, tag, .. }) => Some((*cdr, *tag)),
+        _ => None,
+    }) else {
+        return call;
+    };
+    let sym = interner.intern_symbol(method_name);
+    let head = heap.alloc(RObject::Symbol {
+        name: sym,
+        value: ValueId::UNBOUND,
+        internal: ValueId::NIL,
+    });
+    heap.alloc(RObject::Language {
+        car: head,
+        cdr,
+        tag,
+    })
+}
+
+/// Evaluate a synthetic replacement setter call (`fun<-`(`*tmp*`, ..., value))
+/// inside complex assignment. When `setter` resolves to a primitive and fails
+/// with un-dispatched `error_call == setter`, reattribute `error_call` to the
+/// original `assign_call` (e.g. `dim(L0) <- c(1, NA, NA)`) BEFORE signaling
+/// condition handlers so `try()`/`tryCatch()` observe GNU's `applydefine` call.
+pub fn eval_replacement_setter(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    setter: ValueId,
+    assign_call: ValueId,
+    env_id: ValueId,
+) -> EvalResult {
+    let setter_is_primitive = match heap.object(setter) {
+        Some(RObject::Language { car, .. }) => match heap.object(*car) {
+            Some(RObject::Symbol { name, .. }) => crate::env::lookup(heap, env_id, *name)
+                .is_some_and(|(_, b)| matches!(heap.object(b.value), Some(RObject::Primitive(_)))),
+            _ => false,
+        },
+        _ => false,
+    };
+    heap.limits.eval_depth += 1;
+    let eval_frame = heap.eval.eval_roots.frame();
+    eval_frame.protect_all(&[setter, assign_call, env_id]);
+    let previous_signal = std::mem::take(&mut heap.conditions.error_signaled);
+    let result = eval_node(heap, interner, setter, env_id);
+    if matches!(result, Err(RSignal::Error(_)))
+        && setter_is_primitive
+        && heap.conditions.error_call == setter
+        && assign_call != ValueId::NIL
+    {
+        heap.conditions.error_call = assign_call;
+    }
+    let result = match result {
+        Err(RSignal::Error(error))
+            if !heap.conditions.error_signaled && crate::apply::has_condition_handlers(heap) =>
+        {
+            crate::apply::signal_eval_error(heap, interner, error, env_id)
+        }
+        other => other,
+    };
+    heap.conditions.error_signaled = previous_signal
+        || (heap.conditions.error_signaled && matches!(result, Err(RSignal::Error(_))));
+    if heap.limits.eval_depth == 1 {
+        heap.conditions.error_signaled = false;
+    }
+    heap.limits.eval_depth -= 1;
+    result
 }
 
 /// Apply a closure: match arguments to formals as lazy promises, then

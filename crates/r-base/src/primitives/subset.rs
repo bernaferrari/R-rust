@@ -914,6 +914,15 @@ pub fn data_frame_matrix_subset(
     // undefined-columns error rather than an NA column. Row-name misses
     // still carry the ordinary NA-row arrangement.
     if cols_character && cols_raw.contains(&usize::MAX) {
+        if heap.eval.primitive_call != ValueId::NIL {
+            let method_call = r_core::eval::rewrite_call_head(
+                heap,
+                interner,
+                heap.eval.primitive_call,
+                "[.data.frame",
+            );
+            r_core::eval::set_error_call(heap, interner, method_call);
+        }
         return Err(EvalError::Condition("undefined columns selected".to_string()).into());
     }
     let cols = complement(cols_raw, ncol);

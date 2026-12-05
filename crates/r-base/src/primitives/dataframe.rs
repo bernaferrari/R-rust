@@ -680,6 +680,14 @@ pub fn data_frame_primitive(
                 {
                     current = Some(new);
                 } else {
+                    if let Ok(mut parsed) = r_core::parser::parse_native_expressions(
+                        "data.row.names(row.names, rowsi, i)",
+                        heap,
+                        interner,
+                    ) && let Some(call) = parsed.pop()
+                    {
+                        r_core::eval::set_error_call(heap, interner, call);
+                    }
                     return Err(EvalError::Condition(format!(
                         "mismatch of row names in arguments of 'data.frame', item {item}"
                     ))
@@ -2057,6 +2065,17 @@ pub fn merge_primitive(
         let x_count = x_names.iter().filter(|name| *name == key).count();
         let y_count = y_names.iter().filter(|name| *name == key).count();
         if x_count != 1 || y_count != 1 {
+            let helper_src = if x_count != 1 {
+                "fix.by(by.x, x)"
+            } else {
+                "fix.by(by.y, y)"
+            };
+            if let Ok(mut parsed) =
+                r_core::parser::parse_native_expressions(helper_src, heap, interner)
+                && let Some(call) = parsed.pop()
+            {
+                r_core::eval::set_error_call(heap, interner, call);
+            }
             return Err(EvalError::Condition(
                 "'by' must specify a uniquely valid column".to_string(),
             )
@@ -2376,13 +2395,26 @@ pub fn merge_primitive(
         }
     }
     let (quote_before, quote_after) = super::attributes::squote_marks(heap, interner);
-    for name in duplicated {
-        signal_warning(
+    let merge_call = if heap.eval.primitive_call != ValueId::NIL {
+        r_core::eval::rewrite_call_head(
             heap,
             interner,
-            &format!("column name {quote_before}{name}{quote_after} is duplicated in the result"),
-            caller_env,
-        )?;
+            heap.eval.primitive_call,
+            "merge.data.frame",
+        )
+    } else {
+        ValueId::NIL
+    };
+    for name in duplicated {
+        let msg =
+            format!("column name {quote_before}{name}{quote_after} is duplicated in the result");
+        if merge_call != ValueId::NIL {
+            super::conditions::signal_warning_with_call(
+                heap, interner, &msg, caller_env, merge_call,
+            )?;
+        } else {
+            signal_warning(heap, interner, &msg, caller_env)?;
+        }
     }
     build_data_frame(heap, interner, out_columns, out_names)
 }

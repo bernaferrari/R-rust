@@ -981,7 +981,7 @@ fn call_delegated_primitive(
         NAMES_ASSIGN => names_assign_primitive(heap, interner, args, caller_env),
         DOLLAR => dollar_primitive(heap, interner, args, caller_env),
         LAPPLY | SAPPLY => apply_family(heap, interner, id, args, caller_env),
-        SEQ => seq_primitive(heap, interner, args, caller_env),
+        SEQ => seq_primitive_attributed(heap, interner, args, caller_env),
         REP => rep_dispatch(heap, interner, args, caller_env),
         MEAN | VAR | SD | MEDIAN => stat_primitive(heap, interner, id, args, caller_env),
         SORT => sort_internal_primitive(heap, interner, args, caller_env),
@@ -1749,7 +1749,7 @@ fn call_primitive_cold(
                 .expect("sequence fits in the integer range");
             heap.alloc_integer_sequence(sequence).map_err(RSignal::from)
         }
-        SEQ => seq_primitive(heap, interner, args, caller_env),
+        SEQ => seq_primitive_attributed(heap, interner, args, caller_env),
         REP => rep_dispatch(heap, interner, args, caller_env),
         MEAN | VAR | SD | MEDIAN => stat_primitive(heap, interner, id, args, caller_env),
         IS_NA => {
@@ -4317,4 +4317,30 @@ pub fn load_namespace_impl(
         return crate::packages::load_grid_namespace(heap, interner);
     }
     load_source_package(heap, interner, pkg_name)
+}
+
+/// Wrapper around `seq_primitive` that attributes unattributed default-method
+/// errors to `seq.default(...)` matching GNU's `UseMethod("seq")` dispatch.
+fn seq_primitive_attributed(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let result = seq_primitive(heap, interner, args, caller_env);
+    if matches!(result, Err(RSignal::Error(_)))
+        && heap.conditions.error_call == ValueId::NIL
+        && let Some(RObject::Language { car, .. }) = heap.object(heap.eval.primitive_call)
+        && let Some(RObject::Symbol { name, .. }) = heap.object(*car)
+        && interner.symbol_name(*name) == "seq"
+    {
+        let call = r_core::eval::rewrite_call_head(
+            heap,
+            interner,
+            heap.eval.primitive_call,
+            "seq.default",
+        );
+        r_core::eval::set_error_call(heap, interner, call);
+    }
+    result
 }

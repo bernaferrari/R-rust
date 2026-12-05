@@ -757,13 +757,30 @@ pub fn text_primitive(
     let text_family = if family_request.is_empty() {
         None
     } else {
-        let resolved = PostScriptFamily::parse(&family_request).ok_or_else(|| {
-            EvalError::Condition(format!(
+        let set_text_default_call = |heap: &mut Heap, interner: &mut SymbolInterner| {
+            if let Some(RObject::Language { car, .. }) = heap.object(heap.eval.primitive_call)
+                && let Some(RObject::Symbol { name, .. }) = heap.object(*car)
+                && interner.symbol_name(*name) == "text"
+            {
+                let call = r_core::eval::rewrite_call_head(
+                    heap,
+                    interner,
+                    heap.eval.primitive_call,
+                    "text.default",
+                );
+                r_core::eval::set_error_call(heap, interner, call);
+            }
+        };
+        let Some(resolved) = PostScriptFamily::parse(&family_request) else {
+            set_text_default_call(heap, interner);
+            return Err(EvalError::Condition(format!(
                 "family '{family_request}' not included in postscript() device"
             ))
-        })?;
+            .into());
+        };
         let admitted = resolved == device_family || admitted_fonts.contains(&resolved);
         if matches!(heap.graphics.device_kind, DeviceKind::PostScript { .. }) && !admitted {
+            set_text_default_call(heap, interner);
             return Err(EvalError::Condition(format!(
                 "family '{family_request}' not included in postscript() device"
             ))

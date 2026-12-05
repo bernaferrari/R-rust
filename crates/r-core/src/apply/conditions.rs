@@ -68,7 +68,17 @@ pub fn condition_call(heap: &mut Heap, names: &mut SymbolInterner) -> ValueId {
     }
     heap.eval
         .contexts
-        .last()
+        .iter()
+        .rev()
+        .find(|ctx| {
+            if let Some(RObject::Language { car, .. }) = heap.object(ctx.call)
+                && let Some(RObject::Symbol { name, .. }) = heap.object(*car)
+            {
+                let head = names.symbol_name(*name);
+                return !head.starts_with(".rport") && !head.starts_with(".rbg_");
+            }
+            true
+        })
         .map_or(ValueId::NIL, |ctx| ctx.call)
 }
 

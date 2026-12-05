@@ -325,6 +325,7 @@ fn complex_assignment_define(
     roots.protect(vtmp_obj);
     let mut final_value = ValueId::NIL;
 
+    let assign_call = heap.eval.primitive_call;
     // Unwind outside-in. Before each setter the temporary holds the object
     // snapshot for that level; after it returns, the shared RHS promise is
     // both recached to the intermediate value and re-expressed as `*vtmp*`.
@@ -336,7 +337,8 @@ fn complex_assignment_define(
         update_tmp_binding(heap, caller_env, tmp_sym, partials[partial_index])?;
         let setter = replacement_call(heap, interner, frame, tmp_sym_obj, rhs_promise)?;
         roots.protect(setter);
-        let replaced = eval(heap, interner, setter, caller_env)?;
+        let replaced =
+            r_core::eval::eval_replacement_setter(heap, interner, setter, assign_call, caller_env)?;
         let replaced = force_if_promise(heap, interner, replaced)?;
         roots.protect(replaced);
         if let Some(RObject::Promise { expr, value, .. }) = heap.object_mut(rhs_promise) {
