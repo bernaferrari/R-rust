@@ -27,35 +27,51 @@
         fields <- c(fields, current)
         return(fields)
     }
-    # GNU scan's whitespace lattice is quote-aware: whitespace inside a
-    # single- or double-quoted field is data, while leading and repeated
-    # whitespace outside quotes never manufactures empty fields. The quote
-    # characters themselves strip from the value exactly as scan arranges.
+    # GNU scan's whitespace lattice is quote-aware only at field starts:
+    # whitespace inside a quoted field is data, an apostrophe inside an
+    # ordinary word is literal, and a closing quote terminates its field
+    # immediately even when ordinary text follows without whitespace.
     chars <- strsplit(line, "", fixed = TRUE)[[1]]
     fields <- character()
     current <- ""
     quote <- ""
     active <- FALSE
-    for (ch in chars) {
-        if (ch %in% c('"', "'")) {
-            if (quote == "") {
-                quote <- ch
-                active <- TRUE
-            } else if (quote == ch) {
+    field_start <- TRUE
+    i <- 1L
+    while (i <= length(chars)) {
+        ch <- chars[[i]]
+        if (nzchar(quote)) {
+            if (ch == "\\" && i < length(chars) && chars[[i + 1L]] == quote) {
+                current <- paste0(current, quote)
+                i <- i + 2L
+                next
+            }
+            if (ch == quote) {
                 quote <- ""
+                fields <- c(fields, current)
+                current <- ""
+                active <- FALSE
+                field_start <- TRUE
             } else {
                 current <- paste0(current, ch)
             }
-        } else if (grepl("[[:space:]]", ch) && quote == "") {
+        } else if (grepl("[[:space:]]", ch)) {
             if (active) {
                 fields <- c(fields, current)
                 current <- ""
                 active <- FALSE
             }
+            field_start <- TRUE
+        } else if (field_start && ch %in% c('"', "'")) {
+            quote <- ch
+            active <- TRUE
+            field_start <- FALSE
         } else {
             current <- paste0(current, ch)
             active <- TRUE
+            field_start <- FALSE
         }
+        i <- i + 1L
     }
     if (active) fields <- c(fields, current)
     fields
@@ -63,28 +79,47 @@
 
 # scan logical records rather than physical lines: an unclosed quote admits
 # embedded newlines into the same field exactly as GNU's scan lattice arranges.
+# Quote recognition uses the same field-start rule as tokenization so literal
+# apostrophes inside words do not accidentally join unrelated records.
 .read.table.logical_lines <- function(lines) {
     out <- character()
     pending <- ""
     quote <- ""
+    field_start <- TRUE
     for (line in lines) {
-        line <- if (nzchar(pending) || quote != "") paste0(pending, "\n", line) else line
+        line <- if (nzchar(pending) || nzchar(quote)) paste0(pending, "\n", line) else line
         chars <- strsplit(line, "", fixed = TRUE)[[1]]
-        quote <- ""
-        for (ch in chars) {
-            if (ch %in% c('"', "'")) {
-                if (quote == "") quote <- ch
-                else if (quote == ch) quote <- ""
+        i <- 1L
+        while (i <= length(chars)) {
+            ch <- chars[[i]]
+            if (nzchar(quote)) {
+                if (ch == "\\" && i < length(chars) && chars[[i + 1L]] == quote) {
+                    i <- i + 2L
+                    next
+                }
+                if (ch == quote) {
+                    quote <- ""
+                    field_start <- TRUE
+                }
+            } else if (grepl("[[:space:]]", ch)) {
+                field_start <- TRUE
+            } else if (field_start && ch %in% c('"', "'")) {
+                quote <- ch
+                field_start <- FALSE
+            } else {
+                field_start <- FALSE
             }
+            i <- i + 1L
         }
-        if (quote != "") {
+        if (nzchar(quote)) {
             pending <- line
         } else {
             out <- c(out, line)
             pending <- ""
+            field_start <- TRUE
         }
     }
-    if (nzchar(pending) || quote != "") out <- c(out, pending)
+    if (nzchar(pending) || nzchar(quote)) out <- c(out, pending)
     out
 }
 

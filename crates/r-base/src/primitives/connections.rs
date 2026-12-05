@@ -1560,6 +1560,62 @@ pub fn sink_primitive(
     Ok(ValueId::NIL)
 }
 
+/// GNU scan's whitespace tokenizer: quote characters open fields only at a
+/// field boundary, never inside an ordinary word; a closing quote terminates
+/// that field immediately even when ordinary text follows without whitespace.
+/// Newlines inside an open quote are data. A backslash escapes the active
+/// quote character even when allowEscapes is false, exactly as scan's quote
+/// lattice arranges.
+fn scan_whitespace_tokens(content: &str, quote_chars: &str) -> Vec<String> {
+    let chars: Vec<char> = content.chars().collect();
+    let mut tokens = Vec::new();
+    let mut current = String::new();
+    let mut active = false;
+    let mut field_start = true;
+    let mut quote = None;
+    let mut index = 0usize;
+    while index < chars.len() {
+        let ch = chars[index];
+        if let Some(active_quote) = quote {
+            if ch == '\\' && index + 1 < chars.len() && chars[index + 1] == active_quote {
+                current.push(active_quote);
+                index += 2;
+                continue;
+            }
+            if ch == active_quote {
+                quote = None;
+                tokens.push(std::mem::take(&mut current));
+                active = false;
+                field_start = true;
+            } else {
+                current.push(ch);
+            }
+            index += 1;
+            continue;
+        }
+        if ch.is_whitespace() {
+            if active {
+                tokens.push(std::mem::take(&mut current));
+                active = false;
+            }
+            field_start = true;
+        } else if field_start && quote_chars.contains(ch) {
+            quote = Some(ch);
+            active = true;
+            field_start = false;
+        } else {
+            current.push(ch);
+            active = true;
+            field_start = false;
+        }
+        index += 1;
+    }
+    if active {
+        tokens.push(current);
+    }
+    tokens
+}
+
 /// scan — whitespace-delimited file scanning driven by the template
 /// argument's type. The NA token decodes to the type's missing value.
 pub fn scan_primitive(
@@ -1656,11 +1712,11 @@ pub fn scan_primitive(
     // exactly as the field arrangement arranges.
     let sep_val = bound[4].unwrap_or(ValueId::NIL);
     let sep_text = string_operand(heap, interner, sep_val).unwrap_or_default();
+    let quote_text = bound[5]
+        .and_then(|quote| string_operand(heap, interner, quote))
+        .unwrap_or_else(|| if sep_text == "\n" { "" } else { "'\"" }.to_string());
     let mut owned_tokens: Vec<String> = if sep_text.is_empty() {
-        capped_content
-            .split_whitespace()
-            .map(|t| t.to_string())
-            .collect()
+        scan_whitespace_tokens(&capped_content, &quote_text)
     } else {
         capped_content
             .split(&sep_text)
