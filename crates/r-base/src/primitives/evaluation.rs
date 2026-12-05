@@ -2422,22 +2422,90 @@ pub(super) fn eval_builtin(
     }
 }
 
-/// GNU's `.Internal(args(name))`: for a closure, answer the argument
-/// display shell — same formals and environment, a NULL body, and no
-/// attributes. Non-functions answer NULL.
+/// GNU's `.Internal(args(name))`: closures answer an argument display
+/// shell with the same formals, a NULL body, and R_GlobalEnv as the
+/// environment. Primitive functions first consult base's `.ArgsEnv` and
+/// then `.GenericArgsEnv` prototype tables exactly as do_args does.
 pub(super) fn args_builtin(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    let operands = eval_args(heap, interner, args, caller_env, 1)?;
+    let mut operands = eval_args(heap, interner, args, caller_env, 1)?;
+    if let Some(RObject::String(values)) = heap.object(operands[0])
+        && values.len() == 1
+    {
+        let name = interner.string_text(values[0]).to_string();
+        let sym = interner.intern_symbol(&name);
+        let mut cursor = caller_env;
+        let mut found = None;
+        for _ in 0..r_core::env::MAX_CHAIN_DEPTH {
+            if cursor == ValueId::EMPTY_ENV || cursor.is_sentinel() {
+                break;
+            }
+            if let Some(binding) = r_core::env::lookup_in_frame(heap, cursor, sym) {
+                let value = force_if_promise(heap, interner, binding.value)?;
+                if matches!(
+                    heap.object(value),
+                    Some(RObject::Closure { .. } | RObject::Primitive(_))
+                ) {
+                    found = Some(value);
+                    break;
+                }
+            }
+            let Some(parent) = r_core::env::enclosure_of(heap, cursor) else {
+                break;
+            };
+            cursor = parent;
+        }
+        let Some(value) = found else {
+            return Err(EvalError::Condition(format!("could not find function \"{name}\"")).into());
+        };
+        operands[0] = value;
+    }
+
+    let global_env = heap.packages.global_env_id.unwrap_or(caller_env);
     match heap.object(operands[0]) {
-        Some(RObject::Closure { formals, env, .. }) => Ok(heap.alloc(RObject::Closure {
+        Some(RObject::Closure { formals, .. }) => Ok(heap.alloc(RObject::Closure {
             formals: *formals,
             body: ValueId::NIL,
-            env: *env,
+            env: global_env,
         })),
+        Some(RObject::Primitive(id)) => {
+            let primitive_name = crate::primitives::primitive_names()
+                .iter()
+                .copied()
+                .find(|name| primitive_id_for_name(name) == Some(*id));
+            let Some(primitive_name) = primitive_name else {
+                return Ok(ValueId::NIL);
+            };
+            let Some(base) = heap.packages.base_env_id else {
+                return Ok(ValueId::NIL);
+            };
+            let primitive_sym = interner.intern_symbol(primitive_name);
+            for table_name in [".ArgsEnv", ".GenericArgsEnv"] {
+                let table_sym = interner.intern_symbol(table_name);
+                let Some(table_binding) = r_core::env::lookup_in_frame(heap, base, table_sym)
+                else {
+                    continue;
+                };
+                let table = force_if_promise(heap, interner, table_binding.value)?;
+                let Some(prototype) = r_core::env::lookup_in_frame(heap, table, primitive_sym)
+                else {
+                    continue;
+                };
+                if let Some(RObject::Closure { formals, .. }) = heap.object(prototype.value) {
+                    let formals = *formals;
+                    return Ok(heap.alloc(RObject::Closure {
+                        formals,
+                        body: ValueId::NIL,
+                        env: global_env,
+                    }));
+                }
+            }
+            Ok(ValueId::NIL)
+        }
         _ => Ok(ValueId::NIL),
     }
 }

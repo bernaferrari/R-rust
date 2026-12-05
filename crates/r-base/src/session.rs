@@ -1451,6 +1451,29 @@ pub fn sync_dot_options(heap: &mut Heap, interner: &mut SymbolInterner) {
 mod tests {
     use super::Session;
 
+    /// GNU collates the public assign() wrapper before zzz.R, so zzz.R's
+    /// prototype tables are populated through that wrapper; do_args then
+    /// uses `.ArgsEnv`/`.GenericArgsEnv` for primitive formals and gives
+    /// the display shell R_GlobalEnv as its environment.
+    #[test]
+    fn primitive_args_prototypes_are_populated_and_visible_to_args() {
+        let mut session = Session::new();
+        session
+            .eval_script(
+                r#"
+stopifnot(identical(length(ls(base::.ArgsEnv, all.names=TRUE)), 87L))
+stopifnot(identical(length(ls(base::.GenericArgsEnv, all.names=TRUE)), 99L))
+stopifnot(exists('UseMethod', envir=base::.ArgsEnv, inherits=FALSE))
+stopifnot(exists('sum', envir=base::.GenericArgsEnv, inherits=FALSE))
+stopifnot(identical(names(formals(args(base::sum))), c('...', 'na.rm')))
+stopifnot(identical(names(formals(args(base::length))), 'x'))
+stopifnot(identical(names(formals(args(base::c))), '...'))
+stopifnot(identical(environment(args(base::sum)), globalenv()))
+"#,
+            )
+            .expect("primitive args prototype regression");
+    }
+
     #[test]
     fn ifelse_forces_only_selected_branches_and_keeps_test_attributes() {
         let mut session = Session::new();
