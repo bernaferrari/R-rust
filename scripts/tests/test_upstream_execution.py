@@ -279,9 +279,12 @@ class InventoryTests(unittest.TestCase):
         self.assertFalse(result["strict_pass"])
         self.assertEqual(result["total"], 5)
 
-    def test_normalization_is_exact_original_pipeline_including_host_byte_edges(self):
+    def test_normalization_preserves_original_byte_edges_and_removes_proctime_blocks(self):
         # This differential test originally failed for the Python translation
         # on Unicode whitespace and embedded NUL; keep the original tools.
+        # Inputs without proc.time displays still have exactly the original
+        # pipeline result. Timing displays themselves are nondeterministic and
+        # are removed under the same Rdiff policy as scripts/run_upstream_tests.sh.
         old = r"""tr -d '\r' | sed 's/[[:space:]]*$//' | awk '/^Time elapsed:/ { next } { lines[++n] = $0 } END { while (n > 0 && lines[n] == "") n--; for (i = 1; i <= n; i++) print lines[i] }'"""
         for index, raw in enumerate((b"a\r \t\nTime elapsed:99\n\n", b"a\xe2\x80\x83\n", b"a\xc2\xa0\n",
                                     b"a\x00b\n", b"<environment: 0x123>\n", b"Error: x\n")):
@@ -295,6 +298,16 @@ class InventoryTests(unittest.TestCase):
             self.assertEqual((directory / "gnu-normalize/stdout.log").read_bytes(), original.stdout)
             self.assertEqual(receipt["process"]["exit_code"], original.returncode)
             self.assertEqual(receipt["input_sha256"], execution.file_hash(directory / "gnu/combined.log"))
+
+        directory = self.root / "normalization-proctime"
+        (directory / "gnu").mkdir(parents=True)
+        (directory / "gnu/combined.log").write_bytes(
+            b"before\n   user  system elapsed  \n 1.1 2.2 3.3\nmiddle\n"
+            b"user.self sys.self elapsed user.child sys.child\n[1,] 1 2 3 4 5\nafter\n"
+        )
+        receipt = execution.run_normalization(directory, "gnu", execution.normalizer_policy(), 2)
+        self.assertEqual(receipt["process"]["exit_code"], 0)
+        self.assertEqual((directory / "gnu-normalize/stdout.log").read_bytes(), b"before\nmiddle\nafter\n")
 
     def test_latin1_bytes_are_normalized_under_an_explicit_byte_locale(self):
         directory = self.root / "latin1-normalization"

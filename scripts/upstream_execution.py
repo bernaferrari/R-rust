@@ -34,7 +34,7 @@ else:
 
 ROOT = Path(__file__).resolve().parent.parent
 STATUSES = ("pass", "fail", "xfail", "xpass", "skip")
-NORMALIZATION = "core-v1:original-tr-sed-awk-pipeline"
+NORMALIZATION = "core-v2:tr-sed-awk-rdiff-proctime"
 CASE_LOCALES = {"whole/reg-plot-latin1.R": "en_US.ISO8859-1"}
 
 
@@ -195,9 +195,26 @@ def normalizer_command(policy, source):
     tools = {name: shlex.quote(row["path"]) for name, row in policy["tools"].items()}
     # Exact original commands and awk program. Absolute tool paths authenticate
     # the executables selected by the original caller's PATH.
+    # GNU's Rdiff rules treat process timing as nondeterministic output. The
+    # strict byte lattice therefore keeps the original byte-locale tr/sed/awk
+    # pipeline and additionally removes the two proc.time display shapes that
+    # scripts/run_upstream_tests.sh has normalized since the whole-driver
+    # parity wave. No other numeric or environment text is rewritten.
     program = (tools["tr"] + r" -d '\r' " + '<"$1" | ' + tools["sed"]
                + " 's/[[:space:]]*$//' | " + tools["awk"]
-               + " '/^Time elapsed:/ { next } { lines[++n] = $0 } END { while (n > 0 && lines[n] == \"\") n--; for (i = 1; i <= n; i++) print lines[i] }'")
+               + " 'function isnum3(l) { return l ~ /^[ \\t]*[-+.0-9eE]+([ \\t]+[-+.0-9eE]+){2}[ \\t]*$/ }"
+               + " function isrow5(l) { return l ~ /^[ \\t]*[^ \\t]+([ \\t]+[-+.0-9eE]+){5}[ \\t]*$/ }"
+               + " /^Time elapsed:/ { next }"
+               + " $0 ~ /^[ \\t]*user[ \\t]+system[ \\t]+elapsed[ \\t]*$/ {"
+               + "   got = (getline nxt) > 0; if (got && isnum3(nxt)) next;"
+               + "   lines[++n] = $0; if (got) lines[++n] = nxt; next"
+               + " }"
+               + " $0 ~ /^[ \\t]*user\\.self[ \\t]+sys\\.self[ \\t]+elapsed[ \\t]+user\\.child[ \\t]+sys\\.child[ \\t]*$/ {"
+               + "   while ((getline nxt) > 0 && isrow5(nxt)) ;"
+               + "   if (nxt != \"\" && !isrow5(nxt)) lines[++n] = nxt; nxt = \"\"; next"
+               + " }"
+               + " { lines[++n] = $0 }"
+               + " END { while (n > 0 && lines[n] == \"\") n--; for (i = 1; i <= n; i++) print lines[i] }'")
     return [policy["tools"]["bash"]["path"], "-o", "pipefail", "-c", program, "_", str(source)]
 
 
