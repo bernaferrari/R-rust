@@ -466,6 +466,50 @@ impl Session {
             self.heap.emit("\n");
             return Ok(());
         }
+        // GNU's PrintObjectS4: when an S4 object is auto-printed and methods
+        // dispatch is active, invoke methods::show(value) rather than base::print.
+        if self.heap.get(value).is_some_and(|slot| slot.flags.s4)
+            && !self.heap.eval.methods_dispatch_disabled
+            && let Some(&methods_ns) = self.heap.packages.package_registry.get("methods")
+        {
+            let show_sym = self.interner.intern_symbol("show");
+            if let Some(binding) = r_core::env::lookup_in_frame(&self.heap, methods_ns, show_sym) {
+                let show_fun = r_core::eval::force_if_promise(
+                    &mut self.heap,
+                    &mut self.interner,
+                    binding.value,
+                )?;
+                if matches!(self.heap.object(show_fun), Some(RObject::Closure { .. })) {
+                    let roots = self.heap.eval.eval_roots.frame();
+                    roots.protect(show_fun);
+                    roots.protect(value);
+                    let obj_sym = self.interner.intern_symbol("object");
+                    let mask = roots.protect(r_core::env::new_environment(
+                        &mut self.heap,
+                        self.global_env,
+                    ));
+                    r_core::env::define(&mut self.heap, mask, obj_sym, value)
+                        .map_err(|_| EvalError::UnboundVariable("object".to_string()))?;
+                    let obj_ref = roots.protect(self.heap.alloc(RObject::Symbol {
+                        name: obj_sym,
+                        value: ValueId::UNBOUND,
+                        internal: ValueId::NIL,
+                    }));
+                    let node = roots.protect(self.heap.alloc(RObject::Pairlist {
+                        car: obj_ref,
+                        cdr: ValueId::NIL,
+                        tag: ValueId::NIL,
+                    }));
+                    let call = roots.protect(self.heap.alloc(RObject::Language {
+                        car: show_fun,
+                        cdr: node,
+                        tag: ValueId::NIL,
+                    }));
+                    r_core::eval::eval(&mut self.heap, &mut self.interner, call, mask)?;
+                    return Ok(());
+                }
+            }
+        }
         // PrintObjectS3's mask arrangement lives in the printing lattice so
         // every auto-printing host uses the same base-generic invocation.
         crate::primitives::printing::print_value_through_base_print(

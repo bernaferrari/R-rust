@@ -328,26 +328,59 @@ pub fn is_s4_primitive(
 }
 
 /// slot(object, name) — the named-element extraction exactly as GNU's
-/// attribute-backed slot storage.
+/// attribute-backed slot storage, matching formals `(object, name)` by name
+/// before positional fill (e.g. `lapply(sigSlots, slot, object = object)`).
 pub fn slot_primitive(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    let operands = eval_args(heap, interner, args, caller_env, 2)?;
+    let mut object_val: Option<ValueId> = None;
+    let mut name_val: Option<ValueId> = None;
+    let mut positional: Vec<ValueId> = Vec::new();
+    let mut cursor = args;
+    while let Some((car, cdr, tag)) = pairlist_parts(heap, cursor) {
+        let val = eval(heap, interner, car, caller_env)?;
+        let val = force_if_promise(heap, interner, val)?;
+        match heap.object(tag) {
+            Some(RObject::Symbol { name, .. }) => {
+                let tag_name = interner.symbol_name(*name);
+                if "object".starts_with(tag_name) && !tag_name.is_empty() && object_val.is_none() {
+                    object_val = Some(val);
+                } else if "name".starts_with(tag_name) && !tag_name.is_empty() && name_val.is_none()
+                {
+                    name_val = Some(val);
+                } else {
+                    positional.push(val);
+                }
+            }
+            _ => positional.push(val),
+        }
+        if cdr == ValueId::NIL {
+            break;
+        }
+        cursor = cdr;
+    }
+    let mut pos_iter = positional.into_iter();
+    let object = object_val
+        .or_else(|| pos_iter.next())
+        .ok_or(EvalError::MissingArgument("object".to_string()))?;
+    let name_arg = name_val
+        .or_else(|| pos_iter.next())
+        .ok_or(EvalError::MissingArgument("name".to_string()))?;
     // GNU's name lattice exactly — missing or empty names answering the
     // invalid-type error exactly as the slot arrangement arranges.
-    let name_len = match heap.object(operands[1]) {
+    let name_len = match heap.object(name_arg) {
         Some(RObject::String(vals)) => vals.len(),
         _ => 0,
     };
-    let raw_name = string_operand(heap, interner, operands[1]).unwrap_or_default();
+    let raw_name = string_operand(heap, interner, name_arg).unwrap_or_default();
     if name_len != 1 || raw_name == "\0NA" || raw_name.is_empty() {
         return Err(EvalError::TypeError("invalid type or length for slot name").into());
     }
     let slot_name = raw_name;
-    s4_slot_get(heap, interner, operands[0], &slot_name)
+    s4_slot_get(heap, interner, object, &slot_name)
 }
 
 /// The registered S4 class named by the object's explicit class attribute.
@@ -1259,11 +1292,28 @@ pub(super) fn dispatch_primitive(
             let key = interner.intern_symbol(&class);
             if let Some(binding) = r_core::env::lookup_in_frame(heap, method_table, key) {
                 let method = read_binding(heap, interner, binding, method_table)?;
+                if class_vector(heap, interner, method)
+                    .iter()
+                    .any(|class| class == "internalDispatchMethod")
+                {
+                    return Ok(None);
+                }
                 match heap.object(method).cloned() {
                     Some(RObject::Closure { formals, body, env }) => {
-                        let mut bindings = Vec::new();
-                        if let Some(value) = get_attrib(heap, interner, method, "generic") {
+                        let mut bindings = vec![(interner.intern_symbol(".Method"), method)];
+                        if let Some(value) = get_attrib(heap, interner, generic, "generic")
+                            .or_else(|| get_attrib(heap, interner, method, "generic"))
+                        {
                             bindings.push((interner.intern_symbol(".Generic"), value));
+                        }
+                        for (slot, name) in [
+                            ("target", ".target"),
+                            ("defined", ".defined"),
+                            ("nextMethod", ".nextMethod"),
+                        ] {
+                            if let Some(value) = get_attrib(heap, interner, method, slot) {
+                                bindings.push((interner.intern_symbol(name), value));
+                            }
                         }
                         return r_core::eval::apply_closure_with_bindings(
                             heap,
@@ -1283,12 +1333,6 @@ pub(super) fn dispatch_primitive(
                     // Primitive/internal default markers mean no S4 method
                     // dispatch, exactly as R_possible_dispatch arranges.
                     Some(RObject::Primitive(_)) => return Ok(None),
-                    _ if class_vector(heap, interner, method)
-                        .iter()
-                        .any(|class| class == "internalDispatchMethod") =>
-                    {
-                        return Ok(None);
-                    }
                     _ => {}
                 }
             }
@@ -1304,6 +1348,151 @@ pub(super) fn dispatch_primitive(
         body,
         env,
         args,
+        caller,
+        generic,
+        heap.eval.primitive_call,
+    )
+    .map(Some)
+}
+
+/// Group-generic primitive S4 dispatch (Ops, Math, Summary, Complex, matrixOps),
+/// matching GNU `DispatchGroup` -> `R_possible_dispatch(..., promisedArgs = FALSE)`.
+pub(super) fn dispatch_group_primitive(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    group: &str,
+    id: PrimitiveId,
+    args: ValueId,
+    caller: ValueId,
+    operands: &[ValueId],
+) -> Result<Option<ValueId>, RSignal> {
+    if !operands
+        .iter()
+        .any(|&v| heap.get(v).is_some_and(|slot| slot.flags.s4))
+    {
+        return Ok(None);
+    }
+    let Some(entry) = heap.eval.primitive_methods.get(&id) else {
+        return Ok(None);
+    };
+    if entry.suppressed
+        || heap.eval.methods_dispatch_disabled
+        || heap.eval.primitive_methods_disabled
+    {
+        return Ok(None);
+    }
+    let Some(generic) = entry.generic else {
+        return Ok(None);
+    };
+    let table = entry.table;
+    let strip_tags = group == "Ops" || group == "matrixOps";
+    let mut cells = Vec::with_capacity(operands.len());
+    let mut tail = args;
+    for &value in operands {
+        let Some((expr, cdr, tag)) = pairlist_parts(heap, tail) else {
+            return Ok(None);
+        };
+        tail = cdr;
+        let promise = heap.alloc(RObject::Promise {
+            expr,
+            env: caller,
+            value,
+        });
+        cells.push((promise, if strip_tags { ValueId::NIL } else { tag }));
+    }
+    let mut promised_args = ValueId::NIL;
+    for (car, tag) in cells.into_iter().rev() {
+        promised_args = heap.alloc(RObject::Pairlist {
+            car,
+            cdr: promised_args,
+            tag,
+        });
+    }
+    let roots = heap.eval.eval_roots.frame();
+    roots.protect(promised_args);
+
+    if let Some(table) = table {
+        let method_table =
+            r_core::env::lookup_in_frame(heap, table, interner.intern_symbol(".AllMTable"))
+                .map(|binding| binding.value)
+                .unwrap_or(table);
+        let sig_len = if let Some(RObject::Closure { env, .. }) = heap.object(generic)
+            && let Some(binding) =
+                r_core::env::lookup_in_frame(heap, *env, interner.intern_symbol(".SigLength"))
+        {
+            first_real(heap, binding.value).unwrap_or(operands.len() as f64) as usize
+        } else {
+            get_attrib(heap, interner, generic, "signature")
+                .map(|v| string_vec(heap, interner, v).len())
+                .unwrap_or(operands.len())
+        };
+        let mut classes = Vec::with_capacity(sig_len);
+        for i in 0..sig_len {
+            if let Some(&operand) = operands.get(i) {
+                let class_value = attributes::data_class(heap, interner, operand);
+                classes.push(
+                    string_operand(heap, interner, class_value).unwrap_or_else(|| "NULL".into()),
+                );
+            } else {
+                classes.push("missing".into());
+            }
+        }
+        let key = interner.intern_symbol(&classes.join("#"));
+        if let Some(binding) = r_core::env::lookup_in_frame(heap, method_table, key) {
+            let method = read_binding(heap, interner, binding, method_table)?;
+            if class_vector(heap, interner, method)
+                .iter()
+                .any(|class| class == "internalDispatchMethod")
+            {
+                return Ok(None);
+            }
+            match heap.object(method).cloned() {
+                Some(RObject::Closure { formals, body, env }) => {
+                    let mut bindings = vec![(interner.intern_symbol(".Method"), method)];
+                    if let Some(value) = get_attrib(heap, interner, generic, "generic")
+                        .or_else(|| get_attrib(heap, interner, method, "generic"))
+                    {
+                        bindings.push((interner.intern_symbol(".Generic"), value));
+                    }
+                    for (slot, name) in [
+                        ("target", ".target"),
+                        ("defined", ".defined"),
+                        ("nextMethod", ".nextMethod"),
+                    ] {
+                        if let Some(value) = get_attrib(heap, interner, method, slot) {
+                            bindings.push((interner.intern_symbol(name), value));
+                        }
+                    }
+                    return r_core::eval::apply_closure_with_bindings(
+                        heap,
+                        interner,
+                        formals,
+                        body,
+                        env,
+                        promised_args,
+                        caller,
+                        heap.eval.primitive_call,
+                        method,
+                        None,
+                        &bindings,
+                    )
+                    .map(Some);
+                }
+                Some(RObject::Primitive(_)) => return Ok(None),
+                _ => {}
+            }
+        }
+    }
+    let Some(RObject::Closure { formals, body, env }) = heap.object(generic).cloned() else {
+        return Ok(None);
+    };
+    r_core::eval::apply_closure_dispatched(
+        heap,
+        interner,
+        formals,
+        body,
+        env,
+        promised_args,
         caller,
         generic,
         heap.eval.primitive_call,
@@ -1575,8 +1764,12 @@ pub(super) fn standard_generic(
                 }
                 fcursor = fcdr;
             }
+            if let Some(value) = get_attrib(heap, interner, generic, "generic")
+                .or_else(|| get_attrib(heap, interner, method, "generic"))
+            {
+                bindings.push((interner.intern_symbol(".Generic"), value));
+            }
             for (slot, name) in [
-                ("generic", ".Generic"),
                 ("target", ".target"),
                 ("defined", ".defined"),
                 ("nextMethod", ".nextMethod"),
@@ -1604,7 +1797,28 @@ pub(super) fn standard_generic(
                 &bindings,
             )
         }
-        Some(RObject::Primitive(id)) => call_primitive(heap, interner, id, supplied, caller_env),
+        Some(RObject::Primitive(id)) => {
+            let same_generic = heap
+                .eval
+                .primitive_methods
+                .get(&id)
+                .is_some_and(|entry| entry.generic == Some(generic));
+            let previous = if same_generic {
+                heap.eval
+                    .primitive_methods
+                    .get_mut(&id)
+                    .map(|entry| std::mem::replace(&mut entry.suppressed, true))
+            } else {
+                None
+            };
+            let result = call_primitive(heap, interner, id, supplied, caller_env);
+            if let Some(prev) = previous
+                && let Some(entry) = heap.eval.primitive_methods.get_mut(&id)
+            {
+                entry.suppressed = prev;
+            }
+            result
+        }
         _ => Err(EvalError::Condition(format!(
             "unable to find an inherited method for function '{name}' for signature '{}'",
             classes.join(", ")

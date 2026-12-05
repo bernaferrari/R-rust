@@ -34,6 +34,20 @@ atan2 <- function(y, x) .Internal(atan2(y, x))
 ## src/library/base/R/backquote.R
 enquote <- function(cl) as.call(list(quote(base::quote), cl))
 
+.row <- function(dim) {
+    d <- as.integer(dim)
+    if (length(d) != 2L || any(is.na(d)) || any(d < 0L))
+        stop("a matrix-like object is required as argument to 'row'")
+    matrix(rep(seq_len(d[1L]), times = d[2L]), nrow = d[1L], ncol = d[2L])
+}
+
+.col <- function(dim) {
+    d <- as.integer(dim)
+    if (length(d) != 2L || any(is.na(d)) || any(d < 0L))
+        stop("a matrix-like object is required as argument to 'col'")
+    matrix(rep(seq_len(d[2L]), each = d[1L]), nrow = d[1L], ncol = d[2L])
+}
+
 do.call <- function(what, args, quote = FALSE, envir = parent.frame())
 {
     if (!is.list(args))

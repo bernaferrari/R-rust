@@ -1682,6 +1682,22 @@ fn deparse_language(
     };
     if op_text.is_none() {
         let head = deparse_at_depth(ctx, heap, interner, car, depth + 1);
+        let unparenthesized_head = matches!(
+            heap.object(car),
+            Some(RObject::Language { car: head_car, .. })
+                if matches!(
+                    heap.object(*head_car),
+                    Some(RObject::Symbol { name, .. })
+                        if matches!(interner.symbol_name(*name), "::" | ":::" | "$" | "@")
+                )
+        );
+        if unparenthesized_head {
+            return format!(
+                "{}({})",
+                head,
+                render_call_items(&items, &item_tags).join(", ")
+            );
+        }
         return format!(
             "({})({})",
             head,
@@ -1843,6 +1859,23 @@ fn deparse_language(
             _ => deparse_at_depth(ctx, heap, interner, items[1], depth + 1),
         };
         return format!("{}@{}", target, member);
+    }
+    if matches!(op_text.as_str(), "::" | ":::") && items.len() == 2 {
+        let pkg = match heap.object(items[0]) {
+            Some(RObject::Symbol { name, .. }) => deparse_name(interner.symbol_name(*name)),
+            Some(RObject::String(vals)) if !vals.is_empty() => {
+                deparse_name(interner.string_text(vals[0]))
+            }
+            _ => deparse_at_depth(ctx, heap, interner, items[0], depth + 1),
+        };
+        let member = match heap.object(items[1]) {
+            Some(RObject::Symbol { name, .. }) => deparse_name(interner.symbol_name(*name)),
+            Some(RObject::String(vals)) if !vals.is_empty() => {
+                deparse_name(interner.string_text(vals[0]))
+            }
+            _ => deparse_at_depth(ctx, heap, interner, items[1], depth + 1),
+        };
+        return format!("{pkg}{op_text}{member}");
     }
     const INFIX: &[&str] = &[
         "+", "-", "*", "/", "^", "%%", "<", ">", "<=", ">=", "==", "!=", "|", "&", "~", "=", "<-",

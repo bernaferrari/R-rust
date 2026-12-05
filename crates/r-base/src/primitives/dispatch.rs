@@ -1482,10 +1482,10 @@ pub(super) fn group_method_keyed(
     operands: &[ValueId],
     continuation_key: ValueId,
 ) -> Result<Option<ValueId>, RSignal> {
-    if operands
-        .iter()
-        .all(|&v| get_attrib(heap, interner, v, "class").is_none())
-    {
+    if operands.iter().all(|&v| {
+        get_attrib(heap, interner, v, "class").is_none()
+            && !heap.get(v).is_some_and(|slot| slot.flags.s4)
+    }) {
         return Ok(None);
     }
     let Some(&generic) = primitive_names()
@@ -1497,6 +1497,11 @@ pub(super) fn group_method_keyed(
     let roots = heap.eval.eval_roots.frame();
     for &v in operands {
         roots.protect(v);
+    }
+    if let Some(value) =
+        s4::dispatch_group_primitive(heap, interner, group, id, args, caller, operands)?
+    {
+        return Ok(Some(value));
     }
     let table = heap
         .packages

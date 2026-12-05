@@ -983,11 +983,6 @@ pub fn propagate_arithmetic_attributes(
         let class = get_attrib(heap, interner, source, "class").unwrap_or(ValueId::NIL);
         install_attribute_in_place(heap, interner, result, "class", class);
     }
-    let either_s4 = heap.get(left).is_some_and(|slot| slot.flags.s4)
-        || heap.get(right).is_some_and(|slot| slot.flags.s4);
-    if either_s4 && let Some(slot) = heap.get_mut(result) {
-        slot.flags.s4 = true;
-    }
     result
 }
 
