@@ -2919,6 +2919,9 @@ fn call_primitive_cold(
                             registration.symbol == "palette2",
                         )
                     }
+                    ("stats", "rWishart") if values.len() == 3 => {
+                        r_stats::wishart::native(heap, interner, &values, caller_env)
+                    }
                     ("stats", "cor" | "cov") => {
                         let (value, zero_sd) = r_stats::correlation::native(
                             heap,
