@@ -18,6 +18,10 @@ stopifnot(identical(format(12345, scientific=TRUE, digits=3), "1.23e+04"))
 stopifnot(identical(format(-0.0), "0"))
 stopifnot(identical(format(5e-324), "4.940656e-324"))
 stopifnot(identical(format(2.5e-312, digits=15), "2.49999999999863e-312"))
+stopifnot(identical(sprintf('%g', 100000), '100000'))
+stopifnot(identical(sprintf('%.7g', 1000000), '1000000'))
+stopifnot(identical(sprintf('%g', 100000.5), '100000'))
+stopifnot(identical(sprintf('%g', 100.5), '100.5'))
 cat("ok\n")
 "#;
     let output = session

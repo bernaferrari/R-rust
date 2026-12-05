@@ -1289,10 +1289,17 @@ pub fn format_spec(
             } else {
                 let decimals = (prec as i32 - 1 - exp).max(0) as usize;
                 let fixed = format!("{:.*}", decimals, abs);
-                fixed
-                    .trim_end_matches('0')
-                    .trim_end_matches('.')
-                    .to_string()
+                // printf's %g suppression applies only to trailing zeros in
+                // the fractional part. Integer zeroes are significant digits:
+                // 100000 at precision six is fixed-form "100000", never "1".
+                if fixed.contains('.') {
+                    fixed
+                        .trim_end_matches('0')
+                        .trim_end_matches('.')
+                        .to_string()
+                } else {
+                    fixed
+                }
             };
             finish(text, v.is_sign_negative(), spec)
         }

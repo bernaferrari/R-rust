@@ -4,6 +4,19 @@ Math.Date <- function (x, ...)
     stop(gettextf("%s not defined for \"Date\" objects", .Generic),
          domain = NA)
 
+## GNU's Date extraction methods exactly as dates.R arranges — ordinary
+## extraction drops the class in the primitive fallback, then the method
+## re-wraps the result in the source object's class vector.
+`[.Date` <- function(x, ..., drop = TRUE)
+{
+    .Date(NextMethod("["), oldClass(x))
+}
+
+`[[.Date` <- function(x, ..., drop = TRUE)
+{
+    .Date(NextMethod("[["), oldClass(x))
+}
+
 ## These only make sense for negative digits, but still ...
 round.Date <- function(x, ...)
 {

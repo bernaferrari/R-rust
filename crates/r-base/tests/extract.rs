@@ -168,3 +168,21 @@ report('atomic null replacement', function() { x <- c(a = 1, b = 2); x[["zz"]] <
         )
     );
 }
+
+#[test]
+fn vector_subset_drops_plain_class_but_factor_fallback_survives() {
+    let mut session = Session::new();
+    session
+        .eval_script(
+            r#"x <- structure(c(a=1, b=2), class='foo')
+stopifnot(is.null(attr(x[1], 'class')), identical(names(x[1]), 'a'))
+pt <- structure(c(user.self=0, sys.self=0, elapsed=0, user.child=0, sys.child=0), class='proc_time')
+stopifnot(is.null(attr(pt[1], 'class')), identical(names(pt[1]), 'user.self'))
+f <- factor(c('a', 'b'))
+stopifnot(is.factor(f[1]), identical(levels(f[1]), c('a', 'b')))
+d <- as.Date('2020-01-01') + 0:2
+stopifnot(inherits(d[1], 'Date'), inherits(d[[1]], 'Date'))
+"#,
+        )
+        .expect("vector subset class-transfer regression");
+}
