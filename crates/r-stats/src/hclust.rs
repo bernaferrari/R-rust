@@ -186,8 +186,8 @@ pub fn hclust(
         for i in 1..n {
             if flag[i] && (nn[i] == i2 as i32 || nn[i] == j2 as i32) {
                 let mut dmin = INF;
-                for j in (i + 1)..=n {
-                    if flag[j] {
+                for (j, active) in flag.iter().enumerate().skip(i + 1) {
+                    if *active {
                         let ind = ioffst(n, i, j);
                         if diss[ind] < dmin {
                             dmin = diss[ind];
@@ -230,10 +230,8 @@ pub fn hcass2(
     let mut iib = vec![0i32; n + 1];
     ia[1..=n].copy_from_slice(&ia_in[..n]);
     ib[1..=n].copy_from_slice(&ib_in[..n]);
-    for i in 1..=n {
-        iia[i] = ia[i];
-        iib[i] = ib[i];
-    }
+    iia[1..=n].copy_from_slice(&ia[1..=n]);
+    iib[1..=n].copy_from_slice(&ib[1..=n]);
 
     // Recode clusters as negative merge-step numbers wherever later rows use
     // the smallest constituent object number as their cluster key.
@@ -273,10 +271,13 @@ pub fn hcass2(
     }
     let mut loc = 2usize;
     for i in (1..n.saturating_sub(1)).rev() {
-        for j in 1..=loc {
+        // Fortran fixes each inner scan's trip count before the scan starts;
+        // LOC grows for later scans as expansion splits one merge reference.
+        let scan_end = loc;
+        for j in 1..=scan_end {
             if order[j] == i as i32 {
                 order[j] = iia[i];
-                if j == loc {
+                if j == scan_end {
                     loc += 1;
                     order[loc] = iib[i];
                 } else {
@@ -290,8 +291,8 @@ pub fn hcass2(
             }
         }
     }
-    for i in 1..=n {
-        order[i] = -order[i];
+    for value in &mut order[1..=n] {
+        *value = -*value;
     }
 
     order_out[..n].copy_from_slice(&order[1..=n]);

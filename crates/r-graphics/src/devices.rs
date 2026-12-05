@@ -551,22 +551,22 @@ pub fn dev_off_primitive(
         )
         .into());
     }
-    if which >= 2 && heap.graphics.device_number_open(which as usize) {
-        if let Some((file, kind, pages, scene)) = heap.graphics.device_render_parts(which as usize)
-        {
-            let bytes = encode_file_device(kind, &pages, &scene);
-            // Device closure is a state transition even when serialization
-            // or the output path fails — exactly as GNU's close-then-report
-            // discipline. During host rendering this also hands the surface
-            // back to the banked embedder device.
-            let state_close = heap.graphics.finish_device_close(which as usize);
-            if let Some(bytes) = bytes.map_err(EvalError::Condition)? {
-                r_core::vfile::write_file(heap, &file, &bytes)
-                    .map_err(|_| EvalError::TypeError("cannot open device file"))?;
-            }
-            heap.eval.visible = true;
-            return device_number_value(heap, interner, state_close);
+    if which >= 2
+        && heap.graphics.device_number_open(which as usize)
+        && let Some((file, kind, pages, scene)) = heap.graphics.device_render_parts(which as usize)
+    {
+        let bytes = encode_file_device(kind, &pages, &scene);
+        // Device closure is a state transition even when serialization
+        // or the output path fails — exactly as GNU's close-then-report
+        // discipline. During host rendering this also hands the surface
+        // back to the banked embedder device.
+        let state_close = heap.graphics.finish_device_close(which as usize);
+        if let Some(bytes) = bytes.map_err(EvalError::Condition)? {
+            r_core::vfile::write_file(heap, &file, &bytes)
+                .map_err(|_| EvalError::TypeError("cannot open device file"))?;
         }
+        heap.eval.visible = true;
+        return device_number_value(heap, interner, state_close);
     }
     let current = heap.graphics.finish_device_close(which as usize);
     heap.eval.visible = true;

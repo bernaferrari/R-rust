@@ -420,9 +420,9 @@ fn scan_os_sec(inp: &[u8], ip: &mut usize, raw: &mut Raw) {
         let word = &tail[lower_sign_len..];
         let special_len = if word.len() >= 8 && word[..8].eq_ignore_ascii_case(b"infinity") {
             Some(8)
-        } else if word.len() >= 3 && word[..3].eq_ignore_ascii_case(b"inf") {
-            Some(3)
-        } else if word.len() >= 3 && word[..3].eq_ignore_ascii_case(b"nan") {
+        } else if word.len() >= 3
+            && (word[..3].eq_ignore_ascii_case(b"inf") || word[..3].eq_ignore_ascii_case(b"nan"))
+        {
             Some(3)
         } else {
             None
@@ -442,7 +442,7 @@ fn scan_os_sec(inp: &[u8], ip: &mut usize, raw: &mut Raw) {
 
     if end == start {
         raw.sec = Some(0.0);
-    } else if value.is_finite() && value >= 0.0 && value <= 61.0 {
+    } else if value.is_finite() && (0.0..=61.0).contains(&value) {
         raw.sec = Some(value);
     } else {
         raw.sec_invalid = true;

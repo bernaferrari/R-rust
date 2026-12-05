@@ -78,15 +78,15 @@ impl<'a> SplineState<'a> {
         b[0] = 1.0;
         for j in 1..=self.ordm1 {
             let mut saved = 0.0;
-            for r in 0..j {
+            for (r, b_r) in b[..j].iter_mut().enumerate() {
                 let den = self.rdel[r] + self.ldel[j - 1 - r];
                 if den != 0.0 {
-                    let term = b[r] / den;
-                    b[r] = saved + self.rdel[r] * term;
+                    let term = *b_r / den;
+                    *b_r = saved + self.rdel[r] * term;
                     saved = self.ldel[j - 1 - r] * term;
                 } else {
                     if r != 0 || self.rdel[r] != 0.0 {
-                        b[r] = saved;
+                        *b_r = saved;
                     }
                     saved = 0.0;
                 }

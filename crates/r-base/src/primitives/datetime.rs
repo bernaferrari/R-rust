@@ -247,7 +247,7 @@ pub fn seq_datetime(
     };
     let dstday = posix && unit == "DSTdays";
     if fixed.is_none() && months.is_none() && !dstday {
-        return Err(EvalError::Condition(format!("invalid string for 'by'")).into());
+        return Err(EvalError::Condition("invalid string for 'by'".to_string()).into());
     }
 
     let step = |value: f64, k: i64| -> f64 {

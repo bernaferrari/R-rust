@@ -324,13 +324,13 @@ pub fn data_frame_primitive(
                 .any(|name| name == "data.frame")
         });
         let column_names = get_attrib(heap, interner, value, "names");
-        if is_frame && !row_names_supplied {
-            if let Some(rn) = get_attrib(heap, interner, value, "row.names")
-                && !automatic_compact_row_names(heap, rn)
-                && row_names_have_nonblank(heap, interner, rn)
-            {
-                component_row_names.push((argument_index, rn));
-            }
+        if is_frame
+            && !row_names_supplied
+            && let Some(rn) = get_attrib(heap, interner, value, "row.names")
+            && !automatic_compact_row_names(heap, rn)
+            && row_names_have_nonblank(heap, interner, rn)
+        {
+            component_row_names.push((argument_index, rn));
         }
         if let Some(RObject::List(items)) = heap.object(value)
             && (is_frame || class.is_none())

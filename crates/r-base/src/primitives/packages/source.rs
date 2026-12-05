@@ -408,10 +408,10 @@ fn register_s3_directives(
             .package_registry
             .iter()
             .find_map(|(name, home)| (*home == defenv).then(|| name.clone()));
-        if let Some(home_package) = home_package {
-            if let Some(runtime) = heap.packages.namespace_runtime.get_mut(&home_package) {
-                runtime.s3methods_env = Some(table);
-            }
+        if let Some(home_package) = home_package
+            && let Some(runtime) = heap.packages.namespace_runtime.get_mut(&home_package)
+        {
+            runtime.s3methods_env = Some(table);
         }
     }
     Ok(())

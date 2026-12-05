@@ -856,9 +856,7 @@ pub fn propagate_arithmetic_attributes(
     let right_dim = array_dim_attribute(heap, interner, right);
     let left_array = left_dim.is_some();
     let right_array = right_dim.is_some();
-    let dims = if left_array && right_array {
-        left_dim
-    } else if left_array && (right_len != 0 || left_len == 0) {
+    let dims = if left_array && (right_array || right_len != 0 || left_len == 0) {
         left_dim
     } else if right_array && (left_len != 0 || right_len == 0) {
         right_dim

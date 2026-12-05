@@ -2286,9 +2286,7 @@ pub fn mem_decompress_primitive(
 /// still emits that codec's empty member exactly as GNU.
 fn finish_compressed_write(heap: &mut Heap, con: ValueId) -> Result<bool, EvalError> {
     let pending = with_conn(heap, con, |state| {
-        let Some((codec, level)) = state.compression else {
-            return None;
-        };
+        let (codec, level) = state.compression?;
         if state.readable || !state.open {
             return None;
         }

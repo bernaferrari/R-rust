@@ -146,32 +146,32 @@ pub fn extract_s3_dispatch(
             None
         };
         let selected = chained.map(|(_, binding)| binding.value).or(registered);
-        if let Some(method) = selected {
-            if matches!(heap.object(method), Some(RObject::Closure { .. })) {
-                // GNU's primitive-method dispatch exactly: `[` and `[[`
-                // are internal generics, so the selected method runs with
-                // the same dispatch state UseMethod would have pushed —
-                // the generic's own name, not the `[.` method-lookup
-                // prefix, and the class suffixes still available to a
-                // nested NextMethod walk.
-                let generic = prefix.strip_suffix('.').unwrap_or(prefix).to_string();
-                let remaining = classes[index + 1..].to_vec();
-                heap.eval.s3_dispatch.push((generic, source, remaining));
-                // The original argument chain rides the method call
-                // exactly as GNU arranges — the object pre-forced, the
-                // subscripts lazy with their tags untouched.  The selected
-                // closure heads the call itself exactly as the internal
-                // generic's direct invocation arranges, the namespace-held
-                // method never re-resolving through the caller chain.
-                let call = heap.alloc(RObject::Language {
-                    car: method,
-                    cdr: args,
-                    tag: ValueId::NIL,
-                });
-                let result = eval(heap, interner, call, caller_env);
-                heap.eval.s3_dispatch.pop();
-                return Ok(Some(force_if_promise(heap, interner, result?)?));
-            }
+        if let Some(method) = selected
+            && matches!(heap.object(method), Some(RObject::Closure { .. }))
+        {
+            // GNU's primitive-method dispatch exactly: `[` and `[[`
+            // are internal generics, so the selected method runs with
+            // the same dispatch state UseMethod would have pushed —
+            // the generic's own name, not the `[.` method-lookup
+            // prefix, and the class suffixes still available to a
+            // nested NextMethod walk.
+            let generic = prefix.strip_suffix('.').unwrap_or(prefix).to_string();
+            let remaining = classes[index + 1..].to_vec();
+            heap.eval.s3_dispatch.push((generic, source, remaining));
+            // The original argument chain rides the method call
+            // exactly as GNU arranges — the object pre-forced, the
+            // subscripts lazy with their tags untouched.  The selected
+            // closure heads the call itself exactly as the internal
+            // generic's direct invocation arranges, the namespace-held
+            // method never re-resolving through the caller chain.
+            let call = heap.alloc(RObject::Language {
+                car: method,
+                cdr: args,
+                tag: ValueId::NIL,
+            });
+            let result = eval(heap, interner, call, caller_env);
+            heap.eval.s3_dispatch.pop();
+            return Ok(Some(force_if_promise(heap, interner, result?)?));
         }
     }
     Ok(None)

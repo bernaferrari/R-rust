@@ -216,9 +216,6 @@ pub fn apply_family(
     }
 }
 
-/// GNU's simplification rule shape: every result a length-one atomic vector
-/// of one type unboxes elementwise; otherwise the list stands.
-
 /// GNU's factor-decode lattice exactly — factor-classed results simplify
 /// through their character labels exactly as unlist+as.vector arranges,
 /// the matrix assembly riding the decoded character vector rather than
@@ -261,6 +258,8 @@ fn decode_factor_labels(heap: &mut Heap, interner: &mut SymbolInterner, value: V
     heap.alloc(RObject::String(out))
 }
 
+/// GNU's simplification rule shape: every result a length-one atomic vector
+/// of one type unboxes elementwise; otherwise the list stands.
 pub fn simplify_sapply(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
@@ -1966,7 +1965,7 @@ pub(super) fn tapply_builtin(
     let mut result_int = true;
     let mut scalar_lattice = true;
     let mut cell_results: Vec<Option<ValueId>> = vec![None; total];
-    for flat in 0..total {
+    for (flat, cell_result) in cell_results.iter_mut().enumerate() {
         // Decode the flat index column-major: first dimension fastest.
         let mut rem = flat;
         let mut combo: Vec<usize> = Vec::with_capacity(dims.len());
@@ -1991,7 +1990,7 @@ pub(super) fn tapply_builtin(
         }
         let sub = extract_positions(heap, interner, x, &positions)?;
         let applied = apply_fun_to(heap, interner, fun, sub, caller_env)?;
-        cell_results[flat] = Some(applied);
+        *cell_result = Some(applied);
         match heap.object(applied) {
             Some(RObject::Real(v)) if v.len() == 1 => {
                 result_values.push(v[0]);
