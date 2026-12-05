@@ -635,32 +635,104 @@ pub fn fire_calling_handlers_classes_nl(
 
 /// stopifnot(...) — every argument must be all-TRUE; a passing call returns
 /// NULL invisibly exactly as GNU, failures raise the argument-position error.
+fn unpack_brace_or_expr(
+    heap: &Heap,
+    interner: &SymbolInterner,
+    node: ValueId,
+    out: &mut Vec<(Option<String>, ValueId)>,
+) {
+    match heap.object(node) {
+        Some(RObject::Language { car, cdr, .. }) if matches!(heap.object(*car), Some(RObject::Symbol { name, .. }) if interner.symbol_name(*name) == "{") =>
+        {
+            let mut cursor = *cdr;
+            for _ in 0..100_000 {
+                let Some((car, next, _)) = pairlist_parts(heap, cursor) else {
+                    break;
+                };
+                out.push((None, car));
+                if next == ValueId::NIL {
+                    break;
+                }
+                cursor = next;
+            }
+        }
+        Some(RObject::Expression(items)) => {
+            for &item in items {
+                out.push((None, item));
+            }
+        }
+        _ => out.push((None, node)),
+    }
+}
+
 pub fn stopifnot_primitive(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    let raw = raw_args(heap, args);
-    for expr in raw.iter() {
-        let v = eval(heap, interner, *expr, caller_env)?;
+    let tagged = raw_args_tagged(heap, args);
+    let mut eval_env = caller_env;
+    let mut exprs_arg: Option<ValueId> = None;
+    let mut expr_object_arg: Option<ValueId> = None;
+    let mut items: Vec<(Option<String>, ValueId)> = Vec::new();
+    for (expr, tag_id) in tagged {
+        let tag_name = pairlist_tag_text(heap, interner, tag_id);
+        match tag_name.as_str() {
+            "exprs" => exprs_arg = Some(expr),
+            "exprObject" => expr_object_arg = Some(expr),
+            "local" => {
+                let v = eval(heap, interner, expr, caller_env)?;
+                let v = force_if_promise(heap, interner, v)?;
+                if matches!(heap.object(v), Some(RObject::Environment { .. }))
+                    || v == ValueId::EMPTY_ENV
+                {
+                    eval_env = v;
+                } else if matches!(heap.object(v), Some(RObject::Logical(vals)) if vals.first() == Some(&0))
+                {
+                    let genv_sym = interner.intern_symbol(".GlobalEnv");
+                    if let Some((_, b)) = r_core::env::lookup(heap, caller_env, genv_sym) {
+                        eval_env = b.value;
+                    }
+                }
+            }
+            "allow.logical0" => {
+                let _ = eval(heap, interner, expr, caller_env)?;
+            }
+            "" => items.push((None, expr)),
+            custom => items.push((Some(custom.to_string()), expr)),
+        }
+    }
+    if let Some(exprs_node) = exprs_arg {
+        unpack_brace_or_expr(heap, interner, exprs_node, &mut items);
+    } else if let Some(obj_expr) = expr_object_arg {
+        let obj = eval(heap, interner, obj_expr, caller_env)?;
+        let obj = force_if_promise(heap, interner, obj)?;
+        unpack_brace_or_expr(heap, interner, obj, &mut items);
+    }
+    for (custom_msg, expr) in items {
+        let v = eval(heap, interner, expr, eval_env)?;
         let v = force_if_promise(heap, interner, v)?;
         let all_true = match heap.object(v) {
             Some(RObject::Logical(vals)) => vals.iter().all(|x| *x == 1),
             _ => false,
         };
         if !all_true {
-            // GNU's exact message discipline: the deparsed expression
-            // with the singular or plural form keyed on its length.
-            let deparsed = r_core::print::deparse(heap, interner, *expr);
-            let len = match heap.object(v) {
-                Some(RObject::Logical(vals)) => vals.len(),
-                _ => 0,
-            };
-            let msg = if len <= 1 {
-                format!("{} is not TRUE", deparsed)
+            let msg = if let Some(custom) = custom_msg {
+                custom
             } else {
-                format!("{} are not all TRUE", deparsed)
+                // GNU's exact message discipline: the deparsed expression
+                // with the singular or plural form keyed on its length.
+                let deparsed = r_core::print::deparse(heap, interner, expr);
+                let len = match heap.object(v) {
+                    Some(RObject::Logical(vals)) => vals.len(),
+                    _ => 0,
+                };
+                if len <= 1 {
+                    format!("{} is not TRUE", deparsed)
+                } else {
+                    format!("{} are not all TRUE", deparsed)
+                }
             };
             // GNU's stopifnot attribution exactly: the R-level original
             // signals through stop inside its own frame, transparent to

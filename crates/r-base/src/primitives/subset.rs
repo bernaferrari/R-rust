@@ -2851,20 +2851,32 @@ pub fn extract_primitive(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
+    extract_primitive_with_dispatch(heap, interner, args, caller_env, true)
+}
+
+pub fn extract_primitive_with_dispatch(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+    dispatch: bool,
+) -> EvalResult {
     // GNU's internal genericity exactly — classed objects dispatch their
-    // `[[.class` method exactly as the `[` lattice arranges.
+    // `[[.class` method for `[[` while `.subset2` bypasses S3/S4 dispatch.
     let (prepared_source, args) = prepare_first_operand(heap, interner, args, caller_env)?;
-    if let Some(result) =
-        s4::dispatch_primitive(heap, interner, EXTRACT, prepared_source, args, caller_env)?
-    {
-        return Ok(result);
-    }
-    let raw = raw_args(heap, args);
-    if raw.len() >= 2
-        && let Some(dispatched) =
-            extract_s3_dispatch(heap, interner, prepared_source, args, caller_env, "[[.")?
-    {
-        return Ok(dispatched);
+    if dispatch {
+        if let Some(result) =
+            s4::dispatch_primitive(heap, interner, EXTRACT, prepared_source, args, caller_env)?
+        {
+            return Ok(result);
+        }
+        let raw = raw_args(heap, args);
+        if raw.len() >= 2
+            && let Some(dispatched) =
+                extract_s3_dispatch(heap, interner, prepared_source, args, caller_env, "[[.")?
+        {
+            return Ok(dispatched);
+        }
     }
 
     let prepared = prepare_extract_call(heap, interner, args, caller_env)?;

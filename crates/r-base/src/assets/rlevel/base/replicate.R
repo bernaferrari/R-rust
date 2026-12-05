@@ -6,3 +6,88 @@
 replicate <- function(n, expr, simplify = "array")
     sapply(integer(n), eval.parent(substitute(function(...) expr)), simplify = simplify)
 
+Vectorize <- function(FUN, vectorize.args = arg.names, SIMPLIFY = TRUE,
+                      USE.NAMES = TRUE)
+{
+    arg.names <- as.list(formals(FUN))
+    arg.names[["..."]] <- NULL
+    arg.names <- names(arg.names)
+
+    vectorize.args <- as.character(vectorize.args)
+
+    if (!length(vectorize.args)) return(FUN)
+
+    if (!all(vectorize.args %in% arg.names))
+        stop("must specify names of formal arguments for 'vectorize'")
+
+    collisions <- arg.names %in% c("FUN", "SIMPLIFY", "USE.NAMES",
+                                   "vectorize.args")
+    if (any(collisions))
+        stop(sQuote("FUN"), " may not have argument(s) named ",
+             paste(sQuote(arg.names[collisions]), collapse = ", "))
+    rm(arg.names, collisions)
+    (function() {
+    FUNV <- function() {
+        args <- lapply(as.list(match.call())[-1L], eval, parent.frame())
+        names <- names(args) %||% character(length(args))
+        dovec <- names %in% vectorize.args
+        do.call("mapply", c(FUN = FUN,
+                            args[dovec],
+                            MoreArgs = list(args[!dovec]),
+                            SIMPLIFY = SIMPLIFY,
+                            USE.NAMES = USE.NAMES))
+    }
+    formals(FUNV) <- formals(FUN)
+    environment(FUNV) <- parent.env(environment())
+    FUNV
+    })()
+}
+
+write <- function(x, file = "data", ncolumns = if (is.character(x)) 1 else 5,
+                  append = FALSE, sep = " ")
+    cat(x, file = file, sep = c(rep.int(sep, ncolumns - 1), "\n"),
+        append = append)
+
+rapply <- function(object, f, classes = "ANY", deflt = NULL,
+                   how = c("unlist", "replace", "list"), ...)
+{
+    if (!is.list(object)) stop("'object' must be a list")
+    f <- match.fun(f)
+    how <- match.arg(how)
+    classes <- as.character(classes)
+    any_class <- "ANY" %in% classes
+    matches <- function(x) {
+        if (any_class) return(TRUE)
+        cl <- class(x)
+        any(cl %in% classes) || typeof(x) %in% classes
+    }
+    rec <- function(x) {
+        if (is.list(x)) {
+            res <- lapply(x, rec)
+            if (how == "replace") {
+                attributes(res) <- attributes(x)
+            }
+            return(res)
+        }
+        if (matches(x)) f(x, ...)
+        else if (how == "replace") x
+        else deflt
+    }
+    if (how == "unlist") {
+        collect <- list()
+        walk <- function(x) {
+            if (is.list(x)) {
+                for (i in seq_along(x)) walk(x[[i]])
+            } else if (matches(x)) {
+                collect[[length(collect) + 1L]] <<- f(x, ...)
+            } else if (!is.null(deflt)) {
+                collect[[length(collect) + 1L]] <<- deflt
+            }
+        }
+        walk(object)
+        if (!length(collect)) return(NULL)
+        return(unlist(collect, recursive = TRUE))
+    }
+    rec(object)
+}
+

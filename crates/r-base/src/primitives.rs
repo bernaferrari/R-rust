@@ -245,8 +245,8 @@ pub use subassign::{
 mod subset;
 pub use subset::{
     coordinate_positions, data_frame_matrix_subset, extract_elements, extract_positions,
-    extract_primitive, extract_s3_dispatch, interner_na_string, matrix_subset, subset_impl,
-    subset_positions, subset_primitive,
+    extract_primitive, extract_primitive_with_dispatch, extract_s3_dispatch, interner_na_string,
+    matrix_subset, subset_impl, subset_positions, subset_primitive,
 };
 use subset::{language_from_subset_list, parse_diag_dim, prepare_first_operand};
 
@@ -727,7 +727,7 @@ fn call_delegated_primitive(
         SHORT_AND | SHORT_OR => logic_short_circuit(heap, interner, id, args, caller_env),
         SUM | PROD | MIN | MAX => reduction(heap, interner, id, args, caller_env),
         EXTRACT => extract_primitive(heap, interner, args, caller_env),
-        DOT_SUBSET2 => extract_primitive(heap, interner, args, caller_env),
+        DOT_SUBSET2 => extract_primitive_with_dispatch(heap, interner, args, caller_env, false),
         SUBSET_ASSIGN => subset_assign_primitive(heap, interner, args, caller_env),
         SUBSET2_ASSIGN => subset2_assign_primitive(heap, interner, args, caller_env),
         RNGKIND => rngkind_primitive(heap, interner, args, caller_env),
@@ -1418,7 +1418,7 @@ fn call_primitive_cold(
         SHORT_AND | SHORT_OR => logic_short_circuit(heap, interner, id, args, caller_env),
         SUM | PROD | MIN | MAX => reduction(heap, interner, id, args, caller_env),
         EXTRACT => extract_primitive(heap, interner, args, caller_env),
-        DOT_SUBSET2 => extract_primitive(heap, interner, args, caller_env),
+        DOT_SUBSET2 => extract_primitive_with_dispatch(heap, interner, args, caller_env, false),
         SUBSET_ASSIGN => subset_assign_primitive(heap, interner, args, caller_env),
         SUBSET2_ASSIGN => subset2_assign_primitive(heap, interner, args, caller_env),
         RNGKIND => rngkind_primitive(heap, interner, args, caller_env),
@@ -3782,7 +3782,10 @@ fn call_primitive_cold(
         }
         IS_LIST => {
             let operands = eval_args(heap, interner, args, caller_env, 1)?;
-            let is = matches!(heap.object(operands[0]), Some(RObject::List(_)));
+            let is = matches!(
+                heap.object(operands[0]),
+                Some(RObject::List(_) | RObject::Pairlist { .. })
+            );
             Ok(heap.alloc(RObject::Logical(vec![if is { 1 } else { 0 }])))
         }
         GREPL => grep_primitive(heap, interner, args, caller_env, true),

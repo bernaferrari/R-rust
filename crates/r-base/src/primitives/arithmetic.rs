@@ -96,6 +96,7 @@ pub fn arithmetic(
                 "invalid argument to unary operator",
             )));
         }
+        let was_logical = matches!(heap.object(unary[0]), Some(RObject::Logical(_)));
         let operand = numeric_input(heap, unary[0]).map_err(RSignal::from)?;
         return match operand {
             NumericInput::Integer(values) => {
@@ -110,10 +111,22 @@ pub fn arithmetic(
                         }
                     })
                     .collect();
-                let bare = heap.alloc(RObject::Integer(folded));
-                Ok(propagate_attributes(
-                    heap, interner, unary[0], unary[0], bare,
-                ))
+                let mut bare = heap.alloc(RObject::Integer(folded));
+                if was_logical {
+                    // GNU's R_unary (`arithmetic.c`): logical coerced to integer
+                    // keeps only dim, dimnames, and names (dropping class/tsp).
+                    for attr_name in ["dim", "dimnames", "names"] {
+                        if let Some(av) = get_attrib(heap, interner, unary[0], attr_name) {
+                            bare = copy_with_attrib(heap, interner, bare, attr_name, av)
+                                .map_err(RSignal::from)?;
+                        }
+                    }
+                    Ok(bare)
+                } else {
+                    Ok(propagate_attributes(
+                        heap, interner, unary[0], unary[0], bare,
+                    ))
+                }
             }
             NumericInput::Real(values) => {
                 let folded = values
@@ -2048,23 +2061,37 @@ pub fn logic_not(
     {
         return Ok(value);
     }
+    let keep_all_attrs = matches!(
+        heap.object(operands[0]),
+        Some(RObject::Logical(_) | RObject::Raw(_))
+    );
     let values = logicals_of_value(heap, operands[0]).map_err(RSignal::from)?;
     let na = r_core::object::NA_INTEGER;
     let out: Vec<i32> = values
         .into_iter()
         .map(|v| if v == na { na } else { (v == 0) as i32 })
         .collect();
-    let result = heap.alloc(RObject::Logical(out));
-    // GNU's unary-operator attribute propagation copies the input chain —
-    // dim/dimnames and user attributes as well as names — truncating names
-    // to the result length through the shared copyNames discipline.
-    Ok(propagate_attributes(
-        heap,
-        interner,
-        operands[0],
-        operands[0],
-        result,
-    ))
+    let mut result = heap.alloc(RObject::Logical(out));
+    // GNU's do_logic3 (`logic.c`): logical/raw inputs preserve all attributes
+    // (including class/tsp); numeric inputs coerced to logical preserve only
+    // dim, dimnames, and names.
+    if keep_all_attrs {
+        Ok(propagate_attributes(
+            heap,
+            interner,
+            operands[0],
+            operands[0],
+            result,
+        ))
+    } else {
+        for attr_name in ["dim", "dimnames", "names"] {
+            if let Some(av) = get_attrib(heap, interner, operands[0], attr_name) {
+                result = copy_with_attrib(heap, interner, result, attr_name, av)
+                    .map_err(RSignal::from)?;
+            }
+        }
+        Ok(result)
+    }
 }
 
 /// `&&` and `||` — short-circuit operators over first elements only. The

@@ -8,6 +8,12 @@ getNamespaceExports <- function(ns)
 isNamespace <- function(ns) .Internal(isNamespaceEnv(ns))
 isBaseNamespace <- function(ns) identical(ns, .BaseNamespaceEnv)
 
+getNamespaceName <- function(ns) {
+    ns <- asNamespace(ns)
+    if (isBaseNamespace(ns)) "base"
+    else .getNamespaceInfo(ns, "spec")[["name"]]
+}
+
 getNamespaceImports <- function(ns) {
     ns <- asNamespace(ns)
     if (isBaseNamespace(ns)) NULL
