@@ -495,13 +495,14 @@ balancePOSIXlt <- function(x, fill.only = FALSE, classed = TRUE) {
                 if(tz1(value) == tz)
                     value <- unCfillPOSIXlt(value)
                 else {
-                    s <- value$sec - floor(value$sec)
-                    ct <- as.POSIXct(value)
-                    if(length(s) != (n <- length(ct))) s <- rep_len(s, n)
-                    s[abs(unclass(ct)) >= 2^53] <- 0
-                    value <- unclass(as.POSIXlt(ct, tz = tz))
-                    if(length(fix <- which(is.finite(value$sec) & s != 0)))
-                        value$sec[fix] <- floor(value$sec[fix]) + s[fix]
+                    s <- value$sec
+                    s <- s - (value$sec <- floor(s))
+                    value <- as.POSIXct(value)
+                    if(length(s) != (n <- length(value))) s <- rep_len(s, n)
+                    s[abs(unclass(value)) >= 2^53] <- 0
+                    value <- unclass(as.POSIXlt(value, tz = tz))
+                    if(length(n <- which(is.finite(value$sec) & s != 0)))
+                        value$sec[n] <- value$sec[n] + s[n]
                 }
             } else value <- unclass(as.POSIXlt(as.POSIXct(value), tz = tz))
             if(ici) {
@@ -538,17 +539,17 @@ balancePOSIXlt <- function(x, fill.only = FALSE, classed = TRUE) {
     }
     tz <- tz1(x)
     if(is.character(value) || is.factor(value)) value <- as.POSIXlt(value)
-    value <- if((isLt <- inherits(value, "POSIXlt")) && tz == tz1(value)) {
-        unCfillPOSIXlt(value)
-    } else {
-        s <- if(isLt) value$sec else NA_real_
-        ct <- as.POSIXct(value)
-        val <- unclass(as.POSIXlt(ct, tz = tz))
-        if(isLt && length(s) == 1L && is.finite(s) && (s1 <- s - floor(s)) != 0 &&
-           abs(unclass(ct)[1L]) < 2^53 && is.finite(val$sec[1L]))
-            val$sec <- floor(val$sec) + s1
-        val
-    }
+    if(inherits(value, "POSIXlt")) {
+        if(tz == tz1(value))
+            value <- unCfillPOSIXlt(value)
+        else {
+            s <- value$sec
+            s <- s - (value$sec <- floor(s))
+            value <- unclass(as.POSIXlt(ctv <- as.POSIXct(value), tz = tz))
+            if(is.finite(value$sec) && s != 0 && abs(unclass(ctv)) < 2^53)
+                value$sec <- value$sec + s
+        }
+    } else value <- unclass(as.POSIXlt(as.POSIXct(value), tz = tz))
     for(n in names(x))
         x[[n]][[i]] <- value[[n]]
 

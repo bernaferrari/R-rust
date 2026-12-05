@@ -3394,18 +3394,39 @@ pub(super) fn format_builtin(
                     } else {
                         apart.to_string()
                     };
-                    // drop0trailing stripping exactly as GNU arranges.
-                    let afinal = if drop0trailing {
-                        amarked.trim_end_matches('0').to_string()
+                    // drop0trailing stripping matches GNU prettyNum: when the
+                    // decimal part carries an exponent, strip only a zero
+                    // exponent (`e[+-]0+$`) and keep fractional zeros intact;
+                    // without an exponent, strip trailing zeros after the
+                    // decimal point.
+                    let (afinal, exp_final) = if drop0trailing {
+                        if !exponent.is_empty() {
+                            if !amarked.is_empty() {
+                                let exp_bytes = exponent.as_bytes();
+                                let is_zero_exp = exp_bytes.len() >= 3
+                                    && matches!(exp_bytes[0], b'e' | b'E')
+                                    && matches!(exp_bytes[1], b'+' | b'-')
+                                    && exp_bytes[2..].iter().all(|b| *b == b'0');
+                                if is_zero_exp {
+                                    (amarked, "")
+                                } else {
+                                    (amarked, exponent)
+                                }
+                            } else {
+                                (amarked, exponent)
+                            }
+                        } else {
+                            (amarked.trim_end_matches('0').to_string(), exponent)
+                        }
                     } else {
-                        amarked
+                        (amarked, exponent)
                     };
                     let mut rendered = if afinal.is_empty() {
-                        format!("{}{}{}{}", pad_part, sign, bmarked, exponent)
+                        format!("{}{}{}{}", pad_part, sign, bmarked, exp_final)
                     } else {
                         format!(
                             "{}{}{}{}{}{}",
-                            pad_part, sign, bmarked, decimal_mark, afinal, exponent
+                            pad_part, sign, bmarked, decimal_mark, afinal, exp_final
                         )
                     };
                     // zero.print substituting exactly as GNU arranges.

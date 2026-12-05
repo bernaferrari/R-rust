@@ -2066,17 +2066,44 @@ pub fn lengths_primitive(
         }
         Err(e) => return Err(e.into()),
     };
-    let out: Vec<i32> = match heap.object(x) {
-        Some(RObject::List(items)) => items
-            .iter()
-            .map(|v| {
-                if *v == ValueId::NIL {
-                    0
+    let out: Vec<i32> = match heap.object(x).cloned() {
+        Some(RObject::List(items)) => {
+            let mut lens = Vec::with_capacity(items.len());
+            for v in items {
+                if v == ValueId::NIL {
+                    lens.push(0);
                 } else {
-                    vector_length(heap, *v).unwrap_or(1) as i32
+                    let dispatched = if get_attrib(heap, interner, v, "class").is_some() {
+                        let arg_list = heap.alloc(RObject::Pairlist {
+                            car: v,
+                            cdr: ValueId::NIL,
+                            tag: ValueId::NIL,
+                        });
+                        try_method_dispatch_evaluated(
+                            heap,
+                            interner,
+                            "length",
+                            arg_list,
+                            &[v],
+                            caller_env,
+                        )?
+                    } else {
+                        None
+                    };
+                    if let Some(len_val) = dispatched {
+                        let n = match heap.object(len_val) {
+                            Some(RObject::Integer(iv)) if !iv.is_empty() => iv[0],
+                            Some(RObject::Real(rv)) if !rv.is_empty() => rv[0] as i32,
+                            _ => vector_length(heap, v).unwrap_or(1) as i32,
+                        };
+                        lens.push(n);
+                    } else {
+                        lens.push(vector_length(heap, v).unwrap_or(1) as i32);
+                    }
                 }
-            })
-            .collect(),
+            }
+            lens
+        }
         Some(RObject::Nil) | None if x == ValueId::NIL => Vec::new(),
         _ => {
             let len = vector_length(heap, x).unwrap_or(0);

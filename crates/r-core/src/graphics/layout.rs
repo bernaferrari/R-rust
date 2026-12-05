@@ -985,6 +985,7 @@ impl LayoutState {
             "fin" => ParValue::Real(self.fin.to_vec()),
             "plt" => ParValue::Real(self.plt.to_vec()),
             "pin" => ParValue::Real(self.pin.to_vec()),
+            "pty" => ParValue::String((self.pty as char).to_string()),
             "din" => ParValue::Real(vec![
                 self.x_dev_to_inches(1.0 * self.width),
                 self.y_dev_to_inches(1.0 * self.height),

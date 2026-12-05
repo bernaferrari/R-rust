@@ -118,12 +118,19 @@ fn posixlt_to_epochs_in_zone(
                     out.push(f64::from_bits(r_core::object::NA_REAL_BITS));
                     continue;
                 }
+                // GNU's internal tzcode mktime00 checks tm_year + 1900 against
+                // 32-bit INT_MIN..=INT_MAX (PR#19038) and returns NA on overflow.
+                let year1900 = yr as i64;
+                if !(i32::MIN as i64..=i32::MAX as i64).contains(&(year1900 + 1900)) {
+                    out.push(f64::from_bits(r_core::object::NA_REAL_BITS));
+                    continue;
+                }
                 // mktime consumes the integral civil fields, preserving a
                 // fractional seconds component exactly as the conversion's
                 // OS lattice arranges. Rust's `as` truncation is C's
                 // integer conversion direction for the finite in-range
                 // values POSIXlt carries here.
-                let days = normalized_posixlt_local_days(yr as i64, mon as i64, mday as i64);
+                let days = normalized_posixlt_local_days(year1900, mon as i64, mday as i64);
                 let local = days as f64 * 86400.0
                     + (hour as i64) as f64 * 3600.0
                     + (min as i64) as f64 * 60.0
@@ -1442,10 +1449,13 @@ pub(super) fn as_posixct_builtin(
     } else {
         out
     };
+    let out_len = out.len();
     let mut value = heap.alloc(RObject::Real(out));
     // Names ride the conversion exactly as GNU's lattice arranges
     // — POSIXlt input carrying its year-component names onto
-    // the instant vector, plain input keeping its own.
+    // the instant vector (padded with NA_character_ when shorter
+    // than the recycled POSIXlt length, matching setAttrib(names)),
+    // plain input keeping its own.
     if let Some(RObject::List(fields)) = heap.object(operands[0]).cloned() {
         let names_attr = get_attrib(heap, interner, operands[0], "names").unwrap_or(ValueId::NIL);
         let comp_names: Vec<String> = match heap.object(names_attr) {
@@ -1458,7 +1468,19 @@ pub(super) fn as_posixct_builtin(
         if let Some(si) = comp_names.iter().position(|n| n == "year")
             && let Some(elem_names) = get_attrib(heap, interner, fields[si], "names")
         {
-            value = copy_with_attrib(heap, interner, value, "names", elem_names)
+            let fitted_names =
+                if let Some(RObject::String(mut nms)) = heap.object(elem_names).cloned() {
+                    if nms.len() < out_len {
+                        let na_str = interner.intern_string("\0NA");
+                        nms.resize(out_len, na_str);
+                        heap.alloc(RObject::String(nms))
+                    } else {
+                        elem_names
+                    }
+                } else {
+                    elem_names
+                };
+            value = copy_with_attrib(heap, interner, value, "names", fitted_names)
                 .map_err(RSignal::from)?;
         }
     } else if let Some(elem_names) = get_attrib(heap, interner, operands[0], "names") {

@@ -3751,41 +3751,59 @@ pub fn seq_int_primitive(
         interner,
         probe.promised_args,
         caller_env,
-        &["from", "to", "by", "length.out"],
+        &["from", "to", "by", "length.out", "along.with"],
     )?;
     let from = bound[0].and_then(|v| first_real(heap, v).ok());
-    if bound[1].is_none() && bound[2].is_none() && bound[3].is_none() {
+    if bound[1].is_none() && bound[2].is_none() && bound[3].is_none() && bound[4].is_none() {
         // Single argument — the seq_len form: 1..n for positive n.
         let n = from.unwrap_or(1.0);
         let count = n.max(0.0) as i32;
         let out: Vec<i32> = (1..=count).collect();
         return Ok(heap.alloc(RObject::Integer(out)));
     }
-    let start = from.unwrap_or(1.0);
+    let start_arg = from.unwrap_or(1.0);
     let end = bound[1]
         .and_then(|v| first_real(heap, v).ok())
         .unwrap_or(1.0);
+    let by_given = bound[2].is_some();
     let by = bound[2]
         .and_then(|v| first_real(heap, v).ok())
-        .unwrap_or(1.0);
+        .unwrap_or_else(|| {
+            if bound[0].is_some() && bound[1].is_some() && end < start_arg {
+                -1.0
+            } else {
+                1.0
+            }
+        });
     if by == 0.0 {
         return Err(EvalError::TypeError("'by' must be non-zero").into());
     }
-    // GNU's length.out arrangement exactly — `to` present without `by`
-    // interpolates the inclusive endpoints exactly as seq arranges; `by`
-    // given or `to` absent steps from `from` exactly as the count arranges.
-    let length_out = bound[3].and_then(|v| first_real(heap, v).ok());
+    // GNU's length.out / along.with arrangement: `to` present without `from`
+    // steps backward from `to` (`start = end - (n - 1) * by`), `to` present
+    // with `from` and without `by` interpolates inclusive endpoints, and `by`
+    // given or `to` absent steps from `from`.
+    let length_out = bound[3]
+        .and_then(|v| first_real(heap, v).ok())
+        .or_else(|| bound[4].map(|v| vector_length(heap, v).unwrap_or(0) as f64));
     if let Some(nlen) = length_out {
         let n = nlen.max(0.0) as usize;
-        let effective_by = if bound[2].is_none() && bound[1].is_some() && n > 1 {
-            (end - start) / (n - 1) as f64
+        if n == 0 {
+            return Ok(heap.alloc(RObject::Integer(Vec::new())));
+        }
+        let effective_by = if bound[0].is_some() && !by_given && bound[1].is_some() && n > 1 {
+            (end - start_arg) / (n - 1) as f64
         } else {
             by
+        };
+        let start = if bound[0].is_none() && bound[1].is_some() {
+            end - (n - 1) as f64 * effective_by
+        } else {
+            start_arg
         };
         let mut out: Vec<f64> = (0..n).map(|i| start + i as f64 * effective_by).collect();
         // GNU do_seq pins both endpoints exactly in the interpolation form;
         // only interior lattice points carry the multiplication rounding.
-        if bound[2].is_none() && bound[1].is_some() {
+        if bound[0].is_some() && !by_given && bound[1].is_some() {
             if !out.is_empty() {
                 out[0] = start;
             }
@@ -3799,12 +3817,13 @@ pub fn seq_int_primitive(
             .all(|v| v.fract() == 0.0 && v.abs() < 2_147_483_000.0)
             && start.fract() == 0.0
             && effective_by.fract() == 0.0;
-        if all_whole && !out.is_empty() {
+        if all_whole {
             let ints: Vec<i32> = out.iter().map(|v| *v as i32).collect();
             return Ok(heap.alloc(RObject::Integer(ints)));
         }
         return Ok(heap.alloc(RObject::Real(out)));
     }
+    let start = start_arg;
     let mut out: Vec<f64> = Vec::new();
     let mut cur = start;
     let forward = by > 0.0;
@@ -3817,14 +3836,26 @@ pub fn seq_int_primitive(
             break;
         }
     }
-    // Integer fidelity: whole-valued integer-flavored sequences print as
-    // integers exactly as GNU's seq.int integer fast path.
+    // GNU do_seq_int integer fast path: returns INTSXP when all supplied
+    // (from, to, by) are integer-typed OR when |by| == 1 (the colon fast path)
+    // and every element fits in i32. With double endpoints and |by| != 1,
+    // GNU returns REALSXP even if the values happen to be whole numbers.
+    let all_inputs_int = bound[0]
+        .map(|v| matches!(heap.object(v), Some(RObject::Integer(_))))
+        .unwrap_or(true)
+        && bound[1]
+            .map(|v| matches!(heap.object(v), Some(RObject::Integer(_))))
+            .unwrap_or(true)
+        && bound[2]
+            .map(|v| matches!(heap.object(v), Some(RObject::Integer(_))))
+            .unwrap_or(true);
+    let unit_step = !by_given || by == 1.0 || by == -1.0;
     let all_whole = out
         .iter()
         .all(|v| v.fract() == 0.0 && v.abs() < 2_147_483_000.0)
         && start.fract() == 0.0
         && by.fract() == 0.0;
-    if all_whole && !out.is_empty() {
+    if all_whole && !out.is_empty() && (all_inputs_int || unit_step) {
         let ints: Vec<i32> = out.iter().map(|v| *v as i32).collect();
         return Ok(heap.alloc(RObject::Integer(ints)));
     }
