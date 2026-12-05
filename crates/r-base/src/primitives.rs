@@ -2115,6 +2115,16 @@ fn call_primitive_cold(
                 return Ok(dispatched);
             }
             let operands = eval_args(heap, interner, probe.promised_args, caller_env, 1)?;
+            if let Some(dispatched) = s4::dispatch_primitive(
+                heap,
+                interner,
+                AS_NUMERIC,
+                operands[0],
+                probe.promised_args,
+                caller_env,
+            )? {
+                return Ok(dispatched);
+            }
             if let Some(dispatched) =
                 coerce_s3_method(heap, interner, "as.double", operands[0], caller_env)
             {

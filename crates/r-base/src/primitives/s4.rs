@@ -1166,6 +1166,56 @@ pub(super) fn dispatch_primitive(
     {
         return Ok(None);
     }
+    // GNU first performs the table quick check and invokes a matching
+    // method directly. Doing so before entering the stored generic is also
+    // what lets primitive aliases share their canonical method table: a
+    // method registered through as.numeric is found when the as.double
+    // standardGeneric falls through to .Primitive("as.double").
+    if let Some(table) = entry.table {
+        let method_table =
+            r_core::env::lookup_in_frame(heap, table, interner.intern_symbol(".AllMTable"))
+                .map(|binding| binding.value)
+                .unwrap_or(table);
+        let class_value = attributes::data_class(heap, interner, object);
+        if let Some(class) = string_operand(heap, interner, class_value) {
+            let key = interner.intern_symbol(&class);
+            if let Some(binding) = r_core::env::lookup_in_frame(heap, method_table, key) {
+                let method = read_binding(heap, interner, binding, method_table)?;
+                match heap.object(method).cloned() {
+                    Some(RObject::Closure { formals, body, env }) => {
+                        let mut bindings = Vec::new();
+                        if let Some(value) = get_attrib(heap, interner, method, "generic") {
+                            bindings.push((interner.intern_symbol(".Generic"), value));
+                        }
+                        return r_core::eval::apply_closure_with_bindings(
+                            heap,
+                            interner,
+                            formals,
+                            body,
+                            env,
+                            args,
+                            caller,
+                            heap.eval.primitive_call,
+                            method,
+                            None,
+                            &bindings,
+                        )
+                        .map(Some);
+                    }
+                    // Primitive/internal default markers mean no S4 method
+                    // dispatch, exactly as R_possible_dispatch arranges.
+                    Some(RObject::Primitive(_)) => return Ok(None),
+                    _ if class_vector(heap, interner, method)
+                        .iter()
+                        .any(|class| class == "internalDispatchMethod") =>
+                    {
+                        return Ok(None);
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
     let Some(RObject::Closure { formals, body, env }) = heap.object(generic).cloned() else {
         return Ok(None);
     };

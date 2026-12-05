@@ -6571,7 +6571,11 @@ pub(super) fn re_c_builtin(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    let operands = eval_args(heap, interner, args, caller_env, 1)?;
+    let matched = eval_matched_args(heap, interner, args, caller_env, &["z"])?;
+    let operand = matched[0].ok_or(EvalError::TypeError(
+        "argument \"z\" is missing, with no default",
+    ))?;
+    let operands = vec![operand];
     if let Some(value) =
         dispatch::group_method(heap, interner, "Complex", id, args, caller_env, &operands)?
     {
@@ -6609,7 +6613,11 @@ pub(super) fn conj_c_builtin(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    let operands = eval_args(heap, interner, args, caller_env, 1)?;
+    let matched = eval_matched_args(heap, interner, args, caller_env, &["z"])?;
+    let operand = matched[0].ok_or(EvalError::TypeError(
+        "argument \"z\" is missing, with no default",
+    ))?;
+    let operands = vec![operand];
     if let Some(value) = dispatch::group_method(
         heap, interner, "Complex", CONJ_C, args, caller_env, &operands,
     )? {
