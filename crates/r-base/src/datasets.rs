@@ -14,11 +14,15 @@ mod records;
 pub use records::{DATABASE, OBJECTS};
 
 const FRAMES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/dataset-frames.rbg"));
-const FRAME_BOUNDS: &[(usize, usize)] =
-    include!(concat!(env!("OUT_DIR"), "/dataset-frame-bounds.rs"));
+// The bounds table rides as little-endian bytes exactly as the frames do:
+// byte includes cannot smuggle item declarations past the Android
+// mutable-global inventory the way a syntactic `include!` expansion can.
+const FRAME_BOUNDS: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/dataset-frame-bounds.bin"));
 
 fn dataset_frame(index: usize) -> Option<&'static [u8]> {
-    let &(start, end) = FRAME_BOUNDS.get(index)?;
+    let entry = FRAME_BOUNDS.chunks_exact(16).nth(index)?;
+    let start = u64::from_le_bytes(entry[..8].try_into().ok()?) as usize;
+    let end = u64::from_le_bytes(entry[8..].try_into().ok()?) as usize;
     FRAMES.get(start..end)
 }
 

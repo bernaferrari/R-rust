@@ -1,6 +1,5 @@
 use std::collections::BTreeSet;
 use std::env;
-use std::fmt::Write;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -145,7 +144,7 @@ fn expand_dataset_frames(output_dir: &Path) {
     println!("cargo:rerun-if-changed=src/assets/datasets/Rdata.rdb");
 
     let mut output = Vec::new();
-    let mut bounds = String::from("&[\n");
+    let mut bounds = Vec::new();
     for &(name, offset, size) in datasets::OBJECTS {
         let offset = offset as usize;
         let end = offset.checked_add(size as usize).expect("dataset range");
@@ -158,11 +157,11 @@ fn expand_dataset_frames(output_dir: &Path) {
 
         let start = output.len();
         output.extend_from_slice(&frame);
-        writeln!(bounds, "    ({start}, {}),", output.len()).unwrap();
+        bounds.extend_from_slice(&(start as u64).to_le_bytes());
+        bounds.extend_from_slice(&(output.len() as u64).to_le_bytes());
     }
-    bounds.push_str("]\n");
     fs::write(output_dir.join("dataset-frames.rbg"), output).expect("write dataset frames");
-    fs::write(output_dir.join("dataset-frame-bounds.rs"), bounds).expect("write dataset ranges");
+    fs::write(output_dir.join("dataset-frame-bounds.bin"), bounds).expect("write dataset ranges");
 }
 
 fn main() {
