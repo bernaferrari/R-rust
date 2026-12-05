@@ -2056,12 +2056,26 @@ pub(super) fn parent_frame_builtin(
 }
 
 pub(super) fn cstack_info_builtin(heap: &mut Heap, interner: &mut SymbolInterner) -> EvalResult {
-    // A named integer vector exactly as GNU — not a list.
+    // A named integer vector exactly as GNU — not a list. rport measures
+    // native evaluation consumption against the outermost statement's
+    // watermark; that measured high-water mark, rather than a constant,
+    // is what makes deeper recursive calls report larger current usage.
+    let configured = heap
+        .limits
+        .eval_stack_budget
+        .unwrap_or(r_core::eval::DEFAULT_EVAL_STACK_BUDGET);
+    let size = match heap.limits.eval_stack_thread_remaining {
+        0 => configured,
+        remaining => configured.min(
+            remaining.saturating_sub(r_core::eval::EVAL_STACK_THREAD_MARGIN),
+        ),
+    };
+    let clamp = |value: usize| i32::try_from(value).unwrap_or(i32::MAX);
     let entries: [(&str, i32); 4] = [
-        ("size", 8388608),
-        ("current", 0),
+        ("size", clamp(size)),
+        ("current", clamp(heap.limits.eval_stack_high_water)),
         ("direction", 1),
-        ("eval_depth", 0),
+        ("eval_depth", clamp(heap.limits.eval_depth)),
     ];
     let result = heap.alloc(RObject::Integer(entries.iter().map(|(_, v)| *v).collect()));
     let names: Vec<_> = entries
