@@ -43,6 +43,7 @@ pub mod splines;
 pub mod starma;
 pub mod stl;
 pub mod supsmu;
+pub mod wishart;
 
 mod contingency;
 mod dpq;

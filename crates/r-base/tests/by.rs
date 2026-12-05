@@ -11,6 +11,13 @@ fn colmeans_data_frame_and_by_data_frame_print_like_gnu() {
 colMeans(X)
 g <- gl(2, 5)
 by(X, g, colMeans)
+b <- data.frame(ppg.id=1, predvol=2)
+a <- b[b$ppg.id == 2, ]
+z <- by(a, a['ppg.id'], function(x) data.frame(ppg.id=integer(), predVolSum=numeric()))
+cat(length(z), paste(dim(z),collapse=','), typeof(z), paste(class(z),collapse=','), is.null(dimnames(z)[[1]]), paste(names(dimnames(z)),collapse=','), '\n')
+cat('before\n')
+z
+cat('after\n')
 "#,
         )
         .expect("by data-frame probe");
@@ -24,6 +31,9 @@ by(X, g, colMeans)
             "------------------------------------------------------------ \n",
             "g: 2\n",
             "[1] 8\n",
+            "0 0 logical by TRUE ppg.id \n",
+            "before\n",
+            "after\n",
         )
     );
 }

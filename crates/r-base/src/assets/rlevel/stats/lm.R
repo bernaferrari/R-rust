@@ -39,6 +39,18 @@
         }
     }
 
+    ## GNU model.frame.default resolves makepredictcall on the original,
+    ## unsubset variables before subsetting or na.action.  Matrix-valued
+    ## terms such as ns() lose their custom attributes when the frame rows
+    ## are subset, so doing this after row selection would recompute knots
+    ## on the subset instead of retaining the training knots.
+    predvars <- attr(model_terms, "variables")
+    for (i in seq_along(variables)) {
+        if (i + 1L <= length(tvars))
+            predvars[[i + 1L]] <- makepredictcall(variables[[i]], tvars[[i + 1L]])
+    }
+    attr(model_terms, "predvars") <- predvars
+
     for (key in c("weights", "offset")) {
         value <- if (is.null(controls[[key]])) NULL else eval(controls[[key]], fenv)
         if (!is.null(value)) {
@@ -57,16 +69,9 @@
     for (i in seq_along(frame)) {
         if (is.factor(frame[[i]])) frame[[i]] <- droplevels(frame[[i]])
     }
-    ## GNU's model.frame arrangement stamps the variable expressions and
-    #  post-na.action storage classes onto the terms object carried by the
-    #  frame; drop1/update/predict all read that lattice rather than the
-    #  original dot-containing call formula.
-    predvars <- attr(model_terms, "variables")
-    for (i in seq_along(frame)) {
-        if (i + 1L <= length(tvars))
-            predvars[[i + 1L]] <- makepredictcall(frame[[i]], tvars[[i + 1L]])
-    }
-    attr(model_terms, "predvars") <- predvars
+    ## GNU's model.frame arrangement stamps post-na.action storage classes
+    ## onto the terms object carried by the frame; drop1/update/predict all
+    ## read that lattice rather than the original dot-containing call formula.
     class_names <- names(frame)
     class_values <- vapply(frame, .MFclass, "")
     names(class_values) <- class_names

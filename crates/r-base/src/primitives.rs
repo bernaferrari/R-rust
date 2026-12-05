@@ -2406,11 +2406,7 @@ fn call_primitive_cold(
                 None => Ok(ValueId::NIL),
             }
         }
-        OLDCLASS_ASSIGN => {
-            let operands = eval_args(heap, interner, args, caller_env, 2)?;
-            copy_with_attrib(heap, interner, operands[0], "class", operands[1])
-                .map_err(RSignal::from)
-        }
+        OLDCLASS_ASSIGN => attrib_replacement(heap, interner, args, caller_env, "class"),
         IS_OBJECT => {
             // GNU: object-ness is exactly the presence of a class attribute.
             let operands = eval_args(heap, interner, args, caller_env, 1)?;
@@ -2922,6 +2918,9 @@ fn call_primitive_cold(
                             values[0],
                             registration.symbol == "palette2",
                         )
+                    }
+                    ("stats", "rWishart") if values.len() == 3 => {
+                        r_stats::wishart::native(heap, interner, &values, caller_env)
                     }
                     ("stats", "cor" | "cov") => {
                         let (value, zero_sd) = r_stats::correlation::native(

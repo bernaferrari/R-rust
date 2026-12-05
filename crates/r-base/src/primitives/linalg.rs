@@ -782,11 +782,20 @@ pub(super) fn backsolve_builtin(
     } else {
         1
     };
+    // GNU's C_dtrsm consumes rhs with its own row stride. When k < nrow(rhs)
+    // the trailing rows are inert, but they still separate matrix columns;
+    // using the triangular order n here shifts later columns left exactly as
+    // PR#14936 / r60116:7 exposed.
+    let b_nrow = if b_is_matrix {
+        *b_dims.first().unwrap_or(&n)
+    } else {
+        b_vals.len()
+    };
     let mut out = vec![0.0f64; eff * ncols];
     for col in 0..ncols {
         let mut x = vec![0.0f64; eff];
         let b: Vec<f64> = (0..eff)
-            .map(|i| b_vals.get(col * n + i).copied().unwrap_or(0.0))
+            .map(|i| b_vals.get(col * b_nrow + i).copied().unwrap_or(0.0))
             .collect();
         if transpose {
             // R' x = b — forward substitution when R upper,
