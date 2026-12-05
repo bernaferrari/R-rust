@@ -1661,7 +1661,10 @@ fn by_data_frame_builtin(
     let fun = force_if_promise(heap, interner, fun_evaluated)?;
 
     let (index_cols, mut index_names): (Vec<ValueId>, Vec<String>) = match heap.object(indices) {
-        Some(RObject::List(items)) if !class_contains(heap, interner, indices, "data.frame") => {
+        // GNU's is.list() test is the whole lattice here: a data frame
+        // index such as a["ppg.id"] contributes its columns as the index
+        // vectors rather than acting as one opaque column object.
+        Some(RObject::List(items)) => {
             let names = get_attrib(heap, interner, indices, "names")
                 .map(|id| string_vec(heap, interner, id))
                 .unwrap_or_default();
@@ -1776,7 +1779,12 @@ fn by_data_frame_builtin(
         }
     }
 
-    let values = if result_int {
+    let values = if total == 0 {
+        // tapply's empty-array initializer is logical in GNU: no level
+        // combinations exist at all, so no FUN result ever participates
+        // in the type lattice.
+        heap.alloc(RObject::Logical(Vec::new()))
+    } else if result_int {
         heap.alloc(RObject::Integer(
             result_values.iter().map(|value| *value as i32).collect(),
         ))
@@ -1792,11 +1800,17 @@ fn by_data_frame_builtin(
     let dimname_entries: Vec<ValueId> = col_levels
         .iter()
         .map(|levels| {
-            let interned: Vec<r_core::intern::InternedStr> = levels
-                .iter()
-                .map(|level| interner.intern_string(level))
-                .collect();
-            heap.alloc(RObject::String(interned))
+            // GNU array() normalizes a zero-length dimname vector on a
+            // zero-width margin to NULL rather than character(0).
+            if levels.is_empty() {
+                ValueId::NIL
+            } else {
+                let interned: Vec<r_core::intern::InternedStr> = levels
+                    .iter()
+                    .map(|level| interner.intern_string(level))
+                    .collect();
+                heap.alloc(RObject::String(interned))
+            }
         })
         .collect();
     let dimnames = heap.alloc(RObject::List(dimname_entries));
@@ -1994,7 +2008,11 @@ pub(super) fn tapply_builtin(
             }
         }
     }
-    let values: ValueId = if result_int {
+    let values: ValueId = if total == 0 {
+        // With no level combinations GNU's array initializer never sees a
+        // FUN result and the empty arranges as logical, not integer.
+        heap.alloc(RObject::Logical(Vec::new()))
+    } else if result_int {
         heap.alloc(RObject::Integer(
             result_values.iter().map(|&v| v as i32).collect(),
         ))
@@ -2006,9 +2024,13 @@ pub(super) fn tapply_builtin(
     let dn_inners: Vec<ValueId> = col_levels
         .iter()
         .map(|levels| {
-            let interned: Vec<r_core::intern::InternedStr> =
-                levels.iter().map(|s| interner.intern_string(s)).collect();
-            heap.alloc(RObject::String(interned))
+            if levels.is_empty() {
+                ValueId::NIL
+            } else {
+                let interned: Vec<r_core::intern::InternedStr> =
+                    levels.iter().map(|s| interner.intern_string(s)).collect();
+                heap.alloc(RObject::String(interned))
+            }
         })
         .collect();
     let dn_list = heap.alloc(RObject::List(dn_inners));
