@@ -129,6 +129,7 @@ dataframe.R
 zzz.part06.R
 serialize.R
 vector.R
+append.R
 namespace.R
 get.R
 attach.R
