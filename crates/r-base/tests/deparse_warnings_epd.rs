@@ -41,5 +41,8 @@ cat("ok\n")
 "#,
         )
         .expect("eval-etc deparse/warnings/epd checks");
-    assert_eq!(output, "ok\n");
+    assert_eq!(
+        output,
+        "Warning message:\nIn deparse(y ~ f(x), control = \"all\") : deparse may be incomplete\nok\n"
+    );
 }

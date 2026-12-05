@@ -1125,6 +1125,7 @@ fn call_delegated_primitive(
             // caught error, exactly as errors.c arranges.
             if !heap.conditions.pending_warnings.is_empty() {
                 let pending = std::mem::take(&mut heap.conditions.pending_warnings);
+                crate::session::save_last_warning(heap, interner, &pending);
                 let block = format!(
                     "In addition: {}",
                     crate::session::format_warning_block(&pending)
@@ -3177,6 +3178,7 @@ fn call_primitive_cold(
             // caught error, exactly as errors.c arranges.
             if !heap.conditions.pending_warnings.is_empty() {
                 let pending = std::mem::take(&mut heap.conditions.pending_warnings);
+                crate::session::save_last_warning(heap, interner, &pending);
                 let block = format!(
                     "In addition: {}",
                     crate::session::format_warning_block(&pending)
@@ -4150,7 +4152,11 @@ fn call_primitive_cold(
             }
             Ok(heap.alloc(RObject::Logical(vec![i32::from(prior)])))
         }
-        DEPARSE1 => printing::deparse1_builtin(heap, interner, args, caller_env),
+        DEPARSE1 => {
+            let result = printing::deparse1_builtin(heap, interner, args, caller_env)?;
+            serialization::maybe_warn_deparse_incomplete(heap, interner, args, caller_env)?;
+            Ok(result)
+        }
         DPUT => serialization::dput_builtin(heap, interner, args, caller_env),
         DGET => serialization::dget_builtin(heap, interner, args, caller_env),
         SUBSTITUTE_FN => substitute_primitive(heap, interner, args, caller_env),

@@ -230,6 +230,7 @@ impl Session {
             None
         } else {
             let pending = std::mem::take(&mut self.heap.conditions.pending_warnings);
+            save_last_warning(&mut self.heap, &mut self.interner, &pending);
             Some(format_warning_block(&pending))
         };
         FinalizerDrain { errors, warnings }
@@ -637,6 +638,7 @@ impl Session {
             // REPL — after the visible result prints.
             if !self.heap.conditions.pending_warnings.is_empty() {
                 let pending = std::mem::take(&mut self.heap.conditions.pending_warnings);
+                save_last_warning(&mut self.heap, &mut self.interner, &pending);
                 self.heap
                     .io
                     .output
@@ -772,6 +774,7 @@ impl Session {
                     append_capture_to_full(&mut full, self.take_output_capture());
                     if !self.heap.conditions.pending_warnings.is_empty() {
                         let pending = std::mem::take(&mut self.heap.conditions.pending_warnings);
+                        save_last_warning(&mut self.heap, &mut self.interner, &pending);
                         let block = format_warning_block(&pending);
                         full.stderr.push_str(&block);
                         append_full_output_text(&mut full, &block);
@@ -806,6 +809,7 @@ impl Session {
                     // raising the invalid-regexp error.
                     if !self.heap.conditions.pending_warnings.is_empty() {
                         let pending = std::mem::take(&mut self.heap.conditions.pending_warnings);
+                        save_last_warning(&mut self.heap, &mut self.interner, &pending);
                         let block = format!("In addition: {}", format_warning_block(&pending));
                         full.stderr.push_str(&block);
                         append_full_output_text(&mut full, &block);
@@ -894,6 +898,51 @@ pub struct FullEval {
     pub visible: bool,
     /// GNU-rendered error text when evaluation aborted.
     pub error: Option<String>,
+}
+
+/// Store the flushed warning batch into `baseenv()[["last.warning"]]` as a
+/// named list of call expressions (names = warning messages), matching GNU's
+/// `PrintWarnings()` so `warnings()` and `summary(warnings())` observe them.
+pub(crate) fn save_last_warning(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    pending: &[(String, Option<String>)],
+) {
+    let Some(base_env) = heap.packages.base_env_id else {
+        return;
+    };
+    let mut calls = Vec::with_capacity(pending.len());
+    let mut msg_names = Vec::with_capacity(pending.len());
+    for (msg, call_text) in pending {
+        let call_val = call_text
+            .as_deref()
+            .and_then(|src| {
+                r_core::parser::parse_native_expressions(src, heap, interner)
+                    .ok()
+                    .and_then(|exprs| exprs.into_iter().next())
+            })
+            .unwrap_or(ValueId::NIL);
+        calls.push(call_val);
+        msg_names.push(interner.intern_string(msg));
+    }
+    let list_val = heap.alloc(RObject::List(calls));
+    let names_val = heap.alloc(RObject::String(msg_names));
+    let names_sym = interner.intern_symbol("names");
+    let names_tag = heap.alloc(RObject::Symbol {
+        name: names_sym,
+        value: ValueId::UNBOUND,
+        internal: ValueId::NIL,
+    });
+    let attrib_pair = heap.alloc(RObject::Pairlist {
+        car: names_val,
+        cdr: ValueId::NIL,
+        tag: names_tag,
+    });
+    if let Some(slot) = heap.get_mut(list_val) {
+        slot.attrib = attrib_pair;
+    }
+    let lw_sym = interner.intern_symbol("last.warning");
+    let _ = r_core::env::define_unlocked_internal(heap, base_env, lw_sym, list_val);
 }
 
 /// GNU's end-of-task warning block exactly as the session renderers shape

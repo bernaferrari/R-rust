@@ -237,10 +237,12 @@ pub fn reconstruct_call(
                 _ => None,
             };
             let mut value = expression(heap, promise);
-            if matches!(
-                heap.object(value),
-                Some(RObject::Language { .. } | RObject::Symbol { .. })
-            ) {
+            if value == ValueId::MISSING
+                || matches!(
+                    heap.object(value),
+                    Some(RObject::Language { .. } | RObject::Symbol { .. })
+                )
+            {
                 value = symbol(heap, interner.intern_symbol(&format!("..{}", i + 1)));
             }
             replacement.push((name, value));

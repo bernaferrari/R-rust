@@ -2155,7 +2155,11 @@ pub fn strsplit_primitive(
             }
             out
         } else if fixed {
-            text.split(split.as_str()).map(|s| s.to_string()).collect()
+            let mut out: Vec<String> = text.split(split.as_str()).map(|s| s.to_string()).collect();
+            if out.last().is_some_and(|s| s.is_empty()) {
+                out.pop();
+            }
+            out
         } else {
             // Iterative first-match over the shrinking remainder exactly
             // as successive non-overlapping delimiters — regex_search
@@ -2193,7 +2197,9 @@ pub fn strsplit_primitive(
                     _ => break,
                 }
             }
-            out.push(all_chars[piece_start..].iter().collect());
+            if piece_start < all_chars.len() {
+                out.push(all_chars[piece_start..].iter().collect());
+            }
             out
         };
         let ids: Vec<_> = pieces.iter().map(|s| interner.intern_string(s)).collect();

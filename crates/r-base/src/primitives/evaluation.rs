@@ -1361,18 +1361,25 @@ pub fn substitute_in_tree(
                 }
             }
         }
-        // GNU's frame semantics: a symbol bound to a promise in the
-        // calling frame substitutes the promise's unevaluated expression;
-        // plain bindings and misses leave the symbol standing.
-        if matches!(heap.object(env), Some(RObject::Environment { .. })) {
+        // GNU's frame semantics (coerce.c): in R_GlobalEnv symbols are left
+        // untouched; in any other environment a promise substitutes its
+        // unevaluated expression, and any other bound value substitutes
+        // directly.
+        if matches!(heap.object(env), Some(RObject::Environment { .. }))
+            && Some(env) != heap.packages.global_env_id
+        {
             let sym = interner.intern_symbol(&text);
-            if let Some(binding) = r_core::env::lookup_in_frame(heap, env, sym)
-                && let Some(RObject::Promise {
+            if let Some(binding) = r_core::env::lookup_in_frame(heap, env, sym) {
+                if let Some(RObject::Promise {
                     expr: promise_expr, ..
                 }) = heap.object(binding.value)
-                && *promise_expr != ValueId::MISSING
-            {
-                return *promise_expr;
+                {
+                    if *promise_expr != ValueId::MISSING {
+                        return *promise_expr;
+                    }
+                } else if binding.value != ValueId::MISSING && binding.value != ValueId::UNBOUND {
+                    return binding.value;
+                }
             }
         }
         return expr;

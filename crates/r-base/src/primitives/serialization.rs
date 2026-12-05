@@ -1101,22 +1101,38 @@ pub(super) fn dput_builtin(
     // GNU deparses before validating the file exactly as do_dput orders
     // it. A closure deparses through a duplicate whose environment pins
     // to the global environment — the original keeps its birth
-    // environment untouched exactly as SET_CLOENV on the copy arranges.
-    let deparsed = {
+    // environment untouched exactly as SET_CLOENV on the copy arranges,
+    // while attributes and S4/object flags survive as duplicate() does.
+    let (deparsed, sourceable) = {
         let target = if let Some(RObject::Closure { formals, body, .. }) = heap.object(x) {
             let formals = *formals;
             let body = *body;
+            let (orig_attrib, orig_flags) = heap
+                .get(x)
+                .map(|slot| (slot.attrib, slot.flags))
+                .unwrap_or((ValueId::NIL, r_core::object::ObjectFlags::default()));
             let global = heap.packages.global_env_id.unwrap_or(x);
-            heap.alloc(RObject::Closure {
+            let dup = heap.alloc(RObject::Closure {
                 formals,
                 body,
                 env: global,
-            })
+            });
+            if let Some(slot) = heap.get_mut(dup) {
+                slot.attrib = orig_attrib;
+                slot.flags = orig_flags;
+            }
+            dup
         } else {
             x
         };
-        r_core::print::deparse_with_control(heap, interner, target, opts)
+        let text = r_core::print::deparse_with_control(heap, interner, target, opts);
+        let sourceable = opts & r_core::print::WARNINCOMPLETE == 0
+            || r_core::print::deparse_is_sourceable(heap, interner, target, opts);
+        (text, sourceable)
     };
+    if !sourceable {
+        signal_warning(heap, interner, "deparse may be incomplete", caller_env)?;
+    }
     if !crate::primitives::factor::class_contains(heap, interner, file, "connection") {
         return Err(EvalError::Condition(
             "'file' must be a character string or connection".to_string(),
@@ -1152,6 +1168,81 @@ pub(super) fn dput_builtin(
     }
     heap.eval.visible = false;
     Ok(x)
+}
+
+/// Emit GNU's `"deparse may be incomplete"` warning for `deparse()` when
+/// `WARNINCOMPLETE` is active and the already-evaluated target is not
+/// sourceable, without re-evaluating arbitrary argument expressions.
+pub(super) fn maybe_warn_deparse_incomplete(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> Result<(), RSignal> {
+    let resolve_no_eval = |heap: &Heap, val: ValueId| -> Option<ValueId> {
+        match heap.object(val) {
+            Some(RObject::Symbol { name, .. }) => {
+                let (_, binding) = r_core::env::lookup(heap, caller_env, *name)?;
+                let mut cur = binding.value;
+                for _ in 0..32 {
+                    match heap.object(cur) {
+                        Some(RObject::Promise { value, .. }) if *value != ValueId::UNBOUND => {
+                            cur = *value;
+                        }
+                        Some(RObject::Promise { .. }) => return None,
+                        _ => return Some(cur),
+                    }
+                }
+                None
+            }
+            Some(RObject::Language { .. }) => None,
+            _ => Some(val),
+        }
+    };
+    let mut raw_args: Vec<ValueId> = Vec::new();
+    let mut tags: Vec<Option<String>> = Vec::new();
+    let mut cursor = args;
+    while raw_args.len() < 5 {
+        let Some((car, cdr, tag)) = pairlist_parts(heap, cursor) else {
+            break;
+        };
+        raw_args.push(car);
+        tags.push(match heap.object(tag) {
+            Some(RObject::Symbol { name, .. }) => Some(interner.symbol_name(*name).to_string()),
+            _ => None,
+        });
+        if cdr == ValueId::NIL {
+            break;
+        }
+        cursor = cdr;
+    }
+    let Some(&expr_arg) = raw_args.first() else {
+        return Ok(());
+    };
+    let control_idx = tags
+        .iter()
+        .position(|t| t.as_deref() == Some("control"))
+        .or_else(|| {
+            (raw_args.len() > 3 && tags.get(3).and_then(|t| t.as_deref()).is_none()).then_some(3)
+        });
+    let Some(control_val) = control_idx.and_then(|i| resolve_no_eval(heap, raw_args[i])) else {
+        return Ok(());
+    };
+    let opts: u32 = match heap.object(control_val) {
+        Some(RObject::Integer(vals)) => vals.first().copied().unwrap_or(0).max(0) as u32,
+        Some(RObject::Real(vals)) => vals.first().copied().unwrap_or(0.0).max(0.0) as u32,
+        _ => return Ok(()),
+    };
+    if opts & r_core::print::WARNINCOMPLETE == 0 {
+        return Ok(());
+    }
+    let Some(target) = resolve_no_eval(heap, expr_arg) else {
+        return Ok(());
+    };
+    if !r_core::print::deparse_is_sourceable(heap, interner, target, opts) {
+        signal_warning(heap, interner, "deparse may be incomplete", caller_env)?;
+    }
+    Ok(())
 }
 
 pub(super) fn dget_builtin(

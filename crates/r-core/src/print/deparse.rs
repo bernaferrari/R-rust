@@ -102,6 +102,10 @@ const LAYOUT_ATOMIC_C: char = '\u{6}';
 // position from a call argument's `tag =` separator — both spell as a
 // spaced equals — so the scanner must never recover operatorhood lexically.
 const LAYOUT_BIN_OP: char = '\u{7}';
+// Pairlist constructors (`as.pairlist(alist(...))` / `pairlist(...)`) do not
+// break at their own argument commas in GNU's deparse.c, unlike language calls
+// to `alist(...)` or `pairlist(...)`.
+const LAYOUT_NO_BREAK: char = '\u{8}';
 
 /// The control-aware real formatter: finite values render through %a
 /// for hexNumeric and %.17g for digits17 exactly as vector2buff arranges,
@@ -614,6 +618,7 @@ fn deparse_wrap_cutoff(flat: &str, cutoff: usize) -> String {
         LAYOUT_BIN_DEC,
         LAYOUT_ATOMIC_C,
         LAYOUT_BIN_OP,
+        LAYOUT_NO_BREAK,
     ]);
     if flat.len() <= cutoff && !has_markers {
         return flat.to_string();
@@ -657,10 +662,16 @@ fn deparse_wrap_cutoff(flat: &str, cutoff: usize) -> String {
     // flag defers the padding to the first real character of the line.
     let mut pending_indent = false;
     let mut atomic_c_next = false;
+    let mut no_break_next = false;
     while i < chars.len() {
         let c = chars[i];
         if !in_string && c == LAYOUT_ATOMIC_C {
             atomic_c_next = true;
+            i += 1;
+            continue;
+        }
+        if !in_string && c == LAYOUT_NO_BREAK {
+            no_break_next = true;
             i += 1;
             continue;
         }
@@ -736,12 +747,13 @@ fn deparse_wrap_cutoff(flat: &str, cutoff: usize) -> String {
             let before: String = before.chars().rev().collect();
             let frame = if atomic_c_next {
                 Frame::CVec
-            } else if before == "structure" {
+            } else if no_break_next || before == "structure" {
                 Frame::Structure
             } else {
                 Frame::Inc
             };
             atomic_c_next = false;
+            no_break_next = false;
             paren_stack.push((frame, false));
         } else if !in_string && c == ')' {
             // GNU's vec2buff writeline exactly: the length check fires
@@ -816,7 +828,7 @@ pub fn deparse_with_control(
     value: ValueId,
     control: u32,
 ) -> String {
-    let text = deparse_at_depth(DeparseCtx::new(control), heap, interner, value, 0);
+    let mut flat = deparse_attributed(DeparseCtx::new(control), heap, interner, value, 0);
     if control & QUOTEEXPRESSIONS != 0 {
         let should_quote = match heap.object(value) {
             Some(RObject::Symbol { name, .. }) => !interner.symbol_name(*name).is_empty(),
@@ -827,10 +839,212 @@ pub fn deparse_with_control(
             _ => false,
         };
         if should_quote {
-            return format!("quote({text})");
+            flat = format!("quote({flat})");
         }
     }
-    text
+    deparse_wrap_cutoff(&flat, 60)
+}
+
+/// GNU's `d->sourceable` flag from deparse.c — false whenever deparsing
+/// visits an un-reconstructible object (environment, external pointer,
+/// weak reference, bytecode) or a language object carrying attributes
+/// (such as formulas carrying `.Environment` or calls carrying `srcref`).
+pub fn deparse_is_sourceable(
+    heap: &Heap,
+    interner: &SymbolInterner,
+    value: ValueId,
+    control: u32,
+) -> bool {
+    deparse_sourceable_walk(DeparseCtx::new(control), heap, interner, value, 0)
+}
+
+fn deparse_sourceable_walk(
+    ctx: DeparseCtx,
+    heap: &Heap,
+    interner: &SymbolInterner,
+    value: ValueId,
+    depth: u32,
+) -> bool {
+    if depth > 256 || value == ValueId::NIL || value == ValueId::MISSING {
+        return true;
+    }
+    if let Some(RObject::Promise { expr, .. }) = heap.object(value) {
+        return deparse_sourceable_walk(ctx, heap, interner, *expr, depth + 1);
+    }
+    if !ctx.skip_s4 && s4_class_of(heap, interner, value).is_some() {
+        let child_ctx = ctx.without_skip_s4();
+        let mut cursor = heap
+            .get(value)
+            .map(|slot| slot.attrib)
+            .unwrap_or(ValueId::NIL);
+        let mut has_s3_class = false;
+        let mut attrs: Vec<(String, ValueId)> = Vec::new();
+        for _ in 0..1000 {
+            if cursor == ValueId::NIL {
+                break;
+            }
+            match heap.object(cursor) {
+                Some(RObject::Pairlist { car, cdr, tag }) => {
+                    if let Some(RObject::Symbol { name, .. }) = heap.object(*tag) {
+                        let attr_name = interner.symbol_name(*name).to_string();
+                        if attr_name == ".S3Class" {
+                            has_s3_class = true;
+                        }
+                        if attr_name != "class" && attr_name != "srcref" {
+                            attrs.push((attr_name, *car));
+                        }
+                    }
+                    cursor = *cdr;
+                }
+                _ => break,
+            }
+        }
+        let is_pure_s4 = matches!(heap.object(value), Some(RObject::S4Object));
+        if !is_pure_s4 {
+            let mut payload_ctx = child_ctx;
+            payload_ctx.skip_s4 = true;
+            if !deparse_sourceable_walk(payload_ctx, heap, interner, value, depth + 1) {
+                return false;
+            }
+        }
+        for (slot_name, slot_val) in attrs {
+            if has_s3_class && slot_name == ".Environment" {
+                continue;
+            }
+            if !deparse_sourceable_walk(child_ctx, heap, interner, slot_val, depth + 1) {
+                return false;
+            }
+        }
+        return true;
+    }
+    let attrib = heap
+        .get(value)
+        .map(|slot| slot.attrib)
+        .unwrap_or(ValueId::NIL);
+    match heap.object(value) {
+        Some(
+            RObject::Environment { .. }
+            | RObject::External(_)
+            | RObject::WeakRef { .. }
+            | RObject::Bytecode(_),
+        ) => return false,
+        Some(RObject::Language { car, cdr, .. }) => {
+            if attrib != ValueId::NIL {
+                return false;
+            }
+            let is_tilde = matches!(
+                heap.object(*car),
+                Some(RObject::Symbol { name, .. }) if interner.symbol_name(*name) == "~"
+            );
+            let mut lang_ctx = ctx;
+            if ctx.control & QUOTEEXPRESSIONS != 0 {
+                if is_tilde {
+                    lang_ctx.control &= !QUOTEEXPRESSIONS;
+                } else {
+                    lang_ctx.control &= !(QUOTEEXPRESSIONS | SHOWATTRIBUTES | DELAYPROMISES);
+                }
+            }
+            if !deparse_sourceable_walk(lang_ctx, heap, interner, *car, depth + 1) {
+                return false;
+            }
+            let mut cursor = *cdr;
+            for _ in 0..100_000 {
+                if cursor == ValueId::NIL {
+                    break;
+                }
+                match heap.object(cursor) {
+                    Some(RObject::Pairlist {
+                        car: item,
+                        cdr: next,
+                        ..
+                    }) => {
+                        if !deparse_sourceable_walk(lang_ctx, heap, interner, *item, depth + 1) {
+                            return false;
+                        }
+                        cursor = *next;
+                    }
+                    _ => break,
+                }
+            }
+            return true;
+        }
+        Some(RObject::Closure { formals, body, .. }) => {
+            if ctx.control & USESOURCE != 0
+                && crate::attrib::get_attrib_public(heap, interner, value, "srcref").is_some()
+            {
+                return true;
+            }
+            let mut clos_ctx = ctx;
+            clos_ctx.control &= !(QUOTEEXPRESSIONS | SHOWATTRIBUTES | DELAYPROMISES | USESOURCE);
+            if !deparse_sourceable_walk(clos_ctx, heap, interner, *formals, depth + 1) {
+                return false;
+            }
+            if !deparse_sourceable_walk(clos_ctx, heap, interner, *body, depth + 1) {
+                return false;
+            }
+        }
+        Some(RObject::List(items)) => {
+            for &item in items {
+                if !deparse_sourceable_walk(ctx, heap, interner, item, depth + 1) {
+                    return false;
+                }
+            }
+        }
+        Some(RObject::Expression(items)) => {
+            let mut expr_ctx = ctx;
+            expr_ctx.control &= !(QUOTEEXPRESSIONS | SHOWATTRIBUTES | DELAYPROMISES);
+            for &item in items {
+                if !deparse_sourceable_walk(expr_ctx, heap, interner, item, depth + 1) {
+                    return false;
+                }
+            }
+        }
+        Some(RObject::Pairlist { .. }) => {
+            let mut cursor = value;
+            for _ in 0..100_000 {
+                if cursor == ValueId::NIL {
+                    break;
+                }
+                match heap.object(cursor) {
+                    Some(RObject::Pairlist { car, cdr, .. }) => {
+                        if !deparse_sourceable_walk(ctx, heap, interner, *car, depth + 1) {
+                            return false;
+                        }
+                        cursor = *cdr;
+                    }
+                    _ => break,
+                }
+            }
+        }
+        _ => {}
+    }
+    if ctx.control & SHOWATTRIBUTES != 0 && attrib != ValueId::NIL {
+        let mut cursor = attrib;
+        for _ in 0..1000 {
+            if cursor == ValueId::NIL {
+                break;
+            }
+            match heap.object(cursor) {
+                Some(RObject::Pairlist { car, cdr, tag }) => {
+                    let skip_srcref = matches!(
+                        heap.object(*tag),
+                        Some(RObject::Symbol { name, .. }) if interner.symbol_name(*name) == "srcref"
+                    ) && matches!(
+                        heap.object(value),
+                        Some(RObject::Closure { .. })
+                    );
+                    if !skip_srcref
+                        && !deparse_sourceable_walk(ctx, heap, interner, *car, depth + 1)
+                    {
+                        return false;
+                    }
+                    cursor = *cdr;
+                }
+                _ => break,
+            }
+        }
+    }
+    true
 }
 
 /// Deparse with the user-facing `backtick` control applied to a bare
@@ -1312,16 +1526,24 @@ fn deparse_base(
             parts.join(", ")
         );
     }
+    if value == ValueId::MISSING {
+        return String::new();
+    }
     match heap.object(value) {
         // Non-syntactic names quote through backticks exactly as GNU's
-        // deparse validity discipline.
+        // deparse validity discipline. The empty symbol (R_MissingArg)
+        // deparses as empty text rather than `` exactly as GNU's deparse.c.
         Some(RObject::Symbol { name, .. }) => {
             let sym_name = interner.symbol_name(*name);
-            let rendered = deparse_name(sym_name);
-            if depth > 0 && ctx.control & QUOTEEXPRESSIONS != 0 && !sym_name.is_empty() {
-                format!("quote({rendered})")
+            if sym_name.is_empty() {
+                String::new()
             } else {
-                rendered
+                let rendered = deparse_name(sym_name);
+                if depth > 0 && ctx.control & QUOTEEXPRESSIONS != 0 {
+                    format!("quote({rendered})")
+                } else {
+                    rendered
+                }
             }
         }
         // Expression vectors deparse inside the expression() wrapper with
@@ -1533,9 +1755,9 @@ fn deparse_base(
                 }
             }
             if has_missing {
-                format!("as.pairlist(alist({}))", parts.join(", "))
+                format!("as.pairlist(alist{LAYOUT_NO_BREAK}({}))", parts.join(", "))
             } else {
-                format!("pairlist({})", parts.join(", "))
+                format!("pairlist{LAYOUT_NO_BREAK}({})", parts.join(", "))
             }
         }
         Some(RObject::Primitive(id)) => {
@@ -1633,12 +1855,18 @@ fn deparse_base(
 /// deparse.c arranges.
 static GNU_PRIMITIVE_NAMES: &[&str] = &[
     "!",
+    "!=",
     "$",
     "$<-",
+    "%%",
     "%*%",
+    "%/%",
     "&",
     "&&",
     "(",
+    "*",
+    "+",
+    "-",
     "...elt",
     "...length",
     "...names",
@@ -1658,12 +1886,18 @@ static GNU_PRIMITIVE_NAMES: &[&str] = &[
     ".primUntrace",
     ".subset",
     ".subset2",
+    "/",
     ":",
     "::",
     ":::",
+    "<",
     "<-",
     "<<-",
+    "<=",
     "=",
+    "==",
+    ">",
+    ">=",
     "@",
     "@<-",
     "Arg",
@@ -1678,6 +1912,7 @@ static GNU_PRIMITIVE_NAMES: &[&str] = &[
     "[<-",
     "[[",
     "[[<-",
+    "^",
     "abs",
     "acos",
     "acosh",
@@ -1702,7 +1937,9 @@ static GNU_PRIMITIVE_NAMES: &[&str] = &[
     "attributes",
     "attributes<-",
     "baseenv",
+    "break",
     "browser",
+    "c",
     "call",
     "ceiling",
     "class",
@@ -1742,17 +1979,30 @@ static GNU_PRIMITIVE_NAMES: &[&str] = &[
     "is.array",
     "is.atomic",
     "is.call",
+    "is.character",
+    "is.complex",
+    "is.double",
+    "is.environment",
+    "is.expression",
     "is.finite",
     "is.function",
     "is.infinite",
+    "is.integer",
     "is.language",
+    "is.list",
+    "is.logical",
     "is.matrix",
     "is.na",
+    "is.name",
     "is.nan",
+    "is.null",
     "is.numeric",
     "is.object",
+    "is.pairlist",
+    "is.raw",
     "is.recursive",
     "is.single",
+    "is.symbol",
     "isS4",
     "lazyLoadDBfetch",
     "length",
@@ -1770,6 +2020,7 @@ static GNU_PRIMITIVE_NAMES: &[&str] = &[
     "names",
     "names<-",
     "nargs",
+    "next",
     "nzchar",
     "oldClass",
     "oldClass<-",
