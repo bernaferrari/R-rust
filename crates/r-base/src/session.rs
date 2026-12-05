@@ -5027,6 +5027,33 @@ options(warn=0)
             .expect("warning emission regression");
     }
 
+    /// GNU's structure special-name deprecation exactly as structure.R and
+    /// PrintWarnings arrange: sQuote follows useFancyQuotes, and the deferred
+    /// warning is attributed to the structure invocation through the same
+    /// first-line deparse and LONGWARN line break as the oracle.
+    #[test]
+    fn structure_special_name_deprecation_warning_matches_gnu() {
+        let mut session = Session::new();
+        let full = session.eval_full(
+            "invisible(structure(1:4, .Dim = c(2, 2), .Dimnames = list(c(\"r1\", \"r2\"), c(\"c1\", \"c2\"))))\n",
+        );
+        assert_eq!(
+            full.stderr,
+            "Warning message:\nIn structure(1:4, .Dim = c(2, 2), .Dimnames = list(c(\"r1\", \"r2\"),  :\n  Replacing special names ‘.Dim’, ‘.Dimnames’ is deprecated; use ‘dim’, ‘dimnames’ instead.\n"
+        );
+        assert!(full.error.is_none());
+
+        let mut session = Session::new();
+        let full = session.eval_full(
+            "options(useFancyQuotes=FALSE)\ninvisible(structure(1, .Dim=1))\noptions(useFancyQuotes='TeX')\ninvisible(structure(1, .Dim=1))\n",
+        );
+        assert_eq!(
+            full.stderr,
+            "Warning message:\nIn structure(1, .Dim = 1) :\n  Replacing special names '.Dim' is deprecated; use 'dim' instead.\nWarning message:\nIn structure(1, .Dim = 1) :\n  Replacing special names `.Dim' is deprecated; use `dim' instead.\n"
+        );
+        assert!(full.error.is_none());
+    }
+
     #[test]
     fn eval_full_exposes_user_emissions_without_warning_diagnostics() {
         let mut session = Session::new();

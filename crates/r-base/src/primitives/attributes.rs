@@ -366,6 +366,53 @@ pub fn names_assign_primitive(
     names_assign_core(heap, interner, operands[0], operands[1]).map_err(RSignal::from)
 }
 
+/// GNU base `sQuote` for the deprecation-message lattice: the default TRUE
+/// follows the oracle's UTF-8 locale, FALSE and NULL keep ASCII apostrophes,
+/// and the TeX/UTF-8/explicit-character spellings override exactly as
+/// base/R/character.R arranges.
+fn squote_marks(heap: &Heap, interner: &mut SymbolInterner) -> (String, String) {
+    let mut before = "'".to_string();
+    let mut after = "'".to_string();
+    let Some(option) = lookup_option(heap, interner, "useFancyQuotes") else {
+        return (before, after);
+    };
+    match heap.object(option) {
+        Some(RObject::Logical(values)) if values.first() == Some(&1) => {
+            before = "‘".to_string();
+            after = "’".to_string();
+        }
+        Some(RObject::String(_)) => {
+            let values = string_vec(heap, interner, option);
+            match values.first().map(String::as_str) {
+                Some("TeX") => {
+                    before = "`".to_string();
+                    after = "'".to_string();
+                }
+                Some("UTF-8") => {
+                    before = "‘".to_string();
+                    after = "’".to_string();
+                }
+                _ => {}
+            }
+            if values.len() >= 4 {
+                before = values[0].clone();
+                after = values[1].clone();
+            }
+        }
+        _ => {}
+    }
+    (before, after)
+}
+
+fn squote_joined(heap: &Heap, interner: &mut SymbolInterner, names: &[String]) -> String {
+    let (before, after) = squote_marks(heap, interner);
+    names
+        .iter()
+        .map(|name| format!("{before}{name}{after}"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 /// `structure(x, ...)`: every tagged argument attaches as the attribute of
 /// its name — GNU's attribute-attachment interface exactly. Copy-on-write
 /// discipline as with all attribute mutation.
@@ -407,8 +454,8 @@ pub fn structure_primitive(
     for (name, value) in tagged.into_iter() {
         match specials.iter().position(|sp| *sp == name) {
             Some(index) => {
-                hit_specials.push(format!("'{}'", name));
-                hit_replacements.push(format!("'{}'", replace[index]));
+                hit_specials.push(name);
+                hit_replacements.push(replace[index].to_string());
                 renamed.push((replace[index].to_string(), value));
             }
             None => renamed.push((name, value)),
@@ -417,8 +464,8 @@ pub fn structure_primitive(
     if !hit_specials.is_empty() {
         let message = format!(
             "Replacing special names {} is deprecated; use {} instead.",
-            hit_specials.join(", "),
-            hit_replacements.join(", ")
+            squote_joined(heap, interner, &hit_specials),
+            squote_joined(heap, interner, &hit_replacements)
         );
         signal_deprecated_warning(heap, interner, &message, caller_env)?;
     }

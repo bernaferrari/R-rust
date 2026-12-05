@@ -483,6 +483,23 @@ fn warning_with_condition(
     Ok(())
 }
 
+/// The call GNU's `.Deprecated` receives through `sys.call(sys.parent())`.
+/// Native fast paths stand in for their R-level wrapper activation, so the
+/// primitive invocation itself is the wrapper call; a direct unit-test lane
+/// without primitive dispatch falls back to the innermost visible context.
+fn deprecated_condition_call(heap: &Heap) -> ValueId {
+    let primitive_call = heap.eval.primitive_call;
+    if matches!(heap.object(primitive_call), Some(RObject::Language { .. })) {
+        primitive_call
+    } else {
+        heap.eval
+            .contexts
+            .last()
+            .map(|ctx| ctx.call)
+            .unwrap_or(ValueId::NIL)
+    }
+}
+
 /// GNU's .Deprecated discipline: the deprecation warning signals through
 /// the calling-handler chain carrying deprecatedWarning in its class
 /// vector before warning and condition, the muffleWarning restart armed
@@ -493,6 +510,11 @@ pub fn signal_deprecated_warning(
     text: &str,
     caller_env: ValueId,
 ) -> Result<(), RSignal> {
+    let warning_call = deprecated_condition_call(heap);
+    let saved_call_override = heap.conditions.warning_call_override;
+    if warning_call != ValueId::NIL {
+        heap.conditions.warning_call_override = warning_call;
+    }
     let id = heap.conditions.next_restart_id.max(1);
     heap.conditions.next_restart_id = id + 1;
     let object = build_restart_object(heap, interner, "muffleWarning", ValueId::NIL);
@@ -512,6 +534,7 @@ pub fn signal_deprecated_warning(
         caller_env,
     );
     heap.conditions.restart_stack.truncate(depth);
+    heap.conditions.warning_call_override = saved_call_override;
     match fired {
         Err(RSignal::RestartInvoke { id: invoked, .. }) if invoked == id => return Ok(()),
         Err(other) => return Err(other),
@@ -520,19 +543,11 @@ pub fn signal_deprecated_warning(
     if heap.conditions.warn_suppressed {
         return Ok(());
     }
-    let attribution = heap.eval.contexts.last().and_then(|ctx| {
-        if ctx.call == ValueId::NIL {
-            None
-        } else {
-            Some(
-                r_core::print::deparse(heap, interner, ctx.call)
-                    .split('\n')
-                    .next()
-                    .unwrap_or("")
-                    .to_string(),
-            )
-        }
-    });
+    let attribution = if warning_call == ValueId::NIL {
+        None
+    } else {
+        Some(warning_deparse1s(heap, interner, warning_call))
+    };
     heap.conditions
         .pending_warnings
         .push((text.to_string(), attribution));
