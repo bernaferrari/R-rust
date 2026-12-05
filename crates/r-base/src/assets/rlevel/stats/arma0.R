@@ -375,6 +375,58 @@ print.arima0 <- function(x, digits = max(3L, getOption("digits") - 3L),
     invisible(x)
 }
 
+predict.arima0 <- function(object, n.ahead = 1L, newxreg = NULL, se.fit = TRUE, ...) {
+    myNCOL <- function(x) if (is.null(x)) 0L else NCOL(x)
+    data <- eval.parent(str2lang(object$series))
+    xr <- object$call$xreg
+    xreg <- if (!is.null(xr)) eval.parent(xr) else NULL
+    ncxreg <- myNCOL(xreg)
+    if (myNCOL(newxreg) != ncxreg)
+        stop("'xreg' and 'newxreg' have different numbers of columns")
+    class(xreg) <- NULL
+    xtsp <- tsp(object$residuals)
+    n <- length(data)
+    arma <- as.integer(object$arma)
+    coefs <- object$coef
+    narma <- sum(arma[1L:4L])
+    if (length(coefs) > narma) {
+        if (names(coefs)[narma + 1L] == "intercept") {
+            xreg <- cbind(intercept = rep_len(1, n), xreg)
+            newxreg <- cbind(intercept = rep_len(1, n.ahead), newxreg)
+            ncxreg <- ncxreg + 1L
+        }
+        data <- data - as.matrix(xreg) %*% coefs[-(1L:narma)]
+        xm <- drop(as.matrix(newxreg) %*% coefs[-(1L:narma)])
+    } else xm <- 0
+    if (arma[2L] > 0L) {
+        ma <- coefs[arma[1L] + 1L:arma[2L]]
+        if (any(Mod(polyroot(c(1, ma))) < 1))
+            warning("MA part of model is not invertible")
+    }
+    if (arma[4L] > 0L) {
+        ma <- coefs[sum(arma[1L:3L]) + 1L:arma[4L]]
+        if (any(Mod(polyroot(c(1, ma))) < 1))
+            warning("seasonal MA part of model is not invertible")
+    }
+    Delta <- 1
+    if (arma[6L] > 0L) for (i in seq_len(arma[6L])) Delta <- c(Delta, 0) - c(0, Delta)
+    if (arma[7L] > 0L) for (i in seq_len(arma[7L])) {
+        s <- arma[5L]
+        Delta <- c(Delta, rep(0, s)) - c(rep(0, s), Delta)
+    }
+    Delta <- -Delta[-1L]
+    trarma <- .Call(C_ARIMA_transPars, as.double(coefs), arma, FALSE)
+    mod <- makeARIMA(trarma[[1L]], trarma[[2L]], Delta)
+    kr <- KalmanRun(as.double(data), mod, update = TRUE)
+    z <- KalmanForecast(as.integer(n.ahead), attr(kr, "mod"))
+    pred <- ts(z[[1L]] + xm, start = xtsp[2L] + deltat(data), frequency = xtsp[3L])
+    if (se.fit) {
+        se <- ts(sqrt(z[[2L]] * object$sigma2), start = xtsp[2L] + deltat(data),
+                 frequency = xtsp[3L])
+        list(pred = pred, se = se)
+    } else pred
+}
+
 arima0.diag <- function(...) {
     stop("'arima0.diag' is defunct.\nSee help(\"Defunct\")", call. = FALSE)
 }

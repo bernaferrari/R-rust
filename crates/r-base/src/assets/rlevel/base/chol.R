@@ -68,6 +68,11 @@ chol.default <- function(x, pivot = FALSE, LINPACK = FALSE, tol = -1, ...)
             } else {
                 if (best != k) {
                     tmp <- pvt[k]; pvt[k] <- pvt[best]; pvt[best] <- tmp
+                    if (k > 1L) {
+                        tmpR <- R[seq_len(k - 1L), k]
+                        R[seq_len(k - 1L), k] <- R[seq_len(k - 1L), best]
+                        R[seq_len(k - 1L), best] <- tmpR
+                    }
                 }
                 kk <- pvt[k]
                 s <- if (k > 1) sum(R[1:(k - 1), k] * R[1:(k - 1), k]) else 0
@@ -94,8 +99,8 @@ chol.default <- function(x, pivot = FALSE, LINPACK = FALSE, tol = -1, ...)
         }
         ## zero the trailing upper triangle beyond rank exactly as
         ## Lapack.c arranges
-        if (rank < n) for (j in rank:n) for (i in rank:min(j, n)) {
-            if (i <= j) R[i, j] <- 0
+        if (rank < n) for (j in (rank + 1L):n) for (i in (rank + 1L):j) {
+            R[i, j] <- 0
         }
         if (rank < n)
             warning("the matrix is either rank-deficient or not positive definite")

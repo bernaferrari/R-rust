@@ -697,16 +697,33 @@ pub fn readlines_primitive(
                 return None;
             }
             state.begin_read();
-            let rest = &state.read_buf[state.cursor.min(state.read_buf.len())..];
-            let count = match n_limit {
-                Some(n) => text_line_records(rest)
-                    .take(n)
-                    .map(|(_, consumed)| consumed)
-                    .sum(),
-                None => rest.len(),
-            };
-            let text = String::from_utf8_lossy(&rest[..count]).into_owned();
-            state.cursor += count;
+            let mut text = String::new();
+            let mut pb_taken = 0usize;
+            while !state.pushback.is_empty() {
+                if let Some(lim) = n_limit
+                    && pb_taken >= lim
+                {
+                    break;
+                }
+                if let Some(line) = state.pushback.pop() {
+                    text.push_str(&line);
+                    text.push('\n');
+                    pb_taken += 1;
+                }
+            }
+            let remaining = n_limit.map(|n| n.saturating_sub(pb_taken));
+            if remaining != Some(0) {
+                let rest = &state.read_buf[state.cursor.min(state.read_buf.len())..];
+                let count = match remaining {
+                    Some(n) => text_line_records(rest)
+                        .take(n)
+                        .map(|(_, consumed)| consumed)
+                        .sum(),
+                    None => rest.len(),
+                };
+                text.push_str(&String::from_utf8_lossy(&rest[..count]));
+                state.cursor += count;
+            }
             Some(text)
         });
         match taken {
@@ -1842,6 +1859,8 @@ pub struct ConnState {
     /// Plain bytes accepted through a compressed write connection. They
     /// become exactly one compressed member when the connection closes.
     pub compression_buf: Vec<u8>,
+    /// Stack of lines pushed back via `pushBack()` (top-of-stack = next line read).
+    pub pushback: Vec<String>,
 }
 
 #[derive(Default)]
@@ -2120,6 +2139,7 @@ pub fn open_file_connection(
         pipe_status: None,
         compression: None,
         compression_buf: Vec::new(),
+        pushback: Vec::new(),
     };
     let cell = std::rc::Rc::new(ConnCell(std::cell::RefCell::new(state)));
     make_connection_object(heap, interner, cell, flavor).map_err(RSignal::from)
@@ -2620,6 +2640,7 @@ pub fn pipe_primitive(
         pipe_status,
         compression: None,
         compression_buf: Vec::new(),
+        pushback: Vec::new(),
     };
     let cell = std::rc::Rc::new(ConnCell(std::cell::RefCell::new(state)));
     heap.eval.visible = true;
@@ -2848,6 +2869,153 @@ pub(super) fn ensure_file_read_open(heap: &mut Heap, con: ValueId) -> Result<(),
     } else {
         Err(EvalError::TypeError("invalid connection"))
     }
+}
+
+/// `.Internal(open(con, open, blocking))` — open an unopened connection in
+/// the requested mode, reading the backing file for read modes or creating /
+/// truncating for write modes.
+pub fn open_connection_internal(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let operands = eval_args_up_to(heap, interner, args, caller_env, 3)?;
+    let con = operands
+        .first()
+        .copied()
+        .ok_or(EvalError::TypeError("invalid connection"))?;
+    let mode_arg = operands
+        .get(1)
+        .and_then(|v| string_operand(heap, interner, *v))
+        .unwrap_or_else(|| "r".to_string());
+    let Some((already_open, kind, path, compressed_flavor)) = with_conn(heap, con, |state| {
+        (
+            state.open,
+            state.kind,
+            state.path.clone(),
+            state.compression.is_some(),
+        )
+    }) else {
+        return Err(EvalError::Condition("invalid connection".to_string()).into());
+    };
+    if already_open {
+        return Err(EvalError::Condition("connection is already open".to_string()).into());
+    }
+    let mode = if mode_arg.is_empty() {
+        "r".to_string()
+    } else {
+        mode_arg
+    };
+    let readable = mode.starts_with('r');
+    if kind == ConnKind::File {
+        let Some(path) = path else {
+            return Err(EvalError::Condition("cannot open the connection".to_string()).into());
+        };
+        if readable {
+            let bytes = r_core::vfile::read_file(heap, &path)
+                .map_err(|_| EvalError::Condition("cannot open the connection".to_string()))?;
+            let plain = file_open_bytes(bytes, &mode, compressed_flavor);
+            let _ = with_conn(heap, con, |state| {
+                state.open = true;
+                state.readable = true;
+                state.mode = mode;
+                state.read_buf = plain;
+                state.cursor = 0;
+            });
+        } else {
+            if mode.starts_with('w') {
+                r_core::vfile::write_file(heap, &path, &[])
+                    .map_err(|_| EvalError::Condition("cannot open the connection".to_string()))?;
+            }
+            let write = if mode.starts_with('a') {
+                r_core::vfile::file_len(heap, &path).unwrap_or(0)
+            } else {
+                0
+            };
+            let _ = with_conn(heap, con, |state| {
+                state.open = true;
+                state.readable = false;
+                state.mode = mode;
+                state.cursor = 0;
+                state.positions.write = write;
+            });
+        }
+    } else {
+        let _ = with_conn(heap, con, |state| {
+            state.open = true;
+            state.readable = readable;
+            state.mode = mode;
+        });
+    }
+    heap.eval.visible = false;
+    Ok(ValueId::NIL)
+}
+
+/// `.Internal(pushBack(data, connection, newLine, encoding))` — push character
+/// lines back onto an open readable connection so subsequent `readLines()` /
+/// `parse()` calls consume them before the underlying buffer.
+pub fn push_back_internal(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let operands = eval_args_up_to(heap, interner, args, caller_env, 4)?;
+    if operands.len() < 2 {
+        return Err(EvalError::Condition("invalid arguments to 'pushBack'".to_string()).into());
+    }
+    let data = operands[0];
+    let con = operands[1];
+    let lines = string_vec(heap, interner, data);
+    let ok = with_conn(heap, con, |state| {
+        if !state.open || !state.readable {
+            return false;
+        }
+        for line in lines.into_iter().rev() {
+            state.pushback.push(line);
+        }
+        true
+    });
+    match ok {
+        Some(true) => {
+            heap.eval.visible = false;
+            Ok(ValueId::NIL)
+        }
+        Some(false) => {
+            Err(EvalError::Condition("cannot pushBack on this connection".to_string()).into())
+        }
+        None => Err(EvalError::Condition("invalid connection".to_string()).into()),
+    }
+}
+
+/// `.Internal(clearPushBack(connection))` — discard all pushed-back lines.
+pub fn clear_push_back_internal(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let operands = eval_args(heap, interner, args, caller_env, 1)?;
+    let con = operands[0];
+    if with_conn(heap, con, |state| state.pushback.clear()).is_none() {
+        return Err(EvalError::Condition("invalid connection".to_string()).into());
+    }
+    heap.eval.visible = false;
+    Ok(ValueId::NIL)
+}
+
+/// `pushBackLength(connection)` — number of lines currently in the pushback stack.
+pub fn push_back_length_internal(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let operands = eval_args(heap, interner, args, caller_env, 1)?;
+    let con = operands[0];
+    let len = with_conn(heap, con, |state| state.pushback.len() as i32).unwrap_or(0);
+    Ok(heap.alloc(RObject::Integer(vec![len])))
 }
 
 /// Append bytes through a write connection — file connections write
@@ -3214,6 +3382,7 @@ pub fn rawconnection_primitive(
         pipe_status: None,
         compression: None,
         compression_buf: Vec::new(),
+        pushback: Vec::new(),
     };
     let cell = std::rc::Rc::new(ConnCell(std::cell::RefCell::new(state)));
     heap.eval.visible = true;
@@ -3377,6 +3546,7 @@ pub(super) fn text_connection(
         compression: None,
         compression_buf: Vec::new(),
         positions: FilePositions::default(),
+        pushback: Vec::new(),
     };
     if let Some((env, sym)) = target
         && r_core::env::binding_is_locked(heap, env, sym)

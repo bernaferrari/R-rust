@@ -2590,6 +2590,51 @@ pub fn concat_vectors(heap: &mut Heap, inputs: &[ValueId]) -> Result<ValueId, Ev
         }
         return Ok(heap.alloc(RObject::Integer(out)));
     }
+    if inputs
+        .iter()
+        .any(|v| matches!(heap.object(*v), Some(RObject::Complex(_))))
+    {
+        let na_real = f64::from_bits(r_core::object::NA_REAL_BITS);
+        let mut out = Vec::new();
+        for input in inputs {
+            match heap.object(*input) {
+                Some(RObject::Complex(values)) => out.extend(values.iter().copied()),
+                Some(RObject::Real(values)) => {
+                    for &v in values {
+                        if v.is_nan() && v.to_bits() as u32 == r_core::object::NA_REAL_BITS as u32 {
+                            out.push(r_core::object::RComplex {
+                                r: na_real,
+                                i: na_real,
+                            });
+                        } else {
+                            out.push(r_core::object::RComplex { r: v, i: 0.0 });
+                        }
+                    }
+                }
+                Some(RObject::Integer(values)) | Some(RObject::Logical(values)) => {
+                    for &v in values {
+                        if v == r_core::object::NA_INTEGER {
+                            out.push(r_core::object::RComplex {
+                                r: na_real,
+                                i: na_real,
+                            });
+                        } else {
+                            out.push(r_core::object::RComplex {
+                                r: v as f64,
+                                i: 0.0,
+                            });
+                        }
+                    }
+                }
+                _ => {
+                    for v in reals_of_value(heap, *input)? {
+                        out.push(r_core::object::RComplex { r: v, i: 0.0 });
+                    }
+                }
+            }
+        }
+        return Ok(heap.alloc(RObject::Complex(out)));
+    }
     let mut out = Vec::new();
     for input in inputs {
         out.extend(reals_of_value(heap, *input)?);
@@ -2671,6 +2716,18 @@ fn sum_vector(heap: &Heap, input: ValueId, na_rm: bool) -> Result<RObject, EvalE
             Some(sum) => RObject::Real(vec![sum]),
             None => sum_real(values, na_rm),
         },
+        Some(RObject::Complex(values)) => {
+            let mut sr = 0.0f64;
+            let mut si = 0.0f64;
+            for c in values {
+                if na_rm && (c.r.is_nan() || c.i.is_nan()) {
+                    continue;
+                }
+                sr += c.r;
+                si += c.i;
+            }
+            RObject::Complex(vec![r_core::object::RComplex { r: sr, i: si }])
+        }
         _ => sum_real(&reals_of_value(heap, input)?, na_rm),
     })
 }
@@ -2686,6 +2743,25 @@ fn reduction_fold(
     if op == SUM {
         let result = sum_vector(heap, input, na_rm)?;
         return Ok(heap.alloc(result));
+    }
+    if op == PROD
+        && let Some(RObject::Complex(values)) = heap.object(input)
+    {
+        let mut pr = 1.0f64;
+        let mut pi = 0.0f64;
+        for c in values {
+            if na_rm && (c.r.is_nan() || c.i.is_nan()) {
+                continue;
+            }
+            let nr = pr * c.r - pi * c.i;
+            let ni = pr * c.i + pi * c.r;
+            pr = nr;
+            pi = ni;
+        }
+        return Ok(heap.alloc(RObject::Complex(vec![r_core::object::RComplex {
+            r: pr,
+            i: pi,
+        }])));
     }
     // GNU type fidelity: integer/logical inputs fold in integer arithmetic
     // for sum/prod and preserve type for min/max; real inputs fold in real.
@@ -4223,7 +4299,9 @@ pub fn range_primitive(
         return Ok(value);
     }
     if inputs.is_empty() {
-        return Err(EvalError::TypeError("range requires input").into());
+        warn_empty_extreme(heap, interner, MIN, caller_env)?;
+        warn_empty_extreme(heap, interner, MAX, caller_env)?;
+        return Ok(heap.alloc(RObject::Real(vec![f64::INFINITY, f64::NEG_INFINITY])));
     }
     let source = inputs[0];
     if class_contains(heap, interner, source, "factor")

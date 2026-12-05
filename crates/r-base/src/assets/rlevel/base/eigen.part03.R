@@ -2,18 +2,27 @@
 # accumulating the eigenvector matrix exactly as the arrangement arranges.
 .eigen_symmetric <- function(A) {
     n <- nrow(A)
+    if (n == 1L) {
+        return(list(values = as.double(A[1L, 1L]), vectors = matrix(1, 1L, 1L)))
+    }
     a <- matrix(0, n, n)
     for (i in 1:n) for (j in 1:n) a[i, j] <- A[i, j]
     V <- diag(n)
+    scale <- max(abs(a))
+    if (scale == 0) {
+        return(list(values = rep(0, n), vectors = V))
+    }
+    tol_off <- (scale * 1e-16)^2
+    tol_entry <- scale * 1e-16
     for (sweep in 1:100) {
         off <- 0
         for (p in 1:(n - 1)) {
             for (q in (p + 1):n) off <- off + a[p, q]^2
         }
-        if (off < 1e-24) break
+        if (off <= tol_off) break
         for (p in 1:(n - 1)) {
             for (q in (p + 1):n) {
-                if (abs(a[p, q]) > 1e-14) {
+                if (abs(a[p, q]) > tol_entry) {
                     theta <- (a[q, q] - a[p, p]) / (2 * a[p, q])
                     tt <- sign(theta) / (abs(theta) + sqrt(theta^2 + 1))
                     if (theta == 0) tt <- 1

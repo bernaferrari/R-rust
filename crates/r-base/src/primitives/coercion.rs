@@ -189,6 +189,23 @@ pub fn coerce_logical(
                 }
             })
             .collect(),
+        Some(RObject::List(items)) => {
+            let items = items.clone();
+            let mut res = Vec::with_capacity(items.len());
+            for item in items {
+                let coerced = coerce_logical(heap, interner, item)?;
+                match heap.object(coerced) {
+                    Some(RObject::Logical(v)) if v.len() == 1 => res.push(v[0]),
+                    _ => {
+                        return Err(EvalError::Condition(
+                            "'list' object cannot be coerced to type 'logical'".to_string(),
+                        )
+                        .into());
+                    }
+                }
+            }
+            res
+        }
         _ => return Err(EvalError::TypeError("cannot coerce to logical").into()),
     };
     Ok(heap.alloc(RObject::Logical(out)))

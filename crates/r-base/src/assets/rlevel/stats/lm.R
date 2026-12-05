@@ -10,6 +10,10 @@
 .lm.model.frame <- function(formula, data, controls) {
     if (!inherits(formula, "formula") || length(formula) != 3L)
         stop("a two-sided formula is required")
+    if (!is.null(data) && !is.data.frame(data) && !is.environment(data) &&
+        !is.null(attr(data, "class"))) {
+        data <- as.data.frame(data)
+    }
     fenv <- .lm.data.env(environment(formula), data)
     ## GNU's arrangement exactly — the terms lattice decides the variable
     ## set, interaction constituents arriving through the bit expansion
@@ -137,7 +141,7 @@ lm <- function(formula, data, subset, weights, na.action, method = "qr",
         warning(gettextf("method = '%s' is not supported. Using 'qr'", method), domain = NA)
     if (!is.null(contrasts)) stop("custom contrasts are not supported in lm")
 
-    response <- frame[[1L]]
+    response <- model.response(frame, "numeric")
     w <- .lm.weights(frame)
     off <- .lm.offset(frame, parsed$offsets)
     design <- .lm.design(parsed)

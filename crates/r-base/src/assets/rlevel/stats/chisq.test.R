@@ -30,29 +30,49 @@ chisq.test <- function(x, y = NULL, correct = TRUE, p = rep(1/length(x), length(
         stop("all entries of 'x' must be nonnegative and finite")
     if ((n <- sum(x)) == 0)
         stop("at least one entry of 'x' must be positive")
-    if (simulate.p.value)
-        stop("simulated p-values are not supported in this port")
 
+    almost.1 <- 1 - 64 * .Machine$double.eps
     if (is.matrix(x)) {
         METHOD <- "Pearson's Chi-squared test"
         nr <- as.integer(nrow(x))
         nc <- as.integer(ncol(x))
+        if (is.na(nr) || is.na(nc) || is.na(nr * nc))
+            stop("invalid nrow(x) or ncol(x)", domain = NA)
         sr <- rowSums(x)
         sc <- colSums(x)
         E <- outer(sr, sc) / n
         v <- function(r, c, n) c * r * (n - r) * (n - c)/n^3
         V <- outer(sr, sc, v, n)
         dimnames(E) <- dimnames(x)
-        if (correct && nrow(x) == 2L && ncol(x) == 2L) {
-            YATES <- min(0.5, abs(x-E))
-            if (YATES > 0)
-                METHOD <- paste(METHOD, "with Yates' continuity correction")
+        if (simulate.p.value && all(sr > 0) && all(sc > 0)) {
+            setMETH <- function()
+                METHOD <<- paste(METHOD, "with simulated p-value\n\t (based on",
+                                 B, "replicates)")
+            if (!is.numeric(B) || length(B) != 1L || is.na(B) || B < 1)
+                stop("'B' must be a positive integer")
+            B <- as.integer(B)
+            STATISTIC <- sum((x - E)^2 / E)
+            PARAMETER <- NA
+            if (any(x != round(x)))
+                warning("non-integer counts in simulated chi-squared test")
+            tables <- r2dtable(B, as.integer(round(sr)), as.integer(round(sc)))
+            sims <- vapply(tables, function(m) sum((m - E)^2 / E), numeric(1L))
+            PVAL <- (1 + sum(sims >= almost.1 * STATISTIC)) / (B + 1)
+            setMETH()
         } else {
-            YATES <- 0
+            if (simulate.p.value)
+                warning("cannot compute simulated p-value with zero marginals")
+            if (correct && nrow(x) == 2L && ncol(x) == 2L) {
+                YATES <- min(0.5, abs(x-E))
+                if (YATES > 0)
+                    METHOD <- paste(METHOD, "with Yates' continuity correction")
+            } else {
+                YATES <- 0
+            }
+            STATISTIC <- sum((abs(x - E) - YATES)^2 / E)
+            PARAMETER <- (nr - 1L) * (nc - 1L)
+            PVAL <- pchisq(STATISTIC, PARAMETER, lower.tail = FALSE)
         }
-        STATISTIC <- sum((abs(x - E) - YATES)^2 / E)
-        PARAMETER <- (nr - 1L) * (nc - 1L)
-        PVAL <- pchisq(STATISTIC, PARAMETER, lower.tail = FALSE)
     } else {
         if(length(dim(x)) > 2L)
             stop("invalid 'x'")
@@ -70,8 +90,21 @@ chisq.test <- function(x, y = NULL, correct = TRUE, p = rep(1/length(x), length(
         V <- n * p * (1 - p)
         STATISTIC <- sum((x - E) ^ 2 / E)
         names(E) <- names(x)
-        PARAMETER <- length(x) - 1
-        PVAL <- pchisq(STATISTIC, PARAMETER, lower.tail = FALSE)
+        if (simulate.p.value) {
+            if (!is.numeric(B) || length(B) != 1L || is.na(B) || B < 1)
+                stop("'B' must be a positive integer")
+            B <- as.integer(B)
+            METHOD <- paste(METHOD, "with simulated p-value\n\t (based on",
+                            B, "replicates)")
+            PARAMETER <- NA
+            nx <- length(x)
+            sm <- rmultinom(B, as.integer(round(n)), p)
+            ss <- colSums((sm - E)^2 / E)
+            PVAL <- (1 + sum(ss >= almost.1 * STATISTIC)) / (B + 1)
+        } else {
+            PARAMETER <- length(x) - 1
+            PVAL <- pchisq(STATISTIC, PARAMETER, lower.tail = FALSE)
+        }
     }
 
     names(STATISTIC) <- "X-squared"

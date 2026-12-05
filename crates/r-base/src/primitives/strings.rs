@@ -2117,19 +2117,35 @@ pub fn strsplit_primitive(
     let regexes = if perl && !fixed {
         splits
             .iter()
-            .map(|s| regex::compile_perl(s, false))
+            .map(|s| {
+                if s == "\0NA" {
+                    Ok(None)
+                } else {
+                    regex::compile_perl(s, false).map(Some)
+                }
+            })
             .collect::<Result<Vec<_>, _>>()?
     } else {
         Vec::new()
     };
+    let na_str = interner.intern_string("\0NA");
     let n = texts.len().max(splits.len());
     let mut elements: Vec<ValueId> = Vec::new();
     for i in 0..n {
         let text = &texts[i % texts.len()];
         let split = &splits[i % splits.len()];
+        if text == "\0NA" {
+            elements.push(heap.alloc(RObject::String(vec![na_str])));
+            continue;
+        }
+        if split == "\0NA" {
+            let id = interner.intern_string(text);
+            elements.push(heap.alloc(RObject::String(vec![id])));
+            continue;
+        }
         let pieces: Vec<String> = if split.is_empty() {
             text.chars().map(|c| c.to_string()).collect()
-        } else if let Some(re) = regexes.get(i % splits.len()) {
+        } else if let Some(Some(re)) = regexes.get(i % splits.len()) {
             let mut out = Vec::new();
             let mut copied = 0;
             let mut cursor = 0;
@@ -2562,9 +2578,9 @@ pub(super) fn substr_builtin(
         } else {
             stops[index % stops.len()]
         };
-        // GNU's missing-bound arrangement exactly: an NA start or
+        // GNU's missing-bound arrangement exactly: an NA string, start, or
         // stop answers the NA string regardless of positions.
-        if start.is_nan() || stop.is_nan() {
+        if text == "\0NA" || start.is_nan() || stop.is_nan() {
             out.push(na_str);
             out_enc.push("unknown".to_string());
             continue;
