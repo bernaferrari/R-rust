@@ -304,6 +304,17 @@ impl Session {
         self.last_uncaught_error.as_deref()
     }
 
+    /// Whether a non-interactive top-level error returns control to the
+    /// script instead of halting it — GNU main.c's catch.script.errors gate.
+    fn catch_script_errors_enabled(&mut self) -> bool {
+        crate::primitives::lookup_option(&self.heap, &mut self.interner, "catch.script.errors")
+            .and_then(|value| match self.heap.object(value) {
+                Some(RObject::Logical(values)) => values.first().copied(),
+                _ => None,
+            })
+            .is_some_and(|value| value != 0 && value != r_core::object::NA_INTEGER)
+    }
+
     /// GNU's verrorcall_dflt composition exactly: an uncaught error
     /// renders `Error in <deparse1s> : <message>` when a raising call
     /// attached — the one-line deparse at cutoff sixty exactly as
@@ -654,6 +665,9 @@ impl Session {
                         self.last_uncaught_error = Some(composed.clone());
                         full.stderr.push_str(&composed);
                         full.output.push_str(&composed);
+                        if self.catch_script_errors_enabled() {
+                            continue;
+                        }
                         full.error = Some(composed);
                         return full;
                     }
@@ -697,6 +711,13 @@ impl Session {
                         let block = format!("In addition: {}", format_warning_block(&pending));
                         full.stderr.push_str(&block);
                         full.output.push_str(&block);
+                    }
+                    // GNU's non-interactive REPL jumps back to top level after
+                    // rendering the error. catch.script.errors=TRUE keeps the
+                    // session alive for the next input instead of halting the
+                    // script (main.c check_session_exit).
+                    if self.catch_script_errors_enabled() {
+                        continue;
                     }
                     full.error = Some(text);
                     return full;
@@ -970,6 +991,7 @@ pub fn bootstrap_env(heap: &mut Heap, interner: &mut SymbolInterner) -> ValueId 
             ("stringsAsFactors", RObject::Logical(vec![0])),
             ("useFancyQuotes", RObject::Logical(vec![1])),
             ("show.error.messages", RObject::Logical(vec![1])),
+            ("catch.script.errors", RObject::Logical(vec![0])),
             ("show.coef.Pvalues", RObject::Logical(vec![1])),
             ("show.signif.stars", RObject::Logical(vec![1])),
         ] {
@@ -4884,6 +4906,31 @@ print(environmentName(.GlobalEnv))
         assert_eq!(full.stderr, "Error: boom\n");
         assert_eq!(full.output, "before\n[1] 2\nError: boom\n");
         assert!(full.error.is_some());
+    }
+
+    /// GNU options.c validates catch.script.errors through check_TRUE_FALSE,
+    /// and main.c's non-interactive top-level gate continues the script when
+    /// the option is TRUE instead of halting at the first uncaught error.
+    #[test]
+    fn catch_script_errors_validates_and_continues_top_level_script() {
+        let mut session = Session::new();
+        let full = session.eval_full("options(catch.script.errors = NA)\n");
+        assert!(full.error.is_some());
+        assert!(
+            full.stderr
+                .contains("invalid value for 'catch.script.errors'"),
+            "{}",
+            full.stderr
+        );
+
+        let mut session = Session::new();
+        let full = session.eval_full(
+            "options(catch.script.errors = TRUE)\nstop(\"caught at top level\")\nprint(2)\n",
+        );
+        assert_eq!(full.stdout, "[1] 2\n");
+        assert_eq!(full.stderr, "Error: caught at top level\n");
+        assert_eq!(full.output, "Error: caught at top level\n[1] 2\n");
+        assert!(full.error.is_none());
     }
 
     /// GNU's warning default-action lattice exactly: warn=0 defers with

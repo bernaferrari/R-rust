@@ -294,6 +294,32 @@ fn checked_option_value(heap: &mut Heap, name: &str, value: ValueId) -> Result<V
             Ok(value)
         };
     }
+    // GNU options.c's check_TRUE_FALSE lattice: these flags admit exactly
+    // one non-NA logical element, with no numeric or length-one coercion.
+    const TRUE_FALSE: &[&str] = &[
+        "show.error.messages",
+        "catch.script.errors",
+        "warnPartialMatchDollar",
+        "warnPartialMatchArgs",
+        "warnPartialMatchAttr",
+        "showWarnCalls",
+        "showErrorCalls",
+        "browserNLdisabled",
+        "CBoundsCheck",
+    ];
+    if TRUE_FALSE.contains(&name) {
+        let valid = match heap.object(value) {
+            Some(RObject::Logical(values)) => {
+                values.len() == 1 && values[0] != r_core::object::NA_INTEGER
+            }
+            _ => false,
+        };
+        return if valid {
+            Ok(value)
+        } else {
+            Err(EvalError::Condition(format!("invalid value for '{name}'")))
+        };
+    }
     let integer = match name {
         "max.print" => first_integer_like_gnu(heap, value),
         "digits" | "width" | "warn" | "warning.length" | "expressions" => {
