@@ -43,6 +43,11 @@ model.frame.default <- function(formula, data = NULL, subset = NULL, na.action, 
         }
     }
     names(variables) <- varnames
+    if (is.null(attr(formula, "predvars"))) {
+        for (i in seq_along(varnames))
+            predvars[[i + 1L]] <- makepredictcall(variables[[i]], vars[[i + 1L]])
+        attr(formula, "predvars") <- predvars
+    }
     extras.call <- substitute(list(...))
     extranames <- names(extras.call[-1L])
     extras <- eval(extras.call, data, env)
@@ -91,6 +96,7 @@ model.frame.default <- function(formula, data = NULL, subset = NULL, na.action, 
                 d[[nm]] <- x[, drop = TRUE]
         }
     }
+    attr(formula, "dataClasses") <- vapply(d, .MFclass, "")
     attr(d, "terms") <- formula
     d
 }

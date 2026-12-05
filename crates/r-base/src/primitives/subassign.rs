@@ -1156,6 +1156,45 @@ pub fn subset_replace(
     Ok(out)
 }
 
+/// Convert a call to the generic-vector form replacement uses, exposing
+/// LANGSXP node tags as the names attribute exactly as GNU's pairlist
+/// coercion arranges.
+fn language_to_tagged_list(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    object: ValueId,
+) -> Result<ValueId, EvalError> {
+    let elements = language_elements(heap, object);
+    let list_form = heap.alloc(RObject::List(elements));
+    let mut tag_texts: Vec<String> = Vec::new();
+    if let Some(RObject::Language { cdr, tag, .. }) = heap.object(object).cloned() {
+        tag_texts.push(match heap.object(tag) {
+            Some(RObject::Symbol { name, .. }) => interner.symbol_name(*name).to_string(),
+            _ => String::new(),
+        });
+        let mut cursor = cdr;
+        for _ in 0..100_000 {
+            if cursor == ValueId::NIL { break; }
+            match heap.object(cursor) {
+                Some(RObject::Pairlist { tag, cdr: next, .. }) => {
+                    tag_texts.push(match heap.object(*tag) {
+                        Some(RObject::Symbol { name, .. }) => interner.symbol_name(*name).to_string(),
+                        _ => String::new(),
+                    });
+                    cursor = *next;
+                }
+                _ => break,
+            }
+        }
+    }
+    if tag_texts.iter().any(|name| !name.is_empty()) {
+        let interned: Vec<_> = tag_texts.iter().map(|name| interner.intern_string(name)).collect();
+        let names_obj = heap.alloc(RObject::String(interned));
+        return copy_with_attrib(heap, interner, list_form, "names", names_obj);
+    }
+    Ok(list_form)
+}
+
 fn subset_replace_core(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
@@ -1163,6 +1202,14 @@ fn subset_replace_core(
     index: ValueId,
     value: ValueId,
 ) -> Result<ValueId, EvalError> {
+    // GNU treats a call as its tagged generic-vector decomposition for
+    // replacement. Character indices therefore append genuinely named
+    // arguments rather than positional trailing cells.
+    if matches!(heap.object(object), Some(RObject::Language { .. })) {
+        let tagged = language_to_tagged_list(heap, interner, object)?;
+        let replaced = subset_replace_core(heap, interner, tagged, index, value)?;
+        return language_from_subset_list(heap, interner, replaced);
+    }
     // Coordinate-matrix replacement resolves through the shared matrix
     // index discipline exactly as GNU — the positions then flowing
     // through the ordinary typed machinery.
@@ -1658,14 +1705,53 @@ fn subset_replace_core(
     // machinery, and the result rebuilds into the call shape.
     if matches!(heap.object(object), Some(RObject::Language { .. })) {
         let elements = language_elements(heap, object);
-        let list_form = heap.alloc(RObject::List(elements));
+        let list_form = heap.alloc(RObject::List(elements.clone()));
+        // Calls carry argument names as pairlist tags rather than a names
+        // attribute. Expose those tags to the list replacement machinery so
+        // character indexing both finds existing entries and records newly
+        // appended argument names; then translate the resulting names back
+        // into LANGSXP node tags exactly as GNU's call lattice arranges.
+        let mut tag_texts: Vec<String> = Vec::with_capacity(elements.len());
+        if let Some(RObject::Language { cdr, tag, .. }) = heap.object(object).cloned() {
+            tag_texts.push(match heap.object(tag) {
+                Some(RObject::Symbol { name, .. }) => interner.symbol_name(*name).to_string(),
+                _ => String::new(),
+            });
+            let mut cursor = cdr;
+            for _ in 0..100_000 {
+                if cursor == ValueId::NIL {
+                    break;
+                }
+                match heap.object(cursor) {
+                    Some(RObject::Pairlist { tag, cdr: next, .. }) => {
+                        tag_texts.push(match heap.object(*tag) {
+                            Some(RObject::Symbol { name, .. }) => {
+                                interner.symbol_name(*name).to_string()
+                            }
+                            _ => String::new(),
+                        });
+                        cursor = *next;
+                    }
+                    _ => break,
+                }
+            }
+        }
+        if tag_texts.iter().any(|name| !name.is_empty()) {
+            let interned: Vec<_> = tag_texts
+                .iter()
+                .map(|name| interner.intern_string(name))
+                .collect();
+            let names_obj = heap.alloc(RObject::String(interned));
+            let named = copy_with_attrib(heap, interner, list_form, "names", names_obj)?;
+            let integer_positions: Vec<i32> = positions.iter().map(|p| *p as i32 + 1).collect();
+            let rewritten = heap.alloc(RObject::Integer(integer_positions));
+            let replaced = subset_replace(heap, interner, named, rewritten, value)?;
+            return language_from_subset_list(heap, interner, replaced);
+        }
         let integer_positions: Vec<i32> = positions.iter().map(|p| *p as i32 + 1).collect();
         let rewritten = heap.alloc(RObject::Integer(integer_positions));
         let replaced = subset_replace(heap, interner, list_form, rewritten, value)?;
-        if let Some(RObject::List(items)) = heap.object(replaced).cloned() {
-            return Ok(language_rebuild(heap, &items));
-        }
-        return Ok(replaced);
+        return language_from_subset_list(heap, interner, replaced);
     }
     // List replacement exactly as GNU: positions replace or extend
     // elements, NULL padding the gaps, the value coercing through

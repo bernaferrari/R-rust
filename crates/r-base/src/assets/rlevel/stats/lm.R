@@ -20,8 +20,8 @@
     tvars <- attr(model_terms, "variables")
     response <- eval(formula[[2L]], fenv)
     n <- NROW(response)
-    rows <- if (is.data.frame(data)) row.names(data) else names(response)
-    if (is.null(rows) || length(rows) != n) rows <- as.character(seq_len(n))
+    rows <- if (is.data.frame(data)) .row_names_info(data, 0L) else names(response)
+    if (is.null(rows) || (!is.data.frame(data) && length(rows) != n)) rows <- seq_len(n)
     variables <- setNames(list(response), paste(deparse(formula[[2L]]), collapse = " "))
     offsets <- character()
     term_nodes <- list()
@@ -61,7 +61,12 @@
     #  post-na.action storage classes onto the terms object carried by the
     #  frame; drop1/update/predict all read that lattice rather than the
     #  original dot-containing call formula.
-    attr(model_terms, "predvars") <- attr(model_terms, "variables")
+    predvars <- attr(model_terms, "variables")
+    for (i in seq_along(frame)) {
+        if (i + 1L <= length(tvars))
+            predvars[[i + 1L]] <- makepredictcall(frame[[i]], tvars[[i + 1L]])
+    }
+    attr(model_terms, "predvars") <- predvars
     class_names <- names(frame)
     class_values <- vapply(frame, .MFclass, "")
     names(class_values) <- class_names

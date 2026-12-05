@@ -2008,7 +2008,7 @@ pub fn subset_impl(
 /// vector form of a call. Tags are the selected names with missing names
 /// canonicalized to untagged nodes; a zero-length selection is NULL because
 /// GNU's `allocLang(0)` has no head node at all.
-fn language_from_subset_list(
+pub(super) fn language_from_subset_list(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
     selected: ValueId,

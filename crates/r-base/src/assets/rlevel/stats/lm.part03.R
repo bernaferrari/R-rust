@@ -24,6 +24,9 @@ model.frame.lm <- function(formula, ...)
         if (!is.null(fcall$offset)) pieces$offset <- fcall$offset
         pieces$drop.unused.levels <- TRUE
         pieces$xlev <- formula$xlevels
+        if (length(nargs)) {
+            for (nm in names(nargs)) pieces[[nm]] <- nargs[[nm]]
+        }
         fcall <- as.call(pieces)
         env <- environment(formula$terms)
         if (is.null(env)) env <- parent.frame()

@@ -249,7 +249,7 @@ pub use subset::{
     extract_primitive, extract_s3_dispatch, interner_na_string, matrix_subset, subset_impl,
     subset_positions, subset_primitive,
 };
-use subset::{parse_diag_dim, prepare_first_operand};
+use subset::{language_from_subset_list, parse_diag_dim, prepare_first_operand};
 
 mod system;
 pub use system::{

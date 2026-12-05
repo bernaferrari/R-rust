@@ -275,31 +275,26 @@ pub(super) fn sys_getenv_builtin(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    // Tagged walk — the `unset` argument supplies the value GNU
-    // returns for variables that are not set at all.
-    let mut names_arg = ValueId::NIL;
-    let mut unset_arg = ValueId::NIL;
-    let mut positional = 0usize;
-    let mut cursor = args;
-    while let Some((car, cdr, tag)) = pairlist_parts(heap, cursor) {
-        positional += 1;
-        let tag_name = match heap.object(tag) {
-            Some(RObject::Symbol { name, .. }) => Some(interner.symbol_name(*name).to_string()),
-            _ => None,
-        };
-        let evaluated = eval(heap, interner, car, caller_env)?;
-        let v = force_if_promise(heap, interner, evaluated)?;
-        if tag_name.as_deref() == Some("unset") {
-            unset_arg = v;
-        } else if positional == 1 {
-            names_arg = v;
+    // GNU's public getenv.R wrapper coerces both x and unset through
+    // as.character before the two-argument internal entry. rport exposes the
+    // same public surface directly, so preserve that coercion here.
+    let values = eval_matched_args(heap, interner, args, caller_env, &["x", "unset", "names"])?;
+    let names_arg = match values[0] {
+        Some(value) => coerce_character(heap, interner, value)?,
+        None => ValueId::NIL,
+    };
+    let unset_arg = match values[1] {
+        Some(value) => coerce_character(heap, interner, value)?,
+        None => {
+            let empty = interner.intern_string("");
+            heap.alloc(RObject::String(vec![empty]))
         }
-        if cdr == ValueId::NIL {
-            break;
-        }
-        cursor = cdr;
+    };
+    let unset_values = string_vec(heap, interner, unset_arg);
+    if unset_values.len() != 1 {
+        return Err(EvalError::TypeError("wrong type for argument").into());
     }
-    let unset_text = string_operand(heap, interner, unset_arg);
+    let unset_text = unset_values[0].clone();
     let names = string_vec(heap, interner, names_arg);
     let out: Vec<r_core::intern::InternedStr> = names
         .iter()
@@ -314,15 +309,24 @@ pub(super) fn sys_getenv_builtin(
             };
             let text = match resolved {
                 Some(v) => v,
-                None => unset_text.clone().unwrap_or_default(),
+                None => unset_text.clone(),
             };
             interner.intern_string(&text)
         })
         .collect();
     let result = heap.alloc(RObject::String(out));
-    // GNU's names lattice exactly — the query vector length
-    // above one attaching exactly as the arrangement arranges.
-    if names.len() > 1 {
+    // getenv.R: isTRUE(names) always attaches names; otherwise a vectorized
+    // query attaches them unless isFALSE(names). Numeric nonzero is not TRUE
+    // for this surface exactly as GNU's isTRUE/isFALSE arrange.
+    let (names_true, names_false) = match values[2].and_then(|value| heap.object(value).cloned()) {
+        Some(RObject::Logical(items)) => match items.first().copied() {
+            Some(1) => (true, false),
+            Some(0) => (false, true),
+            _ => (false, false),
+        },
+        _ => (false, false),
+    };
+    if names_true || (names.len() > 1 && !names_false) {
         let name_ids: Vec<r_core::intern::InternedStr> =
             names.iter().map(|n| interner.intern_string(n)).collect();
         let names_vec = heap.alloc(RObject::String(name_ids));
