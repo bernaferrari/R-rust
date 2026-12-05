@@ -602,9 +602,17 @@ pub fn length_primitive(
         Some(RObject::Raw(v)) => v.len(),
         Some(RObject::List(v)) => v.len(),
         Some(RObject::Expression(v)) => v.len(),
-        // GNU measures a symbol as one object; environments measure their
-        // frame occupancy (the empty environment consequently reports zero).
-        Some(RObject::Symbol { .. }) => 1,
+        // GNU measures a symbol, closure, primitive, S4, external ptr, weak ref,
+        // bytecode, or promise as length 1; environments measure their frame
+        // occupancy (the empty environment consequently reports zero).
+        Some(RObject::Symbol { .. })
+        | Some(RObject::Closure { .. })
+        | Some(RObject::Primitive(_))
+        | Some(RObject::S4Object)
+        | Some(RObject::External(_))
+        | Some(RObject::WeakRef { .. })
+        | Some(RObject::Bytecode(_))
+        | Some(RObject::Promise { .. }) => 1,
         Some(RObject::Environment { frame, .. }) => match frame {
             r_core::object::EnvFrame::Empty => 0,
             r_core::object::EnvFrame::Single(_) => 1,
@@ -1471,104 +1479,161 @@ pub fn seq_primitive(
             }
         }
     }
-    let from = lookup("from", 0).ok_or(EvalError::TypeError("seq requires from"))?;
-    // GNU's seq.Date dispatch for numeric steps exactly as seq.Date
-    // arranges: epoch days step directly, length.out supplies the count
-    // when `to` is absent, and the result reclasses to Date without ever
-    // passing through the one-argument seq.default along lattice.
-    if is_date_classed(heap, interner, from) {
-        let by_numeric = match lookup("by", 2) {
-            Some(by) if !matches!(heap.object(by), Some(RObject::String(_))) => {
-                Some(first_real(heap, by).map_err(RSignal::from)?)
-            }
-            None => Some(1.0),
-            _ => None,
-        };
-        if let Some(step) = by_numeric {
-            let start = first_real(heap, from).map_err(RSignal::from)?;
-            let values: Vec<f64> = if let Some(endpoint) = lookup("to", 1) {
-                let end = first_real(heap, endpoint).map_err(RSignal::from)?;
-                if step == 0.0 {
-                    return Err(EvalError::TypeError("seq by zero").into());
-                }
-                let mut out = Vec::new();
-                let mut current = start;
-                for _ in 0..100_000_000 {
-                    if (step > 0.0 && current > end) || (step < 0.0 && current < end) {
+    let value_len = |heap: &Heap, id: ValueId| -> usize {
+        if id == ValueId::NIL || id == ValueId::EMPTY_ENV {
+            return 0;
+        }
+        match heap.object(id) {
+            Some(RObject::Nil) => 0,
+            Some(RObject::Logical(v)) | Some(RObject::Integer(v)) => v.len(),
+            Some(RObject::Real(v)) => v.len(),
+            Some(RObject::Complex(v)) => v.len(),
+            Some(RObject::String(v)) => v.len(),
+            Some(RObject::Raw(v)) => v.len(),
+            Some(RObject::List(v)) | Some(RObject::Expression(v)) => v.len(),
+            Some(RObject::Pairlist { .. }) => {
+                let mut n = 0;
+                let mut cur = id;
+                while let Some((_, next, _)) = pairlist_parts(heap, cur) {
+                    n += 1;
+                    if next == ValueId::NIL {
                         break;
                     }
-                    out.push(current);
-                    current += step;
+                    cur = next;
                 }
-                out
-            } else if let Some(length_value) = length_out_value {
-                let n = first_real(heap, length_value).map_err(RSignal::from)?;
-                if n < 0.0 {
-                    return Err(
-                        EvalError::Condition("invalid 'length.out' value".to_string()).into(),
-                    );
+                n
+            }
+            None => 0,
+            _ => 1,
+        }
+    };
+    let from_opt = lookup("from", 0);
+    if let Some(from) = from_opt {
+        // GNU's seq.Date dispatch for numeric steps exactly as seq.Date
+        // arranges: epoch days step directly, length.out supplies the count
+        // when `to` is absent, and the result reclasses to Date without ever
+        // passing through the one-argument seq.default along lattice.
+        if is_date_classed(heap, interner, from) {
+            let by_numeric = match lookup("by", 2) {
+                Some(by) if !matches!(heap.object(by), Some(RObject::String(_))) => {
+                    Some(first_real(heap, by).map_err(RSignal::from)?)
                 }
-                let n = n as usize;
-                (0..n).map(|i| start + i as f64 * step).collect()
-            } else {
-                vec![start]
+                None => Some(1.0),
+                _ => None,
             };
-            let out = heap.alloc(RObject::Real(values));
-            let class = heap.alloc(RObject::String(vec![interner.intern_string("Date")]));
-            return copy_with_attrib(heap, interner, out, "class", class).map_err(RSignal::from);
+            if let Some(step) = by_numeric {
+                let start = first_real(heap, from).map_err(RSignal::from)?;
+                let values: Vec<f64> = if let Some(endpoint) = lookup("to", 1) {
+                    let end = first_real(heap, endpoint).map_err(RSignal::from)?;
+                    if step == 0.0 {
+                        return Err(EvalError::TypeError("seq by zero").into());
+                    }
+                    let mut out = Vec::new();
+                    let mut current = start;
+                    for _ in 0..100_000_000 {
+                        if (step > 0.0 && current > end) || (step < 0.0 && current < end) {
+                            break;
+                        }
+                        out.push(current);
+                        current += step;
+                    }
+                    out
+                } else if let Some(length_value) = length_out_value {
+                    let n = first_real(heap, length_value).map_err(RSignal::from)?;
+                    if n < 0.0 {
+                        return Err(
+                            EvalError::Condition("invalid 'length.out' value".to_string()).into(),
+                        );
+                    }
+                    let n = n as usize;
+                    (0..n).map(|i| start + i as f64 * step).collect()
+                } else {
+                    vec![start]
+                };
+                let out = heap.alloc(RObject::Real(values));
+                let class = heap.alloc(RObject::String(vec![interner.intern_string("Date")]));
+                return copy_with_attrib(heap, interner, out, "class", class)
+                    .map_err(RSignal::from);
+            }
+        }
+        // GNU's seq.Date/seq.POSIXt dispatch: a character `by` on classed
+        // input selects calendar units — day/week fixed, month/quarter/year
+        // civil — and `to` may be absent when length.out is given.
+        if let Some(by_val) = lookup("by", 2) {
+            let spec = match heap.object(by_val) {
+                Some(RObject::String(values)) if !values.is_empty() => {
+                    Some(interner.string_text(values[0]).to_string())
+                }
+                _ => None,
+            };
+            if let Some(spec) = spec {
+                // seq.POSIXt begins with as.POSIXct on both endpoints. The
+                // classed-list POSIXlt shape cannot participate in numeric
+                // stepping directly, so convert it before entering the shared
+                // fixed/civil calendar lattice.
+                let seq_from = if is_posixlt_classed(heap, interner, from) {
+                    posixlt_as_posixct_for_seq(heap, interner, from)?.unwrap_or(from)
+                } else {
+                    from
+                };
+                let seq_to = match lookup("to", 1) {
+                    Some(endpoint) if is_posixlt_classed(heap, interner, endpoint) => {
+                        posixlt_as_posixct_for_seq(heap, interner, endpoint)?.or(Some(endpoint))
+                    }
+                    other => other,
+                };
+                if is_date_classed(heap, interner, seq_from)
+                    || is_posixct_classed(heap, interner, seq_from)
+                {
+                    return seq_datetime(heap, interner, seq_from, seq_to, &spec, length_out_value);
+                }
+            }
         }
     }
-    // GNU's seq.Date/seq.POSIXt dispatch: a character `by` on classed
-    // input selects calendar units — day/week fixed, month/quarter/year
-    // civil — and `to` may be absent when length.out is given.
-    if let Some(by_val) = lookup("by", 2) {
-        let spec = match heap.object(by_val) {
-            Some(RObject::String(values)) if !values.is_empty() => {
-                Some(interner.string_text(values[0]).to_string())
+    let to_opt = lookup("to", 1);
+    let by_opt = lookup("by", 2);
+    let along_with = lookup("along.with", 4);
+    if let Some(by_val) = by_opt
+        && value_len(heap, by_val) != 1
+    {
+        return Err(EvalError::Condition("'by' must be of length 1".to_string()).into());
+    }
+    let (length_out, length_out_is_int) = match length_out_value {
+        Some(lo) => {
+            if value_len(heap, lo) != 1 {
+                return Err(
+                    EvalError::Condition("'length.out' must be of length 1".to_string()).into(),
+                );
             }
-            _ => None,
+            let n = first_real(heap, lo).map_err(RSignal::from)?;
+            if !n.is_finite() || n < 0.0 {
+                return Err(EvalError::Condition("invalid 'length.out' value".to_string()).into());
+            }
+            let is_int = matches!(heap.object(lo), Some(RObject::Integer(_)));
+            (Some(n.ceil() as usize), is_int)
+        }
+        None => match along_with {
+            Some(aw) => (Some(value_len(heap, aw)), true),
+            None => (None, false),
+        },
+    };
+    let in_i32 = |v: f64| v.fract() == 0.0 && v >= (i32::MIN + 1) as f64 && v <= i32::MAX as f64;
+    if from_opt.is_none() && to_opt.is_none() {
+        return match length_out {
+            Some(0) => Ok(heap.alloc(RObject::Integer(Vec::new()))),
+            Some(n) => {
+                let out: Vec<i32> = (1..=n as i32).collect();
+                Ok(heap.alloc(RObject::Integer(out)))
+            }
+            None => Ok(heap.alloc(RObject::Integer(vec![1]))),
         };
-        if let Some(spec) = spec {
-            // seq.POSIXt begins with as.POSIXct on both endpoints. The
-            // classed-list POSIXlt shape cannot participate in numeric
-            // stepping directly, so convert it before entering the shared
-            // fixed/civil calendar lattice.
-            let seq_from = if is_posixlt_classed(heap, interner, from) {
-                posixlt_as_posixct_for_seq(heap, interner, from)?.unwrap_or(from)
-            } else {
-                from
-            };
-            let seq_to = match lookup("to", 1) {
-                Some(endpoint) if is_posixlt_classed(heap, interner, endpoint) => {
-                    posixlt_as_posixct_for_seq(heap, interner, endpoint)?.or(Some(endpoint))
-                }
-                other => other,
-            };
-            if is_date_classed(heap, interner, seq_from)
-                || is_posixct_classed(heap, interner, seq_from)
-            {
-                return seq_datetime(heap, interner, seq_from, seq_to, &spec, length_out_value);
-            }
-        }
     }
-    // GNU's single-argument lattice exactly as seq.default arranges —
-    // seq(n) with no `to` answers the sequence along one element or the
-    // vector's own length exactly as the omission arrangement arranges.
-    let to = match lookup("to", 1) {
-        Some(v) => v,
-        None => {
-            let len = match heap.object(from) {
-                Some(RObject::Real(v)) => v.len(),
-                Some(RObject::Integer(v)) | Some(RObject::Logical(v)) => v.len(),
-                Some(RObject::String(v)) => v.len(),
-                _ => 0,
-            };
-            // Supplying `by` selects seq.default's endpoint lattice rather
-            // than the one-argument along lattice; vector `from` is a
-            // misuse there and GNU rejects it before considering the step.
-            if lookup("by", 2).is_some() && len != 1 {
-                return Err(EvalError::Condition("'from' must be of length 1".to_string()).into());
-            }
+    if let Some(from) = from_opt
+        && to_opt.is_none()
+    {
+        let len = value_len(heap, from);
+        if by_opt.is_none() && length_out.is_none() {
+            // GNU's single-argument lattice: seq(n) or seq(vec).
             let n = if len == 1 {
                 first_real(heap, from).map_err(RSignal::from)? as i64
             } else {
@@ -1580,18 +1645,64 @@ pub fn seq_primitive(
             let out: Vec<i32> = (1..=n).map(|i| i as i32).collect();
             return Ok(heap.alloc(RObject::Integer(out)));
         }
-    };
-    let from_v = first_real(heap, from).map_err(RSignal::from)?;
-    let to_v = first_real(heap, to).map_err(RSignal::from)?;
-    let length_out = match length_out_value {
-        Some(lo) => {
-            let n = first_real(heap, lo).map_err(RSignal::from)?;
-            if n < 0.0 {
-                return Err(EvalError::Condition("invalid 'length.out' value".to_string()).into());
-            }
-            Some(n as usize)
+        if len != 1 {
+            return Err(EvalError::Condition("'from' must be of length 1".to_string()).into());
         }
-        None => None,
+        let from_v = first_real(heap, from).map_err(RSignal::from)?;
+        if let Some(n) = length_out {
+            if n == 0 {
+                return Ok(heap.alloc(RObject::Integer(Vec::new())));
+            }
+            let by_v = match by_opt {
+                Some(b) => first_real(heap, b).map_err(RSignal::from)?,
+                None => 1.0,
+            };
+            let out: Vec<f64> = (0..n).map(|i| from_v + i as f64 * by_v).collect();
+            let from_is_int = matches!(heap.object(from), Some(RObject::Integer(_)));
+            let by_is_int = by_opt
+                .map(|b| matches!(heap.object(b), Some(RObject::Integer(_))))
+                .unwrap_or(true);
+            if from_is_int && by_is_int && length_out_is_int && out.iter().all(|v| in_i32(*v)) {
+                let ints: Vec<i32> = out.iter().map(|v| *v as i32).collect();
+                return Ok(heap.alloc(RObject::Integer(ints)));
+            }
+            return Ok(heap.alloc(RObject::Real(out)));
+        }
+    }
+    if from_opt.is_none()
+        && let Some(to) = to_opt
+        && let Some(n) = length_out
+    {
+        if n == 0 {
+            return Ok(heap.alloc(RObject::Integer(Vec::new())));
+        }
+        let to_v = first_real(heap, to).map_err(RSignal::from)?;
+        let by_v = match by_opt {
+            Some(b) => first_real(heap, b).map_err(RSignal::from)?,
+            None => 1.0,
+        };
+        let from_v = to_v - (n - 1) as f64 * by_v;
+        let mut out: Vec<f64> = (0..n).map(|i| from_v + i as f64 * by_v).collect();
+        if let Some(last) = out.last_mut() {
+            *last = to_v;
+        }
+        let to_is_int = matches!(heap.object(to), Some(RObject::Integer(_)));
+        let by_is_int = by_opt
+            .map(|b| matches!(heap.object(b), Some(RObject::Integer(_))))
+            .unwrap_or(true);
+        if to_is_int && by_is_int && length_out_is_int && out.iter().all(|v| in_i32(*v)) {
+            let ints: Vec<i32> = out.iter().map(|v| *v as i32).collect();
+            return Ok(heap.alloc(RObject::Integer(ints)));
+        }
+        return Ok(heap.alloc(RObject::Real(out)));
+    }
+    let from_v = match from_opt {
+        Some(from) => first_real(heap, from).map_err(RSignal::from)?,
+        None => 1.0,
+    };
+    let to_v = match to_opt {
+        Some(to) => first_real(heap, to).map_err(RSignal::from)?,
+        None => 1.0,
     };
     let by_v = match lookup("by", 2) {
         Some(by) => first_real(heap, by).map_err(RSignal::from)?,
@@ -1667,9 +1778,8 @@ pub fn seq_primitive(
         }
     }
     // GNU fidelity: integer-valued from and by produce integer sequences.
-    let whole =
-        from_v.fract() == 0.0 && by_v.fract() == 0.0 && out.iter().all(|v| v.fract() == 0.0);
-    if whole && out.iter().all(|v| v.abs() <= i32::MAX as f64) {
+    let whole = from_v.fract() == 0.0 && by_v.fract() == 0.0 && out.iter().all(|v| in_i32(*v));
+    if whole {
         let ints: Vec<i32> = out.iter().map(|v| *v as i32).collect();
         return Ok(heap.alloc(RObject::Integer(ints)));
     }

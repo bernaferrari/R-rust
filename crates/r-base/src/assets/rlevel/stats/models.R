@@ -39,7 +39,24 @@ terms.formula <- function(x, specials = NULL, abb = NULL, data = NULL,
         (length(x) != 2L && length(x) != 3L))
         stop("argument is not a valid model")
 
-    deparse1line <- function(expr) paste(deparse(expr), collapse = " ")
+    sym_tilde <- as.name("~")
+    sym_plus <- as.name("+")
+    sym_minus <- as.name("-")
+    sym_colon <- as.name(":")
+    sym_star <- as.name("*")
+    sym_in <- as.name("%in%")
+    sym_slash <- as.name("/")
+    sym_caret <- as.name("^")
+    sym_paren <- as.name("(")
+    sym_dot <- as.name(".")
+
+    deparse1line <- function(expr) {
+        if (is.symbol(expr)) {
+            nm <- as.character(expr)
+            if (grepl("^[A-Za-z][A-Za-z0-9._]*$", nm)) return(nm)
+        }
+        paste(deparse(expr), collapse = " ")
+    }
 
     ## The framenames arrangement exactly as C_termsform: the data-frame
     ## names drive the dot substitution; a non-frame non-environment data
@@ -84,6 +101,7 @@ terms.formula <- function(x, specials = NULL, abb = NULL, data = NULL,
     parity <- TRUE
     response <- FALSE
     varlist <- list()      # installed variable expressions in install order
+    varsym <- character(0) # fast symbol name mirror (NA for non-symbols)
     nvar <- 0L
 
     isZeroOne <- function(v) is.numeric(v) && length(v) == 1L && (v == 0 || v == 1)
@@ -112,18 +130,31 @@ terms.formula <- function(x, specials = NULL, abb = NULL, data = NULL,
     }
 
     installVar <- function(var) {
-        if (!is.symbol(var) && !is.call(var) && !(is.numeric(var) && length(var) == 1L &&
+        if (is.symbol(var)) {
+            nm <- as.character(var)
+            hit <- match(nm, varsym)
+            if (!is.na(hit)) return(hit)
+            idx <- length(varlist) + 1L
+            varlist[[idx]] <<- var
+            varsym[idx] <<- nm
+            return(idx)
+        }
+        if (!is.call(var) && !(is.numeric(var) && length(var) == 1L &&
             (var == 0 || var == 1)))
             stop("invalid term in model formula")
         for (i in seq_along(varlist))
-            if (matchVar(var, varlist[[i]])) return(i)
-        varlist[[length(varlist) + 1L]] <<- var
-        length(varlist)
+            if (is.na(varsym[i]) && matchVar(var, varlist[[i]])) return(i)
+        idx <- length(varlist) + 1L
+        varlist[[idx]] <<- var
+        varsym[idx] <<- NA_character_
+        idx
     }
 
     ## ExtractVars — the recursive variable scan exactly as the C walk:
     ## the response installs first, then right-hand variables in scan
     ## order; a dot installs the frame columns in frame order.
+    ## Left-deep `+`/`-` chains are peeled iteratively to avoid exhausting
+    ## the R call stack on long formulas (e.g. PR#16326).
     extractVars <- function(formula) {
         if (is.null(formula) || isZeroOne(formula)) return(invisible(NULL))
         if (is.symbol(formula)) {
@@ -132,9 +163,7 @@ terms.formula <- function(x, specials = NULL, abb = NULL, data = NULL,
                 if (!is.null(framenames)) {
                     for (nm in framenames) {
                         v <- as.name(nm)
-                        already <- length(varlist) > 0L &&
-                            any(vapply(varlist, function(e) matchVar(v, e), TRUE))
-                        if (!already) installVar(v)
+                        if (is.na(match(nm, varsym))) installVar(v)
                     }
                 } else installVar(formula)
             } else installVar(formula)
@@ -151,6 +180,25 @@ terms.formula <- function(x, specials = NULL, abb = NULL, data = NULL,
                     response <<- TRUE
                     installVar(formula[[2L]])
                     extractVars(formula[[3L]])
+                }
+                return(invisible(NULL))
+            }
+            if ((identical(op, sym_plus) || identical(op, sym_minus)) &&
+                length(formula) == 3L) {
+                rhss <- list()
+                cur <- formula
+                repeat {
+                    if (!is.call(cur) || length(cur) != 3L) break
+                    cop <- cur[[1L]]
+                    if (!identical(cop, sym_plus) && !identical(cop, sym_minus)) break
+                    rhss[[length(rhss) + 1L]] <- cur[[3L]]
+                    cur <- cur[[2L]]
+                }
+                extractVars(cur)
+                for (k in rev(seq_along(rhss))) {
+                    r <- rhss[[k]]
+                    if (is.symbol(r) && !identical(r, sym_dot)) installVar(r)
+                    else extractVars(r)
                 }
                 return(invisible(NULL))
             }
@@ -199,7 +247,7 @@ terms.formula <- function(x, specials = NULL, abb = NULL, data = NULL,
     setBit <- function(term, which, value) { term[which] <- value; term }
     orBits <- function(t1, t2) t1 | t2
     termZero <- function(term) !any(term)
-    termEqual <- function(t1, t2) identical(as.logical(t1), as.logical(t2))
+    termEqual <- function(t1, t2) identical(t1, t2)
     bitCount <- function(term) sum(term)
 
     ## TrimRepeats — duplicate and zero-term removal exactly as the C
@@ -268,6 +316,51 @@ terms.formula <- function(x, specials = NULL, abb = NULL, data = NULL,
             if (identical(op, as.name("~"))) {
                 if (length(formula) == 2L) return(encodeVars(formula[[2L]]))
                 return(encodeVars(formula[[3L]]))
+            }
+            if ((identical(op, sym_plus) || identical(op, sym_minus)) &&
+                length(formula) == 3L) {
+                ops <- character(0)
+                rhss <- list()
+                cur <- formula
+                repeat {
+                    if (!is.call(cur) || length(cur) != 3L) break
+                    cop <- cur[[1L]]
+                    if (identical(cop, sym_plus)) {
+                        ops[length(ops) + 1L] <- "+"
+                    } else if (identical(cop, sym_minus)) {
+                        ops[length(ops) + 1L] <- "-"
+                    } else {
+                        break
+                    }
+                    rhss[[length(rhss) + 1L]] <- cur[[3L]]
+                    cur <- cur[[2L]]
+                }
+                left <- encodeVars(cur)
+                for (k in rev(seq_along(rhss))) {
+                    r <- rhss[[k]]
+                    if (ops[k] == "+") {
+                        right <- encodeVars(r)
+                        left <- trimRepeats(c(left, right))
+                    } else if (is.symbol(r) && !identical(r, sym_dot)) {
+                        if (length(left)) {
+                            w_idx <- match(as.character(r), varsym)
+                            if (!is.na(w_idx)) {
+                                keep <- rep(TRUE, length(left))
+                                for (i in seq_along(left)) {
+                                    li <- left[[i]]
+                                    if (li[w_idx] && sum(li) == 1L) keep[i] <- FALSE
+                                }
+                                left <- left[keep]
+                            }
+                        }
+                    } else {
+                        parity <<- !parity
+                        right <- encodeVars(r)
+                        parity <<- !parity
+                        for (t in right) left <- stripTerm(t, left)
+                    }
+                }
+                return(left)
             }
             if (identical(op, as.name("+"))) {
                 len <- length(formula)
@@ -397,9 +490,8 @@ terms.formula <- function(x, specials = NULL, abb = NULL, data = NULL,
     if (nterm > 0L) {
         facs <- matrix(0L, nrow = nvar, ncol = nterm)
         for (j in seq_len(nterm)) {
-            for (i in seq_len(nvar)) {
-                if (formula_terms[[j]][i])
-                    facs[i, j] <- termCode(formula_terms, j, i)
+            for (i in which(formula_terms[[j]])) {
+                facs[i, j] <- termCode(formula_terms, j, i)
             }
         }
     } else {

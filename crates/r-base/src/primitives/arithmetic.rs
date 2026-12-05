@@ -3748,6 +3748,27 @@ pub fn seq_int_primitive(
         caller_env,
         &["from", "to", "by", "length.out", "along.with"],
     )?;
+    let val_len = |heap: &Heap, id: ValueId| -> usize {
+        if id == ValueId::NIL || id == ValueId::EMPTY_ENV {
+            return 0;
+        }
+        match heap.object(id) {
+            Some(RObject::Nil) => 0,
+            Some(RObject::Logical(v)) | Some(RObject::Integer(v)) => v.len(),
+            Some(RObject::Real(v)) => v.len(),
+            Some(RObject::Complex(v)) => v.len(),
+            Some(RObject::String(v)) => v.len(),
+            Some(RObject::Raw(v)) => v.len(),
+            Some(RObject::List(v)) | Some(RObject::Expression(v)) => v.len(),
+            None => 0,
+            _ => 1,
+        }
+    };
+    if let Some(by_id) = bound[2]
+        && val_len(heap, by_id) != 1
+    {
+        return Err(EvalError::Condition("'by' must be of length 1".to_string()).into());
+    }
     let from = bound[0].and_then(|v| first_real(heap, v).ok());
     if bound[1].is_none() && bound[2].is_none() && bound[3].is_none() && bound[4].is_none() {
         // Single argument — the seq_len form: 1..n for positive n.
@@ -3756,6 +3777,7 @@ pub fn seq_int_primitive(
         let out: Vec<i32> = (1..=count).collect();
         return Ok(heap.alloc(RObject::Integer(out)));
     }
+    let in_i32 = |v: f64| v.fract() == 0.0 && v >= (i32::MIN + 1) as f64 && v <= i32::MAX as f64;
     let start_arg = from.unwrap_or(1.0);
     let end = bound[1]
         .and_then(|v| first_real(heap, v).ok())
@@ -3770,7 +3792,7 @@ pub fn seq_int_primitive(
                 1.0
             }
         });
-    if by == 0.0 {
+    if by == 0.0 && (bound[1].is_none() || start_arg != end) {
         return Err(EvalError::TypeError("'by' must be non-zero").into());
     }
     // GNU's length.out / along.with arrangement: `to` present without `from`
@@ -3779,9 +3801,12 @@ pub fn seq_int_primitive(
     // given or `to` absent steps from `from`.
     let length_out = bound[3]
         .and_then(|v| first_real(heap, v).ok())
-        .or_else(|| bound[4].map(|v| vector_length(heap, v).unwrap_or(0) as f64));
+        .or_else(|| bound[4].map(|v| val_len(heap, v) as f64));
     if let Some(nlen) = length_out {
-        let n = nlen.max(0.0) as usize;
+        if !nlen.is_finite() || nlen < 0.0 {
+            return Err(EvalError::Condition("invalid 'length.out' value".to_string()).into());
+        }
+        let n = nlen.ceil() as usize;
         if n == 0 {
             return Ok(heap.alloc(RObject::Integer(Vec::new())));
         }
@@ -3790,27 +3815,27 @@ pub fn seq_int_primitive(
         } else {
             by
         };
-        let start = if bound[0].is_none() && bound[1].is_some() {
+        let eff_start = if bound[0].is_none() && bound[1].is_some() {
             end - (n - 1) as f64 * effective_by
         } else {
             start_arg
         };
-        let mut out: Vec<f64> = (0..n).map(|i| start + i as f64 * effective_by).collect();
+        let mut out: Vec<f64> = (0..n)
+            .map(|i| eff_start + i as f64 * effective_by)
+            .collect();
         // GNU do_seq pins both endpoints exactly in the interpolation form;
         // only interior lattice points carry the multiplication rounding.
         if bound[0].is_some() && !by_given && bound[1].is_some() {
             if !out.is_empty() {
-                out[0] = start;
+                out[0] = eff_start;
             }
             if out.len() > 1 {
                 let last = out.len() - 1;
                 out[last] = end;
             }
         }
-        let all_whole = out
-            .iter()
-            .all(|v| v.fract() == 0.0 && v.abs() < 2_147_483_000.0)
-            && start.fract() == 0.0
+        let all_whole = out.iter().all(|v| in_i32(*v))
+            && eff_start.fract() == 0.0
             && effective_by.fract() == 0.0;
         if all_whole {
             let ints: Vec<i32> = out.iter().map(|v| *v as i32).collect();
@@ -3833,8 +3858,8 @@ pub fn seq_int_primitive(
     }
     // GNU do_seq_int integer fast path: returns INTSXP when all supplied
     // (from, to, by) are integer-typed OR when |by| == 1 (the colon fast path)
-    // and every element fits in i32. With double endpoints and |by| != 1,
-    // GNU returns REALSXP even if the values happen to be whole numbers.
+    // and every element fits in i32. With double endpoints and |by| != 1, or
+    // length-1 with real arg (e.g. seq.int(to = 1, by = 1)), GNU returns REALSXP.
     let all_inputs_int = bound[0]
         .map(|v| matches!(heap.object(v), Some(RObject::Integer(_))))
         .unwrap_or(true)
@@ -3845,11 +3870,10 @@ pub fn seq_int_primitive(
             .map(|v| matches!(heap.object(v), Some(RObject::Integer(_))))
             .unwrap_or(true);
     let unit_step = !by_given || by == 1.0 || by == -1.0;
-    let all_whole = out
-        .iter()
-        .all(|v| v.fract() == 0.0 && v.abs() < 2_147_483_000.0)
+    let all_whole = out.iter().all(|v| in_i32(*v))
         && start.fract() == 0.0
-        && by.fract() == 0.0;
+        && by.fract() == 0.0
+        && !(out.len() == 1 && !all_inputs_int);
     if all_whole && !out.is_empty() && (all_inputs_int || unit_step) {
         let ints: Vec<i32> = out.iter().map(|v| *v as i32).collect();
         return Ok(heap.alloc(RObject::Integer(ints)));

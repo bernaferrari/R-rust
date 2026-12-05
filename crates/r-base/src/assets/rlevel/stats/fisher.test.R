@@ -99,7 +99,7 @@ fisher.test <- function(x, y = NULL, workspace = 2e5, hybrid = FALSE,
                                 sprintf("hybrid using asym.chisq. iff (exp=%g, perc=%g, Emin=%g)",
                                         hybridPars[1], hybridPars[2], hybridPars[3]))
             }
-            PVAL <- .fisher_exact_rxctable(x)
+            PVAL <- .fisher_exact_rxctable(x, workspace = workspace)
         }
         RVAL <- list(p.value = max(0, min(1, PVAL)))
     } else {
@@ -234,11 +234,31 @@ fisher.test <- function(x, y = NULL, workspace = 2e5, hybrid = FALSE,
 # are enumerated with tight remaining-capacity bounds, while weights are
 # rescaled online against the maximum statistic so small probabilities do not
 # underflow before normalization.
-.fisher_exact_rxctable <- function(x) {
+.fisher_exact_rxctable <- function(x, workspace = 2e5) {
     sr <- as.integer(rowSums(x))
     sc <- as.integer(colSums(x))
+    x <- x[sr > 0L, sc > 0L, drop = FALSE]
     nr <- as.integer(nrow(x))
     nc <- as.integer(ncol(x))
+    if (nr <= 1L || nc <= 1L)
+        return(1)
+    if (nr > nc) {
+        x <- t(x)
+        nr <- as.integer(nrow(x))
+        nc <- as.integer(ncol(x))
+    }
+    sr <- as.integer(rowSums(x))
+    sc <- as.integer(colSums(x))
+    iro <- sort(sr)
+    kyy <- 1
+    imax <- as.double(.Machine$integer.max)
+    for (i in seq_len(nr - 1L)) {
+        if (iro[i] + 1 > imax / kyy)
+            stop("FEXACT error 5.\nThe hash table key cannot be computed because the largest key\nis larger than the largest representable int.\nThe algorithm cannot proceed.\nReduce the workspace, consider using 'simulate.p.value=TRUE' or another algorithm.")
+        kyy <- kyy * (iro[i] + 1)
+    }
+    if (iro[nr] + 1 > imax / kyy)
+        stop("FEXACT error 501.\nThe hash table key cannot be computed because the largest key\nis larger than the largest representable int.\nThe algorithm cannot proceed.\nReduce the workspace, consider using 'simulate.p.value=TRUE' or another algorithm.")
     observed <- -sum(lfactorial(x))
     threshold <- observed/(1 + 64 * .Machine$double.eps)
     rows <- sr
@@ -247,6 +267,9 @@ fisher.test <- function(x, y = NULL, workspace = 2e5, hybrid = FALSE,
     maxstat <- -Inf
     total.weight <- 0
     tail.weight <- 0
+    ws <- suppressWarnings(as.numeric(workspace)[1L])
+    max_steps <- if (is.na(ws) || ws <= 0) 50000L else as.integer(max(10000, min(ws, 50000)))
+    steps <- 0L
 
     add_table <- function() {
         stat <- -sum(lfactorial(current))
@@ -265,17 +288,25 @@ fisher.test <- function(x, y = NULL, workspace = 2e5, hybrid = FALSE,
     }
 
     enumerate <- function(row, col) {
-        if (row > nr) {
-            if (all(cols == 0))
-                add_table()
+        steps <<- steps + 1L
+        if (steps > max_steps)
+            stop("FEXACT error 7(location). LDSTP is too small for this problem.\nIncrease workspace or consider using 'simulate.p.value=TRUE'")
+        if (row == nr) {
+            current[nr, ] <<- cols
+            add_table()
             return(invisible())
         }
-        if (col > nc) {
-            if (rows[row] == 0)
+        if (col == nc) {
+            val <- rows[row]
+            if (val <= cols[nc]) {
+                current[row, nc] <<- val
+                cols[nc] <<- cols[nc] - val
                 enumerate(row + 1L, 1L)
+                cols[nc] <<- cols[nc] + val
+            }
             return(invisible())
         }
-        capacity.after <- if (col == nc) 0 else sum(cols[(col + 1L):nc])
+        capacity.after <- sum(cols[(col + 1L):nc])
         lo <- max(0L, rows[row] - capacity.after)
         hi <- min(rows[row], cols[col])
         if (lo > hi)
@@ -288,7 +319,6 @@ fisher.test <- function(x, y = NULL, workspace = 2e5, hybrid = FALSE,
             rows[row] <<- rows[row] + value
             cols[col] <<- cols[col] + value
         }
-        current[row, col] <<- 0L
         invisible()
     }
 
