@@ -1547,6 +1547,11 @@ pub(super) fn setnames_builtin(
     if nm_expr.is_none() && !positional.is_empty() {
         nm_expr = Some(positional.remove(0));
     }
+    // `setNames(, nm)` passes a missing first positional slot, which
+    // triggers GNU's default `object = nm` exactly like `setNames(nm = ...)`.
+    if object_expr == Some(ValueId::MISSING) {
+        object_expr = None;
+    }
     let (object, names) = match (object_expr, nm_expr) {
         (Some(object_expr), Some(nm_expr)) => {
             let object = eval(heap, interner, object_expr, caller_env)?;

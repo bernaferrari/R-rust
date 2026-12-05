@@ -6475,7 +6475,25 @@ pub(super) fn is_finite_builtin(
             .collect(),
         Some(RObject::String(vals)) => vals.iter().map(|_| 0).collect(),
         Some(RObject::Raw(vals)) => vals.iter().map(|_| 0).collect(),
-        _ => Vec::new(),
+        Some(RObject::Nil) | None => Vec::new(),
+        Some(other) => {
+            let type_name = match other {
+                RObject::List(_) => "list",
+                RObject::Pairlist { .. } => "pairlist",
+                RObject::Closure { .. } => "closure",
+                RObject::Primitive(_) => "builtin",
+                RObject::Environment { .. } => "environment",
+                RObject::Symbol { .. } => "symbol",
+                RObject::Language { .. } => "language",
+                RObject::Expression(_) => "expression",
+                RObject::S4Object => "S4",
+                _ => "unknown",
+            };
+            return Err(EvalError::Condition(format!(
+                "default method not implemented for type '{type_name}'"
+            ))
+            .into());
+        }
     };
     // GNU's copyDimAndNames lattice exactly as the unary is.* predicates
     // arrange: dimensions, dimnames, and names ride the logical result.

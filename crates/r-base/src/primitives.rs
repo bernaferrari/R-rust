@@ -2733,13 +2733,7 @@ fn call_primitive_cold(
         }
         AS_LIST => coercion::as_list_builtin(heap, interner, args, caller_env),
         ENV2LIST => environment::env2list_builtin(heap, interner, args, caller_env),
-        BODY_FN => {
-            let operands = eval_args(heap, interner, args, caller_env, 1)?;
-            match heap.object(operands[0]) {
-                Some(RObject::Closure { body, .. }) => Ok(*body),
-                _ => Ok(ValueId::NIL),
-            }
-        }
+        BODY_FN => evaluation::body_builtin(heap, interner, args, caller_env),
         STORAGE_MODE_ASSIGN => types::storage_mode_assign_builtin(heap, interner, args, caller_env),
         USEMETHOD => usemethod_primitive(heap, interner, args, caller_env),
         NEXTMETHOD => nextmethod_primitive(heap, interner, args, caller_env),

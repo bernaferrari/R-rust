@@ -121,16 +121,85 @@ cor <- function(x, y = NULL, use = "everything",
      }
 }
 
-# GNU's cov2cor exactly — scaling by the diagonal standard deviations
-# exactly as the arrangement arranges.
-cov2cor <- function(V, ...) {
-    n <- nrow(V)
-    out <- matrix(0, n, n)
-    sds <- numeric(n)
-    for (i in 1:n) sds[i] <- sqrt(V[i, i])
-    for (i in 1:n) {
-        for (j in 1:n) out[i, j] <- V[i, j] / (sds[i] * sds[j])
+cov <- function(x, y = NULL, use = "everything",
+                method = c("pearson", "kendall", "spearman"))
+{
+    na.method <-
+	pmatch(use, c("all.obs", "complete.obs", "pairwise.complete.obs",
+		      "everything", "na.or.complete"))
+    if(is.na(na.method)) stop("invalid 'use' argument")
+    method <- match.arg(method)
+    if(is.data.frame(y)) y <- as.matrix(y)
+    if(is.data.frame(x)) x <- as.matrix(x)
+    if(!is.matrix(x) && is.null(y))
+        stop("supply both 'x' and 'y' or a matrix-like 'x'")
+    ## non-atomic x should not be 'numeric', but in case a method messes up
+    stopifnot(is.numeric(x) || is.logical(x), is.atomic(x))
+    if(!is.null(y)) stopifnot(is.numeric(y) || is.logical(y), is.atomic(y))
+
+    ## Rank transform
+    Rank <- function(u) {
+        ## take care not to drop dims on a 0- or 1-row matrix
+        if(length(u) == 0L) u
+        else if(is.matrix(u)) {
+            if(nrow(u) > 1L) apply(u, 2L, rank, na.last="keep") else row(u)
+        } else rank(u, na.last="keep")
     }
-    out
+
+    if(method == "pearson")
+	.Call(C_cov, x, y, na.method, method == "kendall")
+    else if (na.method %in% c(2L, 5L)) { ## "complete.obs"  or  "na.or.complete"
+
+        if (is.null(y)) {
+            .Call(C_cov, Rank(na.omit(x)), NULL, na.method,
+                  method == "kendall")
+        } else {
+            nas <- attr(na.omit(cbind(x,y)), "na.action")
+            dropNA <- function(x, nas) {
+                if(length(nas)) {
+                    if (is.matrix(x)) x[-nas, , drop = FALSE] else x[-nas]
+                } else x
+            }
+            .Call(C_cov, Rank(dropNA(x, nas)), Rank(dropNA(y, nas)),
+                  na.method, method == "kendall")
+        }
+    } else if (na.method != 3L) { ## 1 or 4: "all.obs"  or  "everything"
+	x <- Rank(x)
+	if(!is.null(y)) y <- Rank(y)
+	.Call(C_cov, x, y, na.method, method == "kendall")
+    }
+    else ##  "pairwise.complete.obs"
+	stop("cannot handle 'pairwise.complete.obs'")
+}
+
+var <- function(x, y = NULL, na.rm = FALSE, use) {
+    if(missing(use))
+	use <- if(na.rm) "na.or.complete" else "everything"
+    na.method <-
+	pmatch(use, c("all.obs", "complete.obs", "pairwise.complete.obs",
+		      "everything", "na.or.complete"))
+    if(is.na(na.method)) stop("invalid 'use' argument")
+    if (is.data.frame(x)) x <- as.matrix(x) else if(!is.null(x)) stopifnot(is.atomic(x))
+    if (is.data.frame(y)) y <- as.matrix(y) else if(!is.null(y)) stopifnot(is.atomic(y))
+    .Call(C_cov, x, y, na.method, FALSE)
+}
+
+sd <- function(x, na.rm = FALSE)
+    sqrt(var(if(is.vector(x) || is.factor(x)) x else as.double(x), na.rm = na.rm))
+
+cov2cor <- function(V)
+{
+    p <- (d <- dim(V))[1L]
+    if(!is.numeric(V) || length(d) != 2L || p != d[2L])
+	stop("'V' is not a square numeric matrix")
+    pos <- !is.na(Is <- D <- diag(V, names=FALSE)) & D > 0
+    Is[ pos] <- sqrt(1/D[pos])
+    Is[!pos] <- NaN
+    if(any(!pos) || any(!is.finite(Is)))
+	warning("diag(V) had non-positive or NA entries; the non-finite result may be dubious")
+    r <- V
+    r[] <- Is * V * rep(Is, each = p)
+    if(p) r[seq.int(from = 1L, by = p + 1L, length.out = p)] <- 1
+    r
 }
 

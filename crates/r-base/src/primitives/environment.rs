@@ -1877,16 +1877,23 @@ pub(super) fn environment_builtin(
         return Ok(caller_env);
     }
     let v = eval(heap, interner, raw[0], caller_env)?;
+    let v = force_if_promise(heap, interner, v)?;
+    // GNU's do_envir (`builtin.c`): `environment(NULL)` returns the current
+    // evaluation environment (`rho`).
+    if v == ValueId::NIL || matches!(heap.object(v), Some(RObject::Nil)) {
+        return Ok(caller_env);
+    }
     match heap.object(v) {
         Some(RObject::Closure { env, .. }) => Ok(*env),
         // GNU's formula lattice exactly — the .Environment
         // attribute answering for formulas and terms objects
-        // exactly as the birth-frame arrangement arranges.
+        // exactly as the birth-frame arrangement arranges;
+        // anything else without `.Environment` answers NULL.
         _ => {
             if let Some(ev) = get_attrib(heap, interner, v, ".Environment") {
                 return Ok(ev);
             }
-            Ok(v)
+            Ok(ValueId::NIL)
         }
     }
 }

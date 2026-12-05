@@ -2605,42 +2605,88 @@ pub(super) fn args_builtin(
     }
 }
 
+fn resolve_fun_by_name(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    name: &str,
+    start_env: ValueId,
+) -> EvalResult {
+    let sym = interner.intern_symbol(name);
+    let mut env = start_env;
+    for _ in 0..10_000 {
+        if env == ValueId::NIL || env == ValueId::EMPTY_ENV {
+            break;
+        }
+        if let Some(binding) = r_core::env::lookup_in_frame(heap, env, sym) {
+            let value = read_binding(heap, interner, binding, env)?;
+            if matches!(
+                heap.object(value),
+                Some(RObject::Closure { .. } | RObject::Primitive(_))
+            ) {
+                return Ok(value);
+            }
+        }
+        match heap.object(env) {
+            Some(RObject::Environment { enclos, .. }) => env = *enclos,
+            _ => break,
+        }
+    }
+    Err(EvalError::Condition(format!("object '{name}' of mode 'function' was not found")).into())
+}
+
+fn caller_enclosing_closure(heap: &Heap, caller_env: ValueId) -> ValueId {
+    heap.eval
+        .contexts
+        .iter()
+        .rev()
+        .find(|ctx| ctx.frame == caller_env)
+        .map(|ctx| ctx.closure)
+        .unwrap_or(ValueId::NIL)
+}
+
+pub(super) fn body_builtin(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let matched = eval_matched_args(heap, interner, args, caller_env, &["fun"])?;
+    let mut fun = matched[0].unwrap_or_else(|| caller_enclosing_closure(heap, caller_env));
+    if let Some(name) = string_operand(heap, interner, fun) {
+        fun = resolve_fun_by_name(heap, interner, &name, caller_env)?;
+    }
+    match heap.object(fun) {
+        Some(RObject::Closure { body, .. }) => Ok(*body),
+        Some(RObject::Primitive(_)) => Ok(ValueId::NIL),
+        _ => {
+            signal_warning(heap, interner, "argument is not a function", caller_env)?;
+            Ok(ValueId::NIL)
+        }
+    }
+}
+
 pub(super) fn formals_builtin(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    // GNU's formals() argument default is the function owning the caller's
-    // frame — sys.function(sys.parent()) in C terms. With an explicit
-    // closure the original pairlist returns unchanged (including the
-    // missing-default markers), so typeof(formals(f)) is pairlist and a
-    // zero-formal closure answers NULL exactly as GNU.
-    let mut argc = 0usize;
-    let mut cursor = args;
-    while let Some(RObject::Pairlist { cdr, .. }) = heap.object(cursor) {
-        argc += 1;
-        if *cdr == ValueId::NIL {
-            break;
-        }
-        cursor = *cdr;
+    // GNU's formals(fun = sys.function(sys.parent()), envir = parent.frame()):
+    // string `fun` resolves via `get(fun, mode = "function", envir = envir)`;
+    // closures return their formals pairlist; primitives silently return NULL;
+    // any other non-function warns "argument is not a function" and returns NULL.
+    let matched = eval_matched_args(heap, interner, args, caller_env, &["fun", "envir"])?;
+    let envir = matched[1].unwrap_or(caller_env);
+    let mut fun = matched[0].unwrap_or_else(|| caller_enclosing_closure(heap, caller_env));
+    if let Some(name) = string_operand(heap, interner, fun) {
+        fun = resolve_fun_by_name(heap, interner, &name, envir)?;
     }
-    let closure = if argc == 0 {
-        heap.eval
-            .contexts
-            .iter()
-            .rev()
-            .find(|ctx| ctx.frame == caller_env)
-            .map(|ctx| ctx.closure)
-    } else {
-        let operands = eval_args(heap, interner, args, caller_env, 1)?;
-        Some(operands[0])
-    };
-    match closure.and_then(|closure| match heap.object(closure) {
-        Some(RObject::Closure { formals, .. }) => Some(*formals),
-        _ => None,
-    }) {
-        Some(formals) if formals != ValueId::NIL => {
+    match heap.object(fun) {
+        Some(RObject::Closure { formals, .. }) => {
+            let formals = *formals;
+            if formals == ValueId::NIL {
+                return Ok(ValueId::NIL);
+            }
             // GNU surfaces a missing default as the empty symbol in the
             // formals pairlist. rport's closure spine carries the internal
             // MISSING sentinel for lazy missingness accounting, so copy the
@@ -2683,7 +2729,11 @@ pub(super) fn formals_builtin(
             }
             Ok(out)
         }
-        _ => Ok(ValueId::NIL),
+        Some(RObject::Primitive(_)) => Ok(ValueId::NIL),
+        _ => {
+            signal_warning(heap, interner, "argument is not a function", caller_env)?;
+            Ok(ValueId::NIL)
+        }
     }
 }
 

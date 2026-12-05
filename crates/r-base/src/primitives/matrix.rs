@@ -358,10 +358,24 @@ pub fn array_primitive(
     let n = heap.alloc(RObject::Real(vec![total as f64]));
     let rep_args = promise_args(heap, &[data_arg, n], caller_env);
     let value = rep_len_primitive(heap, interner, rep_args, caller_env)?;
-    let dim_obj = heap.alloc(RObject::Integer(dims));
+    let mut dim_obj = heap.alloc(RObject::Integer(dims.clone()));
+    if let Some(dim_names) = get_attrib(heap, interner, dim_arg, "names") {
+        dim_obj =
+            copy_with_attrib(heap, interner, dim_obj, "names", dim_names).map_err(RSignal::from)?;
+    }
     let mut result =
         copy_with_attrib(heap, interner, value, "dim", dim_obj).map_err(RSignal::from)?;
     if dimnames_arg != ValueId::NIL && !matches!(heap.object(dimnames_arg), Some(RObject::Nil)) {
+        let Some(RObject::List(dn_items)) = heap.object(dimnames_arg) else {
+            return Err(EvalError::TypeError("'dimnames' must be a list").into());
+        };
+        if dn_items.len() != dims.len() {
+            return Err(EvalError::Condition(format!(
+                "length of 'dimnames' [{}] not equal to array extent",
+                dn_items.len()
+            ))
+            .into());
+        }
         result = copy_with_attrib(heap, interner, result, "dimnames", dimnames_arg)
             .map_err(RSignal::from)?;
     }

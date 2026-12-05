@@ -1390,6 +1390,10 @@ fn attach_default_packages(
     ];
     let autoloads = env::new_environment(heap, base);
     name_environment(heap, interner, autoloads, "Autoloads");
+    // GNU binds `.AutoloadEnv` in base to the exact "Autoloads" environment
+    // attached ahead of base on the search path.
+    let autoload_sym = interner.intern_symbol(".AutoloadEnv");
+    let _ = env::define(heap, base, autoload_sym, autoloads);
     // Link base-ward: each package's enclosure is the next environment
     // down the chain exactly as GNU's attach ordering arranges.
     let mut chain_envs: Vec<ValueId> = Vec::new();
