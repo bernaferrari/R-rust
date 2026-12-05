@@ -1923,6 +1923,105 @@ pub fn merge_primitive(
             Some(i) => x_columns[i],
             None => y_columns[y_index.unwrap()],
         };
+        // Matrix-valued frame columns expand rowwise: every output row
+        // contributes ncol entries, and unmatched outer rows fill the whole
+        // matrix row with NA while preserving the matrix shape. GNU reaches
+        // this through y[[i]][zap, ] <- NA; scalar extraction here would
+        // otherwise flatten the column and lose dim.
+        let matrix_shape = get_attrib(heap, interner, template, "dim").and_then(|dim| {
+            match heap.object(dim) {
+                Some(RObject::Integer(values)) if values.len() == 2 => {
+                    Some((values[0].max(0) as usize, values[1].max(0) as usize))
+                }
+                _ => None,
+            }
+        });
+        if let Some((source_nrow, matrix_ncol)) = matrix_shape {
+            let row_count = pairs.len();
+            let total = row_count * matrix_ncol;
+            let row_value = |pair: &(Option<usize>, Option<usize>)| {
+                if x_index.is_some() { pair.0 } else { pair.1 }
+            };
+            let source = heap.object(template).cloned();
+            let result = match source {
+                Some(RObject::Real(values)) => {
+                    let missing = f64::from_bits(r_core::object::NA_REAL_BITS);
+                    let mut out = vec![missing; total];
+                    for (out_row, pair) in pairs.iter().enumerate() {
+                        if let Some(source_row) = row_value(pair)
+                            && source_row < source_nrow
+                        {
+                            for col in 0..matrix_ncol {
+                                out[col * row_count + out_row] =
+                                    values[source_row + col * source_nrow];
+                            }
+                        }
+                    }
+                    heap.alloc(RObject::Real(out))
+                }
+                Some(RObject::Integer(values)) => {
+                    let mut out = vec![r_core::object::NA_INTEGER; total];
+                    for (out_row, pair) in pairs.iter().enumerate() {
+                        if let Some(source_row) = row_value(pair)
+                            && source_row < source_nrow
+                        {
+                            for col in 0..matrix_ncol {
+                                out[col * row_count + out_row] =
+                                    values[source_row + col * source_nrow];
+                            }
+                        }
+                    }
+                    heap.alloc(RObject::Integer(out))
+                }
+                Some(RObject::Logical(values)) => {
+                    let mut out = vec![r_core::object::NA_INTEGER; total];
+                    for (out_row, pair) in pairs.iter().enumerate() {
+                        if let Some(source_row) = row_value(pair)
+                            && source_row < source_nrow
+                        {
+                            for col in 0..matrix_ncol {
+                                out[col * row_count + out_row] =
+                                    values[source_row + col * source_nrow];
+                            }
+                        }
+                    }
+                    heap.alloc(RObject::Logical(out))
+                }
+                Some(RObject::String(values)) => {
+                    let missing = interner_na_string(heap, interner);
+                    let mut out = vec![missing; total];
+                    for (out_row, pair) in pairs.iter().enumerate() {
+                        if let Some(source_row) = row_value(pair)
+                            && source_row < source_nrow
+                        {
+                            for col in 0..matrix_ncol {
+                                out[col * row_count + out_row] =
+                                    values[source_row + col * source_nrow];
+                            }
+                        }
+                    }
+                    heap.alloc(RObject::String(out))
+                }
+                _ => na_column_like(heap, interner, template, total),
+            };
+            let dim = heap.alloc(RObject::Integer(vec![
+                row_count as i32,
+                matrix_ncol as i32,
+            ]));
+            let mut shaped = copy_with_attrib(heap, interner, result, "dim", dim)
+                .map_err(RSignal::from)
+                .unwrap_or(result);
+            if let Some(dimnames) = get_attrib(heap, interner, template, "dimnames")
+                && let Some(RObject::List(items)) = heap.object(dimnames).cloned()
+                && items.len() >= 2
+            {
+                let replacement = heap.alloc(RObject::List(vec![ValueId::NIL, items[1]]));
+                shaped = copy_with_attrib(heap, interner, shaped, "dimnames", replacement)
+                    .map_err(RSignal::from)
+                    .unwrap_or(shaped);
+            }
+            return shaped;
+        }
         let mut pieces: Vec<ValueId> = Vec::new();
         for pair in pairs {
             let value = if x_index.is_some() {
