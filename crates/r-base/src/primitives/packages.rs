@@ -627,7 +627,17 @@ fn emit_source_echo_lines(
             continue_prompt
         };
         heap.emit(prefix);
-        heap.emit(line);
+        if heap.io.native_encoding == r_core::locale::NativeEncoding::Latin1
+            && let Ok(encoded) = super::native_encoding::translate_char_to_native(
+                line.as_bytes(),
+                r_core::intern::EncMark::Utf8,
+                heap.io.native_encoding,
+            )
+        {
+            heap.io.emit_bytes(&encoded);
+        } else {
+            heap.emit(line);
+        }
         heap.emit("\n");
     }
 }
@@ -765,13 +775,19 @@ pub fn source_primitive(
         .ok_or(EvalError::TypeError("source requires a file"))
         .map_err(RSignal::from)?;
     let path = string_operand(heap, interner, file_val).unwrap_or_default();
-    // GNU's local and chdir lattice exactly — local carrying an environment
-    // evaluates there, chdir moving into the file's directory for the
-    // evaluation and restoring afterward exactly as source arranges.
+    // GNU's local, chdir, prompt.echo, continue.echo, skip.echo, and
+    // keep.source lattice exactly as base::source arranges.
     let mut local_env: Option<ValueId> = None;
+    let mut local_is_true = false;
+    let mut local_is_false = false;
     let mut chdir = false;
+    let mut keep_source_arg: Option<bool> = None;
+    let mut prompt_echo_arg: Option<String> = None;
+    let mut continue_echo_arg: Option<String> = None;
+    let mut skip_echo: usize = 0;
     {
         let mut cursor = args;
+        let mut pos_idx = 0usize;
         for _ in 0..10_000 {
             if cursor == ValueId::NIL {
                 break;
@@ -788,18 +804,66 @@ pub fn source_primitive(
                         }
                         _ => None,
                     };
-                    match tag_name.as_deref() {
+                    let effective_tag = if let Some(ref t) = tag_name {
+                        Some(t.as_str())
+                    } else {
+                        let p = pos_idx;
+                        pos_idx += 1;
+                        if !sys_form && p == 1 {
+                            Some("local")
+                        } else {
+                            None
+                        }
+                    };
+                    match effective_tag {
                         Some("local") => {
                             let v = eval(heap, interner, car, caller_env)?;
                             let v = force_if_promise(heap, interner, v)?;
                             if matches!(heap.object(v), Some(RObject::Environment { .. })) {
                                 local_env = Some(v);
+                            } else if let Some(RObject::Logical(vals)) = heap.object(v) {
+                                if vals.first().copied().unwrap_or(0) != 0 {
+                                    local_is_true = true;
+                                } else {
+                                    local_is_false = true;
+                                }
                             }
                         }
                         Some("chdir") => {
                             let v = eval(heap, interner, car, caller_env)?;
                             let v = force_if_promise(heap, interner, v)?;
                             chdir = matches!(heap.object(v), Some(RObject::Logical(vals)) if vals.first().copied().unwrap_or(0) != 0);
+                        }
+                        Some("keep.source") => {
+                            let v = eval(heap, interner, car, caller_env)?;
+                            let v = force_if_promise(heap, interner, v)?;
+                            if let Some(RObject::Logical(vals)) = heap.object(v) {
+                                keep_source_arg = Some(vals.first().copied().unwrap_or(0) != 0);
+                            }
+                        }
+                        Some("prompt.echo") => {
+                            let v = eval(heap, interner, car, caller_env)?;
+                            let v = force_if_promise(heap, interner, v)?;
+                            if let Some(s) = string_operand(heap, interner, v) {
+                                prompt_echo_arg = Some(s);
+                            }
+                        }
+                        Some("continue.echo") => {
+                            let v = eval(heap, interner, car, caller_env)?;
+                            let v = force_if_promise(heap, interner, v)?;
+                            if let Some(s) = string_operand(heap, interner, v) {
+                                continue_echo_arg = Some(s);
+                            }
+                        }
+                        Some("skip.echo") => {
+                            let v = eval(heap, interner, car, caller_env)?;
+                            let v = force_if_promise(heap, interner, v)?;
+                            if let Ok(n) = first_real(heap, v)
+                                && n.is_finite()
+                                && n > 0.0
+                            {
+                                skip_echo = n as usize;
+                            }
                         }
                         _ => {}
                     }
@@ -815,6 +879,13 @@ pub fn source_primitive(
         env
     } else if sys_form {
         bound[1].unwrap_or(caller_env)
+    } else if local_is_true {
+        caller_env
+    } else if local_is_false || !sys_form {
+        let global_sym = interner.intern_symbol(".GlobalEnv");
+        r_core::env::lookup(heap, caller_env, global_sym)
+            .map(|(_, b)| b.value)
+            .unwrap_or(caller_env)
     } else {
         caller_env
     };
@@ -824,9 +895,11 @@ pub fn source_primitive(
     // logical newline lattice before position collection.
     let content = normalize_source_newlines(&content);
     let source_lines = source_line_vector(&content);
-    let keep_source = lookup_option(heap, interner, "keep.source")
-        .and_then(|v| logical_scalar(heap, v).then_some(()))
-        .is_some();
+    let keep_source = keep_source_arg.unwrap_or_else(|| {
+        lookup_option(heap, interner, "keep.source")
+            .and_then(|v| logical_scalar(heap, v).then_some(()))
+            .is_some()
+    });
     let use_source = echo && keep_source;
     let (expressions, srcrefs, whole_srcref) = if use_source {
         let srcfile = super::evaluation::make_srcfilecopy(
@@ -909,11 +982,12 @@ pub fn source_primitive(
             })
             .unwrap_or_else(|| default.to_string())
     };
-    let prompt = option_text(heap, interner, "prompt", "> ");
-    let continue_prompt = option_text(heap, interner, "continue", "+ ");
+    let prompt = prompt_echo_arg.unwrap_or_else(|| option_text(heap, interner, "prompt", "> "));
+    let continue_prompt =
+        continue_echo_arg.unwrap_or_else(|| option_text(heap, interner, "continue", "+ "));
     let mut result: Result<ValueId, RSignal> = Ok(ValueId::NIL);
     let mut last = ValueId::NIL;
-    let mut lastshown = 0usize;
+    let mut lastshown = skip_echo;
     let iterations = expressions.len() + usize::from(echo);
     for index in 0..iterations {
         let tail = index >= expressions.len();
@@ -1020,7 +1094,7 @@ pub(super) fn system_file_builtin(
     // are the empty string, hits the joined path — the package
     // root itself when no file arguments ride along.
     let mut positional: Vec<ValueId> = Vec::new();
-    let mut package = String::new();
+    let mut package = "base".to_string();
     let mut cursor = args;
     for _ in 0..1000 {
         if cursor == ValueId::NIL {

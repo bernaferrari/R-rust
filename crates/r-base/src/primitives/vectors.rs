@@ -1445,10 +1445,30 @@ pub fn seq_primitive(
                 tag: *tag,
             });
         }
-        if let Some(dispatched) =
-            try_method_dispatch(heap, interner, "seq", clean_args, caller_env)?
-        {
-            return Ok(dispatched);
+        // Preserve argument tags even on cell 0 (e.g. `seq(to = to,
+        // length.out = 4L)` where `from` is omitted and `to` is cell 0):
+        // invoke `seq.<class>` directly as a language call so `to = ...`
+        // binds to formal `to` rather than positional `from`.
+        if let Some(class_attr) = get_attrib(heap, interner, probe, "class") {
+            for cls in string_vec(heap, interner, class_attr) {
+                let method_name = format!("seq.{cls}");
+                let method_sym = interner.intern_symbol(&method_name);
+                if let Some((_, binding)) = r_core::env::lookup(heap, caller_env, method_sym)
+                    && matches!(heap.object(binding.value), Some(RObject::Closure { .. }))
+                {
+                    let head = heap.alloc(RObject::Symbol {
+                        name: method_sym,
+                        value: ValueId::NIL,
+                        internal: ValueId::NIL,
+                    });
+                    let call = heap.alloc(RObject::Language {
+                        car: head,
+                        cdr: clean_args,
+                        tag: ValueId::NIL,
+                    });
+                    return eval(heap, interner, call, caller_env);
+                }
+            }
         }
     }
     let from = lookup("from", 0).ok_or(EvalError::TypeError("seq requires from"))?;

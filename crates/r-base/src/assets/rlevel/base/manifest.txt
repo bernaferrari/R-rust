@@ -142,3 +142,4 @@ version.R
 row-deduplication.R
 time.R
 notin.R
+find_package.R

@@ -774,7 +774,7 @@ pub(super) fn file_info_builtin(
             if let Some(bytes) = r_core::vfile::browser_bytes(heap, path) {
                 sizes.push(bytes.len() as f64);
                 dirs.push(0);
-            } else if r_core::vfile::browser_dir_exists(heap, path) {
+            } else if virtual_dir_exists(heap, path) {
                 sizes.push(0.0);
                 dirs.push(1);
             } else {
@@ -784,11 +784,19 @@ pub(super) fn file_info_builtin(
         } else {
             let meta = r_core::path_policy::resolve_host_path(heap.io.path_policy.as_ref(), path)
                 .and_then(|host| std::fs::metadata(&host).ok());
-            sizes.push(meta.as_ref().map(|m| m.len() as f64).unwrap_or(f64::NAN));
-            dirs.push(
-                meta.map(|m| if m.is_dir() { 1 } else { 0 })
-                    .unwrap_or(r_core::object::NA_INTEGER),
-            );
+            if let Some(m) = meta {
+                sizes.push(m.len() as f64);
+                dirs.push(if m.is_dir() { 1 } else { 0 });
+            } else if let Some(bytes) = r_core::vfile::browser_bytes(heap, path) {
+                sizes.push(bytes.len() as f64);
+                dirs.push(0);
+            } else if virtual_dir_exists(heap, path) {
+                sizes.push(0.0);
+                dirs.push(1);
+            } else {
+                sizes.push(f64::NAN);
+                dirs.push(r_core::object::NA_INTEGER);
+            }
         }
     }
     let size_col = heap.alloc(RObject::Real(sizes));
@@ -1592,6 +1600,22 @@ pub(super) fn file_access_builtin(
     Ok(heap.alloc(RObject::Integer(out)))
 }
 
+fn virtual_dir_exists(heap: &Heap, path: &str) -> bool {
+    if r_core::vfile::browser_dir_exists(heap, path) {
+        return true;
+    }
+    let trimmed = path.trim_end_matches('/');
+    if trimmed.is_empty() {
+        return true;
+    }
+    let prefix_abs = format!("{trimmed}/");
+    let prefix_rel = format!("{}/", trimmed.trim_start_matches('/'));
+    heap.io
+        .browser_files
+        .keys()
+        .any(|k| k.starts_with(&prefix_abs) || k.starts_with(&prefix_rel))
+}
+
 pub(super) fn dir_exists_builtin(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
@@ -1604,15 +1628,14 @@ pub(super) fn dir_exists_builtin(
         .iter()
         .map(|p| {
             if heap.io.browser_files_enabled {
-                i32::from(r_core::vfile::browser_dir_exists(heap, p))
+                i32::from(virtual_dir_exists(heap, p))
+            } else if r_core::path_policy::resolve_host_path(heap.io.path_policy.as_ref(), p)
+                .is_some_and(|path| std::path::Path::new(&path).is_dir())
+                || virtual_dir_exists(heap, p)
+            {
+                1
             } else {
-                if r_core::path_policy::resolve_host_path(heap.io.path_policy.as_ref(), p)
-                    .is_some_and(|path| std::path::Path::new(&path).is_dir())
-                {
-                    1
-                } else {
-                    0
-                }
+                0
             }
         })
         .collect();

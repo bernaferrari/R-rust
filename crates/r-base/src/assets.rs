@@ -112,9 +112,94 @@ pub const R_HOME_FILES: &[(&str, &[u8])] = &[
 /// tree shape rather than baking in a one-off lookup.
 pub const BAKED_PACKAGE_FILES: &[(&str, &str, &[u8])] = &[
     (
+        "base",
+        "DESCRIPTION",
+        include_bytes!("assets/packages/base/DESCRIPTION"),
+    ),
+    (
+        "base",
+        "demo/error.catching.R",
+        include_bytes!("assets/packages/base/demo/error.catching.R"),
+    ),
+    (
+        "base",
+        "demo/is.things.R",
+        include_bytes!("assets/packages/base/demo/is.things.R"),
+    ),
+    (
+        "base",
+        "demo/recursion.R",
+        include_bytes!("assets/packages/base/demo/recursion.R"),
+    ),
+    (
+        "base",
+        "demo/scoping.R",
+        include_bytes!("assets/packages/base/demo/scoping.R"),
+    ),
+    (
         "datasets",
         "data/morley.tab",
         include_bytes!("assets/datasets/data/morley.tab"),
+    ),
+    (
+        "graphics",
+        "demo/graphics.R",
+        include_bytes!("assets/packages/graphics/demo/graphics.R"),
+    ),
+    (
+        "graphics",
+        "demo/Hershey.R",
+        include_bytes!("assets/packages/graphics/demo/Hershey.R"),
+    ),
+    (
+        "graphics",
+        "demo/image.R",
+        include_bytes!("assets/packages/graphics/demo/image.R"),
+    ),
+    (
+        "graphics",
+        "demo/Japanese.R",
+        include_bytes!("assets/packages/graphics/demo/Japanese.R"),
+    ),
+    (
+        "graphics",
+        "demo/persp.R",
+        include_bytes!("assets/packages/graphics/demo/persp.R"),
+    ),
+    (
+        "graphics",
+        "demo/plotmath.R",
+        include_bytes!("assets/packages/graphics/demo/plotmath.R"),
+    ),
+    (
+        "graphics",
+        "help/examples.index",
+        include_bytes!("assets/packages/graphics/examples.index"),
+    ),
+    (
+        "graphics",
+        "help/examples.data",
+        include_bytes!("assets/packages/graphics/examples.data"),
+    ),
+    (
+        "grDevices",
+        "help/examples.index",
+        include_bytes!("assets/packages/grDevices/examples.index"),
+    ),
+    (
+        "grDevices",
+        "help/examples.data",
+        include_bytes!("assets/packages/grDevices/examples.data"),
+    ),
+    (
+        "methods",
+        "help/examples.index",
+        include_bytes!("assets/methods/examples.index"),
+    ),
+    (
+        "methods",
+        "help/examples.data",
+        include_bytes!("assets/methods/examples.data"),
     ),
     (
         "splines",
@@ -135,5 +220,65 @@ pub const BAKED_PACKAGE_FILES: &[(&str, &str, &[u8])] = &[
         "splines",
         "R/zzz.R",
         include_bytes!("assets/packages/splines/R/zzz.R"),
+    ),
+    (
+        "stats",
+        "demo/glm.vr.R",
+        include_bytes!("assets/packages/stats/demo/glm.vr.R"),
+    ),
+    (
+        "stats",
+        "demo/lm.glm.R",
+        include_bytes!("assets/packages/stats/demo/lm.glm.R"),
+    ),
+    (
+        "stats",
+        "demo/nlm.R",
+        include_bytes!("assets/packages/stats/demo/nlm.R"),
+    ),
+    (
+        "stats",
+        "demo/smooth.R",
+        include_bytes!("assets/packages/stats/demo/smooth.R"),
+    ),
+    (
+        "stats",
+        "help/examples.index",
+        include_bytes!("assets/packages/stats/examples.index"),
+    ),
+    (
+        "stats",
+        "help/examples.data",
+        include_bytes!("assets/packages/stats/examples.data"),
+    ),
+    (
+        "stats4",
+        "help/examples.index",
+        include_bytes!("assets/packages/stats4/examples.index"),
+    ),
+    (
+        "stats4",
+        "help/examples.data",
+        include_bytes!("assets/packages/stats4/examples.data"),
+    ),
+    (
+        "tools",
+        "help/examples.index",
+        include_bytes!("assets/packages/tools/examples.index"),
+    ),
+    (
+        "tools",
+        "help/examples.data",
+        include_bytes!("assets/packages/tools/examples.data"),
+    ),
+    (
+        "utils",
+        "help/examples.index",
+        include_bytes!("assets/packages/utils/examples.index"),
+    ),
+    (
+        "utils",
+        "help/examples.data",
+        include_bytes!("assets/packages/utils/examples.data"),
     ),
 ];
