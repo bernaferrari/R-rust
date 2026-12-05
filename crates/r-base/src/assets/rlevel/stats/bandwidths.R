@@ -27,8 +27,9 @@ bw.nrd <- function(x) {
 
 ## Bandwidth selectors after stats/R/bandwidths.R and stats/src/bandwidths.c
 ## (copyright W. N. Venables, B. D. Ripley and R Core Team).
-.bw_pair_counts <- function(x, nb) {
-    if (any(!is.finite(x))) stop("non-finite x in bandwidth calculation")
+bw_pair_cnts <- function(x, nb, binned) {
+    bad <- which(!is.finite(x))[1L]
+    if (!is.na(bad)) stop(sprintf("non-finite x[%d] in bandwidth calculation", bad))
     d <- (max(x) - min(x)) * 1.01 / nb
     if (d == 0) stop("data are constant in bandwidth calculation")
     if (min(x) / d < -2147483648 || max(x) / d > 2147483647)
@@ -85,7 +86,7 @@ bw.SJ <- function(x, nb = 1000L, lower = 0.1*hmax, upper = hmax,
     SDh <- function(h) .bw_sum(n, d, cnt, h, "phi4")
     TDh <- function(h) .bw_sum(n, d, cnt, h, "phi6")
 
-    Z <- .bw_pair_counts(x, nb)
+    Z <- bw_pair_cnts(x, nb, n > nb/2)
     d <- Z[[1L]]; cnt <- Z[[2L]]
     scale <- min(sd(x), IQR(x)/1.349)
     a <- 1.24 * scale * n^(-1/7)
@@ -133,7 +134,7 @@ bw.ucv <- function(x, nb = 1000L, lower = 0.1*hmax, upper = hmax,
     storage.mode(x) <- "double"
 
     hmax <- 1.144 * sqrt(var(x)) * n^(-1/5)
-    Z <- .bw_pair_counts(x, nb)
+    Z <- bw_pair_cnts(x, nb, n > nb/2)
     d <- Z[[1L]]; cnt <- Z[[2L]]
     fucv <- function(h) .bw_sum(n, d, cnt, h, "ucv")
     h <- optimize(fucv, c(lower, upper), tol = tol)$minimum
@@ -154,7 +155,7 @@ bw.bcv <- function(x, nb = 1000L, lower = 0.1*hmax, upper = hmax,
     storage.mode(x) <- "double"
 
     hmax <- 1.144 * sqrt(var(x)) * n^(-1/5)
-    Z <- .bw_pair_counts(x, nb)
+    Z <- bw_pair_cnts(x, nb, n > nb/2)
     d <- Z[[1L]]; cnt <- Z[[2L]]
     fbcv <- function(h) .bw_sum(n, d, cnt, h, "bcv")
     h <- optimize(fbcv, c(lower, upper), tol = tol)$minimum

@@ -2405,9 +2405,23 @@ pub fn merge_primitive(
     } else {
         ValueId::NIL
     };
-    for name in duplicated {
-        let msg =
-            format!("column name {quote_before}{name}{quote_after} is duplicated in the result");
+    // GNU merge.R's ngettext lattice exactly — several duplicated
+    // names joining into one plural warning, the single case keeping
+    // the singular form.
+    if !duplicated.is_empty() {
+        let msg = if duplicated.len() > 1 {
+            let names = duplicated
+                .iter()
+                .map(|n| format!("{quote_before}{n}{quote_after}"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!("column names {names} are duplicated in the result")
+        } else {
+            format!(
+                "column name {quote_before}{}{quote_after} is duplicated in the result",
+                duplicated[0]
+            )
+        };
         if merge_call != ValueId::NIL {
             super::conditions::signal_warning_with_call(
                 heap, interner, &msg, caller_env, merge_call,

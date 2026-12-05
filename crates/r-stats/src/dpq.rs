@@ -1037,7 +1037,24 @@ fn bessel_vector_primitive(
                 &mut heap.math.warnings,
             ),
             BesselKind::J => {
-                r_math::special::bessel_j::bessel_j_with_warnings(x, nu, &mut heap.math.warnings)
+                // GNU math2B routes every R-level besselJ through the
+                // workspace variant exactly — the order-cap warning
+                // carrying its `> 1e7;` clause.
+                let nb = if nu.is_finite() {
+                    // GNU math2B sizes the workspace off the absolute
+                    // order exactly — negative orders recurring into
+                    // their positive reflection inside the workspace.
+                    (nu.abs().min(1e7) as usize) + 1
+                } else {
+                    1
+                };
+                let mut work = vec![0.0; nb];
+                r_math::special::bessel_j::bessel_j_ex_with_warnings(
+                    x,
+                    nu,
+                    &mut work,
+                    &mut heap.math.warnings,
+                )
             }
             BesselKind::Y => {
                 r_math::special::bessel_y::bessel_y_with_warnings(x, nu, &mut heap.math.warnings)
