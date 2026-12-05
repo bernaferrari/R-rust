@@ -17,24 +17,29 @@ pub struct PrimitiveMethods {
 /// process measure, but elapsed time belongs to the session's creation:
 /// embedded hosts can run several independent sessions in one process and
 /// each one answers proc.time against its own start exactly as one GNU R
-/// process answers against `InitUnix`. The measure is milliseconds-rounded
-/// exactly as sys-unix.c's `R_getProcTime` arranges.
+/// process answers against `InitUnix`. GNU uses the wall clock rather
+/// than a monotonic clock and rounds the measure to milliseconds exactly
+/// as sys-unix.c's `R_getProcTime` arranges.
 #[derive(Debug)]
 pub struct SessionClock {
-    started_at: web_time::Instant,
+    started_at: web_time::SystemTime,
 }
 
 impl Default for SessionClock {
     fn default() -> Self {
         Self {
-            started_at: web_time::Instant::now(),
+            started_at: web_time::SystemTime::now(),
         }
     }
 }
 
 impl SessionClock {
     pub fn elapsed_seconds(&self) -> f64 {
-        libm::rint(self.started_at.elapsed().as_secs_f64() * 1000.0) * 1e-3
+        let elapsed = match web_time::SystemTime::now().duration_since(self.started_at) {
+            Ok(duration) => duration.as_secs_f64(),
+            Err(error) => -error.duration().as_secs_f64(),
+        };
+        libm::rint(elapsed * 1000.0) * 1e-3
     }
 }
 
