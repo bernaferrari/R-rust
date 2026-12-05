@@ -45,14 +45,16 @@ fn as_data_frame_vector_honors_nm() {
 }
 
 #[test]
-fn proc_time_prints_gnus_three_column_summary() {
+fn proc_time_reports_real_process_and_elapsed_time() {
     let mut session = Session::new();
     let output = session
-        .eval_script("proc.time()")
-        .expect("proc_time print probe");
+        .eval_script(
+            "pt0 <- proc.time()\nfor (i in 1:2000) sqrt(i)\npt1 <- proc.time()\ncat(paste(names(pt0), collapse=','), '|', paste(class(pt0), collapse=','), '|', length(pt0), '\\n', sep='')\ncat(paste(pt0[1] + pt0[2] > 0, pt1[3] >= pt0[3], pt1[1] >= pt0[1], pt1[2] >= pt0[2], pt1[4] >= pt0[4], pt1[5] >= pt0[5]), '\\n', sep='')",
+        )
+        .expect("proc_time structure/monotonicity probe");
     assert_eq!(
         output,
-        "   user  system elapsed \n      0       0       0 \n"
+        "user.self,sys.self,elapsed,user.child,sys.child|proc_time|5\nTRUE TRUE TRUE TRUE TRUE TRUE\n"
     );
 }
 

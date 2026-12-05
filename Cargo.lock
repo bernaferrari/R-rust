@@ -1789,6 +1789,9 @@ dependencies = [
 [[package]]
 name = "r-system-math"
 version = "0.1.0"
+dependencies = [
+ "libc",
+]
 
 [[package]]
 name = "r-uniffi"

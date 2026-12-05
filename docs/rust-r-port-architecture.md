@@ -28,10 +28,12 @@ r-math  <  r-core  <  r-stats  ┐
 Supporting infrastructure: `r-graphics-engine` (low-level scene/render
 types), `r-device-android-headless`, `r-device-vello-gpu` (device backends).
 
-The interpreter crates forbid unsafe code. For numerical parity,
-`r-base` and `r-stats` use the isolated `r-system-math` adapter for host
-libm's `log`, `exp`, `tanh`, and `atanh`. On Wasm and Windows the adapter
-uses Rust's floating-point methods.
+The interpreter crates forbid unsafe code. For numerical parity and Unix
+process-resource accounting, `r-base` and `r-stats` use the isolated
+`r-system-math` adapter for host libm's `log`, `exp`, `tanh`, and `atanh`
+plus `getrusage`-backed CPU time. On Wasm and Windows the numerical entry
+points use Rust's floating-point methods and process CPU time is reported
+as unavailable.
 
 ## Serialization
 

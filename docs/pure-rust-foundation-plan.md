@@ -14,9 +14,11 @@ To eliminate the dual-architecture tax of impersonating GNU R's 1990s C internal
 2. **Use RBG1 for internal graph assets.** The initial migration also used RBG1 for public streams. The runtime subsequently restored GNU wire serialization in `r_core::gnuser` (see §2.5).
 3. **Drop the optional `fortran-backend`.** The plan made pure-Rust `faer` the sole linear algebra backend by deleting `fortran-backend` feature gates, Fortran FFI declarations, `accelerate.rs`, `veclib_g95c.rs`, `init_win.rs`, and `build.rs` system LAPACK linking.
 
-The numerical runtime uses a small `r-system-math` adapter to call host
-libm for `log`, `exp`, `tanh`, and `atanh`. Wasm and Windows use the
-corresponding Rust methods.
+The numerical/runtime host boundary uses a small `r-system-math` adapter
+to call host libm for `log`, `exp`, `tanh`, and `atanh`, and Unix
+`getrusage` for process CPU accounting. Wasm and Windows use the
+corresponding Rust numerical methods, and process CPU accounting is
+reported as unavailable there.
 
 **Preserved invariants:**
 - R language behavior and statistical/numerical results match the pinned GNU R oracle for supported operations.

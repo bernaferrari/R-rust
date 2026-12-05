@@ -13,6 +13,31 @@ pub struct PrimitiveMethods {
     pub suppressed: bool,
 }
 
+/// The session clock GNU initializes as `StartTime`. CPU usage is a
+/// process measure, but elapsed time belongs to the session's creation:
+/// embedded hosts can run several independent sessions in one process and
+/// each one answers proc.time against its own start exactly as one GNU R
+/// process answers against `InitUnix`. The measure is milliseconds-rounded
+/// exactly as sys-unix.c's `R_getProcTime` arranges.
+#[derive(Debug)]
+pub struct SessionClock {
+    started_at: web_time::Instant,
+}
+
+impl Default for SessionClock {
+    fn default() -> Self {
+        Self {
+            started_at: web_time::Instant::now(),
+        }
+    }
+}
+
+impl SessionClock {
+    pub fn elapsed_seconds(&self) -> f64 {
+        libm::rint(self.started_at.elapsed().as_secs_f64() * 1000.0) * 1e-3
+    }
+}
+
 /// Session-owned statistics Fortran COMMON state. GNU keeps these values in
 /// linker-shared `/pprpar/`, `/pprz01/`, `/spsmooth/`, `/spans/` and
 /// `/consts/` blocks. They are plain numeric control data — never object

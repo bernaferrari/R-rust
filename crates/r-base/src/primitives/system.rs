@@ -100,6 +100,47 @@ pub(super) fn temporary_directory() -> String {
     }
 }
 
+/// GNU's `R_getProcTime` snapshot: process CPU usage from the host and
+/// elapsed wall time since this session's creation. Non-Unix hosted
+/// targets that lack a safe getrusage adapter retain zero CPU slots, but
+/// the elapsed slot is portable across native and wasm sessions.
+fn proc_time_values(heap: &Heap) -> [f64; 5] {
+    let cpu = r_system_math::process_cpu_time().unwrap_or_default();
+    [
+        cpu.user_seconds,
+        cpu.system_seconds,
+        heap.timing.elapsed_seconds(),
+        cpu.child_user_seconds,
+        cpu.child_system_seconds,
+    ]
+}
+
+/// Allocate the five-slot named/classed proc_time vector exactly as
+/// GNU's do_proctime arranges.
+fn proc_time_object(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    values: [f64; 5],
+) -> EvalResult {
+    let values = heap.alloc(RObject::Real(values.to_vec()));
+    let names = heap.alloc(RObject::String(
+        [
+            "user.self",
+            "sys.self",
+            "elapsed",
+            "user.child",
+            "sys.child",
+        ]
+        .iter()
+        .map(|s| interner.intern_string(s))
+        .collect(),
+    ));
+    let class = heap.alloc(RObject::String(vec![interner.intern_string("proc_time")]));
+    let with_names =
+        copy_with_attrib(heap, interner, values, "names", names).map_err(RSignal::from)?;
+    copy_with_attrib(heap, interner, with_names, "class", class).map_err(RSignal::from)
+}
+
 /// system.time(expr) — times the raw expression exactly as GNU,
 /// returning the proc.time-shaped named vector.
 pub fn system_time_primitive(
@@ -112,22 +153,17 @@ pub fn system_time_primitive(
         Some(RObject::Pairlist { car, .. }) => *car,
         _ => ValueId::NIL,
     };
-    let start = web_time::Instant::now();
+    let start = proc_time_values(heap);
     let _ = eval(heap, interner, raw_expr, caller_env)?;
-    let elapsed = start.elapsed().as_secs_f64();
-    let vals = heap.alloc(RObject::Real(vec![elapsed, 0.0, elapsed, 0.0, 0.0]));
-    let names_vec: Vec<r_core::intern::InternedStr> = [
-        "user.self",
-        "sys.self",
-        "elapsed",
-        "user.child",
-        "sys.child",
-    ]
-    .iter()
-    .map(|s| interner.intern_string(s))
-    .collect();
-    let names_obj = heap.alloc(RObject::String(names_vec));
-    let result = copy_with_attrib(heap, interner, vals, "names", names_obj)?;
+    let end = proc_time_values(heap);
+    let delta = [
+        end[0] - start[0],
+        end[1] - start[1],
+        end[2] - start[2],
+        end[3] - start[3],
+        end[4] - start[4],
+    ];
+    let result = proc_time_object(heap, interner, delta)?;
     heap.eval.visible = true;
     Ok(result)
 }
@@ -1729,25 +1765,7 @@ pub(super) fn bindtextdomain_builtin(
 }
 
 pub(super) fn proc_time_builtin(heap: &mut Heap, interner: &mut SymbolInterner) -> EvalResult {
-    // The five-slot timing vector exactly as GNU — user/sys/elapsed
-    // plus the child slots — named and classed proc_time.
-    let values = heap.alloc(RObject::Real(vec![0.0, 0.0, 0.0, 0.0, 0.0]));
-    let names = heap.alloc(RObject::String(
-        [
-            "user.self",
-            "sys.self",
-            "elapsed",
-            "user.child",
-            "sys.child",
-        ]
-        .iter()
-        .map(|s| interner.intern_string(s))
-        .collect(),
-    ));
-    let class = heap.alloc(RObject::String(vec![interner.intern_string("proc_time")]));
-    let with_names =
-        copy_with_attrib(heap, interner, values, "names", names).map_err(RSignal::from)?;
-    copy_with_attrib(heap, interner, with_names, "class", class).map_err(RSignal::from)
+    proc_time_object(heap, interner, proc_time_values(heap))
 }
 
 pub(super) fn dirname_builtin(

@@ -13,7 +13,7 @@ mod roots;
 mod state;
 pub use state::{
     Arena, ConditionState, EvalState, IoState, OutputDiversion, PackageState, ResourceLimits,
-    StatsFortranCommon,
+    SessionClock, StatsFortranCommon,
 };
 
 pub use alloc::payload_estimate;
@@ -179,6 +179,8 @@ pub struct Runtime {
     pub io: IoState,
     pub packages: PackageState,
     pub limits: ResourceLimits,
+    /// The session start instant backing proc.time's elapsed measure.
+    pub timing: SessionClock,
     /// Graphics parameter state — GNU's par() machine, values as numeric
     /// vectors keyed by parameter name exactly as the device layer holds.
     /// The graphics device state exactly as GNU's per-device GPar —
