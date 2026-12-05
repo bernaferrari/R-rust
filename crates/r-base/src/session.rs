@@ -5307,6 +5307,26 @@ detach("package:splines")
     }
 
     #[test]
+    fn multivariate_acf_and_ccf_print_gnus_lag_lattice() {
+        let mut session = Session::new();
+        let output = session
+            .eval_script(
+                r#"
+set.seed(99)
+z <- matrix(rnorm(50),,2); z[6,] <- NA; z <- ts(z)
+acf(z, na.action=na.pass, plot = FALSE)
+ccf(z[,1], z[,2], na.action=na.pass, plot=FALSE)
+"#,
+            )
+            .expect("multivariate acf/ccf regression");
+        assert_eq!(
+            output,
+            "\nAutocorrelations of series ‘z’, by lag\n\n, , Series 1\n\n Series 1     Series 2    \n  1.000 (  0) -0.137 (  0)\n  0.266 (  1) -0.001 ( -1)\n -0.278 (  2)  0.156 ( -2)\n  0.031 (  3)  0.383 ( -3)\n  0.238 (  4)  0.223 ( -4)\n -0.072 (  5)  0.294 ( -5)\n -0.307 (  6)  0.030 ( -6)\n -0.213 (  7)  0.057 ( -7)\n  0.077 (  8)  0.008 ( -8)\n  0.077 (  9) -0.290 ( -9)\n -0.090 ( 10) -0.152 (-10)\n\n, , Series 2\n\n Series 1     Series 2    \n -0.137 (  0)  1.000 (  0)\n -0.050 (  1)  0.129 (  1)\n -0.439 (  2)  0.040 (  2)\n -0.034 (  3) -0.137 (  3)\n  0.192 (  4) -0.100 (  4)\n  0.076 (  5) -0.380 (  5)\n -0.003 (  6)  0.038 (  6)\n  0.194 (  7)  0.054 (  7)\n -0.005 (  8) -0.009 (  8)\n -0.350 (  9)  0.082 (  9)\n -0.168 ( 10)  0.088 ( 10)\n\n\nAutocorrelations of series ‘X’, by lag\n\n   -10     -9     -8     -7     -6     -5     -4     -3     -2     -1      0 \n-0.152 -0.290  0.008  0.057  0.030  0.294  0.223  0.383  0.156 -0.001 -0.137 \n     1      2      3      4      5      6      7      8      9     10 \n-0.050 -0.439 -0.034  0.192  0.076 -0.003  0.194 -0.005 -0.350 -0.168 \n",
+            "multivariate acf/ccf byte lattice changed: {output:?}"
+        );
+    }
+
+    #[test]
     fn finalizer_warnings_flush_after_finalizer_output_and_main_warnings() {
         let mut session = Session::new();
         session

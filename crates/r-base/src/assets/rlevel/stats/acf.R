@@ -76,31 +76,26 @@ acf <- function(x, lag.max = NULL, type = c("correlation", "covariance", "partia
     } else acf.out
 }
 
-ccf <- function(x, y, lag.max = NULL, type = c("correlation", "covariance"),
-                plot = TRUE, na.action = na.fail, ...) {
+ccf <- function(x, y, lag.max = NULL,
+                type = c("correlation", "covariance"),
+                plot = TRUE, na.action = na.fail, ...)
+{
     type <- match.arg(type)
-    if (is.matrix(x) || is.matrix(y)) stop("univariate time series only")
-    data <- na.action(ts.intersect(as.ts(x), as.ts(y)))
-    n <- nrow(data)
-    if (is.null(lag.max)) lag.max <- floor(10 * log10(n / 2))
-    lag.max <- min(as.integer(lag.max), n - 1L)
-    if (lag.max < 0) stop("'lag.max' must be at least 0")
-    x0 <- data[, 1L] - mean(data[, 1L])
-    y0 <- data[, 2L] - mean(data[, 2L])
-    denom <- if (type == "correlation") sqrt(sum(x0^2) * sum(y0^2)) else n
-    lags <- (-lag.max):lag.max
-    values <- numeric(length(lags))
-    for (i in seq_along(lags)) {
-        k <- lags[i]
-        ix <- seq_len(n - abs(k))
-        values[i] <- sum(x0[ix + max(0, k)] * y0[ix + max(0, -k)]) / denom
-    }
-    shape <- c(length(lags), 1L, 1L)
-    series <- paste(deparse(substitute(x)), "&", deparse(substitute(y)))
-    result <- structure(list(acf = array(values, shape), type = type, n.used = n,
-                             lag = array(lags / frequency(data), shape),
-                             series = "X", snames = series), class = "acf")
-    if (plot) { plot(result, ...); invisible(result) } else result
+    if(is.matrix(x) || is.matrix(y))
+        stop("univariate time series only")
+    X <- ts.intersect(as.ts(x), as.ts(y))
+    colnames(X) <- c(deparse(substitute(x))[1L], deparse(substitute(y))[1L])
+    acf.out <- acf(X, lag.max = lag.max, plot = FALSE, type = type,
+                   na.action = na.action)
+    lag <- c(rev(acf.out$lag[-1,2,1]), acf.out$lag[,1,2])
+    y   <- c(rev(acf.out$acf[-1,2,1]), acf.out$acf[,1,2])
+    acf.out$acf <- array(y, dim=c(length(y),1L,1L))
+    acf.out$lag <- array(lag, dim=c(length(y),1L,1L))
+    acf.out$snames <- paste(acf.out$snames, collapse = " & ")
+    if (plot) {
+        plot(acf.out, ...)
+        return(invisible(acf.out))
+    } else return(acf.out)
 }
 
 
@@ -147,18 +142,23 @@ plot.acf <- function(x, ci = 0.95, type = "h", xlab = "Lag", ylab = NULL,
 
 # GNU's print.acf exactly — the lag table arrangement exactly as the
 # oracle arranges.
-print.acf <- function(x, digits = 3L, ...) {
+print.acf <- function(x, digits = 3L, ...)
+{
     type <- match(x$type, c("correlation", "covariance", "partial"))
     msg <- c("Autocorrelations", "Autocovariances", "Partial autocorrelations")
-    cat("\n", msg[type], " of series ", sQuote(x$series), ", by lag\n\n", sep = "")
+    cat("\n", msg[type]," of series ", sQuote(x$series), ", by lag\n\n",
+        sep = "")
     nser <- ncol(x$lag)
-    for (i in 1L:nser) for (j in 1L:nser) {
-        if (nser > 1) cat(if (i == j) "Series" else "Covariance of", x$snames[i], "&", x$snames[j], "\n")
-        vals <- round(x$acf[, i, j], digits)
-        lags <- x$lag[, i, j]
-        names(vals) <- format(lags)
-        print(vals, ...)
-        cat("\n")
+    if(type != 2) x$acf <- round(x$acf, digits)
+    if(nser == 1) {
+        acfs <- setNames(drop(x$acf), format(drop(x$lag), digits = 3L))
+        print(acfs, digits = digits, ...)
+    } else {
+        acfs <- format(x$acf, ...)
+        lags <- format(x$lag, digits = 3L)
+        acfs <- array(paste0(acfs, " (", lags, ")"), dim = dim(x$acf))
+        dimnames(acfs)  <- list(rep("", nrow(x$lag)), x$snames, x$snames)
+        print(acfs, quote = FALSE, ...)
     }
     invisible(x)
 }
