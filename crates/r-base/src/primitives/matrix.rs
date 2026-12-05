@@ -1,5 +1,37 @@
 use super::*;
 
+/// Evaluate every supplied matrix operand once before the matrixOps
+/// dispatch/fallback split. GNU's primitive entry receives an evaluated
+/// argument spine; group dispatch then wraps those very values in promises
+/// so a side-effecting operand evaluates exactly once either way.
+fn eval_matrix_operands(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> Result<Vec<ValueId>, RSignal> {
+    let mut operands = Vec::new();
+    let mut cursor = args;
+    for _ in 0..100_000 {
+        let Some((car, cdr, _)) = pairlist_parts(heap, cursor) else {
+            break;
+        };
+        if car == ValueId::MISSING {
+            return Err(
+                EvalError::Condition(format!("argument {} is empty", operands.len() + 1)).into(),
+            );
+        }
+        let evaluated = eval(heap, interner, car, caller_env)?;
+        let forced = force_if_promise(heap, interner, evaluated)?;
+        operands.push(materialize_operand(heap, forced)?);
+        if cdr == ValueId::NIL {
+            break;
+        }
+        cursor = cdr;
+    }
+    Ok(operands)
+}
+
 /// `matrix(data, nrow, ncol)` — GNU's column-major construction: data
 /// recycles to nrow*ncol, and because columns fill contiguously the linear
 /// storage IS the data vector — the constructor is recycling plus the dim
@@ -1201,8 +1233,52 @@ pub fn matrix_ops_primitive(
         return Ok(heap.alloc(RObject::Integer(out)));
     }
 
+    let operands = eval_matrix_operands(heap, interner, args, caller_env)?;
+    let min_nargs = if op == MATRIX_MULT { 2 } else { 1 };
+    if operands.len() < min_nargs {
+        let generic = match op {
+            MATRIX_MULT => "%*%",
+            CROSSPROD => "crossprod",
+            TCROSSPROD => "tcrossprod",
+            _ => "matrixOps",
+        };
+        let count = operands.len();
+        return Err(EvalError::Condition(format!(
+            "{} argument{} passed to '{}' which requires at least {}",
+            count,
+            if count == 1 { "" } else { "s" },
+            generic,
+            min_nargs
+        ))
+        .into());
+    }
+
+    // GNU do_matprod is a member of the matrixOps group: with a classed
+    // operand it dispatches `%*%.class`/`matrixOps.class` before the numeric
+    // fallback, crossprod and tcrossprod sharing the same lattice. The
+    // already-evaluated operands ride the method promises exactly as
+    // DispatchGroup's PRVALUE reuse arranges.
+    if let Some(value) =
+        dispatch::group_method(heap, interner, "matrixOps", op, args, caller_env, &operands)?
+    {
+        return Ok(value);
+    }
+    if operands.len() > 2 {
+        let generic = match op {
+            MATRIX_MULT => "%*%",
+            CROSSPROD => "crossprod",
+            TCROSSPROD => "tcrossprod",
+            _ => "matrixOps",
+        };
+        signal_warning(
+            heap,
+            interner,
+            &format!("more than 2 arguments passed to default method of '{generic}'"),
+            caller_env,
+        )?;
+    }
+
     if op == MATRIX_MULT {
-        let operands = eval_args(heap, interner, args, caller_env, 2)?;
         // GNU's vector promotion exactly: two dimensionless operands are
         // row-by-column and must have the same length. Against a matrix a
         // dimensionless operand takes whichever orientation is conformable,
@@ -1293,9 +1369,9 @@ pub fn matrix_ops_primitive(
     // GNU's two-argument forms exactly: crossprod(x, y) is t(x) %*% y and
     // tcrossprod(x, y) is x %*% t(y) — the transpose folding into the
     // indexing rather than materializing.
-    if raw_args(heap, args).len() == 2 {
-        let pair = eval_args(heap, interner, args, caller_env, 2)?;
-        if pair.len() == 2 && pair[1] != ValueId::NIL {
+    if operands.len() >= 2 {
+        let pair = operands[..2].to_vec();
+        if pair[1] != ValueId::NIL {
             let xa = reals_of(heap, pair[0]);
             let xb = reals_of(heap, pair[1]);
             // GNU's coherence-driven promotion exactly: dimensionless
@@ -1414,7 +1490,7 @@ pub fn matrix_ops_primitive(
             return crossprod_dimnames(heap, interner, shaped, pair[0], Some(pair[1]), op);
         }
     }
-    let operands = eval_args(heap, interner, args, caller_env, 1)?;
+    let operands = vec![operands[0]];
     // GNU's vector promotion exactly: dimensionless input reads as the
     // n×1 column vector — crossprod answering the 1×1 sum of squares,
     // tcrossprod the n×n outer product.

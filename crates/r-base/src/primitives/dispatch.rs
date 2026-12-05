@@ -1511,7 +1511,14 @@ pub(super) fn group_method_keyed(
             r_core::env::lookup_in_frame(heap, base, interner.intern_symbol(".__S3MethodsTable__."))
         })
         .map(|b| b.value);
-    let count = if group == "Ops" { operands.len() } else { 1 };
+    // Ops and matrixOps dispatch on the leading binary operand pair;
+    // matrixOps methods may carry extra trailing formals, but those extra
+    // actuals never participate in method selection.
+    let count = if group == "Ops" || group == "matrixOps" {
+        operands.len().min(2)
+    } else {
+        1
+    };
     #[derive(Clone)]
     struct GroupCandidate {
         method: ValueId,
@@ -1657,7 +1664,14 @@ pub(super) fn group_method_keyed(
             env: caller,
             value,
         });
-        cells.push((promise, if group == "Ops" { ValueId::NIL } else { tag }));
+        cells.push((
+            promise,
+            if group == "Ops" || group == "matrixOps" {
+                ValueId::NIL
+            } else {
+                tag
+            },
+        ));
     }
     for (car, tag) in cells.into_iter().rev() {
         tail = heap.alloc(RObject::Pairlist {
