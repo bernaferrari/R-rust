@@ -1973,15 +1973,26 @@ pub fn logic_elementwise(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    let operands = eval_args(heap, interner, args, caller_env, 2)?;
-    // do_logic probes the Ops group before the unclassed logical lattice:
-    // octmode and hexmode operands therefore reach their base methods even
-    // when one side is zero-length, while unclassed operands fall through
-    // to the primitive coercion unchanged.
+    // GNU do_logic evaluates the builtin's argument spine, attempts Ops
+    // dispatch, and only then applies binary arity checking. The ordering is
+    // observable: a classed one-operand call reaches a method whose second
+    // formal simply stays missing.
+    let operands = eval_ops_operands(heap, interner, args, caller_env)?;
     if let Some(value) =
         dispatch::group_method(heap, interner, "Ops", op, args, caller_env, &operands)?
     {
         return Ok(value);
+    }
+    if operands.len() != 2 {
+        let generic = if op == AND { "&" } else { "|" };
+        let count = operands.len();
+        return Err(EvalError::Condition(format!(
+            "{} argument{} passed to '{}' which requires 2",
+            count,
+            if count == 1 { "" } else { "s" },
+            generic
+        ))
+        .into());
     }
     let a = logicals_of_value(heap, operands[0]).map_err(RSignal::from)?;
     let b = logicals_of_value(heap, operands[1]).map_err(RSignal::from)?;
