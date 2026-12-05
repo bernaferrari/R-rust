@@ -173,6 +173,21 @@ pub fn options_primitive(
                     heap.eval.primitive_call,
                 )?;
             }
+            if name == "OutDec"
+                && let Some(RObject::String(values)) = heap.object(*value)
+                && values.len() == 1
+            {
+                let text = interner.string_text(values[0]);
+                if text != "\0NA" && text.chars().count() != 1 {
+                    crate::primitives::conditions::signal_warning_with_call(
+                        heap,
+                        interner,
+                        "'OutDec' must be a string of one character",
+                        caller_env,
+                        heap.eval.primitive_call,
+                    )?;
+                }
+            }
         }
         let outcome = (|| -> Result<(), EvalError> {
             for (name, value) in supplied {

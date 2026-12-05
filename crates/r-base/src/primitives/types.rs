@@ -639,6 +639,9 @@ pub(super) fn typeof_builtin(
         // GNU's BCODESXP answers "bytecode" exactly as the compiler
         // package's compiledness probe arranges.
         Some(RObject::Bytecode(_)) => "bytecode",
+        Some(RObject::S4Object) => "S4",
+        Some(RObject::External(_)) => "externalptr",
+        Some(RObject::WeakRef { .. }) => "weakref",
         _ => "unknown",
     };
     Ok(heap.alloc(RObject::String(vec![interner.intern_string(type_name)])))
@@ -712,6 +715,8 @@ pub(super) fn is_vector_builtin(
             Some(RObject::Raw(_)) => "raw",
             Some(RObject::Bytecode(_)) => "bytecode",
             Some(RObject::S4Object) => "S4",
+            Some(RObject::External(_)) => "externalptr",
+            Some(RObject::WeakRef { .. }) => "weakref",
             _ => "unknown",
         };
         mode == type_name
@@ -926,6 +931,11 @@ pub(super) fn mode_builtin(
         Some(RObject::Closure { .. }) | Some(RObject::Primitive(_)) => "function",
         Some(RObject::Environment { .. }) => "environment",
         Some(RObject::Pairlist { .. }) => "pairlist",
+        Some(RObject::Promise { .. }) => "promise",
+        Some(RObject::Bytecode(_)) => "bytecode",
+        Some(RObject::S4Object) => "S4",
+        Some(RObject::External(_)) => "externalptr",
+        Some(RObject::WeakRef { .. }) => "weakref",
         _ => "unknown",
     };
     let text = if id == STORAGE_MODE {

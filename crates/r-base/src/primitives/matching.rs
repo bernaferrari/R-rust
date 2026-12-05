@@ -58,6 +58,10 @@ pub fn match_keys(heap: &Heap, interner: &SymbolInterner, value: ValueId) -> Vec
                 }
             })
             .collect(),
+        Some(RObject::Raw(vals)) => vals
+            .iter()
+            .map(|&b| numeric_match_key(f64::from(b)))
+            .collect(),
         _ => Vec::new(),
     }
 }
@@ -71,6 +75,7 @@ fn character_match_keys(heap: &Heap, interner: &SymbolInterner, value: ValueId) 
             .iter()
             .map(|v| key(interner.string_text(*v).to_string()))
             .collect(),
+        Some(RObject::Raw(vals)) => vals.iter().map(|&b| key(format!("{b:02x}"))).collect(),
         Some(RObject::Integer(vals)) => vals
             .iter()
             .map(|v| {

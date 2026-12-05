@@ -60,7 +60,13 @@ model.frame.default <- function(formula, data = NULL, subset = NULL, na.action, 
         }
         variables <- c(variables, extras)
     }
-    d <- as.data.frame(variables, optional = TRUE)
+    nr_vars <- if (length(variables)) max(vapply(variables, NROW, integer(1L))) else 0L
+    rn_vars <- if (is.data.frame(data) && .row_names_info(data, 1L) > 0L && .row_names_info(data, 2L) == nr_vars) {
+        attr(data, "row.names")
+    } else {
+        .set_row_names(nr_vars)
+    }
+    d <- structure(variables, class = "data.frame", row.names = rn_vars)
     if (!missing(subset)) {
         subset.value <- eval(substitute(subset), data, env)
         if (!is.null(subset.value)) d <- d[subset.value, , drop = FALSE]

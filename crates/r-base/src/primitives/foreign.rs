@@ -2005,6 +2005,28 @@ pub fn foreign_interface_stub(
                     }
                     return countfields_native_adapter(heap, interner, &values);
                 }
+                if registration.package == "utils" && registration.symbol == "octsize" {
+                    if operands.len() != 2 {
+                        return Err(incorrect_foreign_count("octsize", operands.len() - 1, 1));
+                    }
+                    let val = eval(heap, interner, operands[1], caller_env)?;
+                    let val = force_if_promise(heap, interner, val)?;
+                    let mut s = first_real(heap, val)?;
+                    if !s.is_finite() || s < 0.0 {
+                        return Err(EvalError::Condition(
+                            "size must be finite and >= 0".to_string(),
+                        )
+                        .into());
+                    }
+                    let mut ra = [0u8; 11];
+                    for i in 0..11 {
+                        let s2 = (s / 8.0).floor();
+                        let t = s - 8.0 * s2;
+                        s = s2;
+                        ra[10 - i] = (48.0 + t) as u8;
+                    }
+                    return Ok(heap.alloc(RObject::Raw(ra.to_vec())));
+                }
                 if registration.package == "stats" && registration.symbol == "call_dqags" {
                     let mut values = Vec::new();
                     for expr in &operands[1..] {

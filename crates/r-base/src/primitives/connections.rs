@@ -1030,6 +1030,20 @@ pub fn file_copy_primitive(
     }
     let host_from = r_core::path_policy::resolve_host_path(heap.io.path_policy.as_ref(), &from);
     let host_to = r_core::path_policy::resolve_host_path(heap.io.path_policy.as_ref(), &to);
+    // Virtual / baked runtime files (e.g. /rport/builtin-library/base/DESCRIPTION)
+    // live in browser_files even on host sessions; copy them to host_to cleanly.
+    if let Some(bytes) = heap.io.browser_files.get(&from).cloned() {
+        let ok = if let Some(host_to_path) = host_to.as_ref().map(std::path::PathBuf::from) {
+            if host_to_path.exists() && !overwrite {
+                false
+            } else {
+                std::fs::write(&host_to_path, &bytes).is_ok()
+            }
+        } else {
+            r_core::vfile::write_file(heap, &to, &bytes).is_ok()
+        };
+        return Ok(heap.alloc(RObject::Logical(vec![i32::from(ok)])));
+    }
     if let (Some(host_from), Some(host_to)) = (
         host_from.clone().map(std::path::PathBuf::from),
         host_to.clone().map(std::path::PathBuf::from),

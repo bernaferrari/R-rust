@@ -1069,6 +1069,12 @@ fn provision_baked_package_files(heap: &mut Heap) {
         heap.io.browser_files.insert(key.clone(), bytes.to_vec());
         heap.io.runtime_resource_keys.insert(key);
     }
+    #[cfg(all(unix, not(target_arch = "wasm32")))]
+    if std::env::var_os("TAR").is_none() && std::path::Path::new("/usr/bin/tar").exists() {
+        heap.io
+            .env_vars
+            .insert("TAR".to_string(), Some("/usr/bin/tar".to_string()));
+    }
 }
 
 /// GNU's startup environment flags exactly: only the literal value "yes"
@@ -1432,12 +1438,26 @@ reg.finalizer <- function(e, f, onexit = FALSE) .Internal(reg.finalizer(e, f, on
     // attachment shadows base in the search chain exactly as GNU, so the
     // wrapper installs where resolution lands.
     const STATS_WRAPPERS: &str = "pbeta <- function(q, shape1, shape2, ncp = 0, lower.tail = TRUE, log.p = FALSE) .Internal(pbeta(q, shape1, shape2, ncp = ncp, lower.tail = lower.tail, log.p = log.p))
+pbinom <- function(q, size, prob, lower.tail = TRUE, log.p = FALSE) .Call(C_pbinom, q, size, prob, lower.tail, log.p)
 ";
     if let Some(stats) = find_namespace_frame(heap, interner, "stats")
         && let Ok(exprs) = parse_native_expressions(STATS_WRAPPERS, heap, interner)
     {
         for expr in &exprs {
             let _ = eval(heap, interner, *expr, stats);
+        }
+        if let Some(attached) = heap
+            .packages
+            .namespace_runtime
+            .get("stats")
+            .and_then(|rt| rt.attached_env)
+        {
+            for name in ["pbeta", "pbinom"] {
+                let sym = interner.intern_symbol(name);
+                if let Some(binding) = env::lookup_in_frame(heap, stats, sym) {
+                    let _ = env::define(heap, attached, sym, binding.value);
+                }
+            }
         }
     }
 }
@@ -1539,14 +1559,16 @@ fn register_baked_packages(heap: &mut Heap, interner: &mut SymbolInterner, base:
         info,
     );
     crate::packages::name_package_attachment(heap, interner, attached, datasets, "datasets");
-    // GNU's lazydata arrangement exactly — every pinned dataset binds in
-    // the namespace exactly as the lazy-load database arranges, the
-    // materialization eager here where the decode is cheap and the
-    // namespace lookup lattice uniform.
+    // GNU's lazydata arrangement exactly — every pinned dataset lives in
+    // the namespace's lazydata metadata environment (accessible via :: and
+    // via package:datasets attachment), NOT directly in the datasets
+    // namespace frame (so datasets:::swiss errors as GNU requires).
+    let lazydata = env::new_environment(heap, ValueId::EMPTY_ENV);
+    let _ = env::define(heap, info, interner.intern_symbol("lazydata"), lazydata);
     for (object, _, _) in crate::datasets::OBJECTS {
         if let Some(value) = crate::datasets::load_dataset(heap, interner, object, datasets) {
             let sym = interner.intern_symbol(object);
-            let _ = env::define(heap, datasets, sym, value);
+            let _ = env::define(heap, lazydata, sym, value);
             let _ = env::define(heap, attached, sym, value);
         }
     }
@@ -1558,6 +1580,7 @@ fn register_baked_packages(heap: &mut Heap, interner: &mut SymbolInterner, base:
         .or_default();
     runtime.namespace_env = Some(datasets);
     runtime.attached_env = Some(attached);
+    runtime.lazydata_env = Some(lazydata);
 }
 
 /// Attach the printed name exactly as GNU's environment naming — the

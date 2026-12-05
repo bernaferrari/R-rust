@@ -43,9 +43,9 @@ get_all_vars <- function(formula, data = NULL, ...) {
     extranames <- names(extras[-1L])
     x <- variables
     nms.x <- c(varnames, extranames)
-    x <- as.data.frame(x, optional = TRUE)
-    names(x) <- nms.x[seq_len(length(x))]
-    attr(x, "row.names") <- .set_row_names(max(vapply(x, NROW, integer(1))))
+    nr_x <- if (length(x)) max(vapply(x, NROW, integer(1L))) else 0L
+    x <- structure(x, names = nms.x[seq_len(length(x))],
+                   class = "data.frame", row.names = .set_row_names(nr_x))
     x
 }
 

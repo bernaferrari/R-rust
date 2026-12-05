@@ -1358,10 +1358,13 @@ pub(super) fn apply_builtin(
     let operands = eval_args(heap, interner, args, caller_env, 3)?;
     let roots = heap.eval.eval_roots.frame();
     let mut extras = Vec::new();
+    let mut fun_expr = ValueId::NIL;
     let mut cursor = args;
     let mut i = 0;
     while let Some((expr, rest, tag)) = pairlist_parts(heap, cursor) {
-        if i >= 3 {
+        if i == 2 {
+            fun_expr = expr;
+        } else if i >= 3 {
             let promise = r_core::eval::new_promise(heap, expr, caller_env);
             roots.protect(promise);
             extras.push((promise, tag));
@@ -1369,6 +1372,31 @@ pub(super) fn apply_builtin(
         cursor = rest;
         i += 1;
     }
+    // GNU's apply() runs FUN <- match.fun(FUN): if the evaluated argument is
+    // not callable (e.g. a local variable named `diff = TRUE` shadowing
+    // `base::diff` in summaryRprof), substitute the caller expression and
+    // resolve the symbol with mode = "function".
+    let fun = match heap.object(operands[2]) {
+        Some(RObject::Closure { .. } | RObject::Primitive(_)) => operands[2],
+        Some(RObject::String(names)) if names.len() == 1 => {
+            r_core::apply::resolve_apply_function(heap, interner, operands[2], caller_env)?
+        }
+        Some(RObject::Symbol { name, .. }) => {
+            let text = interner.symbol_name(*name).to_owned();
+            let s = heap.alloc(RObject::String(vec![interner.intern_string(&text)]));
+            r_core::apply::resolve_apply_function(heap, interner, s, caller_env)?
+        }
+        _ => {
+            if let Some(RObject::Symbol { name, .. }) = heap.object(fun_expr) {
+                let text = interner.symbol_name(*name).to_owned();
+                let s = heap.alloc(RObject::String(vec![interner.intern_string(&text)]));
+                r_core::apply::resolve_apply_function(heap, interner, s, caller_env)?
+            } else {
+                operands[2]
+            }
+        }
+    };
+    roots.protect(fun);
     // GNU's object coercion exactly at the apply boundary: a
     // data.frame is dimensioned through its implicit row/column
     // shape, then crosses as.matrix before the slicing lattice
@@ -1498,7 +1526,7 @@ pub(super) fn apply_builtin(
         } else {
             slice
         };
-        let applied = apply_fun_to_extra(heap, interner, operands[2], slice, &extras, caller_env)?;
+        let applied = apply_fun_to_extra(heap, interner, fun, slice, &extras, caller_env)?;
         roots.protect(applied);
         results.push(applied);
     }
@@ -1515,7 +1543,7 @@ pub(super) fn apply_builtin(
             Some(RObject::Logical(_)) => heap.alloc(RObject::Logical(Vec::new())),
             _ => heap.alloc(RObject::Real(Vec::new())),
         };
-        let probe = apply_fun_to_extra(heap, interner, operands[2], proto, &extras, caller_env)?;
+        let probe = apply_fun_to_extra(heap, interner, fun, proto, &extras, caller_env)?;
         if probe == ValueId::NIL {
             return Ok(ValueId::NIL);
         }

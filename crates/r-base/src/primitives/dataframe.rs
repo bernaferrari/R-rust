@@ -393,6 +393,43 @@ pub fn data_frame_primitive(
                 .unwrap_or_default();
             for (position, &item) in items.iter().enumerate() {
                 let supplied = inner_names.get(position).cloned().unwrap_or_default();
+                // Unclassed list containing a nested data.frame (e.g. data.frame(list(dd))):
+                // GNU's as.data.frame.list splices the inner data.frame's columns and
+                // preserves its row.names.
+                if !is_frame && data_frame_shape(heap, interner, item).is_some() {
+                    if !row_names_supplied
+                        && let Some(rn) = get_attrib(heap, interner, item, "row.names")
+                        && !automatic_compact_row_names(heap, rn)
+                        && row_names_have_nonblank(heap, interner, rn)
+                    {
+                        component_row_names.push((argument_index, rn));
+                    }
+                    if let Some(RObject::List(sub_cols)) = heap.object(item).cloned() {
+                        let sub_names = get_attrib(heap, interner, item, "names")
+                            .map(|id| string_vec(heap, interner, id))
+                            .unwrap_or_default();
+                        for (sub_pos, &sub_col) in sub_cols.iter().enumerate() {
+                            let sub_nm = sub_names.get(sub_pos).cloned().unwrap_or_default();
+                            let col_nm = if !supplied.is_empty() && !sub_nm.is_empty() {
+                                format!("{supplied}.{sub_nm}")
+                            } else if !sub_nm.is_empty() {
+                                sub_nm
+                            } else if !supplied.is_empty() {
+                                supplied.clone()
+                            } else {
+                                fallback_name.clone()
+                            };
+                            names.push(col_nm);
+                            columns.push(sub_col);
+                        }
+                        if sub_cols.is_empty() {
+                            let rows =
+                                data_frame_shape(heap, interner, item).map_or(0, |(rows, _)| rows);
+                            row_hint = row_hint.max(rows);
+                        }
+                        continue;
+                    }
+                }
                 // as.data.frame.list has already run inside GNU's outer
                 // constructor. Unnamed elements therefore arrive with the
                 // deparsed value labels its nested data.frame call
@@ -1704,8 +1741,24 @@ pub fn as_data_frame_primitive(
         }
         return Ok(frame);
     }
-    // List path: each element a column exactly as as.data.frame.list.
+    // List path: dispatch to base::as.data.frame.list when available so
+    // cut.names, col.names, fix.empty.names, check.names, and stringsAsFactors
+    // all follow GNU's exact contract.
     if let Some(RObject::List(items)) = heap.object(x).cloned() {
+        let method_sym = interner.intern_symbol("as.data.frame.list");
+        if let Some((_, binding)) = r_core::env::lookup(heap, caller_env, method_sym) {
+            let method = force_if_promise(heap, interner, binding.value)?;
+            if matches!(heap.object(method), Some(RObject::Closure { .. })) {
+                return dispatch::s3_apply_args_named(
+                    heap,
+                    interner,
+                    method,
+                    args,
+                    caller_env,
+                    Some(method_sym),
+                );
+            }
+        }
         let names: Vec<String> = get_attrib(heap, interner, x, "names")
             .map(|id| string_vec(heap, interner, id))
             .unwrap_or_default()
@@ -3238,10 +3291,78 @@ fn bind_primitive_with_deparse_level(
         }
         return Ok(frame);
     }
-    // GNU's rbind.data.frame exactly: a leading frame binds rows
-    // per-column — each vector operand contributing one row, elements
-    // distributing across the columns positionally, column types
-    // unifying at their lattice summit, row names reading the tags.
+    // GNU's rbind.data.frame dispatch: when any operand is a data.frame,
+    // delegate to base::rbind.data.frame with already-evaluated promises so
+    // smart row.names, factor level unioning, column permutation, and
+    // make.row.names/stringsAsFactors match GNU R verbatim.
+    if op == RBIND
+        && operands
+            .iter()
+            .any(|o| data_frame_shape(heap, interner, *o).is_some())
+    {
+        let method_sym = interner.intern_symbol("rbind.data.frame");
+        if let Some((_, binding)) = r_core::env::lookup(heap, caller_env, method_sym) {
+            let method = force_if_promise(heap, interner, binding.value)?;
+            if let Some(RObject::Closure { formals, body, env }) = heap.object(method).cloned() {
+                let mut cells: Vec<(ValueId, ValueId)> = Vec::new();
+                for ((&orig_expr, &val), tag_opt) in operand_exprs
+                    .iter()
+                    .zip(operands.iter())
+                    .zip(explicit_tags.iter())
+                {
+                    let (pexpr, penv) = match heap.object(orig_expr) {
+                        Some(RObject::Promise { expr, env, .. }) => (*expr, *env),
+                        _ => (orig_expr, caller_env),
+                    };
+                    let promise = heap.alloc(RObject::Promise {
+                        expr: pexpr,
+                        env: penv,
+                        value: val,
+                    });
+                    let tag = match tag_opt {
+                        Some(name) => {
+                            let sym = interner.intern_symbol(name);
+                            evaluation::name_sym_obj(heap, interner, sym)
+                        }
+                        None => ValueId::NIL,
+                    };
+                    cells.push((promise, tag));
+                }
+                if dl_supplied {
+                    let dl_sym = interner.intern_symbol("deparse.level");
+                    let dl_val = heap.alloc(RObject::Integer(vec![deparse_level]));
+                    let dl_prom = heap.alloc(RObject::Promise {
+                        expr: dl_val,
+                        env: caller_env,
+                        value: dl_val,
+                    });
+                    let dl_tag = evaluation::name_sym_obj(heap, interner, dl_sym);
+                    cells.push((dl_prom, dl_tag));
+                }
+                let mut call_args = ValueId::NIL;
+                for (car, tag) in cells.into_iter().rev() {
+                    call_args = heap.alloc(RObject::Pairlist {
+                        car,
+                        cdr: call_args,
+                        tag,
+                    });
+                }
+                let roots = heap.eval.eval_roots.frame();
+                roots.protect(call_args);
+                return r_core::eval::apply_closure_dispatched(
+                    heap,
+                    interner,
+                    formals,
+                    body,
+                    env,
+                    call_args,
+                    caller_env,
+                    method,
+                    heap.eval.primitive_call,
+                );
+            }
+        }
+    }
     if op == RBIND && data_frame_shape(heap, interner, operands[0]).is_some() {
         let frame = operands[0];
         let (frame_rows, ncol) = data_frame_shape(heap, interner, frame).unwrap_or((0, 0));

@@ -3616,6 +3616,23 @@ fn call_primitive_cold(
                         tools_delim_match_native_adapter(heap, interner, &values)
                     }
                     ("graphics", "C_contourDef") => Ok(heap.alloc(RObject::Logical(vec![1]))),
+                    ("utils", "octsize") if values.len() == 1 => {
+                        let mut s = first_real(heap, values[0])?;
+                        if !s.is_finite() || s < 0.0 {
+                            return Err(EvalError::Condition(
+                                "size must be finite and >= 0".to_string(),
+                            )
+                            .into());
+                        }
+                        let mut ra = [0u8; 11];
+                        for i in 0..11 {
+                            let s2 = (s / 8.0).floor();
+                            let t = s - 8.0 * s2;
+                            s = s2;
+                            ra[10 - i] = (48.0 + t) as u8;
+                        }
+                        Ok(heap.alloc(RObject::Raw(ra.to_vec())))
+                    }
                     _ if registration.package == "stats" => {
                         match dpq_entry_for(registration.symbol) {
                             Some(entry) => dpq_native_adapter(heap, interner, &values, entry),

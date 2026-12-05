@@ -1001,6 +1001,13 @@ pub fn unlist_primitive(
                 } else {
                     format!("{prefix}.{outer}")
                 };
+                if !recursive && depth > 0 {
+                    out.push(Leaf::Intact {
+                        value: *item,
+                        name: item_prefix,
+                    });
+                    continue;
+                }
                 if matches!(heap.object(*item), Some(RObject::List(_))) {
                     if recursive || depth == 0 {
                         walk(

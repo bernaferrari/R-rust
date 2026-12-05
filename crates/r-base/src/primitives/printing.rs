@@ -459,6 +459,7 @@ pub struct ConvSpec {
     plus: bool,
     minus: bool,
     space: bool,
+    alt: bool,
     width: usize,
     precision: Option<usize>,
     conversion: char,
@@ -1063,12 +1064,14 @@ pub fn parse_format_pieces(fmt: &str) -> Vec<Result<String, ConvSpec>> {
         let mut plus = false;
         let mut minus = false;
         let mut space = false;
+        let mut alt = false;
         while pos < chars.len() {
             match chars[pos] {
                 '0' => zero_pad = true,
                 '+' => plus = true,
                 '-' => minus = true,
                 ' ' => space = true,
+                '#' => alt = true,
                 _ => break,
             }
             pos += 1;
@@ -1139,6 +1142,7 @@ pub fn parse_format_pieces(fmt: &str) -> Vec<Result<String, ConvSpec>> {
             plus,
             minus,
             space,
+            alt,
             width,
             precision,
             conversion,
@@ -1241,11 +1245,22 @@ pub fn format_spec(
             }
             let v = int_value(heap);
             let bits = v as i32 as u32;
-            let digits = match spec.conversion {
+            let mut digits = match spec.conversion {
                 'x' => format!("{:x}", bits),
                 'X' => format!("{:X}", bits),
                 _ => format!("{:o}", bits),
             };
+            if spec.alt && bits != 0 {
+                match spec.conversion {
+                    'x' => digits.insert_str(0, "0x"),
+                    'X' => digits.insert_str(0, "0X"),
+                    _ => {
+                        if !digits.starts_with('0') {
+                            digits.insert(0, '0');
+                        }
+                    }
+                }
+            }
             finish(digits, false, spec)
         }
         'f' => {
@@ -1261,7 +1276,10 @@ pub fn format_spec(
                 finish("Inf".to_string(), v.is_sign_negative(), spec)
             } else {
                 let decimals = spec.precision.unwrap_or(6);
-                let fixed = format!("{:.*}", decimals, v.abs());
+                let mut fixed = format!("{:.*}", decimals, v.abs());
+                if spec.alt && !fixed.contains('.') {
+                    fixed.push('.');
+                }
                 finish(fixed, v.is_sign_negative(), spec)
             }
         }
@@ -1280,6 +1298,10 @@ pub fn format_spec(
             let raw = format!("{:.*e}", decimals, v.abs());
             // Rust prints 1.23e3 — GNU wants 1.23e+03: signed, two digits.
             let (mantissa, exp) = raw.split_once('e').unwrap_or((&raw, "0"));
+            let mut mantissa_str = mantissa.to_string();
+            if spec.alt && !mantissa_str.contains('.') {
+                mantissa_str.push('.');
+            }
             let exp_value: i32 = exp.parse().unwrap_or(0);
             let exp_text = format!(
                 "{}{:02}",
@@ -1288,7 +1310,7 @@ pub fn format_spec(
             );
             let marker = if spec.conversion == 'E' { "E" } else { "e" };
             finish(
-                format!("{mantissa}{marker}{exp_text}"),
+                format!("{mantissa_str}{marker}{exp_text}"),
                 v.is_sign_negative(),
                 spec,
             )
@@ -1312,11 +1334,22 @@ pub fn format_spec(
                 abs.log10().floor() as i32
             };
             let text = if exp < -4 || exp >= prec as i32 {
-                // scientific with prec-1 mantissa decimals, trailing zeros
-                // stripped exactly as %g requires.
+                // scientific with prec-1 mantissa decimals; alternate form '#'
+                // retains trailing zeros and always includes the decimal point.
                 let raw = format!("{:.*e}", prec - 1, abs);
                 let (mantissa, exponent) = raw.split_once('e').unwrap_or((&raw, "0"));
-                let mantissa = mantissa.trim_end_matches('0').trim_end_matches('.');
+                let mantissa = if spec.alt {
+                    if mantissa.contains('.') {
+                        mantissa.to_string()
+                    } else {
+                        format!("{mantissa}.")
+                    }
+                } else {
+                    mantissa
+                        .trim_end_matches('0')
+                        .trim_end_matches('.')
+                        .to_string()
+                };
                 let exp_value: i32 = exponent.parse().unwrap_or(0);
                 let marker = if spec.conversion == 'G' { "E" } else { "e" };
                 format!(
@@ -1328,11 +1361,15 @@ pub fn format_spec(
                 )
             } else {
                 let decimals = (prec as i32 - 1 - exp).max(0) as usize;
-                let fixed = format!("{:.*}", decimals, abs);
+                let mut fixed = format!("{:.*}", decimals, abs);
                 // printf's %g suppression applies only to trailing zeros in
-                // the fractional part. Integer zeroes are significant digits:
-                // 100000 at precision six is fixed-form "100000", never "1".
-                if fixed.contains('.') {
+                // the fractional part (and is disabled under '#' alternate form).
+                if spec.alt {
+                    if !fixed.contains('.') {
+                        fixed.push('.');
+                    }
+                    fixed
+                } else if fixed.contains('.') {
                     fixed
                         .trim_end_matches('0')
                         .trim_end_matches('.')
@@ -3139,7 +3176,15 @@ pub(super) fn format_builtin(
             let mut small_mark = String::new();
             let mut big_interval = 3usize;
             let mut small_interval = 5usize;
-            let mut decimal_mark = ".".to_string();
+            let mut decimal_mark = lookup_option(heap, interner, "OutDec")
+                .and_then(|opt| match heap.object(opt) {
+                    Some(RObject::String(vals)) if !vals.is_empty() => {
+                        let s = interner.string_text(vals[0]);
+                        (s != "\0NA").then(|| s.to_string())
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| ".".to_string());
             let mut zero_print: Option<String> = None;
             let mut drop0trailing = false;
             let mut cursor = args;
@@ -3298,6 +3343,21 @@ pub(super) fn format_builtin(
                 })
                 .unwrap_or(0);
             let scipen = scientific_arg.unwrap_or(session_scipen);
+            if decimal_mark.chars().count() > 1 {
+                signal_warning(
+                    heap,
+                    interner,
+                    "the decimal mark is more than one character wide; this will become an error",
+                    caller_env,
+                )?;
+            } else if decimal_mark.is_empty() {
+                signal_warning(
+                    heap,
+                    interner,
+                    "the decimal mark is less than one character wide; this will become an error",
+                    caller_env,
+                )?;
+            }
             let (mut width, decimals, exp_mode, _, _) =
                 format_real_vector_params(&reals, digits, nsmall, scipen);
             let sci = exp_mode != 0;

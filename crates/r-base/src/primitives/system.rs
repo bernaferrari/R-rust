@@ -729,87 +729,181 @@ pub(super) fn file_info_builtin(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    // The metadata frame GNU's file.info returns — this slice
-    // covers the mode column as an octal character string.
-    let operands = eval_args(heap, interner, args, caller_env, 1)?;
-    let paths = string_vec(heap, interner, operands[0]);
-    let mut modes = Vec::new();
-    for path in &paths {
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let virtual_hit = r_core::vfile::browser_bytes(heap, path).is_some()
-                || heap.io.browser_files_enabled && r_core::vfile::browser_dir_exists(heap, path);
-            let text = if virtual_hit {
-                // The flat store writes one uniform mode exactly
-                // as its byte semantics arrange — permission bits
-                // have no meaning over a keyspace.
-                "644".to_string()
-            } else if heap.io.browser_files_enabled {
-                "\0NA".to_string()
-            } else {
-                r_core::path_policy::resolve_host_path(heap.io.path_policy.as_ref(), path)
-                    .and_then(|host| {
-                        std::fs::metadata(&host)
-                            .map(|m| format!("{:o}", m.permissions().mode() & 0o7777))
-                            .ok()
-                    })
-                    .unwrap_or_else(|| "\0NA".to_string())
-            };
-            modes.push(text);
-        }
-        #[cfg(not(unix))]
-        {
-            let _ = path;
-            modes.push("\0NA".to_string());
-        }
-    }
-    let interned: Vec<_> = modes.iter().map(|m| interner.intern_string(m)).collect();
-    // GNU's column order opens with size and isdir — the slice
-    // covers exactly those plus the mode column.
-    let mut sizes = Vec::new();
-    let mut dirs = Vec::new();
-    for path in &paths {
-        if heap.io.browser_files_enabled {
-            if let Some(bytes) = r_core::vfile::browser_bytes(heap, path) {
-                sizes.push(bytes.len() as f64);
-                dirs.push(0);
-            } else if virtual_dir_exists(heap, path) {
-                sizes.push(0.0);
-                dirs.push(1);
-            } else {
-                sizes.push(f64::NAN);
-                dirs.push(r_core::object::NA_INTEGER);
-            }
+    // GNU's file.info(..., extra_cols = TRUE) returns a data.frame with
+    // columns size, isdir, mode (octmode integer), mtime/ctime/atime (POSIXct),
+    // and (when extra_cols is TRUE) uid, gid, uname, grname, with row.names = paths.
+    let mut paths: Vec<String> = Vec::new();
+    let mut extra_cols = true;
+    let mut cursor = args;
+    while let Some((car, cdr, tag)) = pairlist_parts(heap, cursor) {
+        let tag_name = match heap.object(tag) {
+            Some(RObject::Symbol { name, .. }) => Some(interner.symbol_name(*name).to_string()),
+            _ => None,
+        };
+        let evaluated = eval(heap, interner, car, caller_env)?;
+        let value = force_if_promise(heap, interner, evaluated)?;
+        if tag_name.as_deref() == Some("extra_cols") {
+            extra_cols = logical_scalar(heap, value);
         } else {
-            let meta = r_core::path_policy::resolve_host_path(heap.io.path_policy.as_ref(), path)
-                .and_then(|host| std::fs::metadata(&host).ok());
-            if let Some(m) = meta {
-                sizes.push(m.len() as f64);
-                dirs.push(if m.is_dir() { 1 } else { 0 });
-            } else if let Some(bytes) = r_core::vfile::browser_bytes(heap, path) {
-                sizes.push(bytes.len() as f64);
-                dirs.push(0);
-            } else if virtual_dir_exists(heap, path) {
-                sizes.push(0.0);
-                dirs.push(1);
-            } else {
-                sizes.push(f64::NAN);
-                dirs.push(r_core::object::NA_INTEGER);
+            paths.extend(string_vec(heap, interner, value));
+        }
+        cursor = cdr;
+    }
+
+    let na_real = f64::from_bits(r_core::object::NA_REAL_BITS);
+    let na_int = r_core::object::NA_INTEGER;
+    let na_str = interner.intern_string("\0NA");
+    let empty_str = interner.intern_string("");
+
+    let n = paths.len();
+    let mut sizes = Vec::with_capacity(n);
+    let mut dirs = Vec::with_capacity(n);
+    let mut modes = Vec::with_capacity(n);
+    let mut mtimes = Vec::with_capacity(n);
+    let mut ctimes = Vec::with_capacity(n);
+    let mut atimes = Vec::with_capacity(n);
+    let mut uids = Vec::with_capacity(n);
+    let mut gids = Vec::with_capacity(n);
+    let mut unames = Vec::with_capacity(n);
+    let mut grnames = Vec::with_capacity(n);
+
+    let sys_time_secs = |t: Result<std::time::SystemTime, std::io::Error>| -> f64 {
+        match t {
+            Ok(st) => match st.duration_since(std::time::UNIX_EPOCH) {
+                Ok(d) => d.as_secs_f64(),
+                Err(e) => -(e.duration().as_secs_f64()),
+            },
+            Err(_) => na_real,
+        }
+    };
+
+    for path in &paths {
+        let host_meta = if heap.io.browser_files_enabled {
+            None
+        } else {
+            r_core::path_policy::resolve_host_path(heap.io.path_policy.as_ref(), path)
+                .and_then(|host| std::fs::metadata(&host).ok())
+        };
+        if let Some(m) = host_meta {
+            sizes.push(m.len() as f64);
+            dirs.push(i32::from(m.is_dir()));
+            mtimes.push(sys_time_secs(m.modified()));
+            atimes.push(sys_time_secs(m.accessed()));
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::{MetadataExt, PermissionsExt};
+                modes.push((m.permissions().mode() & 0o7777) as i32);
+                ctimes.push(m.ctime() as f64);
+                uids.push(m.uid() as i32);
+                gids.push(m.gid() as i32);
             }
+            #[cfg(not(unix))]
+            {
+                modes.push(if m.is_dir() { 0o755 } else { 0o644 });
+                ctimes.push(sys_time_secs(m.created()));
+                uids.push(na_int);
+                gids.push(na_int);
+            }
+            unames.push(empty_str);
+            grnames.push(empty_str);
+        } else if let Some(bytes) = r_core::vfile::browser_bytes(heap, path) {
+            sizes.push(bytes.len() as f64);
+            dirs.push(0);
+            modes.push(0o644);
+            mtimes.push(0.0);
+            ctimes.push(0.0);
+            atimes.push(0.0);
+            uids.push(0);
+            gids.push(0);
+            unames.push(empty_str);
+            grnames.push(empty_str);
+        } else if virtual_dir_exists(heap, path) {
+            sizes.push(0.0);
+            dirs.push(1);
+            modes.push(0o755);
+            mtimes.push(0.0);
+            ctimes.push(0.0);
+            atimes.push(0.0);
+            uids.push(0);
+            gids.push(0);
+            unames.push(empty_str);
+            grnames.push(empty_str);
+        } else {
+            sizes.push(na_real);
+            dirs.push(na_int);
+            modes.push(na_int);
+            mtimes.push(na_real);
+            ctimes.push(na_real);
+            atimes.push(na_real);
+            uids.push(na_int);
+            gids.push(na_int);
+            unames.push(na_str);
+            grnames.push(na_str);
         }
     }
+
     let size_col = heap.alloc(RObject::Real(sizes));
     let isdir_col = heap.alloc(RObject::Logical(dirs));
-    let col = heap.alloc(RObject::String(interned));
-    let frame = heap.alloc(RObject::List(vec![size_col, isdir_col, col]));
-    let names_obj = heap.alloc(RObject::String(vec![
-        interner.intern_string("size"),
-        interner.intern_string("isdir"),
-        interner.intern_string("mode"),
+    let mode_raw = heap.alloc(RObject::Integer(modes));
+    let octmode_cls = heap.alloc(RObject::String(vec![interner.intern_string("octmode")]));
+    let mode_col =
+        copy_with_attrib(heap, interner, mode_raw, "class", octmode_cls).map_err(RSignal::from)?;
+
+    let posix_cls = heap.alloc(RObject::String(vec![
+        interner.intern_string("POSIXct"),
+        interner.intern_string("POSIXt"),
     ]));
+    let mtime_raw = heap.alloc(RObject::Real(mtimes));
+    let mtime_col =
+        copy_with_attrib(heap, interner, mtime_raw, "class", posix_cls).map_err(RSignal::from)?;
+    let ctime_raw = heap.alloc(RObject::Real(ctimes));
+    let ctime_col =
+        copy_with_attrib(heap, interner, ctime_raw, "class", posix_cls).map_err(RSignal::from)?;
+    let atime_raw = heap.alloc(RObject::Real(atimes));
+    let atime_col =
+        copy_with_attrib(heap, interner, atime_raw, "class", posix_cls).map_err(RSignal::from)?;
+
+    let (cols, col_names): (Vec<ValueId>, Vec<&str>) = if extra_cols {
+        let uid_col = heap.alloc(RObject::Integer(uids));
+        let gid_col = heap.alloc(RObject::Integer(gids));
+        let uname_col = heap.alloc(RObject::String(unames));
+        let grname_col = heap.alloc(RObject::String(grnames));
+        (
+            vec![
+                size_col, isdir_col, mode_col, mtime_col, ctime_col, atime_col, uid_col, gid_col,
+                uname_col, grname_col,
+            ],
+            vec![
+                "size", "isdir", "mode", "mtime", "ctime", "atime", "uid", "gid", "uname", "grname",
+            ],
+        )
+    } else {
+        (
+            vec![
+                size_col, isdir_col, mode_col, mtime_col, ctime_col, atime_col,
+            ],
+            vec!["size", "isdir", "mode", "mtime", "ctime", "atime"],
+        )
+    };
+
+    let frame = heap.alloc(RObject::List(cols));
+    let names_obj = heap.alloc(RObject::String(
+        col_names
+            .into_iter()
+            .map(|c| interner.intern_string(c))
+            .collect(),
+    ));
     let frame =
         copy_with_attrib(heap, interner, frame, "names", names_obj).map_err(RSignal::from)?;
+    let rn_obj = if paths.is_empty() {
+        heap.alloc(RObject::Integer(Vec::new()))
+    } else {
+        heap.alloc(RObject::String(
+            paths.iter().map(|p| interner.intern_string(p)).collect(),
+        ))
+    };
+    let frame =
+        copy_with_attrib(heap, interner, frame, "row.names", rn_obj).map_err(RSignal::from)?;
     let class_obj = heap.alloc(RObject::String(vec![interner.intern_string("data.frame")]));
     copy_with_attrib(heap, interner, frame, "class", class_obj).map_err(RSignal::from)
 }
@@ -1198,9 +1292,17 @@ pub(super) fn list_files_builtin(
             .map(|(_, v)| *v)
             .or_else(|| positional.get(position).copied())
     };
-    let root = lookup("path", 0)
-        .and_then(|v| string_operand(heap, interner, v))
-        .unwrap_or_else(|| ".".to_string());
+    let root_arg = lookup("path", 0);
+    let root = match root_arg {
+        Some(v) => {
+            let paths = string_vec(heap, interner, v);
+            if paths.is_empty() {
+                return Ok(heap.alloc(RObject::String(Vec::new())));
+            }
+            paths[0].clone()
+        }
+        None => ".".to_string(),
+    };
     let full_names = lookup("full.names", 3).is_some_and(|value| logical_scalar(heap, value));
     let host_root = if heap.io.browser_files_enabled {
         String::new()
@@ -1399,7 +1501,7 @@ pub(super) fn list_files_builtin(
         }
     }
     let scan_matches = |out: &mut Vec<String>| {
-        if all_files && !no_dots {
+        if all_files && !no_dots && !recursive {
             out.insert(0, "..".to_string());
             out.insert(0, ".".to_string());
         }

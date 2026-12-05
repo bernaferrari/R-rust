@@ -901,16 +901,42 @@ pub fn attr_primitive(
     ))?;
     let name = string_operand(heap, interner, which)
         .ok_or(EvalError::TypeError("attr name must be character"))?;
-    match get_attrib(heap, interner, x, &name) {
-        Some(v) if name == "row.names" => {
-            if let Some(materialized) = materialize_compact_row_names_attribute(heap, v)? {
+    let exact = matched[2].is_some_and(|v| logical_scalar(heap, v));
+    if let Some(v) = get_attrib(heap, interner, x, &name) {
+        if name == "row.names"
+            && let Some(materialized) = materialize_compact_row_names_attribute(heap, v)?
+        {
+            return Ok(materialized);
+        }
+        return Ok(v);
+    }
+    if !exact && !name.is_empty() {
+        let mut cursor = heap.get(x).map(|s| s.attrib).unwrap_or(ValueId::NIL);
+        let mut matched_attr: Option<(String, ValueId)> = None;
+        let mut ambiguous = false;
+        while let Some((car, cdr, tag)) = pairlist_parts(heap, cursor) {
+            if let Some(RObject::Symbol { name: sym, .. }) = heap.object(tag) {
+                let attr_name = interner.symbol_name(*sym);
+                if attr_name.starts_with(&name) {
+                    if matched_attr.is_some() {
+                        ambiguous = true;
+                        break;
+                    }
+                    matched_attr = Some((attr_name.to_owned(), car));
+                }
+            }
+            cursor = cdr;
+        }
+        if !ambiguous && let Some((matched_name, v)) = matched_attr {
+            if matched_name == "row.names"
+                && let Some(materialized) = materialize_compact_row_names_attribute(heap, v)?
+            {
                 return Ok(materialized);
             }
-            Ok(v)
+            return Ok(v);
         }
-        Some(v) => Ok(v),
-        None => Ok(ValueId::NIL),
     }
+    Ok(ValueId::NIL)
 }
 
 /// `attr<-(x, which, value)` — the replacement form the general desugar

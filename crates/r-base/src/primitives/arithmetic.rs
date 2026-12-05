@@ -1469,6 +1469,55 @@ fn comparison_inner(
             .collect();
         return Ok(heap.alloc(RObject::Logical(out)));
     }
+    // GNU relop.c coerces a Raw operand up to the other operand's atomic type
+    // (logical, integer, double, complex, or character) when only one side is Raw.
+    let operands = {
+        let mut ops = operands;
+        let coerce_raw_to = |heap: &mut Heap,
+                             interner: &mut SymbolInterner,
+                             raw_id: ValueId,
+                             other_id: ValueId|
+         -> Option<ValueId> {
+            let bytes = match heap.object(raw_id) {
+                Some(RObject::Raw(v)) => v.clone(),
+                _ => return None,
+            };
+            let coerced = match heap.object(other_id) {
+                Some(RObject::Logical(_)) => {
+                    RObject::Logical(bytes.iter().map(|&b| i32::from(b != 0)).collect())
+                }
+                Some(RObject::Integer(_)) => {
+                    RObject::Integer(bytes.iter().map(|&b| i32::from(b)).collect())
+                }
+                Some(RObject::Real(_)) => {
+                    RObject::Real(bytes.iter().map(|&b| f64::from(b)).collect())
+                }
+                Some(RObject::Complex(_)) => RObject::Complex(
+                    bytes
+                        .iter()
+                        .map(|&b| r_core::object::RComplex {
+                            r: f64::from(b),
+                            i: 0.0,
+                        })
+                        .collect(),
+                ),
+                Some(RObject::String(_)) => RObject::String(
+                    bytes
+                        .iter()
+                        .map(|&b| interner.intern_string(&format!("{b:02x}")))
+                        .collect(),
+                ),
+                _ => return None,
+            };
+            Some(heap.alloc(coerced))
+        };
+        if let Some(coerced) = coerce_raw_to(heap, interner, ops[0], ops[1]) {
+            ops[0] = coerced;
+        } else if let Some(coerced) = coerce_raw_to(heap, interner, ops[1], ops[0]) {
+            ops[1] = coerced;
+        }
+        ops
+    };
     // GNU Ops.difftime: only rescale to seconds when BOTH operands are
     // difftime; comparing a difftime against a plain numeric compares
     // the unscaled numeric values directly.
@@ -5571,14 +5620,20 @@ fn signif_digits(v: f64, digits: f64) -> f64 {
 }
 
 /// GNU sinpi exactness: integer inputs are exactly zero, half-integers
-/// exactly ±1 — computed by remainder reduction, not raw π multiplication.
+/// exactly ±1 — computed by remainder reduction into (-1, 1], matching
+/// GNU R's `src/nmath/cospi.c` so `sinpi(x + 2*k) == sinpi(x)` bit-for-bit.
 pub fn sinpi_exact(x: f64) -> f64 {
     if x.is_nan() || x.is_infinite() {
         return f64::NAN;
     }
-    let r = x % 2.0;
-    if r == 0.0 || r == 1.0 || r == -1.0 {
-        return 0.0_f64.copysign(x);
+    let mut r = x % 2.0;
+    if r <= -1.0 {
+        r += 2.0;
+    } else if r > 1.0 {
+        r -= 2.0;
+    }
+    if r == 0.0 || r == 1.0 {
+        return 0.0;
     }
     if r == 0.5 {
         return 1.0;
@@ -5586,30 +5641,24 @@ pub fn sinpi_exact(x: f64) -> f64 {
     if r == -0.5 {
         return -1.0;
     }
-    if r == 1.5 {
-        return -1.0;
-    }
-    if r == -1.5 {
-        return 1.0;
-    }
     (r * std::f64::consts::PI).sin()
 }
 
 /// GNU cospi exactness: integer inputs alternate ±1, half-integers are
-/// exactly zero.
+/// exactly zero, matching GNU R's `src/nmath/cospi.c`.
 pub fn cospi_exact(x: f64) -> f64 {
     if x.is_nan() || x.is_infinite() {
         return f64::NAN;
     }
-    let r = x % 2.0;
-    if r == 0.0 {
-        return 1.0;
+    let r = x.abs() % 2.0;
+    if r % 1.0 == 0.5 {
+        return 0.0;
     }
-    if r == 1.0 || r == -1.0 {
+    if r == 1.0 {
         return -1.0;
     }
-    if r == 0.5 || r == -0.5 || r == 1.5 || r == -1.5 {
-        return 0.0;
+    if r == 0.0 {
+        return 1.0;
     }
     (r * std::f64::consts::PI).cos()
 }
@@ -5706,7 +5755,13 @@ pub(super) fn any_builtin(
     while let Some(input) = stack.pop() {
         match heap.object(input) {
             Some(RObject::Logical(vals)) => values.extend(vals.iter().copied()),
-            Some(RObject::Integer(vals)) => values.extend(vals.iter().copied()),
+            Some(RObject::Integer(vals)) => values.extend(vals.iter().map(|&v| {
+                if v == r_core::object::NA_INTEGER {
+                    r_core::object::NA_INTEGER
+                } else {
+                    i32::from(v != 0)
+                }
+            })),
             Some(RObject::Real(vals)) => values.extend(vals.iter().map(|x| {
                 if x.is_nan() {
                     r_core::object::NA_INTEGER

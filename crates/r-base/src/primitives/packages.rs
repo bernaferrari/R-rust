@@ -193,14 +193,33 @@ pub(super) fn namespace_member(
         .namespace_runtime
         .get(&pkg_name)
         .and_then(|rt| rt.exports_env);
-    let binding = if !allow_private && pkg_name != "base" && exports.is_some() {
-        crate::packages::resolve_imported_binding(heap, interner, namespace, exports, &member)
+    let lazydata = heap
+        .packages
+        .namespace_runtime
+        .get(&pkg_name)
+        .and_then(|rt| rt.lazydata_env);
+    let binding = if !allow_private {
+        let exported = if pkg_name != "base" && exports.is_some() {
+            crate::packages::resolve_imported_binding(heap, interner, namespace, exports, &member)
+        } else {
+            let sym = interner.intern_symbol(&member);
+            r_core::env::lookup_in_frame(heap, namespace, sym)
+        };
+        exported.or_else(|| {
+            lazydata.and_then(|ld| {
+                let sym = interner.intern_symbol(&member);
+                r_core::env::lookup_in_frame(heap, ld, sym)
+            })
+        })
     } else {
         let sym = interner.intern_symbol(&member);
         r_core::env::lookup_in_frame(heap, namespace, sym)
     };
     match binding {
         Some(binding) => force_if_promise(heap, interner, binding.value),
+        None if allow_private => {
+            Err(EvalError::Condition(format!("object '{member}' not found")).into())
+        }
         None => Err(EvalError::Condition(format!(
             "'{member}' is not an exported object from 'namespace:{pkg_name}'"
         ))
