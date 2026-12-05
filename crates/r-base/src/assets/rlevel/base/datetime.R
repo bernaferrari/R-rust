@@ -271,6 +271,11 @@ as.character.POSIXlt <- function(x, digits = 15, ...) {
 # GNU's format.POSIXct exactly as the directive expansion composes over the
 # broken-down components.
 format.POSIXct <- function(x, format = "", tz = "", usetz = FALSE, ...) {
+    # GNU's object-zone inheritance exactly as format.POSIXct arranges —
+    # a missing tz reading the object's own tzone attribute before the
+    # empty spelling falls through to the session arrangement.
+    if (missing(tz) && !is.null(tzone <- attr(x, "tzone")))
+        tz <- tzone
     lt <- as.POSIXlt(x, tz = tz)
     ## GNU's midnight lattice exactly — the default rendering dropping
     ## the time portion when every element rides midnight exactly as the

@@ -16,6 +16,7 @@ pub mod primitive_rehoming;
 pub mod primitives;
 pub mod session;
 pub mod strptime;
+pub(crate) mod tztables;
 
 pub use r_stats::{ansari, arima, cpoly, deriv, fftc, splines, stl};
 

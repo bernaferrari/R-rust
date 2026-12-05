@@ -693,6 +693,15 @@ pub fn as_posixlt_primitive(
                     });
                     row.gmtoff = offset;
                     row.isdst = i64::from(crate::strptime::zone_isdst_at(&zone, scaled));
+                    if scaled.is_finite()
+                        && let Some(abbrev) = crate::strptime::zone_abbrev_at(&zone, scaled)
+                    {
+                        // The era-aware element zone exactly as GNU's
+                        // localtime arranges — the instant's own era
+                        // abbreviation riding the component even when the
+                        // tzone attribute carries the modern pair.
+                        row.zone_override = Some(abbrev);
+                    }
                     row
                 })
                 .collect();
@@ -707,6 +716,9 @@ pub fn as_posixlt_primitive(
                     let mut row = crate::strptime::broken_from_epoch(v as f64 + offset);
                     row.gmtoff = offset;
                     row.isdst = i64::from(crate::strptime::zone_isdst_at(&zone, v as f64));
+                    if let Some(abbrev) = crate::strptime::zone_abbrev_at(&zone, v as f64) {
+                        row.zone_override = Some(abbrev);
+                    }
                     row
                 })
                 .collect();
@@ -1006,7 +1018,11 @@ pub(super) fn as_posixct_builtin(
     // two-element POSIXct/POSIXt class and the tzone attribute
     // exactly as GNU. The tz argument arrives tagged.
     let operands = eval_args(heap, interner, args, caller_env, 1)?;
-    let mut tz = "UTC".to_string();
+    // GNU's tz lattice exactly — the attribute spelling starts empty and
+    // only an explicit tz argument (or a POSIXlt input's inherited first
+    // tzone) rewrites it; the conversion zone falls through to the session
+    // arrangement exactly as the empty spelling arranges.
+    let mut tz = String::new();
     let mut tz_explicit = false;
     let mut cursor = args;
     while let Some((car, cdr, tag)) = pairlist_parts(heap, cursor) {
@@ -1042,13 +1058,24 @@ pub(super) fn as_posixct_builtin(
     {
         tz = interner.string_text(*first).to_string();
     }
+    // The conversion zone exactly as GNU's empty-spelling lattice
+    // arranges — an empty tz reading the session zone, a named zone
+    // reading itself, exactly as .Internal's tz resolution arranges.
+    let conv_zone = if tz.is_empty() {
+        match crate::strptime::session_zone(heap) {
+            v if !v.is_empty() => v,
+            _ => "UTC".to_owned(),
+        }
+    } else {
+        tz.clone()
+    };
     // POSIXlt input converts through the broken-down components exactly
     // as mktime arranges: unbalanced components recycle, out-of-range
     // civil fields normalize, and the explicit or inherited tz argument
     // governs the seasonal reading.
     let posixlt_seconds: Option<Vec<f64>> =
         if matches!(heap.object(operands[0]), Some(RObject::List(_))) {
-            posixlt_to_epochs_in_zone(heap, interner, operands[0], &tz)?
+            posixlt_to_epochs_in_zone(heap, interner, operands[0], &conv_zone)?
         } else {
             None
         };
@@ -1061,14 +1088,7 @@ pub(super) fn as_posixct_builtin(
                     .iter()
                     .map(|v| interner.string_text(*v).to_owned())
                     .collect();
-                let zone = if tz_explicit {
-                    tz.clone()
-                } else {
-                    match crate::strptime::session_zone(heap) {
-                        v if !v.is_empty() => v,
-                        _ => "UTC".to_owned(),
-                    }
-                };
+                let zone = conv_zone.clone();
                 let rows = parse_posix_character(&inputs, &zone)?;
                 rows.iter()
                     .map(|row| {
