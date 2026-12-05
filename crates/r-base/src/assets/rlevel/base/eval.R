@@ -10,3 +10,13 @@ force <- function(x) x
 # internal recall machinery rather than a named self reference.
 Recall <- function(...) .Internal(Recall(...))
 
+returnValue <- function(default = NULL) .Internal(returnValue(default))
+
+sys.on.exit <- function() .Internal(sys.on.exit())
+
+callCC <- function(fun) {
+    value <- NULL
+    delayedAssign("throw", return(value))
+    fun(function(v) { value <<- v; throw })
+}
+

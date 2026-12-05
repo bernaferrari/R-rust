@@ -50,6 +50,17 @@ impl EvalState {
             out.push(context.closure);
             out.push(context.callenv);
             out.push(context.supplied);
+            out.push(context.srcref);
+        }
+        if let Some(rv) = self.exit_return_value {
+            out.push(rv);
+        }
+        out.push(self.current_srcref);
+        for cb in &self.task_callbacks {
+            out.push(cb.func);
+            if let Some(data) = cb.data {
+                out.push(data);
+            }
         }
         for (frame, handlers) in &self.exit_handlers {
             out.push(*frame);
@@ -77,6 +88,10 @@ impl ConditionState {
     fn extend_roots(&self, out: &mut Vec<ValueId>) {
         out.push(self.error_call);
         out.push(self.warning_call_override);
+        for &(call, srcref) in &self.error_traceback_calls {
+            out.push(call);
+            out.push(srcref);
+        }
         for entry in &self.restart_stack {
             out.push(entry.handler);
             out.push(entry.object);

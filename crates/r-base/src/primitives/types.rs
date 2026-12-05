@@ -460,6 +460,9 @@ fn compare_identical(
             std::rc::Rc::ptr_eq(a, b)
                 || (a.is::<r_core::object::ExternalPointer>()
                     && b.is::<r_core::object::ExternalPointer>())
+                || a.downcast_ref::<super::evaluation::ValueAddress>()
+                    .zip(b.downcast_ref::<super::evaluation::ValueAddress>())
+                    .is_some_and(|(va, vb)| va == vb)
         }
         (Some(RObject::S4Object), Some(RObject::S4Object)) => true,
         _ => false,

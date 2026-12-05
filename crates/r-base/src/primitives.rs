@@ -99,6 +99,7 @@ pub use environment::{
     search_path_names, with_primitive,
 };
 
+pub(crate) use evaluation::build_traceback_pairlist;
 mod evaluation;
 pub use evaluation::{
     alist_primitive, assign_form, bquote_splice, brace_form, for_form, function_form, gc_primitive,
@@ -504,7 +505,7 @@ pub fn call_primitive(
     // handler can never sweep the value the primitive already produced.
     let drain_roots = heap.eval.eval_roots.frame();
     match &result {
-        Ok(value) | Err(RSignal::Return(value)) => {
+        Ok(value) | Err(RSignal::Return(value, _)) => {
             drain_roots.protect(*value);
         }
         Err(RSignal::RestartInvoke { args, .. }) => {
@@ -2901,6 +2902,28 @@ fn call_primitive_cold(
         AS_PAIRLIST => evaluation::as_pairlist_builtin(heap, interner, args, caller_env),
         OUTER => matrix::outer_builtin(heap, interner, args, caller_env),
         ON_EXIT => evaluation::on_exit_builtin(heap, interner, args, caller_env),
+        PrimitiveId::REFCNT => evaluation::refcnt_builtin(heap, interner, args, caller_env),
+        PrimitiveId::ADDRESS => evaluation::address_builtin(heap, interner, args, caller_env),
+        PrimitiveId::NAMED => evaluation::named_builtin(heap, interner, args, caller_env),
+        PrimitiveId::INSPECT => evaluation::inspect_builtin(heap, interner, args, caller_env),
+        PrimitiveId::RETURN_VALUE => {
+            evaluation::return_value_builtin(heap, interner, args, caller_env)
+        }
+        PrimitiveId::SYS_ON_EXIT => {
+            evaluation::sys_on_exit_builtin(heap, interner, args, caller_env)
+        }
+        PrimitiveId::TRACEBACK_INTERNAL => {
+            evaluation::traceback_internal_builtin(heap, interner, args, caller_env)
+        }
+        PrimitiveId::ADD_TASK_CALLBACK => {
+            evaluation::add_task_callback_builtin(heap, interner, args, caller_env)
+        }
+        PrimitiveId::REMOVE_TASK_CALLBACK => {
+            evaluation::remove_task_callback_builtin(heap, interner, args, caller_env)
+        }
+        PrimitiveId::GET_TASK_CALLBACK_NAMES => {
+            evaluation::get_task_callback_names_builtin(heap, interner, args, caller_env)
+        }
         IS_S4_TEST => {
             // GNU's isS4 reads only the object-level S4 bit (IS_S4_OBJECT).
             let operands = eval_args(heap, interner, args, caller_env, 1)?;
@@ -3657,111 +3680,24 @@ fn call_primitive_cold(
                         tools_delim_match_native_adapter(heap, interner, &values)
                     }
                     ("graphics", "C_contourDef") => Ok(heap.alloc(RObject::Logical(vec![1]))),
-                    ("grDevices", "R_GAxisPars") if values.len() == 3 => {
-                        let usr = reals_of_value(heap, values[0]).map_err(RSignal::from)?;
-                        if usr.len() != 2 {
-                            return Err(EvalError::Condition(
-                                "'usr' must be numeric of length 2".to_string(),
-                            )
-                            .into());
-                        }
-                        let log_flag =
-                            gnu_boolean_scalar(heap, interner, values[1]).map_err(RSignal::from)?;
-                        let mut n = first_real(heap, values[2]).map_err(RSignal::from)? as i32;
-                        let mut min = usr[0];
-                        let mut max = usr[1];
-                        let swap = min > max;
-                        if swap {
-                            std::mem::swap(&mut min, &mut max);
-                        }
-                        let min_o = min;
-                        let max_o = max;
-                        let ge_pretty = |lo: &mut f64, up: &mut f64, ndiv: &mut i32| {
-                            let res = r_core::graphics::pretty::r_pretty(
-                                *lo,
-                                *up,
-                                (*ndiv).max(1),
-                                1,
-                                0.75,
-                                1.5,
-                                2.75,
-                                2.0e-10,
-                                0,
-                            );
-                            *lo = res.lo;
-                            *up = res.up;
-                            *ndiv = res.ndiv;
-                        };
-                        if log_flag {
-                            if max > 308.0 {
-                                max = 308.0;
-                                if min > max {
-                                    min = max;
-                                }
-                            }
-                            if min < -307.0 {
-                                min = -307.0;
-                                if max < min {
-                                    max = min;
-                                }
-                            }
-                            min = 10f64.powf(min);
-                            max = 10f64.powf(max);
-                            let mut p1 = min.log10().ceil() as i32;
-                            let mut p2 = max.log10().floor() as i32;
-                            if p2 <= p1 && max / min > 10.0 {
-                                p1 = (min.log10() - 0.5).ceil() as i32;
-                                p2 = (max.log10() + 0.5).floor() as i32;
-                            }
-                            if p2 <= p1 {
-                                ge_pretty(&mut min, &mut max, &mut n);
-                                n = -n;
-                            } else {
-                                min = 10f64.powi(p1);
-                                max = 10f64.powi(p2);
-                                n = if p2 - p1 <= 2 {
-                                    3
-                                } else if p2 - p1 <= 3 {
-                                    2
-                                } else {
-                                    1
-                                };
-                            }
-                        } else {
-                            ge_pretty(&mut min, &mut max, &mut n);
-                        }
-                        let t_ = max.abs().max(min.abs());
-                        let mut tf = if t_ > 1.0 {
-                            (t_ * f64::EPSILON) * 16.0
-                        } else {
-                            (t_ * 16.0) * f64::EPSILON
-                        };
-                        if tf == 0.0 {
-                            tf = f64::MIN_POSITIVE;
-                        }
-                        if (max - min).abs() <= tf {
-                            min = min_o;
-                            max = max_o;
-                            let eps = 0.005 * (max - min);
-                            min += eps;
-                            max -= eps;
-                            if log_flag {
-                                min = 10f64.powf(min);
-                                max = 10f64.powf(max);
-                            }
-                            n = 1;
-                        }
-                        if swap {
-                            std::mem::swap(&mut min, &mut max);
-                        }
-                        let axp = heap.alloc(RObject::Real(vec![min, max]));
-                        let n_val = heap.alloc(RObject::Integer(vec![n]));
-                        let out = heap.alloc(RObject::List(vec![axp, n_val]));
-                        let names = heap.alloc(RObject::String(vec![
-                            interner.intern_string("axp"),
-                            interner.intern_string("n"),
-                        ]));
-                        copy_with_attrib(heap, interner, out, "names", names).map_err(RSignal::from)
+                    ("grDevices", "R_GAxisPars") => {
+                        foreign::grdevices_gaxispars_native_adapter(heap, interner, &values)
+                    }
+                    ("grDevices", "R_CreateAtVector") => {
+                        foreign::grdevices_create_at_vector_native_adapter(heap, interner, &values)
+                    }
+                    ("utils", "objectSize") if values.len() == 1 => {
+                        let bytes = heap
+                            .object(values[0])
+                            .map(r_core::heap::payload_estimate)
+                            .unwrap_or(0)
+                            .max(56) as f64;
+                        let val = heap.alloc(RObject::Real(vec![bytes]));
+                        let cls = heap
+                            .alloc(RObject::String(vec![interner.intern_string("object_size")]));
+                        Ok(r_core::prim::copy_with_attrib(
+                            heap, interner, val, "class", cls,
+                        )?)
                     }
                     ("utils", "octsize") if values.len() == 1 => {
                         let mut s = first_real(heap, values[0])?;
@@ -4106,7 +4042,27 @@ fn call_primitive_cold(
                 }
                 len
             } else {
-                vector_length(heap, operands[0]).unwrap_or(0) as i32
+                match heap.object(operands[0]) {
+                    Some(RObject::Pairlist { .. }) => raw_args(heap, operands[0]).len() as i32,
+                    Some(RObject::Language { cdr, .. }) => (1 + raw_args(heap, *cdr).len()) as i32,
+                    Some(RObject::Environment { frame, .. }) => match frame {
+                        r_core::object::EnvFrame::Empty => 0,
+                        r_core::object::EnvFrame::Single(_) => 1,
+                        r_core::object::EnvFrame::List(bindings) => {
+                            bindings.as_slice().len() as i32
+                        }
+                        r_core::object::EnvFrame::Hash(map) => map.entries().count() as i32,
+                    },
+                    Some(
+                        RObject::Symbol { .. }
+                        | RObject::Closure { .. }
+                        | RObject::Primitive(_)
+                        | RObject::External(_)
+                        | RObject::WeakRef { .. }
+                        | RObject::S4Object,
+                    ) => 1,
+                    _ => vector_length(heap, operands[0]).unwrap_or(0) as i32,
+                }
             };
             let sequence = if len == 0 {
                 r_core::altrep::CompactSeq::new(0, 1, 1)

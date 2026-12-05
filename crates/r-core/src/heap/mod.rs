@@ -13,7 +13,7 @@ mod roots;
 mod state;
 pub use state::{
     Arena, ConditionState, EvalState, IoState, OutputDiversion, PackageState, ResourceLimits,
-    SessionClock, StatsFortranCommon,
+    SessionClock, StatsFortranCommon, TaskCallbackEntry,
 };
 
 pub use alloc::payload_estimate;
@@ -35,6 +35,9 @@ pub struct ContextFrame {
     /// Actual argument promises in caller order with original tags for
     /// S3 rematching.
     pub supplied: ValueId,
+    /// Source reference active when this context was entered — GNU's
+    /// `cptr->srcref` that `.traceback()` attaches to call entries.
+    pub srcref: ValueId,
 }
 
 /// Slot occupancy: either a live object or a free-list link. Free slots

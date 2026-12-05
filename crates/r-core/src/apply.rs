@@ -1071,6 +1071,7 @@ pub fn eval_form(
         nargs,
         callenv: caller_env,
         supplied: ValueId::NIL,
+        srcref: heap.eval.current_srcref,
     });
     let result = eval_extent(heap, interner, args, caller_env, &frame);
     heap.eval.contexts.pop();
@@ -1125,19 +1126,31 @@ fn eval_extent(
         _ => caller_env,
     };
     frame.protect(eval_env);
-    match heap.object(operands[0]) {
+    let outcome = match heap.object(operands[0]) {
         Some(RObject::Expression(items)) => {
             // The clone is only the walking cursor: every item remains
             // reachable through operands[0], which eval_args_up_to_rooted
             // protected as soon as it was produced.
             let items = items.clone();
-            let mut last = ValueId::NIL;
+            let mut res = Ok(ValueId::NIL);
             for item in items {
-                last = eval(heap, interner, item, eval_env)?;
+                match eval(heap, interner, item, eval_env) {
+                    Ok(v) => {
+                        res = Ok(v);
+                    }
+                    Err(sig) => {
+                        res = Err(sig);
+                        break;
+                    }
+                }
             }
-            Ok(last)
+            res
         }
         _ => eval(heap, interner, operands[0], eval_env),
+    };
+    match outcome {
+        Err(RSignal::Return(value, Some(target))) if target == eval_env => Ok(value),
+        other => other,
     }
 }
 

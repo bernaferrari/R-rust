@@ -1226,7 +1226,7 @@ pub fn usemethod_primitive(
             // transparent, while an intervening closure is the inappropriate-
             // use lattice rather than a valid dispatch frame.
             return match result {
-                Ok(value) => Err(RSignal::Return(value)),
+                Ok(value) => Err(RSignal::Return(value, None)),
                 Err(signal) => Err(signal),
             };
         }

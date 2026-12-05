@@ -81,8 +81,9 @@ impl EvalError {
 /// specifies — no panics, no catch_unwind.
 #[derive(Debug, Clone, PartialEq)]
 pub enum RSignal {
-    /// `return(value)` unwinding to the innermost closure body.
-    Return(ValueId),
+    /// `return(value)` unwinding to the target closure/eval frame (`None`
+    /// means the immediately enclosing closure, e.g. `UseMethod`).
+    Return(ValueId, Option<ValueId>),
     /// `break` unwinding to the innermost loop.
     Break,
     /// `next` unwinding to the innermost loop iteration.
@@ -597,7 +598,15 @@ pub fn force_if_promise(
     // the nested evaluation returns.
     let promise_root = heap.eval.eval_roots.frame();
     promise_root.protect(value);
-    let forced = eval(heap, interner, expr, env_id)?;
+    let forced = match eval(heap, interner, expr, env_id) {
+        Ok(val) => val,
+        Err(sig) => {
+            if let Some(RObject::Promise { value: slot, .. }) = heap.object_mut(value) {
+                *slot = ValueId::UNBOUND;
+            }
+            return Err(sig);
+        }
+    };
     if let Some(RObject::Promise { value: slot, .. }) = heap.object_mut(value) {
         *slot = forced;
     }
@@ -635,8 +644,14 @@ fn control_args(heap: &Heap, args: ValueId) -> Vec<ValueId> {
 /// exactly one answer.
 pub(crate) fn protect_eval_result_payload(frame: &crate::roots::RootFrame, outcome: &EvalResult) {
     match outcome {
-        Ok(value) | Err(RSignal::Return(value)) => {
+        Ok(value) => {
             frame.protect(*value);
+        }
+        Err(RSignal::Return(value, target)) => {
+            frame.protect(*value);
+            if let Some(t) = target {
+                frame.protect(*t);
+            }
         }
         Err(RSignal::RestartInvoke { args, .. }) => {
             for value in args {
@@ -721,18 +736,42 @@ fn brace_form(
     interner: &mut SymbolInterner,
     args: ValueId,
     caller_env: ValueId,
+    call_expr: ValueId,
 ) -> EvalResult {
     let parts = control_args(heap, args);
     let Some((last, leading)) = parts.split_last() else {
         return Ok(ValueId::NIL);
     };
-    for expr in leading {
+    let srcrefs: Option<Vec<ValueId>> =
+        crate::attrib::get_attrib_public(heap, interner, call_expr, "srcref").and_then(|id| {
+            match heap.object(id) {
+                Some(RObject::List(items)) => Some(items.clone()),
+                _ => None,
+            }
+        });
+    let prev_srcref = heap.eval.current_srcref;
+    for (idx, expr) in leading.iter().enumerate() {
+        if let Some(ref refs) = srcrefs
+            && let Some(&sr) = refs.get(idx + 1)
+        {
+            heap.eval.current_srcref = sr;
+        }
         // Non-final answers are dead immediately. Scoping the evaluation
         // result here keeps even semantically unreachable temporaries out
         // of the root discipline's conservative in-flight set.
-        let _ = eval(heap, interner, *expr, caller_env)?;
+        if let Err(err) = eval(heap, interner, *expr, caller_env) {
+            heap.eval.current_srcref = prev_srcref;
+            return Err(err);
+        }
     }
-    eval(heap, interner, *last, caller_env)
+    if let Some(ref refs) = srcrefs
+        && let Some(&sr) = refs.get(leading.len() + 1)
+    {
+        heap.eval.current_srcref = sr;
+    }
+    let result = eval(heap, interner, *last, caller_env);
+    heap.eval.current_srcref = prev_srcref;
+    result
 }
 
 /// `if (test) yes else no` with the same coercion lattice as the primitive
@@ -1217,7 +1256,9 @@ fn call(
             // sits after the dots splice so the operand pairlist the forms
             // read is exactly the one the primitive implementations saw.
             match id {
-                crate::primitive_ids::BRACE => brace_form(heap, interner, args, caller_env),
+                crate::primitive_ids::BRACE => {
+                    brace_form(heap, interner, args, caller_env, call_expr)
+                }
                 crate::primitive_ids::IF => if_form(heap, interner, args, caller_env),
                 crate::primitive_ids::WHILE => while_form(heap, interner, args, caller_env),
                 crate::primitive_ids::REPEAT => repeat_form(heap, interner, args, caller_env),
@@ -1396,6 +1437,26 @@ pub fn set_error_call(heap: &mut Heap, interner: &SymbolInterner, call: ValueId)
                 }
             }
             None
+        })
+        .collect();
+    heap.conditions.error_traceback_calls = heap
+        .eval
+        .contexts
+        .iter()
+        .rev()
+        .filter_map(|ctx| {
+            if ctx.call == ValueId::NIL {
+                return None;
+            }
+            if let Some(RObject::Language { car, .. }) = heap.object(ctx.call)
+                && let Some(RObject::Symbol { name, .. }) = heap.object(*car)
+            {
+                let name = interner.symbol_name(*name);
+                if name.starts_with(".rbg_") || name.starts_with(".rport") {
+                    return None;
+                }
+            }
+            Some((ctx.call, ctx.srcref))
         })
         .collect();
 }
@@ -1677,6 +1738,7 @@ pub fn apply_closure_with_bindings(
 
     // The context entry GNU's sys.* family reads — pushed for the body
     // evaluation exactly as GNU's context stack, popped on every exit.
+    let call_srcref = heap.eval.current_srcref;
     heap.eval.contexts.push(ContextFrame {
         frame,
         call: call_expr,
@@ -1688,15 +1750,31 @@ pub fn apply_closure_with_bindings(
         // argument promises still forcing in the generic's frame.
         callenv: context_callenv.unwrap_or(caller_env),
         supplied,
+        srcref: call_srcref,
     });
+    if let Some(closure_srcref) =
+        crate::attrib::get_attrib_public(heap, interner, closure_id, "srcref")
+    {
+        heap.eval.current_srcref = closure_srcref;
+    }
     // The closure boundary absorbs a `return` signal — exactly one frame
     // of unwinding — while break/next/errors propagate outward.
     let code = jit::program(heap, interner, closure_id, body, jit::Trigger::Closure);
     heap.eval.closure_loop_depths.push(heap.eval.loop_depth);
     let result = eval_checked(heap, interner, body, frame, code.as_deref());
     heap.eval.closure_loop_depths.pop();
+    heap.eval.current_srcref = call_srcref;
     heap.eval.contexts.pop();
     finish_closure_activation(heap, interner, frame, result)
+}
+
+fn return_value_for_frame(outcome: &EvalResult, frame: ValueId) -> Option<ValueId> {
+    match outcome {
+        Ok(value) => Some(*value),
+        Err(RSignal::Return(value, None)) => Some(*value),
+        Err(RSignal::Return(value, Some(target))) if *target == frame => Some(*value),
+        _ => None,
+    }
 }
 
 /// The on.exit epilogue and return-signal absorption of a closure
@@ -1736,7 +1814,9 @@ pub fn finish_closure_activation(
         // visibility the jump itself carried, saved at the moment the
         // return fired and preserved across the remaining handlers.
         let body_visible = heap.eval.visible;
+        let saved_exit_return_value = heap.eval.exit_return_value;
         let mut outcome = result;
+        heap.eval.exit_return_value = return_value_for_frame(&outcome, frame);
         // Visibility captured at the in-flight handler return — Some only
         // while the winning outcome is a handler-raised return, reset the
         // moment any later non-return signal supersedes it.
@@ -1752,21 +1832,26 @@ pub fn finish_closure_activation(
                 // payload joins the rooted set before the next handler can
                 // trigger a collection.
                 handler_return_visible = match &signal {
-                    RSignal::Return(_) => Some(heap.eval.visible),
+                    RSignal::Return(_, None) => Some(heap.eval.visible),
+                    RSignal::Return(_, Some(target)) if *target == frame => Some(heap.eval.visible),
                     _ => None,
                 };
                 outcome = Err(signal);
+                heap.eval.exit_return_value = return_value_for_frame(&outcome, frame);
                 protect_eval_result_payload(&handler_roots, &outcome);
             }
         }
+        heap.eval.exit_return_value = saved_exit_return_value;
         heap.eval.visible = handler_return_visible.unwrap_or(body_visible);
         return match outcome {
-            Err(RSignal::Return(value)) => Ok(value),
+            Err(RSignal::Return(value, None)) => Ok(value),
+            Err(RSignal::Return(value, Some(target))) if target == frame => Ok(value),
             other => absorb_loop_jump_at_closure_boundary(other),
         };
     }
     match result {
-        Err(RSignal::Return(value)) => Ok(value),
+        Err(RSignal::Return(value, None)) => Ok(value),
+        Err(RSignal::Return(value, Some(target))) if target == frame => Ok(value),
         other => absorb_loop_jump_at_closure_boundary(other),
     }
 }

@@ -908,4 +908,19 @@ pub enum PrimitiveId {
     LAZYLOADDBFETCH = 9039,
     /// GNU's methods-dispatch state primitive.
     IS_METHODS_DISPATCH_ON = 9040,
+    /// GNU's internal inspection hooks (inspect.c).
+    REFCNT = 9041,
+    ADDRESS = 9042,
+    NAMED = 9043,
+    INSPECT = 9044,
+    /// GNU's returnValue() internal hook for on.exit() handlers.
+    RETURN_VALUE = 9045,
+    /// GNU's sys.on.exit() internal hook.
+    SYS_ON_EXIT = 9046,
+    /// GNU's .Internal(traceback(skip)).
+    TRACEBACK_INTERNAL = 9047,
+    /// GNU's top-level task callback hooks.
+    ADD_TASK_CALLBACK = 9048,
+    REMOVE_TASK_CALLBACK = 9049,
+    GET_TASK_CALLBACK_NAMES = 9050,
 }

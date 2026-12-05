@@ -224,6 +224,15 @@ pub struct Arena {
     pub(super) next_weakref_epoch: u64,
 }
 
+/// One registered top-level task callback (`addTaskCallback`).
+#[derive(Debug, Clone)]
+pub struct TaskCallbackEntry {
+    pub id: u64,
+    pub name: String,
+    pub func: ValueId,
+    pub data: Option<ValueId>,
+}
+
 /// Call frames and dynamic state used while evaluating R code.
 #[derive(Debug, Default)]
 pub struct EvalState {
@@ -305,6 +314,16 @@ pub struct EvalState {
     /// The lazily-allocated width fallback value — 80 exactly as GNU's
     /// default, allocated on first use so the heap owns the object.
     pub options_width_fallback: Option<ValueId>,
+    /// Pending return value of the currently exiting closure context while its
+    /// `on.exit()` handlers run — GNU's `R_ExitContext->returnValue`.
+    pub exit_return_value: Option<ValueId>,
+    /// Active source reference during expression/block/closure evaluation —
+    /// GNU's `R_Srcref`.
+    pub current_srcref: ValueId,
+    /// Registered top-level task callbacks (`addTaskCallback` / `removeTaskCallback`).
+    pub task_callbacks: Vec<TaskCallbackEntry>,
+    /// Monotonic counter for generating default task callback names/ids.
+    pub next_task_callback_id: u64,
 }
 
 /// Errors, warnings, handlers and restart state for this session.
@@ -332,6 +351,8 @@ pub struct ConditionState {
     /// stack to render the concise `Calls:` traceback. Strings are copied so
     /// unwinding and collection never invalidate the traceback.
     pub error_traceback: Vec<String>,
+    /// Inner-to-outer `(call, srcref)` pairs captured on error for `.Traceback`.
+    pub error_traceback_calls: Vec<(ValueId, ValueId)>,
     /// The explicit warning-attribution override while a mathlib warning
     /// signals — NIL outside the mathlib drain exactly as the ordinary
     /// path's context-scanning attribution arranges.

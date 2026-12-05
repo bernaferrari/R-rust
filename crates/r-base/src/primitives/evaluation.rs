@@ -239,7 +239,7 @@ pub fn return_form(
         }
         _ => return Err(EvalError::UnsupportedForm("return arity").into()),
     };
-    Err(RSignal::Return(value))
+    Err(RSignal::Return(value, Some(caller_env)))
 }
 
 /// break/next at their own evaluation site exactly as GNU's findcontext:
@@ -2868,4 +2868,290 @@ pub(super) fn as_function_default(
         });
     }
     Ok(heap.alloc(RObject::Closure { formals, body, env }))
+}
+
+/// Wrapper stored inside `RObject::External` by `.Internal(address(x))` so
+/// `identical()` compares object identities accurately.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct ValueAddress(pub ValueId);
+
+pub(super) fn refcnt_builtin(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let _operands = eval_args(heap, interner, args, caller_env, 1)?;
+    Ok(heap.alloc(RObject::Integer(vec![1])))
+}
+
+pub(super) fn named_builtin(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let _operands = eval_args(heap, interner, args, caller_env, 1)?;
+    Ok(heap.alloc(RObject::Integer(vec![1])))
+}
+
+pub(super) fn address_builtin(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let operands = eval_args(heap, interner, args, caller_env, 1)?;
+    Ok(heap.alloc(RObject::External(std::rc::Rc::new(ValueAddress(
+        operands[0],
+    )))))
+}
+
+pub(super) fn inspect_builtin(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let operands = eval_args_up_to(heap, interner, args, caller_env, 3)?;
+    let Some(&obj) = operands.first() else {
+        return Err(EvalError::TypeError("inspect requires an object").into());
+    };
+    let len = vector_length(heap, obj).unwrap_or(0);
+    let line = format!("@{:?} (len={})\n", obj, len);
+    heap.io.output.push_str(&line);
+    Ok(obj)
+}
+
+pub(super) fn return_value_builtin(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let operands = eval_args_up_to(heap, interner, args, caller_env, 1)?;
+    if let Some(rv) = heap.eval.exit_return_value {
+        return Ok(rv);
+    }
+    Ok(operands.first().copied().unwrap_or(ValueId::NIL))
+}
+
+pub(super) fn sys_on_exit_builtin(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let _ = eval_args_up_to(heap, interner, args, caller_env, 0)?;
+    // GNU do_sys(case 7): `sys.on.exit()` is a closure calling
+    // `.Internal(sys.on.exit())`, so the target frame is `sys.on.exit`'s
+    // calling environment (`ctx.callenv`).
+    let target_env = heap
+        .eval
+        .contexts
+        .iter()
+        .rev()
+        .find(|ctx| ctx.frame == caller_env && ctx.closure != ValueId::NIL)
+        .map(|ctx| ctx.callenv)
+        .unwrap_or(caller_env);
+    let Some(handlers) = heap.eval.exit_handlers.get(&target_env).cloned() else {
+        return Ok(ValueId::NIL);
+    };
+    match handlers.as_slice() {
+        [] => Ok(ValueId::NIL),
+        [single] => Ok(*single),
+        many => {
+            let mut cdr = ValueId::NIL;
+            for &expr in many.iter().rev() {
+                cdr = heap.alloc(RObject::Pairlist {
+                    car: expr,
+                    cdr,
+                    tag: ValueId::NIL,
+                });
+            }
+            let brace_sym = interner.intern_symbol("{");
+            let brace = heap.alloc(RObject::Symbol {
+                name: brace_sym,
+                value: ValueId::UNBOUND,
+                internal: ValueId::NIL,
+            });
+            Ok(heap.alloc(RObject::Language {
+                car: brace,
+                cdr,
+                tag: ValueId::NIL,
+            }))
+        }
+    }
+}
+
+pub(crate) fn build_traceback_pairlist(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    entries: &[(ValueId, ValueId)],
+) -> EvalResult {
+    let mut out = ValueId::NIL;
+    for &(call, srcref) in entries.iter().rev() {
+        let deparsed = r_core::print::deparse(heap, interner, call);
+        let lines: Vec<_> = deparsed
+            .split('\n')
+            .map(|line| interner.intern_string(line))
+            .collect();
+        let mut elem = heap.alloc(RObject::String(lines));
+        if srcref != ValueId::NIL {
+            elem = r_core::prim::copy_with_attrib(heap, interner, elem, "srcref", srcref)?;
+        }
+        out = heap.alloc(RObject::Pairlist {
+            car: elem,
+            cdr: out,
+            tag: ValueId::NIL,
+        });
+    }
+    Ok(out)
+}
+
+pub(super) fn traceback_internal_builtin(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let operands = eval_args(heap, interner, args, caller_env, 1)?;
+    let skip_val = first_real(heap, operands[0])?;
+    if !skip_val.is_finite() || skip_val < 0.0 {
+        return Err(EvalError::Condition("invalid 'skip' value".to_string()).into());
+    }
+    let skip = skip_val as usize;
+    let entries: Vec<(ValueId, ValueId)> = heap
+        .eval
+        .contexts
+        .iter()
+        .rev()
+        .filter_map(|ctx| {
+            if ctx.call == ValueId::NIL {
+                return None;
+            }
+            if let Some(RObject::Language { car, .. }) = heap.object(ctx.call)
+                && let Some(RObject::Symbol { name, .. }) = heap.object(*car)
+            {
+                let name = interner.symbol_name(*name);
+                if name.starts_with(".rbg_") || name.starts_with(".rport") {
+                    return None;
+                }
+            }
+            Some((ctx.call, ctx.srcref))
+        })
+        .skip(skip)
+        .collect();
+    build_traceback_pairlist(heap, interner, &entries)
+}
+
+pub(super) fn add_task_callback_builtin(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let operands = eval_args(heap, interner, args, caller_env, 4)?;
+    let func = operands[0];
+    let data = operands[1];
+    let use_data = logical_scalar(heap, operands[2]);
+    let name_arg = operands[3];
+    let supplied_name = match heap.object(name_arg) {
+        Some(RObject::String(vals)) if !vals.is_empty() => {
+            Some(interner.string_text(vals[0]).to_string())
+        }
+        _ => None,
+    };
+    heap.eval.next_task_callback_id += 1;
+    let id = heap.eval.next_task_callback_id;
+    let name = supplied_name.unwrap_or_else(|| id.to_string());
+    let zero_based_pos = heap.eval.task_callbacks.len() as i32;
+    heap.eval
+        .task_callbacks
+        .push(r_core::heap::TaskCallbackEntry {
+            id,
+            name: name.clone(),
+            func,
+            data: if use_data { Some(data) } else { None },
+        });
+    let idx = heap.alloc(RObject::Integer(vec![zero_based_pos]));
+    let names = heap.alloc(RObject::String(vec![interner.intern_string(&name)]));
+    Ok(r_core::prim::copy_with_attrib(
+        heap, interner, idx, "names", names,
+    )?)
+}
+
+pub(super) fn remove_task_callback_builtin(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let operands = eval_args(heap, interner, args, caller_env, 1)?;
+    let which = operands[0];
+    let removed = match heap.object(which) {
+        Some(RObject::String(vals)) => {
+            if let Some(&first) = vals.first() {
+                let target = interner.string_text(first).to_string();
+                if let Some(pos) = heap
+                    .eval
+                    .task_callbacks
+                    .iter()
+                    .position(|cb| cb.name == target)
+                {
+                    heap.eval.task_callbacks.remove(pos);
+                    true
+                } else {
+                    false
+                }
+            } else {
+                false
+            }
+        }
+        _ => {
+            let id = match heap.object(which) {
+                Some(RObject::Integer(vals)) => vals.first().copied().unwrap_or(i32::MIN),
+                Some(RObject::Real(vals)) => vals
+                    .first()
+                    .copied()
+                    .filter(|v| v.is_finite())
+                    .map(|v| v as i32)
+                    .unwrap_or(i32::MIN),
+                _ => i32::MIN,
+            };
+            if id == i32::MIN {
+                false
+            } else if id < 1 {
+                return Err(EvalError::Condition(
+                    "negative index passed to R_removeTaskCallbackByIndex".to_string(),
+                )
+                .into());
+            } else {
+                let idx = (id - 1) as usize;
+                if idx < heap.eval.task_callbacks.len() {
+                    heap.eval.task_callbacks.remove(idx);
+                    true
+                } else {
+                    false
+                }
+            }
+        }
+    };
+    Ok(heap.alloc(RObject::Logical(vec![i32::from(removed)])))
+}
+
+pub(super) fn get_task_callback_names_builtin(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let _ = eval_args_up_to(heap, interner, args, caller_env, 0)?;
+    let names: Vec<_> = heap
+        .eval
+        .task_callbacks
+        .iter()
+        .map(|cb| interner.intern_string(&cb.name))
+        .collect();
+    Ok(heap.alloc(RObject::String(names)))
 }

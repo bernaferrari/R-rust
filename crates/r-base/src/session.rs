@@ -422,7 +422,94 @@ impl Session {
         // verrorcall_dflt arranges — geterrmessage answers the composed
         // bytes, call attribution and traceback included.
         self.heap.conditions.err_message.clone_from(&composed);
+        if let Some(base) = self.heap.packages.base_env_id {
+            let entries = self.heap.conditions.error_traceback_calls.clone();
+            if !entries.is_empty()
+                && let Ok(tb) = crate::primitives::build_traceback_pairlist(
+                    &mut self.heap,
+                    &mut self.interner,
+                    &entries,
+                )
+            {
+                let tb_sym = self.interner.intern_symbol(".Traceback");
+                let _ = env::define_unlocked_internal(&mut self.heap, base, tb_sym, tb);
+            }
+        }
         r_core::diagnostic::escape_diagnostic_bytes(&composed)
+    }
+
+    fn run_task_callbacks(&mut self, expr: ValueId, value: ValueId, ok: bool, visible: bool) {
+        if self.heap.eval.task_callbacks.is_empty() {
+            return;
+        }
+        let callbacks = self.heap.eval.task_callbacks.clone();
+        let saved_visible = self.heap.eval.visible;
+        let quote_sym = self.interner.intern_symbol("quote");
+        let quote_id = self.heap.alloc(RObject::Symbol {
+            name: quote_sym,
+            value: ValueId::UNBOUND,
+            internal: ValueId::NIL,
+        });
+        let wrap_quote = |heap: &mut Heap, arg: ValueId| -> ValueId {
+            let tail = heap.alloc(RObject::Pairlist {
+                car: arg,
+                cdr: ValueId::NIL,
+                tag: ValueId::NIL,
+            });
+            heap.alloc(RObject::Language {
+                car: quote_id,
+                cdr: tail,
+                tag: ValueId::NIL,
+            })
+        };
+        let ok_val = self.heap.alloc(RObject::Logical(vec![i32::from(ok)]));
+        let vis_val = self.heap.alloc(RObject::Logical(vec![i32::from(visible)]));
+        let mut to_remove = Vec::new();
+        for cb in callbacks {
+            let mut arg_list = vec![
+                wrap_quote(&mut self.heap, expr),
+                wrap_quote(&mut self.heap, value),
+                ok_val,
+                vis_val,
+            ];
+            if let Some(data) = cb.data {
+                arg_list.push(wrap_quote(&mut self.heap, data));
+            }
+            let mut cdr = ValueId::NIL;
+            for arg in arg_list.into_iter().rev() {
+                cdr = self.heap.alloc(RObject::Pairlist {
+                    car: arg,
+                    cdr,
+                    tag: ValueId::NIL,
+                });
+            }
+            let call = self.heap.alloc(RObject::Language {
+                car: cb.func,
+                cdr,
+                tag: ValueId::NIL,
+            });
+            match eval(&mut self.heap, &mut self.interner, call, self.global_env) {
+                Ok(res) => {
+                    let keep = match self.heap.object(res) {
+                        Some(RObject::Logical(v)) => v.first().copied().unwrap_or(0) == 1,
+                        _ => false,
+                    };
+                    if !keep {
+                        to_remove.push(cb.id);
+                    }
+                }
+                Err(_) => {
+                    to_remove.push(cb.id);
+                }
+            }
+        }
+        if !to_remove.is_empty() {
+            self.heap
+                .eval
+                .task_callbacks
+                .retain(|cb| !to_remove.contains(&cb.id));
+        }
+        self.heap.eval.visible = saved_visible;
     }
 
     /// GNU's PrintValueEnv arrangement exactly: functions and classed
@@ -650,6 +737,8 @@ impl Session {
             // completed. Any warnings or contained errors they produce are
             // drained inside this helper rather than left for a later task.
             self.drain_finalizers_into_output();
+            let visible = self.heap.eval.visible;
+            self.run_task_callbacks(*expr, value, true, visible);
         }
         Ok(self.take_output_capture().0)
     }
@@ -784,8 +873,11 @@ impl Session {
                     // nonfatal diagnostics join the streams after those
                     // effects rather than rewriting their ordering.
                     self.drain_finalizers_into_full(&mut full);
+                    let visible = self.heap.eval.visible;
+                    self.run_task_callbacks(*expr, value, true, visible);
+                    append_capture_to_full(&mut full, self.take_output_capture());
                     full.value = Some(value);
-                    full.visible = self.heap.eval.visible;
+                    full.visible = visible;
                 }
                 Err(signal) => {
                     // The uncaught composition precedes the maintenance

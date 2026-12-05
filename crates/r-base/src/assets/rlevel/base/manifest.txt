@@ -145,3 +145,5 @@ notin.R
 find_package.R
 trace.R
 s3extensions.R
+traceback.R
+taskCallback.R

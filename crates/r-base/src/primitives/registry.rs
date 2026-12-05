@@ -1769,6 +1769,16 @@ pub fn primitive_id_for_name(name: &str) -> Option<PrimitiveId> {
         "crossprod" => Some(CROSSPROD),
         "tcrossprod" => Some(TCROSSPROD),
         "max.col" => Some(MAXCOL),
+        "refcnt" => Some(PrimitiveId::REFCNT),
+        "address" => Some(PrimitiveId::ADDRESS),
+        "named" => Some(PrimitiveId::NAMED),
+        "inspect" => Some(PrimitiveId::INSPECT),
+        "returnValue" => Some(PrimitiveId::RETURN_VALUE),
+        "sys.on.exit" => Some(PrimitiveId::SYS_ON_EXIT),
+        "traceback" => Some(PrimitiveId::TRACEBACK_INTERNAL),
+        "addTaskCallback" => Some(PrimitiveId::ADD_TASK_CALLBACK),
+        "removeTaskCallback" => Some(PrimitiveId::REMOVE_TASK_CALLBACK),
+        "getTaskCallbackNames" => Some(PrimitiveId::GET_TASK_CALLBACK_NAMES),
         _ => None,
     }
 }
@@ -2325,6 +2335,9 @@ const GNU_INTERNAL_ONLY_NAMES: &[&str] = &[
     "curlGetHeaders",
     "curlDownload",
     "compilerVersion",
+    "addTaskCallback",
+    "removeTaskCallback",
+    "getTaskCallbackNames",
 ];
 
 pub(super) fn gnu_internal_only_primitive(name: &str) -> bool {
