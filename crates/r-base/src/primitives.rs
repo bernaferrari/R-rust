@@ -32,6 +32,7 @@ pub use attributes::{
 };
 
 mod bytecode;
+mod rd;
 
 mod coercion;
 mod sampling;

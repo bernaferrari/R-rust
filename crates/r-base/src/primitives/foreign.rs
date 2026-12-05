@@ -2066,6 +2066,7 @@ pub fn foreign_interface_stub(
                 ("grDevices", "playSnapshot") if values.len() == 1 => {
                     r_graphics::play_graphics_snapshot(heap, interner, values[0])
                 }
+                ("tools", "parseRd") => rd::parse_rd_external(heap, interner, &values, caller_env),
                 ("stats", "nlm") if values.len() == 11 => {
                     let call_args = value_pairlist(heap, &values);
                     nlm_fit_primitive(heap, interner, call_args, caller_env)

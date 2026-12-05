@@ -103,6 +103,10 @@ pub const R_HOME_FILES: &[(&str, &[u8])] = &[
         "share/texmf/tex/latex/Rd.sty",
         b"% rport resident texmf latex directory\n",
     ),
+    (
+        "share/Rd/macros/system.Rd",
+        include_bytes!("assets/share/Rd/macros/system.Rd"),
+    ),
 ];
 
 /// Non-DESCRIPTION package resources carried byte-for-byte from GNU's
