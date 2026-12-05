@@ -8,6 +8,7 @@ utils.part02.R
 New-Internal.R
 zzz.R
 dput.R
+dump.R
 zapsmall.R
 New-Internal.part02.R
 ifelse.R

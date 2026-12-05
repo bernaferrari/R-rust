@@ -1490,7 +1490,7 @@ pub fn matrix_ops_primitive(
             return crossprod_dimnames(heap, interner, shaped, pair[0], Some(pair[1]), op);
         }
     }
-    let operands = vec![operands[0]];
+    let operands = [operands[0]];
     // GNU's vector promotion exactly: dimensionless input reads as the
     // n×1 column vector — crossprod answering the 1×1 sum of squares,
     // tcrossprod the n×n outer product.

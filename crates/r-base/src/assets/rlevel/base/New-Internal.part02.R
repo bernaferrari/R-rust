@@ -46,13 +46,13 @@ RNGversion <- function(vstr)
     if (length(vnum) < 2L)
 	stop("malformed version string")
     if (vnum[1L] == 0 && vnum[2L] < 99) # R < 1.0.0
-	RNGkind("Wichmann-Hill", "Buggy Kinderman-Ramage", "Rounding", "Buggy BTPE")
+	invisible(RNGkind("Wichmann-Hill", "Buggy Kinderman-Ramage", "Rounding", "Buggy BTPE"))
     else if (vnum[1L] == 0 || vnum[1L] == 1 && vnum[2L] <= 6) # R <= 1.6.z
-	RNGkind("Marsaglia-Multicarry", "Buggy Kinderman-Ramage", "Rounding", "Buggy BTPE")
+	invisible(RNGkind("Marsaglia-Multicarry", "Buggy Kinderman-Ramage", "Rounding", "Buggy BTPE"))
     else if (vnum[1L] <= 2 || vnum[1L] == 3 && vnum[2L] <= 5) # R <= 3.5.z
-	RNGkind("Mersenne-Twister", "Inversion", "Rounding", "Buggy BTPE")
+	invisible(RNGkind("Mersenne-Twister", "Inversion", "Rounding", "Buggy BTPE"))
     else if (vnum[1L] <= 3 || vnum[1L] == 4 && vnum[2L] <= 6) # R <= 4.6.z
-	RNGkind("Mersenne-Twister", "Inversion", "Rejection", "Buggy BTPE")
+	invisible(RNGkind("Mersenne-Twister", "Inversion", "Rejection", "Buggy BTPE"))
     else # R > 4.6.z
-	RNGkind("Mersenne-Twister", "Inversion", "Rejection", "BTPE")
+	invisible(RNGkind("Mersenne-Twister", "Inversion", "Rejection", "BTPE"))
 }

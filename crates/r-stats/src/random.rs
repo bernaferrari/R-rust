@@ -1069,14 +1069,62 @@ fn isnan_rt(x: f64) -> bool {
     x.is_nan()
 }
 
-zoo_primitive!(
-    rf_primitive,
-    ["df1", "df2"],
-    [1.0, 1.0],
-    |rng: &mut dyn FnMut() -> f64, ms: &mut r_math::state::MathState, ps: &[f64]| {
-        r_math::dist::f_dist::rf(rng, ms, ps[0], ps[1])
+/// rf(n, df1, df2, ncp) — GNU's noncentral arrangement exactly: an
+/// absent ncp uses the central stream lattice, while a supplied ncp
+/// routes through rnchisq exactly as rnf arranges.
+pub fn rf_primitive(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let slots = eval_matched_args(
+        heap,
+        interner,
+        args,
+        caller_env,
+        &["n", "df1", "df2", "ncp"],
+    )?;
+    let n = slots[0]
+        .and_then(|v| reals_of_value(heap, v).ok())
+        .and_then(|v| v.first().copied())
+        .unwrap_or(1.0)
+        .max(0.0) as usize;
+    let df1s = slots[1]
+        .and_then(|v| reals_of_value(heap, v).ok())
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| vec![1.0]);
+    let df2s = slots[2]
+        .and_then(|v| reals_of_value(heap, v).ok())
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| vec![1.0]);
+    let ncps = slots[3]
+        .and_then(|v| reals_of_value(heap, v).ok())
+        .filter(|v| !v.is_empty());
+    import_random_seed(heap, interner, caller_env)?;
+    let mut out = Vec::with_capacity(n.min(10_000_000));
+    {
+        let rng = &mut heap.rng;
+        let mut unif = move || rng.unif();
+        for i in 0..n.min(10_000_000) {
+            let df1 = df1s[i % df1s.len()];
+            let df2 = df2s[i % df2s.len()];
+            let draw = match &ncps {
+                Some(nv) => r_math::dist::nf_dist::rnf_inner(
+                    &mut unif,
+                    &mut heap.math,
+                    df1,
+                    df2,
+                    nv[i % nv.len()],
+                ),
+                None => r_math::dist::f_dist::rf(&mut unif, &mut heap.math, df1, df2),
+            };
+            out.push(draw);
+        }
     }
-);
+    sync_random_seed(heap, interner, caller_env);
+    Ok(heap.alloc(RObject::Real(out)))
+}
 zoo_primitive!(
     rlnorm_primitive,
     ["meanlog", "sdlog"],
