@@ -9,6 +9,7 @@
     if (is.null(continue)) continue <- "+ "
     width.cutoff <- max(20, getOption("width"))
     control <- c("keepInteger", "showAttributes", "keepNA")
+    val <- NULL
     for (expr in exprs) {
         ## source(exprs=) deparses a length-one expression vector, then
         ## strips the outer expression() wrapper. That outer frame affects
@@ -23,9 +24,10 @@
         if (length(lines) > 1)
             for (l in lines[-1]) cat(continue, l, "\n", sep = "")
         v <- withVisible(eval(expr, envir = local))
+        val <- v$value
         if (v$visible) print(v$value)
     }
-    invisible(NULL)
+    invisible(val)
 }
 
 ## GNU's withAutoprint exactly — braced expressions unwrap to their

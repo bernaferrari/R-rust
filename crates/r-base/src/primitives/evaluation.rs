@@ -388,7 +388,9 @@ pub fn sequence_elements(heap: &mut Heap, seq: ValueId) -> Result<Vec<ValueId>, 
             values.iter().map(|v| RObject::Complex(vec![*v])).collect()
         }
         Some(RObject::Raw(values)) => values.iter().map(|v| RObject::Raw(vec![*v])).collect(),
-        Some(RObject::List(elements)) => return Ok(elements.clone()),
+        Some(RObject::List(elements) | RObject::Expression(elements)) => {
+            return Ok(elements.clone());
+        }
         // Pairlist chains iterate their node cars exactly as apply over
         // formals does in GNU.
         Some(RObject::Pairlist { .. }) => {

@@ -41,8 +41,22 @@ deparse <-
 	     backtick = mode(expr) %in% c("call", "expression", "(", "function"),
 	     control = c("keepNA", "keepInteger", "niceNames", "showAttributes"),
              nlines = -1L)
-    .Internal(deparse(expr, width.cutoff, backtick,
-                      .deparseOpts(control), nlines))
+{
+    opts <- .deparseOpts(control)
+    out <- .Internal(deparse(expr, width.cutoff, backtick, opts, nlines))
+    ## GNU deparse.c never wraps top-level pairlists or `~` formulas in
+    ## quote(), even when quoteExpressions (bit 2) is enabled.
+    if (bitwAnd(as.integer(opts), 2L) != 0L && length(out) >= 1L &&
+        startsWith(out[1L], "quote(") &&
+        (is.pairlist(expr) ||
+         (is.call(expr) && identical(expr[[1L]], as.name("~"))))) {
+        out[1L] <- substr(out[1L], 7L, nchar(out[1L]))
+        last <- length(out)
+        if (endsWith(out[last], ")"))
+            out[last] <- substr(out[last], 1L, nchar(out[last]) - 1L)
+    }
+    out
+}
 
 ## GNU verbatim from src/library/base/R/dput.R — the public closure whose
 ## character-file unwrapping opens and closes its own connection exactly

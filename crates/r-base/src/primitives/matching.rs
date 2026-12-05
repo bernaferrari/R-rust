@@ -1201,6 +1201,7 @@ pub(super) fn duplicated_builtin(
                 return Ok(items);
             }
             match heap.object(value) {
+                Some(RObject::String(_)) => Ok(Vec::new()),
                 Some(RObject::Logical(values)) => Ok(values
                     .iter()
                     .map(|v| {

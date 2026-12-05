@@ -141,7 +141,9 @@ impl ElementPlan {
             Some(RObject::String(values)) => Ok((ElementPlan::AtomicString(x), values.len())),
             Some(RObject::Complex(values)) => Ok((ElementPlan::AtomicComplex(x), values.len())),
             Some(RObject::Raw(values)) => Ok((ElementPlan::AtomicRaw(x), values.len())),
-            Some(RObject::List(elements)) => Ok((ElementPlan::ListPass(x), elements.len())),
+            Some(RObject::List(elements) | RObject::Expression(elements)) => {
+                Ok((ElementPlan::ListPass(x), elements.len()))
+            }
             Some(RObject::Pairlist { .. }) => {
                 let mut count = 0usize;
                 let mut cursor = x;
@@ -234,7 +236,7 @@ impl ElementPlan {
                 heap.alloc(RObject::Raw(vec![scalar]))
             }
             ElementPlan::ListPass(source) => match heap.object(*source) {
-                Some(RObject::List(elements)) => {
+                Some(RObject::List(elements) | RObject::Expression(elements)) => {
                     elements.get(index).copied().unwrap_or(ValueId::NIL)
                 }
                 _ => ValueId::NIL,

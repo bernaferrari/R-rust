@@ -1005,7 +1005,9 @@ fn sequence_elements(heap: &mut Heap, seq: ValueId) -> Result<Vec<ValueId>, RSig
             values.iter().map(|v| RObject::Complex(vec![*v])).collect()
         }
         Some(RObject::Raw(values)) => values.iter().map(|v| RObject::Raw(vec![*v])).collect(),
-        Some(RObject::List(elements)) => return Ok(elements.clone()),
+        Some(RObject::List(elements) | RObject::Expression(elements)) => {
+            return Ok(elements.clone());
+        }
         Some(RObject::Pairlist { .. }) => {
             let mut out = Vec::new();
             let mut cursor = seq;
