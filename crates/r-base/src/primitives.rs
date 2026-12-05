@@ -319,7 +319,7 @@ use primitive_ids::{
     DOT_SUBSET, DOT_SUBSET2, DOTCHART, DOTS_ELT, DOTS_LENGTH, DOTS_NAMES, DPOIS, DPUT, DROP_FN,
     DROPLEVELS, DT, DUNIF, DUPLICATED, DWEIBULL, EIGEN_GENERAL, EMPTYENV, ENC2NATIVE, ENC2UTF8,
     ENCODING_ASSIGN, ENCODING_FN, ENDSWITH, ENV_IS_LOCKED, ENV2LIST, ENVIRONMENT,
-    ENVIRONMENT_ASSIGN, ENVIRONMENT_NAME, EQ, EVAL_FN, EXISTS, EXP, EXPAND_GRID, EXPM1,
+    ENVIRONMENT_ASSIGN, ENVIRONMENT_NAME, EQ, EVAL_FN, EXEC, EXISTS, EXP, EXPAND_GRID, EXPM1,
     EXPRESSION_FN, EXTERNAL_GRAPHICS, EXTRACT, EXTSOFTVERSION, FACTOR, FACTORIAL, FFT, FFT_C,
     FILE_ACCESS, FILE_APPEND, FILE_COPY, FILE_CREATE, FILE_EXISTS, FILE_FN, FILE_INFO, FILE_LINK,
     FILE_MTIME, FILE_PATH, FILE_REMOVE, FILE_RENAME, FILE_SIZE, FILE_SYMLINK, FILTER_FN, FIND_FN,
@@ -332,12 +332,13 @@ use primitive_ids::{
     INTERNAL, INTERRUPTS_SUSPENDED, INTERSECT, INTTOUTF8, INVISIBLE, INVOKE_RESTART, IQR_FN,
     IS_ARRAY, IS_ATOMIC, IS_CALL, IS_CHARACTER_FN, IS_COMPLEX, IS_DATA_FRAME, IS_DOUBLE_FN,
     IS_ENVIRONMENT, IS_EXPRESSION, IS_FACTOR, IS_FINITE, IS_FUNCTION, IS_GENERIC, IS_INFINITE,
-    IS_INTEGER_FN, IS_LANGUAGE, IS_LIST, IS_LOADED, IS_LOGICAL_FN, IS_MATRIX, IS_NA, IS_NAN,
-    IS_NULL, IS_NUMERIC_FN, IS_OBJECT, IS_ORDERED, IS_PAIRLIST, IS_PRIMITIVE, IS_RAW, IS_RECURSIVE,
-    IS_RESTART, IS_S4, IS_S4_TEST, IS_SINGLE, IS_SYMBOL, IS_TRUE, IS_UNSORTED, IS_VECTOR, ISOPEN,
-    KALMAN_FORE, KALMAN_LIKE, KALMAN_SMOOTH, L10N_INFO, LAPPLY, LAYOUT, LBETA, LBFGSB_FIT, LCHOOSE,
-    LE, LENGTH, LENGTH_ASSIGN, LENGTHS, LEVELS, LEVELS_ASSIGN, LFACTORIAL, LGAMMAFN, LIB_PATHS,
-    LIBRARY, LINES_FN, LIST, LIST_DIRS, LIST_FILES, LIST2ENV, LOAD, LOCAL_FN, LOCK_BINDING,
+    IS_INTEGER_FN, IS_LANGUAGE, IS_LIST, IS_LOADED, IS_LOGICAL_FN, IS_MATRIX,
+    IS_METHODS_DISPATCH_ON, IS_NA, IS_NAN, IS_NULL, IS_NUMERIC_FN, IS_OBJECT, IS_ORDERED,
+    IS_PAIRLIST, IS_PRIMITIVE, IS_RAW, IS_RECURSIVE, IS_RESTART, IS_S4, IS_S4_TEST, IS_SINGLE,
+    IS_SYMBOL, IS_TRUE, IS_UNSORTED, IS_VECTOR, ISOPEN, KALMAN_FORE, KALMAN_LIKE, KALMAN_SMOOTH,
+    L10N_INFO, LAPPLY, LAYOUT, LAZYLOADDBFETCH, LBETA, LBFGSB_FIT, LCHOOSE, LE, LENGTH,
+    LENGTH_ASSIGN, LENGTHS, LEVELS, LEVELS_ASSIGN, LFACTORIAL, LGAMMAFN, LIB_PATHS, LIBRARY,
+    LINES_FN, LIST, LIST_DIRS, LIST_FILES, LIST2ENV, LOAD, LOCAL_FN, LOCK_BINDING,
     LOCK_ENVIRONMENT, LOESS_FN, LOG, LOG1P, LOG2, LOG10, LOGICAL_CTOR, LOGLIN_FIT, LOWESS, LS, LT,
     MAD, MAKE_ACTIVE_BINDING, MAKE_NAMES, MAKE_UNIQUE, MAP_FN, MAPPLY, MATCH, MATCHARG, MATCHCALL,
     MATPLOT, MATRIX, MATRIX_MULT, MAX, MAXCOL, MEAN, MEDIAN, MEM_COMPRESS, MEM_DECOMPRESS,
@@ -373,10 +374,10 @@ use primitive_ids::{
     SWITCH, SYS_CALL, SYS_CHMOD, SYS_DATE, SYS_FRAME, SYS_FUNCTION, SYS_GETENV, SYS_GETLOCALE,
     SYS_GETPID, SYS_INFO, SYS_LOCALECONV, SYS_NFRAME, SYS_PARENT, SYS_READLINK, SYS_SETENV,
     SYS_SETLOCALE, SYS_SOURCE, SYS_TIME, SYS_UMASK, SYS_UNSETENV, SYS_WHICH, SYSTEM, SYSTEM_FILE,
-    SYSTEM_TIME, SYSTEM2, TABLE, TABULATE, TAIL_FN, TAN, TANH_F, TANPI, TAPPLY, TCROSSPROD,
-    TEMPDIR, TEMPFILE, TERRAIN_COLORS, TEXT_FN, TILDE, TITLE_FN, TOLOWER, TOPO_COLORS, TOSTRING,
-    TOUPPER, TRACEMEM, TRANSFORM, TRANSPOSE, TRIGAMMA, TRIMWS, TRUNC, TRY_INVOKE_RESTART, TRYCATCH,
-    TSP, TSP_ASSIGN, TYPEOF, UNCFILL_POSIXLT, UNCLASS, UNION, UNIQUE, UNLINK, UNLIST,
+    SYSTEM_TIME, SYSTEM2, TABLE, TABULATE, TAIL_FN, TAILCALL, TAN, TANH_F, TANPI, TAPPLY,
+    TCROSSPROD, TEMPDIR, TEMPFILE, TERRAIN_COLORS, TEXT_FN, TILDE, TITLE_FN, TOLOWER, TOPO_COLORS,
+    TOSTRING, TOUPPER, TRACEMEM, TRANSFORM, TRANSPOSE, TRIGAMMA, TRIMWS, TRUNC, TRY_INVOKE_RESTART,
+    TRYCATCH, TSP, TSP_ASSIGN, TYPEOF, UNCFILL_POSIXLT, UNCLASS, UNION, UNIQUE, UNLINK, UNLIST,
     UNLOCK_BINDING, UNNAME, UNSERIALIZE, UNTRACEMEM, URL_FN, USEMETHOD, UTF8TOINT, VALIDENC,
     VALIDOBJECT, VALIDUTF8, VAPPLY, VAR, VAR_COV, VECTOR_FN, WARNING, WEEKDAYS, WEIGHTED_MEAN,
     WHICH, WHICH_MAX, WHICH_MIN, WHILE, WITH, WITH_CALLING_HANDLERS, WITH_RESTARTS, WITHIN,
@@ -2788,7 +2789,14 @@ fn call_primitive_cold(
         PRINT_DEFERRED_WARNINGS => Ok(ValueId::NIL),
         IS_PRIMITIVE => {
             let operands = eval_args(heap, interner, args, caller_env, 1)?;
-            let is = matches!(heap.object(operands[0]), Some(RObject::Primitive(_)));
+            // rport implements many base closures as primitive ids for
+            // evaluation efficiency. GNU's user-visible is.primitive
+            // classification follows the oracle's baseenv table, not the
+            // implementation object tag.
+            let is = match heap.object(operands[0]) {
+                Some(RObject::Primitive(id)) => registry::is_gnu_primitive_id(*id),
+                _ => false,
+            };
             Ok(heap.alloc(RObject::Logical(vec![if is { 1 } else { 0 }])))
         }
         SAVE => save_primitive(heap, interner, args, caller_env),
@@ -3613,6 +3621,25 @@ fn call_primitive_cold(
         }
         LOCAL_FN => environment::local_builtin(heap, interner, args, caller_env),
         EVAL_FN => evaluation::eval_builtin(heap, interner, args, caller_env),
+        EXEC => evaluation::exec_builtin(heap, interner, args, caller_env),
+        TAILCALL => evaluation::tailcall_builtin(heap, interner, args, caller_env),
+        LAZYLOADDBFETCH => evaluation::lazyloaddbfetch_builtin(heap, interner, args, caller_env),
+        IS_METHODS_DISPATCH_ON => {
+            // GNU's methods-dispatch switch answers the prior state and
+            // updates only when onOff is non-NULL.
+            let raw = raw_args(heap, args);
+            let value = if let Some(expr) = raw.first().copied() {
+                let evaluated = eval(heap, interner, expr, caller_env)?;
+                force_if_promise(heap, interner, evaluated)?
+            } else {
+                ValueId::NIL
+            };
+            let prior = !heap.eval.methods_dispatch_disabled;
+            if value != ValueId::NIL {
+                heap.eval.methods_dispatch_disabled = !gnu_boolean_scalar(heap, interner, value)?;
+            }
+            Ok(heap.alloc(RObject::Logical(vec![i32::from(prior)])))
+        }
         DEPARSE1 => printing::deparse1_builtin(heap, interner, args, caller_env),
         DPUT => serialization::dput_builtin(heap, interner, args, caller_env),
         DGET => serialization::dget_builtin(heap, interner, args, caller_env),

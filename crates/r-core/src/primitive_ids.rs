@@ -901,4 +901,11 @@ pub enum PrimitiveId {
     /// through their base wrappers exactly as .Internal arranges.
     UTF8TOINT = 9035,
     INTTOUTF8 = 9036,
+    /// GNU's Exec/Tailcall tail-position evaluation primitives.
+    EXEC = 9037,
+    TAILCALL = 9038,
+    /// GNU's lazy-load database fetch primitive.
+    LAZYLOADDBFETCH = 9039,
+    /// GNU's methods-dispatch state primitive.
+    IS_METHODS_DISPATCH_ON = 9040,
 }

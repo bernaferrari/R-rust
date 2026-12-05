@@ -159,8 +159,6 @@ registerS3method <- function(genname, class, method, envir = parent.frame()) {
 .internalGenerics <- c("as.vector", "cbind", "rbind", "unlist", "is.unsorted",
                        "lengths", "nchar", "rep.int", "rep_len")
 
-.isMethodsDispatchOn <- function(onOff = NULL) .Internal(rportMethodsDispatch(onOff))
-
 getExportedValue <- function(ns, name)
     .Internal(getNamespaceValue(ns, name, TRUE))
 

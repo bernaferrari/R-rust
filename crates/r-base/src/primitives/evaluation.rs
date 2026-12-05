@@ -1662,6 +1662,77 @@ pub(super) fn withvisible_builtin(
     copy_with_attrib(heap, interner, result, "names", names_obj).map_err(RSignal::from)
 }
 
+/// GNU Exec(expr, envir) without a tail-call jump target: evaluate the
+/// call expression in the requested environment exactly as the non-jump
+/// fallback in do_tailcall arranges.
+pub(super) fn exec_builtin(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let raw = raw_args(heap, args);
+    if raw.is_empty() || raw[0] == ValueId::MISSING {
+        return Err(EvalError::TypeError("argument \"expr\" is missing, with no default").into());
+    }
+    let expr_value = eval(heap, interner, raw[0], caller_env)?;
+    let mut expr = force_if_promise(heap, interner, expr_value)?;
+    if let Some(RObject::Expression(items)) = heap.object(expr) {
+        if items.len() == 1 {
+            expr = items[0];
+        }
+    }
+    if !matches!(heap.object(expr), Some(RObject::Language { .. })) {
+        return Err(EvalError::TypeError("\"expr\" must be a call expression").into());
+    }
+    let env = if let Some(env_expr) = raw.get(1).copied() {
+        let value = eval(heap, interner, env_expr, caller_env)?;
+        force_if_promise(heap, interner, value)?
+    } else {
+        caller_env
+    };
+    if !matches!(heap.object(env), Some(RObject::Environment { .. })) {
+        return Err(EvalError::TypeError("invalid 'envir' argument").into());
+    }
+    eval(heap, interner, expr, env)
+}
+
+/// GNU Tailcall(FUN, ...) without a tail-call jump target: construct the
+/// tail call and evaluate it in the current environment. The argument
+/// pairlist stays unevaluated exactly as the primitive's call arranges.
+pub(super) fn tailcall_builtin(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let Some((fun, tail, _)) = pairlist_parts(heap, args) else {
+        return Err(EvalError::TypeError("argument \"FUN\" is missing, with no default").into());
+    };
+    if fun == ValueId::MISSING {
+        return Err(EvalError::TypeError("argument \"FUN\" is missing, with no default").into());
+    }
+    let call = heap.alloc(RObject::Language {
+        car: fun,
+        cdr: tail,
+        tag: ValueId::NIL,
+    });
+    eval(heap, interner, call, caller_env)
+}
+
+/// lazyLoadDBfetch is present as GNU's primitive entry. rport's baked
+/// package databases are materialized before runtime hooks execute, so a
+/// direct fetch reaching this fallback has no database payload to decode.
+pub(super) fn lazyloaddbfetch_builtin(
+    heap: &mut Heap,
+    interner: &mut SymbolInterner,
+    args: ValueId,
+    caller_env: ValueId,
+) -> EvalResult {
+    let _operands = eval_args(heap, interner, args, caller_env, 4)?;
+    Err(EvalError::Condition("lazy-load database is unavailable".to_string()).into())
+}
+
 pub(super) fn as_call_builtin(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
