@@ -773,7 +773,21 @@ pub fn as_posixlt_primitive(
             }
             Ok(posixlt_carry_names(heap, interner, assembled, operands[0]))
         }
-        Some(RObject::Real(values)) => {
+        Some(RObject::Real(_)) | Some(RObject::Integer(_)) => {
+            let values: Vec<f64> = match heap.object(operands[0]) {
+                Some(RObject::Real(vals)) => vals.clone(),
+                Some(RObject::Integer(vals)) => vals
+                    .iter()
+                    .map(|&v| {
+                        if v == r_core::object::NA_INTEGER {
+                            f64::from_bits(r_core::object::NA_REAL_BITS)
+                        } else {
+                            v as f64
+                        }
+                    })
+                    .collect(),
+                _ => Vec::new(),
+            };
             // GNU's Date lattice exactly — a Date input is a calendar
             // reading, not an instant to shift through the target zone.
             // The broken-down fields read midnight on the floor of the day
@@ -864,22 +878,21 @@ pub fn as_posixlt_primitive(
             }
             Ok(posixlt_carry_names(heap, interner, assembled, operands[0]))
         }
-        Some(RObject::Integer(values)) => {
+        Some(RObject::Logical(values)) => {
+            if values.iter().any(|&v| v != r_core::object::NA_INTEGER) {
+                return Err(EvalError::TypeError("as.POSIXlt unsupported input").into());
+            }
+            let na = f64::from_bits(r_core::object::NA_REAL_BITS);
             let rows: Vec<crate::strptime::Broken> = values
                 .iter()
-                .map(|&v| {
-                    let offset = crate::strptime::tz_offset_at(&zone, v as f64);
-                    let mut row = crate::strptime::broken_from_epoch(v as f64 + offset);
-                    row.gmtoff = offset;
-                    row.isdst = i64::from(crate::strptime::zone_isdst_at(&zone, v as f64));
-                    if let Some(abbrev) = crate::strptime::zone_abbrev_at(&zone, v as f64) {
-                        row.zone_override = Some(abbrev);
-                    }
-                    row
-                })
+                .map(|_| crate::strptime::broken_from_epoch(na))
                 .collect();
             let assembled = crate::strptime::assemble(heap, interner, &rows, &zone);
             Ok(posixlt_carry_names(heap, interner, assembled, operands[0]))
+        }
+        Some(RObject::Nil) => {
+            let assembled = crate::strptime::assemble(heap, interner, &[], &zone);
+            Ok(assembled)
         }
         // POSIXlt input relabels exactly as GNU's method arranges — the
         // clock reading unchanged, the zone attribute and components
@@ -1007,6 +1020,10 @@ pub(super) fn as_date_builtin(
         .find(|(name, _)| name.as_deref() == Some("tz"))
         .and_then(|(_, value)| string_operand(heap, interner, *value))
         .unwrap_or_default();
+    let origin_arg = dots
+        .iter()
+        .find(|(name, _)| name.as_deref() == Some("origin"))
+        .map(|(_, value)| *value);
     let out: Vec<f64> = match heap.object(input) {
         Some(RObject::String(values)) => {
             let inputs: Vec<String> = values
@@ -1026,9 +1043,23 @@ pub(super) fn as_date_builtin(
                     .unwrap_or_else(|| vec!["%Y-%m-%d".to_owned(), "%Y/%m/%d".to_owned()]);
                 let sample = inputs
                     .iter()
-                    .find(|input| !input.is_empty() && *input != "\0NA");
+                    .find(|input| !matches!(input.as_str(), "" | "\0NA" | "Inf" | "-Inf"));
                 let Some(sample) = sample else {
-                    return date_result(heap, interner, vec![na; inputs.len()]);
+                    let special: Vec<f64> = inputs
+                        .iter()
+                        .map(|s| match s.as_str() {
+                            "Inf" => f64::INFINITY,
+                            "-Inf" => f64::NEG_INFINITY,
+                            _ => na,
+                        })
+                        .collect();
+                    let result = date_result(heap, interner, special)?;
+                    return if let Some(names) = get_attrib(heap, interner, input, "names") {
+                        copy_with_attrib(heap, interner, result, "names", names)
+                            .map_err(RSignal::from)
+                    } else {
+                        Ok(result)
+                    };
                 };
                 let format = candidates.into_iter().find(|format| {
                     crate::strptime::strptime_rows(
@@ -1053,16 +1084,16 @@ pub(super) fn as_date_builtin(
             };
             crate::strptime::strptime_rows(&inputs, &formats, "UTC")
                 .into_iter()
-                .map(|row| {
-                    if row.valid && row.has_date {
-                        r_core::civil::days_from_civil(
-                            row.year + 1900,
-                            (row.mon + 1) as u32,
-                            row.mday as u32,
-                        ) as f64
-                    } else {
-                        na
-                    }
+                .zip(inputs.iter())
+                .map(|(row, raw_s)| match raw_s.as_str() {
+                    "Inf" => f64::INFINITY,
+                    "-Inf" => f64::NEG_INFINITY,
+                    _ if row.valid && row.has_date => r_core::civil::days_from_civil(
+                        row.year + 1900,
+                        (row.mon + 1) as u32,
+                        row.mday as u32,
+                    ) as f64,
+                    _ => na,
                 })
                 .collect()
         }
@@ -1077,7 +1108,55 @@ pub(super) fn as_date_builtin(
                 }
             })
             .collect(),
+        Some(RObject::Logical(values)) => {
+            if values.iter().any(|&v| v != r_core::object::NA_INTEGER) {
+                return Err(
+                    EvalError::TypeError("do not know how to convert to class \"Date\"").into(),
+                );
+            }
+            vec![f64::from_bits(r_core::object::NA_REAL_BITS); values.len()]
+        }
+        Some(RObject::Nil) => Vec::new(),
         _ => Vec::new(),
+    };
+    let out: Vec<f64> = if let Some(origin_val) = origin_arg
+        && !is_posixct_classed(heap, interner, input)
+        && !is_date_classed(heap, interner, input)
+        && matches!(
+            heap.object(input),
+            Some(RObject::Real(_)) | Some(RObject::Integer(_))
+        ) {
+        let origin_days = match heap.object(origin_val) {
+            Some(RObject::String(vals)) if !vals.is_empty() => {
+                let s = interner.string_text(vals[0]).to_owned();
+                let candidates = ["%Y-%m-%d".to_owned(), "%Y/%m/%d".to_owned()];
+                let mut parsed = None;
+                for fmt in &candidates {
+                    let row = &crate::strptime::strptime_rows(
+                        std::slice::from_ref(&s),
+                        std::slice::from_ref(fmt),
+                        "UTC",
+                    )[0];
+                    if row.valid && row.has_date {
+                        parsed = Some(r_core::civil::days_from_civil(
+                            row.year + 1900,
+                            (row.mon + 1) as u32,
+                            row.mday as u32,
+                        ) as f64);
+                        break;
+                    }
+                }
+                parsed.ok_or(EvalError::TypeError(
+                    "character string is not in a standard unambiguous format",
+                ))?
+            }
+            Some(RObject::Real(vals)) if !vals.is_empty() => vals[0],
+            Some(RObject::Integer(vals)) if !vals.is_empty() => vals[0] as f64,
+            _ => 0.0,
+        };
+        out.into_iter().map(|d| d + origin_days).collect()
+    } else {
+        out
     };
     // POSIXct input carries seconds — as.Date floors into days
     // exactly as GNU, euclidean division keeping pre-epoch
@@ -1230,6 +1309,42 @@ pub(super) fn as_posixct_builtin(
     } else {
         tz.clone()
     };
+    // GNU's as.POSIXct.default for NULL (`as.POSIXct({})` / `as.POSIXct(NULL)`):
+    // returns `.POSIXct(integer(0), tz)` (integer storage mode since R 4.5).
+    if operands[0] == ValueId::NIL || matches!(heap.object(operands[0]), Some(RObject::Nil)) {
+        let value = heap.alloc(RObject::Integer(Vec::new()));
+        let class = heap.alloc(RObject::String(vec![
+            interner.intern_string("POSIXct"),
+            interner.intern_string("POSIXt"),
+        ]));
+        let with_class =
+            copy_with_attrib(heap, interner, value, "class", class).map_err(RSignal::from)?;
+        return if tz_explicit {
+            let tzone = heap.alloc(RObject::String(vec![interner.intern_string(&tz)]));
+            copy_with_attrib(heap, interner, with_class, "tzone", tzone).map_err(RSignal::from)
+        } else {
+            Ok(with_class)
+        };
+    }
+    // GNU's as.POSIXct.numeric preserves integer storage mode when input is
+    // an unclassed integer vector (e.g., `as.POSIXct(-1:1)`).
+    if !is_date_classed(heap, interner, operands[0])
+        && let Some(RObject::Integer(values)) = heap.object(operands[0]).cloned()
+    {
+        let mut value = heap.alloc(RObject::Integer(values));
+        if let Some(elem_names) = get_attrib(heap, interner, operands[0], "names") {
+            value = copy_with_attrib(heap, interner, value, "names", elem_names)
+                .map_err(RSignal::from)?;
+        }
+        let class = heap.alloc(RObject::String(vec![
+            interner.intern_string("POSIXct"),
+            interner.intern_string("POSIXt"),
+        ]));
+        let tzone = heap.alloc(RObject::String(vec![interner.intern_string(&tz)]));
+        let with_class =
+            copy_with_attrib(heap, interner, value, "class", class).map_err(RSignal::from)?;
+        return copy_with_attrib(heap, interner, with_class, "tzone", tzone).map_err(RSignal::from);
+    }
     // POSIXlt input converts through the broken-down components exactly
     // as mktime arranges: unbalanced components recycle, out-of-range
     // civil fields normalize, and the explicit or inherited tz argument
@@ -1281,6 +1396,30 @@ pub(super) fn as_posixct_builtin(
                     }
                 })
                 .collect(),
+            Some(RObject::Logical(values)) => {
+                if values.iter().any(|&v| v != r_core::object::NA_INTEGER) {
+                    return Err(EvalError::TypeError(
+                        "do not know how to convert to class \"POSIXct\"",
+                    )
+                    .into());
+                }
+                vec![f64::from_bits(r_core::object::NA_REAL_BITS); values.len()]
+            }
+            Some(RObject::Nil) => {
+                let value = heap.alloc(RObject::Integer(Vec::new()));
+                let class = heap.alloc(RObject::String(vec![
+                    interner.intern_string("POSIXct"),
+                    interner.intern_string("POSIXt"),
+                ]));
+                let with_class = copy_with_attrib(heap, interner, value, "class", class)
+                    .map_err(RSignal::from)?;
+                if tz_explicit {
+                    let tzone = heap.alloc(RObject::String(vec![interner.intern_string(&tz)]));
+                    return copy_with_attrib(heap, interner, with_class, "tzone", tzone)
+                        .map_err(RSignal::from);
+                }
+                return Ok(with_class);
+            }
             _ => Vec::new(),
         }
     };

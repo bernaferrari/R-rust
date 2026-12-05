@@ -1338,8 +1338,12 @@ pub fn seq_primitive(
     // Collect raw operands with tags so seq(from=1, to=5, by=2) resolves.
     let mut positional: Vec<ValueId> = Vec::new();
     let mut named: Vec<(String, ValueId)> = Vec::new();
+    let mut cleaned_cells: Vec<(ValueId, ValueId)> = Vec::new();
+    let mut pos_index: usize = 0;
+    const SEQ_FORMALS: [&str; 5] = ["from", "to", "by", "length.out", "along.with"];
     let mut cursor = args;
     while let Some((car, cdr, tag)) = pairlist_parts(heap, cursor) {
+        let is_untagged = !matches!(heap.object(tag), Some(RObject::Symbol { .. }));
         // GNU's seq is a closure generic, so a missing formal forwarded
         // into it remains a missing actual rather than forcing an error.
         // seqDtime relies on exactly that hole: its length-only extension
@@ -1347,6 +1351,9 @@ pub fn seq_primitive(
         // evaluates arguments eagerly, so translate that missing-formal
         // failure back into the absent actual it represents.
         if bare_actual_forwards_missing(heap, interner, car, caller_env) {
+            if is_untagged {
+                pos_index += 1;
+            }
             if cdr == ValueId::NIL {
                 break;
             }
@@ -1355,6 +1362,9 @@ pub fn seq_primitive(
         }
         let evaluated = match eval(heap, interner, car, caller_env) {
             Err(RSignal::Error(EvalError::MissingArgument(_))) => {
+                if is_untagged {
+                    pos_index += 1;
+                }
                 if cdr == ValueId::NIL {
                     break;
                 }
@@ -1364,6 +1374,21 @@ pub fn seq_primitive(
             other => other?,
         };
         let value = force_if_promise(heap, interner, evaluated)?;
+        let cell_tag = if is_untagged {
+            let t = SEQ_FORMALS.get(pos_index).map(|formal| {
+                let sym = interner.intern_symbol(formal);
+                heap.alloc(RObject::Symbol {
+                    name: sym,
+                    value: ValueId::NIL,
+                    internal: ValueId::NIL,
+                })
+            });
+            pos_index += 1;
+            t.unwrap_or(ValueId::NIL)
+        } else {
+            tag
+        };
+        cleaned_cells.push((car, cell_tag));
         match heap.object(tag) {
             Some(RObject::Symbol { name, .. }) => {
                 named.push((interner.symbol_name(*name).to_string(), value));
@@ -1402,6 +1427,30 @@ pub fn seq_primitive(
     let length_out_value = lookup("length.out", 3).filter(|value| {
         *value != ValueId::NIL && !matches!(heap.object(*value), Some(RObject::Nil))
     });
+    // GNU's seq S3 dispatch for Date and POSIXt endpoints (including calls
+    // with `from` omitted, such as `seq(to = to, by = ..., length.out = ...)`):
+    // delegate directly to `seq.Date` / `seq.POSIXt` so optional `from`,
+    // default `by`, integer preservation, and arity validation match GNU.
+    let dispatch_probe = lookup("from", 0).or_else(|| lookup("to", 1));
+    if let Some(probe) = dispatch_probe
+        && (is_date_classed(heap, interner, probe)
+            || is_posixct_classed(heap, interner, probe)
+            || is_posixlt_classed(heap, interner, probe))
+    {
+        let mut clean_args = ValueId::NIL;
+        for (car, tag) in cleaned_cells.iter().rev() {
+            clean_args = heap.alloc(RObject::Pairlist {
+                car: *car,
+                cdr: clean_args,
+                tag: *tag,
+            });
+        }
+        if let Some(dispatched) =
+            try_method_dispatch(heap, interner, "seq", clean_args, caller_env)?
+        {
+            return Ok(dispatched);
+        }
+    }
     let from = lookup("from", 0).ok_or(EvalError::TypeError("seq requires from"))?;
     // GNU's seq.Date dispatch for numeric steps exactly as seq.Date
     // arranges: epoch days step directly, length.out supplies the count

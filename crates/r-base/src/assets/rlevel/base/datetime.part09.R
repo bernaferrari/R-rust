@@ -7,10 +7,25 @@ c.POSIXct <- function(..., recursive = FALSE) {
     .POSIXct(c(unlist(x)), tz)
 }
 c.POSIXlt <- function(..., recursive = FALSE) {
-    ## GNU's arrangement exactly — inputs converting through POSIXct,
-    ## concatenating in the epoch lattice exactly as c.POSIXct arranges,
-    ## the result converting back through as.POSIXlt exactly as GNU.
-    x <- lapply(list(...), function(e) as.POSIXct(e))
-    as.POSIXlt(do.call(c, x))
+    x <- lapply(list(...), function(e)
+                if(is.character(e) || is.factor(e)) as.POSIXlt(e) else e)
+    s <- lapply(x, function(e) if(inherits(e, "POSIXlt")) e$sec - floor(e$sec))
+    x <- lapply(x, function(e) {
+        if(inherits(e, "POSIXlt")) e$sec <- floor(e$sec)
+        as.POSIXct(e)
+    })
+    n <- lengths(x, use.names = FALSE)
+    ct <- do.call(c.POSIXct, x)
+    x <- as.POSIXlt(ct)
+    for(i in seq_along(s)) if(length(si <- s[[i]]) != (ni <- n[[i]]))
+        s[[i]] <- if(is.null(si)) double(ni) else rep_len(si, ni)
+    s <- unlist(s, recursive = FALSE, use.names = FALSE)
+    i <- which(is.finite(x$sec) & s != 0 & abs(unclass(ct)) < 2^53)
+    if(length(i)) {
+        bal <- attr(x, "balanced")
+        x$sec[i] <- x$sec[i] + s[i]
+        if(!is.null(bal)) attr(x, "balanced") <- bal
+    }
+    x
 }
 

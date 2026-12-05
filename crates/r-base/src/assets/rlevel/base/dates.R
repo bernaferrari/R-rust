@@ -133,3 +133,18 @@ as.Date.POSIXlt <- function(x, ...) {
     out
 }
 
+Summary.Date <- function(..., na.rm = FALSE, finite = FALSE)
+{
+    ok <- switch(.Generic, max = , min = , range = TRUE, FALSE)
+    if (!ok) stop(gettextf("%s not defined for \"Date\" objects", .Generic),
+                  domain = NA)
+    args <- list(...)
+    uargs <- lapply(args, unclass)
+    if (.Generic == "range" && isTRUE(finite)) {
+        uargs <- lapply(uargs, function(z) z[is.finite(z)])
+        na.rm <- TRUE
+    }
+    val <- do.call(.Generic, c(uargs, list(na.rm = na.rm)))
+    .Date(val, oldClass(args[[1L]]))
+}
+

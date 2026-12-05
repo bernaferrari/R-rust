@@ -601,7 +601,10 @@ fn reconcile(raw: &Raw, today: i64, warnings: &mut Vec<String>, zone: &str) -> B
             let jan1_wd = r_core::civil::weekday_of(jan1) as i64; // 0 = Sunday exactly as weekday_of arranges
             // first Sunday's 0-based yday: days ahead of Jan 1.
             let first_sun = (7 - jan1_wd) % 7;
-            let yday0 = first_sun + (w - 1) * 7 + wd;
+            let mut yday0 = first_sun + (w - 1) * 7 + wd;
+            if yday0 < 0 {
+                yday0 += 7;
+            }
             if yday0 >= 0 && yday0 < days_in_year(y) {
                 let days = jan1 + yday0;
                 let (_, m, d) = r_core::civil::civil_from_days(days);
@@ -616,7 +619,10 @@ fn reconcile(raw: &Raw, today: i64, warnings: &mut Vec<String>, zone: &str) -> B
             let jan1_wd = r_core::civil::weekday_of(jan1) as i64;
             // first Monday's 0-based yday.
             let first_mon = (8 - jan1_wd) % 7;
-            let yday0 = first_mon + (w - 1) * 7 + wd - 1;
+            let mut yday0 = first_mon + (w - 1) * 7 + wd - 1;
+            if yday0 < 0 {
+                yday0 += 7;
+            }
             if yday0 >= 0 && yday0 < days_in_year(y) {
                 let days = jan1 + yday0;
                 let (_, m, d) = r_core::civil::civil_from_days(days);

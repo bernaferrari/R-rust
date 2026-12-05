@@ -38,30 +38,107 @@ function(x, ..., drop = TRUE)
 function(x, ..., drop = TRUE)
     .POSIXct(NextMethod("[["), attr(x, "tzone"), oldClass(x))
 
-# GNU's as.character.POSIXct exactly — finite values format through the
-# lt lattice with midnight values reading date-only exactly as the
-# default format arrangement arranges, the non-finite lattice rendering
-# NA, NaN and the infinities literally exactly as print arranges.
-as.character.POSIXct <- function(x, digits, ...) {
-    nums <- as.numeric(unclass(x))
-    n <- length(nums)
-    finite <- is.finite(nums)
-    out <- rep(NA_character_, n)
-    special_nan <- is.nan(nums)
-    special_inf <- !finite & !special_nan & !is.na(nums)
-    if (any(special_nan)) out[special_nan] <- "NaN"
-    if (any(special_inf)) out[special_inf] <- ifelse(nums[special_inf] > 0, "Inf", "-Inf")
-    ## GNU's character coercion reads the object's own civil lattice, not
-    ## a UTC relabeling: the date-only decision and the rendered clock both
-    ## answer in the tzone the instants carry.
-    lt <- as.POSIXlt(x)
-    local_midnight <- finite & !is.na(lt$hour) & lt$hour == 0 & lt$min == 0 & floor(lt$sec) == 0
-    todo <- which(finite)
-    for (i in todo) {
-        fmt <- if (isTRUE(local_midnight[i])) "%Y-%m-%d" else "%Y-%m-%d %H:%M:%S"
-        out[i] <- format(x[i], format = fmt)
+`[<-.POSIXct` <-
+function(x, ..., value) {
+    if(!length(value)) return(x)
+    value <- unclass(as.POSIXct(value))
+    .POSIXct(NextMethod(.Generic), attr(x, "tzone"), oldClass(x))
+}
+
+.check_tzones <- function(...)
+{
+    tz1 <- function(x) {
+        tz <- attr(x, "tzone")
+        if (length(tz)) tz[1L] else ""
     }
-    out
+    tzs <- unique(vapply(list(...), tz1, ""))
+    tzs <- tzs[nzchar(tzs)]
+    if(length(tzs) > 1L)
+        warning("'tzone' attributes are inconsistent")
+    if(length(tzs)) tzs[1L] else NULL
+}
+
+`+.POSIXt` <- function(e1, e2)
+{
+    coerceTimeUnit <- function(x)
+        as.vector(switch(attr(x, "units"),
+                         secs = x, mins = 60*x, hours = 60*60*x,
+                         days = 60*60*24*x, weeks = 60*60*24*7*x))
+    if (nargs() == 1L) return(e1)
+    if (inherits(e1, "POSIXt") && inherits(e2, "POSIXt"))
+        stop("binary '+' is not defined for \"POSIXt\" objects")
+    if (inherits(e1, "POSIXlt")) e1 <- as.POSIXct(e1)
+    if (inherits(e2, "POSIXlt")) e2 <- as.POSIXct(e2)
+    if (inherits(e1, "difftime")) e1 <- coerceTimeUnit(e1)
+    if (inherits(e2, "difftime")) e2 <- coerceTimeUnit(e2)
+    .POSIXct(unclass(e1) + unclass(e2), .check_tzones(e1, e2))
+}
+
+`-.POSIXt` <- function(e1, e2)
+{
+    coerceTimeUnit <- function(x)
+        as.vector(switch(attr(x, "units"),
+                         secs = x, mins = 60*x, hours = 60*60*x,
+                         days = 60*60*24*x, weeks = 60*60*24*7*x))
+    if (!inherits(e1, "POSIXt"))
+        stop("can only subtract from \"POSIXt\" objects")
+    if (nargs() == 1L) stop("unary '-' is not defined for \"POSIXt\" objects")
+    if (inherits(e2, "POSIXt")) return(difftime(e1, e2))
+    if (inherits(e2, "difftime")) e2 <- coerceTimeUnit(e2)
+    if (!is.null(attr(e2, "class")))
+        stop("can only subtract numbers from \"POSIXt\" objects")
+    e1 <- as.POSIXct(e1)
+    .POSIXct(unclass(e1) - e2, attr(e1, "tzone"))
+}
+
+Ops.POSIXt <- function(e1, e2)
+{
+    if (nargs() == 1L)
+        stop(gettextf("unary '%s' not defined for \"POSIXt\" objects",
+                      .Generic), domain = NA)
+    boolean <- switch(.Generic, "<" = , ">" = , "==" = ,
+                      "!=" = , "<=" = , ">=" = TRUE, FALSE)
+    if (!boolean)
+        stop(gettextf("'%s' not defined for \"POSIXt\" objects", .Generic),
+             domain = NA)
+    if(inherits(e1, "POSIXlt") || is.character(e1)) e1 <- as.POSIXct(e1)
+    if(inherits(e2, "POSIXlt") || is.character(e2)) e2 <- as.POSIXct(e2)
+    .check_tzones(e1, e2)
+    NextMethod(.Generic)
+}
+
+Summary.POSIXct <- function(..., na.rm = FALSE, finite = FALSE)
+{
+    ok <- switch(.Generic, max = , min = , range = TRUE, FALSE)
+    if (!ok)
+        stop(gettextf("'%s' not defined for \"POSIXt\" objects", .Generic),
+             domain = NA)
+    args <- list(...)
+    tz <- do.call(.check_tzones, args)
+    uargs <- lapply(args, unclass)
+    if (.Generic == "range" && isTRUE(finite)) {
+        uargs <- lapply(uargs, function(z) z[is.finite(z)])
+        na.rm <- TRUE
+    }
+    val <- do.call(.Generic, c(uargs, list(na.rm = na.rm)))
+    .POSIXct(val, tz = tz, cl = oldClass(args[[1L]]))
+}
+
+Summary.POSIXlt <- function(..., na.rm = FALSE, finite = FALSE)
+{
+    ok <- switch(.Generic, max = , min = , range = TRUE, FALSE)
+    if (!ok)
+        stop(gettextf("'%s' not defined for \"POSIXt\" objects", .Generic),
+             domain = NA)
+    args <- list(...)
+    tz <- do.call(.check_tzones, args)
+    uargs <- lapply(args, function(z) unclass(as.POSIXct(z)))
+    if (.Generic == "range" && isTRUE(finite)) {
+        uargs <- lapply(uargs, function(z) z[is.finite(z)])
+        na.rm <- TRUE
+    }
+    val <- do.call(.Generic, c(uargs, list(na.rm = na.rm)))
+    as.POSIXlt(.POSIXct(val, tz))
 }
 
 ## GNU's POSIXlt length lattice exactly as datetime.R arranges — POSIXlt
@@ -351,114 +428,157 @@ balancePOSIXlt <- function(x, fill.only = FALSE, classed = TRUE) {
     balancePOSIXlt(x, fill.only = TRUE, classed = TRUE)
 }
 
-`[.POSIXlt` <- function(x, i, ...) {
-    pieces <- lapply(unclass(.balancePOSIXlt(x)), function(comp) comp[i])
-    attributes(pieces) <- attributes(x)[c("names", "class", "tzone")]
-    attr(pieces, "balanced") <- if (isTRUE(attr(x, "balanced")) && !anyNA(seq_along(x)[i])) TRUE else NA
-    pieces
-}
+`[.POSIXlt` <- function(x, i, j, drop = TRUE)
+{
+    if((mj <- missing(j)) & (mi <- missing(i)))
+        return(x)
+    if(!mj)
+        if(!is.character(j) || (length(j) != 1L))
+            stop("component subscript must be a character string")
 
-# GNU's [[.POSIXlt exactly — the single-time extraction reading each
-# component's scalar exactly as the balanced lattice arranges.
-`[[.POSIXlt` <- function(x, i, drop = TRUE) {
-    pieces <- lapply(unclass(.balancePOSIXlt(x)), function(comp) comp[[i]])
-    attributes(pieces) <- attributes(x)[c("names", "class", "tzone")]
-    attr(pieces, "balanced") <- if (isTRUE(attr(x, "balanced"))) TRUE else NA
-    pieces
-}
-
-# GNU's [<-.POSIXlt exactly — the cross-zone precision lattice: same-zone
-# values splice componentwise verbatim; cross-zone values roundtrip through
-# the instant lattice, sub-second fractions re-adding only inside the
-# representable precision exactly as the 2^53 arrangement arranges.
-`[<-.POSIXlt` <- function(x, i, j, value) {
-    if (!missing(j)) stop("component subscript replacement is outside the lattice")
-    if (!length(value)) return(x)
-    cl <- class(x)
-    tz <- {
-        tzc <- attr(x, "tzone")
-        if (is.null(tzc)) "" else tzc[1]
+    if(mi) # x[, ".."]
+        unCfillPOSIXlt(x)[[j]]
+    else {
+        if(is.character(i))
+            i <- match(i, names(x),
+                       incomparables = c("", NA_character_))
+        if(mj) # x[i]
+            `attr<-`(.POSIXlt(lapply(unCfillPOSIXlt(x), `[`, i, drop = drop),
+                              attr(x, "tzone"), oldClass(x)),
+                     "balanced", if(isTRUE(attr(x, "balanced")) && !anyNA(seq_along(x)[i])) TRUE else NA)
+        else # x[i, j]
+            unCfillPOSIXlt(x)[[j]][i]
     }
-    tzsave <- attr(x, "tzone")
-    x <- unclass(x)
-    if (missing(i)) i <- seq_len(length(x$sec))
-    if (is.character(value) || is.factor(value)) value <- as.POSIXlt(value)
-    if (inherits(value, "POSIXlt")) {
-        vtz <- {
-            tzc <- attr(value, "tzone")
-            if (is.null(tzc)) "" else tzc[1]
-        }
-        if (identical(vtz, tz)) {
-            value <- unclass(value)
-        } else {
-            s <- value$sec
-            s <- s - (value$sec <- floor(s))
-            ct <- as.POSIXct(value)
-            n <- length(ct)
-            if (length(s) != n) s <- rep_len(s, n)
-            s[abs(unclass(ct)) >= 2^53] <- 0
-            value <- unclass(as.POSIXlt(ct, tz = tz))
-            fix <- which(is.finite(value$sec) & s != 0)
-            if (length(fix)) value$sec[fix] <- value$sec[fix] + s[fix]
-        }
+}
+
+`[[.POSIXlt` <- function(x, i, drop = TRUE)
+{
+    if(!missing(i) && is.character(i)) {
+        idx <- match(i, names(x), incomparables = c("", NA_character_))
+        if (length(i) == 1L && is.na(idx) && i %in% names(unclass(x)))
+            stop(sprintf(
+                'No element named "%s" found in x, did you mean x[, "%s"] instead?', i, i))
+        i <- idx
+    }
+    `attr<-`(.POSIXlt(lapply(unCfillPOSIXlt(x), `[[`, i, drop = drop),
+                      attr(x, "tzone"), oldClass(x)),
+             "balanced", if(isTRUE(attr(x, "balanced"))) TRUE else NA)
+}
+
+`[<-.POSIXlt` <- function(x, i, j, value)
+{
+    if(!(mj <- missing(j)))
+        if(!is.character(j) || (length(j) != 1L))
+            stop("component subscript must be a character string")
+
+    if(!length(value))
+        return(x)
+    if((mi <- missing(i)) && mj)
+        return(as.POSIXlt(value))
+
+    cl <- oldClass(x)
+    x <- unCfillPOSIXlt(x)
+
+    if(mi) { ## x[, ".."] <- v
+        x[[j]] <- value
     } else {
-        value <- unclass(as.POSIXlt(as.POSIXct(value), tz = tz))
-    }
-    for (nm in names(x)) {
-        x[[nm]][i] <- value[[nm]]
+        ici <- is.character(i)
+        nms <- names(x$year)
+        if(mj) {
+            tz1 <- function(z) {
+                t <- attr(z, "tzone")
+                if (length(t)) t[1L] else ""
+            }
+            tz <- tz1(x)
+            if(is.character(value) || is.factor(value)) value <- as.POSIXlt(value)
+            if(inherits(value, "POSIXlt")) {
+                if(tz1(value) == tz)
+                    value <- unCfillPOSIXlt(value)
+                else {
+                    s <- value$sec - floor(value$sec)
+                    ct <- as.POSIXct(value)
+                    if(length(s) != (n <- length(ct))) s <- rep_len(s, n)
+                    s[abs(unclass(ct)) >= 2^53] <- 0
+                    value <- unclass(as.POSIXlt(ct, tz = tz))
+                    if(length(fix <- which(is.finite(value$sec) & s != 0)))
+                        value$sec[fix] <- floor(value$sec[fix]) + s[fix]
+                }
+            } else value <- unclass(as.POSIXlt(as.POSIXct(value), tz = tz))
+            if(ici) {
+                for(n in names(x))
+                    names(x[[n]]) <- nms
+            }
+            for(n in names(x))
+                x[[n]][i] <- value[[n]]
+        } else { # x[i, j] <- v
+            if(ici) {
+                names(x[[j]]) <- nms
+            }
+            x[[j]][i] <- value
+        }
     }
     class(x) <- cl
-    attr(x, "tzone") <- tzsave
     x
 }
 
-# GNU's [[<-.POSIXlt exactly — the single-position arrangement of the
-# replacement lattice, the same cross-zone precision discipline applying.
-`[[<-.POSIXlt` <- function(x, i, value) {
-    cl <- class(x)
-    tz <- {
-        tzc <- attr(x, "tzone")
-        if (is.null(tzc)) "" else tzc[1]
+`[[<-.POSIXlt` <- function(x, i, value)
+{
+    cl <- oldClass(x)
+    x <- unCfillPOSIXlt(x)
+
+    if(!missing(i) && is.character(i)) {
+        nms <- names(x$year)
+        for(n in names(x))
+            names(x[[n]]) <- nms
     }
-    tzsave <- attr(x, "tzone")
-    x <- unclass(x)
-    if (is.character(value) || is.factor(value)) value <- as.POSIXlt(value)
-    if (inherits(value, "POSIXlt")) {
-        vtz <- {
-            tzc <- attr(value, "tzone")
-            if (is.null(tzc)) "" else tzc[1]
-        }
-        if (identical(vtz, tz)) {
-            value <- unclass(value)
-        } else {
-            s <- value$sec
-            s <- s - (value$sec <- floor(s))
-            ct <- as.POSIXct(value)
-            if (abs(unclass(ct)) >= 2^53) s <- 0
-            value <- unclass(as.POSIXlt(ct, tz = tz))
-            if (is.finite(value$sec) && s != 0) value$sec <- value$sec + s
-        }
+
+    tz1 <- function(z) {
+        t <- attr(z, "tzone")
+        if (length(t)) t[1L] else ""
+    }
+    tz <- tz1(x)
+    if(is.character(value) || is.factor(value)) value <- as.POSIXlt(value)
+    value <- if((isLt <- inherits(value, "POSIXlt")) && tz == tz1(value)) {
+        unCfillPOSIXlt(value)
     } else {
-        value <- unclass(as.POSIXlt(as.POSIXct(value), tz = tz))
+        s <- if(isLt) value$sec else NA_real_
+        ct <- as.POSIXct(value)
+        val <- unclass(as.POSIXlt(ct, tz = tz))
+        if(isLt && length(s) == 1L && is.finite(s) && (s1 <- s - floor(s)) != 0 &&
+           abs(unclass(ct)[1L]) < 2^53 && is.finite(val$sec[1L]))
+            val$sec <- floor(val$sec) + s1
+        val
     }
-    for (nm in names(x)) {
-        x[[nm]][[i]] <- value[[nm]]
-    }
+    for(n in names(x))
+        x[[n]][[i]] <- value[[n]]
+
     class(x) <- cl
-    attr(x, "tzone") <- tzsave
     x
+}
+
+as.data.frame.POSIXlt <- function(x, row.names = NULL, optional = FALSE, ...)
+{
+    value <- as.data.frame.vector(as.POSIXct(x), row.names, optional, ...)
+    if (!optional)
+        names(value) <- deparse1(substitute(x))
+    value
 }
 
 # GNU's as.double.POSIXlt exactly — the numeric conversion reading
 # through the ct lattice exactly as the method arranges.
 as.double.POSIXlt <- function(x, ...) as.double(as.POSIXct(x))
 
-# GNU's as.character.POSIXlt exactly — the list conversion reading
-# through the ct arrangement exactly as print arranges.
-as.character.POSIXlt <- function(x, digits = 15, ...) {
-    ct <- as.POSIXct(x)
-    as.character.POSIXct(ct)
-}
+.leap.seconds <- local({
+    ls <- c("1972-6-30", "1972-12-31", "1973-12-31", "1974-12-31",
+            "1975-12-31", "1976-12-31", "1977-12-31", "1978-12-31",
+            "1979-12-31", "1981-6-30", "1982-6-30", "1983-6-30",
+            "1985-6-30", "1987-12-31", "1989-12-31", "1990-12-31",
+            "1992-6-30", "1993-6-30", "1994-6-30", "1995-12-31",
+            "1997-6-30", "1998-12-31", "2005-12-31", "2008-12-31",
+            "2012-6-30", "2015-6-30", "2016-12-31")
+    ls <- strptime(paste(ls, "23:59:60"), "%Y-%m-%d %H:%M:%S", tz = "UTC")
+    `attr<-`(as.POSIXct(ls), "tzone", NULL)
+})
 
 # Numeric offset carried by a zone abbreviation when POSIXlt's gmtoff is
 # unknown exactly as strftime's zone lookup arranges. The portable lattice
@@ -1005,7 +1125,7 @@ format.POSIXlt <- function(x, format = "", usetz = FALSE,
     nf <- length(format)
     useDig <- function(secs, digits) {
         secs <- secs[is.finite(secs)]
-        np <- min(6L, digits)
+        np <- min(6L, as.integer(digits))
         if(np >= 1L) # no unnecessary trailing '0'; use trunc() as .Internal() code:
             for (i in seq_len(np)- 1L)
                 if(all( abs(secs - trunc(secs*(ti <- 10^i))/ti) < 1e-6 )) {

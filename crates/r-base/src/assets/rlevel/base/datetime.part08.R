@@ -26,7 +26,14 @@ as.character.POSIXt <- function(x,
             if(getOption("OutDec") != OutDec) { op <- options(OutDec = OutDec); on.exit(options(op)) }
             if(getOption("scipen") <= min(digits)) {
                 o2 <- options(scipen = max(digits)+1L); on.exit(options(o2), add=TRUE) }
-            sch <- paste0(c("","0")[(s < 10) + 1L], as.character(s))
+            sch <- as.character(s)
+            sci <- grepl("[eE]", sch)
+            if (any(sci)) {
+                fmt_d <- paste0("%.", max(as.integer(digits), 1L), "f")
+                sch[sci] <- sub("\\.?0+$", "", sprintf(fmt_d, s[sci]))
+            }
+            if (OutDec != ".") sch <- sub(".", OutDec, sch, fixed = TRUE)
+            sch <- paste0(c("","0")[(s < 10) + 1L], sch)
             r1[n0] <- paste(r1[n0], sprintf("%02d:%02d:%s", x$hour[n0], x$min[n0], sch))
         }
         r[ok] <- r1
