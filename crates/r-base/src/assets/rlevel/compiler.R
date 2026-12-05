@@ -4,7 +4,7 @@ cmpfun <- function(f, options = NULL) {
 }
 
 compile <- function(e, env = parent.frame(), options = NULL) {
-    cmpfun(e)
+    if (is.function(e)) cmpfun(e) else e
 }
 
 cmpprim <- function(f, options = NULL) {

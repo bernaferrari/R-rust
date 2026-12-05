@@ -178,3 +178,69 @@ getNamespace <- function(name) {
     ns <- .Internal(getRegisteredNamespace(name))
     if (is.null(ns)) loadNamespace(name) else ns
 }
+
+dynGet <- function(x, ifnotfound = stop(gettextf("%s not found",
+                     sQuote(x)), domain = NA),
+                   minframe = 1L, inherits = FALSE)
+{
+    n <- sys.nframe()
+    myObj <- structure(list(.b = as.raw(7)), foo = 47L)
+    while (n > minframe) {
+        n <- n - 1L
+        env <- sys.frame(n)
+        r <- get0(x, envir = env, inherits = inherits, ifnotfound = myObj)
+        if (!identical(r, myObj))
+            return(r)
+    }
+    ifnotfound
+}
+
+unloadNamespace <- function(ns) {
+    name <- if (is.character(ns)) ns[1L] else getNamespaceName(ns)
+    pos <- match(paste0("package:", name), search())
+    if (!is.na(pos)) detach(pos = pos)
+    invisible(NULL)
+}
+
+.taskCallbacksEnv <- new.env(parent = emptyenv())
+.taskCallbacksEnv$next_id <- 1L
+.taskCallbacksEnv$handlers <- list()
+
+addTaskCallback <- function(f, data = NULL, name = character()) {
+    if (!is.function(f))
+        stop("handler must be a function")
+    id <- .taskCallbacksEnv$next_id
+    .taskCallbacksEnv$next_id <- id + 1L
+    nm <- if (length(name) && nzchar(name[1L])) as.character(name[1L]) else as.character(id)
+    .taskCallbacksEnv$handlers[[nm]] <- list(id = id, f = f, data = data)
+    names(id) <- nm
+    id
+}
+
+removeTaskCallback <- function(id) {
+    if (is.character(id)) {
+        existed <- id %in% names(.taskCallbacksEnv$handlers)
+        for (nm in id[existed]) .taskCallbacksEnv$handlers[[nm]] <- NULL
+        existed
+    } else {
+        ids <- as.integer(id)
+        res <- logical(length(ids))
+        for (k in seq_along(ids)) {
+            found <- FALSE
+            for (nm in names(.taskCallbacksEnv$handlers)) {
+                if (identical(.taskCallbacksEnv$handlers[[nm]]$id, ids[k])) {
+                    .taskCallbacksEnv$handlers[[nm]] <- NULL
+                    found <- TRUE
+                    break
+                }
+            }
+            res[k] <- found
+        }
+        res
+    }
+}
+
+getTaskCallbackNames <- function() {
+    nms <- names(.taskCallbacksEnv$handlers)
+    if (is.null(nms)) character() else nms
+}

@@ -351,7 +351,12 @@ pub fn grep_primitive(
         }
         if value_mode {
             let sentinel = interner.intern_string("\0NA");
-            return Ok(heap.alloc(RObject::String(vec![sentinel; texts.len()])));
+            let out = heap.alloc(RObject::String(vec![sentinel; texts.len()]));
+            if let Some(names) = get_attrib(heap, interner, x_arg, "names") {
+                return copy_with_attrib(heap, interner, out, "names", names)
+                    .map_err(RSignal::from);
+            }
+            return Ok(out);
         }
         return Ok(heap.alloc(RObject::Integer(vec![
             r_core::object::NA_INTEGER;
@@ -1687,6 +1692,27 @@ pub(super) fn agrep_builtin(
         cursor = next;
     }
     let _ = use_bytes;
+    if pattern_raw == "\0NA" {
+        if id == AGREPL {
+            return Ok(heap.alloc(RObject::Logical(vec![
+                r_core::object::NA_INTEGER;
+                texts.len()
+            ])));
+        }
+        if value_form {
+            let sentinel = interner.intern_string("\0NA");
+            let out = heap.alloc(RObject::String(vec![sentinel; texts.len()]));
+            if let Some(names) = get_attrib(heap, interner, operands[1], "names") {
+                return copy_with_attrib(heap, interner, out, "names", names)
+                    .map_err(RSignal::from);
+            }
+            return Ok(out);
+        }
+        return Ok(heap.alloc(RObject::Integer(vec![
+            r_core::object::NA_INTEGER;
+            texts.len()
+        ])));
+    }
     let pattern = if ignore_case {
         pattern_raw.to_lowercase()
     } else {
@@ -1723,7 +1749,19 @@ pub(super) fn agrep_builtin(
             .filter(|(_, m)| **m)
             .map(|(text, _)| interner.intern_string(text))
             .collect();
-        return Ok(heap.alloc(RObject::String(out)));
+        let res = heap.alloc(RObject::String(out));
+        if let Some(names_id) = get_attrib(heap, interner, operands[1], "names") {
+            let orig_names = string_vec(heap, interner, names_id);
+            let kept: Vec<r_core::intern::InternedStr> = orig_names
+                .iter()
+                .zip(matches.iter())
+                .filter(|(_, m)| **m)
+                .map(|(n, _)| interner.intern_string(n))
+                .collect();
+            let kept_id = heap.alloc(RObject::String(kept));
+            return copy_with_attrib(heap, interner, res, "names", kept_id).map_err(RSignal::from);
+        }
+        return Ok(res);
     }
     let indices: Vec<i32> = matches
         .iter()

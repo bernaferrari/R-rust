@@ -1,57 +1,77 @@
-## GNU's kronecker exactly — the block arrangement exactly as the
-## Kronecker product arranges, dim carrying the margin products exactly
-## as the lattice arranges.
-kronecker <- function(X, Y, FUN = "*", make.dimnames = FALSE, ...) {
-    if (is.character(FUN)) FUN <- match.fun(FUN)
-    dx <- dim(X)
-    dy <- dim(Y)
-    if (is.null(dx)) dx <- length(X)
-    if (is.null(dy)) dy <- length(Y)
-    nx <- length(X)
-    ny <- length(Y)
-    ## the block arrangement exactly — each X element scaling the whole
-    ## of Y exactly as the product lattice arranges, column-major in
-    ## each margin exactly as GNU arranges.
-    rx <- dx[1]
-    cx <- if (length(dx) > 1) dx[2] else 1
-    ry <- dy[1]
-    cy <- if (length(dy) > 1) dy[2] else 1
-    xv <- as.vector(X)
-    yv <- as.vector(Y)
-    out <- vector("double", nx * ny)
-    idx <- 1
-    for (jx in 1:cx) {
-        for (jy in 1:cy) {
-            for (ix in 1:rx) {
-                xval <- xv[(jx - 1) * rx + ix]
-                for (iy in 1:ry) {
-                    out[idx] <- xval * yv[(jy - 1) * ry + iy]
-                    idx <- idx + 1
-                }
-            }
-        }
+#  File src/library/base/R/kronecker.R
+#  Part of the R package, https://www.R-project.org
+#
+#  Copyright (C) 1995-2012 The R Core Team
+#
+#  This program is free software; you can redistribute it and/or modify
+#  it under the terms of the GNU General Public License as published by
+#  the Free Software Foundation; either version 2 of the License, or
+#  (at your option) any later version.
+#
+#  This program is distributed in the hope that it will be useful,
+#  but WITHOUT ANY WARRANTY; without even the implied warranty of
+#  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+#  GNU General Public License for more details.
+#
+#  A copy of the GNU General Public License is available at
+#  https://www.R-project.org/Licenses/
+
+kronecker <- function (X, Y, FUN = "*", make.dimnames = FALSE, ...)
+{
+    ## This is principally to allow Matrix/SparseM to set S4 methods
+    ## on %x%, which calls base::kronecker.
+    if (.isMethodsDispatchOn() && (isS4(X) || isS4(Y))) {
+        return(methods::kronecker(X, Y, FUN = FUN,
+                                  make.dimnames = make.dimnames, ...))
     }
-    ## hmm — the arrangement above interleaves incorrectly; GNU's exact
-    ## arrangement blocks Y per X element column-major exactly as below.
-    nr <- rx * ry
-    nc <- cx * cy
-    out <- matrix(0, nr, nc)
-    for (jx in 1:cx) {
-        for (ix in 1:rx) {
-            xval <- xv[(jx - 1) * rx + ix]
-            for (jy in 1:cy) {
-                for (iy in 1:ry) {
-                    row <- (ix - 1) * ry + iy
-                    col <- (jx - 1) * cy + jy
-                    out[row, col] <- xval * yv[(jy - 1) * ry + iy]
-                }
-            }
-        }
-    }
-    if (is.null(dim(X)) && is.null(dim(Y))) {
-        ## vector arrangement — the flat dim exactly as GNU arranges
-        dim(out) <- length(out)
-    }
-    out
+    .kronecker(X, Y, FUN = FUN, make.dimnames = make.dimnames, ...)
 }
 
+.kronecker <- function (X, Y, FUN = "*", make.dimnames = FALSE, ...)
+{
+    X <- as.array(X)
+    Y <- as.array(Y)
+    if (make.dimnames) {
+	dnx <- dimnames(X)
+	dny <- dimnames(Y)
+    }
+    dX <- dim(X)
+    dY <- dim(Y)
+    ld <- length(dX) - length(dY)
+    if (ld < 0L)
+	dX <- dim(X) <- c(dX, rep.int(1, -ld))
+    else if (ld > 0L)
+	dY <- dim(Y) <- c(dY, rep.int(1, ld))
+    opobj <- outer(X, Y, FUN, ...)
+    dp <- as.vector(t(matrix(1L:(2*length(dX)), ncol = 2)[, 2:1]))
+    opobj <- aperm(opobj, dp)
+    dim(opobj) <- dX * dY
+
+    if (make.dimnames && !(is.null(dnx) && is.null(dny))) {
+	if (is.null(dnx))
+	    dnx <- vector("list", length(dX))
+	else if (ld < 0L)
+	    dnx <- c(dnx, vector("list", -ld))
+	tmp <- which(vapply(dnx, is.null, NA))
+	dnx[tmp] <- lapply(tmp, function(i) rep.int("", dX[i]))
+
+	if (is.null(dny))
+	    dny <- vector("list", length(dY))
+	else if (ld > 0)
+	    dny <- c(dny, vector("list", ld))
+	tmp <- which(vapply(dny, is.null, NA))
+	dny[tmp] <- lapply(tmp, function(i) rep.int("", dY[i]))
+
+	k <- length(dim(opobj))
+	dno <- vector("list", k)
+	for (i in 1L:k) {
+	    tmp <- outer(dnx[[i]], dny[[i]], FUN=paste, sep=":")
+	    dno[[i]] <- as.vector(t(tmp))
+	}
+	dimnames(opobj) <- dno
+    }
+    opobj
+}
+
+## Binary operator, hence don't simply do "%x%" <- kronecker.
+`%x%` <- function(X, Y) kronecker(X, Y)

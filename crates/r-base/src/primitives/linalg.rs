@@ -732,9 +732,18 @@ pub(super) fn backsolve_builtin(
 ) -> EvalResult {
     // Triangular system solving exactly as GNU — columnwise over
     // matrix right-hand sides, substitution direction following
-    // upper.tri and transpose.
-    let operands = eval_args(heap, interner, args, caller_env, 2)?;
-    let r_dims: Vec<usize> = match get_attrib(heap, interner, operands[0], "dim") {
+    // upper.tri and transpose (with GNU partial argument matching
+    // so e.g. `upper = FALSE` binds `upper.tri`).
+    let matched = eval_matched_args(
+        heap,
+        interner,
+        args,
+        caller_env,
+        &["r", "x", "k", "upper.tri", "transpose"],
+    )?;
+    let r_arg = matched[0].ok_or(EvalError::TypeError("backsolve requires r and x"))?;
+    let x_arg = matched[1].ok_or(EvalError::TypeError("backsolve requires r and x"))?;
+    let r_dims: Vec<usize> = match get_attrib(heap, interner, r_arg, "dim") {
         Some(d) => match heap.object(d) {
             Some(RObject::Integer(v)) => v.iter().map(|x| *x as usize).collect(),
             Some(RObject::Real(v)) => v.iter().map(|x| *x as usize).collect(),
@@ -746,55 +755,24 @@ pub(super) fn backsolve_builtin(
         return Err(EvalError::TypeError("backsolve requires a square matrix").into());
     }
     let n = r_dims[0];
-    let r_vals = reals_of_value(heap, operands[0]).map_err(RSignal::from)?;
+    let r_vals = reals_of_value(heap, r_arg).map_err(RSignal::from)?;
     let rat = |i: usize, j: usize| r_vals.get(j * n + i).copied().unwrap_or(0.0);
-    let mut upper_tri = true;
-    let mut transpose = false;
-    let mut k = n;
-    // Positional and tagged arguments beyond (r, x) bind k,
-    // upper.tri and transpose in call order exactly as GNU's
-    // internal contract arranges — .Internal passes them
-    // positionally, direct calls may tag them.
-    let mut cursor = args;
-    for position in 0..1000 {
-        if cursor == ValueId::NIL {
-            break;
-        }
-        let (car, tag, next) = match heap.object(cursor) {
-            Some(RObject::Pairlist { car, tag, cdr, .. }) => (*car, *tag, *cdr),
-            _ => break,
-        };
-        let tname = match heap.object(tag) {
-            Some(RObject::Symbol { name, .. }) => interner.symbol_name(*name).to_string(),
-            _ => String::new(),
-        };
-        let slot = match tname.as_str() {
-            "k" => Some(2usize),
-            "upper.tri" => Some(3),
-            "transpose" => Some(4),
-            _ if tname.is_empty() && (2..=4).contains(&position) => Some(position),
-            _ => None,
-        };
-        if let Some(s) = slot {
-            let v = eval(heap, interner, car, caller_env)?;
-            match s {
-                2 => k = first_real(heap, v).unwrap_or(n as f64) as usize,
-                3 => upper_tri = logical_scalar(heap, v),
-                _ => transpose = logical_scalar(heap, v),
-            }
-        }
-        cursor = next;
-    }
+    let k = matched[2]
+        .and_then(|v| first_real(heap, v).ok())
+        .map(|v| v as usize)
+        .unwrap_or(n);
+    let upper_tri = matched[3].map(|v| logical_scalar(heap, v)).unwrap_or(true);
+    let transpose = matched[4].map(|v| logical_scalar(heap, v)).unwrap_or(false);
     let eff = k.min(n);
-    let b_is_matrix = get_attrib(heap, interner, operands[1], "dim").is_some();
-    let b_dims: Vec<usize> = match get_attrib(heap, interner, operands[1], "dim") {
+    let b_is_matrix = get_attrib(heap, interner, x_arg, "dim").is_some();
+    let b_dims: Vec<usize> = match get_attrib(heap, interner, x_arg, "dim") {
         Some(d) => match heap.object(d) {
             Some(RObject::Integer(v)) => v.iter().map(|x| *x as usize).collect(),
             _ => Vec::new(),
         },
         None => Vec::new(),
     };
-    let b_vals = reals_of_value(heap, operands[1]).map_err(RSignal::from)?;
+    let b_vals = reals_of_value(heap, x_arg).map_err(RSignal::from)?;
     let ncols = if b_is_matrix {
         *b_dims.get(1).unwrap_or(&1)
     } else {

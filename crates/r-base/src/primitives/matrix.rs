@@ -1025,23 +1025,39 @@ pub fn transpose_primitive(
     let dimnames = get_attrib(heap, interner, x, "dimnames");
     if let Some(dn) = dimnames
         && let Some(RObject::List(items)) = heap.object(dn).cloned()
-        && items.len() == 2
     {
-        let first = items[0];
-        let second = items[1];
-        let swapped = heap.alloc(RObject::List(vec![second, first]));
-        // names(dimnames) ride the transpose exactly as the list
-        // structure arranges.
-        if let Some(slot) = heap.get(dn)
-            && slot.attrib != ValueId::NIL
-        {
-            let attrib = slot.attrib;
-            if let Some(out) = heap.get_mut(swapped) {
-                out.attrib = attrib;
+        if items.len() == 2 {
+            let first = items[0];
+            let second = items[1];
+            let mut swapped = heap.alloc(RObject::List(vec![second, first]));
+            // GNU do_transpose swaps names(dimnames) alongside the two margins.
+            if let Some(dn_names_id) = get_attrib(heap, interner, dn, "names")
+                && let Some(RObject::String(ns)) = heap.object(dn_names_id).cloned()
+                && ns.len() == 2
+            {
+                let swapped_names = heap.alloc(RObject::String(vec![ns[1], ns[0]]));
+                swapped = copy_with_attrib(heap, interner, swapped, "names", swapped_names)
+                    .map_err(RSignal::from)?;
             }
+            return copy_with_attrib(heap, interner, result, "dimnames", swapped)
+                .map_err(RSignal::from);
         }
-        return copy_with_attrib(heap, interner, result, "dimnames", swapped)
-            .map_err(RSignal::from);
+        if items.len() == 1 {
+            // GNU do_transpose on a 1-D array turns dimnames = list(a) into
+            // list(NULL, a) with names = c("", name_a) when named.
+            let mut swapped = heap.alloc(RObject::List(vec![ValueId::NIL, items[0]]));
+            if let Some(dn_names_id) = get_attrib(heap, interner, dn, "names")
+                && let Some(RObject::String(ns)) = heap.object(dn_names_id).cloned()
+                && !ns.is_empty()
+            {
+                let empty = interner.intern_string("");
+                let swapped_names = heap.alloc(RObject::String(vec![empty, ns[0]]));
+                swapped = copy_with_attrib(heap, interner, swapped, "names", swapped_names)
+                    .map_err(RSignal::from)?;
+            }
+            return copy_with_attrib(heap, interner, result, "dimnames", swapped)
+                .map_err(RSignal::from);
+        }
     }
     Ok(result)
 }
@@ -1238,24 +1254,55 @@ pub fn crossprod_dimnames(
     op: PrimitiveId,
 ) -> Result<ValueId, RSignal> {
     let margin = if op == CROSSPROD { 1usize } else { 0usize };
-    let extract = |heap: &Heap, v: ValueId| -> Option<ValueId> {
-        let dn = get_attrib(heap, interner, v, "dimnames")?;
-        if let Some(RObject::List(parts)) = heap.object(dn) {
-            let el = parts.get(margin).copied().unwrap_or(ValueId::NIL);
-            if el != ValueId::NIL && !matches!(heap.object(el), Some(RObject::Nil)) {
-                return Some(el);
+    let extract =
+        |heap: &Heap, interner: &SymbolInterner, v: ValueId| -> (Option<ValueId>, Option<String>) {
+            let Some(dn) = get_attrib(heap, interner, v, "dimnames") else {
+                return (None, None);
+            };
+            let parts_len = match heap.object(dn) {
+                Some(RObject::List(parts)) => parts.len(),
+                _ => return (None, None),
+            };
+            // Only 2-D matrices contribute their column/row dimnames; a 1-D array
+            // in crossprod(a) becomes (n x 1) whose column margin (1) is absent,
+            // while in tcrossprod(a) margin 0 is its sole dimension.
+            if margin >= parts_len {
+                return (None, None);
             }
-        }
-        None
-    };
-    let m1 = extract(heap, x);
-    let m2 = extract(heap, y.unwrap_or(x));
-    if m1.is_none() && m2.is_none() {
+            let el = match heap.object(dn) {
+                Some(RObject::List(parts)) => {
+                    let c = parts[margin];
+                    if c != ValueId::NIL && !matches!(heap.object(c), Some(RObject::Nil)) {
+                        Some(c)
+                    } else {
+                        None
+                    }
+                }
+                _ => None,
+            };
+            let nm = get_attrib(heap, interner, dn, "names").and_then(|ns| match heap.object(ns) {
+                Some(RObject::String(vals)) => vals
+                    .get(margin)
+                    .map(|s| interner.string_text(*s).to_string()),
+                _ => None,
+            });
+            (el, nm)
+        };
+    let (m1, n1) = extract(heap, interner, x);
+    let (m2, n2) = extract(heap, interner, y.unwrap_or(x));
+    if m1.is_none() && m2.is_none() && n1.is_none() && n2.is_none() {
         return Ok(result);
     }
     let e1 = m1.unwrap_or(ValueId::NIL);
     let e2 = m2.unwrap_or(ValueId::NIL);
-    let dn = heap.alloc(RObject::List(vec![e1, e2]));
+    let mut dn = heap.alloc(RObject::List(vec![e1, e2]));
+    if n1.is_some() || n2.is_some() {
+        let dn_names = heap.alloc(RObject::String(vec![
+            interner.intern_string(n1.as_deref().unwrap_or("")),
+            interner.intern_string(n2.as_deref().unwrap_or("")),
+        ]));
+        dn = copy_with_attrib(heap, interner, dn, "names", dn_names).map_err(RSignal::from)?;
+    }
     copy_with_attrib(heap, interner, result, "dimnames", dn).map_err(RSignal::from)
 }
 
@@ -1449,19 +1496,24 @@ pub fn matrix_ops_primitive(
                     get_attrib(heap, interner, dn, "names").and_then(|ns| match heap.object(ns) {
                         Some(RObject::String(vals)) => vals
                             .get(margin)
-                            .map(|s| interner.string_text(*s).to_string())
-                            .filter(|s| !s.is_empty()),
+                            .map(|s| interner.string_text(*s).to_string()),
                         _ => None,
                     });
                 (el, nm)
             };
             let (rn, r_dn_name) = if d1_some {
                 extract_margin(heap, interner, lhs, 0)
+            } else if ar == n1 && ac == 1 {
+                // 1-D array promoted to column vector contributes its dimname to rows.
+                extract_margin(heap, interner, lhs, 0)
             } else {
                 (None, None)
             };
             let (cn, c_dn_name) = if d2_some {
                 extract_margin(heap, interner, rhs, 1)
+            } else if br == 1 && bc == n2 {
+                // 1-D array promoted to row vector contributes its dimname to cols.
+                extract_margin(heap, interner, rhs, 0)
             } else {
                 (None, None)
             };

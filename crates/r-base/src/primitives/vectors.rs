@@ -1703,6 +1703,63 @@ pub fn seq_primitive(
         }
         return Ok(heap.alloc(RObject::Real(out)));
     }
+    // GNU seq.default handles complex endpoints when length.out / along.with
+    // (or by) is supplied by interpolating real and imaginary parts linearly.
+    let any_complex = [from_opt, to_opt, by_opt]
+        .into_iter()
+        .flatten()
+        .any(|v| matches!(heap.object(v), Some(RObject::Complex(_))));
+    if any_complex {
+        let to_cplx = |v: ValueId| -> Result<r_core::object::RComplex, RSignal> {
+            match heap.object(v) {
+                Some(RObject::Complex(vals)) if !vals.is_empty() => Ok(vals[0]),
+                _ => Ok(r_core::object::RComplex {
+                    r: first_real(heap, v).map_err(RSignal::from)?,
+                    i: 0.0,
+                }),
+            }
+        };
+        let z_from = match from_opt {
+            Some(f) => to_cplx(f)?,
+            None => r_core::object::RComplex { r: 1.0, i: 0.0 },
+        };
+        if let Some(n) = length_out {
+            if n == 0 {
+                return Ok(heap.alloc(RObject::Complex(Vec::new())));
+            }
+            if n == 1 {
+                return Ok(heap.alloc(RObject::Complex(vec![z_from])));
+            }
+            let out = if let Some(to_val) = to_opt {
+                let z_to = to_cplx(to_val)?;
+                let mut v: Vec<r_core::object::RComplex> = (0..n)
+                    .map(|k| {
+                        let t = k as f64 / (n - 1) as f64;
+                        r_core::object::RComplex {
+                            r: z_from.r + t * (z_to.r - z_from.r),
+                            i: z_from.i + t * (z_to.i - z_from.i),
+                        }
+                    })
+                    .collect();
+                if let Some(last) = v.last_mut() {
+                    *last = z_to;
+                }
+                v
+            } else {
+                let z_by = match by_opt {
+                    Some(b) => to_cplx(b)?,
+                    None => r_core::object::RComplex { r: 1.0, i: 0.0 },
+                };
+                (0..n)
+                    .map(|k| r_core::object::RComplex {
+                        r: z_from.r + k as f64 * z_by.r,
+                        i: z_from.i + k as f64 * z_by.i,
+                    })
+                    .collect()
+            };
+            return Ok(heap.alloc(RObject::Complex(out)));
+        }
+    }
     let from_v = match from_opt {
         Some(from) => first_real(heap, from).map_err(RSignal::from)?,
         None => 1.0,
@@ -3325,9 +3382,18 @@ pub(super) fn head_builtin(
         return call_primitive(heap, interner, SUBSET, sub_args, caller_env);
     }
     let n = n_vec.first().copied().flatten().unwrap_or(6);
-    if is_classed {
+    let is_language_like = matches!(
+        heap.object(x),
+        Some(RObject::Language { .. } | RObject::Pairlist { .. } | RObject::Expression(_))
+    );
+    if is_classed || is_language_like {
+        let x_prom = heap.alloc(RObject::Promise {
+            expr: x,
+            env: caller_env,
+            value: x,
+        });
         let len_arg = heap.alloc(RObject::Pairlist {
-            car: x,
+            car: x_prom,
             cdr: ValueId::NIL,
             tag: ValueId::NIL,
         });
@@ -3351,7 +3417,7 @@ pub(super) fn head_builtin(
             tag: ValueId::NIL,
         });
         let sub_args = heap.alloc(RObject::Pairlist {
-            car: x,
+            car: x_prom,
             cdr: idx_node,
             tag: ValueId::NIL,
         });

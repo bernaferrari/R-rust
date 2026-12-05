@@ -1313,6 +1313,8 @@ fn install_internal_wrappers(heap: &mut Heap, interner: &mut SymbolInterner) {
     use r_core::parser::parse_native_expressions;
     const WRAPPERS: &str = "rep_len <- function(x, length.out) .Internal(rep_len(x, length.out))
 rep.int <- function(x, times) .Internal(rep.int(x, times))
+identical <- function(x, y, num.eq = TRUE, single.NA = TRUE, attrib.as.set = TRUE, ignore.bytecode = TRUE, ignore.environment = FALSE, ignore.srcref = TRUE, extptr.as.ref = FALSE)
+    .Internal(identical(x, y, num.eq, single.NA, attrib.as.set, ignore.bytecode, ignore.environment, ignore.srcref, extptr.as.ref))
 file.path <- function(..., fsep = \"/\") .Internal(file.path(list(...), fsep))
 loadNamespace <- function(package, lib.loc = NULL, keep.source = getOption(\"keep.source.pkgs\"), partial = FALSE, versionCheck = NULL)
     .Internal(rportLoadNamespace(package, lib.loc, versionCheck))

@@ -2021,6 +2021,20 @@ fn call_primitive_cold(
                                         heap, interner, list, caller_env,
                                     );
                                 }
+                                "refcnt" | "named" => {
+                                    let _ = eval_args(heap, interner, inner_args, caller_env, 1)?;
+                                    return Ok(heap.alloc(RObject::Integer(vec![1])));
+                                }
+                                "address" => {
+                                    let target =
+                                        eval_args(heap, interner, inner_args, caller_env, 1)?[0];
+                                    let bits = ((target.slot_index().unwrap_or(0) as u64) << 32)
+                                        | u64::from(target.generation());
+                                    let addr = format!("0x{bits:x}");
+                                    return Ok(heap.alloc(RObject::String(vec![
+                                        interner.intern_string(&addr),
+                                    ])));
+                                }
                                 "sys.calls" => {
                                     let mut calls = ValueId::NIL;
                                     let stack: Vec<_> = heap

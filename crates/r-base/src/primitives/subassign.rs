@@ -722,6 +722,13 @@ pub fn subset_assign_primitive(
     let object = materialize_operand(heap, object)?;
 
     if raw.len() > 3 {
+        if object == ValueId::NIL || matches!(heap.object(object), Some(RObject::Nil)) {
+            let val = eval(heap, interner, raw[raw.len() - 1], caller_env)?;
+            let val = force_if_promise(heap, interner, val)?;
+            if vector_length(heap, val) == Some(0) {
+                return Ok(ValueId::NIL);
+            }
+        }
         let index_args = &raw[1..raw.len() - 1];
         if let Some(replaced) = array_margin_replacement(
             heap,
@@ -743,10 +750,15 @@ pub fn subset_assign_primitive(
     }
 
     let index = if missing_subscript_arg(heap, interner, raw[1]) {
-        // `x[] <- value` selects the whole object. In the primitive the
-        // missing actual never reaches eval_args' empty-argument diagnostic;
-        // a recycled TRUE margin is the same linear target set.
-        heap.alloc(RObject::Logical(vec![1]))
+        // `x[] <- value` selects every position of x (0 positions when x is
+        // zero-length so `numeric()[] <- character()` coerces without
+        // erroneously selecting element 1).
+        let n = vector_length(heap, object).unwrap_or(0);
+        if n == 0 {
+            heap.alloc(RObject::Integer(Vec::new()))
+        } else {
+            heap.alloc(RObject::Logical(vec![1]))
+        }
     } else {
         let index = eval(heap, interner, raw[1], caller_env)?;
         let index = force_if_promise(heap, interner, index)?;
@@ -1557,6 +1569,9 @@ fn subset_replace_core(
     // vector of the replacement's type exactly as subscript.c arranges.
     let object =
         if matches!(heap.object(object), Some(RObject::Nil) | None) || object == ValueId::NIL {
+            if vector_length(heap, value) == Some(0) {
+                return Ok(ValueId::NIL);
+            }
             match heap.object(value) {
                 Some(RObject::String(_)) => heap.alloc(RObject::String(Vec::new())),
                 Some(RObject::Integer(_)) => heap.alloc(RObject::Integer(Vec::new())),
@@ -1630,6 +1645,63 @@ fn subset_replace_core(
     };
     let Positions::Replace(positions, minimum_length) = positions;
     if positions.is_empty() {
+        // GNU PR#17314 / R 3.5+: 0-length subassignment still coerces an atomic
+        // target up to an atomic replacement's type (e.g. `numeric()[] <- character()`
+        // yields `character()`), while leaving atomic targets unchanged when
+        // replaced with 0-length list/expression/NULL.
+        if let (Some(a), Some(b)) = (
+            match heap.object(object) {
+                Some(RObject::Logical(_)) => Some(0u8),
+                Some(RObject::Integer(_)) => Some(1),
+                Some(RObject::Real(_)) => Some(2),
+                Some(RObject::Complex(_)) => Some(3),
+                Some(RObject::String(_)) => Some(4),
+                _ => None,
+            },
+            match heap.object(value) {
+                Some(RObject::Logical(_)) => Some(0u8),
+                Some(RObject::Integer(_)) => Some(1),
+                Some(RObject::Real(_)) => Some(2),
+                Some(RObject::Complex(_)) => Some(3),
+                Some(RObject::String(_)) => Some(4),
+                _ => None,
+            },
+        ) && b > a
+        {
+            let coerced = match b {
+                1 => coerce_integer(heap, interner, object),
+                2 => coerce_real(heap, interner, object),
+                3 => {
+                    let reals = reals_of_value(heap, object).unwrap_or_default();
+                    let na_real = f64::from_bits(r_core::object::NA_REAL_BITS);
+                    let out: Vec<r_core::object::RComplex> = reals
+                        .iter()
+                        .map(|x| {
+                            if x.is_nan() {
+                                r_core::object::RComplex {
+                                    r: na_real,
+                                    i: na_real,
+                                }
+                            } else {
+                                r_core::object::RComplex { r: *x, i: 0.0 }
+                            }
+                        })
+                        .collect();
+                    Ok(heap.alloc(RObject::Complex(out)))
+                }
+                4 => coerce_character(heap, interner, object),
+                _ => Ok(object),
+            }
+            .unwrap_or(object);
+            let mut result = coerced;
+            for attr_name in ["dim", "dimnames", "names"] {
+                if let Some(av) = get_attrib(heap, interner, object, attr_name) {
+                    result =
+                        copy_with_attrib(heap, interner, result, attr_name, av).unwrap_or(result);
+                }
+            }
+            return Ok(result);
+        }
         return Ok(object);
     }
 
@@ -2200,11 +2272,15 @@ fn subset_replace_core(
         }
     }
     // GNU promotes an atomic vector to a list when subassigned with a list
-    // value (e.g. `names(x)[1:2] <- lapply(...)`).
+    // value (e.g. `names(x)[1:2] <- lapply(...)`), EXCEPT a 0-length atomic
+    // target with a 0-length list/expression replacement stays atomic.
     if let Some(RObject::List(items)) = heap.object(value).cloned()
         && let Some(len) = vector_length(heap, object)
         && !matches!(heap.object(object), Some(RObject::List(_)))
     {
+        if items.is_empty() && len == 0 {
+            return Ok(object);
+        }
         let mut out = Vec::with_capacity(len);
         for i in 0..len {
             out.push(

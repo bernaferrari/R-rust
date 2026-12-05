@@ -879,7 +879,12 @@ pub(super) fn as_list_builtin(
         Some(RObject::List(_)) => Ok(v),
         Some(RObject::Expression(items)) => {
             let cloned: Vec<ValueId> = items.clone();
-            Ok(heap.alloc(RObject::List(cloned)))
+            let result = heap.alloc(RObject::List(cloned));
+            if let Some(names_id) = get_attrib(heap, interner, v, "names") {
+                return copy_with_attrib(heap, interner, result, "names", names_id)
+                    .map_err(Into::into);
+            }
+            Ok(result)
         }
         _ => {
             let len = vector_length(heap, v).unwrap_or(0);
