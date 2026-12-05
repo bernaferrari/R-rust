@@ -963,7 +963,9 @@ pub fn serialize_primitive(
         return Ok(heap.alloc(RObject::Raw(bytes)));
     }
     connection_write(heap, interner, connection, &bytes).map_err(RSignal::from)?;
-    heap.eval.visible = false;
+    // GNU returns R_NilValue through the ordinary internal-primitive
+    // visibility lattice — serialize(x, connection) auto-prints NULL.
+    heap.eval.visible = true;
     Ok(ValueId::NIL)
 }
 

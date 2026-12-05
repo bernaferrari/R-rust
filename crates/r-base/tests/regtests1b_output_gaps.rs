@@ -59,6 +59,17 @@ fn proc_time_reports_real_process_and_elapsed_time() {
 }
 
 #[test]
+fn serialize_to_connection_returns_visible_null() {
+    let mut session = Session::new();
+    let output = session
+        .eval_script(
+            "cat('start\\n', sep='')\nserialize(1:3, con <- file(tempfile(), 'wb')); close(con)\ncat('end\\n', sep='')",
+        )
+        .expect("serialize visibility probe");
+    assert_eq!(output, "start\nNULL\nend\n");
+}
+
+#[test]
 fn deparse_escapes_backslashes_and_backticks_in_invalid_names() {
     let mut session = Session::new();
     let output = session
