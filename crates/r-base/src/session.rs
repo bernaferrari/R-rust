@@ -5079,6 +5079,29 @@ globalCallingHandlers(NULL)
         assert!(full.error.is_none());
     }
 
+    /// GNU's complex inverse-trigonometric and z_prec lattice: circular
+    /// inverse round trips stay on their principal branches, inverse
+    /// hyperbolics use complex.c's rotated forms, and signif's subnormal
+    /// path pre-scales before fround rather than leaving the input unrounded.
+    #[test]
+    fn complex_inverse_trig_and_subnormal_signif_regression() {
+        let mut session = Session::new();
+        session
+            .eval_script(
+                r#"
+Meps <- .Machine$double.eps
+stopifnot(identical(signif(1.678932e-305+0i, 5), 1.6789e-305+0i))
+stopifnot(abs(Im(cos(acos(1i))) - 1) < 2*Meps)
+stopifnot(abs(Im(sin(asin(1i))) - 1) < 2*Meps)
+stopifnot(abs(Im(asin(sin(1i))) - 1) < 2*Meps)
+stopifnot(abs(abs(Im(acos(cos(1i)))) - 1) < 4*Meps)
+z <- c(2+0i, 2-0.0001i, -2+0i, -2+0.0001i)
+stopifnot(all(abs(Im(asin(z)) - c(-1.316958, -1.316951, 1.316958, 1.316951)) < 1e-5))
+"#,
+            )
+            .expect("complex inverse/signif regression");
+    }
+
     #[test]
     fn eval_full_exposes_user_emissions_without_warning_diagnostics() {
         let mut session = Session::new();

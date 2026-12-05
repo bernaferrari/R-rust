@@ -2398,6 +2398,170 @@ fn signal_nans_produced(
     )
 }
 
+/// C99/GNU complex inverse-trigonometric kernels used by complex.c. The
+/// elementary forms follow Abramowitz & Stegun through hypot-stabilized
+/// magnitudes; the z_ wrappers replace the library result exactly on GNU's
+/// branch cuts rather than trusting host-signed-zero behavior.
+fn complex_casin(z: r_core::object::RComplex) -> r_core::object::RComplex {
+    let x = z.r;
+    let y = z.i;
+    let t1 = 0.5 * (x + 1.0).hypot(y);
+    let t2 = 0.5 * (x - 1.0).hypot(y);
+    let alpha = t1 + t2;
+    let mut ri = (alpha + (alpha * alpha - 1.0).sqrt()).ln();
+    if y < 0.0 || (y == 0.0 && x > 1.0) {
+        ri = -ri;
+    }
+    r_core::object::RComplex {
+        r: (t1 - t2).asin(),
+        i: ri,
+    }
+}
+
+fn complex_zasin(z: r_core::object::RComplex) -> r_core::object::RComplex {
+    if z.i == 0.0 && z.r.abs() > 1.0 {
+        let x = z.r;
+        let t1 = 0.5 * (x + 1.0).abs();
+        let t2 = 0.5 * (x - 1.0).abs();
+        let alpha = t1 + t2;
+        let mut ri = (alpha + (alpha * alpha - 1.0).sqrt()).ln();
+        if x > 1.0 {
+            ri = -ri;
+        }
+        return r_core::object::RComplex {
+            r: (t1 - t2).asin(),
+            i: ri,
+        };
+    }
+    complex_casin(z)
+}
+
+fn complex_zacos(z: r_core::object::RComplex) -> r_core::object::RComplex {
+    if z.i == 0.0 && z.r.abs() > 1.0 {
+        let s = complex_zasin(z);
+        return r_core::object::RComplex {
+            r: std::f64::consts::FRAC_PI_2 - s.r,
+            i: -s.i,
+        };
+    }
+    let s = complex_casin(z);
+    r_core::object::RComplex {
+        r: std::f64::consts::FRAC_PI_2 - s.r,
+        i: -s.i,
+    }
+}
+
+fn complex_catan(z: r_core::object::RComplex) -> r_core::object::RComplex {
+    let x = z.r;
+    let y = z.i;
+    r_core::object::RComplex {
+        r: 0.5 * (2.0 * x).atan2(1.0 - x * x - y * y),
+        i: 0.25 * ((x * x + (y + 1.0) * (y + 1.0)) / (x * x + (y - 1.0) * (y - 1.0))).ln(),
+    }
+}
+
+fn complex_zatan(z: r_core::object::RComplex) -> r_core::object::RComplex {
+    if z.r == 0.0 && z.i.abs() > 1.0 {
+        let y = z.i;
+        return r_core::object::RComplex {
+            r: if y > 0.0 {
+                std::f64::consts::FRAC_PI_2
+            } else {
+                -std::f64::consts::FRAC_PI_2
+            },
+            i: 0.25 * (((y + 1.0) * (y + 1.0)) / ((y - 1.0) * (y - 1.0))).ln(),
+        };
+    }
+    complex_catan(z)
+}
+
+fn complex_zacosh(z: r_core::object::RComplex) -> r_core::object::RComplex {
+    let w = complex_zacos(z);
+    r_core::object::RComplex { r: -w.i, i: w.r }
+}
+
+fn complex_zasinh(z: r_core::object::RComplex) -> r_core::object::RComplex {
+    let rotated = r_core::object::RComplex { r: -z.i, i: z.r };
+    let w = complex_zasin(rotated);
+    r_core::object::RComplex { r: w.i, i: -w.r }
+}
+
+fn complex_zatanh(z: r_core::object::RComplex) -> r_core::object::RComplex {
+    let rotated = r_core::object::RComplex { r: -z.i, i: z.r };
+    let w = complex_zatan(rotated);
+    r_core::object::RComplex { r: w.i, i: -w.r }
+}
+
+/// Binary exponent exactly as C99 logb for finite nonzero doubles,
+/// including the normalized exponent of a subnormal's leading bit.
+fn logb_finite_nonzero(x: f64) -> f64 {
+    let bits = x.abs().to_bits();
+    let biased = ((bits >> 52) & 0x7ff) as i32;
+    if biased != 0 {
+        return (biased - 1023) as f64;
+    }
+    let mantissa = bits & ((1u64 << 52) - 1);
+    let highest = 63 - mantissa.leading_zeros() as i32;
+    (highest - 1074) as f64
+}
+
+/// GNU nmath/fround.c exactly: nearest decimal at the requested position,
+/// splitting the scale for subnormal inputs and resolving exact decimal
+/// halves toward the odd integer endpoint as fround's floor/ceil lattice
+/// arranges.
+fn fround_gnu(x: f64, digits: f64) -> f64 {
+    const MAX_DIGITS: i32 = 308 + 15;
+    const MAX10E: i32 = 308;
+    if x.is_nan() || digits.is_nan() {
+        let na_bits = r_core::object::NA_REAL_BITS;
+        if x.to_bits() == na_bits || digits.to_bits() == na_bits {
+            return f64::from_bits(na_bits);
+        }
+        return x + digits;
+    }
+    if !x.is_finite() {
+        return x;
+    }
+    if digits > MAX_DIGITS as f64 || x == 0.0 {
+        return x;
+    }
+    if digits < -(MAX10E as f64) {
+        return 0.0;
+    }
+    if digits == 0.0 {
+        return x.round_ties_even();
+    }
+    let dig = (digits + 0.5).floor() as i32;
+    let negative = x < 0.0;
+    let ax = x.abs();
+    // M_LOG10_2 * (0.5 + logb(x)), the inexpensive lower-bound-shaped
+    // logarithm used only for fround's no-rounding-needed predicate.
+    let l10x = std::f64::consts::LOG10_2 * (0.5 + logb_finite_nonzero(ax));
+    if l10x + dig as f64 > 15.0 {
+        return x;
+    }
+    let (pow10, p10, x10) = if dig <= MAX10E {
+        let pow10 = 10f64.powi(dig);
+        (pow10, 1.0, ax * pow10)
+    } else {
+        let e10 = dig - MAX10E;
+        let p10 = 10f64.powi(e10);
+        let pow10 = 10f64.powi(MAX10E);
+        (pow10, p10, (ax * pow10) * p10)
+    };
+    let i10 = x10.floor();
+    let xd = i10 / pow10 / p10;
+    let xu = x10.ceil() / pow10 / p10;
+    let du = xu - ax;
+    let dd = ax - xd;
+    let rounded = if du < dd || ((i10 % 2.0).abs() == 1.0 && du == dd) {
+        xu
+    } else {
+        xd
+    };
+    if negative { -rounded } else { rounded }
+}
+
 fn math_unary_inner(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
@@ -2467,6 +2631,9 @@ fn math_unary_inner(
                                 i: half * theta.sin(),
                             }
                         }
+                        ACOSH => complex_zacosh(*z),
+                        ASINH => complex_zasinh(*z),
+                        ATANH => complex_zatanh(*z),
                         _ => r_core::object::RComplex { r: na, i: na },
                     }
                 }
@@ -3648,6 +3815,9 @@ pub fn trig_unary(
                 }
                 let (a, b) = (z.r, z.i);
                 match op {
+                    ASIN => complex_zasin(*z),
+                    ACOS => complex_zacos(*z),
+                    ATAN => complex_zatan(*z),
                     SIN => RComplex {
                         r: a.sin() * b.cosh(),
                         i: a.cos() * b.sinh(),
@@ -5333,26 +5503,50 @@ pub(super) fn round_builtin(
                         i: part(z.i),
                     }
                 } else {
-                    // z_prec: the decimal position keys on the larger
-                    // of the two magnitudes — signif(123.456+0.789i, 2)
-                    // rounding the imaginary part at tens to zero
-                    // exactly as GNU's shared scaling arranges.
-                    let mag = z.r.abs().max(z.i.abs());
-                    if mag == 0.0 || !mag.is_finite() {
+                    // z_prec exactly as complex.c: significance keys on the
+                    // larger finite component magnitude, digit counts clamp to
+                    // 1..22, and decimal positions beyond 306 pre-scale by
+                    // 1e4 so fround's power-of-ten lattice cannot underflow.
+                    let m1 = z.r.abs();
+                    let m2 = z.i.abs();
+                    let mut mag = 0.0;
+                    if m1.is_finite() {
+                        mag = m1;
+                    }
+                    if m2.is_finite() && m2 > mag {
+                        mag = m2;
+                    }
+                    if mag == 0.0 {
                         return r_core::object::RComplex { r: z.r, i: z.i };
                     }
-                    let exponent = mag.log10().floor() as i32;
-                    let position = exponent - el_digits as i32 + 1;
-                    let part = |v: f64| {
-                        if v.is_nan() || !v.is_finite() {
-                            v
-                        } else {
-                            round_half_even(v, -position)
+                    if !el_digits.is_finite() {
+                        if el_digits > 0.0 {
+                            return r_core::object::RComplex { r: z.r, i: z.i };
                         }
-                    };
-                    r_core::object::RComplex {
-                        r: part(z.r),
-                        i: part(z.i),
+                        return r_core::object::RComplex { r: 0.0, i: 0.0 };
+                    }
+                    let mut dig = (el_digits + 0.5).floor() as i32;
+                    if dig > 22 {
+                        return r_core::object::RComplex { r: z.r, i: z.i };
+                    }
+                    if dig < 1 {
+                        dig = 1;
+                    }
+                    let mag10 = mag.log10().floor() as i32;
+                    dig = dig - mag10 - 1;
+                    if dig > 306 {
+                        let pow10 = 1.0e4;
+                        let digits = (dig - 4) as f64;
+                        r_core::object::RComplex {
+                            r: fround_gnu(pow10 * z.r, digits) / pow10,
+                            i: fround_gnu(pow10 * z.i, digits) / pow10,
+                        }
+                    } else {
+                        let digits = dig as f64;
+                        r_core::object::RComplex {
+                            r: fround_gnu(z.r, digits),
+                            i: fround_gnu(z.i, digits),
+                        }
                     }
                 }
             })
