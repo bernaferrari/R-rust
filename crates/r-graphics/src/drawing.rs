@@ -1376,7 +1376,10 @@ pub fn mtext_primitive(
     });
     let text = match text {
         Some(t) if !t.is_empty() => t,
-        _ => return Ok(ValueId::NIL),
+        _ => {
+            heap.eval.visible = false;
+            return Ok(ValueId::NIL);
+        }
     };
     let side = slots[1]
         .and_then(|v| reals_of_value(heap, v).ok())
@@ -1420,6 +1423,7 @@ pub fn mtext_primitive(
             ..Default::default()
         },
     });
+    heap.eval.visible = false;
     Ok(ValueId::NIL)
 }
 

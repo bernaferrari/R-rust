@@ -18,7 +18,7 @@
     integer.max = 2147483647L,
     sizeof.long = 8L,
     sizeof.longlong = 8L,
-    sizeof.longdouble = 16L,
+    sizeof.longdouble = 8L,
     sizeof.pointer = 8L,
     sizeof.time_t = 8L
 )

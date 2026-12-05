@@ -4713,50 +4713,88 @@ pub fn summary_primitive(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    let operands = eval_args(heap, interner, args, caller_env, 1)?;
-    let value = operands[0];
+    // promiseArgs before dispatch exactly as GNU's UseMethod lattice: the
+    // selected method re-matches every supplied argument, dots included,
+    // rather than receiving only the already-forced object.
+    let mut cells: Vec<(ValueId, ValueId)> = Vec::new();
+    let mut cursor = args;
+    while let Some((car, cdr, tag)) = pairlist_parts(heap, cursor) {
+        cells.push((car, tag));
+        if cdr == ValueId::NIL {
+            break;
+        }
+        cursor = cdr;
+    }
+    if cells.is_empty() {
+        let _ = eval_args(heap, interner, args, caller_env, 1)?;
+        unreachable!();
+    }
+    let mut promised_cells: Vec<(ValueId, ValueId)> = Vec::with_capacity(cells.len());
+    for (car, tag) in cells {
+        let cell = if car == ValueId::MISSING
+            || matches!(heap.object(car), Some(RObject::Promise { .. }))
+        {
+            car
+        } else {
+            r_core::eval::new_promise(heap, car, caller_env)
+        };
+        promised_cells.push((cell, tag));
+    }
+    let mut promised_args = ValueId::NIL;
+    for (car, tag) in promised_cells.iter().rev() {
+        promised_args = heap.alloc(RObject::Pairlist {
+            car: *car,
+            cdr: promised_args,
+            tag: *tag,
+        });
+    }
+    let first_cell = promised_cells[0].0;
+    if first_cell == ValueId::MISSING {
+        return Err(EvalError::Condition("argument 1 is empty".to_string()).into());
+    }
+    let value = force_if_promise(heap, interner, first_cell)?;
 
     // GNU's UseMethod arrangement exactly — classed objects dispatch to
-    // summary.<class> before any type-based computation, the method
-    // receiving the object exactly as the generic's first argument.
+    // summary.<class> before any type-based computation. Primitive summary
+    // has no closure activation whose home environment supplies the base
+    // registered-methods table, so after the user-visible chain this probe
+    // consults that table explicitly; this is where baked registrations
+    // such as stats' summary.infl live.
+    let table_sym = interner.intern_symbol(".__S3MethodsTable__.");
+    let base_table = heap
+        .packages
+        .base_env_id
+        .and_then(|base| r_core::env::lookup_in_frame(heap, base, table_sym))
+        .map(|binding| binding.value);
     for class in class_vector(heap, interner, value) {
         let method_sym = interner.intern_symbol(&format!("summary.{class}"));
-        let mut scope = caller_env;
-        loop {
-            let found =
-                r_core::env::lookup_in_frame(heap, scope, method_sym).map(|binding| binding.value);
-            if let Some(method_value) = found {
-                let forced = force_if_promise(heap, interner, method_value)?;
-                if matches!(heap.object(forced), Some(RObject::Closure { .. })) {
-                    let promise = heap.alloc(RObject::Promise {
-                        expr: value,
-                        env: caller_env,
-                        value,
-                    });
-                    let arg_node = heap.alloc(RObject::Pairlist {
-                        car: promise,
-                        cdr: ValueId::NIL,
-                        tag: ValueId::NIL,
-                    });
-                    if let Some(RObject::Closure { formals, body, env }) =
-                        heap.object(forced).cloned()
-                    {
-                        let applied = r_core::eval::apply_closure_public(
-                            heap, interner, formals, body, env, arg_node, caller_env,
-                        )?;
-                        return force_if_promise(heap, interner, applied);
-                    }
-                }
-                break;
-            }
-            let parent = match heap.object(scope) {
-                Some(RObject::Environment { enclos, .. }) => *enclos,
-                _ => break,
-            };
-            if parent == scope || parent == ValueId::NIL {
-                break;
-            }
-            scope = parent;
+        let mut found =
+            dispatch::lookup_method_function_in_chain(heap, interner, caller_env, method_sym)?;
+        if found.is_none()
+            && let Some(genv) = heap.packages.global_env_id
+            && genv != caller_env
+        {
+            found = dispatch::lookup_method_function_in_chain(heap, interner, genv, method_sym)?;
+        }
+        if found.is_none() {
+            found = base_table
+                .and_then(|table| r_core::env::lookup_in_frame(heap, table, method_sym))
+                .map(|binding| binding.value)
+                .filter(|method| {
+                    matches!(
+                        heap.object(*method),
+                        Some(RObject::Closure { .. }) | Some(RObject::Primitive(_))
+                    )
+                });
+        }
+        if let Some(method) = found {
+            let method = force_if_promise(heap, interner, method)?;
+            heap.eval
+                .s3_dispatch
+                .push(("summary".to_string(), value, Vec::new()));
+            let result = dispatch::s3_apply_args(heap, interner, method, promised_args, caller_env);
+            heap.eval.s3_dispatch.pop();
+            return result;
         }
     }
 
@@ -4772,18 +4810,14 @@ pub fn summary_primitive(
         if let Some((_, binding)) = r_core::env::lookup(heap, caller_env, method_sym) {
             let method = force_if_promise(heap, interner, binding.value)?;
             if let Some(RObject::Closure { formals, body, env }) = heap.object(method).cloned() {
-                let promise = heap.alloc(RObject::Promise {
-                    expr: value,
-                    env: caller_env,
-                    value,
-                });
-                let arg_node = heap.alloc(RObject::Pairlist {
-                    car: promise,
-                    cdr: ValueId::NIL,
-                    tag: ValueId::NIL,
-                });
                 let applied = r_core::eval::apply_closure_public(
-                    heap, interner, formals, body, env, arg_node, caller_env,
+                    heap,
+                    interner,
+                    formals,
+                    body,
+                    env,
+                    promised_args,
+                    caller_env,
                 )?;
                 return force_if_promise(heap, interner, applied);
             }

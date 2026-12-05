@@ -1865,168 +1865,191 @@ fn format_gnu_matrix(
             }
         }
     }
-    let mut out = String::new();
-    if let Some(cn_text) = cn {
-        out.push_str(&" ".repeat(rlabw));
-        out.push_str(cn_text);
-        out.push('\n');
-    }
-    if let Some(rn_text) = rn {
-        out.push_str(rn_text);
-        out.push_str(&" ".repeat(rlabw.saturating_sub(display_width(rn_text))));
+    let width_limit = numeric_option(heap, "width").unwrap_or(80.0).max(1.0) as usize;
+    let column_line_width = |j: usize| widths[j] + if is_string { options.gap } else { 0 };
+    let mut blocks: Vec<(usize, usize)> = Vec::new();
+    if cols_shown == 0 {
+        blocks.push((0, 0));
     } else {
-        out.push_str(&" ".repeat(rlabw));
-    }
-    for j in 0..cols_shown {
-        let header = &headers[j];
-        if is_string {
-            out.push_str(&" ".repeat(options.gap));
-            let padding = widths[j].saturating_sub(display_width(header));
-            if options.right {
-                out.push_str(&" ".repeat(padding));
-                out.push_str(header);
-            } else {
-                out.push_str(header);
-                out.push_str(&" ".repeat(padding));
+        let mut c_min = 0usize;
+        while c_min < cols_shown {
+            let mut line_width = rlabw;
+            let mut c_max = c_min;
+            loop {
+                line_width += column_line_width(c_max);
+                c_max += 1;
+                if c_max >= cols_shown || line_width + column_line_width(c_max) >= width_limit {
+                    break;
+                }
             }
-        } else {
-            out.push_str(&" ".repeat(widths[j].saturating_sub(display_width(header))));
-            out.push_str(header);
+            blocks.push((c_min, c_max));
+            c_min = c_max;
         }
     }
-    let _ = positional_cols;
-    for (i, label) in
-        row_labels
-            .iter()
-            .enumerate()
-            .take(if cols_shown == 0 { nrow } else { rows_shown })
-    {
-        out.push('\n');
-        if positional_rows {
-            out.push_str(&" ".repeat(rlabw.saturating_sub(display_width(label))));
-            out.push_str(label);
-        } else {
-            out.push_str(&" ".repeat(lbloff));
-            out.push_str(label);
-            out.push_str(&" ".repeat(rlabw.saturating_sub(display_width(label) + lbloff)));
+    let mut out = String::new();
+    for (c_min, c_max) in blocks {
+        if let Some(cn_text) = cn {
+            out.push_str(&" ".repeat(rlabw));
+            out.push_str(cn_text);
+            out.push('\n');
         }
-        for j in 0..cols_shown {
-            let idx = offset + i + j * nrow;
-            if let Some(text) = &missing_text
-                && missing(idx)
-            {
-                if is_string {
-                    out.push_str(&" ".repeat(options.gap));
-                }
-                let padding = widths[j].saturating_sub(display_width(text));
-                if !is_string || options.right {
-                    out.push_str(&" ".repeat(padding));
-                    out.push_str(text);
-                } else {
-                    out.push_str(text);
-                    out.push_str(&" ".repeat(padding));
-                }
-            } else if is_string {
+        if let Some(rn_text) = rn {
+            out.push_str(rn_text);
+            out.push_str(&" ".repeat(rlabw.saturating_sub(display_width(rn_text))));
+        } else {
+            out.push_str(&" ".repeat(rlabw));
+        }
+        for j in c_min..c_max {
+            let header = &headers[j];
+            if is_string {
                 out.push_str(&" ".repeat(options.gap));
-                let RObject::String(values) = object else {
-                    unreachable!()
-                };
-                let (body, width) = values.get(idx).map_or_else(
-                    || {
-                        let body = escape_print_string("\0NA", options.quote);
-                        let width = display_width(&body);
-                        (body, width)
-                    },
-                    |&id| {
-                        encode_character_field(
-                            interner,
-                            id,
-                            options.quote.then_some('"'),
-                            heap.io.native_encoding,
-                        )
-                    },
-                );
-                let pad = " ".repeat(widths[j].saturating_sub(width));
+                let padding = widths[j].saturating_sub(display_width(header));
                 if options.right {
-                    out.push_str(&pad);
-                    out.push_str(&body);
+                    out.push_str(&" ".repeat(padding));
+                    out.push_str(header);
                 } else {
-                    out.push_str(&body);
-                    out.push_str(&pad);
+                    out.push_str(header);
+                    out.push_str(&" ".repeat(padding));
                 }
             } else {
-                let cell = match object {
-                    RObject::Real(values) => {
-                        let v = values.get(idx).copied().unwrap_or(f64::NAN);
-                        let (d, e) = real_params[j];
-                        encode_real(v, widths[j], d, e)
-                    }
-                    RObject::Integer(values) => {
-                        let v = values.get(idx).copied().unwrap_or(NA_INTEGER);
-                        let body = if v == NA_INTEGER {
-                            "NA".to_string()
-                        } else {
-                            v.to_string()
-                        };
-                        format!(
-                            "{}{}",
-                            " ".repeat(widths[j].saturating_sub(body.len())),
-                            body
-                        )
-                    }
-                    RObject::Logical(values) => {
-                        let v = values.get(idx).copied().unwrap_or(NA_INTEGER);
-                        let body = if v == NA_INTEGER {
-                            "NA"
-                        } else if v != 0 {
-                            "TRUE"
-                        } else {
-                            "FALSE"
-                        };
-                        format!(
-                            "{}{}",
-                            " ".repeat(widths[j].saturating_sub(body.len())),
-                            body
-                        )
-                    }
-                    RObject::Complex(values) => {
-                        let z = values.get(idx).copied().unwrap_or_default();
-                        if crate::object::is_na_real(z.r) || crate::object::is_na_real(z.i) {
-                            format!("{}{}", " ".repeat(widths[j].saturating_sub(2)), "NA")
-                        } else if let Some((_, dr, er, wi, di, ei)) = complex_params[j] {
-                            // The total column width includes print.gap and
-                            // any header widening. GNU passes the surplus to
-                            // the real lane as w[j] - wi[j] - 2, the imaginary
-                            // lane retaining its own uniform width.
-                            let wr = widths[j].saturating_sub(wi + 2);
-                            let re_text = encode_real(z.r, wr, dr, er);
-                            let im_magnitude = z.i.abs();
-                            let im_text = encode_real(im_magnitude, wi, di, ei);
-                            let negative = z.i < 0.0 && im_text.trim() != "0";
-                            format!(
-                                "{}{}{}i",
-                                re_text,
-                                if negative { "-" } else { "+" },
-                                im_text
-                            )
-                        } else {
-                            format_element(heap, interner, object, idx)
-                        }
-                    }
-                    _ => {
-                        let body = format_element(heap, interner, object, idx);
-                        format!(
-                            "{}{}",
-                            " ".repeat(widths[j].saturating_sub(body.len())),
-                            body
-                        )
-                    }
-                };
-                out.push_str(&cell);
+                out.push_str(&" ".repeat(widths[j].saturating_sub(display_width(header))));
+                out.push_str(header);
             }
         }
+        let _ = positional_cols;
+        for (i, label) in
+            row_labels
+                .iter()
+                .enumerate()
+                .take(if cols_shown == 0 { nrow } else { rows_shown })
+        {
+            out.push('\n');
+            if positional_rows {
+                out.push_str(&" ".repeat(rlabw.saturating_sub(display_width(label))));
+                out.push_str(label);
+            } else {
+                out.push_str(&" ".repeat(lbloff));
+                out.push_str(label);
+                out.push_str(&" ".repeat(rlabw.saturating_sub(display_width(label) + lbloff)));
+            }
+            for j in c_min..c_max {
+                let idx = offset + i + j * nrow;
+                if let Some(text) = &missing_text
+                    && missing(idx)
+                {
+                    if is_string {
+                        out.push_str(&" ".repeat(options.gap));
+                    }
+                    let padding = widths[j].saturating_sub(display_width(text));
+                    if !is_string || options.right {
+                        out.push_str(&" ".repeat(padding));
+                        out.push_str(text);
+                    } else {
+                        out.push_str(text);
+                        out.push_str(&" ".repeat(padding));
+                    }
+                } else if is_string {
+                    out.push_str(&" ".repeat(options.gap));
+                    let RObject::String(values) = object else {
+                        unreachable!()
+                    };
+                    let (body, width) = values.get(idx).map_or_else(
+                        || {
+                            let body = escape_print_string("\0NA", options.quote);
+                            let width = display_width(&body);
+                            (body, width)
+                        },
+                        |&id| {
+                            encode_character_field(
+                                interner,
+                                id,
+                                options.quote.then_some('"'),
+                                heap.io.native_encoding,
+                            )
+                        },
+                    );
+                    let pad = " ".repeat(widths[j].saturating_sub(width));
+                    if options.right {
+                        out.push_str(&pad);
+                        out.push_str(&body);
+                    } else {
+                        out.push_str(&body);
+                        out.push_str(&pad);
+                    }
+                } else {
+                    let cell = match object {
+                        RObject::Real(values) => {
+                            let v = values.get(idx).copied().unwrap_or(f64::NAN);
+                            let (d, e) = real_params[j];
+                            encode_real(v, widths[j], d, e)
+                        }
+                        RObject::Integer(values) => {
+                            let v = values.get(idx).copied().unwrap_or(NA_INTEGER);
+                            let body = if v == NA_INTEGER {
+                                "NA".to_string()
+                            } else {
+                                v.to_string()
+                            };
+                            format!(
+                                "{}{}",
+                                " ".repeat(widths[j].saturating_sub(body.len())),
+                                body
+                            )
+                        }
+                        RObject::Logical(values) => {
+                            let v = values.get(idx).copied().unwrap_or(NA_INTEGER);
+                            let body = if v == NA_INTEGER {
+                                "NA"
+                            } else if v != 0 {
+                                "TRUE"
+                            } else {
+                                "FALSE"
+                            };
+                            format!(
+                                "{}{}",
+                                " ".repeat(widths[j].saturating_sub(body.len())),
+                                body
+                            )
+                        }
+                        RObject::Complex(values) => {
+                            let z = values.get(idx).copied().unwrap_or_default();
+                            if crate::object::is_na_real(z.r) || crate::object::is_na_real(z.i) {
+                                format!("{}{}", " ".repeat(widths[j].saturating_sub(2)), "NA")
+                            } else if let Some((_, dr, er, wi, di, ei)) = complex_params[j] {
+                                // The total column width includes print.gap and
+                                // any header widening. GNU passes the surplus to
+                                // the real lane as w[j] - wi[j] - 2, the imaginary
+                                // lane retaining its own uniform width.
+                                let wr = widths[j].saturating_sub(wi + 2);
+                                let re_text = encode_real(z.r, wr, dr, er);
+                                let im_magnitude = z.i.abs();
+                                let im_text = encode_real(im_magnitude, wi, di, ei);
+                                let negative = z.i < 0.0 && im_text.trim() != "0";
+                                format!(
+                                    "{}{}{}i",
+                                    re_text,
+                                    if negative { "-" } else { "+" },
+                                    im_text
+                                )
+                            } else {
+                                format_element(heap, interner, object, idx)
+                            }
+                        }
+                        _ => {
+                            let body = format_element(heap, interner, object, idx);
+                            format!(
+                                "{}{}",
+                                " ".repeat(widths[j].saturating_sub(body.len())),
+                                body
+                            )
+                        }
+                    };
+                    out.push_str(&cell);
+                }
+            }
+        }
+        out.push('\n');
     }
-    out.push('\n');
     if rows_shown < nrow || cols_shown < ncol {
         let mut omitted = Vec::new();
         for (count, unit) in [(nrow - rows_shown, "row"), (ncol - cols_shown, "column")] {

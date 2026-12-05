@@ -1582,8 +1582,9 @@ pub fn seq_primitive(
             _ => 1.0,
         },
     };
-    if by_v == 0.0 {
-        return Err(EvalError::TypeError("seq by zero").into());
+    let interpolation = length_out.is_some() && lookup("by", 2).is_none();
+    if by_v == 0.0 && !interpolation && to_v != from_v {
+        return Err(EvalError::Condition("invalid '(to - from)/by'".to_string()).into());
     }
     let mut out: Vec<f64> = Vec::new();
     if let Some(n) = length_out.filter(|_| lookup("by", 2).is_none()) {
@@ -1601,13 +1602,41 @@ pub fn seq_primitive(
             }
         }
     } else {
-        let mut current = from_v;
-        for _ in 0..100_000_000 {
-            if (by_v > 0.0 && current > to_v) || (by_v < 0.0 && current < to_v) {
-                break;
+        // GNU seq.default's by-stepping arrangement: the number of steps is
+        // derived once from the endpoint distance, then every point is
+        // computed by multiplication rather than cumulative addition. This
+        // avoids the drift that made seq(0, 1, by=.1)[11] differ from 1.
+        let del = to_v - from_v;
+        let finite_del = del.is_finite();
+        let n = if by_v == 0.0 && del == 0.0 {
+            0.0
+        } else if finite_del {
+            del / by_v
+        } else {
+            to_v / by_v - from_v / by_v
+        };
+        if !n.is_finite() {
+            return Err(EvalError::Condition("invalid '(to - from)/by'".to_string()).into());
+        }
+        if n < 0.0 {
+            return Err(EvalError::Condition("wrong sign in 'by' argument".to_string()).into());
+        }
+        if n > i32::MAX as f64 {
+            return Err(EvalError::Condition("'by' argument is much too small".to_string()).into());
+        }
+        if finite_del && del.abs() / to_v.abs().max(from_v.abs()) < 100.0 * f64::EPSILON {
+            out.push(from_v);
+        } else {
+            let steps = (n + 1e-10).floor() as usize;
+            for i in 0..=steps {
+                let scaled = i as f64;
+                let x = if finite_del {
+                    from_v + scaled * by_v
+                } else {
+                    (from_v / 4.0 + scaled * (by_v / 4.0)) * 4.0
+                };
+                out.push(if by_v > 0.0 { x.min(to_v) } else { x.max(to_v) });
             }
-            out.push(current);
-            current += by_v;
         }
     }
     // GNU fidelity: integer-valued from and by produce integer sequences.
