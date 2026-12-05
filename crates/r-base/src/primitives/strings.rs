@@ -272,6 +272,43 @@ pub fn paste_primitive(
     Ok(heap.alloc(RObject::String(out)))
 }
 
+/// GNU `translateCharUTF8` as a byte operation. Unknown native text in a
+/// UTF-8 locale passes through byte-for-byte — including invalid bytes —
+/// while latin1 input uses the pinned CP1252 supplement. The two non-UTF-8
+/// native families decode their byte encoding rather than treating the input
+/// as UTF-8 merely because its bytes happen to parse that way.
+fn paste_translate_utf8(
+    interner: &SymbolInterner,
+    id: r_core::intern::InternedStr,
+    native: r_core::locale::NativeEncoding,
+) -> Result<Vec<u8>, EvalError> {
+    use r_core::intern::EncMark;
+    use r_core::locale::NativeEncoding;
+    let bytes = interner.string_bytes(id);
+    match interner.enc_mark(id) {
+        EncMark::Bytes => Err(EvalError::TypeError(
+            "translating strings with \"bytes\" encoding is not allowed",
+        )),
+        EncMark::Utf8 => Ok(bytes.to_vec()),
+        EncMark::Latin1 => Ok(r_core::intern::latin1_bytes_text(bytes).into_bytes()),
+        EncMark::Unknown => match native {
+            NativeEncoding::Utf8 => Ok(bytes.to_vec()),
+            NativeEncoding::Latin1 => Ok(r_core::intern::latin1_bytes_text(bytes).into_bytes()),
+            NativeEncoding::Ascii => {
+                let mut out = Vec::with_capacity(bytes.len());
+                for &byte in bytes {
+                    if byte < 0x80 {
+                        out.push(byte);
+                    } else {
+                        out.extend_from_slice(format!("<{byte:02x}>").as_bytes());
+                    }
+                }
+                Ok(out)
+            }
+        },
+    }
+}
+
 fn join_paste_row(
     heap: &Heap,
     interner: &mut SymbolInterner,
@@ -306,17 +343,25 @@ fn join_paste_row(
     let mut bytes = Vec::new();
     for (index, id) in row.iter().enumerate() {
         for piece in separator.filter(|_| index != 0).into_iter().chain(*id) {
-            let text;
-            // Unknown-marked native text concatenates byte-wise in GNU:
-            // ASCII separators do not launder invalid bytes through U+FFFD.
-            // Only a result that genuinely enters the UTF-8 lattice needs
-            // translateChar-style conversion; bytes mode already reads raw
-            // storage verbatim as well.
-            let part = if bytes_mode || mark == EncMark::Unknown {
-                interner.string_bytes(piece)
+            // GNU chooses the translation family before concatenating: bytes
+            // input copies storage verbatim, any UTF-8-marked input engages
+            // translateCharUTF8 for the whole row, and otherwise every piece
+            // passes through translateChar into the session native encoding.
+            // The last arrangement still leaves unknown native bytes verbatim
+            // while translating latin1, so invalid bytes survive without
+            // suppressing the declared-encoding conversion.
+            let part: std::borrow::Cow<'_, [u8]> = if bytes_mode {
+                interner.string_bytes(piece).into()
+            } else if utf8 {
+                paste_translate_utf8(interner, piece, heap.io.native_encoding)?.into()
             } else {
-                text = interner.utf8_text(piece);
-                text.as_bytes()
+                r_core::locale::translate_char_to_native(
+                    interner.string_bytes(piece),
+                    interner.enc_mark(piece),
+                    heap.io.native_encoding,
+                )
+                .map_err(EvalError::TypeError)?
+                .into()
             };
             let length = bytes
                 .len()
@@ -331,7 +376,7 @@ fn join_paste_row(
                     .try_reserve(part.len())
                     .map_err(|_| EvalError::TypeError("memory limit exceeded"))?;
             }
-            bytes.extend_from_slice(part);
+            bytes.extend_from_slice(&part);
         }
     }
     Ok(interner.intern_bytes_marked(&bytes, mark))

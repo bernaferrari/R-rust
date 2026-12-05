@@ -597,6 +597,34 @@ mod tests {
     }
 
     #[test]
+    fn regex_replacement_case_contract_matches_gnu() {
+        let mut session = WasmRSession::new().unwrap();
+        assert_eq!(
+            session
+                .eval_checked(include_str!(
+                    "../../r-runtime/tests/fixtures/regex-replacement-case-contract.R"
+                ))
+                .unwrap(),
+            include_str!("../../r-runtime/tests/fixtures/regex-replacement-case-contract.out")
+        );
+        session.close();
+    }
+
+    #[test]
+    fn encoding_tag_contract_matches_gnu() {
+        let mut session = WasmRSession::new().unwrap();
+        assert_eq!(
+            session
+                .eval_checked(include_str!(
+                    "../../r-runtime/tests/fixtures/encoding-tag-contract.R"
+                ))
+                .unwrap(),
+            include_str!("../../r-runtime/tests/fixtures/encoding-tag-contract.out")
+        );
+        session.close();
+    }
+
+    #[test]
     fn checked_output_keeps_messages_and_omits_warning_diagnostics() {
         let mut session = WasmRSession::new().expect("session initializes");
         assert_eq!(

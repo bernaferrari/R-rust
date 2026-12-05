@@ -1565,6 +1565,17 @@ stopifnot(identical(charToRaw(p), as.raw(c(0x20,0x20,0x20,0x20,0x20,0xca))),
 g <- gsub(' ', '', p, useBytes=TRUE)
 stopifnot(identical(charToRaw(g), charToRaw(x)), identical(g, x),
           identical(Encoding(g), 'unknown'))
+stopifnot(identical(sub('a', '\\U', 'a', useBytes=TRUE), 'U'),
+          identical(sub('a', '\\Ufoo', 'a', useBytes=TRUE), 'Ufoo'),
+          identical(sub('a', '\\Ufoo', 'a', fixed=TRUE, useBytes=TRUE), '\\Ufoo'),
+          identical(sub('a', 'x\\', 'a', fixed=TRUE, useBytes=TRUE), 'x\\'),
+          identical(sub('a', '\\Ufoo', 'a', perl=TRUE, useBytes=TRUE), 'foo'))
+u8 <- rawToChar(as.raw(c(195L, 169L))); Encoding(u8) <- 'UTF-8'
+native <- u8; Encoding(native) <- 'unknown'
+lat1 <- rawToChar(as.raw(233L)); Encoding(lat1) <- 'latin1'
+mixed <- paste(native, lat1)
+stopifnot(identical(charToRaw(mixed), as.raw(c(195L, 169L, 32L, 195L, 169L))),
+          identical(Encoding(mixed), 'unknown'))
 DF <- data.frame(a = 1:3, b = 4:6)
 nm <- names(DF) <- c('\xca', '\xcb')
 cn <- gsub(' ', '', colnames(summary(DF)), useBytes = TRUE)

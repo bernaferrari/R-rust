@@ -1110,12 +1110,20 @@ fn posix_bytes_substitute(
     Ok(out)
 }
 
-fn perl_bytes_substitute(
+#[derive(Clone, Copy)]
+enum BytesReplacementMode {
+    Perl,
+    Tre,
+    Fixed,
+}
+
+fn regex_bytes_substitute(
     interner: &mut SymbolInterner,
     re: &PerlRegex,
     replacement_id: r_core::intern::InternedStr,
     originals: &[r_core::intern::InternedStr],
     op: PrimitiveId,
+    replacement_mode: BytesReplacementMode,
 ) -> Result<Vec<r_core::intern::InternedStr>, RSignal> {
     let replacement = interner.string_bytes(replacement_id).to_vec();
     let replacement_missing = replacement == b"\0NA";
@@ -1148,7 +1156,42 @@ fn perl_bytes_substitute(
                     break;
                 }
                 result.extend_from_slice(&subject[copied..start]);
-                expand_perl_replacement_bytes(&replacement, &subject, &mapped, &caps, &mut result);
+                match replacement_mode {
+                    BytesReplacementMode::Perl => expand_perl_replacement_bytes(
+                        &replacement,
+                        &subject,
+                        &mapped,
+                        &caps,
+                        &mut result,
+                    ),
+                    BytesReplacementMode::Tre => {
+                        // GNU's byte-oriented ERE adjuster expands only
+                        // numeric backreferences; every other escaped byte is
+                        // copied verbatim and never enters PCRE's \U/\L case
+                        // lattice. Translate the fancy engine's UTF-8 byte
+                        // offsets in the one-char-per-input-byte mapping back
+                        // to subject byte positions.
+                        let captures: Vec<Option<(usize, usize)>> = (0..caps.len())
+                            .map(|group| {
+                                caps.get(group).map(|capture| {
+                                    (
+                                        mapped_index(&mapped, capture.start()),
+                                        mapped_index(&mapped, capture.end()),
+                                    )
+                                })
+                            })
+                            .collect();
+                        expand_tre_replacement_bytes(
+                            &replacement,
+                            &subject,
+                            &captures,
+                            &mut result,
+                        );
+                    }
+                    // fixed=TRUE substitution copies the replacement as a
+                    // literal string; backslashes have no adjuster meaning.
+                    BytesReplacementMode::Fixed => result.extend_from_slice(&replacement),
+                }
                 copied = end;
                 last_end = Some(end);
                 if op == SUB_FN {
@@ -1289,7 +1332,12 @@ pub fn gsub_primitive(
         };
         if let Some(regex_text) = literal_regex {
             let re = compile_perl(&regex_text, ignore_case)?;
-            let out = perl_bytes_substitute(interner, &re, replacement_id, &originals, op)?;
+            let mode = if fixed {
+                BytesReplacementMode::Fixed
+            } else {
+                BytesReplacementMode::Tre
+            };
+            let out = regex_bytes_substitute(interner, &re, replacement_id, &originals, op, mode)?;
             let value = heap.alloc(RObject::String(out));
             copy_shallow_attributes(heap, operands[2], value);
             return Ok(value);
@@ -1321,7 +1369,14 @@ pub fn gsub_primitive(
             let pattern_bytes = interner.string_bytes(pattern_id).to_vec();
             let regex_text = bytes_as_regex_text(&pattern_bytes);
             let re = compile_perl(&regex_text, ignore_case)?;
-            let out = perl_bytes_substitute(interner, &re, replacement_id, &originals, op)?;
+            let out = regex_bytes_substitute(
+                interner,
+                &re,
+                replacement_id,
+                &originals,
+                op,
+                BytesReplacementMode::Perl,
+            )?;
             let value = heap.alloc(RObject::String(out));
             copy_shallow_attributes(heap, operands[2], value);
             return Ok(value);
