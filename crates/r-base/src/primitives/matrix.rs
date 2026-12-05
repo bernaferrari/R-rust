@@ -1283,7 +1283,8 @@ pub fn crossprod_dimnames(
             let nm = get_attrib(heap, interner, dn, "names").and_then(|ns| match heap.object(ns) {
                 Some(RObject::String(vals)) => vals
                     .get(margin)
-                    .map(|s| interner.string_text(*s).to_string()),
+                    .map(|s| interner.string_text(*s).to_string())
+                    .filter(|s| !s.is_empty()),
                 _ => None,
             });
             (el, nm)
@@ -1353,10 +1354,12 @@ pub fn matrix_ops_primitive(
         let mut out = Vec::with_capacity(nr);
         for row in 0..nr {
             let mut best: Option<(f64, usize)> = None;
+            let mut has_na = false;
             for col in 0..nc {
                 let v = vals[col * nr + row];
                 if v.is_nan() {
-                    continue;
+                    has_na = true;
+                    break;
                 }
                 let better = match best {
                     None => true,
@@ -1368,10 +1371,12 @@ pub fn matrix_ops_primitive(
                     best = Some((v, col));
                 }
             }
-            out.push(
+            out.push(if has_na {
+                r_core::object::NA_INTEGER
+            } else {
                 best.map(|(_, c)| (c + 1) as i32)
-                    .unwrap_or(r_core::object::NA_INTEGER),
-            );
+                    .unwrap_or(r_core::object::NA_INTEGER)
+            });
         }
         return Ok(heap.alloc(RObject::Integer(out)));
     }
@@ -1496,7 +1501,8 @@ pub fn matrix_ops_primitive(
                     get_attrib(heap, interner, dn, "names").and_then(|ns| match heap.object(ns) {
                         Some(RObject::String(vals)) => vals
                             .get(margin)
-                            .map(|s| interner.string_text(*s).to_string()),
+                            .map(|s| interner.string_text(*s).to_string())
+                            .filter(|s| !s.is_empty()),
                         _ => None,
                     });
                 (el, nm)

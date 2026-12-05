@@ -4,6 +4,7 @@ det <- function(x, ...) {
     n <- nrow(x)
     m <- ncol(x)
     if (n != m) stop("'x' must be a square matrix")
+    if (n == 0L) return(1)
     a <- matrix(as.numeric(x), n, m)
     sign <- 1
     result <- 1
@@ -40,6 +41,8 @@ det <- function(x, ...) {
 
 
 
+determinant <- function(x, logarithm = TRUE, ...) UseMethod("determinant")
+
 # GNU's determinant.matrix exactly — the logarithmic modulus carries the
 # logarithm attribute and the sign rides as a separate component classed
 # as "det".
@@ -47,5 +50,6 @@ determinant.matrix <- function(x, logarithm = TRUE, ...) {
     d <- det(x, ...)
     modulus <- if (logarithm) log(abs(d)) else abs(d)
     attr(modulus, "logarithm") <- logarithm
-    structure(list(modulus = modulus, sign = if (d < 0) -1 else 1), class = "det")
+    sign <- if (!is.na(d) && d < 0) -1L else 1L
+    structure(list(modulus = modulus, sign = sign), class = "det")
 }

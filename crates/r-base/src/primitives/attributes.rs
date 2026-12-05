@@ -720,7 +720,8 @@ pub(super) fn data_class(
     heap.alloc(RObject::String(vec![interner.intern_string(&implicit)]))
 }
 
-/// rownames/colnames: element one/two of the dimnames attribute.
+/// rownames/colnames: element one/two of the dimnames attribute, honoring
+/// GNU's `do.NULL = TRUE` and `prefix = "row" | "col"` arguments.
 pub fn rowcolnames(
     heap: &mut Heap,
     interner: &mut SymbolInterner,
@@ -728,70 +729,103 @@ pub fn rowcolnames(
     caller_env: ValueId,
     rows: bool,
 ) -> EvalResult {
-    let operands = eval_args(heap, interner, args, caller_env, 1)?;
-    let dimnames = match get_attrib(heap, interner, operands[0], "dimnames") {
-        Some(v) => v,
-        None => {
-            // colnames on a data.frame reads the names attribute exactly
-            // as GNU's frame synthesis — plain unclassed lists without
-            // dimnames still read NULL.
-            if !rows
-                && super::dataframe::data_frame_shape(heap, interner, operands[0]).is_some()
-                && let Some(names) = get_attrib(heap, interner, operands[0], "names")
-            {
-                return Ok(names);
-            }
-            // data.frames carry row.names instead of dimnames — the rows
-            // getter reads it directly exactly as GNU.
-            if rows && let Some(v) = get_attrib(heap, interner, operands[0], "row.names") {
-                // rownames() exposes character labels even though the
-                // data.frame attribute itself may carry GNU's integer
-                // automatic row-name vector.
-                match heap.object(v) {
-                    Some(RObject::Integer(entries)) => {
-                        // The compact c(NA, -n) encoding materializes
-                        // the sequence; explicit NA labels read as the
-                        // literal text "NA" exactly as GNU.
-                        let values: Vec<String> =
-                            if entries.len() == 2 && entries[0] == r_core::object::NA_INTEGER {
-                                (1..=entries[1].unsigned_abs())
-                                    .map(|i| i.to_string())
-                                    .collect()
-                            } else {
-                                entries
-                                    .iter()
-                                    .map(|entry| {
-                                        if *entry == r_core::object::NA_INTEGER {
-                                            "NA".to_string()
-                                        } else {
-                                            entry.to_string()
-                                        }
-                                    })
-                                    .collect()
-                            };
-                        let interned: Vec<_> = values
-                            .iter()
-                            .map(|text| interner.intern_string(text))
-                            .collect();
-                        return Ok(heap.alloc(RObject::String(interned)));
-                    }
-                    _ => return Ok(v),
-                }
-            }
-            return Ok(ValueId::NIL);
+    let slots = eval_matched_args(
+        heap,
+        interner,
+        args,
+        caller_env,
+        &["x", "do.NULL", "prefix"],
+    )?;
+    let x = slots[0].ok_or_else(|| {
+        RSignal::from(EvalError::Condition(
+            "argument \"x\" is missing, with no default".to_string(),
+        ))
+    })?;
+    let do_null = slots[1]
+        .and_then(|v| logical_or_na(heap, v))
+        .unwrap_or(true);
+    let prefix = slots[2]
+        .and_then(|v| string_operand(heap, interner, v))
+        .unwrap_or_else(|| if rows { "row" } else { "col" }.to_string());
+
+    let found: Option<ValueId> = if let Some(dimnames) = get_attrib(heap, interner, x, "dimnames") {
+        let index = if rows { 0 } else { 1 };
+        match heap.object(dimnames) {
+            Some(RObject::List(items)) => items
+                .get(index)
+                .copied()
+                .filter(|&v| v != ValueId::NIL && !matches!(heap.object(v), Some(RObject::Nil))),
+            _ => None,
         }
-    };
-    let index = if rows { 0 } else { 1 };
-    match heap.object(dimnames) {
-        Some(RObject::List(items)) => items.get(index).copied().map_or(Ok(ValueId::NIL), |v| {
-            if v == ValueId::NIL {
-                Ok(ValueId::NIL)
-            } else {
-                Ok(v)
+    } else if !rows
+        && super::dataframe::data_frame_shape(heap, interner, x).is_some()
+        && let Some(names) = get_attrib(heap, interner, x, "names")
+    {
+        Some(names)
+    } else if rows && let Some(v) = get_attrib(heap, interner, x, "row.names") {
+        // rownames() exposes character labels even though the
+        // data.frame attribute itself may carry GNU's integer
+        // automatic row-name vector.
+        let resolved = match heap.object(v) {
+            Some(RObject::Integer(entries)) => {
+                // The compact c(NA, -n) encoding materializes
+                // the sequence; explicit NA labels read as the
+                // literal text "NA" exactly as GNU.
+                let values: Vec<String> =
+                    if entries.len() == 2 && entries[0] == r_core::object::NA_INTEGER {
+                        (1..=entries[1].unsigned_abs())
+                            .map(|i| i.to_string())
+                            .collect()
+                    } else {
+                        entries
+                            .iter()
+                            .map(|entry| {
+                                if *entry == r_core::object::NA_INTEGER {
+                                    "NA".to_string()
+                                } else {
+                                    entry.to_string()
+                                }
+                            })
+                            .collect()
+                    };
+                let interned: Vec<_> = values
+                    .iter()
+                    .map(|text| interner.intern_string(text))
+                    .collect();
+                heap.alloc(RObject::String(interned))
             }
-        }),
-        _ => Ok(ValueId::NIL),
+            _ => v,
+        };
+        Some(resolved)
+    } else {
+        None
+    };
+
+    if let Some(val) = found {
+        return Ok(val);
     }
+    if do_null {
+        return Ok(ValueId::NIL);
+    }
+    let extent = if let Some((nr, nc)) = super::dataframe::data_frame_shape(heap, interner, x) {
+        if rows { nr } else { nc }
+    } else if let Some(dim) = get_attrib(heap, interner, x, "dim") {
+        let idx = if rows { 0 } else { 1 };
+        match heap.object(dim) {
+            Some(RObject::Integer(dims)) => dims.get(idx).copied().unwrap_or(0).max(0) as usize,
+            Some(RObject::Real(dims)) => dims.get(idx).copied().unwrap_or(0.0).max(0.0) as usize,
+            _ => 0,
+        }
+    } else {
+        0
+    };
+    if extent == 0 {
+        return Ok(heap.alloc(RObject::String(Vec::new())));
+    }
+    let interned: Vec<_> = (1..=extent)
+        .map(|i| interner.intern_string(&format!("{prefix}{i}")))
+        .collect();
+    Ok(heap.alloc(RObject::String(interned)))
 }
 
 /// rownames<-/colnames<-: rebuild the dimnames list with element one/two

@@ -164,6 +164,19 @@ isOpen <- function(con, rw = "")
     .Internal(isOpen(con, rw))
 }
 
+open <- function(con, ...)
+    UseMethod("open")
+
+open.connection <- function(con, open = "r", blocking = TRUE, ...)
+    invisible(.Internal(open(con, open, blocking)))
+
+pushBack <- function(data, connection, newLine = TRUE,
+                     encoding = c("", "bytes", "UTF-8"))
+    invisible(.Internal(pushBack(data, connection, newLine, match.arg(encoding))))
+
+clearPushBack <- function(connection)
+    invisible(.Internal(clearPushBack(connection)))
+
 close <- function(con, ...)
     UseMethod("close")
 

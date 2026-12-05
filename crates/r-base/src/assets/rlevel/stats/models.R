@@ -53,7 +53,8 @@ terms.formula <- function(x, specials = NULL, abb = NULL, data = NULL,
     deparse1line <- function(expr) {
         if (is.symbol(expr)) {
             nm <- as.character(expr)
-            if (grepl("^[A-Za-z][A-Za-z0-9._]*$", nm)) return(nm)
+            if (nzchar(nm) && make.names(nm) == nm) return(nm)
+            return(paste0("`", gsub("`", "\\\\`", nm, fixed = TRUE), "`"))
         }
         paste(deparse(expr), collapse = " ")
     }

@@ -2082,6 +2082,21 @@ fn call_primitive_cold(
                                     }
                                     return Ok(heap.alloc(RObject::List(items)));
                                 }
+                                "open" => {
+                                    return connections::open_connection_internal(
+                                        heap, interner, inner_args, caller_env,
+                                    );
+                                }
+                                "pushBack" => {
+                                    return connections::push_back_internal(
+                                        heap, interner, inner_args, caller_env,
+                                    );
+                                }
+                                "clearPushBack" => {
+                                    return connections::clear_push_back_internal(
+                                        heap, interner, inner_args, caller_env,
+                                    );
+                                }
                                 "textConnection" => {
                                     return connections::text_connection(
                                         heap, interner, inner_args, caller_env,
@@ -4246,13 +4261,7 @@ fn call_primitive_cold(
             Ok(heap.alloc(RObject::Logical(vec![0])))
         }
         PUSH_BACK_LENGTH => {
-            // pushBack itself is unimplemented, so no connection can ever
-            // carry pushed-back lines — zero is the honest count exactly
-            // as GNU answers for connections with empty pushback. When
-            // pushBack lands this upgrades to read the connection's
-            // pushback stack depth.
-            let _ = eval_args(heap, interner, args, caller_env, 1)?;
-            Ok(heap.alloc(RObject::Integer(vec![0])))
+            connections::push_back_length_internal(heap, interner, args, caller_env)
         }
         LOCAL_FN => environment::local_builtin(heap, interner, args, caller_env),
         EVAL_FN => evaluation::eval_builtin(heap, interner, args, caller_env),
