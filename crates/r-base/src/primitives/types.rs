@@ -650,12 +650,35 @@ pub(super) fn is_vector_builtin(
     args: ValueId,
     caller_env: ValueId,
 ) -> EvalResult {
-    // Atomic vectors and bare lists qualify exactly as GNU's
-    // default mode="any" — attributes beyond names disqualify,
-    // a nuance the corpus does not exercise yet.
     let operands = eval_args(heap, interner, args, caller_env, 1)?;
-    let yes = matches!(
-        heap.object(operands[0]),
+    let mode = match heap.object(args) {
+        Some(RObject::Pairlist { cdr, .. }) => match heap.object(*cdr) {
+            Some(RObject::Pairlist { car, .. }) if *car != ValueId::MISSING => {
+                let mode_value = eval(heap, interner, *car, caller_env)?;
+                let mode_id = force_if_promise(heap, interner, mode_value)?;
+                match heap.object(mode_id) {
+                    Some(RObject::String(values)) if values.len() == 1 => {
+                        interner.string_text(values[0]).to_string()
+                    }
+                    _ => {
+                        return Err(
+                            EvalError::Condition("invalid 'mode' argument".to_string()).into()
+                        );
+                    }
+                }
+            }
+            _ => "any".to_string(),
+        },
+        _ => "any".to_string(),
+    };
+    let mode = if mode == "name" {
+        "symbol"
+    } else {
+        mode.as_str()
+    };
+    let object = heap.object(operands[0]);
+    let vector_type = matches!(
+        object,
         Some(RObject::Real(_))
             | Some(RObject::Integer(_))
             | Some(RObject::Logical(_))
@@ -663,7 +686,53 @@ pub(super) fn is_vector_builtin(
             | Some(RObject::Raw(_))
             | Some(RObject::Complex(_))
             | Some(RObject::List(_))
+            | Some(RObject::Expression(_))
     );
+    let mut yes = if mode == "any" {
+        vector_type
+    } else if mode == "numeric" {
+        matches!(object, Some(RObject::Real(_)) | Some(RObject::Integer(_)))
+    } else {
+        let type_name = match object {
+            Some(RObject::Nil) => "NULL",
+            Some(RObject::Symbol { .. }) => "symbol",
+            Some(RObject::Pairlist { .. }) => "pairlist",
+            Some(RObject::Closure { .. }) => "closure",
+            Some(RObject::Environment { .. }) => "environment",
+            Some(RObject::Promise { .. }) => "promise",
+            Some(RObject::Language { .. }) => "language",
+            Some(RObject::Primitive(_)) => "builtin",
+            Some(RObject::Logical(_)) => "logical",
+            Some(RObject::Integer(_)) => "integer",
+            Some(RObject::Real(_)) => "double",
+            Some(RObject::Complex(_)) => "complex",
+            Some(RObject::String(_)) => "character",
+            Some(RObject::Expression(_)) => "expression",
+            Some(RObject::List(_)) => "list",
+            Some(RObject::Raw(_)) => "raw",
+            Some(RObject::Bytecode(_)) => "bytecode",
+            Some(RObject::S4Object) => "S4",
+            _ => "unknown",
+        };
+        mode == type_name
+    };
+    if yes {
+        let mut cursor = heap
+            .get(operands[0])
+            .map(|slot| slot.attrib)
+            .unwrap_or(ValueId::NIL);
+        while let Some((_car, cdr, tag)) = pairlist_parts(heap, cursor) {
+            let is_names = matches!(
+                heap.object(tag),
+                Some(RObject::Symbol { name, .. }) if interner.symbol_name(*name) == "names"
+            );
+            if !is_names {
+                yes = false;
+                break;
+            }
+            cursor = cdr;
+        }
+    }
     Ok(heap.alloc(RObject::Logical(vec![yes as i32])))
 }
 

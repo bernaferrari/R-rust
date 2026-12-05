@@ -13,6 +13,9 @@ pub(super) struct PrintSettings {
     /// root closure, kept separate because the scalar formatter has no
     /// useSource parameter.
     pub root_source_text: Option<String>,
+    /// User-supplied print arguments rechained by print.default for
+    /// recursive S3 dispatch. Missing formal controls are absent here.
+    pub forward_args: ValueId,
 }
 
 impl PrintSettings {
@@ -168,7 +171,25 @@ fn render_node(
     roots.protect(value);
     if nested && let Some(fun) = method(heap, names, value, env) {
         let fun = force_if_promise(heap, names, fun)?;
-        let args = promise_args(heap, &[value], env);
+        let is_s4 = heap.get(value).is_some_and(|slot| slot.flags.s4);
+        let first = heap.alloc(RObject::Promise {
+            expr: value,
+            env,
+            value,
+        });
+        // S4 show() always receives only the object. S3 print methods receive
+        // exactly the user-supplied arguments print.default rechained; missing
+        // formals never materialize as forwarded dots.
+        let forward_tail = if is_s4 {
+            ValueId::NIL
+        } else {
+            settings.forward_args
+        };
+        let args = heap.alloc(RObject::Pairlist {
+            car: first,
+            cdr: forward_tail,
+            tag: ValueId::NIL,
+        });
         let call = heap.alloc(RObject::Language {
             car: fun,
             cdr: args,

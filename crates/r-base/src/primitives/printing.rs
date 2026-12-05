@@ -201,6 +201,44 @@ fn print_control_logical(
     }
 }
 
+/// Rechain print.default's control pairlist exactly as do_printdefault's
+/// advancePrintArgs lattice: the eight formal controls are forwarded only
+/// when explicitly supplied, while every trailing dots entry is always a
+/// user-supplied argument. Entries are copied into fresh cells so recursive
+/// dispatch can share the lazy values without mutating the original chain.
+fn filtered_print_forward_args(
+    heap: &mut Heap,
+    control_pairlist: ValueId,
+    missings: ValueId,
+) -> ValueId {
+    let missing_flags: Vec<i32> = match heap.object(missings) {
+        Some(RObject::Logical(values)) | Some(RObject::Integer(values)) => values.clone(),
+        _ => Vec::new(),
+    };
+    let mut cells = Vec::new();
+    let mut cursor = control_pairlist;
+    while let Some((car, cdr, tag)) = pairlist_parts(heap, cursor) {
+        cells.push((car, tag));
+        if cdr == ValueId::NIL {
+            break;
+        }
+        cursor = cdr;
+    }
+    let mut forwarded = ValueId::NIL;
+    for (index, (car, tag)) in cells.into_iter().enumerate().rev() {
+        let omitted_formal = index < 8 && missing_flags.get(index).copied() == Some(1);
+        if omitted_formal {
+            continue;
+        }
+        forwarded = heap.alloc(RObject::Pairlist {
+            car,
+            cdr: forwarded,
+            tag,
+        });
+    }
+    forwarded
+}
+
 /// GNU's internal print.default exactly as do_printdefault arranges:
 /// .Internal(print.default(x, args, missings)) — args the pairlist the
 /// closure built in order (digits, quote, na.print, print.gap, right, max,
@@ -380,6 +418,7 @@ pub fn print_default_internal_primitive(
     }
 
     let use_source = print_control_logical(heap, interner, entry(7), "useSource")?.unwrap_or(true);
+    let forward_args = filtered_print_forward_args(heap, control_pairlist, operands[2]);
 
     let root_source_text =
         if use_source && matches!(heap.object(source), Some(RObject::Closure { .. })) {
@@ -402,6 +441,7 @@ pub fn print_default_internal_primitive(
             width: width_override,
             class_blind: true,
             root_source_text,
+            forward_args,
         },
     )?;
     heap.eval.visible = false;
@@ -2186,7 +2226,12 @@ pub(super) fn format_info_builtin(
     }
     let operands = eval_args(heap, interner, args, caller_env, 3)?;
     let x = operands[0];
-    let mut digits = 7i32;
+    let mut digits = lookup_option(heap, interner, "digits")
+        .and_then(|value| numeric_vector(heap, value).first().copied())
+        .filter(|d| d.is_finite())
+        .map(|d| d as i32)
+        .unwrap_or(7)
+        .clamp(1, 22);
     if operands[1] != ValueId::NIL {
         let dv = numeric_vector(heap, operands[1])
             .first()
@@ -2206,7 +2251,11 @@ pub(super) fn format_info_builtin(
     }
     let nsmall = nsv as i32;
     let na_width = 2i32;
-    let scipen = 0i32;
+    let scipen = lookup_option(heap, interner, "scipen")
+        .and_then(|value| numeric_vector(heap, value).first().copied())
+        .filter(|d| d.is_finite())
+        .map(|d| d as i32)
+        .unwrap_or(0);
     let nchar_len = |s: &str| s.chars().count() as i32;
     let widths: Vec<i32> = match heap.object(x) {
         Some(RObject::Logical(vals)) => {
@@ -3525,6 +3574,7 @@ pub(crate) fn print_builtin(
             width: width_override,
             class_blind: false,
             root_source_text: None,
+            forward_args: ValueId::NIL,
         },
     )?;
     // GNU: print returns its argument invisibly.

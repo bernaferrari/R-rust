@@ -374,14 +374,17 @@ pub fn names_assign_primitive(
 /// follows the oracle's UTF-8 locale, FALSE and NULL keep ASCII apostrophes,
 /// and the TeX/UTF-8/explicit-character spellings override exactly as
 /// base/R/character.R arranges.
-fn squote_marks(heap: &Heap, interner: &mut SymbolInterner) -> (String, String) {
+pub(crate) fn squote_marks(heap: &Heap, interner: &mut SymbolInterner) -> (String, String) {
     let mut before = "'".to_string();
     let mut after = "'".to_string();
     let Some(option) = lookup_option(heap, interner, "useFancyQuotes") else {
         return (before, after);
     };
     match heap.object(option) {
-        Some(RObject::Logical(values)) if values.first() == Some(&1) => {
+        Some(RObject::Logical(values))
+            if values.first() == Some(&1)
+                && heap.io.native_encoding == r_core::locale::NativeEncoding::Utf8 =>
+        {
             before = "‘".to_string();
             after = "’".to_string();
         }

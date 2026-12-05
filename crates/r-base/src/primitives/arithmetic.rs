@@ -3878,7 +3878,7 @@ pub fn pminmax_primitive(
             })
             .collect();
         let len = columns.iter().map(|c| c.len()).max().unwrap_or(0);
-        if len == 0 {
+        if len == 0 || columns.iter().any(|c| c.is_empty()) {
             return Ok(heap.alloc(RObject::String(Vec::new())));
         }
         let mut out: Vec<r_core::intern::InternedStr> = Vec::with_capacity(len);

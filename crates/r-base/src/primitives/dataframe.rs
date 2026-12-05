@@ -377,22 +377,24 @@ pub fn data_frame_primitive(
             }
         } else if let Some(dim_id) = get_attrib(heap, interner, value, "dim")
             && let Some(RObject::Integer(dims)) = heap.object(dim_id)
-            && dims.len() == 2
+            && dims.len() >= 2
             && !class_vector(heap, interner, value)
                 .iter()
                 .any(|c| c == "AsIs")
         {
-            // GNU's matrix splice exactly — the columns split
-            // columnwise, a zero-column matrix contributing only
-            // its row count. The AsIs wrapper exempts the matrix
-            // entirely exactly as I() arranges — the whole matrix
-            // rides in as one column keeping its dim and class.
-            let (nr, nc) = (dims[0] as usize, dims[1].max(0) as usize);
+            // GNU's matrix/array splice exactly — higher-dimensional arrays
+            // first reshape to c(d[1], prod(d[-1])), so every output column
+            // remains a contiguous first-dimension slice in column-major order.
+            let nr = dims[0].max(0) as usize;
+            let nc = dims[1..]
+                .iter()
+                .map(|d| (*d).max(0) as usize)
+                .product::<usize>();
             row_hint = row_hint.max(nr);
             if !row_names_supplied {
                 let matrix_rows = get_attrib(heap, interner, value, "dimnames").and_then(|dn| {
                     match heap.object(dn) {
-                        Some(RObject::List(parts)) if parts.len() == 2 => Some(parts[0]),
+                        Some(RObject::List(parts)) if parts.len() == dims.len() => Some(parts[0]),
                         _ => None,
                     }
                 });
@@ -407,9 +409,34 @@ pub fn data_frame_primitive(
                 let supplied_colnames: Option<Vec<String>> =
                     get_attrib(heap, interner, value, "dimnames").and_then(|dn| {
                         match heap.object(dn) {
-                            Some(RObject::List(parts)) if parts.len() == 2 => {
-                                let labels = string_vec(heap, interner, parts[1]);
-                                (labels.len() == nc).then_some(labels)
+                            Some(RObject::List(parts)) if parts.len() == dims.len() => {
+                                if dims.len() == 2 {
+                                    let labels = string_vec(heap, interner, parts[1]);
+                                    return (labels.len() == nc).then_some(labels);
+                                }
+                                let mut components: Vec<Vec<String>> = Vec::new();
+                                for axis in 1..dims.len() {
+                                    let width = dims[axis].max(0) as usize;
+                                    let mut labels = string_vec(heap, interner, parts[axis]);
+                                    if labels.len() != width {
+                                        labels = (1..=width).map(|i| i.to_string()).collect();
+                                    }
+                                    components.push(labels);
+                                }
+                                let mut labels = Vec::with_capacity(nc);
+                                for flat in 0..nc {
+                                    let mut rest = flat;
+                                    let mut pieces = Vec::with_capacity(components.len());
+                                    for (axis, choices) in components.iter().enumerate() {
+                                        let width = dims[axis + 1].max(0) as usize;
+                                        let index = if width == 0 { 0 } else { rest % width };
+                                        pieces
+                                            .push(choices.get(index).cloned().unwrap_or_default());
+                                        rest /= width.max(1);
+                                    }
+                                    labels.push(pieces.join("."));
+                                }
+                                Some(labels)
                             }
                             _ => None,
                         }
@@ -2136,11 +2163,12 @@ pub fn merge_primitive(
             duplicated.push(name.clone());
         }
     }
+    let (quote_before, quote_after) = super::attributes::squote_marks(heap, interner);
     for name in duplicated {
         signal_warning(
             heap,
             interner,
-            &format!("column name ‘{name}’ is duplicated in the result"),
+            &format!("column name {quote_before}{name}{quote_after} is duplicated in the result"),
             caller_env,
         )?;
     }
